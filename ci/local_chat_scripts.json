@@ -7714,6 +7714,9 @@
      "leaveEditors",
      "trackEditor"
     ],
+    "pharmacy_rp_table.js": [
+     "rxShown"
+    ],
     "pharmacy_read_matches.js": [
      "rxDispensingSourcesPanel",
      "rxMatchButton",
@@ -7804,6 +7807,9 @@
      "rxPriorInstructionLabel",
      "rxRecordedQuantity",
      "rxTargetLines"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxShown"
     ],
     "pharmacy_history.js": [
      "rxComparisonLabel",

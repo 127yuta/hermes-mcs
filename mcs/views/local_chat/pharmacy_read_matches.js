@@ -1025,7 +1025,8 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   const scope = careScopeGuard();
   const samePatient = () => scope() && hc.patient === patientId && scopeAllowsPatient(patientId);
   const inScope = () => box.isConnected && !document.hidden && isCurrent() && samePatient();
-  const active = () => inScope() && !(source && sourceVersions?.newer(source));
+  const active = () => inScope() && rxShown(box) && !(source && sourceVersions?.newer(source));
+  const checks = sectionRuntime({turn: 0}, "turn");
 
   let busy = false, pending = null, writing = false, reviewNote = null;
   const resendBtn = el("button", "同じ受付番号で再送", "button button-primary rx-reconcile-resend", {type: "button", hidden: true});
@@ -1078,12 +1079,25 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       : action === "void" ? "調剤資料を取り消しました（処方 +0 ／ 調剤作業 +0）。"
       : "調剤資料を復元しました（処方 +0 ／ 調剤作業 +0）。";
 
+  // Leaving the queue cancels the check even if the same selection is visible
+  // again when it answers. A submitted write still owns its receipt and key.
+  box.pauseCheck = () => {
+    if (writing || pending) return;
+    checks.cancel();
+    const dialog = reviewNote?.closest("dialog");
+    if (dialog?.open) dialog.close();
+    if (busy) {
+      setBusy(false);
+      status.textContent = "";
+    }
+  };
   // Retire the comparison, never the outcome or the original request key of a submitted write.
   box.retire = () => {
-    const dialog = reviewNote?.closest("dialog");
-    const reviewing = dialog?.open;
-    if (reviewing) dialog.close();
-    if (!writing && !pending) return {reviewing};
+    if (!writing && !pending) {
+      const reviewing = reviewNote?.closest("dialog")?.open;
+      box.pauseCheck();
+      return {reviewing};
+    }
     box.replaceChildren(resendBtn, status);
     return {write: box};
   };
@@ -1147,18 +1161,18 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
     return commit(pending.action, pending.payload, pending.at);
   };
 
-  const confirmAndSubmit = async ({action, base, preview, title, fields, description, accept, extraControls = [],
-      current = active}) => {
+  const confirmAndSubmit = async ({action, base, preview, title, fields, description, accept, current, extraControls = []}) => {
     if (!preview?.digest) {
       status.textContent = "確認ダイジェストを取得できませんでした。内容を見直してください。";
       return;
     }
-    reviewNote = el("p", description);
+    const note = el("p", description);
+    reviewNote = note;
     const accepted = await reviewAction({
-      title, fields: [rxPatient(patientId), ...fields], controls: [reviewNote, ...extraControls], accept,
+      title, fields: [rxPatient(patientId), ...fields], controls: [note, ...extraControls], accept,
       owner: owner || box,
     });
-    reviewNote = null;
+    if (reviewNote === note) reviewNote = null;
     if (!accepted || !current()) return;
     const uuid = newRequestKey();
     if (!uuid) {
@@ -1177,21 +1191,22 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       confirmPatient?.focus();
       return;
     }
+    const current = checks.follow(active);
     setBusy(true);
     status.textContent = "保留内容を確認しています…";
     try {
       const version = await resolvePatientVersion();
-      if (!active()) return;
+      if (!current()) return;
       const base = basePayload("hold", version);
       const preview = await hcPost("pharmacy/prescription.reconcile-preview", base, {quiet: true});
-      if (!active()) return;
+      if (!current()) return;
       setBusy(false);
       status.textContent = "";
       const src = preview.source || {};
       const lines = Array.isArray(src.lines) ? src.lines : [];
       const lineList = el("ul", null, "hc-list", ...lines.map(ln => el("li", `${ln.position}行目：${rxDispensingLineText(ln)}`)));
       await confirmAndSubmit({
-        action: "hold", base, preview,
+        action: "hold", base, preview, current,
         title: "調剤資料として保留しますか？",
         fields: [
           ["目的", "調剤資料として保留"],
@@ -1206,7 +1221,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
         extraControls: [lineList],
       });
     } catch (error) {
-      if (!active()) return;
+      if (!current()) return;
       status.textContent = error?.message || "保留の確認に失敗しました。";
       setBusy(false);
     }
@@ -1215,10 +1230,9 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   // 既存処方への照合（左右比較＋多対多行対応選択 → 確定 preview → 最終確認ダイアログ → 確定送信）
   const prescriptionMatches = (Array.isArray(matches) ? matches : match ? [match] : [])
     .filter(item => item && item.kind === "prescription" && Number.isSafeInteger(item.id) && Number.isSafeInteger(item.version));
-  const linkChecks = sectionRuntime({turn: 0}, "turn");
   let picker = null;
   const resetLink = () => {
-    linkChecks.cancel();
+    box.pauseCheck();
     workspace.replaceChildren();
     status.textContent = "";
   };
@@ -1232,7 +1246,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
     }
     const selected = () => active() && (!picker || prescriptionMatches[Number(picker.value)] === target) &&
       (!readId || !patientUnknown || confirmPatient.checked);
-    const opening = linkChecks.follow(selected);
+    const opening = checks.follow(selected);
     setBusy(true);
     status.textContent = "既存処方との比較を読み込んでいます…";
     try {
@@ -1246,7 +1260,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       const editing = () => selected() && workspace.querySelector(".rx-reconcile-compare") === editor.node;
       const changed = () => {
         if (!editing()) return;
-        linkChecks.cancel();
+        box.pauseCheck();
         issueNote.textContent = "";
         status.textContent = "";
         editor.differences.replaceChildren(el("p", "対応を変更しました。記録前にもう一度照合します。", "hc-quiet"));
@@ -1263,7 +1277,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
             return;
           }
           const selection = JSON.stringify(pairs);
-          const current = linkChecks.follow(() => editing() && JSON.stringify(editor.collect().pairs) === selection);
+          const current = checks.follow(() => editing() && JSON.stringify(editor.collect().pairs) === selection);
           issueNote.textContent = "";
           setBusy(true);
           status.textContent = "確定内容を確認しています…";
@@ -1299,10 +1313,10 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
             if (!current()) return;
             status.textContent = error?.message || "照合の確認に失敗しました。";
           } finally {
-            if (active()) {
+            if (current()) {
               setBusy(false);
               // A longer comparison may have pushed the opener below the viewport.
-              if (!pending && current() && document.activeElement === document.body) confirmBtn.focus();
+              if (!pending && document.activeElement === document.body) confirmBtn.focus();
             }
           }
         },
@@ -1320,7 +1334,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       if (!opening()) return;
       status.textContent = error?.message || "比較を読み込めませんでした。";
     } finally {
-      if (active()) setBusy(false);
+      if (opening()) setBusy(false);
     }
   };
 
@@ -1343,18 +1357,19 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
           return;
         }
         warn.textContent = "";
+        const current = checks.follow(active);
         setBusy(true);
         status.textContent = "確認しています…";
         try {
           const version = await resolvePatientVersion();
-          if (!active()) return;
+          if (!current()) return;
           const base = basePayload(action, version, {reason});
           const preview = await hcPost("pharmacy/prescription.reconcile-preview", base, {quiet: true});
-          if (!active()) return;
+          if (!current()) return;
           setBusy(false);
           status.textContent = "";
           await confirmAndSubmit({
-            action, base, preview,
+            action, base, preview, current,
             title: `${label}を実行しますか？`,
             fields: [
               ["目的", label],
@@ -1370,7 +1385,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
             accept: label,
           });
         } catch (error) {
-          if (!active()) return;
+          if (!current()) return;
           status.textContent = error?.message || "確認に失敗しました。";
           setBusy(false);
         }
@@ -1524,6 +1539,9 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         if (clinicalAllowed && (record.state === "pending" || record.state === "stale")) {
           rxListData = await api("hc/pharmacy/prescriptions", {patient: patientId}, {signal}).catch(() => null);
           if (!fresh()) return;
+          // A linked edition in this list can retire the detail being opened.
+          for (const rx of rxListData?.items || []) if (rx) sourceVersions?.observePrescription(rx);
+          if (!fresh()) return;
           if (!rxListData) detail.append(readProblem("照合先の処方を読み込めませんでした。", null, loadDetail, fresh));
         }
         const rxCandidates = (rxListData?.items || [])
@@ -1583,6 +1601,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         if (opening) opened = openDetail(item, detailHost, toggle, updateSummary);
         else {
           opened?.cancel();
+          detailHost.querySelector(".rx-reconcile-actions")?.pauseCheck();
           opened = null;
           detailHost.replaceChildren();
         }

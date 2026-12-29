@@ -838,6 +838,58 @@ async function checkHistoryDetailReturn() {
   }
 }
 
+async function checkHistoryBookHandoff() {
+  const h = rxWorkspaceHarness();
+  const {history, detail, pending} = legacyHistory(h);
+  try {
+    const row = await openLegacyEntry(history);
+    const linked = version => {
+      const record = structuredClone(detail);
+      const header = {read_source_id: 81, version};
+      record.three_layer.dispensing_sources = [{...header, prescription_id: 7, prescription_version: 3,
+        layer: {present: true, header, lines: []}, pairs: [], comparisons: []}];
+      record.three_layer.layers.registered.lines[0].portion_codes = ["", "C" + version];
+      return record;
+    };
+    const respond = async version => {
+      pending.at(-1).resolve({items: [linked(version)]});
+      await settle();
+    };
+    const cancel = version => history.rxStart.dispensingVersions.observe([
+      {patient_id: 1, read_source_id: 81, version, state: "voided"},
+    ]);
+    await respond(4);
+    assert.match(content(row), /時点コード C4/);
+    cancel(5);
+    await button(row, "写す").onclick();
+    assert.equal(pending.length, 2);
+    assert.doesNotMatch(content(row), /時点コード C4|全体を写す/);
+    await respond(7);
+    assert.match(content(row), /時点コード C7/);
+    cancel(8);
+    assert.equal(row.querySelector(".rx-copy-lines"), null);
+    await button(row, "この処方から作る").onclick();
+    assert.equal(pending.length, 3);
+    await respond(10);
+    // Start the read before editing. A refresh requested after typing is held before the API call.
+    let finish;
+    h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {finish = resolve;});
+    const refresh = history.rxStart.refreshHistory();
+    await button(row, "下書きを作る").onclick();
+    const form = row.querySelector(".rx-workspace");
+    h.type(form, "合成の入力", form.querySelector('[name="note"]'));
+    cancel(11);
+    assert.equal(history.querySelector(".rx-workspace"), form);
+    finish({items: [linked(13)], more: false});
+    await refresh;
+    assert.ok(history.querySelector(".draft-refresh"));
+    assert.equal(history.rxStart.dispensingVersions.newer({read_source_id: 81, version: 11}).version, 13);
+    assert.equal(history.querySelector(".rx-workspace"), form);
+    assert.equal(form.querySelector('[name="note"]').value, "合成の入力");
+    assert.equal(h.posts.length, 0);
+  } finally {history.remove(); h.restore();}
+}
+
 async function checkHistoryDraftOnSwitch() {
   const h = rxWorkspaceHarness();
   const {history, detail, pending} = legacyHistory(h);
@@ -874,5 +926,6 @@ module.exports = [
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),
   whenPharmacy(collected("処方履歴を離れた後や職員交代後は古い詳細を使わない", checkHistoryDetailReturn)),
+  whenPharmacy(collected("手帳の取消後は古い処方の詳細を写す操作に使わず、入力中の下書きは残す", checkHistoryBookHandoff)),
   whenPharmacy(collected("職員交代で処方の詳細を破棄しても編集中の下書きは残す", checkHistoryDraftOnSwitch)),
 ];

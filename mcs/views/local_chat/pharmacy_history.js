@@ -407,10 +407,13 @@ function rxHistoryMatches(rx, page, legacy) {
   const record = page?.items?.[0], registered = record?.three_layer?.layers?.registered;
   const header = registered?.header;
   if (page?.items?.length !== 1 || record?.patient_id !== rx.patient_id ||
-      record.prescription_id !== rx.prescription_id || record.version !== rx.version || !record.three_layer ||
+      record.prescription_id !== rx.prescription_id || record.version !== rx.version ||
       (header?.patient_id != null && header.patient_id !== rx.patient_id) ||
       (header?.prescription_id != null && header.prescription_id !== rx.prescription_id) ||
       (header?.version != null && header.version !== rx.version)) return false;
+  // With neither a paper original nor a remaining link the API omits the projection.
+  if (!record.three_layer) return !Object.hasOwn(record, "three_layer") && !rx.paper_origin && !record.paper_origin &&
+    !record.has_linked_dispensing && !record.unreadable_targets && rxEqual(record.lines, rx.lines);
   if (!legacy) return true;
   if (!rxEqual(record.lines, rx.lines) || !Array.isArray(registered?.lines) || registered.present === false ||
       registered.lines.length !== rx.lines.length) return false;
@@ -425,7 +428,7 @@ function rxHistoryMatches(rx, page, legacy) {
 
 // Only a direct handoff to a legacy copy or draft can share the comparison.
 // Linked dispensing documents may change without a new prescription version.
-function rxHistoryDetails(rx, current = null, entry = null) {
+function rxHistoryDetails(rx, current = null, entry = null, versions = null) {
   const legacy = !rx.three_layer && rx.paper_origin && !rx.paper_origin.trace &&
     rx.lines.some(line => line.portion_codes == null && line.dosage?.portions?.length);
   const {patient, view} = hc, range = careRangeGuard();
@@ -445,12 +448,15 @@ function rxHistoryDetails(rx, current = null, entry = null) {
     }
   };
   const load = (render, copy = false) => {
+    if (rx.three_layer && !versions) return render(rx);
     const box = el("div", null, "rx-source-comparison");
+    let initial = rx.three_layer ? rx : null;
     // The entry outlives individual panels and observes even a switch away and back.
     const owner = entry || box;
     owner.refreshActor = owner.refreshActorRead = refreshActor;
     const read = async () => {
       if (!allowed()) return;
+      box.refreshDispensing = null;
       const {actor} = hc;
       const source = copy && request?.actor === actor ? request : null;
       // A new panel owns the response even when it is waiting on the same promise.
@@ -463,19 +469,41 @@ function rxHistoryDetails(rx, current = null, entry = null) {
         else refreshActor();
         return request === pending;
       };
+      const mismatch = () => {
+        clear();
+        box.replaceChildren(el("p", "原指示と調剤資料を照合できません。処方履歴を更新してください。", "hc-caution"));
+      };
       try {
-        let record = source?.record;
+        let record = source?.record || initial;
+        initial = null;
         if (!record) {
           box.replaceChildren(el("p", "原指示と調剤資料を読み込んでいます。", "hc-quiet", {role: "status"}));
           pending.page = source?.page || api("hc/pharmacy/prescriptions", {patient: rx.patient_id, id: rx.prescription_id, actor});
           const page = await pending.page;
           if (!active()) return;
-          if (!rxHistoryMatches(rx, page, legacy)) {
+          if (!rxHistoryMatches(rx, page, legacy)) return mismatch();
+          if (!page.items[0].three_layer) {
             clear();
-            box.replaceChildren(el("p", "原指示と調剤資料を照合できません。処方履歴を更新してください。", "hc-caution"));
+            box.replaceChildren(el("p", "この処方と比較できる調剤資料は見つかりませんでした。", "hc-quiet", {role: "status"}));
             return;
           }
           record = {...rx, three_layer: page.items[0].three_layer};
+        }
+        const books = record.three_layer.dispensing_sources;
+        if (versions && books?.length) {
+          if (!versions.observePrescription(record)) return mismatch();
+          // Invalidate the handoff as well as the visible comparison. A draft
+          // already started from the prescription owns its own unsaved input.
+          const retire = () => {
+            if (!versions.superseded(books)) return false;
+            box.refreshDispensing = null;
+            if (request === pending || request?.record === record) clear();
+            if (!box.querySelector(".rx-workspace")) box.replaceChildren(readProblem(
+              "調剤資料が更新されました。最新の内容を確認してください。", null, read, allowed));
+            return true;
+          };
+          if (retire()) return;
+          box.refreshDispensing = retire;
         }
         box.replaceChildren(render(record));
         if (!entry || !legacy) clear();
@@ -500,8 +528,7 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   const table = rxTable(rx.lines, rx), doses = rxDoseTable(() => rx);
   const view = el("div", null, "rx-read", header, table, doses);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
-  if (rx.three_layer) view.append(rxThreeLayerView(rx.three_layer));
-  else if (rx.paper_origin || rx.has_linked_dispensing) view.append(details.load(record => {
+  if (rx.three_layer || rx.paper_origin || rx.has_linked_dispensing) view.append(details.load(record => {
     // Keep the search hit, keyboard focus and an open timing table in place.
     rx = record;
     for (const note of [...table.querySelectorAll(".rx-portion-note"), ...doses.querySelectorAll(".rx-portion-note")]) {
@@ -599,7 +626,7 @@ function rxCanEnter(patientId) {
     canWriteNonclinical() && scopeAllowsPatient(patientId);
 }
 
-function rxEntry(rx, reload, initial = "read", invalidate = null, current = null) {
+function rxEntry(rx, reload, initial = "read", invalidate = null, current = null, versions = null) {
   rx = rxCheckedTargets(rx);
   const item = el("details", null, "rx-record");
   item.registerVersion = rx.version;
@@ -621,7 +648,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   // Replace this entire history entry: all its actions close over the same reviewed version.
   const openLatest = latest => {
     invalidate?.();
-    const next = rxEntry(latest, reload, latest.voided_at || latest.unreadable_targets ? "read" : "edit", invalidate, current);
+    versions?.observePrescription(latest);
+    const next = rxEntry(latest, reload, latest.voided_at || latest.unreadable_targets ? "read" : "edit", invalidate, current, versions);
     item.parentNode.insertBefore(next, item);
     item.remove();
     next.open = true;
@@ -663,7 +691,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const readable = rxCanReusePrescription(rx);
     const writable = rxCanEnter(rx.patient_id);
-    const details = rxHistoryDetails(rx, current, item);
+    const details = rxHistoryDetails(rx, current, item, versions);
     // recordTasks builds a panel only after the user has agreed to leave any editor.
     const otherTask = (label, make) => [label, () => {
       details.clear();
@@ -681,7 +709,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       return view;
     }]]]);
     if (writable && !rx.unreadable_targets && !rx.voided_at) panels.set("edit", otherTask("直す", () =>
-      rxForm(rx.patient_id, rx, reload, {openLatest, dispensingReads: start?.dispensingVersions})));
+      rxForm(rx.patient_id, rx, reload, {openLatest, dispensingReads: versions})));
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);
@@ -1000,13 +1028,16 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   };
   let generation = 0, reading = false;
   const invalidate = () => {generation++; reading = false; section.rxStart?.sources([]); historyChanged?.(null, redraw);};
-  const fetchPage = async (offset, id) => {
+  const fetchPage = async (offset, id, live) => {
     // Resident pages already carry the signed-in staff context, including the prefetched register page.
     const data = await readPart("hc/pharmacy/prescriptions", id ? {patient: patientId, id, actor: hc.actor} :
       {patient: patientId, offset, previous: offset ? null : "1", ...(!hc.resident && hc.actor ? {actor: hc.actor} : {})});
-    if ([...data.items, ...(data.previous || [])].some(rx => rx.patient_id !== patientId)) {
+    const records = [...data.items, ...(data.previous || [])];
+    if (records.some(rx => rx.patient_id !== patientId)) {
       throw new Error("患者と処方を照合できませんでした。");
     }
+    // A dirty editor can defer replacing the list, but not retiring an obsolete comparison.
+    if (live()) for (const rx of records) versions.observePrescription(rx);
     return data;
   };
   let opening;
@@ -1046,7 +1077,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     }
     reading = true;
     try {
-      const data = await fetchPage(0);
+      const data = await fetchPage(0, null, live);
       if (!live()) return;
       if (preserveEditors(box, reload, "処方")) {invalidate(); return;}
       const list = el("div", null, "rx-history");
@@ -1060,12 +1091,12 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       // An older list can still be paged during a refresh. Only its own first page can go stale.
       const continued = async (offset, id) => {
         const selected = hc.actor;
-        const page = await fetchPage(offset, id);
+        const page = await fetchPage(offset, id, () => selected === hc.actor && sameChart());
         if (selected !== hc.actor) throw new Error("操作者が変わりました。もう一度読み込んでください。");
         if (offset && turn === generation && current() && page.history_revision !== data.history_revision) invalidate();
         return page;
       };
-      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry, "read", invalidate, current), continued, "以前の処方を表示",
+      const more = historyPages(list, data, rx => rxEntry(rx, afterEntry, "read", invalidate, current, versions), continued, "以前の処方を表示",
         sameChart, reload, "prescription_id");
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
       section.rxStart?.sources(data.previous, data.items, Boolean(data.previous_omitted));
@@ -1087,7 +1118,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       section.rxStart.refresh();
       focusReceipt();
     }
-  }, {...opening, dispensingReads: section.rxStart.dispensingVersions})} : null);
+  }, {...opening, dispensingReads: versions})} : null);
+  const versions = rxDispensingVersions(patientId, section);
   const flow = pharmacyRegisterFlow(section, patientId, current, "prescriptions");
   flow.after(receipt, rxMentionReview(patientId));
   let operator = hc.actor;
@@ -1114,7 +1146,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     try {area.reveal();} finally {opening = undefined;}
   });
   section.rxStart.refreshHistory = () => redraw?.();
-  section.rxStart.dispensingVersions = rxDispensingVersions(patientId, section);
+  section.rxStart.dispensingVersions = versions;
   // A registered read no longer has a form to display a failed history refresh.
   // The receipt survives and can retry the list alone, never the registration.
   const readSaved = rx => {

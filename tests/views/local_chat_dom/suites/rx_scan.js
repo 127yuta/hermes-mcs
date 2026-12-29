@@ -1259,6 +1259,160 @@ async function checkBookRestoredBeforeRefusal(saving) {
   }, true);
 }
 
+function bookComparison(source, pair, prescription, pairs) {
+  return {action: "link", digest: pairs ? "d".repeat(64) : null, patient_id: 1, patient_version: 2, source,
+    prescription, proposals: [pair], pairs: pairs || [], unmatched: [], more_comparisons: false, comparison_count: 1,
+    comparisons: [{...pair, fields: {daily: {status: "different", prescription: "1", source: "2"},
+      unit: {status: "same", prescription: "錠", source: "錠"}}}]};
+}
+
+function prescriptionWithBook(rx, source, pair, version) {
+  const header = {read_source_id: source.read_source_id, version, dispensed_on: source.dispensed_on};
+  const link = {...header, prescription_id: rx.prescription_id, prescription_version: rx.version,
+    layer: {present: true, header, lines: source.lines}, pairs: [pair],
+    comparisons: bookComparison(source, pair, rx).comparisons};
+  return {...rx, three_layer: {layers: {registered: {present: true, header: rx, lines: rx.lines}}, dispensing_sources: [link]}};
+}
+
+async function checkPrescriptionHistoryBook(phase) {
+  await withRegistration(true, async h => {
+    const {source, pair} = comparisonBook(h);
+    source.state = "linked";
+    const rx = rxPreviousRecord({has_linked_dispensing: true, lines: [rxElectronicLine("合成A錠", {position: 1})],
+      rp_numbers: [1], prep_groups: [], mixes: []});
+    const old = prescriptionWithBook(rx, source, pair, 4);
+    let finish, latest = old;
+    h.answers["hc/pharmacy/prescriptions"] = ({id}) => {
+      if (!id) return {items: [phase === "inline" || phase === "folded" ? old : rx], more: false};
+      if (phase === "late" && !finish) return new Promise(resolve => {finish = () => resolve({items: [old]});});
+      return {items: [latest]};
+    };
+    const card = h.run("rxHistory")(1, () => true);
+    document.body.append(card);
+    try {
+      await card.registerReady;
+      const row = card.querySelector(".rx-record");
+      const open = () => {row.open = true; row.ontoggle();};
+      const shown = () => content(row.querySelector(".rx-three-layer") || row);
+      if (phase !== "folded") {
+        open(); await settle();
+        if (phase !== "late") {
+          assert.match(shown(), /資料ID 81・第4版.*1錠.*2錠/s);
+          const layers = row.querySelector(".rx-three-layer");
+          card.rxStart.dispensingVersions.observe([{...source, patient_id: 2, version: 6}, {...source, patient_id: 1, version: 4},
+            {...source, patient_id: 1, read_source_id: 82, version: 7}]);
+          assert.equal(row.querySelector(".rx-three-layer"), layers);
+        }
+      }
+      card.querySelector(".rx-open-dispensing-sources").click(); await settle();
+      const history = card.querySelector(".rx-dispensing-entry");
+      const done = await bookHistoryChanges(h, history, source)("void", "wrong_patient");
+      done(); await settle();
+      if (phase === "late") finish();
+      if (phase === "folded") open();
+      await settle();
+      const table = row.querySelector(".rx-table");
+      assert.ok(table);
+      assert.doesNotMatch(shown(), /資料ID 81・第4版|1錠.*2錠/s);
+      assert.match(content(row), /調剤資料が更新/);
+      row.open = false; row.ontoggle(); open();
+      await button(row, "もう一度読み込む").onclick();
+      assert.doesNotMatch(shown(), /資料ID 81・第4版/);
+      latest = prescriptionWithBook(rx, source, pair, 7);
+      await button(row, "もう一度読み込む").onclick();
+      assert.match(shown(), /資料ID 81・第7版/);
+      assert.equal(row.querySelector(".rx-table"), table);
+      assert.match(content(history), /照合済み.*第7版/s);
+      if (phase === "shown") {
+        card.rxStart.dispensingVersions.observe([{...source, patient_id: 1, version: 8, state: "voided"}]);
+        latest = {...rx};
+        delete latest.has_linked_dispensing;
+        await button(row, "もう一度読み込む").onclick();
+        assert.match(content(row), /比較できる調剤資料は見つかりませんでした/);
+        assert.doesNotMatch(content(row), /第7版|照合できません/);
+        assert.equal(row.querySelector(".rx-table"), table);
+      }
+      assert.equal(h.created().length + h.updated().length, 0);
+    } finally {card.remove();}
+  });
+}
+
+async function checkQueueReviewOwner(phase) {
+  await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel, open}) => {
+    const {source, pair} = comparisonBook(h);
+    const rx = rxPreviousRecord({has_linked_dispensing: true, lines: [rxElectronicLine("合成A錠", {position: 1})],
+      rp_numbers: [1], prep_groups: [], mixes: []});
+    const next = prescriptionWithBook(rx, source, pair, phase === "same" ? 4 : 5);
+    h.answers["hc/pharmacy/prescriptions"] = ({id}) => ({items: [id ? next : rx], more: false});
+    await card.rxStart.refreshHistory();
+    panel.querySelector(".rx-dispensing-history-toggle").click(); await settle();
+    const doc = panel.querySelector(".rx-dispensing-item");
+    if (phase === "candidates") h.answers["hc/pharmacy/prescriptions"] = {items: [next], more: false};
+    doc.querySelector(".rx-dispensing-open").click(); await settle();
+    if (phase === "candidates") {
+      assert.match(content(doc), /照合済み.*第5版/s);
+      assert.equal(doc.querySelector(".rx-reconcile-link"), null);
+      assert.equal(h.posts.filter(([op]) => op.endsWith("prescription.reconcile")).length, 0);
+      return;
+    }
+    const finishes = [];
+    h.writes["pharmacy/prescription.reconcile-preview"] = body => {
+      const result = {ok: true, data: bookComparison({...source}, pair, rx, body.pairs)};
+      return body.pairs ? new Promise(resolve => finishes.push(() => resolve(result))) : result;
+    };
+    h.review(() => false);
+    await doc.querySelector(".rx-reconcile-link").onclick();
+    const confirm = doc.querySelector(".rx-reconcile-link-confirm");
+    confirm.click(); await settle();
+    assert.equal(finishes.length, 1);
+    if (["switch", "return", "again"].includes(phase)) {
+      const other = await open("B");
+      assert.equal(other.grid.rows()[0].inputs.drug_name.value, "合成B錠");
+      if (phase !== "switch") other.querySelector(".rx-read-switch").click();
+      if (phase === "again") {
+        assert.equal(confirm.disabled, false);
+        confirm.click(); await settle();
+        assert.equal(finishes.length, 2);
+      }
+    } else if (phase === "park") {
+      assert.ok(panel.park());
+      panel.resume();
+    } else if (phase === "reopen") {
+      doc.querySelector(".rx-dispensing-open").click();
+      doc.querySelector(".rx-dispensing-open").click(); await settle();
+      assert.ok(doc.querySelector(".rx-reconcile-link"));
+    } else if (phase === "away") {
+      h.model.patient = 2;
+    } else if (phase === "list") {
+      h.answers["hc/pharmacy/prescriptions"] = {items: [next], more: false};
+      await card.rxStart.refreshHistory();
+    } else {
+      if (phase === "patient") next.patient_id = 2;
+      const row = card.querySelector(".rx-record");
+      row.open = true; row.ontoggle();
+      await settle();
+      if (phase === "patient") assert.doesNotMatch(content(row), /資料ID 81/);
+      else assert.match(content(row), /資料ID 81/);
+    }
+    finishes[0](); await settle();
+    if (phase === "away") h.model.patient = 1;
+    assert.equal(h.reviews.length, ["same", "patient"].includes(phase) ? 1 : 0);
+    if (phase === "again") {
+      assert.ok(confirm.disabled, "a late answer must not unlock the new check");
+      finishes[1](); await settle();
+      assert.equal(h.reviews.length, 1);
+      assert.equal(confirm.disabled, false);
+    }
+    if (phase === "list" || phase === "detail") {
+      assert.match(content(doc), /照合済み.*第5版/s);
+      assert.equal(doc.querySelector(".rx-reconcile-compare"), null);
+      assert.doesNotMatch(content(doc), /1錠.*2錠/);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+    assert.equal(h.posts.filter(([op]) => op.endsWith("prescription.reconcile")).length, 0);
+  }, true);
+}
+
 async function checkBookHistoryRace(phase) {
   await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel}) => {
     const {source, pair} = comparisonBook(h);
@@ -1277,10 +1431,7 @@ async function checkBookHistoryRace(phase) {
     const doc = panel.querySelector(".rx-dispensing-item");
     doc.querySelector(".rx-dispensing-open").click(); await settle();
     h.writes["pharmacy/prescription.reconcile-preview"] = body => {
-      const result = {ok: true, data: {action: "link", digest: body.pairs ? "d".repeat(64) : null,
-        patient_id: 1, patient_version: 2, source: stale, prescription, proposals: [pair], pairs: body.pairs || [],
-        unmatched: [], more_comparisons: false, comparison_count: 1, comparisons: [{...pair, fields: {
-          daily: {status: "different", prescription: "1", source: "2"}, unit: {status: "same", prescription: "錠", source: "錠"}}}]}};
+      const result = {ok: true, data: bookComparison(stale, pair, prescription, body.pairs)};
       return (body.pairs ? "comparison" : "opening") === phase ? delay(result) : result;
     };
     h.review(() => delay(true));
@@ -1307,24 +1458,36 @@ async function checkBookHistoryRace(phase) {
   }, true);
 }
 
-async function checkBookPendingHistory() {
-  await withReads([scanDraft("A"), scanDraft("B")], async ({h, card}) => {
+async function checkBookPendingHistory(mode = "register") {
+  await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel, open}) => {
     const {source} = comparisonBook(h);
-    card.querySelector(".rx-open-dispensing-sources").click(); await settle();
-    const history = card.querySelector(".rx-dispensing-entry");
+    const inQueue = mode !== "register";
+    const toggle = inQueue ? panel.querySelector(".rx-dispensing-history-toggle") : card.querySelector(".rx-open-dispensing-sources");
+    toggle.click(); await settle();
+    const history = inQueue ? panel : card.querySelector(".rx-dispensing-entry");
     const finish = await bookHistoryChanges(h, history, source)("void", "wrong_patient");
+    const other = inQueue && await open("B");
     const writes = () => h.posts.filter(([op]) => op.endsWith("prescription.reconcile")).map(([, body]) => body);
     const observe = (state, version) => card.rxStart.dispensingVersions.observe([{...source, patient_id: 1, state, version}]);
     observe("voided", 5);
     finish({unknown: true}); await settle();
     observe("pending", 6);
+    if (other) other.querySelector(".rx-read-switch").click();
     const retry = history.querySelector(".rx-reconcile-resend");
     assert.ok(retry && !retry.hidden && !retry.disabled);
     assert.equal(history.querySelector(".rx-reconcile-void"), null);
-    h.model.patient = 2;
-    await retry.onclick();
-    assert.equal(writes().length, 1);
-    h.model.patient = 1;
+    if (mode !== "return") {
+      h.model.patient = 2;
+      await retry.onclick();
+      assert.equal(writes().length, 1);
+      h.model.patient = 1;
+      if (inQueue) {
+        // Changing patient ends this scan, even if the first chart becomes active again.
+        await retry.onclick();
+        assert.equal(writes().length, 1);
+        return;
+      }
+    }
     h.writes["pharmacy/prescription.reconcile"] = () =>
       ({ok: false, status: 409, data: {error: "version_conflict", request_key_unused: true}});
     await retry.onclick();
@@ -1697,7 +1860,13 @@ module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadRevi
   whenPharmacy(collected("1730 checkBookRestoredBeforeCreateRefusal", () => checkBookRestoredBeforeRefusal(true))),
   ...["detail", "candidates", "opening", "comparison", "approval"].map(phase =>
     whenPharmacy(collected("1730 checkBookHistoryRace " + phase, () => checkBookHistoryRace(phase)))),
+  ...["shown", "late", "inline", "folded"].map(phase =>
+    whenPharmacy(collected("1730 checkPrescriptionHistoryBook " + phase, () => checkPrescriptionHistoryBook(phase)))),
+  ...["list", "detail", "candidates", "same", "patient", "away", "switch", "return", "again", "park", "reopen"].map(phase =>
+    whenPharmacy(collected("1730 checkQueueReviewOwner " + phase, () => checkQueueReviewOwner(phase)))),
   whenPharmacy(collected("1730 checkBookPendingHistory", checkBookPendingHistory)),
+  ...["return", "patient"].map(mode =>
+    whenPharmacy(collected("1730 checkBookPendingHistory QR " + mode, () => checkBookPendingHistory(mode)))),
   whenPharmacy(collected("1730 checkBookSearchConflict", checkBookSearchConflict)),
   whenPharmacy(collected("1730 checkBookRestoredDuringSearch", checkBookRestoredDuringSearch)),
   whenPharmacy(collected("1730 checkCancelledCorrectionBook", checkCancelledCorrectionBook)),
