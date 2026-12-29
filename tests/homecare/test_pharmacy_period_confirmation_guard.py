@@ -6,6 +6,7 @@ from pharmacy_period_confirmation_guard import can_resend, decide, review
 from rx_testkit import line
 
 KEY = "1800000000000-synthetic_request"
+PROOF = dict(status="confirmed", confirmed_by=1, evidence_date="2026-01-01", evidence_version="synthetic")
 STAFF = dict(actor=1, staff_id=1, active=True, pharmacist=True, read_only=False, resident=True,
              write_level="clinical_confirm", operation="create", generation=1, auto_used=False, state="ready")
 CLERK = dict(pharmacist=False)
@@ -24,10 +25,13 @@ def form(*origins):
 
 
 def instruction(scope="line", number=1, kind="schedule"):
-    target = dict(scope=scope)
-    if scope != "prescription":
-        target["number"] = number
-    return dict(kind=kind, status="confirmed", targets=[target], origin=dict(kind="manual"), value={})
+    target = dict(scope=scope) if scope == "prescription" else dict(scope=scope, number=number)
+    value = dict(pattern="daily") if kind == "schedule" else {}
+    if scope == "group":
+        kind, value = "packing", dict(method="one_pack")
+    elif scope == "mix":
+        kind, value = "mixing", dict(method="compound")
+    return dict(kind=kind, status="confirmed", targets=[target], origin=dict(kind="manual"), value=value)
 
 
 def test_origin_and_authority_matrix():
@@ -119,13 +123,30 @@ def test_authority_and_choice_are_not_coerced():
     assert not review(dict(body, dispensing_link={}), origins, STAFF | CLERK).can_register
 
 
+def test_medication_change_authority_without_period_confirmation():
+    body, origins = form("auto")
+    confirmed = dict(role="new", position=1, relation="none", evidence="prescription",
+                     starts_on="2026-01-02", confirmation="confirmed")
+    pending = dict(confirmed, confirmation="pending", pending_reason="timing")
+    for role, change in product(({}, CLERK, NORMAL), (confirmed, pending)):
+        body["values"]["medication_changes"] = [change]
+        context = STAFF | role
+        shown = review(body, origins, context)
+        allowed = not role or change == pending
+        assert shown.can_register == allowed
+        approved = decide(shown, shown, checked=False, request_key=KEY)
+        retry = dict(context, operation="resend", state="outcome_unknown")
+        assert can_resend(approved, dict(body, request_key=KEY), origins, retry, elapsed_ms=25) == allowed
+
+
 def test_resend_only_the_original_approved_request():
-    for role, checked in (({}, True), ({}, False), (CLERK, False), (NORMAL, False)):
+    cases = (({}, True), ({}, False), (CLERK, False), (NORMAL, False))
+    for (role, checked), state in product(cases, ("ready", "outcome_unknown")):
         body, origins = form("auto")
         context = STAFF | role
         shown = review(body, origins, context)
         approved = decide(shown, shown, checked=checked, request_key=KEY)
-        retry = dict(context, operation="resend")
+        retry = dict(context, operation="resend", state=state)
         plain = dict(body, request_key=KEY)
         confirming = dict(plain, confirm_periods=True)
         request = confirming if checked else plain
@@ -162,8 +183,7 @@ def test_previous_judgements_cannot_authorize_this_prescription():
         if kind == "continuous_infusion":
             item["value"]["applied_at"] = "2026-01-01T08:00"
         else:
-            item["value"]["confirmation"] = dict(status="confirmed", confirmed_by=1, evidence_date="2026-01-01",
-                                                   evidence_version="synthetic")
+            item["value"]["confirmation"] = dict(PROOF)
         previous["instructions"] = [item]
         values["instructions"] = []
         clean = review(body, origins, STAFF, source=previous)
@@ -186,8 +206,7 @@ def test_previous_judgements_cannot_authorize_this_prescription():
 def test_fresh_processing_check_needs_its_own_author():
     body, origins = form("auto")
     item = instruction(kind="processing")
-    item["value"] = dict(method="crush", confirmation=dict(status="confirmed", confirmed_by=1,
-                         evidence_version="synthetic", evidence_date="2026-01-01"))
+    item["value"] = dict(method="crush", confirmation=dict(PROOF))
     body["values"]["instructions"] = [item]
     current = review(body, origins, STAFF)
     assert current.can_register and not current.initial_checked
@@ -197,15 +216,23 @@ def test_fresh_processing_check_needs_its_own_author():
 
 def test_recheck_only_instructions_bound_to_changed_courses():
     for scope in ("line", "rp", "group", "mix", "prescription", None):
-        body, origins = form("auto", "manual")
+        body, origins = form("auto", "auto", "manual")
         values = body["values"]
-        values["prep_groups"] = [dict(group_no=1, kind="one_pack", timings=[], positions=[1])]
-        values["mixes"] = [dict(mix_no=1, ratio_text="1:1")]
-        values["lines"][0]["mix_no"] = 1
+        values["prep_groups"] = [dict(group_no=1, kind="one_pack", positions=[1])]
+        values["mixes"] = [dict(mix_no=1, rp_no=1)]
+        for row in values["lines"][:2]:
+            row.update(rp_no=1, mix_no=1)
+        values["lines"][-1]["rp_no"] = 2
         if scope:
             values["instructions"] = [instruction(scope)]
+        omitted = review(body, origins, STAFF)
+        values["prep_groups"][0]["timings"] = []
+        values["mixes"][0]["ratio_text"] = ""
+        assert omitted.can_confirm and omitted.bindings == review(body, origins, STAFF).bindings
+        values["mixes"][0]["ratio_text"] = "1:1"
         original = deepcopy((body, origins))
         before = review(body, origins, STAFF)
+        assert decide(omitted, before, checked=True).recheck_instructions == (scope == "mix")
         assert before.can_confirm and not decide(before, before, checked=True).recheck_instructions
         assert original == (body, origins)
         for field, value in (("days", 8), ("started_on", "2026-01-03"), ("ended_on", "2026-01-09"),
@@ -214,7 +241,7 @@ def test_recheck_only_instructions_bound_to_changed_courses():
             (changed["values"]["lines"][0] if field in values["lines"][0] else sources[0])[field] = value
             result = decide(before, review(changed, sources, STAFF), checked=True)
             assert result.invalidated and result.recheck_instructions == bool(scope)
-        values["lines"][1]["days"] = 9
+        values["lines"][-1]["days"] = 9
         assert decide(before, review(body, origins, STAFF), checked=True).recheck_instructions == (scope == "prescription")
 
 

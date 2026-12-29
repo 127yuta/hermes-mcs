@@ -5,11 +5,11 @@ import re
 from homecare_auth import LEVELS
 from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash, positive
-from pharmacy_instruction_fields import FieldValueError, clean_targets
+from pharmacy_instruction_fields import FieldValueError
 import pharmacy_instructions as instructions
-from pharmacy_medication_changes import INPUTS as MEDICATION_INPUTS
-from pharmacy_prescriptions import FIELDS, LINE_FIELDS
-from pharmacy_rp import rp_numbers
+import pharmacy_medication_changes as medication
+from pharmacy_prescriptions import FIELDS, LINE_FIELDS, _check_targets
+import pharmacy_rp as rp
 
 
 @dataclass(frozen=True)
@@ -60,43 +60,19 @@ class Decision:
 def _bindings(values, periods):
     """追加指示ごとに、その版で解決した対象と開始日の根拠を照合する。"""
     items = values.get("instructions", ())
-    if items is None:
+    if items is None or any("targets" not in item for item in items):
         return None
     if not items:
         return ()
-    lines = values["lines"]
-    groups, mixes = values.get("prep_groups", ()), values.get("mixes", ())
+    lines, groups, mixes = values["lines"], values["prep_groups"], values["mixes"]
+    try:
+        for item in items:
+            _check_targets(item, lines, groups, mixes)
+    except FieldValueError:
+        return None
     keys = [payload_hash([key, p.origin, p.previous_end, p.basis])
             for key, p in zip(instructions.course_line_keys(lines), periods, strict=True)]
-    numbers = dict(enumerate(keys, 1))
-    result = []
-    for item in items:
-        try:
-            targets = clean_targets(item.get("targets"), lines, groups, mixes)
-        except FieldValueError:
-            return None
-        parts = []
-        for ref in targets:
-            scope, number = ref["scope"], ref.get("number")
-            selected = instructions.positions([ref], lines, groups)
-            if not selected or not selected <= numbers.keys():
-                return None
-            members = [keys[n - 1] for n in sorted(selected)]
-            if scope != "mix":
-                members.sort()
-            details = None
-            if scope == "group":
-                group = groups[number - 1]
-                details = group["kind"], group["timings"]
-            elif scope == "mix":
-                details = mixes[number - 1]["ratio_text"]
-            parts.append(payload_hash([scope, details, members]))
-        try:
-            bound, = instructions.ordered_targets([item], numbers)
-        except InvalidFields:
-            return None
-        result.append(payload_hash({**bound, "targets": sorted(parts)}))
-    return tuple(result)
+    return tuple(payload_hash(instructions._signature(item, lines, groups, mixes, keys)) for item in items)
 
 
 def _period(number, line, source):
@@ -122,17 +98,18 @@ def _rights(context):
     return writable, signed_in and level == "clinical_confirm" and context.get("pharmacist") is True
 
 
-def _fresh(request, source, context, pharmacist):
+def _fresh(request, values, source, context, pharmacist):
     """過去の確定・調製結果を登録欄に受け取らず、今回の指示だけを既存の複製規則で調べる。"""
-    values = request["values"]
-    if values.keys() - {*FIELDS, *MEDICATION_INPUTS, "copied_from", "copy_row_ids", "instructions", "paper_origin"}:
+    if values.keys() - {*FIELDS, *medication.INPUTS, "copied_from", "copy_row_ids", "instructions", "paper_origin"}:
         return False
     fields = {*LINE_FIELDS, "selection_digest", "portion_codes"}
     if any(line.keys() - fields for line in values["lines"]):
         return False
     if "actor" in request and (not positive(request["actor"]) or request["actor"] != context["actor"]):
         return False
-    if request.get("dispensing_link") is not None and not pharmacist:
+    items = values.get("instructions", ())
+    if not pharmacist and (request.get("dispensing_link") is not None or medication._clinical(values)
+                           or any(item.get("value", {}).get("confirmation", {}).get("confirmed_by") for item in items)):
         return False
     copied, version = values.get("copied_from"), request.get("expected_source_version")
     if source is None and (copied is not None or version is not None or request.get("expected_previous_key") is not None):
@@ -140,9 +117,6 @@ def _fresh(request, source, context, pharmacist):
     if source is not None and (not positive(copied) or source.get("prescription_id") != copied
                                or source.get("patient_id") != values["patient_id"] or source.get("void_kind") == "wrong_patient"
                                or version is not None and (not positive(version) or source.get("version") != version)):
-        return False
-    items = values.get("instructions", ())
-    if any(item.get("value", {}).get("confirmation", {}).get("confirmed_by") for item in items) and not pharmacist:
         return False
     if source is None and any(item["origin"]["kind"] == "prescription" for item in items):
         return False
@@ -164,17 +138,22 @@ def review(request, origins, context, *, source=None):
     values = request["values"]
     lines = values["lines"]
     periods = tuple(_period(no, line, origin) for no, line, origin in
-                    zip(rp_numbers(lines), lines, origins, strict=True))
+                    zip(rp.rp_numbers(lines), lines, origins, strict=True))
     previous = {p.rp_no for p in periods if p.started_on and p.origin in ("auto", "batch_reference")}
     individual = {p.rp_no for p in periods if p.started_on and p.origin in ("manual", "manual_retype_auto")}
-    bindings = _bindings(values, periods)
+    # clean_prep は所属する行に調剤印を付ける。照合に使う欄だけを複製し、送信原文を保つ。
+    refs = [{k: line.get(k) for k in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
+    bad = []
+    groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), refs, bad)
+    values = dict(values, prep_groups=groups, mixes=mixes)
+    bindings = None if bad else _bindings(values, periods)
     writable, pharmacist = _rights(context)
     register = (context.get("operation") == "create" and context.get("state") == "ready"
                 and positive(context.get("generation")) and positive(values.get("patient_id"))
                 and positive(request.get("expected_patient_version")) and writable
                 and not request.keys() & {"confirm_periods", "request_key", "id", "expected_version"}
                 and bindings is not None and bool(lines) and all(map(_valid, periods))
-                and _fresh(request, source, context, pharmacist))
+                and _fresh(request, values, source, context, pharmacist))
     confirm = register and pharmacist and all(p.started_on for p in periods)
     initial = confirm and context.get("auto_used") is False and all(p.origin == "manual" for p in periods)
     return Review(_digest(request, origins, context, source), bindings, periods, len(previous),
@@ -200,10 +179,8 @@ def decide(reviewed, current, *, checked, request_key=None):
 def can_resend(approved, request, origins, context, *, elapsed_ms, source=None):
     """結果不明時に承認済みの原文をそのまま再送できるか。新たな確定選択は返さない。"""
     if (approved.pending is None or context.get("operation") != "resend"
+            or context.get("state") not in ("ready", "outcome_unknown")
             or type(elapsed_ms) is not int or not 0 <= elapsed_ms <= 20 * 60 * 60 * 1000):
-        return False
-    writable, pharmacist = _rights(context)
-    if not writable or approved.confirm_periods and not pharmacist:
         return False
     # 未確定で登録した本文では confirm_periods 自体がない。False への書換えも許さない。
     body = dict(request)
@@ -211,5 +188,7 @@ def can_resend(approved, request, origins, context, *, elapsed_ms, source=None):
     if "confirm_periods" in body and body["confirm_periods"] is not True:
         return False
     checked = body.pop("confirm_periods", False)
-    digest = _digest(body, origins, {**context, "operation": "create"}, source)
-    return _pending(digest, key, checked) == approved.pending
+    original = dict(context, operation="create", state="ready")
+    if _pending(_digest(body, origins, original, source), key, checked) != approved.pending:
+        return False
+    return review(body, origins, original, source=source).verb(checked) is not None
