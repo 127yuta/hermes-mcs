@@ -17,8 +17,7 @@ def _check(condition, reason="invalid_packaging"):
 
 
 def _effective(rx):
-    return (isinstance(rx, dict) and rx.get("voided_at") is None and rx.get("content_changed", False) is False
-            and rx.get("status") != "cancelled")
+    return isinstance(rx, dict) and rx.get("voided_at") is None and rx.get("status") != "cancelled"
 
 
 def _packaging(rx):
@@ -66,21 +65,26 @@ def _targets(rx, groups, numbers):
     return selected, cells
 
 
-def _protect(rx, groups, cells):
-    for p, _ in cells:
+def _protect(rx, groups, cells, *, retained=()):
+    kept = {(p, t, g["kind"]) for g in retained for p in g["positions"]
+            for t in g["timings"] or rx["lines"][p - 1]["timings"]}
+    covered = cells | {(p, t) for p, t, _ in kept}
+    for p, _ in covered:
         line = rx["lines"][p - 1]
         _check(not line["pack_exclusion"] and not line.get("mix_no") and not line.get("mixing"), "protected")
     for order in rx["instructions"]:
-        if order["kind"] not in ("packing", "processing"):
+        if order["kind"] not in ("packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix"):
             continue
         # 一つの指示が複数の組を参照しても、薬とその組の時点は対にして照合する。
         for ref in order["targets"]:
             members = instructions.positions([ref], rx["lines"], groups)
             slots = groups[ref["number"] - 1]["timings"] if ref["scope"] == "group" else []
-            if any(p in members and (not slots or t in slots) and
-                   (not order.get("timings") or t in order["timings"]) for p, t in cells):
+            overlap = {(p, t) for p, t in covered if p in members and (not slots or t in slots)
+                       and (not order.get("timings") or t in order["timings"])}
+            if overlap:
                 _check(not (order.get("starts_on") or order.get("ends_on")), "use_period")
-                raise ValueError("protected")
+                _check(cells.isdisjoint(overlap) and order["kind"] == "packing" and order.get("status") == "confirmed"
+                       and all((p, t, order["value"]["method"]) in kept for p, t in overlap), "protected")
 
 
 def _reference(rx):
@@ -138,7 +142,7 @@ def mark(rx, group_nos, *, normal=None, recovery=False):
 
 
 def _read(rx):
-    if not _effective(rx):
+    if not _effective(rx) or rx.get("content_changed", False) is not False:
         return "expired", None
     saved = rx.get("onetime")
     if saved is None:
@@ -162,7 +166,7 @@ def correction(rx, *, echoed=None, clear=False, supported=False):
     """対応画面が読み取った印の再提示を求め、明示解除でも今回の調剤内容は変更しない。"""
     saved = rx.get("onetime")
     _check((saved is None or supported is True) and canonical(saved) == canonical(echoed), "stale_client")
-    _check(type(clear) is bool and classify(rx) != "expired", "expired")
+    _check(type(clear) is bool and (_effective(rx) if saved is None else classify(rx) == "onetime"), "expired")
     return None if clear else deepcopy(saved)
 
 
@@ -205,8 +209,9 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         original = {dest: src for src, dest in old.items()}
         _protect(normal, before, {(original[p], t) for p, t in cells})
         restored = _restore(before, cells, old)
-        plan = [g for g in groups if g["group_no"] not in numbers]
-        plan[numbers[0] - 1:numbers[0] - 1] = restored
+        retained = [g for g in groups if g["group_no"] not in numbers]
+        index = numbers[0] - 1
+        plan = retained[:index] + restored + retained[index:]
         _check(len(plan) <= rp.MAX_GROUPS)
         # 群の統合・分割で追加指示の参照先が変わるなら、一括反映できない。
         for order in previous["instructions"]:
@@ -216,8 +221,7 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
                     _check(0 <= index < len(plan) and plan[index] is groups[index])
         for index, group in enumerate(plan, 1):
             group.update(group_no=index, positions=sorted(new[p] for p in group["positions"]))
-        _protect(current, plan, {(p, t) for g in plan for p in g["positions"]
-                                 for t in g["timings"] or current["lines"][p - 1]["timings"]})
+        _protect(current, plan, {(new[p], t) for p, t in cells}, retained=retained)
         packed = {p for g in plan if g["kind"] == "one_pack" for p in g["positions"]}
         return {"action": "restore", "prep_groups": plan,
                 "one_pack": [True if n in packed else None for n in range(1, len(new) + 1)]}

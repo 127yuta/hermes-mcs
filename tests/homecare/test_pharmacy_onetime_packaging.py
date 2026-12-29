@@ -2,6 +2,7 @@
 from copy import deepcopy
 import unittest
 
+import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as pack
 
 
@@ -125,6 +126,30 @@ class OnetimePackaging(unittest.TestCase):
         rx["onetime"] = pack.mark(rx, [2, 3], normal=self.first)
         self.assertEqual(self.plan(previous=rx)["prep_groups"][0], self.second["prep_groups"][0])
 
+    def test_mixing_instruction_protects_evening_without_mix_number(self):
+        order = {"kind": "mixing", "status": "confirmed", "origin": {"kind": "manual"}, "timings": ["evening"],
+                 "targets": [{"scope": "line", "number": n} for n in (1, 2)],
+                 "value": {"method": "compound", "mix_scope": "explicit_split"}}
+        rx = self.second
+        orders = instructions.clean(None, [order], rx["patient_id"], rx["lines"], rx["prep_groups"], [])
+        with self.assertRaisesRegex(ValueError, "protected"):
+            pack.mark({**rx, "instructions": orders}, [2, 3])
+        self.unset(current={**self.third, "instructions": orders})
+        pack.mark({**rx, "instructions": orders}, [1])
+
+    def test_retained_morning_order_must_match_the_plan(self):
+        for scope in ("line", "rp"):
+            order = {"kind": "packing", "status": "confirmed", "targets": [{"scope": scope, "number": 1}],
+                     "timings": ["morning"], "value": {"method": "one_pack"}, "origin": {"kind": "manual"}}
+            rx = {**self.second, "instructions": [order]}
+            rx["onetime"] = pack.mark(rx, [2, 3], normal=self.first)
+            copied = {**order, "origin": {"kind": "prescription", "id": 2, "version": 1}}
+            current = {**self.third, "instructions": [copied]}
+            instructions.check_copied_instructions(rx, current["lines"], current)
+            self.assertEqual(self.plan(previous=rx, current=current), self.plan())
+            for conflict in ({"timings": ["evening", "morning"]}, {"value": {"method": "separate"}}):
+                self.unset(previous=rx, current={**current, "instructions": [{**copied, **conflict}]})
+
     def test_no_ambiguous_or_partial_groups(self):
         for extra in (group(4, "one_pack", ["evening"], 1), group(4, "separate", [], 2),
                       group(4, "crush", ["evening", "evening"], 1)):
@@ -143,7 +168,15 @@ class OnetimePackaging(unittest.TestCase):
             previous = {**self.marked, **change}
             self.assertEqual(pack.classify(previous), "expired")
             self.unset(previous=previous)
-        self.unset(previous={**self.second, "content_changed": True})
+        changed = {**self.second, "content_changed": True}
+        self.unset(previous=changed)
+        for supported in (False, True):
+            self.assertIsNone(pack.correction(changed, supported=supported))
+            for cancel in ({"voided_at": 1}, {"status": "cancelled"}):
+                with self.assertRaisesRegex(ValueError, "expired"):
+                    pack.correction({**changed, **cancel}, supported=supported)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            pack.correction({**self.marked, "content_changed": True}, supported=True, echoed=self.mark)
 
     def test_no_restoration_across_revision_or_origin_changes(self):
         for change in ({"version": 2}, {"prescription_id": 8}, {"voided_at": 1}, {"content_changed": True},
