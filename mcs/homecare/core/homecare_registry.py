@@ -72,8 +72,8 @@ def read(handler, *, actor="none", subject, level="read_only", effect=None, row_
 
     ``subject`` declares whose information the route answers (#1147); it is required so a new read
     cannot register without the decision. ``"patient"`` is one patient's data — the dispatch refuses
-    an out-of-scope ``patient``/``patient_id`` before the handler runs, and handlers that key on a
-    record id can declare ``row_refs`` for the same check or resolve a conditional reference themselves. ``"office"`` is data
+    an out-of-scope ``patient``/``patient_id`` before the handler runs. Occupation modules can declare
+    ``row_refs`` for record ids. Core read handlers check indirect references themselves. ``"office"`` is data
     across patients or the office itself, which the handler filters or refuses inside the launch
     scope. ``"reference"`` answers no patient data at all. ``"self"`` implements its own scope
     answer — the register and the linking workflow scrub what they reach beyond the launch scope —
@@ -94,7 +94,8 @@ def write(handler, *, actor="required", transactional=True, idempotent=False, le
           office_wide=False, snapshot=False):
     """One write op's entry: the handler takes ``(db, body, op, ctx)``.
 
-    ``row_refs`` declares indirect patient ids. ``alternate`` replaces that set when its key is present.
+    ``row_refs`` declares indirect patient ids. The remaining scope options apply only to occupation modules.
+    ``alternate`` replaces that set when its key is present.
     ``office_wide`` excludes restricted launches. A read-only POST preview can request one ``snapshot``.
 
     ``transactional`` records that the op's writes happen inside one transaction (the handler or its

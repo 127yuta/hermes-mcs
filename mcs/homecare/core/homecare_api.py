@@ -1880,8 +1880,8 @@ _LINK_WRITES = frozenset({"link", "unlink", "link.bulk"})
 # A new patient may have no room. Intake checks the selected channel inside the create transaction.
 _NEW_PATIENT_WRITES = frozenset({"patient.create"})
 
-# Writes that name their patient indirectly, through a record id: ``op -> ((key, table, column, nested), ...)``,
-# resolved with ``links.require_row_patient_scope``. Tables and columns are fixed literals, never request input.
+# Reusable row_refs for write declarations. The dispatcher indexes them after registration.
+# The table and column in each (key, table, column, nested) tuple are fixed by the server.
 _MEETING = (("id", "patient_meetings", "meeting_id", False),)
 _SUGGESTION = (("id", "suggestions", "suggestion_id", False),)
 _CONDITION = (("id", "patient_conditions", "condition_id", False),)

@@ -600,8 +600,8 @@ def require_params_in_scope(db, allowed, mapping):
     The central guard the read dispatches apply by the route's declared subject: an out-of-scope
     ``patient``/``patient_id`` answers ``project_not_allowed`` before the handler's own validation runs,
     however the rest of the request is shaped. Ids that are absent or malformed are skipped — the
-    endpoint's own validation answers those. Endpoints that name their patient indirectly (a prescription
-    or visit id) resolve and check in their handler with ``require_row_patient_scope``."""
+    endpoint's own validation answers those. The dispatcher checks declared indirect references
+    separately. Handlers resolve any remaining references with ``require_row_patient_scope``."""
     if allowed is None or not isinstance(mapping, dict):
         return
     for key in ("patient", "patient_id"):

@@ -65,7 +65,10 @@
 
 `documents` の解決は1つの契約に集約する（#1101）。`Registry` は同梱の全モジュール（`bundled`）の文書スキーマを `homecare_document_contract.Contract` へ載せ、`document_contract` として持つ。これは `bundled` を渡した構築に限る — `bundled` を省略した Registry は与えられたモジュールの宣言だけを知り、無効なモジュールの確定済み文書は解決できないので、本番の構築は常に同梱モジュールを `bundled` に渡す。無効にしたモジュールの確定済み文書は種別と版の読み方を失わない（データは消えない）一方、新しく書ける種別の一覧である `describe` の `documents` には有効なモジュールの種別と版だけが出る。同じ種別の対象（`subjects`）は、最も新しい版の宣言を `document_subjects` に出す。確定の条件（`confirmation`）と項目の資格（`Field.qualification`）は、同梱のいずれかのモジュールが宣言する資格・役割だけを名指せ、未知のものを名指す宣言は登録時に拒む。名前空間の検査で別モジュールは同じ種別を宣言できないので、種別+版の重複は1つのモジュールの内側でだけ起こりうる。登録と解決はこの経路だけを通し、core が職種固有の文書を import して直接知ることはない。文書の生成・確定・訂正・出力の経路自体は、後続の文書 issue（B系列以降）がこの契約の上に実装する。
 
-職種の経路は `api/hc/<module>/` に置く。`api` の `read` と `write` が各経路の処理を受け持つ。`sheet`・`outlook`・`visit_tasks` など、職種が使わない機能は省略できる。
+職種の経路は `api/hc/<module>/` に置く。`sheet`・`outlook`・`visit_tasks` など、職種が使わない機能は省略できる。
+
+- 職種の API に `ROUTES = homecare_registry.ModuleRoutes(READS, WRITES)` を宣言する。引数には、その API が公開する `READS` と `WRITES` の表をそのまま渡す。core は患者の範囲を検査してから、表に登録した各経路の関数を直接呼ぶ。`ROUTES` を持たない従来の職種では、同じ範囲検査の後に `api.read` または `api.write` を呼ぶ。
+- HTTP で受け付ける引数や本文の上限などを指定する場合は、[HttpRoutes](../../mcs/homecare/core/homecare_http.py) を職種の `Module` の `http` に渡す。経路名には `api/hc/<module>/` の後の部分だけを書く。ここに指定できるのは API に登録済みの経路に限る。[薬局の宣言例](../../mcs/homecare/pharmacy/pharmacy_http.py)も参照する。
 
 core から呼ぶ関数と引数は [homecare_module_hooks.py](../../mcs/homecare/core/homecare_module_hooks.py) に定める。`Registry` は同梱する職種ごとに、実装した関数がキーワード引数も含めて呼出しを受けられるかを確かめる。職種の API ファイルで定義した公開関数の名前が契約にない場合も、起動時に拒む。内部だけで使う関数の名前は `_` で始める。
 
@@ -292,7 +295,9 @@ core から呼ぶ関数と引数は [homecare_module_hooks.py](../../mcs/homecar
 core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は、宣言的な registry に集める。契約は `homecare_registry` が正本である。
 
 - 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` に加えて、read と write は `level` と `effect`、read は `subject`、write は `dated_request_key` を持つ。`level` は経路に必要な段で、write では必須、read では省くと `read_only` になる。出力の記録を残す経路には `effect="output"` を付ける。段ごとの可否と出力の宣言は[在宅台帳の権限の表](homecare-permission-matrix.md)に示す。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
-- 患者の範囲を調べるための宣言は内部の `scope` に持つ。`homecare_registry.describe` の公開一覧には含めない。記録の番号で患者を指すときは、経路の `row_refs` に `(入力のキー, 表名, 列名, values の中を調べるか)` を並べる。表名と列名はコードで決め、利用者が送った値を使わない。書込みで参照先が変わる場合は `alternate` に、切替えの条件となるキーと、そのキーがあるときの参照先を指定する。
+- 患者の範囲を調べるための宣言は内部の `scope` に持つ。`homecare_registry.describe` の公開一覧には含めない。記録の番号で患者を指すときは、経路の `row_refs` に `(入力のキー, 表名, 列名, values の中を調べるか)` を並べる。表名と列名はコードで決め、利用者が送った値を使わない。
+- core で `row_refs` を使えるのは書込みだけ。機能別の経路モジュールは `ROW_REFS = homecare_registry.row_references(WRITES)` で同じ宣言から参照先の表を作る。読取りで記録の番号から患者を調べるときは、各経路の関数が範囲を検査する。
+- 職種の経路では読取りにも `row_refs` を使える。書込みで参照先が変わる場合は `alternate` に、切替えの条件となるキーと、そのキーがあるときの参照先を指定する。`alternate`・`office_wide`・`snapshot` は職種専用で、core の経路に指定すると起動時に登録を拒む。
 - 職種の経路では、core が必要な権限を確かめた後、`homecare_scope.read_module`・`write_module` が患者の範囲を検査してから処理を渡す。薬局の API を直接呼ぶ場合もこの範囲検査を通る。
 - 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。core の新しい機能の経路は `homecare_api.py` に書かず、機能別の経路モジュールで宣言する。モジュールは `READS`・`WRITES`・`ROW_REFS`・`DIRECT`・`ERRORS` を公開し、`homecare_routes_extensions.MODULES` に1行足すと `homecare_api` の表へ合流する。同じ名前を二重に登録すると import 時に止まる。dispatcher が持つのは、body の形の検査・スナップショット・起動の範囲の検査・`level` の検査・`request_key` による再送の扱い・モジュールへの委譲・未登録の `bad_request` である。
 - `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。通常、トランザクションは handler か業務関数が開く。制限起動で `transactional` が真の write だけは、範囲の検査と書込みの間に連携の解除が入らないように dispatcher が先に開き、handler のトランザクションはそこへ join する。通信やファイル出力はトランザクションの内側に入れない。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理と、トランザクションの外で通信やファイルの処理をする経路は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
