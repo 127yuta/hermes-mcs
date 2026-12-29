@@ -6722,6 +6722,7 @@
     "RX_TIMINGS",
     "drugPicker",
     "rxAmountDetails",
+    "rxBolusExceedsLimit",
     "rxByStaff",
     "rxControl",
     "rxConversionDetails",

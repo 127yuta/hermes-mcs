@@ -8,9 +8,11 @@
     "mcs/homecare/pharmacy/pharmacy_instruction_complex.py",
     "mcs/homecare/pharmacy/pharmacy_instructions.py",
     "mcs/homecare/pharmacy/pharmacy_dispensing.py",
-    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py"
+    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py",
+    "mcs/views/local_chat/pharmacy_lines.js"
   ],
   "details": [
-    "体重の記載がない場合、調剤工程と追加指示の比較結果に同じ確認条件を適用します。指示の転記と過去の記録の閲覧は引き続き可能です。"
+    "体重の記載がない場合、調剤工程と追加指示の比較結果に同じ確認条件を適用します。指示の転記と過去の記録の閲覧は引き続き可能です。",
+    "以前の確認記録があっても、体重当たりの基礎流量に体重の記載がない場合や、追加1回量が上限量を超える場合は、入力画面、登録前の確認画面、処方履歴に再確認が必要な理由を表示します。"
   ]
 }

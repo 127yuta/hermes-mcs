@@ -253,14 +253,25 @@ function rxInstructionInfusion(v) {
   return lines;
 }
 
+// The recorded bolus is decimal. Its limit can be a fraction in the same unit and basis.
+function rxBolusExceedsLimit({bolus, hourly_limit}) {
+  const limit = hourly_limit?.max_amount;
+  if (!limit || !bolus || limit.unit !== bolus.unit || limit.basis !== bolus.basis) return false;
+  const dose = rxDoseUnits(bolus.amount);
+  const [maximum, divisor] = rxDoseRatio(limit.amount);
+  return dose !== null && maximum !== null && dose * divisor > maximum;
+}
+
 // Keep the original evidence visible, but apply the current dispensing requirements
 // to the PCA instruction itself, even when additional doses are disabled.
 function rxInstructionConfirmation(item) {
   if (item.status !== "confirmed" || !["processing", "narcotic_pca"].includes(item.kind)) return null;
   const status = item.value?.confirmation?.status || "unconfirmed";
-  const missing = item.kind === "narcotic_pca" && status === "confirmed"
-    ? ["applied_at", "device_kind", "basal_rate", "concentration"].filter(key => !item.value[key]) : [];
-  return {status: missing.length ? "unconfirmed" : status, missing};
+  const pca = item.kind === "narcotic_pca" && status === "confirmed" ? item.value : null;
+  const missing = pca ? ["applied_at", "device_kind", "basal_rate", "concentration"].filter(key => !pca[key]) : [];
+  const overLimit = !!pca && rxBolusExceedsLimit(pca);
+  const reconfirm = missing.length > 0 || rxRateNeedsWeight(pca?.basal_rate) || overLimit;
+  return {status: reconfirm ? "unconfirmed" : status, missing, overLimit, reconfirm};
 }
 
 // Without a prescription this is the short edit button. Review and history
@@ -338,9 +349,15 @@ function rxInstructionSummary(item, rx) {
     if (v.ratio_text) parts.push("原本の比率 " + v.ratio_text);
   }
   const confirmation = rxInstructionConfirmation(item);
-  if (confirmation?.missing.length) {
+  if (confirmation?.reconfirm) {
     parts.push("調剤には薬剤師の再確認が必要");
-    if (rx) details.unshift("確認記録はありますが、" + rxInstructionAxes(confirmation.missing) + "の記載がありません。");
+    if (confirmation.overLimit) {
+      if (rx) details.unshift("追加1回量が上限量を超えています。");
+      else parts.push("追加1回量が上限量を超えています");
+    }
+    if (rx && confirmation.missing.length) {
+      details.unshift("確認記録はありますが、" + rxInstructionAxes(confirmation.missing) + "の記載がありません。");
+    }
   } else if (confirmation) {
     const {status} = confirmation;
     const states = {unconfirmed: "薬剤師未確認（要確認）", unknown: "薬剤師の確認状態不明"};

@@ -872,6 +872,27 @@ async function checkPcaReconfirmation() {
     // A separate infusion cannot fill gaps in the original pharmacist's PCA record.
     const settings = {applied_at: "適用日時", device_kind: "器具の種類", basal_rate: "基礎流量", concentration: "濃度"};
     const infusion = item("continuous_infusion", {...flow.value, applied_at: pca.value.applied_at, concentration: pca.value.concentration});
+    const checkReconfirmation = (old, ...reasons) => {
+      load(old, infusion);
+      const rp = grid.rps()[0];
+      const chip = grid.instructionPanel.querySelector(".rx-ix-chip");
+      const review = grid.instructionReviewFields()[0][1];
+      const history = content(h.run("rxSummary")({...record, instructions: [old, infusion]}));
+      for (const text of [content(chip), review, history]) {
+        assert.match(text, /調剤には薬剤師の再確認が必要/);
+        assert.doesNotMatch(text, /薬剤師確認済み/);
+      }
+      assert.ok(chip.className.split(" ").includes("chip-warn"));
+      assert.equal(grid.instructionUnconfirmedForRp(rp), 1);
+      assert.equal(grid.instructionSummaryForRp(rp)[0].label, "麻薬PCA要確認");
+      assert.equal(grid.instructionSummaryForRp(rp)[0].needs, true);
+      for (const text of [review, history]) {
+        for (const reason of reasons) assert.ok(text.includes(reason), reason);
+        assert.match(text, /根拠の版 合成第2版　確認日 2026-12-19/);
+      }
+      assert.deepEqual(collect(), [old, infusion]);
+      return content(chip);
+    };
     for (const extra of [{}, {pca_status: "enabled", bolus: {amount: "0.2", unit: "mL", basis: "product"}, lockout_minutes: 15}]) {
       const complete = {...pca, value: {...pca.value, ...extra}};
       load(complete);
@@ -881,22 +902,29 @@ async function checkPcaReconfirmation() {
       for (const [key, label] of Object.entries(settings)) {
         const old = {...complete, value: {...complete.value}};
         delete old.value[key];
-        load(old, infusion);
-        const chip = grid.instructionPanel.querySelector(".rx-ix-chip");
-        const review = grid.instructionReviewFields()[0][1];
-        const history = content(h.run("rxSummary")({...record, instructions: [old, infusion]}));
-        for (const text of [content(chip), review, history]) {
-          assert.match(text, /調剤には薬剤師の再確認が必要/, key);
-          assert.doesNotMatch(text, /薬剤師確認済み/);
-        }
-        assert.ok(chip.className.split(" ").includes("chip-warn"));
-        assert.equal(grid.instructionUnconfirmedForRp(rp), 1);
-        assert.equal(grid.instructionSummaryForRp(rp)[0].label, "麻薬PCA要確認");
-        assert.equal(grid.instructionSummaryForRp(rp)[0].needs, true);
-        assert.ok(review.includes(label + "の記載がありません。"));
-        assert.match(history, /根拠の版 合成第2版　確認日 2026-12-19/);
-        assert.deepEqual(collect(), [old, infusion]);
+        checkReconfirmation(old, label + "の記載がありません。");
       }
+    }
+    const perKg = {...rate, per_kg: true};
+    const weightReason = "指示に体重の記載がないため、流量を比較できません。";
+    const limitReason = "追加1回量が上限量を超えています。";
+    const withLimit = amount => ({pca_status: "enabled", bolus: {amount: "0.5", unit: "mL", basis: "product"},
+      lockout_minutes: 15, hourly_limit: {window_hours: 1, max_amount: {amount, unit: "mL", basis: "product", meaning: "total"}}});
+    const saved = fields => ({...pca, value: {...pca.value, ...fields}});
+    assert.match(checkReconfirmation(saved({basal_rate: perKg}), weightReason), /体重未記載・流量比較不可/);
+    for (const limit of ["0.25", "1/3"]) {
+      assert.match(checkReconfirmation(saved(withLimit(limit)), limitReason), /追加1回量が上限量を超えています/);
+    }
+    const combined = saved({...withLimit("0.25"), basal_rate: perKg});
+    delete combined.value.device_kind;
+    checkReconfirmation(combined, "器具の種類の記載がありません。", weightReason, limitReason);
+    for (const limit of ["0.5", "1/2", "2/3"]) {
+      const valid = saved({...withLimit(limit), basal_rate: {...perKg, weight_kg: "50.5"}});
+      load(valid);
+      assert.equal(grid.instructionUnconfirmedForRp(grid.rps()[0]), 0);
+      assert.match(content(grid.instructionPanel.querySelector(".rx-ix-chip")), /薬剤師確認済み/);
+      assert.match(grid.instructionReviewFields()[0][1], /薬剤師確認済み/);
+      assert.deepEqual(collect(), [valid]);
     }
     const stale = expected => {
       const label = content(grid.instructionPanel.querySelector(".rx-ix-chip"));
