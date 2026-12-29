@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextlib import nullcontext
 
 import homecare_links
+import homecare_transcript_curation as curation
 import pharmacy_hearing_origins as origins
 import pharmacy_hearing_spans as spans
 from homecare_auth import require_level
@@ -73,9 +74,8 @@ def _sources(db, patient, visits, kinds, *, ctx=None, internal_check=False):
     import pharmacy_transcript_sources as transcript_sources
 
     actor_context = getattr(ctx, "actor_context", None)
-    curation = transcript_sources._resolve_curation_module() if kinds & {"record", "transcript"} else None
     can_read_conversation = (internal_check and actor_context is None) or (
-        curation is not None and curation._session_valid(db, actor_context, time.time())
+        bool(kinds & {"record", "transcript"}) and curation.session_valid(db, actor_context, time.time())
         and homecare_links.patient_in_scope(db, patient, getattr(ctx, "allowed", None))
     )
     ids = json.dumps(sorted(visits))
@@ -124,7 +124,7 @@ def _sources(db, patient, visits, kinds, *, ctx=None, internal_check=False):
                               row["created_at"])
     if "transcript" in kinds and can_read_conversation:
         # 訂正のある発言は最新の確認版だけを出典にする。古い版の聞き取りは、履歴で失効として示す。
-        corrected = curation is not None and db.execute(
+        corrected = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_corrections'").fetchone()
         for row in db.execute(
                 "SELECT a.audio_id,a.visit_id,a.created_at,t.version AS transcript_version,s.n AS segment_n,s.text "
@@ -140,7 +140,7 @@ def _sources(db, patient, visits, kinds, *, ctx=None, internal_check=False):
             if corrections:
                 version = corrections[-1]["version"]
                 try:
-                    body, _ = curation._build_confirmed_text(body, curation._replay_corrections(corrections)[0])
+                    body = curation.confirmed_segment_text(body, corrections)
                 except Conflict:
                     continue
             yield _source("transcript", row["audio_id"], row["transcript_version"],

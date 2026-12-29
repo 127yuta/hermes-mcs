@@ -14,6 +14,7 @@ import homecare_audio_consent as consent
 import homecare_links as links
 import homecare_records as records
 import homecare_settings
+from homecare_transcript_curation import confirmed_segment_text
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, fold_map, positive, strict_json
 import pharmacy_conversation as conversation
@@ -1620,8 +1621,7 @@ def _visit_transcript_texts(db, visit_id: int) -> list[str]:
     if not table_exists(db, "visit_audio") or not table_exists(db, "visit_transcript_segments"):
         return []
     texts: list[str] = []
-    curation = _resolve_curation_module()
-    has_corr = curation is not None and table_exists(db, "visit_transcript_corrections")
+    has_corr = table_exists(db, "visit_transcript_corrections")
     for row in db.execute(
         "SELECT a.audio_id,t.version AS transcript_version,s.n,s.text "
         "FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
@@ -1638,9 +1638,8 @@ def _visit_transcript_texts(db, visit_id: int) -> list[str]:
                 (row["audio_id"], row["transcript_version"], row["n"]),
             ).fetchall()
             if corr_rows:
-                active_corr, _, _, _ = curation._replay_corrections(corr_rows)
                 try:
-                    confirmed_body, _ = curation._build_confirmed_text(row["text"], active_corr)
+                    confirmed_body = confirmed_segment_text(row["text"], corr_rows)
                     if confirmed_body:
                         texts.append(confirmed_body)
                 except ValueError:

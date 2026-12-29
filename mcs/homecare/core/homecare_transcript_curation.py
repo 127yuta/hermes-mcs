@@ -189,7 +189,8 @@ def transcript_source_digest(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _session_valid(db, actor_context, now: float) -> bool:
+def session_valid(db, actor_context, now: float) -> bool:
+    """会話の閲覧に必要な職員の認証状態を確認する。患者の閲覧範囲は呼出元で照合する。"""
     if not isinstance(actor_context, dict):
         return False
     if audio.caller_blocker(db, actor_context) is not None:
@@ -217,7 +218,7 @@ def _require_signed_in(db, actor_context, *, actor: int | None = None, now: floa
     reason = audio.caller_blocker(db, actor_context)
     if reason is not None:
         raise ValueError(reason)
-    if not _session_valid(db, actor_context, now):
+    if not session_valid(db, actor_context, now):
         raise ValueError("auth_required")
     if actor is not None and actor_context.get("staff_id") != actor:
         raise ValueError("auth_required")
@@ -1289,6 +1290,12 @@ def _build_confirmed_text(raw_text: str, active_correct: list[dict]) -> tuple[st
     return "".join(parts), position_map
 
 
+def confirmed_segment_text(raw_text: str, corrections) -> str:
+    """同じ発言の訂正履歴から、取消と原文の照合を反映した本文を返す。"""
+    active, _, _, _ = _replay_corrections(corrections)
+    return _build_confirmed_text(raw_text, active)[0]
+
+
 def apply_corrections(db, audio_id: int, transcript_version: int, segments: list[dict]) -> tuple[list[dict], int]:
     """発言の一覧の本文を人の訂正後の確認文に替え、最後の訂正番号（無ければ0）とともに返す。"""
     if not table_exists(db, "visit_transcript_corrections"):
@@ -1302,7 +1309,7 @@ def apply_corrections(db, audio_id: int, transcript_version: int, segments: list
         by_segment.setdefault(row["segment_n"], []).append(row)
         latest = row["correction_id"]
     return [
-        {**seg, "text": _build_confirmed_text(seg["text"], _replay_corrections(by_segment[seg["n"]])[0])[0]}
+        {**seg, "text": confirmed_segment_text(seg["text"], by_segment[seg["n"]])}
         if seg["n"] in by_segment else seg
         for seg in segments
     ], latest
@@ -1676,7 +1683,7 @@ def resolve_transcript_reference(
             return _ref_fail(**common, reason="not_found")
 
     now = time.time()
-    if not internal_check and not _session_valid(db, actor_context, now):
+    if not internal_check and not session_valid(db, actor_context, now):
         return _ref_fail(**common, reason="auth_required")
 
     visit_row = db.execute(

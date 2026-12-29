@@ -2018,7 +2018,10 @@ def write_claim_resolution(db, body, op, ctx) -> dict:
 
 def read_leftover_link(db, params, ctx) -> dict:
     """GET api/hc/pharmacy/transcript-leftover 用のハンドラー。"""
-    rx_raw = params.get("prescription")
+    # HTTP accepts prescription_id. Keep the old spelling for direct callers only.
+    if "prescription_id" in params and "prescription" in params:
+        raise InvalidFields(["prescription_id"])
+    rx_raw = params.get("prescription_id", params.get("prescription"))
     rx_id = None if rx_raw in (None, "") else record_id(rx_raw)
     return link_leftover_claim_to_prescription(
         db,
@@ -2026,6 +2029,7 @@ def read_leftover_link(db, params, ctx) -> dict:
         visit_id=record_id(params.get("visit")),
         fact_id=record_id(params.get("fact")),
         prescription_id=rx_id,
+        # Do not put free-text storage locations in HTTP query strings.
         storage_location=params.get("storage_location", ""),
         actor_context=ctx.actor_context,
         allowed=ctx.allowed,

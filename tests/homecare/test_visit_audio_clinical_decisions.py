@@ -585,6 +585,28 @@ def test_va42_leftover_claim_prescription_separation_and_ambiguity(tmp_path):
         ).fetchone()["quantity"]
         assert qty_now == 3
 
+        # HTTPで許す引数名を使い、照合先を指定したときに全件検索へ戻らないことを確かめる。
+        def lookup(**filters):
+            return homecare_api.read(
+                db, "pharmacy/transcript-leftover",
+                {"patient": patient, "visit": visit["visit_id"], "fact": fid, **filters},
+                registry=kit.REGISTRY, actor_context=actor_ctx,
+            )
+
+        another = _create_rx(db, actor, patient, "2026-12-03", [_line("合成薬AA 5mg")])
+        selected = another["prescription_id"]
+        before = db.total_changes
+        assert {r["prescription_id"] for r in lookup()["prescriptions_at_visit"]} == {selected, rx_at_visit["prescription_id"]}
+        for params in ({"prescription_id": str(selected)}, {"prescription": selected}):
+            assert [r["prescription_id"] for r in lookup(**params)["prescriptions_at_visit"]] == [selected]
+        with pytest.raises(ValueError, match="bad_request"):
+            lookup(prescription_id="invalid")
+        with pytest.raises(ValueError, match="invalid_fields"):
+            lookup(prescription_id=selected, prescription=rx_at_visit["prescription_id"])
+        with pytest.raises(ValueError, match="invalid_fields"):
+            lookup(prescription_id=rx_future["prescription_id"])
+        assert db.total_changes == before
+
         # 訪問日より後の処方を明示指定すると拒否される。
         with pytest.raises(ValueError, match="invalid_fields"):
             tc.link_leftover_claim_to_prescription(
