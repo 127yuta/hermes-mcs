@@ -996,6 +996,41 @@ async function checkDirectoryPublication() {
       assert.doesNotMatch(content(list), /合成7/);
       assert.match(content(list), /合成8/);
     }
+    // Re-submitting replaces the loading row. Carry only the operator's selection,
+    // even when the filtered result has no matching patient.
+    for (const phase of ["probe", "retry"]) {
+      const {done} = await submit(phase === "retry", phase === "probe" ?
+        () => new Promise(resolve => {send = resolve;}) : undefined);
+      search.value = "合成4";
+      const first = send;
+      sandbox.workspaceFetch = async url => ({ok: true, status: 200, json: async () =>
+        url.slice(4).startsWith("generation") ? snapshot("new") : {snapshot: snapshot("new"), items: [room(4)]}});
+      await load({searchMode: "submit"});
+      first(phase === "probe" ? snapshot("new") : people(8));
+      await done;
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger", phase);
+      assert.equal(list.querySelector(".patient"), null, phase);
+      assert.match(content(list), /該当する患者はいません/);
+    }
+    for (const clear of [false, true]) {
+      search.value = "合成";
+      exercise(() => ({snapshot: snapshot("new"), items: [room(4)]}));
+      const returning = load({position: {patient: 4, filter: "ledger", indexed: true}});
+      if (clear) search.value = "";
+      await returning;
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger");
+      assert.equal(list.querySelector(".patient"), null);
+      assert.equal(list.querySelector(".directory-return"), null, "never restore an old chart target");
+    }
+    // A publication may also arrive while the chart itself is still open.
+    hc.patient = 4;
+    run("pendingSnapshot")(snapshot("next"));
+    const back = run("patientListTransition")("patients", {directory: true}).position;
+    assert.equal(back.filter, "ledger");
+    assert.equal(back.patient, undefined);
+    hc.actor++;
+    assert.equal(run("patientListTransition")("patients", {directory: true}).position, undefined);
+    hc.patient = null;
     station.value = "確定済み";
     const editing = await submit(false, () => new Promise(resolve => {send = resolve;}));
     station.value = "編集中";

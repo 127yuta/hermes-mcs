@@ -490,6 +490,7 @@ function patientListTransition(screen, options) {
     return {keep: !$("patients").getAttribute("aria-busy") && directory.matches($("patient-search").value.trim())};
   }
   if (options.patient != null || options.project != null || options.section || options.newPatient || options.item) return {};
+  if (directory.source !== state.generation || pendingSnapshotGeneration) return {position};
   return {position: {...position, patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project}};
 }
 function returnToDirectoryRow(target) {
@@ -518,8 +519,8 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
   const source = state.generation, loadedFor = directoryReader(source);
   // The operator may have been chosen after the directory loaded. Bind the trip to the actual click.
-  let chosenBy = loadedFor;
-  const choose = () => {chosenBy = directoryReader(source);};
+  let chosenBy = careScopeGuard();
+  const choose = () => {chosenBy = careScopeGuard();};
   const index = query ? null : patientDirectoryIndex(loaded, unified);
   let rows = loaded, text = query, confirmed = Boolean(query), partialId = partialPatientId(query);
   function groupRows() {
@@ -537,7 +538,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
   const directory = {request: hc.request, preview, confirm, current, unified, indexed: !!index, filter: () => pick.value || "all",
-    sameReader: loadedFor, canReturn: () => chosenBy(),
+    source, sameReader: loadedFor, canReturn: () => chosenBy(),
     matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
   const reset = clearPatientSearch(() => preview(""));
@@ -693,7 +694,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
 hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilters = null} = {}) {
   shell.loadDirectory = null;
   const unified = hc.enabled && hc.mode === "patients";
-  const returning = position && directoryReader();
+  const returning = position && directoryReader(), reader = careScopeGuard();
   const search = $("patient-search"), initial = search.value.trim(), initialPartial = partialPatientId(initial);
   // Returning to an indexed directory refreshes that same scoped list once.
   // Apply the current text locally instead of needing a second GET on the next edit.
@@ -702,6 +703,10 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
   const queryChanged = () => search.value.trim() !== q || partialPatientId(q) !== partialId;
   const active = searchMode && $("patients").querySelector(".directory-feedback")?.directory;
   const directory = active?.unified === unified && active.current() ? active : null;
+  // The linkage choice belongs to the reader, the index and focus target to one publication.
+  const previous = searchMode && $("patients").firstChild?.directorySelection;
+  const carried = previous?.unified === unified && previous.reader() ? previous.filter : undefined;
+  const selection = () => reader() ? directory?.filter() || position?.filter || carried : undefined;
   // Keep matching rows on screen during an explicit submit. Other reads discard them immediately.
   let confirming = searchMode === "submit" && q && directory?.matches(q);
   const request = ++hc.request;
@@ -712,6 +717,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
   clearSearchError(search);
   function showLoading() {
     loading = el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"});
+    loading.directorySelection = {unified, reader, filter: selection()};
     $("patients").replaceChildren(loading);
     $("patient-count").textContent = "";
     $("directory-filter").replaceChildren();
@@ -746,7 +752,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
       onOutlookUnavailable: labels => {undated = labels;}});
     // Only the full directory may advance to another publication. A sidebar shares
     // its snapshot with the open chart, and an HTTP refusal is not a late success.
-    const requestedGeneration = state.generation, reader = careScopeGuard();
+    const requestedGeneration = state.generation;
     // setScreen mounts the directory just after starting this read.
     const currentDirectory = () => current() && view === hc.view && reader() && hc.mode === "patients" &&
       hc.patientView === "unified" && document.body.dataset.directory;
@@ -783,14 +789,14 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
     if (q && queryChanged()) {
       if (confirming) return false;
       return loadHcPatients({searchMode: "input", appliedFilters: filters,
-        position: {indexed: true, filter: directory?.filter() || position?.filter}});
+        position: {indexed: true, filter: selection()}});
     }
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows, undated.length > 0)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
       const resume = returning?.() ? position : null;
       const unchanged = typed === initial && partialPatientId(typed) === initialPartial;
-      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || resume?.filter,
+      renderHcPatients(rows, unified, q, {typed, selected: selection(),
         position: unchanged ? resume : null, outlookUnreadable: undated.length > 0});
     }
     $("patients").querySelector(".directory-import")?.remove();
@@ -815,7 +821,9 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
     else hc.patients = [];
     $("directory-filter").replaceChildren();
     $("patient-count").textContent = ""; $("directory-count").textContent = "";
-    $("patients").replaceChildren(readProblem("患者一覧を読み込めませんでした。", error, loadHcPatients), ...directoryActions(true));
+    const problem = readProblem("患者一覧を読み込めませんでした。", error, () => loadHcPatients({searchMode: "submit"}));
+    problem.directorySelection = {unified, reader, filter: selection()};
+    $("patients").replaceChildren(problem, ...directoryActions(true));
     return false;
   } finally {
     if (request === hc.request) {
