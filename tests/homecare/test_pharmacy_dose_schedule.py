@@ -55,31 +55,31 @@ class PharmacyDoseScheduleTests(TestCase):
         try:
             for tz in ("UTC", "Asia/Tokyo", "America/New_York", "Pacific/Kiritimati"):
                 os.environ["TZ"] = tz
-                if hasattr(time, "tzset"):
-                    time.tzset()
+                time.tzset() if hasattr(time, "tzset") else None
                 outs.append(dose_schedule.expand_drug_schedule(_item(starts_on="2026-03-07", ends_on="2026-03-10")))
             self.assertTrue(all(o == outs[0] for o in outs[1:]))
         finally:
             os.environ.pop("TZ", None) if saved_tz is None else os.environ.__setitem__("TZ", saved_tz)
-            if hasattr(time, "tzset"):
-                time.tzset()
+            time.tzset() if hasattr(time, "tzset") else None
 
     def test_usage_master_and_unresolved_and_excluded(self):
         master = dose_schedule.expand_drug_schedule(_item(timings=None, usage=_BID_NAME, direction=_dir()))
         self.assertEqual((master["status"], master["planned_doses"], master["basis"]["timing_source"]), ("resolved", 56, "usage_master"))
+        self.assertEqual(dose_schedule.expand_drug_schedule(_item(free_text="1日に2回"))["planned_doses"], 56)
         for label, spec, reason in (
             ("formal_vs_free", _item(usage="１日１回朝食後", direction=_dir()), "usage_direction_conflict"),
             ("free_slots", _item(usage="毎食後"), "usage_free_text_conflict"), ("free_bedtime", _item(timings=["morning"], free_text="寝る前"), "usage_free_text_conflict"),
-            ("free_non_daily", _item(free_text="3日ごと服用"), "free_text_non_daily"), ("old_edition", _item(direction=_dir(edition="20240101")), "unknown_direction_code"),
-            ("master_per_day", _item(direction=_dir(code="101514440P000000")), "per_day_direction_conflict"),
+            ("free_count_ni", _item(free_text="1日に3回"), "usage_free_text_conflict"), ("free_non_daily", _item(free_text="3日ごと服用"), "free_text_non_daily"),
+            ("old_edition", _item(direction=_dir(edition="20240101")), "unknown_direction_code"), ("master_per_day", _item(direction=_dir(code="101514440P000000")), "per_day_direction_conflict"),
+            ("no_form_key", _item(timings=None, usage="１日２回　１２時間毎　服用", direction={"code": "1022000000000000", "edition": "20251101"}), "timings_unresolved"),
             ("start_missing", _item(starts_on=None, start_basis=None), "start_missing"), ("start_unknown", _item(start_basis="unknown"), "start_unknown"),
             ("issue_day_only", _item(starts_on=None, start_basis=None, issued_on="2026-01-10"), "issue_day_not_start"),
             ("inst_unknown", _item(instructions=[_inst(value={"pattern": "daily", "start_basis": "unknown"})]), "start_unknown"),
-            ("inst_days", _item(calendar_days=28, instructions=[_inst(value={"pattern": "daily", "calendar_days": 14})]), "days_conflict"),
+            ("inst_days", _item(ends_on=None, calendar_days=28, instructions=[_inst(value={"pattern": "daily", "calendar_days": 14})]), "days_conflict"),
             ("inst_bool_pd", _item(timings=["morning"], instructions=[_inst(value={"pattern": "daily", "per_day": True})]), "invalid_per_day"),
             ("dose_days_only", _item(ends_on=None, days=14, days_kind="dose_days"), "dose_days_without_end"),
             ("bad_days_kind", _item(ends_on=None, days=14, days_kind="bad"), "invalid_days_kind"),
-            ("sup_alt", _item(usage=_BID_NAME, direction=_dir(supplements=[{"kind": "3", "text": "隔日"}])), "supplement_spacing_unresolved"),
+            ("sup_alt", _item(ends_on=None, days=14, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "3", "text": "隔日"}])), "supplement_spacing_unresolved"),
             ("sup_titration", _item(usage=_BID_NAME, direction=_dir(supplements=[{"kind": "1", "text": "漸減"}])), "supplement_titration_unresolved"),
             ("malformed_sup", _item(direction={"form": "1", "supplements": [{"kind": "3"}]}), "unreadable_direction"),
             ("unhashable_t", _item(timings=[["morning"]]), "invalid_timings"), ("first_unknown", _item(first_timing="unknown"), "first_timing_unresolved"),
@@ -93,16 +93,17 @@ class PharmacyDoseScheduleTests(TestCase):
             self.assertEqual((res["status"], res["planned_doses"], res["dosing_days"]), ("unresolved", None, None), label)
             self.assertIn(reason, res["unresolved_reasons"], label)
             self.assertFalse(_FORBIDDEN & res.keys(), label)
-        self.assertIsNone(dose_schedule.expand_drug_schedule(_item(ends_on=None, days=14, days_kind="bad"))["ends_on"])
+        for spec in (_item(ends_on=None, days=14, days_kind="bad"), _item(ends_on=None, days=14, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "3", "text": "隔日"}])),
+                     _item(ends_on=None, calendar_days=28, instructions=[_inst(value={"pattern": "daily", "calendar_days": 14})]),
+                     _item(ends_on="2026-01-20", ended_on="2026-01-25", consecutive_days=28)):
+            self.assertIsNone(dose_schedule.expand_drug_schedule(spec)["ends_on"])
         self.assertIsNone(dose_schedule.expand_drug_schedule(_item(starts_on="2026-02-01", ends_on="2026-01-10"))["first_dose"])
-
         lim = dose_schedule.expand_drug_schedule(_item(starts_on="2026-01-01", ends_on="2027-06-01"), max_days=30)
         self.assertEqual((lim["status"], lim["truncated"], lim["planned_doses"], lim["dosing_days"], lim["last_dose"], len(lim["schedule"])), ("unresolved", True, None, None, None, 30))
         ovf = dose_schedule.expand_drug_schedule(_item(starts_on="9999-12-20", ends_on=None, consecutive_days=20, first_timing="unknown"))
         self.assertTrue(ovf["truncated"] and "period_limit_exceeded" in ovf["unresolved_reasons"])
         with self.assertRaises(ValueError):
             dose_schedule.expand_prescription_schedules(["not_a_dict"])
-
         for label, spec in (
             ("prn", _item(line_kind="prn")), ("topical", _item(line_kind="topical")), ("injection", _item(line_kind="injection", route="subcutaneous")),
             ("infusion", _item(instructions=[_inst("continuous_infusion")])), ("topical_mix", _item(instructions=[_inst("topical_mix")])),
@@ -114,3 +115,4 @@ class PharmacyDoseScheduleTests(TestCase):
             self.assertEqual((res["status"], res["schedule"], res["planned_doses"], res["dosing_days"]), ("excluded", [], None, None), label)
             self.assertIsNotNone(res["exclusion_reason"], label)
         self.assertEqual(dose_schedule.expand_prescription_schedules([_item(position=None)], instructions=[_inst("continuous_infusion")])[0]["status"], "excluded")
+        self.assertEqual(dose_schedule.expand_drug_schedule(_item(), instructions=[_inst("continuous_infusion", scope="group", number=1)], groups=[{"group_no": 1, "kind": "one_pack", "positions": [1]}])["status"], "excluded")

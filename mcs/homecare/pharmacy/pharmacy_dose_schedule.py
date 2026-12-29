@@ -24,16 +24,19 @@ _EXCLUDED_KINDS = frozenset({"prn", "topical", "injection", "other"})
 _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
-_DAILY_COUNT_RE = re.compile(r"(?:1日|毎日)([0-9]{1,2})回")
+_DAILY_COUNT_RE = re.compile(r"(?:1日に?|毎日)([0-9]{1,2})回")
 _NON_DAILY_RE = re.compile(
-    r"隔日|隔週|[0-9]+日(?:おき|置き|ごと|毎|に[0-9]+回)|週に?[0-9]+回|[月火水木金土日]曜|"
-    r"漸減|漸増|休薬|交互|指定日|頓服|頓用|必要時|適宜|[0-9]+[～〜~-][0-9]+回")
+    r"隔日|隔週|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9]+日(?:おき|置き)|週に?[0-9]+回|"
+    r"[月火水木金土日]曜|漸減|漸増|休薬|交互|指定日|頓服|頓用|必要時|適宜|[0-9]+[～〜~-][0-9]+回")
 _SLOT_WORDS = (("起床時", ("waking",)), ("毎食", ("morning", "noon", "evening")), ("朝", ("morning",)),
                ("昼", ("noon",)), ("夕", ("evening",)), ("眠前", ("bedtime",)), ("就寝", ("bedtime",)), ("寝る前", ("bedtime",)))
 _FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings_", "per_day_", "first_timing",
                    "same_day_", "schedule_", "unreadable_", "spacing_", "start_", "invalid_start", "issue_day_",
                    "invalid_timings", "invalid_per_day", "invalid_interval_days", "direction_form_",
                    "unknown_direction_", "mixed_timing_", "end_before_start")
+_END_BLOCKERS = frozenset({"days_conflict", "invalid_days", "invalid_days_kind", "end_conflict", "invalid_ends_on"})
+_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_non_daily_",
+                  "free_text_non_daily", "non_daily_schedule:", "schedule_unconfirmed", "schedule_uncertain")
 
 
 def _add(reasons: list[str], code: str) -> None:
@@ -57,11 +60,10 @@ def _decode_direction(raw, reasons: list[str]) -> dict | None:
     if raw is None:
         return None
     form, sups = (raw.get("form"), raw.get("supplements")) if isinstance(raw, dict) else (None, None)
-    bad_sups = sups is not None and (not isinstance(sups, list) or any(
-        not isinstance(s, dict) or not isinstance(s.get("kind"), str) or not isinstance(s.get("text"), str) for s in sups))
-    return _add(reasons, "unreadable_direction") if (
-        not isinstance(raw, dict) or (form is not None and (not isinstance(form, str) or form not in pharmacy_directions.FORMS))
-        or bad_sups) else raw
+    bad = (not isinstance(raw, dict) or (form is not None and (not isinstance(form, str) or form not in pharmacy_directions.FORMS))
+           or (sups is not None and (not isinstance(sups, list) or any(
+               not isinstance(s, dict) or not isinstance(s.get("kind"), str) or not isinstance(s.get("text"), str) for s in sups))))
+    return _add(reasons, "unreadable_direction") if bad else raw
 
 
 def _decode_timings(raw, reasons: list[str]):
@@ -80,7 +82,7 @@ def _decode_timings(raw, reasons: list[str]):
 def _matching_instructions(item: dict, instructions, *, lines=None, groups=None, position=None) -> list[dict]:
     def group_hit(target: dict) -> bool:
         try:
-            return None not in (pos, lines, groups) and isinstance(groups, list) and pos in target_positions([target], lines, groups)
+            return None not in (pos, groups) and isinstance(groups, list) and pos in target_positions([target], lines or (), groups)
         except (KeyError, TypeError, IndexError):
             return False
 
@@ -158,7 +160,8 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
     elif master_slots:
         slots, source = master_slots, "usage_master"
     elif not ({"invalid_timings", "unreadable_direction"} & set(reasons)):
-        derived = expected.line_timings({"direction": direction, "timings": [], "usage": usage_text,
+        probe_dir = {**direction, "form": direction.get("form")} if isinstance(direction, dict) else None
+        derived = expected.line_timings({"direction": probe_dir, "timings": [], "usage": usage_text,
                                          "usage_read": item.get("usage_read", "manual"), "per_day": per_day})
         slots, source = ([s for s in SLOTS if s in derived], "expected_line_timings") if derived else ([], "none")
         if not slots:
@@ -233,8 +236,7 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
 
     bases = [b for b in (item.get("start_basis"), overrides.get("start_basis")) if b is not None]
     for b in bases:
-        if err := ("invalid_start_basis" if not isinstance(b, str)
-                   else "issue_day_not_start" if b in ("issued_on", "issue_day_substituted", "issue_date")
+        if err := ("invalid_start_basis" if not isinstance(b, str) else "issue_day_not_start" if b in ("issued_on", "issue_day_substituted", "issue_date")
                    else "start_unknown" if b == "unknown" else "invalid_start_basis" if b not in START_BASES else None):
             _add(reasons, err)
     if len({b for b in bases if isinstance(b, str)}) > 1:
@@ -248,7 +250,6 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
     days_kind = item.get("days_kind")
     if days_kind is not None and (not isinstance(days_kind, str) or days_kind not in DAYS_KINDS):
         days_kind = _add(reasons, "invalid_days_kind")
-
     counts = {"calendar_days": merge_pos(item.get("calendar_days"), overrides.get("calendar_days")),
               "consecutive_days": pos(item.get("consecutive_days")), "dose_days": merge_pos(item.get("dose_days"), overrides.get("dose_days"))}
     if (gdays := pos(item.get("days"))) is not None and "invalid_days_kind" not in reasons:
@@ -259,7 +260,6 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
     cal, con, dose = counts["calendar_days"], counts["consecutive_days"], counts["dose_days"]
     if None not in (cal, con) and cal != con:
         _add(reasons, "days_conflict")
-
     ends_on, derivation, span, start_dt = explicit_end, ("explicit_end" if explicit_end else "none"), None, (
         datetime.date.fromisoformat(starts_on) if starts_on else None)
     if explicit_end and start_dt is not None:
@@ -272,12 +272,15 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
     elif not explicit_end and (span := cal if cal is not None else con) is not None:
         if dose not in (None, span):
             _add(reasons, "days_conflict")
-        derivation = "calendar_days" if cal is not None else "consecutive_days"
-        if start_dt is not None:
-            try:
-                ends_on = (start_dt + datetime.timedelta(days=span - 1)).isoformat()
-            except OverflowError:
-                _add(reasons, "period_limit_exceeded")
+        if (_END_BLOCKERS & set(reasons)) or (cal is None and any(r.startswith(_NON_DAILY_END) for r in reasons)):
+            span = None
+        else:
+            derivation = "calendar_days" if cal is not None else "consecutive_days"
+            if start_dt is not None:
+                try:
+                    ends_on = (start_dt + datetime.timedelta(days=span - 1)).isoformat()
+                except OverflowError:
+                    _add(reasons, "period_limit_exceeded")
     elif not explicit_end:
         if dose is not None:
             _add(reasons, "dose_days_without_end")
@@ -323,10 +326,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     slots, timing_source = _resolve_timings(item, direction, entry, reasons)
     overrides = _inspect_schedules(item, matched, slots, reasons)
     if (opd := overrides.get("per_day")) is not None:
-        if type(opd) is not int or opd < 1:
-            _add(reasons, "invalid_per_day")
-        elif slots and opd != len(slots):
-            _add(reasons, "per_day_timings_conflict")
+        _add(reasons, "invalid_per_day") if type(opd) is not int or opd < 1 else (_add(reasons, "per_day_timings_conflict") if slots and opd != len(slots) else None)
     starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, overrides, reasons, max_days)
     basis.update(start_basis=start_basis, days_kind=days_kind, end_derivation=end_derivation, timing_source=timing_source)
     first_t, last_t = _boundary(item.get("first_timing"), slots, reasons, "first"), _boundary(item.get("last_timing"), slots, reasons, "last")
@@ -339,13 +339,12 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         count = min(max_days if only_limit else span, (datetime.date.max - start_dt).days + 1)
         fi, li = (SLOTS.index(first_t) if first_t else -1), (SLOTS.index(last_t) if last_t else len(SLOTS))
         schedule = [{"date": (start_dt + datetime.timedelta(days=i)).isoformat(),
-                     "timings": [s for s in slots if (i > 0 or SLOTS.index(s) >= fi)
-                                 and (only_limit or i < count - 1 or SLOTS.index(s) <= li)]} for i in range(count)]
+                     "timings": [s for s in slots if (i > 0 or SLOTS.index(s) >= fi) and (only_limit or i < count - 1 or SLOTS.index(s) <= li)]}
+                    for i in range(count)]
         return _result(key, item, "unresolved" if only_limit else "resolved", basis, timings=slots, starts_on=starts_on, ends_on=ends_on,
                        first_dose={"date": schedule[0]["date"], "timing": schedule[0]["timings"][0]},
                        last_dose=None if only_limit else {"date": schedule[-1]["date"], "timing": schedule[-1]["timings"][-1]},
-                       dosing_days=None if only_limit else len(schedule),
-                       planned_doses=None if only_limit else sum(len(d["timings"]) for d in schedule),
+                       dosing_days=None if only_limit else len(schedule), planned_doses=None if only_limit else sum(len(d["timings"]) for d in schedule),
                        schedule=schedule, truncated=only_limit, unresolved_reasons=reasons if only_limit else [])
     fi = SLOTS.index(first_t) if first_t else -1
     day0 = [s for s in slots if SLOTS.index(s) >= fi] if starts_on and slots and not any(r.startswith(_FIRST_BLOCKERS) for r in reasons) else []
