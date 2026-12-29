@@ -441,7 +441,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const targetPerDay = perDay.value.trim(), readInfo = host.readUsageInfo;
     const targetRead = readInfo ? readInfo.contextOf(rp) : null;
     if (targetRead?.isRead && (!targetRead.eligible || targetRead.decidedByMapping || targetRead.form !== ofForm)) return [];
-    const nameCodes = new Map(), byCode = new Map();
+    const nameCodes = new Map(), byCode = new Map(), qrCodes = new Set();
     for (const other of grid.rps()) {
       const otherSel = other.directions?.selected?.();
       if (!otherSel?.name?.trim() || !otherSel.code) continue;
@@ -455,13 +455,18 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       const sameQr = Boolean(targetRead?.isRead && srcRead?.isRead && srcRead.eligible &&
         srcRead.readId === targetRead.readId && srcRead.read === targetRead.read &&
         srcRead.form === targetRead.form && srcRead.perDay === targetRead.perDay);
+      const otherSel = other.directions?.selected?.();
       if (other.inputs?.form?.value !== ofForm) {
-        if (sameQr && (other.directions?.selected?.() || other.inputs?.usage?.value?.trim())) return [];
+        if (sameQr && (otherSel || other.inputs?.usage?.value?.trim())) return [];
         continue;
       }
       const candidate = other.directions?.reusableCandidate?.();
       if (!candidate) {
-        if (sameQr && (other.directions?.selected?.() || other.inputs?.usage?.value?.trim())) return [];
+        if (sameQr && (otherSel || other.inputs?.usage?.value?.trim())) {
+          if (otherSel && other.inputs?.usage?.value === otherSel.name &&
+              isReusableEntry(otherSel, ofForm) && !hasSpecialDependency(grid, other)) qrCodes.add(otherSel.code);
+          else return [];
+        }
         continue;
       }
       if (!isReusableEntry(candidate, ofForm) || (nameCodes.get(rxUsageKey(candidate.name))?.size || 0) > 1 ||
@@ -473,6 +478,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       if (readInfo) {
         if (targetRead.isRead) {
           if (!sameQr || (targetRead.perDay != null && candidate.per_day !== targetRead.perDay)) continue;
+          qrCodes.add(candidate.code);
         } else if (srcRead.isRead) continue;
       }
       const existing = byCode.get(candidate.code);
@@ -480,7 +486,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       else byCode.set(candidate.code, {entry: candidate, rps: other.number ? [other.number] : []});
     }
     const list = [...byCode.values()];
-    if (targetRead?.isRead && list.length !== 1) return [];
+    if (targetRead?.isRead && (list.length !== 1 || qrCodes.size !== 1 || !qrCodes.has(list[0].entry.code))) return [];
     return list.length > 5 ? list.slice(-5) : list;
   };
   const clear = () => {
