@@ -151,6 +151,22 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 報告書検索の時間制限と引用範囲の扱いを修正
+
+- 検索対象の報告書をまとめて読み、照合と表示は1通ずつ行います。引用の履歴が壊れている場合、その文書の対象欄を除外し、別の文書の検索は続けます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py、tests/homecare/test_pharmacy_visit_report.py
+
+#### 時計のずれや保存失敗でSlackの外部共有の保留が外れる問題を修正
+
+- 通常の保存に失敗したら、送り先ごとに空の保留ファイルを直接作成します。これも保存できない場合、検知した処理は保留をメモリに残します。別の処理は保存先の書き込み権限や空き容量がない間、今回の送信で非共有を確認できなければ送信を保留します。
+- 何も保存できないまま検知した処理が終了すると、その結果は引き継げません。別の処理から分からない一時的な保存障害でも同じ制限があります。Slackへの照会だけが失敗し、既知の保留がない場合の送信条件は変わりません。
+- 根拠: adapters/slack/channel_kind_store.py、adapters/slack/delivery.py、adapters/slack/standalone.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### 患者一覧の集計で有効期限の異常を見逃す問題を修正
+
+- 患者一覧の読み取りと再集計の対象選びに、集計元と同じ有効期限の上限を適用します。
+- 根拠: mcs/patients/patient_list_stats.py、tests/patients/test_patient_list_stats.py
+
 #### 受領番号で記録したマージの追補
 
 - 以前の受領番号を保持し、記録されたマージ先が実際のコミットかを確認します。承認、タグの有無、マージ履歴の照合は引き続き必要です。
