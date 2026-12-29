@@ -18,8 +18,9 @@ reviews:
     enabled: true
     drafts: false
     auto_incremental_review: true
-    base_branches:                         # 既定ブランチに加えて、実装グループ宛ての作業 PR もレビューする
+    base_branches:                         # 既定ブランチに加えて、実装グループ宛てと版ブランチ宛ての作業 PR もレビューする
       - "^group/.*$"
+      - "^release/.*$"
 
   path_filters:
     - "!adapters/sdc/contracts/**"   # CSDC契約のbyte一致固定コピー(手修正不可)
