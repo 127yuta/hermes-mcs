@@ -12,6 +12,7 @@ from mcs_util import payload_hash, positive
 from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
+import pharmacy_directions as directions
 from pharmacy_expected import line_timings, resolve_line_timings
 from pharmacy_instructions import course_line_keys
 from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
@@ -51,6 +52,16 @@ def _active(db, patient, wanted):
     return load_courses(db, patient, ids | wanted)
 
 
+def _previous_timings(line):
+    """旧指示は用量も読める明細で照合する。時点欄の欠落は指定なしとは区別する。"""
+    if "timings" not in line or not copying.comparable(line):
+        return None
+    slots = resolve_line_timings(line)
+    if slots is not None and line.get("direction") and not directions.timing_count_matches(line, slots):
+        return None
+    return slots
+
+
 def _events(db, patient, courses, fields=_LINE_FIELDS):
     """時点別の判断と、その旧行を取り出した処方版を同じ読取りから返す。"""
     rows = [(rx, n, item) for rx in courses.values()
@@ -77,7 +88,11 @@ def _events(db, patient, courses, fields=_LINE_FIELDS):
             if not before:
                 issues.append("missing_row")
         after = _line(rx, item.get("position"), fields)
-        resolved = {side: resolve_line_timings(ref["line"]) for side, ref in (("before", before), ("after", after)) if ref}
+        resolved = {}
+        if before:
+            resolved["before"] = _previous_timings(before["line"])
+        if after:
+            resolved["after"] = resolve_line_timings(after["line"])
         if before and (resolved["before"] is None or not timings_match(item, resolved.values())):
             issues.append("unreadable_direction")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:

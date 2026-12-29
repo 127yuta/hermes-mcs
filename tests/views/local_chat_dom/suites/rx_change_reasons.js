@@ -1480,6 +1480,7 @@ async function medicationTemporaryPreview() {
     started_on: "2027-01-01", ended_on: "2027-01-13"});
   const supplement = {...daily.direction, supplements: [{kind: "3", text: "隔日"}]};
   const unlisted = name => rxElectronicLine("合成薬Ａ", {entry: {code: "0X0XXXXXXXXX0000", name}, per_day: 1});
+  const once = {...unlisted("合成用法"), ...period};
   const clock = text => rxElectronicLine("合成薬Ａ", {
     entry: {code: "1031Z00000000000", name: "１日１回決まった時刻に　服用", per_day: 1}, supplements: [{kind: "5", text}]});
   for (const [name, earlier, next, pattern] of [
@@ -1494,6 +1495,8 @@ async function medicationTemporaryPreview() {
       eveningDrops, /旧指示.*朝食後.*今回.*夕食後/s],
     ["inconsistent count", {...morningDrops, per_day: 2}, eveningDrops, /旧指示.*朝食後.*今回.*夕食後/s],
     ["unlisted directions", unlisted("合成指示 朝食前"), unlisted("合成指示 朝食後"), /旧指示.*朝食前.*今回.*朝食後/s],
+    ["daily count only", once, {...once, per_day: 2}, /旧指示.*1日1回.*今回.*1日2回/s],
+    ["same count without times", once, {...once}, null],
     ["never infer disjoint times from text", unlisted("合成指示 朝食後"), unlisted("合成指示 夕食後"), /旧指示.*朝食後.*今回.*夕食後/s],
     ["different clocks", clock("朝7時"), clock("朝9時"), /旧指示.*朝7時.*今回.*朝9時/s],
     ["same clock", clock("朝7時"), clock("朝7時"), null],

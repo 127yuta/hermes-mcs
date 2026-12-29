@@ -240,7 +240,7 @@ function rxMedicationDoseKey({line, rx, displayPosition, position, slots}, tempo
   const supplements = kind => (line.direction?.supplements || []).filter(item => item.kind === kind).map(item => item.text);
   // Unlisted directions share one code. A clock instruction can also share a code
   // but specify different hours in 181. Compare the text without inferring slots.
-  const course = temporary ? [line.direction?.code ?? null, line.usage || "", supplements("5"),
+  const course = temporary ? [line.direction?.code ?? null, line.usage || "", supplements("5"), line.per_day ?? null,
     line.started_on ?? null, line.ended_on ?? null, line.days ?? null, line.times ?? null] : null;
   // Compare the same resolved times used to check overlap, including a verified master entry.
   return [RX_EP_BASIS(line.direction?.form), dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null,
