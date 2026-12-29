@@ -334,6 +334,101 @@ async function checkInstructionTimes() {
   } finally {form?.remove(); h.restore();}
 }
 
+function checkMemberStepTimes() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [drug(1, "A", {single: "1", one_pack: true}),
+      {...freeTextDrug(h), rp_no: 2, drug_name: "合成錠B", one_pack: true}];
+    const prep_groups = [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: []}];
+    const staged = steps => instruction("schedule", {pattern: "titration", direction: "decrease", steps}, first, last, [], [ref(2)]);
+    const early = {starts_on: first, ends_on: seventh, quantity: quantity("2")};
+    const late = {starts_on: change, ends_on: last, quantity: quantity("1/2")};
+    const warning = "2行目の範囲未確定";
+    for (const [before, after] of [[early, {...late, timings: evening}], [{...early, timings: evening}, late]]) {
+      const rx = {lines, prep_groups, instructions: [staged([before, after])]};
+      const panel = open(open(h.run("rxDoseTable")(() => rx)).querySelector(".rx-change"));
+      select(panel, change);
+      for (const filter of ["変更のみ", "全件"]) {
+        button(panel, filter).click();
+        const [a, b] = visible(panel);
+        assert.match(content(a), /朝.*前後不明.*1行目.*合成錠A/s);
+        assert.match(content(b), /夕.*前後不明.*2行目.*合成錠B/s);
+        const [aSides, bSides] = [a, b].map(row => row.querySelectorAll(".rx-change-side"));
+        for (const [i, step] of [before, after].entries()) {
+          const am = content(aSides[i]), pm = content(bSides[i]);
+          assert.equal(am.includes(warning), !step.timings);
+          assert.match(am, /用量.*1錠.*対象の薬.*1行目 合成錠A/s);
+          assert.doesNotMatch(am, /合成錠B|服用時点不明/);
+          if (step.timings) assert.match(pm, /用量.*対象の薬.*2行目 合成錠B/s);
+          else {
+            assert.match(pm, /服用時点を特定できません/);
+            assert.doesNotMatch(pm, /用量|対象の薬/);
+          }
+        }
+      }
+    }
+    const known = staged([{...early, timings: morning}, {...late, timings: evening}]);
+    const [a] = compare(h, {lines, prep_groups, instructions: [known]}).compare(change);
+    assert.deepEqual([...a.axes], ["対象の薬"]);
+    assert.match(a.before.fields["対象の薬"][0], /合成錠B/);
+    assert.doesNotMatch(a.after.fields["対象の薬"][0], /合成錠B/);
+    const alternating = instruction("schedule", {pattern: "alternating", steps: [
+      {quantity: quantity("2")}, {timings: evening, quantity: quantity("1/2")},
+    ]}, first, last, [], [ref(2)]);
+    const [am] = compare(h, {lines, prep_groups, instructions: [alternating, processRule("crush", change)]}).compare(change);
+    assert.deepEqual([...am.before.warnings], [warning]);
+    assert.deepEqual([...am.after.warnings], []);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkUntimedConflict() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [{...freeTextDrug(h), interval_days: 2}];
+    const rule = daily("1", first, last, []), separate = pack("separate", change, last, []);
+    const calls = [];
+    for (const [number, instructions] of [[1, [rule, separate]], [2, [separate, {...rule, starts_on: change}]]]) {
+      const table = open(h.run("rxDoseTable")(() => ({lines, instructions}), ref => calls.push(ref)));
+      const panel = open(table.querySelector(".rx-change"));
+      const reason = content(table.querySelector(".rx-schedule-view").querySelector(".hc-caution"));
+      assert.ok(reason.includes("追加指示" + number));
+      assert.match(reason, /処方行の間隔と追加指示を照合してください/);
+      select(panel, change);
+      const [row] = visible(panel);
+      assert.match(content(row), /時点不明.*前後不明/);
+      const [before, after] = row.querySelectorAll(".rx-change-side");
+      for (const side of number === 1 ? [before, after] : [after]) {
+        assert.match(content(side), /服用時点不明/);
+        assert.ok(content(side).includes(reason));
+        assert.doesNotMatch(content(side), /用量|別包|休薬/);
+        side.querySelector("button").click();
+        assert.equal(calls.at(-1).number, number);
+        assert.equal(calls.at(-1).timing, null);
+      }
+      if (number === 2) assert.doesNotMatch(content(before), /追加指示|照合してください/);
+    }
+    // A pending time is not a dose time. Its source is still relevant on its own dates.
+    const pending = {...rule, status: "unknown", value: undefined, timings: evening, starts_on: change};
+    const [item] = compare(h, {lines, instructions: [separate, pending]}).compare(change);
+    assert.equal(item.timing, null);
+    assert.equal(item.before.kind, "outside");
+    assert.match(item.after.warnings.join(), /服用時点不明.*追加指示2/);
+    assert.equal(item.after.fields["用量"], undefined);
+    for (const [schedule, reason] of [
+      [{...rule, starts_on: undefined, value: {pattern: "daily", start_basis: "unknown"}}, /処方行の間隔と追加指示を照合/],
+      [{...rule, value: {pattern: "every_other_day", dose_days: 6}}, /候補日数と実服用日数が一致しません/],
+    ]) {
+      const [conflict] = compare(h, {lines, instructions: [separate, schedule]}).compare(change);
+      for (const side of [conflict.before, conflict.after]) {
+        assert.ok(side.warnings.some(text => text.includes("追加指示2") && reason.test(text)));
+        assert.equal(side.fields["用量"], undefined);
+      }
+    }
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 function checkChangeCalendar() {
   const h = rxWorkspaceHarness();
   try {
@@ -667,6 +762,8 @@ module.exports = [
   whenPharmacy(collected("1740 年末・月末・閏日の段階と隔日の服用日を照合し、共通量を配分しない", checkScheduleStages)),
   whenPharmacy(collected("1740 漸減で時点未指定の段階があっても、朝を指定した段階どうしは前日と比較する", checkStepTimes)),
   whenPharmacy(collected("1740 原文用法でも追加指示の時点ごとに比較し、確認画面から元の指示に戻る", checkInstructionTimes)),
+  whenPharmacy(collected("1740 一包化の対象は前日と選択日の段階ごとに照合し、時点未指定の行を残す", checkMemberStepTimes)),
+  whenPharmacy(collected("1740 時点不明でも該当日の服用間隔の矛盾と元の追加指示番号を残す", checkUntimedConflict)),
   whenPharmacy(collected("1740 日別の照合理由と、未確認の時点を除いても残る1回量を比較に使う", checkChangeCalendar)),
   whenPharmacy(collected("1740 組の対象薬と追加指示を分け、加工は同じ方法の重複を示す", checkChangeMethods)),
   whenPharmacy(collected("1740 方法ごとに対象薬と加工量の入れ替えを識別し、並べ替えを変更扱いしない", checkChangeAssociations)),

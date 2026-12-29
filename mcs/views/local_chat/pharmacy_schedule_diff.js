@@ -47,7 +47,6 @@ function rxChangeSameDose(a, b) {
 function rxChangeDose(row, timing, date, periods, plan) {
   const state = {date, kind: "unknown", warnings: [], sources: new Set(), fields: {}};
   const warn = text => {state.warnings.push(text); return state;};
-  if (!timing) return warn("服用時点不明");
   if (!rxDoseValidDay(date)) return warn("比較範囲外");
   const active = periods.filter(p => rxDoseOnDay(p, date));
   if (!active.length) {
@@ -57,21 +56,25 @@ function rxChangeDose(row, timing, date, periods, plan) {
     state.kind = "outside";
     return state;
   }
+  const {entry, pattern, starts_on, ends_on, timings, check} = active[0];
+  const course = active.length === 1 ? plan?.courses.find(c => c.entry === entry) : null;
+  // Calendar checks can already explain a missing time. A period check is
+  // also in course.reasons, so report it only once, with its original number.
+  if (!check && course?.reasons.length) {
+    for (const reason of course.reasons) warn(rxScheduleReason(entry, reason));
+  } else if (!timing) warn("服用時点不明");
   for (const p of active) {
     if (p.entry) state.sources.add(p.entry);
     if (p.entry?.item.value?.start_basis === "unknown") state.warnings.push("起点不明");
-    else if (p.check) state.warnings.push(rxScheduleReason(p.entry, p.check));
+    if (p.check) state.warnings.push(rxScheduleReason(p.entry, p.check));
   }
   if (active.length > 1) {
     state.fields["適用期間"] = active.filter(p => p.entry).map(p =>
       rxInstructionLine("追加指示" + p.entry.number, rxScopeText({...p, timings: []})));
     return warn("服用指示が重複");
   }
-  const {entry, pattern, starts_on, ends_on, timings} = active[0];
   if (state.warnings.length) return state;
   const value = entry?.item.value;
-  const course = plan?.courses.find(c => c.entry === entry);
-  if (course?.reasons.length) return warn(course.reasons.join("、"));
   let dose, start = starts_on, end = ends_on;
   // Only ordinary daily rows bypass the calendar. A plan without a matching
   // course has already explained why this timing could not be resolved.
@@ -132,7 +135,7 @@ function rxChangePreparation(model, row, timing, state, byRow) {
     for (const target of targets) {
       const slots = byRow.get(target);
       if (slots && !slots.has(null) && !slots.has(timing)) continue;
-      const other = slots?.get(timing);
+      const other = slots?.get(timing) ?? slots?.get(null);
       if (other?.kind === "outside") continue;
       if (!other || other.kind === "unknown") {
         warnings.push(target.position + "行目の範囲未確定");
@@ -256,8 +259,24 @@ function rxScheduleDiff(model, schedules) {
     const times = RX_DOSE_TIMING_ORDER.filter(t => specified?.includes(t));
     return {plan, times: times.length ? times : [null]};
   }
+  // The comparison lists every time in the course. Group membership uses
+  // only this day's periods and steps. A null key keeps an unresolved time.
+  function memberSlots(row, slots, plan, date) {
+    if (slots.has(null)) return slots;
+    const members = new Map(), day = plan?.byDate.get(date) || [];
+    for (const period of schedules.get(row)) {
+      if (period.pending || !rxDoseOnDay(period, date)) continue;
+      const steps = day.filter(d => d.entry === period.entry && d.step);
+      for (const part of steps.length ? steps : [period]) {
+        const times = part.timings?.length ? part.timings : [null];
+        for (const time of times) members.set(time, slots.get(time));
+      }
+    }
+    // Keep the distinction between a gap and a date outside all periods.
+    return members.size ? members : slots;
+  }
   function on(date) {
-    const byRow = new Map();
+    const byRow = new Map(), members = new Map();
     for (const row of rows) {
       if (!plans.has(row)) plans.set(row, resolve(row));
       const {plan, times} = plans.get(row);
@@ -271,9 +290,10 @@ function rxScheduleDiff(model, schedules) {
         slots.set(timing, state);
       }
       byRow.set(row, slots);
+      members.set(row, memberSlots(row, slots, plan, date));
     }
     for (const [row, slots] of byRow) for (const [timing, state] of slots) {
-      rxChangePreparation(model, row, timing, state, byRow);
+      rxChangePreparation(model, row, timing, state, members);
     }
     return byRow;
   }

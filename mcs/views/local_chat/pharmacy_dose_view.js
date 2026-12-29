@@ -558,8 +558,9 @@ function rxViewGroups(body, model, jump) {
 
 // Each column uses its own periods. Keep the other columns in the source
 // scope when checking whether a dose or daily count can be shown here.
+// A comparison without a known time still needs all sources for its checks.
 function rxDosePeriods(schedules, row, timing) {
-  return schedules.get(row).filter(p => !p.timings.length || p.timings.includes(timing)).map(p =>
+  return schedules.get(row).filter(p => timing === null || !p.timings.length || p.timings.includes(timing)).map(p =>
     p.dates ? {...p, starts_on: p.starts_on || p.dates[0], ends_on: p.ends_on || p.dates.at(-1)} : p);
 }
 
