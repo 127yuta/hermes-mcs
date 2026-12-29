@@ -723,7 +723,10 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
   const directory = active?.unified === unified && active.current() ? active : null;
   // The linkage choice belongs to the reader, the index and focus target to one publication.
   const carried = searchMode ? pendingDirectoryFilter(unified) : undefined;
-  const selection = () => reader() ? directory?.filter() || position?.filter || carried : undefined;
+  // A visible list checks the operator who last selected the filter. Only a
+  // carried selection still belongs to the operator who started this request.
+  const selection = () => directory?.filter() || (reader() ? position?.filter || carried : undefined);
+  const rememberSelection = () => ({unified, reader: careScopeGuard(), filter: selection()});
   // Keep matching rows on screen during an explicit submit. Other reads discard them immediately.
   let confirming = searchMode === "submit" && q && directory?.sameReader() && directory.matches(q);
   const request = ++hc.request;
@@ -734,7 +737,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
   clearSearchError(search);
   function showLoading() {
     loading = el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"});
-    loading.directorySelection = {unified, reader, filter: selection()};
+    loading.directorySelection = rememberSelection();
     $("patients").replaceChildren(loading);
     $("patient-count").textContent = "";
     $("directory-filter").replaceChildren();
@@ -839,7 +842,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
     $("directory-filter").replaceChildren();
     $("patient-count").textContent = ""; $("directory-count").textContent = "";
     const problem = readProblem("患者一覧を読み込めませんでした。", error, () => loadHcPatients({searchMode: "submit"}));
-    problem.directorySelection = {unified, reader, filter: selection()};
+    problem.directorySelection = rememberSelection();
     $("patients").replaceChildren(problem, ...directoryActions(true));
     return false;
   } finally {

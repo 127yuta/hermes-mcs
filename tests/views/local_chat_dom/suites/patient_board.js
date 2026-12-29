@@ -1041,6 +1041,43 @@ async function checkDirectoryPublication() {
       assert.equal(list.querySelectorAll(".patient").length, chosen ? 0 : 1, change);
       hc.assignmentRevision = original;
     }
+    // A search started by A can finish after B explicitly changes the linkage
+    // filter. Its response must not undo B's choice or let it follow C.
+    for (const phase of ["success", "changed", "failure"]) {
+      for (const control of ["button", "select", "switch-again"]) {
+        const calls = exercise(() => new Promise(resolve => {send = resolve;}));
+        search.value = "";
+        const items = [...people(7, "old").items, room(4)];
+        hc.people = items;
+        run("renderHcPatients")(items, true, "");
+        search.value = "合成";
+        await search.oninput();
+        const reading = load({searchMode: "submit"});
+        hc.actor++;
+        const filters = byId("directory-filter");
+        if (control === "button") {
+          filters.querySelectorAll("button").find(b => b.dataset.link === "ledger").onclick();
+        } else {
+          const pick = filters.querySelector("select");
+          pick.value = "ledger";
+          pick.onchange();
+        }
+        if (control === "switch-again") hc.actor++;
+        send(phase === "failure" ? {error: "unavailable"} :
+          {snapshot: snapshot(phase === "changed" ? "new" : "old"), items});
+        await reading;
+        assert.equal(calls.length, 1);
+        if (phase !== "success") {
+          assert.equal(list.querySelector(".patient"), null);
+          exercise(() => ({snapshot: snapshot("new"), items}));
+          await list.querySelector(".read-problem").querySelector("button").onclick();
+          await settle();
+        }
+        const filtered = control !== "switch-again";
+        assert.equal(list.querySelector(".directory-feedback").directory.filter(), filtered ? "ledger" : "all", phase + control);
+        assert.equal(list.querySelectorAll(".patient").length, filtered ? 1 : 2, phase + control);
+      }
+    }
     const failed = await submit(false, () => new Promise(resolve => {send = resolve;}));
     search.value = "合成8";
     await search.oninput();
