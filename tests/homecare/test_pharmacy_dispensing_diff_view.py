@@ -99,8 +99,9 @@ def test_inquiries_dedup_unofficial_exclusion_and_unconfirmed_separation():
         diff_view.BASIS_UNRECORDED, diff_view.BASIS_UNRECORDED, diff_view.BASIS_UNRECORDED, {"text": "朝1錠"})
     assert len(tgt["allowed_references"]) == 1 and r1["blocked_reasons"] == [{"reason": "unconfirmed_instruction"}]
     assert {"residual_use_cancelled", "late_evidence"} <= set(r1["status_flags"])
-    assert diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={})["review_status"] == "no_review_needed"
-    assert diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={"unavailable_sources": ["old_pack"]})["review_status"] == "partial_unavailable"
+    assert (diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={})["review_status"],
+            diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={"unavailable_sources": ["old_pack"]})["review_status"]) == (
+        "no_review_needed", "partial_unavailable")
 
 
 def test_authorization_boundary_and_general_non_leakage():
@@ -109,20 +110,13 @@ def test_authorization_boundary_and_general_non_leakage():
     rich_ev = {"inquiries": [{"inquiry_id": 601, "patient_id": 10, "prescription_id": 100, "status": "sent"}], "unavailable_sources": ["remote"]}
     expected = diff_view.project_general_order(order)
     assert not ({"pharmacist_diff", "has_pharmacist_diff", "inquiry_count", "clerk_draft"} & expected.keys())
-    for viewer, kw in [
-        (_viewer("core.clerk"), {}), (_viewer(PHARMACIST, permission_changed=True), {}),
-        (_viewer(PHARMACIST), {"requested_prescription_id": 999}),
-        (_viewer(PHARMACIST), {"requested_prescription_version": 99}),
-        (_viewer(PHARMACIST), {"allowed_origins": {777}}),
-    ]:
+    for viewer, kw in [(_viewer("core.clerk"), {}), (_viewer(PHARMACIST, permission_changed=True), {}),
+                       (_viewer(PHARMACIST), {"requested_prescription_id": 999}),
+                       (_viewer(PHARMACIST), {"requested_prescription_version": 99}), (_viewer(PHARMACIST), {"allowed_origins": {777}})]:
         assert diff_view.project_order_response(order, rx, viewer=viewer, evidence=rich_ev, **kw) == expected
         assert diff_view.project_order_response(order, rx, viewer=viewer, evidence={}, **kw) == expected
-    for viewer, kw in [
-        (None, {}), (_viewer(PHARMACIST, auth_method="token"), {}),
-        (_viewer(PHARMACIST, allowed_patients=(20,)), {}),
-        (_viewer(PHARMACIST), {"requested_patient_id": 20}),
-        (_viewer(PHARMACIST), {"requested_order_id": 201}),
-    ]:
+    for viewer, kw in [(None, {}), (_viewer(PHARMACIST, auth_method="token"), {}), (_viewer(PHARMACIST, allowed_patients=(20,)), {}),
+                       (_viewer(PHARMACIST), {"requested_patient_id": 20}), (_viewer(PHARMACIST), {"requested_order_id": 201})]:
         assert diff_view.project_order_response(order, rx, viewer=viewer, evidence=rich_ev, **kw) is None
         assert diff_view.build_pharmacist_diff_view(order, rx, viewer=viewer, evidence=rich_ev, **kw) is None
     ok = diff_view.project_order_response(order, rx, viewer=_viewer(PHARMACIST), evidence=rich_ev, allowed_origins={501})
