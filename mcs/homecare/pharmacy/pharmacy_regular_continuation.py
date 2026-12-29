@@ -7,12 +7,12 @@ from __future__ import annotations
 from datetime import date, timedelta
 import math
 
-from homecare_records import calendar_date
+from homecare_records import InvalidFields, calendar_date
 import pharmacy_directions as directions
 
 AUTO_INITIAL, REFERENCE_ONLY, EXCLUDED, MAX_DAYS = "auto_initial", "reference_only", "excluded", 999
 _ORAL_FORM = "1"
-_SPECIAL_SUPPLEMENTS = frozenset({"1", "3"})
+_SPECIAL_SUPPLEMENTS = frozenset({"1", "3", "5"})
 _EXCLUDED_ROLES = frozenset({"new", "added", "temporary", "bridge"})
 _EXCLUDED_MATCHES = frozenset({"none", "new", "added"})
 _REFERENCE_MATCHES = frozenset({"ambiguous", "duplicate", "interrupted", "resumed", "unresolved_change", "conflict"})
@@ -48,32 +48,41 @@ def _diff_summary(target, candidate):
 
 
 def _non_regular_oral_reason(line):
+    kind, direction = line.get("line_kind"), line.get("direction")
+    if kind != "regular":
+        return (_KIND_REASONS.get(kind) if isinstance(kind, str) else None) or "non_regular_oral"
+    for form in (line.get("form"), direction.get("form") if isinstance(direction, dict) else None):
+        if form is not None and (not isinstance(form, str) or form != _ORAL_FORM or directions.KINDS.get(form) != "regular"):
+            return (_KIND_REASONS.get(form) if isinstance(form, str) else None) or "non_regular_oral"
+    return None
+
+
+def _valid_supplements(supps):
+    if not isinstance(supps, (list, tuple)) or len(supps) > 99:
+        return False
+    pairs = []
+    for it in supps:
+        if (not isinstance(it, dict) or set(it) != {"kind", "text"} or not isinstance(it["kind"], str)
+                or it["kind"] not in directions.SUPPLEMENTS or not directions.valid_text(it["text"], 150)):
+            return False
+        pairs.append((it["kind"], it["text"]))
+    return len(pairs) == len(set(pairs))
+
+
+def _unreadable_direction(line):
     direction = line.get("direction")
-    if direction is not None and not isinstance(direction, dict):
-        return "non_regular_oral"
-    direct, nested = line.get("form"), (direction.get("form") if isinstance(direction, dict) else None)
-    if (direct is not None and not isinstance(direct, str)) or (nested is not None and not isinstance(nested, str)):
-        return "non_regular_oral"
-    form = None if (direct is not None and nested is not None and direct != nested) else (direct if direct is not None else nested)
-    kind = line.get("line_kind")
-    if kind == "regular" and form == _ORAL_FORM and directions.KINDS.get(form) == "regular":
-        return None
-    return ((_KIND_REASONS.get(kind) if isinstance(kind, str) else None)
-            or (_KIND_REASONS.get(form) if isinstance(form, str) else None) or "non_regular_oral")
+    return (bool(line.get("unreadable_direction")) or not isinstance(direction, dict)
+            or direction.get("form") != _ORAL_FORM or directions.KINDS.get(direction["form"]) != "regular"
+            or not _valid_supplements(direction.get("supplements", [])))
 
 
 def _has_special_schedule(line):
     interval, direction = line.get("interval_days"), line.get("direction")
-    if interval is not None and (type(interval) is not int or interval != 1):
-        return True
-    if isinstance(direction, dict) and direction.get("supplements") is not None:
-        supps = direction["supplements"]
-        if not isinstance(supps, (list, tuple)) or any(
-            not isinstance(it, dict) or not isinstance(it.get("kind"), str) or it["kind"] in _SPECIAL_SUPPLEMENTS
-            for it in supps
-        ):
-            return True
-    return bool(line.get("special_schedule") or line.get("schedule_flags") or line.get("schedule_instructions"))
+    supps = direction.get("supplements") if isinstance(direction, dict) else None
+    return (bool(interval is not None and (type(interval) is not int or interval != 1))
+            or (isinstance(supps, (list, tuple))
+                and any(isinstance(it, dict) and isinstance(it.get("kind"), str) and it["kind"] in _SPECIAL_SUPPLEMENTS for it in supps))
+            or bool(line.get("special_schedule") or line.get("schedule_flags") or line.get("schedule_instructions")))
 
 
 def _assessment_reasons(raw):
@@ -81,14 +90,11 @@ def _assessment_reasons(raw):
         return []
     if not isinstance(raw, dict):
         return ["mid_course_change"]
-    items, reasons = raw.get("reasons"), []
-    if isinstance(items, str):
-        if items.strip():
-            reasons.append(items.strip())
-    elif isinstance(items, (list, tuple, set, frozenset)):
-        reasons.extend(it.strip() if isinstance(it, str) and it.strip() else "mid_course_change" for it in items)
-    elif items is not None:
-        reasons.append("mid_course_change")
+    items = raw.get("reasons")
+    reasons = ([items.strip()] if isinstance(items, str) and items.strip()
+               else [it.strip() if isinstance(it, str) and it.strip() else "mid_course_change" for it in items]
+               if isinstance(items, (list, tuple, set, frozenset))
+               else ["mid_course_change"] if items is not None else [])
     return reasons or (["mid_course_change"] if raw.get("hold") else [])
 
 
@@ -166,11 +172,11 @@ def _excluded(current, cur_line, prev_rx, prev_line, role, match_status):
 def evaluate_line(current, entry):
     """対応する前回行・今回行の1件を副作用なしで評価し、継続区分・候補日・根拠・理由を返す。"""
     if not isinstance(current, dict) or not isinstance(entry, dict) or not isinstance(entry.get("current_line"), dict):
-        raise ValueError("invalid_entry")
+        raise InvalidFields(["current" if not isinstance(current, dict) else "entry"])
     cur_line = entry["current_line"]
     pos, rp_no = cur_line.get("position"), cur_line.get("rp_no")
     if not _pos_int(pos) or (rp_no is not None and not _pos_int(rp_no)):
-        raise ValueError("invalid_position_or_rp_no")
+        raise InvalidFields([k for k, ok in (("position", _pos_int(pos)), ("rp_no", rp_no is None or _pos_int(rp_no))) if not ok])
     prev_rx, prev_line = entry.get("previous_prescription"), entry.get("previous_line")
     has_prev = isinstance(prev_rx, dict) and isinstance(prev_line, dict)
     match_status, role = entry.get("match_status", "unique" if has_prev else "none"), cur_line.get("role")
@@ -185,15 +191,15 @@ def evaluate_line(current, entry):
         return _row(pos, rp_no, EXCLUDED, existing=existing_raw, reasons=excluded, basis=basis)
 
     ref_reasons = (["role_unconfirmed"] if role not in (None, "", "continue") else [])
-    if cur_line.get("unreadable_direction") or (isinstance(prev_line, dict) and prev_line.get("unreadable_direction")):
+    if _unreadable_direction(cur_line) or (isinstance(prev_line, dict) and _unreadable_direction(prev_line)):
         ref_reasons.append("unreadable_direction")
     if match_status != "unique":
         ref_reasons.append(f"match_{match_status}" if isinstance(match_status, str) and match_status in _REFERENCE_MATCHES
                            else "match_unconfirmed")
     elif not has_prev:
         ref_reasons.append("no_previous_match")
-    if (current.get("split_refill_unknown") or current.get("fill_review") or cur_line.get("split_refill_unknown")
-            or (isinstance(prev_rx, dict) and (prev_rx.get("split_refill_unknown") or prev_rx.get("fill_review")))):
+    if any(src.get(k) for src in (current, cur_line, prev_rx, prev_line) if isinstance(src, dict)
+           for k in ("split_refill_unknown", "fill_review")):
         ref_reasons.append("split_refill_unknown")
     if cur_line.get("partial_start_uncertain") or (isinstance(prev_line, dict) and prev_line.get("partial_start_uncertain")):
         ref_reasons.append("partial_start_uncertain")
@@ -248,10 +254,10 @@ def _rp_entry(rp_no, positions, decision, *, aggregated=False, start=None, end=N
 def plan_continuation(current, entries):
     """処方内の全行を決定的に評価し、同一剤の全行が同一の自動初期値で一致する場合だけ剤単位に集約する。"""
     if not isinstance(current, dict) or not isinstance(entries, (list, tuple)):
-        raise ValueError("invalid_arguments")
+        raise InvalidFields(["current" if not isinstance(current, dict) else "entries"])
     evaluated = sorted((evaluate_line(current, e) for e in entries), key=lambda row: row["position"])
     if len({row["position"] for row in evaluated}) != len(evaluated):
-        raise ValueError("duplicate_position")
+        raise InvalidFields(["position"])
     groups = {}
     for row in evaluated:
         groups.setdefault((0, row["rp_no"], 0) if row["rp_no"] is not None else (1, 0, row["position"]), []).append(row)
