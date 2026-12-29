@@ -7,5 +7,5 @@
     "同じ薬でも条件や適用期間が異なる指示は分けて表示します。前回Doで再確認が必要な指示の制限は、今回の制限に含めません。",
     "単位の違いや未記載、最短間隔と1日上限の矛盾を示し、原本の確認を促します。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_prn_view.js", "docs/specs/pharmacy-prn-view.md"]
+  "refs": ["mcs/views/local_chat/pharmacy_prn_view.js", "mcs/views/local_chat/pharmacy_dose_view.js", "docs/specs/pharmacy-prn-view.md"]
 }

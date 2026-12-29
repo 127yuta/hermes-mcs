@@ -471,6 +471,7 @@ function rxViewTiming(body, model, jump) {
       const entry = el("li", null, "", label, el("span", reason, "hc-quiet"), rxDrugCaption(row, rx));
       const marks = rxDoseMarks(row);
       if (marks.length) entry.append(el("span", marks.join("　")));
+      rxViewPrn(entry, row, model, jump);
       outside.append(entry);
       continue;
     }
