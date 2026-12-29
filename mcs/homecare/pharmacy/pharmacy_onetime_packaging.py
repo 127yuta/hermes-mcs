@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from homecare_records import calendar_date
 from mcs_util import canonical, payload_hash, positive
+import pharmacy_directions as directions
 import pharmacy_expected as expected
 from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions
@@ -19,10 +20,8 @@ def _check(condition, reason="invalid_packaging"):
     if not condition:
         raise ValueError(reason)
 
-
 def _effective(rx):
     return isinstance(rx, dict) and rx.get("voided_at") is None and rx.get("status") != "cancelled"
-
 
 def _packaging(rx):
     """保存側と同じ群の検査を、印を付けてもよい作業用の行だけで行う。"""
@@ -55,7 +54,6 @@ def _packaging(rx):
     _check([bool(r.get("one_pack")) for r in lines] == [bool(r.get("one_pack")) for r in refs], "ambiguous_mark")
     return groups
 
-
 def _targets(rx, groups, numbers):
     _check(isinstance(numbers, list) and numbers and all(positive(n) and n <= len(groups) for n in numbers))
     _check(len(set(numbers)) == len(numbers))
@@ -86,14 +84,12 @@ def _protect(rx, groups, cells, *, retained=()):
                 _check(cells.isdisjoint(overlap) and order["kind"] == "packing" and order.get("status") == "confirmed"
                        and all((p, t, order["value"]["method"]) in kept for p, t in overlap), "protected")
 
-
 def _reference(rx):
     _check(positive(rx.get("prescription_id")) and positive(rx.get("version")))
     lines = [{**line, "one_pack": True if line.get("one_pack") is True else None} for line in rx["lines"]]
     return {"prescription_id": rx["prescription_id"], "version": rx["version"],
             "digest": payload_hash([rx["patient_id"], rx["source_key"], rx["defaults_revision"], rx["issued_on"],
                                     lines, rx["prep_groups"], rx["mixes"], rx["instructions"]])}
-
 
 def _schedules(rx, ids):
     """版ごとに追加指示の対象を解決し、写し元の行番号で服用条件を比較する。"""
@@ -107,8 +103,10 @@ def _schedules(rx, ids):
             yield canonical([refs[0]["scope"], rows, body])
 
 def _dosing(rx, position, slot):
-    """同包する時点だけの服用期間を解決する。処方日による開始日の推定は使わない。"""
+    """同包する時点の服用日を確かめる。処方日や用法補足の文面から日程を推定しない。"""
     line = {"ended_on": None, **rx["lines"][position - 1]}
+    _, alternate = directions.spacing(line)
+    _check(not alternate and not any(s["kind"] in ("1", "5") for s in line["direction"].get("supplements", ())))
     rules = [dict(r, timings=[]) for r in expected.line_schedules(rx["instructions"], position, line["rp_no"])
              if r["status"] == "confirmed" and (not r.get("timings") or slot in r["timings"])]
     _check(len(rules) <= 1 and slot in expected.line_timings(line) and positive(line["days"]))
@@ -143,7 +141,6 @@ def _mapping(source, dest, groups):
             _check(len({(_dosing(source, p, slot), _dosing(dest, mapping[p], slot)) for p in members}) == 1)
     return mapping
 
-
 def _marker(rx, selected, normal):
     targets = [{k: g[k] for k in ("group_no", "kind", "positions", "timings")} for g in selected]
     marker = {**_reference(rx), "targets": targets, "normal": deepcopy(normal)}
@@ -165,7 +162,6 @@ def mark(rx, group_nos, *, normal=None, recovery=False):
     except _INVALID:
         reference = None  # 追えない由来を残さず、今回の別包を通常扱いにもしない。
     return _marker(rx, selected, reference)
-
 
 def _read(rx):
     if not _effective(rx) or rx.get("content_changed", False) is not False:
@@ -193,7 +189,6 @@ def correction(rx, *, echoed=None, clear=False, supported=False):
     _check((saved is None or supported is True) and canonical(saved) == canonical(echoed), "stale_client")
     _check(type(clear) is bool and (_effective(rx) if saved is None else classify(rx) == "onetime"), "expired")
     return None if clear else deepcopy(saved)
-
 
 def _restore(groups, cells, mapping):
     """変更前の組から今回限りの時点を取り出す。組の一部の薬だけは戻せない。"""

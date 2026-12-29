@@ -6,10 +6,8 @@ import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as pack
 from rx_testkit import line
 
-
 def group(number, kind, timings, *positions):
     return dict(group_no=number, kind=kind, timings=timings, positions=list(positions), label="", note="")
-
 
 def course(number, groups):
     day = f"2026-0{number}-01"
@@ -175,8 +173,7 @@ class OnetimePackaging(unittest.TestCase):
                       [a, a], [{**a, "timings": ["morning"]}, b], [a, {**b, "timings": None}],
                       [{**a, "pack_exclusion": "moisture"}, b], [a, {**b, "one_pack": True}]):
             self.unset(current={**self.third, "lines": lines})
-        reordered = {**self.third, "lines": [b, a], "copy_row_ids": [2, 1]}
-        self.assertEqual(self.plan(current=reordered)["action"], "restore")
+        self.assertEqual(self.plan(current=dict(self.third, lines=[b, a], copy_row_ids=[2, 1]))["action"], "restore")
 
     def test_meal_interval_and_schedule_must_match_on_both_copies(self):
         before = dict(self.third["lines"][1]["direction"], code="1012010100000000")
@@ -190,6 +187,14 @@ class OnetimePackaging(unittest.TestCase):
                 rx["instructions"] = instructions.clean(None, orders, rx["patient_id"], rx["lines"], rx["prep_groups"], [])
             self.assertIsNone(pack.mark(self.second, [2, 3], normal=first)["normal"])
             self.unset(current=third)
+
+    def test_supplements_do_not_imply_daily_doses_even_with_an_end_date(self):
+        for kind, a, b in (("3", "奇数日", "偶数日"), ("5", "月曜日のみ服用", "火曜日のみ服用"), ("1", "漸減", "漸減")):
+            for rx in (self.first, self.second, self.third):
+                for i, row in enumerate(rx["lines"], 1):
+                    row.update(rp_no=i, days=7, ended_on=rx["issued_on"][:8] + "14")
+                    row["direction"]["supplements"] = [dict(kind=kind, text=a if i == 1 else b)]
+            self.unset(previous=dict(self.second, onetime=pack.mark(self.second, [2, 3], normal=self.first)))
 
     def test_same_alternate_schedule_requires_aligned_dosing_days_in_each_edition(self):
         for rx in (self.first, self.second, self.third):
