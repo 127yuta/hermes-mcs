@@ -2653,6 +2653,27 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-instruction-editor[hidden] { display: none; }
 .rx-instruction-editor .field-problem { color: var(--danger); white-space: normal; grid-column: 1 / -1; }
 .rx-instruction-editor [aria-invalid="true"] { border-color: var(--danger); }
+.rx-ix-targets {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); min-width: 0; margin: 0;
+  padding: var(--space-8); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg);
+}
+.rx-ix-targets :is(legend, .rx-ix-counts) { font-weight: 600; font-variant-numeric: tabular-nums; }
+.rx-ix-targets .rx-field { flex: 1 1 auto; }
+.rx-detail-group .rx-ix-diluent { flex-basis: 100%; }
+.rx-ix-targets .rx-field > span, .rx-ix-diluent.rx-field > span { white-space: normal; }
+.rx-ix-tools { align-items: end; }
+.rx-ix-tools [aria-pressed="true"] { background: var(--accent-soft); text-decoration: underline; }
+.rx-ix-options { display: block; }
+.rx-ix-option {
+  display: flex; align-items: start; gap: var(--space-8); min-height: var(--control);
+  padding: var(--space-6) var(--space-8); border-block-start: 1px solid var(--line);
+}
+.rx-ix-option:hover { background: var(--bg-hover); }
+.rx-ix-option:has(:checked) { background: var(--accent-soft); }
+.rx-ix-option input { flex: none; margin: 0; }
+.rx-ix-content { display: grid; gap: var(--space-4); min-width: 0; }
+.rx-ix-drug { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-12); }
+.rx-ix-peers summary { color: var(--accent-ink); }
 .rx-ix-detail-fields { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-12); align-items: end; }
 .rx-ix-confirm { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-8); background: var(--bg); }
 .rx-instruction-comparison, .rx-instruction-changes, .rx-visit-instruction-changes, .rx-history-instructions, .rx-report-instruction-changes { display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-12); border: 1px solid var(--warn-line, var(--line)); border-radius: var(--radius-sm); background: var(--bg-soft); font-size: var(--fs-sm); }

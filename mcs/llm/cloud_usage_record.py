@@ -201,8 +201,13 @@ def _saved_answer(answer, metadata, reservation):
 
 def recover_response(ledger, *, route, project_id, message_id, unit_key, input_binding, request_fp,
                      logical_request_fp=None, model=None, effort=None,
-                     owner=None, scope=None, observation=None):
-    """Read one exact paid answer; ambiguous, discarded or answerless attempts stay closed."""
+                     owner=None, scope=None, observation=None, may_adopt=None):
+    """Read one exact paid answer; ambiguous, discarded or answerless attempts stay closed.
+
+    Inference checks the sender with ``may_adopt`` after verifying the receipt.
+    Terminal loss returns False for local replacement. Unverified credentials
+    raise a hold so an answer cannot be mistaken for an unsent request.
+    """
     with _accounting_snapshot(ledger.db):
         rows = ledger.db.execute("SELECT artifact_id,kind,project_id,message_id,model,meta,created_at "
             "FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? AND "
@@ -283,6 +288,8 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
         if rows and saved is None:
             _observe_recovery(observed, 'settled_failure_only' if settled_failure
                               else 'confirmed_rejection_only')
+        if saved is not None and may_adopt is not None and not may_adopt(saved[0]['reservation']):
+            return None
         return saved
 
 

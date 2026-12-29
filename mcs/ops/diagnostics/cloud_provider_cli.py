@@ -97,7 +97,10 @@ def providers_command(args, *, origin="cloud_llm_providers"):
                               for name, contracts in cloud_profile_contract.offered_profiles(cfg).items()},
         "provider_order": settings["provider_order"], "provider_budgets": settings["provider_budgets"],
         "daily_cost_limit_usd": settings["daily_cost_limit_usd"], "monthly_cost_limit_usd": settings["monthly_cost_limit_usd"],
-        "keys": {name: bool(policy.provider_key(name)) for name in policy.PROVIDERS},
+        "keys": {name: mcs_util.private_env_problem(module.KEY_ENV, stored=True) is None
+                 for name, module in provider_registry.PROVIDER_MODULES.items()},
+        "enabled": {name: mcs_util.provider_enabled(module.KEY_ENV)
+                    for name, module in provider_registry.PROVIDER_MODULES.items()},
         **cloud_budget_cli._limit_audit(cfg)}, ensure_ascii=False))
     return 0
 

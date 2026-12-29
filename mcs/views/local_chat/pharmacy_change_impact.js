@@ -7,9 +7,13 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
     controller?.abort();
     controller = new AbortController();
     const {signal} = controller;
-    const current = () => valid() && allowed() && !signal.aborted;
+    // The same prescription and qualification must still own a retained edit.
+    // Only a new read or action also requires the comparison to be open.
+    const active = () => allowed() && !signal.aborted;
+    const current = () => valid() && active();
+    current.ownsWrite = () => valid.ownsWrite() && active();
     const invalidate = error => {
-      if (!current()) return;
+      if (!current.ownsWrite()) return;
       panel.refreshActorRead();
       panel.onReferenceInvalid?.(error);
     };
@@ -234,7 +238,7 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
           if (!valid() || result.item.id !== row.id || result.item.kind !== row.kind || result.item.version !== row.version) {
             throw new Error("参照先が変わりました。画面を更新してください。");
           }
-          const source = rxImpactEvidence(result, reload, () => valid() && current(), renderRx);
+          const source = rxImpactEvidence(result, reload, valid, renderRx);
           for (const child of source.querySelectorAll(".actor-restricted")) child.onReferenceInvalid = invalidate;
           return source;
         }, {current, failure: "参照先を確認できませんでした。"});
