@@ -1,5 +1,9 @@
 "use strict";
 
+function rxPrepPacked(grid, row) {
+  return grid.prep.groups.some(group => group.kind === "one_pack" && group.keys.includes(row.dataset.key));
+}
+
 // Keep the editing controls outside the legend: recalculating a period redraws the legend.
 function rxPrepEditor(grid, unmark) {
   const panel = el("fieldset", null, "rx-prep-editor");
@@ -143,20 +147,24 @@ function rxPrepEditor(grid, unmark) {
       warn("薬剤や並びが変わりました。「やめる」を選び、もう一度開いてください。");
       return true;
     };
+    const rememberChange = plan => {
+      // A mix can outlive every one of its rows. Its release has no pack undo.
+      if (mix) return;
+      const values = plan.values || item;
+      const count = plan.rows?.length || item?.keys?.length || 1;
+      const summary = group ? rxInstructionLine(rxScopeText(values), RX_PREP_KINDS[values.kind], values.label,
+        count + "薬の組を" + (plan.remove ? "外しました。" : item ? "変更しました。" : "作りました。")) :
+        rxInstructionLine(row.drugLabel, plan.remove ? "包外を解除しました。" : rxExclusionText(plan.reason) + "に変更しました。");
+      return rxPrepUndo(grid, row.inputs.drug_name, summary, group && values.kind === "crush");
+    };
     const finish = plan => {
       if (panel.hidden) return;
       grid.clearPrepEditor();
       if (plan) {
-        const values = plan.values || item;
-        const count = plan.rows?.length || item?.keys?.length || 1;
-        const summary = group ? rxInstructionLine(rxScopeText(values), RX_PREP_KINDS[values.kind], values.label,
-          count + "薬の組を" + (plan.remove ? "外しました。" : item ? "変更しました。" : "作りました。")) :
-          rxInstructionLine(row.drugLabel, plan.remove ? "包外を解除しました。" : rxExclusionText(plan.reason) + "に変更しました。");
-        const remember = !mix && rxPrepUndo(grid, row.inputs.drug_name, summary, group && values.kind === "crush");
+        const remember = rememberChange(plan);
         rxApplyPrep(grid, plan);
-        if (remember) remember();
-      }
-      else grid.changed();
+        remember?.();
+      } else grid.changed();
       (grid.rows().includes(row) ? row : grid.rows()[0])?.inputs.drug_name.focus();
     };
     const selectedRows = () => members.filter(member => member.input.checked).map(member => member.drug);
@@ -164,6 +172,8 @@ function rxPrepEditor(grid, unmark) {
       if (stale()) return;
       const rows = selectedRows();
       const memo = note.value.trim();
+      const period = rxPrepPeriodProblem(grid, reason ? [row] : rows);
+      if (period) return warn(period);
       if (reason) {
         if (!reason.value) return warn("包外の理由を選んでください。", reason);
         if (reason.value === "other" && !memo) return warn("その他の理由を補足に入力してください。", note);
@@ -171,6 +181,8 @@ function rxPrepEditor(grid, unmark) {
         if (hasPack(rp) && !named().some(drug => grid.rpOf(drug) === rp && drug !== row && !drug.line.pack_exclusion)) {
           return warn(conflict, reason);
         }
+        if (item && item.pack_exclusion === reason.value && (item.pack_exclusion_note || "") === memo &&
+            !item.one_pack && !rxPrepPacked(grid, row)) return finish();
         finish({type, row, reason: reason.value, note: memo});
         return;
       }
@@ -182,12 +194,19 @@ function rxPrepEditor(grid, unmark) {
         if (kind.value === "one_pack" && rows.some(drug => drug.line.pack_exclusion)) {
           return warn("包外の薬は一包化できません。対象から外すか、先に包外を解除してください。");
         }
-        finish({type, item, rows, values: {kind: kind.value, label: label.value.trim(), note: memo,
-          timings: timings.filter(input => input.checked).map(input => input.value).sort()}});
+        const values = {kind: kind.value, label: label.value.trim(), note: memo,
+          timings: timings.filter(input => input.checked).map(input => input.value).sort()};
+        if (item && item.kind === values.kind && (item.label || "") === values.label && (item.note || "") === memo &&
+            rxEqual([...(item.timings || [])].sort(), values.timings) && item.keys.length === rows.length &&
+            rows.every(drug => item.keys.includes(drug.dataset.key))) return finish();
+        finish({type, item, rows, values});
       } else {
         if (rows.length < 2 || rows.some(drug => grid.rpOf(drug) !== grid.rpOf(rows[0]))) return warn("同じ剤から薬を2つ以上選んでください。");
         if (rows.some(drug => drug.line.mix_no && drug.line.mix_no !== item?.mix_no)) return warn("別の混合に入っている薬があります。先に解除してください。");
-        finish({type, item, rows, values: {ratio_text: ratio.value.trim(), note: memo}});
+        const values = {ratio_text: ratio.value.trim(), note: memo};
+        if (item && (item.ratio_text || "") === values.ratio_text && (item.note || "") === memo &&
+            rxEqual(item.members, rows.map(grid.mixComponent))) return finish();
+        finish({type, item, rows, values});
       }
     };
     if (!grid.undoBar.hidden) panel.append(el("p", "調剤を変更すると、外した薬を元に戻せなくなります。", "hc-caution"));
@@ -1155,6 +1174,10 @@ function rxPrepEditor(grid, unmark) {
       if (!picked.length) {
         return warn("対象を1つ以上選んでください。", picker.first());
       }
+      if (["packing", "processing"].includes(kindSelect.value)) {
+        const period = rxPrepPeriodProblem(grid, picked);
+        if (period) return warn(period, picker.first());
+      }
       if (startsOn.validity?.badInput) return warn("適用開始日を最後まで入力してください。", startsOn);
       if (endsOn.validity?.badInput) return warn("適用終了日を最後まで入力してください。", endsOn);
       if (startsOn.value && endsOn.value && startsOn.value > endsOn.value) {
@@ -1254,9 +1277,8 @@ function rxPrepEditor(grid, unmark) {
 function rxApplyPrep(grid, plan) {
   const {type, item, rows, values, row, remove} = plan;
   let {groups, mixes} = grid.prep;
-  const packed = drug => grid.prep.groups.some(group => group.kind === "one_pack" && group.keys.includes(drug.dataset.key));
   const drugs = grid.rows();
-  const before = drugs.filter(packed);
+  const before = drugs.filter(drug => rxPrepPacked(grid, drug));
   if (type === "defaults" || type === "batch") {
     groups = plan.groups;
     for (const [target, mark] of plan.marks) Object.assign(target.line, mark);
@@ -1297,7 +1319,7 @@ function rxApplyPrep(grid, plan) {
   grid.prep.groups = groups;
   grid.prep.groups.forEach((group, index) => {group.group_no = index + 1;});
   if (type !== "batch") for (const drug of drugs) {
-    if (packed(drug)) drug.line.one_pack = true;
+    if (rxPrepPacked(grid, drug)) drug.line.one_pack = true;
     else if (type !== "defaults" && before.includes(drug)) drug.line.one_pack = null;
   }
   grid.checkPrepBindings();

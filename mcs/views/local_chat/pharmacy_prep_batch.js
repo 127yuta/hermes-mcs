@@ -3,9 +3,9 @@
 // Only compare the live source and its row references. No scan text, document
 // contents or undo data belongs in the prescription request or the draft.
 function rxPrepBasis(grid) {
-  const {read, receipt} = grid.prepContext?.() || {};
+  const {read, receipt, header, link} = grid.prepContext?.() || {};
   const draft = read?.source.draft;
-  return {read: read?.terms(), version: draft?.source_version, receipt: receipt?.receipt_id,
+  return {header, link, read: read?.terms(), version: draft?.source_version, receipt: receipt?.receipt_id,
     receiptVersion: receipt?.version, unresolvedPaper: !!(draft?.checks.some(c => c.kind === "instruction_unresolved") ||
       grid.record?.paper_instruction_extract?.unresolved?.length)};
 }
@@ -13,7 +13,10 @@ function rxPrepBasis(grid) {
 // Keep the original objects for group/mix bindings. Neither displayed numbers nor
 // product names identify an editable row. Selection and page are not edits.
 function rxPrepRevision(grid, selecting = false) {
-  const form = grid.table.closest("form"), allowed = grid.changeScope(), unchanged = form.drugSearchScope();
+  const form = grid.table.closest("form"), allowed = grid.changeScope();
+  // Opening an editor or previewing a source cancels searches, but changes
+  // neither the prescription nor the operation that can be undone.
+  const unchanged = selecting && form.drugSearchScope();
   const person = ledgerPatient(hc.patient), rows = grid.rows(), rps = grid.rps();
   const groups = [...grid.prep.groups], mixes = [...grid.prep.mixes], items = [...grid.instructions];
   const same = (before, now) => before.length === now.length && before.every((item, i) => item === now[i]);
@@ -23,11 +26,12 @@ function rxPrepRevision(grid, selecting = false) {
     return JSON.stringify([form.reviewPatient(), person?.version, hc.resident, hc.meta?.write_level, grid.actorInfo(),
       source?.patient_id, source?.prescription_id, source?.version, paper?.version, paper?.work_digest,
       source?.read_source_version, paper?.trace, rxPrepBasis(grid),
-      rows.map(row => [row.dataset.key, row.loadedPosition, selecting && row.dataset.selected === "1",
-        selecting && !!row.dataset.pageAway]), grid.prep, lines, instructions, instruction_state, unreadable_targets]);
+      rows.map((row, i) => [row.dataset.key, row.loadedPosition, lines[i].rp_no, lines[i].direction_master,
+        lines[i].unreadable_direction, selecting && row.dataset.selected === "1", selecting && !!row.dataset.pageAway]),
+      grid.prep, rps.map(rp => rxBatchState(grid, rp)), instructions, instruction_state, unreadable_targets]);
   };
   const previous = state();
-  return () => allowed() && unchanged() && rxCanEnter(hc.patient) && (!hc.resident || !!hc.actor) &&
+  return () => allowed() && (!unchanged || unchanged()) && rxCanEnter(hc.patient) && (!hc.resident || !!hc.actor) &&
     !!person && person === ledgerPatient(hc.patient) && same(rows, grid.rows()) && same(rps, grid.rps()) &&
     same(groups, grid.prep.groups) && same(mixes, grid.prep.mixes) && same(items, grid.instructions) &&
     state() === previous;
@@ -35,6 +39,15 @@ function rxPrepRevision(grid, selecting = false) {
 
 function rxPrepBusy(grid) {
   return grid.table.closest("form")?.rxComposing || grid.prepInput || grid.instructionInput || grid.bulkDays || grid.pendingChoice();
+}
+
+function rxPrepPeriodProblem(grid, rows) {
+  for (const rp of new Set(rows.map(grid.rpOf))) {
+    if (!rp.periodRead || rp.inputs.ended_on.value) continue;
+    return "剤" + rp.number + "の" + (rp.carry().calculating ? "終了日を計算しています。" :
+      rp.periodWarning.textContent || "終了日を確認してください。");
+  }
+  return "";
 }
 
 // Use the existing one-operation history. Only preparation fields can be restored.
@@ -91,7 +104,8 @@ function rxPrepBatchDescription(row) {
 
 function rxPrepBatch(grid, trigger, apply) {
   if (rxPrepBusy(grid) || rxPrepSelected(grid).length < 2) return;
-  const current = rxPrepRevision(grid, true), model = rxDoseProjection(grid.displayRx());
+  const current = rxPrepRevision(grid, true);
+  let model = rxDoseProjection(grid.displayRx());
   const selected = model.rows.filter(r => r.source.dataset.selected === "1");
   const visible = selected.filter(r => !r.source.dataset.pageAway).map(r => r.key);
   const hidden = selected.length - visible.length;
@@ -186,17 +200,20 @@ function rxPrepBatch(grid, trigger, apply) {
         request.timings === null ? rxTimings(request.group?.timings) || "全時点" : "",
         rxScopeText(request), what, request.note?.trim());
     };
-    const update = () => {
+    const periodProblem = request => rxPrepPeriodProblem(grid, request.keys.map(key => model.index.byKey.get(key).source));
+    const update = (periodChanged = false) => {
       generation++;
       accept.disabled = true;
       narrow.hidden = true;
       const request = intent();
-      if (!current() || !model.index.current() || rxPrepBusy(grid)) {
+      if (!current() || rxPrepBusy(grid) || (!periodChanged && !model.index.current())) {
         problem.textContent = stale;
         plan = null;
         return;
       }
-      plan = request.type ? rxPrepPlan(model, request) : null;
+      if (periodChanged) model = rxDoseProjection(grid.displayRx());
+      const period = periodProblem(request);
+      plan = request.type && !period ? rxPrepPlan(model, request) : null;
       const counts = plan?.counts, to = plan ? describe(request) : "";
       const dated = request.type === "instruction";
       const badDate = dated && (start.validity?.badInput || end.validity?.badInput);
@@ -210,7 +227,8 @@ function rxPrepBatch(grid, trigger, apply) {
         counts.unchanged && "変更なし" + counts.unchanged + "薬", counts.excluded && "対象外" + counts.excluded + "薬",
         to, Object.hasOwn(RX_IX_PROC_METHODS, request.method) && "薬剤師未確認");
       if (plan?.affected.reviewKeys.length) summary.push("同じ組・混合などの選択外" + plan.affected.reviewKeys.length + "薬も確認してください。");
-      status.textContent = summary.filter(Boolean).join("　");
+      const caption = [...summary, period].filter(Boolean).join("　");
+      if (status.textContent !== caption) status.textContent = caption;
       for (const [key, {include, text, before}] of changes) {
         const result = plan?.rows.find(r => r.key === key);
         const change = !include.checked ? "今回の変更から除外" : !result || problem.textContent ? "" :
@@ -241,7 +259,7 @@ function rxPrepBatch(grid, trigger, apply) {
     accept.onclick = () => {
       if (accept.disabled || composing || !plan?.ready) return;
       const request = intent();
-      const verified = current() && !rxPrepBusy(grid) &&
+      const verified = current() && !rxPrepBusy(grid) && !periodProblem(request) &&
         (request.type !== "instruction" || !start.validity?.badInput && !end.validity?.badInput) &&
         rxPrepPlan(rxDoseProjection(grid.displayRx()), request, plan);
       if (!verified?.ready) {accept.disabled = true; problem.textContent = stale; return;}
@@ -254,6 +272,16 @@ function rxPrepBatch(grid, trigger, apply) {
     body.append(panel);
     configure();
     update();
+    // The calculated end invalidates the display index. Recheck the current
+    // choices against the new dates without accepting or losing any input.
+    for (const rp of grid.rps()) if (rp.periodRead && rp.carry().calculating) {
+      const read = rp.periodRead;
+      read.then(() => {
+        if (!body.closest("dialog")?.open || rp.periodRead !== read) return;
+        // Several RPs can share the same calculation and display refresh.
+        if (!rp.inputs.ended_on.value || !model.index.current()) update(true);
+      });
+    }
     return method;
   });
 }

@@ -287,6 +287,184 @@ async function checkPrepBatchStale() {
   });
 }
 
+async function checkPrepEmptyMix() {
+  const mix = {mix_no: 1, rp_no: 2, ratio_text: "1:2", note: ""};
+  const mixed = [3, 4].map(n => drug(n, {rp_no: 2, mix_no: 1, mixing: true}));
+  await withEditor([drug(1), drug(2), ...mixed], {mixes: [mix]}, async ({grid, rows, open, bar, state}) => {
+    const original = state();
+    open("group.separate").apply();
+    grid.prepTarget("mixes", 1).click();
+    button(grid.prepPanel, "入力に反映").click();
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state(), original);
+    grid.removeRow(rows[3]);
+    grid.removeRow(rows[2]);
+    grid.legend.querySelector(".rx-prep-edit").click();
+    button(grid.prepPanel, "混合を解除").click();
+    assert.equal(grid.prep.mixes.length, 0);
+    assert.ok(grid.undoBar.hidden && bar.hidden);
+    assert.ok(document.activeElement === rows[0].inputs.drug_name);
+    const before = state();
+    open("group.one_pack").apply();
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state(), before);
+  });
+}
+
+function pendingEnd({h, form}, rp) {
+  let deliver;
+  h.answers["hc/pharmacy/period-end"] = () => new Promise(resolve => {deliver = resolve;});
+  h.type(form, "2026-12-01", rp.inputs.started_on);
+  assert.ok(rp.carry().calculating);
+  return async (ended_on = "2026-12-07") => {
+    deliver({ended_on});
+    await rp.periodRead;
+  };
+}
+
+async function checkPrepPendingPeriod() {
+  await withEditor([drug(1), drug(2)], {}, async ctx => {
+    const {grid, state, bar, open, h} = ctx, [rp] = grid.rps();
+    const end = pendingEnd(ctx, rp), edit = open("instruction.crush");
+    edit.set("start", "2026-12-20");
+    edit.set("end", "2026-12-21");
+    assert.ok(edit.accept.disabled);
+    assert.match(content(edit.panel), /終了日を計算/);
+    edit.accept.click();
+    assert.equal(state()[1].length, 0);
+    await end();
+    assert.ok(edit.accept.disabled);
+    assert.match(content(edit.panel), /服用期間外/);
+    edit.set("start", "2026-12-05");
+    edit.set("end", "2026-12-07");
+    edit.apply();
+    assert.equal(state()[1][0].ends_on, "2026-12-07");
+    assert.ok(!grid.displayRx().instructions[0].stale);
+    button(bar, "直前の加工変更を戻す").click();
+    assert.equal(state()[1].length, 0);
+    assert.equal(rp.inputs.ended_on.value, "2026-12-07");
+    assert.equal(h.posts.length, 0);
+  });
+  await withEditor([drug(1), drug(2)], {}, async ctx => {
+    const {grid, open, state, form, h} = ctx, [rp] = grid.rps();
+    const end = pendingEnd(ctx, rp), edit = open("instruction.crush");
+    await end(null);
+    assert.ok(edit.accept.disabled);
+    assert.match(content(edit.panel), /終了日を計算できません/);
+    edit.dialog.close();
+    h.type(form, "2026-12-07", rp.inputs.ended_on);
+    open("instruction.crush").apply();
+    assert.equal(state()[1].length, 1);
+  });
+  await withEditor([drug(1), drug(2)], {paper_origin: {version: 1, trace: {row_ids: [1, 2], excluded: []}}}, async ctx => {
+    const {grid, record, open, state, bar} = ctx;
+    const end = pendingEnd(ctx, grid.rps()[0]), edit = open("instruction.crush");
+    record.paper_origin.version++;
+    await end();
+    assert.ok(edit.accept.disabled);
+    assert.match(content(edit.panel), /変わりました/);
+    edit.dialog.close();
+    assert.equal(state()[1].length, 0);
+    open("group.separate").apply();
+    record.paper_origin.version++;
+    button(bar, "直前の包装変更を戻す").click();
+    assert.match(content(bar), /戻せません/);
+    assert.equal(state()[0].prep_groups.length, 1);
+  });
+  await withEditor([drug(1), drug(2)], {}, async ctx => {
+    const {grid, toggle, rows, state, bar} = ctx, [rp] = grid.rps();
+    toggle(1);
+    const end = pendingEnd(ctx, rp);
+    grid.openInstruction("processing", rows[0]);
+    const status = grid.instructionPanel.querySelector('[name="ix_status"]');
+    status.value = "confirmed";
+    status.onchange();
+    button(grid.instructionPanel, "指示を反映").click();
+    assert.match(content(grid.instructionPanel), /終了日を計算/);
+    button(grid.instructionPanel, "やめる").click();
+    assert.equal(state()[1].length, 0);
+    grid.openPrep("group", rows[0]);
+    button(grid.prepPanel, "入力に反映").click();
+    assert.match(content(grid.prepPanel), /終了日を計算/);
+    assert.equal(grid.prep.groups.length, 0);
+    await end();
+    button(grid.prepPanel, "入力に反映").click();
+    assert.deepEqual(state()[0].prep_groups[0].positions, [1]);
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state()[0].prep_groups, []);
+    assert.equal(rp.inputs.ended_on.value, "2026-12-07");
+  });
+  await withEditor([drug(1), drug(2, {rp_no: 2})], {}, async ctx => {
+    const {grid, open, bar, state} = ctx;
+    const end = pendingEnd(ctx, grid.rps()[1]), edit = open("group.separate");
+    assert.ok(edit.accept.disabled);
+    edit.select("member", 1, false);
+    edit.apply();
+    await end();
+    assert.deepEqual(state()[0].prep_groups[0].positions, [1]);
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state()[0].prep_groups, []);
+    assert.equal(grid.rps()[1].inputs.ended_on.value, "2026-12-07");
+  });
+}
+
+async function checkPrepOtherPeriod() {
+  await withEditor([drug(1), drug(2), drug(3, {rp_no: 2})], {}, async ctx => {
+    const {h, grid, form, rows, open, bar, state} = ctx, other = grid.rps()[1];
+    const end = pendingEnd(ctx, other);
+    open("instruction.crush").apply();
+    await end();
+    button(bar, "直前の加工変更を戻す").click();
+    assert.deepEqual(state()[1], []);
+    assert.equal(other.inputs.ended_on.value, "2026-12-07");
+    grid.openPrep("group", rows[0]);
+    button(grid.prepPanel, "入力に反映").click();
+    const undo = button(bar, "直前の包装変更を戻す");
+    // Even retyping the calculated date makes it an individually entered end.
+    h.type(form, "2026-12-07", other.inputs.ended_on);
+    undo.click();
+    assert.match(content(bar), /戻せません/);
+    assert.equal(state()[0].prep_groups.length, 1);
+  });
+}
+
+async function checkPrepUnchanged() {
+  await withEditor([drug(1), drug(2)], {}, async ({h, grid, form, open, bar, state, toggle, rows}) => {
+    const before = state(), picker = form.querySelector(".rx-source-picker");
+    h.answers["hc/pharmacy/sources"] = {items: [{source_id: 1, name: "合成候補"}]};
+    await picker.reload();
+    const select = picker.querySelector("select");
+    open("group.one_pack").apply();
+    const undo = button(bar, "直前の包装変更を戻す");
+    h.type(form, "1", select);
+    select.onchange();
+    assert.ok(bar.querySelector("button") === undo);
+    grid.prepTarget("prep_groups", 1).click();
+    h.type(form, "未反映", grid.prepPanel.querySelector('[name="prep_note"]'));
+    button(grid.prepPanel, "やめる").click();
+    assert.ok(bar.querySelector("button") === undo);
+    grid.prepTarget("prep_groups", 1).click();
+    button(grid.prepPanel, "入力に反映").click();
+    assert.ok(bar.querySelector("button") === undo);
+    undo.click();
+    assert.deepEqual(state(), before);
+    toggle(1);
+    grid.openPrep("exclude", rows[0]);
+    h.type(form, "light", grid.prepPanel.querySelector('[name="prep_reason"]'));
+    button(grid.prepPanel, "入力に反映").click();
+    grid.prepTarget("exclusions", 1).click();
+    button(grid.prepPanel, "入力に反映").click();
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state(), before);
+    toggle(1);
+    open("group.separate").apply();
+    button(picker, "処方元を入力").click();
+    assert.equal(form.querySelector('[name="institution"]').value, "合成候補");
+    assert.ok(!bar.querySelector("button"));
+    assert.match(content(bar), /戻せません/);
+  });
+}
+
 async function checkPrepBatchConfirmation() {
   const checked = rule(1, {kind: "processing", value: {method: "crush", confirmation: {status: "confirmed",
     confirmed_by: 1, evidence_version: "合成資料", evidence_date: "2026-12-01"}}});
@@ -347,4 +525,5 @@ async function checkPrepBatchRegister() {
 }
 
 module.exports = {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
+  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepOtherPeriod, checkPrepUnchanged,
   checkPrepBatchConfirmation, checkPrepBatchRegister};

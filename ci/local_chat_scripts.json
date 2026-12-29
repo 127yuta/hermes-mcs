@@ -7559,6 +7559,7 @@
     "rxPrepBatch",
     "rxPrepBatchDescription",
     "rxPrepBusy",
+    "rxPrepPeriodProblem",
     "rxPrepRevision",
     "rxPrepSelected",
     "rxPrepUndo"
@@ -7588,7 +7589,8 @@
      "rxSelect"
     ],
     "pharmacy_rx_batches.js": [
-     "rxBatchDialog"
+     "rxBatchDialog",
+     "rxBatchState"
     ],
     "pharmacy_dose_view.js": [
      "rxDoseProjection",
@@ -7610,7 +7612,8 @@
    "name": "pharmacy_prep.js",
    "provides": [
     "rxApplyPrep",
-    "rxPrepEditor"
+    "rxPrepEditor",
+    "rxPrepPacked"
    ],
    "needs": {
     "ui_kit.js": [
@@ -7669,6 +7672,7 @@
      "RX_PREP_BATCH_TITLE",
      "rxPrepBatch",
      "rxPrepBusy",
+     "rxPrepPeriodProblem",
      "rxPrepSelected",
      "rxPrepUndo"
     ]
