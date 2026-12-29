@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, sandbox, settle} = require("../runtime");
+const {StubEvent, button, content, document, sandbox, settle} = require("../runtime");
 const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
@@ -143,6 +143,7 @@ function checkInjectionPreparation() {
       return text(order);
     };
     assert.match(collapsed(), /希釈液追加.*調製数 2バッグ.*仕上がり 1調製 製剤量 102mL.*合成液甲.*指定量を加える 1調製 製剤量 100mL/);
+    assert.match(collapsed(), /希釈液 合成液甲 （2行目 合成溶液）/);
     assert.doesNotMatch(collapsed(), /204mL|202mL|要確認|採取量/);
     assert.match(text(show().querySelector("details")), /主薬.*規格・濃度 20mg／2mL.*採取量 1調製 製剤量 2mL.*成分量 1調製 原薬量 20mg.*使用本数 1本/);
     v.diluent.line_no = 1;
@@ -206,6 +207,92 @@ function checkInjectionPreparation() {
     v.total_volume = quantity("3");
     assert.doesNotMatch(collapsed(), /構成薬の数と役割|合いません/);
   } finally {h.restore();}
+}
+
+async function checkIngredientUnitHistory() {
+  const h = rxWorkspaceHarness();
+  const part = active(), mix = instruction("injection_mix", {prep_mode: "single_fill", bags: 1, container: "bag",
+    components: [part], total_volume: quantity("2")});
+  part.ingredient_amount.unit = "IU";
+  const rx = record([inject("合成主薬")], [mix]), before = structuredClone(rx);
+  h.answers["hc/settings"] = {settings: {}};
+  h.answers["hc/pharmacy/prescriptions"] = {items: [rx], more: false, previous: []};
+  const history = h.run("rxHistory")(1, () => true);
+  document.body.append(history);
+  try {
+    await history.registerReady;
+    const entry = history.querySelector(".rx-record");
+    entry.open = true;
+    entry.ontoggle();
+    await settle();
+    const order = openDose(entry.querySelector(".rx-dose-table")).querySelector(".rx-injection-order");
+    const details = order.querySelector(".rx-injection-parts");
+    assert.ok(!details.open);
+    assert.match(text(details), /採取量 1調製 製剤量 2mL.*成分量 1調製 原薬量 20IU/);
+    details.remove();
+    assert.match(text(order), /仕上がり 1調製 製剤量 2mL.*要確認.*1行目.*成分量.*20IU.*単位/);
+    assert.deepEqual(rx, before);
+    assert.equal(h.posts.length, 0);
+    for (const unit of ["mg", "μg", "g", "単位", "mEq"]) {
+      part.ingredient_amount.unit = unit;
+      assert.doesNotMatch(text(draw(h, rx).querySelector(".rx-injection-order")), /要確認/);
+    }
+  } finally {history.remove(); h.restore();}
+}
+
+async function checkDiluentRelink() {
+  const h = rxWorkspaceHarness({pharmacist: true}), mix = dilution();
+  const draft = record([inject("合成主薬"), inject("合成液甲"), inject("合成液乙"), tablet(2)], [mix]);
+  delete draft.prescription_id;
+  delete draft.version;
+  const form = h.run("rxForm")(1, draft, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    grid.instructionTarget(1).click();
+    const field = key => editor.querySelector('[name="ix_' + key + '"]');
+    const [, oldRow, newRow] = editor.querySelectorAll('[name="ix_target"]');
+    const pick = (row, checked) => {
+      row.checked = checked;
+      row.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    };
+    const line = field("extra_line_no"), name = field("extra_name"), amount = field("extra_volume_amount");
+    const apply = () => button(editor, "指示を反映").click();
+    const submit = async () => {await form.onsubmit({preventDefault() {}}); await settle();};
+    h.review(() => true);
+    h.type(form, "1.5", field("line_1_withdraw_volume_amount"));
+    pick(oldRow, false);
+    pick(newRow, true);
+    assert.match(text(editor), /希釈液に指定した2行目が対象外/);
+    line.value = "3";
+    line.onchange();
+    apply();
+    await submit();
+    assert.deepEqual(h.created().map(([, body]) => body.values.instructions[0].value.diluent), []);
+    assert.ok(!editor.hidden);
+    assert.deepEqual([line.value, name.value, amount.value, field("extra_volume_meaning").value], ["3", "", "", ""]);
+    assert.match(text(document.getElementById(line.getAttribute("aria-describedby"))), /合成液乙.*希釈液名.*量.*確認/);
+    assert.equal(field("line_1_withdraw_volume_amount").value, "1.5");
+    assert.deepEqual(JSON.parse(JSON.stringify(grid.collectInstructions()[0].value)), mix.value);
+    h.type(form, "合成液乙", name);
+    apply();
+    assert.ok(!editor.hidden);
+    assert.equal(document.activeElement, amount);
+    h.type(form, "50", amount);
+    field("extra_volume_meaning").value = "preparation";
+    h.type(form, "51.5", field("imix_total_volume_amount"));
+    apply();
+    assert.ok(editor.hidden, text(editor).slice(-160));
+    await submit();
+    assert.equal(h.created().length, 1);
+    const saved = h.created()[0][1].values;
+    assert.deepEqual(saved.instructions[0].targets, [{scope: "line", number: 1}, {scope: "line", number: 3}]);
+    assert.deepEqual(saved.instructions[0].value, {...mix.value, total_volume: quantity("51.5"),
+      components: [{...active(), withdraw_volume: quantity("1.5")}],
+      diluent: {line_no: 3, name: "合成液乙", volume: quantity("50"), mode: "added"}});
+    assert.equal(saved.lines[3].drug_name, "合成内服Z");
+  } finally {form.remove(); h.restore();}
 }
 
 async function checkDiluentCorrection() {
@@ -340,6 +427,8 @@ module.exports = [
   whenPharmacy(collected("K01 注射の交付・投与・一部受領と旧形式", checkInjectionDelivery)),
   whenPharmacy(collected("注射の経路・時点・行参照と別調製", checkInjectionScope)),
   whenPharmacy(collected("調製6種と1調製の液量・希釈液の区別", checkInjectionPreparation)),
+  whenPharmacy(collected("旧記録の成分量の単位を内訳の外で確認", checkIngredientUnitHistory)),
+  whenPharmacy(collected("K02 希釈液の指定行を替えても前の名前と量を送らない", checkDiluentRelink)),
   whenPharmacy(collected("K02 希釈液だけの訂正・関連確認と行移動", checkDiluentCorrection)),
   whenPharmacy(collected("注射を登録前の確認・処方履歴・調剤指図で照合", checkInjectionWorkflow)),
 ];

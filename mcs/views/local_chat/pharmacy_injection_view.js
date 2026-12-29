@@ -118,12 +118,19 @@ function rxInjectionMix(body, entry, targets, drug) {
   }
   const issue = duplicate ? "構成薬・希釈液に同じ処方行が重複しています。" : rxInjectionVolumeProblem({...v, components});
   if (issue) body.append(el("p", "要確認　" + issue, "hc-caution"));
-  if (diluent) body.append(rxInjectionFacts(rxInstructionAdditionFields("希釈液", diluent)));
+  if (diluent) {
+    const name = members.get(diluent.line_no)?.line.drug_name;
+    body.append(rxInjectionFacts(rxInstructionAdditionFields("希釈液", diluent, name)));
+  }
   if (!components.length) return;
   const detail = el("details", null, "rx-injection-parts",
     el("summary", "構成薬と採取量（追加指示" + number + "）"));
   bindDisclosureEscape(detail);
   for (const part of components) {
+    const q = part.ingredient_amount;
+    if (q && !RX_INJECTION_INGREDIENT_UNITS.includes(q.unit)) {
+      body.append(el("p", `要確認　${part.line_no}行目の成分量（${rxRecordedQuantity(q.amount, q.unit)}）の単位を原本で確認してください。`, "hc-caution"));
+    }
     detail.append(el("div", null, "rx-injection-part", drug(members.get(part.line_no)),
       rxInjectionFacts(rxInstructionComponentFields(part, v))));
   }

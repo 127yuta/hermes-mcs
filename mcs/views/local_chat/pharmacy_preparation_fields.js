@@ -207,32 +207,44 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       injection ? value.diluent : topical ? value.base : value.excipient, true);
     if (extras) extras.text("name", injection ? "希釈液名" : topical ? "基剤名" : "賦形剤名");
     if (extras) extras.pick("mode", "加え方", addition);
-    let updateDiluent, missingDiluent;
+    let updateDiluent, diluentLine;
     if (injection) {
-      extras.quantity("volume", "希釈液量", "mL", "product", "preparation single");
+      const volume = extras.quantity("volume", "希釈液量", "mL", "product", "preparation single");
       const line = extras.pick("line_no", "対象の薬から希釈液を選ぶ（任意）", {});
       line.parentNode.classList.add("rx-ix-diluent");
       const reason = el("p", "", "hc-caution", {role: "status", id: `rx-diluent-${++recordControlId}`});
       area.append(reason);
       line.setAttribute("aria-describedby", reason.id);
-      // These line numbers refer to the editor's fixed row order. An omitted
-      // option must not silently turn a linked diluent into a free-text one.
-      missingDiluent = String(value.diluent?.line_no ?? "");
+      // Row numbers are fixed for this editor. Keep each draft with its row,
+      // including while a removed target is absent from the select.
+      const drafts = new Map(), fields = [extras.inputs.name, extras.inputs.volume, volume.meaning];
+      const originalLine = String(value.diluent?.line_no ?? "");
+      diluentLine = originalLine;
       updateDiluent = rows => {
-        const previous = line.value || missingDiluent;
-        const found = rows.find(row => String(row.number) === previous);
-        missingDiluent = found ? "" : previous;
+        const found = rows.find(row => String(row.number) === diluentLine);
+        const missing = diluentLine && !found;
+        const changed = found && drafts.size && diluentLine !== originalLine;
         line.replaceChildren(el("option", "選択", "", {value: ""}),
           ...rows.map(row => el("option", row.label, "", {value: String(row.number)})));
-        line.value = found ? previous : "";
-        reason.hidden = !previous;
-        reason.className = missingDiluent ? "hc-caution" : "hc-quiet";
-        reason.textContent = missingDiluent ?
-          `希釈液に指定した${missingDiluent}行目が対象外です。対象に戻すか、別の希釈液を選んでください。` :
-          found ? "希釈液　" + found.label : "";
-        if (missingDiluent) extras.root.open = true;
+        line.value = found ? diluentLine : "";
+        reason.hidden = !diluentLine;
+        reason.className = missing || changed ? "hc-caution" : "hc-quiet";
+        reason.textContent = missing ?
+          `希釈液に指定した${diluentLine}行目が対象外です。対象に戻すか、別の希釈液を選んでください。` :
+          found ? "希釈液　" + found.label + (changed ? "。希釈液名と量を原本で確認してください。" : "") : "";
+        if (missing) extras.root.open = true;
       };
-      line.onchange = () => updateDiluent(ordered());
+      line.onchange = () => {
+        if (line.value === diluentLine) return;
+        // A new instruction may have been filled in before its first row selection.
+        if (diluentLine || value.diluent || drafts.size) {
+          drafts.set(diluentLine, fields.map(input => input.value));
+          const draft = drafts.get(line.value);
+          fields.forEach((input, i) => {input.value = draft?.[i] ?? "";});
+        }
+        diluentLine = line.value;
+        updateDiluent(ordered());
+      };
     } else if (!mixing) {
       extras.quantity("quantity", topical ? "基剤の量" : "賦形量", units, topical ? undefined : "product",
         topical ? "preparation total" : undefined);
@@ -268,7 +280,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       if (injection) {
         group.pick("role", "役割", {active: "主薬", base_solution: "基本液", additive: "添加剤", diluent: "希釈液"});
         group.quantity("withdraw_volume", "採取量", "mL", "product", "preparation single");
-        group.quantity("ingredient_amount", "成分量", "mg μg g 単位 mEq", "ingredient potency", "preparation single");
+        group.quantity("ingredient_amount", "成分量", RX_INJECTION_INGREDIENT_UNITS.join(" "), "ingredient potency", "preparation single");
         group.integer("dispensed_units_used", "使用本数");
       } else if (mixing) {
         group.integer("order", "混ぜる順番", 20);
@@ -312,12 +324,15 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
         checkInjectionRoute(main, out);
         main.required(out, "prep_mode", "調製方法");
         main.required(out, "bags", "調製個数");
-        if (missingDiluent) reject("希釈液は対象の薬から選んでください。", extras.inputs.line_no);
-        optional(out, "diluent", extras, {volume: "希釈液量", name: "希釈液名", mode: "加え方"});
-        if (out.diluent?.line_no) {
-          out.diluent.line_no = Number(out.diluent.line_no);
-          if (!rows.some(r => r.number === out.diluent.line_no)) reject("希釈液は対象の薬から選んでください。", extras.inputs.line_no);
+        const number = Number(diluentLine);
+        if (extras.inputs.line_no.value !== diluentLine || diluentLine && !rows.some(r => r.number === number)) {
+          reject("希釈液は対象の薬から選んでください。", extras.inputs.line_no);
         }
+        if (diluentLine && Object.keys(cache.get(number).read()).length) {
+          reject("希釈液の処方行は成分と重複して登録できません。", extras.inputs.line_no);
+        }
+        optional(out, "diluent", extras, {volume: "希釈液量", name: "希釈液名", mode: "加え方"});
+        if (diluentLine) out.diluent.line_no = number;
       } else if (mixing) {
         main.required(out, "method", "混合方法");
         const invalid = out.mix_scope === "single_agent" ? rows.length !== 1 :
@@ -337,11 +352,8 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       out.components = [];
       let omitted;
       for (const row of rows) {
+        if (out.diluent?.line_no === row.number) continue;
         const group = cache.get(row.number), current = group.read();
-        if (out.diluent?.line_no === row.number) {
-          if (Object.keys(current).length) reject("希釈液の処方行は成分と重複して登録できません。", extras.inputs.line_no);
-          continue;
-        }
         // On opening, compare just the fields actually present. A missing component can be
         // supplied on apply, whereas an unrendered stored field must still fail the round trip.
         const missing = !Object.keys(current).length && !value.components?.some(c => c.line_no === row.number);

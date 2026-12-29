@@ -2673,6 +2673,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-ix-targets :is(legend, .rx-ix-counts) { font-weight: 600; font-variant-numeric: tabular-nums; }
 .rx-ix-targets .rx-field { flex: 1 1 auto; }
 .rx-detail-group .rx-ix-diluent { flex-basis: 100%; }
+.rx-detail-group:has(> .rx-ix-diluent) > .rx-field:has([name="ix_extra_mode"]) { flex-basis: max-content; }
 .rx-ix-targets .rx-field > span, .rx-ix-diluent.rx-field > span { white-space: normal; }
 .rx-ix-tools { align-items: end; }
 .rx-ix-tools [aria-pressed="true"] { background: var(--accent-soft); text-decoration: underline; }

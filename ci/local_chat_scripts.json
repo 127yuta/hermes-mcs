@@ -6997,6 +6997,7 @@
     "RX_EP_KINDS",
     "RX_EP_SUPPLEMENTS",
     "RX_INJECTION_CONTAINERS",
+    "RX_INJECTION_INGREDIENT_UNITS",
     "RX_INJECTION_MODES",
     "RX_INJECTION_TECHNIQUES",
     "RX_INPUT",
@@ -7416,6 +7417,7 @@
     ],
     "pharmacy_lines.js": [
      "RX_INJECTION_CONTAINERS",
+     "RX_INJECTION_INGREDIENT_UNITS",
      "RX_INJECTION_MODES",
      "RX_INJECTION_TECHNIQUES",
      "RX_ROUTES",
@@ -7457,6 +7459,7 @@
     ],
     "pharmacy_lines.js": [
      "RX_INJECTION_CONTAINERS",
+     "RX_INJECTION_INGREDIENT_UNITS",
      "RX_INJECTION_MODES",
      "RX_INJECTION_TECHNIQUES",
      "RX_IX_KINDS",
@@ -7470,6 +7473,7 @@
      "rxInstructionDose",
      "rxInstructionLine",
      "rxInstructionOrigin",
+     "rxRecordedQuantity",
      "rxTargetLines",
      "rxTimings"
     ],

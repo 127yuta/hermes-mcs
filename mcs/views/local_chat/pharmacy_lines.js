@@ -98,6 +98,7 @@ const RX_IX_CONT_ROUTES = {
 
 const RX_IX_BASES = {product: "製剤量", ingredient: "原薬量", potency: "力価"};
 const RX_INJECTION_TECHNIQUES = {single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"};
+const RX_INJECTION_INGREDIENT_UNITS = ["mg", "μg", "g", "単位", "mEq"];
 const RX_INJECTION_MODES = {admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
   dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"};
 const RX_INJECTION_CONTAINERS = {bag: "バッグ", syringe: "シリンジ", cassette: "カセット",
@@ -162,10 +163,11 @@ function rxInstructionComponentFields(c, value) {
   ].filter(Boolean);
 }
 
-function rxInstructionAdditionFields(label, addition) {
+function rxInstructionAdditionFields(label, addition, drugName) {
   const modes = {added: "指定量を加える", q_s_to_total: "指定の全量にする"};
   const amount = addition.volume || addition.quantity;
-  return [[label, addition.name, addition.line_no && `（${addition.line_no}行目）`].filter(Boolean).join(" "),
+  const source = drugName && drugName !== addition.name ? " " + drugName : "";
+  return [[label, addition.name, addition.line_no && `（${addition.line_no}行目${source}）`].filter(Boolean).join(" "),
     modes[addition.mode], amount && rxInstructionDose(amount)].filter(Boolean);
 }
 
