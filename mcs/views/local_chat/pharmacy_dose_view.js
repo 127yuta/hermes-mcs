@@ -425,7 +425,7 @@ function rxViewGroups(body, model, jump) {
   const {rx, rows, groups} = model;
   const {active, conflicts} = rxMixtureEntries(model);
   if (conflicts.length) {
-    const labels = conflicts.map(number => "追加指示" + number).join("、");
+    const labels = conflicts.join("、");
     body.append(el("p", labels + "で同じ処方行が別の混合に含まれています。薬の組み合わせを原本で確認してください。", "hc-caution"));
   }
   const listed = new Set();

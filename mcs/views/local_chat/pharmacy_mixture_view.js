@@ -6,36 +6,43 @@ function rxMixtureCandidate(model, entry) {
   if (item.status !== "confirmed" || item._needsReconfirm || !item.value || item.value.mix_scope === "single_agent" ||
       !["mixing", "topical_mix", "powder_liquid_mix"].includes(item.kind) || !["mix", "line", "rp"].includes(scope)) return;
   const rows = model.rows.filter(row => positions.has(row.position));
-  const {rp, mix} = rows[0];
-  if (!Number.isInteger(rp) || rp < 1 || rows.some(row => row.rp !== rp || row.mix !== mix)) return;
+  const {rp, mix: first} = rows[0];
+  if (!Number.isInteger(rp) || rp < 1 || rows.some(row => row.rp !== rp)) return;
+  const mix = first && model.index.byMix.get(first)?.rows.length === rows.length && rows.every(row => row.mix === first)
+    ? first : null;
   const {components} = item.value;
   const parts = new Map((components || []).map(part => [part.line_no, part]));
   const duplicate = components && parts.size !== components.length;
-  // A partial RP instruction cannot be extended to its neighbours. A broken or
-  // pending numbered mixture must never reappear as an independent instruction.
-  if (mix) {
-    if (model.index.byMix.get(mix)?.rows.length !== rows.length) return;
-  } else if (!components || rows.some(row => row.line.mix_no != null || row.line.pendingMixRelease)) return;
+  // A partial RP instruction cannot be extended to its neighbours.
   if (scope !== "mix" && components && (duplicate || parts.size !== rows.length)) return;
+  // The full target list includes separate packets. Only the other drugs go
+  // into this preparation, as in _check_powder_finish.
+  const mixed = new Set(rows.filter(row => parts.get(row.position)?.separate_pack !== true));
+  const groupable = !!mix || !!components && rows.every(row => row.line.mix_no == null && !row.line.pendingMixRelease);
   const described = components != null || item.kind !== "mixing";
   const incomplete = described && (duplicate || rows.some(row => !rxMixtureField(parts.get(row.position))));
-  return {item, number, rows, mix, parts, incomplete, editable: described && !duplicate};
+  return {item, number, label: "追加指示" + number, rows, mixed, mix, groupable, parts, incomplete, editable: described && !duplicate};
 }
 
-// Resolve display and correction together. Compare every unnumbered candidate
-// before excluding any, so A+B, B+C and C+D all require review.
+// Compare before grouping: line and RP instructions can outlive a numbered
+// mixture being released. They still constrain other instructions in the draft.
 function rxMixtureEntries(model) {
   const candidates = model.instructions.map(instruction => rxMixtureCandidate(model, instruction)).filter(Boolean);
-  const separate = candidates.filter(entry => !entry.mix);
+  const covered = new Set(candidates.map(entry => entry.mix));
+  for (const [mix, {rows}] of model.index.byMix) {
+    // A numbered mixture can stand on its own, without an additional instruction.
+    if (!covered.has(mix)) candidates.push({label: rows[0].mixLabel, item: mix, mixed: new Set(rows)});
+  }
   const active = new Map(), conflicts = [];
   const overlaps = (a, b) => {
-    // Both arrays follow prescription order, regardless of the order in each instruction.
-    if (a.rows.length === b.rows.length && a.rows.every((row, i) => row === b.rows[i])) return false;
-    return a.rows.some(row => b.parts.has(row.position)) && rxPeriodsOverlap(a.item, b.item) && rxPrepTimingsOverlap(a.item, b.item);
+    if (a === b || !rxPeriodsOverlap(a.item, b.item) || !rxPrepTimingsOverlap(a.item, b.item)) return false;
+    let shared = 0;
+    for (const row of a.mixed) if (b.mixed.has(row)) shared++;
+    return shared > 0 && (shared !== a.mixed.size || shared !== b.mixed.size);
   };
   for (const entry of candidates) {
-    if (!entry.mix && separate.some(other => overlaps(entry, other))) conflicts.push(entry.number);
-    else active.set(entry.number, entry);
+    if (candidates.some(other => overlaps(entry, other))) conflicts.push(entry.label);
+    else if (entry.groupable) active.set(entry.number, entry);
   }
   return {active, conflicts};
 }

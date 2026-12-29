@@ -761,6 +761,8 @@ function rxPrepEditor(grid, unmark) {
     const prep_groups = display.prep_groups.map(group => ({...group, keys: group.keys.filter(key => live.has(key))}));
     const model = rxDoseProjection({...display, prep_groups}), {index} = model;
     const drugs = rows.map(source => index.byKey.get(source.dataset.key));
+    // Component numbers follow the named rows, excluding blank table slots.
+    const numbers = new Map(drugs.map((drug, i) => [drug, i + 1]));
     const choices = new Map(), mixNumbers = grid.mixPlan().numbers;
     const rps = new Map(drugs.map(drug => [drug, grid.rpOf(drug.source)]));
     const openingGroups = grid.prep.groups.map(group => groupState(group, rows));
@@ -772,17 +774,21 @@ function rxPrepEditor(grid, unmark) {
       const prior = original?.rp && original.rp !== rp && `元の剤${original.rp}`;
       return [prior, line.usage, ...rxAdministration(line), rxTimings(line.timings)].filter(Boolean).join("　");
     };
-    const describe = drug => el("span", null, "rx-ix-drug", el("span", rowLabel(drug.source)),
-      el("span", caption(drug), "hc-quiet"));
+    const describe = (drug, component) => el("span", null, "rx-ix-drug", el("span", rowLabel(drug.source)),
+      component, el("span", caption(drug), "hc-quiet"));
     const searchable = new Map(drugs.map(drug => [drug, [drug.line.drug_name, drug.line.drug_code, "剤" + drug.rp,
       drug.original?.rp && "元剤" + drug.original.rp, caption(drug)].filter(Boolean).map(rxDrugKey)]));
     const option = (target, members, title, checked, disabled = false) => {
       const input = el("input", null, "", {type: "checkbox", name: "ix_target", checked, disabled: disabled || !members.length});
+      const parts = members.map(drug => {
+        const text = el("span", null, "", {hidden: true});
+        return {number: numbers.get(drug), text, label: describe(drug, text)};
+      });
       const node = el("label", null, "rx-ix-option", input, el("span", null, "rx-ix-content",
-        title ? el("strong", title + (members.length ? "　" + members.length + "薬" : "")) : null, members.map(describe),
+        title ? el("strong", title + (members.length ? "　" + members.length + "薬" : "")) : null, parts.map(part => part.label),
         input.disabled ? el("span", "対象の構成を確認してください。", "hc-caution") : null));
       const terms = [rxDrugKey(title), ...members.flatMap(drug => searchable.get(drug))];
-      return {...target, input, node, terms, original: Boolean(existing && checked)};
+      return {...target, input, node, terms, parts, original: Boolean(existing && checked)};
     };
     function candidates(scope) {
       // Take the table selection once for a new instruction opened from the toolbar.
@@ -869,7 +875,7 @@ function rxPrepEditor(grid, unmark) {
       }
       peers.hidden = !related.size;
       summary.textContent = `同じ包のほかの薬 ${related.size}薬（対象外）`;
-      peers.replaceChildren(summary, ...[...related].map(describe));
+      peers.replaceChildren(summary, ...[...related].map(drug => describe(drug)));
       counts.textContent = whole ? `処方全体の${members.size}薬に反映` :
         `表示 ${shown.length}/${checks.length}${unit}　選択 ${selected.length}${unit}（非表示 ${outside}${unit}）` +
           (scope === "line" ? "" : `　反映範囲 ${members.size}薬`);
@@ -939,8 +945,16 @@ function rxPrepEditor(grid, unmark) {
       update();
     });
     drawTargets();
+    function showComponents(componentText) {
+      for (const {input, parts} of checks) for (const {number, text} of parts) {
+        const label = input.checked && componentText?.(number) || "";
+        if (text.textContent === label) continue;
+        text.textContent = label;
+        text.hidden = !label;
+      }
+    }
     const first = () => checks.find(visible)?.input || (tools.hidden ? scopeSelect : search);
-    return {box, selectedTargets, selectedRows, current, flush, hidden, reset, first, selection, notice};
+    return {box, selectedTargets, selectedRows, current, flush, hidden, reset, first, selection, notice, showComponents};
   }
 
   function open(initialKind = "schedule", row = null, existing = null, part = null, component = null) {
@@ -979,13 +993,20 @@ function rxPrepEditor(grid, unmark) {
 
     let fields = null;
     grid.prepStarted();
-    const picker = instructionTargets(scopeSelect, rows, row, existing, () => fields?.update());
+    const picker = instructionTargets(scopeSelect, rows, row, existing, updateFields);
+    const showComponents = () => picker.showComponents(fields?.componentText);
+    function updateFields() {
+      fields?.update();
+      showComponents();
+    }
     const {selectedTargets, selectedRows} = picker;
     const selected = () => selectedRows().map(r => ({label: rowLabel(r), number: rows.indexOf(r) + 1, rp: grid.rpOf(r)}));
 
     const startsOn = el("input", null, "", {type: "date", name: "ix_starts_on", value: existing?.starts_on || ""});
     const endsOn = el("input", null, "", {type: "date", name: "ix_ends_on", value: existing?.ends_on || ""});
     const detailArea = el("div", null, "rx-ix-detail-fields");
+    detailArea.addEventListener("input", showComponents);
+    detailArea.addEventListener("change", showComponents);
     const timingBox = el("fieldset", null, "rx-prep-members", el("legend", "服用時点（指定がある場合）"));
     const timings = Object.entries(RX_TIMINGS).map(([key, label]) => {
       const input = el("input", null, "", {type: "checkbox", name: "ix_timing_" + key, checked: Boolean(existing?.timings?.includes(key))});
@@ -1046,6 +1067,7 @@ function rxPrepEditor(grid, unmark) {
       fields = null;
       collectValue = () => null;
       detailArea.replaceChildren();
+      showComponents();
       if (blocked) {warn(blocked); return;}
       const kind = kindSelect.value;
       if (statusSelect.value !== "confirmed") {
@@ -1068,7 +1090,7 @@ function rxPrepEditor(grid, unmark) {
       }
       fields = details.get(kind);
       detailArea.append(fields.area);
-      fields.update();
+      updateFields();
       collectValue = fields.read;
     };
 

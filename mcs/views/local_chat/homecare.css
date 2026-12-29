@@ -2670,7 +2670,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 .rx-ix-option:hover { background: var(--bg-hover); }
 .rx-ix-option:has(:checked) { background: var(--accent-soft); }
-.rx-ix-option input { flex: none; margin: 0; }
+.rx-ix-option input { flex: none; margin: 0; position: sticky; top: var(--space-6); }
 .rx-ix-content { display: grid; gap: var(--space-4); min-width: 0; }
 .rx-ix-drug { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-12); }
 .rx-ix-peers summary { color: var(--accent-ink); }

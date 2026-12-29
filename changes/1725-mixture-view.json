@@ -7,8 +7,9 @@
     "混合の解除候補があっても、処方順、調剤別、服用・投与、登録・保存前の確認画面と読み上げで同じ混合番号を使います。",
     "剤の途中に未使用の空行があっても、元の処方行と追加指示を照合し、同名の薬を区別して訂正先を開きます。確認中に処方の版や編集権限が変わると以前の訂正欄は開きません。",
     "同じ混合の全行に対応する確定済みの指示だけを表示します。混合番号がなくても同じ剤の2薬以上で対象と構成薬が一致すれば、追加指示ごとに原料を確認・訂正できます。",
-    "解除候補の薬は登録・保存前の確認画面でも混合にまとめません。同じ処方行を含む別の混合で期間と時点が重なるときは、元の追加指示を残し、薬の組み合わせの確認を促します。",
+    "解除候補の薬は登録・保存前の確認画面でも混合にまとめません。番号付きの混合や解除後も残る指示を含め、別包の薬を除いて組み合わせを比べます。同じ処方行を異なる組み合わせで使い、期間と時点が重なるときは、元の指示を残して確認を促します。",
+    "混合から薬を外す前に、対象を選ぶ欄で処方行の分量と、入力した配合量や役割を確認できます。",
     "原料の量や仕上がり量を比率や包数から計算せず、記載された単位と基準を保ちます。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_mixture_view.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_dose_view.js", "mcs/views/local_chat/pharmacy_lines.js"]
+  "refs": ["mcs/views/local_chat/pharmacy_mixture_view.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_preparation_fields.js", "mcs/views/local_chat/pharmacy_dose_view.js", "mcs/views/local_chat/pharmacy_lines.js"]
 }

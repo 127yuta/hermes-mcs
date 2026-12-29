@@ -7417,6 +7417,7 @@
      "rxDoseRatio",
      "rxDoseUnits",
      "rxEqual",
+     "rxInstructionComponent",
      "rxReviewedAmount"
     ],
     "pharmacy_rp_table.js": [
