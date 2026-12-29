@@ -1342,6 +1342,8 @@ def link_leftover_claim_to_prescription(
                 raise ValueError("not_found")
             raise Conflict("version_conflict")
         fact = fact_res["fact"]
+        if fact["visit_id"] != visit_id:
+            raise ValueError("not_found")
         quote = fact["quote"]
         quote_norm = _norm_drug_text(quote)
 
@@ -1383,9 +1385,7 @@ def link_leftover_claim_to_prescription(
             mix_pos = _mix_positions(rx)
             rx_matched = []
             for line in rx.get("lines") or ():
-                if prescription_id is None and not _line_matches_quote(line, quote_norm):
-                    continue
-                if prescription_id is not None and not _line_matches_quote(line, quote_norm) and len(rx.get("lines") or ()) > 1:
+                if not _line_matches_quote(line, quote_norm):
                     continue
                 pos = line.get("position")
                 is_one_pack = bool(line.get("one_pack") or (pos in pack_pos))
@@ -2018,6 +2018,9 @@ def write_claim_resolution(db, body, op, ctx) -> dict:
 
 def read_leftover_link(db, params, ctx) -> dict:
     """GET api/hc/pharmacy/transcript-leftover 用のハンドラー。"""
+    fact_id = record_id(params.get("fact"))
+    if "fact_ids" in params and _parse_int_list_param(params["fact_ids"]) != [fact_id]:
+        raise InvalidFields(["fact_ids"])
     # HTTP accepts prescription_id. Keep the old spelling for direct callers only.
     if "prescription_id" in params and "prescription" in params:
         raise InvalidFields(["prescription_id"])
@@ -2027,7 +2030,7 @@ def read_leftover_link(db, params, ctx) -> dict:
         db,
         patient_id=record_id(params.get("patient")),
         visit_id=record_id(params.get("visit")),
-        fact_id=record_id(params.get("fact")),
+        fact_id=fact_id,
         prescription_id=rx_id,
         # Do not put free-text storage locations in HTTP query strings.
         storage_location=params.get("storage_location", ""),

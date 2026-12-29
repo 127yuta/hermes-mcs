@@ -6,6 +6,7 @@ import hashlib
 import secrets
 import sqlite3
 import time
+from urllib.parse import urlencode
 
 import pytest
 
@@ -16,6 +17,7 @@ import homecare_schema_contract as schema_contract
 import homecare_store
 import homecare_testkit as kit
 import homecare_visits
+import local_chat_homecare
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residuals as residuals
 import pharmacy_tables
@@ -613,6 +615,50 @@ def test_va42_leftover_claim_prescription_separation_and_ambiguity(tmp_path):
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fid,
                 prescription_id=rx_future["prescription_id"], actor_context=actor_ctx, allowed=None,
             )
+    finally:
+        db.close()
+
+
+def test_va42_selected_claim_requires_same_visit_and_matching_drug(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        morning, evening = [
+            homecare_visits.create(
+                db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                   "visit_date": DAY, "start_time": start}, actor=actor,
+            ) for start in ("09:00", "16:00")
+        ]
+        first = _create_rx(db, actor, patient, "2026-12-01", [_line("合成薬AA 5mg")])
+        other = _create_rx(db, actor, patient, "2026-12-02", [_line("合成薬ZZ 5mg", code="690000007")])
+        body = "合成薬AA 5mg が残っています。"
+        visit = morning["visit_id"]
+        aid = _seed_transcript(db, actor, patient, visit, body)
+        fid = _save_fact(db, actor=actor, actor_ctx=ctx, patient=patient, visit=visit, visit_version=morning["version"],
+                         audio_id=aid, body=body)
+        route = "pharmacy/transcript-leftover"
+
+        def read(**params):
+            query = urlencode({"patient": patient, "visit": visit, "fact": fid, **params})
+            return homecare_api.read(db, route, local_chat_homecare._read_params(route, query),
+                                     registry=kit.REGISTRY, actor_context=ctx)
+
+        before = db.total_changes
+        result = read(prescription_id=other["prescription_id"])
+        assert result["target_status"] == "undetermined"
+        assert "no_matching_prescription" in result["ambiguity_reasons"]
+        assert not result["matched_lines"] and not result["prescriptions_at_visit"][0]["matched_lines"]
+        selected = read(prescription_id=first["prescription_id"], fact_ids=fid)
+        assert [line["prescription_id"] for line in selected["matched_lines"]] == [first["prescription_id"]]
+        with pytest.raises(ValueError, match="not_found"):
+            read(visit=evening["visit_id"])
+        with pytest.raises(ValueError, match="invalid_fields"):
+            read(fact_ids=f"{fid},{fid + 1}")
+        for extra in ("prescription", "storage_location"):
+            with pytest.raises(ValueError, match="bad_arguments"):
+                read(**{extra: "1"})
+        assert db.total_changes == before
     finally:
         db.close()
 
