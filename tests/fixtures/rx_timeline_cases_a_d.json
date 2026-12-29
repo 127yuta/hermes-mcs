@@ -18,7 +18,7 @@
     "K": {"name": "合成薬K", "product": "test-K-1", "strength": "S1", "rp": 11, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gK"},
     "Z": {"name": "合成薬Z", "product": "test-Z-1", "strength": "S1", "rp": 12, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "separate", "group": "gZ"},
     "A2": {"name": "合成薬A", "product": "test-A-2", "strength": "S2", "rp": 1, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
-    "Ae": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 2, "timings": ["evening"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gE"},
+    "Ae": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 2, "timings": ["evening"], "daily": "1", "unit": "錠", "days": 28, "pack": "separate", "group": "gE"},
     "Ab": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 1, "timings": ["morning", "evening"], "daily": "2", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
     "Am": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 1, "timings": ["morning"], "daily": "2", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
     "Ag": {"name": "合成薬A", "product": "test-AG-1", "strength": "S1", "rp": 1, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
@@ -100,13 +100,13 @@
       "id": "B02", "title": "当日分を含む／含まないで予測だけ変化", "issue": 1759, "evidence": "design", "routes": ["manual", "do"],
       "lines": {"A": "A", "Z": "Z"}, "previous": {},
       "events": [{"action": "observe", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"visit": "2027-01-04", "remaining_days": 7, "verified": true}}],
-      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "日分"}], "entry": {"includes_visit_day": true, "covers": "previous", "new_delivery_days": 28},
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "日分"}], "entry": {"includes_visit_day": true, "covers": "previous", "started_on": "2027-01-04", "course_days": 28},
       "variants": [
-        {"id": "base", "entry": {"includes_visit_day": true}, "facts": {"forecast_end": "2027-01-10"}},
-        {"id": "other", "entry": {"includes_visit_day": false}, "facts": {"forecast_end": "2027-01-11"}}
+        {"id": "base", "entry": {"includes_visit_day": true}, "facts": {"counted_end": "2027-01-10", "forecast_end": "2027-02-07", "next": "2027-02-08"}},
+        {"id": "other", "entry": {"includes_visit_day": false}, "facts": {"counted_end": "2027-01-11", "forecast_end": "2027-02-08", "next": "2027-02-09"}}
       ],
       "expected": {"targets": ["A"], "untouched": ["Z"],
-        "preparation": "維持", "period": "当日を含めれば1/10まで、除けば1/11までの見込み",
+        "preparation": "維持", "period": "残薬は当日を含むと1/10、除くと1/11まで。今回分を含めた最終日は2/7と2/8",
         "regimen": "記録した7日分を維持", "confirmation": "確認済みの観測だけを見込みに使う",
         "reason": "当日の扱いだけが異なる", "destination": "残薬と見込み", "forbidden": "処方日数と服用期間は書き換えない"}
     },
@@ -114,13 +114,13 @@
       "id": "B03", "title": "前回分だけ／手元全部を区別", "issue": 1759, "evidence": "design", "routes": ["manual", "do"],
       "lines": {"A": "A", "Z": "Z"}, "previous": {},
       "events": [{"action": "observe", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"visit": "2027-01-04", "remaining_days": 7, "verified": true}}],
-      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "日分"}], "entry": {"includes_visit_day": true, "covers": "previous", "new_delivery_days": 28},
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "日分"}], "entry": {"includes_visit_day": true, "covers": "previous", "started_on": "2027-01-04", "course_days": 28},
       "variants": [
-        {"id": "base", "entry": {"covers": "previous"}, "facts": {"includes_delivery": false, "remaining_days": 7}},
-        {"id": "other", "entry": {"covers": "all"}, "facts": {"includes_delivery": true, "remaining_days": 7}}
+        {"id": "base", "entry": {"covers": "previous"}, "facts": {"counted_end": "2027-01-10", "forecast_end": "2027-02-07", "next": "2027-02-08"}},
+        {"id": "other", "entry": {"covers": "all"}, "facts": {"counted_end": "2027-01-10", "forecast_end": "2027-01-10", "next": "2027-01-11"}}
       ],
       "expected": {"targets": ["A"], "untouched": ["Z"],
-        "preparation": "維持", "period": "前回分だけの見込みと手元全部の見込みを区別",
+        "preparation": "維持", "period": "前回分だけを数えると今回分も合わせて2/7まで、手元全部なら1/10まで",
         "regimen": "記録した7日分を維持", "confirmation": "確認済みの観測だけを見込みに使う",
         "reason": "計数対象だけが異なる", "destination": "残薬と見込み", "forbidden": "処方日数と服用期間は書き換えない"}
     },

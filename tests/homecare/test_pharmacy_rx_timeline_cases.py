@@ -52,6 +52,7 @@ def test_independent_event_order_line_identity_and_scope():
     divided = catalog.replay("D01")["lines"]
     assert divided["A"]["name"] == divided["E"]["name"]
     assert divided["A"]["timings"] != divided["E"]["timings"]
+    assert divided["E"]["pack"] == "separate"
     change = catalog.replay("D04")
     old, new = change["lines"]["A"], change["entry"]["replace"]["A"]
     assert old["name"] == new["name"] and old["strength"] != new["strength"]
@@ -61,7 +62,15 @@ def test_independent_event_order_line_identity_and_scope():
         assert a["stock"] == b["stock"] and a["stock"][0]["amount"] == 7
         assert a["events"] == b["events"] and a["lines"] == b["lines"]
         assert (a["entry"].pop(field), b["entry"].pop(field)) == values
-        assert a["entry"] == b["entry"] and a["expected"]["facts"] != b["expected"]["facts"]
+        assert a["entry"] == b["entry"] and a["entry"]["course_days"] == 28
+        assert a["expected"]["facts"] == {
+            "counted_end": "2027-01-10", "forecast_end": "2027-02-07", "next": "2027-02-08"}
+        if key == "B02":
+            assert b["expected"]["facts"] == {
+                "counted_end": "2027-01-11", "forecast_end": "2027-02-08", "next": "2027-02-09"}
+        else:
+            assert b["expected"]["facts"] == {
+                "counted_end": "2027-01-10", "forecast_end": "2027-01-10", "next": "2027-01-11"}
     assert catalog.replay("C02")["expected"]["facts"]["days"] == {"A": 21, "B": 28}
     for key, uses in (("C03", 1), ("C04", 0)):
         facts = catalog.replay(key)["expected"]["facts"]
