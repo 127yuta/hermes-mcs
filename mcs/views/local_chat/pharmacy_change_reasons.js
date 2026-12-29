@@ -229,11 +229,26 @@ const rxMedicationRef = row => row.prescription_id ?
 const rxMedicationClinical = () => hc.resident && canWriteQualified(["pharmacy.pharmacist"]);
 const rxMedicationSameDrug = (a, b) => !!a?.drug_code && !!a.code_system &&
   a.drug_code === b?.drug_code && a.code_system === b?.code_system;
+
+// Compare both sides as reviewed by the prescription preview. Keep the original
+// spelling for the fields, the comparison panel and the request.
+function rxMedicationDosage(dose) {
+  if (!Array.isArray(dose?.portions) ||
+      ![dose.amount, dose.single, dose.conversion, dose.unit, dose.standard_unit, ...dose.portions]
+        .every(value => typeof value === "string")) return dose;
+  return {...dose, amount: rxReviewedAmount(dose.amount), single: rxReviewedAmount(dose.single),
+    portions: dose.portions.map(value => rxReviewedAmount(value)), conversion: rxReviewedAmount(dose.conversion, true),
+    unit: dose.unit.normalize("NFKC"), standard_unit: dose.standard_unit.normalize("NFKC")};
+}
+function rxMedicationSameDirections(left, right) {
+  const reviewed = line => line && {...line, dosage: rxMedicationDosage(line.dosage)};
+  return rxMedicationLineMatches(reviewed(left), reviewed(right));
+}
 function rxMedicationResolve(row, rows) {
   if (!row || row.prescription_id) return row;
   const found = rows.find(r => r.key === row.key);
   // RP numbers change during a move. Compare the actual directions instead.
-  return found && rxMedicationLineMatches({...row.line, rp_no: found.rp}, found.line) ? found : null;
+  return found && rxMedicationSameDirections({...row.line, rp_no: found.rp}, found.line) ? found : null;
 }
 function rxMedicationValue(entry, rows) {
   const {item, before, after} = entry;
@@ -257,13 +272,7 @@ function rxMedicationCourses(grid, current, rows) {
   }
   // collect omits blank rows and renumbers RPs and mixes. The display index
   // already identifies the original row even after a move or a deletion.
-  const lines = grid.collect().lines.map((line, i) => {
-    const dose = line.dosage;
-    const dosage = {...dose, amount: rxReviewedAmount(dose.amount), single: rxReviewedAmount(dose.single),
-      portions: dose.portions.map(value => rxReviewedAmount(value)), conversion: rxReviewedAmount(dose.conversion, true),
-      unit: dose.unit.normalize("NFKC"), standard_unit: dose.standard_unit.normalize("NFKC")};
-    return {...line, dosage, ...links.get(rows[i].original?.position)};
-  });
+  const lines = grid.collect().lines.map((line, i) => ({...line, ...links.get(rows[i].original?.position)}));
   return {registered, lines, links};
 }
 
@@ -274,7 +283,7 @@ function rxMedicationChoices(source, lines, after, links) {
   const courses = [];
   function locate(line, position, side) {
     // The server derives the display dose from the structured dosage.
-    const identity = [line.drug_name, line.code_system, line.drug_code, line.line_kind, line.dosage ?? line.dose,
+    const identity = [line.drug_name, line.code_system, line.drug_code, line.line_kind, rxMedicationDosage(line.dosage) ?? line.dose,
       line.route, line.administration, line.usage, line.direction, [...(line.timings || [])].sort(), line.per_day,
       line.interval_days, line.days, line.times, line.started_on, line.ended_on, line.origin_position, line.portion_codes]
       .map(value => value ?? null);
@@ -317,7 +326,7 @@ async function rxMedicationReasons(patient, current, before, after) {
     const target = historical ? row : data.current_lines?.[position - 1];
     if (data.patient_id !== patient || data.prescription_id !== prescription || data.version !== version ||
         data.current_version !== (historical ? current.version : version) || data.voided || target?.prescription_id !== prescription ||
-        target.version !== version || !rxMedicationLineMatches(target.line, row.line)) return {};
+        target.version !== version || !rxMedicationSameDirections(target.line, row.line)) return {};
     return {target, items: data.items};
   }
   const original = current && after && rxMedicationStored(current)[after.original.position - 1];
@@ -326,7 +335,7 @@ async function rxMedicationReasons(patient, current, before, after) {
   const [a, b] = await Promise.all([archived && after ? {target: before} : read(before), read(original)]);
   if (before && !a.target || after && !b.target) return [];
   const same = (left, right) => right ? left && rxEqual(rxMedicationRef(left), rxMedicationRef(right)) &&
-    rxMedicationLineMatches(left.line, right.line) : !left;
+    rxMedicationSameDirections(left.line, right.line) : !left;
   return (after ? b : a).items.filter(item =>
     (item.state === "current" || archived && !after && item.state === "historical" && item.change_kind === "stop") &&
     same(item.pair.before, a.target) && same(item.pair.after, b.target));
@@ -485,7 +494,8 @@ function rxMedicationEditor(grid, patient, current) {
     signature = next;
     hints.replaceChildren();
     // A shared code can call attention to a possible overlap. It never sets the relation.
-    const prior = compared ? rxMedicationStored(compared) : [];
+    const prior = compared ? rxMedicationStored(compared).map(row =>
+      ({...row, reviewedDose: rxMedicationDosage(row.line.dosage)})) : [];
     for (const row of rows) {
       const a = row.line;
       const possible = other => {
@@ -495,8 +505,9 @@ function rxMedicationEditor(grid, patient, current) {
           !(row.slots?.length && other.slots?.length && !row.slots.some(slot => other.slots.includes(slot)));
       };
       const local = rows.slice(0, row.position - 1).filter(possible);
+      const dose = prior.length && rxMedicationDosage(a.dosage);
       const matching = prior.filter(other => possible(other) &&
-        (!rxEqual(a.dosage, other.line.dosage) || !rxEqual(a.timings, other.line.timings)));
+        (!rxEqual(dose, other.reviewedDose) || !rxEqual(a.timings, other.line.timings)));
       const candidates = [...local, ...matching].filter(other => !changes.some(item => item &&
         (item.position === row.position && rxEqual(item.previous, rxMedicationRef(other)) ||
         !other.prescription_id && item.position === other.position && item.previous?.position === row.position &&

@@ -275,12 +275,75 @@ async function medicationCorrection() {
   } finally {done();}
 }
 
+async function medicationDoseBinding() {
+  for (const amount of ["1.0", "０１．００"]) {
+    const {h, grid, med, form, rx, field, submit, done} = medicationCase();
+    try {
+      await settle();
+      const input = grid.rows()[0].inputs.amount;
+      h.type(form, amount, input);
+      assert.deepEqual(JSON.parse(JSON.stringify(med.collect())), {medication_changes: [medPlan]});
+      med.targets()[0].click();
+      await settle();
+      assert.equal(field("relation").value, "total");
+      assert.ok(field("evidence").options.some(o => o.value === "change_reason"));
+      assert.ok(content(med.panel.querySelector(".rx-med-pair")).includes(amount + "カプセル"));
+      button(form, "訂正して反映").click();
+      assert.equal(med.collect().medication_withdrawals, undefined);
+      h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+        lines: rx.lines, medication_changes: request.values.medication_changes});
+      await submit();
+      assert.equal(h.reviews.length, 1);
+      assert.match(h.reviews[0].controls.map(content).join(" "), /変更後の総量.*2カプセル.*1カプセル/s);
+      const values = h.updated()[0][1].values;
+      assert.equal(values.lines[0].dosage.amount, amount);
+      assert.deepEqual(values.medication_changes, [medPlan]);
+      assert.equal(values.medication_withdrawals, undefined);
+    } finally {done();}
+  }
+  const {h, grid, med, form, submit, done} = medicationCase();
+  try {
+    await settle();
+    for (const amount of ["1.01", "1e0", "①", "1.", "１／１", "1.000001"]) {
+      h.type(form, amount, grid.rows()[0].inputs.amount);
+      assert.equal(med.collect().medication_changes[0], null, amount);
+      await submit();
+      assert.match(content(form), /対象行が変わりました/);
+    }
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.updated().length, 0);
+  } finally {done();}
+}
+
+async function medicationDoseDetails() {
+  const line = rxElectronicLine("合成薬Ａ", {entry: RX_TEST_MEALS, amount: "2", single: "2/3", unit: "mg"});
+  Object.assign(line.dosage, {standard_unit: "g", conversion: "0.001"});
+  const {h, grid, med, form, done} = medicationCase([medPlan], true, [line]);
+  try {
+    await settle();
+    const [row] = grid.rows();
+    h.type(form, "ｍｇ", row.inputs.unit);
+    h.type(form, "０２／０３", row.more.single);
+    h.type(form, "ｇ", row.more.standard_unit);
+    h.type(form, "0.001004", row.more.conversion);
+    assert.equal(med.collect().medication_changes[0]?.position, 1);
+    assert.equal(row.more.single.value, "０２／０３");
+    assert.equal(row.more.conversion.value, "0.001004");
+    h.type(form, "0.001005", row.more.conversion);
+    assert.equal(med.collect().medication_changes[0], null, "a different rounded conversion changes the dose");
+    h.type(form, "0.001", row.more.conversion);
+    h.type(form, "1/3", row.more.single);
+    assert.equal(med.collect().medication_changes[0], null);
+  } finally {done();}
+}
+
 async function medicationBinding() {
   const item = {...medPlan, relation: "replace", previous: {position: 2}};
   const {h, grid, form, med, submit, done} = medicationCase([item]);
   try {
     await settle();
     const [a, b] = grid.rows();
+    h.type(form, "０１．００", b.inputs.amount);
     a.before(b);
     grid.edited();
     assert.equal(med.collect().medication_changes[0].position, 2);
@@ -431,15 +494,20 @@ async function medicationReasonPair() {
     const source = (rx, position) => ({prescription_id: rx.prescription_id, version: rx.version, position,
       issued_on: rx.issued_on, line: rx.lines[0]});
     const before = source(prior, 7), after = source(rx, 4);
+    const withAmount = amount => ({...after, line: {...after.line, dosage: {...after.line.dosage, amount}}});
     const reason = {state: "current", reason_id: 11, version: 2, change_kind: "decrease",
       reason_kind: "explicit", confirmation: "confirmed", pair: {before, after}, source_quote: "合成の原文"};
     h.answers[route] = p => {
-      const target = p.prescription === 31 ? before : after;
+      const target = p.prescription === 31 ? before : withAmount("1.0");
       return {patient_id: 1, prescription_id: p.prescription, version: target.version, current_version: target.version,
         current_lines: [target], items: [reason, {...reason, reason_id: 12, pair: {before: {...before, position: 1}, after}},
-          {...reason, reason_id: 13, state: "withdrawn"}, {...reason, reason_id: 14, pair: {before, after: {...after, version: 1}}}]};
+          {...reason, reason_id: 13, state: "withdrawn"}, {...reason, reason_id: 14, pair: {before, after: {...after, version: 1}}},
+          {...reason, reason_id: 15, pair: {before, after: withAmount("1.01")}},
+          {...reason, reason_id: 16, pair: {before, after: withAmount("1e0")}}]};
     };
+    h.type(form, "０１．００", grid.rows()[0].inputs.amount);
     med.open(grid.rows()[0]);
+    assert.ok(field("evidence").options.some(o => o.value === "change_reason"));
     button(form, "履歴から選ぶ").click();
     await settle();
     set({previous: JSON.stringify(medPlan.previous), role: "continue", relation: "resume", confirmation: "confirmed",
@@ -454,6 +522,7 @@ async function medicationReasonPair() {
     field("timings").checked = false;
     med.panel.querySelectorAll('[name="med_timings"]')[1].checked = true;
     button(form, "変更を反映").click();
+    h.type(form, "1", grid.rows()[0].inputs.amount);
     const change = med.collect().medication_changes[0];
     assert.deepEqual(JSON.parse(JSON.stringify(change)), {position: 1, role: "continue", relation: "resume",
       previous: medPlan.previous, starts_on: "2027-01-06", first_timing: "morning", evidence: "change_reason",
@@ -635,6 +704,7 @@ async function medicationPaperEdition() {
     try {
       await settle();
       test.h.type(test.form, "1.50", test.grid.rows()[0].portions[0]);
+      if (items.length) assert.equal(test.med.collect().medication_changes[0]?.position, 1);
       assert.deepEqual(await medicationEdition(test, [timed], items.length ? [1] : []), []);
     } finally {test.done();}
   }
@@ -777,6 +847,9 @@ async function medicationOverlap() {
     h.answers[prescriptions] = () => new Promise(done => {resolve = done;});
     await compare("6");
     h.answers[prescriptions] = {items: [prior]};
+    h.type(form, "０２．００", grid.rows()[0].inputs.amount);
+    await med.compare(prior, new Map([[prior.prescription_id, prior]]), () => true);
+    assert.equal(med.panel.querySelector(".rx-med-hints").children.length, 0, "a spelling change alone is not an overlap");
     await compare("3");
     resolve({items: [{...prior, patient_id: 2}]});
     await settle();
@@ -809,6 +882,8 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1760 preserve a registered total across dose spellings and reject changed or ambiguous amounts", medicationDoseBinding)),
+  whenPharmacy(collected("1760 compare fractional single doses, units and conversion at preview precision", medicationDoseDetails)),
   whenPharmacy(collected("1760 distinguish the retained paper row from a deleted row in an earlier edition", medicationPaperEdition)),
   whenPharmacy(collected("1760 use the reviewed dosage when counting repeated courses", medicationEquivalentDoses)),
   whenPharmacy(collected("1760 compare repeated courses by edition, occurrence and layout", medicationDuplicateEdition)),
