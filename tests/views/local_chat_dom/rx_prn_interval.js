@@ -174,7 +174,79 @@ async function checkStaleCapability() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkOpenIntervalCapability() {
+  const h = rxWorkspaceHarness(), source = "hc/pharmacy/sources";
+  let answer;
+  h.answers[source] = () => new Promise(resolve => {answer = resolve;});
+  const form = h.run("rxForm")(1, record({[hours]: 1}), () => {});
+  document.body.append(form);
+  try {
+    const grid = form.grid, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const field = name => editor.querySelector('[name="ix_' + name + '"]');
+    const unit = () => field("min_interval_unit");
+    const apply = () => button(editor, "指示を反映").click();
+    grid.instructionTarget(1).click();
+    assert.equal(unit(), null);
+    const input = field(hours);
+    input.focus();
+    h.type(form, "２", input);
+    answer({prn_interval_minutes: true});
+    await settle();
+    assert.equal(unit().value, hours);
+    assert.equal(document.activeElement, input);
+    assert.equal(input.value, "２");
+    unit().value = minutes;
+    unit().onchange();
+    h.type(form, "３０", field(minutes));
+    h.answers[source] = () => {throw new Error("合成の取得失敗");};
+    h.model.actor = 2;
+    form.refreshActor();
+    assert.equal(unit(), null);
+    assert.equal(field(minutes), input);
+    assert.equal(input.readOnly, true);
+    await settle();
+    assert.equal(unit(), null);
+    assert.equal(input.value, "３０");
+    assert.match(content(editor), /変更前は２時間.*読み取り専用/);
+    apply();
+    assert.equal(editor.hidden, false);
+    assert.equal(grid.collectInstructions()[0].value[hours], 1);
+    h.answers[source] = {prn_interval_minutes: true};
+    await button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+    assert.equal(unit().value, minutes);
+    assert.equal(input.readOnly, false);
+    assert.equal(input.value, "３０");
+    assert.doesNotMatch(content(editor), /読み取り専用/);
+    // A successful capability read cannot authorize the previous operator's open selection.
+    apply();
+    assert.match(content(editor), /指示の入力中に処方が変わりました/);
+    assert.equal(grid.collectInstructions()[0].value[hours], 1);
+    button(editor, "やめる").click();
+    grid.instructionTarget(1).click();
+    unit().value = minutes;
+    unit().onchange();
+    h.type(form, "３０", field(minutes));
+    apply();
+    assert.deepEqual(JSON.parse(JSON.stringify(grid.collectInstructions()[0].value)), instruction({[minutes]: 30}).value);
+
+    grid.instructionTarget(1).click();
+    unit().focus();
+    h.model.actor = 1;
+    h.answers[source] = {};
+    form.refreshActor();
+    await settle();
+    assert.equal(unit(), null);
+    assert.equal(document.activeElement, field(minutes));
+    assert.equal(field(minutes).readOnly, true);
+    button(editor, "この指示を外す").click();
+    assert.equal(editor.hidden, false);
+    assert.equal(grid.collectInstructions()[0].value[minutes], 30);
+    assert.equal(h.posts.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1733 編集中も提供状態に従い、操作者変更と取得失敗をまたいで最短間隔を保つ", checkOpenIntervalCapability)),
   whenPharmacy(collected("1733 患者を切り替えた後の遅い応答で分指定を開かず、時間指定を保つ", checkStaleCapability)),
   whenPharmacy(collected("1733 最短間隔は単位を変えたら再入力し、取消・未指定・上限・変換中を区別する", checkMinuteControls)),
   whenPharmacy(collected("1733 対応する画面だけで訂正し、確認・前回差・履歴・手帳の単位を保つ", checkCapabilityAndReview)),

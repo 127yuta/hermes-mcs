@@ -227,12 +227,19 @@ function rxPrepEditor(grid, unmark) {
 
   grid.instructions = [];
   grid.prnMinutes = false;
+  // One schedule is cached for the lifetime of the open instruction, even while another pattern is visible.
+  let updatePrnInterval = null;
+  const bindPrnMinutes = update => {
+    updatePrnInterval = update;
+    update(grid.prnMinutes);
+  };
   const minuteReadOnly = item => !grid.prnMinutes && rxIsMinutePrn(item);
   const hasMinutes = () => rxHasPrnMinutes(grid.instructions) || rxHasPrnMinutes(grid.viewSource?.()?.instructions);
   const intervalWarning = "最短間隔の値と単位、1日の上限回数を原本と照合してください。";
   grid.setPrnMinutes = enabled => {
     if (grid.prnMinutes === enabled) return;
     grid.prnMinutes = enabled;
+    updatePrnInterval?.(enabled);
     if (hasMinutes()) grid.drawInstructions();
   };
   grid.instructionPanel = box;
@@ -516,6 +523,7 @@ function rxPrepEditor(grid, unmark) {
     itemMatchesRp(item, rp) && (required ? required.has(itemButtons.get(index + 1)) : rxIxNeedsConfirm(item))).length;
 
   grid.clearInstructionEditor = () => {
+    updatePrnInterval = null;
     if (grid.instructionInput) unmark?.(grid.instructionInput);
     fieldIssues.clear();
     editor.replaceChildren();
@@ -1075,7 +1083,7 @@ function rxPrepEditor(grid, unmark) {
           `根拠　${source.kind === "prescription" ? "前の処方" : "調剤記録"}（第${source.version}版）。今回の原本と照合してください。` :
           "原本に記載された量・単位だけを入力してください。処方行の分量からは換算しません。", "hc-quiet"));
         const controls = rxPreparationFields({area, kind, value, scope: scopeSelect, selected, startsOn, endsOn, warn,
-          prnMinutes: grid.prnMinutes,
+          bindPrnMinutes,
           isOriginal: candidate => matchesExisting(candidate, selectedTargets(), selectedTimings()),
           originalTargets: existing?.kind === kind && !existing._needsReconfirm ? targetRows(existing, rows).map(r => rows.indexOf(r) + 1) : [],
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
@@ -1115,6 +1123,7 @@ function rxPrepEditor(grid, unmark) {
     const apply = () => {
       clearWarning();
       if (form?.rxComposing) return;
+      if (minuteReadOnly(existing)) return warn(RX_PRN_READ_ONLY);
       if (blocked) return warn(blocked, scopeSelect);
       if (!picker.current() || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
         return warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
@@ -1181,6 +1190,7 @@ function rxPrepEditor(grid, unmark) {
       (row?.inputs.drug_name || addButton).focus();
     };
     const remove = () => {
+      if (minuteReadOnly(existing)) return warn(RX_PRN_READ_ONLY);
       if (existing) {
         const idx = grid.instructions.indexOf(existing);
         if (idx >= 0) grid.instructions.splice(idx, 1);

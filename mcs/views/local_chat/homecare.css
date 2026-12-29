@@ -2558,6 +2558,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-detail-group .rx-field { flex: 1 1 8em; }
 .rx-detail-group .rx-field:has(> select[name="ix_pattern"]) { flex-basis: max-content; }
 .rx-detail-group.rx-prn-interval { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; flex: 1 1 max-content; }
+.rx-detail-group.rx-prn-interval:not(:has(select)) { display: contents; }
 .rx-prn-interval .hc-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .rx-frequency { flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-8); }
 .rx-period .rx-field { flex-basis: 10em; }

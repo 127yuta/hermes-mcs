@@ -1,12 +1,13 @@
 {
   "category": "changed",
   "title": "頓服の最短間隔を原本の単位で確認",
-  "summary": "保存済みの頓服の最短間隔を、登録前の確認、履歴、調剤、前回との差で分と時間を区別して表示します。分指定の新規入力は既定で無効です。",
+  "summary": "保存済みの頓服の最短間隔を、登録前の確認、履歴、調剤、前回との差、手帳との照合で分と時間を区別して表示します。分指定の新規入力は既定で無効です。",
   "upgrade": "追加操作やデータ変換は不要です。時間指定の入力方法は変わりません。分指定を含む処方の訂正や複製には、画面とサーバーの両方が分指定に対応している必要があります。",
   "details": [
     "30分を時間に丸めず、1時間と60分は単位が違うことを示します。今回の原本にない間隔を、前回の指示や手帳の補足から自動で確定しません。",
     "分指定を入力できる画面で単位を変えた場合は、変更前の値を確かめて数値を入れ直すか、元の単位に戻して取り消せます。",
+    "編集中に分指定が使えなくなっても、入力した数値と単位を残し、分の欄を読み取り専用にします。",
     "分指定を保存できない画面から既存の指示が消える更新を防ぎます。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_schedule_fields.js", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "docs/specs/pharmacy-prn-view.md"]
+  "refs": ["mcs/views/local_chat/pharmacy_schedule_fields.js", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py", "docs/specs/pharmacy-prn-view.md"]
 }

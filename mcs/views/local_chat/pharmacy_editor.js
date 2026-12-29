@@ -90,6 +90,7 @@ function rxSourcePicker(form, patientId) {
       area.append(reviewField("過去の処方元", select), button);
     } catch (error) {
       if (!active()) return;
+      form.grid.setPrnMinutes(false);
       area.hidden = false;
       area.replaceChildren(readProblem("過去の処方元を取得できません。医療機関と診療科は直接入力できます。", error, area.reload));
     }

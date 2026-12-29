@@ -307,6 +307,9 @@ def compare_instructions(db, rx, document, pairs):
          "supplements": list(document.get("supplements") or ())},
         line_pairs=pairs,
     )
+    # Reconciliation returns the full comparison. History and combined registration use its summary.
+    for item in paper_book["diff"]["items"]:
+        item.update(instruction_diff.prn_interval_review(item))
     return {**paper_book["diff"], **{k: paper_book[k] for k in
                                     ("paper_preserved", "book_supplements", "has_unresolved_paper")}}
 
@@ -316,7 +319,8 @@ def instruction_summary(result):
     items = []
     for item in result["items"]:
         shown = {k: item[k] for k in ("kind", "status", "reason", "changed_axes", "uncomparable_axes")}
-        shown.update(instruction_diff.prn_interval_review(item))
+        if "prn_intervals" in item:
+            shown["prn_intervals"] = item["prn_intervals"]
         shown["axes"] = {name: {"status": axis["status"], "reason": axis.get("reason")}
                          for name, axis in item["axes"].items()}
         for side in ("prescribed", "dispensed"):
