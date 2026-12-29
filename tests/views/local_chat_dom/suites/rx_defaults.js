@@ -60,6 +60,15 @@ async function checkRxDefaults() {
     button(form, "前回の調剤方法に戻す").click();
     assert.equal(form.grid.collect().prep_groups[0].label, "包A");
     assert.equal(form.grid.collect().lines[0].pack_exclusion, "");
+    const same = rxPreviousRecord({instructions: [{kind: "packing", status: "confirmed", origin: {kind: "manual"},
+      targets: [{scope: "group", number: 1}], value: {method: "one_pack"}}]});
+    h.answers["hc/pharmacy/prescriptions"] = {items: [same], previous: [same], more: false};
+    const copied = await open({items: [{...answer.items[0], values: {...values, drugs: []}}]});
+    const [instruction] = copied.grid.displayRx().instructions;
+    assert.equal(instruction.stale, "");
+    assert.equal(instruction._needsReconfirm, true);
+    assert.equal(copied.grid.collectInstructions()[0].targets[0].number, 1);
+    h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
     assert.match(content(await open({items: []})), /未登録/);
     assert.match(content(await open(() => {throw new Error();})), /読めません/);
     let finish;

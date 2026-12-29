@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "調剤のまとめや混合を解除したときに、残った組の追加指示を維持",
+  "summary": "先頭の組を外して番号が変わっても、残った組への追加指示は同じ薬に残ります。外した組を含む指示は「対象を再確認」と表示し、対象が一部だけ残る場合も登録を止めます。",
+  "upgrade": "追加操作は不要です。登録済みの処方と下書きの保存形式は変わりません。",
+  "details": [
+    "処方の編集中は選択したグループや混合を参照し、表示と送信のたびにその時点の番号を求めます。",
+    "下書きの復元や「いつもの調剤方法」の適用では、元の組と1対1で対応する組にだけ画面の指示を引き継ぎます。手で解除した組を作り直す場合は、原本を確認して指示を入力し直してください。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom/suites/rx_periods_rows.js",
+    "tests/views/local_chat_dom/suites/rx_defaults.js",
+    "tests/views/local_chat_dom/suites/rx_prep.js"
+  ]
+}

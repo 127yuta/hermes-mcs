@@ -249,6 +249,41 @@ function rxPrepEditor(grid, unmark) {
     return [...needed];
   };
 
+  // Like an RP, a preparation keeps its identity when the preceding one is
+  // removed. Never resolve a detached selection by its old (now reused) number.
+  const prepPool = scope => scope === "group" ? grid.prep.groups : grid.prep.mixes;
+  const prepNumber = (scope, prep) => scope === "group" ? prep.group_no : prep.mix_no;
+  const prepAt = (scope, number) => {
+    const matches = prepPool(scope).filter(prep => prepNumber(scope, prep) === number);
+    return matches.length === 1 ? matches[0] : null;
+  };
+  // Bulk recovery and defaults rebuild objects. Match only one-to-one,
+  // using the original row keys. A mixture's ratio follows ingredient order.
+  grid.relinkPrep = (scope, replacements) => {
+    const unique = entries => {
+      const result = new Map();
+      for (const entry of entries) {
+        const keys = scope === "group" ? [...entry.keys].sort() : entry.members.map(member => member.key);
+        if (keys.length < (scope === "group" ? 1 : 2)) continue;
+        const key = JSON.stringify(scope === "group" ? [entry.kind, [...(entry.timings || [])].sort(), keys] :
+          [entry.ratio_text || "", keys]);
+        result.set(key, result.has(key) ? null : entry);
+      }
+      return result;
+    };
+    const incoming = unique(replacements), matches = new Map();
+    for (const [key, previous] of unique(prepPool(scope))) {
+      if (previous && incoming.get(key)) matches.set(previous, incoming.get(key));
+    }
+    for (const item of grid.instructions) {
+      if (item._scope === scope) item._preps = item._preps.map(prep => matches.get(prep) || prep);
+    }
+  };
+  const attached = (scope, prep) => prep && prepAt(scope, prepNumber(scope, prep)) === prep;
+  const prepNumbers = ({_scope: scope, _preps}) => {
+    if (scope !== "group" && scope !== "mix") return [];
+    return _preps.every(prep => attached(scope, prep)) ? _preps.map(prep => prepNumber(scope, prep)) : [];
+  };
   const resolveTargets = (item, rows = namedRows()) => {
     const rps = grid.rps().filter(rp => grid.rowsOf(rp).some(r => r.inputs.drug_name.value.trim()));
     if (item._scope === "prescription") return [{scope: "prescription"}];
@@ -264,21 +299,26 @@ function rxPrepEditor(grid, unmark) {
       // grid.collect omits empty groups and invalid mixtures and closes the gaps.
       const numbers = item._scope === "mix" ? grid.mixPlan().numbers : new Map(grid.prep.groups
         .filter(g => rows.some(r => g.keys.includes(r.dataset.key))).map((g, i) => [g.group_no, i + 1]));
-      return item._numbers.filter(n => numbers.has(n)).map(n => ({scope: item._scope, number: numbers.get(n)}));
+      const selected = prepNumbers(item);
+      if (!selected.every(n => numbers.has(n))) return [];
+      return selected.map(n => ({scope: item._scope, number: numbers.get(n)}));
     }
     return item.targets || [{scope: "prescription"}];
   };
 
   // Wire positions count named rows. Keep each quantity on the same product
   // through reorder, and refuse a disappearing or substituted target.
-  const targetRows = (item, rows) => rows.filter(row => {
-    const key = row.dataset.key;
-    if (item._scope === "line") return item._keys.includes(key);
-    if (item._scope === "rp") return item._rps.includes(grid.rpOf(row));
-    if (item._scope === "mix") return item._numbers.includes(row.line.mix_no);
-    if (item._scope === "group") return grid.prep.groups.some(g => item._numbers.includes(g.group_no) && g.keys.includes(key));
-    return item._scope === "prescription";
-  });
+  const targetRows = (item, rows) => {
+    const numbers = prepNumbers(item);
+    return rows.filter(row => {
+      const key = row.dataset.key;
+      if (item._scope === "line") return item._keys.includes(key);
+      if (item._scope === "rp") return item._rps.includes(grid.rpOf(row));
+      if (item._scope === "mix") return numbers.includes(row.line.mix_no);
+      if (item._scope === "group") return numbers.length && item._preps.some(g => g.keys.includes(key));
+      return item._scope === "prescription";
+    });
+  };
   const identity = row => {
     const {drug_name, drug_code, code_system, dosage} = rxDrugValues(row);
     const {route, line_kind, administration, timings, per_day, interval_days,
@@ -292,7 +332,7 @@ function rxPrepEditor(grid, unmark) {
   // The displayed group number can be reused, and two groups can trade drugs
   // without changing the union of all selected rows. Compare each group separately.
   const groupState = (group, rows) => ({
-    number: group.group_no, kind: group.kind, timings: [...(group.timings || [])].sort(),
+    kind: group.kind, timings: [...(group.timings || [])].sort(),
     keys: rows.filter(row => group.keys.includes(row.dataset.key)).map(row => row.dataset.key).sort(),
   });
   const binding = (item, rows) => {
@@ -300,8 +340,8 @@ function rxPrepEditor(grid, unmark) {
     return {
       drugs: selected.map(row => row.drug),
       courses: selected.map(row => row.course),
-      groups: item._scope === "group" ? grid.prep.groups.filter(g => item._numbers.includes(g.group_no)).map(g => groupState(g, rows)) : [],
-      mixes: item._scope === "mix" ? item._numbers.map(n => rows.filter(r => r.line.mix_no === n).map(r => r.dataset.key)) : [],
+      groups: item._scope === "group" ? item._preps.filter(Boolean).map(g => groupState(g, rows)) : [],
+      mixes: item._scope === "mix" ? prepNumbers(item).map(n => rows.filter(r => r.line.mix_no === n).map(r => r.dataset.key)) : [],
     };
   };
   const remember = (item, rows) => {
@@ -364,7 +404,7 @@ function rxPrepEditor(grid, unmark) {
     pcaReuse : "薬剤師の確認状態を選び直してください。");
   const changedTarget = (item, rows) => {
     if (!item._binding?.drugs.length || item._missingTarget ||
-        (item._scope === "mix" || item._scope === "group") && resolveTargets(item).length !== item._numbers.length) return "target";
+        (item._scope === "mix" || item._scope === "group") && resolveTargets(item, rows).length !== item._preps.length) return "target";
     const {courses: previous, ...original} = item._binding;
     const {courses, ...current} = binding(item, rows);
     if (!rxEqual(original, current)) return "target";
@@ -400,7 +440,7 @@ function rxPrepEditor(grid, unmark) {
       const stale = changedTarget(item, named);
       const scope = item._scope;
       const numbers = scope === "line" ? item._keys.map(k => positions.get(k)) :
-        scope === "rp" ? item._rps.map(rp => rps.indexOf(rp) + 1) : item._numbers;
+        scope === "rp" ? item._rps.map(rp => rps.indexOf(rp) + 1) : prepNumbers(item);
       const targets = scope === "prescription" ? [{scope}] : numbers.filter(Boolean).map(number => ({scope, number}));
       return {kind: item.kind, status: item.status, timings: item.timings, starts_on: item.starts_on, ends_on: item.ends_on,
         origin: item.origin, _needsReconfirm: item._needsReconfirm, targets, stale,
@@ -418,7 +458,12 @@ function rxPrepEditor(grid, unmark) {
     if (item._scope === "prescription") return true;
     if (item._scope === "rp") return (item._rps || []).includes(rp);
     if (item._scope === "line") return rows.some(r => (item._keys || []).includes(r.dataset.key));
-    if (item._scope === "mix" || item._scope === "group") return targetRows(item, rows).length > 0;
+    // A partially detached instruction cannot be sent, but its warning
+    // still belongs in the headings of the remaining RPs.
+    if (item._scope === "mix" || item._scope === "group") {
+      return item._preps.some(prep => attached(item._scope, prep) && rows.some(row =>
+        item._scope === "group" ? prep.keys.includes(row.dataset.key) : row.line.mix_no === prep.mix_no));
+    }
     return false;
   };
 
@@ -469,7 +514,7 @@ function rxPrepEditor(grid, unmark) {
         _scope: scope,
         _keys: scope === "line" ? cloned.targets.map(t => rows[t.number - 1]?.dataset.key).filter(Boolean) : [],
         _rps: scope === "rp" ? cloned.targets.map(t => rps[t.number - 1]).filter(Boolean) : [],
-        _numbers: scope === "group" || scope === "mix" ? cloned.targets.map(t => t.number) : [],
+        _preps: scope === "group" || scope === "mix" ? cloned.targets.map(t => prepAt(scope, t.number)) : [],
         _needsReconfirm: false,
       };
       remember(entry, rows);
@@ -605,7 +650,14 @@ function rxPrepEditor(grid, unmark) {
   const courseWarning = "用法、日数、回数または服用期間が変わりました。今回の原本で指示を再確認してください。";
   const unsupported = item => !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status);
   const unreadableWarning = "指示の種類か状態を確認できません。元の指示を残したまま、原本を確認してください。";
-  const targetWarning = "対象の薬・分量・服用時点を原本と照合してください。変更を取り消す場合は「やめる」で戻り、対象を元に戻します。変更する場合は「この指示を外す」を選び、指示を入力し直してください。";
+  function targetWarning(item, editing = false) {
+    if (item._preps.some(prep => !attached(item._scope, prep))) {
+      return "対象の組を特定できません。組を作り直しても指示は戻りません。原本を確認し、「この指示を外す」を選んで入力し直してください。";
+    }
+    return editing ?
+      "対象の薬・分量・服用時点を原本と照合してください。変更を取り消す場合は「やめる」で戻り、対象を元に戻します。変更する場合は「この指示を外す」を選び、指示を入力し直してください。" :
+      "対象の薬や分量が変わったか、服用時点を確認できません。原本に戻すか、指示を外して入力し直してください。";
+  }
   grid.instructionProblems = (issue, serverFields = []) => {
     if (grid.instructionInput) {
       issue(grid.instructionInput, "複雑な調製・投与指示を「指示を反映」するか、「やめる」を選んでください。");
@@ -613,8 +665,7 @@ function rxPrepEditor(grid, unmark) {
     grid.instructions.forEach((item, index) => {
       const change = changedTarget(item, namedRows());
       if (change === "target" || unsupported(item)) {
-        issue(itemButtons.get(index + 1) || addButton, unsupported(item) ? unreadableWarning :
-          "対象の薬や分量が変わったか、服用時点を確認できません。原本に戻すか、指示を外して入力し直してください。",
+        issue(itemButtons.get(index + 1) || addButton, unsupported(item) ? unreadableWarning : targetWarning(item),
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
       } else if (change === "pca") {
         issue(itemButtons.get(index + 1) || addButton, pcaMessage(item), `追加指示${index + 1}　`, () => open(item.kind, null, item, "reconfirm"));
@@ -698,7 +749,7 @@ function rxPrepEditor(grid, unmark) {
     const openingRows = rows.map(identity);
     const openingGroups = grid.prep.groups.map(group => groupState(group, rows));
     const change = existing && changedTarget(existing, rows);
-    const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning : "");
+    const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
     const scopeSelect = rxSelect("ix_scope", {
       prescription: "処方全体", rp: "剤を指定", line: "薬品行を一括指定",
       ...(grid.prep.groups.length ? {group: "調剤グループ"} : {}),
@@ -711,13 +762,13 @@ function rxPrepEditor(grid, unmark) {
       const chosen = targetChecks.filter(c => c.input.checked);
       if (existing?._scope === scopeSelect.value) {
         const order = c => {
-          const i = c.key ? existing._keys.indexOf(c.key) : c.rp ? existing._rps.indexOf(c.rp) : existing._numbers.indexOf(c.number);
+          const i = c.key ? existing._keys.indexOf(c.key) : c.rp ? existing._rps.indexOf(c.rp) : existing._preps.indexOf(c.prep);
           return i < 0 ? Infinity : i;
         };
         chosen.sort((a, b) => order(a) - order(b));
       }
       return {_scope: scopeSelect.value, _keys: chosen.map(c => c.key).filter(Boolean), _rps: chosen.map(c => c.rp).filter(Boolean),
-        _numbers: chosen.map(c => c.number).filter(Boolean)};
+        _preps: chosen.map(c => c.prep).filter(Boolean)};
     };
     const selected = mode => {
       const included = mode === "all" ? rows : targetRows(selectedTargets(), rows);
@@ -752,14 +803,15 @@ function rxPrepEditor(grid, unmark) {
         }
       } else {
         const group = scope === "group";
-        const pool = group ? grid.prep.groups.map(g => g.group_no) : grid.prep.mixes.map(m => m.mix_no);
+        const pool = prepPool(scope);
         const numbers = group ? null : grid.mixPlan().numbers;
-        for (const num of pool) {
-          const checked = existing ? existing._numbers?.includes(num) : pool.length === 1;
+        for (const prep of pool) {
+          const num = prepNumber(scope, prep);
+          const checked = existing ? existing._preps.includes(prep) : pool.length === 1;
           const input = el("input", null, "", {type: "checkbox", name: "ix_target", checked});
           const label = group ? "グループ" + num : rxMixLabel(num, numbers);
           targetBox.append(el("label", null, "", input, el("span", label)));
-          targetChecks.push({input, number: num});
+          targetChecks.push({input, prep});
         }
       }
     };
@@ -890,7 +942,7 @@ function rxPrepEditor(grid, unmark) {
       if (next._scope === "group" && !rxEqual(openingGroups, grid.prep.groups.map(g => groupState(g, rows)))) {
         return warn("グループの薬か服用時点が変わりました。「やめる」で戻り、対象を確認してください。", scopeSelect);
       }
-      if (["group", "mix"].includes(next._scope) && resolveTargets(next).length !== next._numbers.length) {
+      if (["group", "mix"].includes(next._scope) && resolveTargets(next).length !== next._preps.length) {
         return warn("対象のグループか混合を先に確認してください。", scopeSelect);
       }
       if (!targetRows(next, rows).length) {
@@ -1029,7 +1081,9 @@ function rxApplyPrep(grid, plan) {
     mixes.forEach((entry, index) => {entry.mix_no = index + 1;});
   }
   const keys = new Set(drugs.map(drug => drug.dataset.key));
-  grid.prep.groups = groups.filter(group => group.keys.some(key => keys.has(key)));
+  groups = groups.filter(group => group.keys.some(key => keys.has(key)));
+  if (type === "defaults") grid.relinkPrep("group", groups);
+  grid.prep.groups = groups;
   grid.prep.groups.forEach((group, index) => {group.group_no = index + 1;});
   for (const drug of drugs) {
     if (packed(drug)) drug.line.one_pack = true;
