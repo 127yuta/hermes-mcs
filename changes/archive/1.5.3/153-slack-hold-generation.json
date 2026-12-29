@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの保留解除中に再検知した共有を保持",
+  "summary": "Slackの通知を再開する処理と外部共有の再検知が重なっても、患者情報の送信を保留します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["各処理が引き取った保留の印だけを片付け、新しく届いた保留は次の処理に残します。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}

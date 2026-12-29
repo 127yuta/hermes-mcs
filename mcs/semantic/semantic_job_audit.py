@@ -49,6 +49,7 @@ class TargetAudit:
         self.pass_unverified = pass_unverified
         self.recovered = recovered
         self.audit_client = run.jev_client
+        self.waiting_for_recheck = False
         self.req0 = self.audit_client.requests_made if self.audit_client else 0
         self.findings = []
         self.status = "PENDING"
@@ -328,6 +329,11 @@ def _claim_audit(run, t, attempt):
         # or certify a repair that has not itself been re-evaluated.
         t.status = "PENDING"
         run.resource_wait = True
+        # Only a previously blocked audit with no judge available at
+        # entry waits solely for re-evaluation. Incomplete source data
+        # would still be pending after a successful claim check.
+        t.waiting_for_recheck = (t.audit_client is None and run.jev_skip in jev.SKIP_REASONS
+                                 and not any(f["code"] == "input_incomplete" for f in code_f))
     return False
 
 
@@ -555,6 +561,7 @@ def _finish_target(run, t):
                         "s7_summary_audit", t.status)
     run.results[mid] = {"summary": summary, "status": t.status,
                         "findings": t.findings, "repaired": t.repaired,
+                        "waiting_for_recheck": t.waiting_for_recheck,
                         "fresh": True,
                         "producer": t.producer, "jev_outcome": t.jev_outcome,
                         "claim_input_binding": t.claim_input_binding,

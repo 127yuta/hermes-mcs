@@ -419,8 +419,8 @@ def test_process_start_is_parsed_in_the_c_locale(monkeypatch):
     assert gateway["started_at"] == started and gateway["restart_required"] is True
 
 
-def test_check_environment_warns_when_disk_encryption_is_off_or_unknown(monkeypatch):
-    """The plaintext stores make FileVault off/unknown a warning that never blocks an update."""
+def test_check_environment_warns_only_when_filevault_status_is_unknown(monkeypatch):
+    """Both configured states are valid. A failed probe must still be reported."""
     from types import SimpleNamespace
 
     monkeypatch.setattr(environment_diagnostics.sys, "platform", "darwin")
@@ -441,12 +441,11 @@ def test_check_environment_warns_when_disk_encryption_is_off_or_unknown(monkeypa
     monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is Off.\n"))
     errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
     assert ["/usr/bin/fdesetup", "status"] in probes
-    assert ["BCP.md の代わりの対策" in w for w in warnings if "FileVault" in w] == [True]
-    assert not any("FileVault" in e for e in errors)
+    assert not any("FileVault" in line for line in errors + warnings)
     monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is On.\n"))
     errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
     assert not any("FileVault" in line for line in errors + warnings)
-    for text, returncode in (("", 1), ("", 127)):
+    for text, returncode in (("", 1), ("", 127), ("FileVault is Off.", 1)):
         monkeypatch.setattr(lifecycle_io.subprocess, "run", answering(text, returncode))
         errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
         assert any("FileVault" in line and "確認できません" in line for line in warnings), (text, returncode)
@@ -900,19 +899,21 @@ def test_check_reports_a_root_writable_by_others(monkeypatch, tmp_path):
     assert len(errors) == 1 and f"`chmod go-w {(root / 'data').resolve()}`" in errors[0]
 
 
-def test_queue_warning_names_oversized_ledger(tmp_path, monkeypatch):
-    import sqlite3
-    import setup_check_warnings
+@pytest.mark.parametrize("size", [1024 ** 3, 3 * 1024 ** 3])
+def test_queue_warning_ignores_ledger_size_but_retains_read_failures(tmp_path, monkeypatch, size):
+    import ledger
 
     data = tmp_path / "data"
     data.mkdir()
     path = data / "ledger.db"
-    sqlite3.connect(path).close()
+    ledger.Ledger(str(path)).close()
     real_getsize = setup_check_warnings.os.path.getsize
     monkeypatch.setattr(setup_check_warnings.os.path, "getsize",
-                        lambda value: 1024 ** 3 if value == str(path) else real_getsize(value))
+                        lambda value: size if value == str(path) else real_getsize(value))
+    assert setup_check_warnings._queue_warnings({}, home=str(tmp_path)) == []
+    path.write_bytes(b"not a database")
     warnings = setup_check_warnings._queue_warnings({}, home=str(tmp_path))
-    assert any("保存台帳が1GBを超えています" in warning for warning in warnings)
+    assert len(warnings) == 1 and "読み取れません" in warnings[0]
 
 
 def test_check_explicit_local_judge_without_private_key_is_not_a_jev_key_warning(monkeypatch):

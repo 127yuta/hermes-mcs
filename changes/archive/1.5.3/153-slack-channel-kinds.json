@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの通知先の種別が未記録に戻る問題を修正",
+  "summary": "まちそい単独でSlackに通知するとき、患者通知と運用通知などの送り先ごとに種別の記録を残します。起動時やテキスト通知時に、未記録の送り先や照会に失敗した送り先を自動で確認します。",
+  "upgrade": "更新後、Slackを使うまちそい単独の常駐サービスを再起動すると反映されます。設定の変更は不要です。",
+  "details": ["設定済みの送り先だけを照会します。確認のために通知を再送することはありません。外部共有を確認済みの送り先では、照会に失敗しても患者情報の送信を保留します。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "adapters/slack/channel_kind.py", "adapters/slack/delivery.py", "adapters/slack/standalone.py", "mcs_standalone/config.py", "mcs/ops/setup/setup_check_warnings.py"]
+}

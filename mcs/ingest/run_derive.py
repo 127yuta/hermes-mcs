@@ -219,6 +219,24 @@ def _derive_homecare_cooperation(ledger, result, work_deadline, path, names):
             result["homecare_cooperation"] = outcome
 
 
+def _sync_derived_view(db, result, work_deadline, name, sync, *args):
+    """Report the sync only after commit. A successful sync must return a
+    non-None result because _run_stage reserves None for deferred work.
+    """
+    stage = "derive_" + name
+    with db:
+        outcome = _run_stage(result, stage, work_deadline, sync, db, *args, stop_sql=db)
+        # _run_stage consumes deadline interrupts. Roll back any earlier writes
+        # before the context exits, including when short statements missed the
+        # SQLite progress callback and the budget expired before commit.
+        if outcome is None or time.monotonic() >= work_deadline:
+            db.rollback()
+            if outcome is not None:
+                _defer_stage(result, stage)
+            return
+    result[name] = outcome
+
+
 def _derive_rollups(ledger, result, work_deadline, cfg):
     """Scan for changed patients and rebuild their rollups within this substage's share."""
     # rebuild rollups for patients whose underlying data changed —
@@ -249,11 +267,6 @@ def _derive_rollups(ledger, result, work_deadline, cfg):
             except Exception:
                 pass  # Observation must not replace a scan failure.
         touched.difference_update(scan.unknown)
-        import patient_list_stats
-        with _stage_timer(result, "derive_rollup_selection", work_deadline):
-            missing_stats = patient_list_stats.projects_missing_current_rows(
-                ledger.db, patient_list_stats.settings_digest(cfg))
-            rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *missing_stats]))
         result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
                                  "unknown_observed": len(scan.unknown),
                                  "unknown_reasons": dict(scan.unknown_reasons),
@@ -264,6 +277,18 @@ def _derive_rollups(ledger, result, work_deadline, cfg):
                 _defer_stage(result, "rollup_scan")
             else:
                 result["errors"].append("rollup: scan_unknown")
+
+        def select_missing_stats():
+            import patient_list_stats
+            return patient_list_stats.projects_missing_current_rows(
+                ledger.db, patient_list_stats.settings_digest(cfg))
+
+        missing_stats = _run_stage(
+            result, "derive_rollup_selection", rollup_deadline, select_missing_stats,
+            stop_sql=ledger.db, timer_deadline=work_deadline)
+        # An interrupted selection is retried from the proofs next run. Keep
+        # confirmed work in the normal rebuild deadline accounting.
+        rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *(missing_stats or ())]))
         source_changed = []
         source_unknown = []
         source_unknown_reasons = {}
@@ -486,17 +511,13 @@ def stage_derive(ledger, result, deadline, cfg=None,
     _yield_run_lock(ledger, result, run_lock_fd, deadline, work_deadline)
     try:
         import followup_items
-        with _stage_timer(result, "derive_followup_items", work_deadline):
-            with ledger.db:
-                result["followup_items"] = followup_items.sync(ledger.db, cfg or {})
+        _sync_derived_view(ledger.db, result, work_deadline, "followup_items", followup_items.sync, cfg or {})
     except Exception as e:
         result["errors"].append(f"followup_items: {type(e).__name__}")
     transaction_pending()
     try:
         import patient_day_marks
-        with _stage_timer(result, "derive_patient_day_marks", work_deadline):
-            with ledger.db:
-                result["patient_day_marks"] = patient_day_marks.sync(ledger.db)
+        _sync_derived_view(ledger.db, result, work_deadline, "patient_day_marks", patient_day_marks.sync)
     except Exception as e:
         result["errors"].append(f"patient_day_marks: {type(e).__name__}")
     transaction_pending()

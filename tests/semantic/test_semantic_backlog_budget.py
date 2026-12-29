@@ -718,14 +718,14 @@ def test_continuous_semantic_fair_turn_keeps_admission_and_budget(
     assert all(0 < budget <= 900 for _, _, _, _, budget, _ in runs)
 
 
-@pytest.mark.parametrize("first,progressed,oldest", [
-    ("done", 0, [4, 8]), ("retry", 0, [4, 8]), ("failed", 0, [4, 8]),
-    ("deferred", 1, [4, 8]), ("deferred", 0, [])])
+@pytest.mark.parametrize("first,progressed,extracted,oldest", [
+    ("done", 0, 1, [4, 8]), ("retry", 0, 1, [4, 8]), ("failed", 0, 1, [4, 8]),
+    ("deferred", 1, 1, [4, 8]), ("deferred", 0, 1, [4, 8]),
+    ("deferred", 0, 0, []), ("deferred", 1, 0, [4, 8])])
 def test_semantic_fairness_starts_only_after_work_and_survives_waits(
-        monkeypatch, first, progressed, oldest):
-    """The oldest-first turn starts once a semantic job has run, even one that
-    saved nothing (retry/failed) and so opened no semantic-first window, and
-    once a deferred job saved a stage; a pass that only waited starts neither."""
+        monkeypatch, first, progressed, extracted, oldest):
+    """Extraction progress alone starts rotation, but never a semantic-first
+    window. Waiting without progress in either queue starts neither."""
     clock = [1000.0]
     runs = []
     statuses = [first] + ["deferred_backoff"] * 8
@@ -740,7 +740,7 @@ def test_semantic_fairness_starts_only_after_work_and_survives_waits(
 
     def record(*_args, **kwargs):
         runs.append((kwargs["admitted_ids"], kwargs["oldest_first"]))
-        return {"done": 1, "failed": 0, "left": 1, "selected": 1}
+        return {"done": extracted, "failed": 0, "left": 1, "selected": 1}
 
     _resident(monkeypatch, [], background, ("--stop-after", "100000"))
     monkeypatch.setattr(extract_llm.time, "sleep", lambda _seconds:
@@ -803,11 +803,16 @@ def test_a_semantic_pass_does_not_idle_on_an_empty_extraction(monkeypatch):
     assert sleeps and max(sleeps) <= 1
 
 
-def test_continuous_semantic_work_preserves_bounded_legacy_progress(
-        tmp_path, monkeypatch):
+@pytest.mark.parametrize("job_metrics", [
+    [{"kind": "semantic", "status": "done"}], [],
+    [{"kind": "extract_qc", "status": "done"}],
+    [{"kind": "semantic", "status": "deferred"}],
+], ids=["semantic", "empty", "qc-only", "waiting"])
+def test_continuous_arrivals_preserve_bounded_legacy_progress(
+        tmp_path, monkeypatch, job_metrics):
     """Exercise the resident with real selection and claims on a synthetic ledger.
 
-    Each semantic pass represents completed work, not a waiting-only pass.
+    Semantic work may complete, wait or be absent throughout the observation.
     A new eligible post appears before each subsequent extraction. The initial
     unrestricted pass is deliberately excluded from the old-post progress
     assertion; otherwise it could hide starvation after semantic work begins.
@@ -879,8 +884,7 @@ def test_continuous_semantic_work_preserves_bounded_legacy_progress(
                               (wall_now, mid))
             pass_count[0] += 1
             clock[0] += extract_llm.SEMANTIC_FIRST_S / 2 + 1
-            return {"errors": [], "job_metrics": [
-                {"kind": "semantic", "status": "done"}]}
+            return {"errors": [], "job_metrics": job_metrics}
 
         def select_and_complete(ledger, **kwargs):
             selected_admissions.append(kwargs["admitted_ids"])
@@ -924,6 +928,8 @@ def test_continuous_semantic_work_preserves_bounded_legacy_progress(
         assert len(selected_admissions) == 11
         assert selected_admissions[0] == base
         assert all(admission <= base for admission in selected_admissions)
+        if not job_metrics or job_metrics[0] != {"kind": "semantic", "status": "done"}:
+            assert all(admission == base for admission in selected_admissions)
         assert seen[0] == 7
         assert any(mid in range(100, 110) for mid in seen[1:])
         assert 10 not in seen  # another worker's lease was never acquired

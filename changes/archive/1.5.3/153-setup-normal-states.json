@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "FileVaultがオフのときと台帳が1GB以上になったときの注意を見直し",
+  "summary": "FileVaultがオフでも、保存台帳が1GB以上でも、それだけでは注意を表示しません。FileVaultの状態が不明なときや台帳を読み取れないときは引き続きお知らせします。",
+  "upgrade": "追加操作は不要です。Macの設定、バックアップ、空き容量の確認方法は変わりません。",
+  "details": ["FileVaultの状態の取得に失敗した場合や、スリープと停電後の自動再起動に問題がある場合の注意は残します。"],
+  "refs": ["mcs/ops/diagnostics/environment_diagnostics.py", "mcs/ops/setup/setup_check_warnings.py"]
+}

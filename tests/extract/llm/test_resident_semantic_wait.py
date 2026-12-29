@@ -45,7 +45,7 @@ def _resident(monkeypatch, passes, waits, limits, drains=None, progressed=False,
                            else "windowed" if k.get("approved_fill") else "normal")
         return passes.pop(0)
 
-    def background(ledger, stop, wait_s, *, idle_drain=False):
+    def background(ledger, stop, wait_s, *, idle_drain=False, prioritize_patients=True):
         waits.append(wait_s)
         if drains is not None:
             drains.append(idle_drain)

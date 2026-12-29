@@ -148,6 +148,13 @@ def connector_settings(root, transport, *, require_interactive=True, target=None
     patient_bearing = (target is None or target_key in patient_targets
                        or target_key != chat_destination.target_identity(
                            cfg.get("notify_system_target")))
+    if transport == "slack":
+        # Only text destinations validated by load() and this app's own routes.
+        # A diagnostic destination must never confer card or command access.
+        text_ids = {key[1] for value in text_targets(cfg)
+                    if (key := chat_destination.target_identity(value)) and key[0] == transport}
+        scope = {**scope, "diagnostic_channel_ids": route_channels | text_ids,
+                 "text_only": interactive(cfg) != transport}
     return {**scope, "runtime_mode": "standalone", "transport": transport,
             "patient_bearing": patient_bearing,
             "channel_id": channel_id,

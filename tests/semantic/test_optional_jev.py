@@ -121,7 +121,14 @@ def test_pending_negative_survives_next_run_with_jev_disabled(tmp_path, monkeypa
             db.db.commit()
             semantic_drain.run_due(db, _cfg("assist", budget=0), {"errors": []},
                                    time.monotonic() + 300, llm_fn=_llm)
-        job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+        db.db.commit()
+        waiting = semantic_drain.run_due(db, _cfg("assist", budget=0), {"errors": []},
+                                        time.monotonic() + 300, llm_fn=_llm, lane="backlog")
+        assert waiting["defer_reasons"]["audit_pending"] == 1
+        assert waiting["job_metrics"][0]["jev_requests"] == 0
+        job = db.db.execute("SELECT state,attempts,next_try,updated_at FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        assert job["next_try"] == job["updated_at"] + semantic_drain.NOT_SENT_BACKOFF_S
         assert job["state"] == "pending" and job["attempts"] == attempts
         monkeypatch.setattr(semantic_audit, "audit_claims", real_audit)
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")

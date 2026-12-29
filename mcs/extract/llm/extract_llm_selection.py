@@ -911,6 +911,10 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     # for callers that must walk the tail, and has no recent band.
     order = "ASC" if oldest_first else "DESC"
     recent_first = prioritize_patients and not oldest_first
+    # On a resident's reserved oldest turn, a newly active patient's whole
+    # history must not outrank every other patient's oldest post. Preserve
+    # the paged cloud walk and ordinary patient-priority callers.
+    patient_order = prioritize_patients and not (oldest_first and fair_oldest and not cloud_only)
     # Canonical fact source closes legacy inference; conversion cohorts
     # never grant it an exception. Explicit admission sets from callers
     # stay inside the query so a large backlog cannot starve an admitted
@@ -1000,7 +1004,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     @functools.lru_cache(maxsize=1)
     def _statement(sql, fresh, archived, rehold, include_projection, include_protected_holds, _retry_day):
         return _selection_sql(ledger.db, order, sql, fresh, archived, rehold, bounded=not cloud_only,
-                              prioritize_patients=prioritize_patients, cloud_followup=cloud_only,
+                              prioritize_patients=patient_order, cloud_followup=cloud_only,
                               terminal_cloud_loss=terminal_cloud_loss, include_projection=include_projection,
                               include_protected_holds=include_protected_holds, recent_first=recent_first)
 

@@ -14,6 +14,14 @@ def _state(db, delivery, state):
     db.execute("UPDATE notification_renders SET parts_state=? WHERE delivery_id=?", (state, delivery))
 
 
+def test_slack_share_guidance_distinguishes_standalone_cards_and_text():
+    guide = notify_recovery_guidance.recovery_guidance(
+        "card", "slack", "channel_external_shared", "synthetic-attempt")
+    assert guide["automatic_resend"] is False
+    assert "常駐サービス" in guide["resume"] and "Hermes連携なら gateway" in guide["resume"]
+    assert "文字通知" in guide["resume"] and "次の送信や再試行" in guide["resume"]
+
+
 def test_primary_delivery_is_distinct_from_complete_and_unknown_parts(stored):
     _, full = _render(stored, [('card', 'delivered', None), ('body_part', 'delivered', None)])
     _state(stored, full, 'complete')

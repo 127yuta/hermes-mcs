@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "外部共有を解除した後の手順を通知方法ごとに案内",
+  "summary": "MCS単独の文字通知では、共有状態を次の送信や再試行で確認すると案内します。カード通知では利用中のサービスに応じて再起動の手順を示します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["運用専用の送り先で送信を保留していると誤解しないよう、患者情報を載せる通知と分けて案内します。送信結果が不明な通知の再送や承認の条件は変わりません。"],
+  "refs": ["mcs/notify/notify_recovery_guidance.py", "mcs/ops/setup/setup_check_warnings.py", "tests/notify/test_notification_delivery_guidance.py", "tests/ops/test_setup_check_slack_channels.py", "docs/guides/INSTALLATION.md"]
+}
