@@ -183,6 +183,7 @@ function rxProblems(form, serverFields = []) {
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   grid.prepProblems?.(issue, serverFields || []);
   grid.instructionProblems?.(issue, serverFields || []);
+  grid.medication?.problems(issue, serverFields || []);
   const issued = rxInput(form, "issued_on");
   if (!issued.value) issue(issued, issued.max ? "原本の交付日を入力してください。" : "処方日を入力してください。");
   else if (issued.max && issued.value > issued.max) issue(issued, "交付日が調剤日より後です。原本を確認してください。");
@@ -388,6 +389,7 @@ function rxMatchesReview(record, checked) {
     (record.issued_on_basis ?? null) === (checked.header.issued_on_basis ?? null) &&
     ["lines", "prep_groups", "mixes"].every(key => rxEqual(record[key], checked[key])) &&
     rxSameInstructions(record.instructions, checked.instructions) &&
+    rxSameInstructions(record.medication_changes, checked.medication_changes) &&
     (checked.paper_origin === undefined || rxEqual(rxPaperValues(record.paper_origin), rxPaperValues(checked.paper_origin)));
 }
 
@@ -524,11 +526,15 @@ async function rxWrite(form, button, write) {
     button.removeAttribute("aria-busy");
   }
 }
+function rxMedicationConflict(error) {
+  if (error.code !== "version_conflict" || error.fields?.length !== 1) return null;
+  return /^medication_changes\.([1-9]\d*)\.(previous|reason_id)$/.exec(error.fields[0]);
+}
 function rxConfirmation(patientId, record, onSaved, form, lock = null, open = onSaved, period = {}) {
   const area = el("div", null, "rx-period-status");
   form.periodCheck = null;
   if (record.period_confirmed_at) {
-    area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔の変更後は再確定が必要です。", "hc-quiet"));
+    area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔や薬ごとの指示を変更した後は再確定が必要です。", "hc-quiet"));
     return area;
   }
   const missing = record.lines.filter(line => !line.started_on).length;
@@ -655,7 +661,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     reviewing = {active, review};
     try {
       const accepted = await approval.review({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.safetyFields()],
-        controls: [rxTable(record.lines, record), rxDoseTable(() => record)], accept: "服用期間を確定"});
+        controls: rxSavedDoseTables(() => record), accept: "服用期間を確定"});
       if (!accepted || !await approval.allowed() || !approval.current()) return;
     } finally {reviewing = null;}
     if (!active() || !ready()) return;
@@ -670,18 +676,26 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       const {record: saved} = await rxWrite(form, confirm, () => hcPost("pharmacy/prescription.confirm-periods",
         {id: record.prescription_id, expected_version: record.version, ...review}, {verify: ({record: item}) =>
           item?.prescription_id === record.prescription_id && item.patient_id === patientId &&
-          Number.isSafeInteger(item.version) && item.version === record.version + 1 && rxPeriodConfirmed(item, actor)}));
+          Number.isSafeInteger(item.version) && item.version === record.version + 1 && rxPeriodConfirmed(item, actor) &&
+          rxSameInstructions(item.medication_changes, record.medication_changes)}));
       label.textContent = "服用期間を確定しました。";
       if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved, receive));
     } catch (error) {
+      const ref = rxMedicationConflict(error);
+      const medConflict = ref && record.medication_changes?.[Number(ref[1]) - 1]?.[ref[2]];
       // Retire the shared edition even if the panel that sent it was replaced.
-      const conflict = ["version_conflict", "prescription_voided"].includes(error.code);
+      const conflict = !medConflict && ["version_conflict", "prescription_voided"].includes(error.code);
       if (conflict) {
         period.expiredVersion = record.version;
         period.reason = error.code === "prescription_voided" ? "処方が取り消されました。" : "";
       }
       if (!scope.current() || turn !== form.actorTurn) {confirm.disabled = error.code === "outcome_unknown"; return;}
-      label.textContent = conflict ? refused : error.message;
+      if (medConflict) {
+        const field = ref[2] === "previous" ? "旧指示" : "変更理由";
+        label.textContent = `薬の変更${ref[1]}の${field}を確認できないため、服用期間を確定できません。処方を訂正して${field}を選び直してください。`;
+      } else {
+        label.textContent = conflict ? refused : error.message;
+      }
       if (conflict) {
         // A history panel has no editor to recheck a refused edition on return.
         if (history) form.invalidatePatient(true);
@@ -1425,6 +1439,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId);
     return () => !busy && !blocked && !pending && canUseRead() && scope.visible();
   };
+  grid.medication = rxMedicationEditor(grid, patientId, current, kind);
+  instructions.append(grid.medication.panel);
   let matchButton = null, matched = null;
   const showMatches = data => {
     if (matched === data) return;
@@ -1476,9 +1492,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   if (!record?.prescription_id) received.dataset.draftClock = "true";
   // Even a header-only draft must wait for the open editor. Its controls
   // are deliberately absent from the persisted field list.
-  form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput ?
+  form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput || grid.medication.editing ?
     "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
-  form.draftRestoredNote = "一時保存した項目を復元しました（未登録）。追加指示と薬剤師の確認は下書きに含まれません。原本から再確認してください。";
+  form.draftRestoredNote = "一時保存した項目を復元しました（未登録）。追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
@@ -1653,7 +1669,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId), version = edits;
     return () => scope.visible() && edits === version;
   };
-  const snapshot = (input = values()) => JSON.stringify([input, read?.terms(), dispensingLink()]);
+  const snapshot = (input = values()) => JSON.stringify([input, read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
   const markUnsaved = () => {
     if (!ready) return;
     if (!draft && form.dataset.unsaved === "true") return showState();
@@ -1740,7 +1756,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const values = plan => {
     const positions = [];
     const base = {...formValues(form, RX_FORM), ...grid.collect(plan, positions),
-      ...rxSavedRowLinks(current, copySource, positions)};
+      ...rxSavedRowLinks(current, copySource, positions), ...grid.medication.collect()};
     const instructions = grid.collectInstructions?.() || [];
     if (instructions.length || grid.hasSavedInstructions?.()) base.instructions = instructions;
     return base;
@@ -1784,6 +1800,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
           (body.read && !read?.matchesDate(data.header, body)) ||
           !rxEqual(data.prep_groups, input.prep_groups) || !rxEqual(data.mixes, input.mixes) ||
           !rxSameInstructions(data.instructions, rxReviewInstruction(input.instructions)) ||
+          !rxSameInstructions(data.medication_changes, input.medication_changes) ||
+          !rxSameInstructions(data.medication_withdrawals, input.medication_withdrawals) ||
           !Array.isArray(data.lines) || data.lines.length !== input.lines.length ||
           !Array.isArray(data.unverified_products) || data.unverified_products.some(index =>
             !Number.isInteger(index) || index < 1 || index > input.lines.length) ||
@@ -1807,13 +1825,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (changes.length) parts.push(list(changes.slice(0, shown)));
       else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
       if (changes.length > shown) parts.push(el("details", null, "", el("summary", `ほか${changes.length - shown}件`), list(changes.slice(shown))));
-    } else parts.push(el("h3", "前回との違い"), el("p", rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
+    } else parts.push(el("h3", "前回との違い"), el("p", data.medication_previous ?
+      "臨時の処方です。前回の定期とは同じ薬の指示だけを照合します。" :
+      rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
     if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
     return parts;
   };
   const drawComparison = data => {
     rxDrawMarks(grid, data);
     grid.renderInstructionComparison?.(data?.instruction_comparison);
+    const prior = data?.previous || data?.medication_previous;
+    const turn = previewTurn, scope = prior && rxWriteScope(form, patientId);
+    grid.medication.compare(prior, records,
+      () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
     if (data) outlook.replaceChildren(...comparisonParts(data));
   };
   // A failed check invalidates dispensing for the entire prescription. Simply
@@ -1822,7 +1846,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     grid.clearDispensingDays();
     drawComparison(null);
   };
+  let referenceError;
   const readError = error => {
+    const ref = rxMedicationConflict(error);
+    if (ref && grid.medication.targets()[Number(ref[1]) - 1]) {
+      const label = ref[2] === "previous" ? "旧指示" : "変更理由";
+      referenceError = `薬の変更${ref[1]}の${label}を確認できません。入力は残っています。${label}を選び直してください。`;
+      return referenceError;
+    }
     if (error.fields?.includes("dispensing_link.dispensed_on")) return RX_EARLY_DISPENSING;
     if (!read) return "";
     const retry = "入力は残っています。「やめる」で閉じ、最初から撮り直してください。";
@@ -1865,8 +1896,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {
         outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
+        if (blocked || reason === referenceError) message.textContent = reason;
         if (blocked) {
-          message.textContent = reason;
           const onSave = document.activeElement === save;
           lock(false);
           if (onSave && scope.visible()) focusReadingStart(next);
@@ -1899,7 +1930,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
     defaults?.refresh();
-    if (message.textContent === RX_EARLY_DISPENSING) message.textContent = "";
+    if (message.textContent === RX_EARLY_DISPENSING || message.textContent === referenceError) message.textContent = "";
     batchStarts.refresh();
     refreshNext();
     if (!form.rxComposing) refreshProblems();
@@ -2194,6 +2225,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     selectedSource = latest;
     grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
     const references = previous.note ? ["前回のメモ　" + previous.note] : [];
+    grid.medication.load(null);
     grid.loadInstructions?.(previous.instructions, {mode: "copy", previous: references,
       source: {id: copiedFrom.id, version: copiedFrom.version}});
     priorNotes.hidden = !references.length;
@@ -2526,6 +2558,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const confirmation = remaining => rxConfirmation(patientId, current, (confirmed, receive) => {
     current = confirmed;
     receive();
+    grid.medication.load(current);
     showState();
     bindPrescription();
     views.refresh();
@@ -2652,6 +2685,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       input = values(plan);
       const before = snapshot(input);
       const checked = await approval.prepare(() => inspect(input));
+      const medicationReview = checked?.medication_changes && stillReviewing() && before === snapshot() ?
+        await approval.prepare(() => grid.medication.review(checked)) : [];
       if (!stillReviewing() || before !== snapshot()) {
         return endReview("確認中に入力か患者情報が変わりました。もう一度確認してください。");
       }
@@ -2761,7 +2796,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
-      controls.push(rxLabeled("調剤方法を変えた理由（任意・200字まで）", prepReason));
+      controls.push(...medicationReview, rxLabeled("調剤方法を変えた理由（任意・200字まで）", prepReason));
       if (checked.instruction_comparison?.items?.length) {
         controls.push(el("div", null, "rx-instruction-comparison-review",
           el("h3", "追加指示の比較"), grid.instructionComparisonList(checked.instruction_comparison)));
@@ -2800,6 +2835,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         addDetail(`混合${n}`, grid.prepTarget("mixes", n), "ratio_text");
       }
       grid.instructions?.forEach((_, i) => addDetail(`追加指示${i + 1}`, grid.instructionTarget(i + 1)));
+      grid.medication.targets().forEach((target, i) => addDetail(`薬の変更${i + 1}`, target));
       const exceptionRows = [];
       for (const [i, row] of rows.entries()) {
         const pos = i + 1;
@@ -2874,7 +2910,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           if (!choice && unchanged && patientUnchanged && editTarget && form.contains(editTarget) && !editTarget.disabled) {
             revealEditorField(editTarget);
             openDetail?.();
-            const field = grid.prepInput || grid.instructionInput || editTarget;
+            const field = grid.prepInput || grid.instructionInput || grid.medication.editing || editTarget;
             focusField(field, {preventScroll: true});
             field.scrollIntoView?.({block: "nearest", inline: "nearest"});
           } else if (!choice && unchanged && patientUnchanged && form.contains(returnTo) && reachable(returnTo)) {
@@ -3027,6 +3063,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     drawComparison(null);
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
+    grid.medication.load(current);
     // Loading the instructions retires the view drawn when the rows were replaced.
     views.refresh();
     rowDraft?.reset();
