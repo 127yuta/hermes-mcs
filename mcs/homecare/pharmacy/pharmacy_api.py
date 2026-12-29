@@ -1650,8 +1650,9 @@ def _write_prescription_preview(db, body, op, ctx):
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
     if "paper_origin" in draft:
         shown["paper_origin"] = draft["paper_origin"]
-        if prescription_id is not None:
-            dispensing_api.attach_correction_reviews(db, draft, ctx)
+    if prescription_id is not None:
+        dispensing_api.attach_correction_reviews(db, draft, ctx)
+    if "three_layer" in draft:
         shown["three_layer"] = draft["three_layer"]
     if combined is not None:
         review = shown["dispensing_link"] = combined["dispensing_link"]
