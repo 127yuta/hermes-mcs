@@ -497,6 +497,43 @@ async function medicationFromMenu() {
   } finally {done();}
 }
 
+async function medicationPeriodReview() {
+  const hold = {previous: medPlan.previous, relation: "hold", timings: ["morning"], starts_on: "2027-01-07",
+    ends_on: "2027-01-08", evidence: "prescription", confirmation: "confirmed"};
+  const b = rxElectronicLine("合成薬Ｂ", {drug_code: "690000002", timings: ["morning"],
+    started_on: "2027-01-06", ended_on: "2027-01-12"});
+  const {h, rx, form, done} = medicationCase([hold], true, [b], {period_confirmed_at: null, period_confirmed_by: null});
+  const view = h.run("rxReadView")(rx);
+  document.body.append(view);
+  try {
+    await settle();
+    const original = structuredClone(rx), requests = h.reads.length;
+    h.review(() => false);
+    await button(form, "服用期間を確定する（薬剤師）").onclick();
+    assert.equal(h.reviews.length, 1);
+    const {title, controls} = h.reviews[0];
+    assert.equal(title, "保存済みの服用期間を確認");
+    const review = document.createElement("div");
+    review.append(...controls);
+    for (const parent of [view, review]) {
+      const note = parent.querySelector(".rx-med-note"), panel = parent.querySelector(".rx-dose-table");
+      assert.ok(note && !panel.contains(note), "the target and period are visible without opening the timing table");
+      assert.match(content(note), /旧指示.*処方31・第2版・1行目.*一時休止・確認済み.*2027-01-07から.*2027-01-08まで.*朝.*今回の処方.*再開には別の指示/s);
+      assert.doesNotMatch(content(note), /合成薬Ｂ/, "the same ordinal in a different edition is not the held medicine");
+      await open(panel);
+      assert.match(content(panel), /合成薬Ｂ/);
+      assert.equal(content(parent).match(/一時休止/g)?.length, 1);
+    }
+    const pending = {...hold, previous: {position: 1}, confirmation: "pending", pending_reason: "period"};
+    const local = h.run("rxReadView")({...rx, medication_changes: [pending]});
+    assert.match(content(local.querySelector(".rx-med-note")), /1行目.*合成薬Ｂ.*一時休止・未確認（適用期間）/);
+    assert.equal(h.run("rxReadView")({...rx, void_kind: "wrong_patient"}).querySelector(".rx-med-note"), null);
+    assert.equal(h.reads.length, requests);
+    assert.deepEqual(h.posts, []);
+    assert.deepEqual(rx, original);
+  } finally {view.remove(); done();}
+}
+
 async function medicationHistory() {
   const {h, rx, detail, done} = medicationCase();
   const view = h.run("rxReadView")(rx);
@@ -1144,6 +1181,79 @@ async function medicationInjection() {
   } finally {view.remove(); done();}
 }
 
+async function medicationMasterTimings() {
+  const evening = {code: "1012040400000000", name: "１日２回朝夕食後　服用", forms: ["1"], per_day: 2,
+    timings: ["morning", "evening"]};
+  const noon = {...evening, code: "1012044000000000", name: "１日２回朝昼食後　服用", timings: ["morning", "noon"]};
+  const line = rxElectronicLine("合成薬Ａ", {entry: evening, amount: "6", started_on: "2027-01-06", ended_on: "2027-01-12"});
+  const {h, grid, med, prior, field, done} = medicationCase([], true, [line], {direction_masters: {[evening.code]: evening}});
+  try {
+    await settle();
+    assert.deepEqual([...h.run("rxMedicationRows")(grid)[0].slots], evening.timings);
+    for (const [name, entry, timings, expected] of [
+      ["different master times with one shared time", noon, [], true],
+      ["same master times", evening, [], false],
+      ["matching explicit times override the other master", noon, ["evening", "morning"], false],
+      ["no shared time", noon, ["noon", "bedtime"], false],
+    ]) {
+      const earlier = rxElectronicLine("合成薬Ａ", {entry, amount: "6", timings,
+        started_on: "2027-01-01", ended_on: "2027-01-07"});
+      const other = {...prior, lines: [earlier], direction_masters: {[entry.code]: entry}};
+      const before = structuredClone(other);
+      await med.compare(other, new Map([[other.prescription_id, other]]), () => true);
+      const match = med.panel.querySelector(".rx-med-hints").querySelector("button");
+      assert.equal(!!match, expected, name);
+      if (match) {
+        match.click();
+        assert.match(content(med.panel.querySelector(".rx-med-pair")), /旧指示.*朝昼.*今回.*朝夕/s);
+        assert.equal(field("relation").value, "");
+        button(med.panel, "やめる").click();
+      }
+      assert.deepEqual(other, before);
+      assert.deepEqual([...grid.collect().lines[0].timings], []);
+      assert.equal(med.collect().medication_changes, undefined);
+    }
+  } finally {done();}
+}
+
+async function medicationPortionSpelling() {
+  const line = rxElectronicLine("合成薬Ａ", {entry: RX_TEST_MEALS, timings: ["evening", "morning", "noon"],
+    amount: "6", portions: ["1", "2", "3"], portion_codes: ["C1", "", "C3"]});
+  const {h, form, grid, med, rx, submit, done} = medicationCase([medPlan], true, [line]);
+  try {
+    await settle();
+    const first = grid.rows()[0].portions[0], original = structuredClone(line);
+    h.type(form, "０１．００", first);
+    med.targets()[0].click();
+    await settle();
+    const coded = /０１．００錠（時点コード C1）・2錠（時点コード 空欄）・3錠（時点コード C3）/;
+    assert.match(content(med.panel.querySelector(".rx-med-pair")), coded);
+    button(med.panel, "やめる").click();
+    const view = key => form.querySelector('[data-rx-view="' + key + '"]').click();
+    view("dose");
+    assert.match(content(form.querySelector(".rx-view-body")), coded);
+    view("order");
+    h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+      lines: rx.lines, medication_changes: request.values.medication_changes});
+    h.review(() => false);
+    await submit();
+    const entry = h.reviews[0].controls.find(node => node.className === "rx-change-entry");
+    assert.match(content(entry), /1錠（時点コード C1）・2錠（時点コード 空欄）・3錠（時点コード C3）/);
+    assert.equal(first.value, "０１．００");
+    assert.equal(grid.collect().lines[0].portion_codes, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(med.collect())), {medication_changes: [medPlan]});
+    for (const amount of ["1.01", "1e0", "①", ""]) {
+      h.type(form, amount, first);
+      view("dose");
+      assert.doesNotMatch(content(form.querySelector(".rx-view-body")), /時点コード/);
+      view("order");
+      assert.equal(med.collect().medication_changes[0], null, amount);
+    }
+    assert.deepEqual(line, original);
+    assert.equal(h.updated().length, 0);
+  } finally {done();}
+}
+
 async function medicationOverlapTimings() {
   const meals = ["morning", "noon", "evening"], stored = [...meals].sort();
   const portions = ["1", "2", "3"], codes = ["C1", "", "C3"];
@@ -1249,6 +1359,9 @@ module.exports = [
   whenPharmacy(collected("1760 an explicit resumption uses only an exact current reason pair", medicationReasonPair)),
   whenPharmacy(collected("1760 product overlap offers comparison only, stop follows the old row", medicationOverlap)),
   whenPharmacy(collected("1760 compare timing sets but keep portions and their codes in order", medicationOverlapTimings)),
+  whenPharmacy(collected("1760 compare times resolved by the display master without recording them", medicationMasterTimings)),
+  whenPharmacy(collected("1760 keep ordered portion codes across equivalent dose spellings", medicationPortionSpelling)),
+  whenPharmacy(collected("1760 show an old-only hold beside the saved timing table before confirming periods", medicationPeriodReview)),
   whenPharmacy(collected("1760 correct a total to an addition and review the exact pair", medicationCorrection)),
   whenPharmacy(collected("1760 restore a registered decision without a correction or withdrawal", medicationCorrectionUndo)),
   whenPharmacy(collected("1760 undo only the matching correction across row moves and removals", medicationCorrectionTargets)),

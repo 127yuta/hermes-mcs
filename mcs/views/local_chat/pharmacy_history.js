@@ -638,30 +638,40 @@ function rxMedicationHistory(rx) {
   }, {className: "review-evidence rx-med-details"});
 }
 
+// Keep decisions visible beside the timing table even when it is closed.
+// An old-only stop or hold can refer to a drug absent from this edition.
+function rxSavedDoseTables(read) {
+  const rx = read(), tables = [rxTable(rx.lines, rx)];
+  if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
+    for (const item of rx.medication_changes || []) {
+      const {previous, position} = item, pos = position || previous?.position;
+      const target = !position && previous?.prescription_id ?
+        `旧指示　処方${previous.prescription_id}・第${previous.version}版・${previous.position}行目` :
+        [!position && "旧指示", pos + "行目", rx.lines[pos - 1]?.drug_name || "対象を参照できません"].filter(Boolean).join("　");
+      tables.push(el("p", [target, rxMedicationLabel(item), rxMedicationTerms(item)].join("　"),
+        item.confirmation === "confirmed" ? "rx-med-note hc-note" : "rx-med-note hc-caution"));
+    }
+  }
+  tables.push(rxDoseTable(read));
+  return tables;
+}
+
 function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
     el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
-  const table = rxTable(rx.lines, rx), doses = rxDoseTable(() => rx);
-  const view = el("div", null, "rx-read", header, table, doses);
+  const tables = rxSavedDoseTables(() => rx);
+  const view = el("div", null, "rx-read", header, ...tables);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
   if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
-    for (const item of rx.medication_changes || []) {
-      const pos = item.position || item.previous?.position;
-      const line = rx.lines[pos - 1];
-      const target = !item.position && item.previous?.prescription_id ?
-        `処方${item.previous.prescription_id}・第${item.previous.version}版・${item.previous.position}行目` : pos + "行目　" + line?.drug_name;
-      view.append(el("p", [target, rxMedicationLabel(item), rxMedicationTerms(item)].filter(Boolean).join("　"),
-        item.confirmation === "confirmed" ? "hc-note" : "hc-caution"));
-    }
     view.append(rxMedicationHistory(rx));
   }
   if (rx.three_layer) view.append(rxThreeLayerView(rx.three_layer));
   else if (rx.paper_origin || rx.has_linked_dispensing) view.append(details.load(record => {
     // Keep the search hit, keyboard focus and an open timing table in place.
     rx = record;
-    for (const note of [...table.querySelectorAll(".rx-portion-note"), ...doses.querySelectorAll(".rx-portion-note")]) {
+    for (const note of tables.flatMap(node => [...node.querySelectorAll(".rx-portion-note")])) {
       const position = Number(note.dataset.position);
       note.textContent = rxPortionLabel(rx.lines[position - 1], rx, position);
     }

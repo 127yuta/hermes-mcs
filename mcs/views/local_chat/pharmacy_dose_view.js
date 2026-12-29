@@ -70,10 +70,11 @@ function rxViewPortionCodes(line, source, position) {
   const original = source.rows?.[position - 1]?.loadedPosition;
   if (!Number.isInteger(original) || original < 1 || source.rows.filter(row => row.loadedPosition === original).length !== 1) return;
   const saved = prior.lines?.[original - 1];
-  if (!saved?.dosage || line.direction?.form !== "1" || line.unreadable_direction ||
+  const dose = rxReviewedDosage(line.dosage), registered = rxReviewedDosage(saved?.dosage);
+  if (!dose || !registered || line.direction?.form !== "1" || line.unreadable_direction ||
       !["drug_name", "drug_code", "code_system", "usage", "direction", "per_day", "interval_days"]
         .every(key => rxEqual(line[key], saved[key])) ||
-      !["amount", "unit", "potency", "portions"].every(key => rxEqual(line.dosage[key], saved.dosage[key])) ||
+      !["amount", "unit", "potency", "portions"].every(key => rxEqual(dose[key], registered[key])) ||
       !rxEqual([...(line.timings || [])].sort(), [...(saved.timings || [])].sort())) return;
   return saved.portion_codes ?? rxRegisteredPortionRow(saved, prior, original)?.portion_codes;
 }

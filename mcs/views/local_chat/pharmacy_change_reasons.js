@@ -230,25 +230,16 @@ const rxMedicationClinical = () => hc.resident && canWriteQualified(["pharmacy.p
 const rxMedicationSameDrug = (a, b) => !!a?.drug_code && !!a.code_system &&
   a.drug_code === b?.drug_code && a.code_system === b?.code_system;
 
-// Compare both sides as reviewed by the prescription preview. Keep the original
-// spelling for the fields, the comparison panel and the request.
-function rxMedicationDosage(dose) {
-  if (!Array.isArray(dose?.portions) ||
-      ![dose.amount, dose.single, dose.conversion, dose.unit, dose.standard_unit, ...dose.portions]
-        .every(value => typeof value === "string")) return dose;
-  return {...dose, amount: rxReviewedAmount(dose.amount), single: rxReviewedAmount(dose.single),
-    portions: dose.portions.map(value => rxReviewedAmount(value)), conversion: rxReviewedAmount(dose.conversion, true),
-    unit: dose.unit.normalize("NFKC"), standard_unit: dose.standard_unit.normalize("NFKC")};
-}
 // The ledger sorts the checked times by key. Portions and their codes stay paired in recorded order.
-const rxMedicationTimings = line => [...(line.timings || [])].sort();
-function rxMedicationDoseKey({line, rx, displayPosition, position}) {
-  const dosage = rxMedicationDosage(line.dosage);
-  const codes = dosage?.portions?.length ? rxViewPortionCodes({...line, dosage}, rx, displayPosition || position) : null;
-  return [dosage, rxMedicationTimings(line), codes?.some(Boolean) ? codes : null];
+const rxMedicationTimings = timings => [...(timings || [])].sort();
+function rxMedicationDoseKey({line, rx, displayPosition, position, slots}) {
+  const dosage = rxReviewedDosage(line.dosage);
+  const codes = dosage?.portions?.length ? rxViewPortionCodes(line, rx, displayPosition || position) : null;
+  // Compare the same resolved times used to check overlap, including a verified master entry.
+  return [dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null];
 }
 function rxMedicationSameDirections(left, right) {
-  const reviewed = line => line && {...line, dosage: rxMedicationDosage(line.dosage)};
+  const reviewed = line => line && {...line, dosage: rxReviewedDosage(line.dosage)};
   return rxMedicationLineMatches(reviewed(left), reviewed(right));
 }
 function rxMedicationResolve(row, rows) {
@@ -290,8 +281,8 @@ function rxMedicationChoices(source, lines, after, links) {
   const courses = [];
   function locate(line, position, side) {
     // The server derives the display dose from the structured dosage.
-    const identity = [line.drug_name, line.code_system, line.drug_code, line.line_kind, rxMedicationDosage(line.dosage) ?? line.dose,
-      line.route, line.administration, line.usage, line.direction, rxMedicationTimings(line), line.per_day,
+    const identity = [line.drug_name, line.code_system, line.drug_code, line.line_kind, rxReviewedDosage(line.dosage) ?? line.dose,
+      line.route, line.administration, line.usage, line.direction, rxMedicationTimings(line.timings), line.per_day,
       line.interval_days, line.days, line.times, line.started_on, line.ended_on, line.origin_position, line.portion_codes]
       .map(value => value ?? null);
     let course = courses.find(item => rxEqual(item.identity, identity));

@@ -7055,6 +7055,7 @@
     "rxRateNeedsWeight",
     "rxRecordedQuantity",
     "rxReviewedAmount",
+    "rxReviewedDosage",
     "rxRowSerial",
     "rxRpNumbers",
     "rxSupplementText",
@@ -7504,6 +7505,7 @@
      "rxPortionText",
      "rxQuantity",
      "rxRecordedQuantity",
+     "rxReviewedDosage",
      "rxSupplementText",
      "rxTargetLines",
      "rxTimings"
@@ -8116,6 +8118,7 @@
      "rxIdentity",
      "rxPrepDetails",
      "rxReadView",
+     "rxSavedDoseTables",
      "rxTable"
     ],
     "pharmacy_change_reasons.js": [
@@ -8686,6 +8689,7 @@
     "rxReasonUsage",
     "rxRestore",
     "rxReviewEvents",
+    "rxSavedDoseTables",
     "rxSheetEntry",
     "rxSourceManagement",
     "rxSummary",
@@ -9010,7 +9014,6 @@
     "rxMedicationChoices",
     "rxMedicationClinical",
     "rxMedicationCourses",
-    "rxMedicationDosage",
     "rxMedicationDoseKey",
     "rxMedicationEditor",
     "rxMedicationInput",
@@ -9056,7 +9059,7 @@
     "pharmacy_lines.js": [
      "RX_TIMINGS",
      "rxEqual",
-     "rxReviewedAmount"
+     "rxReviewedDosage"
     ],
     "pharmacy_rp_table.js": [
      "rxEditingKey",

@@ -365,7 +365,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     const actor = hc.actor;
     const {visible: active} = rxWriteScope(area, patientId);
     const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.allergyFields()],
-      controls: [rxTable(record.lines, record), rxDoseTable(() => record)], accept: "服用期間を確定"});
+      controls: rxSavedDoseTables(() => record), accept: "服用期間を確定"});
     if (!accepted || !active() || !ready()) return;
     if (JSON.stringify(review) !== JSON.stringify(form.reviewPatient())) {
       label.textContent = "患者情報が変わりました。もう一度確認してください。";
