@@ -1121,6 +1121,28 @@ async function checkHistoryDraftOnSwitch() {
   } finally {history.remove(); h.restore();}
 }
 
+async function checkBlankFormMasterTimings() {
+  const h = rxWorkspaceHarness();
+  try {
+    const master = {...RX_TEST_AM, timings: ["morning"]};
+    const record = rxPreviousRecord({
+      lines: [rxElectronicLine("合成錠A", {entry: master, timings: []})],
+      rp_numbers: [1], prep_groups: [], mixes: [],
+      direction_masters: {[master.code]: master},
+    });
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    const {grid} = form, [rp] = grid.rps();
+    assert.deepEqual([...h.run("rxMedicationRows")(grid)[0].slots], ["morning"]);
+    h.type(form, "", rp.inputs.form);
+    const [row] = h.run("rxMedicationRows")(grid);
+    assert.equal(row.slots, undefined);
+    assert.equal(row.fromCode, undefined);
+    assert.equal(row.reason, "時点の記録なし");
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [
   ...require("../rx_prn_view"),
   whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", () => checkEntryViewOrigin())),
@@ -1165,6 +1187,7 @@ module.exports = [
   })),
   whenPharmacy(collected("空の処方では見方を切り替えず薬品名の入力を案内する", checkEmptyEntryView)),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
+  whenPharmacy(collected("剤形が空のときは用法コードから服用時点を確定しない", checkBlankFormMasterTimings)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
   whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),

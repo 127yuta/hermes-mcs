@@ -293,6 +293,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
   // Only a pick in this list applies to these rows. A copied direction carries no such choice.
   let chosenFor = null;
   let selectedForm = form.value;
+  let cleared = null;
   // Preserve a conflicting manual count for explicit review, just as on a fresh selection.
   const canFix = item => Boolean(item?.per_day && (!perDay.value || Number(perDay.value) === item.per_day));
   let fixed = canFix(selected);
@@ -363,6 +364,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     hint();
   };
   const choose = (entry, number) => {
+    cleared = null;
     shortcut.textContent = number ? "番号 " + number : "";
     const hadFixed = fixed;
     selected = {...entry, edition: RX_EP_EDITION};
@@ -398,6 +400,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
   const picker = rxUsageSearch(usage, form, choose, status, id);
   let composing = false;
   const edited = () => {
+    cleared = null;
     if (usage.value !== selected?.name) clear();
     status.textContent = "";
   };
@@ -411,8 +414,19 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
   });
   // Keep known form conflicts visible. Free text and unverified codes need a
   // new choice when the form changes, including when a draft sets it directly.
+  // Returning to the original form restores the cleared choice unless the text was edited.
   const checkForm = () => {
-    if (selectedForm !== form.value && !selected?.forms?.length) clear();
+    if (selected && selectedForm !== form.value && !selected.forms?.length) {
+      cleared = {selected, form: selectedForm, shortcut: shortcut.textContent};
+      clear();
+    } else if (!composing && !selected && cleared && form.value === cleared.form && usage.value === cleared.selected.name) {
+      selected = cleared.selected;
+      shortcut.textContent = cleared.shortcut;
+      fixed = canFix(selected);
+      if (fixed) perDay.value = String(selected.per_day);
+      cleared = null;
+      hint();
+    }
     selectedForm = form.value;
   };
   form.addEventListener("input", () => {
@@ -430,12 +444,13 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
     composing: () => composing, choosing: picker.choosing, countProblem, conflictingSupplements, checkForm,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
-    save: () => ({selected, fixed, selectedForm}), restore: state => {
+    save: () => ({selected, fixed, selectedForm, cleared}), restore: state => {
       chosenFor = null;
       shortcut.textContent = "";
       selected = state.selected;
       fixed = state.fixed;
       selectedForm = state.selectedForm ?? form.value;
+      cleared = state.cleared ?? null;
       checkForm();
       hint();
     }};

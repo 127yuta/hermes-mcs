@@ -227,12 +227,24 @@ async function checkPrnOriginalText() {
     assert.equal(usage.value, entry.name);
     assert.equal(rp.values().direction.code, "", "original text accepted for another form is now a draft");
     assert.ok(h.run("rxProblems")(form).some(issue => issue.input === usage));
+    // Returning to the original form restores the cleared choice while the text is untouched.
+    h.type(form, "1", rp.inputs.form);
+    assert.equal(rp.values().direction.code, entry.code);
+    assert.ok(rp.querySelector(".rx-usage-retry").hidden);
+    h.type(form, "2", rp.inputs.form);
+    assert.equal(rp.values().direction.code, "");
     switchTo("dose");
     const item = form.querySelector(".rx-view-body").querySelector(".rx-prn");
     assert.match(content(item.firstChild), /頓服・用法未選択/);
     assert.doesNotMatch(content(item.firstChild), /毎日朝昼夕/);
     assert.match(content(item.querySelector(".rx-view-caption")), /入力中の用法 毎日朝昼夕/);
     item.querySelector(".rx-view-drug").click();
+    // Editing the text discards the restoration candidate even if typed back.
+    h.type(form, "編集した用法", usage);
+    h.type(form, entry.name, usage);
+    h.type(form, "1", rp.inputs.form);
+    assert.equal(rp.values().direction.code, "", "edited usage text never restores the previous form's choice");
+    h.type(form, "2", rp.inputs.form);
     h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([]);
     usage.focus();
     h.type(form, "合成の症状がある時");

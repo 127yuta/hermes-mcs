@@ -129,7 +129,7 @@ function rxDoseSlots(line, master, {dailyOnly = true} = {}) {
   if (line.timings?.length) return rxKnownTimings(line.timings) && (line.per_day == null || line.per_day === line.timings.length)
     ? {slots: line.timings} : {reason: "時点を確認してください"};
   const times = master?.timings;
-  if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
+  if (dir?.edition === RX_EP_EDITION && dir.form && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
       master.name === line.usage && !rxDirectionFormConflict(master, dir.form) &&
       rxKnownTimings(times) && times.length && master.per_day === times.length &&
       (line.per_day == null || line.per_day === times.length)) return {slots: times, fromCode: true};
