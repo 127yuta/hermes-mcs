@@ -229,6 +229,24 @@ function medicationCase(items = [medPlan], pharmacist = true, lines, extra = {})
     done: () => {form.remove(); h.restore();}};
 }
 
+async function medicationEditorBlocksJump() {
+  const packing = {kind: "packing", status: "confirmed", origin: {kind: "manual"},
+    targets: [{scope: "line", number: 1}], timings: ["morning"], value: {method: "separate", reason: "timing"}};
+  const {h, grid, med, form, done} = medicationCase([medPlan], true, undefined, {instructions: [packing]});
+  try {
+    await settle();
+    med.targets()[0].click();
+    await settle();
+    const editing = med.editing;
+    assert.ok(editing);
+    form.querySelector('[data-rx-view="dose"]').click();
+    button(form.querySelector(".rx-view-body"), "追加指示1").click();
+    assert.ok(!grid.instructionInput, "another instruction stays closed while a medication change is being edited");
+    assert.equal(med.editing, editing);
+    assert.match(content(form), /「やめる」を選んでから、別の指示を開いてください/);
+  } finally {done();}
+}
+
 async function medicationCorrection() {
   const {h, grid, med, set, field, form, submit, done} = medicationCase();
   try {
@@ -1741,6 +1759,7 @@ module.exports = [
   whenPharmacy(collected("1760 compare times resolved by the display master without recording them", medicationMasterTimings)),
   whenPharmacy(collected("1760 keep ordered portion codes across equivalent dose spellings", medicationPortionSpelling)),
   whenPharmacy(collected("1760 show an old-only hold beside the saved timing table before confirming periods", medicationPeriodReview)),
+  whenPharmacy(collected("1731 薬の変更を編集中は表から別の指示を開かない", medicationEditorBlocksJump)),
   whenPharmacy(collected("1760 correct a total to an addition and review the exact pair", medicationCorrection)),
   whenPharmacy(collected("1760 restore a registered decision without a correction or withdrawal", medicationCorrectionUndo)),
   whenPharmacy(collected("1760 undo only the matching correction across row moves and removals", medicationCorrectionTargets)),

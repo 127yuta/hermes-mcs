@@ -1161,6 +1161,9 @@ async function checkBookHistory(inQueue) {
     if (inQueue) {
       assert.ok(!outlook.querySelector(".rx-compare-jump"));
       assert.doesNotMatch(content(outlook), /取り消されました/);
+      const choice = first.querySelector(".rx-dispensing-choice");
+      assert.equal(choice.value, "held-81");
+      assert.ok(!choice.options.find(option => option.value === "held-81").disabled);
     } else assert.ok(outlook.querySelector(".rx-compare-jump") === jump, "a pending write cannot retire the source");
     let rejectOld, checking;
     if (!inQueue) {
@@ -1202,7 +1205,17 @@ async function checkBookHistory(inQueue) {
     assert.equal(source.version, 6);
     assert.ok(!second.querySelector(".rx-outlook").querySelector(".rx-compare-jump"), "the parked draft compares again on return");
     assert.doesNotMatch(content(second.querySelector(".rx-outlook")), /取り消されました/);
-    assert.ok(!second.querySelector(".rx-dispensing-choice").options.find(option => option.value === "load").disabled);
+    const choice = second.querySelector(".rx-dispensing-choice");
+    assert.equal(choice.value, "held-82", "restoring another book keeps this selection");
+    assert.ok(!choice.options.find(option => option.value === "held-82").disabled);
+    assert.ok(!choice.options.find(option => option.value === "load").disabled);
+    assert.equal(await open("B"), second);
+    h.flush(); await settle();
+    assert.equal(choice.value, "held-82");
+    assert.ok(second.querySelector(".rx-outlook").querySelector(".rx-compare-jump"), "the returned draft compares again");
+    assert.match(content(second.querySelector(".rx-outlook")), /資料ID 82/);
+    assert.doesNotMatch(content(second.querySelector(".rx-outlook")), /取り消されました/);
+    second.querySelector(".rx-read-switch").click();
     assert.equal(await open("A"), first);
     assert.equal(outlook.querySelector(".rx-compare-jump"), null, "restoring must not relink the old selection");
     await selectBook(first);

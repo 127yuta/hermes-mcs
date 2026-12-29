@@ -459,8 +459,9 @@ function rxPaperComparison(view, rows, extra, kinds) {
     for (const row of rows) row.push("紙と比較不能（対応不明）");
     return "元の版と行の対応を確認してください。";
   };
-  if (!registered?.present || !diff || !Array.isArray(diff.header_changes) ||
-      diff.original_version !== paper.header.version || diff.revised_version !== registered.header.version) return unknown();
+  const versions = [paper?.header?.version, registered?.header?.version];
+  if (!registered?.present || !diff || !Array.isArray(diff.header_changes) || !versions.every(Number.isSafeInteger) ||
+      diff.original_version !== versions[0] || diff.revised_version !== versions[1]) return unknown();
   const reception = {issued_on: "交付日", expires_on: "使用期限", institution: "医療機関", department: "診療科",
     prescriber: "処方医", prescription_kind: "定期・臨時", received_at: "受付日時"};
   const header = diff.header_changes.filter(change => Object.hasOwn(reception, change.field));

@@ -259,7 +259,7 @@ function rxInputNavigation(form, patientId, bookmark) {
       explain("対象の薬か指示が変わりました。元の表示で対象を確認してください。", origin?.heading);
       return false;
     }
-    if (target.open && (grid.prepInput || grid.instructionInput)) {
+    if (target.open && (grid.prepInput || grid.instructionInput || grid.medication?.editing)) {
       explain("編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
       return false;
     }

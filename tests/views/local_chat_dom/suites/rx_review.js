@@ -255,6 +255,11 @@ async function checkReviewWriteLevel() {
       const requests = h.posts.length;
       await send();
       assert.equal(h.posts.length, requests, "read-only cannot start another review");
+      // A screen that never received a write level sends nothing either.
+      delete h.model.meta.write_level;
+      await send();
+      assert.equal(h.posts.length, requests);
+      assert.equal(h.reviews.length, 2, "an unreported write level cannot start a review");
     } finally {h.restore();}
   }
 }

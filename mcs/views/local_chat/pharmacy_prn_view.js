@@ -24,7 +24,7 @@ function rxPrnLimits(value, unit, condition) {
     check && el("div", warn + "原本を確認し、不明な点は照会してください。", "hc-caution")].filter(Boolean);
 }
 
-function rxPrnSource({item, number, positions}, jump) {
+function rxPrnSource({item, number, positions}, member, jump) {
   const {origin, targets, starts_on, ends_on} = item;
   const source = {manual: "手入力", corrected: "訂正", prescription: "前の処方", dispensing: "調剤記録"}[origin?.kind];
   const edition = origin?.version ? "（第" + origin.version + "版）" : "";
@@ -35,7 +35,8 @@ function rxPrnSource({item, number, positions}, jump) {
   const period = (starts_on || ends_on) && (starts_on || "開始日未記載") + "〜" + (ends_on || "終了日未記載");
   const label = "追加指示" + number;
   // Same contract as the table's own jump buttons: the pressed button, and the target to return to.
-  const ref = {number, rule: true};
+  // The medicine keeps this link apart from the list heading and other medicines of the same instruction.
+  const ref = {number, rule: true, member};
   const link = jump ? el("button", label, "text-button", {type: "button", onclick: () => jump(ref, link)}) : el("span", label);
   link.rxViewRef = ref;
   return el("div", null, "rx-head rx-prn-source", link,
@@ -132,7 +133,7 @@ function rxViewPrn(entry, row, model, jump) {
       block.append(el("div", rxInstructionLine(RX_IX_KINDS.schedule, state,
         review && "原本を確認してください。"), "hc-caution"));
     }
-    block.append(rxPrnSource(rule, jump));
+    block.append(rxPrnSource(rule, row, jump));
     blocks.push(block);
   }
   const condition = heading || "頓服・" + (unreadable_direction ? "条件不明" : usage || "用法未記載");

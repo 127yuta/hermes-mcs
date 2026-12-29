@@ -407,7 +407,7 @@ function rxWriteScope(form, patientId, record = null) {
   const level = hc.meta?.write_level;
   const {prescription_id: id, version} = record || {};
   // A receipt can still belong to this chart after permission to send has changed.
-  const writable = () => level === hc.meta?.write_level && resident === hc.resident && rxCanEnter(patientId);
+  const writable = () => level && level === hc.meta?.write_level && resident === hc.resident && rxCanEnter(patientId);
   // Folding the entry can hide its controls without leaving the chart that owns the receipt.
   const current = () => form.isConnected && range() && turn === form.actorTurn && actor === hc.actor && view === hc.view && mode === hc.mode &&
     patient === hc.patient && (!patient || patient === patientId) && scopeAllowsPatient(patientId);

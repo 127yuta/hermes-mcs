@@ -142,6 +142,20 @@ async function checkComparedSourcesAndReturn() {
     buttons[2].click();
     assert.notEqual(document.activeElement, third.inputs.drug_name);
     h.model.meta.write_level = level;
+    // A paper or registered layer without an integer header version cannot be compared.
+    for (const [layer, key] of [[paper, "original_version"], [registered, "revised_version"]]) {
+      const {header} = layer, version = diff[key];
+      const unusable = [undefined, {...header, version: undefined}, {...header, version: String(version)}];
+      for (const [index, broken] of unusable.entries()) {
+        layer.header = broken;
+        diff[key] = broken?.version;
+        await edit(key + "の版を使えない" + index);
+        assert.match(content(outlook), /紙と比較不能/);
+        assert.doesNotMatch(content(outlook), /3錠 →|7日分 →/);
+      }
+      layer.header = header;
+      diff[key] = version;
+    }
     diff.revised_version++;
     await edit("版が異なる");
     assert.match(content(outlook), /紙と比較不能/);
