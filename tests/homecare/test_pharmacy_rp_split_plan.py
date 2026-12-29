@@ -111,9 +111,19 @@ def test_existing_use_across_counts_or_rows_is_a_reference_not_a_second_use():
     assert row["use_action"] == "review_existing"
     use["suggested_end"] = "2030-01-01"
     assert _check(case) == result
+    previous = dict(use, prescription_version=1)
     use.update(drug_system="", drug_key="合成薬A", line_no=2)
     row, = _check(case)["adjustments"]
     assert row["existing_uses"][0]["line_no"] == 2 and row["state"] == "交付案"
+
+    # 薬名を訂正すると、名前だけで記録した現物は2行目にしか一致しない。
+    case["rx"]["lines"][0]["drug_name"] = "訂正後の合成薬A"
+    case["evidence"]["counts"][0].update(candidate_lines=[2], reasons=["name_only", "old_version"], uses=[previous])
+    row, = _check(case)["adjustments"]
+    assert row["use_action"] == "review_existing" and row["state"] == "交付案" and row["on_hand"] is None
+    assert row["existing_uses"] == [dict(ref, item_key=4, prescription_version=1)]
+    previous["cancelled_at"] = 1
+    _check(case, "counts")
 
 
 def test_mix_is_indivisible_and_only_the_outside_drug_moves():
@@ -154,7 +164,7 @@ def test_mix_is_indivisible_and_only_the_outside_drug_moves():
 
 
 def test_permissions_versions_and_unrepresentable_split_return_nothing():
-    case = _case()
+    case = _case(supplements=[dict(kind="2")])
     _shorten(case, 1)
     _check(dict(case, allowed=False), "permission")
     _check(dict(case, expected_version=1), "prescription_version")
@@ -163,8 +173,6 @@ def test_permissions_versions_and_unrepresentable_split_return_nothing():
         _check(dict(case, answer=case["answer"] | change), "answer")
     _check(dict(case, answer=None, adjustments={1: {"days": 21}}), "adjustments.1")
     _check(dict(case, answer=dict(case["answer"], days_by_line={2: 21})), "answer.targets")
-    for line in case["rx"]["lines"]:
-        line["direction"]["supplements"] = [{"kind": "2"}]
     case["rx"]["lines"][0]["pack_exclusion"] = "light"
     _check(case, "lines.1.pack_exclusion")
 
@@ -172,11 +180,21 @@ def test_permissions_versions_and_unrepresentable_split_return_nothing():
 def test_line_mixing_and_shared_single_dose_are_rechecked_after_split():
     case = _case()
     _shorten(case, 1)
+    lines = [dict(scope="line", number=p) for p in (1, 2)]
     for scope, method in (("same_rp", "at_use"), ("explicit_split", "compound")):
-        case["rx"]["instructions"] = [dict(kind="mixing", status="confirmed", value=dict(method=method, mix_scope=scope),
-                                           targets=[dict(scope="line", number=p) for p in (1, 2)])]
+        value = dict(method=method, mix_scope=scope)
+        case["rx"]["instructions"] = [dict(kind="mixing", status="confirmed", targets=lines, value=value)]
         _check(dict(case, answer=None))
         _check(case, "instructions.1.targets")
+    quantity = dict(amount="1", unit="g", basis="product", meaning="day")
+    for targets in (lines, [dict(scope="rp", number=1)]):
+        parts = [dict(line_no=p, product_quantity=quantity) for p in (1, 2)]
+        value = dict(dosage_form="powder", method="compound", components=parts, packets=dict(count=56, packets_per_dose=1))
+        case["rx"]["instructions"] = [dict(kind="powder_liquid_mix", status="confirmed", targets=targets, value=value)]
+        _check(dict(case, answer=None))
+        _check(case, "instructions.1.targets")
+        parts[0]["separate_pack"] = True
+        _check(case)
     case = _case(amount=1, single="1/2", supplements=[dict(kind="7", text="1回1錠")])
     _check(case)
     _shorten(case, 1)

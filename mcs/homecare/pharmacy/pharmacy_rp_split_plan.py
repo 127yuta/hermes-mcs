@@ -19,8 +19,9 @@ def _require(condition, field):
         raise InvalidFields([field])
 
 
-def _matches(record, rx, *keys):
-    return all(positive(record[k]) and positive(rx[k]) and record[k] == rx[k] for k in keys)
+def _matches(record, rx, **extra):
+    keys = dict(patient_id=rx["patient_id"], prescription_id=rx["prescription_id"], **extra)
+    return all(positive(value) and positive(record[k]) and record[k] == value for k, value in keys.items())
 
 
 def _recorded(value):
@@ -33,11 +34,8 @@ def _recorded(value):
 def _days(rx, edits, answer):
     if answer is None:
         return {}
-    _require(positive(answer["inquiry_id"]) and _matches(answer, rx, "prescription_id", "patient_id")
-             and positive(answer["version"]) and positive(answer["expected_version"])
-             and answer["version"] == answer["expected_version"] and answer["status"] == "sent"
-             and positive(answer["sent_prescription_version"]) and answer["sent_prescription_version"] == rx["version"]
-             and _recorded(answer["answered_at"]), "answer")
+    _require(positive(answer["inquiry_id"]) and answer["status"] == "sent" and _recorded(answer["answered_at"])
+             and _matches(answer, rx, version=answer["expected_version"], sent_prescription_version=rx["version"]), "answer")
     days = answer["days_by_line"]
     _require(isinstance(days, dict) and days, "answer.targets")
     changed = {}
@@ -58,8 +56,7 @@ def _amount(raw, rx, pos, daily):
     quantity, unit = raw["quantity"], raw["unit"]
     _require(isinstance(unit, str) and (quantity is None or
              (type(quantity) in (int, float) and 0 <= quantity < float("inf"))), "quantity")
-    days = None
-    line = rx["lines"][pos - 1]
+    line, days = rx["lines"][pos - 1], None
     dose = line.get("daily_quantity")
     if (daily and type(dose) in (int, float) and 0 < dose < float("inf")
             and quantity is not None and unit and unit == line.get("quantity_unit")):
@@ -85,23 +82,24 @@ def _display(rx, counts, deliveries, pos, edit, new_pos, after):
     flags = rx.get("residual_day_reasons")
     daily = (isinstance(flags, list) and len(flags) == len(rx["lines"]) and flags[pos - 1] == ""
              and line["line_kind"] == "regular" and line.get("interval_days") in (None, 1))
-    key = edit.get("item_key")
-    hand, reasons = None, []
+    key, hand, reasons = edit.get("item_key"), None, []
+    refs = _uses(rx, counts, line, key)
     if key is not None:
         matches = [c for c in counts if c["item_key"] == key]
-        _require(positive(key) and len(matches) == 1 and pos in matches[0]["candidate_lines"], "counts")
+        _require(positive(key) and len(matches) == 1, "counts")
         count, = matches
         reasons = list(count["reasons"])
-        hand = _amount(dict(quantity=count["remaining"], unit=count["unit"]), rx, pos, daily and not reasons)
+        if pos in count["candidate_lines"]:
+            hand = _amount(dict(quantity=count["remaining"], unit=count["unit"]), rx, pos, daily and not reasons)
+        else:
+            _require(any(u["item_key"] == key for u in refs), "counts")
     proposal = _amount(edit.get("proposal"), rx, pos, daily)
-    refs = _uses(rx, counts, line, key)
     state = "交付案" if proposal and proposal["quantity"] is not None else "入力中"
     if any(u["line_no"] == pos and u["prescription_version"] == rx["version"] for u in refs):
         state = "使用記録あり"
     elif not refs and edit.get("use_planned") is True and hand and hand["quantity"] and not reasons:
         state = "使用予定"
-    if any(_matches(d, rx, "prescription_id", "patient_id") and positive(d["prescription_version"])
-           and d["prescription_version"] == rx["version"] and positive(d["line_no"]) and d["line_no"] == pos
+    if any(_matches(d, rx, prescription_version=rx["version"], line_no=pos)
            and positive(d["delivery_id"]) and _recorded(d["delivered_at"]) and d["cancelled_at"] is None
            for d in deliveries):
         state = "交付済"
@@ -174,7 +172,9 @@ def _instructions(rx, lines, groups, numbers, children):
             _require(selected == {numbers[p] for p in old}, "targets")
             if item["kind"] in COMPLEX_KINDS and ("value" in item or item.get("status") == "confirmed"):
                 period = item.keys() & {"starts_on", "ends_on", "timings"}
-                clean_complex(item["kind"], item.get("value"), scope, selected, lines, groups, targets, period=period)
+                value = clean_complex(item["kind"], item.get("value"), scope, selected, lines, groups, targets, period=period)
+                mixed = [c["line_no"] for c in value.get("components", ()) if not c.get("separate_pack")]
+                _require(len({lines[n - 1]["rp_no"] for n in mixed}) <= 1, "targets")
         except ValueError:
             raise InvalidFields([f"instructions.{index}.targets"]) from None
         pending.append(dict(instruction_no=index, kind=item["kind"], targets=targets, positions=sorted(selected)))
@@ -184,7 +184,7 @@ def _instructions(rx, lines, groups, numbers, children):
 def _build(rx, edits, evidence, allowed, expected_version, answer, deliveries):
     _require(allowed is True, "permission")
     _require(positive(expected_version) and expected_version == rx["version"] and rx.get("voided_at") is None
-             and _matches(evidence, rx, "patient_id", "prescription_id", "version"), "prescription_version")
+             and _matches(evidence, rx, version=rx["version"]), "prescription_version")
     before = rx["lines"]
     _require(rp.is_rp_form(before) and not rx.get("unreadable_targets"), "lines")
     for pos, row in enumerate(before, 1):
@@ -228,9 +228,8 @@ def _build(rx, edits, evidence, allowed, expected_version, answer, deliveries):
 def plan(rx, adjustments, evidence, *, allowed, expected_version, answer=None, deliveries=()):
     """Preview an ordered, normalized prescription. A failure never exposes a partial candidate."""
     try:
-        candidate = _build(rx, adjustments, evidence, allowed, expected_version, answer, deliveries)
+        return {"error": None, "plan": _build(rx, adjustments, evidence, allowed, expected_version, answer, deliveries)}
     except InvalidFields as blocked:
         return {"error": blocked.fields[0], "plan": None}
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return {"error": "unrepresentable", "plan": None}
-    return {"error": None, "plan": candidate}
