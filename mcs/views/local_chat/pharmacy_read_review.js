@@ -437,18 +437,7 @@ function rxReadNotes(form, draft) {
     else if (lineNo) specialLines.add(lineNo);
   };
   const specialInstructionLabel = /(?:^|、)(?:漸減|隔日|用法の続き|部位|1回使用量|補足用法|補足)(?:：|$|、)/;
-  const specialScheduleText = read => {
-    const text = read.normalize("NFKC").replace(/\s+/g, "");
-    if (/休薬|1日おき|おきに|隔日|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)/.test(text)) return true;
-    // A time, frequency or condition may separate a weekday from the dosing verb.
-    // Keep weekday lists together without matching across 181/281 notes or treating printed labels as verbs.
-    const weekday = /[日月火水木金土]曜日?|[日月火水木金土](?:[・、][日月火水木金土])+/;
-    const action = /(?:服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射)(?!(?:日|時点|時刻|時間|回数).*(?:印字|印刷))/;
-    return text.split(weekday).slice(1).some(after => {
-      const [clause] = after.split(/[、。;]/, 1);
-      return /^(?:のみ|だけ|ごと)/.test(clause) || action.test(clause);
-    });
-  };
+  const instructionNotes = [];
   for (const c of draft.checks || []) {
     if (c.kind === "usage" && c.rp) {
       if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
@@ -457,9 +446,9 @@ function rxReadNotes(form, draft) {
     } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
     else if (c.kind === "instruction_unresolved" && !safeKinds.has(c.instruction_kind)) {
       markSpecialTarget(c.scope, c.rp, c.line);
-    } else if (c.kind === "instruction" && typeof c.read === "string" &&
-        (specialInstructionLabel.test(c.read) || specialScheduleText(c.read))) {
-      markSpecialTarget(c.rp ? "rp" : c.line ? "line" : "prescription", c.rp, c.line);
+    } else if (c.kind === "instruction" && typeof c.read === "string") {
+      if (specialInstructionLabel.test(c.read)) markSpecialTarget(c.rp ? "rp" : c.line ? "line" : "prescription", c.rp, c.line);
+      else instructionNotes.push(c);
     }
   }
   for (const item of draft.record?.instruction_drafts || []) {
@@ -480,20 +469,22 @@ function rxReadNotes(form, draft) {
   // reuse stays within one scan and never overrides an existing #1605 mapping.
   form.readUsageInfo = {
     readId: draft.read_id || "",
-    specialPrescription,
     contextOf: rp => {
       const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
-      if (!origRows.length) return {isRead: false};
       const origLineNos = origRows.map(row => ids.get(row));
       const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
+      const {specialScheduleText} = rp.directions;
+      const specialNote = instructionNotes.some(c =>
+        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) && specialScheduleText(c.read));
+      if (!origRows.length) return {isRead: false, hasSpecial: specialPrescription || specialNote};
       const [srcRpNo] = rpNos, checks = usageChecks.get(srcRpNo) || [], [check] = checks;
       const firstLine = lines[origLineNos[0] - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
       const readForm = firstLine?.direction?.form || "";
       const rawPerDay = check?.per_day ?? firstLine?.per_day ?? null;
       const readPerDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
       const readCode = typeof check?.code === "string" ? check.code.trim() : "";
-      const hasSpecial = specialPrescription || origLineNos.some(no => specialLines.has(no)) ||
-        [...rpNos].some(no => specialRps.has(no));
+      const hasSpecial = specialPrescription || specialNote || specialScheduleText(readText) ||
+        origLineNos.some(no => specialLines.has(no)) || [...rpNos].some(no => specialRps.has(no));
       const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
         !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);
       if (!identified) return {isRead: true, eligible: false, hasSpecial};

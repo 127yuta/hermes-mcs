@@ -340,6 +340,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   let linkedCount = null;
   const usage = rxEnter(rxControl("usage", dir ? first.usage : "", "用法", {role: "combobox", "aria-autocomplete": "list",
     "aria-expanded": "false", placeholder: "用法・かな・番号"}));
+  const chosenForRow = row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value);
   const status = el("p", "", "rx-usage-status", {role: "status"});
   const code = el("span", "", "rx-direction-code");
   const supplements = rxSupplementFields(dir?.supplements, periodChanged);
@@ -404,10 +405,23 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const list = [...(rp?.querySelectorAll?.(".rx-drug") || [])];
     return list;
   };
-  const hasSpecialDependency = (grid, rp, host) => {
-    if (!rp || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim() || rp.directions?.supplements?.fields?.length) return true;
-    const readInfo = host?.readUsageInfo;
-    if (readInfo?.specialPrescription || readInfo?.contextOf?.(rp)?.hasSpecial) return true;
+  // The same schedule can appear in the original 111, a 181/281 note or an edited supplement.
+  const specialScheduleText = read => {
+    const text = rxUsageKey(read);
+    if (/休薬|1日おき|おきに|隔日|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)/.test(text)) return true;
+    const weekday = /[日月火水木金土]曜日?|[日月火水木金土](?:[・、,][日月火水木金土])+/;
+    // Only the field being printed is a noun. A separate dosing verb still counts.
+    const action = /(?:服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射)(?!(?:量|日|時点|時刻|時間|回数)[^、,。;]*(?:印字|印刷))/;
+    // JAHIS joins labelled notes with 、. A comma inside a note may follow the weekday itself.
+    return text.split(weekday).slice(1).some(after => {
+      const [clause] = after.split(/[。;]|[、,](?=(?:一包化|粉砕):)/, 1);
+      return /^(?:のみ|だけ|ごと)/.test(clause) || action.test(clause);
+    });
+  };
+  const hasSpecialDependency = (grid, rp, read) => {
+    if (!rp || read?.hasSpecial || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim()) return true;
+    // As on paper, only packing and crushing can be independent of the chosen usage.
+    if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) || !text || specialScheduleText(text))) return true;
     const rows = rpRows(grid, rp);
     const keys = new Set(rows.map(r => r.dataset?.key).filter(Boolean));
     const mixNos = new Set(rows.map(r => r.line?.mix_no).filter(Boolean));
@@ -463,18 +477,19 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!picked) return null;
     if (!pickContextValid(picked)) {clearPick(); return null;}
     const rows = rpRows(grid, rp), readCtx = host?.readUsageInfo?.contextOf?.(rp);
-    if (!selected || !rp?.isConnected || usage.value !== selected.name || rp.pendingInstructions?.() ||
+    if (!selected || !rp?.isConnected || rp.pendingInstructions?.() ||
         (readCtx?.isRead && !readCtx.eligible) ||
-        !rows.some(r => r.inputs?.drug_name?.value?.trim()) || countConflict() ||
-        !isReusableEntry(selected, form.value) || hasSpecialDependency(grid, rp, host) || !entryFitsRp(selected, rp, grid)) return null;
+        !rows.some(r => chosenForRow(r) && r.inputs?.drug_name?.value?.trim()) || countConflict() ||
+        !isReusableEntry(selected, form.value) || hasSpecialDependency(grid, rp, readCtx) || !entryFitsRp(selected, rp, grid)) return null;
     return {...selected};
   };
   const sameChoices = () => {
     const rp = usage.closest(".rx-rp"), host = usage.closest("form"), grid = host?.grid, ofForm = form.value;
     if (!rp?.isConnected || !host?.isConnected || !grid?.rps || !ofForm || ofForm === "2" ||
-        selected || usage.value.trim() || hasSpecialDependency(grid, rp, host)) return [];
+        selected || usage.value.trim()) return [];
     const targetPerDay = perDay.value.trim(), readInfo = host.readUsageInfo;
     const targetRead = readInfo ? readInfo.contextOf(rp) : null;
+    if (hasSpecialDependency(grid, rp, targetRead)) return [];
     if (targetRead?.isRead && (!targetRead.eligible || targetRead.decidedByMapping || targetRead.form !== ofForm ||
         !Number.isInteger(targetRead.perDay) || targetRead.perDay <= 0)) return [];
     const nameCodes = new Map(), byCode = new Map(), qrCodes = new Set();
@@ -605,6 +620,6 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
     composing: () => composing, choosing: picker.choosing, countConflict, reusableCandidate,
-    chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
+    chosenFor: chosenForRow, specialScheduleText,
     save: () => ({selected, fixed}), restore: state => {chosenFor = null; clearPick(); shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }
