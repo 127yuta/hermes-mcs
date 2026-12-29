@@ -320,8 +320,8 @@ async function checkSamePrescriptionUsageReuseSixRps() {
     h.type(form, "1", rp1.inputs.form);
     await typed(h, form, rp1.inputs.usage, RX_TEST_AM.code);
     h.type(form, String(daysPlan[0]), rp1.inputs.days);
-    const morning = rp1.querySelector('input[name="timing"][value="morning"]');
-    if (morning) {morning.checked = true; morning.dispatchEvent(new StubEvent("input", {target: morning}));}
+    const morning = rp1.timingBoxes.find(b => b.name === "timing-morning");
+    assert.ok(morning); morning.checked = true; morning.dispatchEvent(new StubEvent("input", {target: morning}));
     grid.prep.groups.push({group_no: 1, kind: "one_pack", label: "", timings: [], keys: [row1.dataset.key]});
     assert.equal(usageReads(), 1);
     for (let i = 1; i < 6; i++) {
@@ -429,10 +429,19 @@ async function checkSamePrescriptionUsageExclusions() {
     h.type(form, "1", rpTarget.inputs.form);
     h.type(form, "2", rpTarget.inputs.per_day); assert.equal(sameCount(rpTarget), 0);
     h.type(form, "", rpTarget.inputs.per_day);
-    // Target portions mismatch, null _preps safety, empty-drug source RP, special schedule.
+    // Target portions (single/gap/mismatch), single-dose count conflict, partial timing mismatch, null _preps, empty source.
     const tRow = grid.rowsOf(rpTarget)[0];
-    tRow.portions[0].value = "1"; tRow.portions[1].value = "1"; assert.equal(sameCount(rpTarget), 0);
-    tRow.portions[0].value = ""; tRow.portions[1].value = "";
+    tRow.portions[0].value = "1"; assert.equal(sameCount(rpTarget), 0);
+    tRow.portions[2].value = "1"; assert.equal(sameCount(rpTarget), 0);
+    tRow.portions[0].value = tRow.portions[2].value = "";
+    h.type(form, "3", tRow.inputs.amount); tRow.more.single.value = "1"; assert.equal(sameCount(rpTarget), 0);
+    tRow.more.single.value = "";
+    const rpMeals = addRp("合成3回薬");
+    h.answers[candidates] = rxOfficial([{...RX_TEST_MEALS, timings: ["morning", "noon", "evening"]}]);
+    await typed(h, form, rpMeals.inputs.usage, RX_TEST_MEALS.code);
+    const tMorning = rpTarget.timingBoxes.find(b => b.name === "timing-morning");
+    tMorning.checked = true; assert.equal(sameCount(rpTarget), 1); tMorning.checked = false;
+    rpMeals.inputs.usage.value = ""; rpMeals.inputs.usage.dispatchEvent(new StubEvent("input", {target: rpMeals.inputs.usage}));
     grid.instructions.push({kind: "schedule", status: "confirmed", _scope: "group", _preps: [null], value: {}},
       {kind: "topical_mix", status: "confirmed", _scope: "rp", _rps: [rpBefore], value: {}});
     assert.equal(sameCount(rpTarget), 0); grid.instructions.splice(-2, 2);
@@ -498,35 +507,28 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
         blank("合成QR薬5", 5, 1), blank("合成QR理由薬6", 6, 1)]};
     const qrForm = h.run("rxForm")(1, qrRecord, () => {});
     const qrNotes = h.run("rxReadNotes")(qrForm, {read_id: "scan-1", record: qrRecord, checks: [
-      {kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1},
-      {kind: "usage", rp: 2, read: "合成の原用法A", source: null, per_day: 1},
-      {kind: "usage", rp: 3, read: "合成の原用法B", source: null, per_day: 2},
-      {kind: "usage", rp: 4, read: "合成の原用法A", source: "mapping", per_day: 1},
-      {kind: "usage", rp: 5, read: "合成の原用法A", source: null, per_day: 1},
-      {kind: "usage", rp: 6, read: "合成の原用法A", source: null, per_day: 1, reason: "code"}]});
+      {kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1}, {kind: "usage", rp: 2, read: "合成の原用法A", source: null, per_day: 1},
+      {kind: "usage", rp: 3, read: "合成の原用法B", source: null, per_day: 2}, {kind: "usage", rp: 4, read: "合成の原用法A", source: "mapping", per_day: 1},
+      {kind: "usage", rp: 5, read: "合成の原用法A", source: null, per_day: 1}, {kind: "usage", rp: 6, read: "合成の原用法A", source: null, per_day: 1, reason: "code"}]});
     await settle();
     const [qr1, qr2, qr3, qr4, qr5, qr6] = qrForm.grid.rps();
-    h.answers[candidates] = rxOfficial([RX_TEST_AM]);
-    await typed(h, qrForm, qr1.inputs.usage, RX_TEST_AM.code);
-    focusUsage(qr3); assert.equal(qr3.querySelectorAll(".rx-usage-same").length, 0);
-    focusUsage(qr4); assert.equal(qr4.querySelectorAll(".rx-usage-same").length, 0);
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, qrForm, qr1.inputs.usage, RX_TEST_AM.code);
+    for (const qrp of [qr3, qr4, qr6]) {focusUsage(qrp); assert.equal(qrp.querySelectorAll(".rx-usage-same").length, 0);}
     assert.equal(qr4.values().direction.code, RX_TEST_AM.code);
-    focusUsage(qr6); assert.equal(qr6.querySelectorAll(".rx-usage-same").length, 0, "check.reason blocks QR reuse");
     focusUsage(qr2); assert.equal(qr2.querySelectorAll(".rx-usage-same").length, 1);
     qr2.querySelector(".rx-usage-same").onclick();
     assert.deepEqual(Array.from(qrNotes.request().selected_usage_rows), [1, 2]);
-    // If another same-QR RP chooses dummy text, remaining same-QR RPs are no longer unique.
-    h.answers[candidates] = rxOfficial([]);
-    h.type(qrForm, "原文の別指定", qr2.inputs.usage); h.flush(); await settle();
+    // Different per_day code or dummy choice on a same-QR RP breaks uniqueness.
+    h.answers[candidates] = rxOfficial([RX_TEST_MEALS]); await typed(h, qrForm, qr2.inputs.usage, RX_TEST_MEALS.code);
+    focusUsage(qr5); assert.equal(qr5.querySelectorAll(".rx-usage-same").length, 0);
+    h.answers[candidates] = rxOfficial([]); h.type(qrForm, "原文の別指定", qr2.inputs.usage); h.flush(); await settle();
     qr2.querySelector(".rx-usage-other").onclick();
-    focusUsage(qr5); assert.equal(qr5.querySelectorAll(".rx-usage-same").length, 0, "mixed dummy choice breaks QR uniqueness");
+    focusUsage(qr5); assert.equal(qr5.querySelectorAll(".rx-usage-same").length, 0);
     const otherRecord = {issued_on: "2026-12-20", product_units: {1: "錠"}, lines: [blank("合成別QR薬", 1, 1)]};
     const otherForm = h.run("rxForm")(1, otherRecord, () => {});
-    h.run("rxReadNotes")(otherForm, {read_id: "scan-2", record: otherRecord,
-      checks: [{kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1}]});
+    h.run("rxReadNotes")(otherForm, {read_id: "scan-2", record: otherRecord, checks: [{kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1}]});
     await settle();
-    focusUsage(otherForm.grid.rps()[0]);
-    assert.equal(otherForm.grid.rps()[0].querySelectorAll(".rx-usage-same").length, 0);
+    focusUsage(otherForm.grid.rps()[0]); assert.equal(otherForm.grid.rps()[0].querySelectorAll(".rx-usage-same").length, 0);
     assert.equal(h.posts.length, 0);
   } finally {h.restore();}
 }

@@ -165,33 +165,26 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
   };
   const showSame = () => {
     if (composing || usage.value.trim() || !usage.isConnected || !sameChoices) return;
-    const host = usage.closest("form");
-    const scope = host?.grid?.changeScope?.() || host?.usageSearchScope?.();
+    const host = usage.closest("form"), scope = host?.grid?.changeScope?.() || host?.usageSearchScope?.();
     if (scope && !scope()) return;
     close();
-    const ofForm = form.value, generation = serial;
-    const list = sameChoices();
+    const ofForm = form.value, generation = serial, list = sameChoices();
     if (!list.length) return;
-    const current = () => generation === serial && usage.isConnected && !usage.value.trim() &&
-      ofForm === form.value && (!scope || scope());
-    const options = [];
+    const current = () => generation === serial && usage.isConnected && !usage.value.trim() && ofForm === form.value && (!scope || scope());
     const multiple = list.length > 1;
-    for (const item of list) {
-      const sources = item.rps.map(n => "剤" + n).join("・");
-      const hint = [sources, "この処方内", multiple && item.entry.code].filter(Boolean).join("　");
-      const option = el("div", null, "rx-usage-choice rx-usage-same",
-        {role: "option", id: id + "-" + options.length, "aria-selected": "false"},
+    const options = list.map((item, i) => {
+      const hint = [item.rps.map(n => "剤" + n).join("・"), "この処方内", multiple && item.entry.code].filter(Boolean).join("　");
+      const option = el("div", null, "rx-usage-choice rx-usage-same", {role: "option", id: id + "-" + i, "aria-selected": "false"},
         el("span", item.entry.name, "rx-usage-text"), el("small", hint));
       option.onmousedown = event => event.preventDefault();
       option.onclick = () => {
         if (!current()) return;
-        const fresh = sameChoices().find(candidate => candidate.entry.code === item.entry.code &&
-          candidate.entry.name === item.entry.name);
+        const fresh = sameChoices().find(c => c.entry.code === item.entry.code && c.entry.name === item.entry.name);
         close();
         if (fresh) choose(fresh.entry);
       };
-      options.push(option);
-    }
+      return option;
+    });
     menu.replaceChildren(...options);
     passive = true;
     usage.setAttribute("aria-expanded", "true");
@@ -402,18 +395,35 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       (item._scope === "mix" && item._preps?.some(m => m && mixNos.has(m.mix_no))) ||
       (!item._scope && (item.targets || []).some(t => t.scope === "prescription" || (t.scope === "rp" && t.number === rp.number)))));
   };
+  const parseUnits = v => {
+    const m = /^(\d+)(?:\.(\d{1,5}))?$/.exec(String(v || "").normalize("NFKC").replace(/．/g, ".").trim());
+    const u = m ? BigInt(m[1]) * 100000n + BigInt((m[2] || "").padEnd(5, "0")) : 0n;
+    return u > 0n ? u : null;
+  };
+  const parseRatio = v => {
+    const s = String(v || "").normalize("NFKC").replace(/／/g, "/").trim();
+    if (/^[1-9]\d*\/[1-9]\d*$/.test(s) && s.length <= 12) {const [t, b] = s.split("/"); return [BigInt(t) * 100000n, BigInt(b)];}
+    return [parseUnits(s), 1n];
+  };
   const entryFitsRp = (item, rp, grid) => {
     const route = rp.inputs?.route?.value;
     if (route && ((item.routes?.length && !item.routes.includes(route)) || item.forbidden_routes?.includes(route))) return false;
     const checkedTimings = (rp.timingBoxes || []).filter(box => box.checked).map(box => box.name.slice(7));
     if (checkedTimings.length) {
-      if (item.timings?.length) {if (checkedTimings.some(t => !item.timings.includes(t))) return false;}
-      else if (!item.per_day || checkedTimings.length > item.per_day) return false;
+      if (item.timings?.length) {
+        if (checkedTimings.length !== item.timings.length || checkedTimings.some(t => !item.timings.includes(t))) return false;
+      } else if (!item.per_day || checkedTimings.length > item.per_day) return false;
     }
     const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...rp.querySelectorAll(".rx-drug")];
     for (const row of rows) {
-      const filled = (row.portions || []).filter(p => p.value.trim()).length;
-      if (filled && (!item.per_day || filled !== item.per_day)) return false;
+      const parts = (row.portions || []).map(p => p.value.trim());
+      while (parts.length && !parts[parts.length - 1]) parts.pop();
+      if (parts.length && (parts.length < 2 || parts.includes("") || !item.per_day || parts.length !== item.per_day)) return false;
+      const singleVal = row.more?.single?.value?.trim();
+      if (singleVal) {
+        const [dose, div] = parseRatio(singleVal), total = parseUnits(row.inputs?.amount?.value);
+        if (!dose || !item.per_day || (total && dose * BigInt(item.per_day) !== total * div)) return false;
+      }
     }
     return true;
   };
@@ -464,7 +474,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       if (!candidate) {
         if (sameQr && (otherSel || other.inputs?.usage?.value?.trim())) {
           if (otherSel && other.inputs?.usage?.value === otherSel.name &&
-              isReusableEntry(otherSel, ofForm) && !hasSpecialDependency(grid, other)) qrCodes.add(otherSel.code);
+              isReusableEntry(otherSel, ofForm) && !hasSpecialDependency(grid, other) &&
+              !(targetRead.perDay != null && otherSel.per_day !== targetRead.perDay)) qrCodes.add(otherSel.code);
           else return [];
         }
         continue;
@@ -477,7 +488,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       }
       if (readInfo) {
         if (targetRead.isRead) {
-          if (!sameQr || (targetRead.perDay != null && candidate.per_day !== targetRead.perDay)) continue;
+          if (!sameQr) continue;
+          if (targetRead.perDay != null && candidate.per_day !== targetRead.perDay) return [];
           qrCodes.add(candidate.code);
         } else if (srcRead.isRead) continue;
       }
