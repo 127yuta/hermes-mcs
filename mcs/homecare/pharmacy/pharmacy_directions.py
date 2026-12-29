@@ -288,18 +288,28 @@ def spacing(line):
     return days if days > 1 else None, tuple(item["text"] for item in supplemental if item["kind"] == "3")
 
 
-def timing_count_conflicts(row, count, *, shared):
-    """Check explicit doses against known slots without deriving a schedule from text."""
+def first_dose_matches(row, count, *, shared):
+    """Require a match for quantitative supplements, even when a schedule resolves the dates."""
     direction = row.get("direction") or {}
-    supplements = direction.get("supplements", ())
-    if any(value != count for value in _declared_counts(None, supplements)):
-        return True
     if direction and row.get("dosage") and dosage.count_conflicts(row, count):
-        return True
-    # A shared 181 dose does not identify a drug. Do not compare it as if
-    # each drug had that dose, or treat it as proof of a first dose.
-    return any(shared or not row.get("dosage") or dosage.single_conflicts(row, item["text"], daily_count=count)
-               for item in supplements if item["kind"] == "7")
+        return False
+    for item in direction.get("supplements", ()):
+        kind, text = item["kind"], item["text"]
+        if kind in ("1", "5"):
+            # A continuation may simply describe the days. Never extract a number from prose,
+            # join separated digits or use a partial match as a frequency.
+            if match := re.fullmatch(r"(?:[1１]\s*日|毎日)\s*([0-9０-９]{1,2})\s*回\s*[。.．]?", text):
+                if int(match[1]) != count:
+                    return False
+                continue
+            if not any(c.isnumeric() or c in "回半" for c in text):
+                continue
+        elif kind != "7":
+            continue
+        # A shared 181 amount cannot be assigned to each drug in the group.
+        if shared or not dosage.supplement_matches(row, text, count, single=kind == "7"):
+            return False
+    return True
 
 
 def check_supplements(lines, errors):

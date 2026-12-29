@@ -56,6 +56,11 @@ def _daily(start, end, **fields):
     return _schedule(start, end, **fields) | {"status": "confirmed", "value": {"pattern": "daily"}}
 
 
+def _quantity(rule, amount, *, unit="錠", basis="product", meaning="single"):
+    dose = {"amount": amount, "unit": unit, "basis": basis, "meaning": meaning}
+    return {**rule, "value": {**rule["value"], "quantity": dose}}
+
+
 class CareTransitions(TestCase):
     def setUp(self):
         self.enterContext(patch.object(mcs_util, "load_config", return_value={}))
@@ -591,6 +596,143 @@ class CareTransitions(TestCase):
         seen = self.observe(new, positions=(2,), timing="morning", starts_on=period["start"], ends_on=period["start"])
         self.confirmed(header, new, 2, seen=seen)
         self.assertEqual(_started_positions(self.read(prior, **params)), [3, 4, 5])
+
+    def _first_doses(self, drugs, rules):
+        prior = self.issue(_drug())
+        new = self.issue(*drugs, issued_on="2027-01-15", instructions=rules)
+        header = self.header(discharged_on="2027-01-15")
+        for n in range(1, len(drugs) + 1):
+            self.confirmed(header, new, n)
+        result = self.read(prior, current=new["prescription_id"], current_version=new["version"])
+        rows = _with(result, "discharged")
+        self.assertEqual(len(rows), len(drugs))
+        self.assertTrue(all(row["hold"] for row in rows))
+        return {ref["position"]: ref["current_starts"] for row in rows
+                if "current_starts" in (ref := row["reference"])}
+
+    def test_initial_dose_needs_a_positive_match_even_when_frequency_is_blank(self):
+        period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "2"}
+        twice = {**period, "timings": ["morning", "evening"]}
+        drugs = [
+            _drug(**period),
+            _drug(2, **period, supplements=[{"kind": "7", "text": "1回につき1錠"}]),
+            _drug(3, **twice, supplements=[{"kind": "5", "text": "1日1回。"}]),
+            _drug(4, **twice, supplements=[{"kind": "5", "text": "毎日1回"}]),
+            _drug(5, **period, supplements=[{"kind": "7", "text": "１回につき２錠"}]),
+            _drug(6, **twice, supplements=[{"kind": "5", "text": "毎日２回。"}]),
+            _drug(7, **twice, supplements=[{"kind": "5", "text": "１日２回。"}]),
+        ]
+        rules = [_daily(16, 29, timing=None, position=n) for n in range(1, 8)]
+        rules[0] = _quantity(rules[0], "1")
+        morning = [{"starts_on": period["start"], "timings": ["morning"]}]
+        both = [{"starts_on": period["start"], "timings": sorted(twice["timings"])}]
+        self.assertEqual(self._first_doses(drugs, rules), {5: morning, 6: both, 7: both})
+
+    def test_schedule_amount_checks_the_whole_line_before_selecting_a_slot_or_date(self):
+        slots = ["morning", "evening"]
+        period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "2", "timings": slots}
+        drugs = [_drug(n, **period) for n in range(1, 8)]
+        drugs[5]["dosage"]["portions"] = ["0.5", "1.5"]
+        drugs[6]["dosage"]["portions"] = ["1", "1"]
+        rules = [
+            _quantity(_daily(16, 29, timing=None), "1"),
+            _quantity(_daily(16, 29, position=2, timing=None), "1", meaning="day"),
+            _quantity(_schedule(16, 29, [20, 22], position=3, timing=None), "2", meaning="day"),
+            _quantity(_schedule(16, 29, [20, 22], position=4, timing=None), "2"),
+            _quantity(_daily(16, 29, position=5, timing=None), "28", meaning="total"),
+            _quantity(_daily(16, 29, position=6, timing=None), "1"),
+            _quantity(_daily(16, 29, position=7, timing=None), "1"),
+        ]
+        both = [{"starts_on": period["start"], "timings": sorted(slots)}]
+        self.assertEqual(self._first_doses(drugs, rules),
+                         {1: both, 3: [{"starts_on": "2027-01-20", "timings": sorted(slots)}], 7: both})
+
+    def test_a_partial_dose_needs_its_own_evidence_and_never_replaces_a_sibling(self):
+        period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "2", "timings": ["morning", "evening"]}
+        drugs = [_drug(**period), _drug(2, **period, single="1"), _drug(3, **period, single="1"),
+                 _drug(4, **period, portions=["0.5", "1.5"]), _drug(5, **period, single="1")]
+        rules = [
+            _quantity(_daily(17, 29), "1"),
+            _quantity(_daily(17, 29, position=2), "1"),
+            _quantity(_daily(17, 29, position=3), "2", meaning="day"),
+            _quantity(_daily(17, 29, position=4), "0.5"),
+            _quantity(_daily(17, 21, position=5), "1"),
+            _quantity(_daily(22, 29, position=5), "2"),
+        ]
+        rules[1]["value"]["per_day"] = 1
+        starts = self._first_doses(drugs, rules)
+        evening = {"starts_on": period["start"], "timings": ["evening"]}
+        self.assertEqual(set(starts), {1, 2, 3, 4, 5})
+        for n in (1, 3, 4, 5):
+            self.assertEqual(starts[n], [evening])
+        self.assertCountEqual(starts[2], [evening, {"starts_on": "2027-01-17", "timings": ["morning"]}])
+
+    def test_quantity_must_identify_one_drug_across_all_targets(self):
+        period = {"start": "2027-01-16", "end": "2027-01-29"}
+        drugs = [_drug(**period), dict(_drug(2, **period), rp_no=1),
+                 *(dict(_drug(n, **period), rp_no=n - 1) for n in (3, 4, 5))]
+        one = _quantity(_daily(16, 29, timing=None), "1")
+        rules = [
+            dict(one, targets=[{"scope": "rp", "number": 1}]),
+            dict(one, targets=[{"scope": "line", "number": n} for n in (3, 4)]),
+            dict(one, targets=[{"scope": "rp", "number": 4}]),
+        ]
+        self.assertEqual(self._first_doses(drugs, rules), {5: [{"starts_on": period["start"], "timings": ["morning"]}]})
+
+    def test_a_pack_cannot_turn_a_prescription_quantity_into_a_single_drug_dose(self):
+        prior = self.issue(_drug())
+        period = {"start": "2027-01-16", "end": "2027-01-29"}
+        rule = _quantity(_daily(16, 29), "1")
+        rule["targets"] = [{"scope": "prescription"}]
+        new = self.issue(_drug(**period), _drug(2, **period), issued_on="2027-01-15", instructions=[rule])
+        header = self.header(discharged_on="2027-01-15")
+        self.confirmed(header, new, 2)
+        seen = self.observe(new, starts_on=period["start"], ends_on=period["start"])
+        self.confirmed(header, None, seen=seen)
+        result = self.read(prior, current=new["prescription_id"], current_version=new["version"])
+        self.assertEqual(len(_with(result, "discharged")), 2)
+        self.assertEqual(_started_positions(result), [])
+        self.assertFalse(_with(result, "schedule_mismatch"))
+
+    def test_quantity_uses_only_the_recorded_basis_and_exact_conversion(self):
+        period = {"start": "2027-01-16", "end": "2027-01-29", "unit": "包"}
+        drugs = [_drug(n, **period) for n in range(1, 9)]
+        for n in (2, 3):
+            drugs[n - 1]["dosage"]["potency"] = "2"
+        for n in (5, 6, 7, 8):
+            drugs[n - 1]["dosage"].update(standard_unit="mg", conversion="50")
+        for n in (6, 7):
+            drugs[n - 1].update(timings=["morning", "noon", "evening"])
+            drugs[n - 1]["dosage"]["single"] = "1/3"
+        rules = [
+            _quantity(_daily(16, 29), "1", unit="mg"),
+            _quantity(_daily(16, 29, position=2), "1", unit="包"),
+            _quantity(_daily(16, 29, position=3), "1", unit="包", basis="potency"),
+            _quantity(_daily(16, 29, position=4), "1", unit="包", basis="ingredient"),
+            _quantity(_daily(16, 29, position=5), "50", unit="mg", meaning="day"),
+            _quantity(_daily(16, 29, position=6, timing=None), "50/3", unit="mg"),
+            _quantity(_daily(16, 29, position=7, timing=None), "16.66667", unit="mg"),
+            _quantity(_daily(16, 29, position=8), "50", unit="mg", basis="ingredient"),
+        ]
+        self.assertEqual(set(self._first_doses(drugs, rules)), {3, 5, 6})
+
+    def test_ambiguous_supplements_are_preserved_but_cannot_confirm_an_initial_dose(self):
+        period = {"start": "2027-01-16", "end": "2027-01-29"}
+        cases = [
+            ("7", "1 0錠", "10"), ("7", "1⁰錠", "10"), ("7", "1日量1錠", "1"),
+            ("7", "1回につき1包", "1"), ("7", "1/0錠ずつ", "1"), ("7", "朝は半錠", "1"),
+            ("5", "１日１回、夕にも１回", "1"), ("5", "1日 1 0 回", "1"), ("5", "合成条件で二回服用", "1"),
+            ("5", "1日量2錠", "1"), ("5", "１日量 １錠", "1"), ("7", "１回量：１／２錠。", "0.5"),
+            ("7", "50mg", "1"), ("7", "1錠", "1"), ("7", "110mL", "1"), ("7", "1 10mL", "1"),
+        ]
+        drugs = [_drug(n, **period, amount=amount, supplements=[{"kind": kind, "text": text}])
+                 for n, (kind, text, amount) in enumerate(cases, 1)]
+        drugs[12]["dosage"].update(standard_unit="mg", conversion="50")
+        drugs[13]["direction"]["supplements"].append({"kind": "7", "text": "別の合成指示を参照"})
+        for drug in drugs[14:]:
+            drug["dosage"]["unit"] = "10mL"
+        rules = [_daily(16, 29, position=n) for n in range(1, len(drugs) + 1)]
+        self.assertEqual(set(self._first_doses(drugs, rules)), {11, 12, 13, 16})
 
     def test_dose_breakdown_must_fit_the_recorded_slots_even_without_a_count(self):
         prior = self.issue(_drug())

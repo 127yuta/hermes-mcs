@@ -11,8 +11,10 @@ from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash
 import pharmacy_directions
 import pharmacy_discharge as discharge
+import pharmacy_dosage
 import pharmacy_expected as expected
 import pharmacy_home_observations as observations
+import pharmacy_instructions
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 
@@ -81,7 +83,7 @@ def _days(start, end):
     return (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
 
 
-def _first_dose(line, slots, rules, start, end):
+def _first_dose(line, slots, rules, start, end, *, lines):
     """Require a dosing day for this course before a discharge observation can narrow its slots."""
     if any(pharmacy_directions.spacing(line)):
         return None
@@ -92,13 +94,21 @@ def _first_dose(line, slots, rules, start, end):
         return None if any(item["kind"] in ("1", "5") for item in supplements) else start
 
     for rule in rules:
-        # Count the original scope, not the one slot being examined or the pack's slot.
-        scope = rule.get("timings") or slots
         value = rule["value"]
-        count = value.get("per_day")
-        if value.get("start_basis") == "unknown" or (
-                count is not None and (count != len(scope) or not set(scope).issubset(slots))):
+        if value.get("start_basis") == "unknown":
             return None
+        if "per_day" not in value and "quantity" not in value:
+            continue
+        # Count the original scope, not the one slot being examined or the pack's slot.
+        scope = set(rule.get("timings") or slots)
+        if not scope.issubset(slots) or value.get("per_day") not in (None, len(scope)):
+            return None
+        # A dose shared by several targets is not a dose for each of them.
+        if "quantity" in value:
+            if len(pharmacy_instructions.positions(rule["targets"], lines, ())) != 1:
+                return None
+            if not pharmacy_dosage.quantity_matches(line, value["quantity"], len(slots), whole=scope == set(slots)):
+                return None
     if all(r["value"]["pattern"] == "daily" for r in rules):
         return start
     if len(rules) == 1 and rules[0]["value"]["pattern"] == "specific_dates" and (dates := rules[0]["value"].get("dates")):
@@ -113,7 +123,7 @@ def _courses(rx):
     rp_counts = Counter(line.get("rp_no") for line in rx["lines"])
     for n, line in enumerate(rx["lines"], 1):
         slots = tuple(expected.line_timings(line))
-        eligible = bool(slots) and not pharmacy_directions.timing_count_conflicts(
+        eligible = bool(slots) and pharmacy_directions.first_dose_matches(
             line, len(slots), shared=rp_counts[line.get("rp_no")] > 1)
         rules = expected.line_schedules(rx.get("instructions"), n, line.get("rp_no"))
         # A morning exception must not replace the evening's own dates. Inside
@@ -145,7 +155,8 @@ def _courses(rx):
                              and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
             end = end.isoformat() if end else None
-            first = _first_dose(line, slots, known, start, end) if confirmed and eligible and not pending else None
+            first = (_first_dose(line, slots, known, start, end, lines=rx["lines"])
+                     if confirmed and eligible and not pending else None)
             yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
 
 
