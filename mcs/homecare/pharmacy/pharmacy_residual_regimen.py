@@ -9,6 +9,22 @@ from pharmacy_instruction_fields import FieldValueError, clean_targets
 import pharmacy_prescriptions as prescriptions
 
 
+def confirmed_period(rx, line):
+    """Only explicit boundaries on a confirmed edition can override a reduced supply."""
+    if rx.get("period_confirmed_at") is not None and line.get("started_on") and line.get("ended_on"):
+        return {key: line[key] for key in ("days", "started_on", "ended_on")}
+    return None
+
+
+def dosing_course(line):
+    """一包化・粉砕は調剤上の補足。漸減・隔日・用法の続き・部位・1回量は比較に残す。"""
+    direction = line.get("direction")
+    if direction and direction.get("supplements"):
+        dosing = [s for s in direction["supplements"] if s["kind"] not in ("2", "4")]
+        line = {**line, "direction": {**direction, "supplements": dosing}}
+    return prescriptions._period_course(line)
+
+
 def _same_daily_dose(line, value):
     """A daily schedule can still prescribe a different number of doses or a different amount."""
     if "per_day" in value and value["per_day"] != line.get("per_day"):
@@ -101,7 +117,7 @@ def _changed(line, eff, entered, checked):
 
 
 def conversion_blocks(lines, effective, *, entered=None, checks=None):
-    """A disputed inquiry blocks conversion without establishing a change of dose."""
+    """An unresolved or incomparable dose blocks conversion without applying the inquiry."""
     entered, checks = entered or {}, checks or {}
     blocked = {}
     for line, eff in zip(lines, effective, strict=True):
@@ -111,6 +127,8 @@ def conversion_blocks(lines, effective, *, entered=None, checks=None):
             reasons.append("regimen_changed")
         if eff["conflict"]:
             reasons.append("inquiry_conflict")
+        elif eff["regimen_unconfirmed"]:
+            reasons.append("regimen_unconfirmed")
         if reasons:
             blocked[line["ordinal"]] = reasons
     return blocked

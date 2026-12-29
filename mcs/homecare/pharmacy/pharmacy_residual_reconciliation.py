@@ -71,8 +71,8 @@ def _delivery(line, eff, active, draft, delivery, books, *, held, inquiry):
     if (inquiry and inquiry["residual_item_key"] and not eff["regimen_changed"]
             and original is not None and total is not None and total < original):
         required = original
-    full = bool(use and not held and not eff["conflict"] and required is not None and use["unit"] == line["unit"]
-                and Decimal(str(use["used_quantity"])) >= required)
+    full = bool(use and not held and not eff["conflict"] and not eff["regimen_unconfirmed"]
+                and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
     disp_days = delivery.get("days")
     # The caller has already separated validated positive quantities and explicit zeroes.
     disp_amount = Decimal(dosage._number(delivery["amount"]) or "0") if "amount" in delivery else None
@@ -93,16 +93,17 @@ def _planned_period(courses, refs, eff):
     """Keep the source's confirmed course through a reduction, then consider the reflected course."""
     if eff["conflict"]:
         return None, None, None
-    confirmed = None
+    # An in-place correction only has one current row. Its sent edition can still
+    # establish the period, while holds must be checked against the current row.
+    confirmed = eff["sent_period"]
     for pid, ordinal in refs:
         rx = courses[pid]
         raw = rx["lines"][ordinal - 1]
         if raw.get("unreadable_direction") or rx.get("unreadable_targets"):
             return None, None, None
-        if (confirmed is None and rx.get("period_confirmed_at") is not None
-                and raw.get("started_on") and raw.get("ended_on")):
-            confirmed = raw["days"], raw["started_on"], raw["ended_on"]
-    return confirmed or (eff["days"], eff["started_on"], eff["ended_on"])
+        confirmed = confirmed or regimen.confirmed_period(rx, raw)
+    period = confirmed or eff
+    return period["days"], period["started_on"], period["ended_on"]
 
 
 def _periods(db, rx, effective):

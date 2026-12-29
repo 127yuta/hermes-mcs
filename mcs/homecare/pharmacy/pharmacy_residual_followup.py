@@ -107,7 +107,7 @@ def review(refs, instruction, eff, *, inquiry, item, delivery, checked, books, c
         for field in ("storage", "appearance"):
             if not item or not item[field].strip():
                 reasons.append(field + "_unconfirmed")
-        if "regimen_changed" not in reasons and not checked.get("regimen_unchanged"):
+        if not checked.get("regimen_unchanged") and not {"regimen_changed", "regimen_unconfirmed"}.intersection(reasons):
             reasons.append("regimen_unconfirmed")
     if comparison["zero_delivery_check"] or instruction == "inquiry" or "regimen_changed" in reasons:
         route = "prior_inquiry"

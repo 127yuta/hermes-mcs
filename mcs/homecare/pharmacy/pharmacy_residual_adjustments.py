@@ -61,6 +61,11 @@ def _normalized_dose(line, amount, unit, potency):
     return ("legacy", _norm_num(amount), dosage_mod._unit(unit or "") or (unit or "").strip(), potency, (line.get("dose") or "").strip())
 
 
+def _effective_start(before, after):
+    """The same pair has the same start, whichever prescription is open."""
+    return after["started_on"] or before["started_on"]
+
+
 def _effective_end(raw_line, started_on):
     row = {**raw_line, "started_on": started_on, "ended_on": raw_line.get("ended_on"),
            "days": raw_line.get("days"), "line_kind": raw_line.get("line_kind") or ""}
@@ -85,14 +90,15 @@ def _schedule_sig(raw_line):
         for inst in (raw_line.get("schedule_instructions") or ()) if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")))
 
 
-def _regimen(line):
+def _regimen(meta):
     """A topical total or a PRN count can change without changing the dose or the timing."""
     # A daily instruction that still describes the whole line may repeat a reduced
     # course length. Check it against the unscheduled line, as day_reasons does.
+    line = meta["raw_line"]
     base = dict(line)
     schedules = base.pop("schedule_instructions", ())
     schedule = _schedule_sig(line) if schedules and regimen.day_reason(base, schedules) else ()
-    return (prescriptions._period_course(line), prescriptions._period_dose(line), schedule,
+    return (meta["course"], prescriptions._period_dose(line), schedule,
             line.get("interval_days"), line.get("portion_codes"), line.get("route"), line.get("administration"))
 
 
@@ -132,7 +138,7 @@ def _rx_rows(rx, *, positions):
         raw = expected_mod.scheduled_line({**cl, "rp_no": eff_rp}, rx.get("instructions"), position=idx)
         if rx.get("unreadable_targets"):
             raw = {**raw, "unreadable_targets": True}
-        meta[key] = {"raw_line": raw, "course": prescriptions._period_course(cl), "dose": _normalized_dose(cl, amount, unit, potency)}
+        meta[key] = {"raw_line": raw, "course": regimen.dosing_course(cl), "dose": _normalized_dose(cl, amount, unit, potency)}
     return rows, clean, meta
 
 
@@ -309,11 +315,33 @@ def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
         return None, "drug_mismatch" if not same_a else "ambiguous_target"
     if len(same_a) == 1:
         return same_a[0], None
-    sig = (before_meta[b["line_key"]]["course"], before_meta[b["line_key"]]["dose"])
-    if (len([x for x in same_b if (before_meta[x["line_key"]]["course"], before_meta[x["line_key"]]["dose"]) == sig]) == 1
-            and len(hits := [a for a in same_a if (after_meta[a["line_key"]]["course"], after_meta[a["line_key"]]["dose"]) == sig]) == 1):
-        return hits[0], None
+
+    def signature(row, meta, exact):
+        detail = meta[row["line_key"]]
+        course = prescriptions._period_course(detail["raw_line"]) if exact else detail["course"]
+        return course, detail["dose"]
+
+    # Packaging can distinguish otherwise identical rows. Ignore it only when
+    # the dosing pattern and dose uniquely identify both sides by themselves.
+    for exact in (True, False):
+        sig = signature(b, before_meta, exact)
+        if sum(signature(x, before_meta, exact) == sig for x in same_b) != 1:
+            continue
+        hits = [a for a in same_a if signature(a, after_meta, exact) == sig]
+        if len(hits) == 1:
+            return hits[0], None
     return None, "ambiguous_target"
+
+
+def _comparison_error(before, after):
+    if not before["unit"] or not after["unit"] or before["unit"] != after["unit"]:
+        return "unit_mismatch"
+    if before["potency"] is None or after["potency"] is None or before["potency"] != after["potency"]:
+        return "potency_mismatch"
+    days = after["days"]
+    if (before["days"] is not None or days is not None) and (type(days) is not int or days <= 0):
+        return "invalid_quantity"
+    return None
 
 
 def _evaluate(db, patient, rx, row, cache):
@@ -357,19 +385,21 @@ def _evaluate(db, patient, rx, row, cache):
     updates = []
     for b in scoped:
         a, perr = _pair_after(b, before_rows, ref_rows, before_meta, ref_meta)
-        bad_days = ((b["days"] is not None and (type(a["days"]) is not int or a["days"] <= 0)) or (a["days"] is not None and (type(a["days"]) is not int or a["days"] <= 0))) if a else False
-        cerr = perr or ("drug_mismatch" if not _same_drug(b, a) else
-                        "unit_mismatch" if (not b["unit"] or not a["unit"] or b["unit"] != a["unit"]) else
-                        "potency_mismatch" if (b["potency"] is None or a["potency"] is None or b["potency"] != a["potency"]) else
-                        "invalid_quantity" if bad_days else None)
-        if cerr:
-            return {**base, "resolution": "unapplied", "reason": cerr}
+        if perr or not _same_drug(b, a):
+            err = err or perr or "drug_mismatch"
+            continue
+        # A failed comparison prevents applying the entire inquiry. Keep each identified
+        # pair so its change or uncertainty still prevents use of the previous daily dose.
+        error = _comparison_error(b, a)
+        err = err or error
+        changed = None if error else _regimen(before_meta[b["line_key"]]) != _regimen(ref_meta[a["line_key"]])
         source_key = source_target_keys[b["line_key"]] if row["prescription_id"] != ref_id else a["line_key"]
         target_key = a["line_key"] if ref_id == pid else (source_key if row["prescription_id"] == pid else None)
         updates.append({"target_key": target_key, "source_key": source_key, "reflected_key": a["line_key"],
+                        "regimen_changed": changed, "sent_period": regimen.confirmed_period(sent_rx, b),
                         "before": b, "after": a, "inquiry": row, "before_rows": before_rows, "after_rows": ref_rows,
                         "before_meta": before_meta, "after_meta": ref_meta, "source_target_keys": source_target_keys})
-    return {**base, "resolution": "candidate", "updates": updates}
+    return {**base, "resolution": "unapplied" if err else "candidate", "reason": err, "updates": updates}
 
 
 def _competing_evals(db, patient, rx, rows, evals, cache):
@@ -421,6 +451,8 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         elif ev["resolution"] == "candidate" and ev["updates"] and ev["inquiry_id"] not in conflicted:
             ev["resolution"] = "applied"
             applied.add(ev["inquiry_id"])
+    unconfirmed = {u["target_key"] for ev in evals if ev["resolution"] in ("conflict", "unapplied")
+                   for u in ev["updates"] if u["regimen_changed"] is not False}
     unapplied_orig, applied_gks = {}, {}
     for ev in evals:
         if ev["resolution"] != "applied" or not ev["updates"]:
@@ -435,7 +467,7 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             if lk is not None:
                 pr = None
                 if ref_pid != queried_id and p is not None:
-                    p_st = p["started_on"] if p["started_on"] is not None else m["started_on"]
+                    p_st = _effective_start(m, p)
                     p_raw = u0["after_meta"][p["line_key"]]["raw_line"]
                     pr = (ref_pid, p["rp_no"], _effective_end(p_raw, p_st), _schedule_sig(p_raw))
                 unapplied_orig.setdefault(lk, []).append(((src_pid, m["rp_no"]), m["rp_no"], pr))
@@ -450,10 +482,12 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         eff_raw, group_key, line_ogs, paired_refs = orig_raw, ("orig", queried_id, orig["rp_no"]), [], []
         before_raw, effective_id, effective_ordinal = orig_raw, queried_id, orig["ordinal"]
         source_id, source_ordinal = queried_id, orig["ordinal"]
+        changed, sent_period = False, None
         if len(cands) == 1 and not c_ids:
             _, u = cands[0]
             b, a, inq = u["before"], u["after"], u["inquiry"]
-            st = a["started_on"] if a["started_on"] is not None else orig["started_on"]
+            changed, sent_period = u["regimen_changed"], u["sent_period"]
+            st = _effective_start(b, a)
             orig_rp, dy, orig_dy = b["rp_no"], a["days"], b["days"]
             before_raw = u["before_meta"][b["line_key"]]["raw_line"]
             eff_raw = u["after_meta"][a["line_key"]]["raw_line"]
@@ -480,7 +514,8 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
                       "effective_prescription_id": effective_id, "effective_ordinal": effective_ordinal,
                       "original_times": before_raw.get("times"), "times": eff_raw.get("times"),
                       "original_total_quantity": _total_quantity(before_raw), "total_quantity": _total_quantity(eff_raw),
-                      "regimen_changed": inq_id is not None and _regimen(before_raw) != _regimen(eff_raw),
+                      "regimen_changed": changed, "regimen_unconfirmed": orig["line_key"] in unconfirmed,
+                      "sent_period": sent_period,
                       "applied_inquiry_id": inq_id, "reason": reason, "conflict": bool(c_ids), "conflicting_inquiry_ids": list(c_ids)})
         memberships.append([group_key, (orig["rp_no"], idx), line_ogs, paired_refs,
                             _eff_shared_key(eff_raw, dy, st) if group_key[0] == "orig" and paired_refs else None, en, _schedule_sig(eff_raw)])
