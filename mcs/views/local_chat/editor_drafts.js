@@ -343,6 +343,37 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   form.dataset.draftBound = "true";
   let active, clearing, composing = false, applying = false;
   const note = el("div", null, "state-note editor-draft", {role: "status", hidden: true});
+  // Focus can start a read between pointerdown and click. Wait for the
+  // browser to finish the gesture before inserting a notice above its target.
+  let press = null;
+  function finishPress(show = true) {
+    const current = press;
+    if (!current) return;
+    press = null;
+    document.removeEventListener("pointerup", release, true);
+    document.removeEventListener("pointercancel", release, true);
+    document.removeEventListener("click", release, true);
+    globalThis.removeEventListener?.("blur", blur);
+    if (show && current.notice && active?.sameOwner()) display(...current.notice);
+  }
+  const blur = () => finishPress();
+  function release(event) {
+    const current = press;
+    if (!current || (event.pointerId != null && event.pointerId !== current.id)) return;
+    if (event.type === "pointercancel") return finishPress();
+    // On touch, pointerup can precede even mousedown and focus. The click
+    // fixes its target first. A drag or a cancelled click needs a fallback.
+    const delay = event.type === "pointerup" && event.pointerType === "touch" ? 400 : 0;
+    setTimeout(() => {if (press === current) finishPress();}, delay);
+  }
+  listen("pointerdown", event => {
+    if (event.isPrimary === false || event.button !== 0) return;
+    press = {id: event.pointerId, notice: press?.notice};
+    document.addEventListener("pointerup", release, true);
+    document.addEventListener("pointercancel", release, true);
+    document.addEventListener("click", release, true);
+    globalThis.addEventListener?.("blur", blur);
+  });
   function placeNotice(target) {
     // A tab list must contain only tabs, even if focus moved while the read was pending.
     const anchor = form.querySelector("[data-draft-anchor]") ||
@@ -355,6 +386,10 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   }
   const display = (text, ...controls) => {
     if (bound.signal.aborted) return;
+    if (press) {
+      press.notice = [text, ...controls];
+      return;
+    }
     // A recipient's form can be temporarily detached. Keep its notice with that form.
     if (!form.contains(note) && text) placeNotice(document.activeElement);
     note.hidden = !text;
@@ -573,12 +608,14 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     clearing = active.stream.clear(options);
     return clearing;
   }, stop() {
+    finishPress(false);
     bound.abort();
     if (clearing) clearing.finally(() => active.stream.stop());
     else active?.stream.stop();
     note.remove();
   }});
   form.refreshDraftActor = () => {
+    finishPress(false);
     if (!active) return;
     const clean = active.clean() && !composing && !form.dataset.unsaved;
     active.stream.stop();

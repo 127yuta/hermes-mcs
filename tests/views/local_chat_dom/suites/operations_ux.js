@@ -1,7 +1,7 @@
 "use strict";
 // Review keyboard, drafts, memos, badges, reports, admin screens, rounds and notification operations.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
+const {Element, document, listeners, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
 } = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {residentSession} = require("../resident_support");
@@ -994,6 +994,32 @@ async function checkEditorDraftComposition() {
 }
 
 async function checkDraftRecovery() {
+  for (const end of ["pointerup", "pointercancel", "actor"]) {
+    await draftCompositionInTabs(false, false, async ({form, field, calls, hc}) => {
+      const active = new Set(listeners.pointerup);
+      field.dispatchEvent(Object.assign(new sandbox.Event("pointerdown", {bubbles: true}), {pointerId: 7, button: 0}));
+      await settle();
+      assert.equal(calls.length, 1);
+      assert.equal(form.querySelector(".editor-draft"), null);
+      const release = (type, pointerId) => {
+        for (const listener of [...listeners[type]]) listener({type, pointerId});
+      };
+      release("pointerup", 9);
+      await runTimers();
+      assert.equal(form.querySelector(".editor-draft"), null);
+      if (end === "actor") {
+        hc.actor++;
+        form.refreshDraftActor();
+      } else {
+        release(end, 7);
+        if (end === "pointerup") assert.equal(form.querySelector(".editor-draft"), null);
+      }
+      await runTimers();
+      assert.equal(Boolean(form.querySelector(".editor-draft")), end !== "actor");
+      assert.deepEqual(new Set(listeners.pointerup), active);
+      assert.equal(calls.length, 1);
+    });
+  }
   await draftCompositionInTabs(false, false, async ({field, form, emit, calls}) => {
     field.value = "先に入力した合成記録";
     emit("input");
