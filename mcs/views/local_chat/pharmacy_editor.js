@@ -335,6 +335,10 @@ async function rxWrite(form, button, write) {
     button.removeAttribute("aria-busy");
   }
 }
+function rxMedicationConflict(error) {
+  if (error.code !== "version_conflict" || error.fields?.length !== 1) return null;
+  return /^medication_changes\.([1-9]\d*)\.(previous|reason_id)$/.exec(error.fields[0]);
+}
 function rxConfirmation(patientId, record, onSaved, form, lock = null, open = onSaved) {
   const area = el("div", null, "rx-period-status");
   if (record.period_confirmed_at) {
@@ -384,10 +388,15 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     } catch (error) {
       if (!active()) {confirm.disabled = error.code === "outcome_unknown"; return;}
       label.textContent = error.message;
-      if (["version_conflict", "prescription_voided"].includes(error.code)) await rxResolveConflict(record, active, label, open, async () => {
-        label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
-        await form.querySelector(".rx-allergies").reload();
-      });
+      const ref = rxMedicationConflict(error);
+      if (ref?.[2] === "reason_id" && record.medication_changes?.[Number(ref[1]) - 1]?.reason_id) {
+        label.textContent = `薬の変更${ref[1]}の変更理由を確認できないため、服用期間を確定できません。処方を訂正して変更理由を選び直してください。`;
+      } else if (["version_conflict", "prescription_voided"].includes(error.code)) {
+        await rxResolveConflict(record, active, label, open, async () => {
+          label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
+          await form.querySelector(".rx-allergies").reload();
+        });
+      }
       confirm.disabled = error.code === "outcome_unknown";
     } finally {lock?.(false);}
   };
@@ -1230,8 +1239,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
-    const ref = error.code === "version_conflict" && error.fields?.length === 1 &&
-      /^medication_changes\.([1-9]\d*)\.(previous|reason_id)$/.exec(error.fields[0]);
+    const ref = rxMedicationConflict(error);
     if (ref && grid.medication.targets()[Number(ref[1]) - 1]) {
       const label = ref[2] === "previous" ? "旧指示" : "変更理由";
       referenceError = `薬の変更${ref[1]}の${label}を確認できません。入力は残っています。${label}を選び直してください。`;

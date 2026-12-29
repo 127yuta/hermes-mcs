@@ -7945,6 +7945,7 @@
     "rxFitWorkspace",
     "rxForm",
     "rxMatchesReview",
+    "rxMedicationConflict",
     "rxPaperValues",
     "rxPatientHeading",
     "rxPatientMatches",

@@ -583,6 +583,25 @@ async function medicationPeriodReason() {
     }
     assert.deepEqual(h.posts, []);
     assert.deepEqual(rx, original);
+    // A separate terminal can withdraw the reason after a successful read.
+    h.model.patient = rx.patient_id;
+    h.answers[prescriptions] = p => p.part ? detail(p.on) : {items: [rx]};
+    h.review(({controls}) => {accept.disabled = false; review.replaceChildren(...controls, accept); return true;});
+    const operation = "pharmacy/prescription.confirm-periods";
+    h.writes[operation] = () => ({ok: false, status: 409,
+      data: {error: "version_conflict", fields: ["medication_changes.1.reason_id"]}});
+    const before = h.reads.length;
+    await confirm.onclick();
+    await settle();
+    const message = content(form.querySelector(".rx-period-status"));
+    assert.match(message, /薬の変更1.*変更理由.*服用期間.*確定.*訂正/);
+    assert.doesNotMatch(message, /患者情報/);
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][0], "api/hc/" + operation);
+    assert.ok(!h.reads.slice(before).some(([path, p]) =>
+      path === "hc/patient" || path === prescriptions && !p.part));
+    assert.equal(confirm.disabled, false);
+    assert.deepEqual(rx, original);
   } finally {review.remove(); done();}
 }
 
