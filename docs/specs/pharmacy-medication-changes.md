@@ -264,7 +264,7 @@ const body = {
 各明細は `pharmacy_drug_links.drug_key`（`code:<体系>:<コード>`）へ正規化した `drug_key` と安定キー `stable_key`・剤・薬・期間・時点・元行逆引き参照を保持し、コードのない薬と、`code:<体系>:<コード>` に当たらない明示キーは、`unkeyed:` として扱い薬名だけで統合しない。同じ行（行ID・行位置が同じ）の複数の理由は1薬と数える。行を特定できない明細は1件ずつ別の薬として数えるため、同じ薬が実際より多く数えられることがある。同一夕変更12薬は「1指示・12薬」、独立12指示は「12指示・12薬」とし、朝夕別変更・隣接期間・同名別規格・同位置再作成を別件として区別する。変更指示数（`instruction_count`）と影響薬集合数（`affected_drug_count`）を分離し、明示 `drug_key` とコード情報のみの混在でも1薬2理由の薬数を1に保つ。
 用量・時点・日付・要入力の差は独立に保持し、比較不能指示が1件併存しても既知の用量差を残す。遅延・取消・根拠不一致・取得不可・判定不能は `uncomparable` に記録し、空応答・明細欠落・壊れた明細・不完全明細は `no_change_confirmed: false` とする。`no_change_confirmed: true` の条件は次の「変更なしの確定条件」に限る。権限外・別患者の依頼・応答・明細は除外して許可範囲内のみ集計し、理由欄にも件数にも出さない。1件でも除外した場合は、残りがすべて「変更なし」でも `no_change_confirmed: false`（`status: "uncomparable"`）とする。`collect_grouped_changes` は許可範囲内の同一処方比較ペアを1回のみ取得し（60薬規模でも再取得しない）、応答全体でも平坦版キー（`base_version`/`current_version`/`base_prescription_id`/`current_prescription_id`/`previous_edition` 等）・患者・権限・`stale`・`cancelled_at`・`response_seq`（厳密一致）を照合して別版・別処方元・別患者・遅延取消・順序不一致を拒否し、期待版の不正形は `InvalidFields` とする。処方IDと版がそろわない行参照は、行の特定に使わない。`effective_period` と明細直下の期間指定が食い違う明細は、根拠不一致とする。取消・遅延などを示すフラグは、`false`・`null`・未指定のときだけ「該当しない」とみなす。証明を示すフラグは、指定がある場合、`true` だけを「証明済み」とみなす。後続の #1774 側の統合では、期待版を必ず渡す。
 
-`change_kind` は変更理由の種別、`relation` は薬ごとの扱いで、別の語彙として読み、互いの別名にしない。後続の #1774 は、変更理由の `change_kind` と薬ごとの判断の `relation` を1明細に合成しない。`relation` は上の表の値だけを読み、`stop` と `hold` は中止と同じく元行だけで継続を確認する。1明細に両方があり、`change_kind` が `none`/`unchanged` なのに `relation` が変更を示す場合は根拠不一致とする。`differences` が辞書でも空でもない明細、未知の差分軸を持つ明細、`change_kind`・`relation`・`status` が文字列でない明細は、差分の有無にかかわらず `incomplete_record` とする。
+`change_kind` は変更理由の種別、`relation` は薬ごとの扱いで、別の語彙として読み、互いの別名にしない。後続の #1774 は、変更理由の `change_kind` と薬ごとの判断の `relation` を1明細に合成しない。`relation` は上の表の値だけを読み、`stop` と `hold` は中止と同じく元行だけで継続を確認する。1明細に両方があり、`change_kind` が `none`/`unchanged` なのに `relation` が変更を示す場合は根拠不一致とする。`differences` が null でも辞書でもない明細、未知の差分軸を持つ明細、`change_kind`・`relation`・`status` が文字列でない明細、`relation` が上の表にない値の明細、`input_required` が空でないのに読み取れない明細は、差分の有無にかかわらず `incomplete_record` とする。
 
 ### 変更なしの確定条件
 
@@ -272,7 +272,7 @@ const body = {
 
 - 明細ごと: `status` が `unchanged`/`no_change`、または `change_kind` が `none`/`unchanged`。`relation` の `none` は「指定なし」なので根拠にしない。
 - 明細ごと: 処方IDと版を持つ元行と今回行の両方の行参照があり、同じ行の継続と確認できる。処方元・比較元版・今回版がそろう。
-- 明細ごと: 差分と要入力がない。`relation` は未指定か `none`、`role` は未指定か `continue`、`confirmation` は未指定か `confirmed`。`status` を併記する場合は `ok`・`ready`・`comparable`・`unchanged`・`no_change` のいずれか。証明を示すフラグは指定があれば `true`、`recreated` は該当しない値に限る。
+- 明細ごと: 差分がない。要入力は明細直下と `differences` 内の両方が空である。`relation` は未指定か `none`、`role` は未指定か `continue`、`confirmation` は未指定か `confirmed`。`status` を併記する場合は `ok`・`ready`・`comparable`・`unchanged`・`no_change` のいずれか。証明を示すフラグは指定があれば `true`、`recreated` は該当しない値に限る。
 - 全体: 除外した明細・依頼と比較不能がない。応答の `status` と `comparison_status` は `changed` ではなく、応答の `confirmation` は未指定か `confirmed` で、応答に差分などの未知の項目がない。明細がない場合は、有効な空リストか、`unchanged`/`no_change` の応答に限る。
 
 ## 合成データでの再現

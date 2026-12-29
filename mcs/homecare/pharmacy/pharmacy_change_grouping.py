@@ -182,14 +182,19 @@ def _differences(record):
         if val is None and (b_key in record or a_key in record) and record.get(b_key) != record.get(a_key):
             val = {"before": record.get(b_key), "after": record.get(a_key)}
         diffs[axis] = deepcopy(val)
-    raw_in = src.get("input_required") or record.get("input_required")
+    required = (src.get("input_required"), record.get("input_required"))
+    raw_in = required[0] or required[1]
     if isinstance(raw_in, (list, tuple, set, frozenset)):
         fields = sorted({f.strip() for f in raw_in if isinstance(f, str) and f.strip()})
         diffs["input_required"] = {"fields": fields, "reasons": []} if fields else None
     else:
         default = {"fields": [], "reasons": ["input_required"]} if raw_in else None
         diffs["input_required"] = deepcopy(raw_in) if isinstance(raw_in, dict) and raw_in else default
-    return diffs, sorted(k for k, v in diffs.items() if v is not None)
+    # 空でないのに読み取れない要入力は、差分なしと数えない
+    empty = all(v is None or v is False or v in ([], (), {}) for v in required)
+    unread = not empty and diffs["input_required"] is None or any(
+        isinstance(v, (list, tuple, set, frozenset)) and not all(_text(f) for f in v) for v in required)
+    return diffs, sorted(k for k, v in diffs.items() if v is not None), unread
 
 
 def _continuity_ok(raw, change_kind, relation, before_ref, after_ref):
@@ -210,12 +215,10 @@ def _continuity_ok(raw, change_kind, relation, before_ref, after_ref):
 
 def _readable(raw):
     """差分と種別の形が読めるか。読めない形は差分の有無にかかわらず比較不能にする。"""
-    diffs, required = raw.get("differences"), raw.get("input_required")
+    diffs = raw.get("differences")
     if diffs is not None and not (isinstance(diffs, dict) and all(k in _DIFF_KEYS for k in diffs)):
         return False
     if any(raw.get(k) is not None and not isinstance(raw[k], str) for k in ("change_kind", "relation", "status")):
-        return False
-    if isinstance(required, (list, tuple)) and not all(_text(f) for f in required):
         return False
     return raw.get("relation") is None or raw["relation"] in _RELATIONS
 
@@ -228,7 +231,7 @@ def _response_allows_unchanged(payload):
 
 def _proves_unchanged(raw, *, source_key, base_ed, cur_ed, before_ref, after_ref, diff_axes):
     """明細1件を「変更なし」と数える条件。全部を満たすときだけ真。"""
-    required, period = raw.get("input_required"), raw.get("effective_period")
+    period = raw.get("effective_period")
     return all((
         raw.keys() <= _RECORD_KEYS,
         period is None or (isinstance(period, dict) and all(k in _PERIOD_KEYS for k in period)),
@@ -239,7 +242,6 @@ def _proves_unchanged(raw, *, source_key, base_ed, cur_ed, before_ref, after_ref
         raw.get("relation") in (None, "none"),
         raw.get("role") in (None, "continue"),
         raw.get("confirmation") in (None, "confirmed"),
-        required is None or required is False or required in ([], (), {}),
         not diff_axes,
         source_key is not None and base_ed is not None and cur_ed is not None,
         _has_locator(before_ref) and _has_locator(after_ref),
@@ -368,7 +370,7 @@ def _ingest_records(pid, records, buckets, diffs_out, uncomparable, unkeyed_seen
         cur_ed = _extract_ed(raw, _CUR_ED_SPEC, _edition(after_ref))
         inst_ref, inst_missing = _instruction_ref(raw)
         change_kind, relation = _text(raw.get("change_kind")), _text(raw.get("relation"))
-        diffs, diff_axes = _differences(raw)
+        diffs, diff_axes, unread_input = _differences(raw)
         p_src = raw.get("effective_period")
         p_src = p_src if isinstance(p_src, dict) else raw
         period_info = {k: _text(p_src.get(k)) for k in _PERIOD_KEYS}
@@ -397,7 +399,7 @@ def _ingest_records(pid, records, buckets, diffs_out, uncomparable, unkeyed_seen
                 inherited_seq=inherited_seq, mismatch=mismatch):
             uncomparable.append(_u_entry(bad[0], bad[1], **ctx))
             continue
-        if not _readable(raw):
+        if unread_input or not _readable(raw):
             uncomparable.append(_u_entry("undecidable", "incomplete_record", **ctx))
             continue
         if not diff_axes and relation in (None, "none") and (change_kind is None or change_kind in _UNCHANGED_KINDS):

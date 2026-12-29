@@ -92,19 +92,17 @@ class TestPharmacyChangeGrouping(unittest.TestCase):
             _rec(1, instruction_id="inst-timing", change_kind="timing", code_system="yj", drug_code="1111001F0001")])
         self.assertEqual((res_mk["summary"]["instruction_count"], res_mk["summary"]["affected_drug_count"],
                           res_mk["summary"]["affected_drug_keys"]), (2, 1, ["code:yj:1111001F0001"]))
-        for reason, rec in (("missing_line_ref", _rec(1, before_ref=None, after_ref=None)), ("missing_instruction_kind",
-            _rec(2, origin_kind=None)),
-                            ("missing_instruction_version", _rec(3, instruction_version=None)),
-                            ("unproved_continuity", _rec(4, change_kind="dose", dose_diff={"before": "5mg",
-                                "after": "10mg"}, before_ref=None,
-                                                         after_ref={"prescription_id": 101, "version": 1, "position": 4,
-                                                             "origin_position": None, "line_id": "A-4-new",
-                                                             "rp_no": 1})),
-                            ("unproved_continuity", _rec(5, change_kind="dose", dose_diff={"before": "5mg",
-                                "after": "10mg"},
-                                                         after_ref={"prescription_id": 101, "version": 1, "position": 5,
-                                                             "origin_position": None, "line_id": "A-5-new",
-                                                             "rp_no": 1}))):
+        dose = {"change_kind": "dose", "dose_diff": {"before": "5mg", "after": "10mg"}}
+        def new_line(idx):
+            return {"prescription_id": 101, "version": 1, "position": idx, "origin_position": None,
+                    "line_id": f"A-{idx}-new", "rp_no": 1}
+
+        for reason, rec in (
+                ("missing_line_ref", _rec(1, before_ref=None, after_ref=None)),
+                ("missing_instruction_kind", _rec(2, origin_kind=None)),
+                ("missing_instruction_version", _rec(3, instruction_version=None)),
+                ("unproved_continuity", _rec(4, **dose, before_ref=None, after_ref=new_line(4))),
+                ("unproved_continuity", _rec(5, **dose, after_ref=new_line(5)))):
             r = cg.group_change_records(10, [rec])
             self.assertEqual((r["summary"]["instruction_count"], r["summary"]["diff_count"], r["groups"][0]["proved"]),
                              (0, 1, False))
@@ -129,15 +127,13 @@ class TestPharmacyChangeGrouping(unittest.TestCase):
                           partial["groups"][0]["items"][0]["differences"]["dose"]), (cg.STATUS_PARTIAL, False, True, 1,
                               {"before": "5mg", "after": "2.5mg"}))
         for reason in cg.UNCOMPARABLE_REASONS:
-            r, r_top = cg.group_change_records(10, [_rec(1, status=reason)]), cg.group_change_records(10, [],
-                comparison_status=reason)
+            r = cg.group_change_records(10, [_rec(1, status=reason)])
+            r_top = cg.group_change_records(10, [], comparison_status=reason)
             self.assertEqual((r["status"], r["no_change_confirmed"], r["summary"]["uncomparable_reasons"],
                               r_top["status"], r_top["no_change_confirmed"]),
                              (cg.STATUS_UNCOMPARABLE, False, [reason], cg.STATUS_UNCOMPARABLE, False))
-        clean, incomplete = cg.group_change_records(10,
-                                                    [_rec(1, change_kind="none", timing_diff=None,
-                                                          dose_diff=None)]), cg.group_change_records(10,
-                                                              [{"patient_id": 10}])
+        clean = cg.group_change_records(10, [_rec(1, change_kind="none", timing_diff=None, dose_diff=None)])
+        incomplete = cg.group_change_records(10, [{"patient_id": 10}])
         self.assertEqual((clean["status"], clean["no_change_confirmed"], clean["has_uncertainty"]),
                          (cg.STATUS_NO_CHANGE, True, False))
         self.assertEqual((incomplete["status"], incomplete["no_change_confirmed"],
@@ -186,8 +182,8 @@ class TestPharmacyChangeGrouping(unittest.TestCase):
                           res["summary"]["affected_drug_count"]), (1, 1, 1, 60))
         for payload, exp_reasons in (({}, ["unavailable"]), ({"status": "ready"}, ["unavailable"]),
                                      ({"status": "ready", "records": None}, ["unavailable"]),
-                                     ({"status": "changed"}, ["undecidable"]), ({"status": "changed", "records": []},
-                                         ["undecidable"]),
+                                     ({"status": "changed"}, ["undecidable"]),
+                                     ({"status": "changed", "records": []}, ["undecidable"]),
                                      ({"status": "ready", "records": ["x", None]}, ["undecidable"]),
                                      ({"status": "ready", "records": [_rec(1, patient_id=99)]}, [])):
             r = cg.collect_grouped_changes(10, [_req()], lambda _s, p=payload: p)
@@ -324,6 +320,9 @@ class TestPharmacyChangeGrouping(unittest.TestCase):
             self._not_confirmed(self._unchanged(status="unchanged", **extra))
             self._not_confirmed(self._unchanged(**extra))
         self._not_confirmed(self._unchanged(status=["cancelled"]))
+        for value in ([1], [None], {1}, "", 0):
+            self._not_confirmed(self._unchanged(differences={"input_required": value}))
+            self._not_confirmed(self._unchanged(input_required=value))
 
     def test_no_change_needs_an_explicit_signal_and_both_line_refs(self):
         rec = self._unchanged(change_kind=None, relation="none", role="new", before_ref=None)
