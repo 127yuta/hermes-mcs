@@ -1296,6 +1296,22 @@ def confirmed_segment_text(raw_text: str, corrections) -> str:
     return _build_confirmed_text(raw_text, active)[0]
 
 
+def iter_corrected_segment_texts(raw_text: str, corrections):
+    """外部向けの引用照合専用。版順の履歴から、実際に成立した訂正文を取消前も含めて返す。"""
+    active = {}
+    for row in corrections:
+        if row["action"] == "correct":
+            active[row["correction_id"]] = row
+        elif row["action"] == "revert":
+            if active.pop(row["reverts_correction_id"], None) is None:
+                continue
+        else:
+            continue
+        if active:
+            ordered = sorted(active.values(), key=lambda item: item["char_start"])
+            yield _build_confirmed_text(raw_text, ordered)[0]
+
+
 def apply_corrections(db, audio_id: int, transcript_version: int, segments: list[dict]) -> tuple[list[dict], int]:
     """発言の一覧の本文を人の訂正後の確認文に替え、最後の訂正番号（無ければ0）とともに返す。"""
     if not table_exists(db, "visit_transcript_corrections"):
