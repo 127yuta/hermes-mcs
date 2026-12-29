@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "受領番号で記録したマージの追補",
+  "summary": "前回のマージ結果を受領番号で記録していても、タグ作成前の追加修正を同じ版に記録できます。",
+  "upgrade": "今回のマージ結果はマージ先のコミットで指定します。導入先の操作は変わりません。",
+  "details": ["以前の受領番号を保持し、記録されたマージ先が実際のコミットかを確認します。承認、タグの有無、マージ履歴の照合は引き続き必要です。"],
+  "refs": ["scripts/development/release_readiness.py", "tests/release/test_release_readiness.py", "docs/development/RELEASE_NOTES.md"]
+}

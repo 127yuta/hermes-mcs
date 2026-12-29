@@ -166,12 +166,21 @@ def _previous_snapshot(previous, prior, online):
     return previous if online else old
 
 
-def _confirmed_untagged_merge(pins, approvals, log):
+def _confirmed_untagged_merge(pins, approvals, log, *, previous_repo=None):
     merged = pins["merged_sha"]
-    return (merged and pins["release_sha"] and pins["published_sha"] is None and "merge" in approvals
-            and log.get("merge") == {"status": "verified", "sha": merged, "ref": "commit:" + merged}
-            and all(row["status"] == "absent" or (key not in ("tag", "publish") and row["status"] == "verified")
-                    for key, row in log.items()))
+    result = log.get("merge")
+    if (not merged or not pins["release_sha"] or pins["published_sha"] is not None or "merge" not in approvals
+            or not isinstance(result, dict) or result.keys() != {"status", "sha", "ref"}
+            or result["status"] != "verified" or result["sha"] != merged):
+        return False
+    ref = policy.reference(result["ref"])
+    # An immutable prior receipt cannot be replaced with a commit reference.
+    # Resolve the recorded SHA independently. Never override a conflicting SHA.
+    if ref != "commit:" + merged and not (
+            previous_repo is not None and ref.startswith("receipt:") and git.commit(previous_repo, merged) == merged):
+        return False
+    return all(row["status"] == "absent" or (key not in ("tag", "publish") and row["status"] == "verified")
+               for key, row in log.items())
 
 
 def _supplement_history(repo, old, pins):
@@ -200,7 +209,8 @@ def _operations(repo, version, pins, approvals, source, observations, *, prior, 
             or prior["publication"].get("tag_exists") is not False
             or observations.get("github", {}).get(f"git/ref/tags/v{version}", False) is not None
             or pins["candidate_sha"] == old["candidate_sha"]
-            or not _confirmed_untagged_merge(old, policy.permissions(prior["approvals"], old), previous)):
+            or not _confirmed_untagged_merge(old, policy.permissions(prior["approvals"], old), previous,
+                                             previous_repo=repo)):
         raise ValueError("operation_already_verified")
     log = policy.operations(source, {k: v for k, v in previous.items() if k != "merge"}, pins)
     if not _confirmed_untagged_merge(pins, approvals, log) or not _supplement_history(repo, old, pins):

@@ -216,6 +216,7 @@ class SupplementTest(unittest.TestCase):
             "git/ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": self.base}},
             self.tag: None,
         }
+        self.prior_commit = FINAL
         self.parents = (self.first, self.candidate)
         self.history = {(NEW, FINAL), (FINAL, self.base), (self.base, self.first),
                         (self.base, self.candidate), (self.candidate, self.merged), (self.merged, self.release)}
@@ -235,6 +236,8 @@ class SupplementTest(unittest.TestCase):
     def git_read(self, repo, *args, **options):
         if args == ("rev-parse", "--verify", "refs/tags/v1.5.2^{commit}"):
             return OLD.encode()
+        if args == ("rev-parse", "--verify", FINAL + "^{commit}"):
+            return self.prior_commit.encode()
         if args == ("cat-file", "commit", self.merged):
             return ("".join(f"parent {p}\n" for p in self.parents) + "\nparent " + OLD).encode()
         if args[:2] == ("merge-base", "--is-ancestor"):
@@ -269,6 +272,27 @@ class SupplementTest(unittest.TestCase):
             self.current["operations"]["merge"]["ref"] = "receipt:3"
             with self.assertRaisesRegex(ValueError, "operation_already_verified"):
                 self.assess()
+
+    def test_prior_receipt_keeps_its_reference_and_requires_the_exact_commit(self):
+        self.prior["operations"]["merge"]["ref"] = "receipt:17"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / VERSION
+            folder.mkdir(mode=0o700)
+            self.prior = state.save(folder, self.prior, 0)
+            result = state.save(folder, self.assess(), 1)
+            self.assertEqual(state.archived(folder, 1)["operations"]["merge"]["ref"], "receipt:17")
+            self.assertEqual(result["operations"]["merge"], self.current["operations"]["merge"])
+            self.assertEqual(result["previous_checksum"], self.prior["checksum"])
+        self.prior_commit = OLD
+        with self.assertRaisesRegex(ValueError, "not_a_commit"):
+            self.assess()
+        self.prior_commit = FINAL
+        for ref in ("receipt:0", "receipt:", "commit:" + OLD, "unverified"):
+            with (self.subTest(ref=ref), patch.dict(self.prior["operations"]["merge"], ref=ref),
+                  self.assertRaises(ValueError)):
+                self.assess()
+        with patch.dict(self.current["operations"]["merge"], ref="receipt:18"), self.assertRaises(ValueError):
+            self.assess()
 
     def test_allows_merge_at_main_tip_without_an_extra_sync_commit(self):
         self.parents = (self.base, self.candidate)
