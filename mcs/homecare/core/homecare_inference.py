@@ -16,6 +16,7 @@ from owned_process import run_owned
 WORKER = Path(__file__).with_name("homecare_inference_worker.py")
 MAX_PARTS = 32
 WORKER_GRACE = 30
+LONG_RUN_STREAK = 3
 FAILURES = ("busy", "unavailable", "timeout", "invalid", "too_long")
 
 
@@ -35,8 +36,10 @@ def call_budget(purpose, prompt):
     return local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens) + contract.WAIT + WORKER_GRACE
 
 
-def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None, spawn_guard=None):
-    """Blocking call for a background worker only. No ledger writes or transaction while waiting."""
+def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None, spawn_guard=None, cache=None):
+    """Blocking call for a background worker only. No transaction is held while waiting.
+
+    The only ledger writes are the per-part results of a ``long_run`` purpose, through ``cache``."""
     root = Path(root).resolve()
     try:
         if contract.readiness(db, registry, code, cfg, root=root) != "ready":
@@ -66,6 +69,8 @@ def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None
         parts = [contract.project(purpose, part) for part in parts]
         if any(len(purpose.prompt_text(part)) > purpose.max_chars for part in parts):
             return "too_long", None
+        if getattr(purpose, "long_run", False):
+            return _long_run(code, purpose, parts, target, root, checkpoint, spawn_guard, cache)
         accepted = []
         for index in range(len(parts) + 1):
             if not checkpoint(index, len(parts)):
@@ -84,6 +89,42 @@ def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None
         return "unavailable", None
     except (TypeError, ValueError, KeyError, IndexError, RecursionError):
         return "invalid", None
+
+
+def _long_run(code, purpose, parts, target, root, checkpoint, spawn_guard, cache):
+    """A purpose that declares ``long_run`` gets one LIMIT window per part instead of one for the whole run.
+
+    A part that fails is kept as a gap and the run goes on; a finished part is saved through ``cache`` so
+    that the next run asks only for the parts still missing. Three failures in a row end the run, because
+    the engine is then busy or gone and waiting through every remaining part would only hold a job slot."""
+    accepted, failures, streak, last = [], 0, 0, "unavailable"
+    model = payload_hash(target)
+    for index, part in enumerate(parts):
+        if not checkpoint(index, len(parts)):
+            return "stale", None
+        key = payload_hash([purpose.digest(), model, part])
+        value = cache.get(key) if cache is not None else None
+        if value is None:
+            state, value = _one(code, purpose, part, target, root, None, time.monotonic() + contract.LIMIT,
+                                spawn_guard)
+            if state == "stale":
+                return "stale", None
+            if state != "done":
+                failures, streak, last = failures + 1, streak + 1, state
+                if streak >= LONG_RUN_STREAK:
+                    return state, None
+                accepted.append(purpose.part_failed(part, state))
+                continue
+            if cache is not None:
+                cache.put(key, value)
+        streak = 0
+        accepted.append(value)
+    if not checkpoint(len(parts), len(parts)):
+        return "stale", None
+    if failures == len(parts):
+        return last, None
+    value = purpose.merge(accepted)
+    return ("done", value) if value is not None else ("invalid", None)
 
 
 def _one(code, purpose, data, target, root, source, deadline, spawn_guard):

@@ -126,10 +126,10 @@ def allowed_facts(db, patient, purpose, facts):
     return set(permissions(db, patient, purpose, facts))
 
 
-def _hearing_rows(db, patient, ids=None):
+def _hearing_rows(db, patient, ctx, ids=None):
     import pharmacy_hearings
 
-    return {f["fact_id"]: f for f in pharmacy_hearings.available(db, patient, "profile", ids=ids)}
+    return {f["fact_id"]: f for f in pharmacy_hearings.available(db, patient, "profile", ids=ids, ctx=ctx)}
 
 
 def _snapshot(row, facts, today):
@@ -149,7 +149,7 @@ def _snapshot(row, facts, today):
     return item
 
 
-def _entries(db, patient, offset=0, ident=None):
+def _entries(db, patient, ctx, offset=0, ident=None):
     today = site_today()
     where = _LATEST
     args = [patient]
@@ -162,21 +162,21 @@ def _entries(db, patient, offset=0, ident=None):
         f"SELECT w.*,s.name AS author FROM pharmacy_wishes w JOIN staff s ON s.staff_id=w.actor "
         f"WHERE w.patient_id=? AND {where} ORDER BY w.wish_id DESC LIMIT 26 OFFSET ?", (*args, offset)))
     ids = [r["fact_id"] for r in raw[:25] if r["fact_id"]]
-    facts = _hearing_rows(db, patient, ids) if ids else {}
+    facts = _hearing_rows(db, patient, ctx, ids) if ids else {}
     return {"items": [_snapshot(row, facts, today) for row in raw[:25]], "more": len(raw) > 25}
 
 
 def current(db, patient, ctx, *, purpose="profile", on_day=None):
     """Active wishes only. The caller still owns any subsequent delivery, export or document decision."""
     reader(db, patient, ctx)
-    return applicable(db, patient, purpose, on_day=on_day)
+    return applicable(db, patient, purpose, on_day=on_day, ctx=ctx)
 
 
-def applicable(db, patient, purpose, *, on_day=None):
+def applicable(db, patient, purpose, *, on_day=None, ctx=None):
     """Apply dates to current, authorized statements only. An earlier visit cannot revive a withdrawal."""
     rows = db.execute(f"SELECT w.* FROM pharmacy_wishes w WHERE w.patient_id=? AND {_LATEST} "
                       "AND w.response='stated' ORDER BY w.wish_id DESC", (patient,)).fetchall()
-    facts = _hearing_rows(db, patient, [row["fact_id"] for row in rows]) if rows else {}
+    facts = _hearing_rows(db, patient, ctx, [row["fact_id"] for row in rows]) if rows else {}
     if purpose != "profile":
         facts = {k: f for k, f in facts.items() if purpose in f["purposes"]}
     if purpose in _EXTERNAL:
@@ -210,7 +210,7 @@ def read(db, params, ctx):
         current = _current_wish(db, patient, params["id"]) if "id" in params else None
         linked = {row[0] for row in db.execute(
             "SELECT DISTINCT fact_id FROM pharmacy_wishes WHERE patient_id=? AND fact_id IS NOT NULL", (patient,))}
-        facts = _hearing_rows(db, patient)
+        facts = _hearing_rows(db, patient, ctx)
         result = {"patient_id": patient, "revision": revision, "items": [
             {key: f[key] for key in (*_SOURCE, "fact_id", "patient_id", "version", "subject", "subject_name", "purposes")}
             for f in facts.values() if f["fact_id"] not in linked and _eligible(f)]}
@@ -219,7 +219,7 @@ def read(db, params, ctx):
             result["current"] = _snapshot(current, facts, site_today())
         return result
     ident = records.record_id(params["id"]) if "id" in params else None
-    return dict(_entries(db, patient, offset, ident), patient_id=patient, revision=revision)
+    return dict(_entries(db, patient, ctx, offset, ident), patient_id=patient, revision=revision)
 
 
 def _eligible(fact):

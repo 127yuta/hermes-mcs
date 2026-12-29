@@ -1,5 +1,5 @@
 """台帳の推論は子の起動とモデルをスタブにし、合成資料だけで試す。"""
-from dataclasses import replace
+from dataclasses import fields, replace
 import json
 import os
 import subprocess
@@ -166,3 +166,80 @@ def test_split_bounds_before_dispatch_and_one_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(inference, "run_owned", run)
     assert batch([row, row], checkpoint) == ("timeout", None)
     assert calls == [1]
+
+
+class LongRun(contract.Purpose):
+    long_run = True
+    part_failed = staticmethod(lambda data, state: f"欠け {data['part']} {state}")
+
+
+class Cache(dict):
+    put = dict.__setitem__
+
+
+def ask_parts(root, monkeypatch, names, outcomes, *, kind=LongRun, cache=None, checkpoint=lambda *args: True):
+    """names を1件ずつの分割にして依頼し、(結果, ワーカーへ渡した分割) を返す。outcomes に無い分割は成功する。"""
+    base = replace(PURPOSE, split=lambda data: [{"part": name} for name in names], merge=list)
+    purpose = kind(**{field.name: getattr(base, field.name) for field in fields(base)})
+    asked = []
+
+    def run(*args, input_text, **kwargs):
+        name = json.loads(input_text)["data"]["part"]
+        asked.append(name)
+        state = outcomes.get(name)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"state": state} if state else {
+            "state": "answered", "answer": {"index": 1}}))
+
+    monkeypatch.setattr(inference, "run_owned", run)
+    return inference.ask(None, SimpleNamespace(inferences={CODE: purpose}), CODE, {"part": "合成"}, {}, root=root,
+                         checkpoint=checkpoint, cache=cache), asked
+
+
+def test_long_run_keeps_a_failed_part_as_a_gap_and_asks_only_for_it_next_time(tmp_path, monkeypatch):
+    cache = Cache()
+    assert ask_parts(tmp_path, monkeypatch, "甲乙丙", {"乙": "busy"}, cache=cache) == (
+        ("done", ["甲", "欠け 乙 busy", "丙"]), ["甲", "乙", "丙"])
+    assert sorted(cache.values()) == ["丙", "甲"] and {len(key) for key in cache} == {64}
+    assert ask_parts(tmp_path, monkeypatch, "甲乙丙", {}, cache=cache) == (("done", ["甲", "乙", "丙"]), ["乙"])
+    # 別の模型の結果は使い回さない。
+    monkeypatch.setattr(local_llm, "resolve", lambda cfg: ("synthetic", "別の合成"))
+    assert ask_parts(tmp_path, monkeypatch, "甲乙丙", {}, cache=cache)[1] == ["甲", "乙", "丙"]
+
+
+def test_long_run_stops_after_three_failures_in_a_row(tmp_path, monkeypatch):
+    cache = Cache()
+    assert ask_parts(tmp_path, monkeypatch, "甲乙丙丁戊", dict.fromkeys("乙丙丁", "timeout"), cache=cache) == (
+        ("timeout", None), ["甲", "乙", "丙", "丁"])
+    assert list(cache.values()) == ["甲"]  # 打ち切っても、できた分割は次の依頼に残る。
+    result, asked = ask_parts(tmp_path, monkeypatch, "甲乙丙丁戊", dict.fromkeys("甲乙丁戊", "busy"))
+    assert result == ("done", ["欠け 甲 busy", "欠け 乙 busy", "丙", "欠け 丁 busy", "欠け 戊 busy"])
+    assert asked == list("甲乙丙丁戊")
+
+
+def test_long_run_reports_the_last_state_when_every_part_failed(tmp_path, monkeypatch):
+    assert ask_parts(tmp_path, monkeypatch, "甲乙", {"甲": "invalid", "乙": "busy"}) == (("busy", None), ["甲", "乙"])
+
+
+def test_long_run_stops_when_the_request_became_stale(tmp_path, monkeypatch):
+    assert ask_parts(tmp_path, monkeypatch, "甲乙", {}, checkpoint=lambda done, total: done < 1) == (
+        ("stale", None), ["甲"])
+    assert ask_parts(tmp_path, monkeypatch, "甲乙", {}, checkpoint=lambda done, total: done < total) == (
+        ("stale", None), ["甲", "乙"])
+
+
+def test_a_split_purpose_without_long_run_fails_as_a_whole(tmp_path, monkeypatch):
+    assert ask_parts(tmp_path, monkeypatch, "甲乙丙", {"乙": "busy"}, kind=contract.Purpose) == (
+        ("busy", None), ["甲", "乙"])
+
+
+@pytest.mark.parametrize("kind,expected", [(LongRun, (("done", ["甲", "乙"]), ["甲", "乙"])),
+                                           (contract.Purpose, (("timeout", None), ["甲"]))])
+def test_only_a_long_run_gets_a_window_per_part(tmp_path, monkeypatch, kind, expected):
+    clock = [0]
+    monkeypatch.setattr(inference, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def checkpoint(done, total):
+        clock[0] = done * contract.LIMIT
+        return True
+
+    assert ask_parts(tmp_path, monkeypatch, "甲乙", {}, kind=kind, checkpoint=checkpoint) == expected

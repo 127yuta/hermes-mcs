@@ -1,0 +1,14 @@
+{
+  "category": "added",
+  "title": "訪問・カンファレンス録音UIと事業所「録音管理」画面を統合",
+  "summary": "訪問実施画面とカンファレンス（退院前カンファレンス・サービス担当者会議等）の画面に、どの患者のいつの録音かが一目でわかる識別ヘッダーと固定録音帯を統合しました。併せて事業所タブに「録音管理」画面を追加し、訪問・カンファレンスすべての録音データについて処理進捗・話者付き文字起こし文字列・ローカルAI要約（根拠発言へのジャンプ付き）を一覧・詳細で確認できるようにしました。会議録音の要約設定（core.inference.meeting_summary）は既定OFF・ローカルMac限定で、外部クラウドへの送信は行いません。",
+  "upgrade": "core スキーマにマイグレーション 0091（visit_audio の会議録音対応と meeting_audio_refusals 追加）を前進適用します。既定設定（録音・文字起こし・話者分離・会議要約）はすべて OFF のままで、既存の訪問録音データと同意記録は維持されます。",
+  "details": [
+    "訪問録音 UI 統合: visit_audio.js・visit_transcript.js に患者名・患者ID・日時・種別を一目で表示する audioContextBanner と固定録音帯（audioBand）の対象識別表示を追加し、today.js から録音管理画面への直接導線を追加。",
+    "カンファレンス録音対応: 0091_meeting_audio.sql で visit_audio を会議録音にも対応させ、homecare_audio.py・homecare_transcription.py・homecare_audio_pipeline.py・meetings.js に会議録音・拒否・保持消去・文字起こし・ローカル専用会議要約（core.meeting_summary）を統合。",
+    "録音管理画面: homecare_audio_manager.py と audio_manager.js（事業所タブ「録音管理」）を新設し、閲覧範囲（allowed）と同意・復元保留を厳守したうえで、各録音の処理進捗・文字起こし文字列・ローカルAI要約と根拠発言ジャンプを提供。"
+  ],
+  "refs": [
+    "#1421", "#1422", "#1427"
+  ]
+}

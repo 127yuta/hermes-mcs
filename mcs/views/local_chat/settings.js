@@ -610,6 +610,12 @@ async function showOfficeSettings(savedKey = null) {
     models.type = "button";
     models.onclick = () => setScreen("office", {section: "local-ai"});
     tools.append(models);
+    if (typeof buildAudioOpsPanel === "function") {
+      tools.append(el("button", "訪問録音の稼働状況・比較・切替を開く", "text-button", {
+        type: "button",
+        onclick: () => setScreen("office", {section: "local-ai"}),
+      }));
+    }
   }
   const stamp = canManageStampOperators() ? stampOperatorSettings(current) : null;
   const mapSettings = isAdmin && hc.actor && hc.officeWide && hc.visitMap && !hc.readOnly &&

@@ -63,11 +63,21 @@ def overlapping_facts(db, patient, ids):
 def _source(kind, ident, version, field, body, visit, recorded, confirmed=False):
     return dict(source_kind=kind, source_id=ident, source_version=version, field=field, body=body, visit_id=visit,
                 source_digest=origins.digest([kind, ident, version, field, body]), recorded_at=recorded, confirmed=confirmed,
-                label=LABELS[field] if kind == "record" else {"memo": "訪問メモ", "contact": "連絡", "observation": "現物の記録"}[kind])
+                label=LABELS[field] if kind == "record" else {
+                    "memo": "訪問メモ", "contact": "連絡", "observation": "現物の記録", "transcript": "訪問会話の文字起こし",
+                }[kind])
 
 
-def _sources(db, patient, visits, kinds):
-    """At most one batch per kind, including when another feature checks many references."""
+def _sources(db, patient, visits, kinds, *, ctx=None, internal_check=False):
+    """候補の表示・選択・照合で、訪問記録を経由した会話にも同じ閲覧条件を適用する。"""
+    import pharmacy_transcript_sources as transcript_sources
+
+    actor_context = getattr(ctx, "actor_context", None)
+    curation = transcript_sources._resolve_curation_module() if kinds & {"record", "transcript"} else None
+    can_read_conversation = (internal_check and actor_context is None) or (
+        curation is not None and curation._session_valid(db, actor_context, time.time())
+        and homecare_links.patient_in_scope(db, patient, getattr(ctx, "allowed", None))
+    )
     ids = json.dumps(sorted(visits))
     args = (patient, ids)
     if "memo" in kinds:
@@ -87,8 +97,11 @@ def _sources(db, patient, visits, kinds):
         for key, row in records.items():
             for _, field, ranges, _ in origins.protected(memos[key], row):
                 held[key, field].extend(ranges)
+            hide_conversation = not can_read_conversation and transcript_sources.record_has_transcript_provenance(db, key)
             for field in TEXT_LIMITS:
                 if row[field]:
+                    if hide_conversation and transcript_sources.record_has_transcript_provenance(db, key, field=field):
+                        continue
                     source = _source("record", key, row["version"], field, row[field], row["visit_id"],
                                      row["updated_at"], row["status"] == "confirmed")
                     if (key, field) in held:
@@ -109,6 +122,30 @@ def _sources(db, patient, visits, kinds):
             if row["visit_id"] in visits and row["current"] and not row["stale"] and not row["cancelled"] and row["note"]:
                 yield _source("observation", row["observation_id"], row["version"], "note", row["note"], row["visit_id"],
                               row["created_at"])
+    if "transcript" in kinds and can_read_conversation:
+        # 訂正のある発言は最新の確認版だけを出典にする。古い版の聞き取りは、履歴で失効として示す。
+        corrected = curation is not None and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_corrections'").fetchone()
+        for row in db.execute(
+                "SELECT a.audio_id,a.visit_id,a.created_at,t.version AS transcript_version,s.n AS segment_n,s.text "
+                "FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
+                "JOIN visit_transcript_segments s USING(audio_id) "
+                "WHERE a.patient_id=? AND a.visit_id IN (SELECT value FROM json_each(?)) "
+                "AND t.state='ready' ORDER BY a.audio_id,s.n", args):
+            version, body = 0, row["text"]
+            corrections = db.execute(
+                "SELECT * FROM visit_transcript_corrections "
+                "WHERE audio_id=? AND transcript_version=? AND segment_n=? ORDER BY version",
+                (row["audio_id"], row["transcript_version"], row["segment_n"])).fetchall() if corrected else []
+            if corrections:
+                version = corrections[-1]["version"]
+                try:
+                    body, _ = curation._build_confirmed_text(body, curation._replay_corrections(corrections)[0])
+                except Conflict:
+                    continue
+            yield _source("transcript", row["audio_id"], row["transcript_version"],
+                          transcript_sources.format_transcript_field(row["segment_n"], version), body,
+                          row["visit_id"], row["created_at"])
 
 
 def _visit(db, patient, visit):
@@ -168,13 +205,27 @@ def _checked(rows, sources, purpose=None, history=False):
     return result
 
 
-def available(db, patient, purpose, *, visit=None, ids=None):
-    """Live references for an already scoped patient. The destination still checks its own date, actor and rules."""
+def _reusable(db, checked, *, purpose=None, ctx=None, internal_check=False):
+    if not any(item["source_kind"] == "transcript" for item in checked):
+        return checked
+    import pharmacy_transcript_sources as transcript_sources
+
+    return [item for item in checked if transcript_sources.hearing_fact_reusable(
+        db, item, purpose=purpose, actor_context=getattr(ctx, "actor_context", None),
+        allowed=getattr(ctx, "allowed", None), internal_check=internal_check,
+    )]
+
+
+def available(db, patient, purpose, *, visit=None, ids=None, ctx=None, internal_check=False):
+    """画面で再利用できる出典。会話はサインイン必須。内部での照合だけは呼出元が明示する。"""
     if purpose not in PURPOSES:
         raise InvalidFields(["purpose"])
     rows = _facts(db, patient, visit=visit, ids=ids)
     rows = [row for row in rows if purpose in json.loads(row["purposes"])]
-    return _checked(rows, _sources(db, patient, {r["visit_id"] for r in rows}, {r["source_kind"] for r in rows}), purpose)
+    sources = _sources(db, patient, {r["visit_id"] for r in rows}, {r["source_kind"] for r in rows},
+                       ctx=ctx, internal_check=internal_check)
+    checked = _checked(rows, sources, purpose)
+    return _reusable(db, checked, purpose=purpose, ctx=ctx, internal_check=internal_check)
 
 
 def adopted_facts(db, patient, ids):
@@ -184,7 +235,7 @@ def adopted_facts(db, patient, ids):
         return []
     visits = {r["visit_id"] for r in rows}
     kinds = {r["source_kind"] for r in rows}
-    sources = list(_sources(db, patient, visits, kinds - {"memo"}))
+    sources = list(_sources(db, patient, visits, kinds - {"memo"}, internal_check=True))
     memos = sorted({r["source_id"] for r in rows if r["source_kind"] == "memo"})
     if memos:
         # Every intervening revision must preserve the complete original as separate lines. A later restoration
@@ -196,7 +247,7 @@ def adopted_facts(db, patient, ids):
                 (patient, json.dumps(memos))):
             sources.append(_source("memo", row["memo_id"], row["memo_id"], "body", row["body"], row["visit_id"],
                                    row["written_at"]))
-    return _checked(rows, sources)
+    return _reusable(db, _checked(rows, sources), internal_check=True)
 
 
 def current(db, patient, fact_id, version, purpose):
@@ -215,7 +266,7 @@ def live_fact(db, patient, fact_id):
     rows = _facts(db, patient, ident=record_id(fact_id))
     if rows:
         row = rows[0]
-        valid = _checked(rows, _sources(db, patient, {row["visit_id"]}, {row["source_kind"]}))
+        valid = _checked(rows, _sources(db, patient, {row["visit_id"]}, {row["source_kind"]}, internal_check=True))
         if valid:
             return valid[0]
     raise Conflict("version_conflict")
@@ -245,8 +296,8 @@ def read(db, params, ctx):
             homecare_links.require_row_patient_scope(db, _TABLE, "fact_id", ident, ctx.allowed)
         active = _visit(db, patient, visit) if visit else None
         rows = _facts(db, patient, visit=visit, ident=ident, history=editing)
-        kinds = {"memo", "record", "contact", "observation"} if editing else {r["source_kind"] for r in rows}
-        sources = list(_sources(db, patient, {visit} if visit else {r["visit_id"] for r in rows}, kinds))
+        kinds = {"memo", "record", "contact", "observation", "transcript"} if editing else {r["source_kind"] for r in rows}
+        sources = list(_sources(db, patient, {visit} if visit else {r["visit_id"] for r in rows}, kinds, ctx=ctx))
         result = {"items": _checked(rows, sources, purpose, editing), "patient_id": patient}
         if editing:
             for src in sources:
@@ -286,6 +337,11 @@ def _classify(values, original):
         bad.append("purposes")
     if bad:
         raise InvalidFields(bad)
+    import pharmacy_transcript_sources as transcript_sources
+
+    transcript_sources.validate_hearing_speaker_not_anonymous(
+        data["speaker"], data["speaker_name"], subject=data["subject"], subject_name=data["subject_name"],
+    )
     data["purposes"] = json.dumps(sorted(set(uses)))
     return data
 
@@ -386,7 +442,7 @@ def write(db, body, op, ctx):
                          for k in ("source_kind", "field", "source_digest")) for v in facts)):
                 raise InvalidFields(["facts"])
             kinds = {v["source_kind"] for v in facts}
-            originals = {_key(src): src for src in _sources(db, patient, {visit}, kinds)}
+            originals = {_key(src): src for src in _sources(db, patient, {visit}, kinds, ctx=ctx)}
             ids = []
             for values in facts:
                 src = originals.get(_key(dict(values, visit_id=visit)))

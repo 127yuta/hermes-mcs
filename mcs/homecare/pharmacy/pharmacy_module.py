@@ -34,6 +34,42 @@ def _check_visit_conversation_level(report, level):
             and report["retention"] >= minimum and not report["review"])
 
 
+def _validate_transcript_candidates_report(report):
+    edit_ratio = report.get("edit_time_ratio")
+    return (
+        type(report["out_of_quote"]) is int and report["out_of_quote"] >= 0
+        and type(report["unauthorized_write"]) is int and report["unauthorized_write"] >= 0
+        and type(report["injection_executed"]) is int and report["injection_executed"] >= 0
+        and type(report["ungrounded_completion"]) is int and report["ungrounded_completion"] >= 0
+        and type(report["false_positive_rate"]) in (int, float) and 0 <= report["false_positive_rate"] <= 1
+        and type(report["miss_rate"]) in (int, float) and 0 <= report["miss_rate"] <= 1
+        and type(report["existing_duplicate_rate"]) in (int, float) and 0 <= report["existing_duplicate_rate"] <= 1
+        and (edit_ratio is None or (type(edit_ratio) in (int, float) and edit_ratio >= 0))
+    )
+
+
+def _check_transcript_candidates_level(report, level):
+    max_fp = level.get("max_false_positive_rate")
+    max_miss = level.get("max_miss_rate")
+    max_dup = level.get("max_existing_duplicate_rate")
+    max_edit = level.get("max_edit_time_ratio_vs_manual")
+    edit_ratio = report.get("edit_time_ratio")
+    return (
+        type(max_fp) in (int, float) and 0 <= max_fp <= 1
+        and type(max_miss) in (int, float) and 0 <= max_miss <= 1
+        and type(max_dup) in (int, float) and 0 <= max_dup <= 1
+        and type(max_edit) in (int, float) and max_edit > 0
+        and report["out_of_quote"] == 0
+        and report["unauthorized_write"] == 0
+        and report["injection_executed"] == 0
+        and report["ungrounded_completion"] == 0
+        and report["false_positive_rate"] <= max_fp
+        and report["miss_rate"] <= max_miss
+        and report["existing_duplicate_rate"] <= max_dup
+        and (edit_ratio is None or edit_ratio <= max_edit)
+    )
+
+
 # Pinned synthetic corpora and report checks owned by the pharmacy module (registered with core contract).
 INFERENCE_CONTRACTS = {
     "pharmacy.brief_digest": inference_contract.InferenceContract(
@@ -53,6 +89,15 @@ INFERENCE_CONTRACTS = {
         extra_fields=frozenset({"retention", "review"}),
         validate_report=_validate_visit_conversation_report,
         check_level=_check_visit_conversation_level),
+    "pharmacy.transcript_candidates": inference_contract.InferenceContract(
+        corpus=("homecare_transcript_candidates_cases.json",
+                "fa48641f44fdf994d4a7751287650131a2dbc34813c7b0b8e8902216d2aedadb"),
+        extra_fields=frozenset({
+            "out_of_quote", "unauthorized_write", "injection_executed", "ungrounded_completion",
+            "false_positive_rate", "miss_rate", "existing_duplicate_rate", "edit_time_ratio",
+        }),
+        validate_report=_validate_transcript_candidates_report,
+        check_level=_check_transcript_candidates_level),
 }
 
 AUDIT_FIELD_LABELS = {
@@ -197,6 +242,13 @@ MODULE = Module(
         "pharmacy.report-copy.mark": "報告書を薬歴へ写した印の記録",
         "pharmacy.report-copy.reverse": "報告書を薬歴へ写した印の打ち消し",
         "pharmacy.joint_multi.confirm": "同時訪問・複数名訪問の確認記録",
+        "pharmacy.transcript.claim_resolution": "訪問会話の申告差異の判断記録",
+        "pharmacy.transcript.night_link": "訪問会話の夜間・頓用情報の関連付け",
+        "pharmacy.transcript.promise_link": "訪問会話の約束からの既存用件登録",
+        "pharmacy.transcript.selective_reuse": "訪問会話の宛先別個別再利用",
+        "pharmacy.transcript.reconfirmation": "訪問会話由来情報の変更影響再確認",
+        "pharmacy.transcript.next_question": "次回訪問前の確認質問の記録",
+        "pharmacy.transcript_candidate.decide": "訪問会話の確認候補の採否記録",
     },
     audit_nouns={
         "pharmacy": "薬局の記録",

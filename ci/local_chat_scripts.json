@@ -329,6 +329,7 @@
     "roomName",
     "sameNameLabels",
     "sameReader",
+    "saveProblemText",
     "scopeAllowsPatient",
     "scopeAllowsProject",
     "scopeChoices",
@@ -1100,6 +1101,78 @@
    }
   },
   {
+   "name": "visit_audio_review.js",
+   "provides": [
+    "AUDIO_REVIEW_CALLER_BLOCKED",
+    "AUDIO_REVIEW_CERTAINTIES",
+    "AUDIO_REVIEW_CONSENT_LABELS",
+    "AUDIO_REVIEW_ENTRY_BLOCKED",
+    "AUDIO_REVIEW_NEGATION_RE",
+    "AUDIO_REVIEW_NUMBER_UNIT_RE",
+    "AUDIO_REVIEW_RATE",
+    "AUDIO_REVIEW_RESUME_LABELS",
+    "AUDIO_REVIEW_ROLES",
+    "AUDIO_REVIEW_SPEAKER_TONES",
+    "AUDIO_REVIEW_SPEEDS",
+    "AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS",
+    "AUDIO_REVIEW_SUBJECT_ROLES",
+    "audioBandMarkControl",
+    "audioReviewAnonName",
+    "audioReviewAnonTone",
+    "audioReviewBuildTriageItems",
+    "audioReviewCallApi",
+    "audioReviewCallPost",
+    "audioReviewCharLen",
+    "audioReviewCharSlice",
+    "audioReviewClock",
+    "audioReviewIsComposing",
+    "audioReviewNodeShown",
+    "audioReviewOpId",
+    "audioReviewOpSeq",
+    "audioReviewParseSpeakerIndex",
+    "audioReviewPatientLabel",
+    "audioReviewPickRepresentatives",
+    "audioReviewPositiveId",
+    "audioReviewRecorderCapable",
+    "audioReviewSampleTime",
+    "audioReviewSpanRangeKey",
+    "audioReviewVisitKind",
+    "audioReviewVisitWhen",
+    "audioSpeakerBadge",
+    "audioStopSummaryView",
+    "fetchPageSpeakers",
+    "guardPlaybackLifecycle",
+    "speakerRoleAssignmentPanel",
+    "transcriptTriageBar",
+    "visitAudioEntryGuard",
+    "visitAudioReviewResumeCard"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDebouncedSearch",
+     "card",
+     "chip",
+     "el",
+     "kv",
+     "panelReads",
+     "readProblem",
+     "reviewField"
+    ],
+    "homecare_registry.js": [
+     "careScopeGuard",
+     "hc",
+     "hcPost",
+     "kindLabel",
+     "longDay",
+     "visitWhen"
+    ],
+    "app_runtime.js": [
+     "api"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "today.js",
    "provides": [
     "BOARD_ROWS",
@@ -1290,6 +1363,9 @@
      "requestOutcomes",
      "requestStatusLabel",
      "runOpsCommand"
+    ],
+    "visit_audio_review.js": [
+     "visitAudioReviewResumeCard"
     ],
     "record_forms.js": [
      "canWriteNonclinical",
@@ -1679,6 +1755,7 @@
     "AUDIO_DELETED",
     "AUDIO_ENDED",
     "AUDIO_HOLD_PIECES",
+    "AUDIO_MEETING_BUSY",
     "AUDIO_PENDING",
     "AUDIO_RATE",
     "AUDIO_STATE",
@@ -1691,6 +1768,9 @@
     "audioClock",
     "audioConsentCard",
     "audioConsentSummary",
+    "audioContextBanner",
+    "audioContextInfo",
+    "audioDiarizationConsent",
     "audioForget",
     "audioLost",
     "audioNow",
@@ -1702,6 +1782,7 @@
     "audioRecheck",
     "audioRecorderSupported",
     "audioRecorders",
+    "audioRecordingState",
     "audioRevokeRequest",
     "audioSavedConsent",
     "audioScreenWatch",
@@ -1712,29 +1793,40 @@
     "audioWatches",
     "audioWithin",
     "closeAudioInput",
+    "createAudioRecorder",
+    "meetingRecorder",
     "startAudioSegment",
     "stopUnusedAudio",
     "transcriptBoxes",
+    "visitAudioGuardedEntry",
     "visitRecorder"
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
+     "chip",
      "el",
      "fail",
      "fmt",
+     "holdReadPlace",
      "kv",
      "panelReads",
      "readProblem",
      "reviewAction",
-     "reviewDate"
+     "reviewDate",
+     "reviewField"
     ],
     "homecare_registry.js": [
+     "HC_ERRORS",
      "hc",
      "hcNav",
      "hcPost",
+     "kindLabel",
+     "ledgerIdentity",
      "longDay",
      "patientRef",
+     "patientWriteGuard",
      "recordActions",
      "showNotice",
      "siteToday",
@@ -1742,6 +1834,11 @@
     ],
     "app_runtime.js": [
      "api"
+    ],
+    "visit_audio_review.js": [
+     "audioBandMarkControl",
+     "audioStopSummaryView",
+     "visitAudioEntryGuard"
     ],
     "record_forms.js": [
      "trackEditor"
@@ -1765,13 +1862,20 @@
     "TRANSCRIPT_GONE",
     "TRANSCRIPT_MARK",
     "TRANSCRIPT_SIGN_IN",
+    "TRANSCRIPT_SOURCE_CHANGED",
+    "TRANSCRIPT_SOURCE_UNREAD",
     "TRANSCRIPT_STATE",
+    "createTranscript",
+    "meetingTranscript",
+    "meetingVoice",
+    "meetingVoiceBorrow",
     "transcriptAway",
     "transcriptPlayer",
     "transcriptSamples",
+    "transcriptShownRange",
     "transcriptText",
     "transcriptTime",
-    "transcriptWait",
+    "transcriptWaitCancelable",
     "visitTranscript",
     "visitTranscriptFor",
     "visitTranscriptMarks",
@@ -1787,19 +1891,29 @@
      "panelReads"
     ],
     "homecare_registry.js": [
+     "HC_ERRORS",
      "hcPost"
     ],
     "app_runtime.js": [
      "api"
     ],
+    "visit_audio_review.js": [
+     "audioSpeakerBadge",
+     "fetchPageSpeakers",
+     "guardPlaybackLifecycle",
+     "speakerRoleAssignmentPanel",
+     "transcriptTriageBar"
+    ],
     "visit_audio.js": [
      "AUDIO_RATE",
      "audioClock",
+     "audioContextBanner",
      "audioForget",
      "audioObserve",
      "audioShown",
      "audioWatch",
      "audioWithin",
+     "meetingRecorder",
      "transcriptBoxes",
      "visitRecorder"
     ]
@@ -2809,7 +2923,8 @@
      "allergyNotice"
     ],
     "visit_audio.js": [
-     "audioRecheck"
+     "audioRecheck",
+     "audioRecordingState"
     ],
     "visit_transcript.js": [
      "visitVoiceBorrow"
@@ -3543,6 +3658,126 @@
    }
   },
   {
+   "name": "audio_ops.js",
+   "provides": [
+    "_audioOpsModule",
+    "audioOpsRunsPanel",
+    "audioOpsStatusPanel",
+    "audioOpsSwitchPanel",
+    "buildAudioOpsPanel"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "actionHelp",
+     "card",
+     "chip",
+     "csrfPost",
+     "el",
+     "holdFocus",
+     "kv",
+     "panelReads",
+     "plainRow",
+     "postTime",
+     "readProblem",
+     "rowTable",
+     "tabbedPanels"
+    ],
+    "app_runtime.js": [
+     "ageText",
+     "api",
+     "combineSignals"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "audio_manager.js",
+   "provides": [
+    "AUDIO_MANAGER_REVIEW_LABELS",
+    "AUDIO_MANAGER_STAGE_LABELS",
+    "AUDIO_MANAGER_STEP_DEFS",
+    "AUDIO_MANAGER_SUMMARY_LABELS",
+    "LOCAL_SUMMARY_GAPS",
+    "LOCAL_SUMMARY_ORDER",
+    "LOCAL_SUMMARY_READ_TRIES",
+    "LOCAL_SUMMARY_REFUSALS",
+    "audioManagerContextOf",
+    "audioManagerDurationSeconds",
+    "audioManagerProgressSteps",
+    "audioManagerSpeakerInput",
+    "audioManagerStageMeta",
+    "audioManagerStageOf",
+    "audioManagerStepStates",
+    "buildAudioManagerPanel",
+    "localSummaryBusy",
+    "localSummaryGroups",
+    "localSummaryNotices",
+    "localSummaryProgress",
+    "localSummaryQuotes",
+    "localSummaryRef",
+    "localSummaryState",
+    "localSummaryView",
+    "showAudioManager"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDebouncedSearch",
+     "card",
+     "chip",
+     "el",
+     "fmt",
+     "kv",
+     "panelReads",
+     "readProblem"
+    ],
+    "homecare_registry.js": [
+     "HC_ERRORS",
+     "careScopeGuard",
+     "hc",
+     "hcMain",
+     "hcPost",
+     "hcScreen",
+     "markPatient",
+     "patientFilter",
+     "setScreen"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
+    "app.js": [
+     "closeDetail",
+     "shell"
+    ],
+    "visit_audio_review.js": [
+     "audioSpeakerBadge"
+    ],
+    "visit_audio.js": [
+     "AUDIO_RATE",
+     "audioClock",
+     "audioContextBanner",
+     "audioContextInfo"
+    ],
+    "visit_transcript.js": [
+     "transcriptPlayer",
+     "transcriptSamples",
+     "transcriptText",
+     "transcriptTime"
+    ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
+    "staff.js": [
+     "localAIAllowed"
+    ]
+   },
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
+  },
+  {
    "name": "office_status.js",
    "provides": [
     "LOCAL_AI_REASONS",
@@ -3622,7 +3857,11 @@
      "showOffice"
     ],
     "staff.js": [
-     "localAIAllowed"
+     "localAIAllowed",
+     "staffCanManage"
+    ],
+    "audio_ops.js": [
+     "buildAudioOpsPanel"
     ],
     "llm_status.js": [
      "buildLlmStatusPanel"
@@ -4014,6 +4253,9 @@
      "localAIAllowed",
      "staffCanManage"
     ],
+    "audio_ops.js": [
+     "buildAudioOpsPanel"
+    ],
     "map_settings.js": [
      "mapDownloadSettings"
     ],
@@ -4349,8 +4591,14 @@
   {
    "name": "meetings.js",
    "provides": [
+    "MEETING_NOTE_LIMIT",
+    "MEETING_PARTICIPANT_ROLES",
+    "MEETING_SUMMARY_NOTES",
+    "MEETING_TEMPLATES",
     "MEETING_TRAVEL",
+    "bindMeetingTemplateAutoFill",
     "firstVisitReview",
+    "formatMeetingParticipants",
     "initMeetingTravel",
     "meetingEntry",
     "meetingFacts",
@@ -4358,18 +4606,26 @@
     "meetingModuleFacts",
     "meetingModuleForms",
     "meetingOrganizations",
+    "meetingParticipantsCard",
+    "meetingParticipantsEditor",
+    "meetingRunButton",
+    "meetingRunSummaryCard",
     "meetingSection",
+    "meetingTemplateFields",
     "meetingTravelText",
     "meetingTravelTotal",
     "meetingTravelValues",
+    "parseMeetingParticipants",
     "scheduleConference",
     "scheduledPatientPicker"
    ],
    "needs": {
     "ui_kit.js": [
      "bindReadButton",
+     "card",
      "chip",
      "el",
+     "fail",
      "holdFocus",
      "kv",
      "readProblem"
@@ -4377,10 +4633,13 @@
     "homecare_registry.js": [
      "VISIT_STATUS",
      "careRangeGuard",
+     "careScopeGuard",
      "closingSession",
      "dayLabel",
      "hc",
+     "hcPost",
      "kindLabel",
+     "ledgerPatient",
      "longDay",
      "patientRef",
      "pickList",
@@ -4402,18 +4661,34 @@
     ],
     "record_forms.js": [
      "adder",
+     "canWriteNonclinical",
      "directoryKey",
      "field",
      "formProblems",
      "formValues",
      "guardForm",
+     "leaveEditors",
      "preserveEditors",
      "recordForm",
      "recordWrite",
-     "staffLabel"
+     "staffLabel",
+     "trackEditor"
+    ],
+    "clinical.js": [
+     "allergyNotice"
+    ],
+    "visit_audio.js": [
+     "audioRecheck"
+    ],
+    "visit_transcript.js": [
+     "meetingVoice",
+     "meetingVoiceBorrow"
     ],
     "coordination.js": [
      "organizationLabel"
+    ],
+    "audio_manager.js": [
+     "localSummaryView"
     ],
     "schedule_slots.js": [
      "slotMinute"
@@ -9422,6 +9697,47 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_transcript_followup.js",
+   "provides": [
+    "TRANSCRIPT_FOLLOWUP_ASSIGNEES",
+    "TRANSCRIPT_FOLLOWUP_BLOCK_REASONS",
+    "TRANSCRIPT_FOLLOWUP_HANDLING_LABELS",
+    "TRANSCRIPT_FOLLOWUP_PROMISE_KINDS",
+    "TRANSCRIPT_FOLLOWUP_PURPOSES",
+    "TRANSCRIPT_FOLLOWUP_QUESTION_METHODS",
+    "TRANSCRIPT_FOLLOWUP_QUESTION_STATES",
+    "TRANSCRIPT_FOLLOWUP_RECONFIRM_TARGETS",
+    "TRANSCRIPT_FOLLOWUP_RISK_LABELS",
+    "followupInput",
+    "followupOpSeq",
+    "followupOperationId",
+    "followupSelect",
+    "followupSummarySeq",
+    "followupTextarea",
+    "pharmacyTranscriptNextQuestionsPanel",
+    "pharmacyTranscriptPromisePanel",
+    "pharmacyTranscriptReconfirmationPanel",
+    "pharmacyTranscriptSelectiveReusePanel"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "actionHelp",
+     "el"
+    ],
+    "homecare_registry.js": [
+     "hcPost",
+     "saveProblemText"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "newRequestKey"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_previsit.js",
    "provides": [
     "PREVISIT_RESIDUALS",
@@ -9544,6 +9860,9 @@
     ],
     "pharmacy_symptoms.js": [
      "pharmacySymptoms"
+    ],
+    "pharmacy_transcript_followup.js": [
+     "pharmacyTranscriptNextQuestionsPanel"
     ],
     "pharmacy_records.js": [
      "pharmacyRecordContents"
@@ -9797,8 +10116,59 @@
     "pharmacy_history.js": [
      "rxChangeImpact"
     ],
+    "pharmacy_transcript_followup.js": [
+     "pharmacyTranscriptPromisePanel",
+     "pharmacyTranscriptReconfirmationPanel",
+     "pharmacyTranscriptSelectiveReusePanel"
+    ],
     "search_all.js": [
      "openRegisterSearchHit"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_transcript_clinical.js",
+   "provides": [
+    "TRANSCRIPT_AMBIGUITY_LABELS",
+    "TRANSCRIPT_CLAIM_DECISIONS",
+    "TRANSCRIPT_NIGHT_CATEGORIES",
+    "TRANSCRIPT_NIGHT_LINK_STATES",
+    "TRANSCRIPT_RESIDUAL_STATE_LABELS",
+    "TRANSCRIPT_TIME_CERTAINTY",
+    "_TC_ANON_SPEAKER_RE",
+    "_TC_CERTAINTY",
+    "_TC_KINDS",
+    "_TC_PEOPLE",
+    "_TC_USES",
+    "_tcInput",
+    "_tcOpCounter",
+    "_tcOperationId",
+    "_tcPost",
+    "_tcSelect",
+    "_tcWhoLabel",
+    "transcriptClaimComparePanel",
+    "transcriptClinicalWorkspace",
+    "transcriptLeftoverLinkCard",
+    "transcriptNightPrnPanel",
+    "transcriptUsageContextPanel"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "actionHelp",
+     "card",
+     "chip",
+     "el",
+     "kv",
+     "plainRow",
+     "rowTable"
+    ],
+    "homecare_registry.js": [
+     "hcPost",
+     "saveProblemText"
+    ],
+    "record_forms.js": [
+     "newRequestKey"
     ]
    },
    "needs_at_load": {}
@@ -9873,6 +10243,9 @@
     "pharmacy_reuse.js": [
      "hearingImpacts",
      "hearingReuse"
+    ],
+    "pharmacy_transcript_clinical.js": [
+     "transcriptClinicalWorkspace"
     ]
    },
    "needs_at_load": {}
@@ -9920,7 +10293,7 @@
      "pharmacyChoiceSignature"
     ],
     "pharmacy_conversation.js": [
-     "visitRecordDraft"
+     "visitRecordDrafts"
     ],
     "pharmacy_records.js": [
      "PHARMACY_RECORD_FIELDS",
@@ -10038,9 +10411,49 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_transcript_candidates.js",
+   "provides": [
+    "TRANSCRIPT_CANDIDATE_HOLD_LABELS",
+    "TRANSCRIPT_CANDIDATE_KINDS",
+    "TRANSCRIPT_CANDIDATE_TARGET_LABELS",
+    "canReviewTranscriptCandidates",
+    "transcriptCandidateOpSeq",
+    "transcriptCandidateOperationId",
+    "transcriptCandidatesPanel"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "actionHelp",
+     "bindDisclosureEscape",
+     "card",
+     "chip",
+     "el",
+     "panelReads",
+     "readProblem"
+    ],
+    "homecare_registry.js": [
+     "careScopeGuard",
+     "hc",
+     "hcPost"
+    ],
+    "app_runtime.js": [
+     "api",
+     "scopeParams"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical"
+    ],
+    "pharmacy_editor.js": [
+     "rxProfession"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_conversation.js",
    "provides": [
-    "visitRecordDraft"
+    "visitRecordDraft",
+    "visitRecordDrafts"
    ],
    "needs": {
     "ui_kit.js": [
@@ -10066,6 +10479,10 @@
      "visitTranscript",
      "visitTranscriptFor",
      "visitTranscriptMarks"
+    ],
+    "pharmacy_transcript_candidates.js": [
+     "canReviewTranscriptCandidates",
+     "transcriptCandidatesPanel"
     ],
     "pharmacy_records.js": [
      "PHARMACY_RECORD_FIELDS"
@@ -10197,7 +10614,7 @@
      "pharmacyChartCopy"
     ],
     "pharmacy_conversation.js": [
-     "visitRecordDraft"
+     "visitRecordDrafts"
     ]
    },
    "needs_at_load": {}

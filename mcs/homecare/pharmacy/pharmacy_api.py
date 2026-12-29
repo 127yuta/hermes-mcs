@@ -9,7 +9,12 @@ import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
 from homecare_store import Conflict, in_values, read_snapshot, transaction
+from mcs_util import positive
 import pharmacy_conversation
+import pharmacy_transcript_candidates
+import pharmacy_transcript_clinical
+import pharmacy_transcript_followup
+import pharmacy_transcript_sources as transcript_sources
 import pharmacy_dispensing_api as dispensing_api
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_adopted as adopted
@@ -103,7 +108,7 @@ import pharmacy_visit_tasks as visit_tasks
 # One mapping for every inference purpose of this module: a second assignment would drop the earlier ones.
 INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft, pharmacy_conversation,
                                                           pharmacy_report_shorten, pharmacy_brief_digest,
-                                                          pharmacy_hearing_organize)}
+                                                          pharmacy_hearing_organize, pharmacy_transcript_candidates)}
 
 
 def brief_supplement(db, ctx, patient, channel, data, *, scope="all", digest=None):
@@ -1030,6 +1035,12 @@ READS = {
     "my-interventions": homecare_registry.read(pharmacy_statistics.interventions, subject="office"),
     "hearings": homecare_registry.read(pharmacy_hearings.read, subject="patient"),
     "hearing-reuse": homecare_registry.read(pharmacy_reuse.read, subject="patient"),
+    "transcript-usage-context": homecare_registry.read(pharmacy_transcript_clinical.read_usage_context, subject="patient"),
+    "transcript-claims": homecare_registry.read(pharmacy_transcript_clinical.read_claim_compare, subject="patient"),
+    "transcript-leftover": homecare_registry.read(pharmacy_transcript_clinical.read_leftover_link, subject="patient"),
+    "transcript-night-prn": homecare_registry.read(pharmacy_transcript_clinical.read_night_timeline, subject="patient"),
+    "transcript-followup": homecare_registry.read(pharmacy_transcript_followup.read, subject="patient"),
+    "transcript-candidates": homecare_registry.read(pharmacy_transcript_candidates.read, subject="patient"),
     "intervention-rounds": homecare_registry.read(pharmacy_rounds.read, subject="patient"),
     "hearing-organization": homecare_registry.read(pharmacy_hearing_organize.read, subject="patient"),
     "home-observations": homecare_registry.read(pharmacy_home_observations.read, subject="patient"),
@@ -1134,13 +1145,13 @@ READS = {
 
 
 
-def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None, care_events=None):
+def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None, actor_context=None, care_events=None):
     """POST api/hc/pharmacy/<op>; one registry entry per op (#933)."""
     spec = WRITES.get(op)
     if spec is None:
         raise ValueError("bad_request")
     ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed,
-                                    care_events=care_events, confirmed_reads=set())
+                                    actor_context=actor_context, care_events=care_events, confirmed_reads=set())
     # A POST preview must resolve scope and every comparison from the same snapshot.
     if op in ("prescription.preview", "prescription.reconcile-preview") and not db.in_transaction:
         boundary = read_snapshot(db)
@@ -1196,6 +1207,21 @@ _WRITE_ROW_REFS = {
     "hearing.withdraw": (("visit", "visits", "visit_id", False), ("id", "pharmacy_hearing_facts", "fact_id", False)),
     "hearing-reuse.save": (("visit", "visits", "visit_id", False),
                            ("id", "pharmacy_hearing_facts", "fact_id", False)),
+    "transcript-facts.batch": (("visit", "visits", "visit_id", False),),
+    "transcript-claim.resolve": (("visit", "visits", "visit_id", False),
+                                 ("supersedes", "pharmacy_transcript_claim_resolutions", "resolution_id", False)),
+    "transcript-night-link.save": (("visit", "visits", "visit_id", False),
+                                   ("fact_id", "pharmacy_hearing_facts", "fact_id", False)),
+    "transcript-followup.promise": (("visit", "visits", "visit_id", False),
+                                    ("fact_id", "pharmacy_hearing_facts", "fact_id", False)),
+    "transcript-followup.reuse": (("visit", "visits", "visit_id", False),
+                                  ("fact_id", "pharmacy_hearing_facts", "fact_id", False)),
+    "transcript-followup.reconfirm": (("visit", "visits", "visit_id", False),),
+    "transcript-followup.question": (("source_visit_id", "visits", "visit_id", False),
+                                     ("target_visit_id", "visits", "visit_id", False),
+                                     ("fact_id", "pharmacy_hearing_facts", "fact_id", False)),
+    "transcript_candidate.decide": (("visit", "visits", "visit_id", False),
+                                    ("visit_id", "visits", "visit_id", False)),
     "home-observation.save": (("visit_id", "visits", "visit_id", True),
                               ("supersedes", "pharmacy_home_observations", "observation_id", False)),
     "matching.link": (_INQUIRY_REF,),
@@ -1424,6 +1450,54 @@ def _write_joint_multi_confirm(db, body, op, ctx):
     return {"record": record}
 
 
+def _clean_transcript_refs(raw):
+    if not isinstance(raw, list) or len(raw) > 100:
+        raise InvalidFields(["transcript_refs"])
+    cleaned = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise InvalidFields(["transcript_refs"])
+        field = entry.get("field")
+        if not isinstance(field, str) or (field not in records_reports.TEXT_LIMITS and field != "record"):
+            raise InvalidFields(["transcript_refs"])
+        origin_kind = entry.get("origin_kind", "transcript_direct")
+        if origin_kind not in transcript_sources.PROVENANCE_ORIGIN_KINDS:
+            raise InvalidFields(["transcript_refs"])
+        audio_id = entry.get("audio_id")
+        if audio_id is not None and not positive(audio_id):
+            raise InvalidFields(["transcript_refs"])
+        transcript_version = entry.get("transcript_version")
+        if transcript_version is not None and not positive(transcript_version):
+            raise InvalidFields(["transcript_refs"])
+        segment_n = entry.get("segment_n")
+        if segment_n is not None and (type(segment_n) is not int or segment_n < 0):
+            raise InvalidFields(["transcript_refs"])
+        correction_version = entry.get("correction_version")
+        if "correction_version" in entry and (type(correction_version) is not int or correction_version < 0):
+            raise InvalidFields(["transcript_refs"])
+        span_start = entry.get("span_start")
+        span_end = entry.get("span_end")
+        if span_start is not None and (type(span_start) is not int or span_start < 0):
+            raise InvalidFields(["transcript_refs"])
+        if span_end is not None and (type(span_end) is not int or span_end < 0):
+            raise InvalidFields(["transcript_refs"])
+        excerpt = entry.get("excerpt")
+        if excerpt is not None and (not isinstance(excerpt, str) or len(excerpt) > 2000):
+            raise InvalidFields(["transcript_refs"])
+        cleaned.append({
+            "field": field,
+            "origin_kind": origin_kind,
+            "audio_id": audio_id,
+            "transcript_version": transcript_version,
+            "segment_n": segment_n,
+            "correction_version": correction_version,
+            "span_start": span_start,
+            "span_end": span_end,
+            "excerpt": excerpt,
+        })
+    return cleaned
+
+
 def _save_visit_record(db, body, actor, write, *args, **kwargs):
     with transaction(db):
         if "removed_hearing_uses" in body:
@@ -1434,6 +1508,8 @@ def _save_visit_record(db, body, actor, write, *args, **kwargs):
             if write is records_reports.correct_tx:
                 raise InvalidFields(["inference_request"])
             kwargs["inference_request"] = body["inference_request"]
+        if "transcript_refs" in body:
+            kwargs["transcript_refs"] = _clean_transcript_refs(body["transcript_refs"])
         record = write(db, *args, body.get("values"), actor=actor,
                        expected_visit_version=body.get("expected_visit_version"), **kwargs)
         if "choices" in body:
@@ -2121,6 +2197,14 @@ WRITES = {
     "hearing.save": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft"),
     "hearing.withdraw": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft"),
     "hearing-reuse.save": homecare_registry.write(pharmacy_reuse.write, level="clinical_draft"),
+    "transcript-facts.batch": homecare_registry.write(pharmacy_transcript_clinical.write_facts_batch, level="clinical_draft"),
+    "transcript-claim.resolve": homecare_registry.write(pharmacy_transcript_clinical.write_claim_resolution, level="clinical_draft"),
+    "transcript-night-link.save": homecare_registry.write(pharmacy_transcript_clinical.write_night_link, level="clinical_draft"),
+    "transcript-followup.promise": homecare_registry.write(pharmacy_transcript_followup.write, level="clinical_draft"),
+    "transcript-followup.reuse": homecare_registry.write(pharmacy_transcript_followup.write, level="clinical_confirm"),
+    "transcript-followup.reconfirm": homecare_registry.write(pharmacy_transcript_followup.write, level="clinical_draft"),
+    "transcript-followup.question": homecare_registry.write(pharmacy_transcript_followup.write, level="clinical_draft"),
+    "transcript_candidate.decide": homecare_registry.write(pharmacy_transcript_candidates.write, level="clinical_confirm"),
     "home-observation.save": homecare_registry.write(pharmacy_home_observations.write, level="nonclinical_write",
                                                       dated_request_key=True),
     **pharmacy_matching.WRITES,

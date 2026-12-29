@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "訪問録音のローカルASR・時刻補正・話者分離・構成固定パイプラインと逐次比較器を追加します",
+  "summary": "停止済み訪問録音をローカルMac内だけで処理する Qwen3-ASR 1.7B（FP16/8bit/0.6B対照）・5分分割の ForcedAligner・pyannote Community-1・FluidAudio Offline のアダプター、単語と話者区間の決定論的統合、構成固定と分離/認識失敗の分離を行うパイプライン、および同一合成PCMの逐次ベンチマーク実行器を追加します。既存v1の文字起こし経路と設定は既定で変更しません。",
+  "upgrade": "新設の音声モデル構成はローカル事前配置と所有者手動承認の後に個別に有効化します。未配置・未承認の導入先では従来のv1構成または手入力のまま動作します。",
+  "details": [
+    "Qwen3-ASR 1.7B（MLX FP16/8bit/0.6B）と 300 秒以下分割の ForcedAligner アダプターを追加し、非ゼロ空応答の拒否・切断境界跨ぎ禁止・未確定語の非均等割付を強制しました（VA07・VA08・VA26）。",
+    "pyannote Community-1（MPS/CPU分離構成）と FluidAudio Offline（標準/短発話の2構成）のアダプターおよび O(W+D) の単語・話者統合規則を追加し、同時発話の非複製と元発言テキストの不変性を守ります（VA09・VA10・VA11）。",
+    "停止済み録音ジョブの構成・同意世代を固定し、資源待ちと処理失敗、および話者分離単独失敗と認識失敗を分離するパイプライン（visit_transcript_jobs）を追加しました（VA15）。",
+    "同一合成PCMを1度だけ生成して段階別・全工程を逐次比較する隔離ベンチマーク実行器（compare_audio_backends.py）を追加しました（VA18）。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_audio_asr.py",
+    "mcs/homecare/core/homecare_audio_diarizer.py",
+    "mcs/homecare/core/homecare_audio_merge.py",
+    "mcs/homecare/core/homecare_audio_pipeline.py",
+    "mcs/homecare/core/migrations/0088_visit_transcript_jobs.sql",
+    "mcs/homecare/eval/homecare_audio_series_bench.py",
+    "scripts/evaluation/compare_audio_backends.py"
+  ]
+}
