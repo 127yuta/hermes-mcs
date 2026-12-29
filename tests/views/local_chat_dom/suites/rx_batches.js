@@ -800,11 +800,46 @@ async function checkPaperSchedules() {
   });
 }
 
-async function checkMovedPaperDrug() {
-  const lines = three().lines;
-  lines.splice(1, 0, rxElectronicLine("", {rp_no: 1, drug_code: "", code_system: ""}));
-  const paper = alternatePaper(lines);
+function addPendingDrug(paper) {
+  paper.record.lines.splice(1, 0, rxElectronicLine("", {rp_no: 1, drug_code: "", code_system: ""}));
   paper.checks.push({kind: "drug", line: 2, read: "合成未確定錠"});
+}
+
+async function choosePendingDrug(h, grid, pending) {
+  h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [{code: "690000009", code_system: "mhlw_medicine",
+    name: "合成未確定錠", form_code: "1", unit: "錠", selection_digest: "e".repeat(64)}]};
+  h.type(grid.table, "合成未確定", pending.inputs.drug_name);
+  await pending.reselectDrug();
+  pending.querySelector(".rx-choices").firstChild.onclick();
+  assert.equal(pending.inputs.drug_name.value, "合成未確定錠");
+}
+
+async function checkHiddenPendingDrug() {
+  const paper = alternatePaper([line(1)]);
+  paper.checks = [];
+  paper.record.instruction_drafts = [];
+  addPendingDrug(paper);
+  const original = JSON.stringify(paper);
+  await withPaperBatch(paper, async (h, form, begin, dialog) => {
+    const grid = form.grid, [first, pending] = grid.rows();
+    form.querySelector(".rx-page-find").click();
+    h.type(dialog(), first.inputs.drug_name.value, dialog().querySelector("input"));
+    assert.match(content(dialog()), /この剤で非表示1薬/);
+    button(dialog(), "該当する剤の日数を変更").click();
+    assert.ok(!grid.bulkDays);
+    assert.match(content(form), /同じ剤に非表示の薬あり/);
+    await choosePendingDrug(h, grid, pending);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7]);
+    assert.equal(JSON.stringify(paper), original);
+    begin();
+    button(form, "日数を反映").click();
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [14, 14]);
+  });
+}
+
+async function checkMovedPaperDrug() {
+  const paper = alternatePaper();
+  addPendingDrug(paper);
   const original = JSON.stringify(paper);
   await withPaperBatch(paper, async (h, form, begin) => {
     const grid = form.grid, pending = grid.rows()[1], [, target, independent] = grid.rps();
@@ -821,12 +856,7 @@ async function checkMovedPaperDrug() {
     assert.ok(plan[1].fix() === target.inputs.usage);
     assert.deepEqual(Array.from(h.run("rxBatchCourseAssessment")(grid, {previousMatch: () => true}).items,
       item => item.continueStart.eligible), [false, false, true]);
-    h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [{code: "690000009", code_system: "mhlw_medicine",
-      name: "合成未確定錠", form_code: "1", unit: "錠", selection_digest: "e".repeat(64)}]};
-    h.type(grid.table, "合成未確定", pending.inputs.drug_name);
-    await pending.reselectDrug();
-    pending.querySelector(".rx-choices").firstChild.onclick();
-    assert.equal(pending.inputs.drug_name.value, "合成未確定錠");
+    await choosePendingDrug(h, grid, pending);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7, 7, 14]);
     assert.equal(grid.collectInstructions().length, 0);
     assert.equal(JSON.stringify(paper), original);
@@ -880,6 +910,12 @@ async function checkSpareRowScopes() {
     assert.ok(grid.displayRx().rows.includes(spare));
     assert.deepEqual([...plan().facts.model.instructions[0].positions], [1]);
     assert.doesNotMatch(content(grid.instructionTarget(1)), /対象を再確認/);
+    const stale = h.run("rxBatchStale")(grid, "days", rows, plan(rows));
+    h.type(form, "1", spare.inputs.amount);
+    assert.deepEqual(Array.from(plan(rows), p => p.reason), ["同じ剤に非表示の薬あり", "", ""]);
+    assert.ok(stale());
+    h.type(form, "", spare.inputs.amount);
+    assert.equal(h.run("rxBatchSummary")(plan(rows)).count, "3剤3薬");
     setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [14, 14, 14]);
     button(form, "日数を戻す").click();
@@ -920,22 +956,26 @@ async function checkCopiedPackingConflict() {
   } finally {h.restore();}
 }
 
-async function checkUntimedPackingConflict() {
+async function checkUntimedPackingConflict(time = null) {
   for (const method of ["separate", "one_pack"]) {
     const h = rxWorkspaceHarness();
     try {
       const old = three();
+      if (time) old.lines[0].timings = [time];
       old.instructions = [pk([{scope: "line", number: 1}], {value: {method}})];
       const form = await copy(h, old), grid = form.grid;
-      addPrepGroup(grid, method === "separate" ? "one_pack" : "separate", [1, 2], null);
+      addPrepGroup(grid, method === "separate" ? "one_pack" : "separate", [1, 2], time);
       const registered = () => JSON.stringify([grid.collectInstructions(), grid.collect().prep_groups]);
       const reasons = () => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
       const before = registered();
       assert.ok(grid.instructions[0]._needsReconfirm);
       assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
+      const course = h.run("rxBatchCourseAssessment")(grid, {previousMatch: () => true});
+      assert.deepEqual(Array.from(course.items, item => item.continueStart.eligible), [false, true, true]);
       setDays(h, form);
       assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
       button(form, "日数を戻す").click();
+      assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7, 7]);
       grid.instructionTarget(1).click();
       const status = grid.instructionPanel.querySelector('[name="ix_status"]');
       status.value = "confirmed";
@@ -944,8 +984,37 @@ async function checkUntimedPackingConflict() {
       assert.equal(grid.instructions[0]._needsReconfirm, false);
       assert.equal(registered(), before);
       assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
+      if (time) {
+        const row = h.run("rxDoseProjection")(grid.displayRx()).rows[0];
+        assert.ok(h.run("rxDoseMarks")(row, time).includes("包装の範囲を確認"));
+      }
     } finally {h.restore();}
   }
+}
+
+async function checkPackingAtDoseTime() {
+  await checkUntimedPackingConflict("morning");
+}
+
+async function checkPackingTimeScopes() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = three();
+    old.direction_masters = {[RX_TEST_AM.code]: {...RX_TEST_AM, timings: ["morning"]}};
+    old.prep_groups = [morningPack(1, 1), {...morningPack(2, 2), timings: ["evening"]}];
+    const form = await copy(h, old), grid = form.grid;
+    const reasons = () => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
+    for (const mode of ["create", "copy"]) {
+      for (const scope of ["line", "rp", "prescription"]) {
+        const targets = scope === "prescription" ? [{scope}] : [1, 2].map(number => ({scope, number}));
+        grid.loadInstructions([pk(targets, {value: {method: "separate"}})], {mode});
+        assert.deepEqual(reasons(), ["範囲衝突", "", ""], mode + " " + scope);
+      }
+    }
+    grid.loadInstructions([pk([{scope: "group", number: 1}, {scope: "group", number: 2}])], {mode: "copy"});
+    addPrepGroup(grid, "separate", [2, 3], "morning");
+    assert.deepEqual(reasons(), ["", "", ""], "the morning group on drug 1 must not extend the instruction on drug 2");
+  } finally {h.restore();}
 }
 
 async function checkCrushGroupConflict() {
@@ -994,5 +1063,6 @@ module.exports = [checkDates, checkStale, checkStructure, checkChosenInstruction
   checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
   checkProcessingConflicts, checkRowUndoAfterDelete, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
   checkProcessingTargets, checkChangedPrepDetails, checkPaperSchedules, checkSpareRowScopes, checkCopiedPackingConflict,
-  checkMovedPaperDrug, checkLostPaperTargetUndo, checkUntimedPackingConflict, checkCrushGroupConflict]
+  checkHiddenPendingDrug, checkMovedPaperDrug, checkLostPaperTargetUndo, checkUntimedPackingConflict,
+  checkPackingAtDoseTime, checkPackingTimeScopes, checkCrushGroupConflict]
   .map(check => whenPharmacy(collected("1654 " + check.name, check)));

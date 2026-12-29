@@ -28,6 +28,21 @@ function rxBatchInstructionFacts(grid) {
   };
   const overlap = (a, b) => rxPeriodsOverlap(a, b) &&
     (!a.timings?.length || !b.timings?.length || a.timings.some(t => b.timings.includes(t)));
+  // Pairs are ordered as line marks, groups, then instructions. Two groups
+  // or two instructions can conflict even when they specify the same method.
+  const packingConflict = (row, a, b) => {
+    if (!overlap(a.rule, b.rule)) return false;
+    if (a.kind === b.kind) return true;
+    if (a.method === b.method) return false;
+    // A group instruction is already represented by its own groups on this
+    // row. It cannot extend their timings to those of a different group.
+    if (b.rule.targets?.[0]?.scope === "group") return false;
+    if (a.kind !== "group" || b.kind !== "instruction" || b.method === "excluded") return true;
+    // An untimed instruction applies at the drug's actual dose slots. The
+    // source of the instruction and its confirmation state do not change them.
+    if (!a.rule.timings?.length || b.rule.timings?.length) return true;
+    return row.slots?.some(t => a.rule.timings.includes(t));
+  };
   const ixFix = n => () => grid.instructionTarget?.(n) || grid.instructionPanel?.querySelector("button") || null;
   const grpFix = group => () => {
     const position = grid.prepPositions?.().get(group.source);
@@ -172,17 +187,8 @@ function rxBatchInstructionFacts(grid) {
     for (let i = 0; i < packs.length; i++) {
       for (let j = i + 1; j < packs.length; j++) {
         const a = packs[i], b = packs[j];
-        const bothIx = a.kind === "instruction" && b.kind === "instruction";
-        const exclConflict = (a.kind === "exclusion" && b.kind === "instruction" && b.method === "one_pack") ||
-          ((a.kind === "standalone" || (a.kind === "group" && a.method === "one_pack")) &&
-            b.kind === "instruction" && b.method === "excluded");
-        // Two untimed rules overlap even before reconfirmation. Do not infer
-        // a specific group's slots for an untimed copy.
-        const inferredTiming = a.rule.timings?.length && b.rule._needsReconfirm && !b.rule.timings?.length;
-        const distinct = a.kind === "group" && b.kind === "group" ||
-          a.method !== b.method && !inferredTiming && b.rule.targets?.[0]?.scope !== "group";
-        if ((bothIx || exclConflict || distinct) && overlap(a.rule, b.rule)) {
-          const target = exclConflict && a.kind === "standalone" ? b : a;
+        if (packingConflict(row, a, b)) {
+          const target = a.kind === "standalone" && b.method === "excluded" ? b : a;
           conflict(target.source, target.fix, target.fixLabel);
         }
       }
@@ -349,8 +355,10 @@ function rxBatchPlan(grid, field, scope = null) {
   const facts = field === "days" ? rxBatchInstructionFacts(grid) : null;
   const plan = grid.rps().map(rp => {
     const all = grid.rowsOf(rp), input = rp.inputs[field];
-    const named = facts?.rpByRowKey && all.filter(row => facts.rpByRowKey.has(row.dataset.key));
-    const rows = named?.length ? named : all;
+    // A pending drug shares the RP's days even before collect() can name it.
+    // Only a spare row may be outside the search without excluding its RP.
+    const members = facts?.rpByRowKey && all.filter(row => facts.rpByRowKey.has(row.dataset.key) || grid.needsName(row));
+    const rows = members?.length ? members : all;
     let reason = "", source = "", fix = null, fixLabel = "";
     if (scope && !rows.some(row => scope.has(row))) reason = "絞り込み外";
     else if (scope && !rows.every(row => scope.has(row))) reason = "同じ剤に非表示の薬あり";
