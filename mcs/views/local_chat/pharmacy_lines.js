@@ -1,5 +1,12 @@
 "use strict";
 
+function rxPrescriptionEditionLabel(rx) {
+  const {prescription_id: id, version} = rx || {};
+  if (!Number.isSafeInteger(id) || id < 1) return "";
+  const edition = Number.isSafeInteger(version) && version > 0 ? `第${version}版` : "版不明";
+  return `処方ID ${id}・${edition}`;
+}
+
 function rxPeriodText(start, end) {
   if (!start && !end) return "";
   return `${start ? dayLabel(start) : ""}〜${end ? dayLabel(end) : ""}`;

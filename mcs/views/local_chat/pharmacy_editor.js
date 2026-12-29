@@ -638,7 +638,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
     const current = ++turn, visible = grid.changeScope();
     rxDrawDoseView(body, grid.displayRx(), key, ref => {
       if (current === turn && visible() && rxCanEnter(hc.patient)) jump(ref);
-    });
+    }, grid.viewContext());
     const matches = [...body.querySelectorAll(".rx-view-drug")].filter(button => row && button.rxSource === row);
     for (const button of matches) {
       button.setAttribute("aria-current", "true");
@@ -770,6 +770,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const edition = {patient_id: patientId, prescription_id: copiedFrom.id, version: copiedFrom.version};
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
+  };
+  grid.viewContext = review => {
+    const stage = review ? (current ? "保存前の確認" : "登録前の確認") : "編集中";
+    const source = rxPrescriptionEditionLabel(grid.viewSource());
+    return rxInstructionLine(stage, source && (current ? "訂正元 " : "写し元 ") + source);
   };
   grid.actorInfo = () => ({actor: hc.actor, isPharmacist: rxProfession()});
   grid.missing = el("div", null, "rx-missing", {"aria-live": "polite"});
@@ -928,7 +933,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let busy = false, blocked = false, pending = null, sending = false, entryPhase = "";
   const showState = () => {
     let statusCode = current ? (form.dataset.unsaved === "true" ? "unsaved" : "saved") : "unsaved";
-    let text = current ? `処方ID ${current.prescription_id}・第${current.version}版` +
+    let text = current ? rxPrescriptionEditionLabel(current) +
       (form.dataset.unsaved === "true" ? "・変更は未保存" : "") : "未登録";
     if (pending) {
       statusCode = "unknown";
@@ -941,7 +946,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       text = "確認中";
     } else if (entryPhase === "saved_history_failed" && current) {
       statusCode = "saved_history_failed";
-      text = `処方ID ${current.prescription_id}・第${current.version}版・登録済み（履歴更新に失敗）`;
+      text = rxPrescriptionEditionLabel(current) + "・登録済み（履歴更新に失敗）";
     } else if (entryPhase === "conflict") {
       statusCode = "conflict";
       text += "・競合あり";
@@ -2024,7 +2029,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         editTarget = target;
         openDetail = open;
         inspection.closest("dialog")?.close();
-      });
+      }, grid.viewContext(true));
       const controls = [rxTable(displayLines, reviewed), inspection, ...comparisonParts(checked, true)];
       if (!link && checked.three_layer) {
         controls.unshift(rxThreeLayerView(checked.three_layer, true, checked));

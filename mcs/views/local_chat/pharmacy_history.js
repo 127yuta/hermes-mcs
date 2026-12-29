@@ -495,8 +495,9 @@ function rxHistoryDetails(rx, current = null, entry = null) {
 function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
-  const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
-    el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
+  const edition = rxPrescriptionEditionLabel(rx);
+  const heading = [edition ? el("strong", edition) : null, info];
+  const header = dispense ? el("div", null, "rx-dispense", el("div", null, "", heading), dispense) : heading;
   const table = rxTable(rx.lines, rx), doses = rxDoseTable(() => rx);
   const view = el("div", null, "rx-read", header, table, doses);
   if (!targetWarningShown) rxAppendInstructions(view, rx);

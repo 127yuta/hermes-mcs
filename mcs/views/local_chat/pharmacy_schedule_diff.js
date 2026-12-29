@@ -44,7 +44,7 @@ function rxChangeSameDose(a, b) {
 
 // A day outside the course is not a discontinuation. A missing stage or an
 // overlap is not evidence of either a dose or a rest.
-function rxChangeDose(row, timing, date, periods, checks, plan) {
+function rxChangeDose(row, timing, date, periods, plan) {
   const state = {date, kind: "unknown", warnings: [], sources: new Set(), fields: {}};
   const warn = text => {state.warnings.push(text); return state;};
   if (!timing) return warn("服用時点不明");
@@ -73,11 +73,10 @@ function rxChangeDose(row, timing, date, periods, checks, plan) {
   const course = plan?.courses.find(c => c.entry === entry);
   if (course?.reasons.length) return warn(course.reasons.join("、"));
   let dose, start = starts_on, end = ends_on;
-  if (pattern === "daily") {
-    if (!entry && plan?.notes.length && !plan.courses.some(c => !c.entry)) {
-      return warn("用法補足の日程を確認");
-    }
-    dose = rxDoseAllocation(entry, value || {}, timings, checks);
+  // Only ordinary daily rows bypass the calendar. A plan without a matching
+  // course has already explained why this timing could not be resolved.
+  if (!plan && pattern === "daily") {
+    dose = rxDoseAllocation(entry, value || {}, timings);
     state.kind = "dose";
   } else {
     if (!course?.days.length) return warn(plan?.reasons.join("、") || "日程を確認");
@@ -103,8 +102,13 @@ function rxChangeDose(row, timing, date, periods, checks, plan) {
   }
   state.fields["適用期間"] = ["服用 " + rxScopeText({starts_on: start, ends_on: end})];
   if (state.kind !== "dose") return state;
-  if (dose.doseNote) return warn(dose.doseNote);
   const q = dose.quantity;
+  if (dose.doseNote) {
+    warn(dose.doseNote);
+    // A withheld amount must not fall back to the line. A single dose
+    // returned alongside a warning about the daily count is still valid.
+    if (!q) return state;
+  }
   const line = row.line.dosage;
   const single = line?.single && !line.portions?.length && {amount: line.single, unit: line.unit,
     meaning: "single", basis: line.potency === "2" ? "potency" : "product"};
@@ -121,51 +125,9 @@ function rxChangePreparation(model, row, timing, state, byRow) {
   if (["outside", "unknown"].includes(state.kind)) return;
   const {fields, warnings, sources, date} = state;
   const add = (axis, text) => {if (text) (fields[axis] ??= []).push(text);};
-  const seen = new Set();
+  const seen = new Set(), groups = new Set();
   const reasons = {...RX_PACK_EXCLUSIONS, crushed_separate: "粉砕後に別包", powder: "散剤", timing: "服用時点", dosage_form: "剤形"};
-  for (const {kind, group, entry, text, note} of rxDoseEntries(row, timing, date)) {
-    if (!kind) {
-      if (text === "包装の範囲を確認") warnings.push(text);
-      continue;
-    }
-    const axis = kind === "packing" ? "包装" : "加工";
-    const item = entry?.item, v = item?.value || {};
-    if (entry) {
-      sources.add(entry);
-      if (seen.has(kind)) warnings.push(axis + "指示が重複");
-      seen.add(kind);
-      if (item.starts_on || item.ends_on) {
-        add("適用期間", axis + " " + rxScopeText({...item, timings: []}));
-      }
-      if (item._needsReconfirm || !["confirmed", "none", "not_applicable"].includes(item.status)) {
-        warnings.push(axis + "の範囲未確定");
-        continue;
-      }
-      if (item.status !== "confirmed") {
-        add(axis, RX_IX_STATES[item.status]);
-        continue;
-      }
-    }
-    if (!group && !entry) {
-      add(axis, text);
-      add("理由", reasons[row.line.pack_exclusion]);
-      add("補足", note);
-      if (row.standalonePack) warnings.push("一包化の範囲未確定");
-      continue;
-    }
-    const method = group && (!entry || v.method === group.kind) ? rxGroupName(group) :
-      RX_IX_PROC_METHODS[v.method] || RX_PREP_KINDS[v.method] ||
-      (v.method === "excluded" && "包外");
-    if (!method) warnings.push(axis + "の方法を確認");
-    add(axis, rxInstructionLine(method, RX_IX_PROC_ROUTES[v.route],
-      item?.kind === "processing" && rxProcessingCheckLabel(item)));
-    if (v.quantity) add("加工量", rxInstructionDose(v.quantity));
-    add("理由", reasons[v.reason || v.exclusion_reason]);
-    if (v.group_label && v.group_label !== group?.label) add("補足", "組名 " + v.group_label);
-    for (const detail of [v.note, v.exclusion_note, group?.note]) add("補足", detail);
-    if (item?.kind === "processing" && rxInstructionConfirmation(item).status !== "confirmed") warnings.push(rxProcessingCheckLabel(item));
-    if (!group && entry.keys.size === 1) continue;
-    const targets = group ? model.index.byGroup.get(group).rows : model.rows.filter(r => entry.keys.has(r.key));
+  function members(label, targets) {
     const names = [];
     for (const target of targets) {
       if (target.recordedSlots && !target.recordedSlots.includes(timing)) continue;
@@ -177,7 +139,57 @@ function rxChangePreparation(model, row, timing, state, byRow) {
       }
       names.push(target.position + "行目 " + target.line.drug_name);
     }
-    add("対象の薬", (group ? rxGroupName(group) : "共通指示") + "（期間内） " + names.join("・"));
+    add("対象の薬", label + "（期間内） " + names.join("・"));
+  }
+  for (const {kind, group, entry, text, note} of rxDoseEntries(row, timing, date)) {
+    if (!kind) {
+      if (text === "包装の範囲を確認") warnings.push(text);
+      continue;
+    }
+    const axis = kind === "packing" ? "包装" : "加工";
+    // A combined table mark describes two facts. A missing or uncertain
+    // extra instruction never removes the underlying group or its members.
+    if (group && !groups.has(group)) {
+      groups.add(group);
+      const name = rxGroupName(group);
+      add(group.kind === "crush" ? "加工" : "包装", name);
+      add("補足", group.note);
+      members(name, model.index.byGroup.get(group).rows);
+    }
+    if (!entry) {
+      if (group) continue;
+      add(axis, text);
+      add("理由", reasons[row.line.pack_exclusion]);
+      add("補足", note);
+      if (row.standalonePack) warnings.push("一包化の範囲未確定");
+      continue;
+    }
+    if (sources.has(entry)) continue;
+    sources.add(entry);
+    const {item} = entry, v = item.value || {};
+    if (item.starts_on || item.ends_on) add("適用期間", axis + " " + rxScopeText({...item, timings: []}));
+    if (item._needsReconfirm || item.status !== "confirmed") {
+      const known = !item._needsReconfirm && ["none", "not_applicable"].includes(item.status);
+      if (!known) warnings.push(axis + "の範囲未確定");
+      if (group || known) add(group ? axis + "の追加指示" : axis, item._needsReconfirm ? "再確認" : RX_IX_STATES[item.status]);
+      continue;
+    }
+    // As in the prescription conflict check, different processing methods
+    // may coexist. Two confirmed packing instructions still overlap.
+    const key = kind === "processing" ? v.method : kind;
+    if (seen.has(key)) warnings.push(axis + "指示が重複");
+    seen.add(key);
+    const method = RX_IX_PROC_METHODS[v.method] || RX_PREP_KINDS[v.method] || (v.method === "excluded" && "包外");
+    if (!method) warnings.push(axis + "の方法を確認");
+    const field = group && v.method === group.kind ? axis + "の追加指示" : axis;
+    add(field, rxInstructionLine(method, RX_IX_PROC_ROUTES[v.route],
+      kind === "processing" && rxProcessingCheckLabel(item)));
+    if (v.quantity) add("加工量", rxInstructionDose(v.quantity));
+    add("理由", reasons[v.reason || v.exclusion_reason]);
+    if (v.group_label && v.group_label !== group?.label) add("補足", "組名 " + v.group_label);
+    for (const detail of [v.note, v.exclusion_note]) add("補足", detail);
+    if (kind === "processing" && rxInstructionConfirmation(item).status !== "confirmed") warnings.push(rxProcessingCheckLabel(item));
+    if (!group && entry.keys.size > 1) members("共通指示", model.rows.filter(r => entry.keys.has(r.key)));
   }
   let marks;
   for (const [axis, kind, code] of [["包装", "packing", "2"], ["加工", "processing", "4"]]) {
@@ -199,7 +211,8 @@ function rxChangedAxes(before, after) {
   const axes = [];
   if (before.kind !== after.kind) axes.push("服用日の違い");
   if (before.step !== after.step) axes.push("段階");
-  for (const axis of ["用量", "回数", "包装", "対象の薬", "加工", "加工量", "理由", "補足", "適用期間"]) {
+  for (const axis of ["用量", "回数", "包装", "包装の追加指示", "対象の薬", "加工", "加工の追加指示",
+    "加工量", "理由", "補足", "適用期間"]) {
     if (["用量", "回数"].includes(axis) && (before.kind !== "dose" || after.kind !== "dose")) continue;
     if (axis === "用量" && rxChangeSameDose(before.quantity, after.quantity)) continue;
     if (!rxEqual(before.fields[axis], after.fields[axis])) axes.push(axis === "補足" ? "補足を確認" : axis);
@@ -219,13 +232,12 @@ function rxScheduleDiff(model, schedules) {
     const byRow = new Map();
     for (const row of rows) {
       if (!plans.has(row)) plans.set(row, rxScheduleForRow(model, row, schedules.get(row)));
-      const checks = schedules.get(row).filter(p => p.check && rxDoseOnDay(p, date));
       const slots = new Map();
       const times = row.recordedSlots && ["waking", "morning", "noon", "evening", "bedtime"].filter(t => row.recordedSlots.includes(t));
       for (const timing of times || [null]) {
         // A line's dispensed days are not evidence for a change date.
         const periods = rxDosePeriods(schedules, row, timing).map(p => p.fromLineDays ? {...p, ends_on: null} : p);
-        const state = rxChangeDose(row, timing, date, periods, checks, plans.get(row));
+        const state = rxChangeDose(row, timing, date, periods, plans.get(row));
         if (unknown) state.warnings.push("指示の対象を確認");
         slots.set(timing, state);
       }
@@ -275,11 +287,14 @@ function rxChangeSide(label, state, change, jump) {
 
 // A local disclosure, independent of the table's filters and the form's values.
 // Keep the controls mounted while moving so keyboard focus stays on the control.
-function rxViewScheduleDiff(body, model, jump, schedules) {
+function rxViewScheduleDiff(body, model, jump, schedules, context) {
   const diff = rxScheduleDiff(model, schedules);
   if (!diff) return;
   const {dates} = diff;
-  const panel = el("details", null, "rx-source-tasks rx-change", el("summary", "変更日へ　今回の予定を前日と比較"));
+  const source = context || (model.rx.rows ? "編集中" : rxPrescriptionEditionLabel(model.rx));
+  const panel = el("details", null, "rx-source-tasks rx-change",
+    el("summary", null, "", el("span", null, "rx-read-meta",
+      el("span", "変更日へ　今回の予定を前日と比較"), source ? el("span", source) : null)));
   bindDisclosureEscape(panel);
   body.append(panel);
   const current = () => panel.open && body.contains(panel) && model.index.current();

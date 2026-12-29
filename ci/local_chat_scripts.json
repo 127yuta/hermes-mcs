@@ -7052,6 +7052,7 @@
     "rxPortionText",
     "rxPortions",
     "rxPrescriptionChoice",
+    "rxPrescriptionEditionLabel",
     "rxPriorInstructionLabel",
     "rxPublicDrugCode",
     "rxQuantity",
@@ -7609,6 +7610,7 @@
      "rxInstructionConfirmation",
      "rxInstructionDose",
      "rxInstructionLine",
+     "rxPrescriptionEditionLabel",
      "rxTimings"
     ],
     "pharmacy_dose_view.js": [
@@ -8206,7 +8208,9 @@
      "rxEnter",
      "rxEqual",
      "rxInput",
+     "rxInstructionLine",
      "rxNotify",
+     "rxPrescriptionEditionLabel",
      "rxPriorInstructionLabel",
      "rxPublicDrugCode",
      "rxReviewedAmount",
@@ -8917,6 +8921,7 @@
      "rxEqual",
      "rxInstructionSummary",
      "rxPeriodText",
+     "rxPrescriptionEditionLabel",
      "rxPublicDrugCode",
      "rxRpNumbers",
      "rxTimings"

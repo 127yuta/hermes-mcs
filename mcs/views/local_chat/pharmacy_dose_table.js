@@ -1,7 +1,7 @@
 "use strict";
 
 // Editor, review and history share the same projection and navigation checks.
-function rxDrawDoseView(body, rx, view, jump) {
+function rxDrawDoseView(body, rx, view, jump, context) {
   body.replaceChildren();
   const model = rxDoseProjection(rx);
   const activate = jump && (ref => {
@@ -17,7 +17,7 @@ function rxDrawDoseView(body, rx, view, jump) {
   if (view === "prep") rxViewGroups(body, model, activate);
   else {
     const schedules = new Map(model.rows.map(row => [row, rxSchedulePeriods(row)]));
-    rxViewScheduleDiff(body, model, activate, schedules);
+    rxViewScheduleDiff(body, model, activate, schedules, context);
     rxViewTiming(body, model, activate, schedules);
     rxViewSchedule(body, model, activate, schedules);
   }
@@ -34,13 +34,13 @@ function rxViewButtons(choices, select) {
 }
 
 // A saved revision and the final check share one lazy read-only view.
-function rxDoseTable(read, jump) {
+function rxDoseTable(read, jump, context) {
   const body = el("div", null, "rx-dose-body");
   let view = "dose";
   function select(key) {
     view = key;
     bar.show(key);
-    rxDrawDoseView(body, read(), key, jump);
+    rxDrawDoseView(body, read(), key, jump, context);
   }
   let bar;
   const panel = el("details", null, "rx-dose-table", el("summary", "調剤別・服用時点の表"), body);
