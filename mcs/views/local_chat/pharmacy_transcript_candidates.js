@@ -39,6 +39,10 @@ function transcriptCandidateOperationId(audioId, digest, decision) {
   return `tc-${audioId}-${String(decision || "op").slice(0, 8)}-${transcriptCandidateOpSeq}-${rand}-${tail}`.slice(0, 80);
 }
 
+function canReviewTranscriptCandidates() {
+  return Boolean(hc.actor) && rxProfession() && canConfirmClinical();
+}
+
 function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
   const {
     current = options.guard || (() => true),
@@ -85,10 +89,7 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
   let lastData = null;
   const decidedDigests = new Map();
 
-  const isAuthorized = () =>
-    Boolean(hc.actor) && hc.actor === initialActor &&
-    (typeof rxProfession !== "function" || rxProfession()) &&
-    (typeof canConfirmClinical !== "function" || canConfirmClinical());
+  const isAuthorized = () => hc.actor === initialActor && canReviewTranscriptCandidates();
 
   const isActive = (gen = generation) =>
     !invalid &&
@@ -158,13 +159,14 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
     const quoteEl = el("p", item.quote || "", "hc-memo-old");
     const baseQuote = item.original_quote ?? item.quote ?? "";
     item.original_quote = baseQuote;
+    // The server counts Unicode code points. The visit editor has the original quote and
+    // the confirmed statement's length, even when the entire statement is not on this page.
+    const full = segmentTextFor(item.segment_n);
+    const chars = full == null ? null : Array.from(full);
+    const segmentLength = chars?.length ?? item.segment_length;
+    const baseChars = Array.from(baseQuote);
     const sliceQuoteForRange = (s, e) => {
-      const full = segmentTextFor(item.segment_n);
-      if (full) {
-        const chars = Array.from(full);
-        if (s >= 0 && e > s && e <= chars.length) return chars.slice(s, e).join("");
-      }
-      const baseChars = Array.from(baseQuote);
+      if (chars && s >= 0 && e > s && e <= chars.length) return chars.slice(s, e).join("");
       const relStart = s - item.char_start;
       const relEnd = e - item.char_start;
       if (relStart >= 0 && relEnd > relStart && relEnd <= baseChars.length) {
@@ -212,7 +214,11 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
       value: String(shownEnd),
       "aria-label": "終了文字位置",
     });
-    const previewEl = el("p", "", "hc-quiet");
+    if (segmentLength != null) {
+      startInput.max = String(segmentLength - 1);
+      endInput.max = String(segmentLength);
+    }
+    const previewEl = el("p", "", "hc-quiet", {role: "status"});
     const saveRangeBtn = el("button", "修正範囲を保存", "button button-primary", {type: "button"});
     const cancelRangeBtn = el("button", "閉じる", "text-button", {type: "button"});
     rangeBox.append(
@@ -223,14 +229,18 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
     );
 
     const updatePreview = () => {
-      const s = Number.parseInt(startInput.value, 10);
-      const e = Number.parseInt(endInput.value, 10);
-      const full = segmentTextFor(item.segment_n);
-      if (Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > s) {
-        previewEl.textContent = full && e <= full.length ? `修正後の引用: ${full.slice(s, e)}` : `指定範囲: ${s}〜${e}文字`;
-      } else {
-        previewEl.textContent = "開始位置は 0 以上、終了位置は開始位置より大きくしてください。";
+      const s = Number(startInput.value), e = Number(endInput.value);
+      if (!startInput.value || !Number.isSafeInteger(s) || !Number.isSafeInteger(e) || s < 0 || e <= s) {
+        previewEl.textContent = "開始位置は0以上、終了位置は開始位置より大きい整数で入力してください。";
+        return null;
       }
+      if (segmentLength != null && e > segmentLength) {
+        previewEl.textContent = `発言は${segmentLength}文字です。終了位置は${segmentLength}以下にしてください。`;
+        return null;
+      }
+      const quote = sliceQuoteForRange(s, e);
+      previewEl.textContent = quote == null ? `指定範囲: ${s}〜${e}文字` : `修正後の引用: ${quote}`;
+      return {adjusted_start: s, adjusted_end: e};
     };
     startInput.addEventListener("input", updatePreview);
     endInput.addEventListener("input", updatePreview);
@@ -277,6 +287,7 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
         candidate_digest: digest,
         candidate_kind: item.candidate_kind,
         segment_n: item.segment_n,
+        correction_version: item.correction_version ?? 0,
         char_start: item.char_start,
         char_end: item.char_end,
         decision,
@@ -370,14 +381,8 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
     deferBtn.onclick = () => submitDecision("defer");
     rejectBtn.onclick = () => submitDecision("reject");
     saveRangeBtn.onclick = () => {
-      const s = Number.parseInt(startInput.value, 10);
-      const e = Number.parseInt(endInput.value, 10);
-      const full = segmentTextFor(item.segment_n);
-      if (!Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e <= s || (full && e > full.length)) {
-        itemStatus.textContent = "有効な開始・終了位置を入力してください。";
-        return;
-      }
-      submitDecision("adjust_range", {adjusted_start: s, adjusted_end: e});
+      const range = updatePreview();
+      if (range) return submitDecision("adjust_range", range);
     };
 
     const actionRow = el("div", null, "card-actions", adoptBtn, adjustBtn, deferBtn, rejectBtn, openOriginalBtn);

@@ -63,11 +63,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   const fields = new Map(), choices = {}, sets = [];
   const specs = new Map(PHARMACY_RECORD_FIELDS.map(([key, label, options]) => [key, {label, options}]));
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
-  const ready = purpose => (visit.visit_status || visit.status) !== "cancelled" &&
-    hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
-  const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"));
-  const conversationReady = ready("visit_conversation");
-  const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady, null, extras.voice);
+  const {memoDraft, conversationReady, conversation} = visitRecordDrafts(visit, record, patientId, fields, none, limits, {voice: extras.voice});
   const visitVersion = record ? record.visit_version : visit.version;
 
   const rows = RECORD_CHECK_ROWS.map(([id, heading, keys]) => {

@@ -10201,7 +10201,7 @@
      "pharmacyChoiceSignature"
     ],
     "pharmacy_conversation.js": [
-     "visitRecordDraft"
+     "visitRecordDrafts"
     ],
     "pharmacy_records.js": [
      "PHARMACY_RECORD_FIELDS",
@@ -10324,6 +10324,7 @@
     "TRANSCRIPT_CANDIDATE_HOLD_LABELS",
     "TRANSCRIPT_CANDIDATE_KINDS",
     "TRANSCRIPT_CANDIDATE_TARGET_LABELS",
+    "canReviewTranscriptCandidates",
     "transcriptCandidateOpSeq",
     "transcriptCandidateOperationId",
     "transcriptCandidatesPanel"
@@ -10359,7 +10360,8 @@
   {
    "name": "pharmacy_conversation.js",
    "provides": [
-    "visitRecordDraft"
+    "visitRecordDraft",
+    "visitRecordDrafts"
    ],
    "needs": {
     "ui_kit.js": [
@@ -10387,6 +10389,7 @@
      "visitTranscriptMarks"
     ],
     "pharmacy_transcript_candidates.js": [
+     "canReviewTranscriptCandidates",
      "transcriptCandidatesPanel"
     ],
     "pharmacy_records.js": [
@@ -10519,7 +10522,7 @@
      "pharmacyChartCopy"
     ],
     "pharmacy_conversation.js": [
-     "visitRecordDraft"
+     "visitRecordDrafts"
     ]
    },
    "needs_at_load": {}

@@ -5,7 +5,19 @@ if (typeof visitTranscriptMarks !== "undefined") {
   visitTranscriptMarks = async params => (await api("hc/pharmacy/conversation-marks", params)).marks;
 }
 
-function visitRecordDraft(visit, patient, fields, none, limits, conversation, ready, initialVisit = null, voice = null) {
+// The visit checklist and the register use the same draft eligibility. Inference readiness
+// controls generation only. A pharmacist can still choose individual rule-based candidates.
+function visitRecordDrafts(visit, record, patient, fields, none, limits, {initialVisit = null, voice = null} = {}) {
+  const canDraft = record?.status !== "confirmed" && (visit.visit_status || visit.status) !== "cancelled";
+  const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
+  const memoDraft = visitRecordDraft(visit, patient, fields, none, limits, false, ready("visit_memo"), {initialVisit});
+  const conversationReady = ready("visit_conversation");
+  const conversation = visitRecordDraft(visit, patient, fields, none, limits, true, conversationReady, {voice, canDraft});
+  return {memoDraft, conversationReady, conversation};
+}
+
+function visitRecordDraft(visit, patient, fields, none, limits, conversation, ready,
+  {initialVisit = null, voice = null, canDraft = false} = {}) {
   const visitId = visit.visit_id;
   const actor = hc.actor, purpose = conversation ? "pharmacy.visit_conversation" : "pharmacy.visit_memo";
   const title = conversation ? "会話から下書きを作る" : "メモを項目に分ける";
@@ -308,19 +320,22 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   else if (!conversation) status.textContent = visit.status === "confirmed" || visit.visit_status === "cancelled" || visit.status === "cancelled"
     ? "確定後や中止した訪問ではメモを振り分けられません。"
     : "振り分けの設定か準備が整っていません。メモを見ながら入力できます。";
-  if (!conversation || ready) box.append(status, list);
-  if (conversation && typeof transcriptCandidatesPanel === "function") {
+  const candidates = conversation && canDraft && typeof transcriptCandidatesPanel === "function" && canReviewTranscriptCandidates();
+  if (!conversation || ready || candidates) box.append(status);
+  if (!conversation || ready) box.append(list);
+  if (candidates) {
     const candWrap = el("details", null, "hc-details", el("summary", "会話から確認候補を見る"));
     const candBody = el("div");
     candWrap.append(candBody);
+    const canRead = () => current() && candWrap.isConnected && canReviewTranscriptCandidates();
     let mounted = false;
     candWrap.ontoggle = async () => {
-      if (!candWrap.open || mounted) return;
+      if (!candWrap.open || mounted || !canRead()) return;
       mounted = true;
       candBody.replaceChildren(el("p", "録音を確認しています…", "hc-quiet", {role: "status"}));
       try {
         const data = await api("hc/transcript", {patient, visit: visitId});
-        if (!current() || !candWrap.isConnected) return;
+        if (!canRead()) return;
         const readyRecs = (data?.recordings || []).filter(r => r.state === "ready" && Number.isSafeInteger(r.audio_id));
         if (!readyRecs.length) {
           candBody.replaceChildren(el("p", "文字化済みの録音はまだありません。", "hc-quiet"));
@@ -348,15 +363,16 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
           const limit = limits?.[targetKey] || 0;
           if (quote && !(targetKey === "leftover" && none?.checked)) {
             const next = input.value ? `${input.value}\n${quote}` : quote;
-            if (!limit || next.length <= limit) {
-              // The span is the place in this field, counted in characters as the board counts them.
-              const spanEnd = Array.from(next).length;
+            // Field limits and saved offsets use the same code points as the board.
+            const spanEnd = Array.from(next).length;
+            if (!limit || spanEnd <= limit) {
               candidateRefs.push({
                 field: targetKey,
                 origin_kind: "transcript_direct",
                 audio_id: rec.audio_id,
                 transcript_version: item?.transcript_version ?? rec.version ?? 1,
                 segment_n: item?.segment_n ?? item?.segment ?? 0,
+                correction_version: item?.correction_version ?? 0,
                 span_start: spanEnd - Array.from(quote).length,
                 span_end: spanEnd,
                 excerpt: quote,
@@ -378,7 +394,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
           {...visit, patient_id: visit.patient_id ?? patient},
           {audio_id: rec.audio_id, transcript_version: rec.version ?? 1},
           {
-            current: () => current(),
+            current: canRead,
             onOpenOriginal: ref => transcript?.open?.({
               audio_id: rec.audio_id,
               version: ref?.transcript_version ?? rec.version ?? 1,
@@ -386,12 +402,12 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
               start: ref?.char_start ?? ref?.start,
               end: ref?.char_end ?? ref?.end,
               confirmed: true, // candidates are found in the confirmed text
-            }, () => current()),
+            }, canRead),
             onNavigate: item => navigateCandidate(item, rec),
           },
         )));
       } catch {
-        if (current() && candWrap.isConnected) {
+        if (canRead()) {
           mounted = false;
           candBody.replaceChildren(el("p", "確認候補の録音一覧を読み込めませんでした。", "hc-quiet"));
         }
@@ -400,6 +416,6 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     box.append(candWrap);
   }
   if (transcript && !existing) box.append(transcript.box);
-  if (conversation && !ready && existing) box.hidden = true;
+  if (conversation && !ready && !candidates && existing) box.hidden = true;
   return {box, related, decision, recoverMemo, transcriptRefs: () => candidateRefs.slice()};
 }

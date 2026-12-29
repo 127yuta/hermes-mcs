@@ -219,12 +219,8 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack, initialVisit);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
-  const canDraft = !correction && (visit.visit_status || visit.status) !== "cancelled";
-  const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
-  const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"), initialVisit);
+  const {memoDraft, conversationReady, conversation} = visitRecordDrafts(visit, record, patientId, fields, none, limits, {initialVisit, voice});
   if (initialVisit) times.onReload = memoDraft.recoverMemo;
-  const conversationReady = ready("visit_conversation");
-  const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady, null, voice);
   actions.controls.append(memoDraft.box, conversation.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,

@@ -168,6 +168,7 @@ async function individualDecisionsAndAdoptNavigation() {
     await settle();
     assert.equal(h.posts[0][0], "api/hc/" + WRITE_OP);
     assert.equal(h.posts[0][1].decision, "defer");
+    assert.equal(h.posts[0][1].correction_version, 0, "a legacy uncorrected candidate starts at zero");
     assert.match(content(cards[0]), /保留中/);
     assert.equal(findButton(cards[0], "保留にする").disabled, true);
     assert.equal(navigated.length, 0);
@@ -202,6 +203,49 @@ async function individualDecisionsAndAdoptNavigation() {
   } finally {
     panel.remove();
     h.restore();
+  }
+}
+
+async function unicodeRangeAndCorrectionVersion() {
+  for (const full of [true, false]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const text = "𠮷田さんは朝1錠です。";
+    const candidate = {...samplePayload().candidates[0], quote: text, char_end: 11, correction_version: 3};
+    if (!full) candidate.segment_length = 11;
+    h.answers[READ_ROUTE] = samplePayload({correction_version: 8, candidates: [candidate]});
+    h.writes[WRITE_OP] = body => ({ok: true, data: {record: {...body, decision_id: 1}}});
+    const selected = [];
+    const panel = sandbox.transcriptCandidatesPanel(1, {patient_id: 1, visit_id: 21}, {audio_id: 7, version: 1},
+      {segments: full ? [{n: 0, text}] : null, onNavigate: item => selected.push(item)});
+    document.body.append(panel);
+    try {
+      panel.open = true;
+      panel.ontoggle();
+      await settle();
+      const card = panel.querySelector(".card");
+      findButton(card, "範囲を修正").click();
+      const [start, end] = card.querySelectorAll("input");
+      const save = findButton(card, "修正範囲を保存");
+      assert.deepEqual([start.max, end.max], ["10", "11"]);
+      for (const [s, e] of [["5", "12"], ["5.5", "8"], ["", "8"]]) {
+        start.value = s;
+        end.value = e;
+        await save.onclick();
+        assert.deepEqual(h.posts, [], "do not submit a truncated or out-of-bounds range");
+      }
+      start.value = "5";
+      end.value = "8";
+      end.dispatchEvent(new sandbox.Event("input"));
+      assert.match(content(card), /修正後の引用: 朝1錠/);
+      await save.onclick();
+      assert.equal(card.querySelector(".hc-memo-old").textContent, "朝1錠");
+      await findButton(card, "採用して対応へ進む").onclick();
+      assert.deepEqual(h.posts.map(([, body]) => [body.decision, body.correction_version]), [["adjust_range", 3], ["adopt", 3]]);
+      assert.deepEqual(selected.map(item => [item.char_start, item.char_end, item.quote, item.correction_version]), [[5, 8, "朝1錠", 3]]);
+    } finally {
+      panel.remove();
+      h.restore();
+    }
   }
 }
 
@@ -243,6 +287,65 @@ async function widenedRangeUsesTheServersQuote() {
   }
 }
 
+async function rulesInDraftWithSharedTranscript() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const host = document.createElement("div"), voice = document.createElement("div");
+  const shared = document.createElement("div");
+  shared.className = "visit-transcript";
+  shared.visitTranscript = {forDraft: (patient, visit) => patient === 1 && visit === 21 ? {box: shared} : null};
+  voice.append(shared);
+  document.body.append(host);
+  const row = {patient_id: 1, visit_id: 21, version: 1, status: "planned",
+    visit_date: "2026-12-24", actual_start_time: null, kind: "pharmacy.home_visit"};
+  const limits = Object.fromEntries(h.run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
+  h.answers["hc/visits"] = {items: [row]};
+  h.answers["hc/transcript"] = {recordings: [{audio_id: 7, version: 1, state: "ready"}]};
+  h.answers[READ_ROUTE] = samplePayload();
+  h.writes[WRITE_OP] = body => ({ok: true, data: {record: {...body, decision_id: 1}}});
+  const entry = editor => editor.querySelectorAll("details").find(node => node.firstChild.textContent === "会話から確認候補を見る");
+  try {
+    h.model.meta.ready_inferences = [];
+    for (const make of [
+      (visit, record) => sandbox.visitRecordForm(1, visit, record, limits, () => {}, null, voice),
+      (visit, record) => sandbox.visitRecordChecklist(1, visit, record, limits, () => {}, null, {voice}),
+    ]) {
+      const show = (visit = row, record = null) => {
+        host.replaceChildren(voice);
+        const editor = make(visit, record);
+        host.append(editor);
+        assert.equal(host.querySelectorAll(".visit-transcript").length, 1);
+        assert.equal(findButton(editor, "会話から下書きを作る"), undefined);
+        return editor;
+      };
+      assert.equal(entry(show({...row, status: "cancelled"})), undefined);
+      assert.equal(entry(show(row, {...row, status: "confirmed", record_id: 5, visit_version: 1})), undefined);
+      h.model.meta.write_level = "clinical_draft";
+      assert.equal(entry(show()), undefined);
+      h.model.meta.write_level = "clinical_confirm";
+      h.model.staff[0].qualifications = ["core.clerk"];
+      assert.equal(entry(show()), undefined);
+      h.model.staff[0].qualifications = ["pharmacy.pharmacist"];
+      const editor = show(), toggle = entry(editor);
+      assert.ok(toggle && !toggle.closest(".note-memo-draft").hidden);
+      const before = h.posts.length;
+      toggle.open = true;
+      await toggle.ontoggle();
+      const panel = toggle.querySelector("details");
+      panel.open = true;
+      await panel.reloadCandidates();
+      assert.equal(h.posts.length, before, "reading rule-based candidates performs no write");
+      await findButton(panel, "採用して対応へ進む").onclick();
+      assert.equal(h.posts[before][1].decision, "adopt");
+      assert.equal(editor.querySelector('[name="points"]').value, samplePayload().candidates[0].quote);
+      assert.match(content(toggle.closest(".note-memo-draft")), /欄へ転記しました/);
+      for (const control of sandbox.editingControls(editor)) sandbox.trackEditor(control, false);
+    }
+  } finally {
+    host.remove();
+    h.restore();
+  }
+}
+
 async function scopeChangeDiscardsLateResponse() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const visit = {patient_id: 1, visit_id: 21, version: 1};
@@ -274,6 +377,8 @@ async function scopeChangeDiscardsLateResponse() {
 module.exports = [
   whenPharmacy(collected("1707 確認候補は閲覧だけで書込0・推論OFFでも規則候補と手動選択で完了でき手入力を保持する", viewOnlyNoWritesAndRuleFallback)),
   whenPharmacy(collected("1707 確認候補の保留・範囲修正・非採用と採用時の遷移を個別に記録する", individualDecisionsAndAdoptNavigation)),
+  whenPharmacy(collected("1707 補助平面の文字を含む引用の範囲と発言ごとの訂正版がプレビューから採用まで一致する", unicodeRangeAndCorrectionVersion)),
   whenPharmacy(collected("1707 広げた引用範囲は位置と本文がそろったまま採用される", widenedRangeUsesTheServersQuote)),
+  whenPharmacy(collected("1707 会話欄のある下書きでは薬剤師が推論なしで確認候補を開いて採用できる", rulesInDraftWithSharedTranscript)),
   whenPharmacy(collected("1707 患者切替後の遅着応答で旧候補を描画しない", scopeChangeDiscardsLateResponse)),
 ];

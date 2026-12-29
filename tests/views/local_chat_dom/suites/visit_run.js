@@ -883,17 +883,21 @@ async function checkConversationDraft() {
 
 async function checkCandidateQuotePlace() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
-  const old = {actor: hc.actor, meta: hc.meta};
+  const old = {actor: hc.actor, meta: hc.meta, staff: hc.staff, readOnly: hc.readOnly};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
     transcriptCandidatesPanel: sandbox.transcriptCandidatesPanel};
   const host = document.createElement("div");
   document.body.append(host);
   try {
     hc.actor = 1;
-    hc.meta = {visit_kinds: {"pharmacy.home_visit": "合成訪問"}, ready_inferences: ["pharmacy.visit_conversation"]};
+    hc.staff = [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}];
+    hc.readOnly = false;
+    hc.meta = {visit_kinds: {"pharmacy.home_visit": "合成訪問"}, write_level: "clinical_confirm",
+      ready_inferences: ["pharmacy.visit_conversation"]};
     const visit = {visit_id: 3, patient_id: 4, kind: "pharmacy.home_visit", status: "planned",
       visit_date: "2026-12-02", version: 1, actual_start_time: null};
     const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
+    limits.points = 14; // Code points, including the two supplementary characters and the newlines below.
     let navigate, sent;
     sandbox.reviewAction = async () => true;
     sandbox.transcriptCandidatesPanel = (_patient, _visit, _audio, options) => {
@@ -920,11 +924,13 @@ async function checkCandidateQuotePlace() {
     points.value = "𠮷の職員メモ";
     // The words sit at 30 in the statement, and after the staff's 7 characters and a line break in the field.
     navigate({candidate_kind: "other", segment_n: 0, char_start: 30, char_end: 34, quote: "合成引用"});
-    navigate({candidate_kind: "other", segment_n: 0, char_start: 40, char_end: 42, quote: "𠮷も"});
+    navigate({candidate_kind: "other", segment_n: 1, correction_version: 3, char_start: 40, char_end: 42, quote: "𠮷も"});
+    navigate({candidate_kind: "other", segment_n: 2, correction_version: 5, char_start: 1, char_end: 2, quote: "超"});
     assert.equal(points.value, "𠮷の職員メモ\n合成引用\n𠮷も");
     await editor.onsubmit({preventDefault() {}});
     const chars = Array.from(points.value);
     assert.deepEqual(Array.from(sent.transcript_refs, ref => [ref.field, ref.span_start, ref.span_end]), [["points", 7, 11], ["points", 12, 14]]);
+    assert.deepEqual(Array.from(sent.transcript_refs, ref => [ref.segment_n, ref.correction_version]), [[0, 0], [1, 3]]);
     for (const ref of sent.transcript_refs) assert.equal(chars.slice(ref.span_start, ref.span_end).join(""), ref.excerpt);
   } finally {
     finishRun(host, () => {Object.assign(hc, old); Object.assign(sandbox, saved);});
