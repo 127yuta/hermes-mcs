@@ -112,15 +112,31 @@ def _rx_rows(rx, *, positions):
     return rows, clean, meta
 
 
-def _include_untyped_paper_rows(rx_lines, plines, targets):
-    """コード体系が欠けた原行も候補に含め、薬名とコードが双方で一意な場合だけ対応させる。"""
+def _same_legacy_name(line, other):
+    listed = other.get("drug_name")
+    return bool(listed) and drug_name_conflict(line.get("drug_name"), listed) is None
+
+
+def _legacy_paper_targets(rx_lines, plines):
+    """対応表のない旧い紙処方で、コード体系欠落や別コードの同名行も含め用法・用量で一意に絞る。"""
     candidates = []
-    for r, target in zip(rx_lines, targets, strict=True):
-        matches = [p for p in plines if _same_drug(r, p, paper=True)]
-        if all(p.get("code_system") for p in matches):
-            matches = []
-        if target and target not in matches:
-            matches.append(target)
+    for r in rx_lines:
+        rkey = paper_lifecycle.product_key(*paper_lifecycle._line_product(r))
+        matches = [p for p in plines if _same_drug(r, p, paper=True) or _same_legacy_name(r, p)
+                   or (rkey and paper_lifecycle._line_product(p) == rkey)]
+        position = r.get("origin_position", r.get("source_position"))
+        origin = r.get("origin_key")
+        if origin or position is not None:
+            matches = [p for p in matches if (not origin or p.get("origin_key") == origin)
+                       and (position is None or type(position) is int and p.get("origin_position") == position)]
+        else:
+            reg_count = sum(1 for other in rx_lines if _same_drug(r, other) or _same_legacy_name(r, other)
+                            or (rkey and paper_lifecycle._line_product(other) == rkey))
+            repeated = len(matches) > 1 or reg_count > 1
+            if repeated and not r.get("usage"):
+                matches = []
+            elif repeated or (r.get("dosage") or {}).get("portions"):
+                matches = [p for p in matches if paper_lifecycle._same_legacy_dose(p, r)]
         candidates.append(matches)
     return paper_lifecycle._unique_targets(candidates)
 
@@ -132,11 +148,9 @@ def _match_paper(rx_lines, current, original):
         return [(None, "none")] * len(rx_lines)
     traced = "trace" in current
     try:
-        targets = paper_lifecycle._paper_targets(current, rx_lines)
+        targets = paper_lifecycle._paper_targets(current, rx_lines) if traced else _legacy_paper_targets(rx_lines, plines)
     except InvalidFields:
         return [(None, "trace_unmapped")] * len(rx_lines)
-    if not traced and any(not p.get("code_system") for p in plines):
-        targets = _include_untyped_paper_rows(rx_lines, plines, targets)
     originals = {}
     for line in (original or {}).get("lines", ()):
         row_id = paper_lifecycle._paper_row_id(line)

@@ -837,12 +837,19 @@ def test_legacy_paper_same_drug_uses_dose_and_refuses_ambiguous_rows(world):
         assert [p and (p["origin_key"], p["amount"]) for p in matched] == expected
         assert [r["amount"] for r in rows] == list(reversed(amounts))
 
-    # 一部だけコード体系が欠けた原本で、体系が分かる1錠の行に2錠の登録を結び付けない。
+    # 一部だけコード体系が欠けた原本で、用量が一致する未体系行を一意に特定し、別用量の体系付き行を誤結合しない。
     two = line("合成薬A", amount="2", days=28)
     rec = _rx(db, pharm, patient, [two])
     _save_original_paper(world, rec, [line("合成薬A", days=28), {**two, "code_system": ""}])
     row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
-    assert row["paper_origin_line"] is None and row["paper_match_basis"] == "unmatched"
+    assert row["paper_origin_line"]["origin_key"] == "1:2" and row["paper_origin_line"]["amount"] == "2"
+
+    # コード空欄や別体系の同名行がある場合も、別用量の体系付き行に誤結合せず未照合を保つ。
+    for other_extra in ({"drug_code": "", "code_system": ""}, {"code_system": "yj", "drug_code": "1111001F1020"}):
+        rec = _rx(db, pharm, patient, [two])
+        _save_original_paper(world, rec, [line("合成薬A", days=28), {**two, **other_extra}])
+        row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+        assert row["paper_origin_line"] is None and row["paper_match_basis"] == "unmatched"
 
 
 def test_untyped_paper_requires_unique_normalized_name_and_code_in_both_directions(world):
@@ -852,17 +859,30 @@ def test_untyped_paper_requires_unique_normalized_name_and_code_in_both_directio
     registered = {**evening, "drug_name": morning["drug_name"]}
     first, third = _paper([{**morning, "code_system": ""}, {**evening, "code_system": ""}])["lines"]
     third.update(origin_key="2:1", origin_position=3, rp_no=2, seq=1)
-    # 欠番や順序、表記が一致する行の位置から、原行を推定しない。
+    # 欠番や順序・表記ゆれがあっても、用法・用量で双方向に一意なら正しい原行に対応付ける。
     for originals in ([first, third], [third, first], [{**first, "code_system": morning["code_system"]}, third]):
         rec = _rx(db, pharm, patient, [registered])
         _save_original_paper(world, rec, lines=originals)
         row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
-        assert (row["amount"], row["days"], row["paper_origin_line"], row["paper_match_basis"]) == ("2", 28, None, "unmatched")
+        assert (row["paper_match_basis"], row["paper_origin_line"]["origin_key"], row["paper_origin_line"]["amount"], row["paper_origin_line"]["days"]) == ("unique_drug", "2:1", "2", 28)
+
+    # 表記だけ違う2行を両方登録しても、それぞれの用法・用量で元の行と一意に対応する。
+    rec = _rx(db, pharm, patient, [morning, {**evening, "rp_no": 2}])
+    _save_original_paper(world, rec, lines=[first, third])
+    rows = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+    assert [(r["paper_origin_line"]["origin_key"], r["paper_origin_line"]["amount"]) for r in rows] == [("1:1", "1"), ("2:1", "2")]
+
+    # 同じ用法・用量の重複や、登録行が原行と用量不一致の場合は未照合にする。
+    dup = {**first, "origin_key": "2:1", "origin_position": 3, "rp_no": 2, "seq": 1}
+    rec = _rx(db, pharm, patient, [morning])
+    _save_original_paper(world, rec, lines=[first, dup])
+    row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+    assert row["paper_origin_line"] is None and row["paper_match_basis"] == "unmatched"
 
     rec = _rx(db, pharm, patient, [morning, {**evening, "rp_no": 2}])
     _save_original_paper(world, rec, lines=[third])
     rows = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
-    assert [(r["paper_origin_line"], r["paper_match_basis"]) for r in rows] == [(None, "unmatched")] * 2
+    assert rows[0]["paper_origin_line"] is None and rows[1]["paper_origin_line"]["origin_key"] == "2:1"
 
     rec = _rx(db, pharm, patient, [registered])
     _save_original_paper(world, rec, lines=[{**first, "drug_code": "690000002"}, third])
@@ -1006,10 +1026,16 @@ def test_inquiry_pairs_spelling_variants_by_dose_after_reordering(world, second_
 
 def test_inquiry_same_code_different_strength_or_name_is_unapplied(world):
     db, pharm, _, patient, _ = world
-    for name in ("合成薬A10mg", "合成薬B5mg"):
-        source = _rx(db, pharm, patient, [line("合成薬A5mg", days=28)])
-        target = _rx(db, pharm, patient, [line(name, days=21)])
-        _partial(world, source, target, "合成薬A5mg")
+    for src_name, dst_name, dst_sys, dst_code in (
+        ("合成薬A5mg", "合成薬A10mg", "mhlw_medicine", "690000001"),
+        ("合成薬A5mg", "合成薬B5mg", "mhlw_medicine", "690000001"),
+        ("合成薬A5mg「甲」", "合成薬A5mg「乙」", "mhlw_medicine", "690000001"),
+        ("合成薬A5mg「甲」", "合成薬A5mg", "mhlw_medicine", "690000001"),
+        ("合成薬A5mg", "合成薬A5mg", "yj", "1111001F1020"),
+    ):
+        source = _rx(db, pharm, patient, [line(src_name, days=28)])
+        target = _rx(db, pharm, patient, [line(dst_name, days=21, code_system=dst_sys, drug_code=dst_code)])
+        _partial(world, source, target, src_name)
         for rec, days in ((source, 28), (target, 21)):
             result = _ro(db, patient, rec["prescription_id"])
             item, = result["inquiries"]["items"]
