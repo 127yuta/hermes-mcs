@@ -12,10 +12,7 @@ from pathlib import Path
 
 import safe_io
 import mcs_util
-
-
-class ConfigConflict(ValueError):
-    """Another configuration writer owns or changed this edit's base."""
+from mcs_util import ConfigConflict as ConfigConflict
 
 
 class ConfigSaveUnverified(ValueError):

@@ -9,7 +9,7 @@ from pathlib import Path
 import stat
 import uuid
 
-from mcs_util import CONFIG_MAX_BYTES, strict_json
+from mcs_util import CONFIG_MAX_BYTES, ConfigConflict, strict_json
 from safe_io import create_exclusive, fdopen_owned
 
 from provider_settings_model import ALIAS_CONFIG_MAX_BYTES
@@ -246,8 +246,6 @@ def _drop_staged_originals(data_fd, stage_fd, operation, hashes, pruned):
 
 @contextmanager
 def _edit_lock_at(root, expected):
-    from config_edit import ConfigConflict
-
     handle = _RootHandle(root)
     fd = None
     try:

@@ -97,3 +97,20 @@ def test_check_cycles_fails_on_any_top_level_cycle(tmp_path, capsys):
     assert graph.main(argv) == 0
     assert capsys.readouterr().out == checked.out
     assert json.loads(checked.out)["top_level_cycles"] == [{"size": 2, "members": ["alpha", "beta"]}]
+
+
+def test_check_cycles_limits_runtime_component_size_but_not_typing_imports(tmp_path, capsys, monkeypatch):
+    package = _write(tmp_path, {
+        "core/alpha.py": "import beta\n",
+        "core/beta.py": "def load():\n    import alpha, gamma\n",
+        "core/gamma.py": "if TYPE_CHECKING:\n    import alpha\n",
+    })
+    argv = ["--root", str(tmp_path), "--check-cycles"]
+    monkeypatch.setattr(graph, "MAX_RUNTIME_COMPONENT", 2)
+    assert graph.main(argv) == 0
+    assert not capsys.readouterr().err
+    (package / "core/gamma.py").write_text("def load():\n    import alpha\n")
+    assert graph.main(argv) == 1
+    checked = capsys.readouterr()
+    assert json.loads(checked.out)["top_level_cycles"] == []
+    assert checked.err == "largest import component including deferred imports: 3 exceeds 2\n"
