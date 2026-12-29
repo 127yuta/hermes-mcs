@@ -41,6 +41,8 @@ def content_digest(rx):
                                       "prescriber", "lines", "prep_groups", "mixes")]
     if rx.get("instructions"):
         content.append(rx["instructions"])
+    if rx.get("medication_changes"):
+        content.append({"medication_changes": rx["medication_changes"]})
     # Prescriptions without a sealed paper keep their original byte sequence.
     if work_digest := (rx.get("paper_origin") or {}).get("work_digest"):
         content.append(work_digest)

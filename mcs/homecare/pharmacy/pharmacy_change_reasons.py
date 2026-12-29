@@ -218,6 +218,25 @@ def _available(item, source):
             and (not item["source_quote"] or item["source_quote"] in source["fields"].get(item["source_field"], "")))
 
 
+def medication_evidence(db, patient, ids):
+    """照会・訪問の現在の版まで確認する。引用、見立て、発言者は処方入力に転記しない。"""
+    if not ids:
+        return {}
+    rows = db.execute("""
+        SELECT r.* FROM pharmacy_change_reasons r
+        JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
+        LEFT JOIN pharmacy_prescriptions b ON b.patient_id=r.patient_id AND b.prescription_id=r.previous_id
+        WHERE r.patient_id=? AND r.reason_id IN (SELECT value FROM json_each(?))
+          AND p.voided_at IS NULL AND r.cancelled_at IS NULL
+          AND (r.previous_id IS NULL OR (b.prescription_id IS NOT NULL AND b.voided_at IS NULL))""",
+                      (patient, json.dumps(sorted(ids)))).fetchall()
+    sources = _sources(db, patient, {row["prescription_id"] for row in rows if row["cause_id"]})
+    fields = ("version", "prescription_id", "prescription_version", "position", "previous_id",
+              "previous_version", "previous_position", "change_kind", "confirmation", "reason_kind")
+    return {row["reason_id"]: {key: row[key] for key in fields} for row in rows
+            if not row["cause_id"] or _available(row, sources.get(row["cause_id"]))}
+
+
 def for_intervention(db, patient, inquiry_id, targets):
     """権限確認済みの介入で明示的に選ばれた処方行のうち、その照会に直接結んだ確認済みの理由だけ。"""
     if not targets:
