@@ -412,10 +412,11 @@ function rxReadFocus(form, source, problems, rail, {available, equal, navigation
     const {input} = issue;
     if (!origin && trigger && problems.linkFor(input) !== trigger) return;
     if (!navigation.move(issue, origin || {label: trigger ? "入力エラー" : "要入力の件数", restore: same => {
-      if (trigger) comparison.node.closest(".tabbed-panel").reveal();
+      // F8 is available on every tab. Its count belongs to the lines tab.
+      (trigger ? comparison.node : grid.table).closest(".tabbed-panel").reveal();
       const field = same && (trigger ? problems.linkFor(input) : next);
       const heading = trigger ? (problems.summary.hidden ? comparison.heading : problems.summary) : status;
-      return {field, heading, reason: trigger && !issues.length ? "現在、入力エラーはありません。" :
+      return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
         "この欄は現在の要入力の一覧にありません。"};
     }})) return;
     cursor = input;

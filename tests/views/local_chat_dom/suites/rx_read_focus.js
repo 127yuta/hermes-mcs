@@ -728,6 +728,31 @@ async function checkReadLastErrorReturn() {
   }
 }
 
+async function checkReadCountReturn() {
+  for (const stage of ["差分・確認", "受付・処方元"]) {
+    for (const escape of [true, false]) {
+      const h = rxWorkspaceHarness();
+      try {
+        const item = singleRead();
+        Object.assign(item, {source_kind: "techo", source_version: "08", date_basis: "dispensed", dispensed_on: "2026-12-20"});
+        item.record.issued_on = "";
+        const form = await open(h, item), issued = form.querySelector('[name="issued_on"]');
+        tab(form, stage);
+        h.press(form, "F8");
+        focused(issued);
+        h.type(form, "2026-12-17", issued);
+        focused(issued);
+        assert.equal(status(form), "要入力0件");
+        if (escape) h.press(form, "Escape");
+        else button(form, "要入力の件数に戻る").click();
+        focused(form.querySelector(".rx-read-status"));
+        assert.ok(h.run("rxShown")(document.activeElement), stage);
+        assert.equal(h.created().length + h.reviews.length, 0);
+      } finally {h.restore();}
+    }
+  }
+}
+
 async function checkReadFocusServer() {
   const h = rxWorkspaceHarness();
   try {
@@ -990,5 +1015,5 @@ module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrec
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
-  checkReadLastErrorReturn, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
+  checkReadLastErrorReturn, checkReadCountReturn, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));

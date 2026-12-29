@@ -1424,10 +1424,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const promoted = grid.promote();
     if (promoted) batchStarts.apply(promoted);
   };
+  // Every submitted header field participates in the comparison, across all three stages.
+  const headerInputs = new Set(RX_FORM.map(([key]) => rxInput(form, key)));
   const entryInput = event => {
     const target = event?.target;
     if (!event.isComposing && !form.rxComposing) startNext(target);
-    if (target?.closest?.(".rx-grid-scroll, .rx-sheet, .rx-date")) changed(true);
+    if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) changed(true);
   };
   // A long conversion can outlast the preview timer. Some IMEs send no input after commit.
   form.addEventListener("compositionstart", event => {form.rxComposing = event.target;});
@@ -2203,7 +2205,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
             focusField(linkage.problem().input);
           } else if (!choice && unchanged && patientUnchanged && edit) {
             if (navigation.move(edit.target, edit.view && views.origin(edit.view, edit.target))) {
-              reviewReturn = {target: edit.target, sameEdition: grid.sameEdition()};
+              // Only the original view needs the precise heading, drug and time.
+              // A shared instruction has one correction in the next review.
+              const {kind, item} = edit.target;
+              reviewReturn = {target: item ? {kind, item} : edit.target, sameEdition: grid.sameEdition()};
             }
           } else if (!choice && unchanged && patientUnchanged && form.contains(returnTo) && reachable(returnTo)) {
             focusField(returnTo, {preventScroll: true});

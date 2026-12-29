@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, findAll, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxReviewLinks, RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 async function checkEntryViewOrigin(pending = "") {
@@ -94,15 +94,18 @@ async function checkEntryViewOrigin(pending = "") {
   } finally {h.restore();}
 }
 
-async function checkPackingReturn() {
-  const h = rxWorkspaceHarness();
-  const lines = Array.from({length: 60}, (_, i) => rxElectronicLine("合成同名錠 " + (i + 1) + "mg", {
+function packingRecord(count) {
+  const lines = Array.from({length: count}, (_, i) => rxElectronicLine("合成同名錠 " + (i + 1) + "mg", {
     entry: RX_TEST_MEALS, rp_no: Math.floor(i / 2) + 1, amount: "3", timings: ["morning", "noon", "evening"],
     drug_code: String(690000101 + i)}));
   const instructions = ["morning", "evening"].map(timing => ({kind: "packing", status: "confirmed",
-    origin: {kind: "manual"}, targets: [59, 60].map(number => ({scope: "line", number})), timings: [timing],
+    origin: {kind: "manual"}, targets: [count - 1, count].map(number => ({scope: "line", number})), timings: [timing],
     value: {method: "separate", reason: "timing"}}));
-  const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], instructions});
+  return rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], instructions});
+}
+
+async function checkPackingReturn() {
+  const h = rxWorkspaceHarness(), record = packingRecord(60);
   const form = h.run("rxForm")(1, record, () => assert.fail("inspection cannot save"));
   document.body.append(form);
   try {
@@ -141,6 +144,40 @@ async function checkPackingReturn() {
     assert.match(content(form.querySelector(".rx-next")), /版が変わり/);
     assert.equal(h.reviews.length + h.created().length + h.updated().length, 0);
   } finally {form.remove(); h.restore();}
+}
+
+async function checkPackingReviewReturn() {
+  for (const source of ["evening", "heading"]) {
+    const h = rxWorkspaceHarness(), record = packingRecord(20);
+    const form = h.run("rxForm")(1, record, () => assert.fail("review cannot save"));
+    document.body.append(form);
+    try {
+      await settle();
+      const grid = form.grid, submit = () => form.onsubmit({preventDefault() {}});
+      h.review(({controls}) => {
+        const table = controls.find(node => node.matches(".rx-dose-table"));
+        table.open = true;
+        table.ontoggle();
+        const link = source === "heading" ? button(table, "追加指示2") :
+          table.querySelectorAll("button").find(b => /20行目.*夕.*追加指示2.*包装を修正/.test(b.getAttribute("aria-label")));
+        link.click();
+        return null;
+      });
+      await submit();
+      const panel = grid.instructionPanel;
+      assert.equal(panel.querySelector("legend").textContent, "追加指示2を編集");
+      h.type(form, "powder", panel.querySelector('[name="ix_pack_reason"]'));
+      button(panel, "指示を反映").click();
+      assert.equal(grid.instructions[1].value.reason, "powder");
+      assert.equal(h.reviews.length, 1);
+      h.review(() => null);
+      await submit();
+      const returning = rxReviewLinks(h.reviews[1]).filter(b => b.dataset.reviewReturn);
+      assert.equal(returning.length, 1, source);
+      assert.match(returning[0].getAttribute("aria-label"), /追加指示2.*20行目.*夕.*別包の理由 散剤/s);
+      assert.equal(h.created().length + h.updated().length, 0);
+    } finally {form.remove(); h.restore();}
+  }
 }
 
 async function checkEmptyEntryView() {
@@ -1069,6 +1106,7 @@ async function checkHistoryDraftOnSwitch() {
 
 module.exports = [
   whenPharmacy(collected("1731 60薬目の夕の別包を修正して同じ時点に戻る", checkPackingReturn)),
+  whenPharmacy(collected("1731 時点の表と指示見出しから直した追加指示を再確認する", checkPackingReviewReturn)),
   whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", () => checkEntryViewOrigin())),
   whenPharmacy(collected("他薬の混合・追加指示を未反映のまま元の行の内訳に戻る", async () => {
     for (const pending of ["mix", "processing"]) await checkEntryViewOrigin(pending);

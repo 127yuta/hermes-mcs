@@ -181,17 +181,35 @@ async function checkCorrectionReturn() {
     const change = text => h.type(form, text, second.more.comment);
     const render = async () => {h.flush(); await settle();};
     const back = () => button(form, "前回との差に戻る").click();
+    const selectSecond = () => {
+      button(form, "差分・確認").click();
+      assert.equal(jumps().filter(b => !b.parentNode.hidden).length, 3);
+      const filter = outlook.querySelector(".rx-compare-filter");
+      filter.click();
+      assert.ok(!jumps()[3].parentNode.hidden);
+      filter.click();
+      jumps()[1].click();
+      assert.ok(document.activeElement === second.inputs.drug_name);
+    };
     change("比較"); await render();
     // A text field fires change on blur, even if the preview for its last input has already arrived.
     second.more.comment.dispatchEvent(new StubEvent("change", {bubbles: true}));
-    button(form, "差分・確認").click();
-    assert.equal(jumps().filter(b => !b.parentNode.hidden).length, 3);
-    const filter = outlook.querySelector(".rx-compare-filter");
-    filter.click();
-    assert.ok(!jumps()[3].parentNode.hidden);
-    filter.click();
-    jumps()[1].click();
-    assert.ok(document.activeElement === second.inputs.drug_name);
+    selectSecond();
+    for (const [stage, name, value] of [["差分・確認", "note", "処方全体の合成メモ"],
+      ["受付・処方元", "received_at", "2026-11-19T11:05"]]) {
+      back();
+      assert.ok(document.activeElement === jumps()[1]);
+      button(form, stage).click();
+      const input = form.querySelector(`[name="${name}"]`), before = h.posts.length;
+      h.type(form, value, input);
+      assert.equal(jumps().length, 0, name + " retires the previous comparison");
+      await render();
+      input.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      await render();
+      assert.equal(h.posts.length, before + 1, "blur must not repeat the comparison");
+      assert.equal(h.posts.at(-1)[1].values[name], value);
+      selectSecond();
+    }
     change("訂正");
     back();
     assert.ok(document.activeElement === outlook, "wait on the comparison while its preview is outstanding");
