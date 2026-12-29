@@ -26,22 +26,22 @@ function rxBatchInstructionFacts(grid) {
         .flatMap(m => grid.rows().filter(r => r.line.mix_no === m.mix_no).map(r => r.dataset.key)) : [];
     return [...new Set(keys.filter(key => liveKeys.has(key)))];
   };
-  const overlap = (a, b) => rxPeriodsOverlap(a, b) &&
-    (!a.timings?.length || !b.timings?.length || a.timings.some(t => b.timings.includes(t)));
+  const overlap = (a, b, slots) => {
+    const times = b.timings?.length ? b.timings : slots;
+    return rxPeriodsOverlap(a, b) && (!a.timings?.length || !times?.length || a.timings.some(t => times.includes(t)));
+  };
   // Pairs are ordered as line marks, groups, then instructions. Two groups
   // or two instructions can conflict even when they specify the same method.
   const packingConflict = (row, a, b) => {
-    if (!overlap(a.rule, b.rule)) return false;
-    if (a.kind === b.kind) return true;
+    if (a.kind === b.kind) return overlap(a.rule, b.rule);
     if (a.method === b.method) return false;
     // A group instruction is already represented by its own groups on this
     // row. It cannot extend their timings to those of a different group.
     if (b.rule.targets?.[0]?.scope === "group") return false;
-    if (a.kind !== "group" || b.kind !== "instruction" || b.method === "excluded") return true;
-    // An untimed instruction applies at the drug's actual dose slots. The
-    // source of the instruction and its confirmation state do not change them.
-    if (!a.rule.timings?.length || b.rule.timings?.length) return true;
-    return row.slots?.some(t => a.rule.timings.includes(t));
+    // Only known dose slots can narrow an untimed instruction against a
+    // group. Free text cannot establish that the two scopes are disjoint.
+    const byDose = a.kind === "group" && b.kind === "instruction" && b.method !== "excluded";
+    return overlap(a.rule, b.rule, byDose ? row.slots : null);
   };
   const ixFix = n => () => grid.instructionTarget?.(n) || grid.instructionPanel?.querySelector("button") || null;
   const grpFix = group => () => {

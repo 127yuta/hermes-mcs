@@ -303,10 +303,12 @@ async function checkInstructionRules() {
     old.prep_groups = [{group_no: 1, kind: "one_pack", timings: ["morning"], label: "通常包", positions: [7]},
       {group_no: 2, kind: "separate", timings: ["evening"], label: "夕別包", positions: [7]}];
     old.instructions = [pk([{scope: "rp", number: 4}], {timings: ["morning"], starts_on: "2026-12-01", ends_on: "2026-12-10"}), pk([{scope: "rp", number: 5}])];
-    h.answers["hc/pharmacy/prescriptions"] = {items: [old], previous: [old], more: false};
-    const form = h.run("rxForm")(1, null, () => {});
-    await settle();
-    await form.querySelector(".rx-do").onclick();
+    // The untimed RP instruction could overlap the evening group until the
+    // morning dose is established. Neither the usage text nor the note proves it.
+    const unknown = await copy(h, old);
+    assert.deepEqual(reasons(unknown.grid).slice(3, 5), ["包装要確認", "範囲衝突"]);
+    const lines = old.lines.map(l => l.rp_no === 5 ? {...l, timings: ["morning"]} : l);
+    const form = await copy(h, {...old, lines});
     const grid = form.grid, rps = grid.rps();
     // Previous-Do copy strips dates to status=unknown (packing excluded); ordinary one_pack stays eligible.
     assert.ok(reasons(grid)[3] === "包装要確認" && reasons(grid)[4] === "");
@@ -624,6 +626,47 @@ async function checkRowUndoAfterDelete() {
     button(form, "行の操作を戻す").click();
     assert.equal(grid.rps().length, 2);
     assert.match(content(grid.history.bar), /戻せません/);
+  } finally {h.restore();}
+}
+
+async function checkRpOrderOnUndo() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, record([1, 2, 3, 4].map(i => line(i, {rp_no: i})))), grid = form.grid;
+    const rows = grid.rows(), rps = grid.rps(), before = values(grid);
+    const check = expected => {
+      assert.deepEqual(Array.from(grid.rps(), rp => rps.indexOf(rp) + 1), expected);
+      assert.deepEqual(Array.from(grid.rows(), row => rows.indexOf(row) + 1), expected);
+      assert.deepEqual(Array.from(grid.collect().lines, l => l.rp_no), expected.map((_, i) => i + 1));
+    };
+    const undo = () => button(form, "行の操作を戻す").click();
+    const restore = () => button(form, "元に戻す").click();
+    const removeThenUndo = (source, removed) => {
+      grid.removeRow(rows[removed - 1]);
+      undo();
+      check([1, 2, 3, 4].filter(i => i !== removed));
+      assert.ok(document.activeElement === rows[source - 1].inputs.drug_name);
+      restore();
+      check([1, 2, 3, 4]);
+      assert.equal(values(grid), before);
+    };
+    for (const [source, removed] of [[3, 1], [4, 1], [3, 4]]) {
+      assert.ok(grid.joinPrevious(rps[source - 1]));
+      removeThenUndo(source, removed);
+    }
+    for (const [source, removed, target] of [[3, 2, rps[0]], [1, 2, rps[2]], [2, 1, null]]) {
+      grid.moveRow(rows[source - 1], target);
+      removeThenUndo(source, removed);
+    }
+    // A removal can also be undone before the later join.
+    for (const removed of [1, 4]) {
+      grid.removeRow(rows[removed - 1]);
+      assert.ok(grid.joinPrevious(rps[2]));
+      restore();
+      undo();
+      check([1, 2, 3, 4]);
+      assert.equal(values(grid), before);
+    }
   } finally {h.restore();}
 }
 
@@ -956,12 +999,13 @@ async function checkCopiedPackingConflict() {
   } finally {h.restore();}
 }
 
-async function checkUntimedPackingConflict(time = null) {
+async function checkUntimedPackingConflict(time = null, entry = null) {
   for (const method of ["separate", "one_pack"]) {
     const h = rxWorkspaceHarness();
     try {
       const old = three();
-      if (time) old.lines[0].timings = [time];
+      if (entry) old.lines[0] = line(1, {entry});
+      else if (time) old.lines[0].timings = [time];
       old.instructions = [pk([{scope: "line", number: 1}], {value: {method}})];
       const form = await copy(h, old), grid = form.grid;
       addPrepGroup(grid, method === "separate" ? "one_pack" : "separate", [1, 2], time);
@@ -969,6 +1013,7 @@ async function checkUntimedPackingConflict(time = null) {
       const reasons = () => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
       const before = registered();
       assert.ok(grid.instructions[0]._needsReconfirm);
+      if (entry) assert.equal(h.run("rxDoseProjection")(grid.displayRx()).rows[0].reason, "時点の記録なし");
       assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
       const course = h.run("rxBatchCourseAssessment")(grid, {previousMatch: () => true});
       assert.deepEqual(Array.from(course.items, item => item.continueStart.eligible), [false, true, true]);
@@ -994,6 +1039,10 @@ async function checkUntimedPackingConflict(time = null) {
 
 async function checkPackingAtDoseTime() {
   await checkUntimedPackingConflict("morning");
+}
+
+async function checkPackingWithoutDoseTime() {
+  await checkUntimedPackingConflict("morning", {code: "0X0XXXXXXXXX0000", name: "合成の原文 夕食後"});
 }
 
 async function checkPackingTimeScopes() {
@@ -1061,8 +1110,8 @@ async function checkChangedPrepDetails() {
 
 module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
   checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
-  checkProcessingConflicts, checkRowUndoAfterDelete, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
+  checkProcessingConflicts, checkRowUndoAfterDelete, checkRpOrderOnUndo, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
   checkProcessingTargets, checkChangedPrepDetails, checkPaperSchedules, checkSpareRowScopes, checkCopiedPackingConflict,
   checkHiddenPendingDrug, checkMovedPaperDrug, checkLostPaperTargetUndo, checkUntimedPackingConflict,
-  checkPackingAtDoseTime, checkPackingTimeScopes, checkCrushGroupConflict]
+  checkPackingAtDoseTime, checkPackingWithoutDoseTime, checkPackingTimeScopes, checkCrushGroupConflict]
   .map(check => whenPharmacy(collected("1654 " + check.name, check)));
