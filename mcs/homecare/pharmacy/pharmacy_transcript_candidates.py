@@ -126,7 +126,7 @@ _MID_CORRECTION_RE = re.compile(
     rf"(?:(?<=[。！？!?])\s*{_CORRECTION_LEAD}{_CORRECTION_PHRASE}"
     r"|(?<=[。！？!?、,])\s*(?:いや|いえ|すみません)[、,\s]*(?:(?:さっき|先ほど|今)のは[、,\s]*)?"
     rf"(?:{_CORRECTION_PHRASE}|違います|違いました|違う|違った))"
-    r"[。、,！!\s]+"
+    r"(?:[。、,！!\s]+|$)"
 )
 _EXPLICIT_CORRECTION_RE = re.compile(r"訂正|間違えました|間違い(?:です|でした|だった)")
 _SENTENCE_END_RE = re.compile(r"[。！？!?]")
@@ -478,12 +478,13 @@ def _correction_spans(segments: list[dict], index: int) -> tuple[list[tuple[int,
     text = segments[index]["text"]
     start, end, corrected = _post_correction_span(text)
     spans, replaced = [], []
+    # 訂正語の直後で切れ、言い直した内容が次の発言にある場合も直前の一文を除く。
+    next_text = segments[index + 1]["text"] if index + 1 < len(segments) else ""
     boundaries = [(m.start(), m.end(), m.group()) for m in _MID_CORRECTION_RE.finditer(text, start, end)
-                  if m.end() < end]
-    if index + 1 < len(segments):
-        following = _SELF_CORRECTION_PREFIX_RE.match(segments[index + 1]["text"])
-        if following:
-            boundaries.append((end, end, following.group()))
+                  if m.end() < end or next_text.strip()]
+    following = _SELF_CORRECTION_PREFIX_RE.match(next_text)
+    if following:
+        boundaries.append((end, end, following.group()))
     for before, after, marker in boundaries:
         old = text[start:before].rstrip("。！？!?、, \t\n　")
         old_start = start + max((m.end() for m in _SENTENCE_END_RE.finditer(old)), default=0)

@@ -322,11 +322,13 @@ def test_a_promise_without_a_subject_is_not_closed_by_the_verb_alone():
     "すみません、間違えました。", "すみません。間違えました。", "先ほどのは、間違いでした。",
     "訂正します。", "訂正いたします。", "訂正です。", "間違いです。", "今のは間違いだった。",
 ])
-@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("split", ["before", "after", "joined"])
 def test_a_corrected_call_report_is_not_completion_across_a_segment_break(correction, split):
     reply = "朝の薬の件で電話しました。"
-    update = correction + "夜の薬の件でした。"
-    _assert_promise_resolution("朝の薬の件で電話します。", [reply, update] if split else [reply + update], False)
+    update = "夜の薬の件でした。"
+    replies = {"before": [reply, correction + update], "after": [reply + correction, update],
+               "joined": [reply + correction + update]}
+    _assert_promise_resolution("朝の薬の件で電話します。", replies[split], False)
 
 
 def test_mention_of_another_medicine_does_not_retract_the_previous_promise():
