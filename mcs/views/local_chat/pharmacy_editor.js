@@ -590,11 +590,19 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   const body = el("div", null, "rx-view-body", {role: "region", tabIndex: 0, hidden: true});
   const views = [["order", "処方順"], ["prep", "調剤別"], ["dose", "服用・投与"]];
   const bar = rxViewButtons(views, key => select(key, true));
+  const notice = el("p", null, "hc-quiet", {role: "status", hidden: true});
   let row = null, back = null, turn = 0;
+  lines.prepend(notice);
   lines.append(body);
+  const canReturn = () => back && grid.table.contains(back) && rxShown(back, grid.table);
+  const clearNotice = () => {notice.hidden = true;};
+  grid.table.addEventListener("input", clearNotice);
   grid.table.addEventListener("focusin", ({target}) => {
     if (target.closest(".rx-menu")) return;
-    row = target.closest(".rx-drug");
+    const source = grid.drugOf(target);
+    // Opening the menu by touch focuses its button before the action runs.
+    if (source && target === source.op && source === row && canReturn()) return;
+    row = source;
     back = target;
   });
   const focus = field => {
@@ -624,14 +632,26 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
     const matches = [...body.querySelectorAll(".rx-view-drug")].filter(button => row && button.rxSource === row);
     for (const button of matches) {
       button.setAttribute("aria-current", "true");
-      button.append(el("span", "選択中", "rx-view-mark"));
+      button.append(el("span", "元の行", "rx-view-mark"));
     }
-    return matches[0];
+    return matches;
   }
   function select(key, restore = false, fromRow = false) {
-    if (restore && (form.rxComposing || !grid.changeScope()())) return;
-    menu.close(false);
     const editing = key === "order";
+    if (restore || fromRow) {
+      if (!grid.changeScope()() || !rxCanEnter(hc.patient)) return;
+      const reason = form.rxComposing ? "入力を確定してから、表示を切り替えてください。" :
+        !editing && !(fromRow ? [row] : grid.rows()).some(drug => drug.inputs.drug_name.value.trim()) ?
+          "薬品名を入力すると、この薬の調剤方法や服用時点を確認できます。" : "";
+      if (reason) {
+        notice.textContent = reason;
+        notice.hidden = false;
+        if (!form.rxComposing) focus((fromRow ? row : grid.rows()[0])?.inputs.drug_name);
+        return;
+      }
+    }
+    clearNotice();
+    menu.close(false);
     lines.dataset.rxView = key;
     bar.show(key);
     body.hidden = editing;
@@ -640,24 +660,30 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       turn++;
       body.replaceChildren();
       refreshPage();
-      if (restore) focus(grid.prepInput || grid.instructionInput || back);
+      if (restore) focus(grid.prepInput || grid.instructionInput || (canReturn() ? back : null));
     } else {
       body.setAttribute("aria-label", views.find(([id]) => id === key)[1] + "・処方全体");
       body.scrollTop = 0;
-      const selected = draw(key);
-      if (fromRow) (selected || body).focus({preventScroll: true});
-      selected?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      const matches = draw(key);
+      if (fromRow) (matches.length === 1 ? matches[0] : body).focus({preventScroll: true});
+      matches[0]?.scrollIntoView?.({block: "nearest", inline: "nearest"});
     }
   }
   grid.viewDrug = (key, source, trigger) => {
+    if (!grid.table.contains(source)) return;
+    if (row !== source || back === source.op || !canReturn()) back = trigger;
     row = source;
-    back = trigger;
     select(key, false, true);
   };
   // Validation, QR navigation (F8) and the final dialog already use revealEditorField.
   lines.revealField = () => {if (!body.hidden) select("order");};
   bar.show("order");
-  return {bar, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
+  const reset = () => {
+    row = back = null;
+    clearNotice();
+    if (!body.hidden) select("order");
+  };
+  return {bar, reset, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
 // Keep a return point only in the live form. A backgrounded QR form cannot
@@ -699,7 +725,7 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
       field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
     // The opening row may no longer be selected. Name only the position shared by all current targets.
     const targets = pending?.rxTargets();
-    const row = targets ? targets[0] : field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
+    const row = targets ? targets[0] : grid.drugOf(field);
     const rp = row ? grid.rpOf(row) : !targets && field.closest(".rx-rp");
     const shared = rp?.number && (!targets || targets.every(drug => grid.rpOf(drug) === rp));
     const index = shared && row && (!targets || targets.length === 1) ? grid.rowsOf(rp).indexOf(row) : -1;
@@ -1672,6 +1698,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    views.reset();
     defaults?.invalidate();
     clearResume();
     previewTurn++;
@@ -1735,7 +1762,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (readFocus?.key(event)) return;
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
-      const row = target?.closest?.(".rx-drug") || target?.closest?.(".rx-amount-row")?.drug;
+      const row = grid.drugOf(target);
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}
       const rp = target?.closest?.(".rx-rp");
       if (rp) {event.preventDefault(); grid.openRpMenu(rp, target); return;}

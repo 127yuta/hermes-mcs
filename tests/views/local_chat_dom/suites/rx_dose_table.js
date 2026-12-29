@@ -1,8 +1,96 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, findAll, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
+
+async function checkEntryViewOrigin() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = ["合成甲", "合成乙"].map((name, i) => rxElectronicLine(name, {
+      entry: RX_TEST_MEALS, amount: "2", timings: ["morning", "noon", "evening"],
+      portions: ["0.5", "0.5", "1"], drug_code: "69000000" + (i + 1)}));
+    const record = rxPreviousRecord({lines, prep_groups: [], mixes: [], rp_numbers: [1, 1], note: ""});
+    const form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
+    document.body.append(form);
+    await settle();
+    const grid = form.grid, [a, b] = grid.rows(), evening = b.portions[2];
+    const tab = key => form.querySelector('[data-rx-view="' + key + '"]').click();
+    const body = form.querySelector(".rx-view-body");
+    const enter = target => {
+      target.focus();
+      target.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    };
+    const pick = (row, text) => {
+      enter(row.op);
+      row.op.click();
+      grid.table.querySelectorAll(".rx-menu-item").find(item => content(item.firstChild) === text).click();
+    };
+    pick(a, "この行を選ぶ");
+    b.parts.detail.click();
+    await settle();
+    assert.equal(a.dataset.selected, "1");
+    const state = () => JSON.stringify([grid.collect(), form.dataset.unsaved, h.reads.length, h.posts.length, h.reviews.length]);
+    const before = state();
+    for (const viaMenu of [false, true]) {
+      enter(evening);
+      evening.setSelectionRange(0, 1);
+      if (viaMenu) pick(b, "この薬を調剤別で見る");
+      else tab("prep");
+      for (const next of ["dose", "order"]) {
+        const marked = body.querySelectorAll(".rx-view-drug").filter(item => item.getAttribute("aria-current") === "true");
+        assert.equal(marked.length, 1);
+        assert.equal(marked[0].rxSource, b);
+        assert.match(content(marked[0]), /元の行/);
+        assert.doesNotMatch(content(marked[0]), /選択中/);
+        tab(next);
+      }
+      assert.equal(document.activeElement, evening);
+      assert.deepEqual([evening.selectionStart, evening.selectionEnd, b.amountRow.hidden], [0, 1, false]);
+      assert.equal(a.dataset.selected, "1");
+      assert.notEqual(b.dataset.selected, "1");
+      assert.equal(state(), before);
+    }
+    const hits = h.run("rxBatchMatches")(grid, [{input: evening, text: "夕の量を確認"}], "", true);
+    assert.equal(hits.matches.length, 1);
+    assert.equal(hits.matches[0].row, b);
+    assert.equal(hits.matches[0].issue.input, evening);
+    assert.ok(!h.run("rxBatchMatches")(grid, [{input: evening, text: "夕の量を確認"}], "合成甲", true).matches.length);
+    enter(evening);
+    form.rxComposing = evening;
+    tab("dose");
+    assert.ok(body.hidden);
+    assert.match(content(form), /入力を確定してから/);
+    form.rxComposing = null;
+    tab("dose");
+    const stale = body.querySelector(".rx-view-drug");
+    h.model.actor++;
+    form.refreshActorRead();
+    assert.ok(body.hidden);
+    assert.equal(body.children.length, 0);
+    stale.click();
+    assert.notEqual(document.activeElement, a.inputs.drug_name);
+    assert.equal(state(), before);
+  } finally {h.restore();}
+}
+
+async function checkEmptyEntryView() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => assert.fail("view must not save"));
+    document.body.append(form);
+    await settle();
+    const grid = form.grid, name = grid.rows()[0].inputs.drug_name;
+    for (const mode of ["prep", "dose"]) {
+      form.querySelector('[data-rx-view="' + mode + '"]').click();
+      assert.equal(form.querySelector(".rx-view-body").hidden, true);
+      assert.equal(document.activeElement, name);
+      assert.match(content(form), /薬品名を入力すると、この薬の/);
+      assert.equal(form.querySelector('[data-rx-view="order"]').getAttribute("aria-pressed"), "true");
+    }
+    assert.equal(h.reviews.length, 0);
+  } finally {h.restore();}
+}
 
 async function checkDoseTable() {
   const h = rxWorkspaceHarness();
@@ -859,6 +947,8 @@ async function checkHistoryDraftOnSwitch() {
 }
 
 module.exports = [
+  whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", checkEntryViewOrigin)),
+  whenPharmacy(collected("空の処方では見方を切り替えず薬品名の入力を案内する", checkEmptyEntryView)),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
