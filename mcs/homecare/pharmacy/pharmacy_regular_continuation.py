@@ -1,14 +1,24 @@
-"""定期内服の前回確定終了日の翌日と剤単位集約を純粋計算で求める（#1806 / #1749-1）。
+"""定期内服の前回確定終了日の翌日と剤単位集約を求める（#1806・#1807 / #1749）。
 
-DB・現在時刻・タイムゾーン変換・24時間加算を使わず、呼び出し元が渡す対応済みの前回行・今回行と
-判定入力だけを暦日で照合し、自動初期値・参考のみ・対象外と根拠・理由を副作用なしで返す。"""
+``evaluate_line`` と ``plan_continuation`` は DB・現在時刻・タイムゾーン変換・24時間加算を使わない純粋計算。
+``read`` は #1748 の元行照合と #1764 の引継ぎ判定を同じ読取りから渡すだけで、何も保存しない。"""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import date, timedelta
 import math
 
-from homecare_records import InvalidFields, calendar_date
+import homecare_links
+from homecare_records import InvalidFields, calendar_date, record_id
+from homecare_store import Conflict, read_snapshot
+from mcs_util import payload_hash
+import pharmacy_carryover as carryover
 import pharmacy_directions as directions
+import pharmacy_expected as expected
+from pharmacy_medication_changes import product
+import pharmacy_medication_review as review
+import pharmacy_prescriptions as prescriptions
+from pharmacy_residuals import day_reasons
 
 AUTO_INITIAL, REFERENCE_ONLY, EXCLUDED, MAX_DAYS = "auto_initial", "reference_only", "excluded", 999
 _ORAL_FORM = "1"
@@ -296,3 +306,140 @@ def plan_continuation(current, entries):
                                        reasons=[x for r in rows for x in r["reasons"]] + conflicts))
     return {"issued_on": current.get("issued_on") or None, "prescription_kind": current.get("prescription_kind") or "",
             "provisional": current.get("issued_on") in (None, ""), "lines": evaluated, "rp_groups": rp_groups}
+
+
+# ここから下は実DBの照合（#1807）。判定規則は #1748・#1764 と上の純粋計算に置き、ここでは対応づけだけを行う。
+
+_NO_MATCH = frozenset({"no_unique_match", "no_previous_regular"})
+
+
+def _roles(rx):
+    """薬品行ごとの明示された役割。「継続」より臨時・追加などの指定を優先する。"""
+    roles = {}
+    for item in rx.get("medication_changes") or ():
+        pos, role = item.get("position"), item.get("role")
+        if pos and role and roles.get(pos) in (None, "continue"):
+            roles[pos] = role
+    return roles
+
+
+def _judged_line(rx, position, roles, days):
+    """保存した行に、判定に使う表示位置・役割・連日でない追加指示の有無を添えた複製を返す。"""
+    line = dict(rx["lines"][position - 1], position=position)
+    if role := roles.get(position):
+        line["role"] = role
+    rules = expected.line_schedules(rx.get("instructions"), position, line.get("rp_no"))
+    if days[position - 1] == "schedule" and any(
+            rule.get("status") == "confirmed" and (rule.get("value") or {}).get("pattern") not in (None, "daily")
+            for rule in rules):
+        line["schedule_instructions"] = True
+    return line
+
+
+def _previous_entry(rx, source, courses, roles, days):
+    """前回の版と行。開始日・終了日の記載がなければ、確定した服用期間が一組のときだけ使う。"""
+    position = source["position"]
+    line = _judged_line(rx, position, roles, days)
+    line["stored_position"] = source["stored_position"]
+    if courses and all(course["confirmed"] for course in courses):
+        for field, part in (("started_on", "starts_on"), ("ended_on", "ends_on")):
+            values = {course[part] for course in courses}
+            if not line.get(field) and len(values) == 1:
+                line[field] = values.pop()
+    header = {key: rx.get(key) for key in ("prescription_id", "version", "prescription_kind",
+                                           "period_confirmed_by", "period_confirmed_at", "voided_at")}
+    header["current_version"], header["version"] = rx["version"], source["version"]
+    return header, line
+
+
+def _match_status(match, source, history, line, previous_products):
+    """見つからない行と確かめられない行を分ける。同じ薬が前回にあれば、用量などの変更として保留する。"""
+    reasons = set(match["reasons"])
+    if match["source"] and not reasons:
+        return "unique"
+    if source:
+        return "unresolved_change"
+    if history in ("failed", "unknown"):
+        return "unconfirmed"
+    for reason, status in (("ambiguous_line", "ambiguous"), ("conflict", "conflict")):
+        if reason in reasons:
+            return status
+    if reasons <= _NO_MATCH:
+        return "unresolved_change" if product(line) in previous_products else "none"
+    return "unconfirmed"
+
+
+def _extension(row, evidence, current_end):
+    """候補の期間に重なる中止・固定終了・部分日の根拠。#1782 が再検査に使い、確定には変えない。"""
+    start, end = row["reference_started_on"], row["reference_ended_on"]
+    findings = [{key: fact[key] for key in ("kind", "reference", "reasons", "timing", "starts_on", "ends_on")}
+                for fact in evidence
+                if start and fact["period"] and fact["reasons"]
+                and (not end or not fact["starts_on"] or fact["starts_on"] <= end)
+                and (not fact["ends_on"] or fact["ends_on"] >= start)]
+    return {"starts_on": start, "ends_on": end, "fixed_end": current_end or None, "findings": findings}
+
+
+def _previous_products(db, current, history):
+    """未対応の行が前回の薬の変更かを、引継ぎ元になり得る直近の定期だけで確かめる。"""
+    if history == "failed" or not current.get("issued_on"):
+        return frozenset()
+    request = {"part": "previous-regular", "issued_on": current["issued_on"]}
+    items = review.read(db, current["patient_id"], request)["items"]
+    return frozenset(product(row["line"]) for item in items if item["prescription_id"] != current.get("prescription_id")
+                     for row in item.get("rows", ())) - {None}
+
+
+def read(db, current, ctx, *, revision=None, disabled=False):
+    """今回の入力または登録済みの版を、同じ読取りで照合して継続案を返す。何も保存しない。
+
+    ``disabled`` は復旧用で、DBを読まず継続案を返さない。日付の入力と日数からの終了日計算には関与しない。
+    ``revision`` は以前の戻り値と根拠が変わっていないことを確かめる。"""
+    if disabled:
+        return {"disabled": True, "lines": [], "rp_groups": [], "approval": False, "actual": False}
+    with nullcontext() if db.in_transaction else read_snapshot(db):
+        patient = record_id(current["patient_id"])
+        homecare_links.require_patient_scope(db, patient, ctx.allowed)
+        references = (review.regular_references(db, patient, current) if "version" in current
+                      else review.preview_references(db, current, {}))
+        positions = range(1, len(current["lines"]) + 1)
+        carried = carryover.read(db, current, references, ctx, row_keys=list(positions))
+        history = carried["history"]["source"]
+        rows = {row["position"]: row for row in carried["rows"]}
+        roles, days, editions = _roles(current), day_reasons(current), {}
+        products = None
+        entries = []
+        for pos, match in zip(positions, references["matches"], strict=True):
+            row, line = rows[pos], _judged_line(current, pos, roles, days)
+            # 行全体の対応が保留でも、#1764 が時点ごとに元行を特定できれば参考日付の根拠にする。
+            source = row["source"] or next((part["source"] for part in row["packing"] if part["source"]), None)
+            entry = {"current_line": line, "assessment": {"reasons": row["period"]["reasons"]}}
+            if source:
+                key = source["prescription_id"]
+                if key not in editions:
+                    rx = prescriptions.prescription(db, key, for_review=True, include_instruction_state=True,
+                                                    include_empty_instructions=True)
+                    editions[key] = rx, _roles(rx), day_reasons(rx)
+                rx, previous_roles, previous_days = editions[key]
+                entry["previous_prescription"], previous_line = _previous_entry(
+                    rx, source, row["period"]["previous"], previous_roles, previous_days)
+                entry["previous_line"] = previous_line
+                following = prescriptions.period_end(previous_line.get("ended_on"), 2)
+                if following and row["period"]["next_start"] not in (None, following):
+                    # 記載された終了日と確定期間の翌日が食い違う日付は自動にしない。
+                    entry["assessment"]["reasons"] = [*row["period"]["reasons"], "period_conflict"]
+            elif products is None:
+                products = _previous_products(db, current, history)
+            entry["match_status"] = _match_status(match, source, history, line, products or ())
+            entries.append(entry)
+        result = plan_continuation(current, entries)
+        for line in result["lines"]:
+            pos = line["position"]
+            line["extension"] = _extension(line, rows[pos]["evidence"], current["lines"][pos - 1].get("ended_on"))
+            # 期間の保留と包装の可否は分ける。前回の包装は #1764 の結果のまま渡す。
+            line["packing"] = rows[pos]["packing"]
+        result.update(patient_id=patient, history=carried["history"], disabled=False, approval=False, actual=False)
+        result["revision"] = payload_hash([result, carried["revision"]])
+        if revision is not None and result["revision"] != revision:
+            raise Conflict("version_conflict")
+        return result

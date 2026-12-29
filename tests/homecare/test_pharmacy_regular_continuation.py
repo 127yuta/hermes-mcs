@@ -1,13 +1,25 @@
-"""定期内服の前回確定終了日の翌日と剤単位集約の純粋計算（#1806）— 完全合成データ。"""
+"""定期内服の前回確定終了日の翌日と剤単位集約（#1806）と実DB照合（#1807）— 完全合成データ。"""
 from __future__ import annotations
 
 import copy
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
 
 import pytest
 
+from homecare_records import InvalidFields
+from homecare_store import Conflict
+import homecare_testkit as kit
+import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_continuation as cont
+import pharmacy_supply as supply
+from test_pharmacy_care_transitions import _daily
+from test_pharmacy_medication_changes import _drug, _item, _world
 
 
 def _entry(pos=1, rp_no=1, *, prev_start="2026-12-18", prev_end="2026-12-31", prev_days=14,
@@ -166,3 +178,152 @@ def test_exclusions_mixed_rp_isolation_order_timezone_and_immutability():
                      (cont.plan_continuation, (cur_h, "bad")), (cont.plan_continuation, (cur_h, [_entry(1, 1), _entry(1, 1)]))):
         with pytest.raises(cont.InvalidFields):
             fn(*args)
+
+
+class TestContinuationFromLedger(TestCase):
+    """一時DBの処方・引継ぎ判定・補正を通した継続案。どの照合もDBと入力を変えない。"""
+
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        self.ctx = SimpleNamespace(allowed=None, care_events=None)
+
+    def confirmed(self, drugs=None, issued="2026-12-18", **fields):
+        drugs = drugs or [_drug("A", 1, days=14, started_on="2026-12-18"),
+                          _drug("B", 2, days=14, started_on="2026-12-25")]
+        rx = self.w.create(issued, drugs, **fields)
+        return prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                             registry=kit.REGISTRY, actor=self.w.actor)
+
+    def draft(self, drugs=None, day="2026-12-28", **fields):
+        drugs = drugs or [_drug("A", 1, days=14), _drug("B", 2, days=14)]
+        return prescriptions.draft(self.db, self.w.values(day, drugs, **fields))
+
+    def read(self, current, **kwargs):
+        before, changes = copy.deepcopy(current), self.db.total_changes
+        try:
+            return cont.read(self.db, current, self.ctx, **kwargs)
+        finally:
+            self.assertEqual((changes, before), (self.db.total_changes, current))
+
+    def starts(self, result):
+        return [line["auto_started_on"] for line in result["lines"]]
+
+    def correct(self, old, kind, on):
+        return supply.adjust(self.db, {"patient_id": self.w.pid, "kind": kind, "adjusted_on": on, "reason": "合成の確認",
+                                       "basis_prescription_id": old["prescription_id"]},
+                             actor=self.w.actor, registry=kit.REGISTRY, expected_basis_version=old["version"])
+
+    def test_draft_and_saved_prescription_use_the_confirmed_course_of_each_line(self):
+        self.confirmed()
+        makers = (self.draft,
+                  lambda: self.w.create("2026-12-28", [_drug("A", 1, days=14), _drug("B", 2, days=14)]))
+        for make in makers:
+            result = self.read(make())
+            self.assertEqual([(line["auto_started_on"], line["auto_ended_on"]) for line in result["lines"]],
+                             [("2027-01-01", "2027-01-14"), ("2027-01-08", "2027-01-21")])
+            self.assertEqual([group["aggregated"] for group in result["rp_groups"]], [True, True])
+            self.assertEqual((result["approval"], result["actual"], result["disabled"]), (False, False, False))
+
+    def test_late_issue_dose_change_and_new_drug_hold_only_their_own_lines(self):
+        self.confirmed()
+        late = self.read(self.draft(day="2027-01-03"))
+        self.assertEqual(self.starts(late), [None, "2027-01-08"])
+        self.assertIn("issued_on_after_next_day", late["lines"][0]["reasons"])
+        changed = self.read(self.draft([_drug("A", 1, amount="2"), _drug("B", 2), _drug("C", 3)]))
+        self.assertEqual(self.starts(changed), [None, "2027-01-08", None])
+        self.assertEqual([line["decision"] for line in changed["lines"]],
+                         [cont.REFERENCE_ONLY, cont.AUTO_INITIAL, cont.EXCLUDED])
+        self.assertIn("match_unresolved_change", changed["lines"][0]["reasons"])
+
+    def test_only_a_live_runout_correction_of_the_same_source_holds_the_related_line(self):
+        old = self.confirmed()
+        for kind, on, expected_a in (("next", "2027-01-20", "2027-01-01"), ("runout", "2027-01-03", None)):
+            adjustment = self.correct(old, kind, on)
+            result = self.read(self.draft())
+            self.assertEqual(self.starts(result), [expected_a, "2027-01-08"])
+            supply.clear(self.db, adjustment["adjustment_id"], expected_version=adjustment["version"],
+                         actor=self.w.actor, registry=kit.REGISTRY)
+            self.assertEqual(self.starts(self.read(self.draft())), ["2027-01-01", "2027-01-08"])
+        other = self.confirmed([_drug("D", 1, days=7, started_on="2026-12-18")], department="合成別科")
+        self.correct(other, "runout", "2027-01-03")
+        self.assertEqual(self.starts(self.read(self.draft())), ["2027-01-01", "2027-01-08"])
+
+    def test_temporary_bridge_of_the_same_drug_holds_it_and_rechecks_the_extended_range(self):
+        old = self.confirmed()
+        short, long = self.draft([_drug("A", 1, days=7), _drug("B", 2, days=14)]), self.draft()
+        previous = {"prescription_id": old["prescription_id"], "version": old["version"], "position": 1}
+        before = self.read(long)
+        self.w.create("2026-12-27", [_drug("C", 1, days=1)], kind="temporary",
+                      changes=[_item("stop", previous=previous, start="2027-01-10")])
+        stopped = {days: self.read(current) for days, current in ((7, short), (14, long))}
+        for days, result in stopped.items():
+            line = result["lines"][0]
+            reasons = {reason for finding in line["extension"]["findings"] for reason in finding["reasons"]}
+            self.assertEqual("stop" in reasons, days == 14)
+            self.assertEqual(result["lines"][1]["auto_started_on"], "2027-01-08")
+        self.assertIsNone(stopped[14]["lines"][0]["auto_started_on"])
+        self.assertEqual(stopped[14]["lines"][0]["extension"]["ends_on"], "2027-01-14")
+        with self.assertRaises(Conflict):
+            self.read(long, revision=before["revision"])
+        self.assertEqual(self.read(long, revision=stopped[14]["revision"]), stopped[14])
+
+    def test_weekday_instruction_excludes_only_its_target(self):
+        self.confirmed()
+        rule = _daily(1, 14)
+        rule["value"] = {"pattern": "weekdays", "weekdays": ["mon"], "start_basis": "specified_date"}
+        result = self.read(self.draft(instructions=[rule]))
+        self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        self.assertIn("special_schedule", result["lines"][0]["reasons"])
+
+    def test_a_date_hold_keeps_the_previous_packing(self):
+        group = {"kind": "one_pack", "group_no": 1, "positions": [1, 2], "timings": []}
+        drugs = [_drug("A", 1, days=14, started_on="2026-12-18"), _drug("B", 2, days=14, started_on="2026-12-18")]
+        self.confirmed(drugs, prep_groups=[group])
+        result = self.read(self.draft(day="2027-01-03"))
+        self.assertEqual(self.starts(result), [None, None])
+        for line in result["lines"]:
+            self.assertEqual([(part["previous"], part["eligible"]) for part in line["packing"]], [(["one_pack"], True)])
+
+    def test_pending_inquiry_holds_only_the_named_drug(self):
+        old = self.confirmed()
+        self.w.write("inquiry.save", {"values": {
+            "patient_id": self.w.pid, "prescription_id": old["prescription_id"], "kind": "inquiry",
+            "category": "residual", "target_drug": "合成薬A", "content": "合成の未回答"}})
+        result = self.read(self.draft())
+        self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        self.assertIn("inquiry_pending", result["lines"][0]["reasons"])
+
+    def test_a_schedule_that_disappears_holds_only_its_previous_target(self):
+        rule = _daily(1, 14)
+        rule.pop("starts_on"), rule.pop("ends_on")
+        rule["value"] = {"pattern": "weekdays", "weekdays": ["mon"]}
+        self.confirmed(instructions=[rule])
+        result = self.read(self.draft())
+        self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        self.assertIn("previous_special_schedule", result["lines"][0]["reasons"])
+
+    def test_a_partial_day_switch_stays_at_its_slot_and_holds_only_that_line(self):
+        slots = {"slots": ("morning", "evening"), "amount": "2", "days": 14}
+        old = self.confirmed([_drug("A", 1, started_on="2026-12-18", **slots),
+                              _drug("B", 2, started_on="2026-12-25", **slots)])
+        previous = {"prescription_id": old["prescription_id"], "version": old["version"], "position": 1}
+        self.w.create("2026-12-27", [_drug("C", 1, days=1)], kind="temporary",
+                      changes=[_item("stop", previous=previous, start="2027-01-05", timings=["evening"])])
+        result = self.read(self.draft([_drug("A", 1, **slots), _drug("B", 2, **slots)]))
+        self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        timings = {finding["timing"] for finding in result["lines"][0]["extension"]["findings"]}
+        self.assertEqual(timings, {"evening"})
+
+    def test_disabled_reads_nothing_and_scope_is_checked(self):
+        self.confirmed()
+        current = self.draft()
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        self.assertEqual(cont.read(self.db, current, self.ctx, disabled=True)["lines"], [])
+        self.db.set_trace_callback(None)
+        self.assertEqual(statements, [])
+        with self.assertRaises((ValueError, InvalidFields)):
+            cont.read(self.db, current, SimpleNamespace(allowed=frozenset(), care_events=None))
