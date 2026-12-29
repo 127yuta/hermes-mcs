@@ -87,6 +87,17 @@ def _start(event):
     return item.get("starts_on", ""), SLOTS.index(first) if first else -1
 
 
+def _period(event, on, slot):
+    item = event["item"]
+    moment = on, SLOTS.index(slot)
+    if _start(event) > moment:
+        return "future"
+    end = item.get("ends_on")
+    if end and moment > (end, SLOTS.index(item["last_timing"]) if "last_timing" in item else len(SLOTS)):
+        return "ended"
+    return "active"
+
+
 def _state(event, on, slot):
     item = event["item"]
     affected = _affected(event)
@@ -94,15 +105,14 @@ def _state(event, on, slot):
         return "unaffected"
     if event["issues"]:
         return "unavailable"
-    moment = on, SLOTS.index(slot)
-    if _start(event) > moment:
+    period = _period(event, on, slot)
+    if period == "future":
         return "future"
     if item["confirmation"] != "confirmed":
         return item["confirmation"]
-    end = item.get("ends_on")
-    if end and moment > (end, SLOTS.index(item["last_timing"]) if "last_timing" in item else len(SLOTS)):
-        return "awaiting_resume" if item["relation"] in ("hold", "replace") else "ended"
-    return "active"
+    if period == "ended" and item["relation"] in ("hold", "replace"):
+        return "awaiting_resume"
+    return period
 
 
 def _at_slot(event, side, slot):
@@ -153,24 +163,25 @@ def _states(events, on, slot):
     for index, event in enumerate(events):
         if states[index] in ("unaffected", "future") or states[index] == "ended" and not _successor(event):
             continue
-        target = event["before"] if _at_slot(event, "before", slot) else event["after"]
-        targets[_key(target)].append(index)
-        for side in ("before", "after"):
-            if _at_slot(event, side, slot):
-                simultaneous[_key(event[side]), _start(event)].append(index)
+        # 服用時点を移しても、履歴の起点は指定された旧行のまま。実際に服用する側とは区別する。
+        target = _key(event["before"] or event["after"])
+        if target:
+            targets[target].append(index)
+            simultaneous[target, _start(event)].append(index)
+        if _at_slot(event, "after", slot) and _key(event["after"]) != target:
+            simultaneous[_key(event["after"]), _start(event)].append(index)
     for group in simultaneous.values():
         if len(group) > 1:
             for index in group:
                 states[index] = "conflict"
-    for target, indices in targets.items():
-        if target:
-            _resolve_history(events, states, indices)
+    for indices in targets.values():
+        _resolve_history(events, states, indices)
     return states
 
 
-def _line_overlaps(line, on, through):
-    return ((not line.get("started_on") or line["started_on"] <= through)
-            and (not line.get("ended_on") or line["ended_on"] >= on))
+def _within_line_period(line, day):
+    return ((not line.get("started_on") or line["started_on"] <= day)
+            and (not line.get("ended_on") or line["ended_on"] >= day))
 
 
 def _needs_continuation(event, on):
@@ -179,14 +190,38 @@ def _needs_continuation(event, on):
     if item["relation"] != "total" or not before or _key(before)[:2] == (event["prescription_id"], event["version"]):
         return False
     line = before["line"]
-    return not (line.get("started_on") and line.get("ended_on") and _line_overlaps(line, on, on))
+    return not (line.get("started_on") and line.get("ended_on") and _within_line_period(line, on))
 
 
 @dataclass(slots=True)
 class _LineState:
     """1時点の行の判定と、その根拠になった判断の添字。表示用の状態から逆算しない。"""
+    active: set[int] = field(default_factory=set)
     blocked: dict[int, str] = field(default_factory=dict)
     pending: dict[int, str] = field(default_factory=dict)
+
+
+def _define_row(row, indices, events, states, on):
+    """同じ今回行を開始する指示を適用順に追い、再開の期限後も以前の継続に戻さない。"""
+    applicable = []
+    for i in indices:
+        if states[i] == "unaffected":
+            continue
+        # 併用追加はその期間だけ両行を結ぶ。独立して有効な指示は消さない。
+        if _successor(events[i]) and states[i] in ("active", "ended", "superseded"):
+            applicable.clear()
+        applicable.append(i)
+    if not applicable:
+        row.blocked.update((i, "timing") for i in indices)
+        return
+    row.active.update(i for i in applicable if states[i] == "active")
+    if not row.active and not any(states[i] in _UNCERTAIN for i in applicable):
+        for i in applicable:
+            unknown = states[i] == "ended" and _needs_continuation(events[i], on)
+            row.blocked[i] = "continuation_unknown" if unknown else states[i]
+    for i in row.active:
+        if not _within_line_period(events[i]["after"]["line"], on):
+            row.pending[i] = "period"
 
 
 def _line_states(events, states, on, slot):
@@ -200,12 +235,12 @@ def _line_states(events, states, on, slot):
             definitions[after].append(index)
             if state in _UNCERTAIN:
                 lines[after].pending[index] = state
+        if before and state in _UNCERTAIN:
+            lines[before].pending[index] = state
         if not _at_slot(event, "before", slot):
             continue
         row = lines[before]
-        if state in _UNCERTAIN:
-            row.pending[index] = state
-        elif state == "awaiting_resume":
+        if state == "awaiting_resume":
             row.blocked[index] = state
         elif (state == "active" and relation != "add") or (state == "ended" and _successor(event)):
             row.blocked[index] = "superseded" if relation == "none" else relation
@@ -213,35 +248,24 @@ def _line_states(events, states, on, slot):
             row.pending[index] = "continuation_unknown"
 
     for key, indices in definitions.items():
-        row = lines[key]
-        applicable = [i for i in indices if states[i] != "unaffected"]
-        if not applicable:
-            row.blocked.update((i, "timing") for i in indices)
-            continue
-        active = [i for i in applicable if states[i] == "active"]
-        if not active and not any(states[i] in _UNCERTAIN for i in applicable):
-            for i in applicable:
-                unknown = states[i] == "ended" and _needs_continuation(events[i], on)
-                row.blocked[i] = "continuation_unknown" if unknown else states[i]
-        for i in active:
-            event = events[i]
-            if not _line_overlaps(event["after"]["line"], on, on):
-                row.pending[i] = "period"
+        _define_row(lines[key], indices, events, states, on)
 
     for i, (event, state) in enumerate(zip(events, states, strict=True)):
-        if state != "active" or not _at_slot(event, "before", slot) or not _at_slot(event, "after", slot):
+        if state != "active" or not event["before"] or not _at_slot(event, "after", slot):
             continue
         prior, row = lines[_key(event["before"])], lines[_key(event["after"])]
+        if i not in row.active:
+            continue
         if _successor(event):
             # 後の中止・再開などが矛盾していれば、それ以前の再開量も確定できない。
             row.pending.update((j, reason) for j, reason in prior.pending.items() if j > i)
-        elif event["item"]["relation"] == "add" and not prior.blocked:
-            if prior.pending or not event["slots"]["before"] or not _line_overlaps(event["before"]["line"], on, on):
+        elif event["item"]["relation"] == "add" and _at_slot(event, "before", slot) and not prior.blocked:
+            if prior.pending or not event["slots"]["before"] or not _within_line_period(event["before"]["line"], on):
                 row.pending[i] = "period"
     return lines
 
 
-def _applies(event, state, on, slot, lines):
+def _applies(index, event, state, on, slot, lines):
     relation = event["item"]["relation"]
     if state in _UNCERTAIN or state == "awaiting_resume":
         return "review"
@@ -252,12 +276,13 @@ def _applies(event, state, on, slot, lines):
         sides = ()
     else:
         sides = ("before", "after") if relation == "add" else ("after",)
-    selected = [side for side in sides if _at_slot(event, side, slot) and not lines[_key(event[side])].blocked]
+    selected = [side for side in sides if _at_slot(event, side, slot) and not lines[_key(event[side])].blocked
+                and (side == "before" or index in lines[_key(event[side])].active)]
     if not selected:
         return "none"
     for side in selected:
         line = event[side]["line"]
-        if not event["slots"][side] or lines[_key(event[side])].pending or not _line_overlaps(line, on, on):
+        if not event["slots"][side] or lines[_key(event[side])].pending or not _within_line_period(line, on):
             return "review"
     return "both" if len(selected) == 2 else selected[0]
 
@@ -270,10 +295,9 @@ def _resolve(events, on, slots):
         states = _states(events, on, slot)
         lines = _line_states(events, states, on, slot)
         decisions[slot] = lines
-        for event, state in zip(results, states, strict=True):
-            applies = _applies(event, state, on, slot, lines)
-            if (state == "active" and applies == "none" and slot in event["slots"]["after"]
-                    and lines[_key(event["after"])].blocked):
+        for index, (event, state) in enumerate(zip(results, states, strict=True)):
+            applies = _applies(index, event, state, on, slot, lines)
+            if state == "active" and applies == "none" and _at_slot(event, "after", slot):
                 state = "superseded"
             event["timings"][slot] = {"state": state, "applies": applies}
     return results, decisions
@@ -322,18 +346,7 @@ def _window(on, through):
     return on, through
 
 
-def _overlaps(item, on, through, slot=None):
-    first = max(on, item.get("starts_on", on))
-    last = min(through, item.get("ends_on", through))
-    if first > last or not slot:
-        return first <= last
-    # 初日と最終日で対象の時点が外れても、間の日にその時点があれば重なる。
-    skip_first = first == item.get("starts_on") and SLOTS.index(slot) < SLOTS.index(item.get("first_timing", SLOTS[0]))
-    skip_last = last == item.get("ends_on") and SLOTS.index(slot) > SLOTS.index(item.get("last_timing", SLOTS[-1]))
-    return (date.fromisoformat(last) - date.fromisoformat(first)).days >= skip_first + skip_last
-
-
-def _copy_warning(ref, event, slot, on, through):
+def _copy_warning(ref, event, slot, effective, reason):
     """複製固有の制約だけを加える。旧行・今回の行の有効性は時点ごとの判定に従う。"""
     item, key = event["item"], _key(ref)
     state = event["timings"][slot]["state"]
@@ -342,27 +355,21 @@ def _copy_warning(ref, event, slot, on, through):
     same = _key(event["after"]) == key
     linked = original == key
     role, relation = item.get("role"), item["relation"]
-    if previous and previous.get("prescription_id") == key[0] and previous["version"] != key[1] and not same:
-        # Never relink by number after a correction. Only flag possible matches for human review.
-        if not original or product(ref["line"]) == product(event["before"]["line"]):
+    if ("previous_changed" in event["issues"] and previous.get("prescription_id") == key[0]
+            and state != "unaffected" and not same):
+        # 自処方の旧版を参照した訂正は有効。別の処方の参照切れだけを該当時点で保留する。
+        if not original or _at_slot(event, "before", slot) and product(ref["line"]) == product(event["before"]["line"]):
             return "previous_changed"
-    if (not same and event["after"] and product(ref["line"])
-            and product(ref["line"]) == product(event["after"]["line"])):
-        # つなぎは開始日、通常の臨時薬は服用時点の重なりを確認する。
-        if role == "bridge" and (not previous or linked) and _overlaps(item, on, through):
+    if not same and effective:
+        drug = product(ref["line"])
+        same_drug = drug and drug == product(event["after"]["line"])
+        if role == "bridge" and (same_drug or linked and state == "active"):
             return "bridge_overlap"
-        if (not previous and (role in ("temporary", "unknown") or relation == "unknown")
-                and state not in ("unaffected", "superseded") and _overlaps(item, on, through, slot)):
+        if same_drug and not previous and slot in effective and (role in ("temporary", "unknown") or relation == "unknown"):
             return "relation_missing"
-    if state == "unaffected" or not (same or linked):
-        return None
-    if same and role in ("temporary", "bridge"):
+    if same and role in ("temporary", "bridge") and state != "unaffected" and (reason or slot in effective):
         return role if item["confirmation"] == "confirmed" and state not in _UNCERTAIN else "pending"
-    if state == "future" and through > on and _overlaps(item, on, through, slot):
-        return "future"
-    if linked and role == "bridge" and state == "active":
-        return "bridge_overlap"
-    return None
+    return reason
 
 
 _EXCLUDED = {"temporary", "bridge", "ended_prn", "stop", "switch", "resume", "ended", "superseded"}
@@ -399,29 +406,38 @@ def _review_days(events, items, on, through):
     return sorted(days)
 
 
-def _overlap_rows(events, decisions):
-    """この日に両行の適用を確認できた時点だけを免除する。単独の臨時・つなぎは別に照合する。"""
+def _overlap_rows(events, decisions, day):
+    """併用と単独の臨時薬は時点ごとに、つなぎはどの時点かに適用がある日ごとに照合する。"""
     paired = defaultdict(set)
+    effective = [set() for _ in events]
     standalone, regular = set(), set()
     inactive = {(key, slot) for slot, lines in decisions.items() for key, row in lines.items() if row.blocked}
-    for event in events:
+    for i, event in enumerate(events):
         before, after = _key(event["before"]), _key(event["after"])
         if not after:
             continue
-        separate = not before and event["item"].get("role") in ("temporary", "bridge", "unknown")
+        role = event["item"].get("role")
+        separate = role == "bridge" or not before and role in ("temporary", "unknown")
         for slot, timing in event["timings"].items():
-            if timing["state"] == "active" or timing["state"] in _UNCERTAIN:
-                (standalone if separate else regular).add((after, slot))
             if timing["applies"] == "both":
                 paired[before, slot].add(after)
                 paired[after, slot].add(before)
-    return paired, inactive | (standalone - regular)
+            if not _at_slot(event, "after", slot):
+                continue
+            row = decisions[slot][after]
+            if row.blocked or i not in row.active and timing["state"] not in _UNCERTAIN:
+                continue
+            (standalone if separate else regular).add((after, slot))
+            if _within_line_period(event["after"]["line"], day) and (
+                    i in row.active or _period(event, day, slot) == "active"):
+                effective[i].add(slot)
+    return paired, inactive | (standalone - regular), effective
 
 
-def _candidate(ref, resolved, on, through):
+def _candidate(ref, events, decisions, effective, day):
     line = ref["line"]
     slots = sorted(line_timings(line), key=SLOTS.index)
-    checks, references = [], set()
+    checks, references = {}, set()
     for slot in slots or ["unknown"]:
         issues = set()
         if not product(line):
@@ -429,24 +445,29 @@ def _candidate(ref, resolved, on, through):
         if line.get("unreadable_direction") or not line.get("direction"):
             issues.add("direction")
         if line["line_kind"] == "prn":
-            issues.add("ended_prn" if line.get("ended_on") and line["ended_on"] < on else "prn")
+            issues.add("ended_prn" if line.get("ended_on") and line["ended_on"] < day else "prn")
         elif not slots:
             issues.add("timing")
-        for events, decisions in resolved:
-            for timing in [slot] if slots else decisions:
-                row = decisions[timing].get(_key(ref))
-                reasons = {**row.blocked, **row.pending} if row else {}
-                for i, event in enumerate(events):
-                    warning = _copy_warning(ref, event, timing, on, through)
-                    if issue := warning or reasons.get(i):
-                        issues.add(issue)
-                        references.add((event["prescription_id"], event["version"], event["number"]))
+        for timing in [slot] if slots else decisions:
+            row = decisions[timing].get(_key(ref))
+            reasons = {**row.blocked, **row.pending} if row else {}
+            for i, event in enumerate(events):
+                if issue := _copy_warning(ref, event, timing, effective[i], reasons.get(i)):
+                    issues.add(issue)
+                    references.add((event["prescription_id"], event["version"], event["number"]))
+        checks[slot] = issues
+    return {**ref, "checks": checks, "references": references}
+
+
+def _summarize(ref):
+    checks = []
+    for slot, issues in ref["checks"].items():
         status = "review" if issues - _EXCLUDED else "excluded" if issues else "eligible"
         checks.append({"timing": slot, "status": status, "reasons": sorted(issues)})
     statuses = {check["status"] for check in checks}
     status = checks[0]["status"] if len(statuses) == 1 else "review"
     return {**ref, "status": status, "checks": checks, "references": [
-        {"prescription_id": key, "version": version, "number": number} for key, version, number in sorted(references)]}
+        {"prescription_id": key, "version": version, "number": number} for key, version, number in sorted(ref["references"])]}
 
 
 def _check_overlaps(rows, skipped, paired, inactive, day):
@@ -454,14 +475,13 @@ def _check_overlaps(rows, skipped, paired, inactive, day):
     others = defaultdict(list)
     for other in rows + skipped:
         line = other["line"]
-        if other.get("status") == "eligible" or _line_overlaps(line, day, day):
+        if ("checks" in other and not any(other["checks"].values())) or _within_line_period(line, day):
             others[product(line)].append(other)
     for row in rows:
         key, line = _key(row), row["line"]
         if not product(line):
             continue
-        for check in row["checks"]:
-            slot = check["timing"]
+        for slot, issues in row["checks"].items():
             if (key, slot) in inactive:
                 continue
             for other in others[product(line)]:
@@ -473,8 +493,7 @@ def _check_overlaps(rows, skipped, paired, inactive, day):
                     continue
                 if slot != "unknown" and (other_slots := line_timings(old)) and slot not in other_slots:
                     continue
-                check["reasons"] = sorted({*check["reasons"], "relation_missing"})
-                check["status"] = "review"
+                issues.add("relation_missing")
                 break
 
 
@@ -500,7 +519,6 @@ def _regular(db, patient, on, through, used=()):
     courses = _active(db, patient, ids)
     recorded = _events(db, patient, courses)
     evidence = payload_hash(recorded)
-    endpoints = {day: _resolve(recorded, day, SLOTS) for day in dict.fromkeys((on, through))}
     items = []
     for source, header in anchors.items():
         key = header["prescription_id"]
@@ -508,19 +526,20 @@ def _regular(db, patient, on, through, used=()):
         skipped = [{**_line(courses[other], i), "reason": "temporary_prescription"
                     if courses[other]["prescription_kind"] == "temporary" else "kind_unknown"}
                    for other in later[source] for i in range(1, len(courses[other]["lines"]) + 1)]
-        originals = [_line(rx, i) for i in range(1, len(rx["lines"]) + 1)]
-        rows = [_candidate(ref, endpoints.values(), on, through) for ref in originals]
+        rows = [dict(_line(rx, i), checks=defaultdict(set), references=set()) for i in range(1, len(rx["lines"]) + 1)]
         items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
     for day in _review_days(recorded, items, on, through):
-        events, decisions = endpoints.get(day) or _resolve(recorded, day, SLOTS)
-        paired, inactive = _overlap_rows(events, decisions)
+        events, decisions = _resolve(recorded, day, SLOTS)
+        paired, inactive, effective = _overlap_rows(events, decisions, day)
         for item in items:
-            _check_overlaps(item["rows"], item["skipped"], paired, inactive, day)
+            rows = [_candidate(ref, events, decisions, effective, day) for ref in item["rows"]]
+            _check_overlaps(rows, item["skipped"], paired, inactive, day)
+            for ref, row in zip(item["rows"], rows, strict=True):
+                for slot, issues in row["checks"].items():
+                    ref["checks"][slot].update(issues)
+                ref["references"].update(row["references"])
     for item in items:
-        rows = item["rows"]
-        for row in rows:
-            if any(check["status"] == "review" for check in row["checks"]):
-                row["status"] = "review"
+        rows = item["rows"] = [_summarize(ref) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]
         item["excluded_count"] = sum(row["status"] == "excluded" for row in rows)
         item["review_count"] = sum(row["status"] == "review" for row in rows)
@@ -553,7 +572,7 @@ def check_regular_copy(db, patient, origin, values, expected_key, expected_versi
         old = origin["lines"][pos - 1]
         start = line.get("started_on") or values["issued_on"]
         if (not request["on"] <= start <= request["through"] or values["issued_on"] < origin["issued_on"]
-                or not _line_overlaps(line, start, start)
+                or not _within_line_period(line, start)
                 or product(old) != product(line) or set(old.get("timings") or ()) != set(line.get("timings") or ())
                 or set(line_timings(old)) != set(line_timings(line))
                 or old.get("comment") and (line.get("comment") or "").strip() == old["comment"]):

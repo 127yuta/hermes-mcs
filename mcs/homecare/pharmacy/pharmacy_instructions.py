@@ -320,13 +320,17 @@ def _copy_row_ids(source, lines, prep):
     """除外行も含む元の版と一意に対応し、申告した元行とも一致する組だけを使う。"""
     import pharmacy_copy as copying
 
-    pairs = copying.compare_details(copying.registered_lines(source), lines, include_line_pairs=True)["line_pairs"]
     regular = prep.get("regular_copy")
     declared = regular["positions"] if regular else prep.get("copy_row_ids")
+    # 手入力行は元行を消費しない。複製した行同士の対応は、除外行を含む元の版全体と照合する。
+    copied = [i for i in range(len(lines)) if declared is None or declared[i] is not None]
+    pairs = copying.compare_details(copying.registered_lines(source), [lines[i] for i in copied],
+                                    include_line_pairs=True)["line_pairs"]
     ids = [0] * len(lines)
     for old, new in pairs.items():
-        if declared is None or declared[new - 1] == old:
-            ids[new - 1] = old
+        index = copied[new - 1]
+        if declared is None or declared[index] == old:
+            ids[index] = old
     if regular and any(old and old != found for old, found in zip(declared, ids, strict=True)):
         raise InvalidFields(["regular_copy.positions"])
     return ids
