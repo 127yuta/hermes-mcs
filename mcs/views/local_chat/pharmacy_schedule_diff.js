@@ -44,11 +44,10 @@ function rxChangeSameDose(a, b) {
 
 // A day outside the course is not a discontinuation. A missing stage or an
 // overlap is not evidence of either a dose or a rest.
-function rxChangeDose(row, timing, date, periods, plan) {
+function rxChangeDose(row, timing, date, {periods, active, plan}) {
   const state = {date, kind: "unknown", warnings: [], sources: new Set(), fields: {}};
   const warn = text => {state.warnings.push(text); return state;};
   if (!rxDoseValidDay(date)) return warn("比較範囲外");
-  const active = periods.filter(p => rxDoseOnDay(p, date));
   if (!active.length) {
     if (periods.some(p => p.ends_on && p.ends_on < date) && periods.some(p => p.starts_on > date)) {
       return warn("服用期間に空白");
@@ -66,11 +65,18 @@ function rxChangeDose(row, timing, date, periods, plan) {
   for (const p of active) {
     if (p.entry) state.sources.add(p.entry);
     if (p.entry?.item.value?.start_basis === "unknown") state.warnings.push("起点不明");
-    if (p.check) state.warnings.push(rxScheduleReason(p.entry, p.check));
+    if (p.check) {
+      const scope = !timing && p.pending && rxTimings(p.timings);
+      warn(rxInstructionLine(scope && scope + "の指示", rxScheduleReason(p.entry, p.check)));
+    }
   }
   if (active.length > 1) {
     state.fields["適用期間"] = active.filter(p => p.entry).map(p =>
       rxInstructionLine("追加指示" + p.entry.number, rxScopeText({...p, timings: []})));
+    if (!timing && active.every(p => p.pending && p.timings.length)) {
+      const times = active.flatMap(p => p.timings);
+      if (new Set(times).size === times.length) return state;
+    }
     return warn("服用指示が重複");
   }
   if (state.warnings.length) return state;
@@ -143,7 +149,7 @@ function rxChangePreparation(model, row, timing, state, byRow) {
       }
       names.push(target.position + "行目 " + target.line.drug_name);
     }
-    add("対象の薬", label + "（期間内） " + names.join("・"));
+    if (names.length) add("対象の薬", label + "（期間内） " + names.join("・"));
   }
   for (const {kind, group, entry, text, note} of rxDoseEntries(row, timing, date)) {
     if (!kind) {
@@ -257,40 +263,50 @@ function rxScheduleDiff(model, schedules) {
       }
     }
     const times = RX_DOSE_TIMING_ORDER.filter(t => specified?.includes(t));
-    return {plan, times: times.length ? times : [null]};
+    const columns = new Map();
+    for (const timing of times.length ? times : [null]) {
+      // A line's dispensed days are not evidence for a change date.
+      columns.set(timing, rxDosePeriods(schedules, row, timing).map(p => p.fromLineDays ? {...p, ends_on: null} : p));
+    }
+    // A pending time with no dose column still needs a reason and a link.
+    // Keep it out of the confirmed times, including on the opposite day.
+    const checks = periods.filter(p => p.pending && !p.entry.item._needsReconfirm &&
+      p.timings.some(t => !times.includes(t)));
+    if (times.length && checks.length) columns.set(null, checks);
+    return {plan, columns};
   }
-  // The comparison lists every time in the course. Group membership uses
-  // only this day's periods and steps. A null key keeps an unresolved time.
-  function memberSlots(row, slots, plan, date) {
-    if (slots.has(null)) return slots;
+  // A calendar check can replace a dose. Look up the original stage by
+  // number so its unresolved scope survives a check limited to one time.
+  function memberSlots(active, slots, plan, date) {
+    if (!active.size) return slots;
     const members = new Map(), day = plan?.byDate.get(date) || [];
-    for (const period of schedules.get(row)) {
-      if (period.pending || !rxDoseOnDay(period, date)) continue;
-      const steps = day.filter(d => d.entry === period.entry && d.step);
-      for (const part of steps.length ? steps : [period]) {
-        const times = part.timings?.length ? part.timings : [null];
-        for (const time of times) members.set(time, slots.get(time));
+    for (const period of active) {
+      const course = plan?.courses.find(c => c.entry === period.entry);
+      const steps = course?.steps.filter(s => day.some(d => d.entry === period.entry && d.step === s.step));
+      for (const part of steps?.length ? steps : [period]) {
+        if (part.kind === "excluded") continue;
+        if (!part.timings.length) members.set(null, undefined); // Unknown at every time, independent of the check column.
+        for (const time of part.timings) members.set(time, slots.get(time));
       }
     }
-    // Keep the distinction between a gap and a date outside all periods.
-    return members.size ? members : slots;
+    return members;
   }
   function on(date) {
     const byRow = new Map(), members = new Map();
     for (const row of rows) {
       if (!plans.has(row)) plans.set(row, resolve(row));
-      const {plan, times} = plans.get(row);
-      const slots = new Map();
-      for (const timing of times) {
-        // A line's dispensed days are not evidence for a change date.
-        const periods = rxDosePeriods(schedules, row, timing).map(p => p.fromLineDays ? {...p, ends_on: null} : p);
-        const state = rxChangeDose(row, timing, date, periods, plan);
+      const {plan, columns} = plans.get(row);
+      const slots = new Map(), onDay = new Set();
+      for (const [timing, periods] of columns) {
+        const active = periods.filter(p => rxDoseOnDay(p, date));
+        for (const period of active) onDay.add(period);
+        const state = rxChangeDose(row, timing, date, {periods, active, plan});
         if (!model.instructionsKnown) state.warnings.push(model.index.state === "unavailable" ?
           "追加指示の有無を確認できません" : "指示の対象を確認");
         slots.set(timing, state);
       }
       byRow.set(row, slots);
-      members.set(row, memberSlots(row, slots, plan, date));
+      members.set(row, memberSlots(onDay, slots, plan, date));
     }
     for (const [row, slots] of byRow) for (const [timing, state] of slots) {
       rxChangePreparation(model, row, timing, state, members);
@@ -302,6 +318,7 @@ function rxScheduleDiff(model, schedules) {
     const previous = on(shiftDay(date, -1)), current = on(date), changes = [];
     for (const [row, slots] of current) for (const [timing, after] of slots) {
       const before = previous.get(row).get(timing);
+      if (timing === null && slots.size > 1 && !before.sources.size && !after.sources.size) continue;
       changes.push({key: row.key, row, timing, before, after, axes: rxChangedAxes(before, after)});
     }
     return changes;

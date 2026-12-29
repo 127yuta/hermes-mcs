@@ -382,6 +382,96 @@ function checkMemberStepTimes() {
   } finally {h.restore();}
 }
 
+function groupSchedule(h, second, instructions) {
+  const lines = [drug(1, "A", {single: "1", one_pack: true}),
+    {...second, rp_no: 2, drug_name: "合成錠B", drug_code: "690000002", one_pack: true}];
+  const prep_groups = [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: []}];
+  const rx = {lines, prep_groups, instructions};
+  const panel = open(open(h.run("rxDoseTable")(() => rx)).querySelector(".rx-change"));
+  select(panel, change);
+  return panel;
+}
+
+function checkExcludedStep() {
+  const h = rxWorkspaceHarness();
+  try {
+    const b = drug(2, "B", {timings: evening, entry: {code: "1011000004000000", name: "１日１回夕食後　服用", per_day: 1}});
+    const steps = [{starts_on: first, ends_on: seventh, timings: evening, quantity: quantity("2")},
+      {starts_on: change, ends_on: last, timings: morning, quantity: quantity("1/2")}];
+    const rule = instruction("schedule", {pattern: "titration", direction: "decrease", steps}, first, last, [], [ref(2)]);
+    const panel = groupSchedule(h, b, [rule]);
+    assert.equal(visible(panel).length, 1);
+    const [before, after] = visible(panel)[0].querySelectorAll(".rx-change-side");
+    assert.match(content(before), /第1段階.*2行目 合成錠B/s);
+    assert.match(content(after), /服用指定の対象外.*第2段階/s);
+    assert.doesNotMatch(content(after), /範囲未確定|用量|合成錠B/);
+    button(panel, "全件").click();
+    assert.match(content(visible(panel)[0]), /朝.*変更なし.*合成錠A/s);
+    assert.doesNotMatch(content(panel), /前後不明|範囲未確定/);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkPendingStepScope() {
+  const h = rxWorkspaceHarness();
+  try {
+    const steps = [{starts_on: first, ends_on: seventh, quantity: quantity("2")},
+      {starts_on: change, ends_on: last, timings: evening, quantity: quantity("1/2")}];
+    const rule = instruction("schedule", {pattern: "titration", direction: "decrease", steps}, first, last, [], [ref(2)]);
+    const pending = {...instruction("schedule", undefined, first, seventh, evening, [ref(2)]), status: "unknown"};
+    const panel = groupSchedule(h, freeTextDrug(h), [rule, pending]);
+    const [a, b] = visible(panel);
+    assert.match(content(a), /朝.*前後不明.*合成錠A.*2行目の範囲未確定/s);
+    assert.doesNotMatch(content(a.querySelectorAll(".rx-change-side")[1]), /範囲未確定|合成錠B/);
+    const [before, after] = b.querySelectorAll(".rx-change-side");
+    assert.match(content(before), /追加指示2.*不明（要確認）/s);
+    assert.doesNotMatch(content(before), /用量|2錠/);
+    assert.match(content(after), /第2段階.*1\/2錠.*合成錠B/s);
+    // A separate check on the next day cannot resolve the preceding step.
+    const later = {...pending, timings: ["noon"], starts_on: change, ends_on: last};
+    const next = groupSchedule(h, freeTextDrug(h), [rule, later]);
+    const [prior, current] = visible(next)[0].querySelectorAll(".rx-change-side");
+    assert.match(content(prior), /2行目の範囲未確定/);
+    assert.doesNotMatch(content(current), /範囲未確定/);
+    assert.match(content(next), /昼.*追加指示2.*不明（要確認）/s);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkPendingTimeOnly() {
+  const h = rxWorkspaceHarness();
+  try {
+    const pending = {...instruction("schedule", undefined, first, seventh, morning, [ref(2)]), status: "unknown"};
+    const confirmed = {...daily("1/2", change, last, evening), targets: [ref(2)]};
+    const panel = groupSchedule(h, freeTextDrug(h), [pending, confirmed]);
+    for (const filter of ["変更のみ", "全件"]) {
+      button(panel, filter).click();
+      const rows = visible(panel);
+      assert.equal(rows.length, 3);
+      assert.match(content(rows[0]), /朝.*前後不明.*合成錠A.*2行目の範囲未確定/s);
+      assert.doesNotMatch(content(rows[0].querySelectorAll(".rx-change-side")[1]), /範囲未確定/);
+      const pm = rows.find(r => /夕.*期間開始/s.test(content(r)));
+      assert.match(content(pm), /1\/2錠.*追加指示2/s);
+      assert.doesNotMatch(content(pm), /追加指示1|要確認/);
+      const check = rows.find(r => /時点不明.*前後不明/s.test(content(r)));
+      const [before, after] = check.querySelectorAll(".rx-change-side");
+      assert.match(content(before), /朝/);
+      assert.match(content(before), /追加指示1.*不明（要確認）/s);
+      assert.doesNotMatch(content(before), /用量|対象の薬/);
+      assert.doesNotMatch(content(after), /追加指示|要確認|用量/);
+    }
+    select(panel, "2028-01-15");
+    assert.ok(visible(panel).every(r => !/時点不明|追加指示1|要確認/.test(content(r))));
+    for (const timings of [morning, ["noon"]]) {
+      const checks = groupSchedule(h, freeTextDrug(h), [pending, {...pending, timings}, confirmed]);
+      const row = visible(checks).find(r => /時点不明.*前後不明/s.test(content(r)));
+      assert.match(content(row), /追加指示1.*追加指示2/s);
+      assert.equal(content(row).includes("服用指示が重複"), timings.includes("morning"));
+    }
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 function checkUntimedConflict() {
   const h = rxWorkspaceHarness();
   try {
@@ -763,6 +853,9 @@ module.exports = [
   whenPharmacy(collected("1740 漸減で時点未指定の段階があっても、朝を指定した段階どうしは前日と比較する", checkStepTimes)),
   whenPharmacy(collected("1740 原文用法でも追加指示の時点ごとに比較し、確認画面から元の指示に戻る", checkInstructionTimes)),
   whenPharmacy(collected("1740 一包化の対象は前日と選択日の段階ごとに照合し、時点未指定の行を残す", checkMemberStepTimes)),
+  whenPharmacy(collected("1740 服用指定の対象外と分かる段階は同じ組の別の薬を未確認にしない", checkExcludedStep)),
+  whenPharmacy(collected("1740 時点未指定の段階に未確認の指示が重なっても組の範囲は確定しない", checkPendingStepScope)),
+  whenPharmacy(collected("1740 ほかの時点にだけ確定指示があっても未確認の理由と指示番号を残す", checkPendingTimeOnly)),
   whenPharmacy(collected("1740 時点不明でも該当日の服用間隔の矛盾と元の追加指示番号を残す", checkUntimedConflict)),
   whenPharmacy(collected("1740 日別の照合理由と、未確認の時点を除いても残る1回量を比較に使う", checkChangeCalendar)),
   whenPharmacy(collected("1740 組の対象薬と追加指示を分け、加工は同じ方法の重複を示す", checkChangeMethods)),
