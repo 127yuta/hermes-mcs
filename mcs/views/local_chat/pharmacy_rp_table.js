@@ -251,7 +251,7 @@ function rxGrid(record, options = {}) {
     return `${fmt(start)}〜${fmt(end)}`;
   };
   const requiredByRp = new Map(), requiredInputs = new Set();
-  let comparisonData = null, comparisonRows = null, originRecord = null;
+  let comparison = null, originRecord = null;
   const comparisonByRp = new Map(), comparisonByKey = new Map(), confirmedPriorChanges = new Map(), rowDaysChips = new Map();
   const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable", "pending_read", "reading"]);
   const METHOD_IX_KINDS = new Set(["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"]);
@@ -272,7 +272,7 @@ function rxGrid(record, options = {}) {
     for (const {text, tone} of notes) cell.append(el("span", text, cls(tone)));
   };
   const clearComparison = () => {
-    comparisonData = null; comparisonRows = null; comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChanges.clear(); rowDaysChips.clear();
+    comparison = null; comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChanges.clear(); rowDaysChips.clear();
     for (const node of grid.diffNodes || []) node.remove();
     grid.diffNodes = [];
   };
@@ -280,6 +280,7 @@ function rxGrid(record, options = {}) {
   // A previous line can appear both in the marks and in the list for review.
   // An uncertain match takes precedence over a claim that the line is absent.
   const omittedCounts = () => {
+    const comparisonData = comparison?.data;
     const absent = new Set(), uncertain = new Set();
     const add = (item, state) => {
       const id = item.prescription_id ?? comparisonData.previous?.prescription_id;
@@ -294,8 +295,8 @@ function rxGrid(record, options = {}) {
   };
   const rebuildComparison = () => {
     comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChanges.clear();
-    const data = comparisonData;
-    if (!data) return;
+    if (!comparison) return;
+    const {data, schedules} = comparison;
     const named = allRows().filter(row => row.inputs.drug_name.value.trim());
     const marks = data.previous && data.marks ? data.marks : null;
     const stateBad = UNCOMPARABLE_STATES.has(data.comparison_state) ||
@@ -318,14 +319,18 @@ function rxGrid(record, options = {}) {
     } else if (data.line_pairs && typeof data.line_pairs === "object") {
       for (const [prev, curr] of Object.entries(data.line_pairs)) addPair(prev, curr);
     }
-    const touch = pos => byPos.get(pos) || byPos.set(pos, {state: "", fields: [], methodChanged: false, uncomparable: false, anyChanged: false, ixDiff: false}).get(pos);
+    const touch = pos => byPos.get(pos) || byPos.set(pos, {state: "", fields: [], methodChanged: false,
+      uncomparable: false, anyChanged: false, ixDiff: false, changedSchedules: new Set()}).get(pos);
     for (const mark of marks?.lines || []) {
       const info = touch(mark.position);
       info.state = mark.state;
       info.fields = (mark.fields || []).map(f => f.key);
       if (mark.state === "uncertain") info.uncomparable = true;
       else if (mark.state === "changed" || mark.state === "added") info.anyChanged = true;
-      if (mark.state === "changed" && info.fields.some(k => REGIMEN_FIELDS.has(k))) info.regimenChanged = true;
+      if (mark.state === "changed" && info.fields.some(k => REGIMEN_FIELDS.has(k))) {
+        const schedule = schedules?.forDrug(named[mark.position - 1]?.dataset.key);
+        if (schedule) info.changedSchedules.add(schedule);
+      }
       if (info.fields.includes("pack_exclusion")) info.methodChanged = true;
       if (Number.isInteger(mark.previous_position)) addPair(mark.previous_position, mark.position);
     }
@@ -370,8 +375,10 @@ function rxGrid(record, options = {}) {
       if (unresolved && (uncomp || isMethod || changed)) unresolvedPriorMethod = true;
       if (!targets.length) continue;
       const schedule = entry.kind === "schedule" && entry.current_positions?.length &&
+        entry.previous_positions?.length === targets.length &&
+        targets.every(pos => entry.previous_positions.some(prev => uniquePrevToCurr.get(prev) === pos)) &&
         entry.changed_axes?.some(axis => SCHEDULE_AXES.has(axis)) &&
-        grid.scheduleForKeys?.(new Set(targets.map(pos => named[pos - 1]?.dataset.key)));
+        schedules?.forTargets(new Set(targets.map(pos => named[pos - 1]?.dataset.key)));
       const touchedRps = new Set();
       for (const pos of targets) {
         const row = named[pos - 1];
@@ -381,9 +388,7 @@ function rxGrid(record, options = {}) {
         if (uncomp) info.uncomparable = true;
         if (entry.kind === "schedule") {
           if (uncomp) info.scheduleUncertain = true;
-          if (schedule && entry.previous_positions?.some(prev => uniquePrevToCurr.get(prev) === pos)) {
-            (info.changedSchedules ??= new Set()).add(schedule);
-          }
+          if (schedule) info.changedSchedules.add(schedule);
         }
         if (changed) {
           info.anyChanged = true;
@@ -406,8 +411,8 @@ function rxGrid(record, options = {}) {
       const methodChanged = !uncomparable && Boolean(info?.methodChanged);
       const anyChanged = !globalUncomparable && Boolean(info?.anyChanged);
       // An unrelated packing question does not invalidate a known dose change.
-      if (hasPrev && currPaired.has(pos) && (info?.regimenChanged || info?.changedSchedules) && !info.scheduleUncertain &&
-          info.state !== "uncertain" && info.state !== "added") confirmedPriorChanges.set(row.dataset.key, info);
+      if (hasPrev && currPaired.has(pos) && info?.changedSchedules.size && !info.scheduleUncertain &&
+          info.state !== "uncertain" && info.state !== "added") confirmedPriorChanges.set(row.dataset.key, info.changedSchedules);
       const daysOnlyDiff = Boolean(hasPrev && !uncomparable && !methodChanged && !info?.ixDiff &&
         info?.state === "changed" && info.fields.length && info.fields.every(k => k === "days" || k === "times"));
       const methodComparison = uncomparable ? "uncomparable" : !hasPrev ? "none" : added ? "added" : methodChanged ? "changed" : "same";
@@ -449,12 +454,17 @@ function rxGrid(record, options = {}) {
     const view = rec.three_layer, layers = view?.layers;
     const paper = layers?.paper_origin?.present ? layers.paper_origin : rec.paper_origin;
     const registered = layers?.registered, trace = registered?.trace ?? rec.paper_origin?.trace ?? paper?.trace;
-    const products = allRows().map(dayProduct).filter(product => product.name);
-    const originalIds = trace ? trace.row_ids : registered?.lines?.map(line => line.origin_position);
-    const mapped = trace || originalIds?.some(id => id != null);
-    const paperLine = (product, index) => {
+    const snapshot = {byKey: new Map(), hasPaper: Boolean(paper), dispensing: new Map()};
+    const edition = saved ? rec : originRecord;
+    if (["patient_id", "prescription_id", "version"].some(key => registered?.header?.[key] != null &&
+        edition?.[key] != null && registered.header[key] !== edition[key])) return snapshot;
+    snapshot.revokeDispensing = view?.recheck_dispensing || layers?.dispensed?.present === false;
+    const rows = allRows().filter(row => row.inputs.drug_name.value.trim());
+    const products = rows.map(dayProduct);
+    const paperId = (product, index) => {
       if (!paper?.lines?.length) return null;
-      if (mapped) {
+      if (trace) {
+        const originalIds = trace.row_ids;
         if (!Array.isArray(originalIds) || originalIds.length !== products.length) return null;
         const id = originalIds[index];
         if (!Number.isSafeInteger(id) || id < 1 || originalIds.indexOf(id) !== originalIds.lastIndexOf(id) ||
@@ -463,18 +473,23 @@ function rxGrid(record, options = {}) {
         if (line?.origin_position != null && line.origin_position !== id) return null;
         const source = registered?.lines?.[index] ?? rec.lines?.[index];
         if (source?.origin_position != null && source.origin_position !== id) return null;
-        return sameAdoptedProduct(line, product, source) ? line : null;
+        return sameAdoptedProduct(line, product, source) ? id : null;
       }
-      // Older records without a trace need a unique match in both directions.
+      // Without an adoption trace, origin_position can be inferred from a
+      // reused Rp number. Require a unique course in both directions instead.
       const matches = (line, drug) => line.drug_code && line.code_system && sameCourse(line, drug);
       const candidates = paper.lines.filter(line => matches(line, product));
       if (candidates.length !== 1 || products.filter(drug => matches(candidates[0], drug)).length !== 1) return null;
-      return candidates[0];
+      // Deleting a duplicate or typing the same course into another row does
+      // not establish a new link to the paper in an existing prescription.
+      const id = paper.lines.indexOf(candidates[0]) + 1;
+      const original = originRecord?.days;
+      return original?.hasPaper && currentDays(original, product)?.paperId !== id ? null : id;
     };
     // Only checked one-to-one pairs identify a dispensing result. A legacy index is positional.
     const pairs = view?.comparisons?.registered_vs_dispensed?.rows || [];
     const dispensedLine = (position, product) => {
-      if (!registered?.present || !registered.lines || !layers?.dispensed?.present || view.recheck_dispensing) return null;
+      if (!registered?.present || !registered.lines || !layers?.dispensed?.present || snapshot.revokeDispensing) return null;
       const matches = pairs.filter(pair => pair.prescription_position === position);
       if (matches.length !== 1) return null;
       const pair = matches[0], source = pair.source_position;
@@ -484,26 +499,34 @@ function rxGrid(record, options = {}) {
       const line = layers.dispensed.lines?.[source - 1];
       return pair.changed_fields?.includes("brand") || sameProduct(line, product) ? line : null;
     };
-    const byKey = new Map();
     products.forEach((product, i) => {
       if (registered?.lines && (registered.lines.length !== products.length || !sameCourse(registered.lines[i], product))) return;
       const source = rec.lines?.[i];
       if (rec.lines && (rec.lines.length !== products.length || !sameCourse(source, product))) return;
-      byKey.set(product.key, {product, saved: saved ? source?.days : null, paper: paperLine(product, i)?.days,
-        dispensed: dispensedLine(i + 1, product)?.days});
+      const id = paperId(product, i);
+      snapshot.byKey.set(product.key, {product, saved: saved ? source?.days : null, paperId: id, paper: id && paper.lines[id - 1].days});
+      const days = dispensedLine(i + 1, product)?.days;
+      if (days != null) snapshot.dispensing.set(product.key, {days, line: grid.mixComponent(rows[i])});
     });
-    return {byKey, hasPaper: Boolean(paper)};
+    return snapshot;
   };
   const keepOrigin = (rec, {copied = false} = {}) => rec && ({
+    patient_id: rec.patient_id, prescription_id: copied ? null : rec.prescription_id, version: copied ? null : rec.version,
     prescription_kind: rec.prescription_kind, days: copied ? null : daySources(rec, Boolean(rec.prescription_id)),
   });
   const currentDays = (snapshot, product) => {
     const facts = snapshot?.byKey.get(product.key);
     return facts && rxEqual(facts.product, product) ? facts : null;
   };
+  const currentDispensing = row => {
+    const snapshot = comparison ? comparison.days : originRecord?.days;
+    const fact = snapshot?.dispensing.get(row.dataset.key);
+    return fact && rxEqual(fact.line, grid.mixComponent(row)) ? fact.days : null;
+  };
   const rxKind = () => {
     const live = grid.prescriptionKind?.() ?? table.closest("form")?.querySelector('[name="prescription_kind"]')?.value;
     if (live !== undefined) return live;
+    const comparisonData = comparison?.data;
     if (comparisonData?.header?.prescription_kind) return comparisonData.header.prescription_kind;
     if (comparisonData?.comparison_state === "temporary") return "temporary";
     return originRecord?.prescription_kind || "";
@@ -519,9 +542,9 @@ function rxGrid(record, options = {}) {
     for (const row of drugs) {
       const product = dayProduct(row);
       if (!product.name) continue;
-      const stored = currentDays(originRecord?.days, product), preview = currentDays(comparisonRows, product);
-      const paper = (comparisonRows?.hasPaper ? preview : stored)?.paper;
-      const dispensed = (comparisonData?.three_layer ? preview : stored)?.dispensed;
+      const stored = currentDays(originRecord?.days, product);
+      const paper = (comparison?.days?.hasPaper ? currentDays(comparison.days, product) : stored)?.paper;
+      const dispensed = currentDispensing(row);
       const paperDiff = differs(paper), dispDiff = differs(dispensed);
       if (paperDiff) paperDiffs.push({row, days: String(paper)});
       if (dispDiff) dispDiffs.push({row, days: String(dispensed)});
@@ -558,18 +581,18 @@ function rxGrid(record, options = {}) {
     }
     return text;
   };
-  grid.hasPriorRegimenChange = (key, schedule) => {
-    const info = confirmedPriorChanges.get(key);
-    return Boolean(info?.regimenChanged || info?.changedSchedules?.has(schedule));
-  };
+  grid.hasPriorRegimenChange = (key, binding) => Boolean(confirmedPriorChanges.get(key)?.has(binding));
   grid.setComparison = data => {
-    comparisonData = data || null;
-    comparisonRows = daySources(data);
+    comparison = data ? {data, days: daySources(data), schedules: grid.comparedSchedules?.()} : null;
+    // Discarding a preview (including an invalid draft or a failed retry)
+    // must not restore a dispensing link revoked for this prescription edition.
+    if (comparison?.days?.revokeDispensing) originRecord?.days?.dispensing.clear();
     rebuildComparison();
     for (const rp of rps()) rp.refreshHead();
   };
   grid.dispensingSummary = () => {
     rebuildComparison();
+    const comparisonData = comparison?.data;
     const prevConfirmed = prevPeriodConfirmed(comparisonData);
     const hasPrev = Boolean(comparisonData?.previous && comparisonData?.marks) &&
       !UNCOMPARABLE_STATES.has(comparisonData?.comparison_state) && (!comparisonData?.comparison_state || comparisonData.comparison_state === "ok");
@@ -604,7 +627,7 @@ function rxGrid(record, options = {}) {
       if (rp) requiredByRp.set(rp, (requiredByRp.get(rp) || 0) + 1);
       else requiredInputs.add(input);
     }
-    if (comparisonData) rebuildComparison();
+    if (comparison) rebuildComparison();
     for (const rp of rps()) rp.refreshHead();
   };
   grid.prep = prep;

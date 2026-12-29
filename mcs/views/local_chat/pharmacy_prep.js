@@ -482,12 +482,19 @@ function rxPrepEditor(grid, unmark) {
   };
   const itemMatchesRp = (item, rp) => itemRowsInRp(item, rp).length > 0;
 
-  // The comparison identifies a schedule by drug positions only. Two timings
-  // for the same set of drugs cannot be distinguished by their order.
-  grid.scheduleForKeys = keys => {
-    const matches = grid.instructions.filter(item => item.kind === "schedule" &&
-      item._binding.drugs.length === keys.size && item._binding.drugs.every(drug => keys.has(drug.key)));
-    return matches.length === 1 ? matches[0] : null;
+  // A line change identifies one drug. An instruction change identifies a set
+  // of drugs. Neither identifies a timing by order. Keep the bindings that
+  // were compared: editing or replacing an instruction creates a new binding.
+  grid.comparedSchedules = () => {
+    const bindings = grid.instructions.filter(item => item.kind === "schedule").map(item => item._binding);
+    const unique = matches => {
+      const found = bindings.filter(({drugs}) => matches(drugs));
+      return found.length === 1 ? found[0] : null;
+    };
+    return {
+      forDrug: key => unique(drugs => drugs.some(drug => drug.key === key)),
+      forTargets: keys => unique(drugs => drugs.length === keys.size && drugs.every(drug => keys.has(drug.key))),
+    };
   };
   grid.instructionNeedsCheck = number => rxIxNeedsConfirm(grid.instructions[number - 1]);
   grid.instructionSummaryForRp = rp => {
@@ -509,7 +516,7 @@ function rxPrepEditor(grid, unmark) {
         const first = RX_TIMINGS[item.timings[0]];
         // Each RP displays the same instruction. Its checked binding covers all targeted drugs.
         const drugs = item._binding.drugs;
-        const changed = drugs.length && drugs.every(drug => grid.hasPriorRegimenChange?.(drug.key, item));
+        const changed = drugs.length && drugs.every(drug => grid.hasPriorRegimenChange?.(drug.key, item._binding));
         label = changed ? first + "から変更" : "初回は" + first;
       }
       label = origin + label;
