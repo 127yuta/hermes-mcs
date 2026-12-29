@@ -626,3 +626,23 @@ def test_missing_rows_at_expiry_order_ties_by_id_and_undated_last(tmp_path, monk
         assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == []
         now = JST_NOON_BASE
         assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == [3, 4, 1, 2]
+
+
+def test_latest_post_lookup_skips_valid_rows_and_rechecks_absent_expiry(tmp_path):
+    with closing(_ledger(tmp_path)) as store, store.db as db:
+        visited = []
+        db.create_function("observe", 2, lambda pid, ts: visited.append(pid) or ts)
+        db.executemany("INSERT INTO messages(project_id,posted_at_ts) VALUES(?,?)", [(1, 10), (2, 20)])
+        db.execute("CREATE TEMP VIEW messages AS SELECT project_id,observe(project_id,posted_at_ts) "
+                   "AS posted_at_ts FROM main.messages")
+        for pid in (1, 2):
+            meta = {VERSION_KEY: CURRENT_VERSION}
+            if pid == 1:
+                meta["valid_until"] = 1e12
+            aid = store.artifact_add_tx("patient_rollup", "{}", project_id=pid, meta=meta)
+            patient_list_stats.write_reply_stats_tx(
+                db, pid, rollup_artifact_id=aid, cfg={},
+                counts={"message_count": 1, "latest_at": pid * 10,
+                        "requests": 0, "not_found": 0, "unknown": 0})
+        assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == [2]
+        assert visited == [2]

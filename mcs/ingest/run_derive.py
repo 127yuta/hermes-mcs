@@ -249,11 +249,6 @@ def _derive_rollups(ledger, result, work_deadline, cfg):
             except Exception:
                 pass  # Observation must not replace a scan failure.
         touched.difference_update(scan.unknown)
-        import patient_list_stats
-        with _stage_timer(result, "derive_rollup_selection", work_deadline):
-            missing_stats = patient_list_stats.projects_missing_current_rows(
-                ledger.db, patient_list_stats.settings_digest(cfg))
-            rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *missing_stats]))
         result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
                                  "unknown_observed": len(scan.unknown),
                                  "unknown_reasons": dict(scan.unknown_reasons),
@@ -264,6 +259,18 @@ def _derive_rollups(ledger, result, work_deadline, cfg):
                 _defer_stage(result, "rollup_scan")
             else:
                 result["errors"].append("rollup: scan_unknown")
+
+        def select_missing_stats():
+            import patient_list_stats
+            return patient_list_stats.projects_missing_current_rows(
+                ledger.db, patient_list_stats.settings_digest(cfg))
+
+        missing_stats = _run_stage(
+            result, "derive_rollup_selection", rollup_deadline, select_missing_stats,
+            stop_sql=ledger.db, timer_deadline=work_deadline)
+        # An interrupted selection is retried from the proofs next run. Keep
+        # confirmed work in the normal rebuild deadline accounting.
+        rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *(missing_stats or ())]))
         source_changed = []
         source_unknown = []
         source_unknown_reasons = {}

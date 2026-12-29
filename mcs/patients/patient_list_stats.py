@@ -64,13 +64,14 @@ def projects_missing_current_rows(db, digest):
 
     The derive step rebuilds these within its deadline, so the patients the
     list shows first (by latest post) get their rows ahead of the rest."""
+    # Filter before looking up the latest post. CASE guards JSON access even
+    # with malformed metadata. Missing expiry (SQL NULL) also needs a rebuild.
     rows = db.execute(
-        "SELECT a.project_id,"
-        "s.project_id IS NOT NULL AND json_type(a.meta,'$.valid_until') IN ('integer','real')"
-        " AND json_extract(a.meta,'$.valid_until')>?,"
-        "(SELECT max(m.posted_at_ts) FROM messages m WHERE m.project_id=a.project_id) AS latest "
-        "FROM artifacts a LEFT JOIN patient_list_stats s "
+        "SELECT a.project_id FROM artifacts a LEFT JOIN patient_list_stats s "
         "ON s.project_id=a.project_id AND s.rollup_artifact_id=a.artifact_id AND s.schema_version=? AND s.settings_digest=? "
-        "WHERE a.kind='patient_rollup' AND " + inference.current_meta_pred("a.meta") +
-        " ORDER BY latest DESC,a.project_id", (time.time(), SCHEMA_VERSION, digest)).fetchall()
-    return [row[0] for row in rows if not row[1]]
+        "WHERE a.kind='patient_rollup' AND CASE WHEN " + inference.current_meta_pred("a.meta") +
+        " THEN (s.project_id IS NOT NULL AND json_type(a.meta,'$.valid_until') IN ('integer','real')"
+        " AND json_extract(a.meta,'$.valid_until')>?) IS NOT TRUE END "
+        "ORDER BY (SELECT max(m.posted_at_ts) FROM messages m WHERE m.project_id=a.project_id) DESC,a.project_id",
+        (SCHEMA_VERSION, digest, time.time())).fetchall()
+    return [row[0] for row in rows]
