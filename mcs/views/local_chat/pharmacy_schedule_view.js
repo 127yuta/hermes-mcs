@@ -432,7 +432,7 @@ function rxScheduleDetails(model, row, plan, jump) {
 
 function rxViewSchedule(body, model, jump, schedules) {
   const confirmed = !model.rx.rows && model.rx.period_confirmed_at;
-  const section = el("section", null, "rx-view-rules rx-schedule-view",
+  const section = el("section", null, "rx-schedule-view",
     el("h4", "日ごとの指示", "", el("span", confirmed ? "服用期間 確定済み" : "参照用")));
   for (const row of model.rows) {
     const plan = rxScheduleForRow(model, row, schedules?.get(row));

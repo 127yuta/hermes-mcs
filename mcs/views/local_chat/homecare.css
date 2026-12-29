@@ -2293,8 +2293,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-dose-grid tbody :is(th, td) { padding-block: var(--space-4); }
 .rx-dose-grid td > .hc-caution, .rx-pack-method:not(:empty) { font-weight: 600; }
 .rx-dose-grid td > .hc-caution { color: var(--warn-ink); }
-.rx-pack-set h4, .rx-dose-outside, .rx-view-rules h4 { margin: 0; padding: 0; }
-.rx-pack-set h4, .rx-view-rules h4 {
+.rx-pack-set h4, .rx-dose-outside, .rx-view-rules h4, .rx-schedule-view h4 { margin: 0; padding: 0; }
+.rx-pack-set h4, .rx-view-rules h4, .rx-schedule-view h4 {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8);
   padding-inline: var(--space-6); background: var(--bg-soft); border-block-end: 1px solid var(--line-strong);
 }
@@ -2606,6 +2606,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-detail-group { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-4) var(--space-8); min-width: 0; margin: 0; padding: 0; border: 0; }
 .rx-detail-group > legend { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); margin-bottom: var(--space-4); }
 .rx-detail-group .rx-field { flex: 1 1 8em; }
+.rx-detail-group .rx-field:has(> select[name="ix_pattern"]) { flex-basis: max-content; }
+.rx-detail-group.rx-prn-interval { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; flex: 1 1 max-content; }
+.rx-detail-group.rx-prn-interval:not(:has(select)) { display: contents; }
+.rx-prn-interval .hc-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .rx-frequency { flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-8); }
 .rx-period .rx-field { flex-basis: 10em; }
 .rx-period .rx-period-note { flex-basis: 100%; }

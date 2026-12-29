@@ -7013,6 +7013,7 @@
     "RX_LINE_KINDS",
     "RX_PACK_EXCLUSIONS",
     "RX_PREP_KINDS",
+    "RX_PRN_INTERVALS",
     "RX_QUANTITY",
     "RX_ROUTES",
     "RX_SHARED",
@@ -7035,6 +7036,7 @@
     "rxEnter",
     "rxEqual",
     "rxEquivalentQuantity",
+    "rxHasPrnMinutes",
     "rxInput",
     "rxInstructionAxes",
     "rxInstructionComponent",
@@ -7050,6 +7052,7 @@
     "rxInstructionSchedule",
     "rxInstructionSummary",
     "rxInstructionTargets",
+    "rxIsMinutePrn",
     "rxLineRow",
     "rxMenuButton",
     "rxNotify",
@@ -7064,6 +7067,9 @@
     "rxPrescriptionChoice",
     "rxPrescriptionEditionLabel",
     "rxPriorInstructionLabel",
+    "rxPrnInterval",
+    "rxPrnIntervalComparison",
+    "rxPrnNumber",
     "rxPublicDrugCode",
     "rxQuantity",
     "rxRateNeedsWeight",
@@ -7368,6 +7374,10 @@
     "rxBatchStarts",
     "rxBatchState",
     "rxBatchSummary",
+    "rxDateBasis",
+    "rxDayCandidates",
+    "rxDayEvidence",
+    "rxDaySelection",
     "rxInvalidateAutoStart",
     "rxRememberDates",
     "rxRpCaption"
@@ -7412,6 +7422,7 @@
   {
    "name": "pharmacy_schedule_fields.js",
    "provides": [
+    "rxPrnIntervalField",
     "rxScheduleFields"
    ],
    "needs": {
@@ -7421,7 +7432,14 @@
     "pharmacy_lines.js": [
      "RX_IX_START_BASES",
      "RX_PACK_EXCLUSIONS",
-     "RX_TIMINGS"
+     "RX_PRN_INTERVALS",
+     "RX_TIMINGS",
+     "rxNotify",
+     "rxPrnInterval"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxSelect"
     ]
    },
    "needs_at_load": {}
@@ -7472,7 +7490,6 @@
     "rxPrnCaption",
     "rxPrnDose",
     "rxPrnLimits",
-    "rxPrnNumber",
     "rxPrnRecord",
     "rxPrnSource",
     "rxViewPrn"
@@ -7488,6 +7505,8 @@
      "rxInstructionLine",
      "rxInstructionSchedule",
      "rxPeriodText",
+     "rxPrnInterval",
+     "rxPrnNumber",
      "rxRecordedQuantity",
      "rxTimings"
     ],
@@ -7791,6 +7810,7 @@
   {
    "name": "pharmacy_prep.js",
    "provides": [
+    "RX_PRN_READ_ONLY",
     "rxApplyPrep",
     "rxPrepEditor"
    ],
@@ -7813,14 +7833,17 @@
      "RX_IX_WEEKDAYS",
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
+     "RX_PRN_INTERVALS",
      "RX_ROUTES",
      "RX_TIMINGS",
      "rxDrugValues",
      "rxEqual",
+     "rxHasPrnMinutes",
      "rxInstructionConfirmation",
      "rxInstructionLine",
      "rxInstructionPeriod",
      "rxInstructionSummary",
+     "rxIsMinutePrn",
      "rxPriorInstructionLabel",
      "rxRateNeedsWeight",
      "rxTimings"
@@ -8034,7 +8057,8 @@
     "pharmacy_lines.js": [
      "RX_IX_KINDS",
      "RX_IX_STATES",
-     "rxInstructionAxes"
+     "rxInstructionAxes",
+     "rxPrnIntervalComparison"
     ],
     "pharmacy_history.js": [
      "rxReadView"
@@ -8307,6 +8331,7 @@
      "rxDrugForField",
      "rxEnter",
      "rxEqual",
+     "rxHasPrnMinutes",
      "rxInput",
      "rxInstructionLine",
      "rxNotify",
@@ -8355,6 +8380,9 @@
      "rxDoseTable",
      "rxDrawDoseView",
      "rxViewButtons"
+    ],
+    "pharmacy_prep.js": [
+     "RX_PRN_READ_ONLY"
     ],
     "pharmacy_defaults.js": [
      "rxDefaultBar"

@@ -4,7 +4,7 @@
 // Keep numbers as exact strings. A fixed dimension is shown in the label and
 // is emitted only with an explicitly entered amount.
 function rxPreparationFields({area, kind, value, scope, selected, originalTargets, isOriginal,
-  startsOn, endsOn, warn, patterns, weekdays, confirm}) {
+  startsOn, endsOn, warn, patterns, weekdays, confirm, bindPrnMinutes}) {
   const units = "錠 カプセル 包 枚 個 本 袋 mg g μg mL 単位";
   const basis = {product: "製剤量", ingredient: "原薬量", potency: "力価"};
   const meaning = {single: "1回量", day: "1日量", total: "全量", preparation: "1調製分", container: "1容器分"};
@@ -25,6 +25,11 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     if ((fraction ? rxDoseRatio(amount)[0] : rxDoseUnits(amount)) !== null) return amount;
     reject(label + "は正の数で入力してください。小数は先頭の0を省略せずに入力してください。", input);
   };
+  const readInteger = (input, label, max) => {
+    const n = input.value.trim().normalize("NFKC");
+    if (!/^\d+$/.test(n) || Number(n) < 1 || Number(n) > max) reject(label + "は1～" + max + "の整数で入力してください。", input);
+    return Number(n);
+  };
   function section(parent, title, prefix, source = {}, optional = false) {
     const block = el("fieldset", null, "rx-detail-group", el("legend", title));
     const root = optional ? el("details", null, "", {open: Boolean(Object.keys(source).length)},
@@ -44,11 +49,8 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     const text = (key, label, maxLength = 80, type = "text") => add(key, label,
       el("input", null, "", {name: prefix + key, type, maxLength, value: String(source[key] ?? ""), autocomplete: "off"}));
     const integer = (key, label, max = 999) => add(key, label,
-      el("input", null, "", {name: prefix + key, type: "text", inputMode: "numeric", value: String(source[key] ?? "")}), input => {
-        const n = input.value.trim().normalize("NFKC");
-        if (!/^\d+$/.test(n) || Number(n) < 1 || Number(n) > max) reject(label + "は1～" + max + "の整数で入力してください。", input);
-        return Number(n);
-      });
+      el("input", null, "", {name: prefix + key, type: "text", inputMode: "numeric", value: String(source[key] ?? "")}),
+      input => readInteger(input, label, max));
     const decimal = (key, label, fraction = true) => add(key, label,
       el("input", null, "", {name: prefix + key, type: "text", value: source[key] ?? ""}), input => exact(input, label, fraction));
     const pick = (key, label, labels) => add(key, label, choose(prefix + key, labels, source[key]));
@@ -384,6 +386,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   }
 
   const kit = {area, value, kind, section, common, optional, reject, checkInjectionRoute, startsOn, endsOn, patterns, weekdays,
+    readInteger, bindPrnMinutes,
     confirm: initial => confirm(initial, () => checking), checking: () => checking, selected};
   const read = kind === "injection" ? injection() :
     ["mixing", "injection_mix", "topical_mix", "powder_liquid_mix"].includes(kind) ? mixture() :
