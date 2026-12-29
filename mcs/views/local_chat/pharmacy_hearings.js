@@ -577,6 +577,7 @@ function hearingPanel(row, current) {
             ];
             const settled = await Promise.allSettled(specs.map(([, , run]) => (run ? run() : Promise.resolve(null))));
             if (!sourceCurrent() || !clinicalWrap.isConnected) return;
+            if (settled.some(outcome => outcome.status === "rejected" && !sourceCurrent(outcome.reason))) return;
             const resolved = {};
             const failedLabels = [];
             specs.forEach(([key, label, run], idx) => {
@@ -589,7 +590,8 @@ function hearingPanel(row, current) {
                 resolved[key] = outcome.value;
               } else {
                 resolved[key] = null;
-                failedLabels.push(label);
+                // The claim selector has its own retry and keeps the other statements available.
+                if (key !== "leftoverLink" || claims.length < 2) failedLabels.push(label);
               }
             });
             loadedClinical = failedLabels.length === 0;
@@ -606,7 +608,8 @@ function hearingPanel(row, current) {
                 el("p", `一部の臨床照合を読み込めませんでした（${failedLabels.join("・")}）。`, "hc-quiet"),
                 retryBtn));
             }
-            const hasAnyPanel = Boolean(resolved.usageContext || resolved.claimCompare || resolved.leftoverLink || resolved.nightTimeline);
+            const hasAnyPanel = Boolean(resolved.usageContext || resolved.claimCompare || resolved.leftoverLink ||
+              claims.length > 1 || resolved.nightTimeline);
             if (hasAnyPanel) {
               nodes.push(transcriptClinicalWorkspace({
                 usageContext: resolved.usageContext,

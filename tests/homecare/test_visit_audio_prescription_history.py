@@ -94,6 +94,25 @@ def test_two_recordings_keep_their_own_edition_positions_and_saved_residuals(db)
     _unavailable(late(key))
 
 
+def test_saved_positions_with_gaps_do_not_change_the_displayed_order_or_pack_members(db):
+    actor, patient = kit.staff_and_patient(db)
+    visit = _visit(db, actor, patient, "09:00")
+    rx = _create_rx(db, actor, patient, "2026-12-01", [
+        _line("合成薬AA 5mg"), _line("合成薬AA 10mg", code="690000002", rp_no=2),
+    ], prep_groups=[{"group_no": 1, "kind": "one_pack", "positions": [2]}])
+    key = rx["prescription_id"]
+    with homecare_store.transaction(db):
+        for table in ("pharmacy_prescription_lines", "pharmacy_prescription_prep_members"):
+            for pos in (2, 1):
+                db.execute(f"UPDATE {table} SET position=position+1 WHERE prescription_id=? AND position=?", (key, pos))
+    read = _read_claim(db, actor, visit)
+    initial = read(key)["matched_lines"]
+    assert [line["position"] for line in initial] == [2, 3]
+    prescriptions.update(db, key, {"institution": "合成更新医院"}, expected_version=1, actor=actor)
+    for lines in (initial, read(key)["matched_lines"]):
+        assert [(line["line_no"], line["one_pack"]) for line in lines] == [(1, False), (2, True)]
+
+
 def test_eligibility_uses_the_issue_date_before_correction(db):
     actor, patient = kit.staff_and_patient(db)
     visit = _visit(db, actor, patient, "09:00")

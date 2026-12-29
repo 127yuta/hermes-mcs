@@ -190,7 +190,7 @@ async function checkLeftoverLinkCardSeparation() {
     prescriptions_at_visit: [
       {
         prescription_id: 3, version: 1, issued_on: "2026-12-01", institution: "合成在宅クリニック", edition_status: "archived",
-        matched_lines: [{position: 2, drug_name: "合成薬AA 5mg", dose: "1錠", usage: "朝食後", one_pack: true, mixing: false, prn: false}],
+        matched_lines: [{position: 3, line_no: 2, drug_name: "合成薬AA 5mg", dose: "1錠", usage: "朝食後", one_pack: true, mixing: false, prn: false}],
       },
       {prescription_id: 4, version: null, edition_status: "unavailable", matched_lines: []},
     ],

@@ -537,7 +537,12 @@ async function comparesOnlyTwoOrMoreStatements() {
       const compared = [];
       h.answers["hc/pharmacy/transcript-claims"] = params => {compared.push(String(params.fact_ids)); return null;};
       h.answers["hc/pharmacy/transcript-usage-context"] = () => null;
-      h.answers["hc/pharmacy/transcript-leftover"] = () => null;
+      h.answers["hc/pharmacy/transcript-leftover"] = params => {
+        if (facts.length < 2) return null;
+        if (Number(params.fact) === 31) throw new Error("version_conflict");
+        return {patient_id: 1, visit_id: 7, visit_date: visit.visit_date,
+          speaker_claim: {fact_id: 32, version: 1, quote: "再選択した合成の発言"}};
+      };
       h.answers["hc/pharmacy/transcript-night-prn"] = () => null;
       const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
       details.open = true;
@@ -545,6 +550,14 @@ async function comparesOnlyTwoOrMoreStatements() {
       await settle();
       assert.deepEqual(compared, expected);
       assert.doesNotMatch(content(details), /読み込めませんでした/);
+      const pick = details.querySelector('[name="leftover_claim"]');
+      if (facts.length === 1) assert.equal(pick, null);
+      else {
+        assert.match(content(details), /別の発言も選べます/);
+        pick.value = "1";
+        await pick.onchange();
+        assert.match(content(details.querySelector('[data-side="speaker-claim"]')), /再選択した合成の発言/);
+      }
     }, (source, data) => {
       data.items = facts.map(id => ({fact_id: id, version: 1, visit_id: 7, patient_id: 1, visit_date: "2026-12-10",
         source_kind: "transcript", source_id: 8, source_version: 1, field: "seg:0:c:0", quote: "合成の発言", start: 0, end: 5,

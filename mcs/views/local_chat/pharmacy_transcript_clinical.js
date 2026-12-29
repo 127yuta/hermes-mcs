@@ -509,7 +509,7 @@ function transcriptLeftoverLinkCard(data, options = {}) {
         "li",
         null,
         "",
-        (line.position ? `${line.position}行目　` : "") + `${line.drug_name} ${line.dose || ""} ${line.usage || ""}`.trim(),
+        (line.line_no ? `${line.line_no}行目　` : "") + `${line.drug_name} ${line.dose || ""} ${line.usage || ""}`.trim(),
         line.one_pack ? el("span", null, "", " ", chip("一包化", "warn")) : null,
         line.mixing ? el("span", null, "", " ", chip("混合", "warn")) : null,
         line.prn ? el("span", null, "", " ", chip("頓用", "warn")) : null,
@@ -717,17 +717,26 @@ function transcriptClinicalWorkspace(config = {}) {
   const shared = typeof config.onSaved === "function" ? {onSaved: config.onSaved} : {};
   if (config.usageContext) root.append(transcriptUsageContextPanel(config.usageContext, {...shared, ...(config.usageOptions || {})}));
   if (config.claimCompare) root.append(transcriptClaimComparePanel(config.claimCompare, {...shared, ...(config.claimOptions || {})}));
-  if (config.leftoverLink) {
+  if (config.leftoverLink || config.leftoverOptions?.claims?.length > 1) {
     const options = {...shared, ...config.leftoverOptions};
     const {claims, readClaim, guard} = options;
-    const first = transcriptLeftoverLinkCard(config.leftoverLink, options);
+    const first = config.leftoverLink ? transcriptLeftoverLinkCard(config.leftoverLink, options) : null;
     if (claims?.length > 1 && readClaim) {
       const field = _tcSelect("leftover_claim", "残薬を照合する発言", Object.fromEntries(claims.map((item, index) => [
-        String(index), `${index + 1}　${_tcWhoLabel(item, "speaker", "speaker_name")}　${item.quote || ""}`,
+        String(index), !first && index === 0 ? "1　再確認が必要な発言" :
+          `${index + 1}　${_tcWhoLabel(item, "speaker", "speaker_name")}　${item.quote || ""}`,
       ])), "0");
       const select = field.querySelector("select");
       const result = el("div", null, "", first);
       let request = 0;
+      const failed = () => {
+        const retry = el("button", "もう一度照合する", "text-button", {type: "button", onclick: () => {
+          select.focus();
+          return update();
+        }});
+        result.replaceChildren(el("div", null, "state-note", {role: "status"},
+          el("p", "選んだ発言の残薬を照合できませんでした。別の発言も選べます。"), retry));
+      };
       const update = async () => {
         if (!result.isConnected || !guard()) return;
         const ticket = ++request;
@@ -739,18 +748,13 @@ function transcriptClinicalWorkspace(config = {}) {
           if (!data) throw new Error("not_found");
           if (current()) result.replaceChildren(transcriptLeftoverLinkCard(data, options));
         } catch (error) {
-          if (!current(error)) return;
-          const retry = el("button", "もう一度照合する", "text-button", {type: "button", onclick: () => {
-            select.focus();
-            return update();
-          }});
-          result.replaceChildren(el("div", null, "state-note", {role: "status"},
-            el("p", "選んだ発言の残薬を照合できませんでした。"), retry));
+          if (current(error)) failed();
         }
       };
       select.onchange = update;
+      if (!first) failed();
       root.append(field, result);
-    } else {
+    } else if (first) {
       root.append(first);
     }
   }

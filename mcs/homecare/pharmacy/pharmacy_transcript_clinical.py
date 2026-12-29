@@ -1344,19 +1344,20 @@ def link_leftover_claim_to_prescription(
             pack_pos = _one_pack_positions(rx)
             mix_pos = _mix_positions(rx)
             rx_matched = []
-            for line in rx.get("lines") or ():
+            # Preparation groups refer to the displayed order even when legacy storage keys have gaps.
+            for line_no, line in enumerate(rx.get("lines") or (), 1):
                 if not _line_matches_quote(line, quote_norm):
                     continue
-                pos = line.get("position")
-                is_one_pack = bool(line.get("one_pack") or (pos in pack_pos))
-                is_mixing = bool(line.get("mixing") or line.get("mix_no") or (pos in mix_pos))
+                is_one_pack = bool(line.get("one_pack") or line_no in pack_pos)
+                is_mixing = bool(line.get("mixing") or line.get("mix_no") or line_no in mix_pos)
                 is_prn = line.get("line_kind") == "prn"
                 entry = {
                     "prescription_id": rx["prescription_id"],
                     "prescription_version": rx["version"],
                     "issued_on": rx["issued_on"],
                     "institution": rx["institution"],
-                    "position": pos,
+                    "position": line.get("position"),
+                    "line_no": line_no,
                     "rp_no": line.get("rp_no"),
                     "drug_name": line["drug_name"],
                     "code_system": line.get("code_system") or "",
