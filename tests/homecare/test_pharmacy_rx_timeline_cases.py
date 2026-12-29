@@ -77,6 +77,48 @@ def test_independent_event_order_line_identity_and_scope():
         assert facts == {"prescribed": 28, "delivered": 21, "course": 28, "additional_uses": uses}
 
 
+def test_same_drug_and_days_only_relation_changes():
+    rows = [catalog.replay(key) for key in ("E03", "E04", "E05")]
+    for row, relation, total, after in zip(rows, ("add", "total", "replace"), (3, 2, 2),
+                                          ("regular", "regular", "hold"), strict=True):
+        assert row["entry"].pop("relation") == relation
+        assert row["entry"]["days"] == {"A": 28, "T": 3}
+        assert row["lines"]["A"]["product"] == row["lines"]["T"]["product"]
+        assert row["expected"]["facts"] == {"overlap_daily": total, "after": after}
+    for field in ("routes", "previous", "as_of", "lines", "events", "stock", "entry"):
+        assert rows[0][field] == rows[1][field] == rows[2][field]
+    assert catalog.replay("E01")["expected"]["facts"]["copy"] == ["A"]
+    assert catalog.replay("E02")["previous"]["separate"][0]["kind"] == "temporary"
+    assert catalog.replay("F02")["entry"]["actual_discharge"] is None
+    assert catalog.replay("F04")["entry"]["restart"] is None
+    papers = catalog.replay("F06")
+    assert papers["events"][0]["detail"]["site"] != papers["entry"]["site"]
+
+
+def test_calendar_exceptions_and_delivery_sources():
+    year_end = catalog.replay("G01")
+    assert year_end["lines"]["A"]["directions"]["interval_days"] == 2
+    dates = year_end["expected"]["facts"]["dates"]
+    assert dates["A"] == ["2026-12-31", "2027-01-02", "2027-01-04"]
+    assert dates["B"] == ["2026-12-31", "2027-01-01", "2027-01-03"]
+    weekly = catalog.replay("G02")
+    assert weekly["lines"]["A"]["schedule"]["weekdays"] == ["mon"]
+    assert weekly["expected"]["facts"] == {
+        "suggested_days": None, "suggested_end": None, "days_writes": 0, "quantity": 6}
+    observed = catalog.pending({})["G02"]
+    assert observed["gap"]["kind"] == "reproduced" and observed["ui"] == "not_run"
+    assert catalog.replay("G04")["expected"]["facts"] == {"on_days": 3, "off_days": 4}
+    assert catalog.replay("G06")["entry"]["source_text"] == "missing"
+    for choice, code in (("inquire", "inquiry"), ("inform", "reduce_inform")):
+        assert catalog.replay("H01", choice)["expected"]["facts"]["procedure"] == code
+    assert catalog.replay("H02", "matched")["expected"]["facts"]["current_days"] == 14
+    assert catalog.replay("H02", "conflict")["expected"]["facts"]["current_days"] is None
+    assert catalog.replay("H03")["expected"]["facts"]["current_days"] is None
+    assert catalog.replay("H04")["expected"]["facts"]["current_fill"] is None
+    assert catalog.replay("H05")["expected"]["facts"]["origins"] == ["f1", "f2"]
+    assert catalog.replay("H06")["expected"]["facts"] == {"courses": 1, "deliveries": 2}
+
+
 def test_pending_ui_results_are_not_catalog_expectations():
     rows = catalog.pending({})
     assert rows.keys() == catalog.CASES.keys()
