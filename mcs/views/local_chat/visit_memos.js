@@ -34,7 +34,7 @@ function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
   const history = el("div", null, "memo-versions"), stamp = el("span", "", "hc-quiet");
   const heading = el("h4", "訪問のメモ");
   box.append(el("div", null, "memo-heading", heading, stamp), area, el("div", null, "memo-actions", save, state), status, history);
-  let savedText = visit.memo?.latest?.body || "", pending = false, checking = false;
+  let savedText = visit.memo?.latest?.body || "", inFlight = null, checking = false;
   area.value = savedText;
   const versions = () => {
     stamp.textContent = memoVersion(visit.memo?.latest);
@@ -51,6 +51,10 @@ function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
   const valid = error => !owner || owner.current(error);
   function display() {
     const dirty = area.value.trim() !== savedText;
+    const pending = inFlight !== null;
+    // This editor stays writable during the request. Only the comparison result belongs in the DOM.
+    if (pending && area.value !== inFlight) area.dataset.editedAfterSend = "true";
+    else delete area.dataset.editedAfterSend;
     trackEditor(area, pending || dirty || checking, label);
     area.setAttribute("aria-busy", String(pending));
     box.dataset.unsaved = String(dirty || pending || checking);
@@ -144,7 +148,7 @@ function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
     };
   }
   save.onclick = async () => {
-    if (pending || checking || save.disabled || !valid() || owner && !owner.ready()) return;
+    if (inFlight !== null || checking || save.disabled || !valid() || owner && !owner.ready()) return;
     const submitted = area.value;
     if (visit.patient_id && !hc.actor) {
       status.replaceChildren(el("p", HC_ERRORS.actor_required, "hc-caution"));
@@ -152,7 +156,7 @@ function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
       return;
     }
     const previous = visit.memo?.latest;
-    pending = true;
+    inFlight = submitted;
     status.replaceChildren();
     display();
     let result, failure;
@@ -160,7 +164,7 @@ function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
       result = await hcPost("visit_memo.add", {visit: visit.visit_id, body: submitted,
         expected_memo_id: previous?.memo_id || 0, expected_visit_version: target.version}, {quiet: true});
     } catch (error) {failure = error;}
-    pending = false;
+    inFlight = null;
     // Do not signal a clean memo until the receipt is verified. That signal can
     // refresh the entire visit, including the reply check and any newer input.
     if (!box.isConnected || !valid(failure)) return;

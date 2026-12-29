@@ -82,6 +82,13 @@ async function checkPromisePanelHearsayDedupeAndUnknownRecovery() {
     panel.querySelector('[name="target_kind"]').value = "inquiry";
     await button(panel, "既存の用件として登録").onclick();
     assert.match(content(panel), /二重登録はしていません/);
+    sandbox.hcPost = async () => {
+      throw Object.assign(new Error("別の患者の処方"), {code: "copy_not_allowed"});
+    };
+    await button(panel, "既存の用件として登録").onclick();
+    assert.match(content(panel), /登録できませんでした。.*次回確認への利用/);
+    assert.doesNotMatch(content(panel), /別の患者の処方/);
+    assert.ok(!sandbox.hasEditors(panel) && !button(panel, "既存の用件として登録").disabled);
     panel.remove();
   } finally {
     restoreGlobals(saved);
@@ -194,7 +201,8 @@ async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
     sandbox.api = async (route, params) => {
       reads.push({route, params: {...params}});
       if (params.part === "selective-receipt") {
-        return {found: true, status: "saved", record: {use_id: 55, status: "saved"}};
+        return {found: true, status: "saved", operation_id: params.operation_id,
+          record: {use_id: 55, status: "saved", operation_id: params.operation_id}};
       }
       return {
         patient_id: 7,
@@ -284,6 +292,73 @@ async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
     assert.match(content(panel), /保存できませんでした。.*引用する範囲と反映先/);
     assert.doesNotMatch(content(panel), /別の患者の処方/);
     panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+async function checkFollowupRetryKeepsTheOriginalOperation() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  try {
+    for (const promise of [false, true]) {
+      const posts = [], outcomes = [];
+      let checks = 0, keys = 0;
+      sandbox.newRequestKey = () => `synthetic-recovery-${++keys}`;
+      sandbox.hcPost = async (op, body) => {
+        posts.push({...body});
+        const code = posts.length === 1 ? "outcome_unknown" : "copy_not_allowed";
+        throw Object.assign(new Error(code), {code});
+      };
+      sandbox.api = async (route, params) => {
+        if (params.part === "selective-plan") return {items: [{fact_id: 12, available: true, quote: "合成の用件",
+          destinations: [{purpose: "carryover", allowed: true, ranges: [[0, 5]],
+            targets: [{target_id: 41, target_version: 6, label: "次回確認", fields: [{field: "body", label: "本文"}]}]}]}]};
+        const {operation_id} = posts[0];
+        assert.equal(params.part, promise ? "promises" : "selective-receipt");
+        if (!promise) assert.equal(params.operation_id, operation_id);
+        checks++;
+        if (checks === 1) throw new Error("合成の通信失敗");
+        if (checks === 2) return promise ? {items: []} : {found: false, status: "unknown", operation_id, record: null};
+        if (promise) return {items: [{operation_id, target_kind: "carryover", target_id: 301}]};
+        if (checks === 3) return {found: true, status: "saved", operation_id, record: {operation_id: "other", status: "saved"}};
+        return {found: true, status: "saved", operation_id, record: {operation_id, use_id: 65, status: "saved"}};
+      };
+      const options = {patient: 7, visit: VISIT, guard: () => true, onSaved: rec => outcomes.push(rec)};
+      const panel = promise ? sandbox.pharmacyTranscriptPromisePanel({...options, fact: {fact_id: 12}})
+        : sandbox.pharmacyTranscriptSelectiveReusePanel({...options, factIds: [12]}).panel;
+      document.body.append(panel);
+      await settle();
+      const submit = button(panel, promise ? "既存の用件として登録" : "次回確認へ個別保存");
+      const input = panel.querySelector("textarea");
+      input.value = "合成の追記";
+      const verify = () => button(panel, "保存結果を確認する").onclick();
+      await submit.onclick();
+      assert.ok(submit.disabled && input.disabled);
+      if (!promise) assert.ok(button(panel, "次回確認は見送る").disabled);
+      await submit.onclick();
+      assert.equal(keys, 1);
+      await verify();
+      assert.equal(button(panel, "同じ内容を再送する"), null, "照会失敗は未保存を意味しない");
+      await verify();
+      const retry = button(panel, "同じ内容を再送する");
+      await retry.onclick();
+      assert.equal(posts.length, 2);
+      assert.deepEqual(posts[1], posts[0]);
+      assert.match(content(panel), /結果が分かりません/);
+      assert.doesNotMatch(content(panel), /できませんでした/);
+      assert.ok(submit.disabled && input.disabled);
+      if (!promise) {
+        await verify();
+        assert.equal(outcomes.length, 0, "別の操作の控えで完了にしない");
+      }
+      await verify();
+      assert.deepEqual(outcomes.map(rec => rec.operation_id), [posts[0].operation_id]);
+      assert.ok(!submit.disabled && !input.disabled);
+      await retry.onclick();
+      assert.equal(posts.length, 2, "結果確認済みの再送を受け付けない");
+      panel.remove();
+    }
   } finally {
     restoreGlobals(saved);
   }
@@ -522,6 +597,7 @@ module.exports = [
   whenPharmacy(collected("va44_promise_target_number", checkPromiseTargetNumberIsNotCarriedToAnotherKind)),
   whenPharmacy(collected("va44_promise_task_summary", checkPromiseTaskSummaryKeepsTheDraftAndChecksBeforeSending)),
   whenPharmacy(collected("va45_selective_reuse_panel", checkSelectiveReusePanelNoBulkAndIndividualOps)),
+  whenPharmacy(collected("va44_va45_retry_receipt", checkFollowupRetryKeepsTheOriginalOperation)),
   whenPharmacy(collected("va45_selective_reuse_targets", checkSelectiveReuseTargetsAreChosenNotGuessed)),
   whenPharmacy(collected("va47_question_needs_a_visit", checkQuestionNeedsAVisitAndUnknownOutcomeIsNotAFailure)),
   whenPharmacy(collected("va46_reconfirmation_panel", checkReconfirmationPanelShowsBothReasonsAndExpirySafety)),

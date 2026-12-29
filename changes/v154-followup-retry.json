@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "訪問での約束や聞き取りの保存結果を繰り返し確認できるよう修正",
+  "summary": "訪問での約束を用件に登録するときや、聞き取りを宛先ごとに保存するときに、通信が途切れたり再送を断られたりしても、同じ操作の結果をもう一度確認できます。結果が分かるまで、その欄で別の登録や保存は始まりません。",
+  "upgrade": "追加の設定は不要です。画面を閉じずに「保存結果を確認する」を押してください。",
+  "details": [
+    "訪問メモを送信してから結果が届くまでに書き換えた場合は、同じ欄でも結果待ちと未保存の両方に数えます。",
+    "送信後に画面を離れるときは、結果待ちの操作と未保存の入力を分けて表示します。「戻る」を押すと、送信した内容の結果を確認できます。",
+    "別の欄の保存が済んでも、送信中の入力や結果を確認するボタンは画面に残ります。約束を登録できないときは、次回確認に使える聞き取りかどうかを確かめる案内が出ます。",
+    "保存結果が見つからなかった場合だけ、同じ操作番号と同じ内容で再送できます。照会の通信に失敗した場合は、もう一度照会できます。",
+    "確認済みの保存を自動で繰り返しません。記録の確定、外部への提供、通知、録音の同意や権限の条件は変わりません。"
+  ],
+  "refs": ["#1703", "#1704", "mcs/views/local_chat/pharmacy_transcript_followup.js", "mcs/views/local_chat/pharmacy_hearings.js", "mcs/views/local_chat/record_forms.js", "mcs/views/local_chat/visit_memos.js", "tests/views/local_chat_dom/suites/pharmacy_transcript_followup.js", "tests/views/local_chat_dom/suites/rx_hearings.js"]
+}

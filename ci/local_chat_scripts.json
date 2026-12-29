@@ -1477,6 +1477,7 @@
     "directoryResults",
     "discardEditorDrafts",
     "editingControls",
+    "editorAwaitingResult",
     "editorCanContinue",
     "editorChanges",
     "editorLeaveDecisions",
@@ -9701,6 +9702,7 @@
     "followupOpSeq",
     "followupOperationId",
     "followupSelect",
+    "followupSubmission",
     "followupSummarySeq",
     "followupTextarea",
     "hearingReuseProblem",
@@ -9722,7 +9724,8 @@
      "api"
     ],
     "record_forms.js": [
-     "newRequestKey"
+     "newRequestKey",
+     "trackEditor"
     ]
    },
    "needs_at_load": {}
@@ -10204,6 +10207,7 @@
      "canConfirmClinical",
      "changedField",
      "editingControls",
+     "editorAwaitingResult",
      "focusChangedEditor",
      "formProblems",
      "formValues",

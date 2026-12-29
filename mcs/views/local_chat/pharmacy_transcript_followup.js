@@ -3,10 +3,8 @@
 // 次回訪問前質問戻し（VA47）のパネル。共通の画面部品と読取り・保存処理を使い、ブラウザ保存領域は使わない。
 
 // 聞き取りと宛先別の転記では、処方のコピーと同じエラーコードを別の意味で使う。
-function hearingReuseProblem(error) {
-  return error?.code === "copy_not_allowed"
-    ? "この内容は選んだ欄に使えません。引用する範囲と反映先を確認してください。"
-    : error?.message || "";
+function hearingReuseProblem(error, denied = "この内容は選んだ欄に使えません。引用する範囲と反映先を確認してください。") {
+  return error?.code === "copy_not_allowed" ? denied : error?.message || "";
 }
 
 const TRANSCRIPT_FOLLOWUP_PROMISE_KINDS = {
@@ -112,6 +110,73 @@ function followupTextarea(label, name, attrs = {}) {
   return {textarea, node: el("label", null, "hc-field", el("span", label), textarea)};
 }
 
+// 1件の用件または1つの反映先ごとに、照会と再送で最初の操作番号と内容を共有する。
+function followupSubmission({root, buttons, status, guard, verb, route, lookup, describe, problem, onSaved}) {
+  let busy = false, pending = null, locked = [];
+  const canStart = () => !busy && !pending && guard();
+
+  function offerCheck(payload, mayRetry = false) {
+    pending = payload;
+    const action = (label, check) => el("button", label, "button", {type: "button", onclick: () => {
+      if (pending === payload) return run(payload, check);
+    }});
+    status.className = "state-note";
+    status.replaceChildren(mayRetry
+      ? `${verb}結果をまだ確認できません。同じ内容だけを再送できます。`
+      : `${verb}結果が分かりません。二重${verb}を防ぐため先に結果を確認してください。`,
+      action("保存結果を確認する", true));
+    if (mayRetry) status.append(action("同じ内容を再送する", false));
+  }
+
+  async function run(payload, check = false) {
+    if (busy || !guard() || (pending && pending !== payload)) return;
+    busy = true;
+    root.setAttribute("aria-busy", "true");
+    if (!pending) {
+      // Keep this receipt reachable when a different destination saves and asks the parent to reload.
+      // The status must keep announcing the next action even after the request has stopped.
+      status.dataset.awaitingResult = "true";
+      trackEditor(status, true, verb + "結果の確認");
+      locked = [...buttons, ...root.querySelectorAll("input, select, textarea")].filter(control => !control.disabled);
+      for (const control of locked) control.disabled = true;
+    }
+    status.className = "hc-quiet";
+    status.textContent = check ? `${verb}結果を確認しています。` : `${verb}しています。`;
+    let record;
+    try {
+      if (check) {
+        record = await lookup(payload);
+      } else {
+        const res = await hcPost(route, payload, {quiet: true});
+        record = res?.record || res;
+      }
+      if (!guard()) return;
+      if (!record) return offerCheck(payload, check && record === null);
+      pending = null;
+      status.textContent = describe(record, payload, check);
+    } catch (error) {
+      if (!guard()) return;
+      // 再送の拒否は、最初に送った分が保存されなかったことを示さない。
+      if (pending || error?.code === "outcome_unknown") return offerCheck(payload);
+      status.className = "state-note";
+      status.textContent = verb + "できませんでした。" + problem(error);
+      return;
+    } finally {
+      busy = false;
+      root.setAttribute("aria-busy", "false");
+      if (!pending) {
+        delete status.dataset.awaitingResult;
+        trackEditor(status, false);
+        for (const control of locked) control.disabled = false;
+        locked = [];
+      }
+    }
+    onSaved?.(record);
+  }
+
+  return {canStart, send: run};
+}
+
 // ---- VA44 (#1703): 約束→既存用件化パネル ----
 
 let followupSummarySeq = 0;
@@ -179,74 +244,26 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
   kindCtrl.select.addEventListener("change", updateKind);
   updateKind();
 
-  let busy = false, pendingOp = null;
-  const setBusy = flag => {
-    busy = flag;
-    submitBtn.disabled = flag;
-    panel.setAttribute("aria-busy", String(flag));
-  };
-
-  async function verifyOutcome() {
-    if (!guard() || busy || !pendingOp) return;
-    setBusy(true);
-    status.textContent = "登録結果を確認しています。";
-    try {
+  const submission = followupSubmission({
+    root: panel, buttons: [submitBtn], status, guard, onSaved, verb: "登録", route: "pharmacy/transcript-followup.promise",
+    problem: error => hearingReuseProblem(error, "この聞き取りを使えません。次回確認への利用が許可されているか確認してください。"),
+    async lookup(payload) {
       const data = await api("hc/pharmacy/transcript-followup", {
         part: "promises", patient, visit: visit.visit_id, fact: fact.fact_id,
       });
-      if (!guard()) return;
-      const found = (data?.items || []).find(item => item.operation_id === pendingOp.operation_id);
-      if (found) {
-        pendingOp = null;
-        status.className = "hc-quiet";
-        status.textContent = `${TRANSCRIPT_FOLLOWUP_PROMISE_KINDS[found.target_kind]}（番号 ${found.target_id}）として登録済みです。`;
-        onSaved?.(found);
-      } else {
-        status.className = "state-note";
-        status.replaceChildren("登録をまだ確認できません。同じ内容だけを再送できます。",
-          el("button", "同じ内容を再送する", "button", {type: "button", onclick: () => send(pendingOp)}));
-      }
-    } catch {
-      if (guard()) status.textContent = "登録結果を確認できませんでした。";
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function send(payload) {
-    if (!guard() || busy) return;
-    setBusy(true);
-    status.className = "hc-quiet";
-    status.textContent = "既存の用件へ登録しています。";
-    try {
-      const res = await hcPost("pharmacy/transcript-followup.promise", payload, {quiet: true});
-      if (!guard()) return;
-      pendingOp = null;
-      const rec = res?.record || res;
-      if (rec?.duplicate_prevented) {
-        status.textContent = `同じ出典・目的の既存用件（${TRANSCRIPT_FOLLOWUP_PROMISE_KINDS[rec.target_kind]} 番号 ${rec.target_id}）を表示しています。二重登録はしていません。`;
-      } else {
-        status.textContent = `${TRANSCRIPT_FOLLOWUP_PROMISE_KINDS[rec.target_kind]}（番号 ${rec.target_id}）を登録しました。外部送信や自動通知は行っていません。`;
-      }
-      onSaved?.(rec);
-    } catch (error) {
-      if (!guard()) return;
-      if (error?.code === "outcome_unknown") {
-        pendingOp = payload;
-        status.className = "state-note";
-        status.replaceChildren("登録結果が分かりません。二重登録を防ぐため先に結果を確認してください。",
-          el("button", "保存結果を確認する", "button", {type: "button", onclick: verifyOutcome}));
-      } else {
-        status.className = "state-note";
-        status.textContent = "登録できませんでした。" + (error?.message || "");
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
+      if (!Array.isArray(data?.items)) return;
+      return data.items.find(item => item.operation_id === payload.operation_id) || null;
+    },
+    describe(rec, payload, check) {
+      const target = `${TRANSCRIPT_FOLLOWUP_PROMISE_KINDS[rec.target_kind]}（番号 ${rec.target_id}）`;
+      if (check) return target + "として登録済みです。";
+      if (rec.duplicate_prevented) return `同じ出典・目的の既存用件（${TRANSCRIPT_FOLLOWUP_PROMISE_KINDS[rec.target_kind]} 番号 ${rec.target_id}）を表示しています。二重登録はしていません。`;
+      return target + "を登録しました。外部送信や自動通知は行っていません。";
+    },
+  });
 
   submitBtn.onclick = () => {
-    if (!guard() || busy) return;
+    if (!submission.canStart()) return;
     const targetKind = kindCtrl.select.value;
     const rawTargetId = targetIdCtrl.input.value.trim();
     const summaryText = summaryCtrl.textarea.value.trim();
@@ -274,7 +291,7 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
       operation_id: followupOperationId("promise"),
     };
     if (rawTargetId) payload.target_id = Number(rawTargetId);
-    return send(payload);
+    return submission.send(payload);
   };
 
   panel.append(
@@ -383,88 +400,33 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
     const rowStatus = el("p", "", "state-note", {role: "status", tabIndex: -1});
     const saveBtn = el("button", `${title}へ個別保存`, "button button-primary", {type: "button"});
     const rejectBtn = el("button", `${title}は見送る`, "button", {type: "button"});
-    let busy = false, pendingOp = null;
-
-    const setBusy = flag => {
-      busy = flag;
-      saveBtn.disabled = flag;
-      rejectBtn.disabled = flag;
-      box.setAttribute("aria-busy", String(flag));
-    };
-
-    // 続けて別の範囲を保存できるように、保存で進んだ版へ合わせる。次回確認は元の訪問の版のまま。
-    function keepVersion(payload, rec) {
-      if (dest.purpose === "carryover" || !Number.isInteger(rec?.target_version)) return;
-      savedVersions.set(`${dest.purpose}:${payload.target_id}`, rec.target_version);
-    }
-
-    async function verifyReceipt() {
-      if (!guard() || busy || !pendingOp) return;
-      setBusy(true);
-      rowStatus.className = "hc-quiet";
-      rowStatus.textContent = "保存結果を確認しています。";
-      try {
+    const submission = followupSubmission({
+      root: box, buttons: [saveBtn, rejectBtn], status: rowStatus, guard, onSaved, verb: "保存",
+      route: "pharmacy/transcript-followup.reuse", problem: hearingReuseProblem,
+      async lookup(payload) {
         const res = await api("hc/pharmacy/transcript-followup", {
-          part: "selective-receipt",
-          patient,
-          visit: visit.visit_id,
-          fact: item.fact_id,
-          operation_id: pendingOp.operation_id,
+          part: "selective-receipt", patient, visit: visit.visit_id, fact: item.fact_id, operation_id: payload.operation_id,
         });
-        if (!guard()) return;
-        if (res?.found) {
-          keepVersion(pendingOp, res.record);
-          pendingOp = null;
-          rowStatus.textContent = res.status === "saved" ? `${title}へ保存済みです。` : `${title}の見送りを記録済みです。`;
-          onSaved?.(res.record);
-        } else {
-          rowStatus.className = "state-note";
-          rowStatus.replaceChildren("保存結果をまだ確認できません。同じ操作番号のまま再送できます。",
-            el("button", "同じ内容を再送する", "button", {type: "button", onclick: () => send(pendingOp)}));
+        if (res?.operation_id !== payload.operation_id) return;
+        if (res.found === false && res.status === "unknown" && !res.record) return null;
+        if (res.found === true && res.record?.operation_id === payload.operation_id && res.record.status === payload.decision) {
+          return res.record;
         }
-      } catch {
-        if (guard()) {
-          rowStatus.className = "state-note";
-          rowStatus.textContent = "保存結果を確認できませんでした。";
+      },
+      describe(rec, payload, check) {
+        // 同じ下書きの次の保存は更新後の版へ。次回確認は元の訪問の版のまま。
+        if (dest.purpose !== "carryover" && Number.isInteger(rec.target_version)) {
+          savedVersions.set(`${dest.purpose}:${payload.target_id}`, rec.target_version);
         }
-      } finally {
-        setBusy(false);
-      }
-    }
-
-    async function send(payload) {
-      if (!guard() || busy) return;
-      setBusy(true);
-      rowStatus.className = "hc-quiet";
-      rowStatus.textContent = "保存しています。";
-      try {
-        const res = await hcPost("pharmacy/transcript-followup.reuse", payload, {quiet: true});
-        if (!guard()) return;
-        pendingOp = null;
-        const rec = res?.record || res;
-        keepVersion(payload, rec);
-        rowStatus.textContent = rec?.status === "saved"
+        if (check) return rec.status === "saved" ? `${title}へ保存済みです。` : `${title}の見送りを記録済みです。`;
+        return rec.status === "saved"
           ? `${title}へ個別に保存しました（確定・提供はしていません）。`
           : `${title}の見送りを記録しました。`;
-        onSaved?.(rec);
-      } catch (error) {
-        if (!guard()) return;
-        if (error?.code === "outcome_unknown") {
-          pendingOp = payload;
-          rowStatus.className = "state-note";
-          rowStatus.replaceChildren("保存結果が分かりません。二重保存を防ぐため先に結果を確認してください。",
-            el("button", "保存結果を確認する", "button", {type: "button", onclick: verifyReceipt}));
-        } else {
-          rowStatus.className = "state-note";
-          rowStatus.textContent = "保存できませんでした。" + hearingReuseProblem(error);
-        }
-      } finally {
-        setBusy(false);
-      }
-    }
+      },
+    });
 
     function submit(decision) {
-      if (!guard() || busy || pendingOp) return;
+      if (!submission.canStart()) return;
       const missingGate = external && decision === "saved"
         ? Object.values(reselectChecks).find(chk => !chk.checked)
         : null;
@@ -513,7 +475,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
           },
         } : {}),
       };
-      return send(payload);
+      return submission.send(payload);
     }
 
     saveBtn.onclick = () => submit("saved");
