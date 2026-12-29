@@ -145,7 +145,7 @@
     }
   },
   "rework_spec": {
-    "baseline_sha": "505607427",
+    "baseline_sha": "50560742784296d06087702d415843d8a5ee2a84",
     "production_logging": false,
     "metric_keys": [
       "drug_researches",
@@ -155,6 +155,7 @@
       "panel_toggles"
     ],
     "safety_reference_key": "safety_reference_trips",
+    "measurement_state": "現行版での各シナリオの探し直し回数は未測定のため null で固定し、0（実測ゼロ）と混同しない。実測値は #1736〜#1742 の実装時に記録する。",
     "note": "現場での探し直し6シナリオ（#1736〜#1742受入用）。同じ指示の参照往復は安全確認として探し直し指標と区別し、利用者の行動ログを本番に追加しない。"
   },
   "rework_scenarios": {
@@ -171,7 +172,7 @@
       "steps": ["前回Doを開く", "曜日指定のあるRP1と28日分のRP3を除きRP2のみ対象にする", "RP2を21日分へ反映して登録"],
       "fix": "L2.days",
       "rows": {
-        "L1": {"rp": 1, "slots": [], "show": ["合成混在錠A", "7日分"], "hide": ["21日分", "28日分"]},
+        "L1": {"rp": 1, "slots": [], "show": ["合成混在錠A", "7日分"], "hide": ["21日分", "28日分"], "caption": ["1日量 1錠", "7日分"], "outside_reason": "日ごとの指示を確認"},
         "L2": {"rp": 2, "slots": ["morning"], "show": ["合成混在錠B", "21日分"], "hide": ["7日分", "28日分"]},
         "L3": {"rp": 3, "slots": ["morning"], "show": ["合成混在錠C", "28日分"], "hide": ["7日分", "21日分"]}
       },
@@ -179,10 +180,10 @@
         {"show": ["剤1", "曜日指定", "月・木"], "hide": ["剤2", "剤3"]}
       ],
       "rework_metrics": {
-        "drug_researches": 0,
-        "repeated_days_or_usage_entries": 0,
-        "unintended_return_to_same_missing": 0,
-        "reselected_hidden_targets": 0,
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
         "panel_toggles": null,
         "safety_reference_trips": null
       },
@@ -208,10 +209,10 @@
         "L4": {"rp": 4, "slots": ["morning"], "show": ["合成四件錠04", "7日分"], "hide": ["14日分"]}
       },
       "rework_metrics": {
-        "drug_researches": 0,
-        "repeated_days_or_usage_entries": 0,
-        "unintended_return_to_same_missing": 0,
-        "reselected_hidden_targets": 0,
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
         "panel_toggles": null,
         "safety_reference_trips": null
       },
@@ -237,10 +238,10 @@
         "L60": {"rp": 30, "slots": ["morning", "evening"], "show": ["見本朝夕錠60"], "hide": ["合成朝包"]}
       },
       "rework_metrics": {
-        "drug_researches": 0,
-        "repeated_days_or_usage_entries": 0,
-        "unintended_return_to_same_missing": 0,
-        "reselected_hidden_targets": 0,
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
         "panel_toggles": null,
         "safety_reference_trips": null
       },
@@ -275,10 +276,10 @@
         {"show": ["1行目 合成途中錠A", "別包", "朝", "適用開始 2026-12-27", "適用終了 2027-01-02"], "hide": ["夕"]}
       ],
       "rework_metrics": {
-        "drug_researches": 0,
-        "repeated_days_or_usage_entries": 0,
-        "unintended_return_to_same_missing": 0,
-        "reselected_hidden_targets": 0,
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
         "panel_toggles": null,
         "safety_reference_trips": null
       },
@@ -302,10 +303,10 @@
         "L6": {"rp": 6, "slots": ["morning"], "show": ["合成反復錠06", "１日１回朝食後", "7日分"], "hide": ["夕食後"]}
       },
       "rework_metrics": {
-        "drug_researches": 0,
-        "repeated_days_or_usage_entries": 0,
-        "unintended_return_to_same_missing": 0,
-        "reselected_hidden_targets": 0,
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
         "panel_toggles": null,
         "safety_reference_trips": null
       },
@@ -318,19 +319,26 @@
       "source": "rx",
       "role": "pharmacist",
       "goal": "blocked",
-      "start": "不均等用量（1日量3錠、朝1錠・中央時点コード欠損・夕1錠）の原表記を保ち、未確定1件として止める。",
+      "start": "不均等用量（1日量3錠、C1=1錠・中央時点コード空欄=0.5錠・C3=1.5錠）の原表記を保ち、未確定1件として止める。",
       "expected_target_keys": ["L1"],
       "remaining": 1,
-      "steps": ["不均等用量の処方を読み込む", "中央時点コード欠損と1日量とのずれを確認", "推測補完せず保留する"],
+      "steps": ["中央時点コード欠損の不均等処方を読み込む", "欠損箇所が時点コード空欄で保たれ表外扱いになることを確認", "推測補完せず保留する"],
       "fix": "L1.portions",
       "rows": {
-        "L1": {"rp": 1, "slots": ["morning", "evening"], "show": ["合成不均等錠A", "1日量 3錠", "不均等 1錠・1錠"], "hide": ["昼", "1回量 3錠"]}
+        "L1": {
+          "rp": 1,
+          "slots": [],
+          "show": ["合成不均等錠A", "1日量 3錠", "不均等 1錠（時点コード C1）・0.5錠（時点コード 空欄）・1.5錠（時点コード C3）"],
+          "hide": ["時点コード C2", "1回量 3錠"],
+          "caption": ["1日量 3錠", "不均等 1錠（時点コード C1）・0.5錠（時点コード 空欄）・1.5錠（時点コード C3）"],
+          "outside_reason": "表のどの時点か特定できません"
+        }
       },
       "rework_metrics": {
-        "drug_researches": 0,
-        "repeated_days_or_usage_entries": 0,
-        "unintended_return_to_same_missing": 0,
-        "reselected_hidden_targets": 0,
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
         "panel_toggles": null,
         "safety_reference_trips": null
       },

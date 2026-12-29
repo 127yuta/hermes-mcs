@@ -182,6 +182,7 @@ function checkDoseRows(panel, test, rx, errors) {
     if (!expected.slots.length) {
       if (row || !other) errors.add("timing " + key);
       if (expected.caption && (!other || !matches(other, {show: expected.caption, hide: expected.hide}))) errors.add("caption " + key);
+      if (expected.outside_reason && (!other || !content(other).includes(expected.outside_reason))) errors.add("reason " + key);
       continue;
     }
     if (!row || other || row.children.length !== slots.length + 1) {
@@ -238,8 +239,7 @@ function selectView(root, key) {
   }
 }
 
-function displayErrors(h, id, rx) {
-  const test = sheet.cases[id], errors = new Set();
+function checkReadViewSurface(h, id, test, rx, errors) {
   const view = h.run("rxReadView")(rx);
   const rows = view.querySelector(".rx-table").querySelector("tbody").children;
   assert.equal(rows.length, rx.lines.length, id);
@@ -272,6 +272,12 @@ function displayErrors(h, id, rx) {
   panel.open = false;
   panel.ontoggle();
   checkRules(view.querySelector(".rx-ix-summary-list")?.children || [], test, errors);
+  return view;
+}
+
+function displayErrors(h, id, rx) {
+  const test = sheet.cases[id], errors = new Set();
+  const view = checkReadViewSurface(h, id, test, rx, errors);
   if (test.notice) {
     assert.ok(content(view).includes(test.notice), id);
     assert.equal(h.run("rxCanReusePrescription")(rx), false, id);
@@ -504,7 +510,8 @@ function reworkRecord(id) {
   } else if (id === "unequal_missing_mid_code") {
     lines = [rxElectronicLine("合成不均等錠A", {
       rp_no: 1, drug_code: "690000441", amount: "3", unit: "錠", days: 7,
-      entry: amPmEntry, timings: ["morning", "evening"], portions: ["1", "1"],
+      entry: {code: "0X0XXXXXXXXX0000", name: "１日３回不均等　服用", per_day: 3},
+      timings: [], portions: ["1", "0.5", "1.5"], portion_codes: ["C1", "", "C3"],
     })];
   } else {
     throw new Error(`unknown rework scenario: ${id}`);
@@ -518,21 +525,55 @@ function reworkRecord(id) {
   });
 }
 
+const REQUIRED_REWORK_METRICS = [
+  "drug_researches",
+  "repeated_days_or_usage_entries",
+  "unintended_return_to_same_missing",
+  "reselected_hidden_targets",
+  "panel_toggles",
+];
+const LINE_KEY_RE = /^L[1-9]\d*$/;
+
 function validateReworkContract(spec, scenarios) {
   const errors = [];
   if (spec.production_logging !== false) errors.push("production_logging");
-  if (!spec.baseline_sha || !spec.safety_reference_key) errors.push("spec_fields");
-  if (spec.metric_keys.includes(spec.safety_reference_key)) errors.push("safety_mixed_with_rework");
+  if (!/^[0-9a-f]{40}$/.test(spec.baseline_sha || "") || !spec.safety_reference_key || !spec.measurement_state) {
+    errors.push("spec_fields");
+  }
+  const metricKeys = Array.isArray(spec.metric_keys) ? spec.metric_keys : [];
+  if (metricKeys.length !== REQUIRED_REWORK_METRICS.length ||
+      new Set(metricKeys).size !== REQUIRED_REWORK_METRICS.length ||
+      !REQUIRED_REWORK_METRICS.every(key => metricKeys.includes(key))) {
+    errors.push("metric_keys");
+  }
+  if (metricKeys.includes(spec.safety_reference_key)) errors.push("safety_mixed_with_rework");
   const coveredIssues = new Set();
   const orders = [];
   for (const [id, test] of Object.entries(scenarios)) {
     orders.push(test.order);
+    if (!["clerk", "pharmacist"].includes(test.role)) errors.push(`${id}:role`);
     if (!sheet.counts[test.goal]) errors.push(`${id}:goal`);
     if (!Number.isInteger(test.remaining) || test.remaining < 0) errors.push(`${id}:remaining`);
-    if (!test.expected_target_keys?.length || !test.baseline_gap) errors.push(`${id}:contract`);
+    const targetKeys = test.expected_target_keys || [];
+    const validTargets = targetKeys.length > 0 && new Set(targetKeys).size === targetKeys.length &&
+      targetKeys.every(key => LINE_KEY_RE.test(key));
+    const nextKeys = test.next_expected_keys;
+    const validNext = nextKeys == null || (Array.isArray(nextKeys) && nextKeys.length > 0 &&
+      new Set(nextKeys).size === nextKeys.length && nextKeys.every(key => LINE_KEY_RE.test(key)));
+    const fixKey = typeof test.fix === "string" ? test.fix.split(".")[0] : "";
+    if (!validTargets || !validNext || !test.start || !test.steps?.length || !test.rows?.[fixKey] || !test.baseline_gap) {
+      errors.push(`${id}:contract`);
+    }
+    for (const [rowKey, row] of Object.entries(test.rows || {})) {
+      if (!LINE_KEY_RE.test(rowKey) || !Array.isArray(row.slots) ||
+          !row.slots.every(slot => Object.hasOwn(timings, slot)) ||
+          !Object.keys(row.marks || {}).every(slot => row.slots.includes(slot))) {
+        errors.push(`${id}:row:${rowKey}`);
+      }
+    }
     for (const ref of test.issue_refs || []) coveredIssues.add(ref);
     const metrics = test.rework_metrics || {};
-    for (const key of [...spec.metric_keys, spec.safety_reference_key]) {
+    for (const key of [...REQUIRED_REWORK_METRICS, spec.safety_reference_key]) {
       const value = metrics[key];
       if (!Object.hasOwn(metrics, key) || (value !== null && (!Number.isInteger(value) || value < 0))) {
         errors.push(`${id}:metric:${key}`);
@@ -548,38 +589,20 @@ function validateReworkContract(spec, scenarios) {
 
 function reworkErrors(h, id, rx) {
   const test = sheet.rework_scenarios[id], errors = new Set();
-  const view = h.run("rxReadView")(rx);
-  const rows = view.querySelector(".rx-table").querySelector("tbody").children;
-  assert.equal(rows.length, rx.lines.length, id);
-  let rp;
-  for (const [i, row] of rows.entries()) {
-    if (row.children[0].textContent !== "—") rp = row.children[0].textContent;
-    const key = "L" + (i + 1), expected = test.rows[key];
-    assert.equal(row.children[1].textContent, rx.lines[i].drug_name, id + " " + key);
-    if (!expected) continue;
-    assert.equal(rp, "剤" + expected.rp, id + " " + key);
-    if (!matches(row, expected)) errors.add("row " + key);
-  }
-  const panel = view.querySelector(".rx-dose-table");
-  panel.open = true;
-  panel.ontoggle();
-  checkDoseRows(panel, test, rx, errors);
-  checkRules(panel.querySelectorAll(".rx-view-rule"), test, errors);
-  selectView(panel, "prep");
-  checkPrepRows(panel, test, rx, errors);
-  checkRules(panel.querySelectorAll(".rx-view-rule"), test, errors);
-  panel.open = false;
-  panel.ontoggle();
-  checkRules(view.querySelector(".rx-ix-summary-list")?.children || [], test, errors);
+  checkReadViewSurface(h, id, test, rx, errors);
   return [...errors];
 }
 
 function checkReworkScenarios() {
   assert.deepEqual(validateReworkContract(sheet.rework_spec, sheet.rework_scenarios), [], "rework contract");
-  // Negative contract checks: logging in production or missing a rework metric must fail only the targeted check.
+  // Negative contract checks: each violation must fail only the targeted check.
   assert.deepEqual(
     validateReworkContract({...sheet.rework_spec, production_logging: true}, sheet.rework_scenarios),
     ["production_logging"],
+  );
+  assert.deepEqual(
+    validateReworkContract({...sheet.rework_spec, metric_keys: [...REQUIRED_REWORK_METRICS, sheet.rework_spec.safety_reference_key]}, sheet.rework_scenarios),
+    ["metric_keys", "safety_mixed_with_rework"],
   );
   const droppedMetric = structuredClone(sheet.rework_scenarios);
   delete droppedMetric.mixed_days_do.rework_metrics.drug_researches;
@@ -587,10 +610,29 @@ function checkReworkScenarios() {
     validateReworkContract(sheet.rework_spec, droppedMetric),
     ["mixed_days_do:metric:drug_researches"],
   );
+  const droppedIssue = structuredClone(sheet.rework_scenarios);
+  droppedIssue.unequal_missing_mid_code.issue_refs = [];
+  assert.deepEqual(
+    validateReworkContract(sheet.rework_spec, droppedIssue),
+    ["missing_issue:#1742"],
+  );
+  const badRole = structuredClone(sheet.rework_scenarios);
+  badRole.fix_second_of_four.role = "unknown";
+  assert.deepEqual(
+    validateReworkContract(sheet.rework_spec, badRole),
+    ["fix_second_of_four:role"],
+  );
+  const badOrder = structuredClone(sheet.rework_scenarios);
+  badOrder.mixed_days_do.order = 9;
+  assert.deepEqual(
+    validateReworkContract(sheet.rework_spec, badOrder),
+    ["scenario_order"],
+  );
 
   const prior = {innerWidth: sandbox.innerWidth, innerHeight: sandbox.innerHeight};
   [sandbox.innerWidth, sandbox.innerHeight] = sheet.conditions.viewport;
   try {
+    let checkedCount = 0;
     for (const role of ["clerk", "pharmacist"]) {
       const h = rxWorkspaceHarness({pharmacist: role === "pharmacist"});
       const clock = h.run("Date"), now = clock.now;
@@ -599,11 +641,12 @@ function checkReworkScenarios() {
         for (const [id, test] of Object.entries(sheet.rework_scenarios)) {
           if (test.role !== role) continue;
           const rx = reworkRecord(id), before = structuredClone(rx);
-          for (const key of [...test.expected_target_keys, ...Object.keys(test.rows)]) {
+          for (const key of [...test.expected_target_keys, ...(test.next_expected_keys || []), ...Object.keys(test.rows)]) {
             assert.ok(rx.lines[Number(key.slice(1)) - 1], `${id} ${key}`);
           }
           assert.deepEqual(reworkErrors(h, id, rx), [], id);
           assert.deepEqual(rx, before, `${id} display must not modify the record`);
+          checkedCount += 1;
         }
         const negative = (id, mutate, expected) => {
           const rx = reworkRecord(id);
@@ -615,7 +658,12 @@ function checkReworkScenarios() {
           negative("sixty_morning_only", rx => {rx.prep_groups[0].positions = [1, 2];},
             ["row L2", "row L3", "group 一包化1　合成朝包"]);
           negative("midway_separate_pack", rx => {rx.lines[0].timings.pop();}, ["columns", "timing L1"]);
-          negative("unequal_missing_mid_code", rx => {rx.lines[0].dosage.unit = "g";}, ["row L1"]);
+          negative("midway_separate_pack", rx => {rx.instructions[1].timings = ["morning", "evening"];},
+            ["mark L1 evening", "instruction 2"]);
+          negative("unequal_missing_mid_code", rx => {rx.lines[0].portion_codes[1] = "C2";},
+            ["row L1", "caption L1", "prep L1"]);
+          negative("unequal_missing_mid_code", rx => {rx.lines[0].dosage.unit = "g";},
+            ["row L1", "caption L1", "prep L1"]);
         } else {
           negative("fix_second_of_four", rx => {rx.lines[1].dosage.amount = "99";}, ["row L2"]);
           negative("repeat_usage_six_rps", rx => {rx.lines[5].usage = "１日１回夕食後　服用";}, ["row L6"]);
@@ -623,6 +671,7 @@ function checkReworkScenarios() {
         assert.equal(h.posts.length, sheet.writes_before_submit);
       } finally {clock.now = now; h.restore();}
     }
+    assert.equal(checkedCount, Object.keys(sheet.rework_scenarios).length, "every rework scenario checked");
   } finally {Object.assign(sandbox, prior);}
 }
 
