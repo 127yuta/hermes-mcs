@@ -847,6 +847,14 @@ function rxDoseRatio(value) {
   }
   return [rxDoseUnits(text), 1n];
 }
+// null distinguishes an invalid dose from a valid one that disagrees with
+// the amount. Only the editor can compare against an upper bound without a count.
+function rxDoseMatchesTotal(value, count, total) {
+  const [dose, divisor] = rxDoseRatio(value);
+  if (!dose) return null;
+  if (!total) return false;
+  return count === null ? dose <= total * divisor : dose * BigInt(count) === total * divisor;
+}
 // When checking a proposed usage, validate its count without editing the row.
 function rxDoseProblems(row, daily = row.dailyCount) {
   const parts = rxPortions(row), single = row.more.single;
@@ -873,12 +881,10 @@ function rxDoseProblems(row, daily = row.dailyCount) {
       }
     }
   } else if (value) {
-    const [dose, divisor] = rxDoseRatio(value);
-    if (!dose) issues.push([single, "1回量は正の数か、分子と分母を合わせて11桁までの分数で入力してください。"]);
-    else if (total && (Number.isInteger(daily) && daily >= 1 && daily <= 99
-      ? dose * BigInt(daily) !== total * divisor : dose > total * divisor)) {
-      issues.push([single, RX_EP_ERRORS["dosage.single"]]);
-    }
+    const count = Number.isInteger(daily) && daily >= 1 && daily <= 99 ? daily : null;
+    const matches = rxDoseMatchesTotal(value, count, total);
+    if (matches === null) issues.push([single, "1回量は正の数か、分子と分母を合わせて11桁までの分数で入力してください。"]);
+    else if (total && !matches) issues.push([single, RX_EP_ERRORS["dosage.single"]]);
   }
   return issues;
 }

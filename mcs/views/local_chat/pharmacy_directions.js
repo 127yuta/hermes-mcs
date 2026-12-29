@@ -330,7 +330,7 @@ function rxSupplementFields(saved, changed) {
 // local to the proposal: never use the text to fill a count, time or dose.
 const rxUsageHasSchedule = (() => {
   const units = [...RX_COUNTED_UNITS, "滴", "単位", "吸入", "MG", "ΜG", "G", "ML", "L"];
-  const amount = "(?:[1-9]\\d*(?:/[1-9]\\d*)?|\\d+\\.\\d+|半)(?:" + units.join("|") + ")";
+  const amount = "(\\d+(?:[./]\\d+)?|半)(" + units.join("|") + ")";
   const dailyDose = new RegExp("^" + amount);
   const dosePerDay = new RegExp("^" + amount + "/1?日");
   const singleDose = new RegExp("^、?1回" + amount);
@@ -356,7 +356,8 @@ const rxUsageHasSchedule = (() => {
     const day = take(/^(?:毎日(?:1日)?|1日)(?:につき|に付き|あたり|当たり|に)?/);
     const times = day ? take(dailyCount) : take(divided) || take(perDayCount);
     const at = take(timing);
-    const dose = times ? take(singleDose) : day ? take(dailyDose) : take(dosePerDay);
+    const dose = rest.match(times ? singleDose : day ? dailyDose : dosePerDay);
+    if (dose) rest = rest.slice(dose[0].length);
     const durationOnly = period && !day;
     if (!times && !at && !dose && day !== "毎日" && !durationOnly) return null;
     if (day === "毎日") take(/^、?水で(?=服用)/);
@@ -371,8 +372,19 @@ const rxUsageHasSchedule = (() => {
     if (rest) return null;
     const slots = at.match(/朝|昼|夕|起床時|就寝前/g) || [];
     const count = times ? Number(times) || "一二三四五六七八九十".indexOf(times) + 1 : slots.length;
-    if (at && slots.length !== count) return null;
-    return {count, at};
+    if (at && (slots.length !== count || (dose && !times && day && count > 1))) return null;
+    return {count, at, dose: dose && {value: dose[1], unit: dose[2], single: Boolean(times)}};
+  };
+
+  // Text never supplies a missing field. Compare only with the medicine the
+  // instruction identifies, in its entered unit and on a daily amount basis.
+  const doseFits = ({value, unit, single}, row, perDay) => {
+    if (!row || row.epForm !== "1" || !row.inputs.drug_name.value.trim() || row.amountCheck || row.inputs.potency.value !== "1" ||
+        !Number.isInteger(perDay) || perDay < 1 || perDay > 99 ||
+        row.inputs.unit.value.trim().normalize("NFKC").toUpperCase() !== unit) return false;
+    const dose = value === "半" ? "1/2" : value;
+    return rxDoseMatchesTotal(dose, single ? perDay : 1, rxDoseUnits(row.inputs.amount.value.trim())) &&
+      (!single || rxPortions(row).every(part => rxDoseMatchesTotal(dose, 1, rxDoseUnits(part))));
   };
 
   // A print verb governs a list of field *names* and formatting, never free
@@ -401,19 +413,23 @@ const rxUsageHasSchedule = (() => {
     });
   };
 
-  return (read, perDay, entry, original = false) => {
+  return (read, perDay, entry, {original = false, row} = {}) => {
     if (typeof read !== "string" || !read.trim() || /[0-9０-９]\s+[0-9０-９]/.test(read)) return true;
-    const text = rxUsageKey(read).replace(/,/g, "、").replace(/。$/, "");
+    // Normalize affirmative requests only at a clause boundary. Keep the
+    // complete field list and any following dosage instructions for validation.
+    const text = rxUsageKey(read).replace(/,/g, "、").replace(/。$/, "")
+      .replace(/(一包化|粉砕|印[字刷])(?:希望|する|して(?:ください|下さい))(?=】?(?:[、。;]|$))/g, "$1");
     // An opaque QR name can only identify the same 111 in this scan. It
     // cannot turn an unrecognised supplement into a safe instruction.
     if (original && /^(?:(?:院内|標準|登録|合成)の?)?(?:略称[A-Z]?|原?用法[A-Z])$/.test(text)) return false;
     const parts = text.replace(/(印[字刷])(?:して?)?、/g, "$1。").split(/、(?=(?:一包化|粉砕)(?:[:、]|$))|[。;]/);
     return parts.some(part => {
       const note = part.replace(/^(?:一包化|粉砕):/, "").replace(/^【(.+)】$/, "$1");
-      if (/^(?:[1-9]\d{0,2}(?:週間|日)分を)?(?:一包化|粉砕)(?:希望|する|してください)?$/.test(note) || printing(note)) return false;
+      if (/^(?:[1-9]\d{0,2}(?:週間|日)分を)?(?:一包化|粉砕)$/.test(note) || printing(note)) return false;
       const comma = note.indexOf("、");
       const regimen = daily(comma > 0 && printing(note.slice(comma + 1)) ? note.slice(0, comma) : note);
       if (!regimen || (regimen.count && perDay !== undefined && regimen.count !== perDay)) return true;
+      if (regimen.dose && perDay !== undefined && !doseFits(regimen.dose, row, perDay)) return true;
       if (!entry || !regimen.at) return false;
       const master = daily(rxUsageKey(entry.name));
       return !master || master.count !== entry.per_day || master.at !== regimen.at;
@@ -515,8 +531,9 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   };
   const entryFitsRp = (item, rp, grid) => {
     // Only packing and crushing can be independent of the chosen usage.
+    const rows = rpRows(grid, rp), onlyDrug = rows.length === 1 ? rows[0] : null;
     if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) ||
-        rxUsageHasSchedule(text, item.per_day ?? null, item))) return false;
+        rxUsageHasSchedule(text, item.per_day ?? null, item, {row: onlyDrug}))) return false;
     const route = rp.inputs?.route?.value;
     if (route && ((item.routes?.length && !item.routes.includes(route)) || item.forbidden_routes?.includes(route))) return false;
     const checkedTimings = (rp.timingBoxes || []).filter(box => box.checked).map(box => box.name.slice(7));
@@ -525,7 +542,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
         if (checkedTimings.length !== item.timings.length || checkedTimings.some(t => !item.timings.includes(t))) return false;
       } else if (!item.per_day || checkedTimings.length > item.per_day) return false;
     }
-    for (const row of rpRows(grid, rp)) {
+    for (const row of rows) {
       if (!row.more.single.value.trim() && !row.portions.some(part => part.value.trim())) continue;
       if (!item.per_day || !rxDoseUnits(row.inputs.amount.value.trim()) || row.doseProblems(item.per_day).length) return false;
     }

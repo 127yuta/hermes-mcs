@@ -428,6 +428,10 @@ function rxReadNotes(form, draft) {
   };
   const safeKinds = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
   const usageChecks = new Map(), formUnresolved = new Set(), specialRps = new Set(), specialLines = new Set();
+  // A 111 or 181 cannot identify one medicine in a multi-drug Rp, even
+  // after a split or deletion. A 281 stays attached to its original row.
+  const onlyDrug = new Map();
+  lines.forEach(({rp_no}, i) => onlyDrug.set(rp_no, onlyDrug.has(rp_no) ? null : originals[i]));
   let specialPrescription = false;
   const markSpecialTarget = (scope, rpNo, lineNo) => {
     if (scope === "prescription" || (!rpNo && !lineNo)) specialPrescription = true;
@@ -468,17 +472,21 @@ function rxReadNotes(form, draft) {
       const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
       const origLineNos = origRows.map(row => ids.get(row));
       const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
+      const [srcRpNo] = rpNos;
+      const row = rows.length === 1 ? onlyDrug.get(srcRpNo) : null;
       const {specialScheduleText} = rp.directions;
       const specialNote = perDay => draft.checks.some(c => c.kind === "instruction" &&
-        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) && specialScheduleText(c.read, perDay, entry));
+        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) &&
+        specialScheduleText(c.read, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
       if (!origRows.length) return {isRead: false, hasSpecial: specialPrescription || specialNote(null)};
-      const [srcRpNo] = rpNos, checks = usageChecks.get(srcRpNo) || [], [check] = checks;
+      const checks = usageChecks.get(srcRpNo) || [], [check] = checks;
       const firstLine = lines[origLineNos[0] - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
       const readForm = firstLine?.direction?.form || "";
       const rawPerDay = check?.per_day ?? firstLine?.per_day ?? null;
       const readPerDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
       const readCode = typeof check?.code === "string" ? check.code.trim() : "";
-      const hasSpecial = specialPrescription || specialNote(readPerDay) || specialScheduleText(readText, readPerDay, entry, true) ||
+      const hasSpecial = specialPrescription || specialNote(readPerDay) ||
+        specialScheduleText(readText, readPerDay, entry, {original: true, row}) ||
         origLineNos.some(no => specialLines.has(no)) || [...rpNos].some(no => specialRps.has(no));
       const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
         !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);
