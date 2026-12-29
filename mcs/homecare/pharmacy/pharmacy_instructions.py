@@ -303,7 +303,7 @@ def _copy_restrictions(item):
 
 
 def _copy_signature(item, lines, prep, row_ids):
-    """Resolve scope, members, ordered mixture and component numbers in the immediate source edition."""
+    """元の指示から引き継げる範囲を決める。内容を編集する場合も同じ確認状態を使う。"""
     order = {k: v for k, v in item.items() if k != "origin"}
     if item["status"] == "confirmed" and _limited(item):
         order = {k: v for k, v in order.items() if k not in ("starts_on", "ends_on", "value")}
@@ -313,7 +313,7 @@ def _copy_signature(item, lines, prep, row_ids):
         if "delivery_form" in value:
             value["delivery_form"] = {k: v for k, v in value["delivery_form"].items() if k in ("recipient", "container")}
         order["value"] = value
-    return _signature(order, lines, prep["prep_groups"], prep["mixes"], row_ids)
+    return _signature(order, lines, prep["prep_groups"], prep["mixes"], row_ids), order["status"]
 
 
 def _copy_row_ids(source, lines, prep):
@@ -372,18 +372,20 @@ def check_copied_instructions(source, lines, prep):
     row_ids = _copy_row_ids(source, lines, prep)
     recorded, by_target = Counter(), defaultdict(list)
     for old in previous:
-        signature = _copy_signature(old, source["lines"], source, original)
+        signature, status = _copy_signature(old, source["lines"], source, original)
         recorded[signature] += 1
         if not regular:
-            by_target[_copy_targets(old, signature[0], original)].append(signature)
+            by_target[_copy_targets(old, signature[0], original)].append((signature, status))
     bodies = {body for _, body in recorded}
     for index, item in inherited:
-        signature = _copy_signature(item, lines, prep, row_ids)
+        signature, status = _copy_signature(item, lines, prep, row_ids)
         # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
         if not regular and signature[1] not in bodies:
             matches = by_target.get(_copy_targets(item, signature[0], row_ids), ())
             if len(matches) == 1:
-                signature = matches[0]
+                signature, prior_status = matches[0]
+                if prior_status != "confirmed" or status != prior_status:
+                    raise InvalidFields([f"instructions.{index}.reconfirm"])
         if not _take_recorded(recorded, signature):
             raise InvalidFields([f"instructions.{index}.targets"])
     if regular:

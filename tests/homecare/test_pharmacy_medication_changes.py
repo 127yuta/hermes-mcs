@@ -335,6 +335,168 @@ class TestMedicationChanges(TestCase):
             assert row["checks"][0]["reasons"] == ["relation_missing"]
         self._reject_copy(_copy(w, source, "2027-01-06", lines, positions=[1, 2, 3, 4]), "regular_copy.positions")
 
+    def test_stopping_the_restart_does_not_restore_the_original_regular_dose(self):
+        w = self.w
+        lines = [_drug("A", amount="2"), _drug("Z", 2)]
+        old = w.create("2027-01-01", lines)
+        stop = _item("stop", previous=_ref(old), start="2027-01-03")
+        restart = _item("resume", previous=_ref(old), role="continue", start="2027-01-04")
+        new = w.create("2027-01-02", [_drug("A")], kind="temporary", changes=[restart, stop])
+        w.create("2027-01-05", [_drug("B")], kind="temporary", changes=[_item("stop", previous=_ref(new))])
+        assert w.regular("2027-01-02")[0]["positions"] == [1, 2]
+        for day in ("03", "04", "06"):
+            date = "2027-01-" + day
+            prior, resumed = w.detail(old, date)["events"]
+            assert prior["timings"]["morning"]["applies"] == "none"
+            assert resumed["timings"]["morning"]["applies"] == ("after" if day == "04" else "none")
+            source, = w.regular(date)
+            assert source["positions"] == [2] and source["excluded_count"] == 1
+        self._reject_copy(_copy(w, source, date, lines, positions=[1, 2]), "regular_copy.positions")
+        request = _copy(w, source, date, [_drug("Z")], positions=[2])
+        assert w.write("prescription.create", w.request(**request))["record"]["lines"][0]["drug_name"] == "合成薬Z"
+
+    def test_limited_restart_replaces_the_earlier_restart_only_at_its_slots(self):
+        w = self.w
+        slots = ("morning", "evening")
+        old = w.create("2027-01-01", [_drug("A", slots=slots)])
+        stop = _item("stop", previous=_ref(old), start="2027-01-02")
+        restart = _item("resume", previous=_ref(old), role="continue", start="2027-01-03")
+        lines = [_drug("A", amount="2", slots=slots)]
+        first = w.create("2027-01-02", lines, changes=[stop, restart])
+        second = dict(restart, starts_on="2027-01-04", ends_on="2027-01-05", timings=["morning"])
+        w.create("2027-01-04", [_drug("A")], kind="temporary", changes=[second])
+        assert w.regular("2027-01-03")[0]["positions"] == [1]
+        for day in ("04", "05", "06"):
+            date = "2027-01-" + day
+            _, earlier, later = w.detail(old, date)["events"]
+            assert earlier["timings"]["morning"] == {"state": "superseded", "applies": "none"}
+            assert earlier["timings"]["evening"] == {"state": "active", "applies": "after"}
+            assert later["timings"]["morning"]["applies"] == ("none" if day == "06" else "after")
+            source, = w.regular(date)
+            assert [c["status"] for c in source["rows"][0]["checks"]] == ["excluded", "eligible"]
+            assert not source["positions"]
+        self._reject_copy(_copy(w, source, date, lines, positions=[1]), "regular_copy.positions")
+        extra = w.create("2027-01-06", [_drug("A", slots=slots)], kind="temporary",
+                         changes=[_item("add", previous=_ref(first))])
+        event, = w.detail(extra)["events"]
+        assert [event["timings"][s]["applies"] for s in slots] == ["after", "both"]
+
+    def test_an_explicit_later_restart_can_reuse_the_same_line_after_expiry(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", amount="2")])
+        early = _item("resume", role="continue", previous=_ref(old), start="2027-01-03", ends_on="2027-01-04")
+        late = _item("resume", role="continue", previous=_ref(old))
+        rx = w.create("2027-01-02", [_drug("A")], changes=[late, early])
+        for day, active in (("03", True), ("05", False), ("06", True)):
+            date = "2027-01-" + day
+            events = w.detail(rx, date)["events"]
+            assert sum(e["timings"]["morning"]["applies"] == "after" for e in events) == int(active)
+            assert w.regular(date)[0]["positions"] == ([1] if active else [])
+        assert not w.regular("2027-01-04", through="2027-01-06")[0]["positions"]
+
+    def test_only_the_latest_explicit_restart_can_be_copied_across_three_doses(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A")])
+        stop = _item("stop", previous=_ref(old), start="2027-01-02")
+        first = _item("resume", previous=_ref(old), role="continue", start="2027-01-03")
+        limited = dict(first, position=2, starts_on="2027-01-04", ends_on="2027-01-05")
+        last = dict(first, position=3, starts_on="2027-01-07")
+        lines = [_drug("A", i, amount=amount) for i, amount in enumerate(("2", "1", "3"), 1)]
+        rx = w.create("2027-01-02", lines, changes=[last, first, limited, stop])
+        for day, expected in (("03", [1]), ("04", [2]), ("05", [2]), ("06", []), ("07", [3])):
+            date = "2027-01-" + day
+            events = w.detail(rx, date)["events"]
+            assert [e["after"]["position"] for e in events if e["timings"]["morning"]["applies"] == "after"] == expected
+            source, = w.regular(date)
+            assert source["positions"] == expected
+            if day == "06":
+                assert [e["timings"]["morning"]["state"] for e in events] == [
+                    "superseded", "superseded", "ended", "future"]
+                self._reject_copy(_copy(w, source, date, [lines[0]], positions=[1]), "regular_copy.positions")
+        request = _copy(w, source, date, [_drug("A", amount="3")], positions=[3])
+        saved = w.write("prescription.create", w.request(**request))["record"]
+        assert saved["lines"][0]["dosage"]["amount"] == "3"
+
+    def test_conflicting_restart_and_stop_do_not_leave_a_previous_restart_eligible(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A")])
+        first = _item("resume", previous=_ref(old), role="continue", start="2027-01-03")
+        w.create("2027-01-02", [_drug("A", amount="2")], changes=[first])
+        limited = dict(first, starts_on="2027-01-04", ends_on="2027-01-05")
+        stop = _item("stop", previous=_ref(old), start="2027-01-04")
+        w.create("2027-01-04", [_drug("A")], kind="temporary", changes=[limited, stop])
+        for day in ("04", "06"):
+            date = "2027-01-" + day
+            earlier, *conflict = w.detail(old, date)["events"]
+            assert all(e["timings"]["morning"]["state"] == "conflict" for e in conflict)
+            assert earlier["timings"]["morning"]["applies"] == "review"
+            source, = w.regular(date)
+            assert not source["positions"] and source["review_count"] == 1
+
+    def test_linked_continuation_selects_only_the_current_amount(self):
+        w = self.w
+        lines = [_drug("A", amount="2"), _drug("A", 2)]
+        change = _item(position=2, previous={"position": 1}, role="continue")
+        rx = w.create("2027-01-01", lines, changes=[change])
+        for day, applies, position in (("05", "before", 1), ("06", "after", 2)):
+            date = "2027-01-" + day
+            event, = w.detail(rx, date)["events"]
+            assert event["timings"]["morning"]["applies"] == applies
+            source, = w.regular(date)
+            assert source["positions"] == [position]
+        self._reject_copy(_copy(w, source, date, lines, positions=[1, 2]), "regular_copy.positions")
+        request = _copy(w, source, date, [_drug("A")], positions=[2])
+        saved = w.write("prescription.create", w.request(**request))["record"]
+        assert [row["dosage"]["amount"] for row in saved["lines"]] == ["1"]
+
+    def test_temporary_drug_overlap_uses_dose_slots_but_a_bridge_uses_dates(self):
+        w = self.w
+        for role, slot, reason in (("temporary", "evening", None), ("temporary", "morning", "relation_missing"),
+                                   ("bridge", "evening", "bridge_overlap")):
+            for separate in (False, True):
+                with self.subTest(role=role, slot=slot, separate=separate):
+                    w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                    pos = 1 if separate else 2
+                    item = _item(role=role, position=pos, start="2027-01-02", ends_on="2027-01-06")
+                    extra = _drug("A", pos, slots=(slot,))
+                    if separate:
+                        w.create("2027-01-01", [_drug("A")])
+                        rx = w.create("2027-01-02", [extra], kind="temporary", changes=[item])
+                    else:
+                        rx = w.create("2027-01-01", [_drug("A"), extra], changes=[item])
+                    event, = w.detail(rx)["events"]
+                    assert event["timings"]["morning"]["state"] == ("active" if slot == "morning" else "unaffected")
+                    source, = w.regular()
+                    assert source["rows"][0]["checks"][0]["reasons"] == ([reason] if reason else [])
+                    assert source["positions"] == ([] if reason else [1])
+                    assert w.regular("2027-01-07")[0]["positions"] == [1]
+                    if not reason:
+                        request = _copy(w, source, "2027-01-04", [_drug("A")], positions=[1])
+                        w.write("prescription.create", w.request(**request))
+
+    def test_temporary_overlap_observes_the_first_and_last_dose(self):
+        w = self.w
+        slots = ("morning", "evening")
+        item = _item(position=2, start="2027-01-03", first_timing="evening", ends_on="2027-01-04", last_timing="morning")
+        w.create("2027-01-01", [_drug("A", slots=slots), _drug("A", 2, slots=slots)], changes=[item])
+        for day, expected in (("03", ["eligible", "review"]), ("04", ["review", "eligible"])):
+            source, = w.regular("2027-01-" + day)
+            assert [c["status"] for c in source["rows"][0]["checks"]] == expected
+        source, = w.regular("2027-01-02", through="2027-01-03")
+        assert [c["status"] for c in source["rows"][0]["checks"]] == ["eligible", "review"]
+
+    def test_short_course_between_the_start_choices_still_overlaps_at_its_timing(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A")])
+        item = _item("resume", previous=_ref(old), role="continue", start="2027-01-04", ends_on="2027-01-05")
+        w.create("2027-01-02", [_drug("A"), _drug("A", 2, amount="2"), _drug("A", 3, slots=("evening",))],
+                 changes=[item])
+        for day in ("03", "06"):
+            assert w.regular("2027-01-" + day)[0]["positions"] == [2, 3]
+        source, = w.regular("2027-01-03", through="2027-01-06")
+        assert source["positions"] == [3]
+        assert source["rows"][1]["checks"][0]["reasons"] == ["relation_missing"]
+
     def test_renumbered_instruction_must_match_the_original_target_and_content(self):
         w = self.w
         b = _packing(2)
@@ -444,6 +606,32 @@ class TestMedicationChanges(TestCase):
         origin = {"kind": "prescription", "id": old["prescription_id"], "version": 1}
         self._reject_copy(_copy(w, old, "2027-01-04", [_drug("A")], instructions=[_packing(1, origin=origin)]),
                           "instructions.1.targets")
+
+    def test_editing_copied_content_cannot_remove_limits_or_confirm_an_unknown_order(self):
+        w = self.w
+        pending = {"kind": "packing", "status": "unknown", "targets": [{"scope": "line", "number": 1}]}
+        for previous_do in (False, True):
+            with self.subTest(previous_do=previous_do):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                limited = _packing(1, starts_on="2027-01-01", ends_on="2027-01-02")
+                dated = dict(_packing(1), kind="schedule", value={"pattern": "specific_dates", "dates": ["2027-01-02"]})
+                old = w.create("2027-01-01", [_drug("A"), _drug("Z", 2)], instructions=[
+                    limited, dated, dict(pending, origin={"kind": "manual"}, targets=[{"scope": "line", "number": 2}])])
+                origin = {"kind": "prescription", "id": old["prescription_id"], "version": old["version"]}
+                request = _copy(w, old, "2027-01-04", [_drug("A"), _drug("Z", 2)])
+                if previous_do:
+                    request["expected_previous_key"] = f"source:{old['source_id']}"
+                edited = _packing(1, value={"method": "separate", "reason": "timing"}, origin=origin)
+                daily = dict(dated, value={"pattern": "daily"}, origin=origin)
+                for item in (_packing(1, origin=origin), edited, _packing(2, origin=origin), daily):
+                    request["values"]["instructions"] = [item]
+                    self._reject_copy(request, "instructions.1.reconfirm")
+                cleared = dict(pending, origin=origin)
+                request["values"]["instructions"] = [cleared]
+                assert w.write("prescription.preview", request)["instructions"] == [cleared]
+                fresh = dict(edited, origin={"kind": "corrected"}, starts_on="2027-01-04", ends_on="2027-01-07")
+                request["values"]["instructions"] = [fresh]
+                assert w.write("prescription.create", w.request(**request))["record"]["instructions"] == [fresh]
 
     def test_versioned_copies_reject_old_confirmations_and_periods_but_accept_new_input(self):
         w = self.w
