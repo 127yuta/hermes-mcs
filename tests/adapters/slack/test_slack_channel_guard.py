@@ -132,10 +132,30 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(known_holds(root, [MAIN]))
         self.assertFalse(setup_check_warnings._slack_channel_warnings(cfg, home=home))
 
-    async def test_summary_hold_survives_failed_save_and_text_lookup(self):
-        from mcs_standalone import config
+    async def test_summary_hold_precedes_writer_lock_and_snapshot_read(self):
+        self.client.chat_postMessage.return_value = {"ok": True, "channel": OTHER, "ts": STAMP}
+        for stage in ("_locked", "_read"):
+            with self.subTest(stage=stage):
+                write_channel_kinds(self.root, {OTHER: "private"})
+                self.client.conversations_info.side_effect = [
+                    {"ok": True, "channel": {"is_shared": True}}, TimeoutError()]
+                original = getattr(channel_kind_store, stage)
+                failed = False
 
-        settings = {**self.adapter._settings, "channel_id": OTHER, "patient_bearing": True}
+                def fail_once(*args, **kwargs):
+                    nonlocal failed
+                    if not failed:
+                        failed = True
+                        raise OSError
+                    return original(*args, **kwargs)
+
+                with patch.object(channel_kind_store, stage, fail_once):
+                    kinds = await classify_channels(self.client, self.root, [OTHER])
+                self.assertTrue(failed)
+                self.assertEqual(kinds, {OTHER: "external_shared"})
+                await self._assert_text_held()
+
+    async def test_summary_hold_survives_failed_save_and_text_lookup(self):
         write_channel_kinds(self.root, {MAIN: "private"})
         self.client.conversations_info.side_effect = [
             {"ok": True, "channel": {"is_shared": True}}, TimeoutError()]
@@ -152,6 +172,13 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.adapter.recover_channel_kinds(lambda: True), 2)
         self.assertEqual(len(saves), 2)
         self.assertFalse(list((Path(self.root) / "slack_state").glob("*.hold")))
+        await self._assert_text_held()
+        self.assertEqual(self.client.conversations_info.await_count, 3)  # bind, probe, send
+
+    async def _assert_text_held(self):
+        from mcs_standalone import config
+
+        settings = {**self.adapter._settings, "channel_id": OTHER, "patient_bearing": True}
         session = SimpleNamespace(close=AsyncMock())
         with (patch.object(config, "connector_settings", return_value=settings),
               patch.object(config, "load_credentials", return_value={}),
@@ -162,7 +189,6 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, HELD)
         self.client.chat_postMessage.assert_not_awaited()
         self.assertEqual(known_holds(self.root, [OTHER]), {OTHER})
-        self.assertEqual(self.client.conversations_info.await_count, 3)  # bind, probe, send
 
     async def test_text_observation_during_preparation_sticks_until_safe_rebind(self):
         self.spec["parts"]["footer"] = [{"type": "text", "text": "<@U0OP>"}]

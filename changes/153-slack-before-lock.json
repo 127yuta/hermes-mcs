@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの外部共有を検知した時点で通知を保留",
+  "summary": "Slackの共有状態を記録する前にロックの取得や読取りに失敗しても、別の処理が患者情報を文字で送るのを防ぎます。",
+  "upgrade": "MCS単独の文字通知とカード通知が対象です。Hermes経由の文字通知は自動で保留されません。",
+  "details": ["診断記録を開く前に、外部共有を確認した通知先に保留の印を付けます。共有状態を再確認できない間は保留を続けます。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "tests/adapters/slack/test_slack_channel_guard.py", "docs/guides/USER_GUIDE.md", "docs/guides/INSTALLATION.md"]
+}

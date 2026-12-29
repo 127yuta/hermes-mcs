@@ -90,14 +90,18 @@ def known_holds(root, ids):
     return set(pending) | {cid for cid in ids if entries.get(cid, {}).get("kind") == "external_shared"}
 
 
-@contextmanager
-def _locked(root, suffix, *, wait=True):
+def _state_path(root):
     mcs_api.bootstrap()
-    from safe_io import open_lock_file
-
     state = os.path.join(root, "slack_state")
     os.makedirs(state, mode=0o700, exist_ok=True)
-    path = os.path.join(state, FILE_NAME)
+    return os.path.join(state, FILE_NAME)
+
+
+@contextmanager
+def _locked(root, suffix, *, wait=True):
+    path = _state_path(root)
+    from safe_io import open_lock_file
+
     fd = open_lock_file(path + suffix)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -123,6 +127,12 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
     if not isinstance(root, str) or not root.strip() or "\x00" in root:
         return set()
     kinds = {cid: kind for cid, kind in (kinds or {}).items() if is_channel_id(cid) and kind in KINDS}
+    shared = {cid for cid, kind in kinds.items() if kind == "external_shared"}
+    if shared:
+        # Publish the hold before the writer lock or the snapshot read can
+        # fail. If the marker itself fails, still try the regular snapshot.
+        with suppress(OSError):
+            _mark_shared(_state_path(root), shared)
     with _locked(root, ".lock") as path:
         original = _read(path)
         pending = pending_holds(path, kinds)
@@ -156,14 +166,9 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
         try:
             atomic_write(path, raw, mode=0o600)
         except OSError:
-            shared = {cid for cid, kind in kinds.items() if kind == "external_shared"}
             if not shared:
                 raise
-            # Still under the writer lock. Leave an empty, private hold if
-            # writing the full snapshot fails again (e.g. a full volume).
-            with suppress(OSError):
-                _mark_shared(path, shared)
-            pending.update(dict.fromkeys(shared, now))
+            # Resolve a possible post-rename failure under the same lock.
             if _read(path) == channels:
                 fsync_dir(os.path.dirname(path))
             else:
