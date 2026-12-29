@@ -236,16 +236,17 @@ function rxPrepEditor(grid, unmark) {
   };
   const minuteReadOnly = item => !grid.prnMinutes && rxIsMinutePrn(item);
   const hasMinutes = () => rxHasPrnMinutes(grid.instructions) || rxHasPrnMinutes(grid.viewSource?.()?.instructions);
+  grid.prnMinutesBlocked = () => !grid.prnMinutes && hasMinutes();
   const intervalWarning = "最短間隔の値と単位、1日の上限回数を原本と照合してください。";
   grid.setPrnMinutes = enabled => {
     if (grid.prnMinutes === enabled) return;
     grid.prnMinutes = enabled;
     updatePrnInterval?.(enabled);
     if (enabled && error.textContent === RX_PRN_READ_ONLY) error.textContent = "";
-    if (hasMinutes()) {
-      grid.drawInstructions();
-      grid.refreshProblems?.();
-    }
+    const affected = hasMinutes();
+    if (affected) grid.drawInstructions();
+    // A blocked previous copy has not put any instructions into the grid.
+    grid.prnMinutesChanged?.(affected);
   };
   grid.instructionPanel = box;
   grid.instructionComparisonBox = comparisonBox;
@@ -660,7 +661,7 @@ function rxPrepEditor(grid, unmark) {
       itemButtons.set(index + 1, btn);
       nodes.push(btn);
     });
-    if (!grid.prnMinutes && hasMinutes()) nodes.push(el("p", RX_PRN_READ_ONLY, "hc-caution"));
+    if (grid.prnMinutesBlocked()) nodes.push(el("p", RX_PRN_READ_ONLY, "hc-caution"));
     list.replaceChildren(...nodes);
     list.hidden = !nodes.length;
     grid.drawMethodCells?.(model, plan);
@@ -710,7 +711,7 @@ function rxPrepEditor(grid, unmark) {
       "対象の薬や分量が変わったか、服用時点を確認できません。原本に戻すか、指示を外して入力し直してください。";
   }
   grid.instructionProblems = (issue, serverFields = []) => {
-    if (!grid.prnMinutes && hasMinutes()) issue(addButton, RX_PRN_READ_ONLY);
+    if (grid.prnMinutesBlocked()) issue(addButton, RX_PRN_READ_ONLY);
     if (grid.instructionInput) {
       issue(grid.instructionInput, "複雑な調製・投与指示を「指示を反映」するか、「やめる」を選んでください。");
     }

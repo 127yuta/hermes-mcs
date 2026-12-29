@@ -241,14 +241,46 @@ async function checkOmittedSourceRequiresChoice() {
   } finally {h.restore();}
 }
 
+function minuteRecord(minutes) {
+  return rxPreviousRecord({effective_source_id: 17, lines: [rxElectronicLine("合成頓用薬", {form: "2"})],
+    rp_numbers: [1], prep_groups: [], mixes: [], direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN},
+    instructions: [{kind: "schedule", status: "confirmed",
+      origin: {kind: "manual"}, targets: [{scope: "line", number: 1}],
+      value: {pattern: "prn_conditional", condition: "合成条件", min_interval_minutes: minutes}}]});
+}
+
+async function checkMinuteCopyRecovery() {
+  const h = rxWorkspaceHarness(), previous = minuteRecord(30), source = "hc/pharmacy/sources";
+  h.answers[route] = params => ({items: params.id ? [previous] : [], previous: [sourceOf(previous)], more: false});
+  h.answers[source] = () => {throw new Error("合成の取得失敗");};
+  const form = h.run("rxForm")(1, null, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const copy = form.querySelector(".rx-do"), issued = form.querySelector('[name="issued_on"]');
+    await copy.onclick();
+    assert.match(content(form), /分指定の最短間隔を保存できません.*写していません/s);
+    h.type(form, "2026-12-20", issued);
+    h.answers[source] = {prn_interval_minutes: true};
+    await button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+    assert.doesNotMatch(content(form), /保存できません/);
+    assert.match(content(form.querySelector(".rx-next")), /写していません.*もう一度.*前回Do/s);
+    assert.equal(issued.value, "2026-12-20");
+    assert.equal(form.grid.collect().lines.length, 0);
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.reads.filter(([path, params]) => path === route && params.id).length, 1);
+    await copy.onclick();
+    assert.equal(h.reviews.length, 1);
+    assert.match(content(form.grid.instructionTarget(1)), /前回の最短間隔 30分/);
+    assert.doesNotMatch(content(form.querySelector(".rx-next")), /写していません/);
+    assert.equal(h.posts.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkMinuteCopy() {
   const h = rxWorkspaceHarness();
   try {
-    const previous = rxPreviousRecord({effective_source_id: 17, lines: [rxElectronicLine("合成頓用薬", {form: "2"})],
-      rp_numbers: [1], prep_groups: [], mixes: [], direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN},
-      instructions: [{kind: "schedule", status: "confirmed",
-      origin: {kind: "manual"}, targets: [{scope: "line", number: 1}],
-      value: {pattern: "prn_conditional", condition: "合成条件", min_interval_minutes: 60}}]});
+    const previous = minuteRecord(60);
     h.answers[route] = params => ({items: params.id ? [previous] : [], previous: [sourceOf(previous)], more: false});
     for (const enabled of [false, true]) {
       h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: enabled};
@@ -361,5 +393,5 @@ async function checkUnreadableTargets() {
 }
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkMinuteCopy, checkInterruptedCopy].map(test =>
+  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkMinuteCopy, checkMinuteCopyRecovery, checkInterruptedCopy].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));

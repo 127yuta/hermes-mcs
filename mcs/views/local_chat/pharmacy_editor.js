@@ -945,7 +945,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) lastField = target;
   });
   const resumePreview = () => {
-    if (previewPaused && canUseRead()) preview();
+    if (canResumePreview?.() && !grid.prnMinutesBlocked()) retryPreview();
   };
   form.focusEntry = () => {
     if (form.holdEntry()) return;
@@ -1004,8 +1004,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (jump && issues.length) correcting = true;
     if (correcting) return showProblems(issues, jump);
   };
-  // A capability response can resolve a failed check without an edit or a new submission.
-  grid.refreshProblems = () => {
+  const blockedDo = RX_PRN_READ_ONLY + "前回の処方は写していません。履歴で内容を確認してください。";
+  const retryDo = "前回の処方は写していません。もう一度「前回Do」を押してください。";
+  // Only refresh the notice that is still on screen. Never replay a copy or a submission.
+  grid.prnMinutesChanged = affected => {
+    if (message.textContent === blockedDo || message.textContent === retryDo) {
+      message.textContent = grid.prnMinutes ? retryDo : blockedDo;
+    }
+    if (!affected) return;
     const inSummary = problems.summary.contains(document.activeElement);
     const remaining = refreshProblems();
     if (remaining === false && entryPhase === "invalid") {
@@ -1013,6 +1019,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       showState();
     }
     if (inSummary) focusReadingStart(problems.summary.hidden ? heading : problems.summary, form);
+    if (grid.prnMinutes) resumePreview();
   };
   const receiveIssues = (positions, fields, jump = false) => {
     // Background comparisons must not mark an ordinary form before the first submission.
@@ -1055,16 +1062,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
-  const clearGuide = rxEntryResume(form, grid, focusField, () => {
-    const allowed = grid.changeScope(), revision = edits, source = current, version = current?.version;
+  const comparisonScope = () => {
+    const allowed = grid.changeScope(), source = current || copySource;
+    const {prescription_id, version} = source || {};
     const {receipt_id, version: receiptVersion} = options.receipt || {};
     const patient = ledgerPatient(patientId), patientVersion = patient?.version, level = hc.meta?.write_level;
-    const stage = form.dataset.stage, resident = hc.resident;
-    const canCompare = () => allowed() && hc.enabled && resident === hc.resident && (!resident || hc.actor) && canWriteNonclinical() &&
+    const resident = hc.resident;
+    return () => allowed() && hc.enabled && resident === hc.resident && (!resident || hc.actor) && canWriteNonclinical() &&
       level && level === hc.meta?.write_level &&
       hc.patient === patientId && patient && patient === ledgerPatient(patientId) && patient.version === patientVersion &&
-      current === source && current?.version === version && options.receipt?.receipt_id === receipt_id &&
-      options.receipt?.version === receiptVersion && !sending;
+      (current || copySource) === source && source?.prescription_id === prescription_id && source?.version === version &&
+      (!source?.patient_id || source.patient_id === patientId) && !source?.voided_at &&
+      options.receipt?.receipt_id === receipt_id && options.receipt?.version === receiptVersion && !sending;
+  };
+  const clearGuide = rxEntryResume(form, grid, focusField, () => {
+    const canCompare = comparisonScope(), revision = edits, stage = form.dataset.stage;
     // A pending usage lookup can complete while hidden. Compare the new values, but do not restore a stale selection.
     return {canCompare, canReturn: () => canCompare() && revision === edits && stage === form.dataset.stage};
   }, resumePreview);
@@ -1149,7 +1161,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   pages.prepend(findButton);
 
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
-  let previewTimer = null, previewTurn = 0, previewPaused = false;
+  let previewTimer = null, previewTurn = 0, canResumePreview = null;
   const linkage = !current && !copiedFrom && !options.dispensingLink
     ? rxDispensingChoice(patientId, options.read, options.dispensingReads, issued, () => changed(true)) : null;
   if (linkage) {
@@ -1259,10 +1271,22 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
   };
-  const preview = async () => {
-    const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
-    previewPaused = !canUseRead();
-    if (busy || blocked || form.rxComposing || previewPaused || !current && linkage?.problem()) return;
+  const preview = async (canCompare = comparisonScope()) => {
+    const turn = ++previewTurn;
+    // Either the editor or minute support can become unavailable while a comparison is in flight.
+    // Only this turn may arrange a retry, and only for its original operator, patient and edition.
+    const active = () => {
+      if (turn !== previewTurn) return false;
+      if (canUseRead() && rxShown(form)) {
+        if (!canCompare()) return false;
+        if (!grid.prnMinutesBlocked()) return true;
+        outlook.replaceChildren(el("h3", "前回との違い"), el("p", "分指定が使えるようになるまで、比較を保留しています。", "hc-quiet"));
+      }
+      canResumePreview = () => turn === previewTurn && canCompare();
+      return false;
+    };
+    canResumePreview = null;
+    if (!active() || form.rxComposing || !current && linkage?.problem()) return;
     if (rxProblems(form).length) {
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
@@ -1270,13 +1294,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const input = values();
     try {
       const data = await inspect(input);
-      if (turn !== previewTurn || !scope.current()) return;
+      if (!active()) return;
       receiveIssues();
       read?.duplicate(data.duplicate);
       showMatches(data);
       drawComparison(data);
     } catch (error) {
-      if (turn !== previewTurn || !scope.current()) return;
+      if (!active()) return;
       drawComparison(null);
       const reason = readError(error);
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
@@ -1286,18 +1310,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
           message.textContent = reason;
           const onSave = document.activeElement === save;
           lock(false);
-          if (onSave && scope.visible()) focusReadingStart(next);
+          if (onSave && rxShown(form)) focusReadingStart(next);
         }
       }
       else outlookFailed();
     }
   };
+  const retryPreview = () => {
+    outlook.replaceChildren(el("p", "前回との違いを計算しています…", "hc-quiet", {role: "status"}));
+    return preview();
+  };
   const outlookFailed = () => outlook.replaceChildren(el("h3", "前回との違い"),
     el("p", "前回との違いを計算できませんでした。入力を続けると計算し直します。", "state-note", {role: "status"}),
-    el("button", "もう一度計算する", "button", {type: "button", onclick: () => {
-      outlook.replaceChildren(el("p", "前回との違いを計算しています…", "hc-quiet", {role: "status"}));
-      return preview();
-    }}));
+    el("button", "もう一度計算する", "button", {type: "button", onclick: retryPreview}));
   function changed(checked = false, initial = false) {
     if (!ready) return;
     // The displayed table follows the refreshed values. A trailing blur
@@ -1307,7 +1332,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       entryPhase = "";
       showState();
     }
-    previewPaused = false;
+    canResumePreview = null;
     if (!initial) read?.duplicate(null);
     // Before a new comparison, only the original scan can still be quoted.
     if (matched && matched !== options.read) {
@@ -1326,7 +1351,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     previewTurn++;
     outlook.replaceChildren(el("h3", "前回との違い"), el("p", "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
     if (previewTimer) clearTimeout(previewTimer);
-    previewTimer = setTimeout(() => {previewTimer = null; if (form.isConnected) preview();}, 600);
+    const canCompare = comparisonScope();
+    previewTimer = setTimeout(() => {previewTimer = null; if (form.isConnected) preview(canCompare);}, 600);
   }
   // Every edit by the staff counts (typed, chosen from a list, or a row operation), so an answer read for an older state
   // of the form is not laid over a newer one.
@@ -1527,7 +1553,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return;
       }
       if (!grid.prnMinutes && rxHasPrnMinutes(previous.instructions)) {
-        message.textContent = RX_PRN_READ_ONLY + "前回の処方は写していません。履歴で内容を確認してください。";
+        message.textContent = blockedDo;
         return;
       }
       if (previous.lines.some(line => line.unreadable_direction)) {

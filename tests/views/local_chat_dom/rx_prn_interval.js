@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, settle} = require("./runtime");
-const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness, RX_TEST_PRN} = require("./rx_support");
+const {rxChecked, rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness, RX_TEST_PRN} = require("./rx_support");
 const {whenPharmacy, collected} = require("./registry");
 
 const hours = "min_interval_hours", minutes = "min_interval_minutes";
@@ -10,6 +10,9 @@ const instruction = interval => ({kind: "schedule", status: "confirmed", targets
 const record = interval => rxPreviousRecord({lines: [rxElectronicLine("合成頓用薬", {form: "2", comment: "補足には90分"})],
   rp_numbers: [1], prep_groups: [], mixes: [], direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN},
   instructions: interval ? [instruction(interval)] : []});
+const comparison = {status: "uncomparable", items: [{kind: "schedule", status: "uncomparable",
+  uncomparable_axes: ["prn"], prn_intervals: {before: {[hours]: 1}, after: {[minutes]: 30}},
+  previous_positions: [1], current_positions: [1]}]};
 
 async function checkMinuteControls() {
   const h = rxWorkspaceHarness();
@@ -140,9 +143,6 @@ async function checkCapabilityAndReview() {
         assert.equal(sent.expected_version, saved.version);
         assert.ok(h.reviews[0].controls.some(node => content(node).includes("最短間隔 30分")) ||
           JSON.stringify(h.reviews[0].fields).includes("最短間隔 30分"));
-        const comparison = {status: "uncomparable", items: [{kind: "schedule", status: "uncomparable",
-          uncomparable_axes: ["prn"], prn_intervals: {before: {[hours]: 1}, after: {[minutes]: 30}},
-          previous_positions: [1], current_positions: [1]}]};
         assert.match(content(grid.instructionComparisonList(comparison)), /前回 1時間 → 今回 30分/);
         const diffs = [];
         h.run("rxDispensingInstructionItems")(comparison, diffs, []);
@@ -359,7 +359,111 @@ async function checkMinuteRecovery() {
   }
 }
 
+async function checkMinutePreviewRecovery() {
+  for (const failed of [false, true]) {
+    const h = rxWorkspaceHarness(), saved = record({[minutes]: 30}), source = "hc/pharmacy/sources";
+    const enabled = {prn_interval_minutes: true}, answers = [];
+    let ready;
+    h.answers[source] = () => {
+      if (failed) throw new Error("合成の取得失敗");
+      return new Promise(resolve => {ready = resolve;});
+    };
+    h.writes["pharmacy/prescription.preview"] = body => new Promise(resolve => {
+      answers.push(() => resolve(rxChecked(body, {previous: {issued_on: "2026-11-01"},
+        comparison_state: "ok", instruction_comparison: comparison})));
+    });
+    const form = h.run("rxForm")(1, saved, () => {});
+    document.body.append(form);
+    try {
+      await settle();
+      const issued = form.querySelector('[name="issued_on"]'), box = form.grid.instructionComparisonBox;
+      h.type(form, "2026-11-21", issued);
+      h.flush(); await settle();
+      assert.equal(h.posts.length, 0);
+      assert.match(content(form.querySelector(".rx-outlook")), /比較を保留/);
+      if (failed) {
+        h.answers[source] = enabled;
+        await button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+      } else ready(enabled);
+      await settle();
+      h.flush(); await settle();
+      assert.equal(answers.length, 1);
+      const [[, sent]] = h.posts;
+      assert.equal(sent.expected_version, saved.version);
+      assert.equal(sent.values.issued_on, "2026-11-21");
+      assert.equal(sent.values.prn_interval_minutes, true);
+      assert.equal(sent.values.instructions[0].value[minutes], 30);
+      assert.match(content(form.querySelector(".rx-outlook")), /計算しています/);
+      if (failed) {
+        h.type(form, "2026-11-22", issued);
+        answers[0](); await settle();
+        assert.equal(box.hidden, true);
+        h.flush(); await settle();
+        assert.equal(h.posts[1][1].values.issued_on, "2026-11-22");
+      } else {
+        // Another capability read must not duplicate a comparison already under way.
+        const picker = form.querySelector(".rx-source-picker");
+        h.answers[source] = {};
+        await picker.reload();
+        h.answers[source] = enabled;
+        await picker.reload();
+        assert.equal(answers.length, 1);
+      }
+      answers.at(-1)(); await settle();
+      assert.match(content(box), /前回 1時間 → 今回 30分/);
+      assert.equal(h.posts.length, failed ? 2 : 1);
+      assert.equal(h.reviews.length, 0);
+    } finally {form.remove(); h.restore();}
+  }
+}
+
+async function checkMinutePreviewScope() {
+  const source = "hc/pharmacy/sources", enabled = {prn_interval_minutes: true};
+  for (const change of ["patient", "actor", "level", "version", "stale", "date", "empty", "pending"]) {
+    const h = rxWorkspaceHarness(), saved = record({[minutes]: 30}), reads = [];
+    h.answers[source] = () => new Promise(resolve => reads.push(resolve));
+    const form = h.run("rxForm")(1, saved, () => {});
+    document.body.append(form);
+    try {
+      await settle();
+      const picker = form.querySelector(".rx-source-picker"), issued = form.querySelector('[name="issued_on"]');
+      h.type(form, "2026-11-21", issued);
+      h.flush(); await settle();
+      assert.equal(h.posts.length, 0);
+      if (change === "patient") h.model.patient = 2;
+      if (change === "actor") {
+        h.model.actor = 2; form.refreshActor();
+        h.model.actor = 1; form.refreshActor();
+      }
+      if (change === "level") h.model.meta.write_level = "read_only";
+      if (change === "version") saved.version++;
+      if (change === "stale") picker.reload();
+      if (change === "date" || change === "empty") h.type(form, change === "date" ? "2026-11-22" : "", issued);
+      let finish;
+      h.writes["pharmacy/prescription.preview"] = body => new Promise(resolve => {
+        finish = () => resolve(rxChecked(body, {instruction_comparison: comparison}));
+      });
+      const latest = reads.pop();
+      latest(change === "stale" ? {prn_interval_minutes: false} : enabled);
+      for (const resolve of reads) resolve(enabled);
+      await settle();
+      if (change === "date") assert.equal(h.posts.length, 0, "the newer edit still owns its timer");
+      if (change === "stale" || change === "patient") assert.equal(form.grid.prnMinutes, false);
+      h.flush(); await settle();
+      if (change === "date" || change === "pending") {
+        assert.equal(h.posts.length, 1);
+        assert.equal(h.posts[0][1].values.issued_on, issued.value);
+        if (change === "pending") saved.version++;
+        finish(); await settle();
+        assert.equal(form.grid.instructionComparisonBox.hidden, change === "pending");
+      } else assert.equal(h.posts.length, 0, change);
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("1733 分指定の復旧では再編集と患者・職員・権限・版・取得順を照合する", checkMinutePreviewScope)),
+  whenPharmacy(collected("1733 分指定の取得待ちと失敗から復旧したら最新の処方日で前回差を計算する", checkMinutePreviewRecovery)),
   whenPharmacy(collected("1733 操作者や処方の版が変わった指示は反映も削除もせず、開き直して確認する", checkMinuteRemoval)),
   whenPharmacy(collected("1733 分指定の提供状態を取得できたら、保存を妨げていたエラーだけを解消する", checkMinuteRecovery)),
   whenPharmacy(collected("1733 編集中も提供状態に従い、操作者変更と取得失敗をまたいで最短間隔を保つ", checkOpenIntervalCapability)),
