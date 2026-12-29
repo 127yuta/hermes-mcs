@@ -198,17 +198,56 @@ def test_techo_421_keeps_information_only_dispensings_without_making_drafts(db, 
             count(expected, techo_drafts=built)
             count(expected, techo_drafts=scanned)
             count(expected, techo_parsed=parsed, techo_drafts=scanned)
+            # 照合で拒否した手帳は、薬品行の有無や解析結果の併記にかかわらず数えない。
+            rejected = read_draft.build(parsed, {"name": "合成 別患者"}, "1349000001", {}, {})
+            for mismatch in (rejected, scan(desk, [raw], patient=desk["other"])):
+                assert mismatch["blocked"] == "patient_mismatch"
+                count(0, techo_drafts=mismatch)
+                count(0, techo_parsed=parsed, techo_drafts=mismatch)
         # 下書きがない段階でも、追加撮影と撮り直しで同じ資料を重ねて数えない。
         first = scan(desk, [encode(info)])
         assert not first["drafts"] and first["line_count"] == first["rp_count"] == 0
         combined = scan(desk, [encode(mixed)], scan_id=first["scan_id"])
         count(3, techo_drafts=combined)
         count(3, techo_drafts=scan(desk, [encode(info)], scan_id=combined["scan_id"]))
-        mismatch = scan(desk, [encode(info)], patient=desk["other"])
-        assert mismatch["blocked"] == "patient_mismatch"
-        count(0, techo_drafts=mismatch)
         foreign = [*info[:3], info[3].replace("9000001", "9000002"), info[4]]
         count(0, techo_drafts=scan(desk, [encode(foreign)]))
+
+
+def test_techo_421_keeps_only_accepted_documents_across_simultaneous_and_added_scans(db, monkeypatch):
+    with synthetic_ledger(db, monkeypatch) as desk:
+        patient = desk["patient"]
+        pid = _rx(db, desk["actor"], patient, [line("合成薬A錠５ｍｇ", days=28)])["prescription_id"]
+        info = [*example()[:4], "421,自局合成,1"]
+        own = encode(info)
+        second = encode([*example(date="R061202")[:4], "421,自局合成２,1"])
+        other = encode([*info[:3], info[3].replace("9000001", "9000002"), "421,他局合成,1", "421,他局合成２,1"])
+        denied = encode(["JAHISTC08,2", *info[1:]])
+        wrong = encode([info[0], info[1].replace("S300101", "S300102"), *info[2:]])
+        parsed = {raw: techo.parse(techo.assemble([techo.read_part(raw)])["documents"][0])
+                  for raw in (own, second, other, denied, wrong)}
+
+        def check(result, expected, docs):
+            assert not result["drafts"] and not result["prescription_count"]
+            for book in (None, *(parsed[raw] for raw in docs)):
+                inst = _ro(db, patient, pid, techo_drafts=result, techo_parsed=book)["original_instructions"]
+                assert inst["techo_421"] == {"present": bool(expected), "count": expected, "converted_to_measured": False}
+                assert not inst["applied_reduction"]
+
+        blocked = scan(desk, [denied])
+        assert blocked["blocked"] == "not_dispensed_here"
+        check(blocked, 0, [denied])
+        for docs, expected in (([own, denied], 1), ([denied, other, own], 1), ([own, other], 1),
+                               ([own, second, other, denied], 2)):
+            combined = scan(desk, docs)
+            assert combined["blocked"] is None and combined["information_only_421"] == expected
+            check(combined, expected, docs)
+            check(scan(desk, docs, scan_id=combined["scan_id"]), expected, docs)
+        first = scan(desk, [own])
+        check(scan(desk, [denied, other], scan_id=first["scan_id"]), 1, [own, denied, other])
+        for mismatch in (scan(desk, [own, wrong, denied]), scan(desk, [wrong], scan_id=first["scan_id"])):
+            assert mismatch["blocked"] == "patient_mismatch"
+            check(mismatch, 0, [own, wrong])
 
 
 @pytest.mark.parametrize("names, scope, positions", [
@@ -231,35 +270,42 @@ def test_techo_421_keeps_information_only_dispensings_without_making_drafts(db, 
     (["合成薬A/合成薬B", "合成薬A", "合成薬B"], "pos:1", [1]),
 ])
 def test_scope_requires_one_interpretation_of_whole_drug_names_and_lists(world, names, scope, positions):
+    _check_name_scope(world, names, scope, positions, explicit=True, reason=None if positions else "ambiguous_target")
+
+
+@pytest.mark.parametrize("names, target_drug, reason", [
+    (["合成薬Ａ", "合成薬B"], "合成薬A", None),
+    (["合成薬Ａ", "合成薬A"], "合成薬A", "ambiguous_target"),
+    (["合成薬A／合成薬B", "合成薬A", "合成薬B"], "合成薬A/合成薬B", "ambiguous_target"),
+    (["合成薬A/合成薬B", "合成薬Ａ", "合成薬ｂ「甲」"], "合成薬Ａ ／ 合成薬Ｂ", "ambiguous_target"),
+    (["合成薬A／合成薬B", "合成薬A"], "合成薬Ａ / 合成薬Ｂ", None),
+    (["合成薬A", "合成薬B"], "合成薬A/合成薬B", "drug_mismatch"),
+    (["合成薬A", "合成薬B"], "合成薬Aのみ", "drug_mismatch"),
+])
+def test_target_drug_requires_one_normalized_whole_name(world, names, target_drug, reason):
+    _check_name_scope(world, names, target_drug, [] if reason else [1], explicit=False, reason=reason)
+
+
+def _check_name_scope(world, names, text, positions, *, explicit, reason):
     db, pharm, _, patient, _ = world
     drugs = [_d(name, 1, f"69000000{i}", 28) for i, name in enumerate(names, 1)]
     source = _rx(db, pharm, patient, drugs)
     target = _rx(db, pharm, patient, [{**drug, "days": 21} for drug in drugs])
-    inquiry = _partial(world, source, target, scope)
+    if explicit:
+        inquiry = _partial(world, source, target, text)
+    else:
+        answer = _answered(db, pharm, patient, source["prescription_id"], target_drug=text)
+        inquiry = _inq(db, pharm, "resolve", answer, status="reflected", reflected_prescription_id=target["prescription_id"])["inquiry_id"]
     for rec in (source, target):
         result = _ro(db, patient, rec["prescription_id"])
         item, = result["inquiries"]["items"]
-        assert (item["resolution"], item["reason"]) == (("applied", None) if positions else ("unapplied", "ambiguous_target"))
+        assert (item["resolution"], item["reason"]) == ("applied" if positions else "unapplied", reason)
         effective = result["effective_prescription"]
         assert effective["applied_inquiry_ids"] == ([inquiry] if positions else [])
         rows = sorted(effective["lines"], key=lambda row: row["position"])
         assert [r["position"] for r in rows if r["applied_inquiry_id"] == inquiry] == positions
         if rec is source:
             assert [r["days"] for r in rows] == [21 if i in positions else 28 for i in range(1, len(names) + 1)]
-
-
-def test_target_drug_requires_one_normalized_whole_name(world):
-    db, pharm, _, patient, _ = world
-    for second, reason in (("合成薬B", None), ("合成薬A", "ambiguous_target")):
-        drugs = [_d("合成薬Ａ", 1, "690000001", 28), _d(second, 1, "690000002", 28)]
-        source = _rx(db, pharm, patient, drugs)
-        target = _rx(db, pharm, patient, [{**d, "days": 21} for d in drugs])
-        pid = source["prescription_id"]
-        _inq(db, pharm, "resolve", _answered(db, pharm, patient, pid), status="reflected",
-             reflected_prescription_id=target["prescription_id"])
-        result = _ro(db, patient, pid)
-        assert result["inquiries"]["items"][0]["reason"] == reason
-        assert [r["days"] for r in result["effective_prescription"]["lines"]] == ([28, 28] if reason else [21, 28])
 
 
 @pytest.mark.parametrize("change, reflected_version, resolution", [

@@ -159,26 +159,29 @@ def _match_paper(rx_lines, current, original):
 
 
 def _techo_421_count(parsed, drafts):
-    """同じ調剤の医師別の控えは一度だけ数える。解析結果と下書きは併算しない。"""
+    """照合済みなら採用された分だけを使い、同じ調剤の医師別の控えは一度だけ数える。"""
     information_only = 0
-    if parsed is not None:
+    if drafts is None:
         items = parsed.get("prescriptions") if isinstance(parsed, dict) else None
         if not isinstance(items, list):
             items = [parsed]
         else:
             items = [*items, *parsed.get("information_only", ())]
+    elif isinstance(drafts, dict):
+        if drafts.get("blocked") or drafts.get("patient") == "mismatch":
+            return 0
+        items = drafts.get("drafts", ())
+        information_only = int(drafts.get("information_only_421") or 0)
     else:
-        items = drafts.get("drafts", []) if isinstance(drafts, dict) else (drafts or ())
-        if isinstance(drafts, dict):
-            information_only = int(drafts.get("information_only_421") or 0)
+        items = drafts
     counts = {}
     for index, item in enumerate(items):
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("blocked") or item.get("patient") == "mismatch":
             continue
         key = item.get("dispensing_no")
         if key is None:
             key = ("row", index)
-        if parsed is not None:
+        if drafts is None:
             count = int((item.get("omitted") or {}).get("421") or 0)
         else:
             count = 0
@@ -299,8 +302,8 @@ def _sent_rows(sent_rx, current_rows, current_meta, replaced):
     return rows, meta, False
 
 
-def _scope_names(scope, before_rows, *, listing=True):
-    """対象薬は薬名全体だけ、反映範囲は列挙も照合する。区切り方や対象が曖昧なら None。"""
+def _scope_names(scope, before_rows):
+    """薬名全体と列挙を常に照合し、区切り方や対象が曖昧なら None を返す。"""
     scope = "".join(drug_name_key(scope))
     by_name = {}
     for row in before_rows:
@@ -309,7 +312,7 @@ def _scope_names(scope, before_rows, *, listing=True):
             by_name.setdefault(key[0], []).append((key, row))
 
     def matches(part):
-        for suffix in (("", "のみ", "だけ") if listing else ("",)):
+        for suffix in ("", "のみ", "だけ"):
             if not part.endswith(suffix):
                 continue
             name = part.removesuffix(suffix)
@@ -323,7 +326,7 @@ def _scope_names(scope, before_rows, *, listing=True):
 
     # 区切りの直後の位置をキーに、そこまでに決まった行を保持する。複数の候補があれば以降も曖昧とする。
     paths = {0: ()}
-    ends = [m.start() for m in _SCOPE_SEPARATOR.finditer(scope)] if listing else []
+    ends = [m.start() for m in _SCOPE_SEPARATOR.finditer(scope)]
     for end in [*ends, len(scope)]:
         choices = [(prefix, hits) for start, prefix in paths.items()
                    if (hits := list(matches(scope[start:end])))]
@@ -336,37 +339,38 @@ def _scope_names(scope, before_rows, *, listing=True):
 
 def _resolve_scope(row, before_rows, *, has_stored_positions):
     scope = (row.get("reflected_scope") or "").strip()
-    by_pos = {r["position"]: r for r in before_rows if r["position"] is not None}
-    if scope:
-        if scope.startswith("{"):
-            try:
-                obj = json.loads(scope)
-            except ValueError:
-                return None, "invalid_scope"
-            raw_pos = obj.get("positions") if isinstance(obj, dict) else None
-            if not isinstance(raw_pos, list) or not raw_pos or not all(type(x) is int and x > 0 for x in raw_pos):
-                return None, "invalid_scope"
-            if not has_stored_positions:
-                return None, "invalid_scope"
-            return ([by_pos[p] for p in sorted(set(raw_pos))], None) if all(p in by_pos for p in raw_pos) else (None, "invalid_scope")
-        matched = _scope_names(scope, before_rows)
+    target = (row.get("target_drug") or "").strip()
+    if not scope and (row["status"] == "partial" or not target):
+        return None, "unspecific_scope"
+    if scope.startswith("{"):
+        try:
+            obj = json.loads(scope)
+        except ValueError:
+            return None, "invalid_scope"
+        positions = obj.get("positions") if isinstance(obj, dict) else None
+        if not isinstance(positions, list) or not positions or not all(type(x) is int and x > 0 for x in positions):
+            return None, "invalid_scope"
+    else:
+        matched = _scope_names(scope or target, before_rows)
         if matched is None:
             return None, "ambiguous_target"
-        parts = [t.strip() for t in _SCOPE_SEPARATOR.split(scope)]
-        if all(_POS_TOKEN_RE.fullmatch(t) for t in parts):
-            if matched:
-                return None, "ambiguous_target"
-            if not has_stored_positions:
-                return None, "invalid_scope"
-            pos = sorted({int(_POS_TOKEN_RE.fullmatch(t).group(1)) for t in parts})
-            return ([by_pos[p] for p in pos], None) if all(p in by_pos for p in pos) else (None, "invalid_scope")
-        if not matched:
-            return None, "unspecific_scope"
-        return list({r["line_key"]: r for r in matched}.values()), None
-    if row["status"] == "partial" or not (target := (row.get("target_drug") or "").strip()):
-        return None, "unspecific_scope"
-    hits = _scope_names(target, before_rows, listing=False)
-    return (list(hits), None) if hits else (None, "ambiguous_target" if hits is None else "drug_mismatch")
+        if not scope:
+            # 対象薬だけから補えるのは、修飾や列挙のない一つの薬名に限る。
+            if len(matched) != 1 or drug_name_key(target) != drug_name_key(matched[0]["drug_name"]):
+                return None, "drug_mismatch"
+            return list(matched), None
+        tokens = [_POS_TOKEN_RE.fullmatch(part.strip()) for part in _SCOPE_SEPARATOR.split(scope)]
+        if not all(tokens):
+            if not matched:
+                return None, "unspecific_scope"
+            return list({r["line_key"]: r for r in matched}.values()), None
+        if matched:
+            return None, "ambiguous_target"
+        positions = [int(token.group(1)) for token in tokens]
+    by_pos = {r["position"]: r for r in before_rows if r["position"] is not None}
+    if not has_stored_positions or not all(p in by_pos for p in positions):
+        return None, "invalid_scope"
+    return [by_pos[p] for p in sorted(set(positions))], None
 
 
 def _pair_after(b, before_rows, after_rows, before_meta, after_meta):

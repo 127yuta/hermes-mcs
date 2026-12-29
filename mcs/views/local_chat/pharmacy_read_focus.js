@@ -15,9 +15,16 @@ function rxDirectSupplement(text, unit) {
 function rxReadPositions(form, values, equal) {
   const grid = form.grid;
   const named = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  // direction.extra also covers missing times and conditions. Only retire a
+  // count error when neither the usage nor the current dose still conflicts.
+  const countConflict = (row, rp) => {
+    const check = rxPortionCheck(row);
+    if (!check.readCount && !check.singleCount && rp.directions.conflictingSupplements().length) return true;
+    return rxDoseProblems(row, check).some(([, , field]) => field === "direction.extra");
+  };
   const sent = named().map(row => {
     const rp = grid.rpOf(row);
-    return {row, rp, drug: rxDrugValues(row), directions: rp.values()};
+    return {row, rp, drug: rxDrugValues(row), directions: rp.values(), conflicting: countConflict(row, rp)};
   });
   const prep = new Map([...grid.prepPositions()].map(([item, key]) => [key, {item, value: JSON.stringify(item)}]));
   // An instruction without a resolved target is omitted from the submitted list.
@@ -33,7 +40,7 @@ function rxReadPositions(form, values, equal) {
   };
   // Mirror pharmacy_dosage.clean and single_conflicts: the field carrying the
   // message can be unchanged even when the values it was checked against changed.
-  const sameLineField = ({row, rp, drug, directions}, parts, rows) => {
+  const sameLineField = ({row, rp, drug, directions, conflicting}, parts, rows) => {
     const current = rxDrugValues(row);
     if (["drug_name", "drug_code", "code_system", "selection_digest"].some(key => drug[key] !== current[key])) return false;
     const [group, part] = parts;
@@ -55,8 +62,12 @@ function rxReadPositions(form, values, equal) {
       return sameDose("standard_unit", "conversion") ||
         (item?.kind === "7" && rxDirectSupplement(item.text, drug.dosage.unit));
     }
-    if (Object.hasOwn(directions, group)) return grid.rpOf(row) === rp && sameField(directions, rp.values(), parts);
-    return sameField(drug, current, parts);
+    if (!Object.hasOwn(directions, group)) return sameField(drug, current, parts);
+    if (grid.rpOf(row) !== rp) return false;
+    const now = rp.values();
+    if (!sameField(directions, now, parts)) return false;
+    if (group === "direction" && part === "extra" && conflicting) return countConflict(row, rp);
+    return true;
   };
   const header = values();
   return fields => {
