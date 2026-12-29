@@ -7626,6 +7626,7 @@
     ],
     "pharmacy_read_matches.js": [
      "rxDispensingSourcesPanel",
+     "rxFillLabel",
      "rxMatchButton",
      "rxReconcileActions"
     ],
@@ -7650,6 +7651,7 @@
     "rxDispensingInstructionItems",
     "rxDispensingLineText",
     "rxDispensingSourcesPanel",
+    "rxFillLabel",
     "rxFormatFieldValue",
     "rxLinkedPrescriptionMatch",
     "rxMatchButton",
@@ -8002,6 +8004,7 @@
     ],
     "pharmacy_read_matches.js": [
      "rxCanConfirmDispensing",
+     "rxFillLabel",
      "rxMatchButton",
      "rxMatchSummary"
     ],

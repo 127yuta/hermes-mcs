@@ -397,14 +397,18 @@ const rxRpCount = record => new Set(record.rp_numbers?.length === record.lines.l
 function rxPreviousMenu(menu, place, button, sources, label, choose) {
   menu.show(place, "rx-do-menu", "前回Do の処方元", sources.map((source, index) => {
     const hint = index < 9 ? String(index + 1) : "";
-    return {label: label(source), hint, keys: hint ? [hint] : [], run: () => choose(source)};
+    const basis = source.fill_basis;
+    const sameDay = basis?.same_day?.length;
+    const details = [label(source), rxFillLabel(basis?.paper)];
+    if (sameDay) details.push(`処方ID ${source.prescription_id}・同日交付のほかの処方${sameDay}件`);
+    return {label: details.filter(Boolean).join("　"), hint, keys: hint ? [hint] : [], run: () => choose(source)};
   }), button, button);
 }
 // Match pharmacy_sources.group_key for a previous prescription and the surviving source returned at save.
 const rxDoSourceKey = source => source.effective_source_id != null ? `source:${source.effective_source_id}` :
   "text:" + JSON.stringify([source.institution || "", source.department || ""]);
 const sameDoSource = (a, b) => a.prescription_id === b.prescription_id && a.version === b.version &&
-  rxDoSourceKey(a) === rxDoSourceKey(b);
+  rxDoSourceKey(a) === rxDoSourceKey(b) && a.fill_basis?.revision === b.fill_basis?.revision;
 
 // Positions count submitted drugs, excluding spare rows. Shared instructions can cover several changes.
 function rxDrawMarks(grid, data) {
@@ -1321,7 +1325,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let sources = [], selectedSource = null, retrySources = false, sourceOmitted = false;
   const availableSources = () => sources.filter(source => source !== selectedSource &&
     !usedSources.has(source.prescription_id) && !usedSources.has(rxDoSourceKey(source)));
-  const onlyAvailable = open => open.length === 1 && !sourceOmitted;
+  const onlyAvailable = open => open.length === 1 && !sourceOmitted && !open[0].fill_basis?.review;
   const rememberSource = source => {
     usedSources.add(source.prescription_id);
     usedSources.add(rxDoSourceKey(source));

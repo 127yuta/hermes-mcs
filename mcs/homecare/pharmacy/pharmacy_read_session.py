@@ -31,6 +31,7 @@ import homecare_settings
 from homecare_store import Conflict, read_snapshot
 import pharmacy_directions as directions
 import pharmacy_dosage as dosage
+import pharmacy_fill_basis as fill_basis
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
 import pharmacy_paper_lifecycle as paper_lifecycle
@@ -733,6 +734,10 @@ def _responses(db, patient_id, completed, result, prescribers):
     else:
         registered, voided = _registered(db, [entry.key for entry in entries], patient_id=patient_id)
         conflicts = {}
+    # Only an unambiguous, active registration for this patient can identify a saved edition on a rescan.
+    own_ids = {entry["shown"]["prescription_id"] for entry in registered.values()
+               if entry["patient_id"] == patient_id and entry["shown"]}
+    papers = paper_lifecycle.load_paper_origins(db, sorted(own_ids))
     same_scan_legacy = Counter(legacy_keys.values())
     reads, drafts, eligible = [], [], []
     for entry in entries:
@@ -744,6 +749,8 @@ def _responses(db, patient_id, completed, result, prescribers):
             draft.update(record=None, checks=[], dispensed_on=None, restore_prescriber=False,
                          blocked="already_registered" if own else "check_original",
                          duplicate=done["shown"] if own else None)
+            if own and done["shown"] and (origin := papers.get(done["shown"]["prescription_id"])):
+                draft["fill"] = fill_basis.paper_terms(origin)
         elif record is not None:
             reads.append(entry.read)
             draft["voided_before"] = entry.key in voided

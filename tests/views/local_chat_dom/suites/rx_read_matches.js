@@ -83,8 +83,12 @@ async function matchSummaries() {
     button(dialog, "閉じる").click();
     assert.equal(document.activeElement, trigger);
     const checked = open({header: {issued_on: match.issued_on}, matches: [
-      {...match, conflict: true, reason: "same_source", dispensed_on: book.dispensed_on},
-      {...match, conflict: true, reason: "same_institution", id: 10}, {...match, reason: "same_drugs", id: 11}]});
+      {...match, conflict: true, reason: "same_source", dispensed_on: book.dispensed_on,
+        fill: {kind: "refill", refill_count: 3, current_fill: null}},
+      {...match, conflict: true, reason: "same_institution", id: 10, fill: {kind: "split", split: null}},
+      {...match, reason: "same_drugs", id: 11}]});
+    assert.match(content(checked.dialog), /リフィル 総使用3回.*何回目かは原本で確認/);
+    assert.match(content(checked.dialog), /分割の記載あり・今回量は原本で確認/);
     assert.equal(checked.trigger.textContent, "候補を確認");
     assert.match(content(checked.dialog), /入力内容と比較/);
     assert.match(content(checked.dialog), /要確認.*交付日と処方元が同じ/);

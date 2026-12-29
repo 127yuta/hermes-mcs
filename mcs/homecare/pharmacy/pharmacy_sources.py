@@ -9,6 +9,7 @@ import time
 from homecare_records import InvalidFields, require_actor, text_field
 from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive, search_fold
+import pharmacy_fill_basis as fill_basis
 import pharmacy_instruction_store as instruction_store
 
 # Corporate forms and care-of words stripped only when pairing merge candidates; never merged automatically.
@@ -245,6 +246,7 @@ def previous_choices(db, patient_id, *, used=()):
         rp_count, drug_count = counts.get(item["prescription_id"], (0, 0))
         item["rp_count"] = rp_count
         item["drug_count"] = drug_count
+    fill_basis.attach_previous(db, patient_id, choices, group_key)
     result = {"previous": choices}
     if len(choices) < len(items):
         latest_available = choices and choices[0]["prescription_id"] == items[0]["prescription_id"]

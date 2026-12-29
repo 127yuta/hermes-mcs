@@ -964,7 +964,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     for (const rx of records) if (rx.unreadable_targets) missingTargets.add(rx.prescription_id);
     previous = (rows || []).filter(canCopy);
     // Keep the choice explicit when the server or this page filtered out another source.
-    needsChoice = previous.length > 0 && (rows.length > 1 || omitted);
+    needsChoice = previous.length > 0 && (rows.length > 1 || omitted || previous[0].fill_basis?.review);
     if (needsChoice) copy.setAttribute("aria-haspopup", "menu");
     else copy.removeAttribute("aria-haspopup");
     refresh();

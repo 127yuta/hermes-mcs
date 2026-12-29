@@ -1,5 +1,22 @@
 "use strict";
 
+// The split number belongs to a dispensing, the refill limit to the whole paper.
+function rxFillLabel(paper) {
+  const labels = [];
+  if (paper?.kind === "split") {
+    const split = paper.split;
+    if (!split) labels.push("分割の記載あり・今回量は原本で確認");
+    else {
+      const parts = paper.portions || [];
+      const amount = parts.length === 1 && parts[0].unit && parts[0].current && parts[0].total ? parts[0] : null;
+      const detail = amount ? `今回${amount.current}${amount.unit}／全${amount.total}${amount.unit}` : "今回量は剤ごとに原本で確認";
+      labels.push(`分割 全${split.total}回の${split.current}回目・${detail}`);
+    }
+  }
+  if (paper?.refill_count) labels.push(`リフィル 総使用${paper.refill_count}回・何回目かは原本で確認`);
+  return labels.join("　");
+}
+
 // The input date can still be blank on a medication book. Label each candidate's own
 // dates and never infer an issue date from a dispensing date or a matching medicine.
 function rxMatchSummary(match, issued) {
@@ -28,7 +45,7 @@ function rxMatchSummary(match, issued) {
     el("strong", dates.join(" ／ ") + "　" + rxSourceName(match)),
     el("span", (match.conflict ? "要確認" : "参考") + "　" + reason),
     el("span", differences.join(" ／ ")),
-    el("small", kind + "ID " + match.id + "・第" + match.version + "版"));
+    el("small", [kind + "ID " + match.id + "・第" + match.version + "版", rxFillLabel(match.fill)].filter(Boolean).join("　")));
 }
 
 function rxMatchScope(patientId, trigger, current) {

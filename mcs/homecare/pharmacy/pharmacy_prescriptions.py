@@ -1154,6 +1154,8 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False
         # prescription_changed_tx expires the link on content or line changes, but keeps
         # the reviewed prescription version when only metadata (e.g. a note) changes.
         fields = """,target.name AS merged_institution,p.dispensed_on,p.issued_on_basis,
+            EXISTS (SELECT 1 FROM pharmacy_paper_prescriptions pp
+                    WHERE pp.prescription_id=p.prescription_id AND pp.patient_id=p.patient_id) AS has_paper,
             CASE WHEN r.read_source_id IS NOT NULL THEN p.read_source_kind END AS read_source_kind,
             CASE WHEN d.state='pending' OR v.prescription_id IS NOT NULL
                  THEN d.source_institution_code END AS source_institution_code"""

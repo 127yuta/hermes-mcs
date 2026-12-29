@@ -109,6 +109,30 @@ class TestPaperTrace(TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0], 1)
 
+    def test_distinct_papers_and_reread_share_the_registered_fill(self):
+        first = self.save(self.request("paper"))
+        second = self.request("refill")
+        preview = self.write("preview", second)
+        self.assertEqual(preview["matches"][0]["fill"]["kind"], "ordinary")
+        later = self.save(second, **separate_decision(preview))
+        chosen, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                    registry=REGISTRY)["previous"]
+        basis = chosen["fill_basis"]
+        self.assertEqual(chosen["prescription_id"], later["prescription_id"])
+        self.assertEqual(basis["decision"], "distinct")
+        self.assertIsNone(basis["paper"]["current_fill"])
+        other, = basis["same_day"]
+        self.assertEqual(other["relation"], "different_papers")
+        self.assertEqual(other["prescription_id"], first["prescription_id"])
+        for name, saved, info in (("paper", first, other["paper"]), ("refill", later, basis["paper"])):
+            again = self.scan(name)
+            self.assertEqual(again["blocked"], "already_registered")
+            self.assertEqual(again["duplicate"]["prescription_id"], saved["prescription_id"])
+            self.assertEqual(again["fill"], info)
+            self.assertIsNone(again["read_id"])
+        for table in ("pharmacy_prescriptions", "pharmacy_dispensing_orders"):
+            self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 2)
+
     def test_replacement_reordered_repeated_drug_and_added_row_keep_the_reviewed_source(self):
         body = self.request("repeated_paper", timed=True, row_ids=(3, None, 1), excluded=(2,))
         replacement = origin.lookup({"690000012"})["690000012"]

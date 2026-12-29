@@ -261,7 +261,7 @@ function openScan(patientId, onDraft, current, onClose) {
     else focusAction();
   };
   refresh();
-  function showRegistered(duplicate) {
+  function showRegistered(duplicate, paper) {
     const id = duplicate?.prescription_id;
     if (!Number.isSafeInteger(id) || id < 1) return;
     const key = [patientId, "prescription_id", id].join(":");
@@ -282,6 +282,8 @@ function openScan(patientId, onDraft, current, onClose) {
         if (valid()) status.textContent = "登録済みの処方を開けませんでした。処方履歴の表示を更新してください。";
       } finally {jump.disabled = false;}
     });
+    const label = rxFillLabel(paper);
+    if (label) registered.append(el("p", label, "hc-quiet"));
     registered.append(jump);
   }
   function showResult(data, requested) {
@@ -325,7 +327,7 @@ function openScan(patientId, onDraft, current, onClose) {
       parts.push(...new Set(data.drafts.filter(d => d.blocked).map(d => RX_SCAN_BLOCK[d.blocked] || "使えない処方があります。")));
       const next = new Map(), ids = new Set();
       for (const draft of data.drafts) {
-        if (draft.blocked === "already_registered") showRegistered(draft.duplicate);
+        if (draft.blocked === "already_registered") showRegistered(draft.duplicate, draft.fill);
         if (draft.blocked) continue;
         if (!draft.record || typeof draft.read_id !== "string" || !draft.read_id || ids.has(draft.read_id)) throw new Error();
         ids.add(draft.read_id);

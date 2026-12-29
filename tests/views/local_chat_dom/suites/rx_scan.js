@@ -125,8 +125,11 @@ async function checkScan() {
       item.dataset.registerRecord = key;
       list.append(item);
     };
-    answer = fixture.already_registered;
+    answer = {...fixture.already_registered, drafts: [{...fixture.already_registered.drafts[0],
+      fill: {kind: "split", split: {current: 1, total: 2}, refill_count: 3,
+        portions: [{current: 14, total: 28, unit: "日分"}]}}]};
     await send(done);
+    assert.match(content(done), /分割 全2回の1回目.*今回14日分／全28日分.*リフィル 総使用3回.*何回目かは原本で確認/);
     assert.doesNotMatch(content(done), /撮り直す/);
     await button(done, "登録済みの処方を開く（交付日 2024-12-01）").onclick();
     assert.equal(item.dataset.registerRecord, "1:prescription_id:1");
@@ -134,7 +137,7 @@ async function checkScan() {
     assert.equal(document.activeElement, summary);
     answer = {...answer, drafts: [{...answer.drafts[0], duplicate: null}]};
     await send(done);
-    assert.doesNotMatch(content(done), /登録済みの処方を開く/);
+    assert.doesNotMatch(content(done), /登録済みの処方を開く|総使用3回|今回14日分/);
     done.leave();
     let resolve;
     answer = new Promise(done => {resolve = done;});

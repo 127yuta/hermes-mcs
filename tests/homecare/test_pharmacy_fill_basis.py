@@ -1,0 +1,149 @@
+"""H01〜H06。交付日の一致だけで別紙を統合せず、受付や分納から服用期間を作らない。"""
+import pytest
+
+import homecare_links
+from homecare_records import InvalidFields
+import homecare_testkit as kit
+import homecare_visits as visits
+import pharmacy_api as api
+import pharmacy_episodes as episodes
+import pharmacy_fill_basis as basis
+import pharmacy_jahis_rx as paper
+import pharmacy_paper_lifecycle as lifecycle
+import pharmacy_prescriptions as rx
+import pharmacy_rx_products as products
+import rx_origin_cases as origin
+from rx_separate_testkit import create_separate
+from rx_testkit import historical, line
+
+
+def _raw(rows):
+    return ("\r\n".join(rows) + "\r\n\x1a").encode("shift_jis")
+
+
+def _paper_input(patient, mode="ordinary", days=14):
+    (data, _), = origin.cases(_raw)["paper"].symbols
+    rows = data.decode("shift_jis").split("\r\n")
+    start = next(i for i, row in enumerate(rows) if row.startswith("82,"))
+    rp = next(i for i, row in enumerate(rows) if row.startswith("101,"))
+    head, rest = rows[:start], rows[rp+1:-1]
+    extra = {"residual": ["62,2"], "refill": ["64,3"], "both": ["63,2,1", "64,3"], "split": ["63,2,1"], "notice": ["81,1,3,分割の備考"],
+             "missing": ["63,2,1"], "invalid": ["63,2,3"]}.get(mode, [])
+    amount = ["101,1,1,," + str(days)] + (["102,1,14," + str(days)] if mode in ("split", "both") else [])
+    parsed = paper.parse_rx(_raw(head + extra + amount + rest))
+    draft, = paper.build(parsed, parsed["patient"], origin.lookup({"690000011"}), {})["drafts"]
+    fields = {k: draft["record"][k] for k in ("issued_on", "institution", "department", "prescriber", "lines")}
+    return {**fields, "patient_id": patient, "paper_origin": lifecycle.extract_paper_origin(parsed)}
+
+
+def _previous(db, patient, **kwargs):
+    before = db.total_changes
+    data = api.read(db, "prescriptions", {"patient": patient, "previous": "1"}, registry=kit.REGISTRY, **kwargs)
+    assert before == db.total_changes
+    return data["previous"]
+
+
+def _register(db, actor, values):
+    return rx.create(db, values, actor=actor, expected_digest=rx.draft(db, values)["digest"])
+
+
+@pytest.mark.parametrize("mode,days,limit", [("residual", 28, None), ("split", 14, None),
+                                            ("refill", 28, 3), ("both", 14, 3)])
+def test_paper_scope_round_trip(db, monkeypatch, mode, days, limit):
+    monkeypatch.setattr(products, "_lookup", origin.lookup)
+    actor, patient = kit.staff_and_patient(db)
+    values = _paper_input(patient, mode, 28)
+    saved = _register(db, actor, values)
+    candidate, = _previous(db, patient)
+    fill = candidate["fill_basis"]
+    terms = fill["paper"]
+    assert saved["lines"][0]["days"] == fill["doses"][0]["days"] == days
+    assert fill["doses"][0]["daily_quantity"] == 2 and fill["doses"][0]["original"] == 1
+    assert terms["refill_count"] == limit and terms["current_fill"] is None
+    if mode == "residual":
+        assert terms["procedure"] == "reduce_inform" and not fill["review"]
+    if mode in ("split", "both"):
+        assert terms["split"] == {"total": 2, "current": 1}
+        assert terms["portions"] == [{"rp_no": 1, "current": 14, "total": 28, "unit": "日分", "positions": [1]}]
+    assert fill["review"] == (mode != "residual")
+    assert rx.draft(db, values)["matches"][0]["fill"] == terms
+    assert _previous(db, patient) == [candidate]
+
+
+def test_divided_note_and_invalid_number_never_become_days(db, monkeypatch):
+    monkeypatch.setattr(products, "_lookup", origin.lookup)
+    actor, patient = kit.staff_and_patient(db)
+    values = _paper_input(patient, "notice", 28)
+    terms = basis.paper_terms(values["paper_origin"])
+    assert terms["kind"] == "split" and terms["split"] is None
+    assert values["lines"][0]["days"] is None and terms["portions"][0]["current"] is None
+    with pytest.raises(InvalidFields):
+        _register(db, actor, values)
+    for mode in ("invalid", "missing"):
+        with pytest.raises(paper.JahisError):
+            _paper_input(patient, mode, 28)
+    assert _previous(db, patient) == []
+
+
+def test_source_scope_and_replacement_do_not_duplicate_a_course(db):
+    actor, patient = kit.staff_and_patient(db)
+    homecare_links.link(db, patient, 11, actor=actor)
+    old = historical(db, {"patient_id": patient, "institution": "合成旧", "issued_on": "2026-01-01",
+                          "lines": [{"drug_name": "合成薬旧", "days": 7}]}, actor=actor)
+    values = {"patient_id": patient, "institution": "合成医院", "department": "合成内科", "issued_on": "2026-01-05",
+              "lines": [line(days=28)]}
+    first = rx.create(db, values, actor=actor)
+    current = create_separate(db, {**values, "lines": [line(days=14),
+                               line("合成薬B", 2, days=14, drug_code="690000002")]}, actor=actor)
+    latest, legacy = _previous(db, patient, allowed={11})
+    assert legacy["prescription_id"] == old["prescription_id"] and "fill_basis" not in legacy
+    item = latest["fill_basis"]
+    assert item["decision"] == "distinct" and item["same_day"][0]["overlap"] == [1]
+    assert item["same_day"][0]["same_source"] and item["same_day"][0]["relation"] == "possible_duplicate"
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _previous(db, patient, allowed={12})
+    other = kit.patient(db, actor)["patient_id"]
+    rx.create(db, {**values, "patient_id": other}, actor=actor)
+    assert _previous(db, patient) == [latest, legacy]
+    rx.void(db, first["prescription_id"], "duplicate", "", superseded_by=current["prescription_id"],
+            expected_version=first["version"], actor=actor)
+    changed = _previous(db, patient)[0]["fill_basis"]
+    assert changed["revision"] != item["revision"] and not changed["same_day"]
+    assert changed["replaces"] == [{"prescription_id": first["prescription_id"], "version": 2}]
+    rx.create(db, {**values, "department": "合成外科"}, actor=actor)
+    other_dept = _previous(db, patient)[0]["fill_basis"]["same_day"]
+    assert len(other_dept) == 1 and other_dept[0]["overlap"] == [1] and not other_dept[0]["same_source"]
+
+
+def test_two_receipts_and_delivery_work_never_infer_another_fill(db):
+    actor, patient = kit.staff_and_patient(db)
+    record = rx.create(db, {"patient_id": patient, "issued_on": "2026-12-10",
+                            "lines": [line(days=28)]}, actor=actor)
+    ident = record["prescription_id"]
+    seen = visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
+                         "kind": "pharmacy.home_visit", "visit_date": "2026-12-27"}, actor=actor)
+    episode = episodes.create_episode(db, {"visit_id": seen["visit_id"]}, actor=actor)["episode_id"]
+    for channel in ("fax", "original"):
+        receipt = api.write(db, "receipt.record", {"values": {"patient_id": patient, "channel": channel,
+                            "received_at": "2026-12-10T09:00"}}, actor=actor)["record"]
+        api.write(db, "receipt.link", {"id": receipt["receipt_id"], "expected_version": receipt["version"],
+                                       "prescription": ident}, actor=actor)
+    fresh = rx.prescription(db, ident)
+    api.write(db, "dispensing.create", {"prescription": ident, "expected_version": fresh["version"],
+              "episode_id": episode, "kind": "partial"}, actor=actor, registry=kit.REGISTRY)
+    revisions = set()
+    for phase in ("done", None, "cancelled"):
+        work = episodes.create_work_item(db, {"episode_id": episode, "kind": "delivery", "title": "合成分納"}, actor=actor)
+        if phase:
+            episodes.transition_work_item(db, kit.REGISTRY, work["work_item_id"], phase, expected_version=work["version"],
+                                          actor=actor, reason="合成取消" if phase == "cancelled" else "")
+        choice, = _previous(db, patient)
+        info = choice["fill_basis"]
+        revisions.add(info["revision"])
+        assert info["paper"] is None and info["doses"][0]["days"] == 28
+        assert len(info["orders"]) == 1 and info["orders"][0]["kind"] == "partial"
+        assert [r["channel"] for r in info["receipts"]] == ["fax", "original"]
+    assert [r["status"] for r in info["delivery_work"]] == ["done", "open", "cancelled"]
+    assert len(revisions) == 3 and not info["same_day"] and not info["review"]
+    assert rx.prescription(db, ident) == fresh
+    assert not db.execute("SELECT count(*) FROM pharmacy_residual_uses").fetchone()[0]

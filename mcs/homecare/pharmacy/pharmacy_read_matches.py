@@ -12,6 +12,8 @@ from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict, in_values, read_snapshot
 from mcs_util import positive, search_fold
 import pharmacy_directions as directions
+import pharmacy_fill_basis as fill_basis
+import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
@@ -306,7 +308,7 @@ def _compare(record, candidates, more, courses, documents):
         bucket.append({**identity, "kind": "prescription", "conflict": conflict, "date_basis": "issued",
                        "issued_on": header["issued_on"], "dispensed_on": course["dispensed_on"],
                        "institution": header["institution"], "department": header["department"],
-                       "differences": differences})
+                       "differences": differences, **({"fill": course["fill"]} if "fill" in course else {})})
 
     for document in documents:
         if document["dispensed_on"] != record.get("dispensed_on"):
@@ -360,6 +362,9 @@ def compare_many(db, patient_id, records, *, documents=()):
         plans = [_candidates(record, headers, group) for record, group in zip(inputs, projected, strict=True)]
         ids = sorted({header["prescription_id"] for selected, _ in plans for header, _ in selected})
         courses = _courses(db, ids)
+        paper_ids = {h["prescription_id"] for selected, _ in plans for h, _ in selected if h.get("has_paper")}
+        for ident, origin in paper_lifecycle.load_paper_origins(db, sorted(paper_ids)).items():
+            courses[ident]["fill"] = fill_basis.paper_terms(origin)
     return [_compare(record, selected, more, courses, scoped)
             for record, (selected, more) in zip(inputs, plans)]
 
