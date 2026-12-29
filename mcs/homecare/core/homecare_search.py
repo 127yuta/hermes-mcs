@@ -1,4 +1,5 @@
 """Search the current, visible care-board ledger using the same scope and staff checks as its lists."""
+from functools import cached_property
 from itertools import batched
 import json
 import sqlite3
@@ -111,17 +112,27 @@ class LedgerSearch:
                 rows = restrict(self.db, source, rows)
         return rows
 
-    def _answers(self):
-        # If a previously installed module is missing, we cannot check which
-        # answers it copied from a visit. Keep other patients searchable.
+    @cached_property
+    def _unavailable_visits(self):
+        # The current kind can change without removing the original memo or
+        # profile adoption. Follow the same visit through its prior kinds.
         known = {module.name for module in self.registry.bundled}
         missing = {row[0] for row in self.rows("SELECT DISTINCT module FROM schema_migrations")} - known
-        where, args = "1", ()
-        if missing:
-            where = ("NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
-                     "AND substr(v.kind,1,instr(v.kind,'.')-1) IN (SELECT value FROM json_each(?)))")
-            args = (json.dumps(sorted(missing)),)
-        for row in self.patient_rows("patient_profiles", "x.values_json, p.updated_at", where=where, args=args):
+        if not missing:
+            return set()
+        return {(row["patient_id"], row["visit_id"]) for row in self.patient_rows(
+            "visits", "x.visit_id",
+            where="substr(x.kind,1,instr(x.kind,'.')-1) IN (SELECT value FROM json_each(?)) OR EXISTS ("
+                  "SELECT 1 FROM audit_events a JOIN json_each(?) m "
+                  "ON json_extract(a.before_json,'$.kind') GLOB m.value || '.*' "
+                  "WHERE a.kind='visit.update' AND a.entity_id=x.visit_id)",
+            args=(json.dumps(sorted(missing)),) * 2)}
+
+    def _answers(self):
+        unavailable = {patient for patient, _ in self._unavailable_visits}
+        for row in self.patient_rows("patient_profiles", "x.values_json, p.updated_at"):
+            if row["patient_id"] in unavailable:
+                continue
             try:
                 answers = json.loads(row["values_json"])
                 if not isinstance(answers, dict):
@@ -208,7 +219,9 @@ class LedgerSearch:
                                  "WHERE v.visit_id=x.visit_id AND v.patient_id=x.patient_id)")
         for row in self._protected("visits", rows):
             label = self.registry.visit_kind_label(row["kind"])
-            memo = row["body"] if row["kind"] in self.registry.visit_kind_labels else None
+            known = (row["kind"] in self.registry.visit_kind_labels and
+                     (row["patient_id"], row["visit_id"]) not in self._unavailable_visits)
+            memo = row["body"] if known else None
             self.patient_item("visits", row, _text(row["visit_date"], row["start_time"], label),
                               row["staff_name"], row["note"], memo, at=row["visit_date"],
                               visit_id=row["visit_id"], date=row["visit_date"], status=row["status"])

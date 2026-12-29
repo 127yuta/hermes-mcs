@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "報告書への自動転記や訂正前の引用も検索結果から除く",
+  "summary": "本人の希望を転記した報告書や、発言者を訂正する前の引用が検索結果に出る問題を修正しました。",
+  "upgrade": "元の記録は変わりません。設定の変更も不要です。",
+  "details": ["原文のどの部分を引用したかを照合します。薬局機能が入っていない場合は、訪問種別の変更前までさかのぼって、メモとプロフィール回答を検索できるかを判断します。"],
+  "refs": ["mcs/homecare/core/homecare_search.py", "mcs/homecare/pharmacy/pharmacy_search.py", "tests/homecare/test_pharmacy_withdrawn_search.py"]
+}

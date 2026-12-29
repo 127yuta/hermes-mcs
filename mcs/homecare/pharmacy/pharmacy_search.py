@@ -155,14 +155,37 @@ def searchable_values(db, rows, key, purposes):
         if ids:
             for use in db.execute(
                     "SELECT u.* FROM pharmacy_hearing_uses u "
+                    "JOIN pharmacy_hearing_facts f ON f.fact_id=u.fact_id AND f.patient_id=u.patient_id "
                     "WHERE u.purpose IN (SELECT value FROM json_each(?)) AND u.status='saved' "
                     "AND u.target_id IN (SELECT value FROM json_each(?)) AND (u.wish_id<>0 OR EXISTS "
-                    "(SELECT 1 FROM pharmacy_wishes w WHERE w.patient_id=u.patient_id AND w.fact_id=u.fact_id))",
+                    # A correction can change the speaker or fact ID, but not
+                    # which words were copied from this particular source.
+                    "(SELECT 1 FROM pharmacy_hearing_facts o JOIN pharmacy_wishes w "
+                    "ON w.patient_id=o.patient_id AND w.fact_id=o.fact_id "
+                    "WHERE o.patient_id=f.patient_id AND o.visit_id=f.visit_id AND o.source_kind=f.source_kind "
+                    "AND o.source_id=f.source_id AND o.source_version=f.source_version AND o.field=f.field "
+                    "AND o.source_digest=f.source_digest AND o.start<f.start+u.end AND o.end>f.start+u.start))",
                     (json.dumps(purposes), json.dumps(ids))):
                 hidden[use["target_id"], use["patient_id"]].append(use)
         for row, values in batch:
             uses = hidden.get((row[key], row["patient_id"]))
             yield row, evidence._filtered(values, (), uses) if uses else values
+
+
+def _wish_facts(db, keys):
+    """The original record and both frozen report forms share the same sources."""
+    facts = defaultdict(list)
+    wishes = {r[0] for r in db.execute(
+        "SELECT f.fact_id FROM pharmacy_visit_records r JOIN pharmacy_hearing_facts f "
+        "ON f.patient_id=r.patient_id AND f.visit_id=r.visit_id "
+        "WHERE r.record_id IN (SELECT value FROM json_each(?)) "
+        "AND EXISTS (SELECT 1 FROM pharmacy_wishes w WHERE w.fact_id=f.fact_id AND w.patient_id=f.patient_id)",
+        (json.dumps(keys),))}
+    if wishes:
+        for fact in origins.classified(db, keys):
+            if fact["fact_id"] in wishes:
+                facts[fact["record_id"]].append(fact)
+    return facts, wishes
 
 
 def searchable_records(db, rows):
@@ -172,19 +195,11 @@ def searchable_records(db, rows):
         return
     for batch in batched(rows, 96):
         keys = [r["record_id"] for r in batch]
-        wishes = {r[0] for r in db.execute(
-            "SELECT f.fact_id FROM pharmacy_visit_records r JOIN pharmacy_hearing_facts f "
-            "ON f.patient_id=r.patient_id AND f.visit_id=r.visit_id "
-            "WHERE r.record_id IN (SELECT value FROM json_each(?)) "
-            "AND EXISTS (SELECT 1 FROM pharmacy_wishes w WHERE w.fact_id=f.fact_id AND w.patient_id=f.patient_id)",
-            (json.dumps(keys),))}
+        facts, wishes = _wish_facts(db, keys)
         if not wishes:
             yield from batch
             continue
-        facts, uses = defaultdict(list), defaultdict(list)
-        for fact in origins.classified(db, keys):
-            if fact["fact_id"] in wishes:
-                facts[fact["record_id"]].append(fact)
+        uses = defaultdict(list)
         for use in spans.record_uses(db, keys):
             if use["fact_id"] in wishes or use["wish_id"]:
                 uses[use["target_id"]].append(use)
@@ -208,7 +223,11 @@ def _records(search):
 
 def _report_values(search, rows):
     # Keep the scoped order, including old reports and drafts. A bad version affects only its own result.
+    check_wishes = table_exists(search.db, "pharmacy_wishes")
     for batch in batched(rows, 96):
+        facts = {}
+        if check_wishes:
+            facts, _ = _wish_facts(search.db, [r["record_id"] for r in batch])
         ids = {r["document_id"] for r in batch if r["document_id"] is not None and r["status"] == "confirmed"}
         read = documents.confirmed_values_reader(search.rows, ids)
         for row in batch:
@@ -224,14 +243,16 @@ def _report_values(search, rows):
             except (TypeError, ValueError, RecursionError):
                 search.results.problem("reports", "incomplete")
                 continue
+            if protected := facts.get(row["record_id"]):
+                saved = evidence._filtered(saved, protected, ())
             yield row, saved
 
 
 def _reports(search):
     table = visit_report.report_rows(search.db, search=True)
     off_paper = {f.item for f in visit_report.SCHEMA.fields if f.paper == "none"}
-    rows = search.patient_rows(table, "x.report_id,x.document_id,x.recipient_kind,x.recipient,x.status,x.provided_note,"
-                               "x.snapshot_json,x.created_at,v.visit_date",
+    rows = search.patient_rows(table, "x.record_id,x.report_id,x.document_id,x.recipient_kind,x.recipient,"
+                               "x.status,x.provided_note,x.snapshot_json,x.created_at,v.visit_date",
                                join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
                                     "AND r.patient_id=x.patient_id "
                                     "JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=x.patient_id",
