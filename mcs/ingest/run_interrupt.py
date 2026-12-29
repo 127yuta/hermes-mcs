@@ -226,10 +226,14 @@ class Classifier:
             names = []
         stems = sorted({key for key in map(_stem_key, names) if key}, reverse=True)
         self.others = [stem for _, stem in stems if stem != own]
-        # A long wait may outlive the ordinary history window.
-        self._stems = self.others[:SCAN_MAX] + [
-            stem for stem in self.others[SCAN_MAX:]
-            if _dump_locked(os.path.join(self._folder, stem + ".dump"))]
+        self.deferred = set()  # RUN_ACTIVE pairs still needed by the next begin_run
+        self._stems = []
+        for index, stem in enumerate(self.others):
+            # Sample ownership before reading the evidence. A watchdog can
+            # fire and release the lock just after we read an empty dump.
+            locked = _dump_locked(os.path.join(self._folder, stem + ".dump"))
+            if index < SCAN_MAX or locked:  # a long wait may outlive the history window
+                self._stems.append((stem, locked))
 
     @property
     def transcripts(self):
@@ -244,7 +248,7 @@ class Classifier:
     def __call__(self, run_id, started_at):
         if type(run_id) is not int or not _number(started_at):
             return None
-        for stem in self._stems:
+        for stem, locked in self._stems:
             record = _read_record(self._folder, stem)
             # run_id alone can repeat after a DB restore; started_at is the
             # value this process read back from its own row
@@ -254,7 +258,8 @@ class Classifier:
             reason = self._reason(stem, record, started_at)
             if reason in _PROVEN:
                 return reason
-            if not record["exited"] and _dump_locked(os.path.join(self._folder, stem + ".dump")):
+            if not record["exited"] and locked:
+                self.deferred.add(stem)
                 return RUN_ACTIVE
             return None
         return None
@@ -321,7 +326,7 @@ def transcribe(classifier: Classifier, stream) -> None:
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
         return
     for stem in list(classifier.others):
-        if not _process_gone(stem):
+        if stem in classifier.deferred or not _process_gone(stem):
             continue
         if stem in classifier.proven:
             run_id, head = classifier.proven[stem]
@@ -339,8 +344,9 @@ def transcribe(classifier: Classifier, stream) -> None:
                 os.unlink(os.path.join(folder, stem + ".dump"))
 
 
-def prune(data_dir: str, *, own: str | None = None, keep: int = KEEP, stream=None) -> int:
-    """Keep active pairs and the newest ``keep`` pairs; run-lock holders only.
+def prune(data_dir: str, *, own: str | None = None, keep: int = KEEP, stream=None,
+          deferred=()) -> int:
+    """Keep active, deferred and the newest ``keep`` pairs; run-lock holders only.
 
     A watchdog traceback that was never copied is written to ``stream`` as
     unmatched before its dump is dropped; one that cannot be written stays."""
@@ -354,7 +360,9 @@ def prune(data_dir: str, *, own: str | None = None, keep: int = KEEP, stream=Non
         names = os.listdir(fd)
         stems = sorted({key for key in map(_stem_key, names) if key}, reverse=True)
         kept = {stem for _, stem in stems[:keep]} | ({own} if own else set())
-        kept.update(stem for _, stem in stems[keep:] if _dump_locked(stem + ".dump", dir_fd=fd))
+        kept.update(deferred)
+        kept.update(stem for _, stem in stems[keep:]
+                    if stem not in kept and _dump_locked(stem + ".dump", dir_fd=fd))
         cutoff = time.time() - STALE_TMP_S
         for name in names:
             key = _stem_key(name)

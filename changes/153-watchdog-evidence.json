@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "並行処理中に終了した収集の原因を記録",
+  "summary": "収集が時間切れで終了したとき、同時に動いていた別の処理が終了の記録を消してしまう問題を修正しました。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["別の処理が実行中と判定した収集の診断記録は整理せず、次の収集で実行番号と開始時刻を照合して終了原因を記録します。"],
+  "refs": ["mcs/ingest/run_check.py", "mcs/ingest/run_interrupt.py", "tests/ingest/test_run_interrupt.py"]
+}
