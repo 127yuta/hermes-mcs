@@ -343,10 +343,13 @@ async function checkInterruptedCopy() {
 }
 
 async function checkCopyWhileParked() {
-  for (const changeAccess of [false, true]) await copyWhileParked(changeAccess);
+  for (const last of ["parked", "list", "source", "patient"]) await copyWhileParked(last);
+  await copyWhileParked("parked", "permission");
+  await copyWhileParked("patient", "same");
+  await copyWhileParked("source", "actor");
 }
 
-async function copyWhileParked(changeAccess) {
+async function copyWhileParked(last, result = "changed") {
   const h = rxWorkspaceHarness(), record = rxPreviousRecord({effective_source_id: 17});
   const page = {items: [record], previous: [sourceOf(record)], more: false};
   h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
@@ -355,29 +358,51 @@ async function copyWhileParked(changeAccess) {
   document.body.append(card);
   try {
     await settle();
-    let list;
+    let list, detail, patient, verify;
     const checks = [];
     h.answers[route] = params => {
       if (!params.id) return new Promise(resolve => {list = resolve;});
       checks.push(params);
-      if (checks.length === 1) return page;
-      const changed = {...record, version: 4};
-      return {items: [changed], previous: [sourceOf(changed)]};
+      if (checks.length === 1) return last === "source" ? new Promise(resolve => {detail = resolve;}) : page;
+      return new Promise(resolve => {verify = resolve;});
     };
     card.openPrevious(page.previous[0]);
     const form = card.querySelector(".rx-workspace");
+    if (last === "patient") h.answers["hc/patient"] = () => new Promise(resolve => {patient = resolve;});
     button(card, "別の処方をQRで撮る").click();
     const back = card.querySelector(".rx-parked-resume");
     back.focus();
-    if (changeAccess) h.model.meta.write_level = "nonclinical_write";
-    list(page);
+    if (result === "permission") h.model.meta.write_level = "nonclinical_write";
+    if (last !== "list") list(page);
     await settle();
-    const suggestion = form.querySelector(".rx-start-suggestion");
-    assert.equal(checks.length, 1);
-    assert.ok(suggestion.hidden && suggestion.disabled && document.activeElement === back);
+    assert.equal(checks.length, last === "list" ? 0 : 1);
+    const suggested = () => form.querySelector(".rx-start-suggestion");
+    if (last === "parked") assert.ok(suggested().hidden && suggested().disabled);
+    else assert.ok(!suggested());
+    assert.ok(document.activeElement === back);
     back.click();
     await settle();
-    if (changeAccess) {
+    const elsewhere = card.querySelector(".rx-parked-scan-resume");
+    elsewhere.focus();
+    if (result === "actor") {
+      h.model.actor = 9;
+      form.refreshActorRead();
+      h.model.actor = 1;
+      form.refreshActorRead();
+    }
+    if (last === "list") list(page);
+    if (last === "source") detail(page);
+    if (last === "patient") patient({patient: h.patient});
+    await settle();
+    if (result === "actor") {
+      assert.ok(!suggested() && !form.grid.collect().lines.length && document.activeElement === elsewhere);
+      return;
+    }
+    const suggestion = suggested();
+    assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready(), last);
+    suggestion.click();
+    assert.equal(form.querySelector('[name="start_all"]').value, "");
+    if (result === "permission") {
       assert.equal(checks.length, 1, "the new copy keeps the access conditions at interruption");
       assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
       h.model.meta.write_level = "clinical_confirm";
@@ -385,7 +410,18 @@ async function copyWhileParked(changeAccess) {
       await settle();
     }
     assert.deepEqual(checks.map(({id, previous}) => [id, previous]), [[7, "1"], [7, "1"]]);
+    const latest = result === "same" ? record : {...record, version: 4};
+    verify({items: [latest], previous: [sourceOf(latest)]});
+    await settle();
+    assert.ok(document.activeElement === elsewhere, last);
+    if (result === "same") {
+      assert.ok(form.entryResume.ready() && !suggestion.hidden && !suggestion.disabled);
+      suggestion.click();
+      assert.equal(form.querySelector('[name="start_all"]').value, "2026-12-18");
+      return;
+    }
     assert.ok(!form.querySelector(".rx-entry-return").hidden);
+    assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
     suggestion.click();
     assert.equal(form.querySelector('[name="start_all"]').value, "");
     assert.ok(form.grid.collect().lines.every(line => !line.started_on));
