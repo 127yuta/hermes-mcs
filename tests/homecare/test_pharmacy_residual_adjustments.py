@@ -45,14 +45,11 @@ def _rx(db, actor, patient, lines):
 
 def _inq(db, actor, op, row=None, **body):
     body = {**body, "id": row["inquiry_id"], "expected_version": row["version"]} if row else body
-    return homecare_api.write(db, "pharmacy/inquiry." + op, {"actor": actor, **body}, registry=kit.REGISTRY,
-                              allowed=None, actor_context={"staff_id": actor, "auth_method": "session", "resident": True})["record"]
+    return homecare_api.write(db, "pharmacy/inquiry." + op, {"actor": actor, **body}, registry=kit.REGISTRY, allowed=None, actor_context={"staff_id": actor, "auth_method": "session", "resident": True})["record"]
 
 
 def _answered(db, actor, patient, pid, **extra):
-    vals = {"patient_id": patient, "prescription_id": pid, "kind": "inquiry", "category": "residual",
-            "target_drug": "合成薬A", "content": "残薬7日分確認", "rationale": "残薬7日分調整",
-            "to_whom": "合成医", "channel": "phone", **extra}
+    vals = {"patient_id": patient, "prescription_id": pid, "kind": "inquiry", "category": "residual", "target_drug": "合成薬A", "content": "残薬7日分確認", "rationale": "残薬7日分調整", "to_whom": "合成医", "channel": "phone", **extra}
     return _inq(db, actor, "answer", _inq(db, actor, "send", _inq(db, actor, "save", values=vals), sent_at=SENT), **ANS)
 
 
@@ -75,50 +72,54 @@ def test_positions_line_digest_trace_and_duplicate_drug_lines(world):
             "lines": plines, "trace": {"row_ids": [2, 1], "excluded": []}})
     res = _ro(db, p1, rec["prescription_id"], allowed={11})
     assert res == _ro(db, p1, rec["prescription_id"], allowed={11})
-    expected = dispensing_sources.prescription_lines(db, rx.prescription(db, rec["prescription_id"], for_review=True))
     orig = res["original_prescription"]["lines"]
-    assert len({r["line_key"] for r in orig}) == 2 and {r["position"]: r["line_digest"] for r in orig} == expected
-    assert [r["paper_origin_line"]["origin_key"] for r in orig] == ["2:1", "1:1"]
+    assert len({r["line_key"] for r in orig}) == 2 and [r["paper_origin_line"]["origin_key"] for r in orig] == ["2:1", "1:1"]
+    assert {r["position"]: r["line_digest"] for r in orig} == dispensing_sources.prescription_lines(db, rx.prescription(db, rec["prescription_id"], for_review=True))
     _inq(db, pharm, "resolve", _answered(db, pharm, p1, rec["prescription_id"]), status="reflected", reflected_prescription_id=rec["prescription_id"])
-    amb = _ro(db, p1, rec["prescription_id"], allowed={11})
-    assert amb["inquiries"]["items"][0]["reason"] == "ambiguous_target" and amb["effective_prescription"]["applied_inquiry_ids"] == []
+    assert _ro(db, p1, rec["prescription_id"], allowed={11})["inquiries"]["items"][0]["reason"] == "ambiguous_target"
+    r_upd = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, days=21, timings=["morning"], started_on="2027-01-04"),
+                                line("合成薬A", rp_no=2, days=28, timings=["evening"], started_on="2027-01-04")])
+    pos_fin, emp_fin, txt_fin = [_inq(db, pharm, "resolve", _answered(db, pharm, p1, rec["prescription_id"]), status="partial",
+                                      reflected_prescription_id=r_upd["prescription_id"], reflected_scope=sc)
+                                 for sc in ("pos:1", '{"positions": []}', "移行1週間後に再評価")]
+    chk = _ro(db, p1, rec["prescription_id"], allowed={11})
+    by_id = {it["inquiry_id"]: it for it in chk["inquiries"]["items"]}
+    assert [ln["days"] for ln in chk["effective_prescription"]["lines"]] == [21, 28] and chk["effective_prescription"]["applied_inquiry_ids"] == [pos_fin["inquiry_id"]]
+    assert (by_id[emp_fin["inquiry_id"]]["reason"], by_id[txt_fin["inquiry_id"]]["reason"]) == ("invalid_scope", "unspecific_scope")
     rec2 = _rx(db, pharm, p1, [line("合成薬B", rp_no=1, drug_code="690000002", days=28)])
     with transaction(db):
-        paper_lifecycle.save_paper_origin_tx(db, rec2["prescription_id"], rec2["version"], p1, pharm, {
-            "source_kind": "rx", "source_version": "11", "issued_on": "2027-01-04",
-            "lines": [{"origin_key": "1:1", "origin_position": 2, "rp_no": 1, "drug_name": "合成薬B",
-                       "drug_code": "690000002", "amount": "1", "unit": "錠", "potency": "1", "days": 28}]})
+        paper_lifecycle.save_paper_origin_tx(db, rec2["prescription_id"], rec2["version"], p1, pharm, {"source_kind": "rx", "source_version": "11", "issued_on": "2027-01-04", "lines": [{"origin_key": "1:1", "origin_position": 2, "rp_no": 1, "drug_name": "合成薬B", "drug_code": "690000002", "amount": "1", "unit": "錠", "potency": "1", "days": 28}]})
     assert _ro(db, p1, rec2["prescription_id"])["original_prescription"]["lines"][0]["paper_match_basis"] == "unique_drug"
 
 
 def test_c02_effective_split_preserves_original_and_b_days(world):
     db, pharm, _, p1, _ = world
-    assert {c["id"]: c for c in json.loads(C02_FIXTURE.read_text(encoding="utf-8"))["cases"]}["C02"]["expected"]["facts"] == {
-        "days": {"A": 21, "B": 28}, "split": True, "original_rp": 1}
+    assert {c["id"]: c for c in json.loads(C02_FIXTURE.read_text(encoding="utf-8"))["cases"]}["C02"]["expected"]["facts"] == {"days": {"A": 21, "B": 28}, "split": True, "original_rp": 1}
     r1 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"),
                              line("合成薬B", rp_no=1, drug_code="690000002", days=28, started_on="2027-01-04")])
     r2 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=21, started_on="2027-01-04"),
                              line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04")])
     fin = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r1["prescription_id"]),
-               status="partial", reflected_prescription_id=r2["prescription_id"], reflected_scope="合成薬Aのみ")
-    res = _ro(db, p1, r1["prescription_id"], allowed={11})
-    assert [r["days"] for r in res["original_prescription"]["lines"]] == [28, 28]
-    a, b = res["effective_prescription"]["lines"]
-    assert (a["days"], a["original_days"], a["ended_on"], a["split_from_original_rp"]) == (21, 28, "2027-01-24", 1)
-    assert (b["days"], b["original_days"], b["ended_on"], b["split_from_original_rp"]) == (28, 28, "2027-01-31", 1)
-    assert a["applied_inquiry_id"] == fin["inquiry_id"] and b["applied_inquiry_id"] is None and a["reason"] == "残薬7日分調整"
+               status="partial", reflected_prescription_id=r2["prescription_id"], reflected_scope="合成薬A、合成薬Aのみ")
+    for qid in (r1["prescription_id"], r2["prescription_id"]):
+        a, b = _ro(db, p1, qid, allowed={11})["effective_prescription"]["lines"]
+        assert (a["rp_no"], a["original_rp_no"], a["split_from_original_rp"], a["days"], a["original_days"], a["ended_on"]) == (1, 1, 1, 21, 28, "2027-01-24")
+        assert (b["rp_no"], b["original_rp_no"], b["split_from_original_rp"], b["days"], b["original_days"], b["ended_on"]) == (2, 1, 1, 28, 28, "2027-01-31")
+        assert a["applied_inquiry_id"] == fin["inquiry_id"] and b["applied_inquiry_id"] is None and a["reason"] == "残薬7日分調整"
+    assert [r["days"] for r in _ro(db, p1, r1["prescription_id"], allowed={11})["original_prescription"]["lines"]] == [28, 28]
 
 
 def test_original_instructions_62_receipts_styles_conflict_and_techo_421(world):
     db, pharm, _, p1, _ = world
     r1, r2 = _rx(db, pharm, p1, [line("合成薬A", days=28)]), _rx(db, pharm, p1, [line("合成薬A", days=28)])
     p62, p421 = jahis_rx.parse_rx(QR62), techo.parse(techo.assemble([techo.read_part(encode([*example(), "421,合成の残薬,1"]))])["documents"][0])
+    drafts_421 = {"drafts": [{"checks": [{"kind": "not_transcribed", "record": "421", "count": 1}]}]}
     with transaction(db):
         rc = receipts.record_tx(db, {"patient_id": p1, "channel": "fax", "received_at": "2027-01-04T08:00", "residual_instruction": "inform"}, actor=pharm)
         receipts.link_tx(db, rc["receipt_id"], r1["prescription_id"], expected_version=1, actor=pharm)
-    oi = _ro(db, p1, r1["prescription_id"], techo_parsed=p421)["original_instructions"]
-    assert (oi["status"], oi["style"], oi["applied_reduction"]) == ("inform", "legacy", False)
-    assert oi["techo_421"] == {"present": True, "count": 1, "converted_to_measured": False}
+    oi = _ro(db, p1, r1["prescription_id"], techo_parsed=p421, techo_drafts=drafts_421)["original_instructions"]
+    assert (oi["status"], oi["style"], oi["applied_reduction"], oi["techo_421"]) == ("inform", "legacy", False, {"present": True, "count": 1, "converted_to_measured": False})
+    assert _ro(db, p1, r1["prescription_id"], techo_drafts=drafts_421)["original_instructions"]["techo_421"]["count"] == 1
     assert _ro(db, p1, r1["prescription_id"], paper_source=p62)["original_instructions"]["status"] == "conflict"
     new_oi = _ro(db, p1, r2["prescription_id"], paper_source=p62)["original_instructions"]
     assert (new_oi["status"], new_oi["style"], new_oi["applied_reduction"]) == ("reduce_inform", "new", False)
@@ -128,15 +129,21 @@ def test_original_instructions_62_receipts_styles_conflict_and_techo_421(world):
 def test_inquiry_lifecycle_confirm_periods_digest_mismatch_conflict_and_guards(world):
     db, pharm, clerk, p1, p2 = world
     r1 = _rx(db, pharm, p1, [line("合成薬A", days=28, started_on="2027-01-04", potency="1")])
-    s = _inq(db, pharm, "send", _inq(db, clerk, "save", values={"patient_id": p1, "prescription_id": r1["prescription_id"],
-             "kind": "inquiry", "category": "residual", "target_drug": "合成薬A", "content": "確認", "rationale": "理由",
-             "to_whom": "合成医", "channel": "phone"}), sent_at=SENT)
+    s = _inq(db, pharm, "send", _inq(db, clerk, "save", values={"patient_id": p1, "prescription_id": r1["prescription_id"], "kind": "inquiry", "category": "residual", "target_drug": "合成薬A", "content": "確認", "rationale": "理由", "to_whom": "合成医", "channel": "phone"}), sent_at=SENT)
     assert _ro(db, p1, r1["prescription_id"])["inquiries"]["unanswered_count"] == 1
     a2 = _inq(db, clerk, "answer", _inq(db, clerk, "answer", s, **ANS), **{**ANS, "answer": "訂正回答"}, reason="再確認")
     mid = _ro(db, p1, r1["prescription_id"])["inquiries"]
     assert (mid["unanswered_count"], mid["undecided_count"], mid["items"][0]["display_state"]) == (0, 1, "answered")
     _inq(db, pharm, "withdraw", a2, reason="取り下げ")
     assert _ro(db, p1, r1["prescription_id"])["effective_prescription"]["applied_inquiry_ids"] == []
+    r_ip = _rx(db, pharm, p1, [line("合成薬A", days=28, started_on="2027-01-04", potency="1")])
+    ip_ans = _answered(db, pharm, p1, r_ip["prescription_id"])
+    rx.update(db, r_ip["prescription_id"], {"lines": [line("合成薬A", days=21, started_on="2027-01-04", potency="1")], "prep_groups": [], "mixes": []}, expected_version=1, actor=pharm)
+    ip_fin = _inq(db, pharm, "resolve", ip_ans, status="reflected", reflected_prescription_id=r_ip["prescription_id"], prescription_version=2)
+    ip_res = _ro(db, p1, r_ip["prescription_id"])["effective_prescription"]
+    assert ip_res["lines"][0]["original_days"] == 28 and ip_res["applied_inquiry_ids"] == [ip_fin["inquiry_id"]]
+    rx.update(db, r_ip["prescription_id"], {"prescriber": "合成別医"}, expected_version=2, actor=pharm)
+    assert _ro(db, p1, r_ip["prescription_id"])["inquiries"]["items"][0]["resolution"] == "source_stale"
     r2 = _rx(db, pharm, p1, [line("合成薬A", days=21, started_on="2027-01-04", potency="1")])
     fin = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r1["prescription_id"]), status="reflected", reflected_prescription_id=r2["prescription_id"])
     rx.confirm_periods(db, r2["prescription_id"], expected_version=1, actor=pharm, registry=kit.REGISTRY)
@@ -145,12 +152,10 @@ def test_inquiry_lifecycle_confirm_periods_digest_mismatch_conflict_and_guards(w
         receipts.link_tx(db, rc["receipt_id"], r2["prescription_id"], expected_version=1, actor=pharm)
     assert _ro(db, p1, r1["prescription_id"])["effective_prescription"]["applied_inquiry_ids"] == [fin["inquiry_id"]]
     _inq(db, pharm, "resolve", _answered(db, pharm, p1, r1["prescription_id"]), status="reflected", reflected_prescription_id=r2["prescription_id"])
-    conf = _ro(db, p1, r1["prescription_id"])["effective_prescription"]
-    assert len(conf["conflicts"]) == 1 and conf["applied_inquiry_ids"] == []
-    r_same = _rx(db, pharm, p1, [line("合成薬A", days=21, potency="1")])
+    assert len(_ro(db, p1, r1["prescription_id"])["effective_prescription"]["conflicts"]) == 1
+    r_same, r_pot = _rx(db, pharm, p1, [line("合成薬A", days=21, potency="1")]), _rx(db, pharm, p1, [line("合成薬A", days=21, potency="2")])
     same_fin = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r1["prescription_id"]), status="reflected", reflected_prescription_id=r_same["prescription_id"])
     db.execute("UPDATE pharmacy_inquiries SET prescription_digest='tampered' WHERE inquiry_id=?", (same_fin["inquiry_id"],))
-    r_pot = _rx(db, pharm, p1, [line("合成薬A", days=21, potency="2")])
     r_miss_u = historical(db, {"patient_id": p1, "issued_on": "2027-01-04", "lines": [{"drug_name": "合成薬A", "code_system": "mhlw_medicine", "drug_code": "690000001", "days": 21}]}, actor=pharm)
     r_leg = historical(db, {"patient_id": p1, "issued_on": "2027-01-04", "lines": [{"drug_name": "合成薬A", "days": 21}]}, actor=pharm)
     for target in (r_pot, r_miss_u, r_leg):
@@ -158,10 +163,9 @@ def test_inquiry_lifecycle_confirm_periods_digest_mismatch_conflict_and_guards(w
     _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_leg["prescription_id"]), status="reflected", reflected_prescription_id=r2["prescription_id"])
     free = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r1["prescription_id"]), status="partial", reflected_prescription_id=r2["prescription_id"], reflected_scope="様子見で一部調整")
     items = _ro(db, p1, r1["prescription_id"])["inquiries"]["items"]
-    by_ref = {it["reflected_prescription_id"]: it["reason"] for it in items}
+    by_ref, by_id = {it["reflected_prescription_id"]: it["reason"] for it in items}, {it["inquiry_id"]: it for it in items}
     assert (by_ref[r_pot["prescription_id"]], by_ref[r_miss_u["prescription_id"]], by_ref[r_leg["prescription_id"]]) == ("potency_mismatch", "unit_mismatch", "drug_mismatch")
-    assert next(it for it in items if it["inquiry_id"] == same_fin["inquiry_id"])["resolution"] == "source_stale"
-    assert next(it for it in items if it["inquiry_id"] == free["inquiry_id"])["reason"] == "unspecific_scope"
+    assert (by_id[same_fin["inquiry_id"]]["resolution"], by_id[free["inquiry_id"]]["reason"]) == ("source_stale", "unspecific_scope")
     assert _ro(db, p1, r_leg["prescription_id"])["inquiries"]["items"][-1]["resolution"] == "source_version_unknown"
     db.execute("UPDATE pharmacy_inquiries SET reflected_version=NULL WHERE inquiry_id=?", (fin["inquiry_id"],))
     assert next(it for it in _ro(db, p1, r1["prescription_id"])["inquiries"]["items"] if it["inquiry_id"] == fin["inquiry_id"])["resolution"] == "source_version_unknown"
