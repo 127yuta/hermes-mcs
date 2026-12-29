@@ -12,6 +12,8 @@
   "refs": [
     "#1719",
     "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
     "mcs/views/local_chat/pharmacy_rp_table.js",
     "mcs/views/local_chat/pharmacy_prep.js",
     "mcs/views/local_chat/pharmacy_dose_view.js",

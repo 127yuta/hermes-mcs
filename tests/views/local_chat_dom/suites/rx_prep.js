@@ -1260,7 +1260,8 @@ async function checkRpHeadAndComparison1719() {
     assert.equal(row5.methodComparison, "uncomparable");
     const cmpHead = content(rp.head);
     assert.equal(cmpHead.match(/要入力(\d+)件/)[1], beforeMissing);
-    assert.match(cmpHead, /要入力1件.*前回比較不能2薬.*前回差1薬.*指示差1件.*剤補足:一包化/s);
+    // Row 1 has both a different instruction and an uncomparable axis, so both counts appear without hiding each other.
+    assert.match(cmpHead, /要入力1件.*前回比較不能2薬.*前回差2薬.*指示差1件.*剤補足:一包化/s);
     // Removed group with empty positions or omitted marks never falls back to "same" / daysOnlyDiff.
     h.run("rxDrawMarks")(grid, {
       previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
@@ -1288,19 +1289,75 @@ async function checkRpHeadAndComparison1719() {
     rp.inputs.usage.value = "朝夕食後";
     rp.refreshHead();
 
-    // 4. Mixed prescription notes (A残薬調整・B用量変更・C臨時・D定期警告なし), pending_read, #1766 omitted exclusion.
+    // 4. Production-shaped mixed prescription notes, line_pairs isolation, coexistence, unreadable/legacy precedence.
     const mixLines = [
-      rxElectronicLine("合成A", {rp_no: 1, days: 28, dispensed_days: 21, usage: "朝食後", timings: ["morning"]}),
-      rxElectronicLine("合成B", {rp_no: 2, days: 28, change_from_timing: "evening", usage: "朝夕食後", timings: ["morning", "evening"]}),
-      rxElectronicLine("合成C", {rp_no: 3, days: 5, temporary_only: true, usage: "朝食後", timings: ["morning"]}),
+      rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]}),
+      rxElectronicLine("合成B", {rp_no: 2, days: 28, usage: "朝夕食後", timings: ["morning", "evening"]}),
+      rxElectronicLine("合成C", {rp_no: 3, days: 5, usage: "朝食後", timings: ["morning"]}),
       rxElectronicLine("合成D", {rp_no: 4, days: 28, usage: "朝食後", timings: ["morning"]}),
     ];
     grid.load(mixLines, [], [], [1, 2, 3, 4]);
+    grid.loadInstructions([
+      {kind: "schedule", status: "confirmed", timings: ["evening"], origin: {kind: "manual"},
+        targets: [{scope: "line", number: 2}], value: {pattern: "daily", start_basis: "first_dose"}},
+    ]);
+    grid.refreshHeads(h.run("rxProblems")(form));
     assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "none");
+    assert.equal(grid.rps()[3].head.querySelector(".chip-warn")?.textContent ?? null, null);
+    // Paper origin 28 days vs entered 21 days on Rp 1, schedule first_dose evening on Rp 2, unchanged Rp 1 one-pack removal via line_pairs,
+    // and Rp 2 dose change + dispensed_only instruction coexistence without tainting Rp 3/4.
+    h.run("rxDrawMarks")(grid, {
+      previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
+      previous_period_confirmed: true, comparison_state: "ok",
+      line_pairs: [[1, 1], [2, 2], [3, 3], [4, 4]],
+      three_layer: {layers: {
+        paper_origin: {present: true, lines: [
+          {drug_name: "合成A", days: 28}, {drug_name: "合成B", days: 28}, {drug_name: "合成C", days: 5}, {drug_name: "合成D", days: 28},
+        ]},
+        dispensed: {present: false, lines: []},
+      }},
+      marks: {
+        lines: [{position: 2, previous_position: 2, state: "changed", fields: [{key: "dose", label: "1回量", before: "1錠", after: "2錠"}]}],
+        groups: [{state: "missing", previous_number: 1, positions: [], previous_positions: [1], fields: []}],
+        mixes: [], missing: [],
+      },
+      instruction_comparison: {
+        items: [{kind: "packing", status: "uncomparable", reason: "dispensed_only", current_positions: [2], uncomparable_axes: ["presence"]}],
+      },
+    });
     assert.match(content(grid.rps()[0].head), /処方28日分／今回交付21日分/);
+    assert.match(content(grid.rps()[0].head), /前回差1薬/);
+    assert.doesNotMatch(content(grid.rps()[0].head), /前回比較不能/);
     assert.match(content(grid.rps()[1].head), /夕から変更/);
+    assert.match(content(grid.rps()[1].head), /前回比較不能1薬.*前回差1薬.*指示差1件/s);
+    assert.doesNotMatch(content(grid.rps()[3].head), /前回比較不能|前回差/);
+    assert.equal(grid.rps()[3].head.querySelector(".chip-warn")?.textContent ?? null, null);
+    assert.equal(grid.dispensingSummary().drugs[3].methodComparison, "same");
+    // Removed drug in marks.missing or ambiguous prior group does not taint unambiguously paired Rp 4.
+    h.run("rxDrawMarks")(grid, {
+      previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
+      previous_period_confirmed: true, comparison_state: "ok",
+      line_pairs: [[3, 3], [4, 4]],
+      marks: {
+        lines: [{position: 1, state: "uncertain", fields: []}],
+        groups: [
+          {state: "missing", previous_number: 1, positions: [], previous_positions: [9], fields: []},
+          {state: "missing", previous_number: 2, positions: [], previous_positions: [1], fields: []},
+        ],
+        mixes: [], missing: [{position: 9, state: "missing", text: "前回欠落薬"}],
+      },
+    });
+    assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "uncomparable");
+    assert.equal(grid.dispensingSummary().drugs[3].methodComparison, "same");
+    assert.doesNotMatch(content(grid.rps()[3].head), /前回比較不能/);
+    // Temporary prescription_kind connects to header select and record.
+    const kindSelect = form.querySelector('[name="prescription_kind"]');
+    kindSelect.value = "temporary";
+    kindSelect.dispatchEvent(new StubEvent("change", {bubbles: true}));
     assert.match(content(grid.rps()[2].head), /今回のみの臨時/);
-    assert.equal(grid.rps()[3].head.querySelector(".chip-warn"), null);
+    kindSelect.value = "regular";
+    kindSelect.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.doesNotMatch(content(grid.rps()[2].head), /今回のみの臨時/);
     h.run("rxDrawMarks")(grid, {previous: {prescription_id: 300, version: 1}, comparison_state: "pending_read",
       marks: {lines: [], groups: [], mixes: [], missing: [{position: 9, state: "missing", text: "前回欠落薬"}]},
       omitted_candidates: [{prescription_id: 299, position: 1}]});
@@ -1309,8 +1366,35 @@ async function checkRpHeadAndComparison1719() {
     assert.equal(pend.rps.reduce((s, r) => s + r.drugCount, 0), 4);
     assert.equal(pend.omittedCandidateCount, 2);
     assert.ok(pend.drugs.every(d => d.methodComparison === "uncomparable"));
-    // Reload back to singleLine and check 59->60->61 limit and period/error updates without recreating inputs.
+    // Unreadable direction takes precedence over a sibling's legacy usage, and clearing live usage never restores legacy text.
+    const wUnreadable = workspace(h, rxPreviousRecord({
+      prescription_kind: "temporary",
+      lines: [
+        {drug_name: "合成U1", amount: "1", unit: "錠", direction: null, unreadable_direction: true, days: 7},
+        {drug_name: "合成U2", amount: "1", unit: "錠", direction: null, usage: "朝食後", days: 7},
+      ],
+      rp_numbers: [1, 1], prep_groups: [], mixes: [], instructions: [],
+    }));
+    await settle();
+    assert.match(content(wUnreadable.grid.rps()[0].head), /用法読取不能/);
+    assert.doesNotMatch(content(wUnreadable.grid.rps()[0].head), /朝食後/);
+    assert.match(content(wUnreadable.grid.rps()[0].head), /今回のみの臨時/);
+    wUnreadable.form.remove();
+    const wLegacy = workspace(h, rxPreviousRecord({
+      lines: [{drug_name: "合成L1", amount: "1", unit: "錠", direction: null, usage: "朝食後", days: 7}],
+      rp_numbers: [1], prep_groups: [], mixes: [], instructions: [],
+    }));
+    await settle();
+    const legacyRp = wLegacy.grid.rps()[0];
+    assert.match(content(legacyRp.head), /朝食後/);
+    h.type(wLegacy.form, "夕食後", legacyRp.inputs.usage);
+    h.type(wLegacy.form, "", legacyRp.inputs.usage);
+    assert.doesNotMatch(content(legacyRp.head), /朝食後|夕食後/);
+    wLegacy.form.remove();
+    // Reload back to lines with clean instructions and check 59->60->61 limit and period/error updates without recreating inputs.
     grid.load(lines, [], [], lines.map(() => 1));
+    grid.loadInstructions([]);
+    grid.refreshHeads(h.run("rxProblems")(form));
     const rpNow = grid.rps()[0], firstInput = grid.rows()[0].inputs.drug_name;
     rpNow.inputs.started_on.value = "2027-02-01"; rpNow.inputs.ended_on.value = "2027-02-14";
     rpNow.inputs.ended_on.dispatchEvent(new StubEvent("input", {bubbles: true}));
