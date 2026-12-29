@@ -1006,7 +1006,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if job_skip is None and not local_judge(scfg) and cloud_policy.stopped(ledger):
                 # A standing stop is a hold, never a quality result or a failed attempt.
                 runtime.transition(ledger, token, "defer", retry_in=300)
-                _defer_note(out, "cloud_stopped")
+                _defer_note(out, "paused")
                 continue
             if job_skip in JEV_WAIT_SKIPS and waits_for_jev_quota(scfg, lane, job["kind"]):
                 # This job would complete with nothing but a skipped

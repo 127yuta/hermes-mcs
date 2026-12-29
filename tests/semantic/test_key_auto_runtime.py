@@ -65,7 +65,8 @@ def test_standing_stop_after_a_scheduled_reservation_defers_without_post(tmp_pat
         out = semantic_drain.run_due(db, {}, {"errors": []}, time.monotonic() + 300,
                                      jev_client=client, llm_fn=_llm)
         assert client.requests_made == 0 and len(db.artifacts("semantic_usage")) == 1
-        assert out["defer_reasons"].get("cloud_stopped") == 1
+        assert out["defer_reasons"] == {"paused": 1}
+        assert client.last_error.detail == "cloud_stopped"
         job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
         assert tuple(job) == ("pending", 0)
     finally:
@@ -82,7 +83,7 @@ def test_standing_stop_defers_a_jev_job_without_spending_an_attempt(tmp_path, mo
         out = semantic_drain.run_due(db, {}, {"errors": []}, time.monotonic() + 300,
                                      jev_client=client, llm_fn=_llm)
         assert client.requests_made == 0 and not db.artifacts("semantic_usage")
-        assert out["defer_reasons"].get("cloud_stopped") == 1
+        assert out["defer_reasons"] == {"paused": 1}
         job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
         assert tuple(job) == ("pending", 0)
     finally:

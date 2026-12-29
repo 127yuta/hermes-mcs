@@ -183,7 +183,7 @@ def _record_job_defer(out, status, diagnostics, *, jev_error=None):
         if reason not in cloud_backlog_codes._DEFER_REASONS:
             # A stop committed while reserving is the same hold as a stop seen in prepare.
             stopped = isinstance(jev_error, jev.JevError) and jev_error.detail == "cloud_stopped"
-            reason = "cloud_stopped" if stopped else "unclassified"
+            reason = "paused" if stopped else "unclassified"
         _defer_reason(out, reason)
         stop = diagnostics.get("send_stop")
         if stop is not None:
