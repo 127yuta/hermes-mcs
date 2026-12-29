@@ -142,7 +142,7 @@
 {"mode":"100644","path":"adapters/slack/actions.py","sha256":"e0a6b18dd820162cf2915e58cb94ff640f88e4b508da9aa4209b36b43ab99a8c"},
 {"mode":"100644","path":"adapters/slack/cards.py","sha256":"d44e192c1fc27b5ea49ba1874b0acf4697ffd5349b5055d55f6baf6d63470401"},
 {"mode":"100644","path":"adapters/slack/channel_kind.py","sha256":"94dc7f30446f3f6b0c466c772e3f3539487a507a58a5e4de589bc0b4ef246d6a"},
-{"mode":"100644","path":"adapters/slack/channel_kind_store.py","sha256":"ca5050ca897cc6bbabfe34e42bdd8b7e6b666d7bcb3397b826f7c4dbd94271af"},
+{"mode":"100644","path":"adapters/slack/channel_kind_store.py","sha256":"c3e04d0ded7076b6d09b025b39e8cf2da1f9f0565ad12490785ba9ba43422a6e"},
 {"mode":"100644","path":"adapters/slack/delivery.py","sha256":"df68357a8ce488a2b53ca40a165284f5f7bc03bcd09a75e914308107195b9bba"},
 {"mode":"100644","path":"adapters/slack/delivery_files.py","sha256":"d9caff0cd32c3596a7c31aa852716711e341b088c9a94e6617566707955e21f7"},
 {"mode":"100644","path":"adapters/slack/emoji-data-LICENSE.txt","sha256":"ee9953a79bf2132b59b1342b217f1c377b3d03d9e7713006f6c3b89eb159f1db"},
