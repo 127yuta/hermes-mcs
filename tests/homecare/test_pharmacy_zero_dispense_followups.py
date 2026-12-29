@@ -34,6 +34,8 @@ class ZeroDispenseTest(TestCase):
                                version=2, category="residual", outcome="not_dispensed", role="continue",
                                scope="linked", cancelled_at=None)
         self.missing_position = dict(self.adjustment, adjustment_id=5, source_position=None)
+        self.answer = dict(ACCESS, inquiry_id=6, version=4, category="residual", status="reflected",
+                           reflected_prescription_id=32, reflected_version=1)
         self.history = [self.current, self.source, self.previous]
         self.data = dict(prescriptions=self.history, adjustments=[self.adjustment], decisions=[], confirmations=[])
 
@@ -51,11 +53,10 @@ class ZeroDispenseTest(TestCase):
 
     def test_older_source_once_across_routes_with_and_without_temporary_papers(self):
         expected = self.read()
-        candidate, = expected["candidates"]
         evidence = dict(adjustment_id=4, version=2, prescription_id=32, prescription_version=1, outcome="not_dispensed")
-        assert expected == dict(status="ok", current_id=35, issue_versions=[[35, 1]], references=[],
-                                excluded=[], unresolved=[], candidates=[dict(REF, revision=candidate["revision"],
-                                                                            evidence=[evidence])])
+        candidate = dict(REF, revision=expected["candidates"][0]["revision"], evidence=[evidence])
+        assert expected == dict(status="ok", current_id=35, issue_versions=[[35, 1]],
+                                references=[], excluded=[], unresolved=[], candidates=[candidate])
         self.history.extend(paper(n, n - 15, C, prescription_kind="temporary") for n in (33, 34))
         routes = [dict(self.adjustment, via=path) for path in ("previous", "paper", "forecast")]
         assert self.read(adjustments=routes) == self.read() == expected
@@ -141,23 +142,21 @@ class ZeroDispenseTest(TestCase):
 
     def test_confirmations_follow_evidence_and_each_edition(self):
         self.adjustment.update(inquiry_id=6, inquiry_version=4)
-        answer = dict(ACCESS, inquiry_id=6, version=4, category="residual", status="reflected",
-                      reflected_prescription_id=32, reflected_version=1)
-        self.data["inquiries"] = [answer]
+        self.data["inquiries"] = [self.answer]
         candidate, = self.read()["candidates"]
         self.data["confirmations"] = [dict(ACCESS, **REF, revision=candidate["revision"])]
         assert self.read()["excluded"] == [dict(REF, reason="confirmed")]
         assert self.read(prescriptions=self.history + [paper(36, 25, C)])["candidates"]
         assert self.read(prescriptions=self.history + [dict(self.current, version=2)])["candidates"]
-        assert self.read(inquiries=[dict(answer, status="sent")])["unresolved"]
-        assert self.read(inquiries=[dict(answer, content_changed=True)])["unresolved"]
+        for fields in (dict(status="sent"), dict(content_changed=True)):
+            assert self.pending_only(inquiries=[dict(self.answer, **fields)]) == [dict(REF, reason="answer_changed")]
         for fields in (dict(authorized=False), dict(target_wrong_patient=True), dict(patient_id=8)):
-            assert self.read(inquiries=[dict(answer, **fields)]) == self.read(adjustments=[])
-        answer["version"] += 1
+            assert self.read(inquiries=[dict(self.answer, **fields)]) == self.read(adjustments=[])
+        self.answer["version"] += 1
         assert self.read()["unresolved"] == [dict(REF, reason="answer_changed")]
         self.adjustment["inquiry_version"] = 5
         assert self.read()["candidates"]
-        assert self.read(inquiries=[dict(answer, status="withdrawn")])["excluded"] == [dict(REF, reason="withdrawn")]
+        assert self.read(inquiries=[dict(self.answer, status="withdrawn")])["excluded"] == [dict(REF, reason="withdrawn")]
         self.current["version"] += 1
         assert self.read()["candidates"][0]["revision"] != candidate["revision"]
         cancelled = dict(self.adjustment, version=3, cancelled_at=12)
@@ -174,12 +173,16 @@ class ZeroDispenseTest(TestCase):
     def test_newer_adjustment_does_not_inherit_an_earlier_confirmation(self):
         first, = self.read()["candidates"]
         self.data["confirmations"] = [dict(ACCESS, **first)]
-        self.history.append(paper(34, 21, B))
-        later = dict(self.adjustment, adjustment_id=5, prescription_id=34)
-        self.data["adjustments"] = [later, self.adjustment]
+        recent = paper(34, 21, B)
+        later = dict(self.adjustment, adjustment_id=5, prescription_id=34, inquiry_id=6, inquiry_version=4)
+        answer = dict(self.answer, reflected_prescription_id=34)
+        self.data.update(prescriptions=self.history + [recent], adjustments=[later, self.adjustment], inquiries=[answer])
         candidate, = self.read()["candidates"]
         assert [r["prescription_id"] for r in candidate["evidence"]] == [32, 34]
         assert self.read(adjustments=[self.adjustment, later])["candidates"] == [candidate]
+        assert self.pending_only(inquiries=[dict(answer, version=5)]) == [dict(REF, reason="answer_changed")]
+        for fields, reason in ((dict(version=2), "previous_changed"), (dict(original_read=False), "unreadable")):
+            assert self.pending_only(prescriptions=self.history + [dict(recent, **fields)]) == [dict(REF, reason=reason)]
         later.update(cancelled_at=23, version=3)
         assert self.read()["excluded"] == [dict(REF, reason="confirmed")]
 

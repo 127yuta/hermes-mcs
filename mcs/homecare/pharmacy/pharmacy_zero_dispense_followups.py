@@ -183,7 +183,7 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
     by_line, origins = _decisions(_visible(decisions, patient_id), courses)
     checked = {(_key(row), row["revision"]) for row in _visible(confirmations, patient_id)
                if row.get("revision") and row.get("cancelled_at") is None}
-    evidence = defaultdict(list)
+    evidence = defaultdict(lambda: ([], set()))
     for record in records.values():
         source_id = record.get("source_prescription_id")
         previous = courses.get(record.get("prescription_id"))
@@ -192,26 +192,23 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
                 or (record.get("inquiry_id") is not None and not inquiry)
                 or inquiry and (inquiry.get("target_wrong_patient") or inquiry.get("reflected_wrong_patient"))):
             continue
-        if key := _key(record):
-            evidence[key].append((record, previous, inquiry))
-        else:
+        if not (key := _key(record)):
             result["unresolved"].append({"reason": "origin_unknown"})
+            continue
+        active, reasons = evidence[key]
+        if reason := _basis(record, courses[source_id], previous, current, inquiry):
+            reasons.add(reason)
+        else:
+            active.append({k: record[k] for k in _EVIDENCE if k in record})
 
-    for key, entries in sorted(evidence.items()):
-        source = courses[key[0]]
+    for key, (active, reasons) in sorted(evidence.items()):
         ref = dict(zip(_SOURCE, key))
-        active, reasons = [], set()
-        for record, previous, inquiry in entries:
-            if reason := _basis(record, source, previous, current, inquiry):
-                reasons.add(reason)
-            else:
-                active.append({k: record[k] for k in _EVIDENCE if k in record})
-        if not active:
-            pending = reasons - {"cancelled", "withdrawn", "ended"}
+        pending = reasons - {"cancelled", "withdrawn", "ended"}
+        if pending or not active:
             result["unresolved" if pending else "excluded"].append(dict(ref, reason=min(pending or reasons)))
             continue
         try:
-            bucket, detail = _compare(source, key[2], papers, by_line[key], courses, origins)
+            bucket, detail = _compare(courses[key[0]], key[2], papers, by_line[key], courses, origins)
         except ValueError:  # 製品の除外一覧を読めない場合も途中の結果を返さない。
             return failed
         if bucket == "candidates":
