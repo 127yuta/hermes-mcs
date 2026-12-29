@@ -1,0 +1,278 @@
+{
+  "synthetic": true, "version": 1,
+  "as_of": "2027-01-04T18:00",
+  "sites": {"clinic": {"institution": "合成診療所", "department": "合成内科"}, "other": {"institution": "合成診療所", "department": "合成外科"}, "hospital": {"institution": "合成病院", "department": "合成病棟"}},
+  "previous": {"patient": "p1", "site": "clinic", "kind": "prescription", "version": 1, "issued_on": "2026-12-07", "started_on": "2026-12-07", "ended_on": "2027-01-03", "confirmed": true},
+  "current": {"patient": "p1", "site": "clinic", "kind": "prescription", "version": 1, "issued_on": "2027-01-04", "source_text": "present"},
+  "lines": {
+    "A": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 1, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": {"group_ref": "one_pack"}, "group": "gA"},
+    "B": {"name": "合成薬B", "product": "test-B-1", "strength": "S1", "rp": 2, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gB"},
+    "C": {"name": "合成薬C", "product": "test-C-1", "strength": "S1", "rp": 3, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gC"},
+    "D": {"name": "合成薬D", "product": "test-D-1", "strength": "S1", "rp": 4, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gD"},
+    "E": {"name": "合成薬E", "product": "test-E-1", "strength": "S1", "rp": 5, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gE"},
+    "F": {"name": "合成薬F", "product": "test-F-1", "strength": "S1", "rp": 6, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gF"},
+    "G": {"name": "合成薬G", "product": "test-G-1", "strength": "S1", "rp": 7, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gG"},
+    "H": {"name": "合成薬H", "product": "test-H-1", "strength": "S1", "rp": 8, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gH"},
+    "I": {"name": "合成薬I", "product": "test-I-1", "strength": "S1", "rp": 9, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gI"},
+    "J": {"name": "合成薬J", "product": "test-J-1", "strength": "S1", "rp": 10, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gJ"},
+    "K": {"name": "合成薬K", "product": "test-K-1", "strength": "S1", "rp": 11, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gK"},
+    "Z": {"name": "合成薬Z", "product": "test-Z-1", "strength": "S1", "rp": 12, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "separate", "group": "gZ"},
+    "A2": {"name": "合成薬A", "product": "test-A-2", "strength": "S2", "rp": 1, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
+    "Ae": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 2, "timings": ["evening"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gE"},
+    "Ab": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 1, "timings": ["morning", "evening"], "daily": "2", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
+    "Am": {"name": "合成薬A", "product": "test-A-1", "strength": "S1", "rp": 1, "timings": ["morning"], "daily": "2", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
+    "Ag": {"name": "合成薬A", "product": "test-AG-1", "strength": "S1", "rp": 1, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gA"},
+    "B1": {"name": "合成薬B", "product": "test-B-1", "strength": "S1", "rp": 1, "timings": ["morning"], "daily": "1", "unit": "錠", "days": 28, "pack": "one_pack", "group": "gB"}
+  },
+  "gaps": {"A01": {"kind": "reported", "issue": 1747, "gap": "前回Doの後で届いた患者既定が調剤方法を置換しうる"}},
+  "cases": [
+    {
+      "id": "A01", "title": "同一12薬は包装再指定0", "issue": 1747, "evidence": "design", "routes": ["do", "manual"],
+      "lines": {"A": "A", "B": "B", "C": "C", "D": "D", "E": "E", "F": "F", "G": "G", "H": "H", "I": "I", "J": "J", "K": "K", "Z": "Z"}, "previous": {},
+      "events": [{"action": "load_default", "lines": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "Z"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"pack": "excluded", "arrival": "after_copy"}}],
+      "stock": [], "entry": {"kind": "prescription", "method": "do", "same": true},
+      "expected": {"targets": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"], "untouched": ["Z"], "facts": {"manual_pack_changes": 0, "products": 12},
+        "preparation": "前回の包と別包を12薬とも維持", "period": "1/4から28日",
+        "regimen": "全薬1錠を維持", "confirmation": "今回の期間は未確定",
+        "reason": "前回と薬・用法・日数が同一", "destination": "処方内容", "forbidden": "患者既定で上書きしない"}
+    },
+    {
+      "id": "A02", "title": "確定終了が12/31と1/7なら1/1と1/8", "issue": 1749, "evidence": "design", "routes": ["do", "manual"],
+      "lines": {"A": "A", "B": "B", "Z": "Z"}, "previous": {"ends": {"A": "2026-12-31", "B": "2027-01-07"}, "starts": {"A": "2026-12-04", "B": "2026-12-11"}},
+      "events": [{"action": "confirm_end", "lines": ["A"], "effective": "2026-12-31T20:00", "recorded": "2027-01-03T13:00", "detail": {"end": "2026-12-31"}}, {"action": "confirm_end", "lines": ["B"], "effective": "2027-01-07T20:00", "recorded": "2027-01-03T10:00", "detail": {"end": "2027-01-07"}}],
+      "stock": [], "entry": {"issued_on": "2027-01-04", "method": "do"},
+      "expected": {"targets": ["A", "B"], "untouched": ["Z"], "facts": {"starts": {"A": "2027-01-01", "B": "2027-01-08"}},
+        "preparation": "別々に維持", "period": "Aは1/1、Bは1/8開始案",
+        "regimen": "各28日", "confirmation": "薬ごとに確認待ち",
+        "reason": "確定終了日が異なる", "destination": "服用期間", "forbidden": "最長終了日にそろえない"}
+    },
+    {
+      "id": "A03", "title": "前倒し交付でも根拠のある翌日を維持", "issue": 1749, "evidence": "design", "routes": ["do", "paper", "manual"], "as_of": "2026-12-28T18:00",
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "early_delivery", "lines": ["A"], "effective": "2026-12-28T10:00", "recorded": "2026-12-28T11:00", "detail": {"delivered_on": "2026-12-28"}}],
+      "stock": [], "entry": {"kind": "paper", "issued_on": "2026-12-28"},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"starts": {"A": "2027-01-04"}},
+        "preparation": "維持", "period": "前回終了の翌日1/4",
+        "regimen": "28日", "confirmation": "未確定",
+        "reason": "前倒しは交付だけ", "destination": "服用期間", "forbidden": "交付日に開始しない"}
+    },
+    {
+      "id": "A04", "title": "遅い処方日は空白を表示", "issue": 1749, "evidence": "design", "routes": ["do", "paper", "manual"], "as_of": "2027-01-07T18:00",
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "late_issue", "lines": ["A"], "effective": "2027-01-07T08:00", "recorded": "2027-01-07T09:00", "detail": {"issued_on": "2027-01-07"}}],
+      "stock": [], "entry": {"issued_on": "2027-01-07"},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"gap_days": 3},
+        "preparation": "維持", "period": "1/4〜1/6の空白を表示",
+        "regimen": "28日", "confirmation": "開始根拠を確認",
+        "reason": "直前の確定終了と今回の処方日の間が空く", "destination": "服用期間", "forbidden": "空白を服用済みにしない"}
+    },
+    {
+      "id": "A05", "title": "当日夕からは朝へ拡張しない", "issue": 1751, "evidence": "design", "routes": ["manual", "paper", "correction"],
+      "lines": {"A": "Ab", "Z": "Z"}, "previous": {},
+      "events": [{"action": "first_dose", "lines": ["A"], "effective": "2027-01-04T17:00", "recorded": "2027-01-04T12:00", "detail": {"date": "2027-01-04", "timing": "evening"}}],
+      "stock": [], "entry": {"first_timing": "evening"},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "初日の朝を除外", "period": "1/4夕から",
+        "regimen": "翌日以降は朝夕", "confirmation": "初回の時点を確認",
+        "reason": "当日分に開始時点がある", "destination": "開始時点", "forbidden": "朝分を追加しない"}
+    },
+    {
+      "id": "A06", "title": "前回期間未確定は参考だけ", "issue": 1768, "evidence": "design", "routes": ["do", "manual", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {"confirmed": false},
+      "events": [{"action": "unconfirm", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"ended_on": "2027-01-03", "reason": "provisional"}}],
+      "stock": [], "entry": {"started_on": null, "source_text": "unspecified", "method": "do"},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"starts": {"A": null}},
+        "preparation": "維持", "period": "前回終了は参考、開始は空欄",
+        "regimen": "28日", "confirmation": "未確定",
+        "reason": "確定した終了日がない", "destination": "定期薬の開始日", "forbidden": "推定日を自動保存しない"}
+    },
+    {
+      "id": "B01", "title": "本人申告と実測の相違を併記", "issue": 1759, "evidence": "design", "routes": ["manual", "do", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "report", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"by": "patient", "quantity": 7, "unit": "錠"}}, {"action": "count", "lines": ["A"], "effective": "2027-01-04T10:00", "recorded": "2027-01-04T10:05", "detail": {"by": "staff", "quantity": 5, "unit": "錠"}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 5, "unit": "錠"}], "entry": {"used_quantity": null},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"reported": 7, "measured": 5, "used": null},
+        "preparation": "維持", "period": "期間不変",
+        "regimen": "申告7錠と実測5錠を併記", "confirmation": "使用未確認",
+        "reason": "申告と実測が異なる", "destination": "残薬の確認", "forbidden": "合算や自動控除をしない"}
+    },
+    {
+      "id": "B02", "title": "当日分を含む／含まないで予測だけ変化", "issue": 1759, "evidence": "design", "routes": ["manual", "do"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "observe", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"visit": "2027-01-04", "remaining_days": 7, "verified": true}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "日分"}], "entry": {"includes_visit_day": true, "covers": "previous", "new_delivery_days": 28},
+      "variants": [
+        {"id": "base", "entry": {"includes_visit_day": true}, "facts": {"forecast_end": "2027-01-10"}},
+        {"id": "other", "entry": {"includes_visit_day": false}, "facts": {"forecast_end": "2027-01-11"}}
+      ],
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "維持", "period": "当日を含めれば1/10まで、除けば1/11までの見込み",
+        "regimen": "記録した7日分を維持", "confirmation": "確認済みの観測だけを見込みに使う",
+        "reason": "当日の扱いだけが異なる", "destination": "残薬と見込み", "forbidden": "処方日数と服用期間は書き換えない"}
+    },
+    {
+      "id": "B03", "title": "前回分だけ／手元全部を区別", "issue": 1759, "evidence": "design", "routes": ["manual", "do"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "observe", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"visit": "2027-01-04", "remaining_days": 7, "verified": true}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "日分"}], "entry": {"includes_visit_day": true, "covers": "previous", "new_delivery_days": 28},
+      "variants": [
+        {"id": "base", "entry": {"covers": "previous"}, "facts": {"includes_delivery": false, "remaining_days": 7}},
+        {"id": "other", "entry": {"covers": "all"}, "facts": {"includes_delivery": true, "remaining_days": 7}}
+      ],
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "維持", "period": "前回分だけの見込みと手元全部の見込みを区別",
+        "regimen": "記録した7日分を維持", "confirmation": "確認済みの観測だけを見込みに使う",
+        "reason": "計数対象だけが異なる", "destination": "残薬と見込み", "forbidden": "処方日数と服用期間は書き換えない"}
+    },
+    {
+      "id": "B04", "title": "訪問後に再計数したら旧数を使わない", "issue": 1759, "evidence": "design", "routes": ["manual", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "count", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"id": "old", "quantity": 7, "visit": "2027-01-04"}}, {"action": "recount", "lines": ["A"], "effective": "2027-01-04T12:00", "recorded": "2027-01-04T12:10", "detail": {"id": "new", "quantity": 4, "after_visit": true}}],
+      "stock": [{"id": "new", "lines": ["A"], "state": "counted", "amount": 4, "unit": "錠"}], "entry": {"selected": "old", "used_quantity": 3},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "維持", "period": "再計算しない",
+        "regimen": "最新4錠を表示", "confirmation": "旧記録を拒否",
+        "reason": "後の再計数が有効", "destination": "最新の残薬", "forbidden": "旧7錠から差し引かない"}
+    },
+    {
+      "id": "B05", "title": "複数保管場所の同一現物を重複集計しない", "issue": 1759, "evidence": "design", "routes": ["manual", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "locate", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"location": "居室", "item": "lot1"}}, {"action": "move", "lines": ["A"], "effective": "2027-01-04T10:00", "recorded": "2027-01-04T10:15", "detail": {"location": "食堂", "item": "lot1"}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 1, "unit": "袋", "location": "食堂"}], "entry": {"checked_locations": ["居室", "食堂"]},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"packages": 1},
+        "preparation": "同じ袋を識別", "period": "変更なし",
+        "regimen": "現物は1袋だけ", "confirmation": "同一性確認",
+        "reason": "移動前後で現物のIDが同じ", "destination": "保管場所", "forbidden": "2袋と数えない"}
+    },
+    {
+      "id": "B06", "title": "持参薬の規格・単位不明は未対応", "issue": 1759, "evidence": "design", "routes": ["manual", "book"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "brought", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"name": "合成薬A", "strength": null, "unit": null}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "unidentified", "amount": 3, "unit": null, "strength": null}], "entry": {"match": null, "source_text": "missing"},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "対象未定", "period": "日数案なし",
+        "regimen": "数量のみ参考", "confirmation": "現物と規格を確認",
+        "reason": "持参薬に規格と単位の記載がない", "destination": "薬剤の照合", "forbidden": "名称だけで使用量を引かない"}
+    },
+    {
+      "id": "C01", "title": "未照会の調整希望で日数不変", "issue": 1762, "evidence": "design", "routes": ["manual", "do", "paper"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "request", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"reduce_days": 7, "answered": false}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "錠"}], "entry": {"days": 28, "dispensed": null, "source_text": "unspecified"},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "維持", "period": "28日",
+        "regimen": "28日分の処方を保持", "confirmation": "照会待ち",
+        "reason": "調整は希望だけ", "destination": "疑義照会", "forbidden": "減数を確定しない"}
+    },
+    {
+      "id": "C02", "title": "照会後Aだけ21日・B28日は原RPを記録して分離", "issue": 1765, "evidence": "design", "routes": ["manual", "paper", "correction"],
+      "lines": {"A": "A", "B": "B1", "Z": "Z"}, "previous": {},
+      "events": [{"action": "answer", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"days": 21, "original_rp": 1}}],
+      "stock": [], "entry": {"days": {"A": 21, "B": 28}, "source_rp": 1},
+      "expected": {"targets": ["A", "B"], "untouched": ["Z"], "facts": {"days": {"A": 21, "B": 28}, "split": true, "original_rp": 1},
+        "preparation": "変更した剤だけ見直す", "period": "Aは1/24まで、Bは1/31まで",
+        "regimen": "21日と28日に分離", "confirmation": "変更範囲を確認",
+        "reason": "照会で処方自体が変更された", "destination": "剤の分離", "forbidden": "Bを21日にしない"}
+    },
+    {
+      "id": "C03", "title": "処方28日・手元7日・今回交付21日を保持", "issue": 1762, "evidence": "design", "routes": ["manual", "paper", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "adjust_delivery", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"lot": "lot1", "prescribed": 28, "dispensed": 21, "course": 28}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 7, "unit": "日分"}], "entry": {"prescribed": 28, "delivered": 21, "course": 28, "lot": "lot1", "reuse": false},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"prescribed": 28, "delivered": 21, "course": 28, "additional_uses": 1},
+        "preparation": "安定した包装を維持", "period": "1/4〜1/31の28日間",
+        "regimen": "処方28日、手持ち7日、交付21日", "confirmation": "交付調整の根拠を保持",
+        "reason": "交付量だけを調整", "destination": "残薬の活用", "forbidden": "21日や35日に変えない"}
+    },
+    {
+      "id": "C04", "title": "同じ7日を再加算／再減算しない", "issue": 1762, "evidence": "design", "routes": ["manual", "paper", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "adjust_delivery", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"lot": "lot1", "prescribed": 28, "dispensed": 21, "course": 28}}, {"action": "already_used", "lines": ["A"], "effective": "2027-01-04T10:00", "recorded": "2027-01-04T10:03", "detail": {"lot": "lot1", "days": 7}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "used", "amount": 7, "unit": "日分"}], "entry": {"prescribed": 28, "delivered": 21, "course": 28, "lot": "lot1", "reuse": true},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"prescribed": 28, "delivered": 21, "course": 28, "additional_uses": 0},
+        "preparation": "安定した包装を維持", "period": "1/4〜1/31の28日間",
+        "regimen": "処方28日、手持ち7日、交付21日", "confirmation": "同じ使用を拒否",
+        "reason": "同じ残薬を使用済み", "destination": "残薬の活用", "forbidden": "同じ7日分を二度使わない"}
+    },
+    {
+      "id": "C05", "title": "全量手元で前回非交付なら今回欠落を確認", "issue": 1766, "evidence": "report", "routes": ["do", "paper", "book"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "previous_reduction", "lines": ["A"], "effective": "2026-12-07T09:00", "recorded": "2026-12-07T10:00", "detail": {"prescribed": 28, "delivered": 0, "reason": "sufficient_stock"}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "previous_count", "amount": 28, "unit": "日分"}], "entry": {"absent": ["A"], "reason": null, "source_text": "missing"},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "包装を足さない", "period": "新たな期間なし",
+        "regimen": "前回非交付を表示", "confirmation": "欠落確認",
+        "reason": "残薬で前回全量を減数", "destination": "前回の調整理由", "forbidden": "自動復活させない"}
+    },
+    {
+      "id": "C06", "title": "使用取消・回収で根拠を更新", "issue": 1759, "evidence": "design", "routes": ["manual", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {"used": {"lot": "lot1", "quantity": 7}},
+      "events": [{"action": "cancel_use", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"lot": "lot1", "quantity": 7}}, {"action": "collect", "lines": ["A"], "effective": "2027-01-04T11:00", "recorded": "2027-01-04T11:30", "detail": {"lot": "lot1", "quantity": 7}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "collected", "amount": 7, "unit": "錠"}], "entry": {"use_cancelled": true, "returned": true},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "回収済みを分離", "period": "使用に基づく案を外す",
+        "regimen": "再使用可能量は0", "confirmation": "回収記録を表示",
+        "reason": "取消後に現物を回収", "destination": "残薬の履歴", "forbidden": "回収分を復活しない"}
+    },
+    {
+      "id": "D01", "title": "朝のみ減量で夕の独立群を維持", "issue": 1764, "evidence": "design", "routes": ["do", "manual", "correction"],
+      "lines": {"A": "Am", "E": "Ae"}, "previous": {},
+      "events": [{"action": "reduce", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"timing": "morning", "from": 2, "to": 1}}],
+      "stock": [], "entry": {"daily": {"A": 1}},
+      "expected": {"targets": ["A"], "untouched": ["E"], "facts": {"dose": {"A": 1, "E": 1}},
+        "preparation": "朝だけ再確認、夕別包維持", "period": "朝の期間だけ見直す",
+        "regimen": "朝1錠、夕1錠", "confirmation": "夕の根拠は維持",
+        "reason": "夕は独立した群", "destination": "朝の薬品行", "forbidden": "夕の包まで解除しない"}
+    },
+    {
+      "id": "D02", "title": "同規格の増量は旧量を採用しない", "issue": 1764, "evidence": "design", "routes": ["do", "manual", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "increase", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"from": 1, "to": 2}}],
+      "stock": [], "entry": {"daily": {"A": 2}},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "変更包を確認", "period": "期間再確認",
+        "regimen": "2錠", "confirmation": "旧確認を外す",
+        "reason": "規格は同じで用量が変わった", "destination": "用量", "forbidden": "旧1錠を採用しない"}
+    },
+    {
+      "id": "D03", "title": "朝から夕へ変更なら旧時点に入れない", "issue": 1764, "evidence": "design", "routes": ["do", "paper", "correction"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "move_timing", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"from": "morning", "to": "evening"}}],
+      "stock": [], "entry": {"timing": "evening"},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "朝から除き夕の包を確認", "period": "変更時点を確認",
+        "regimen": "夕1錠", "confirmation": "旧確認を外す",
+        "reason": "服用時点が異なる", "destination": "夕の調剤方法", "forbidden": "朝に残さない"}
+    },
+    {
+      "id": "D04", "title": "規格変更後は残数を換算しない", "issue": 1764, "evidence": "design", "routes": ["do", "manual", "book"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "strength", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"from": "S1", "to": "S2"}}],
+      "stock": [{"id": "lot1", "lines": ["A"], "state": "counted", "amount": 6, "unit": "錠", "strength": "S1"}], "entry": {"replace": {"A": "A2"}},
+      "expected": {"targets": ["A"], "untouched": ["Z"], "facts": {"converted": null},
+        "preparation": "旧包の現物確認", "period": "起点再確認",
+        "regimen": "新規格の量を確認", "confirmation": "照合待ち",
+        "reason": "同名で規格が違う", "destination": "規格の照合", "forbidden": "旧錠数を換算しない"}
+    },
+    {
+      "id": "D05", "title": "後発品変更は薬品名だけで結ばない", "issue": 1764, "evidence": "design", "routes": ["do", "paper", "book"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "substitute", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"same_name": true, "identity": null}}],
+      "stock": [], "entry": {"replace": {"A": "Ag"}},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "包装を確認", "period": "引き継ぎ保留",
+        "regimen": "製品別に保持", "confirmation": "対応未確認",
+        "reason": "同名でも品目コードが異なる", "destination": "薬剤の照合", "forbidden": "名前だけで同一視しない"}
+    },
+    {
+      "id": "D06", "title": "中止後の同名再処方は開始根拠を確認", "issue": 1760, "evidence": "design", "routes": ["do", "manual"],
+      "lines": {"A": "A", "Z": "Z"}, "previous": {},
+      "events": [{"action": "stop", "lines": ["A"], "effective": "2026-12-25T08:00", "recorded": "2026-12-27T12:00", "detail": {"order": 1}}, {"action": "prescribe", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T09:00", "detail": {"order": 2, "restart_on": null}}],
+      "stock": [], "entry": {"name": "合成薬A", "restart_on": null, "source_text": "unspecified"},
+      "expected": {"targets": ["A"], "untouched": ["Z"],
+        "preparation": "旧包の扱い確認", "period": "開始日空欄",
+        "regimen": "新処方1錠", "confirmation": "再開根拠を確認",
+        "reason": "中止を挟む", "destination": "開始日の根拠", "forbidden": "中止前の期間を連結しない"}
+    }
+  ]
+}
