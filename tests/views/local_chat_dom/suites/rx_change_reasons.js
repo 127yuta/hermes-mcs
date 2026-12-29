@@ -533,9 +533,10 @@ async function medicationRetainedReason() {
   }
 }
 
+const startPlan = {position: 1, role: "new", relation: "none", timings: [], starts_on: medPlan.starts_on, confirmation: "confirmed"};
+
 async function medicationStartReason() {
-  const {med, form, field, item, done} = linkedMedicationCase({position: 1, role: "new", relation: "none",
-    timings: [], starts_on: medPlan.starts_on, confirmation: "confirmed"});
+  const {med, form, field, item, done} = linkedMedicationCase(startPlan);
   try {
     await settle();
     med.targets()[0].click();
@@ -546,6 +547,119 @@ async function medicationStartReason() {
     assert.ok(!med.editing);
     assert.deepEqual(JSON.parse(JSON.stringify(med.collect())), {medication_changes: [item]});
   } finally {done();}
+}
+
+async function medicationLateOriginal() {
+  for (const plan of [startPlan, medPlan]) {
+    const {h, med, form, field, set, item, current, history, prior, submit, done} = linkedMedicationCase(plan);
+    try {
+      history.items.push({...current, version: 2}, {...current, reason_id: 14});
+      await settle();
+      const read = h.answers[prescriptions];
+      for (const action of ["clear", "switch", "previous", "replace"]) {
+        // The comparison can supply the old row before the saved decision arrives.
+        await med.compare(prior, new Map([[prior.prescription_id, prior]]), () => true);
+        let finish;
+        h.answers[prescriptions] = p => p.part ? new Promise(resolve => {finish = () => resolve(read(p));}) : read(p);
+        med.targets()[0].click();
+        set({evidence: "prescription"});
+        assert.equal(field("evidence").parentNode.firstElementChild.textContent, "今回の処方");
+        set({evidence: "change_reason"});
+        await settle();
+        const evidence = field("evidence").parentNode.firstElementChild;
+        assert.equal(evidence.textContent, "登録済みの変更理由");
+        assert.equal(evidence.getAttribute("aria-hidden"), "true");
+        assert.deepEqual(field("reason").options.map(o => o.value), ["", "12", "14"], plan.relation + " " + action);
+        set({reason: "14"});
+        set({reason: "12"});
+        if (action === "clear") set({reason: ""});
+        if (action === "switch") set({evidence: "prescription"});
+        if (action === "previous") set({previous: plan.previous ? "" : JSON.stringify(medPlan.previous)});
+        finish();
+        await settle();
+        const selected = action === "replace" ? "12" : "";
+        assert.equal(field("reason").value, selected, plan.relation + " " + action);
+        assert.equal(field("evidence").value, action === "switch" ? "prescription" : "change_reason");
+        const text = med.panel.querySelector(".rx-med-reason-detail").textContent;
+        assert.equal(text, field("reason").options.find(o => o.value === selected).textContent);
+        if (action !== "replace") {
+          if (action === "clear") {
+            button(form, "訂正して反映").click();
+            assert.equal(document.activeElement, field("reason"));
+          }
+          button(form, "やめる").click();
+        }
+      }
+      h.answers[prescriptions] = read;
+      button(form, "訂正して反映").click();
+      assert.ok(!med.editing);
+      await submit();
+      const values = h.updated()[0][1].values;
+      assert.deepEqual(values.medication_changes, [{...item, reason_id: 12, reason_version: 2}]);
+      assert.deepEqual(values.medication_withdrawals, [{number: 1, reason: "correction"}]);
+    } finally {done();}
+  }
+}
+
+async function medicationWaitingForRow() {
+  const {h, med, field, set, history, current, done} = linkedMedicationCase();
+  try {
+    history.items.push(current);
+    await settle();
+    const read = h.answers[prescriptions];
+    let finish;
+    h.answers[prescriptions] = p => new Promise(resolve => {finish = () => resolve(read(p));});
+    med.targets()[0].click();
+    set({evidence: "prescription"});
+    set({evidence: "change_reason"});
+    assert.ok(!h.reads.some(([path]) => path === route), "do not match an unresolved prescription row");
+    finish();
+    await settle();
+    assert.deepEqual(field("reason").options.map(o => o.value), ["", "11", "12"]);
+    assert.equal(field("reason").value, "");
+    assert.equal(h.updated().length, 0);
+  } finally {done();}
+}
+
+async function medicationReasonLookupOrder() {
+  for (const plan of [startPlan, medPlan]) {
+    const {h, med, field, set, history, current, prior, done} = linkedMedicationCase(plan);
+    try {
+      history.items.push(current);
+      await settle();
+      await med.compare(prior, new Map([[prior.prescription_id, prior]]), () => true);
+      const read = h.answers[route];
+      let finish;
+      h.answers[route] = p => p.prescription === history.prescription_id ?
+        new Promise(resolve => {finish = () => resolve(read(p));}) : read(p);
+      med.targets()[0].click();
+      await settle();
+      const initial = finish;
+      set({evidence: "prescription"});
+      set({evidence: "change_reason"});
+      const reread = finish;
+      assert.notEqual(reread, initial);
+      reread();
+      await settle();
+      assert.equal(field("reason").value, "", "only the initial lookup may preselect the saved reason");
+      set({reason: "12"});
+      initial();
+      await settle();
+      assert.equal(field("reason").value, "12");
+      assert.match(med.panel.querySelector(".rx-med-reason-detail").textContent, /理由12・第1版/);
+      set({previous: plan.previous ? "" : JSON.stringify(medPlan.previous)});
+      const other = finish;
+      set({previous: plan.previous ? JSON.stringify(plan.previous) : ""});
+      finish();
+      await settle();
+      assert.equal(field("reason").value, "");
+      set({reason: "12"});
+      other();
+      await settle();
+      assert.equal(field("reason").value, "12");
+      assert.equal(h.updated().length, 0);
+    } finally {done();}
+  }
 }
 
 async function medicationReasonCorrection() {
@@ -1006,6 +1120,9 @@ async function medicationOverlap() {
 module.exports = [
   whenPharmacy(collected("1760 reopen a saved reason without withdrawing the unchanged judgment", medicationRetainedReason)),
   whenPharmacy(collected("1760 retain a start reason without a previous prescription", medicationStartReason)),
+  whenPharmacy(collected("1760 a late original cannot reset an edited, cleared or switched reason", medicationLateOriginal)),
+  whenPharmacy(collected("1760 resume a lookup that needed the old row without restoring a cleared selection", medicationWaitingForRow)),
+  whenPharmacy(collected("1760 only the initial lookup restores the saved reason and stale replies are ignored", medicationReasonLookupOrder)),
   whenPharmacy(collected("1760 only a current reason can support a revised or new judgment", medicationReasonCorrection)),
   whenPharmacy(collected("1760 never restore a withdrawn or unavailable reason", medicationInvalidReason)),
   whenPharmacy(collected("1760 preserve a registered total across dose spellings and reject changed or ambiguous amounts", medicationDoseBinding)),

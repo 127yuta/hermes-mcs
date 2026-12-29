@@ -668,14 +668,18 @@ function rxMedicationEditor(grid, patient, current) {
     const slots = RX_MED_SLOTS.map(value => el("input", null, "", {
       type: "checkbox", value, name: "med_timings", checked: !!item.timings?.includes(value)}));
     const reason = select("reason", {}), reasons = new Map();
-    const reasonText = el("span", null, "rx-med-reason-detail", {"aria-hidden": "true"});
-    const reasonField = rxLabeled("変更理由", el("span", null, "scope-choice", reasonText, icon("chevron"), reason));
-    const pendingField = rxLabeled("未確認の点", pending);
-    const showReason = () => {
-      reasonText.textContent = [...reason.options].find(option => option.value === reason.value)?.textContent || "";
+    const wrappingChoice = (label, input, cls) => {
+      const text = el("span", null, cls, {"aria-hidden": "true"});
+      const show = () => {
+        text.textContent = [...input.options].find(option => option.value === input.value)?.textContent || "";
+      };
+      show();
+      return {field: rxLabeled(label, el("span", null, "scope-choice", text, icon("chevron"), input)), show};
     };
+    const {field: evidenceField, show: showEvidence} = wrappingChoice("根拠", evidence);
+    const {field: reasonField, show: showReason} = wrappingChoice("変更理由", reason, "rx-med-reason-detail");
+    const pendingField = rxLabeled("未確認の点", pending);
     reason.onchange = showReason;
-    showReason();
     const advice = el("p", "", "hc-note");
     const refresh = () => {
       pendingField.hidden = confirmation.value === "confirmed";
@@ -687,19 +691,21 @@ function rxMedicationEditor(grid, patient, current) {
     };
     const registeredPrevious = first.value;
     const retainedOnly = value => after && value?.state === "historical";
-    let lookup = 0, registered;
-    const readReasons = async () => {
+    let lookup = 0, registered, waitingForRow;
+    const readReasons = async (restore = false) => {
       const turn = ++lookup;
       refresh();
+      const before = options.get(first.value);
+      waitingForRow = !!before && !before.line;
       reason.replaceChildren(el("option", "選択してください", "", {value: ""}));
       reasons.clear();
       reason.value = "";
       showReason();
-      if (!canLinkReason || reasonField.hidden || !valid()) return;
+      if (!canLinkReason || reasonField.hidden || waitingForRow || !valid()) return;
       reasonField.append(feedback);
       feedback.textContent = "変更理由を読み込んでいます。";
       try {
-        const choices = await rxMedicationReasons(patient, current, options.get(first.value), after,
+        const choices = await rxMedicationReasons(patient, current, before, after,
           first.value === registeredPrevious && registered);
         if (!valid() || turn !== lookup || !sameRows()) return;
         for (const value of choices) {
@@ -707,14 +713,14 @@ function rxMedicationEditor(grid, patient, current) {
           reasons.set(key, value);
           const label = retainedOnly(value) ? "登録時の理由" : "理由";
           reason.append(el("option", `${label}${key}・第${value.version}版　${RX_CHANGE_TYPE[value.change_kind]}　${RX_REASON_TYPE[value.reason_kind]}　${RX_REASON_CHECK[value.confirmation]}`, "", {value: key}));
-          if (item.reason_id === value.reason_id && item.reason_version === value.version) reason.value = key;
+          if (restore && item.reason_id === value.reason_id && item.reason_version === value.version) reason.value = key;
         }
         showReason();
         feedback.textContent = choices.length ? "" : "この版と行の組に結び付く変更理由は見つかりません。";
       } catch {if (valid() && turn === lookup) feedback.textContent = "変更理由を取得できません。";}
     };
     first.onchange = () => {clearError(); showPair(); return readReasons();};
-    evidence.onchange = readReasons;
+    evidence.onchange = () => {showEvidence(); return readReasons();};
     confirmation.onchange = relation.onchange = refresh;
     const close = () => {
       drafting = null;
@@ -828,7 +834,7 @@ function rxMedicationEditor(grid, patient, current) {
       fields(rxLabeled("開始日", start), rxLabeled("初回", from), rxLabeled("終了日", end), rxLabeled("最終", to)),
       el("fieldset", null, "rx-med-slots", el("legend", "対象の時点（指定がなければ原指示どおり）"),
         ...slots.map(input => el("label", null, "", input, RX_TIMINGS[input.value]))),
-      fields(rxLabeled("根拠", evidence), reasonField, rxLabeled("確認状態", confirmation), pendingField),
+      fields(evidenceField, reasonField, rxLabeled("確認状態", confirmation), pendingField),
       el("p", "薬ごとの変更は下書きに保存されません。", "hc-quiet"), actions);
     editor.hidden = false;
     showPair();
@@ -842,11 +848,15 @@ function rxMedicationEditor(grid, patient, current) {
         if (!event.issues.length) registered = event.item;
         if (event.before) add(event.before);
         showPair();
-        if (first.value !== registeredPrevious) return;
+        // A changed pair or evidence owns its lookup, including an explicit empty
+        // selection. Only resume a lookup that lacked the original row itself.
+        if (first.value !== registeredPrevious || lookup && !waitingForRow) return;
         feedback.textContent = event.issues.length ? "旧指示の版か根拠を再確認してください。" : "";
-        if (item.reason_id) readReasons();
-      }).catch(() => {if (valid()) feedback.textContent = "記録時の指示を取得できません。";});
-    } else if (item.reason_id) readReasons();
+        if (!reasonField.hidden) readReasons(lookup === 0);
+      }).catch(() => {
+        if (valid() && first.value === registeredPrevious && !invalid) feedback.textContent = "記録時の指示を取得できません。";
+      });
+    } else if (item.reason_id) readReasons(true);
   }
   load(current);
   return {panel, load, open, collect, problems, compare,

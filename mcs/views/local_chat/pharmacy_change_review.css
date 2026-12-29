@@ -93,7 +93,8 @@
   font-size: var(--fs-field);
   color: var(--ink);
 }
-.rx-med-reason-detail { min-width: 0; word-break: keep-all; text-wrap: balance; }
+.rx-med-fields .scope-choice > span { min-width: 0; text-wrap: balance; }
+.rx-med-reason-detail { word-break: keep-all; }
 .rx-med-fields .rx-field :is(input, select),
 .rx-workspace .rx-med-fields .rx-field :is(input:not([type=checkbox]), select) {
   width: 100%;
