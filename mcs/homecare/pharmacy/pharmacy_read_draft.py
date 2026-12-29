@@ -358,20 +358,38 @@ def _attach_complex_draft(rx, source_rps, lines, record, checks):
         record["required_detail_sections"] = details
 
 
+_SAFE_PAPER_USAGE_SUPPLEMENTS = frozenset({"2", "4"})
+_SAFE_PAPER_DRUG_SUPPLEMENTS = frozenset({"1", "2", "3", "4", "5", "6", "8"})
+
+
+def _has_special_paper_usage_supplement(source_rp):
+    if not source_rp:
+        return False
+    if any(item.get("kind") not in _SAFE_PAPER_USAGE_SUPPLEMENTS
+           for item in source_rp.get("usage_supplements") or ()):
+        return True
+    return any(item.get("kind") not in _SAFE_PAPER_DRUG_SUPPLEMENTS
+               for drug in source_rp.get("drugs") or ()
+               for item in drug.get("supplements") or ())
+
+
 def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=()):
     lines, checks = [], [*notes]
     units = {}
     for number, block in enumerate(rx["rps"], 1):
         usage = block["usage"] or {}
-        form, per_day, code = usage_rules(usage, source_rps[number - 1] if source_rps else None)
+        source_rp = source_rps[number - 1] if source_rps else None
+        form, per_day, code = usage_rules(usage, source_rp)
         if not form:
             checks.append({"kind": "form", "rp": number, "read": usage.get("form") or "",
                            **({"name": usage["form_name"]} if usage.get("form_name") else {})})
         text = usage.get("name") or ""
         entry, source, reason = _usage(text, form, per_day, code, mappings)
+        special_supplement = _has_special_paper_usage_supplement(source_rp)
         checks.append({"kind": "usage", "rp": number, "read": text, "source": source,
                        **({"per_day": per_day} if per_day else {}),
                        **({"code": code} if code else {}),
+                       **({"has_special_supplement": True} if special_supplement else {}),
                        **({"reason": reason} if reason else {})})
         quantity_field, quantity, quantity_read = _quantity(usage)
         if quantity_read is not None:

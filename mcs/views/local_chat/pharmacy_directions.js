@@ -207,9 +207,17 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
   usage.addEventListener("input", event => {if (!event?.rxFilled && !event?.isComposing) edit();});
   usage.addEventListener("blur", close);
   form.addEventListener("input", close);
+  const isChoosing = () => Boolean(composing || timer || request || (menu.children.length && (!passive || active >= 0)));
   usage.addEventListener("keydown", event => {
     if (rxEditingKey(event)) return;
     if (composing) {event.stopPropagation(); return;}
+    const menuKey = (event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) ||
+      event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey);
+    if (menuKey) {
+      if (isChoosing()) {event.preventDefault(); event.stopPropagation(); return;}
+      if (passive && menu.children.length) close();
+      return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey && event.key !== "Tab") return;
     const shown = menu.children;
     if (event.key === "Escape" && (shown.length || timer || request)) {
@@ -234,8 +242,7 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
       }
     }
   });
-  return {menu, close, retry,
-    choosing: () => Boolean(composing || timer || request || (menu.children.length && (!passive || active >= 0)))};
+  return {menu, close, retry, choosing: isChoosing};
 }
 
 // One ordered list of 181 supplements. Blank rows remain visible until explicitly
@@ -358,9 +365,17 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     dropPick?.();
     dropPick = null;
   };
+  const readSignature = (host, rp) => {
+    const info = host?.readUsageInfo;
+    if (!info) return "none";
+    const ctx = rp ? info.contextOf(rp) : null;
+    if (!ctx?.isRead) return "manual:" + (info.readId || "");
+    if (!ctx.eligible) return "read-ineligible:" + (info.readId || "");
+    return JSON.stringify([info.readId || "", ctx.srcRpNo, ctx.read, ctx.form, ctx.perDay, ctx.code || ""]);
+  };
   const capturePickContext = () => {
     clearPick();
-    const host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
+    const rp = usage.closest(".rx-rp"), host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
     const review = host?.reviewPatient ? host.reviewPatient() : null;
     if (host?.reviewPatient && !review) return null;
     const watched = ["received_at"].map(n => host?.querySelector?.(`[name="${n}"]`)).filter(Boolean);
@@ -369,16 +384,17 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     dropPick = () => {for (const field of watched) {field.removeEventListener("input", onChange); field.removeEventListener("change", onChange);}};
     return {host, scope: host?.grid?.changeScope?.() || host?.usageSearchScope?.() || null, form: form.value,
       receivedAt: host?.querySelector?.('[name="received_at"]')?.value ?? "",
-      readId: host?.readUsageInfo?.readId ?? null,
+      readId: host?.readUsageInfo?.readId ?? null, readSig: readSignature(host, rp),
       recordId: src?.prescription_id ?? null, recordVersion: src?.version ?? null,
       masterGen: host?.dataset?.rxMasterGen || "0", review: review ? JSON.stringify(review) : null};
   };
   const pickContextValid = ctx => {
-    const host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
+    const rp = usage.closest(".rx-rp"), host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
     const review = host?.reviewPatient ? host.reviewPatient() : null;
     return Boolean(ctx && host && ctx.host === host && host.isConnected && (!ctx.scope || ctx.scope()) &&
       ctx.form === form.value && (host.querySelector?.('[name="received_at"]')?.value ?? "") === ctx.receivedAt &&
-      (host.readUsageInfo?.readId ?? null) === ctx.readId && (src?.prescription_id ?? null) === ctx.recordId &&
+      (host.readUsageInfo?.readId ?? null) === ctx.readId && readSignature(host, rp) === ctx.readSig &&
+      (src?.prescription_id ?? null) === ctx.recordId &&
       (src?.version ?? null) === ctx.recordVersion && (host.dataset?.rxMasterGen || "0") === ctx.masterGen &&
       (!host.reviewPatient || (review && JSON.stringify(review) === ctx.review)));
   };

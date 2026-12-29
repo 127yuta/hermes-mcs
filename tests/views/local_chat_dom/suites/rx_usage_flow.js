@@ -569,6 +569,79 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
     focusUsage(c5); assert.equal(c5.querySelectorAll(".rx-usage-same").length, 1, "safe packing draft keeps reuse");
     h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, codeForm, c4.inputs.usage, RX_TEST_AM.code);
     assert.equal(c4.directions.reusableCandidate(), null, "paper schedule draft excludes source");
+    // 181/281 supplements (休薬・補足用法 1日おき) and instruction checks exclude both source and target; safe 一包化 keeps reuse.
+    const suppRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠"},
+      lines: [blank("合成通常薬1", 1, 1), blank("合成休薬薬2", 2, 1), blank("合成補足薬3", 3, 1), blank("合成一包化薬4", 4, 1)]};
+    const suppForm = h.run("rxForm")(1, suppRecord, () => {});
+    h.run("rxReadNotes")(suppForm, {read_id: "scan-5", record: suppRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 2, read: "合成略称", source: null, per_day: 1, has_special_supplement: true},
+      {kind: "usage", rp: 3, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 4, read: "合成略称", source: null, per_day: 1},
+      {kind: "instruction", rp: 2, read: "用法の続き：2週間服用1週間休薬"},
+      {kind: "instruction", line: 3, read: "補足用法：1日おき"},
+      {kind: "instruction", rp: 4, read: "一包化"}]});
+    await settle();
+    const [s1, s2, s3, s4] = suppForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s1.inputs.usage, RX_TEST_AM.code);
+    focusUsage(s2); assert.equal(s2.querySelectorAll(".rx-usage-same").length, 0, "181 rest-period supplement excludes target");
+    focusUsage(s3); assert.equal(s3.querySelectorAll(".rx-usage-same").length, 0, "281 supplementary usage excludes target");
+    focusUsage(s4); assert.equal(s4.querySelectorAll(".rx-usage-same").length, 1, "safe packing instruction keeps reuse");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s2.inputs.usage, RX_TEST_AM.code);
+    assert.equal(s2.directions.reusableCandidate(), null, "181 rest-period supplement excludes source");
+    // Losing original QR correspondence on an RP discards its QR-picked candidate instead of leaking to manual RPs.
+    const lostRecord = {issued_on: "2026-12-20", product_units: {1: "錠"}, lines: [blank("合成QR元薬", 1, 1)]};
+    const lostForm = h.run("rxForm")(1, lostRecord, () => {});
+    h.run("rxReadNotes")(lostForm, {read_id: "scan-6", record: lostRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null, per_day: 1}]});
+    await settle();
+    const [l1] = lostForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, lostForm, l1.inputs.usage, RX_TEST_AM.code);
+    assert.ok(l1.directions.reusableCandidate());
+    const origRow = lostForm.grid.rowsOf(l1)[0];
+    lostForm.grid.appendDrug(l1);
+    const addedRow = lostForm.grid.rowsOf(l1)[1];
+    h.type(lostForm, "合成手入力追加薬", addedRow.inputs.drug_name);
+    origRow.querySelectorAll("button").find(b => b.textContent.includes("外す") || b.getAttribute("aria-label")?.includes("外す"))?.onclick();
+    const manualPending = lostForm.grid.pendingRow();
+    h.type(lostForm, "合成別手入力薬", manualPending.inputs.drug_name);
+    const l2 = lostForm.grid.rps()[1]; h.type(lostForm, "1", l2.inputs.form);
+    assert.equal(l1.directions.reusableCandidate(), null, "removed QR original row invalidates QR-picked candidate");
+    focusUsage(l2); assert.equal(l2.querySelectorAll(".rx-usage-same").length, 0, "lost QR correspondence never leaks to manual RP");
+    // Active choosing / search / IME blocks row menu shortcuts (Alt+Enter, ContextMenu, Shift+F10) and Shift+Enter / Ctrl+Enter,
+    // while passive display preserves existing shortcuts and closes the passive list when opening the RP menu.
+    const keyForm = h.run("rxForm")(1, null, () => {}), kg = keyForm.grid;
+    await settle();
+    const [krp1] = kg.rps(), [krow1] = kg.rowsOf(krp1);
+    h.type(keyForm, "合成キー薬1", krow1.inputs.drug_name); h.type(keyForm, "1", krow1.inputs.amount);
+    h.type(keyForm, "1", krp1.inputs.form);
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, keyForm, krp1.inputs.usage, RX_TEST_AM.code);
+    const kpend = kg.pendingRow(); h.type(keyForm, "合成キー薬2", kpend.inputs.drug_name);
+    const krp2 = kg.rps()[1]; h.type(keyForm, "1", krp2.inputs.form);
+    let menuOpens = 0; const origOpenRpMenu = kg.openRpMenu;
+    kg.openRpMenu = (...args) => {menuOpens++; return origOpenRpMenu(...args);};
+    focusUsage(krp2); assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 1);
+    assert.equal(krp2.directions.choosing(), false);
+    h.press(keyForm, "Enter", {altKey: true});
+    assert.equal(menuOpens, 1, "passive display allows Alt+Enter menu");
+    assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 0, "opening menu closes passive candidates");
+    h.press(keyForm, "Escape");
+    focusUsage(krp2); h.press(keyForm, "ArrowDown");
+    assert.equal(krp2.directions.choosing(), true);
+    const beforeRows = kg.rowsOf(krp2).length;
+    h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    h.press(keyForm, "Enter", {shiftKey: true}); h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(menuOpens, 1, "active selection blocks Alt+Enter / ContextMenu / Shift+F10");
+    assert.equal(kg.rowsOf(krp2).length, beforeRows, "active selection blocks Shift+Enter");
+    assert.equal(h.posts.length, 0, "active selection blocks Ctrl+Enter submission");
+    krp2.inputs.usage.dispatchEvent(new StubEvent("compositionstart", {target: krp2.inputs.usage}));
+    h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    assert.equal(menuOpens, 1, "IME composing blocks row/RP menu shortcuts");
+    krp2.inputs.usage.dispatchEvent(new StubEvent("compositionend", {target: krp2.inputs.usage}));
+    h.type(keyForm, "あさ", krp2.inputs.usage);
+    assert.equal(krp2.directions.choosing(), true, "pending lookup marks choosing active");
+    h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    assert.equal(menuOpens, 1, "search debounce blocks row/RP menu shortcuts");
     assert.equal(h.posts.length, 0);
   } finally {h.restore();}
 }

@@ -436,13 +436,17 @@ function rxReadNotes(form, draft) {
     else if (rpNo) specialRps.add(rpNo);
     else if (lineNo) specialLines.add(lineNo);
   };
+  const specialInstructionPattern = /(?:^|、)(?:漸減|隔日|用法の続き|部位|1回使用量|補足用法|補足)(?:：|$|、)|休薬|1日おき|おきに|曜日/;
   for (const c of draft.checks || []) {
     if (c.kind === "usage" && c.rp) {
       if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
       usageChecks.get(c.rp).push(c);
+      if (c.has_special_supplement) specialRps.add(c.rp);
     } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
     else if (c.kind === "instruction_unresolved" && !safeKinds.has(c.instruction_kind)) {
       markSpecialTarget(c.scope, c.rp, c.line);
+    } else if (c.kind === "instruction" && typeof c.read === "string" && specialInstructionPattern.test(c.read)) {
+      markSpecialTarget(c.rp ? "rp" : c.line ? "line" : "prescription", c.rp, c.line);
     }
   }
   for (const item of draft.record?.instruction_drafts || []) {
@@ -482,7 +486,7 @@ function rxReadNotes(form, draft) {
           check.reason || hasSpecial || readPerDay === null) {
         return {isRead: true, eligible: false, hasSpecial};
       }
-      return {isRead: true, eligible: true, hasSpecial: false, readId: draft.read_id, read: readText,
+      return {isRead: true, eligible: true, hasSpecial: false, readId: draft.read_id, srcRpNo, read: readText,
         form: readForm, perDay: readPerDay, code: readCode, decidedByMapping: Boolean(check.source)};
     },
   };

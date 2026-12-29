@@ -446,3 +446,19 @@ def test_supplement_kinds_are_normalized_and_named_without_repeating_same_text()
     ):
         with pytest.raises(jahis.JahisError):
             paper.parse_rx(raw(bad))
+
+
+def test_usage_check_marks_non_packing_paper_supplements_for_reuse_exclusion():
+    rows = HEAD + [
+        "101,1,1,,14", "111,1,1,,合成略称,1", "181,1,1,05,2週間服用1週間休薬,,", "201,1,1,1,2,690000001,,1,1,錠",
+        "101,2,1,,14", "111,2,1,,合成略称,1", "181,2,1,08,1日おき,I1100000,", "201,2,1,1,2,690000001,,1,1,錠",
+        "101,3,1,,14", "111,3,1,,合成略称,1", "201,3,1,1,2,690000001,,1,1,錠", "281,3,1,1,07,1日おき,I1100000",
+        "101,4,1,,14", "111,4,1,,合成略称,1", "181,4,1,02,一包化,,", "181,4,2,04,粉砕,,",
+        "201,4,1,1,2,690000001,,1,1,錠", "281,4,1,1,01,一包化,", "281,4,1,2,03,後発品変更不可,", "281,4,1,3,08,先発希望,",
+    ]
+    item, = build(raw(rows))["drafts"]
+    usage_checks = {c["rp"]: c for c in item["checks"] if c["kind"] == "usage"}
+    assert usage_checks[1].get("has_special_supplement") is True
+    assert usage_checks[2].get("has_special_supplement") is True
+    assert usage_checks[3].get("has_special_supplement") is True
+    assert "has_special_supplement" not in usage_checks[4]
