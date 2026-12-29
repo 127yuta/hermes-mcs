@@ -78,7 +78,8 @@ def read_stored(raw, *, decoded=False):
     except (ValueError, TypeError, RecursionError):
         raise UnreadableDirection("invalid_direction") from None
     if (not isinstance(data, dict) or not isinstance(data.get("form"), str) or data["form"] not in FORMS
-            or not isinstance(data.get("form_name"), str)):
+            or not isinstance(data.get("form_name"), str)
+            or not isinstance(data.get("code"), str) or not data["code"].strip()):
         raise UnreadableDirection("invalid_direction")
     errors = []
     _supplements(data.get("supplements"), None, errors)
@@ -269,6 +270,23 @@ def _declared_counts(entry, supplements):
     return declared
 
 
+def _declared_count_matches(count, declared):
+    if count is None and declared:
+        count = declared[0]
+    return all(n > 0 and n == count for n in declared)
+
+
+def timing_count_matches(row, timings):
+    """旧指示の時点数を明記された回数と用量に照らす。回数欄の欠落と空欄は区別する。"""
+    if "per_day" not in row:
+        return False
+    declared = _declared_counts(None, row["direction"]["supplements"])
+    count = len(timings) or row["per_day"]
+    if not _declared_count_matches(count, declared):
+        return False
+    return not dosage.count_conflicts(row, declared[0] if declared else count)
+
+
 def _daily_count(entry, supplements, count, errors):
     if count is not None and (type(count) is not int or not 1 <= count <= 99):
         errors.append("per_day")
@@ -277,7 +295,7 @@ def _daily_count(entry, supplements, count, errors):
     if not entry:
         # An unlisted 111 still cannot disagree with an explicit count. Never
         # turn a supplement into a value for an omitted field.
-        if len(set(declared)) > 1 or any(n == 0 or count is not None and n != count for n in declared):
+        if not _declared_count_matches(count, declared):
             errors.append("direction.extra")
         return count
     fixed = entry["per_day"]

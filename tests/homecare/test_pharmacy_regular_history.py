@@ -762,6 +762,62 @@ class TestRegularHistory(TestCase):
         local = w.create(MIDDLE, [a], changes=[dict(hold, previous={"position": 1})])
         self.assert_timing_conflict(screen, local, *review.SLOTS)
 
+    def test_omitted_daily_count_still_checks_the_original_dose_and_declared_count(self):
+        w = self.w
+        twice = ["morning", "evening"]
+        for fields, slots, valid in (
+            ({"single": "1"}, twice, False),
+            ({"amount": "3", "portions": ["1", "2"]}, ["morning"], False),
+            ({"supplements": [{"kind": "5", "text": "1日1回"}]}, twice, False),
+            ({"single": "1/2"}, twice, True),
+            ({"amount": "3", "portions": ["1", "2"]}, twice, True),
+            ({"supplements": [{"kind": "5", "text": "１日２回"}]}, twice, True),
+            ({"supplements": [{"kind": "5", "text": "1日1回まで"}]}, twice, True),
+            ({"single": "1"}, [], True),
+        ):
+            with self.subTest(fields=fields, slots=slots):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                screen = _Routes(self.db, w.actor, w.pid)
+                line = dict(_drug("A", started_on=FIRST, **fields), per_day=None, timings=slots)
+                old = w.create(FIRST, [line, _drug("B", 2, started_on=MIDDLE)])
+                hold = _item("hold", previous=_ref(old), start=MIDDLE)
+                saved = w.update(old, lines=[_drug("B", started_on=MIDDLE)], prep_groups=[], mixes=[], medication_changes=[hold])
+                event, = w.detail(saved, NOW)["events"]
+                assert event["before"]["line"]["per_day"] is None
+                if not valid:
+                    self.assert_timing_conflict(screen, saved, *review.SLOTS)
+                    continue
+                assert not event["issues"] and event["slots"]["before"] == slots
+                request = {"id": saved["prescription_id"], "expected_version": saved["version"]}
+                assert screen.request("prescription.confirm-periods", request)["record"]["period_confirmed_by"] == w.actor
+
+    def test_incomplete_archived_line_cannot_turn_a_morning_hold_into_an_all_day_hold(self):
+        w = self.w
+        screen = _Routes(self.db, w.actor, w.pid)
+        morning = _drug("A", usage="１日１回朝食後　服用", code="1011000400000000")
+        old = w.create(FIRST, [dict(morning, timings=[]), _drug("B", 2, started_on=MIDDLE)])
+        hold = _item("hold", previous=_ref(old), start=MIDDLE)
+        saved = w.update(old, lines=[_drug("B", started_on=MIDDLE)], prep_groups=[], mixes=[], medication_changes=[hold])
+        event, = w.detail(saved, NOW)["events"]
+        assert not event["issues"] and event["slots"]["before"] == ["morning"]
+        read_record = impact._audit_record
+
+        def damaged(raw):
+            record = read_record(raw)
+            if record["version"] == old["version"]:
+                line = record["lines"][0]
+                if field == "code":
+                    line["direction"]["code"] = int(line["direction"]["code"])
+                elif field == "missing_code":
+                    del line["direction"]["code"]
+                else:
+                    del line[field]
+            return record
+
+        for field in ("code", "missing_code", "direction", "dosage", "timings", "per_day"):
+            with self.subTest(field=field), patch.object(impact, "_audit_record", damaged):
+                self.assert_timing_conflict(screen, saved, *review.SLOTS)
+
     def test_saved_timing_and_boundaries_must_still_match_the_previous_edition(self):
         w = self.w
         read_record = impact._audit_record
