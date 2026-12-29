@@ -136,6 +136,34 @@ async function checkRxDefaults() {
     };
     const raw = {packs: [], drugs: [], print: [], holder: "", note: "", crush_all: false};
     const empty = {items: [{revision: 2, effective_on: "2026-12-15", values: raw}]};
+    // The old group label is empty and its timing is 朝. In the default 朝 is a label, with no timing restriction.
+    const cross = rxPreviousRecord({rp_numbers: [1, 2, 3, 3], prep_groups: [
+      {group_no: 1, kind: "one_pack", label: "", timings: ["morning"], positions: [1]},
+      {group_no: 2, kind: "one_pack", label: "別の組", timings: ["morning"], positions: [2]}]});
+    Object.assign(cross.lines[0], {timings: ["morning", "evening"], per_day: 2});
+    select(cross);
+    const renamed = await open({items: [{...answer.items[0], values: {...raw, packs: [{label: "朝", timings: []}],
+      drugs: [{...values.drugs[0], drug_code: "690000002"}]}}]});
+    day(renamed);
+    await enter(renamed);
+    assert.ok(h.reviews.at(-1).fields.some(([k, v]) => k.includes("見本錠A") && /一包化.*朝.*→.*名前「朝」.*全時点/.test(v)));
+    renamed.grid.openInstruction("packing");
+    button(renamed, "前回の調剤方法に戻す").click();
+    assert.match(content(renamed), /編集を閉じてから戻して/);
+    button(renamed.grid.instructionPanel, "やめる").click();
+    button(renamed, "前回の調剤方法に戻す").click();
+    assert.deepEqual(Array.from(renamed.grid.collect().prep_groups[0].timings), ["morning"]);
+
+    for (const kind of ["continuous_infusion", "narcotic_pca"]) {
+      const injection = rxPreviousRecord({lines: [source.lines[0]], rp_numbers: [1], prep_groups: [], mixes: [],
+        instructions: [{kind, status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "line", number: 1}],
+          value: {route: "continuous_sc", applied_at: "2026-12-01T12:00:05+09:00"}}]});
+      select(injection);
+      const recalled = await open(empty);
+      assert.match(content(recalled), /適用日時 2026-12-01 12:00:05/);
+      assert.equal(recalled.grid.instructions[0].value.applied_at, undefined);
+      assert.equal(recalled.grid.instructions[0]._needsReconfirm, true);
+    }
     const limited = rxPreviousRecord({note: "今回のみ別包。照会で7日減。臨時3日。",
       instructions: [{kind: "packing", status: "confirmed", origin: {kind: "manual"},
         starts_on: "2026-11-20", ends_on: "2026-11-22", targets: [{scope: "line", number: 1}],

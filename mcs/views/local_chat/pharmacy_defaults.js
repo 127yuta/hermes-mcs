@@ -68,21 +68,31 @@ function rxDefaultDifferences(grid, plan) {
   const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
   const positions = new Map(rows.map((row, i) => [row.dataset.key, i + 1]));
   const describe = ({groups, marks}) => {
-    // The displayed group number may change even if its members and instructions do not.
-    const prep_groups = groups.map(g => {
-      const members = g.keys.map(key => positions.get(key)).filter(Boolean).sort((a, b) => a - b);
-      const label = [g.label, members.length > 1 && "同じ組 " + members.join("・")].filter(Boolean).join(" ");
-      return {...g, positions: members, label, group_no: ""};
-    });
+    // A label such as 朝 must never stand in for a timing. Compare the fields, not their rendered text.
+    const prep_groups = groups.map(g => ({
+      kind: g.kind, label: g.label || "", timings: [...(g.timings || [])].sort(), note: g.note || "",
+      positions: g.keys.map(key => positions.get(key)).filter(Boolean).sort((a, b) => a - b),
+    })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
     return rows.map((row, i) => {
-      const {one_pack, pack_exclusion, pack_exclusion_note} = marks.get(row) || row.line;
-      return rxPrepDetails({one_pack, pack_exclusion, pack_exclusion_note}, i + 1, {prep_groups}, "compare")
-        .sort().join("／") || "指定なし";
+      const mark = marks.get(row) || row.line;
+      const related = prep_groups.filter(g => g.positions.includes(i + 1));
+      const one_pack = related.some(g => g.kind === "one_pack") || !!mark.one_pack;
+      return {one_pack, pack_exclusion: mark.pack_exclusion || "", pack_exclusion_note: mark.pack_exclusion_note || "",
+        groups: related};
     });
+  };
+  const show = (row, position) => {
+    const prep_groups = row.groups.map(g => ({...g, group_no: "",
+      label: [g.label && "名前「" + g.label + "」", !g.timings.length && "全時点",
+        g.positions.length > 1 && "同じ組 " + g.positions.join("・")].filter(Boolean).join(" "),
+      note: g.note && "指示「" + g.note + "」"}));
+    return rxPrepDetails(row, position, {prep_groups}, "compare").join("／") || "指定なし";
   };
   const before = describe(rxCurrentPrep(grid)), after = describe(plan), fields = [];
   rows.forEach((row, i) => {
-    if (before[i] !== after[i]) fields.push([String(i + 1) + "　" + row.inputs.drug_name.value.trim(), before[i] + " → " + after[i]]);
+    if (!rxEqual(before[i], after[i])) {
+      fields.push([String(i + 1) + "　" + row.inputs.drug_name.value.trim(), show(before[i], i + 1) + " → " + show(after[i], i + 1)]);
+    }
   });
   return fields;
 }
@@ -175,7 +185,11 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity})
       applied = {day: issued.value, summary: bar.review, label: el("span", bar.review)};
       bar.replaceChildren(applied.label, action("前回の調剤方法に戻す", () => {
         if (!current() || !visible() || !active()) return;
-        if (grid.prepInput || grid.instructionInput || state !== rowState()) {
+        if (grid.prepInput || grid.instructionInput || grid.pendingChoice()) {
+          applied.label.textContent = "編集中の内容を反映するか、編集を閉じてから戻してください。";
+          return;
+        }
+        if (state !== rowState()) {
           bar.replaceChildren(el("span", "薬の行や調剤の入力が変わったため、元に戻せません。調剤の欄を確認してください。")); return;
         }
         applied = null;
