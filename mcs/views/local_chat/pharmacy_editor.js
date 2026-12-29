@@ -1133,12 +1133,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
   pages.prepend(findButton);
 
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
-  let previewTimer = null, previewTurn = 0, previewPaused = false;
+  let previewTimer = null, previewTurn = 0, previewPaused = false, activeReview = null;
   const linkage = !current && !copiedFrom && !options.dispensingLink
     ? rxDispensingChoice(patientId, options.read, options.dispensingReads, issued, () => changed(true)) : null;
   if (linkage) {
     (read ? context : sheet).append(linkage.container);
-    form.refreshDispensing = restored => {if (!current) linkage.refresh(restored);};
+    form.refreshDispensing = restored => {
+      if (current) return;
+      linkage.refresh(restored);
+      const reason = linkage.expired();
+      if (reason) activeReview?.invalidate(reason);
+    };
   }
   function dispensingLink() {
     return current ? null : options.dispensingLink || linkage?.selected();
@@ -1171,13 +1176,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const body = {...asRequest(input), ...selected}, key = JSON.stringify([edits, body]);
     if (checking?.key === key && checking.scope.current()) return checking.result;
     const positions = capturePositions();
-    const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(({ok, data, status}) => {
+    const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(async ({ok, data, status}) => {
+      const link = body.dispensing_link;
       if (!ok) {
+        if (status === 409 && data?.error === "version_conflict" && link?.read_source_id) {
+          await options.dispensingReads?.waitForChange(link, body.expected_patient_version);
+        }
         const reason = status === 413 ? "処方の入力が上限を超えています。メモや補足の長さを確認してください。" :
           HC_ERRORS[data?.error] || "処方の内容を確認できません。";
         throw Object.assign(new Error(reason), {code: data?.error, positions, fields: Array.isArray(data?.fields) ? data.fields : []});
       }
-      const link = body.dispensing_link;
       const proposal = link && !link.pairs;
       if (!rxSameHeader(data?.header, input, patientId) ||
           (proposal ? data.digest !== null : typeof data.digest !== "string" || !/^[a-f0-9]{64}$/.test(data.digest)) ||
@@ -2143,6 +2151,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const sample = !current && counter?.review();
       const joined = link && rxJoinedDecision(patientId, checked, link, decision, box,
         () => stillReviewing() && before === snapshot() && rxCanConfirmDispensing(), selected => inspect(input, selected), rxEqual);
+      activeReview = joined;
       choice = await reviewAction({
         prescriptionPages: true,
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
@@ -2154,6 +2163,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration};
         },
       });
+      if (joined?.conflict) throw joined.conflict;
       const unchanged = scope.visible() && canUseRead() && before === snapshot();
       const patientUnchanged = samePatient();
       if (!choice || !unchanged || !patientUnchanged) {
@@ -2163,7 +2173,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (choice) message.textContent = patientUnchanged ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
           "患者情報が変わりました。もう一度確かめてください。";
         if (form.isConnected) {
-          if (!choice && unchanged && patientUnchanged && editTarget && form.contains(editTarget) && !editTarget.disabled) {
+          if (!choice && patientUnchanged && scope.visible() && canUseRead() && linkage?.expired()) {
+            focusField(linkage.problem().input);
+          } else if (!choice && unchanged && patientUnchanged && editTarget && form.contains(editTarget) && !editTarget.disabled) {
             revealEditorField(editTarget);
             openDetail?.();
             const field = grid.prepInput || grid.instructionInput || editTarget;
@@ -2193,7 +2205,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return send({op, body, scope, actor, before, review, checked, at, positions: capturePositions()});
     } catch (error) {
       return reportFailure(error, scope.visible);
-    }
+    } finally {activeReview = null;}
   };
   const reportFailure = async (error, active, positions = error.positions) => {
     // A history receipt can retire just this choice while its check is in flight.

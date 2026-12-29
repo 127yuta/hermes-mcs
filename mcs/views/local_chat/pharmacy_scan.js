@@ -457,7 +457,20 @@ function openScan(patientId, onDraft, current, onClose) {
 // Held sources belong to the patient's register, including folded forms and later scans.
 // Retain only the newest edition and its availability, never the contents of a book.
 function rxDispensingVersions(patientId, owner) {
-  const latest = new Map();
+  const latest = new Map(), writes = new Set();
+  // A check of the old edition can be refused before the history write returns.
+  // Wait only for this patient's matching write. Only observe() can retire a choice.
+  function beginChange({read_source_id: id, expected_version: version, expected_patient_version: patientVersion}) {
+    let finish;
+    const done = new Promise(resolve => {finish = resolve;});
+    const write = {id, version, patientVersion, done};
+    writes.add(write);
+    return () => {writes.delete(write); finish();};
+  }
+  function waitForChange(link, patientVersion) {
+    return Promise.all([...writes].filter(write => write.id === link.read_source_id &&
+      write.version === link.expected_version && write.patientVersion === patientVersion).map(write => write.done));
+  }
   function observe(rows) {
     let changed = false, restored = false;
     for (const row of rows) {
@@ -478,7 +491,7 @@ function rxDispensingVersions(patientId, owner) {
     if (row.state === "pending") return link.expected_version < row.version ? "updated" : "";
     return row.state || "updated";
   }
-  return {observe, unavailable};
+  return {observe, unavailable, beginChange, waitForChange};
 }
 
 // A read ID never changes owner. Keep an opened form mounted while another draft
@@ -516,7 +529,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         dispensingPanel = rxDispensingSourcesPanel({
           patientId,
           isCurrent: () => active() && !document.hidden && !dispensingHost.hidden,
-          onSources: versions.observe,
+          sourceVersions: versions,
           onChanged: () => reload?.(),
         });
         dispensingHost.replaceChildren(dispensingPanel);
@@ -753,7 +766,7 @@ function rxScanEntry(section, patientId, current, onDraft) {
     if (opening) {
       dispensingHost.replaceChildren(rxDispensingSourcesPanel({
         patientId,
-        onSources: section.rxStart.dispensingVersions.observe,
+        sourceVersions: section.rxStart.dispensingVersions,
         isCurrent: () => current() && !document.hidden && !dispensingHost.hidden,
       }));
     } else {

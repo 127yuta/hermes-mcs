@@ -1015,7 +1015,7 @@ async function rxReconcileComparison(base, current) {
 // 同じ画面の権限境界の中で実行する。最終確認ダイアログと結果不明時の受付キー保持を必須とする。
 function rxReconcileActions({patientId, patientVersion = null, getPatientVersion = null, readId = null,
     patientUnknown = false, source = null, match = null, matches = null, canClinical = null,
-    readOnly = false, onDone = null, onSources = null, isCurrent = () => true, owner = null}) {
+    readOnly = false, onDone = null, sourceVersions = null, isCurrent = () => true, owner = null}) {
   const box = el("div", null, "rx-reconcile-actions");
   const controls = el("div", null, "hc-inline rx-reconcile-buttons");
   const workspace = el("div", null, "rx-reconcile-workspace");
@@ -1080,6 +1080,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   const commit = async (action, payload, at) => {
     setBusy(true);
     status.textContent = "記録しています…";
+    const finish = source && sourceVersions?.beginChange(payload);
     try {
       const saved = await hcPost("pharmacy/prescription.reconcile", payload, {
         quiet: true,
@@ -1089,7 +1090,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       // The history may have closed while the confirmed write was in flight.
       if (source && samePatient() &&
           saved.record.read_source_id === source.read_source_id && saved.record.version > source.version) {
-        onSources?.([saved.record]);
+        sourceVersions?.observe([saved.record]);
       }
       if (!active()) return;
       pending = null;
@@ -1121,7 +1122,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       }
       status.textContent = error?.message || "操作を完了できませんでした。最新の状態を確認してください。";
       setBusy(false);
-    }
+    } finally {finish?.();}
   };
 
   resendBtn.onclick = async () => {
@@ -1427,7 +1428,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
 
 // Q18: 患者別の調剤資料履歴パネル（読取停止中でも既存履歴の参照と権限付き解除/取消/復元が可能）。
 function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientVersion = null,
-    canClinical = null, isCurrent = () => true, onChanged = null, onSources = null, openPrescription = null}) {
+    canClinical = null, isCurrent = () => true, onChanged = null, sourceVersions = null, openPrescription = null}) {
   const root = el("section", null, "rx-dispensing-sources", {"aria-label": "調剤資料履歴"});
   const clinicalAllowed = rxCanConfirmDispensing(canClinical);
   const scope = careScopeGuard();
@@ -1457,7 +1458,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
           return;
         }
         // A corrected prescription can invalidate a link without changing the source's version.
-        onSources?.([record]);
+        sourceVersions?.observe([record]);
         updateSummary(record);
         const detail = el("div", null, "rx-dispensing-detail");
         const lines = Array.isArray(record.lines) ? record.lines : [];
@@ -1508,7 +1509,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
             date_basis: "issued", issued_on: rx.issued_on, dispensed_on: rx.dispensed_on ?? null,
             institution: rx.institution || "", department: rx.department || ""}));
         detail.append(rxReconcileActions({
-          patientId, patientVersion, getPatientVersion, source: record, onSources,
+          patientId, patientVersion, getPatientVersion, source: record, sourceVersions,
           matches: rxCandidates,
           canClinical: clinicalAllowed, isCurrent: active, owner: trigger,
           onDone: (saved, action) => {
@@ -1583,7 +1584,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
       const data = await api("hc/pharmacy/dispensing-sources", params, {signal});
       if (!fresh()) return;
       const next = Array.isArray(data?.items) ? data.items : [];
-      onSources?.(next);
+      sourceVersions?.observe(next);
       items = offset === 0 ? next : [...items, ...next];
       revision = data?.revision || null;
       more = Boolean(data?.more);

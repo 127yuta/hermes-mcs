@@ -282,9 +282,10 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
 // the period choice and the one approval. An earlier response can never enable a later choice.
 function rxJoinedDecision(patientId, checked, link, registration, box, current, inspect, equal) {
   const status = el("span", "", "hc-quiet", {role: "status"});
-  const layers = el("div");
-  let send, turn = 0, approved = null;
+  const layers = el("div"), cancel = registration?.cancel || "戻る";
+  let send, turn = 0, approved = null, expired = false, conflict = null;
   const review = rxDispensingLinkReview(patientId, checked, link, current, () => refresh());
+  const comparison = el("section", null, "rx-joined-review", ...review.evidence);
   const inputs = problems => {
     const separate = registration?.collect();
     if (registration && !separate) return null;
@@ -293,14 +294,18 @@ function rxJoinedDecision(patientId, checked, link, registration, box, current, 
     return {...chosen, ...(separate ? {registration_choice: separate.registration_choice} : {}),
       ...(box?.checked ? {confirm_periods: true} : {})};
   };
-  async function refresh() {
-    if (!send) return;
-    const token = ++turn;
+  function clear() {
     send.disabled = true;
     approved = null;
-    const pending = inputs();
     layers.replaceChildren();
     review.differences.replaceChildren();
+    return ++turn;
+  }
+  async function refresh() {
+    if (!send) return;
+    const token = clear();
+    if (expired) return;
+    const pending = inputs();
     if (!pending) {
       status.textContent = "行の対応と、必要な理由を選んでください。";
       return;
@@ -322,13 +327,28 @@ function rxJoinedDecision(patientId, checked, link, registration, box, current, 
       status.textContent = "処方と調剤資料の対応を確認してください。";
       send.disabled = false;
     } catch (error) {
-      if (token === turn) status.textContent = error.message || "照合できません。入力に戻ってください。";
+      if (token !== turn || !send.isConnected) return;
+      if (error.code === "version_conflict") {
+        conflict = error;
+        invalidate(error.message);
+      } else status.textContent = error.message || "照合できません。入力に戻ってください。";
     }
   }
+  function invalidate(reason) {
+    if (!send || expired) return;
+    const focused = document.activeElement === send || comparison.contains(document.activeElement);
+    expired = true;
+    clear();
+    comparison.replaceChildren(el("strong", "調剤資料との照合を中止しました。", "hc-caution"));
+    status.textContent = reason + `「${cancel}」で入力に戻れます。`;
+    if (focused) send.previousElementSibling?.focus();
+  }
   return {
-    evidence: [...(registration?.evidence || []), el("section", null, "rx-joined-review", ...review.evidence), layers],
+    evidence: [...(registration?.evidence || []), comparison, layers],
     field: el("div", null, "", ...(registration ? [registration.field] : []), status),
-    cancel: registration?.cancel || "戻る",
+    cancel,
+    invalidate,
+    get conflict() {return conflict;},
     bind(button) {
       send = button;
       if (box) {

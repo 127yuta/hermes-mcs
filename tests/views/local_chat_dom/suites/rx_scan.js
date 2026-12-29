@@ -1043,6 +1043,33 @@ async function checkBookUsedByManual() {
   }, true, manualComparison);
 }
 
+function bookHistoryChanges(h, history, source) {
+  h.writes["pharmacy/prescription.reconcile-preview"] = body =>
+    ({ok: true, data: {action: body.action, digest: "e".repeat(64), reason: body.reason}});
+  let complete;
+  h.writes["pharmacy/prescription.reconcile"] = body => new Promise(resolve => {
+    complete = failure => {
+      if (failure) return resolve(failure);
+      assert.equal(body.read_source_id, 81);
+      assert.equal(body.expected_version, source.version);
+      assert.equal(body.reason, body.action === "void" ? "wrong_patient" : "voided_in_error");
+      source.state = body.action === "void" ? "voided" : "pending";
+      source.version++;
+      resolve({ok: true, data: {record: {...source, patient_id: 1}}});
+    };
+  });
+  return async (operation, reason) => {
+    complete = null;
+    history.querySelector(".rx-dispensing-open").click(); await settle();
+    history.querySelector(".rx-reconcile-" + operation).click();
+    history.querySelector(`[name="reconcile-${operation}-reason"]`).value = reason;
+    history.querySelector(".rx-reconcile-reason-submit").click();
+    await settle();
+    assert.ok(complete);
+    return complete;
+  };
+}
+
 async function checkBookHistory(inQueue) {
   await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel, open, action}) => {
     const {source} = comparisonBook(h);
@@ -1056,27 +1083,8 @@ async function checkBookHistory(inQueue) {
     const toggle = inQueue ? panel.querySelector(".rx-dispensing-history-toggle") : card.querySelector(".rx-open-dispensing-sources");
     const history = inQueue ? panel : card.querySelector(".rx-dispensing-entry");
     toggle.click(); await settle();
-    h.writes["pharmacy/prescription.reconcile-preview"] = body =>
-      ({ok: true, data: {action: body.action, digest: "e".repeat(64), reason: body.reason}});
-    let complete;
-    h.writes["pharmacy/prescription.reconcile"] = body => new Promise(resolve => {
-      complete = () => {
-        assert.equal(body.read_source_id, 81);
-        assert.equal(body.expected_version, source.version);
-        assert.equal(body.reason, body.action === "void" ? "wrong_patient" : "voided_in_error");
-        source.state = body.action === "void" ? "voided" : "pending";
-        source.version++;
-        resolve({ok: true, data: {record: {...source, patient_id: 1}}});
-      };
-    });
-    const change = async (operation, reason) => {
-      history.querySelector(".rx-dispensing-open").click(); await settle();
-      history.querySelector(".rx-reconcile-" + operation).click();
-      history.querySelector(`[name="reconcile-${operation}-reason"]`).value = reason;
-      history.querySelector(".rx-reconcile-reason-submit").click();
-      await settle();
-    };
-    await change("void", "wrong_patient");
+    const change = bookHistoryChanges(h, history, source);
+    let complete = await change("void", "wrong_patient");
     assert.equal(outlook.querySelector(".rx-compare-jump"), jump, "a pending write cannot retire the source");
     let rejectOld, checking;
     if (!inQueue) {
@@ -1113,7 +1121,7 @@ async function checkBookHistory(inQueue) {
     const other = second.querySelector(".rx-outlook").querySelector(".rx-compare-jump");
     assert.ok(other);
     second.querySelector(".rx-read-switch").click();
-    await change("restore", "voided_in_error");
+    complete = await change("restore", "voided_in_error");
     complete(); await settle();
     assert.equal(source.version, 6);
     assert.equal(second.querySelector(".rx-outlook").querySelector(".rx-compare-jump"), other);
@@ -1136,6 +1144,131 @@ async function checkBookHistory(inQueue) {
     assert.equal(outlook.querySelector(".rx-compare-jump"), null);
     assert.match(content(outlook), /取り消されました/);
   }, true);
+}
+
+// The history can close, or the QR queue can be parked, while a confirmed cancellation is pending.
+async function withBookCancellation(manualFirst, check) {
+  await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel, open, action, manual}) => {
+    const {source} = manual || comparisonBook(h);
+    const first = manual?.form || await open("A");
+    if (!manual) {
+      await selectBook(first);
+      h.flush(); await settle();
+    }
+    const toggle = manual ? panel.querySelector(".rx-dispensing-history-toggle") : card.querySelector(".rx-open-dispensing-sources");
+    const history = manual ? panel : card.querySelector(".rx-dispensing-entry");
+    toggle.click(); await settle();
+    const complete = await bookHistoryChanges(h, history, source)("void", "wrong_patient");
+    toggle.click();
+    if (manual) card.querySelector(".rx-parked-resume").click();
+    await settle();
+    await check(h, first, complete);
+    assert.equal(h.created().length, 0);
+    assert.equal(first.grid.rows()[0].inputs.drug_name.value, "合成A錠");
+    if (manual) card.querySelector(".rx-parked-scan-resume").click();
+    else first.querySelector(".rx-read-switch").click();
+    assert.equal(Boolean(action("B")), !button(first, "登録前に確認").disabled);
+    if (action("B")) assert.equal((await open("B")).grid.rows()[0].inputs.drug_name.value, "合成B錠");
+  }, true, manualFirst ? manualComparison : null);
+}
+
+async function checkBookConflictFirst() {
+  for (const manual of [false, true]) for (const auto of [false, true]) {
+    await withBookCancellation(manual, async (h, form, complete) => {
+      const preview = "pharmacy/prescription.preview", inspect = h.writes[preview];
+      h.writes[preview] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+      const before = h.posts.length;
+      let checking;
+      if (auto) {await form.querySelector(".rx-dispensing-choice").onchange(); h.flush();}
+      else checking = submitRead(form);
+      await settle();
+      assert.equal(h.posts.length, before + 1);
+      assert.equal(h.posts.at(-1)[1].dispensing_link.read_source_id, 81);
+      assert.equal(h.created().length, 0);
+      complete();
+      await checking; await settle();
+      assert.match(content(form.querySelector(".rx-outlook")), /取り消されました/);
+      assert.doesNotMatch(content(form), /患者情報か設定が変わり|患者情報が変わった/);
+      assert.ok(!button(form, "登録前に確認").disabled);
+      await submitRead(form);
+      assert.equal(h.posts.length, before + 1);
+      h.writes[preview] = inspect;
+      await selectBook(form, "held-82");
+      h.flush(); await settle();
+      assert.match(content(form.querySelector(".rx-outlook")), /資料ID 82 第4版/);
+    });
+  }
+}
+
+async function checkUnresolvedBookConflict() {
+  for (const failure of ["other", "patient", "refused", "unknown"]) await withBookCancellation(false, async (h, form, complete) => {
+    const conflict = {ok: false, status: 409, data: {error: "version_conflict"}};
+    if (failure === "other") {
+      const select = form.querySelector(".rx-dispensing-choice");
+      select.value = "held-82";
+      await select.onchange();
+    } else if (failure === "patient") {
+      const review = form.reviewPatient();
+      form.reviewPatient = () => ({...review, expected_patient_version: review.expected_patient_version + 1});
+    }
+    h.writes["pharmacy/prescription.preview"] = () => conflict;
+    let checking;
+    if (failure === "unknown") {await form.querySelector(".rx-dispensing-choice").onchange(); h.flush();}
+    else checking = submitRead(form);
+    await settle();
+    assert.equal(content(form).includes("患者情報か設定が変わり"), failure === "other" || failure === "patient",
+      "only an operation on this book and patient version can delay a conflict");
+    complete({refused: conflict, unknown: {ok: false, unknown: true}}[failure]);
+    await checking; await settle();
+    assert.ok(button(form, "登録前に確認").disabled);
+    assert.match(content(form), /患者情報か設定が変わり/);
+  });
+}
+
+async function checkCancelledBookReview() {
+  for (const manual of [false, true]) for (const mode of ["ready", "late", "retired", "conflict"]) {
+    await withBookCancellation(manual, async (h, form, complete) => {
+      const preview = "pharmacy/prescription.preview", inspect = h.writes[preview];
+      let respond, close, review;
+      const conflict = {ok: false, status: 409, data: {error: "version_conflict"}};
+      h.writes[preview] = body => {
+        if (!body.dispensing_link.pairs || mode === "ready") return inspect(body);
+        if (mode === "conflict" || mode === "retired") return conflict;
+        const result = inspect(body);
+        return new Promise(resolve => {respond = () => resolve(result);});
+      };
+      const root = document.createElement("div"), accept = document.createElement("button");
+      h.review(options => new Promise(resolve => {
+        close = resolve;
+        review = options;
+        root.append(...options.decision.evidence, options.decision.field, accept);
+        document.body.append(root);
+        options.decision.bind(accept);
+      }));
+      const checking = submitRead(form);
+      try {
+        await settle();
+        assert.ok(review);
+        assert.equal(accept.disabled, mode !== "ready");
+        if (mode === "ready") assert.match(content(root), /日数 相違/);
+        else assert.match(content(root), /照合しています/);
+        const pair = root.querySelector('[name="pair-1-1"]');
+        complete(mode === "conflict" ? conflict : null); await settle();
+        assert.ok(accept.disabled);
+        if (mode === "late") {respond(); await settle();}
+        const count = h.posts.length;
+        pair.onchange(); await settle();
+        assert.equal(h.posts.length, count);
+        assert.ok(accept.disabled);
+        assert.equal(review.collect(), null);
+        assert.match(content(root), mode === "conflict" ? /最新の記録/ : /取り消されました.*選び直して/);
+        assert.doesNotMatch(content(root), /日数 相違|手帳の調剤結果|調剤資料を一緒に登録/);
+      } finally {close?.(null); root.remove(); await checking;}
+      assert.equal(button(form, "登録前に確認").disabled, !manual && mode === "conflict");
+      if (mode !== "conflict") assert.equal(document.activeElement, form.querySelector(".rx-dispensing-choice"));
+      assert.equal(form.querySelector(".rx-compare-jump"), null);
+    });
+  }
 }
 
 async function joinedReadReview() {
@@ -1244,6 +1377,9 @@ module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadRevi
   whenPharmacy(collected("1730 checkBookUsedByManual", checkBookUsedByManual)),
   whenPharmacy(collected("1730 checkQueueBookHistory", () => checkBookHistory(true))),
   whenPharmacy(collected("1730 checkRegisterBookHistory", () => checkBookHistory(false))),
+  whenPharmacy(collected("1730 checkBookConflictFirst", checkBookConflictFirst)),
+  whenPharmacy(collected("1730 checkUnresolvedBookConflict", checkUnresolvedBookConflict)),
+  whenPharmacy(collected("1730 checkCancelledBookReview", checkCancelledBookReview)),
   whenPharmacy(collected("1429 checkScan", checkScan)),
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),
