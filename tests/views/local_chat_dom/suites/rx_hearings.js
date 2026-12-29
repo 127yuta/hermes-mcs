@@ -535,9 +535,18 @@ async function comparesOnlyTwoOrMoreStatements() {
   for (const [facts, expected] of [[[31], []], [[31, 32], ["31,32"]]]) {
     await withHearing(async ({h, panel, visit}) => {
       const compared = [];
+      let firstRequest = true;
       h.answers["hc/pharmacy/transcript-claims"] = params => {compared.push(String(params.fact_ids)); return null;};
       h.answers["hc/pharmacy/transcript-usage-context"] = () => null;
-      h.answers["hc/pharmacy/transcript-leftover"] = () => null;
+      h.answers["hc/pharmacy/transcript-leftover"] = params => {
+        if (facts.length < 2) return null;
+        if (Number(params.fact) === 31 && firstRequest) {
+          firstRequest = false;
+          throw new Error("version_conflict");
+        }
+        return {patient_id: 1, visit_id: 7, visit_date: visit.visit_date,
+          speaker_claim: {fact_id: Number(params.fact), version: 1, quote: "再選択した合成の発言"}};
+      };
       h.answers["hc/pharmacy/transcript-night-prn"] = () => null;
       const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
       details.open = true;
@@ -545,6 +554,18 @@ async function comparesOnlyTwoOrMoreStatements() {
       await settle();
       assert.deepEqual(compared, expected);
       assert.doesNotMatch(content(details), /読み込めませんでした/);
+      const pick = details.querySelector('[name="leftover_claim"]');
+      if (facts.length === 1) assert.equal(pick, null);
+      else {
+        assert.match(content(details), /別の発言も選べます/);
+        assert.match(content(pick), /再確認が必要/);
+        await button(details, "もう一度照合する").onclick();
+        assert.doesNotMatch(content(pick), /再確認が必要/);
+        assert.match(content(pick), /再選択した合成の発言/);
+        pick.value = "1";
+        await pick.onchange();
+        assert.match(content(details.querySelector('[data-side="speaker-claim"]')), /再選択した合成の発言/);
+      }
     }, (source, data) => {
       data.items = facts.map(id => ({fact_id: id, version: 1, visit_id: 7, patient_id: 1, visit_date: "2026-12-10",
         source_kind: "transcript", source_id: 8, source_version: 1, field: "seg:0:c:0", quote: "合成の発言", start: 0, end: 5,
@@ -556,6 +577,55 @@ async function comparesOnlyTwoOrMoreStatements() {
       data.items.push({...old, replaced_by: 31}, {...old, fact_id: 22, replaced_by: null});
     });
   }
+}
+
+async function selectLeftoverStatement() {
+  await withHearing(async ({h, panel, visit, data}) => {
+    const requested = [];
+    let release;
+    h.answers["hc/pharmacy/transcript-claims"] = () => null;
+    h.answers["hc/pharmacy/transcript-usage-context"] = () => null;
+    h.answers["hc/pharmacy/transcript-night-prn"] = () => null;
+    h.answers["hc/pharmacy/transcript-leftover"] = params => {
+      const item = data.items.find(row => row.fact_id === Number(params.fact));
+      requested.push(item.fact_id);
+      const result = {patient_id: 1, visit_id: 7, visit_date: visit.visit_date,
+        target_status: "undetermined", speaker_claim: item, prescription_as_of: "recording"};
+      if (requested.length === 2) return new Promise(resolve => {release = () => resolve(result);});
+      if (requested.length === 4) return {...result, speaker_claim: {...item, version: 2}};
+      return result;
+    };
+    const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
+    details.open = true;
+    await details.ontoggle();
+    await settle();
+    const selection = details.querySelector('[name="leftover_claim"]');
+    assert.equal(selection.querySelectorAll("option").length, 2);
+    const visible = () => content(details.querySelector('[data-side="speaker-claim"]'));
+    assert.match(visible(), /合成の朝の申告/);
+    selection.value = "1";
+    const late = selection.onchange();
+    await settle();
+    assert.equal(details.querySelector('[data-side="speaker-claim"]'), null);
+    selection.value = "0";
+    await selection.onchange();
+    release();
+    await late;
+    assert.match(visible(), /合成の朝の申告/);
+    selection.value = "1";
+    await selection.onchange();
+    assert.equal(details.querySelector('[data-side="speaker-claim"]'), null);
+    await button(details, "もう一度照合する").onclick();
+    assert.match(visible(), /合成の別室の申告/);
+    assert.deepEqual(requested, [31, 32, 31, 32, 32]);
+    assert.equal(h.posts.length, 0);
+  }, (source, data) => {
+    const fact = {version: 1, visit_id: 7, patient_id: 1, visit_date: "2026-12-10", source_kind: "transcript",
+      source_id: 8, source_version: 1, field: "seg:0:c:0", start: 0, end: 5, speaker: "patient", subject: "patient",
+      kind: "statement", certainty: "direct", purposes: ["record"], withdrawn: 0, targets: []};
+    data.items = [{...fact, fact_id: 31, quote: "合成の朝の申告"}, {...fact, fact_id: 32, quote: "合成の別室の申告"},
+      {...fact, fact_id: 33, stale: true}, {...fact, fact_id: 34, replaced_by: 31}, {...fact, fact_id: 35, withdrawn: 1}];
+  });
 }
 
 async function usageFollowsTheLatestCorrection() {
@@ -600,6 +670,6 @@ async function unavailableNightFactIsReadAgain() {
   });
 }
 
-module.exports = [unavailableNightFactIsReadAgain, usageFollowsTheLatestCorrection, comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
+module.exports = [unavailableNightFactIsReadAgain, usageFollowsTheLatestCorrection, comparesOnlyTwoOrMoreStatements, selectLeftoverStatement, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
   correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave, keepFollowupReceiptOnOtherSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

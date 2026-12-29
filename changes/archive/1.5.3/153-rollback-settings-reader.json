@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "公開前に導入した版への巻戻し",
+  "summary": "提供元の設定をまとめて保存しているMacで、審査済みの公開前の版（dc5a59bd4）に戻すとき、設定の読み取り処理が同じでも照合で止まる問題を修正しました。",
+  "upgrade": "追加の設定は不要です。以前の正式版への巻戻し条件は変わりません。",
+  "details": ["戻り先の実行ファイル一式を照合し、提供元設定を読む6ファイルが現在の版とすべて一致する場合に限り、この版を巻戻し先として認めます。設定の移行には使いません。"],
+  "refs": ["mcs/ops/update/update_lifecycle_context.py", "tests/ops/test_provider_rollback_source_witness.py"]
+}

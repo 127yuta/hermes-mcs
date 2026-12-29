@@ -33,6 +33,158 @@ def use(db, actor, row, record, op="use", allowed=None, **values):
     return pharmacy_api.write(db, "residual." + op, body, actor=actor, registry=kit.REGISTRY, allowed=allowed)
 
 
+def _schedule(scope="line", number=1, status="confirmed", value=None, **period):
+    target = {"scope": scope}
+    if scope != "prescription":
+        target["number"] = number
+    item = {"kind": "schedule", "status": status, "origin": {"kind": "manual"}, "targets": [target], **period}
+    if status == "confirmed":
+        item["value"] = value or {"pattern": "weekdays", "weekdays": ["mon"]}
+    return item
+
+
+def _course(world, instructions, *, start="2027-01-04", days=15, amount="2", **fields):
+    db, actor, _, row, _ = world
+    drugs = [line(row["drug_name"], days=days, amount=amount, started_on=start, **fields),
+             line("合成薬B", rp_no=2, days=15, amount="2", started_on=start, drug_code="690000002")]
+    values = {"patient_id": row["patient_id"], "issued_on": "2027-01-04", "lines": drugs, "instructions": instructions}
+    return rx.create(db, values, actor=actor, expected_digest=rx.draft(db, values)["digest"])
+
+
+@pytest.mark.parametrize("scope", ["line", "rp", "prescription"])
+def test_weekly_quantity_only_and_cancel(world, scope):
+    db, actor, _, row, _ = world
+    target = _course(world, [_schedule(scope, starts_on="2027-01-04", ends_on="2027-01-18")])
+    key = target["prescription_id"]
+    params = {"patient": row["patient_id"], "id": key, "residual": "1"}
+    shown, = pharmacy_api.read(db, "prescriptions", params)["items"]
+    assert shown["residual_day_reasons"] == ["schedule", "schedule" if scope == "prescription" else ""]
+    before = db.total_changes
+    plan = use(db, actor, row, target, "preview", used_quantity=6)["plan"]
+    assert plan["suggested_days"] is plan["suggested_end"] is None
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_days_unavailable"):
+            use(db, actor, row, target, op, days=3)
+    assert db.total_changes == before
+    saved = use(db, actor, row, target, used_quantity=6)["record"]
+    assert saved["remaining"] == 8
+    entry, = saved["uses"]
+    assert entry["suggested_days"] is entry["suggested_end"] is None
+    recovered = use(db, actor, saved, target, "cancel-use", reason="合成の訂正")["record"]
+    assert recovered["remaining"] == 14
+    assert rx.prescription(db, key) == target
+
+
+@pytest.mark.parametrize("item", [
+    _schedule(status="conflict"), _schedule(status="unknown"), _schedule(status="omitted"),
+    _schedule(value={"pattern": "every_other_day"}),
+    _schedule(value={"pattern": "cycle", "on_days": 3, "off_days": 1, "cycles": 2, "phase": "on"}),
+    _schedule(value={"pattern": "specific_dates", "dates": ["2027-01-04", "2027-01-07"]}),
+    _schedule(value={"pattern": "daily"}, timings=["morning"]),
+    _schedule(value={"pattern": "daily"}, starts_on="2027-01-05"),
+    _schedule(value={"pattern": "daily", "dose_days": 7, "calendar_days": 15}),
+    _schedule(value={"pattern": "daily", "quantity": {"meaning": "day", "basis": "product", "unit": "錠", "amount": "1"}}),
+])
+def test_unresolved_or_partial_course_never_supplies_consecutive_days(world, item):
+    db, actor, _, row, _ = world
+    target = _course(world, [item], timings=["morning", "evening"], per_day=2)
+    plan = use(db, actor, row, target, "preview", used_quantity=6)["plan"]
+    assert plan["suggested_days"] is plan["suggested_end"] is None
+    with pytest.raises(ValueError, match="residual_days_unavailable"):
+        use(db, actor, row, target, days=3)
+
+
+@pytest.mark.parametrize("instructions", [
+    [], [_schedule(status="none")], [_schedule(status="not_applicable")], [_schedule("rp", 2)],
+    [_schedule(ends_on="2027-01-03")], [_schedule(starts_on="2027-01-19")],
+    [_schedule(value={"pattern": "daily", "dose_days": 15, "calendar_days": 15})],
+])
+def test_only_applicable_schedules_exclude_daily_use_and_partial_doses_do_not_round(world, instructions):
+    db, actor, _, row, _ = world
+    target = _course(world, instructions)
+    for args in ({"days": 3}, {"used_quantity": 6}):
+        plan = use(db, actor, row, target, "preview", **args)["plan"]
+        assert (plan["suggested_days"], plan["suggested_end"]) == (3, "2027-01-06")
+    partial = use(db, actor, row, target, "preview", used_quantity=5)["plan"]
+    assert partial["suggested_days"] is partial["suggested_end"] is None
+
+
+@pytest.mark.parametrize("kind,text,allowed", [
+    ("1", "漸減", False), ("3", "隔日", False), ("5", "指定曜日のみ", False),
+    ("2", "一包化", True), ("4", "粉砕", True),
+])
+def test_ordinary_packaging_is_distinct_from_dosing_supplements(world, kind, text, allowed):
+    db, actor, _, row, _ = world
+    target = _course(world, [], supplements=[{"kind": kind, "text": text}])
+    plan = use(db, actor, row, target, "preview", used_quantity=6)["plan"]
+    assert plan["suggested_days"] == (3 if allowed else None)
+    if not allowed:
+        with pytest.raises(ValueError, match="residual_days_unavailable"):
+            use(db, actor, row, target, days=3)
+
+
+@pytest.mark.parametrize("basis,allowed", [("product", False), ("potency", True)])
+def test_same_number_and_unit_do_not_prove_the_dose_basis(world, basis, allowed):
+    db, actor, _, row, _ = world
+    qty = {"meaning": "day", "amount": "2", "unit": "錠", "basis": basis}
+    target = _course(world, [_schedule(value={"pattern": "daily", "quantity": qty})], potency="2")
+    plan = use(db, actor, row, target, "preview", used_quantity=6)["plan"]
+    assert plan["suggested_days"] == (3 if allowed else None)
+
+
+def test_morning_exception_does_not_block_an_evening_only_line(world):
+    db, actor, _, row, _ = world
+    target = _course(world, [_schedule("prescription", timings=["morning"])], timings=["evening"], per_day=1)
+    assert use(db, actor, row, target, days=3)["record"]["remaining"] == 8
+
+
+@pytest.mark.parametrize("exception", [
+    _schedule(starts_on="2027-01-11"),
+    _schedule(value={"pattern": "specific_dates", "dates": ["2027-01-03", "2027-01-11"]}),
+])
+def test_days_stop_at_exception_and_do_not_substitute_the_issue_date(world, exception):
+    db, actor, _, row, _ = world
+    target = _course(world, [exception], days=5, amount="1")
+    assert use(db, actor, row, target, "preview", days=5)["plan"]["suggested_end"] == "2027-01-08"
+    with pytest.raises(ValueError, match="residual_days_unavailable"):
+        use(db, actor, row, target, days=8)
+    unknown = _course(world, [], start=None)
+    plan = use(db, actor, row, unknown, "preview", days=3)["plan"]
+    assert plan["suggested_days"] == 3 and plan["suggested_end"] is None
+
+
+def test_changed_schedule_invalidates_preview_and_explicit_clear_restores_daily_use(world):
+    db, actor, _, row, before = world
+    key = before["prescription_id"]
+    assert use(db, actor, row, before, "preview", days=3)["plan"]["suggested_days"] == 3
+
+    def revise(current, instructions):
+        values = {"lines": [line(days=7, amount="2", started_on="2026-12-10")],
+                  "prep_groups": [], "mixes": [], "instructions": instructions}
+        draft = rx.draft(db, values, prescription_id=key)
+        return rx.update(db, key, values, expected_version=current["version"], actor=actor, expected_digest=draft["digest"])
+
+    weekly = revise(before, [_schedule()])
+    with pytest.raises(ValueError, match="version_conflict"):
+        use(db, actor, row, before, days=3)
+    with pytest.raises(ValueError, match="residual_days_unavailable"):
+        use(db, actor, row, weekly, days=3)
+    cleared = revise(weekly, [])
+    assert "instructions" not in cleared
+    assert use(db, actor, row, cleared, days=3)["record"]["remaining"] == 8
+
+
+def test_unread_instruction_set_is_not_an_empty_edition(world, monkeypatch):
+    db, actor, _, row, target = world
+    monkeypatch.setattr(rx.instruction_store, "attach", lambda *args, **kwargs: None)
+    before = db.total_changes
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_days_unavailable"):
+            use(db, actor, row, target, op, days=3)
+    assert db.total_changes == before
+    assert use(db, actor, row, target, "preview", used_quantity=6)["plan"]["suggested_days"] is None
+
+
 def test_use_rejects_mismatched_units_without_deducting(world):
     db, actor, clerk, row, record = world
     changed = pharmacy_api.write(db, "residual.save", {"item_key": row["item_key"], "expected_version": row["version"],

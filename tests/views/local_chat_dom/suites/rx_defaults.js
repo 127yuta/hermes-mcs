@@ -50,14 +50,31 @@ async function checkRxDefaults() {
       await settle();
       return form;
     };
+    const day = (form, value = "2026-12-18") => h.type(form, value, form.querySelector('[name="issued_on"]'));
+    const enter = form => button(form, "いつもの調剤方法を入れる").onclick();
     const form = await open(answer);
+    day(form);
+    const before = JSON.stringify(form.grid.collect());
+    assert.equal(form.grid.collect().prep_groups[0].label, "包A");
+    assert.equal(form.grid.collect().lines[0].pack_exclusion, "");
+    assert.match(content(form), /いつもの調剤方法との差.*見本錠A/s);
+    assert.equal(h.reviews.length, 0);
+    h.review(() => false);
+    await enter(form);
+    assert.equal(JSON.stringify(form.grid.collect()), before);
+    assert.ok(h.reviews.at(-1).fields.some(([k, v]) => k.includes("見本錠A") && /包A.*→.*包外/.test(v)));
+    h.review(() => true);
+    await enter(form);
     const draft = form.grid.collect();
     assert.equal(draft.lines[0].pack_exclusion, "size");
     assert.equal(JSON.stringify(draft.prep_groups[0].positions), "[2]");
     assert.match(draft.prep_groups[0].note, /BOX.*氏名/);
     assert.match(content(form), /見当たらない薬.*合成材料/);
     assert.equal(draft.mixes.length, 1);
+    day(form, "2019-12-31");
+    assert.match(content(form), /処方日が変わりました/);
     button(form, "前回の調剤方法に戻す").click();
+    assert.equal(JSON.stringify(form.grid.collect()), before);
     assert.equal(form.grid.collect().prep_groups[0].label, "包A");
     assert.equal(form.grid.collect().lines[0].pack_exclusion, "");
     const same = rxPreviousRecord({instructions: [{kind: "packing", status: "confirmed", origin: {kind: "manual"},
@@ -68,8 +85,17 @@ async function checkRxDefaults() {
     assert.equal(instruction.stale, "");
     assert.equal(instruction._needsReconfirm, true);
     assert.equal(copied.grid.collectInstructions()[0].targets[0].number, 1);
-    // Removing a row invalidates the old instruction. A new instruction for
-    // the one remaining row stays attached through defaults and their undo.
+    day(copied);
+    await enter(copied);
+    assert.equal(copied.grid.displayRx().instructions[0].stale, "");
+    button(copied, "前回の調剤方法に戻す").click();
+    assert.equal(copied.grid.displayRx().instructions[0].stale, "");
+    h.answers[route] = answer;
+    await enter(copied);
+    assert.match(content(copied), /追加指示の対象を保てない/);
+    assert.equal(copied.grid.collect().prep_groups[0].label, "包A");
+    // After a manual edit the offer must not overwrite it. Even a direct group rebuild
+    // and its undo never redirect the stale instruction to the remaining row.
     const grid = copied.grid;
     grid.removeRow(grid.rows()[0]);
     assert.equal(grid.displayRx().instructions[0].stale, "target");
@@ -87,9 +113,13 @@ async function checkRxDefaults() {
       assert.deepEqual([...newRule.positions], [1]);
     };
     checkTargets();
-    await copied.querySelector(".rx-default-bar").apply();
+    await enter(copied);
+    assert.match(content(copied), /今回の調剤方法を変更した/);
     checkTargets();
-    button(copied, "前回の調剤方法に戻す").click();
+    const priorPlan = h.run("rxCurrentPrep")(grid);
+    h.run("rxApplyPrep")(grid, h.run("rxDefaultPlan")(grid, {...values, drugs: []}));
+    checkTargets();
+    h.run("rxApplyPrep")(grid, priorPlan);
     checkTargets();
     h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
     assert.match(content(await open({items: []})), /未登録/);
@@ -99,9 +129,148 @@ async function checkRxDefaults() {
     h.type(pending, "2026-12-10", pending.querySelector('[name="issued_on"]'));
     finish(answer);
     await settle();
-    assert.match(content(pending), /入れていません/);
+    assert.match(content(pending), /いつもの調剤方法との差/);
     assert.equal(pending.grid.collect().prep_groups[0].label, "包A");
+    const select = previous => {
+      h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+    };
+    const raw = {packs: [], drugs: [], print: [], holder: "", note: "", crush_all: false};
+    const empty = {items: [{revision: 2, effective_on: "2026-12-15", values: raw}]};
+    // The old group label is empty and its timing is 朝. In the default 朝 is a label, with no timing restriction.
+    const cross = rxPreviousRecord({rp_numbers: [1, 2, 3, 3], prep_groups: [
+      {group_no: 1, kind: "one_pack", label: "", timings: ["morning"], positions: [1]},
+      {group_no: 2, kind: "one_pack", label: "別の組", timings: ["morning"], positions: [2]}]});
+    Object.assign(cross.lines[0], {timings: ["morning", "evening"], per_day: 2});
+    select(cross);
+    const renamed = await open({items: [{...answer.items[0], values: {...raw, packs: [{label: "朝", timings: []}],
+      drugs: [{...values.drugs[0], drug_code: "690000002"}]}}]});
+    day(renamed);
+    await enter(renamed);
+    assert.ok(h.reviews.at(-1).fields.some(([k, v]) => k.includes("見本錠A") && /一包化.*朝.*→.*名前「朝」.*全時点/.test(v)));
+    renamed.grid.openInstruction("packing");
+    button(renamed, "前回の調剤方法に戻す").click();
+    assert.match(content(renamed), /編集を閉じてから戻して/);
+    button(renamed.grid.instructionPanel, "やめる").click();
+    button(renamed, "前回の調剤方法に戻す").click();
+    assert.deepEqual(Array.from(renamed.grid.collect().prep_groups[0].timings), ["morning"]);
+
+    for (const kind of ["continuous_infusion", "narcotic_pca"]) {
+      const injection = rxPreviousRecord({lines: [source.lines[0]], rp_numbers: [1], prep_groups: [], mixes: [],
+        instructions: [{kind, status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "line", number: 1}],
+          value: {route: "continuous_sc", applied_at: "2026-12-01T12:00:05+09:00"}}]});
+      select(injection);
+      const recalled = await open(empty);
+      assert.match(content(recalled), /適用日時 2026-12-01 12:00:05/);
+      assert.equal(recalled.grid.instructions[0].value.applied_at, undefined);
+      assert.equal(recalled.grid.instructions[0]._needsReconfirm, true);
+    }
+    const limited = rxPreviousRecord({note: "今回のみ別包。照会で7日減。臨時3日。",
+      instructions: [{kind: "packing", status: "confirmed", origin: {kind: "manual"},
+        starts_on: "2026-11-20", ends_on: "2026-11-22", targets: [{scope: "line", number: 1}],
+        value: {method: "separate"}}]});
+    limited.lines[0].one_pack = null;
+    limited.lines[0].pack_exclusion = "size";
+    limited.prep_groups[0].positions = [2];
+    select(limited);
+    const preserved = await open(empty);
+    day(preserved);
+    const sameDraft = preserved.grid.collect();
+    assert.equal(sameDraft.prep_groups[0].label, "包A");
+    assert.equal(sameDraft.lines[0].pack_exclusion, "size");
+    assert.equal(sameDraft.lines[1].one_pack, true);
+    assert.equal(sameDraft.mixes.length, 1);
+    assert.equal(preserved.querySelector('[name="note"]').value, "");
+    assert.match(content(preserved), /前回のメモ.*今回のみ別包。照会で7日減。臨時3日。/);
+    assert.match(content(preserved), /適用終了 2026-11-22/);
+    const [old] = preserved.grid.collectInstructions();
+    assert.equal(old.status, "unknown");
+    assert.ok(!old.value && !old.starts_on && !old.ends_on);
+    assert.equal(preserved.grid.instructions[0]._needsReconfirm, true);
+    assert.ok(h.run("rxProblems")(preserved).some(p => p.text.includes("前回Doから引き継いだ指示")));
+    await enter(preserved);
+    assert.equal(JSON.stringify(preserved.grid.collect()), JSON.stringify(sameDraft));
+    assert.equal(limited.instructions[0].value.method, "separate");
+
+    for (const instructions of [[], [{kind: "packing", status: "confirmed", origin: {kind: "manual"},
+      targets: [{scope: "line", number: 1}], value: {method: "separate"}}]]) {
+      const prior = rxPreviousRecord({prep_groups: [], instructions});
+      if (instructions.length) for (const row of prior.lines) row.one_pack = null;
+      select(prior);
+      for (const result of [empty, () => {throw new Error();}, answer]) {
+        const kept = await open(result);
+        day(kept);
+        assert.equal(kept.grid.collect().lines[0].one_pack, instructions.length ? null : true);
+        assert.equal(kept.grid.collectInstructions().length, instructions.length);
+        assert.equal(kept.grid.collect().prep_groups.length, 0);
+      }
+    }
+    select(source);
+    const grouped = rxPreviousRecord({prep_groups: [
+      {group_no: 1, kind: "separate", label: "別包", timings: ["morning"], positions: [1]},
+      {group_no: 2, kind: "one_pack", label: "夕の包", timings: ["evening"], positions: [2]},
+      {group_no: 3, kind: "crush", label: "", timings: [], positions: [1]}]});
+    grouped.lines[0].one_pack = null;
+    grouped.lines[1].timings = ["evening"];
+    grouped.rp_numbers = [1, 2, 3, 3];
+    select(grouped);
+    const isolated = await open({items: [{...answer.items[0], values: {...raw, drugs: [values.drugs[0]]}}]});
+    day(isolated);
+    const unchanged = JSON.stringify(isolated.grid.collect());
+    assert.match(content(isolated.querySelector(".rx-default-bar")), /見本錠A.*別包/s);
+    assert.doesNotMatch(content(isolated.querySelector(".rx-default-bar")), /見本錠B/);
+    await enter(isolated);
+    const adjusted = isolated.grid.collect();
+    assert.equal(adjusted.prep_groups[0].label, "夕の包");
+    assert.equal(adjusted.prep_groups[1].kind, "crush");
+    assert.equal(adjusted.mixes.length, 1);
+    button(isolated, "前回の調剤方法に戻す").click();
+    assert.equal(JSON.stringify(isolated.grid.collect()), unchanged);
+    select(source);
+    const history = await open({items: [...empty.items, ...answer.items]});
+    day(history, "2026-12-14");
+    assert.match(content(history), /いつもの調剤方法との差/);
+    day(history, "2026-12-15");
+    assert.match(content(history), /いつもの調剤方法に指定はありません/);
+    day(history, "2019-12-31");
+    assert.match(content(history), /未取得/);
+    assert.equal(history.grid.collect().prep_groups[0].label, "包A");
+    const equal = await open({items: [{...answer.items[0], values: {...raw,
+      packs: [{label: "包A", timings: ["morning"]}]}}]});
+    day(equal);
+    assert.match(content(equal), /調剤方法に変更はありません/);
+
+    let reply;
+    const late = () => new Promise(resolve => {reply = resolve;});
+    const reverse = await open(late);
+    day(reverse);
+    h.answers[route] = answer;
+    await enter(reverse);
+    reply(empty);
+    await settle();
+    assert.equal(reverse.grid.collect().prep_groups[0].label, "指定");
+    button(reverse, "前回の調剤方法に戻す").click();
+    const changed = await open(late);
+    day(changed);
+    h.run("rxApplyPrep")(changed.grid, {type: "group", item: changed.grid.prep.groups[0], remove: true});
+    h.run("rxApplyPrep")(changed.grid, {type: "exclude", row: changed.grid.rows()[0], reason: "light"});
+    reply(answer);
+    await settle();
+    h.answers[route] = answer;
+    await enter(changed);
+    assert.equal(changed.grid.collect().lines[0].pack_exclusion, "light");
+    assert.equal(changed.grid.collect().prep_groups.length, 0);
+    const staff = await open(answer);
+    day(staff);
+    h.answers[route] = late;
+    const applying = enter(staff);
+    for (const actor of [2, 1]) {h.model.actor = actor; staff.refreshActorRead();}
+    reply(answer);
+    await applying;
+    assert.equal(staff.grid.collect().prep_groups[0].label, "包A");
+    assert.ok(!content(staff).includes("前回の調剤方法に戻す"));
+    assert.equal(h.posts.length, 0);
     const manual = h.run("rxForm")(1, source, () => {}, {copiedFrom: {id: 7, version: 3, patient: h.patient}});
+    day(manual);
     h.answers[route] = answer;
     await button(manual, "いつもの調剤方法を入れる").onclick();
     assert.equal(manual.grid.collect().lines[0].pack_exclusion, "size");

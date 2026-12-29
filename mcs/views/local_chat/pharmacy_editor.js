@@ -1285,6 +1285,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
+    defaults?.refresh();
     if (message.textContent === RX_EARLY_DISPENSING) message.textContent = "";
     batchStarts.refresh();
     refreshNext();
@@ -1404,8 +1405,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const receipt = !record && options.receipt?.patient_id === patientId && !options.doFrom && !options.origin ?
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
-  const defaults = current || read ? null : rxDefaultBar(grid, patientId, canCopy, () => edits);
-  if (defaults) shortcuts.append(defaults);
+  const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
+    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity,
+  });
+  const priorNotes = el("details", null, "rx-keys", {hidden: true});
+  if (defaults) shortcuts.append(defaults, priorNotes);
   const showStarts = (suggestedStart = "", lastEnd = "") => {
     const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
     batchDays.close();
@@ -1444,7 +1448,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const heading = fields.some(input => String(input.value ?? "").trim() || input.validity?.badInput);
     if ((entered || heading || hasEditors(form)) && !await reviewAction({title: entered ? `入力中の${entered}行を置き換えますか？` : "入力中の内容を置き換えますか？",
       fields: [identity(), ["前回Do", doLabel(source)]],
-      description: "入れた剤と薬剤、医療機関・診療科・処方医・定期/臨時・メモを、前回の処方の内容に置き換えます。処方日は空欄になります。",
+      description: "入力中の剤と薬剤、医療機関・診療科・処方医・定期/臨時を前回の内容に置き換えます。処方日とメモは空欄になり、前回のメモは参考として表示します。",
       accept: "置き換える"})) return;
     if (!canCopy() || !scope.current()) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
@@ -1500,13 +1504,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       // A value written here fires no input event: the note on an unset kind follows it the same way.
       syncKindNote();
-      note.value = previous.note || "";
-      memo.open = Boolean(note.value);
+      note.value = "";
+      memo.open = false;
+      defaults.invalidate();
       issued.value = "";
       clearResume();
       copySource = previous;
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
-      grid.loadInstructions?.(previous.instructions, {mode: "copy", source: {id: previous.prescription_id, version: previous.version}});
+      const references = previous.note ? ["前回のメモ　" + previous.note] : [];
+      grid.loadInstructions?.(previous.instructions, {mode: "copy", previous: references,
+        source: {id: previous.prescription_id, version: previous.version}});
+      priorNotes.hidden = !references.length;
+      priorNotes.open = false;
+      priorNotes.replaceChildren(el("summary", "前回のメモ・期間指定（参考）"),
+        ...references.map(text => el("p", text, "hc-note")));
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       receipt?.remove();
       copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
@@ -1525,7 +1536,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       message.textContent = "処方日を入力してください。";
       draft = true;
       changed();
-      defaults.apply();
+      defaults.previous();
       rowDraft?.reset();
       bindPrescription();
       if (!document.hidden && !document.documentElement?.hidden) focusReadingStart(issued, form);
@@ -1652,6 +1663,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    defaults?.invalidate();
     clearResume();
     previewTurn++;
     closeOriginal();
@@ -1938,6 +1950,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (grid.instructionReviewFields) details.push(...grid.instructionReviewFields());
       if (read) details.push(...read.review(checked));
       if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
+      if (!current && !priorNotes.hidden) {
+        for (const row of priorNotes.querySelectorAll("p")) details.push(["前回の参考情報", row.textContent]);
+      }
       if (copiedFrom && !current) {
         const sourceInfo = [
           copiedFrom.issued_on && dayLabel(copiedFrom.issued_on),
@@ -2272,6 +2287,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     counter?.stop();
     receipt?.remove();
     defaults?.remove();
+    priorNotes.remove();
     correcting = false;
     drawComparison(null);
     grid.saved(current);

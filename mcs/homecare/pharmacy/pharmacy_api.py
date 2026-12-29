@@ -785,14 +785,16 @@ def _write_prep_default(db, body, op, ctx):
 
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
+    residual = params.get("residual") == "1"
     if "id" in params:
-        record = prescriptions.prescription(db, _id(params["id"]), for_review=True)
+        record = prescriptions.prescription(db, _id(params["id"]), for_review=True,
+                                             include_empty_instructions=residual)
         if record["patient_id"] != patient_id:
             raise ValueError("not_found")
         result = {"items": [record], "more": False}
     else:
-        result = page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
-                      params, size=20)
+        result = page(lambda limit, offset: prescriptions.for_patient(
+            db, patient_id, limit=limit, offset=offset, include_empty_instructions=residual), params, size=20)
     if "id" not in params or params.get("revision") == "1":
         # Corrections and voids increment the version. Prescriptions are never moved
         # between patients or deleted. Read the revision in the same snapshot as the page.
@@ -804,6 +806,8 @@ def _read_prescriptions(db, params, ctx):
     rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
     for record in result["items"]:
+        if residual:
+            record["residual_day_reasons"] = residuals.day_reasons(record)
         masters = usage_master.direction_masters(record["lines"])
         if masters:
             record["direction_masters"] = masters

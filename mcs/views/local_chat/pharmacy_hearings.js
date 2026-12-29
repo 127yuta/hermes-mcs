@@ -546,7 +546,16 @@ function hearingPanel(row, current) {
           loadingClinical = true;
           clinicalBody.replaceChildren(el("p", "会話由来の臨床照合を読み込んでいます…", "hc-quiet", {role: "status"}));
           try {
-            const txIds = loaded.items.filter(i => i.source_kind === "transcript" && !i.withdrawn && !i.replaced_by && !i.stale).map(i => i.fact_id);
+            const claims = loaded.items.filter(i => i.source_kind === "transcript" && !i.withdrawn && !i.replaced_by && !i.stale);
+            const txIds = claims.map(item => item.fact_id);
+            const readClaim = async item => {
+              const result = await api("hc/pharmacy/transcript-leftover", {patient, visit, fact: item.fact_id});
+              if (result && (result.patient_id !== patient || result.visit_id !== visit || result.visit_date !== row.visit_date ||
+                  result.speaker_claim?.fact_id !== item.fact_id || result.speaker_claim.version !== item.version)) {
+                throw new Error("version_conflict");
+              }
+              return result;
+            };
             // The first statement as its latest correction reads. Its length and its version must be of the same text.
             const segmentOf = src => src.field.match(/^seg:(\d+):c:(\d+)$/)?.slice(1).map(Number) || [0, 0];
             const rawTx = loaded.sources.find(s => s.source_kind === "transcript");
@@ -563,11 +572,12 @@ function hearingPanel(row, current) {
                 selections: JSON.stringify([{start: 0, end: firstLen, correction_version: segmentOf(firstTx)[1], speaker: "unknown", subject: "patient"}]),
               }) : null],
               ["claimCompare", "申告差異の比較", new Set(txIds).size > 1 ? () => api("hc/pharmacy/transcript-claims", {patient, visit, fact_ids: factParam}) : null],
-              ["leftoverLink", "残薬の照合", txIds.length ? () => api("hc/pharmacy/transcript-leftover", {patient, visit, fact: txIds[0]}) : null],
+              ["leftoverLink", "残薬の照合", claims.length ? () => readClaim(claims[0]) : null],
               ["nightTimeline", "夜間頓用の時系列照合", factParam ? () => api("hc/pharmacy/transcript-night-prn", {patient, visit, fact_ids: factParam}) : null],
             ];
             const settled = await Promise.allSettled(specs.map(([, , run]) => (run ? run() : Promise.resolve(null))));
             if (!sourceCurrent() || !clinicalWrap.isConnected) return;
+            if (settled.some(outcome => outcome.status === "rejected" && !sourceCurrent(outcome.reason))) return;
             const resolved = {};
             const failedLabels = [];
             specs.forEach(([key, label, run], idx) => {
@@ -580,7 +590,8 @@ function hearingPanel(row, current) {
                 resolved[key] = outcome.value;
               } else {
                 resolved[key] = null;
-                failedLabels.push(label);
+                // The claim selector has its own retry and keeps the other statements available.
+                if (key !== "leftoverLink" || claims.length < 2) failedLabels.push(label);
               }
             });
             loadedClinical = failedLabels.length === 0;
@@ -597,12 +608,14 @@ function hearingPanel(row, current) {
                 el("p", `一部の臨床照合を読み込めませんでした（${failedLabels.join("・")}）。`, "hc-quiet"),
                 retryBtn));
             }
-            const hasAnyPanel = Boolean(resolved.usageContext || resolved.claimCompare || resolved.leftoverLink || resolved.nightTimeline);
+            const hasAnyPanel = Boolean(resolved.usageContext || resolved.claimCompare || resolved.leftoverLink ||
+              claims.length > 1 || resolved.nightTimeline);
             if (hasAnyPanel) {
               nodes.push(transcriptClinicalWorkspace({
                 usageContext: resolved.usageContext,
                 claimCompare: resolved.claimCompare,
                 leftoverLink: resolved.leftoverLink,
+                leftoverOptions: {claims, readClaim, guard: sourceCurrent},
                 nightTimeline: resolved.nightTimeline,
                 onSaved: () => refresh(),
                 nightOptions: {onRefresh: () => refresh()},

@@ -53,7 +53,7 @@ def _decode(row):
     return item
 
 
-def attach(db, owner, records):
+def attach(db, owner, records, *, include_empty=False):
     """Attach editions in two bounded queries per batch, never one per prescription or drug.
 
     Prescription records carry an exact pointer. A document's original edition
@@ -63,6 +63,12 @@ def attach(db, owner, records):
     identifier = "prescription_id" if owner == "prescription" else "read_source_id"
     by_id = {row[identifier]: row for row in records}
     if owner == "prescription":
+        # A null pointer means this course has never had instructions. An omitted
+        # pointer does not mean the reader checked and found none.
+        if include_empty:
+            for row in records:
+                if "instruction_version" in row and row["instruction_version"] is None:
+                    row["instructions"] = []
         versions = {key: row.pop("instruction_version", None) for key, row in by_id.items()}
         wanted = [[key, value] for key, value in versions.items() if value is not None]
     else:
@@ -115,5 +121,5 @@ def attach(db, owner, records):
     for (key, _), items in result.items():
         if counts[key] != len(items) or not all(item["targets"] for item in items):
             raise RuntimeError("missing_instruction_targets")
-        if items:
+        if items or include_empty:
             by_id[key]["instructions"] = items
