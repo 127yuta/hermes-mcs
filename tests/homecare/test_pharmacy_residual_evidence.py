@@ -8,8 +8,10 @@ import homecare_links
 import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api as api
+import pharmacy_expected as expected
 import pharmacy_home_observations as home
 import pharmacy_prescriptions as rx
+from rx_separate_testkit import create_separate
 from rx_testkit import historical, line
 
 
@@ -121,6 +123,23 @@ def test_correction_scope_and_outdated_basis(db):
     assert after["supply"]["observations"][0]["old_version"]
     assert "observed" not in after["supply"]["forecast"]
     assert after["supply"]["forecast"]["dates"]["runout"]["correction"]["observation_state"] == "old_version"
+
+
+@pytest.mark.parametrize("day,conflict", [(11, False), (19, True)])
+def test_source_correction_uses_the_first_explicit_end_across_same_day_papers(db, day, conflict):
+    actor, patient = kit.staff_and_patient(db)
+    first = issue(db, actor, patient, drugs=[line(days=6, started_on="2026-01-05", ended_on="2026-01-10")])
+    later = create_separate(db, {"patient_id": patient, "institution": "合成医院", "issued_on": "2026-01-05",
+                                 "prescription_kind": "regular",
+                                 "lines": [line(days=14, started_on="2026-01-05", ended_on="2026-01-18")]}, actor=actor)
+    api.write(db, "supply.adjust", {"patient": patient, "kind": "runout", "date": f"2026-01-{day}",
+                                     "reason": "合成の補正", "basis_prescription": later["prescription_id"],
+                                     "expected_basis_version": later["version"]}, actor=actor, registry=kit.REGISTRY)
+    supply = read(db, later)["supply"]
+    assert supply["forecast"]["runout_basis"]["prescription_id"] == first["prescription_id"]
+    assert supply["forecast"]["dates"]["runout"]["calculated"] == "2026-01-11"
+    assert supply["adjustments"][0]["period_conflict"] is conflict
+    assert "runout_basis" not in expected.correctable(db, patient)[0]
 
 
 def test_use_cancellation_and_recount_do_not_sum_balances(db):

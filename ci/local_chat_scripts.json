@@ -8465,6 +8465,7 @@
      "rxPatient"
     ],
     "pharmacy_home_observations.js": [
+     "homeObservationText",
      "pharmacyHomeObservations"
     ],
     "pharmacy_editor.js": [

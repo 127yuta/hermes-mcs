@@ -1,5 +1,4 @@
 """処方の再照合用に、数えた現物、申告、既に使った数量、処方元の見込みを別々に読む。"""
-from datetime import date, timedelta
 from decimal import Decimal
 import hashlib
 import json
@@ -135,10 +134,9 @@ def _supply(db, patient, rx, source):
                created_by, created_at, cancelled_by, cancelled_at
         FROM pharmacy_supply_adjustments WHERE patient_id=? AND basis_prescription_id=?
         ORDER BY adjustment_id""", (patient, ident))]
-    forecast = next((r for r in expected.correctable(db, patient)
-                     if r["key"] == source and r["prescription_id"] == ident), None)
-    # A correction changes the forecast only. Compare runout with explicit dates, never infer a start.
-    ends = [line["ended_on"] for line in rx["lines"] if line.get("ended_on") and line.get("line_kind") == "regular"]
+    readings = expected.correctable_many(db, [patient], include_runout=True)[patient]
+    forecast = next((r for r in readings if r["key"] == source and r["prescription_id"] == ident), None)
+    first = forecast and forecast.get("runout_basis")
     stale = {o["observation_id"] for o in observations if o["old_version"]}
     if forecast:
         for field in ("observed", "waiting"):
@@ -151,9 +149,8 @@ def _supply(db, patient, rx, source):
         if adjustment["active"] and adjustment["observation_id"] in stale:
             active["observation_state"] = "old_version"
         adjustment["period_conflict"] = None
-        if adjustment["active"] and kind == "runout" and ends:
-            gap = date.fromisoformat(adjustment["adjusted_on"]) - date.fromisoformat(min(ends))
-            adjustment["period_conflict"] = gap != timedelta(days=1)
+        if adjustment["active"] and kind == "runout" and first and first["recorded"]:
+            adjustment["period_conflict"] = adjustment["adjusted_on"] != first["date"]
     return {"scope": "source", "source": source, "observations": observations,
             "adjustments": adjustments, "forecast": forecast}
 
