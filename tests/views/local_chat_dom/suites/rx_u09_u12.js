@@ -398,7 +398,11 @@ async function checkParkedEditors(h, largeDraft, fireVisibility) {
   // Keep the real queue mounted. Its first editor precedes the parked manual form in DOM order.
   h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
   const previous = rxPreviousRecord();
-  h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+  h.answers["hc/pharmacy/prescriptions"] = q => q?.part === "previous-regular"
+    ? {patient_id: 1, issued_on: q.issued_on ?? "", on: q.issued_on ?? "", through: q.issued_on ?? "",
+      items: [{...previous, source_key: h.run("rxDoSourceKey")(previous), issues: [], positions: []}],
+      unresolved: []}
+    : {items: [previous], previous: [previous], more: false};
   const card = h.run("rxHistory")(1, () => true, () => {});
   document.body.append(card);
   await settle();
