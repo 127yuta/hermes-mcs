@@ -263,7 +263,8 @@ function rxDoseGroupMethod(group, mark, item, timing, label) {
   if (item.status !== "confirmed" || item.value?.method !== group.kind) return mark + " " + label;
   const check = item.kind === "processing" ? rxProcessingCheckLabel(item) : item._needsReconfirm && "再確認";
   const extra = item.value.group_label !== group.label && item.value.group_label;
-  const scope = rxScopeText({...item, timings: timing || rxEqual(group.timings, item.timings) ? [] : item.timings});
+  const sameTimings = rxEqual([...(group.timings || [])].sort(), [...(item.timings || [])].sort());
+  const scope = rxScopeText({...item, timings: timing || sameTimings ? [] : item.timings});
   return [mark + (check ? "・" + check : ""), extra, scope].filter(Boolean).join(" ");
 }
 
@@ -302,7 +303,7 @@ function rxDoseMarks(row, timing, onMethod) {
     if (!groupTargets.length && scopeKind === "line" && item.kind === "processing" &&
         item.status === "confirmed" && item.value?.method === "crush" && !item.starts_on && !item.ends_on) {
       const same = groups.filter(g => g.kind === "crush" && applies(g) &&
-        rxEqual(g.timings || [], item.timings || []) && !g.starts_on && !g.ends_on);
+        rxEqual([...(g.timings || [])].sort(), [...(item.timings || [])].sort()) && !g.starts_on && !g.ends_on);
       if (same.length === 1) scoped = same;
     }
     // Avoid duplicating an identical full-timing line pack exclusion chip.

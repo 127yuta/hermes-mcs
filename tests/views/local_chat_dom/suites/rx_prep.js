@@ -1201,11 +1201,11 @@ async function checkRpHeadAndComparison1719() {
       lines, rp_numbers: lines.map(() => 1),
       prep_groups: [
         {group_no: 1, kind: "one_pack", label: "朝夕包", timings: ["morning", "evening"], positions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]},
-        {group_no: 2, kind: "crush", label: "", timings: ["morning"], positions: [1, 2, 3]},
+        {group_no: 2, kind: "crush", label: "", timings: ["evening", "morning"], positions: [1, 2, 3]},
       ],
       mixes: [],
       instructions: [
-        {kind: "processing", status: "confirmed", timings: ["morning"], origin: {kind: "manual"},
+        {kind: "processing", status: "confirmed", timings: ["morning", "evening"], origin: {kind: "manual"},
           targets: [{scope: "line", number: 1}], value: {method: "crush", confirmation: {status: "unconfirmed"}}},
         {kind: "packing", status: "confirmed", timings: ["evening"], origin: {kind: "manual"},
           targets: [{scope: "line", number: 4}], value: {method: "separate", group_label: "別包"}},
@@ -1231,10 +1231,11 @@ async function checkRpHeadAndComparison1719() {
 
     const beforeMissing = content(rp.head).match(/要入力(\d+)件/)[1];
     assert.equal(beforeMissing, "1");
-    // 3. Comparison: days-only change with same packaging, unconfirmed previous period, uncomparable + changed coexistence.
+    // 3. Comparison: production state "ok", days-only diff, unconfirmed/confirmed previous period, missing group/marks.
     h.run("rxDrawMarks")(grid, {
-      previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", period_confirmed: false},
-      comparison_state: "comparable",
+      previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
+      previous_period_confirmed: false,
+      comparison_state: "ok",
       marks: {
         lines: [
           {position: 2, state: "changed", fields: [{key: "days", label: "日数", before: "7", after: "14"}]},
@@ -1260,10 +1261,32 @@ async function checkRpHeadAndComparison1719() {
     const cmpHead = content(rp.head);
     assert.equal(cmpHead.match(/要入力(\d+)件/)[1], beforeMissing);
     assert.match(cmpHead, /要入力1件.*前回比較不能2薬.*前回差1薬.*指示差1件.*剤補足:一包化/s);
-    // Clearing comparison removes diff chips and resets methodComparison to none.
+    // Removed group with empty positions or omitted marks never falls back to "same" / daysOnlyDiff.
+    h.run("rxDrawMarks")(grid, {
+      previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
+      previous_period_confirmed: true, comparison_state: "ok",
+      marks: {lines: [{position: 2, state: "changed", fields: [{key: "days", label: "日数", before: "7", after: "14"}]}],
+        groups: [{state: "missing", previous_number: 1, positions: [], previous_positions: [2], fields: []}], mixes: [], missing: []},
+    });
+    assert.equal(grid.dispensingSummary().drugs[1].methodComparison, "uncomparable");
+    assert.equal(grid.dispensingSummary().drugs[1].daysOnlyDiff, false);
+    assert.equal(grid.dispensingSummary().drugs[1].canCarryStartDate, true);
+    rp.startFromCarried = true;
+    assert.equal(grid.dispensingSummary().drugs[1].periodOrigin, "carried");
+    rp.inputs.started_on.value = "2027-01-09";
+    rp.inputs.started_on.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.equal(grid.dispensingSummary().drugs[1].periodOrigin, "manual");
+    h.run("rxDrawMarks")(grid, {previous: {prescription_id: 300, version: 1}, previous_period_confirmed: false, comparison_state: "ok"});
+    assert.equal(grid.dispensingSummary().drugs[1].methodComparison, "uncomparable");
+    // Clearing comparison removes diff chips and resets methodComparison to none; clearing electronic usage hides old text.
     h.run("rxDrawMarks")(grid, null);
     assert.doesNotMatch(content(rp.head), /前回比較不能|前回差|指示差/);
     assert.equal(grid.dispensingSummary().drugs[1].methodComparison, "none");
+    rp.inputs.usage.value = "";
+    rp.refreshHead();
+    assert.doesNotMatch(content(rp.head), /朝夕食後/);
+    rp.inputs.usage.value = "朝夕食後";
+    rp.refreshHead();
 
     // 4. Usage/timing/period update refreshes head without recreating inputs; error clear & 59->60->61 limit.
     const firstInput = grid.rows()[0].inputs.drug_name;
@@ -1284,6 +1307,10 @@ async function checkRpHeadAndComparison1719() {
     assert.equal(grid.lineCount, 60);
     assert.match(content(rp.head), /剤1・60薬/);
     assert.equal(rp.addDrug.disabled, true);
+    // Reloading grid clears any active comparison state.
+    h.run("rxDrawMarks")(grid, {previous: {prescription_id: 300, version: 1}, previous_period_confirmed: false, comparison_state: "ok"});
+    grid.load([singleLine]);
+    assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "none");
     form.remove();
   } finally {h.restore();}
 }

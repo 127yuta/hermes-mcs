@@ -1629,6 +1629,7 @@ def _write_prescription_preview(db, body, op, ctx):
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
                                                         "version")} if previous else None,
+            "previous_period_confirmed": (previous.get("period_confirmed_by") is not None) if previous else None,
             "differences": selection["differences"], "marks": selection["marks"]}
 
 

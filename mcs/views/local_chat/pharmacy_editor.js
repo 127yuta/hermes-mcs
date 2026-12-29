@@ -2273,6 +2273,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     receipt?.remove();
     defaults?.remove();
     correcting = false;
+    drawComparison(null);
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
     rowDraft?.reset();
