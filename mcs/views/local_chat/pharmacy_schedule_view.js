@@ -16,9 +16,9 @@ function rxSchedulePeriod(row, entry, timings) {
   const pattern = entry ? value.pattern : line.interval_days > 1 ? "interval" : "daily";
   const start = value.start_basis === "unknown" ? null : item.starts_on || line.started_on;
   const end = item.ends_on || line.ended_on;
-  const reversed = start && end && start > end;
   const period = {entry, pattern, timings, starts_on: rxDoseValidDay(start) ? start : null,
     ends_on: rxDoseValidDay(end) ? end : null};
+  const reversed = period.starts_on && period.ends_on && start > end;
   // Explicit pairs were checked before projection. A line can supply a
   // conflicting bound for just one drug. Keep only the instruction's side
   // so every overlap check can still exclude dates beyond that bound.
@@ -33,14 +33,16 @@ function rxSchedulePeriod(row, entry, timings) {
     return {...period, pending: true, check};
   }
   if (row.formConflict) return invalid(rxDirectionFormWarning(row.source));
+  if (row.timingConflict) return invalid(row.reason + (row.source ? "用法か服用時点を直してください。" : "原本を確認してください。"));
   // Typing clears the conflicting selection before the replacement has been chosen.
   if (row.source && line.direction?.form === "1" && !line.direction.code && !line.unreadable_direction) {
     return invalid("用法を候補から選んでください。");
   }
   if (entry && !Object.hasOwn(RX_IX_SCHED_PATTERNS, pattern)) return invalid("服用パターンを確認してください");
-  if (start && !period.starts_on || end && !period.ends_on || reversed ||
-      value.start_basis === "specified_date" && !item.starts_on ||
-      value.start_basis === "unknown" && item.starts_on) return invalid("開始日と終了日を確認してください");
+  if (reversed) return invalid("開始日と終了日を確認してください");
+  if (start && !period.starts_on || value.start_basis === "specified_date" && !item.starts_on ||
+      value.start_basis === "unknown" && item.starts_on) return invalid("開始日を確認してください");
+  if (end && !period.ends_on) return invalid("終了日を確認してください");
   const {calendar_days: calendar, dose_days: count} = value;
   if (count != null && !rxScheduleCount(count)) return invalid("実服用日数を確認してください");
   if (calendar != null && (!rxScheduleCount(calendar) || start && end && rxScheduleSpan(start, end) !== calendar)) {

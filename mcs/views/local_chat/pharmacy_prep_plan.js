@@ -270,10 +270,14 @@ function rxPrepCellPlan(model, source, {key, timing, starts_on, ends_on}, {kind,
     item.targets?.some(t => t.scope === "group" && t.number === group.group_no));
   if (bound) return {error: `この組は追加指示${bound.number}の対象です。組を分ける前に元の指示を確認してください。`};
   if (row.mix) return {error: "混合の一部だけを別の包に移せません。混合の対象を確認してください。"};
-  if (!row.recordedSlots?.includes(timing) || rxDoseDayCheck(row, [timing]) ||
-      rxSchedulePeriods(row).some(p => p.check && p.timings.includes(timing)) ||
-      !group.timings?.length && members.some(r => !r.recordedSlots?.length || rxDoseDayCheck(r, r.recordedSlots))) {
-    return {error: "服用時点や日程を特定できません。元の用法と追加指示を確認してください。"};
+  // Only an untimed group needs to derive new times for every remaining member.
+  const explicit = group.timings?.length;
+  for (const member of explicit ? [row] : members) {
+    const timings = explicit ? [timing] : member.recordedSlots;
+    if (!timings?.length || member === row && !row.recordedSlots?.includes(timing) || rxDoseDayCheck(member, timings) ||
+        rxSchedulePeriods(member).some(p => p.check && rxPrepTimingsOverlap(p, {timings}))) {
+      return {error: `${member.position}行目の服用時点や日程を特定できません。元の用法と追加指示を確認してください。`};
+    }
   }
   if (kind === group.kind && label === (group.label || "") && note === (group.note || "")) return {};
 
@@ -285,7 +289,6 @@ function rxPrepCellPlan(model, source, {key, timing, starts_on, ends_on}, {kind,
   if (!result.ready) return {error: result.excluded[0]?.reason || "同じ時点の包装の組を確認してください。"};
 
   const remaining = [];
-  const explicit = group.timings?.length;
   const times = explicit ? group.timings : [...new Set(members.flatMap(r => r.recordedSlots))];
   for (const time of [...times.filter(t => t !== timing), timing]) {
     const keys = members.filter(r => (explicit || r.recordedSlots.includes(time)) && (time !== timing || r !== row)).map(r => r.key);

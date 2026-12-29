@@ -5,6 +5,11 @@ const RX_EP_DUMMY = "0X0XXXXXXXXX0000";
 const RX_EP_EDITION = "20251101";
 const rxUsageKey = value => value.normalize("NFKC").toUpperCase().replace(/\s+/g, "");
 const rxUsageNumber = value => /^[0-9０-９]{1,3}$/.test(value) ? Number(rxUsageKey(value)) : 0;
+function rxDirectionMasterMatches(line, entry) {
+  const dir = line.direction;
+  return Boolean(dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY &&
+    entry?.code === dir.code && entry.name === line.usage);
+}
 function rxDirectionFormConflict(entry, form) {
   return Boolean(form && entry?.forms?.length && !entry.forms.includes(form));
 }
@@ -290,8 +295,7 @@ function rxSupplementFields(saved, changed) {
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const dir = first.direction;
   const entry = first.direction_master;
-  const official = dir?.edition === RX_EP_EDITION && dir.code !== RX_EP_DUMMY && entry?.code === dir.code &&
-    entry?.name === first.usage && Array.isArray(entry?.forms) && entry.forms.length > 0;
+  const official = rxDirectionMasterMatches(first, entry) && Array.isArray(entry.forms) && entry.forms.length > 0;
   let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
   // Only a pick in this list applies to these rows. A copied direction carries no such choice.
   let chosenFor = null;

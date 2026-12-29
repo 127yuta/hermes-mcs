@@ -120,15 +120,22 @@ function rxDoseSlots(line, master) {
   const missing = line.dosage?.portions?.length ? "表のどの時点か特定できません" : "時点の記録なし";
   if (line.unreadable_direction) return {reason: "用法を読み取れません"};
   if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
-  const times = master?.timings;
+  const times = rxDirectionMasterMatches(line, master) ? master.timings : null;
   let result = {reason: missing};
   if (line.timings?.length && (dir || line.usage_read === "manual")) {
-    result = rxKnownTimings(line.timings) && (line.per_day == null || line.per_day === line.timings.length)
-      ? {slots: line.timings} : {reason: "時点を確認してください"};
-  } else if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
-      master.name === line.usage && !rxDirectionFormConflict(master, dir.form) &&
-      rxKnownTimings(times) && times.length && master.per_day === times.length &&
-      (line.per_day == null || line.per_day === times.length)) result = {slots: times, fromCode: true};
+    if (!rxKnownTimings(line.timings) || line.per_day != null && line.per_day !== line.timings.length) {
+      return {reason: "1日の回数と服用時点が合いません。", timingConflict: true};
+    }
+    // As on save, compare the set of explicit times, independently of checkbox order.
+    if (times?.length && (!rxKnownTimings(times) || times.length !== line.timings.length ||
+        times.some(t => !line.timings.includes(t)))) {
+      return {reason: RX_EP_ERRORS.timings, timingConflict: true};
+    }
+    result = {slots: line.timings};
+  } else if (rxKnownTimings(times) && times.length && !rxDirectionFormConflict(master, dir.form) &&
+      master.per_day === times.length && (line.per_day == null || line.per_day === times.length)) {
+    result = {slots: times, fromCode: true};
+  }
   // Spacing prevents a daily cell, but does not erase a recorded time from a group's breakdown.
   if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) {
     return {reason: "隔日・間隔指定", spaced: true, recordedSlots: result.slots, fromCode: result.fromCode};
@@ -168,10 +175,14 @@ function rxViewScopeMatches(item, groups) {
 }
 
 function rxDoseDayCheck(row, timings) {
-  const special = row.schedules.some(({item}) => item.status === "confirmed" &&
+  const special = row.schedules.filter(({item}) => item.status === "confirmed" &&
     item.value?.pattern && item.value.pattern !== "daily" &&
     (!timings?.length || !item.timings?.length || item.timings.some(t => timings.includes(t))));
-  return row.spaced || special ? "日ごとの指示を確認" : "";
+  // Conditional PRN instructions have no calendar. Preserve their original scope.
+  const prn = special.filter(({item}) => item.value.pattern === "prn_conditional");
+  const sources = prn.map(entry => "追加指示" + entry.number).join("・");
+  return [sources && sources + "（条件付き頓用）の対象の薬を確認",
+    (row.spaced || special.length > prn.length) && "日ごとの指示を確認"].filter(Boolean).join("　");
 }
 
 function rxInstructionState(rx) {

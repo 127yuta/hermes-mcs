@@ -77,6 +77,15 @@ function checkRxScheduleDates() {
       assert.ok(unresolved.reasons.length);
     }
     const interval = {interval_days: 2, started_on: start, ended_on: end};
+    for (const [bounds, missing, known] of [
+      [{started_on: null}, "開始日", "終了日"], [{ended_on: null}, "終了日", "開始日"],
+      [{started_on: "2028-02-30"}, "開始日", "終了日"], [{ended_on: "2027-02-29"}, "終了日", "開始日"],
+    ]) {
+      const unresolved = read([], {...interval, ...bounds});
+      assert.equal(unresolved.dates.length, 0);
+      assert.ok(unresolved.reasons.join().includes(missing));
+      assert.ok(!unresolved.reasons.join().includes(known));
+    }
     assert.equal(read(undefined, interval).dates.length, 0);
     assert.deepEqual(doseDates(read(undefined, interval, {header: {patient_id: 1}})), expected);
     assert.equal(read([], {supplements: [{kind: "5", text: "透析日のみ"}]}), null);
@@ -92,6 +101,53 @@ function checkRxScheduleDates() {
       assert.equal(listed(invalid).dates.length, 0);
     }
   } finally {h.restore();}
+}
+
+async function checkRxScheduleTimingConflict() {
+  const h = rxWorkspaceHarness(), start = "2028-01-01", end = "2028-01-05";
+  const am = {...RX_TEST_AM, timings: ["morning"]}, direction_masters = {[am.code]: am};
+  const line = drug({interval_days: 2, started_on: start, ended_on: end, days: 3});
+  const record = rxPreviousRecord({lines: [line], rp_numbers: [1], prep_groups: [], mixes: [], instructions: [], direction_masters});
+  const form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, [rp] = grid.rps();
+    const show = timing => {
+      for (const box of rp.timingBoxes) box.checked = box.name === "timing-" + timing;
+      form.querySelector('[data-rx-view="dose"]').click();
+      return form.querySelector(".rx-view-body").querySelector(".rx-schedule-view");
+    };
+    const conflict = show("evening");
+    assert.match(content(conflict), /服用時点が用法と合いません/);
+    assert.doesNotMatch(content(conflict), /最初の指定|次の指定|最初の切替|1錠/);
+    assert.equal(conflict.querySelector(".rx-schedule-days"), null);
+    assert.equal(rp.values().timings.join(), "evening");
+    conflict.querySelector(".rx-view-drug").click();
+    const corrected = show("morning");
+    assert.match(content(corrected), /最初の指定.*2028-01-01.*朝.*次の指定.*2028-01-03.*朝/s);
+    const details = corrected.querySelector(".rx-schedule-days");
+    details.open = true; details.ontoggle();
+    details.querySelector('[data-date="2028-01-03"]').click();
+    assert.match(content(details.querySelector(".rx-schedule-selection")), /処方行の記載.*1錠/s);
+    const read = scheduleReader(h), evening = {timings: ["evening"]};
+    const listed = [instruction({pattern: "specific_dates", dates: [start], quantity: quantity("2")})];
+    const saved = read(listed, evening, {direction_masters});
+    assert.equal(saved.dates.length, 0);
+    assert.match(saved.reasons.join(), /服用時点が用法と合いません。原本を確認してください/);
+    const count = read(listed, {per_day: 2}, {direction_masters});
+    assert.equal(count.dates.length, 0);
+    assert.match(count.reasons.join(), /1日の回数と服用時点/);
+    for (const entry of [{...am, name: "別の用法"}, {...am, code: "1011000004000000"}, {...am, timings: []}]) {
+      assert.deepEqual(doseDates(read(listed, evening, {direction_masters: {[am.code]: entry}})), [start]);
+    }
+    const old = {...line.direction, edition: "20200101"};
+    assert.deepEqual(doseDates(read(listed, {...evening, direction: old}, {direction_masters})), [start]);
+    const twice = {...am, code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2, timings: ["morning", "evening"]};
+    const pair = read(listed, {entry: twice, timings: ["evening", "morning"]}, {direction_masters: {[twice.code]: twice}});
+    assert.deepEqual(doseDates(pair), [start]);
+    assert.equal(h.posts.length, 0);
+  } finally {form.remove(); h.restore();}
 }
 
 async function checkRxScheduleFormConflict() {
@@ -721,6 +777,7 @@ async function checkRxScheduleView() {
 module.exports = [
   whenPharmacy(collected("1727 隔日・曜日・指定日・休薬を暦日と照合し、未定の日付を補わない", checkRxScheduleDates)),
   whenPharmacy(collected("1727 頓服から内服に変えたら用法を選び直すまで日程と日別の量を表示しない", checkRxScheduleFormConflict)),
+  whenPharmacy(collected("1727 用法マスターと服用時点の矛盾を直すまで間隔や指定日から日別の量を表示しない", checkRxScheduleTimingConflict)),
   whenPharmacy(collected("1727 段階と時点の重なり・空白・数量基準を保つ", checkRxScheduleStages)),
   whenPharmacy(collected("1727 共有指示を薬と段階の時点に絞り、共通の指示量と回数を割り当てない", checkRxScheduleAllocation)),
   whenPharmacy(collected("1727 朝だけの指定日を処方全体に追加しても夕の隔日指示を保つ", checkRxScheduleUncoveredInterval)),
