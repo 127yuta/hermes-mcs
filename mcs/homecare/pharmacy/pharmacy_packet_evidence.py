@@ -57,24 +57,30 @@ def _obs_ref(row):
     return {"observation_id": row["observation_id"], "version": row["version"], "packet_id": p.get("packet_id") if isinstance(p, dict) else None}
 
 
-def _match_targets_list(row, target_set):
-    matched = set()
+def _row_target_keys(row, known_lines):
+    keys = set()
     for t in row.get("targets") or ():
-        if t.get("prescription_id") is not None:
-            base = (t.get("prescription_id"), t.get("prescription_version"), t.get("position"))
-            matched.update({(*base, t["instruction_version"])} & target_set if "instruction_version" in t else (k for k in target_set if k[:3] == base))
-    return sorted(matched, key=_line_sort)
+        if all(positive(t.get(k)) for k in _LINE_KEYS[:3]):
+            base = (t["prescription_id"], t["prescription_version"], t["position"])
+            if "instruction_version" in t:
+                iv = t["instruction_version"]
+                if iv is None or positive(iv):
+                    keys.add((*base, iv))
+            else:
+                keys.update({k for k in known_lines if k[:3] == base} or {(*base, None)})
+    return sorted(keys, key=_line_sort)
 
 
-def _match_row_targets(row, target_set):
+def _match_row_targets(row, target_set, known_lines):
+    target_keys = _row_target_keys(row, known_lines)
     packet = row.get("packet")
     if isinstance(packet, dict) and isinstance(packet.get("members"), list):
         members = [_try_line_key(m) for m in packet["members"]]
         if any(m is None for m in members):
-            return [], ()
+            return [], (), target_keys
         mt = tuple(sorted(set(members), key=_line_sort))
-        return [k for k in mt if k in target_set], mt
-    return _match_targets_list(row, target_set), ()
+        return [k for k in mt if k in target_set], mt, target_keys
+    return [k for k in target_keys if k in target_set], (), target_keys
 
 
 def _unconfirmed_reason(row, member_tuple):
@@ -108,23 +114,32 @@ def _add_unconf(place_unconf, top_unconf, pkey, day, timing, reason, targets, re
     top_unconf.append({**rec, "place_kind": pkey[0] if pkey else None, "place": pkey[1] if pkey else None})
 
 
-def _overlap_closure(all_place_refs):
-    target_places = defaultdict(set)
-    for _, pk, _, ms, _ in all_place_refs:
-        for k in ms:
-            target_places[k].add(pk)
-    overlap = {k for k, pks in target_places.items() if len(pks) > 1}
-    ov_idx = {i for i, (_, _, _, ms, _) in enumerate(all_place_refs) if overlap.intersection(ms)}
-    while ov_idx:
-        ov_targets, ov_pm = {k for i in ov_idx for k in all_place_refs[i][3]}, defaultdict(set)
-        for i in ov_idx:
-            ov_pm[all_place_refs[i][1]].update(all_place_refs[i][2])
-        added = {j for j, (_, pk, mems, ms, _) in enumerate(all_place_refs)
-                 if j not in ov_idx and (ov_targets.intersection(ms) or ov_pm[pk].intersection(mems))}
-        if not added:
-            break
-        ov_idx.update(added)
-    return [all_place_refs[i] for i in sorted(ov_idx)]
+def _overlap_components(all_place_refs):
+    line_places = defaultdict(set)
+    for _, pk, mems, _, _ in all_place_refs:
+        for k in mems:
+            line_places[k].add(pk)
+    overlap = {k for k, pks in line_places.items() if len(pks) > 1}
+    if not overlap:
+        return []
+    visited, components = set(), []
+    for start in range(len(all_place_refs)):
+        if start in visited or not overlap.intersection(all_place_refs[start][2]):
+            continue
+        comp, stack = {start}, [start]
+        while stack:
+            i = stack.pop()
+            _, pk_i, mems_i, _, _ = all_place_refs[i]
+            ov_i = overlap.intersection(mems_i)
+            for j, (_, pk_j, mems_j, _, _) in enumerate(all_place_refs):
+                if j not in comp and ((pk_i == pk_j and mems_i.intersection(mems_j)) or ov_i.intersection(mems_j)):
+                    comp.add(j)
+                    stack.append(j)
+        visited.update(comp)
+        entries = [all_place_refs[idx] for idx in sorted(comp)]
+        if any(ms for _, _, _, ms, _ in entries):
+            components.append(entries)
+    return components
 
 
 def _resolve_place_packets(slot, pkey, items, contradictions, pkt_unknowns, place_unconf, top_unconf, unresolved):
@@ -134,17 +149,31 @@ def _resolve_place_packets(slot, pkey, items, contradictions, pkt_unknowns, plac
         if key not in dedup or item[0]["observation_id"] > dedup[key][0]["observation_id"]:
             dedup[key] = item
     unique = list(dedup.values())
-    conflicted = {idx for i in range(len(unique)) for j in range(i + 1, len(unique)) if set(unique[i][1]) & set(unique[j][1]) for idx in (i, j)}
-    if conflicted:
-        targets = sorted({k for idx in conflicted for k in unique[idx][2]}, key=_line_sort)
-        unresolved.update(targets)
-        _add_unconf(place_unconf, top_unconf, pkey, slot[0], slot[1], "conflicting_packets", targets, [unique[i][3] for i in conflicted])
+    visited, conflicted = set(), set()
+    for start in range(len(unique)):
+        if start in visited:
+            continue
+        comp, stack = {start}, [start]
+        while stack:
+            i = stack.pop()
+            mems_i = set(unique[i][1])
+            for j in range(len(unique)):
+                if j not in comp and mems_i.intersection(unique[j][1]):
+                    comp.add(j)
+                    stack.append(j)
+        visited.update(comp)
+        if len(comp) > 1:
+            conflicted.update(comp)
+            targets = sorted({k for idx in comp for k in unique[idx][2]}, key=_line_sort)
+            if targets:
+                unresolved.update(targets)
+                _add_unconf(place_unconf, top_unconf, pkey, slot[0], slot[1], "conflicting_packets", targets, [unique[i][3] for i in sorted(comp)])
     clean = []
     for idx, item in enumerate(unique):
-        if idx in conflicted:
+        if idx in conflicted or not item[2]:
             continue
         unk_hits = [u for u in pkt_unknowns[(slot, pkey)] if set(item[1]) & set(u[0])]
-        contras = {c for k in item[2] for pk_key in (pkey, None) for c in contradictions[(slot, pk_key, k)]}
+        contras = {c for k in item[1] for pk_key in (pkey, None) for c in contradictions[(slot, pk_key, k)]}
         if unk_hits or contras:
             unresolved.update(item[2])
             refs = [item[3], *(u[2] for u in unk_hits), *({"observation_id": c[1], "version": c[2], "packet_id": c[3]} for c in contras)]
@@ -181,19 +210,28 @@ def evaluate(patient_id, rows, target_lines, slots):
     """取得済みの現在観察行から対象包数候補と未確認範囲を副作用なく照合する。"""
     norm_targets, norm_slots = _normalize_inputs(target_lines, slots)
     target_set = set(norm_targets)
-    slot_packets, slot_unconf = defaultdict(lambda: defaultdict(list)), defaultdict(list)
+    valid_rows = [r for r in rows if r.get("patient_id") == patient_id and r.get("current") and not r.get("cancelled") and r.get("timing") != "prn"]
+    known_lines = set(target_set)
+    for row in valid_rows:
+        packet = row.get("packet")
+        if isinstance(packet, dict) and isinstance(packet.get("members"), list):
+            known_lines.update(m for m in (_try_line_key(x) for x in packet["members"]) if m is not None)
+        for t in row.get("targets") or ():
+            if "instruction_version" in t and all(positive(t.get(k)) for k in _LINE_KEYS[:3]) and (t["instruction_version"] is None or positive(t["instruction_version"])):
+                known_lines.add((t["prescription_id"], t["prescription_version"], t["position"], t["instruction_version"]))
+    slot_packets, slot_unconf, slot_direct_place = defaultdict(lambda: defaultdict(list)), defaultdict(list), defaultdict(list)
     contradictions, pkt_unknowns = defaultdict(set), defaultdict(list)
     place_cands, place_unconf, top_unconf = defaultdict(list), defaultdict(list), []
     periodless, deferred_periodless = defaultdict(set), []
-    for row in rows:
-        if row.get("patient_id") != patient_id or not row.get("current") or row.get("cancelled") or row.get("timing") == "prn":
-            continue
-        matched, member_tuple = _match_row_targets(row, target_set)
-        target_matched = _match_targets_list(row, target_set) if isinstance(row.get("packet"), dict) else matched
+    for row in valid_rows:
+        matched, member_tuple, target_keys = _match_row_targets(row, target_set, known_lines)
+        target_matched = [k for k in target_keys if k in target_set]
         all_matched = sorted(set(matched) | set(target_matched), key=_line_sort)
-        if not all_matched:
+        all_obs_lines = sorted(set(member_tuple) | set(target_keys), key=_line_sort)
+        if not all_obs_lines:
             continue
         non_packet = [k for k in target_matched if k not in set(matched)]
+        all_non_packet = [k for k in target_keys if k not in set(member_tuple)]
         reason = _unconfirmed_reason(row, member_tuple)
         main_slots, extra_slots, applies = _slot_ranges(row, norm_slots)
         if not applies:
@@ -201,6 +239,8 @@ def evaluate(patient_id, rows, target_lines, slots):
         pkey, ref = _place_key(row), _obs_ref(row)
         is_direct, is_direct_set = row.get("source") == "direct", row.get("source") == "direct" and row.get("result") == "set"
         if main_slots is None:
+            if not all_matched:
+                continue
             timing = row.get("timing") if row.get("timing") in TIMING_WORDS else None
             if is_direct and reason == "period_unknown":
                 _add_unconf(place_unconf, top_unconf, pkey, None, timing, reason, all_matched, [ref])
@@ -211,39 +251,56 @@ def evaluate(patient_id, rows, target_lines, slots):
             continue
         if reason in (None, "packet_count_unknown"):
             for slot in main_slots:
-                if matched and reason is None:
+                if reason is None and member_tuple:
                     slot_packets[slot][pkey].append((row, member_tuple, matched, ref))
-                elif matched:
-                    if pkey is not None and member_tuple:
+                elif member_tuple:
+                    if pkey is not None:
                         pkt_unknowns[(slot, pkey)].append((member_tuple, matched, ref))
-                    slot_unconf[slot].append((pkey, reason, matched, member_tuple, ref, is_direct_set))
+                        if is_direct_set:
+                            slot_direct_place[slot].append(("unconf", pkey, frozenset(member_tuple), matched, ref))
+                    if matched:
+                        slot_unconf[slot].append((pkey, reason, matched, member_tuple, ref, is_direct_set))
+                if pkey is not None and is_direct_set:
+                    for k in all_non_packet:
+                        slot_direct_place[slot].append(("unconf", pkey, frozenset({k}), [k] if k in target_set else [], ref))
                 if non_packet:
                     slot_unconf[slot].append((pkey, "legacy_without_packet", non_packet, (), ref, is_direct_set))
             for slot in extra_slots:
-                slot_unconf[slot].append((pkey, "legacy_without_packet", all_matched, (), ref, is_direct_set))
+                if pkey is not None and is_direct_set:
+                    for k in all_obs_lines:
+                        slot_direct_place[slot].append(("unconf", pkey, frozenset({k}), [k] if k in target_set else [], ref))
+                if all_matched:
+                    slot_unconf[slot].append((pkey, "legacy_without_packet", all_matched, (), ref, is_direct_set))
         else:
             c_pkey = None if is_direct and row.get("result") == "unclear" else pkey
             for slot in main_slots + extra_slots:
                 if reason != "stale_observation" and (reason in _CONFLICT_NON_PACKET and pkey is not None or is_direct and (reason in ("timing_unknown", "place_unknown") or row.get("result") == "unclear")):
-                    for k in all_matched:
+                    for k in all_obs_lines:
                         contradictions[(slot, c_pkey, k)].add((reason, row["observation_id"], row["version"], ref["packet_id"], pkey))
-                slot_unconf[slot].append((pkey, reason, all_matched, member_tuple, ref, is_direct_set))
+                if pkey is not None and is_direct_set and reason in _DIRECT_SET_PLACE:
+                    if member_tuple:
+                        slot_direct_place[slot].append(("unconf", pkey, frozenset(member_tuple), matched, ref))
+                    else:
+                        for k in all_obs_lines:
+                            slot_direct_place[slot].append(("unconf", pkey, frozenset({k}), [k] if k in target_set else [], ref))
+                if all_matched:
+                    slot_unconf[slot].append((pkey, reason, all_matched, member_tuple, ref, is_direct_set))
 
-    confirmed_slots, emitted_deferred = 0, set()
+    confirmed_slots, deferred_hits = 0, defaultdict(set)
     for slot in norm_slots:
         day, timing = slot
-        all_place_refs = [("pkt", pk, frozenset(it[1]), it[2], it[3]) for pk, its in slot_packets[slot].items() for it in its] + [
-            ("unconf", pk, frozenset(mt or ms), ms, ref) for pk, rsn, ms, mt, ref, dset in slot_unconf[slot] if pk and dset and rsn in _DIRECT_SET_PLACE]
-        ov = _overlap_closure(all_place_refs)
-        ov_pkts = {(pk, mems, r["observation_id"], r["version"]) for kind, pk, mems, _, r in ov if kind == "pkt"}
+        all_place_refs = [("pkt", pk, frozenset(it[1]), it[2], it[3]) for pk, its in slot_packets[slot].items() for it in its] + slot_direct_place[slot]
+        ov_comps = _overlap_components(all_place_refs)
+        ov_pkts = {(pk, mems, r["observation_id"], r["version"]) for comp in ov_comps for kind, pk, mems, _, r in comp if kind == "pkt"}
         unresolved, surviving = set(), {}
-        if ov:
-            all_refs, ov_targets = _unique_refs(r for _, _, _, _, r in ov), sorted({k for _, _, _, ms, _ in ov for k in ms}, key=_line_sort)
+        for comp in ov_comps:
+            all_refs, ov_targets = _unique_refs(r for _, _, _, _, r in comp), sorted({k for _, _, _, ms, _ in comp for k in ms}, key=_line_sort)
             unresolved.update(ov_targets)
             _add_unconf(place_unconf, top_unconf, None, day, timing, "place_overlap", ov_targets, all_refs)
-            for pkey in sorted({pk for _, pk, _, _, _ in ov}):
+            for pkey in sorted({pk for _, pk, _, _, _ in comp}):
+                pk_targets = sorted({k for _, pk, _, ms, _ in comp if pk == pkey for k in ms}, key=_line_sort) or ov_targets
                 place_unconf[pkey].append({"day": day, "timing": timing, "reason": "place_overlap", "observations": all_refs,
-                                           "target_lines": [_line_dict(k) for k in sorted({k for _, pk, _, ms, _ in ov if pk == pkey for k in ms}, key=_line_sort)]})
+                                           "target_lines": [_line_dict(k) for k in pk_targets]})
         for pkey, items in sorted(slot_packets[slot].items()):
             clean = _resolve_place_packets(slot, pkey, [it for it in items if (pkey, frozenset(it[1]), it[3]["observation_id"], it[3]["version"]) not in ov_pkts],
                                            contradictions, pkt_unknowns, place_unconf, top_unconf, unresolved)
@@ -267,17 +324,19 @@ def evaluate(patient_id, rows, target_lines, slots):
                 covered.update(missing)
                 _add_unconf(place_unconf, top_unconf, pkey, day, timing, reason, missing, [ref])
         unresolved.update(covered)
-        for idx, (dpk, drsn, dms, dtim, dref) in enumerate(deferred_periodless):
+        for idx, (_, _, dms, dtim, _) in enumerate(deferred_periodless):
             hit = [k for k in dms if k not in confirmed and k not in unresolved] if dtim in (None, timing) else []
             if hit:
-                if idx not in emitted_deferred:
-                    emitted_deferred.add(idx)
-                    _add_unconf(place_unconf, top_unconf, dpk, None, dtim, drsn, dms, [dref])
+                deferred_hits[idx].update(hit)
                 unresolved.update(hit)
         missing_final = [k for k in norm_targets if k not in confirmed and k not in unresolved and None not in periodless[k] and timing not in periodless[k]]
         if missing_final:
             _add_unconf(place_unconf, top_unconf, None, day, timing, "partial_target_confirmation" if confirmed else "no_observation", missing_final, [])
         confirmed_slots += int(confirmed == target_set)
+
+    for idx, (dpk, drsn, _, dtim, dref) in enumerate(deferred_periodless):
+        if deferred_hits[idx]:
+            _add_unconf(place_unconf, top_unconf, dpk, None, dtim, drsn, sorted(deferred_hits[idx], key=_line_sort), [dref])
 
     places, all_copacked, total_packets = _build_places(place_cands, place_unconf, target_set)
     return {"patient_id": patient_id, "target_lines": [_line_dict(k) for k in norm_targets], "slots": [{"day": d, "timing": t} for d, t in norm_slots],
