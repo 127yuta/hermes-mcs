@@ -758,7 +758,8 @@ class TestPaperTrace(TestCase):
         self.assertEqual((registered["origin_position"], registered["split_current"], registered["change_restrictions"]),
                          (2, 10, []))
 
-    def _linked_split(self, row_ids, excluded, *, count=3, candidates=True, usage="１日２回朝夕食前　服用"):
+    def _linked_split(self, row_ids, excluded, *, count=3, candidates=True, usage="１日２回朝夕食前　服用",
+                      restrict_last=False):
         # 辞書があれば1・2は先発品、4行の例の3・4は後発品に決まる。2・3は共通のHOTコード。
         first, second = "合成先発錠５ｍｇ", "合成後発錠５ｍｇ"
         drugs = [f"2,690000011,{first}", f"6,999000001,{first}"]
@@ -771,7 +772,7 @@ class TestPaperTrace(TestCase):
             days, text = (10, usage) if i == count else (14, origin.USAGE)
             rows = [f"101,{i},1,,{days * 2}", f"102,{i},{days},{days * 2}", f"111,{i},1,,{text},2",
                     f"201,{i},1,1,{drug},2,1,錠"]
-            if i != count:
+            if (i == count) == restrict_last:
                 rows.append(f"281,{i},1,1,3,後発品変更不可,")
             return rows
 
@@ -919,6 +920,94 @@ class TestPaperTrace(TestCase):
             removed.update(drug_code=f"99900001{removed_id}", drug_name="合成別薬")
             saved = self.save(edit)
         self._check_linked_edit(saved, days=9)
+
+    def test_product_reselection_does_not_prove_a_swapped_trace_after_an_intermediate_edition(self):
+        body = self._linked_split((1, 3), (2,), restrict_last=True)
+        _choose_receipt(body["values"]["lines"][0], "690000012")
+        first = self.save(body)
+        key = first["prescription_id"]
+        edit = self._linked_edit(first, [1, 3])
+        _choose_receipt(edit["values"]["lines"][1], "690000011")
+        saved = self.save(edit)
+        # 第1行の読取時の製品が、現在は第3行にだけある。どちらの行も用法・用量は変えていない。
+        for ids in ([3, 1], [1, 3], [1], [3]):
+            for insert in (True, False):
+                with self.subTest(ids=ids, insert=insert):
+                    correct = self._linked_edit(saved, ids)
+                    values = correct["values"]
+                    if insert:
+                        values["lines"].append(line("合成薬B錠５ｍｇ", len(ids) + 1, drug_code="690000002", days=7))
+                        values["paper_origin"]["trace"]["row_ids"].append(None)
+                    shown = self.write("preview", correct)
+                    wrong = deepcopy(correct)
+                    trace = wrong["values"]["paper_origin"]["trace"]
+                    trace["row_ids"] = [4 - pos if pos else None for pos in trace["row_ids"]]
+                    trace["excluded"] = sorted(4 - pos for pos in trace["excluded"])
+                    self._reject_paper_assignment(wrong, shown["digest"])
+        self.assertEqual(self.history(key)["version"], 2)
+        self.save(correct, expected_digest=shown["digest"])
+        for record in (shown, self.history(key)):
+            row, = record["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((row["origin_position"], row["days"], row["split_current"], row["change_restrictions"]),
+                             (3, 10, 10, ["generic_prohibited"]))
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        dose, = previous["fill_basis"]["doses"]
+        again = self.scan("split")
+        self.assertEqual(again["fill"], previous["fill_basis"]["paper"])
+        portion, = again["fill"]["portions"]
+        self.assertEqual((dose["original"], dose["days"], portion["positions"], portion["current"]), (3, 10, [3], 10))
+        self.assertEqual(paper.original_paper_origin(self.db, key), first["paper_origin"])
+
+    def test_removed_course_still_uses_the_read_usage_after_its_mapping_and_paper_text_change(self):
+        with transaction(self.db):
+            mappings.remember_tx(self.db, "合成朝夕", "1012010100000000", actor=self.actor, expected_version=None)
+        drug = "2,690000011,合成先発錠５ｍｇ"
+        body = self._pending_pair(drug, drug, usage="合成朝夕", row_ids=(1,), excluded=(2,))
+        first = self.save(body)
+        mapping = mappings.applicable(self.db, ["合成朝夕"])["合成朝夕"]
+        mappings.remove(self.db, mapping["mapping_id"], expected_version=mapping["version"], actor=self.actor)
+        edited = self._linked_edit(first, [1])
+        edited["values"]["paper_origin"]["lines"][1].update(usage=origin.USAGE, days=14)
+        saved = self.save(edited)
+        correct = self._linked_edit(saved, [1])
+        correct["values"]["lines"][0]["days"] = 12
+        shown = self.write("preview", correct)
+        wrong = deepcopy(correct)
+        row, = wrong["values"]["lines"]
+        row["usage"] = "１日２回朝夕食前　服用"
+        row["direction"]["code"] = "1012010100000000"
+        self._reject_paper_assignment(wrong, shown["digest"])
+        forged = deepcopy(correct)
+        forged["values"]["paper_origin"]["read_courses"] = []
+        self._reject_paper_assignment(forged, shown["digest"])
+        after = self.save(correct, expected_digest=shown["digest"])
+        for view in (shown, after, self.history(first["prescription_id"])):
+            self.assertNotIn("read_courses", json.dumps(view))
+            self.assertEqual(view["lines"][0]["usage"], origin.USAGE)
+
+    def test_old_paper_without_read_evidence_keeps_the_excluded_rows_course_across_corrections(self):
+        body = self._linked_split((1, 3), (2,), restrict_last=True)
+        snapshot = self.write("preview", body)["paper_origin"]
+        snapshot.pop("trace")
+        first = prescriptions.create(self.db, body["values"], actor=self.actor)
+        key = first["prescription_id"]
+        with transaction(self.db):
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, snapshot)
+        changed = deepcopy(snapshot)
+        changed["lines"][1].update(drug_name="合成別薬", drug_code="999000009")
+        changed["lines"][2].update(usage=origin.USAGE, days=14)
+        saved = self.save({"id": key, "expected_version": 1, "values": {
+            "lines": first["lines"][:1], "prep_groups": [], "mixes": [], "paper_origin": changed}})
+        correct = {"id": key, "expected_version": 2, "values": {
+            "lines": [{**saved["lines"][0], "days": 12}], "prep_groups": [], "mixes": [], "paper_origin": changed}}
+        shown = self.write("preview", correct)
+        wrong = deepcopy(correct)
+        before_meals = first["lines"][1]
+        row, = wrong["values"]["lines"]
+        row.update({k: before_meals[k] for k in ("usage", "direction", "days")})
+        self._reject_paper_assignment(wrong, shown["digest"])
+        self.assertEqual(self.save(correct, expected_digest=shown["digest"])["version"], 3)
 
     def test_ambiguous_days_cannot_decide_between_restrictions_across_an_excluded_row(self):
         saved = self.save(self._linked_split((3, 1), (2,), usage=origin.USAGE))
@@ -1286,14 +1375,17 @@ class TestPaperTrace(TestCase):
         saved = self.save(correct, expected_digest=shown["digest"])
         self.assertEqual(saved["paper_origin"]["trace"], {"row_ids": [3, 1], "excluded": [2]})
 
-    def _swapped_correction(self, correct):
+    def _swapped_correction(self, correct, *, keep_read=False):
         snap = self.write("preview", correct)["paper_origin"]
+        terms = session.verify(self.db, REGISTRY, correct["read"], correct["values"],
+                               staff_id=self.actor, allowed=None)["terms"] if keep_read else {}
         # 旧版で明細だけが並べ替えられ、原行番号の訂正が必要になった登録を再現する。
         saved = prescriptions.create(self.db, correct["values"], actor=self.actor)
         key = saved["prescription_id"]
-        stale = {**snap, "trace": {**snap["trace"], "row_ids": [1, 2]}}
+        stale = {**snap, "trace": {**snap["trace"], "row_ids": sorted(snap["trace"]["row_ids"])}}
         with transaction(self.db):
-            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, stale)
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, stale,
+                                       read_rows=terms.get("paper_rows"), price_links=terms.get("price_links", ()))
         values = {"lines": saved["lines"], "prep_groups": [], "mixes": [], "paper_origin": snap}
         return {"id": key, "expected_version": 1, "values": values}
 
@@ -1307,6 +1399,79 @@ class TestPaperTrace(TestCase):
         self.assertEqual([item["trace"] for item in paper.history_for_prescription(self.db, key)],
                          [{"row_ids": [1, 2], "excluded": []}, {"row_ids": [2, 1], "excluded": []}])
         self._assert_reordered_split(shown, key)
+
+    def test_restore_both_directions_even_when_deleting_a_row_and_adding_another(self):
+        self._two_split_products(second_usage="１日２回朝夕食前　服用")
+        edit = self._swapped_correction(self.request("split", row_ids=(2, 1)))
+        old = self.history(edit["id"])
+        # 訂正した紙だけを照合すると、製品も用法・日数も誤った組み合わせになる。
+        changed = deepcopy(old["paper_origin"])
+        changed["lines"][1].update(usage=origin.USAGE, days=14)
+        saved = self.save({"id": edit["id"], "expected_version": 1, "values": {"paper_origin": changed}})
+        edit["expected_version"] = saved["version"]
+        values = edit["values"]
+        kept = {**values["lines"][0], "rp_no": 2}
+        values["lines"] = [line("合成薬B錠５ｍｇ", drug_code="690000002", days=7), kept]
+        values["paper_origin"]["trace"] = {"row_ids": [None, 2], "excluded": [1]}
+        shown = self.write("preview", edit)
+        for changes in ({"days": 14}, {"usage": origin.USAGE, "direction": saved["lines"][1]["direction"]}):
+            wrong = deepcopy(edit)
+            wrong["values"]["lines"][1].update(changes)
+            self._reject_paper_assignment(wrong, shown["digest"])
+        duplicate = deepcopy(edit)
+        duplicate["values"]["lines"][0] = {**kept, "rp_no": 1}
+        self._reject_paper_assignment(duplicate, shown["digest"])
+        self.save(edit, expected_digest=shown["digest"])
+        for view in (shown, self.history(edit["id"])):
+            added, restored = view["three_layer"]["layers"]["registered"]["lines"]
+            self.assertIsNone(added["origin_position"])
+            self.assertEqual((restored["origin_position"], restored["days"], restored["split_current"]), (2, 10, 10))
+
+    def test_swapped_courses_of_one_product_can_be_restored_but_not_mixed(self):
+        self._two_split_products(second_usage="１日２回朝夕食前　服用", second_drug="2,690000011,合成先発錠５ｍｇ")
+        edit = self._swapped_correction(self.request("split", row_ids=(2, 1)))
+        shown = self.write("preview", edit)
+        wrong = deepcopy(edit)
+        wrong["values"]["lines"][0]["days"] = 14
+        self._reject_paper_assignment(wrong, shown["digest"])
+        after = self.save(edit, expected_digest=shown["digest"])
+        self.assertEqual(after["paper_origin"]["trace"]["row_ids"], [2, 1])
+
+    def test_restore_follows_a_three_row_swap_when_only_the_middle_course_remains(self):
+        self._two_split_products("101,3,1,,16", "102,3,8,16", f"111,3,1,,{origin.USAGE},2",
+                                 "201,3,1,1,2,690000014,合成後発錠１０ｍｇ,2,1,錠")
+        edit = self._swapped_correction(self.request("split", row_ids=(2, 3, 1)), keep_read=True)
+        values = edit["values"]
+        values["lines"] = [{**values["lines"][1], "rp_no": 1}]
+        values["paper_origin"]["trace"] = {"row_ids": [3], "excluded": [1, 2]}
+        shown = self.write("preview", edit)
+        for wrong_id in (1, 2):
+            wrong = deepcopy(edit)
+            wrong["values"]["paper_origin"]["trace"] = {"row_ids": [wrong_id], "excluded": [3 - wrong_id, 3]}
+            self._reject_paper_assignment(wrong, shown["digest"])
+        self.save(edit, expected_digest=shown["digest"])
+        row, = self.history(edit["id"])["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual((row["origin_position"], row["days"], row["split_current"]), (3, 8, 8))
+
+    def test_restore_uses_the_read_alias_and_usage_even_after_the_mapping_is_removed(self):
+        correct = self._same_product_read(row_ids=(2, 1), excluded=(), days=14)
+        edit = self._swapped_correction(correct, keep_read=True)
+        mapping = mappings.applicable(self.db, ["合成朝夕"])["合成朝夕"]
+        mappings.remove(self.db, mapping["mapping_id"], expected_version=mapping["version"], actor=self.actor)
+        with patch.object(session, "STORE", session.Store()):
+            saved = self.save(edit)
+        self.assertEqual(saved["paper_origin"]["trace"]["row_ids"], [2, 1])
+        self.assertEqual([row["portion_codes"] for row in saved["lines"]], [["C3", "C4"], ["C1", "C2"]])
+
+    def test_restore_is_ambiguous_when_an_excluded_hot_row_resolved_to_the_same_product_and_course(self):
+        self._two_split_products("101,3,1,,20", "102,3,10,20", f"111,3,1,,{origin.USAGE},2",
+                                 "201,3,1,1,6,999000001,合成後発錠５ｍｇ,2,1,錠")
+        names = {"合成後発錠５ｍｇ": _candidate("690000012")}
+        with patch.object(session, "_candidate_lookup", return_value={"name": names}):
+            correct = self.request("split", row_ids=(2, 1), excluded=(3,))
+        edit = self._swapped_correction(correct, keep_read=True)
+        self._reject_paper_assignment(edit, "0" * 64)
+        self.assertEqual(self.history(edit["id"])["version"], 1)
 
     def test_restoring_swapped_products_checks_each_products_own_timed_doses(self):
         before_meals = "１日２回朝夕食前　服用"

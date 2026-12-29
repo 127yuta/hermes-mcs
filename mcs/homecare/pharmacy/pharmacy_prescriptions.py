@@ -122,12 +122,12 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
     elif before and before.get("paper_origin") and copied_from is None:
         # _check_carry_over has established that the edit does not drop line-dependent paper instructions.
         prep["paper_origin"] = before["paper_origin"]
-    if before and (before.get("paper_origin") or {}).get("trace"):
-        links, drugs = paper_lifecycle.load_read_products(db, before["prescription_id"])
+    if before and before.get("paper_origin"):
+        links, originals = paper_lifecycle.load_read_products(db, before["prescription_id"])
         if links:
             prep["price_links"] = links
-        if drugs is not None:
-            prep["original_drugs"] = drugs
+        if originals is not None:
+            prep["original_rows"] = originals
     return row, cleaned, prep
 
 
@@ -682,7 +682,7 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None, read=N
             raise InvalidFields(["paper_origin"])
         paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values,
                                           read_rows=read["terms"].get("paper_rows") if read else None,
-                                          price_links=prep.get("price_links", ()), original_drugs=prep.get("original_drugs"))
+                                          price_links=prep.get("price_links", ()), original_rows=prep.get("original_rows"))
     elif any(map(any, codes)):
         if "lines" in values:
             if "copy_row_ids" not in values:
