@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "処方の要入力欄を前後に移動",
+  "summary": "処方の欄を直した後、F8で次の要入力欄へ、Shift+F8で前の要入力欄へ移れます。手入力、前回Do、訂正、QRコードからの入力で画面のボタンも使えます。",
+  "upgrade": "追加操作は不要です。登録や保存の確認手順は変わりません。",
+  "details": [
+    "「探す」の「要入力のみ」で、登録前の検査で指摘された欄や、複数の薬に共通する指示を探せます。",
+    "原本や前回との違いを見た後も、要入力の欄を続きから直せます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_rx_batches.js"]
+}

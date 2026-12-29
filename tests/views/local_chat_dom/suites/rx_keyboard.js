@@ -202,6 +202,21 @@ async function checkCompositionAndUnchosenKeys() {
       assert.equal(field.getAttribute("aria-expanded"), "false");
       focused(field);
     }
+    h.type(form, "", amount);
+    for (const field of [name, usage]) {
+      h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [product(1)], more: 0};
+      h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([RX_TEST_AM]);
+      field.focus(); key("ArrowDown"); key("F8");
+      focused(field);
+      await settle();
+      assert.equal(field.getAttribute("aria-expanded"), "true");
+      key("F8", {shiftKey: true});
+      form.querySelector(".rx-read-next").click();
+      focused(field);
+      assert.equal(field.getAttribute("aria-expanded"), "true");
+      key("Escape");
+    }
+    h.type(form, "1", amount);
     enter({ctrlKey: true, repeat: true});
     await quiet();
     enter({ctrlKey: true}); await settle();
@@ -267,6 +282,10 @@ async function checkShortcutsWhilePending() {
     assert.equal(input.value, "14");
     assert.equal(h.reviews.length, 0);
     assert.match(content(form.querySelector(".form-problems")), /日数を反映/);
+    input.focus();
+    h.press(form, "F8");
+    form.querySelector(".rx-read-prev").click();
+    focused(input);
     button(form, "日数を反映").click();
     let release;
     h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => {release = () => resolve(rxChecked(sent));});

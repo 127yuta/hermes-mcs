@@ -691,6 +691,13 @@ async function checkScanQueueUnknownResult() {
       await submitRead(form);
       const retry = next.querySelector(".rx-resend");
       assert.ok(!retry.hidden && !button(next, "入力を終了"));
+      const active = document.activeElement;
+      for (const control of form.querySelectorAll(".rx-read-prev, .rx-read-next")) {
+        assert.ok(control.disabled);
+        control.click();
+      }
+      assert.equal(h.press(form, "F8").defaultPrevented, false);
+      assert.ok(document.activeElement === active);
       const restrict = () => Object.assign(h.model, {scope: "assigned", scopeResolved: {patients: [], projects: []}});
       if (change === "range") restrict();
       h.writes[create] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});

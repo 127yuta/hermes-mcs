@@ -960,7 +960,162 @@ async function checkReadFocusSharedNotes() {
   } finally {h.restore();}
 }
 
-module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
+function visit(input) {
+  input.focus();
+  input.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+}
+
+async function checkRequiredNeighbours() {
+  for (const mode of ["manual", "copy", "edit", "read"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const item = scan();
+      for (const i of [0, 3, 8, 11]) item.record.lines[i].dosage.amount = "";
+      const form = mode === "read" ? await open(h, item) :
+        h.run("rxForm")(1, mode === "manual" ? item.record : rxPreviousRecord(item.record),
+          () => assert.fail("navigation cannot save"), mode === "copy" ? {copiedFrom: {id: 7, version: 3}} : {});
+      await settle();
+      const grid = form.grid, rows = grid.rows();
+      const [a, b, c, d] = [0, 3, 8, 11].map(i => rows[i].inputs.amount);
+      const next = form.querySelector(".rx-read-next"), prev = form.querySelector(".rx-read-prev");
+      const key = (shiftKey = false) => h.press(form, "F8", {shiftKey});
+      assert.match(status(form), /^要入力4件/);
+      assert.equal(prev.getAttribute("aria-keyshortcuts"), "Shift+F8");
+      assert.equal(next.getAttribute("aria-keyshortcuts"), "F8");
+      visit(b);
+      h.type(form, "1");
+      focused(b);
+      assert.equal(a.getAttribute("aria-invalid"), null);
+      assert.ok(form.querySelector(".form-problems").hidden);
+      assert.match(next.getAttribute("aria-label"), /剤4 薬剤1/);
+      assert.match(prev.getAttribute("aria-label"), /剤1 薬剤1/);
+      key();
+      focused(c);
+      assert.match(content(form.querySelector(".rx-read-bar").querySelector(".sr-only")), /要入力3件.*剤4/);
+      key();
+      focused(d);
+      next.click();
+      focused(a);
+      key(true);
+      focused(d);
+      h.type(form, "", b);
+      visit(b);
+      h.type(form, "2");
+      visit(prev);
+      prev.click();
+      focused(a);
+      // A new issue between B and C precedes the old neighbour.
+      h.type(form, "", b);
+      visit(b);
+      h.type(form, "3");
+      const unit = rows[3].inputs.unit;
+      h.type(form, "", unit);
+      key();
+      focused(unit);
+      h.type(form, "錠");
+      grid.split(rows[4]);
+      key();
+      focused(c);
+      grid.removeRow(rows[8]);
+      key();
+      focused(d);
+      h.type(form, "1");
+      next.click();
+      focused(a);
+      key(true);
+      focused(a);
+      h.type(form, "1");
+      assert.match(status(form), /^要入力0件/);
+      assert.ok(next.hidden && prev.hidden);
+      assert.equal(key().defaultPrevented, false);
+      focused(a);
+      assert.equal(h.reviews.length + h.created().length + h.updated().length, 0);
+    } finally {h.restore();}
+  }
+}
+
+async function checkOptionalJumpKeepsPosition() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = scan();
+    // Four optional differences and one missing field must still give a one-stop tour.
+    item.checks = [1, 2, 3, 4].map(line => ({kind: "quantity", line, read: "合成の量"}));
+    item.record.lines[3].dosage.amount = "";
+    const form = await open(h, item), rows = form.grid.rows();
+    const b = rows[3].inputs.amount, c = rows[8].inputs.amount;
+    assert.match(status(form), /^要入力1件・差を確認4薬/);
+    visit(b);
+    h.press(form, "F8");
+    focused(b);
+    const issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "", issued);
+    h.type(form, "", c);
+    const comparison = form.querySelector(".rx-read-comparison");
+    // Reproduce the synchronous focusin a browser emits on a comparison link.
+    const original = issued.focus;
+    issued.focus = function() {original.call(this); this.dispatchEvent(new StubEvent("focusin", {bubbles: true}));};
+    for (const shiftKey of [false, true]) {
+      visit(b);
+      tab(form, "差分・確認");
+      button(comparison, "交付日へ").click();
+      focused(issued);
+      h.press(form, "Escape");
+      focused(button(comparison, "交付日へ"));
+      assert.equal(button(form, "要入力の件数に戻る").hidden, false);
+      h.press(form, "F8", {shiftKey});
+      focused(shiftKey ? issued : c);
+    }
+    visit(b);
+    tab(form, "差分・確認");
+    button(comparison, "交付日へ").click();
+    h.press(form, "F8");
+    focused(c);
+    assert.match(status(form), /^要入力3件/);
+    assert.equal(h.created().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkRequiredGuards() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, rxPreviousRecord(scan().record), () => {});
+    await settle();
+    const grid = form.grid, [a, b] = grid.rows().map(row => row.inputs.amount);
+    h.type(form, "", a);
+    h.type(form, "", b);
+    visit(a);
+    const still = () => {
+      const before = document.activeElement;
+      assert.equal(h.press(form, "F8").defaultPrevented, false);
+      form.querySelector(".rx-read-next").click();
+      form.querySelector(".rx-read-prev").click();
+      focused(before);
+    };
+    form.listeners.compositionstart({target: a});
+    still();
+    form.listeners.compositionend({target: a});
+    h.press(form, "F8", {repeat: true});
+    focused(a);
+    h.model.meta.write_level = "read_only";
+    still();
+    h.model.meta.write_level = "clinical_confirm";
+    h.model.patient = 2;
+    still();
+    h.model.patient = 1;
+    h.press(form, "F8");
+    focused(b);
+    h.model.patient = 2;
+    button(form, "要入力の件数に戻る").click();
+    focused(b);
+    h.model.patient = 1;
+    grid.openInstruction("schedule", grid.rows()[2], null);
+    still();
+    assert.equal(h.reviews.length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+module.exports = [checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
+  checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
   checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,

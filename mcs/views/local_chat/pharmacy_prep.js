@@ -49,6 +49,8 @@ function rxPrepEditor(grid, unmark) {
     function entry(key, title, type, row, item, needs = false) {
       const button = action(title, () => open(type, row, item), "chip rx-prep-edit" + (needs ? " chip-warn" : ""));
       button.prepItem = item;
+      button.rxTargets = () => named().filter(drug => type === "group" ? item.keys.includes(drug.dataset.key) :
+        type === "mix" ? drug.line.mix_no === item.mix_no : drug === row);
       button.openProblem = part => open(type, row, item, part, button);
       if (key) targets.set(key, button);
       buttons.push(button);
@@ -189,6 +191,7 @@ function rxPrepEditor(grid, unmark) {
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
     const target = Object.hasOwn(fields, part) && fields[part];
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    grid.prepInput.prepItem = item;
     grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
@@ -535,8 +538,12 @@ function rxPrepEditor(grid, unmark) {
     }
     return out;
   };
-  grid.instructionUnconfirmedForRp = (rp, required) => grid.instructions.filter((item, index) =>
-    itemMatchesRp(item, rp) && (required ? required.has(itemButtons.get(index + 1)) : rxIxNeedsConfirm(item))).length;
+  grid.instructionUnconfirmedForRp = (rp, required) => grid.instructions.filter((item, index) => {
+    if (!itemMatchesRp(item, rp)) return false;
+    if (!required) return rxIxNeedsConfirm(item);
+    return required.has(itemButtons.get(index + 1)) ||
+      grid.instructionInput?.instructionItem === item && required.has(grid.instructionInput);
+  }).length;
 
   grid.clearInstructionEditor = () => {
     if (grid.instructionInput) unmark?.(grid.instructionInput);
@@ -677,6 +684,9 @@ function rxPrepEditor(grid, unmark) {
         type: "button",
         onclick: () => open(item.kind, null, item),
       });
+      btn.instructionItem = item;
+      btn.rxTargets = () => changedTarget(item, namedRows()) === "target" ? [] :
+        grid.rps().flatMap(rp => itemRowsInRp(item, rp)).filter(row => row.inputs.drug_name.value.trim());
       itemButtons.set(index + 1, btn);
       nodes.push(btn);
     });
@@ -1128,7 +1138,8 @@ function rxPrepEditor(grid, unmark) {
 
     const form = editor.closest("form"), dirtyAtOpen = form?.dataset.unsaved;
     const finish = () => {
-      const refresh = !picker.current() || form?.dataset.unsaved !== dirtyAtOpen || grid.instructionInput.getAttribute("aria-invalid");
+      const refresh = !picker.current() || form?.dataset.unsaved !== dirtyAtOpen ||
+        grid.instructionInput.getAttribute("aria-invalid") || [...itemButtons.values()].some(btn => btn.getAttribute("aria-invalid"));
       grid.clearInstructionEditor();
       grid.drawInstructions();
       if (refresh) grid.changed();
@@ -1236,6 +1247,7 @@ function rxPrepEditor(grid, unmark) {
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
+    grid.instructionInput.instructionItem = existing;
     grid.instructionInput.rxTargets = selectedRows;
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else grid.instructionInput.focus();

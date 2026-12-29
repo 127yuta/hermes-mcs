@@ -71,6 +71,7 @@
    "provides": [
     "$",
     "BLOCKED_EL_PROPS",
+    "RX_REVIEW_PAGE_ACTIONS",
     "actionHelp",
     "activeDialogs",
     "afterReconnect",
@@ -7375,6 +7376,9 @@
     "pharmacy_rp_table.js": [
      "rxEditingKey",
      "rxLabeled"
+    ],
+    "pharmacy_read_focus.js": [
+     "rxSameReference"
     ]
    },
    "needs_at_load": {}
@@ -7882,13 +7886,23 @@
    "name": "pharmacy_read_focus.js",
    "provides": [
     "rxDirectSupplement",
+    "rxInputNavigation",
+    "rxInputTarget",
     "rxReadComparison",
     "rxReadFocus",
-    "rxReadPositions"
+    "rxReadPositions",
+    "rxReviewCorrections",
+    "rxSameReference",
+    "rxSubmittedPositions",
+    "rxViewReference"
    ],
    "needs": {
     "ui_kit.js": [
+     "RX_REVIEW_PAGE_ACTIONS",
      "el"
+    ],
+    "homecare_registry.js": [
+     "hc"
     ],
     "record_forms.js": [
      "revealEditorField"
@@ -7896,7 +7910,11 @@
     "pharmacy_lines.js": [
      "rxDrugValues",
      "rxInput",
-     "rxPeriodText"
+     "rxPeriodText",
+     "rxTimings"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxShown"
     ],
     "pharmacy_dose_view.js": [
      "rxDose",
@@ -7909,6 +7927,7 @@
      "rxReadText"
     ],
     "pharmacy_history.js": [
+     "rxCanEnter",
      "rxPrepDetails"
     ]
    },
@@ -8140,8 +8159,14 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
+     "rxInputNavigation",
+     "rxInputTarget",
      "rxReadFocus",
-     "rxReadPositions"
+     "rxReadPositions",
+     "rxReviewCorrections",
+     "rxSameReference",
+     "rxSubmittedPositions",
+     "rxViewReference"
     ],
     "pharmacy_registration.js": [
      "RX_EARLY_DISPENSING",

@@ -206,9 +206,10 @@ function rxInputNavigation(form, patientId, bookmark) {
   const grid = form.grid;
   const back = el("button", null, "text-button rx-input-back", {type: "button", hidden: true});
   const notice = el("p", "", "hc-caution", {role: "status", hidden: true});
-  let point = null;
+  let point = null, moving = false, arrival = null;
+  form.addEventListener("focusin", ({target}) => {if (!moving && target !== arrival) arrival = null;});
   const clear = () => {
-    point = null;
+    point = arrival = null;
     back.hidden = notice.hidden = true;
   };
   const ready = options => !document.hidden && !document.documentElement?.hidden && !form.rxComposing &&
@@ -231,7 +232,16 @@ function rxInputNavigation(form, patientId, bookmark) {
     if (field && form.contains(field) && rxShown(field)) focus(field);
     else explain(reason || "対象の薬か指示が変わりました。表示を確認してください。", heading);
   };
-  const move = (ref, origin) => {
+  const scope = () => {
+    const allowed = grid.changeScope(), level = hc.meta?.write_level, resident = hc.resident;
+    return () => allowed() && level === hc.meta?.write_level && resident === hc.resident;
+  };
+  const remember = position => {
+    point = position;
+    back.textContent = point.origin.label + "に戻る";
+    back.hidden = false;
+  };
+  const move = (ref, origin, required = false) => {
     if (!ready()) return false;
     const target = rxInputTarget(grid, ref);
     if (!target || !form.contains(target.input) || target.input.disabled) {
@@ -242,36 +252,40 @@ function rxInputNavigation(form, patientId, bookmark) {
       explain("編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
       return false;
     }
+    // Keep at most one required origin while inspecting an optional difference.
+    const previous = required ? null : point?.required ? point : point?.previous;
     clear();
-    if (origin) {
-      const allowed = grid.changeScope(), level = hc.meta?.write_level, resident = hc.resident;
-      point = {origin, sameEdition: grid.sameEdition(), restorePage: bookmark(),
-        current: () => allowed() && level === hc.meta?.write_level && resident === hc.resident};
-      back.textContent = origin.label + "に戻る";
-      back.hidden = false;
-    }
-    revealEditorField(target.input);
-    if (target.open) target.open();
-    const field = target.open ? grid.prepInput || grid.instructionInput : target.input;
-    if (field) focus(field);
-    return Boolean(field);
+    if (origin) remember({origin, required, previous, sameEdition: grid.sameEdition(),
+      restorePage: bookmark(), current: scope()});
+    // Revealing a tab or opening an instruction may itself synchronously focus
+    // a control. Visiting an optional comparison must not start an error tour.
+    moving = true;
+    try {
+      revealEditorField(target.input);
+      if (target.open) target.open();
+      arrival = target.open ? grid.prepInput || grid.instructionInput : target.input;
+      if (arrival) focus(arrival);
+      return Boolean(arrival);
+    } finally {moving = false;}
   };
   const restore = () => {
     if (!point || !ready() || !point.current()) return false;
-    const {origin, sameEdition, restorePage} = point;
+    const {origin, sameEdition, restorePage, previous} = point;
     clear();
     const same = sameEdition();
     if (same) restorePage();
     land(origin.restore(same));
+    if (!point && same && previous?.current() && previous.sameEdition()) remember(previous);
     return true;
   };
   back.onclick = restore;
-  return {back, notice, ready, move, restore, land, explain, clear};
+  return {back, notice, ready, scope, move, restore, land, explain, clear,
+    arriving: field => moving || arrival === field};
 }
 
 // This is the scan, not a previous prescription or a candidate for linking. Display
 // changes to the proposed lines without replacing, filtering or renumbering the inputs.
-function rxReadComparison(form, source, focus, equal, navigation) {
+function rxReadComparison(form, source, equal, navigation) {
   const {draft, originals, ids, names} = source, grid = form.grid;
   const label = draft.source_kind === "techo" ? "お薬手帳" : "処方箋";
   const heading = el("h3", label + "と入力中の違い");
@@ -291,7 +305,7 @@ function rxReadComparison(form, source, focus, equal, navigation) {
     const button = el("button", text, "text-button", {type: "button", onclick: () => {
       if (!navigation.ready() || links.get(input) !== button || !rxShown(button)) return;
       const filterAtJump = all;
-      focus({input}, button, {label: label + "との差", restore: same => {
+      navigation.move({input}, {label: label + "との差", restore: same => {
         all = filterAtJump;
         dirty = true;
         node.closest(".tabbed-panel").reveal();
@@ -394,62 +408,123 @@ function rxReadComparison(form, source, focus, equal, navigation) {
   return {node, refresh, show, filter};
 }
 
-// Use the normal validator and error list for both the preview and the explicit attempt.
-// Only an explicit action may move focus. F8 follows display order, never source order.
-function rxReadFocus(form, source, problems, rail, {available, equal, navigation}) {
+// Only references from this prescription survive a redraw. A corrected
+// control still has a place in the validator's order. If it was removed,
+// continue from its nearest surviving neighbour in the requested direction.
+function rxReadFocus(form, source, problems, rail, {equal, navigation, currentProblems, next}) {
   const grid = form.grid, tools = grid.count.parentNode;
-  const next = el("button", "", "text-button rx-read-next", {type: "button", "aria-keyshortcuts": "F8 Shift+F8"});
-  next.append(el("span", "次の未入力へ", "rx-read-long"), el("span", "未入力へ", "rx-read-short"));
   const status = el("span", "", "rx-read-status", {role: "status", "aria-atomic": "true"});
+  const announcement = el("span", "", "sr-only", {role: "status", "aria-atomic": "true"});
+  const controls = ["前", "次"].map((direction, index) => {
+    const key = index ? "F8" : "Shift+F8", action = direction + "の未入力へ";
+    const button = el("button", "", "text-button rx-read-" + (index ? "next" : "prev"),
+      {type: "button", "aria-keyshortcuts": key, onclick: () => move(!index)},
+      el("span", action, "rx-read-long"), el("span", direction + "へ", "rx-read-short"));
+    return {button, action, key};
+  });
   const bar = el("div", null, "rx-read-bar");
   tools.insertBefore(bar, grid.count);
-  bar.append(grid.count, status, next);
-  let issues = [], cursor = null, marked = false;
-  const focus = (issue, trigger, origin) => {
-    if (!available() || trigger && !form.contains(trigger)) return;
-    const {input} = issue;
-    if (!origin && trigger && problems.linkFor(input) !== trigger) return;
-    if (!navigation.move(issue, origin || {label: trigger ? "入力エラー" : "要入力の件数", restore: same => {
-      if (trigger) comparison.node.closest(".tabbed-panel").reveal();
-      const field = same && (trigger ? problems.linkFor(input) : next);
-      return {field, heading: trigger && !problems.summary.hidden ? problems.summary : status,
-        reason: "この欄は現在の要入力の一覧にありません。"};
-    }})) return;
-    cursor = input;
-    label();
+  bar.append(grid.count, status, ...controls.map(entry => entry.button), announcement);
+  let comparison = source && rxReadComparison(form, source, equal, navigation);
+  if (comparison) rail.prepend(problems.summary, comparison.node);
+  let issues = [], cursor = null, marked = false, opened = null;
+  const place = () => {
+    const parent = tools.hidden ? next : tools;
+    if (bar.parentNode !== parent) parent.prepend(bar);
+    bar.hidden = tools.hidden && !issues.length;
+    grid.count.hidden = tools.hidden;
   };
-  const comparison = rxReadComparison(form, source, focus, equal, navigation);
-  rail.prepend(problems.summary, comparison.node);
+  const remember = index => {
+    const refs = issues.map(issue => issue.ref);
+    cursor = {ref: refs[index], before: refs.slice(0, index).reverse(), after: refs.slice(index + 1),
+      edition: grid.sameEdition()};
+  };
+  const relocate = order => {
+    if (!cursor) return;
+    if (!cursor.edition()) {cursor = null; return;}
+    const {ref} = cursor;
+    const index = issues.findIndex(issue => rxSameReference(issue.ref, ref));
+    if (index >= 0) {remember(index); return;}
+    const at = order.get(ref.item || ref.input);
+    if (at === undefined || ref.row && ref.row.dataset.key !== ref.key) return;
+    const split = issues.filter(({ref}) => order.get(ref.item || ref.input) < at).length;
+    const refs = issues.map(issue => issue.ref);
+    cursor.before = refs.slice(0, split).reverse();
+    cursor.after = refs.slice(split);
+  };
   const destination = reverse => {
-    const index = issues.findIndex(({input}) => input === cursor || input.prepItem && input.prepItem === cursor?.prepItem);
-    if (index === -1) return reverse ? issues.at(-1) : issues[0];
-    return issues[(index + (reverse ? -1 : 1) + issues.length) % issues.length];
+    if (cursor?.edition()) {
+      for (const ref of reverse ? cursor.before : cursor.after) {
+        const hit = issues.find(issue => rxSameReference(issue.ref, ref));
+        if (hit) return hit;
+      }
+    }
+    return reverse ? issues.at(-1) : issues[0];
   };
-  const title = issue => (issue.input.getAttribute("aria-label") || issue.prefix) + "　" + issue.text;
+  const title = ({input, prefix, text}) => {
+    const name = input.getAttribute("aria-label") || prefix || input.closest("label")?.querySelector("span")?.textContent;
+    return [name, text].filter(Boolean).join("　");
+  };
   const label = () => {
-    next.hidden = !issues.length;
-    if (!issues.length) return;
-    const action = "次の未入力へ";
-    next.title = action + "（F8、前へは Shift+F8）　" + title(destination(false));
-    next.setAttribute("aria-label", action + "　" + title(destination(false)));
+    for (const [index, {button, action, key}] of controls.entries()) {
+      button.hidden = !issues.length;
+      if (button.hidden) continue;
+      const target = title(destination(!index));
+      button.title = action + "（" + key + "）　" + target;
+      button.setAttribute("aria-label", action + "　" + target);
+    }
   };
-  // The editor can open at a missing field or return there from a parked draft.
-  // Remember that field before focus moves to the next button itself.
-  const track = ({target}) => {
-    if (!issues.some(issue => issue.input === target)) return;
-    cursor = target;
+  // A pending edit is never replaced by navigation. An untouched instruction
+  // opened by this very tour may stay open while visiting a line field.
+  const pending = () => grid.prepInput || grid.instructionInput || grid.bulkDays;
+  const ready = target => navigation.ready() && [grid.prepInput, grid.instructionInput, grid.bulkDays]
+    .every(input => !input || input === opened?.input || input === target);
+  const focus = (issue, trigger, origin, reverse = false) => {
+    if (!ready(issue.input) || trigger && problems.linkFor(issue.input) !== trigger) return;
+    const index = issues.findIndex(entry => rxSameReference(entry.ref, issue.ref));
+    if (index < 0) return;
+    // Preparation and instruction buttons are rebuilt when a period changes.
+    const live = form.contains(issue.input) ? issue :
+      currentProblems().find(entry => rxSameReference(entry.ref, issue.ref));
+    if (!live) return;
+    const back = origin || {label: trigger ? "入力エラー" : "要入力の件数", restore: same => {
+      if (trigger) comparison?.node.closest(".tabbed-panel").reveal();
+      const current = same && issues.find(entry => rxSameReference(entry.ref, issue.ref));
+      const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse ? 0 : 1].button;
+      return {field, heading: trigger && !problems.summary.hidden ? problems.summary : bar.hidden ? next : status,
+        reason: "この欄は現在の要入力の一覧にありません。"};
+    }};
+    const alreadyOpen = opened?.input === pending() && rxSameReference(opened?.ref, live.ref);
+    if (!navigation.move(alreadyOpen ? {input: opened.input} : live, back, true)) return;
+    if (live.open) opened = {input: pending(), ref: live.ref};
+    remember(index);
     label();
+    announcement.textContent = "要入力" + issues.length + "件　" + title(live);
+  };
+  const track = ({target}) => {
+    if (navigation.arriving(target)) return;
+    const index = issues.findIndex(issue => issue.input === target);
+    if (index >= 0) {remember(index); label();}
   };
   form.addEventListener("focusin", track);
-  const mark = () => {
+  for (const type of ["input", "change"]) form.addEventListener(type, event => {
+    if (event.target.closest?.(".rx-prep-editor, .rx-instruction-editor")) opened = null;
+  });
+  const mark = (jump = false) => {
     marked = true;
-    problems.show(issues, {focus: false, jump: focus});
+    const allowed = navigation.scope();
+    problems.show(issues, {focus: jump && !comparison, jump: (issue, link) => {
+      if (allowed() && problems.summary.contains(link)) focus(issue, link);
+    }});
   };
-  const refresh = (current, jump = false) => {
-    if (marked) problems.clear();
-    source.relocate();
+  const refresh = (current, order, jump = false) => {
+    source?.relocate();
     issues = current;
-    const {drugs, header} = comparison.refresh();
+    if (opened?.input !== pending()) opened = null;
+    announcement.textContent = "";
+    relocate(order);
+    place();
+    const {drugs = 0, header = 0} = comparison?.refresh() || {};
     const rechecks = issues.filter(issue => issue.recheck).length, missing = issues.length - rechecks;
     const total = "要入力" + issues.length + "件";
     const difference = (drugs ? "・差を確認" + drugs + "薬" : "") + (header ? "・受付の変更" + header + "件" : "");
@@ -459,46 +534,51 @@ function rxReadFocus(form, source, problems, rail, {available, equal, navigation
       status.setAttribute("aria-label", text);
       status.dataset.missingCount = String(missing);
       status.dataset.recheckCount = String(rechecks);
-      const short = "要" + issues.length + "件" + (drugs + header ? "・差" + (drugs + header) + "件" : "");
+      const short = drugs + header ? "要" + issues.length + "件・差" + (drugs + header) + "件" : total;
       status.replaceChildren(el("span", total + difference, "rx-read-long", rechecks ? [el("br"), breakdown] : null),
         el("span", short, "rx-read-short", rechecks ? [el("br"), `不足${missing} 再確認${rechecks}`] : null));
     }
     label();
-    if (marked || (jump && issues.length)) mark();
-    if (jump && issues.length) focus(issues[0]);
+    if (marked || (jump && issues.length)) mark(jump);
+    if (jump && comparison && issues.length) focus(issues[0]);
     return issues.length > 0;
   };
-  const move = reverse => {
-    if (!available() || !issues.length || form.rxComposing) return;
+  function move(reverse) {
+    if (!issues.length || !ready()) return;
+    if (!marked && issues.some(issue => !form.contains(issue.input))) issues = currentProblems();
+    if (!issues.length) return;
     if (!marked) mark();
-    focus(destination(reverse));
-  };
-  next.onclick = () => move(false);
+    focus(destination(reverse), null, null, reverse);
+  }
   const key = event => {
-    if (event.altKey || event.ctrlKey || event.metaKey || !available()) return false;
-    if (event.key === "F8" && issues.length) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return false;
+    if (event.key === "F8" && issues.length && ready()) {
       event.preventDefault();
-      if (!event.repeat && !grid.pendingChoice()) {
+      if (!event.repeat) {
         track(event);
         move(event.shiftKey);
       }
       return true;
     }
-    if (event.key !== "Escape" || event.target !== cursor || !navigation.restore()) return false;
+    if (event.key !== "Escape" || !navigation.arriving(event.target) || !navigation.restore()) return false;
     event.preventDefault();
     return true;
   };
   const review = () => {
-    comparison.show();
-    if (issues.length && !marked) mark();
+    comparison?.show();
+    if (comparison && issues.length && !marked) mark();
   };
-  const remove = () => {
-    form.removeEventListener("focusin", track);
+  const reset = () => {
+    cursor = opened = null;
+    marked = false;
+    announcement.textContent = "";
     problems.clear();
-    form.insertBefore(problems.summary, tools.parentNode);
-    tools.insertBefore(grid.count, bar);
-    bar.remove();
-    comparison.node.remove();
   };
-  return {refresh, key, review, remove, next};
+  const removeComparison = () => {
+    form.insertBefore(problems.summary, tools.parentNode);
+    comparison.node.remove();
+    comparison = source = null;
+  };
+  const disable = value => {for (const {button} of controls) button.disabled = value;};
+  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready};
 }
