@@ -44,6 +44,11 @@ async function withEditor(lines, extra, run, source) {
     const apply = () => {assert.equal(accept.disabled, false, content(panel)); accept.click(); assert.equal(dialog.open, false);};
     return {panel, set, select, field, accept, apply, dialog};
   };
+  const days = () => {
+    form.querySelector(".rx-page-find").click();
+    button(dialog, "該当する剤の日数を変更").click();
+    return grid.bulkDays;
+  };
   try {
     Element.prototype.showModal = function() {dialog = this; this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
@@ -53,7 +58,7 @@ async function withEditor(lines, extra, run, source) {
     assert.ok(form.querySelectorAll(".rx-menu-item").find(n => content(n).includes("選んだ薬の包装・加工")).disabled);
     h.press(form, "Escape");
     toggle(1);
-    await run({h, record, form, rows, grid, state, bar, open, toggle, menu});
+    await run({h, record, form, rows, grid, state, bar, open, toggle, menu, days});
   } finally {
     if (dialog?.open) dialog.close();
     if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
@@ -408,6 +413,43 @@ async function checkPrepPendingPeriod() {
   });
 }
 
+async function checkPrepRestoredPeriod() {
+  for (const remove of [false, true]) await withEditor([drug(1), drug(2, {rp_no: 2})], {}, async ctx => {
+    const {h, form, grid, rows, days, bar, state, open} = ctx, rp = grid.rps()[1];
+    await pendingEnd(ctx, rp)(null);
+    if (remove) {
+      grid.removeRow(rows[1]);
+      grid.undo();
+    } else {
+      h.answers["hc/pharmacy/period-end"] = {ended_on: "2026-12-14"};
+      h.type(form, "14", days());
+      button(form, "日数を反映").click();
+      await rp.periodRead;
+      assert.equal(rp.inputs.days.value, "14");
+      assert.equal(rp.inputs.ended_on.value, "2026-12-14");
+      button(bar, "日数を戻す").click();
+    }
+    assert.equal(rp.inputs.days.value, "7");
+    assert.match(rp.periodWarning.textContent, /計算できません/);
+    const before = state(), edit = open("instruction.crush");
+    edit.set("start", "2026-12-20");
+    edit.set("end", "2026-12-21");
+    edit.accept.click();
+    assert.deepEqual(state(), before, "a failed calculation still blocks both targets after undo");
+    assert.ok(edit.accept.disabled);
+    assert.match(content(edit.panel), /剤2の終了日を計算できません/);
+    edit.dialog.close();
+    grid.openPrep("group", rows[1]);
+    button(grid.prepPanel, "入力に反映").click();
+    assert.match(content(grid.prepPanel), /計算できません/);
+    button(grid.prepPanel, "やめる").click();
+    await pendingEnd(ctx, rp)();
+    open("instruction.crush").apply();
+    assert.equal(state()[1][0].targets.length, 2);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
 async function checkPrepOtherPeriod() {
   await withEditor([drug(1), drug(2), drug(3, {rp_no: 2})], {}, async ctx => {
     const {h, grid, form, rows, open, bar, state} = ctx, other = grid.rps()[1];
@@ -425,6 +467,59 @@ async function checkPrepOtherPeriod() {
     undo.click();
     assert.match(content(bar), /戻せません/);
     assert.equal(state()[0].prep_groups.length, 1);
+  });
+  const instructions = [rule(3, {targets: [{scope: "line", number: 3}], value: {method: "separate"}})];
+  await withEditor([drug(1), drug(2), drug(3, {rp_no: 2, started_on: "2026-12-01"})], {instructions}, async ctx => {
+    const {grid, open, bar, state, h} = ctx, other = grid.rps()[1];
+    const end = pendingEnd(ctx, other);
+    assert.equal(grid.displayRx().instructions[0].stale, "");
+    open("group.separate").apply();
+    await end();
+    assert.equal(grid.displayRx().instructions[0].stale, "course");
+    assert.match(content(grid.instructionTarget(1)), /用法・期間を再確認/);
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state()[0].prep_groups, []);
+    assert.deepEqual(state()[1], instructions);
+    assert.equal(other.inputs.ended_on.value, "2026-12-07");
+    assert.ok(grid.instructionNeedsCheck(1));
+    assert.match(content(grid.instructionTarget(1)), /用法・期間を再確認/);
+    // The display omits the stale value. A real change to it must still retire undo.
+    grid.openPrep("group", grid.rows()[0]);
+    button(grid.prepPanel, "入力に反映").click();
+    grid.instructions[0].value.method = "one_pack";
+    button(bar, "直前の包装変更を戻す").click();
+    assert.match(content(bar), /戻せません/);
+    assert.equal(state()[0].prep_groups.length, 1);
+    assert.equal(state()[1][0].value.method, "one_pack");
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+async function checkPrepBusyUndo() {
+  for (const instruction of [true, false]) await withEditor([drug(1), drug(2)], {}, async ctx => {
+    const {form, grid, days, open, bar, state, h} = ctx, before = state();
+    open("group.separate").apply();
+    const applied = state(), summary = content(bar), undo = button(bar, "直前の包装変更を戻す");
+    if (instruction) grid.instructionPanel.querySelector(".rx-ix-add").click();
+    else days();
+    const input = instruction ? grid.instructionPanel.querySelector('[name="ix_starts_on"]') : grid.bulkDays;
+    const value = instruction ? "2026-12-03" : "14";
+    undo.click();
+    assert.ok(bar.querySelector("button") === undo);
+    assert.match(content(bar), instruction ? /追加指示.*やめる/ : /一括入力をやめる/);
+    h.type(form, value, input);
+    undo.click();
+    assert.ok(form.contains(input));
+    assert.equal(input.value, value);
+    assert.deepEqual(state(), applied);
+    if (instruction) button(grid.instructionPanel, "やめる").click();
+    else button(form, "一括入力をやめる").click();
+    assert.ok(bar.querySelector("button") === undo);
+    assert.equal(content(bar), summary);
+    undo.click();
+    assert.deepEqual(state(), before);
+    assert.ok(bar.hidden);
+    assert.equal(h.posts.length, 0);
   });
 }
 
@@ -525,5 +620,5 @@ async function checkPrepBatchRegister() {
 }
 
 module.exports = {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
-  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepOtherPeriod, checkPrepUnchanged,
+  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepRestoredPeriod, checkPrepOtherPeriod, checkPrepBusyUndo, checkPrepUnchanged,
   checkPrepBatchConfirmation, checkPrepBatchRegister};

@@ -275,7 +275,7 @@ function rxGrid(record, options = {}) {
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
   const edited = () => {options.edited?.(); notify();};
   grid.edited = edited;
-  grid.history = {order() {}, remember() {}, clear() {}};
+  grid.history = {order() {}, remember() {}, clear() {}, clearHint() {}};
 
   // A period end depends only on the start and the number of days. Share in-flight reads
   // within this prescription, but let each rp change its mind independently.
@@ -306,7 +306,9 @@ function rxGrid(record, options = {}) {
     options.unmark?.(ended);
     periodUpdate ??= Promise.resolve().then(() => {
       periodUpdate = null;
-      if (table.isConnected) options.changed?.();
+      if (!table.isConnected) return;
+      grid.refreshInstructionReview?.();
+      options.changed?.();
     });
     return periodUpdate;
   }
@@ -671,7 +673,12 @@ function rxGrid(record, options = {}) {
     });
     rp.hasSpacing = () => Number(interval.value) > 1 || supplements.fields.some(field => field.kind.value === "3");
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
-    let derived = false, endCleared = false, periodRequest;
+    let derived = false, endCleared = false, calculationFailed = false, periodRequest;
+    // Cancelling a read (including removal of this rp) must not erase a completed failure.
+    const setPeriodWarning = (text = "", failed = false) => {
+      rp.periodWarning.textContent = text;
+      calculationFailed = failed;
+    };
     rp.cancelPeriod = () => {
       periodRequest?.cancel();
       periodRequest = null;
@@ -689,12 +696,11 @@ function rxGrid(record, options = {}) {
       if (derived) ended.value = "";
       derived = false;
       periodNote.textContent = "";
-      rp.periodWarning.textContent = "";
+      setPeriodWarning();
       show();
-      if (ended.value) {rp.periodWarning.textContent = "終了日は入力済みです。期間を確認してください。"; return;}
+      if (ended.value) return setPeriodWarning("終了日は入力済みです。期間を確認してください。");
       if (rp.hasSpacing() && form.value === "1") {
-        rp.periodWarning.textContent = "間隔指定あり。見込みには詳細の終了日が必要です。";
-        return;
+        return setPeriodWarning("間隔指定あり。見込みには詳細の終了日が必要です。");
       }
       if (!eligible || endCleared) return;
       const asked = {started_on: started.value, days: String(count)};
@@ -705,14 +711,14 @@ function rxGrid(record, options = {}) {
           const data = await read.result;
           if (!rp.isConnected || periodRequest !== read || ended.value ||
               started.value !== asked.started_on || rxNumber(days.value) !== count) return;
-          if (!data.ended_on) throw new Error();
-          ended.value = data.ended_on;
+          ended.value = data.ended_on || "";
+          if (!ended.value) throw new Error();
           derived = true;
           periodNote.textContent = "開始日から計算";
           show();
           await periodFilled(ended);
         } catch {
-          if (periodRequest === read && rp.isConnected) rp.periodWarning.textContent = "終了日を計算できません。日数と開始日を確認してください。";
+          if (periodRequest === read && rp.isConnected) setPeriodWarning("終了日を計算できません。日数と開始日を確認してください。", true);
         } finally {
           if (periodRequest === read) periodRequest = null;
         }
@@ -723,7 +729,7 @@ function rxGrid(record, options = {}) {
       if (event?.rxFilled) return;
       rp.cancelPeriod();
       endCleared = !ended.value && !ended.validity?.badInput;
-      derived = false; periodNote.textContent = ""; rp.periodWarning.textContent = "";
+      derived = false; periodNote.textContent = ""; setPeriodWarning();
       periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
@@ -737,18 +743,18 @@ function rxGrid(record, options = {}) {
       if (calculated && ended.value) {
         derived = true;
         periodNote.textContent = "開始日から計算";
-        rp.periodWarning.textContent = "";
+        setPeriodWarning();
       }
     };
     rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, endCleared,
-      calculating: Boolean(periodRequest && !ended.value), warning: rp.periodWarning.textContent,
+      calculating: Boolean(periodRequest && !ended.value), calculationFailed, warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = (state, {keepDirection = false} = {}) => {
       rp.startFromBand = state.startFromBand;
       endCleared = state.endCleared;
       derived = Boolean(state.endDerived && ended.value);
       periodNote.textContent = derived ? "開始日から計算" : "";
-      rp.periodWarning.textContent = state.warning;
+      setPeriodWarning(state.warning, state.calculationFailed);
       if (!keepDirection && state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
     };
@@ -822,7 +828,7 @@ function rxGrid(record, options = {}) {
     applyKind();
     periodText.textContent = rxPeriodText(started.value, ended.value);
     if (rp.hasSpacing() && !ended.value && form.value === "1") {
-      rp.periodWarning.textContent = "間隔指定あり。見込みには詳細の終了日が必要です。";
+      setPeriodWarning("間隔指定あり。見込みには詳細の終了日が必要です。");
     }
     return rp;
   }

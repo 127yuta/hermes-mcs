@@ -21,6 +21,7 @@ function rxPrepEditor(grid, unmark) {
     panel.replaceChildren();
     panel.hidden = true;
     grid.prepInput = null;
+    grid.history.clearHint();
   };
   grid.clearPrepEditor();
   grid.prepProblems = (issue, serverFields) => {
@@ -576,6 +577,7 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = true;
     addButton.setAttribute("aria-expanded", "false");
     grid.instructionInput = null;
+    grid.history.clearHint();
   };
 
   grid.loadInstructions = (items, {mode = "create", source = null, previous = null} = {}) => {
@@ -706,6 +708,13 @@ function rxPrepEditor(grid, unmark) {
     if (!plan) for (const rp of grid.rps()) rp.refreshHead();
   };
   // Update the live list only when an edit changes which instructions need review.
+  grid.refreshInstructionReview = () => {
+    if (!grid.instructions.length) return;
+    const rows = namedRows();
+    if (grid.instructions.some(item => changedTarget(item, rows) !== (flaggedTargets.get(item)?.change || ""))) {
+      grid.drawInstructions();
+    }
+  };
   grid.table.addEventListener("input", ({target}) => {
     if (!grid.instructions.length) return;
     // Only an unresolved paper row can have a blank binding. Fill its product once,
@@ -718,10 +727,7 @@ function rxPrepEditor(grid, unmark) {
         if (drug) Object.assign(drug, {drug_name, drug_code, code_system});
       }
     }
-    const rows = namedRows();
-    if (grid.instructions.some(item => changedTarget(item, rows) !== (flaggedTargets.get(item)?.change || ""))) {
-      grid.drawInstructions();
-    }
+    grid.refreshInstructionReview();
   });
 
   grid.instructionReviewFields = () => {
@@ -1336,5 +1342,5 @@ rxRowAction({label: "追加指示（複雑処方）", hint: "I", keys: ["i", "I"
   disabled: (row, grid) => !row.inputs.drug_name.value.trim() || !!grid.prepInput || !!grid.instructionInput,
   run: (row, grid) => grid.openInstruction?.("schedule", row, null)});
 rxRowAction({label: RX_PREP_BATCH_TITLE,
-  disabled: (row, grid) => row.dataset.selected !== "1" || rxPrepSelected(grid).length < 2 || !!rxPrepBusy(grid),
+  disabled: (row, grid) => row.dataset.selected !== "1" || rxPrepSelected(grid).length < 2 || !!rxBatchPendingInput(grid),
   run: (row, grid) => grid.openPrepBatch(row)});

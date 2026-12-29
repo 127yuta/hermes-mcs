@@ -12,8 +12,13 @@ function rxBatchState(grid, rp) {
   return JSON.stringify([shared, rows, !!startFromBand, endCleared, partial]);
 }
 
+function rxBatchPendingInput(grid) {
+  return grid.table.closest("form")?.rxComposing || grid.prepInput || grid.instructionInput || grid.bulkDays || grid.pendingChoice();
+}
+
 function rxBatchHistory(grid, edited, home = null) {
   const bar = el("div", null, "rx-undo-bar rx-change-undo", {role: "status", hidden: true});
+  const hint = el("span");
   const clear = () => {bar.hidden = true; bar.replaceChildren();};
   const warn = text => bar.replaceChildren(el("span", text));
   const remember = (summary, operation, apply) => {
@@ -24,8 +29,13 @@ function rxBatchHistory(grid, edited, home = null) {
     bar.hidden = false;
     undo.onclick = () => {
       if (!bar.contains(undo) || (scope && !scope())) return;
-      if (grid.prepInput || grid.pendingChoice()) {
-        bar.firstChild.textContent = "選択中の候補や調剤方法を確定するか、閉じてから戻してください。";
+      const pending = rxBatchPendingInput(grid);
+      if (pending) {
+        hint.textContent = pending === grid.instructionInput ? "追加指示の「やめる」を選んでから戻してください。" :
+          pending === grid.bulkDays ? "「一括入力をやめる」を選んでから戻してください。" :
+          pending === grid.table.closest("form")?.rxComposing ? "文字の変換を終えてから戻してください。" :
+          "選択中の候補や調剤方法を確定するか、閉じてから戻してください。";
+        bar.append(hint);
         return;
       }
       const {focus, note} = apply();
@@ -50,7 +60,7 @@ function rxBatchHistory(grid, edited, home = null) {
       return {focus};
     });
   };
-  return {bar, remember, order, clear};
+  return {bar, remember, order, clear, clearHint: () => hint.remove()};
 }
 
 // A date or a day count belongs to an entire rp. A search hit on just one medicine
@@ -110,6 +120,7 @@ function rxRememberDates(grid, targets, summary, action, restoreBand) {
       rp.restorePeriod(original);
       restored.push(input);
     }
+    if (restored.length) grid.refreshInstructionReview?.();
     const band = restored.length && restoreBand?.();
     const note = kept.length ? kept.join("・") + "は個別の変更を残しました。用法の詳細で確認してください。" : "";
     return {focus: band || restored[0], note};
@@ -339,6 +350,7 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
   const close = () => {
     if (grid.bulkDays) unmark(grid.bulkDays);
     grid.bulkDays = null;
+    grid.history.clearHint();
     bulk.replaceChildren();
     bulk.remove();
   };

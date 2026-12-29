@@ -23,12 +23,18 @@ function rxPrepRevision(grid, selecting = false) {
   const state = () => {
     const {viewSource: source, lines, instructions, instruction_state, unreadable_targets} = grid.displayRx();
     const paper = source?.paper_origin;
+    // An automatic end can hide a value in the display and request a course
+    // review. Undo compares the actual instruction and the staff-entered dates
+    // in rxBatchState. A new plan still checks the full display, including stale.
+    const edits = selecting ? instructions : instructions.map((item, i) => ({
+      ...item, value: items[i].value, stale: item.stale === "course" ? "" : item.stale,
+    }));
     return JSON.stringify([form.reviewPatient(), person?.version, hc.resident, hc.meta?.write_level, grid.actorInfo(),
       source?.patient_id, source?.prescription_id, source?.version, paper?.version, paper?.work_digest,
       source?.read_source_version, paper?.trace, rxPrepBasis(grid),
       rows.map((row, i) => [row.dataset.key, row.loadedPosition, lines[i].rp_no, lines[i].direction_master,
         lines[i].unreadable_direction, selecting && row.dataset.selected === "1", selecting && !!row.dataset.pageAway]),
-      grid.prep, rps.map(rp => rxBatchState(grid, rp)), instructions, instruction_state, unreadable_targets]);
+      grid.prep, rps.map(rp => rxBatchState(grid, rp)), edits, instruction_state, unreadable_targets]);
   };
   const previous = state();
   return () => allowed() && (!unchanged || unchanged()) && rxCanEnter(hc.patient) && (!hc.resident || !!hc.actor) &&
@@ -37,15 +43,11 @@ function rxPrepRevision(grid, selecting = false) {
     state() === previous;
 }
 
-function rxPrepBusy(grid) {
-  return grid.table.closest("form")?.rxComposing || grid.prepInput || grid.instructionInput || grid.bulkDays || grid.pendingChoice();
-}
-
 function rxPrepPeriodProblem(grid, rows) {
   for (const rp of new Set(rows.map(grid.rpOf))) {
-    if (!rp.periodRead || rp.inputs.ended_on.value) continue;
-    return "剤" + rp.number + "の" + (rp.carry().calculating ? "終了日を計算しています。" :
-      rp.periodWarning.textContent || "終了日を確認してください。");
+    const {calculating, calculationFailed, warning} = rp.carry();
+    if (calculating) return "剤" + rp.number + "の終了日を計算しています。";
+    if (calculationFailed) return "剤" + rp.number + "の" + warning;
   }
   return "";
 }
@@ -66,7 +68,7 @@ function rxPrepUndo(grid, focus, summary, processing) {
     const expired = "処方や編集条件が変わったため戻せません。処方順で該当する薬の調剤欄か追加指示を直してください。";
     const {bar} = grid.history;
     grid.history.remember(summary, processing ? "直前の加工変更" : "直前の包装変更", () => {
-      if (rxPrepBusy(grid) || !current()) return {note: expired};
+      if (!current()) return {note: expired};
       grid.prep.groups = groups.map(([group, before]) => Object.assign(group, before));
       for (const [row, mark] of marks) Object.assign(row.line, mark);
       grid.instructions = instructions;
@@ -103,7 +105,7 @@ function rxPrepBatchDescription(row) {
 }
 
 function rxPrepBatch(grid, trigger, apply) {
-  if (rxPrepBusy(grid) || rxPrepSelected(grid).length < 2) return;
+  if (rxBatchPendingInput(grid) || rxPrepSelected(grid).length < 2) return;
   const current = rxPrepRevision(grid, true);
   let model = rxDoseProjection(grid.displayRx());
   const selected = model.rows.filter(r => r.source.dataset.selected === "1");
@@ -206,7 +208,7 @@ function rxPrepBatch(grid, trigger, apply) {
       accept.disabled = true;
       narrow.hidden = true;
       const request = intent();
-      if (!current() || rxPrepBusy(grid) || (!periodChanged && !model.index.current())) {
+      if (!current() || rxBatchPendingInput(grid) || (!periodChanged && !model.index.current())) {
         problem.textContent = stale;
         plan = null;
         return;
@@ -259,7 +261,7 @@ function rxPrepBatch(grid, trigger, apply) {
     accept.onclick = () => {
       if (accept.disabled || composing || !plan?.ready) return;
       const request = intent();
-      const verified = current() && !rxPrepBusy(grid) && !periodProblem(request) &&
+      const verified = current() && !rxBatchPendingInput(grid) && !periodProblem(request) &&
         (request.type !== "instruction" || !start.validity?.badInput && !end.validity?.badInput) &&
         rxPrepPlan(rxDoseProjection(grid.displayRx()), request, plan);
       if (!verified?.ready) {accept.disabled = true; problem.textContent = stale; return;}

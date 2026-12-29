@@ -7335,6 +7335,7 @@
     "rxBatchHistory",
     "rxBatchMatches",
     "rxBatchNavigator",
+    "rxBatchPendingInput",
     "rxBatchPeriod",
     "rxBatchPlan",
     "rxBatchStale",
@@ -7558,7 +7559,6 @@
     "rxPrepBasis",
     "rxPrepBatch",
     "rxPrepBatchDescription",
-    "rxPrepBusy",
     "rxPrepPeriodProblem",
     "rxPrepRevision",
     "rxPrepSelected",
@@ -7590,6 +7590,7 @@
     ],
     "pharmacy_rx_batches.js": [
      "rxBatchDialog",
+     "rxBatchPendingInput",
      "rxBatchState"
     ],
     "pharmacy_dose_view.js": [
@@ -7656,6 +7657,9 @@
      "rxRowAction",
      "rxSelect"
     ],
+    "pharmacy_rx_batches.js": [
+     "rxBatchPendingInput"
+    ],
     "pharmacy_preparation_fields.js": [
      "rxPreparationFields"
     ],
@@ -7671,7 +7675,6 @@
     "pharmacy_prep_batch.js": [
      "RX_PREP_BATCH_TITLE",
      "rxPrepBatch",
-     "rxPrepBusy",
      "rxPrepPeriodProblem",
      "rxPrepSelected",
      "rxPrepUndo"
