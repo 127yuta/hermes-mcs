@@ -749,7 +749,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
-  const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
+  const grid = rxGrid(record, {patientId, changed: refreshForm, unmark: problems.unmark, edited: () => {edits++;},
     leave: () => {memo.open = true; focusField(note);}, reviewTarget: () => save,
     message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
@@ -1299,10 +1299,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return preview();
     }}));
   function changed(checked = false, initial = false) {
-    if (!ready) return;
     // The displayed table follows the refreshed values. A trailing blur
     // change after input must not retire the buttons just drawn for them.
     grid.invalidateDisplay();
+    refreshForm(checked, initial);
+  }
+  // A notification from the grid already invalidated the display. A calculated end is not another edit.
+  function refreshForm(checked = false, initial = false) {
+    if (!ready) return;
     if (entryPhase === "invalid" || entryPhase === "conflict" || entryPhase === "saved_history_failed") {
       entryPhase = "";
       showState();

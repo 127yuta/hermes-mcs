@@ -263,16 +263,16 @@ function rxGrid(record, options = {}) {
     for (const rp of rps()) rp.refreshHead();
   };
   grid.prep = prep;
-  // The display index is a snapshot. A control can change without a row
-  // operation, and an asynchronously filled end date has no input event.
-  let generation = 0;
-  grid.invalidateDisplay = () => {generation++;};
+  // Every edit invalidates the display. Filling a calculated end advances only
+  // the display generation, so a day-count proposal can recheck the same inputs.
+  let generation = 0, lastEdit = 0;
+  grid.invalidateDisplay = () => {lastEdit = ++generation;};
   for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
   grid.displayScope = () => {
     const snapshot = generation, available = grid.changeScope?.();
     const {prescription_id, patient_id, version} = grid.viewSource?.() || {};
-    return () => {
-      if (snapshot !== generation || available && !available()) return false;
+    return ({allowCalculatedEnd = false} = {}) => {
+      if (snapshot < (allowCalculatedEnd ? lastEdit : generation) || available && !available()) return false;
       const source = grid.viewSource?.();
       return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
     };
@@ -314,11 +314,21 @@ function rxGrid(record, options = {}) {
       data.instruction_state, data.unreadable_targets]);
     const refs = sources(), before = values(rx);
     const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
-    const current = ({selection = true, checkPage = false} = {}) => !reason && valid() && rx.displayCurrent() &&
+    const sameValues = () => {
+      const data = grid.displayRx();
+      // Only a calculation can pass the scope check across display generations.
+      // Keep comparing the instructions and every value other than a newly filled end.
+      if (edition !== generation) data.lines.forEach((line, i) => {
+        if (!rx.lines[i].ended_on && line.ended_on) line.ended_on = grid.rpOf(all[i]).enteredEnd();
+      });
+      return before === values(data);
+    };
+    const current = ({selection = true, checkPage = false, allowCalculatedEnd = false} = {}) =>
+      !reason && valid() && rx.displayCurrent({allowCalculatedEnd}) &&
       rx.pending === (grid.prepInput || grid.instructionInput) && same(refs, sources()) && same(keys, all.map(row => row.dataset.key)) &&
       (!selection || revision === selectionGeneration && same(selected, rows.filter(marked))) &&
       (!checkPage || same(page, rows.filter(row => marked(row) && onPage(row) && (!matches || matches.has(row))))) &&
-      before === values(grid.displayRx());
+      sameValues();
     const targets = (scope, origin = null, item = null) => {
       if (scope === "origin") return rows.filter(row => row === origin);
       if (scope === "withOrigin") return rows.filter(row => row === origin || selected.includes(row));
@@ -363,7 +373,7 @@ function rxGrid(record, options = {}) {
   // Each end has its own validation mark. Recompute the form and its outlook once for the batch.
   let periodUpdate = null;
   function periodFilled(ended) {
-    grid.invalidateDisplay();
+    generation++;
     options.unmark?.(ended);
     periodUpdate ??= Promise.resolve().then(() => {
       periodUpdate = null;
@@ -789,6 +799,7 @@ function rxGrid(record, options = {}) {
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false;});
     rp.draftDates = () => [Boolean(rp.startFromBand), derived, endCleared];
+    rp.enteredEnd = () => derived ? null : ended.value || null;
     rp.restoreDates = ([band, calculated, cleared]) => {
       rp.startFromBand = band;
       derived = false;

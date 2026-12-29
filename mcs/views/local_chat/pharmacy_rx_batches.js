@@ -175,9 +175,9 @@ function rxBatchInstructionFacts(grid) {
 // Only the current unsaved prescription owns this operation. A calculated end arriving
 // after the click is not an individual edit. An explicitly entered end is.
 function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
-  const {endDerived, endCleared, startFromBand} = rp.carry();
+  const {endCleared, startFromBand} = rp.carry();
   const shared = rp.values();
-  if (endDerived) shared.ended_on = null;
+  shared.ended_on = rp.enteredEnd();
   const rows = grid.rowsOf(rp).map(row => [row.dataset.key, rxDrugValues(row), !!rp.directions.chosenFor(row)]);
   const partial = [...Object.values(rp.inputs), ...grid.rowsOf(rp).flatMap(row => Object.values(row.inputs))]
     .filter(input => input.validity?.badInput).map(input => input.name);
@@ -357,7 +357,7 @@ function rxBatchOperation(grid, field, selection, range) {
   const reason = selection.reason || selection.pending || plan.blocked?.reason ||
     (!targets.length ? excluded || "対象の剤がありません。" :
       field === "days" && !common ? "日数がそろっていません。" : "");
-  const current = () => selection.current({checkPage: range === "page"});
+  const current = () => selection.current({checkPage: range === "page", allowCalculatedEnd: field === "days"});
   return {field, origin: null, range, scope, candidates, plan, current, allowed: !reason, reason,
     requiresReview: !!reason || range === "selected" && !!selection.hidden.length,
     targets: reason ? [] : targets, count, excluded};

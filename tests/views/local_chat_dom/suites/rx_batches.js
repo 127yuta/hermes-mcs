@@ -521,14 +521,67 @@ function batchDialogs(opened) {
   };
 }
 
+function readForm(h, lines) {
+  const read = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued", checks: [],
+    record: {issued_on: "2026-12-20", institution: "合成医院", lines, rp_numbers: lines.map(item => item.rp_no),
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}, prep_groups: [], mixes: []}};
+  return h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read});
+}
+
+async function checkCalculatedEndDuringBatch() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const form = readForm(h, [line(1), line(2, {rp_no: 2})]), {grid} = form;
+    const [first, second] = grid.rps();
+    const days = () => [first.inputs.days.value, second.inputs.days.value];
+    const open = async day => {
+      h.type(form, "2026-12-" + day, second.inputs.started_on);
+      form.querySelector(".rx-page-find").click();
+      h.type(dialog, "合成錠1", dialog.querySelector("input"));
+      button(dialog, "該当する剤の日数を変更").click();
+      h.type(form, "14", grid.bulkDays);
+      assert.match(content(form.querySelector(".rx-bulk-days")), /対象外1剤（絞り込み外）/);
+      const view = grid.readSelection();
+      assert.equal(second.inputs.ended_on.value, "");
+      await second.periodRead;
+      assert.equal(second.inputs.ended_on.value, "2026-12-" + (day + 6));
+      assert.ok(!view.current(), "a calculated end still invalidates an ordinary selection snapshot");
+    };
+    const reject = reason => {
+      button(form, "日数を反映").click();
+      assert.deepEqual(days(), ["7", "7"]);
+      assert.match(content(form), reason);
+      button(form, "一括入力をやめる").click();
+    };
+    await settle();
+    await open(23);
+    button(form, "日数を反映").click();
+    assert.deepEqual(days(), ["14", "7"]);
+    assert.equal(second.inputs.ended_on.value, "2026-12-29");
+    button(form, "日数を戻す").click();
+    assert.deepEqual(days(), ["7", "7"]);
+    await open(24);
+    h.model.meta.write_level = "read_only";
+    reject(/処方の編集権限と受付/);
+    h.model.meta.write_level = "clinical_confirm";
+    await open(25);
+    grid.toggleSelection(grid.rows()[1]);
+    reject(/対象の薬や指示が変わりました/);
+    grid.toggleSelection(grid.rows()[1]);
+    await open(22);
+    h.type(form, "2026-12-28", second.inputs.ended_on);
+    reject(/対象の薬や指示が変わりました/);
+    assert.equal(second.inputs.ended_on.value, "2026-12-28", "the same end date entered by hand must be preserved");
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
 async function checkCancelledDays() {
   let dialog;
   const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
   try {
-    const read = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued", checks: [],
-      record: {issued_on: "2026-12-20", institution: "合成医院", lines: [line(1)], rp_numbers: [1],
-        direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}, prep_groups: [], mixes: []}};
-    const form = h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read});
+    const form = readForm(h, [line(1)]);
     const {grid} = form, [rp] = grid.rps();
     const previews = () => h.posts.filter(([path]) => path.endsWith("prescription.preview"));
     const open = () => {
@@ -700,6 +753,7 @@ async function checkSelectedBatches() {
 }
 
 module.exports = [
-  ...[checkSelectedBatches, checkCancelledDays, checkDoDaysPermission].map(check => whenPharmacy(collected("1786 " + check.name, check))),
+  ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCancelledDays, checkDoDaysPermission]
+    .map(check => whenPharmacy(collected("1786 " + check.name, check))),
   ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
     checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)))];
