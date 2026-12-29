@@ -66,10 +66,6 @@ def _seed_minute_prescription(db, actor, patient_id, *, minutes=60, issued_on="2
     )
     with transaction(db):
         instruction_store.append_tx(db, "prescription", created["prescription_id"], 1, patient_id, actor, cleaned)
-        db.execute(
-            "UPDATE pharmacy_prescriptions SET instruction_version=1 WHERE prescription_id=?",
-            (created["prescription_id"],),
-        )
     return prescriptions.prescription(db, created["prescription_id"])
 
 
@@ -177,30 +173,49 @@ def test_prn_comparison_distinguishes_hours_vs_minutes_and_missing_without_rewri
     assert res_h_vs_m["items"][0]["axes"]["prn"]["prescribed"] == {"condition": "突出痛時", "min_interval_hours": 1}
     assert res_h_vs_m["items"][0]["axes"]["prn"]["dispensed"] == {"condition": "突出痛時", "min_interval_minutes": 60}
 
+    # 1時間 vs 90分: 単位違いは暗黙換算せず比較不能（different_time_unit）。
+    res_h_vs_m90 = instruction_diff.compare_instructions([hour_1], [min_90])
+    assert res_h_vs_m90["status"] == "uncomparable"
+    assert res_h_vs_m90["items"][0]["axes"]["prn"]["status"] == "uncomparable"
+    assert res_h_vs_m90["items"][0]["axes"]["prn"]["reason"] == "different_time_unit"
+
     # 60分 vs 60分: 一致。
     res_same = instruction_diff.compare_instructions([min_60], [deepcopy(min_60)])
     assert res_same["status"] == "same"
     assert res_same["items"][0]["axes"]["prn"]["status"] == "same"
 
-    # 60分 vs 90分: 明確に差あり。
+    # 60分 vs 90分: 明確に差あり（要約にも変更軸が反映される）。
     res_diff = instruction_diff.compare_instructions([min_60], [min_90])
     assert res_diff["status"] == "different"
     assert res_diff["items"][0]["changed_axes"] == ["prn"]
     assert res_diff["items"][0]["axes"]["prn"]["reason"] == "value_mismatch"
+    summary_diff = instruction_diff.summarize_instruction_changes([min_60], [min_90])
+    assert summary_diff["has_changes"] is True
+    assert summary_diff["items"][0]["changed_axes"] == ["prn"]
 
-    # 分指定 vs 未記載（欠落）: 左右どちらでも変更なしにせず比較不能。
-    for left, right in ((min_60, no_interval), (no_interval, min_60)):
+    # 分指定 vs 未記載（欠落・None 値）: 左右どちらでも変更なしにせず比較不能（not_recorded）。
+    none_interval = _prn_item(min_interval_minutes=None)
+    for left, right in ((min_60, no_interval), (no_interval, min_60), (none_interval, min_60)):
         res_missing = instruction_diff.compare_instructions([left], [right])
         assert res_missing["status"] == "uncomparable"
         assert res_missing["items"][0]["axes"]["prn"]["status"] == "uncomparable"
         assert res_missing["items"][0]["axes"]["prn"]["reason"] == "not_recorded"
 
     # 前回比較（compare_prior_instructions）でも 1時間 vs 60分・60分 vs 90分・欠落が保たれる。
-    prev_rx = {"lines": [_prn_line()], "prep_groups": [], "mixes": [], "instructions": [hour_1]}
-    curr_rx = {"lines": [_prn_line()], "prep_groups": [], "mixes": [], "instructions": [min_60]}
-    prior_cmp = instruction_diff.compare_prior_instructions(prev_rx, curr_rx, [(1, 1)])
-    assert prior_cmp["status"] == "uncomparable"
-    assert prior_cmp["items"][0]["uncomparable_axes"] == ["prn"]
+    def _rx(inst):
+        return {"lines": [_prn_line()], "prep_groups": [], "mixes": [], "instructions": [inst]}
+
+    prior_h_m = instruction_diff.compare_prior_instructions(_rx(hour_1), _rx(min_60), {1: 1})
+    assert prior_h_m["status"] == "uncomparable"
+    assert prior_h_m["items"][0]["uncomparable_axes"] == ["prn"]
+
+    prior_m_diff = instruction_diff.compare_prior_instructions(_rx(min_60), _rx(min_90), {1: 1})
+    assert prior_m_diff["status"] == "different"
+    assert prior_m_diff["items"][0]["changed_axes"] == ["prn"]
+
+    prior_missing = instruction_diff.compare_prior_instructions(_rx(min_60), _rx(no_interval), {1: 1})
+    assert prior_missing["status"] == "uncomparable"
+    assert prior_missing["items"][0]["uncomparable_axes"] == ["prn"]
 
     # bool(True) と 1 の誤一致を防ぐ。
     bool_item = _prn_item(min_interval_minutes=True)
@@ -228,6 +243,12 @@ def test_pca_lockout_and_injection_interval_remain_unchanged():
             },
             "bolus": {"amount": "0.5", "unit": "mL", "basis": "product"},
             "lockout_minutes": 15,
+            "delivery_form": {
+                "container": "tamper_evident_pump",
+                "recipient": "patient_or_family",
+                "tamper_evident_checked": True,
+                "flow_lock_checked": True,
+            },
             "confirmation": {
                 "status": "confirmed", "confirmed_by": 1,
                 "evidence_version": "v1", "evidence_date": "2026-12-20",
@@ -239,6 +260,7 @@ def test_pca_lockout_and_injection_interval_remain_unchanged():
     res_pca = instruction_diff.compare_instructions([pca_a], [pca_b])
     assert res_pca["status"] == "different"
     assert res_pca["items"][0]["changed_axes"] == ["lockout_minutes"]
+    assert res_pca["items"][0]["uncomparable_axes"] == []
 
     inj_a = {
         "kind": "injection",
@@ -262,7 +284,12 @@ def test_store_timeline_legacy_client_protection_and_conflict(env):
 
     # 薬歴タイムライン取出しでも min_interval_minutes が落ちずに保持される。
     tl = drug_timeline.timeline(db, pid, today="2026-12-20")
-    schedules = [entry for item in tl["items"] for entry in item.get("schedules", ())]
+    schedules = [
+        entry
+        for row in tl["rows"]
+        for item in row["items"]
+        for entry in item.get("schedules", ())
+    ]
     assert any(entry.get("min_interval_minutes") == 90 for entry in schedules)
 
     # 旧クライアントが分指定を落とした instructions で再保存 → stale_client で拒否。

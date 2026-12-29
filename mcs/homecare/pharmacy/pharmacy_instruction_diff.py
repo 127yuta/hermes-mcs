@@ -377,8 +377,8 @@ def _compare_prn_interval(va, vb):
     """Compare PRN minimum intervals without implicit hour<->minute rewriting."""
     a_h, a_m = va.get("min_interval_hours"), va.get("min_interval_minutes")
     b_h, b_m = vb.get("min_interval_hours"), vb.get("min_interval_minutes")
-    a_val = {k: va[k] for k in ("min_interval_hours", "min_interval_minutes") if k in va} or None
-    b_val = {k: vb[k] for k in ("min_interval_hours", "min_interval_minutes") if k in vb} or None
+    a_val = {k: va[k] for k in ("min_interval_hours", "min_interval_minutes") if va.get(k) is not None} or None
+    b_val = {k: vb[k] for k in ("min_interval_hours", "min_interval_minutes") if vb.get(k) is not None} or None
     if a_val is None and b_val is None:
         return _axis("same", None, None)
     if a_val is None or b_val is None:
