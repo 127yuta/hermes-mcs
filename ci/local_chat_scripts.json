@@ -1230,6 +1230,7 @@
     "submitExternalDoneAction",
     "submitRoundAction",
     "submitRoundBatch",
+    "todayAudioResume",
     "todayBoard",
     "todayBoardFold",
     "todayBoardPlace",
@@ -5305,6 +5306,7 @@
     "patientOutlook",
     "patientSections",
     "pendingBadges",
+    "pendingDirectoryFilter",
     "placeScopePicker",
     "preparePatientScreen",
     "previousDirectoryEntry",
@@ -5474,11 +5476,13 @@
      "dismissDirectoryReturn",
      "focusScreenHeading",
      "followupKindFallback",
+     "generationProbe",
      "hashParams",
      "linkedId",
      "mcsIds",
      "patientApi",
      "patientTitle",
+     "pendingSnapshot",
      "pendingSnapshotGeneration",
      "sameChannel",
      "scopeParams",
@@ -7401,6 +7405,9 @@
     "ui_kit.js": [
      "el"
     ],
+    "record_forms.js": [
+     "recordControlId"
+    ],
     "pharmacy_lines.js": [
      "RX_ROUTES",
      "rxDoseRatio",
@@ -7552,6 +7559,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDebouncedSearch",
      "chip",
      "el"
     ],
@@ -7575,9 +7583,14 @@
      "rxInstructionLine",
      "rxInstructionSummary",
      "rxPriorInstructionLabel",
-     "rxRateNeedsWeight"
+     "rxRateNeedsWeight",
+     "rxTimings"
+    ],
+    "pharmacy_drugs.js": [
+     "rxDrugKey"
     ],
     "pharmacy_rp_table.js": [
+     "rxEditingKey",
      "rxLabeled",
      "rxMixLabel",
      "rxPrepHooks",
@@ -7588,10 +7601,12 @@
      "rxPreparationFields"
     ],
     "pharmacy_dose_view.js": [
+     "rxAdministration",
      "rxDoseProjection",
      "rxGroupName",
      "rxMethodLabel",
-     "rxScopeText"
+     "rxScopeText",
+     "rxShownForm"
     ]
    },
    "needs_at_load": {

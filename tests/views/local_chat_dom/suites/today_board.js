@@ -1215,13 +1215,122 @@ async function checkChangeWorkContactReference() {
 }
 module.exports.push(whenPharmacy(collected("today points to the one existing callback", checkChangeWorkContactReference)));
 
+const reviewRoute = "hc/transcript-review-summary";
+const recording = id => ({visit_id: id, patient_id: id, visit_date: DAY, start_time: visit(id).start_time,
+  state: "ready_unreviewed", recording_count: 1, review_version: 0,
+  resume_target: {audio_id: id + 1, transcript_version: 2, last_segment_n: 14, last_mark_id: null}});
+
+async function checkRecordingReviewWaitsForSchedule() {
+  await withBoard(async h => {
+    let finish;
+    h.answers["hc/schedule"] = () => new Promise(resolve => {finish = resolve;});
+    h.answers[reviewRoute] = () => ({items: [recording(3), recording(4)]});
+    const page = await h.open(), panel = page.querySelector(".today-audio-resume");
+    const line = page.querySelector(".today-visit-line");
+    panel.open = true;
+    panel.ontoggle();
+    assert.match(content(panel), /訪問予定を読み込んでいます/);
+    assert.doesNotMatch(content(panel), /ありません/);
+    assert.equal(h.reads(reviewRoute).length, 0);
+    finish({visits: [visit(3), visit(4, {status: "done"})]});
+    await settle();
+    assert.match(content(panel), /合成 患者3[\s\S]*合成 患者4/);
+    panel.ontoggle();  // The browser may deliver the open event after the rows arrived.
+    assert.deepEqual(h.reads(reviewRoute), [{visits: "3,4", staff: 1}]);
+    assert.equal(h.reads("hc/schedule").length, 1);
+
+    h.answers["hc/schedule"] = () => {throw new Error("合成の失敗");};
+    await line.reread();
+    assert.match(content(panel), /訪問予定を読み込めませんでした/);
+    assert.doesNotMatch(content(panel), /ありません|合成 患者|続きを確認する/);
+    h.answers["hc/schedule"] = () => ({visits: []});
+    await button(panel, "もう一度読み込む").onclick();
+    assert.match(content(panel), /確認対象の訪問はありません/);
+    assert.equal(h.reads(reviewRoute).length, 1, "neither a failed nor an empty schedule has recording ids");
+    h.answers["hc/schedule"] = () => ({visits: [visit(3), visit(4)]});
+    await button(panel, "訪問予定を更新する").onclick();
+    await settle();
+    assert.deepEqual(h.reads(reviewRoute).map(q => q.visits), ["3,4", "3,4"]);
+
+    await button(panel, "全担当を表示").onclick();
+    panel.open = false;
+    panel.ontoggle();
+    await line.reread();
+    assert.equal(h.reads(reviewRoute).length, 3, "a closed disclosure does not fetch");
+    panel.open = true;
+    panel.ontoggle();
+    await settle();
+    assert.deepEqual(h.reads(reviewRoute).at(-1), {visits: "3,4", staff: 1, all_staff: "1"});
+    h.home.actor = 2;
+    await line.refreshActor();
+    await settle();
+    assert.deepEqual(h.reads(reviewRoute).at(-1), {visits: "3,4", staff: 2}, "the next operator starts with their own visits");
+  });
+}
+
+async function checkRecordingReviewExpiresWithSchedule() {
+  await withBoard(async h => {
+    sandbox.hcPost = async (op, body) => {h.posts.push([op, body.patient, body.visit, body.audio]);};
+    h.answers["hc/schedule"] = () => ({visits: [visit(3)]});
+    h.answers[reviewRoute] = () => ({items: [recording(3)]});
+    const page = await h.open(), panel = page.querySelector(".today-audio-resume");
+    const line = page.querySelector(".today-visit-line");
+    assert.equal(h.reads(reviewRoute).length, 0);
+    panel.open = true;
+    panel.ontoggle();
+    await settle();
+    const old = ["続きを確認する", "確認済み", "今回は使わない", "あとで確認", "更新", "全担当を表示"]
+      .map(label => button(panel, label));
+    const refresh = button(panel, "更新");
+    let late, pending, finish;
+    h.answers[reviewRoute] = (_, {signal}) => new Promise(resolve => {
+      pending = signal;
+      late = () => resolve({items: [recording(3)]});
+    });
+    refresh.focus();
+    refresh.onclick();
+    assert.doesNotMatch(content(panel), /合成 患者3|続きを確認する/);
+    await old[1].onclick();
+    assert.deepEqual(h.posts, [], "a summary refresh expires the previous actions immediately");
+    h.answers["hc/schedule"] = () => new Promise(resolve => {finish = resolve;});
+    const reading = line.reread();
+    assert.ok(pending.aborted);
+    assert.equal(document.activeElement, panel.querySelector("summary"));
+    assert.match(content(panel), /訪問予定を読み込んでいます/);
+    assert.match(content(part(page, "今日の訪問の一覧")), /合成 患者3/, "record refresh keeps the board in place");
+    h.answers[reviewRoute] = () => ({items: [recording(7)]});
+    finish({visits: [visit(7)]});
+    await reading;
+    await settle();
+    late();
+    await settle();
+    assert.match(content(panel), /合成 患者7/);
+    assert.doesNotMatch(content(panel), /合成 患者3/);
+    for (const control of old) await control.onclick();
+    assert.deepEqual([h.posts, h.moves], [[], []]);
+    assert.deepEqual(h.reads(reviewRoute).map(q => q.visits), ["3", "3", "7"]);
+    await button(panel, "更新").onclick();
+    assert.deepEqual(h.reads(reviewRoute).at(-1), {visits: "7", staff: 1});
+    await button(panel, "確認済み").onclick();
+    assert.deepEqual(h.posts, [["audio.review.save", 7, 7, 8]]);
+
+    h.answers[reviewRoute] = () => ({items: [{...recording(7), patient_id: 3}]});
+    await button(panel, "更新").onclick();
+    assert.match(content(panel), /訪問予定と録音の対象を確認できませんでした/);
+    assert.doesNotMatch(content(panel), /確認済み|続きを確認する/);
+    const retry = button(panel, "もう一度読み込む");
+    h.run("hcScreen()");
+    const count = h.reads(reviewRoute).length;
+    await retry.onclick();
+    assert.equal(h.reads(reviewRoute).length, count);
+  });
+}
+
 // 録音は済んだ訪問にも付く。続きの確認は、予定ではなくカルテの訪問と同じ発言を開く。
 async function checkRecordingReviewOpensItsStatement() {
   await withBoard(async h => {
     h.answers["hc/schedule"] = () => ({visits: [visit(4, {status: "done"})]});
-    h.answers["hc/transcript-review-summary"] = () => ({counts: {ready_unreviewed: 1}, items: [{visit_id: 4, patient_id: 4, visit_date: DAY,
-      start_time: "14:00", state: "ready_unreviewed", recording_count: 1, review_version: 0,
-      resume_target: {audio_id: 5, transcript_version: 2, last_segment_n: 14, last_mark_id: null}}]});
+    h.answers[reviewRoute] = () => ({counts: {ready_unreviewed: 1}, items: [recording(4)]});
     const page = await h.open(), panel = page.querySelector(".today-audio-resume");
     panel.open = true;
     panel.ontoggle();
@@ -1233,4 +1342,6 @@ async function checkRecordingReviewOpensItsStatement() {
       {visit: 4, date: DAY, audioResume: {audio_id: 5, version: 2, segment: 14}});
   });
 }
+module.exports.push(collected("today recordings wait for a settled schedule", checkRecordingReviewWaitsForSchedule));
+module.exports.push(collected("today recordings expire old reads and actions with the schedule", checkRecordingReviewExpiresWithSchedule));
 module.exports.push(collected("today recordings open the statement in the chart", checkRecordingReviewOpensItsStatement));

@@ -2050,6 +2050,9 @@ def test_closed_route_ambiguous_member_history_never_switches_local(cloud, monke
         if kw.get('message_id') == 3 and 'input_binding' not in captured:
             captured['input_binding'] = kw.get('input_binding')
             captured['request_fp'] = mcs_util.payload_hash(body)
+            # Bind the clone to the same synthetic sender as this exact request.
+            captured['credential_tag_v1'] = transport._job_model.get()._credential_tag(
+                meta['reservation_id'], captured['request_fp'], captured['input_binding'])
         return real_reason(ledger_, cfg_, body, **kw)
     monkeypatch.setattr(cloud_policy, 'request_send_block_reason', spy)
     with transport.inference_targets('synthetic-gen'):
@@ -2064,8 +2067,7 @@ def test_closed_route_ambiguous_member_history_never_switches_local(cloud, monke
         with led.db:
             # Bind the strict non-member unit to member 3's exact request, so
             # the next pass reaches recover_response and its torn result set.
-            meta.update(input_binding=captured['input_binding'],
-                        request_fp=captured['request_fp'])
+            meta.update(captured)
             led.db.execute("UPDATE artifacts SET meta=? "
                            "WHERE kind='cloud_usage_reserve' AND message_id=3",
                            (json.dumps(meta),))
@@ -2076,6 +2078,7 @@ def test_closed_route_ambiguous_member_history_never_switches_local(cloud, monke
             transport.set_inference_target(3)
             with pytest.raises(transport.runtime.LLMNotSent, match='cloud_unit_unresolved'):
                 chat('synthetic member prompt')
+            assert transport._job_model.get().refusal == ('history', 'cloud_receipt_invalid')
     assert not local and not calls
     assert len(rows(led, 'cloud_usage_reserve')) == 2
     assert len(rows(led, 'cloud_usage_result')) == 2
