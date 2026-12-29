@@ -22,6 +22,7 @@ labelled with its run, any other one as unmatched, once its process is gone
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -30,6 +31,7 @@ from contextlib import suppress
 
 import host_clock
 from health_policy import INTERRUPT_REASONS
+from ledger import RUN_ACTIVE
 from safe_io import (ATOMIC_TMP_PREFIX, atomic_write, create_exclusive, fdopen_owned,
                      read_private_bytes, read_regular_nofollow)
 
@@ -146,6 +148,10 @@ def open_evidence(data_dir: str, *, boot_time=host_clock.boot_time,
         dump = fdopen_owned(fd, "wb")
     except (OSError, ValueError):
         return None
+    # The dump fd spans writer-lock releases. Its lock dies with this run
+    # even after a hard exit, independently of PID reuse and wall-clock steps.
+    with suppress(OSError):
+        fcntl.flock(dump.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     boot, session = _read_boot(boot_time, boot_session)
     evidence = Evidence(folder, stem, dump, {
         "v": SCHEMA, "pid": os.getpid(), "armed_at": time.time(),
@@ -187,8 +193,25 @@ def _dump_head(folder: str, stem: str) -> bytes:
     return raw[:TRANSCRIPT_MAX_BYTES]
 
 
+def _dump_locked(path, *, dir_fd=None) -> bool:
+    """Only an exclusive lock on the private dump proves continued ownership."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        with fdopen_owned(fd, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+                return False
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 class Classifier:
-    """``(run_id, started_at) -> reason | None`` over the newest evidence records."""
+    """``(run_id, started_at) -> RUN_ACTIVE | reason | None`` over the newest evidence records."""
 
     def __init__(self, data_dir: str, *, boot_time=host_clock.boot_time,
                  boot_session=host_clock.boot_session, own: str | None = None):
@@ -203,7 +226,10 @@ class Classifier:
             names = []
         stems = sorted({key for key in map(_stem_key, names) if key}, reverse=True)
         self.others = [stem for _, stem in stems if stem != own]
-        self._stems = self.others[:SCAN_MAX]
+        # A long wait may outlive the ordinary history window.
+        self._stems = self.others[:SCAN_MAX] + [
+            stem for stem in self.others[SCAN_MAX:]
+            if _dump_locked(os.path.join(self._folder, stem + ".dump"))]
 
     @property
     def transcripts(self):
@@ -226,7 +252,11 @@ class Classifier:
                     or record["started_at"] != started_at:
                 continue
             reason = self._reason(stem, record, started_at)
-            return reason if reason in _PROVEN else None
+            if reason in _PROVEN:
+                return reason
+            if not record["exited"] and _dump_locked(os.path.join(self._folder, stem + ".dump")):
+                return RUN_ACTIVE
+            return None
         return None
 
     def _reason(self, stem, record, started_at):
@@ -310,7 +340,7 @@ def transcribe(classifier: Classifier, stream) -> None:
 
 
 def prune(data_dir: str, *, own: str | None = None, keep: int = KEEP, stream=None) -> int:
-    """Drop all but the newest ``keep`` evidence pairs (and stale temporaries); run-lock holders only.
+    """Keep active pairs and the newest ``keep`` pairs; run-lock holders only.
 
     A watchdog traceback that was never copied is written to ``stream`` as
     unmatched before its dump is dropped; one that cannot be written stays."""
@@ -324,6 +354,7 @@ def prune(data_dir: str, *, own: str | None = None, keep: int = KEEP, stream=Non
         names = os.listdir(fd)
         stems = sorted({key for key in map(_stem_key, names) if key}, reverse=True)
         kept = {stem for _, stem in stems[:keep]} | ({own} if own else set())
+        kept.update(stem for _, stem in stems[keep:] if _dump_locked(stem + ".dump", dir_fd=fd))
         cutoff = time.time() - STALE_TMP_S
         for name in names:
             key = _stem_key(name)

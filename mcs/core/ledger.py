@@ -59,6 +59,7 @@ from snapshots import publish_snapshot  # noqa: F401 - retained public ledger AP
 from writer_lock import TX_HOLD_REPORT_S as TX_HOLD_REPORT_S  # intake_tx_hold threshold; tests patch it here
 
 
+RUN_ACTIVE = object()  # interrupt_reason proved the run still owns its evidence
 SCHEMA_VERSION = 13
 # overlap between a verified boundary and an archived patient's final
 # head reconciliation walk
@@ -128,16 +129,16 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
 
     def begin_run(self, snapshot_ts: int | None, kind: str = "tick", *,
                   interrupt_reason=None) -> int:
-        """Close any unfinished run as crashed, then open a new running row.
+        """Close abandoned runs as crashed, then open a new running row.
 
-        ``interrupt_reason(run_id, started_at)`` may name what stopped an
-        unfinished row; it is called before any write, so no write lock is
-        held while it reads its evidence. A failure or a non-code answer
-        leaves the row's error untouched (read as cause unknown)."""
-        # caller holds the process lock — any 'running' row is a crashed run
+        ``interrupt_reason(run_id, started_at)`` may name what stopped a
+        run or return RUN_ACTIVE while its owner has temporarily released
+        the writer lock. A failed or invalid answer leaves the cause unknown.
+        Read all evidence before taking the SQLite write lock."""
         detected = time.time()
         unfinished = self.db.execute(
             "SELECT run_id,started_at FROM runs WHERE status='running'").fetchall()
+        abandoned = []
         for row in unfinished:
             reason = None
             if interrupt_reason is not None:
@@ -145,11 +146,14 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
                     reason = interrupt_reason(row[0], row[1])
                 except Exception:
                     reason = None
+            if reason is RUN_ACTIVE:
+                continue
             if not (isinstance(reason, str) and 0 < len(reason) <= 32):
                 reason = None
-            self.db.execute(
-                "UPDATE runs SET status='crashed',finished_at=?,error=COALESCE(?,error) "
-                "WHERE run_id=? AND status='running'", (detected, reason, row[0]))
+            abandoned.append((detected, reason, row[0]))
+        self.db.executemany(
+            "UPDATE runs SET status='crashed',finished_at=?,error=COALESCE(?,error) "
+            "WHERE run_id=? AND status='running'", abandoned)
         cur = self.db.execute(
             "INSERT INTO runs(started_at,snapshot_ts,status,kind) "
             "VALUES(?,?,?,?)",
