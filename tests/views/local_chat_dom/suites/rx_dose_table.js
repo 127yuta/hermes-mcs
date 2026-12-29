@@ -1,7 +1,8 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, findAll, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxOfficial,
+  RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 async function checkEntryViewOrigin(pending = "") {
@@ -693,6 +694,18 @@ function checkDoseConditionalScope() {
       assert.doesNotMatch(content(node), /日ごとの指示/);
     }
     assert.match(content(panel.querySelector(".rx-view-rule")), /追加指示1.*処方全体.*合成の条件/s);
+    lines[0] = rxElectronicLine("合成定期錠", {entry: RX_TEST_12H, amount: "2", single: "1", one_pack: true});
+    rx.direction_masters = {[RX_TEST_12H.code]: RX_TEST_12H};
+    button(panel, "服用・投与").click();
+    const unknown = content(panel.querySelector(".rx-dose-outside").firstChild);
+    assert.match(unknown, /時点の記録なし.*追加指示1（条件付き頓用）の対象の薬を確認/s);
+    assert.doesNotMatch(unknown, /日ごとの指示/);
+    assert.equal(panel.querySelector(".rx-schedule-view"), null);
+    assert.match(content(panel.querySelector(".rx-prn")), /頓服・合成の条件/);
+    lines[0].per_day = 1;
+    button(panel, "服用・投与").click();
+    assert.match(content(panel.querySelector(".rx-dose-outside").firstChild), /時点の記録なし.*1日の回数.*追加指示1（条件付き頓用）/s);
+    assert.equal(panel.querySelector(".rx-schedule-view"), null);
     assert.equal(h.reads.length + h.posts.length, 0);
   } finally {h.restore();}
 }
@@ -770,6 +783,38 @@ function checkDoseHistoryCourses() {
     const mismatch = draw({...open, value: {...specific.value, dose_days: 1}});
     assert.match(mismatch("05").member, /実服用日数.*追加指示1/);
     assert.match(draw({...open, status: "unknown", value: undefined})("05").morning, /期間要確認.*追加指示1/s);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkDoseHistoryIntervalConflict() {
+  const h = rxWorkspaceHarness();
+  try {
+    const day = "2028-01-02", start = "2028-01-01", end = "2028-01-05";
+    const lines = [1, 2].map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, drug_code: "69000000" + rp_no,
+      timings: ["morning"], started_on: start, ended_on: end, single: "1", one_pack: true, days: rp_no === 1 ? 3 : 5}));
+    const rx = rxPreviousRecord({lines, issued_on: start, rp_numbers: [1, 2], mixes: [],
+      instructions: [{kind: "schedule", status: "confirmed", targets: [{scope: "line", number: 1}],
+        value: {pattern: "specific_dates", dates: [day]}}]});
+    for (const interval of [2, null]) {
+      lines[0].interval_days = interval;
+      const panel = h.run("rxReadView")(rx).querySelector(".rx-dose-table");
+      panel.open = true; panel.ontoggle();
+      doseDate(panel, day);
+      const cell = panel.querySelector('[data-label="朝"]');
+      assert.match(content(cell), /1錠.*一包化1/s);
+      const member = openDoseSource(cell).querySelectorAll("p").find(node => content(node).includes("1行目"));
+      const plan = panel.querySelector(".rx-schedule-view");
+      if (interval) {
+        assert.match(content(plan), /追加指示1.*処方行の間隔と追加指示を照合/s);
+        assert.equal(plan.querySelector(".rx-schedule-days"), null);
+        assert.match(content(member), /処方行の間隔と追加指示を照合.*追加指示1/);
+        assert.doesNotMatch(content(member), /指定日 2028/);
+      } else {
+        assert.match(content(plan), /最初の指定.*2028-01-02/);
+        assert.match(content(member), /指定日 2028-01-02（追加指示1）/);
+      }
+    }
     assert.equal(h.reads.length + h.posts.length, 0);
   } finally {h.restore();}
 }
@@ -1424,7 +1469,7 @@ async function checkDoseCellSchedule() {
   } finally {form.remove(); h.restore();}
 }
 
-async function checkDoseCellUnresolvedMember() {
+async function checkDoseCellUnresolvedMember(countMismatch = false) {
   const h = rxWorkspaceHarness({pharmacist: true}), rx = sharedPack([]);
   const am = {...RX_TEST_AM, timings: ["morning"]};
   rx.direction_masters = {[am.code]: am};
@@ -1442,6 +1487,16 @@ async function checkDoseCellUnresolvedMember() {
     h.type(form, "選択途中", usage);
     morning.checked = false;
     evening.checked = true;
+    if (countMismatch) {
+      h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([am, RX_TEST_12H]);
+      h.type(form, "1", rp.inputs.per_day);
+      usage.focus();
+      h.type(form, RX_TEST_12H.code);
+      h.press(form, "Enter");
+      await settle();
+      assert.equal(rp.values().direction.code, RX_TEST_12H.code);
+      assert.match(content(rp.querySelector(".rx-direction-warning")), /1日の回数を確認/);
+    }
     view();
     const second = body.querySelector("tbody").children.find(tr => tr.querySelector(".rx-view-drug").rxSource === grid.rows()[1]);
     openDoseSource(second.querySelector('[data-label="朝"]')).querySelector("button").click();
@@ -2429,6 +2484,7 @@ module.exports = [
   whenPharmacy(collected("1722 朝だけの指定日を保ち、夕しか服用しない薬の夕だけを別包にする", checkDoseCellSchedule)),
   whenPharmacy(collected("1722 一包化の内訳で該当する薬だけ日ごとの指示の確認を促す", checkDoseGroupSchedules)),
   whenPharmacy(collected("1722 処方全体の条件付き頓用では定期薬から元の指示と対象へ案内する", checkDoseConditionalScope)),
+  whenPharmacy(collected("1722 指定日と間隔が矛盾するときは一包化の内訳でも同じ理由を示す", checkDoseHistoryIntervalConflict)),
   whenPharmacy(collected("1722 履歴で毎日の後に続く指定日・未確認の指示を同じ時点と対象だけに反映する", checkDoseHistoryCourses)),
   whenPharmacy(collected("1722 履歴で時点指定のない包を服用時点に合わせ、時点不明の薬は確認を促す", checkDoseHistoryGroupTimings)),
   whenPharmacy(collected("1722 朝だけの指定日で夕だけの薬を表から外さず、夕の包装を数える", checkDoseUnrelatedSchedule)),
@@ -2438,6 +2494,8 @@ module.exports = [
   whenPharmacy(collected("1722 選択を保ち、夕の追加指示を直した表を登録前と保存後に照合する", checkDoseFilterEditor)),
   whenPharmacy(collected("1722 入力と最終確認から同名の2薬の夕1薬だけを別包にし、加工・用量・履歴を保つ", checkDoseCellEdit)),
   whenPharmacy(collected("1722 時点指定のない一包化を分けるときに他薬の選択途中の時点を固定しない", checkDoseCellUnresolvedMember)),
+  whenPharmacy(collected("1722 12時間毎の用法と回数が矛盾する薬の時点を別の薬の分割で固定しない",
+    () => checkDoseCellUnresolvedMember(true))),
   whenPharmacy(collected("1722 組への指示・別日の包装・時点不明・混合・20組の上限で一部だけ反映しない", checkDoseCellGuards)),
   whenPharmacy(collected("1722 組の置換・薬の外し戻し・用法や患者の変更・終了日の遅着で古い夕包を反映しない", checkDoseCellStale)),
   ...require("../rx_schedule_view"),

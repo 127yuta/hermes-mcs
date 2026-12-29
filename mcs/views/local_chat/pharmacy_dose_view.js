@@ -120,12 +120,18 @@ function rxDoseSlots(line, master) {
   const missing = line.dosage?.portions?.length ? "表のどの時点か特定できません" : "時点の記録なし";
   if (line.unreadable_direction) return {reason: "用法を読み取れません"};
   if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
-  const times = rxDirectionMasterMatches(line, master) ? master.timings : null;
+  const entry = rxDirectionMasterMatches(line, master) ? master : null;
+  const times = entry?.timings, count = line.per_day ?? entry?.per_day;
+  const recorded = line.timings?.length && (dir || line.usage_read === "manual");
+  if (recorded && (!rxKnownTimings(line.timings) || count != null && count !== line.timings.length)) {
+    return {reason: "1日の回数と服用時点が合いません。", timingConflict: true};
+  }
+  // An hourly direction can fix the count without specifying any meal times.
+  if (rxDirectionCountConflict(entry, line.per_day)) {
+    return {reason: rxInstructionLine(!recorded && missing, "1日の回数が用法と合いません。"), countConflict: true};
+  }
   let result = {reason: missing};
-  if (line.timings?.length && (dir || line.usage_read === "manual")) {
-    if (!rxKnownTimings(line.timings) || line.per_day != null && line.per_day !== line.timings.length) {
-      return {reason: "1日の回数と服用時点が合いません。", timingConflict: true};
-    }
+  if (recorded) {
     // As on save, compare the set of explicit times, independently of checkbox order.
     if (times?.length && (!rxKnownTimings(times) || times.length !== line.timings.length ||
         times.some(t => !line.timings.includes(t)))) {
@@ -174,15 +180,15 @@ function rxViewScopeMatches(item, groups) {
   });
 }
 
-function rxDoseDayCheck(row, timings) {
+function rxDoseDayCheck(row, timings, {includeCalendar = true} = {}) {
   const special = row.schedules.filter(({item}) => item.status === "confirmed" &&
     item.value?.pattern && item.value.pattern !== "daily" &&
     (!timings?.length || !item.timings?.length || item.timings.some(t => timings.includes(t))));
   // Conditional PRN instructions have no calendar. Preserve their original scope.
   const prn = special.filter(({item}) => item.value.pattern === "prn_conditional");
   const sources = prn.map(entry => "追加指示" + entry.number).join("・");
-  return [sources && sources + "（条件付き頓用）の対象の薬を確認",
-    (row.spaced || special.length > prn.length) && "日ごとの指示を確認"].filter(Boolean).join("　");
+  return rxInstructionLine(sources && sources + "（条件付き頓用）の対象の薬を確認",
+    includeCalendar && (row.spaced || special.length > prn.length) && "日ごとの指示を確認");
 }
 
 function rxInstructionState(rx) {
@@ -284,8 +290,13 @@ function rxDoseProjection(rx) {
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
-    const positions = !item.stale && rxViewTargets(item, rx, rows, usable, mixed);
+    const positions = (!item.stale || item.stale === "course") && rxViewTargets(item, rx, rows, usable, mixed);
     const stale = item.stale || (!positions ? "target" : !rxViewScopeMatches(item, usable) ? "course" : "");
+    // A changed course retains the drug identities for warnings only. Never
+    // attach the stale instruction or guess a scope after a target was lost.
+    if (stale && item.kind === "schedule") {
+      for (const row of rows) if (!positions || positions.has(row.position)) row.staleSchedule = true;
+    }
     const entry = {item, number: i + 1, stale, positions: stale ? new Set() : positions};
     for (const n of entry.positions) rows[n - 1].instructions.push(entry);
     return entry;
@@ -301,7 +312,9 @@ function rxDoseProjection(rx) {
     row.schedules = row.instructions.filter(({item}) => item.kind === "schedule" && !["none", "not_applicable"].includes(item.status));
     if (rxDoseDayCheck(row)) {
       row.slots = null;
-      row.reason ||= rxDoseDayCheck(row, row.recordedSlots);
+      const check = rxDoseDayCheck(row, row.recordedSlots, {includeCalendar: !row.reason});
+      if (!row.reason) row.reason = check;
+      else if (!rxAsNeeded(row.line)) row.targetCheck = check;
     }
   }
   const missing = rx.unreadable_targets || usable.length !== groups.length ||
@@ -759,8 +772,10 @@ function rxViewTiming(body, model, jump, schedules) {
     const {line, recordedSlots: slots, reason, fromCode} = row;
     const label = rxViewDrug(row, jump);
     if (reason || !slots?.length) {
-      if (!reason || /時点|読み取れません|未設定|不明/.test(reason)) uncertain++;
-      const entry = el("li", null, "", label, el("span", reason || "時点を確認してください", "hc-quiet"), rxDrugCaption(row, rx));
+      if (!reason || row.countConflict || /時点|読み取れません|未設定|不明/.test(reason)) uncertain++;
+      const entry = el("li", null, "", label, el("span", reason || "時点を確認してください", "hc-quiet"));
+      if (row.targetCheck) entry.append(el("span", row.targetCheck, "hc-caution"));
+      entry.append(rxDrugCaption(row, rx));
       const marks = rxDoseMarks(row);
       if (marks.length) entry.append(el("span", marks.join("　")));
       rxViewPrn(entry, row, model, jump);

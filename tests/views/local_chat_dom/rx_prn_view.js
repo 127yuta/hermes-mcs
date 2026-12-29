@@ -133,6 +133,9 @@ function checkPrnGaps() {
       assert.match(text, /原本/);
       assert.doesNotMatch(text, /最短間隔 6時間|投与可能回数 5回/);
     }
+    const other = show(schedule(2, limits, {stale: "course"}), prn(), {lines: [prn(), prn({rp_no: 2})]});
+    assert.match(other, /記録なし/);
+    assert.doesNotMatch(other, /対象や期間を特定できない/);
     assert.equal(h.posts.length, 0);
   } finally {h.restore();}
 }

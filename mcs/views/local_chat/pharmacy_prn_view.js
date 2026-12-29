@@ -39,9 +39,9 @@ function rxPrnSource({item, number, positions}, jump) {
     el("span", rxInstructionLine(target, rxTimings(item.timings), period, "根拠 " + (source || "不明") + edition)));
 }
 
-function rxPrnRecord(model) {
+function rxPrnRecord(model, row) {
   const state = model.index.state;
-  if (state === "unreadable" || model.instructions.some(ref => ref.stale && ref.item.kind === "schedule")) {
+  if (state === "unreadable" || row.staleSchedule) {
     return "対象や期間を特定できない追加指示があります。原本を確認してください。";
   }
   if (state === "unavailable") return "追加指示の有無は不明です。原本を確認してください。";
@@ -137,7 +137,7 @@ function rxViewPrn(entry, row, model, jump) {
   const facts = rxPrnDose(row, rules, times, caption, usageWarning);
   const usageLabel = usageWarning && row.source ? "入力中の用法" : heading && "用法";
   rxPrnCaption(row, caption, reason, times, usageLabel);
-  if (!blocks.length) blocks.push(el("div", rxPrnRecord(model), "rx-prn-limits"));
+  if (!blocks.length) blocks.push(el("div", rxPrnRecord(model, row), "rx-prn-limits"));
   entry.className = [entry.className, "rx-prn"].filter(Boolean).join(" ");
   entry.replaceChildren(label, facts, ...blocks, caption, ...marks);
 }

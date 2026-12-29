@@ -13,6 +13,10 @@ function rxDirectionMasterMatches(line, entry) {
 function rxDirectionFormConflict(entry, form) {
   return Boolean(form && entry?.forms?.length && !entry.forms.includes(form));
 }
+function rxDirectionCountConflict(entry, count) {
+  return count != null && count !== "" &&
+    Boolean(entry?.per_day && Number(count) !== entry.per_day || entry?.variable || entry?.as_needed);
+}
 function rxDirectionFormWarning(editing) {
   return "用法と剤形が一致しません。" + (editing ? "用法か剤形を選び直してください。" : "原本を確認してください。");
 }
@@ -312,8 +316,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const supplements = rxSupplementFields(dir?.supplements, periodChanged);
   const warn = el("p", "", "rx-direction-warning hc-caution", {role: "status"});
   const shortcut = el("span", "", "rx-usage-number");
-  const countConflict = () => perDay.value && (selected?.per_day && Number(perDay.value) !== selected.per_day ||
-    selected?.variable || selected?.as_needed);
+  const countConflict = () => rxDirectionCountConflict(selected, perDay.value);
   const hint = () => {
     const item = selected;
     const conflict = rxDirectionFormConflict(item, form.value);

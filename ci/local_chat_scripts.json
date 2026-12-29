@@ -7224,6 +7224,7 @@
    "provides": [
     "RX_EP_DUMMY",
     "RX_EP_EDITION",
+    "rxDirectionCountConflict",
     "rxDirectionFields",
     "rxDirectionFormConflict",
     "rxDirectionFormWarning",
@@ -7554,6 +7555,7 @@
      "rxEqual",
      "rxInstructionConfirmation",
      "rxInstructionDose",
+     "rxInstructionLine",
      "rxInstructionSummary",
      "rxPeriodText",
      "rxPortionText",
@@ -7564,6 +7566,7 @@
      "rxTimings"
     ],
     "pharmacy_directions.js": [
+     "rxDirectionCountConflict",
      "rxDirectionFormConflict",
      "rxDirectionMasterMatches"
     ],
@@ -7581,7 +7584,7 @@
     "rxScheduleDayText",
     "rxScheduleDetails",
     "rxScheduleForRow",
-    "rxScheduleIssue",
+    "rxScheduleIntervalIssue",
     "rxScheduleLabel",
     "rxSchedulePeriod",
     "rxSchedulePeriods",
