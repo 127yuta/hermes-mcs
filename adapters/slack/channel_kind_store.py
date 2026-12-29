@@ -14,6 +14,7 @@ from adapters.common import mcs_api
 from adapters.common.paths import atomic_write, fsync_dir
 
 FILE_NAME = "channel_kinds.json"
+_MAX_BYTES = 65536
 KINDS = {"public", "private", "dm", "external_shared", "unverified"}
 _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9_]+$")
 # Only for observations that could not be published even as an empty file.
@@ -31,7 +32,7 @@ def _read(path):
     from safe_io import read_json_nofollow
 
     try:
-        record = read_json_nofollow(path, 65536)
+        record = read_json_nofollow(path, _MAX_BYTES)
     except (FileNotFoundError, ValueError, RecursionError):
         return {}
     entries = record.get("channels") if isinstance(record, dict) else None
@@ -292,6 +293,9 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
             return held
         raw = json.dumps({"version": 1, "updated_at": now, "channels": channels},
                          separators=(",", ":"), allow_nan=False).encode()
+        if len(raw) > _MAX_BYTES:
+            # Leave both the readable snapshot and claimed holds in place.
+            raise OSError("channel_kinds_too_large")
         try:
             atomic_write(path, raw, mode=0o600)
         except OSError:

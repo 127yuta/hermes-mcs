@@ -61,6 +61,20 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
     def hold(self):
         write_channel_kinds(self.root, {MAIN: "external_shared"})
 
+    def test_full_snapshot_keeps_saved_and_incoming_holds(self):
+        store = channel_kind_store
+        self.hold()
+        path = Path(store._state_path(self.root))
+        previous = path.read_bytes()
+        channels = {f"C{i:010d}": "private" for i in range(1000)}
+        channels[OTHER] = "external_shared"
+        with self.assertRaises(OSError):
+            write_channel_kinds(self.root, channels)
+        self.assertEqual(path.read_bytes(), previous)
+        self.assertEqual(known_holds(self.root, [MAIN, OTHER]), {MAIN, OTHER})
+        self.assertFalse(write_channel_kinds(self.root, {OTHER: "private"}))
+        self.assertEqual(known_holds(self.root, [MAIN, OTHER]), {MAIN})
+
     async def test_lookup_across_clock_rollback_cannot_release_a_newer_hold(self):
         for finish in (900, 1005):
             with self.subTest(finish=finish):

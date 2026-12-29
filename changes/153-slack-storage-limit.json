@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの共有記録が容量上限に達したときの送信保留",
+  "summary": "Slackの送り先が多く、共有記録を保存できなくなった場合も、外部共有先への送信保留を維持します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["記録が読取り上限の65,536バイトを超える場合は上書きせず、前の記録と新しい保留の印を残します。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}
