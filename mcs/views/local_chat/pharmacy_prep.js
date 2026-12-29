@@ -1,4 +1,5 @@
 "use strict";
+const RX_PRN_READ_ONLY = "この画面では分指定の最短間隔を保存できません。対応する版で開き直してください。";
 
 // Keep the editing controls outside the legend: recalculating a period redraws the legend.
 function rxPrepEditor(grid, unmark) {
@@ -225,6 +226,15 @@ function rxPrepEditor(grid, unmark) {
   box.append(bar, list, editor);
 
   grid.instructions = [];
+  grid.prnMinutes = false;
+  const minuteReadOnly = item => !grid.prnMinutes && rxIsMinutePrn(item);
+  const hasMinutes = () => rxHasPrnMinutes(grid.instructions) || rxHasPrnMinutes(grid.viewSource?.()?.instructions);
+  const intervalWarning = "最短間隔の値と単位、1日の上限回数を原本と照合してください。";
+  grid.setPrnMinutes = enabled => {
+    if (grid.prnMinutes === enabled) return;
+    grid.prnMinutes = enabled;
+    if (hasMinutes()) grid.drawInstructions();
+  };
   grid.instructionPanel = box;
   grid.instructionComparisonBox = comparisonBox;
   grid.instructionInput = null;
@@ -633,9 +643,11 @@ function rxPrepEditor(grid, unmark) {
         type: "button",
         onclick: () => open(item.kind, null, item),
       });
+      if (minuteReadOnly(item)) btn.setAttribute("aria-disabled", "true");
       itemButtons.set(index + 1, btn);
       nodes.push(btn);
     });
+    if (!grid.prnMinutes && hasMinutes()) nodes.push(el("p", RX_PRN_READ_ONLY, "hc-caution"));
     list.replaceChildren(...nodes);
     list.hidden = !nodes.length;
     grid.drawMethodCells?.(model, plan);
@@ -685,11 +697,13 @@ function rxPrepEditor(grid, unmark) {
       "対象の薬や分量が変わったか、服用時点を確認できません。原本に戻すか、指示を外して入力し直してください。";
   }
   grid.instructionProblems = (issue, serverFields = []) => {
+    if (!grid.prnMinutes && hasMinutes()) issue(addButton, RX_PRN_READ_ONLY);
     if (grid.instructionInput) {
       issue(grid.instructionInput, "複雑な調製・投与指示を「指示を反映」するか、「やめる」を選んでください。");
     }
     grid.instructions.forEach((item, index) => {
       const change = changedTarget(item, namedRows());
+      if (minuteReadOnly(item)) return;
       if (change === "target" || unsupported(item)) {
         issue(itemButtons.get(index + 1) || addButton, unsupported(item) ? unreadableWarning : targetWarning(item),
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
@@ -708,6 +722,8 @@ function rxPrepEditor(grid, unmark) {
       const item = num >= 1 ? grid.instructions[num - 1] : null;
       const target = itemButtons.get(num) || addButton;
       const hints = {
+        min_interval_hours: intervalWarning,
+        min_interval_minutes: intervalWarning,
         rate: "流量の数値・単位と総量・時間の整合を確認してください。",
         basal_rate: "基礎流量の数値と単位、時間の単位を原本と照合してください。",
         concentration: item?.kind === "continuous_infusion" ? "濃度と総薬量・総液量の整合を確認してください。" :
@@ -736,12 +752,12 @@ function rxPrepEditor(grid, unmark) {
 
   grid.instructionComparisonList = comparison => {
     const rows = comparison.items.map(entry => {
-      const {kind, status, axes} = rxPriorInstructionLabel(entry);
+      const {kind, status, axes, interval} = rxPriorInstructionLabel(entry);
       const positions = (values, prefix) => values?.length ? prefix + values.join("・") + "行目" : "";
       const where = [positions(entry.previous_positions, "前回"), positions(entry.current_positions, "今回")].filter(Boolean).join(" → ");
       const tone = entry.status === "same" ? "muted" : "warn";
       return el("li", null, "rx-ix-diff-item", ixChip(status, tone),
-        el("span", kind + axes), where && el("span", where, "hc-quiet"));
+        el("span", kind + axes), where && el("span", where, "hc-quiet"), interval && el("span", interval));
     });
     return el("ul", null, "rx-ix-diff-list", ...rows);
   };
@@ -944,6 +960,10 @@ function rxPrepEditor(grid, unmark) {
 
   function open(initialKind = "schedule", row = null, existing = null, part = null) {
     if (grid.instructionInput) {grid.instructionInput.focus(); return;}
+    if (minuteReadOnly(existing)) {
+      itemButtons.get(grid.instructions.indexOf(existing) + 1)?.focus();
+      return;
+    }
     const rows = namedRows();
     const error = el("p", "", "hc-caution", {role: "alert"});
     const clearWarning = () => {
@@ -1055,6 +1075,7 @@ function rxPrepEditor(grid, unmark) {
           `根拠　${source.kind === "prescription" ? "前の処方" : "調剤記録"}（第${source.version}版）。今回の原本と照合してください。` :
           "原本に記載された量・単位だけを入力してください。処方行の分量からは換算しません。", "hc-quiet"));
         const controls = rxPreparationFields({area, kind, value, scope: scopeSelect, selected, startsOn, endsOn, warn,
+          prnMinutes: grid.prnMinutes,
           isOriginal: candidate => matchesExisting(candidate, selectedTargets(), selectedTimings()),
           originalTargets: existing?.kind === kind && !existing._needsReconfirm ? targetRows(existing, rows).map(r => rows.indexOf(r) + 1) : [],
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
@@ -1093,6 +1114,7 @@ function rxPrepEditor(grid, unmark) {
     };
     const apply = () => {
       clearWarning();
+      if (form?.rxComposing) return;
       if (blocked) return warn(blocked, scopeSelect);
       if (!picker.current() || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
         return warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
@@ -1188,12 +1210,15 @@ function rxPrepEditor(grid, unmark) {
       rate: initialKind === "narcotic_pca" ? "basal_amount" : "rate_amount", basal_rate: "basal_amount",
       concentration: initialKind === "injection" ? "inj_concentration_amount" : "conc_numerator_amount",
       reconfirm: "confirm_status"}[part];
-    const control = correction && editor.querySelector(`[name="ix_${correction}"]`);
+    const control = Object.hasOwn(RX_PRN_INTERVALS, part) ?
+      editor.querySelector('[name="ix_min_interval_hours"]') || editor.querySelector('[name="ix_min_interval_minutes"]') :
+      correction && editor.querySelector(`[name="ix_${correction}"]`);
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
     grid.instructionInput.rxTargets = selectedRows;
     if (change === "pca" && control) warn(pcaMessage(existing), control);
+    else if (Object.hasOwn(RX_PRN_INTERVALS, part) && control) warn(intervalWarning, control);
     else grid.instructionInput.focus();
   }
 

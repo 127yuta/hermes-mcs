@@ -1182,6 +1182,7 @@ async function checkPreparationTargetChanges() {
 }
 
 module.exports = [
+  ...require("../rx_prn_interval"),
   whenPharmacy(collected("1739 checkInstructionTargets", checkInstructionTargets)),
   whenPharmacy(collected("1739 checkInstructionDiluent", checkInstructionDiluent)),
   whenPharmacy(collected("1739 checkInstructionStaleTargets", checkInstructionStaleTargets)),

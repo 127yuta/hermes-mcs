@@ -316,6 +316,7 @@ def instruction_summary(result):
     items = []
     for item in result["items"]:
         shown = {k: item[k] for k in ("kind", "status", "reason", "changed_axes", "uncomparable_axes")}
+        shown.update(instruction_diff.prn_interval_review(item))
         shown["axes"] = {name: {"status": axis["status"], "reason": axis.get("reason")}
                          for name, axis in item["axes"].items()}
         for side in ("prescribed", "dispensed"):

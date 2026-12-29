@@ -61,6 +61,8 @@ function rxSourcePicker(form, patientId) {
     try {
       const data = await api("hc/pharmacy/sources", {patient: patientId, purpose: "entry"});
       if (!active()) return;
+      // This scoped entry read is shared by manual, QR, copy and correction forms.
+      form.grid.setPrnMinutes(data.prn_interval_minutes === true);
       const choices = new Map();
       for (const source of [...(data.patient_items || []), ...(data.items || [])]) {
         if (!source.merged_into && !choices.has(source.source_id)) choices.set(source.source_id, source);
@@ -89,11 +91,14 @@ function rxSourcePicker(form, patientId) {
     } catch (error) {
       if (!active()) return;
       area.hidden = false;
-      area.replaceChildren(readProblem("過去の処方元を取得できません。医療機関と診療科は直接入力できます。", error, load));
+      area.replaceChildren(readProblem("過去の処方元を取得できません。医療機関と診療科は直接入力できます。", error, area.reload));
     }
   };
-  area.reload = load;
-  load();
+  area.reload = () => {
+    area.ready = load();
+    return area.ready;
+  };
+  area.reload();
   return area;
 }
 
@@ -444,8 +449,8 @@ function rxDrawMarks(grid, data) {
   }
   for (const entry of data.instruction_comparison?.items || []) {
     if (entry.status === "same") continue;
-    const {kind, status, axes} = rxPriorInstructionLabel(entry);
-    const text = kind + "　" + status + axes;
+    const {kind, status, axes, interval} = rxPriorInstructionLabel(entry);
+    const text = rxInstructionLine(kind, status + axes, interval);
     const state = entry.status === "different" && !entry.uncomparable_axes?.length ? "changed" : "uncertain";
     if (!entry.current_positions?.length) show(grid.missing, state, text);
     else for (const pos of entry.current_positions) show(rows[pos - 1]?.querySelector(".rx-c-name"), state, text);
@@ -1148,10 +1153,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const base = {...formValues(form, RX_FORM), ...grid.collect(plan, positions),
       ...rxSavedRowLinks(current, copySource, positions)};
     const instructions = grid.collectInstructions?.() || [];
-    if (instructions.length || grid.hasSavedInstructions?.()) base.instructions = instructions;
+    if (instructions.length || grid.hasSavedInstructions?.() || rxHasPrnMinutes(grid.viewSource()?.instructions)) {
+      base.instructions = instructions;
+    }
     return base;
   };
   const asRequest = (input, linkOverride = null) => {
+    if (rxHasPrnMinutes(input.instructions) || rxHasPrnMinutes(grid.viewSource()?.instructions)) {
+      if (!grid.prnMinutes) throw new Error(RX_PRN_READ_ONLY);
+      input = {...input, prn_interval_minutes: true};
+    }
     if (current) return {id: current.prescription_id, expected_version: current.version, values: input,
       ...(current.paper_origin && hc.actor ? {actor: hc.actor} : {})};
     const link = linkOverride || dispensingLink();
@@ -1472,6 +1483,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         readSources(source.prescription_id),
         api("hc/patient", {patient: patientId})]);
       const previous = found?.items?.[0];
+      if (rxHasPrnMinutes(previous?.instructions)) await sourcePicker.ready;
       // The saved state may still be unknown. Keep the exact inputs and the retry notice together.
       if (!form.isConnected || blocked) return;
       if (current) {
@@ -1501,6 +1513,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (rxCheckedTargets(previous).unreadable_targets) {
         message.textContent = "指示の対象の薬を特定できないため写していません。原本を確認してください。";
         if (document.activeElement === doButton) message.scrollIntoView?.({block: "nearest"});
+        return;
+      }
+      if (!grid.prnMinutes && rxHasPrnMinutes(previous.instructions)) {
+        message.textContent = RX_PRN_READ_ONLY + "前回の処方は写していません。履歴で内容を確認してください。";
         return;
       }
       if (previous.lines.some(line => line.unreadable_direction)) {
@@ -1672,6 +1688,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    grid.setPrnMinutes(false);
     defaults?.invalidate();
     clearResume();
     previewTurn++;

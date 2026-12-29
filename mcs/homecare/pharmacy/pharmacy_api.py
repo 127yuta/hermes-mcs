@@ -21,6 +21,7 @@ import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
 import pharmacy_rx_products as rx_products
+import pharmacy_instructions
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
@@ -711,7 +712,8 @@ def _read_sources(db, params, ctx):
     if params.get("purpose") == "entry":
         # Opening the editor does not need the office-wide pairwise merge analysis.
         patient_id = _id(patient)
-        return {"items": sources.for_office(db, patients=inside),
+        return {**({"prn_interval_minutes": True} if pharmacy_instructions.PRN_INTERVAL_MINUTES_ENABLED is True else {}),
+                "items": sources.for_office(db, patients=inside),
                 "patient_items": sources.for_patient(db, patient_id),
                 "institutions": sources.institution_names(db, patient_id)}
     return {"items": sources.for_office(db, patients=inside),

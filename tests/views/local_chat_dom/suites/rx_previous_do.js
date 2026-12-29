@@ -2,7 +2,7 @@
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, settle} = require("../runtime");
-const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
+const {RX_TEST_PRN, rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -241,6 +241,54 @@ async function checkOmittedSourceRequiresChoice() {
   } finally {h.restore();}
 }
 
+async function checkMinuteCopy() {
+  const h = rxWorkspaceHarness();
+  try {
+    const previous = rxPreviousRecord({effective_source_id: 17, lines: [rxElectronicLine("合成頓用薬", {form: "2"})],
+      rp_numbers: [1], prep_groups: [], mixes: [], direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN},
+      instructions: [{kind: "schedule", status: "confirmed",
+      origin: {kind: "manual"}, targets: [{scope: "line", number: 1}],
+      value: {pattern: "prn_conditional", condition: "合成条件", min_interval_minutes: 60}}]});
+    h.answers[route] = params => ({items: params.id ? [previous] : [], previous: [sourceOf(previous)], more: false});
+    for (const enabled of [false, true]) {
+      h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: enabled};
+      const form = h.run("rxForm")(1, null, () => {});
+      document.body.append(form);
+      await settle();
+      await form.querySelector(".rx-do").onclick();
+      const grid = form.grid;
+      if (!enabled) {
+        assert.equal(grid.collect().lines.length, 0);
+        assert.match(content(form), /分指定の最短間隔を保存できません.*写していません/s);
+      } else {
+        assert.match(content(grid.instructionTarget(1)), /前回の最短間隔 60分/);
+        assert.ok(h.run("rxProblems")(form).some(p => p.text.includes("前回Doから引き継いだ指示")));
+        grid.instructionTarget(1).click();
+        const state = form.querySelector('[name="ix_status"]');
+        assert.equal(state.value, "");
+        state.value = "confirmed";
+        state.onchange();
+        const field = form.querySelector('[name="ix_min_interval_minutes"]');
+        assert.equal(field.value, "60");
+        field.value = "";
+        button(grid.instructionPanel, "指示を反映").click();
+        const [current] = grid.collectInstructions();
+        assert.ok(!Object.hasOwn(current.value, "min_interval_minutes") && !Object.hasOwn(current.value, "min_interval_hours"));
+        assert.match(content(grid.instructionTarget(1)), /最短間隔 未記載/);
+        assert.equal(previous.instructions[0].value.min_interval_minutes, 60);
+        h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        const [[, body]] = h.created();
+        assert.equal(body.values.prn_interval_minutes, true);
+        assert.deepEqual(body.values.instructions[0].value, {pattern: "prn_conditional", condition: "合成条件"});
+        assert.equal(body.expected_source_version, previous.version);
+      }
+      form.remove();
+    }
+  } finally {h.restore();}
+}
+
 async function checkInterruptedCopy() {
   const h = rxWorkspaceHarness(), originalHidden = document.hidden;
   const drafts = h.model.editorDrafts;
@@ -313,5 +361,5 @@ async function checkUnreadableTargets() {
 }
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
+  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkMinuteCopy, checkInterruptedCopy].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));

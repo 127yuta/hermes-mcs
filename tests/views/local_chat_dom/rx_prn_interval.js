@@ -1,0 +1,181 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {StubEvent, button, content, document, settle} = require("./runtime");
+const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness, RX_TEST_PRN} = require("./rx_support");
+const {whenPharmacy, collected} = require("./registry");
+
+const hours = "min_interval_hours", minutes = "min_interval_minutes";
+const instruction = interval => ({kind: "schedule", status: "confirmed", targets: [{scope: "line", number: 1}],
+  origin: {kind: "manual"}, value: {pattern: "prn_conditional", condition: "合成条件", ...interval}});
+const record = interval => rxPreviousRecord({lines: [rxElectronicLine("合成頓用薬", {form: "2", comment: "補足には90分"})],
+  rp_numbers: [1], prep_groups: [], mixes: [], direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN},
+  instructions: interval ? [instruction(interval)] : []});
+
+async function checkMinuteControls() {
+  const h = rxWorkspaceHarness();
+  h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: true};
+  const form = h.run("rxForm")(1, record(), () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const field = name => editor.querySelector('[name="ix_' + name + '"]');
+    const set = (name, value) => {
+      const control = field(name);
+      assert.ok(control, name);
+      control.value = value;
+      control.onchange?.();
+    };
+    const unit = next => set("min_interval_unit", next);
+    const apply = () => button(editor, "指示を反映").click();
+    const value = () => JSON.parse(JSON.stringify(grid.collectInstructions()[0].value));
+    grid.openInstruction("schedule", grid.rows()[0]);
+    set("status", "confirmed");
+    set("pattern", "prn_conditional");
+    set("condition", "合成条件");
+    assert.equal(field(hours).value, "");
+    unit(minutes);
+    assert.equal(field(minutes).value, "");
+    apply();
+    assert.deepEqual(value(), instruction({}).value);
+    const edit = () => grid.instructionTarget(1).click();
+    edit();
+    set(hours, "１");
+    unit(minutes);
+    assert.equal(field(hours), null);
+    assert.equal(field(minutes).value, "");
+    assert.match(content(editor), /変更前は１時間/);
+    apply();
+    assert.equal(document.activeElement, field(minutes));
+    assert.equal(editor.hidden, false);
+    unit(hours);
+    assert.equal(field(hours).value, "１");
+    assert.equal(field(hours).getAttribute("aria-invalid"), null);
+    apply();
+    assert.deepEqual(value(), instruction({[hours]: 1}).value);
+    edit();
+    unit(minutes);
+    const input = field(minutes);
+    input.dispatchEvent(new StubEvent("compositionstart", {bubbles: true}));
+    input.value = "３０";
+    h.press(form, "Enter", {isComposing: true, keyCode: 229});
+    apply();
+    assert.equal(editor.hidden, false);
+    input.dispatchEvent(new StubEvent("compositionend", {bubbles: true}));
+    apply();
+    assert.deepEqual(value(), instruction({[minutes]: 30}).value);
+    for (const part of [hours, minutes]) {
+      h.run("rxProblems")(form, ["instructions.1." + part]).find(p => p.text.includes("最短間隔")).open();
+      assert.equal(document.activeElement, field(minutes));
+      assert.equal(field(minutes).value, "30");
+      button(editor, "やめる").click();
+    }
+    for (const n of [59, 60, 90, 43200]) {
+      edit();
+      field(minutes).value = " " + n + " ";
+      field(minutes).dispatchEvent(new StubEvent("input", {bubbles: true, inputType: "insertFromPaste"}));
+      apply();
+      assert.deepEqual(value(), instruction({[minutes]: n}).value);
+      assert.ok(content(grid.instructionTarget(1)).includes("最短間隔 " + n + "分"));
+    }
+    edit();
+    for (const bad of ["0", "1.5", "43201", "90分", "-1"]) {
+      set(minutes, bad);
+      apply();
+      assert.equal(editor.hidden, false);
+      assert.equal(document.activeElement, field(minutes));
+    }
+    set("max_per_day", "4");
+    set(minutes, "480");
+    apply();
+    assert.equal(editor.hidden, false);
+    assert.match(content(editor), /最短間隔と1日の上限/);
+    set(minutes, "479");
+    apply();
+    assert.equal(value()[minutes], 479);
+    edit();
+    unit(hours);
+    set("max_per_day", "");
+    set(hours, "721");
+    apply();
+    assert.equal(editor.hidden, false);
+    set(hours, "720");
+    apply();
+    assert.deepEqual(value(), instruction({[hours]: 720}).value);
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(h.posts.length);
+    assert.ok(h.posts.every(([, body]) => !Object.hasOwn(body.values, "prn_interval_minutes")));
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkCapabilityAndReview() {
+  const h = rxWorkspaceHarness();
+  try {
+    for (const enabled of [undefined, false, "true", true]) {
+      h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: enabled};
+      const saved = record({[minutes]: 30}), form = h.run("rxForm")(1, saved, () => {});
+      document.body.append(form);
+      await settle();
+      const grid = form.grid;
+      assert.match(content(grid.instructionTarget(1)), /最短間隔 30分/);
+      assert.match(content(h.run("rxReadView")(saved)), /最短間隔 30分/);
+      assert.match(h.run("dtScheduleText")({mark: "point", schedules: [{status: "confirmed", ...saved.instructions[0].value}]}),
+        /最短間隔 30分/);
+      if (enabled !== true) {
+        grid.instructionTarget(1).click();
+        assert.ok(!grid.instructionInput);
+        assert.match(content(grid.instructionPanel), /分指定の最短間隔を保存できません/);
+        await form.onsubmit({preventDefault() {}});
+        assert.equal(h.posts.length, 0);
+        assert.equal(grid.collectInstructions()[0].value[minutes], 30);
+      } else {
+        grid.instructionTarget(1).click();
+        assert.equal(form.querySelector('[name="ix_min_interval_minutes"]').value, "30");
+        button(grid.instructionPanel, "指示を反映").click();
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        const sent = h.updated()[0][1];
+        assert.equal(sent.values.prn_interval_minutes, true);
+        assert.deepEqual(sent.values.instructions[0].value, saved.instructions[0].value);
+        assert.equal(sent.expected_version, saved.version);
+        assert.ok(h.reviews[0].controls.some(node => content(node).includes("最短間隔 30分")) ||
+          JSON.stringify(h.reviews[0].fields).includes("最短間隔 30分"));
+        const comparison = {status: "uncomparable", items: [{kind: "schedule", status: "uncomparable",
+          uncomparable_axes: ["prn"], prn_intervals: {before: {[hours]: 1}, after: {[minutes]: 30}},
+          previous_positions: [1], current_positions: [1]}]};
+        assert.match(content(grid.instructionComparisonList(comparison)), /前回 1時間 → 今回 30分/);
+        const diffs = [];
+        h.run("rxDispensingInstructionItems")(comparison, diffs, []);
+        assert.match(content(diffs[0]), /処方 1時間 → 調剤 30分/);
+      }
+      form.remove();
+    }
+  } finally {h.restore();}
+}
+
+async function checkStaleCapability() {
+  const h = rxWorkspaceHarness();
+  let finish;
+  h.answers["hc/pharmacy/sources"] = () => new Promise(resolve => {finish = resolve;});
+  const form = h.run("rxForm")(1, record({[hours]: 1}), () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    h.model.patient = 2;
+    finish({prn_interval_minutes: true});
+    await settle();
+    h.model.patient = 1;
+    form.grid.instructionTarget(1).click();
+    assert.equal(form.querySelector('[name="ix_min_interval_unit"]'), null);
+    assert.equal(form.querySelector('[name="ix_min_interval_hours"]').value, "1");
+    button(form.grid.instructionPanel, "指示を反映").click();
+    assert.deepEqual(JSON.parse(JSON.stringify(form.grid.collectInstructions())), [instruction({[hours]: 1})]);
+    assert.equal(h.posts.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+module.exports = [
+  whenPharmacy(collected("1733 患者を切り替えた後の遅い応答で分指定を開かず、時間指定を保つ", checkStaleCapability)),
+  whenPharmacy(collected("1733 最短間隔は単位を変えたら再入力し、取消・未指定・上限・変換中を区別する", checkMinuteControls)),
+  whenPharmacy(collected("1733 対応する画面だけで訂正し、確認・前回差・履歴・手帳の単位を保つ", checkCapabilityAndReview)),
+];

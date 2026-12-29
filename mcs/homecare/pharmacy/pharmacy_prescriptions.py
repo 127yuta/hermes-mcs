@@ -50,8 +50,16 @@ LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days",
 MAX_LINES = 60
 
 
+def _prn_minutes_supported(values):
+    # This handshake belongs to the request, never to a stored instruction or its digest.
+    return instructions.PRN_INTERVAL_MINUTES_ENABLED is True and values.get("prn_interval_minutes") is True
+
+
 def _clean(db, values, *, before=None, read=None, copied_from=None):
-    bad = unknown_fields(values, (*FIELDS, "instructions", "paper_origin", "copy_row_ids", *medication.INPUTS))
+    bad = unknown_fields(values, (*FIELDS, "instructions", "paper_origin", "copy_row_ids", "prn_interval_minutes",
+                                  *medication.INPUTS))
+    if "prn_interval_minutes" in values and not _prn_minutes_supported(values):
+        raise ValueError("stale_client")
     if "regular_copy" in values and (before or copied_from is None):
         bad.append("regular_copy")
     row = {"institution": text_field(values, bad, "institution", 100),
@@ -653,6 +661,8 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
                                                  previous["department"]) != expected_previous_key:
             raise Conflict("version_conflict")
     _check_carry_over(origin, values, copying=True)
+    if instructions.has_prn_interval_minutes(origin.get("instructions")) and expected_source_version is None:
+        raise InvalidFields(["expected_source_version"])
     return origin
 
 
@@ -708,7 +718,8 @@ def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=Non
         lines = _instruction_lines(lines, prep, row_ids)
     if "instructions" in values:
         items = instructions.clean(db, values["instructions"], patient_id, lines, prep["prep_groups"], prep["mixes"],
-                                   before=prior if before else None, copied_from=values.get("copied_from"), read=read)
+                                   before=prior if before else None, copied_from=values.get("copied_from"), read=read,
+                                   allow_prn_interval_minutes=_prn_minutes_supported(values))
         if items:
             prep["instructions"] = items
     elif before and before.get("instructions"):
@@ -739,7 +750,7 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     method = "read" if read is not None else "copy" if origin else "manual"
     if not preview and (conflicts and selected is None
                         or (read is not None or prep.get("instructions") or prep.get("paper_origin") or "copy_row_ids" in prep
-                            or "medication_changes" in prep or "regular_copy" in prep)
+                            or "medication_changes" in prep or "regular_copy" in prep or _prn_minutes_supported(values))
                         and expected_digest is UNREVIEWED):
         raise InvalidFields(["expected_digest"])
     if selected is not None and not conflicts:
@@ -1154,9 +1165,8 @@ def _check_carry_over(before, values, *, copying=False):
     if (before.get("instructions") and "instructions" not in values
             and (copying or any(key in values for key in ("lines", "prep_groups", "mixes")))):
         raise ValueError("stale_client")
-    # #1732: 分指定の新規書込みが既定で閉じている間は、未対応クライアントが既存の分指定を
-    # 再保存・Do・部分更新で無言削除する経路を遮断する（ヘッダのみの無関係更新は維持）。
-    if (not instructions.PRN_INTERVAL_MINUTES_ENABLED
+    # Even during rollout an old editor cannot drop minutes. A header-only edit retains the sealed instructions.
+    if (not _prn_minutes_supported(values)
             and instructions.has_prn_interval_minutes(before.get("instructions"))
             and (copying or "instructions" in values
                  or any(key in values for key in ("lines", "prep_groups", "mixes")))):
