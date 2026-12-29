@@ -1,5 +1,6 @@
 """患者宅での現物確認。合成の同名薬、訂正、再送、患者境界を実際のルートで検証する。"""
 from contextlib import closing
+from datetime import datetime
 import hashlib
 import json
 import sqlite3
@@ -20,6 +21,7 @@ import pharmacy_api
 import pharmacy_home_observations as home
 import pharmacy_prescriptions
 from rx_testkit import line
+from site_time import JST
 
 
 def _read(db, patient, **kwargs):
@@ -110,6 +112,26 @@ def test_packet_members_are_only_the_observed_subset_in_the_original_instruction
         _write(db, _with_packet(request, b, e))
 
 
+def test_packet_limits_the_observation_clock_but_not_future_dose_dates(db, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz == JST
+            return cls(2026, 12, 20, 23, 59, tzinfo=tz)
+
+    monkeypatch.setattr(home, "datetime", Clock)
+    request = _case(db)
+    packet = _with_packet(request, *request["values"]["targets"])
+    for precision, when in (("day", "2026-12-21"), ("minute", "2026-12-21T00:00")):
+        with pytest.raises(InvalidFields):
+            _write(db, dict(packet, values=dict(packet["values"], observed_at=when, precision=precision)))
+    for precision, when in (("day", "2026-12-20"), ("minute", "2026-12-20T23:59")):
+        values = dict(packet["values"], observed_at=when, precision=precision)
+        _write(db, dict(packet, request_key=_key(), values=values))
+    rows = _read(db, request["values"]["patient_id"])["items"]
+    assert len(rows) == 2 and all(row["witnessed"] and row["packet"]["starts_on"] == "2026-12-21" for row in rows)
+
+
 def test_packet_rejects_unknown_scope_invalid_counts_and_unselected_lines(db):
     request = _case(db)
     values = request["values"]
@@ -117,6 +139,7 @@ def test_packet_rejects_unknown_scope_invalid_counts_and_unselected_lines(db):
     packet_request = _with_packet(request, first, second)
     for changes in (dict(source="self"), dict(source="family"), dict(source="facility"), dict(result="empty"),
                     dict(result="unclear"), dict(place="不明"), dict(place=" "), dict(timing="prn"), dict(timing="unknown"),
+                    dict(place="未観察"), dict(place="観察なし"), dict(place="記録なし"), dict(place="Unknown"),
                     dict(precision="unknown", observed_at=""), dict(starts_on="", ends_on=""), dict(targets=[])):
         with pytest.raises(InvalidFields):
             _write(db, dict(packet_request, values={**packet_request["values"], **changes}))

@@ -1,6 +1,6 @@
 """訪問先で確認した現物の範囲と出所。受領・残薬・服用・評価を更新しない。"""
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 import hashlib
 import json
 import time
@@ -16,7 +16,9 @@ from pharmacy_episodes import EPISODE_KINDS
 import pharmacy_prescriptions
 from pharmacy_receipts import local_minute
 from pharmacy_staff import require_pharmacist
+from pharmacy_state_comparisons import unobserved
 from pharmacy_usage import TIMING_WORDS
+from site_time import JST
 
 _CHOICES = {"source": ("direct", "self", "family", "facility", "unknown"),
             "place_kind": ("calendar", "bag", "box", "other"),
@@ -221,8 +223,12 @@ def _packet(value, observation, targets):
     if (not isinstance(value, dict) or records.unknown_fields(value, ("members", "packets_per_dose", "starts_on", "ends_on"))
             or observation["source"] != "direct" or observation["result"] != "set"
             or observation["precision"] == "unknown" or observation["timing"] not in TIMING_WORDS
-            or observation["place"].casefold() in ("不明", "未確認", "不詳", "場所不明", "確認できず", "unknown", "unclear", "?", "？")):
+            or unobserved(observation["place"].casefold())
+            or observation["place"] in ("不詳", "場所不明", "確認できず", "?", "？")):
         raise records.InvalidFields(["packet"])
+    # A packet can be prepared for future doses, but must already have been seen.
+    if observation["observed_at"] > datetime.now(JST).isoformat(timespec="minutes")[:16]:
+        raise records.InvalidFields(["observed_at"])
     start, end = value.get("starts_on"), value.get("ends_on")
     count = value.get("packets_per_dose")
     members = value.get("members")
