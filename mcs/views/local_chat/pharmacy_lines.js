@@ -851,7 +851,7 @@ function rxDoseRatio(value) {
   }
   return [rxDoseUnits(text), 1n];
 }
-// 221 fixes the number of slots. 241 requires a single dose and an explicit
+// 221 fixes the number and order of doses. 241 requires a single dose and an explicit
 // frequency. Only the original scan row can supply either constraint.
 function rxReadDoseCounts(row) {
   const form = row.closest("form");
@@ -862,11 +862,16 @@ function rxReadDoseCounts(row) {
     details.find(item => item?.line === row.loadedPosition);
   const count = source?.single_count;
   if (Number.isInteger(count) && count >= 1 && count <= 99) return {singleCount: count};
-  // A conflicting 221 leaves both draft amounts blank. Only the original
-  // instruction for this line can still tell us how many slots to check.
-  const original = dose?.amount || dose?.portions?.length ? dose?.portions : source?.portions;
-  return Array.isArray(original) && original.length >= 2 && original.length <= row.portions.length ?
-    {readCount: original.length} : null;
+  // A conflicting 221 leaves both draft amounts blank. Its original
+  // instruction fixes only the slot count, so the amounts can be corrected.
+  const assigned = dose?.portions?.length ? dose.portions : null;
+  const original = assigned || (!dose?.amount && source?.portions);
+  if (!Array.isArray(original) || original.length < 2 || original.length > row.portions.length) return null;
+  return {readCount: original.length, readPortions: source?.portions_conflict ? null : assigned};
+}
+
+function rxChangedPortions(original, parts) {
+  return original.flatMap((amount, n) => rxDoseUnits(amount) !== rxDoseUnits(parts[n] || "") ? [n] : []);
 }
 
 function rxDoseSupplementIssues(rp, prefix, readCount, matchesDose) {
@@ -878,7 +883,7 @@ function rxDoseSupplementIssues(rp, prefix, readCount, matchesDose) {
 function rxPortionCheck(row, open) {
   const parts = rxPortions(row), daily = row.dailyCount;
   const total = rxDoseUnits(row.inputs.amount.value.trim());
-  const {readCount = 0, singleCount = 0} = rxReadDoseCounts(row) || {};
+  const {readCount = 0, singleCount = 0, readPortions} = rxReadDoseCounts(row) || {};
   const state = {parts, total, readCount, singleCount};
   const original = readCount || singleCount;
   const rp = row.closest(".rx-rp");
@@ -925,6 +930,7 @@ function rxPortionCheck(row, open) {
     sum += dose;
   }
   if (!state.pending) {
+    if (readPortions) state.readChanges = rxChangedPortions(readPortions, parts);
     // Only a complete, balanced breakdown can provide a missing comparison.
     if (!original && rp) {
       const entered = !daily && sum === total ? parts.length : 0;
@@ -961,6 +967,10 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
     else if (!total && row.inputs.amount.value.trim()) issues.push([row.inputs.amount, RX_EP_ERRORS["dosage.amount"]]);
     else if (sum !== undefined && sum !== total) {
       issues.push([row.portionTotal, "内訳合計と1日量が合いません。各回の量と1日量を確認してください。"]);
+    } else if (check.readChanges) {
+      for (const n of check.readChanges) {
+        issues.push([row.portions[n], (n + 1) + "回目の量が原本と異なります。", "dosage.portions"]);
+      }
     }
   } else if (value) {
     const [dose, divisor] = rxDoseRatio(value);
@@ -992,16 +1002,18 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
 
 // The stored dose belongs to the row loaded by rxStoredLines (or the current scan).
 // Never join by drug name, displayed row number, or a guessed order of meal times.
-function rxPortionReference(row, parts) {
+function rxPortionReference(row, {parts, readChanges}) {
   const grid = row.closest("form")?.grid;
   const record = grid?.portionSource?.(row);
   if (!record) return {};
   const {read, saved, codes} = record, dose = saved.dosage;
   const original = dose.portions;
   if (!Array.isArray(original) || !original.length) return {};
+  // The scan fixes amounts by slot even if the timing codes cannot be attached.
+  const reference = {dose, changed: readChanges};
   const recorded = Array.isArray(codes) && codes.length > 0;
   if (recorded && (codes.length !== original.length || !codes.every(code => typeof code === "string"))) {
-    return {note: "元の時点コードと各回の対応を確認できません。原本を確認してください。" +
+    return {...reference, note: "元の時点コードと各回の対応を確認できません。原本を確認してください。" +
       codes.filter(code => typeof code === "string").map(rxPortionCode).join("・")};
   }
   const current = {...rxDrugValues(row), ...grid.rpOf(row).values()};
@@ -1009,7 +1021,7 @@ function rxPortionReference(row, parts) {
   // even when 111 omitted it. Compare that projection only for the same usage.
   const interval = read ? saved.interval_days ?? null : saved.interval_days;
   const perDay = read ? saved.per_day ?? row.line.direction_master?.per_day ?? null : saved.per_day;
-  const changed = original.flatMap((amount, n) => rxDoseUnits(amount) !== rxDoseUnits(parts[n] || "") ? [n] : []);
+  const changed = readChanges ?? rxChangedPortions(original, parts);
   const aligned = !row.editingProduct && !row.amountCheck && row.epForm === "1" && !saved.unreadable_direction &&
     current.direction.code && current.drug_code && !current.dosage.single &&
     current.per_day === perDay && current.interval_days === interval &&
@@ -1019,11 +1031,11 @@ function rxPortionReference(row, parts) {
     current.dosage.unit === dose.unit && current.dosage.potency === dose.potency &&
     (!row.dailyCount || row.dailyCount === original.length) && parts.length <= original.length;
   if (!aligned || changed.length > 1) {
-    if (!recorded) return {};
+    if (!recorded) return reference;
     const amounts = original.map(value => rxRecordedQuantity(value, dose.unit));
-    return {note: "各回との対応を確認できません。元の記録　" + rxPortionText(amounts, codes)};
+    return {...reference, note: "時点コードと各回の対応を確認できません。元の記録　" + rxPortionText(amounts, codes)};
   }
-  return {codes: recorded ? codes : null, original, changed: changed[0]};
+  return {codes: recorded ? codes : null, dose, changed};
 }
 
 // The sum uses only the prescribed unit on this line. A conversion, a dispensed
@@ -1036,7 +1048,10 @@ function rxPortionComparison(row, check, unit) {
   if (sum === undefined) return daily + "　各回の量を入力してください。";
   const digits = String(sum).padStart(6, "0");
   const amount = rxReviewedAmount(digits.slice(0, -5) + "." + digits.slice(-5));
-  return daily + " ／ 内訳合計 " + rxRecordedQuantity(amount, unit) + (total === sum ? "（一致）" : "（不一致）");
+  const comparison = daily + " ／ 内訳合計 " + rxRecordedQuantity(amount, unit);
+  if (!check.readChanges?.length) return comparison + (total === sum ? "（一致）" : "（不一致）");
+  const slots = check.readChanges.map(n => n + 1).join("・");
+  return comparison + (total === sum ? "（1日量と同じ）" : "（不一致）") + "　" + slots + "回目の量が原本と異なります。";
 }
 
 // A drug's optional 241 single amount and 221 portions are mutually exclusive.
@@ -1134,14 +1149,14 @@ function rxAmountDetails(row, id, toggle, summary) {
     const name = row.drugLabel + "　不均等量の内訳全体　" + text;
     if (total.getAttribute("aria-label") !== name) total.setAttribute("aria-label", name);
     if (panel.hidden) return;
-    const {codes, original, changed, note} = rxPortionReference(row, check.parts);
+    const {codes, dose, changed, note} = rxPortionReference(row, check);
     status = check.issue?.[1] || text;
     if (total.textContent !== text) total.textContent = text;
     if (source.textContent !== (note || "")) source.textContent = note || "";
     captions.forEach(({unit: suffix, note}, n) => {
       const label = "（" + (unit || "単位未入力") + "）";
       const detail = [codes && n < codes.length && rxPortionCode(codes[n]),
-        n === changed && "元の量 " + rxRecordedQuantity(original[n], unit),
+        changed?.includes(n) && "元の量 " + rxRecordedQuantity(dose.portions[n], dose.unit),
         check.issue?.[0] === portions[n] && check.hint].filter(Boolean).join("\n");
       if (suffix.textContent !== label) suffix.textContent = label;
       if (note.textContent !== detail) note.textContent = detail;
