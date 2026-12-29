@@ -1269,7 +1269,16 @@ async function checkPrescriptionDraftGuard() {
       if (scenario === "renamed") h.model.patientIdentity = {...h.patient, name: "合成 変更後"};
       finish({patient});
       await read;
-      assert.match(content(form), /患者の情報が変わったため写していません/);
+      const notice = /患者の情報を確認できないため写していません。台帳の表示を更新してください。/;
+      if (scenario === "switch") {
+        // A reply for the old patient must neither replace the draft nor publish a notice for the new one.
+        assert.equal(h.model.patient, 2);
+        assert.doesNotMatch(content(form), notice);
+      } else {
+        assert.match(content(form), notice, scenario);
+      }
+      assert.doesNotMatch(content(form), /前回の処方を読み込んでいます/);
+      assert.equal(form.querySelector(".rx-do").disabled, false);
       assert.equal(form.querySelector('[name="drug_name"]').value, "入力中の薬");
       assert.equal(form.querySelector('[name="institution"]').value, "");
       assert.equal(h.created().length, 0);
