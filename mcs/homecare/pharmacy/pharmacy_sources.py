@@ -190,8 +190,6 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None, exclude_id=Non
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
     Check only the latest edition of each source. Never replace an unusable edition with an older one.
     """
-    from pharmacy_prescriptions import EFFECTIVE, course_counts
-
     def key(row):
         return group_key(row["effective_source_id"], row["institution"], row["department"])
 
@@ -207,35 +205,59 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None, exclude_id=Non
         if len(rows) != len(used):
             raise ValueError("not_found")
         excluded = {key(row) for row in rows}
+    headers = _previous_headers(db, patient_id, regular_on=regular_on, exclude_id=exclude_id)
+    items = [dict(row) for row in headers if not excluded or key(row) not in excluded]
+    return _checked_previous(db, patient_id, items, group_key)
+
+
+def selected_regular(db, patient_id, ids, series_key):
+    """処方日と診療科で選定済みの定期を、前回Doと同じ原本・可読性検査に通す。"""
+    items = [dict(row) for row in _previous_headers(db, patient_id, regular_ids=ids)]
+    return _checked_previous(db, patient_id, items, series_key)
+
+
+def _previous_headers(db, patient_id, *, regular_on=None, exclude_id=None, regular_ids=None):
+    """診療科ごとの最新を選定済みなら、通常の前回Doの順位で別科の候補を落とさない。"""
+    from pharmacy_prescriptions import EFFECTIVE
+
+    rank = """row_number() OVER (
+        PARTITION BY coalesce(s.merged_into, p.source_id),
+                     CASE WHEN p.source_id IS NULL THEN p.institution END,
+                     CASE WHEN p.source_id IS NULL THEN p.department END
+        ORDER BY p.issued_on DESC, p.prescription_id DESC
+    )"""
     condition = "AND p.prescription_kind='regular' AND p.issued_on<=?" if regular_on else ""
     args = (patient_id, regular_on) if regular_on else (patient_id,)
+    if regular_ids is not None:
+        rank = "1"
+        condition += " AND p.prescription_kind='regular' AND p.prescription_id IN (SELECT value FROM json_each(?))"
+        args += (json.dumps(regular_ids),)
     if exclude_id is not None:
         # 訂正中の自処方は順位を決める前に除く。直前の処方も同じ可読性検査に通す。
         condition += " AND p.prescription_id<>?"
         args += (exclude_id,)
-    items = [dict(row) for row in db.execute(f"""
+    return db.execute(f"""
         SELECT patient_id, prescription_id, version, instruction_version, issued_on, dispensed_on,
                institution, department, prescription_kind, effective_source_id, merged_institution, merged_department
         FROM (
           SELECT p.*, coalesce(s.merged_into, p.source_id) AS effective_source_id,
                  target.name AS merged_institution, target.department AS merged_department,
-                 row_number() OVER (
-            PARTITION BY coalesce(s.merged_into, p.source_id),
-                         CASE WHEN p.source_id IS NULL THEN p.institution END,
-                         CASE WHEN p.source_id IS NULL THEN p.department END
-            ORDER BY p.issued_on DESC, p.prescription_id DESC
-          ) AS rank
+                 {rank} AS rank
           FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
           LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL
           WHERE p.patient_id=? AND {EFFECTIVE} {condition}
         ) latest WHERE rank=1
         ORDER BY issued_on DESC, prescription_id DESC""", args)
-             if not excluded or key(row) not in excluded]
+
+
+def _checked_previous(db, patient_id, items, series_key):
+    from pharmacy_prescriptions import course_counts
+
     # Keep the ordering before checking targets. A sole surviving source is not necessarily
     # the latest prescription, nor was it necessarily the only source to choose from.
     choices = _usable_previous(db, items)
     # 旧形式の剤数は明細を復号して数える。読めない処方を先にまとめて除く。
-    fill_basis.attach_previous(db, patient_id, choices, group_key)
+    fill_basis.attach_previous(db, patient_id, choices, series_key)
     counts = course_counts(db, [item["prescription_id"] for item in choices])
     for item in choices:
         rp_count, drug_count = counts.get(item["prescription_id"], (0, 0))

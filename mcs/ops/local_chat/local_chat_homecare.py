@@ -1173,6 +1173,10 @@ _READ_FIELDS = {
 _REPORT_PREVIEW_FIELDS = {
     f"{name}/{route}": fields for name, http in _MODULE_HTTP for route, fields in http.preview_fields.items()
 }
+_READ_VARIANTS = {
+    "schedule": ("view", {"chat-step": {"date", "view", "patient", "visit", "scope", "actor"}}),
+    **{f"{name}/{route}": ("part", parts) for name, http in _MODULE_HTTP for route, parts in http.part_fields.items()},
+}
 
 
 def _read_params(route, query):
@@ -1183,14 +1187,19 @@ def _read_params(route, query):
     fields = _READ_FIELDS.get(route)
     preview_fields = _REPORT_PREVIEW_FIELDS.get(route, ())
     limit = max(len(fields), len(preview_fields)) if fields else 5
-    params = parse_qs(query, keep_blank_values=True, max_num_fields=6 if route == "schedule" else limit)
+    selector, variants = _READ_VARIANTS.get(route, (None, {}))
+    maximum = max([limit, *map(len, variants.values())])
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=maximum)
+    if variants:
+        values = params.get(selector, ())
+        selected = variants.get(values[0]) if len(values) == 1 else None
+        if selected:
+            fields = selected
+            limit = len(selected)
+        if query and query.count("&") >= limit:
+            raise ValueError("bad_arguments")
     if preview_fields and params.get("preview") == ["1"]:
         fields = preview_fields
-    if route == "schedule":
-        if params.get("view") == ["chat-step"]:
-            fields = {"date", "view", "patient", "visit", "scope", "actor"}
-        elif query and query.count("&") >= limit:
-            raise ValueError("bad_arguments")
     if fields and not fields.issuperset(params):
         raise ValueError("bad_arguments")
     return {key: one_param(params, key) for key in list(params)}
