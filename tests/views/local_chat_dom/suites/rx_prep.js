@@ -1449,13 +1449,9 @@ async function checkRpHeadAndComparison1719() {
     wEdit.form.remove();
     // Order independence across reversed drugs, single-drug dispensed diff vs uniform dispensed diff, and mid-entry blank row.
     for (const reversed of [false, true]) {
-      const pair = reversed ? [
-        rxElectronicLine("合成B", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
-        rxElectronicLine("合成A", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
-      ] : [
-        rxElectronicLine("合成A", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
-        rxElectronicLine("合成B", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
-      ];
+      const dA = rxElectronicLine("合成A", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]});
+      const dB = rxElectronicLine("合成B", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]});
+      const pair = reversed ? [dB, dA] : [dA, dB];
       const aPos = reversed ? 2 : 1, bPos = reversed ? 1 : 2;
       const regPair = reversed ? [{drug_name: "合成B", days: 28}, {drug_name: "合成A", days: 28}] : [{drug_name: "合成A", days: 28}, {drug_name: "合成B", days: 28}];
       const wOrder = workspace(h, rxPreviousRecord({
@@ -1489,24 +1485,29 @@ async function checkRpHeadAndComparison1719() {
       assert.doesNotMatch(content(wOrder.grid.rps()[0].head), /今回交付21日分/);
       assert.match(content(wOrder.grid.rows()[aPos - 1].parts.prep), /今回交付21日分/);
       assert.doesNotMatch(content(wOrder.grid.rows()[bPos - 1].parts.prep), /今回交付/);
-      // Editing drug 0 clears comparisonData while originRecord.three_layer stays: only unchanged drug 1 keeps 今回交付14日分; adding a named row drops stale dispensed diff.
-      h.type(wOrder.form, "合成別薬Z", wOrder.grid.rows()[0].inputs.drug_name);
+      // Adding a drug to another Rp keeps unchanged Rp1 uniform 今回交付14日分; editing drug 0 or inserting before it keeps only unchanged drug 1.
+      const rp2Row = wOrder.grid.promote()?.querySelector(".rx-drug");
+      h.type(wOrder.form, "合成別剤薬V", rp2Row.inputs.drug_name);
+      assert.match(content(wOrder.grid.rps()[0].head), /処方28日分／今回交付14日分/);
+      assert.doesNotMatch(content(wOrder.grid.rps()[1].head), /交付差|今回交付/);
+      assert.doesNotMatch(content(rp2Row.parts.prep), /今回交付/);
+      const [orig0, orig1] = wOrder.grid.rows();
+      h.type(wOrder.form, "合成別薬Z", orig0.inputs.drug_name);
       assert.match(content(wOrder.grid.rps()[0].head), /処方28日分・交付差1薬/);
-      assert.doesNotMatch(content(wOrder.grid.rows()[0].parts.prep), /今回交付/);
-      assert.match(content(wOrder.grid.rows()[1].parts.prep), /今回交付14日分/);
-      const addedRow = wOrder.grid.insertRow(wOrder.grid.rps()[0]);
+      assert.doesNotMatch(content(orig0.parts.prep), /今回交付/);
+      assert.match(content(orig1.parts.prep), /今回交付14日分/);
+      const addedRow = wOrder.grid.insertRow(wOrder.grid.rps()[0], null, orig0);
       h.type(wOrder.form, "合成追加薬W", addedRow.inputs.drug_name);
-      assert.doesNotMatch(content(wOrder.grid.rps()[0].head), /交付差|今回交付/);
-      assert.doesNotMatch(content(wOrder.grid.rows()[1].parts.prep), /今回交付/);
+      assert.match(content(wOrder.grid.rps()[0].head), /処方28日分・交付差1薬/);
+      assert.match(content(orig1.parts.prep), /今回交付14日分/);
+      assert.doesNotMatch(content(addedRow.parts.prep), /今回交付/);
+      wOrder.grid.removeRow(orig0);
+      assert.match(content(orig1.parts.prep), /今回交付14日分/);
       wOrder.form.remove();
       // One named drug + one blank row mid-entry: paper-only and dispensed-present keep diff on the named row in either order.
-      const halfLines = reversed ? [
-        {drug_name: "", amount: "", unit: "", days: 21, usage: "朝食後", timings: ["morning"], direction: rxElectronicLine("合成A", {days: 21}).direction},
-        rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]}),
-      ] : [
-        rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]}),
-        {drug_name: "", amount: "", unit: "", days: 21, usage: "朝食後", timings: ["morning"], direction: rxElectronicLine("合成A", {days: 21}).direction},
-      ];
+      const halfBlank = {drug_name: "", amount: "", unit: "", days: 21, usage: "朝食後", timings: ["morning"], direction: rxElectronicLine("合成A", {days: 21}).direction};
+      const halfDrug = rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]});
+      const halfLines = reversed ? [halfBlank, halfDrug] : [halfDrug, halfBlank];
       const wHalf = workspace(h, rxPreviousRecord({
         lines: halfLines, rp_numbers: [1, 1], prep_groups: [], mixes: [], instructions: [],
         paper_origin: {lines: [{drug_name: "合成A", days: 28}]},
@@ -1529,6 +1530,9 @@ async function checkRpHeadAndComparison1719() {
       });
       assert.match(content(wHalf.grid.rps()[0].head), /処方21日分・原本差1薬・交付差1薬/);
       assert.match(content(wHalf.grid.rows()[aPos - 1].parts.prep), /今回交付14日分/);
+      assert.doesNotMatch(content(wHalf.grid.rows()[bPos - 1].parts.prep), /今回交付|原本/);
+      h.type(wHalf.form, "合成A", wHalf.grid.rows()[bPos - 1].inputs.drug_name);
+      assert.match(content(wHalf.grid.rows()[aPos - 1].parts.prep), /原本28日分/);
       assert.doesNotMatch(content(wHalf.grid.rows()[bPos - 1].parts.prep), /今回交付|原本/);
       wHalf.form.remove();
     }

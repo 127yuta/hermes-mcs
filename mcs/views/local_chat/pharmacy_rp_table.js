@@ -251,7 +251,11 @@ function rxGrid(record, options = {}) {
     return `${fmt(start)}〜${fmt(end)}`;
   };
   const requiredByRp = new Map(), requiredInputs = new Set();
-  let comparisonData = null, originRecord = null;
+  let comparisonData = null, comparisonRows = null, originRecord = null;
+  const rowPositions = () => {
+    const named = allRows().filter(r => r.inputs.drug_name.value.trim());
+    return {count: named.length, posByKey: new Map(named.map((r, i) => [r.dataset.key, i + 1]))};
+  };
   const comparisonByRp = new Map(), comparisonByKey = new Map(), confirmedPriorChangedKeys = new Set(), rowDaysChips = new Map();
   const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable", "pending_read", "reading"]);
   const METHOD_IX_KINDS = new Set(["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"]);
@@ -271,7 +275,7 @@ function rxGrid(record, options = {}) {
     for (const {text, tone} of notes) cell.append(el("span", text, cls(tone)));
   };
   const clearComparison = () => {
-    comparisonData = null; comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChangedKeys.clear(); rowDaysChips.clear();
+    comparisonData = null; comparisonRows = null; comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChangedKeys.clear(); rowDaysChips.clear();
     for (const node of grid.diffNodes || []) node.remove();
     grid.diffNodes = [];
   };
@@ -415,7 +419,7 @@ function rxGrid(record, options = {}) {
     if (!copied && rec.paper_origin) next.paper_origin = rec.paper_origin;
     if (!copied && rec.three_layer) next.three_layer = rec.three_layer;
     if (rec.prescription_kind) next.prescription_kind = rec.prescription_kind;
-    return Object.keys(next).length ? next : null;
+    return Object.keys(next).length ? {...next, ...rowPositions()} : null;
   };
   const rxKind = () => {
     const live = grid.prescriptionKind?.() ?? table.closest("form")?.querySelector('[name="prescription_kind"]')?.value;
@@ -429,13 +433,15 @@ function rxGrid(record, options = {}) {
       for (const row of drugs) {rowDaysChips.delete(row); syncRowDaysChips(row);}
     };
     if (!daysVal) {clearNotes(); return "";}
-    const threeLayer = comparisonData?.three_layer || originRecord?.three_layer || null;
-    const paperOrigin = threeLayer?.layers?.paper_origin?.present ? threeLayer.layers.paper_origin : (originRecord?.paper_origin || null);
-    const namedRows = allRows().filter(r => r.inputs.drug_name.value.trim());
-    const rowPos = new Map(namedRows.map((r, i) => [r, i + 1]));
+    const cmpThreeLayer = comparisonData?.three_layer || null;
+    const threeLayer = cmpThreeLayer || originRecord?.three_layer || null;
+    const cmpPaper = cmpThreeLayer?.layers?.paper_origin?.present ? cmpThreeLayer.layers.paper_origin : null;
+    const paperOrigin = cmpPaper || (originRecord?.three_layer?.layers?.paper_origin?.present ? originRecord.three_layer.layers.paper_origin : (originRecord?.paper_origin || null));
+    const paperSrc = cmpPaper ? comparisonRows : originRecord;
+    const dispSrc = cmpThreeLayer ? comparisonRows : originRecord;
     const paperLines = Array.isArray(paperOrigin?.lines) ? paperOrigin.lines : null;
-    const rowIds = threeLayer?.layers?.registered?.trace?.row_ids || paperOrigin?.trace?.row_ids;
-    const hasTrace = Array.isArray(rowIds) && rowIds.length === namedRows.length;
+    const rowIds = (cmpPaper ? cmpThreeLayer : originRecord?.three_layer)?.layers?.registered?.trace?.row_ids || paperOrigin?.trace?.row_ids;
+    const hasTrace = Boolean(paperSrc) && Array.isArray(rowIds) && rowIds.length === paperSrc.count;
     const dispLines = threeLayer?.layers?.dispensed?.present && Array.isArray(threeLayer.layers.dispensed.lines) ? threeLayer.layers.dispensed.lines : null;
     const regLines = Array.isArray(threeLayer?.layers?.registered?.lines) ? threeLayer.layers.registered.lines : null;
     const cmpRows = Array.isArray(threeLayer?.comparisons?.registered_vs_dispensed?.rows) ? threeLayer.comparisons.registered_vs_dispensed.rows : null;
@@ -458,24 +464,25 @@ function rxGrid(record, options = {}) {
     }
     const paperDiffs = [], dispDiffs = [];
     for (const row of drugs) {
-      const pos = rowPos.get(row);
-      if (!pos) continue;
-      if (paperLines && (hasTrace || paperLines.length === namedRows.length)) {
-        const originPos = hasTrace ? rowIds[pos - 1] : pos;
+      if (!row.inputs.drug_name.value.trim()) continue;
+      const pPos = paperSrc?.posByKey.get(row.dataset.key);
+      if (pPos && paperLines && (hasTrace || paperLines.length === paperSrc.count)) {
+        const originPos = hasTrace ? rowIds[pPos - 1] : pPos;
         const paperLine = Number.isInteger(originPos) && originPos >= 1 ? paperLines[originPos - 1] : null;
         if (paperLine && paperLine.days != null && String(paperLine.days) !== "" && String(paperLine.days) !== String(daysVal) && sameDrug(paperLine, row)) {
           paperDiffs.push({row, days: String(paperLine.days)});
         }
       }
-      if (dispLines && cmpRows && (!regLines || (regLines.length === namedRows.length && sameDrug(regLines[pos - 1], row)))) {
+      const dPos = dispSrc?.posByKey.get(row.dataset.key);
+      if (dPos && dispLines && cmpRows && (!regLines || (regLines.length === dispSrc.count && sameDrug(regLines[dPos - 1], row)))) {
         const matches = cmpRows.filter(r =>
           r.status !== "unknown" && r.status !== "dispensed_only" && r.status !== "not_in_dispensed" &&
           !r.changed_fields?.some(f => f === "drug" || f === "ingredient") &&
-          ((r.prescription_position === pos && Number.isInteger(r.source_position)) || (r.index === pos && r.dispensed)));
+          ((r.prescription_position === dPos && Number.isInteger(r.source_position)) || (r.index === dPos && r.dispensed)));
         if (matches.length === 1) {
           const match = matches[0];
           const srcPos = match.source_position;
-          if (!Number.isInteger(srcPos) || (sourceCount.get(srcPos) === 1 && rxCount.get(pos) === 1)) {
+          if (!Number.isInteger(srcPos) || (sourceCount.get(srcPos) === 1 && rxCount.get(dPos) === 1)) {
             const dispLine = Number.isInteger(srcPos) ? dispLines[srcPos - 1] : match.dispensed;
             const ok = regLines ? (Number.isInteger(srcPos) || sameDrug(match.prescribed || dispLine, row)) : sameDrug(match.prescribed || dispLine, row);
             const dispDays = dispLine?.days;
@@ -517,7 +524,7 @@ function rxGrid(record, options = {}) {
     return text;
   };
   grid.hasPriorRegimenChange = row => Boolean(row && confirmedPriorChangedKeys.has(row.dataset.key));
-  grid.setComparison = data => {comparisonData = data || null; rebuildComparison(); for (const rp of rps()) rp.refreshHead();};
+  grid.setComparison = data => {comparisonData = data || null; comparisonRows = comparisonData ? rowPositions() : null; rebuildComparison(); for (const rp of rps()) rp.refreshHead();};
   grid.dispensingSummary = () => {
     rebuildComparison();
     const prevConfirmed = prevPeriodConfirmed(comparisonData);
