@@ -1,5 +1,7 @@
 """残薬調整の5層を、合成の処方・照会・自局手帳を保存した一時台帳で照合する。"""
+from contextlib import ExitStack
 from dataclasses import replace
+from itertools import product
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -55,19 +57,13 @@ class ResidualDispensing(TestCase):
                               staff_id=self.actor, **self.access)["drafts"]
         rid = draft["read_id"]
         access = {**self.access, "expected_patient_version": 1}
-
-        def create():
-            return sources.create_tx(self.db, kit.REGISTRY, self.patient, rid, **access)["read_source_id"]
-
         with transaction(self.db):
-            if dose_facts:
-                # A standard notebook omits potency. Exercise explicit and uncertain saved fields separately.
-                read = session.STORE.read(rid, staff_id=self.actor, patient_id=self.patient, allowed=frozenset({11}))
-                rows = tuple(replace(row, **facts) for row, facts in zip(read.source_lines, dose_facts, strict=True))
-                with patch.object(session.STORE, "read", return_value=replace(read, source_lines=rows)):
-                    key = create()
-            else:
-                key = create()
+            with ExitStack() as mocks:
+                if dose_facts:
+                    read = session.STORE.read(rid, staff_id=self.actor, patient_id=self.patient, allowed=frozenset({11}))
+                    rows = tuple(replace(row, **facts) for row, facts in zip(read.source_lines, dose_facts, strict=True))
+                    mocks.enter_context(patch.object(session.STORE, "read", return_value=replace(read, source_lines=rows)))
+                key = sources.create_tx(self.db, kit.REGISTRY, self.patient, rid, **access)["read_source_id"]
             lifecycle.change_tx(self.db, kit.REGISTRY, self.patient, key, **access, action="link", expected_version=1,
                                 prescription_id=pid, prescription_version=version, pairs=pairs or [_edge(1)])
         return key
@@ -83,7 +79,11 @@ class ResidualDispensing(TestCase):
                                "category": "residual", "target_drug": drug, "content": "合成の照会",
                                "rationale": "合成の調整理由", "to_whom": "合成医", "channel": "phone"})
         sent = self.inquiry("send", request, sent_at="2027-01-04T08:00")
-        return self.inquiry("answer", sent, answered_at="2027-01-04T09:00", answer="Aのみ21日", answer_source="合成医")
+        return self.inquiry("answer", sent, answered_at="2027-01-04T09:00", answer=f"{drug}を21日", answer_source="合成医")
+
+    def assert_days(self, result, *expected):
+        fields = [r["days_comparison"] for r in result["explicit_deliveries"]]
+        self.assertEqual([(f["prescription"], f["status"]) for f in fields], list(expected))
 
     def test_paper_edit_answer_partial_and_delivery_stay_separate(self):
         paper = {"residual_instruction": "inquiry", "lines": [
@@ -121,52 +121,55 @@ class ResidualDispensing(TestCase):
         self.assertEqual(final["dispensing_plan"], resolved["dispensing_plan"])
         record, missing = final["dispensing_records"]
         self.assertEqual(record["days"], 19)
-        self.assertTrue(missing["not_dispensed"])
-        self.assertFalse(missing["discontinued"])
-        self.assertIsNone(missing["days"])
+        self.assertEqual((missing["not_dispensed"], missing["discontinued"], missing["days"]), (True, False, None))
         delivered, = final["explicit_deliveries"]
         self.assertEqual((delivered["position"], delivered["days"], delivered["split_original_rp"]), (1, 20, False))
-        self.assertEqual(delivered["days_comparison"]["status"], "different")
+        self.assert_days(final, (28, "different"))
         for days, status in ((21, "different"), (28, "same")):
             with self.subTest(delivered_days=days):
                 row = dict(inputs["explicit_deliveries"][0], days=days)
-                item, = self.read(pid, **edit, explicit_deliveries=[row])["explicit_deliveries"]
-                self.assertEqual(item["days_comparison"]["prescription"], 28)
-                self.assertEqual(item["days_comparison"]["status"], status)
+                self.assert_days(self.read(pid, **edit, explicit_deliveries=[row]), (28, status))
         self.assertEqual(self.read(after)["dispensing_records"], [])
         self.assertNotEqual(final["revision"], self.read(pid, **edit)["revision"])
         self.inquiry("resolve", self.answered(pid, original["drug_name"]), status="partial",
                      reflected_prescription_id=after, reflected_scope="pos:1")
-        self.assertEqual(self.read(pid, **inputs)["explicit_deliveries"][0]["days_comparison"]["status"], "unknown")
+        self.assert_days(self.read(pid, **inputs), (None, "unknown"))
 
     def test_deliveries_follow_sent_days_after_reordering_and_reflection(self):
-        for same_rx in (True, False):
-            drug = _drug()["drug_name"]
-            pid = self.issue(_drug(), _drug(2, 14, 2))
-            answer = self.answered(pid, drug)
-            revised = [_drug(2, 14), dict(_drug(days=21, rp=2), started_on="2027-01-05")]
+        drug_a, drug_b = _drug()["drug_name"], _drug(2)["drug_name"]
+        for same_rx, overlap in product((True, False), repeat=2):
+            pid = self.issue(_drug(), _drug(2, 28 if overlap else 14, 2))
+            scope = drug_a + "、" + drug_b if overlap else drug_a
+            answer = self.answered(pid, scope)
+            rival = self.answered(pid, drug_b) if overlap else None
+            b_days = 21 if overlap else 14
+            revised = [_drug(2, b_days), dict(_drug(days=21, rp=2), started_on="2027-01-05")]
             if same_rx:
                 prescriptions.update(self.db, pid, {"lines": revised, "prep_groups": [], "mixes": []},
                                      expected_version=1, actor=self.actor)
                 target, version = pid, 2
             else:
                 target, version = self.issue(*revised), 1
-            resolved = self.inquiry("resolve", answer, status="partial", reflected_prescription_id=target, reflected_scope=drug)
+            resolved = self.inquiry("resolve", answer, status="partial", reflected_prescription_id=target, reflected_scope=scope)
+            if rival:
+                self.inquiry("resolve", rival, status="partial", reflected_prescription_id=target, reflected_scope=drug_b)
             for days, status in ((21, "different"), (28, "same")):
-                with self.subTest(same_rx=same_rx, days=days):
-                    rows = [{"position": 2, "days": days}, {"position": 1, "days": 14}]
+                with self.subTest(same_rx=same_rx, overlap=overlap, days=days):
+                    rows = [{"position": 2, "days": days}, {"position": 1, "days": b_days}]
                     result = self.read(target, expected_version=version, explicit_deliveries=rows)
                     b, a = result["effective_after_inquiry"]["lines"]
                     self.assertEqual((b["days"], a["days"], a["started_on"], a["ended_on"]),
-                                     (14, 21, "2027-01-05", "2027-01-25"))
-                    comparisons = [r["days_comparison"] for r in result["explicit_deliveries"]]
-                    self.assertEqual([(r["prescription"], r["status"]) for r in comparisons], [(14, "same"), (28, status)])
+                                     (b_days, 21, "2027-01-05", "2027-01-25"))
+                    if overlap:
+                        self.assertEqual([i["resolution"] for i in result["inquiries"]["items"]], ["conflict", "conflict"])
+                        self.assertEqual(result["effective_after_inquiry"]["applied_inquiry_ids"], [])
+                        self.assertEqual([r["days"] for r in result["dispensing_plan"]], [None, 21])
+                    self.assert_days(result, (None, "unknown") if overlap else (14, "same"), (28, status))
             for sent, digest in ((None, resolved["prescription_digest"]), (1, "mismatch")):
                 self.db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=?,prescription_digest=? WHERE inquiry_id=?",
                                 (sent, digest, answer["inquiry_id"]))
                 result = self.read(target, expected_version=version, explicit_deliveries=[{"position": 2, "days": 21}])
-                field = result["explicit_deliveries"][0]["days_comparison"]
-                self.assertEqual((field["prescription"], field["status"]), (None, "unknown"))
+                self.assert_days(result, (None, "unknown"))
 
     def test_multiple_sources_keep_every_pair_and_only_selected_live_documents_are_rechecked(self):
         pid, other = self.issue(_drug()), self.issue(_drug(2), institution="合成別院")
@@ -202,9 +205,7 @@ class ResidualDispensing(TestCase):
 
     def test_released_or_non_book_origin_is_excluded_even_with_a_live_link(self):
         pid = self.issue(_drug())
-        retained = self.link(pid)
-        released = self.link(pid, day=5)
-        foreign_kind = self.link(pid, day=6)
+        retained, released, foreign_kind = [self.link(pid, day=day) for day in (4, 5, 6)]
         # A view presents inconsistent historical rows without changing the ledger's ownership triggers.
         self.db.execute(f"""CREATE TEMP VIEW pharmacy_read_sources AS
             SELECT read_source_id, patient_id,
@@ -225,11 +226,9 @@ class ResidualDispensing(TestCase):
         self.link(pid, lines=rows, pairs=[_edge(pos) for pos in range(1, 8)], dose_facts=facts)
         records = self.read(pid)["dispensing_records"]
         changed, potency, absent, unit, basis, unknown, uncertain = [r["fields"] for r in records]
-        self.assertEqual(changed["amount"]["status"], "different")
-        self.assertEqual(potency["potency"]["status"], "different")
+        for row, key in ((changed, "amount"), (potency, "potency"), (unit, "unit"), (basis, "amount_basis")):
+            self.assertEqual(row[key]["status"], "different", key)
         self.assertEqual(absent["potency"]["status"], "unknown")
-        self.assertEqual(unit["unit"]["status"], "different")
-        self.assertEqual(basis["amount_basis"]["status"], "different")
         self.assertEqual(records[5]["source"]["unknown_reasons"], ["amount"])
         self.assertEqual(uncertain["amount_basis"]["status"], "unknown")
         self.assertIsNone(records[6]["days"])
@@ -247,8 +246,7 @@ class ResidualDispensing(TestCase):
         self.assertIsNone(result["dispensing_plan"][0]["days"])
         self.assertFalse(result["receipt_confirmed"] or result["intake_confirmed"] or result["explicit_deliveries"])
         unmatched = next(r for r in result["dispensing_records"] if r["position"] == 1)
-        self.assertFalse(unmatched["not_dispensed"] or unmatched["discontinued"])
-        self.assertIsNone(unmatched["days"])
+        self.assertEqual((unmatched["not_dispensed"], unmatched["discontinued"], unmatched["days"]), (False, False, None))
 
     def test_delivery_only_does_not_split_and_inputs_bind_to_actual_positions_and_version(self):
         pid = self.issue(_drug(), _drug(2))

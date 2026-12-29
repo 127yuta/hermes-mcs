@@ -604,6 +604,11 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
 
 def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, techo_parsed=None, techo_drafts=None):
     """原処方版・原本指示・疑義照会・照会後有効版を読み取り専用で分離返却する。"""
+    return _read_with_sent_days(db, patient_id, prescription_id, allowed=allowed, paper_source=paper_source,
+                                techo_parsed=techo_parsed, techo_drafts=techo_drafts)[0]
+
+
+def _read_with_sent_days(db, patient_id, prescription_id, *, allowed, paper_source, techo_parsed, techo_drafts):
     patient, pid = record_id(patient_id), record_id(prescription_id)
     with nullcontext() if db.in_transaction else read_snapshot(db):
         homecare_links.require_patient_scope(db, patient, allowed)
@@ -624,6 +629,8 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
         rows = [dict(r) for r in db.execute(_INQ_SQL, (patient, pid, pid))]
         evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
         competing = _competing_evals(db, patient, rx, rows, evals, cache)
+        # 別の行で照会全体が競合しても、検証済みの送信時の日数は行ごとに残す。
+        sent_days = {u["target_key"]: u["before"]["days"] for ev in evals for u in ev["updates"]}
         data = {"patient_id": patient, "prescription_id": pid, "original_prescription": original,
                 "original_instructions": _instructions(db, patient, pid, original_paper, paper_source, techo_parsed, techo_drafts),
                 "inquiries": {"unanswered_count": sum(1 for r in rows if r["status"] == "sent" and r["answered_at"] is None and r["target_voided_at"] is None),
@@ -631,4 +638,4 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
                               "items": evals},
                 "effective_prescription": _build_effective(original, evals, pid, orig_meta, competing)}
         data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
-        return data
+        return data, sent_days
