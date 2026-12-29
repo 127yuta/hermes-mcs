@@ -1,0 +1,180 @@
+"""処方の再照合用に、数えた現物、申告、既に使った数量、処方元の見込みを別々に読む。"""
+from decimal import Decimal
+import hashlib
+import json
+import sys
+
+import pharmacy_expected as expected
+import pharmacy_home_observations as home
+import pharmacy_prescriptions as prescriptions
+import pharmacy_residuals as residuals
+import pharmacy_sources as sources
+
+
+def _fields(row, *keys):
+    return {key: row[key] for key in keys}
+
+
+def _uncertain(amount):
+    """SQLite REAL does not guarantee a round trip beyond its decimal precision."""
+    return not residuals.quantity(amount) or len(Decimal(str(amount)).as_tuple().digits) > sys.float_info.dig
+
+
+def _use_sources(db, patient, counts):
+    ids = {use["prescription_id"] for row in counts for use in row["uses"]}
+    if not ids:
+        return {}
+    return {row["prescription_id"]: sources.group_key(row["live_source"], row["institution"], row["department"])
+            for row in db.execute("""
+                SELECT p.prescription_id, p.institution, p.department, COALESCE(s.merged_into,p.source_id) AS live_source
+                FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING(source_id)
+                WHERE p.patient_id=? AND p.prescription_id IN (SELECT value FROM json_each(?))
+                """, (patient, json.dumps(sorted(ids))))}
+
+
+def _use(row, rx, source, origins):
+    ident = row["prescription_id"]
+    if ident == rx["prescription_id"]:
+        scope = "selected"
+    elif ident not in origins:
+        scope = "unknown"
+    else:
+        scope = "same_source" if origins[ident] == source else "other_source"
+    fields = _fields(row, "use_id", "version", "prescription_id", "prescription_version", "line_no", "rp_no",
+                     "drug_system", "drug_key", "current_version", "content_changed", "voided_at", "used_quantity",
+                     "created_at", "created_by", "cancelled_at", "cancelled_by")
+    return dict(fields, scope=scope)
+
+
+def _count(row, rx, source, origins):
+    matches = residuals.matching_lines(row, rx)
+    reasons = []
+    if not matches:
+        reasons.append("target_changed")
+    elif len(matches) > 1:
+        reasons.append("multiple_lines")
+    if not row["drug_code"]:
+        reasons.append("name_only")
+    if any(not row["unit"] or row["unit"] != (line.get("quantity_unit") or line.get("total_unit"))
+           for line in matches.values()):
+        reasons.append("check_unit")
+    if row["visit_status"] == "cancelled":
+        reasons.append("visit_cancelled")
+    if row["recounted_on"]:
+        reasons.append("recounted")
+    if row["removed"]:
+        reasons.append("removed")
+    if not row["reuse"]:
+        reasons.append("reuse_unconfirmed")
+    if row["taken_at"]:
+        reasons.append("taken_back")
+    uses = [_use(u, rx, source, origins) for u in row["uses"]]
+    active = [u for u in uses if u["cancelled_at"] is None]
+    if active:
+        reasons.append("in_use")
+    if any(u["scope"] == "other_source" for u in active):
+        reasons.append("other_source")
+    if any(u["voided_at"] is not None or u["current_version"] != u["prescription_version"] for u in active):
+        reasons.append("old_version")
+    balance = row["remaining"]
+    if row["quantity"] is None:
+        reasons.append("cleared" if row["cleared"] else "not_measured")
+    else:
+        amounts = [row["quantity"], row["taken_quantity"] or 0, *(u["used_quantity"] for u in active)]
+        if (any(_uncertain(v) for v in amounts) or _uncertain(balance)
+                or Decimal(str(balance)) != residuals._remaining(row, active)):
+            reasons.append("check_balance")
+            balance = None
+    # Arithmetic after a take-back or use is useful for reconciliation, never an authorization for another use.
+    if any(key in reasons for key in ("removed", "recounted", "visit_cancelled")):
+        balance = None
+    item = _fields(row, "item_key", "version", "visit_id", "visit_version", "visit_date", "visit_status",
+                   "created_at", "updated_at", "recorded_at", "recorded_by", "drug_name", "code_system", "drug_code", "storage",
+                   "quantity", "unit", "reuse", "taken_at", "taken_by", "taken_quantity", "recounted_on")
+    return dict(item, remaining=balance, candidate_lines=list(matches), reasons=reasons,
+                uses=uses, removals=row.get("removals", []))
+
+
+def _visits(db, patient):
+    """Patient-level declarations are neither quantities nor directions for individual medicines."""
+    return [dict(row) for row in db.execute("""
+        SELECT v.visit_id, v.visit_date, v.status, v.version AS visit_version, 'unknown' AS scope,
+               c.state, c.version AS check_version, c.actor_staff_id, c.updated_at AS checked_at,
+               r.record_id, r.version AS record_version, r.confirmed_by, r.confirmed_at,
+               r.leftover_none, r.leftover<>'' AS has_report, r.updated_at AS recorded_at
+        FROM visits v LEFT JOIN pharmacy_residual_checks c USING(patient_id,visit_id)
+        LEFT JOIN pharmacy_visit_records r USING(patient_id,visit_id)
+        WHERE v.patient_id=? AND (c.state IS NOT NULL OR r.leftover_none OR r.leftover<>'')
+        ORDER BY v.visit_id""", (patient,))]
+
+
+def _places(db, patient, prescription, keys):
+    for row in home.history(db, patient, include_old=True):
+        targets = [_fields(t, "prescription_id", "prescription_version", "position", "item_key", "item_version", "stale")
+                   for t in row["targets"] if t.get("prescription_id") == prescription or t.get("item_key") in keys]
+        if row["targets"] and not targets:
+            continue
+        info = _fields(row, "observation_id", "version", "visit_id", "visit_date", "current_visit_version",
+                       "recorded_visit_date", "visit_cancelled", "observed_at", "created_at", "actor_staff_id",
+                       "source", "place_kind", "place", "result",
+                       "starts_on", "ends_on", "timing", "supersedes", "current", "stale", "witnessed", "cancelled")
+        yield dict(info, targets=targets, scope="linked" if targets else "unknown")
+
+
+def _supply(db, patient, rx, source):
+    ident = rx["prescription_id"]
+    readings = expected.correctable_many(db, [patient], for_evidence=True)[patient]
+    # A source's newest day may consist of several separate prescriptions. The newest ID carries the correction.
+    forecast = next((r for r in readings if r["key"] == source and [ident, rx["version"]] in r["issue_versions"]), None)
+    versions = dict(forecast["issue_versions"]) if forecast else {ident: rx["version"]}
+    ids = json.dumps(sorted(versions))
+    observations = [dict(r) for r in db.execute("""
+        SELECT o.*,v.visit_date,v.version AS visit_version,v.status AS visit_status
+        FROM pharmacy_supply_observations o JOIN visits v USING(patient_id,visit_id)
+        WHERE o.patient_id=? AND o.basis_prescription_id IN (SELECT value FROM json_each(?))
+        ORDER BY o.observation_id""", (patient, ids))]
+    for row in observations:
+        row["old_version"] = row["basis_version"] != versions[row["basis_prescription_id"]]
+    adjustments = [dict(r) for r in db.execute("""
+        SELECT adjustment_id, version, kind, adjusted_on, observation_id, observation_version,
+               basis_prescription_id, created_by, created_at, cancelled_by, cancelled_at
+        FROM pharmacy_supply_adjustments WHERE patient_id=? AND basis_prescription_id IN (SELECT value FROM json_each(?))
+        ORDER BY adjustment_id""", (patient, ids))]
+    first = forecast and forecast.get("runout_basis")
+    stale = {o["observation_id"] for o in observations if o["old_version"]}
+    if forecast:
+        for field in ("observed", "waiting"):
+            if forecast.get(field, {}).get("observation_id") in stale:
+                del forecast[field]
+    for adjustment in adjustments:
+        kind = adjustment["kind"]
+        active = forecast and forecast["dates"][kind]["correction"]
+        adjustment["active"] = bool(active and active["adjustment_id"] == adjustment["adjustment_id"])
+        if adjustment["active"] and adjustment["observation_id"] in stale:
+            active["observation_state"] = "old_version"
+        adjustment["period_conflict"] = None
+        if adjustment["active"] and kind == "runout" and first and first["recorded"]:
+            adjustment["period_conflict"] = adjustment["adjusted_on"] != first["date"]
+    return {"scope": "source", "source": source, "observations": observations,
+            "adjustments": adjustments, "forecast": forecast}
+
+
+def read(db, patient, prescription):
+    """A single patient and prescription version. No inventory allocation and no writes."""
+    if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=? "
+                      "AND voided_at IS NULL", (patient, prescription)).fetchone():
+        raise ValueError("not_found")
+    rx = prescriptions.prescription(db, prescription, for_review=True)
+    source = sources.group_key(sources.key_of(db, rx), rx["institution"], rx["department"])
+    items = residuals.related_items(db, patient, prescription)
+    origins = _use_sources(db, patient, items)
+    counts = [_count(item, rx, source, origins) for item in items]
+    orders = [dict(r) for r in db.execute("""
+        SELECT order_id,version,content_version,kind,status,step,created_by,created_at,updated_at FROM pharmacy_dispensing_orders
+        WHERE patient_id=? AND prescription_id=? ORDER BY order_id""", (patient, prescription))]
+    data = {"patient_id": patient, "prescription_id": prescription, "version": rx["version"],
+            "counts": counts, "visits": _visits(db, patient), "orders": orders,
+            "places": list(_places(db, patient, prescription, {c["item_key"] for c in counts})),
+            "supply": _supply(db, patient, rx, source)}
+    data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    return data
