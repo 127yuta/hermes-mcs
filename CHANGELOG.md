@@ -151,6 +151,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### Slackの送り先の初回判定を訂正した
+
+- 初めて保存用のロックができた場合だけ、ロックを取得して保留の印と記録を読み直します。
+- 根拠: adapters/slack/channel_kind_store.py、mcs/ops/setup/setup_check_warnings.py、tests/adapters/slack/test_slack_channel_guard.py
+
 #### Slackの保留の更新中も送信前と診断の判定をそろえる
 
 - 保存と同じロックを使って保留の印と保存記録を一緒に読みます。通信中はロックを保持しません。
