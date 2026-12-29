@@ -434,8 +434,10 @@ function rxGrid(record, options = {}) {
     }
   };
   const dayProduct = row => ({...grid.mixMember(row), usage: grid.rpOf(row).inputs.usage.value.trim()});
-  const sameProduct = (line, product) => Boolean(line?.drug_name?.trim() && line.drug_name.trim() === product.name &&
-    (!line.drug_code || line.drug_code === product.code) && (!line.code_system || line.code_system === product.system));
+  const compatibleCode = (line, product) => (!line.drug_code || line.drug_code === product.code) &&
+    (!line.code_system || line.code_system === product.system);
+  const sameProduct = (line, product) => Boolean(line?.drug_name?.trim() && compatibleCode(line, product) &&
+    rxDrugText(line.drug_name) === rxDrugText(product.name));
   const sameCourse = (line, product) => sameProduct(line, product) && (!line.usage || line.usage === product.usage);
   const uniqueCourse = (line, products) => products.filter(drug => sameCourse(line, drug)).length === 1;
   const sameAdoptedProduct = (line, product, source) => {
@@ -447,25 +449,53 @@ function rxGrid(record, options = {}) {
       (!source || source.drug_code === line.drug_code && source.code_system === line.code_system &&
         (source.code_type === undefined || source.code_type === line.code_type));
   };
-  const reviewedDispensingDays = (view, products) => {
+  const uniqueDispensingPair = (rows, position) => {
+    if (!Array.isArray(rows)) return null;
+    const matches = rows.filter(row => row.prescription_position === position);
+    if (matches.length !== 1 || matches[0].unmatched_reason) return null;
+    const [pair] = matches, source = pair.source_position;
+    if (!Number.isSafeInteger(source) || source < 1 || rows.filter(row => row.source_position === source).length !== 1) return null;
+    return pair;
+  };
+  const reviewedDispensingDays = (record, products) => {
+    const view = record.three_layer;
     const {registered, dispensed} = view?.layers || {};
     if (!registered?.present || !registered.lines || !dispensed?.present || view.recheck_dispensing) return [];
+    // Saved reviews and a simultaneous registration carry the same per-field comparison.
+    // Multiple documents have independent line numbers and cannot be combined.
+    if (view.dispensing_sources && view.dispensing_sources.length !== 1) return [];
+    const review = view.dispensing_sources?.[0] ?? record.dispensing_link;
     // checked_edges covers every prescription line, including explicit non-matches.
     // History orders lines by stored key but the registered layer can renumber them from one.
     const pairs = view.comparisons?.registered_vs_dispensed?.rows || [];
+    const identity = ["drug", "ingredient", "strength", "form"];
     const positions = [...new Set(pairs.map(pair => pair.prescription_position).filter(pos => pos != null))];
     if (positions.length !== products.length || positions.some(pos => !Number.isSafeInteger(pos) || pos < 1)) return [];
     return positions.sort((a, b) => a - b).map((position, i) => {
-      const matches = pairs.filter(pair => pair.prescription_position === position);
-      if (matches.length !== 1) return null;
-      const pair = matches[0], source = pair.source_position;
-      if (!Number.isSafeInteger(source) || source < 1 || pairs.filter(p => p.source_position === source).length !== 1 ||
-          !["same", "different"].includes(pair.status) ||
-          pair.changed_fields?.some(key => ["drug", "ingredient", "strength", "form"].includes(key))) return null;
+      const pair = uniqueDispensingPair(pairs, position);
+      if (pair?.status !== "different") return null;
+      const source = pair.source_position;
       const sources = dispensed.lines?.filter((line, index) => (line.position ?? index + 1) === source);
       if (sources?.length !== 1) return null;
       const [line] = sources;
-      return pair.changed_fields?.includes("brand") || sameProduct(line, products[i]) ? line.days : null;
+      if (!Number.isSafeInteger(line.days) || line.days < 1 || line.unknown_reasons?.includes("quantity")) return null;
+      if ("quantity" in line && (line.quantity_unit !== "日分" || line.quantity !== line.days)) return null;
+      if (review) {
+        const detail = uniqueDispensingPair(review.comparisons, position);
+        if (detail?.source_position !== source ||
+            (review.pairs && uniqueDispensingPair(review.pairs, position)?.source_position !== source)) return null;
+        const {fields} = detail, brand = fields?.brand?.status, days = fields?.days;
+        // A different brand alone also makes the row "different", even when the days are unknown.
+        if (days?.status !== "different" || days.source !== line.days || !Number.isSafeInteger(days.prescription) ||
+            days.prescription < 1 || days.prescription !== registered.lines[i]?.days || !["same", "different"].includes(brand) ||
+            identity.some(key => fields[key]?.status === "different")) return null;
+        // The server also recognizes spelling variants such as an omitted manufacturer's suffix.
+        return brand === "different" || compatibleCode(line, products[i]) ? days.source : null;
+      }
+      // Older summaries identify differences but cannot distinguish a match from an unknown.
+      if (!Array.isArray(pair.changed_fields) || !pair.changed_fields.includes("days") ||
+          identity.some(key => pair.changed_fields.includes(key))) return null;
+      return pair.changed_fields.includes("brand") || sameProduct(line, products[i]) ? line.days : null;
     });
   };
   // The input order belongs to this one read. Keep only the resulting facts on stable row keys.
@@ -505,7 +535,7 @@ function rxGrid(record, options = {}) {
       const original = originRecord?.days;
       return original?.hasPaper && currentDays(original, product)?.paperId !== id ? null : id;
     };
-    const dispensed = reviewedDispensingDays(view, products);
+    const dispensed = reviewedDispensingDays(rec, products);
     products.forEach((product, i) => {
       if (registered?.lines && (registered.lines.length !== products.length || !sameCourse(registered.lines[i], product))) return;
       const source = rec.lines?.[i];

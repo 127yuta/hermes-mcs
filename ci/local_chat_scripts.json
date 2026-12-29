@@ -7318,6 +7318,9 @@
      "rxSupplementText",
      "rxTimings"
     ],
+    "pharmacy_drugs.js": [
+     "rxDrugText"
+    ],
     "pharmacy_directions.js": [
      "rxDirectionFields"
     ],

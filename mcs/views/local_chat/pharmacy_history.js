@@ -442,6 +442,7 @@ function rxHistoryDetails(rx, current = null, entry = null) {
     (!current || current()) && scopeAllowsPatient(rx.patient_id);
   let request;
   const clear = () => {
+    request?.release?.();
     if (request) (entry || request.box).classList.remove("actor-restricted");
     request = null;
   };
@@ -459,7 +460,7 @@ function rxHistoryDetails(rx, current = null, entry = null) {
   const interruptEdit = () => {
     if (request?.editing) interrupt("訂正を中断しました。処方の詳細をもう一度読み込んでください。");
   };
-  const load = (render, task = "read") => {
+  const load = (render, task = "read", deselect = null) => {
     const copy = task === "copy", editing = task === "edit";
     const box = el("div", null, "rx-source-comparison");
     // The entry outlives individual panels and observes even a switch away and back.
@@ -467,10 +468,16 @@ function rxHistoryDetails(rx, current = null, entry = null) {
     owner.refreshActor = owner.refreshActorRead = refreshActor;
     const read = async () => {
       if (!allowed() || (editing && patient !== rx.patient_id)) return;
+      const start = editing ? entry.closest(".rx-register")?.rxStart : null;
       const {actor} = hc;
       const source = task !== "read" && request?.actor === actor ? request : null;
       // A new panel owns the response even when it is waiting on the same promise.
+      request?.release?.();
       const pending = {actor, box, read, editing};
+      if (start) pending.release = start.beginEdit(() => {
+        clear();
+        deselect();
+      });
       request = pending;
       owner.classList.add("actor-restricted");
       const active = () => {
@@ -493,7 +500,6 @@ function rxHistoryDetails(rx, current = null, entry = null) {
           }
           record = {...rx, three_layer: page.items[0].three_layer};
         }
-        const start = editing && entry.closest(".rx-register")?.rxStart;
         if (editing && (!entry.open || !rxCanEnter(rx.patient_id) || (start && !start.idle()))) return interruptEdit();
         const panel = render(record);
         box.replaceChildren(panel);
@@ -515,8 +521,8 @@ function rxHistoryDetails(rx, current = null, entry = null) {
   };
   const direct = render => {clear(); return render(rx);};
   return {load, clear, interruptEdit, forCopy: render => legacy ? load(render, "copy") : direct(render),
-    forEdit: render => rx.paper_origin || rx.has_linked_dispensing || rx.three_layer?.layers?.dispensed?.present || listedBy !== hc.actor
-      ? load(render, "edit") : direct(render)};
+    forEdit: (render, deselect) => rx.paper_origin || rx.has_linked_dispensing || rx.three_layer?.layers?.dispensed?.present || listedBy !== hc.actor
+      ? load(render, "edit", deselect) : direct(render)};
 }
 
 function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false} = {}) {
@@ -707,8 +713,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     })]]);
-    if (writable && !rx.unreadable_targets && !rx.voided_at) panels.set("edit", ["直す", () =>
-      details.forEdit(source => rxForm(rx.patient_id, source, reload, {openLatest}))]);
+    if (writable && !rx.unreadable_targets && !rx.voided_at) panels.set("edit", ["直す", (_, deselect) =>
+      details.forEdit(source => rxForm(rx.patient_id, source, reload, {openLatest}), deselect)]);
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);
@@ -813,6 +819,13 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   // The scan keeps its own queue of mounted forms, including ones hidden behind the choices.
   const entryForm = () => [...section.querySelectorAll(".rx-workspace")].find(form => !form.closest(".rx-scan"));
   const idle = () => allowed() && !scanPanel() && !entryForm();
+  // Only a pending correction can be displaced. A mounted editor keeps its leave guard.
+  let pendingEdit;
+  const beginEdit = interrupt => {
+    pendingEdit?.();
+    pendingEdit = interrupt;
+    return () => {if (pendingEdit === interrupt) pendingEdit = null;};
+  };
   // Parked work still blocks a new entry, but only a visible task can own focus.
   const canFocusReceipt = continuing => {
     if (!allowed() || document.hidden) return false;
@@ -895,6 +908,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   const refresh = (initial = false) => {
     const active = area.firstChild, scan = section.querySelector(".rx-open-scan");
     const panel = scanPanel(), editing = entryForm();
+    if (editing || panel) pendingEdit?.();
     const permitted = allowed(), reading = Boolean(panel && !panel.hidden);
     const ready = initial || (permitted && !panel && !editing);
     const row = editing?.closest(".rx-record");
@@ -994,7 +1008,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       start({receipt: {...row, channelLabel: RECEIPT_CHANNELS[row.channel]}});
     }
   };
-  return {allow, idle, canFocusReceipt, refresh, parkEntry, resumeEntry, resume: resume.onclick,
+  return {allow, idle, beginEdit, canFocusReceipt, refresh, parkEntry, resumeEntry, resume: resume.onclick,
     hasEntry: () => Boolean(entryForm()), hasPrevious: () => previous.length > 0, sources(rows, records = [], omitted = false) {
     menu.close(false);
     missingTargets.clear();

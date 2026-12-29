@@ -1460,6 +1460,145 @@ function dispensingDays(lines, days, positions = lines.map((_, i) => i + 1)) {
     {prescription_position: position, status: "not_in_dispensed", unmatched_reason: "missing"})}}};
 }
 
+async function checkReviewedDays1719() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  const drug = rxElectronicLine("合成錠7", {days: 21});
+  const record = rxPreviousRecord({lines: [drug], rp_numbers: [1], prep_groups: [], mixes: []});
+  const {form, grid} = workspace(h, record);
+  const pair = {prescription_position: 3, source_position: 1};
+  const label = () => content(grid.rps()[0].head);
+  const show = (path, change = () => {}) => {
+    const view = dispensingDays(record.lines, [14], [3]);
+    const line = view.layers.dispensed.lines[0], row = view.comparisons.registered_vs_dispensed.rows[0];
+    Object.assign(line, {drug_name: "合成錠７", quantity: 14, quantity_unit: "日分", unknown_reasons: []});
+    const fields = {brand: {status: "same", prescription: drug.drug_name, source: line.drug_name},
+      days: {status: "different", prescription: 21, source: 14}};
+    const review = {pairs: [pair], comparisons: [{...pair, fields}]};
+    if (path === "history") view.dispensing_sources = [review];
+    change({line, row, fields, review, view});
+    const data = {three_layer: view, ...(path === "combined" ? {dispensing_link: review} : {})};
+    if (path === "combined") grid.setComparison(data);
+    else grid.saved({...record, ...data});
+    return label();
+  };
+  const substitute = ({line, row, fields}) => {
+    Object.assign(line, {drug_name: "合成別銘柄", drug_code: "690000002"});
+    Object.assign(fields.brand, {status: "different", source: line.drug_name});
+    row.changed_fields = ["brand", "days"];
+  };
+  try {
+    await settle();
+    for (const path of ["history", "combined", "summary"]) {
+      assert.match(show(path), /今回交付14日分/);
+      assert.match(show(path, substitute), /今回交付14日分/);
+      assert.doesNotMatch(show(path, data => {
+        substitute(data);
+        data.row.changed_fields = ["brand"];
+        data.fields.days = {status: "unknown", prescription: 21, source: null};
+      }), /今回交付/);
+      assert.doesNotMatch(show(path, ({line}) => {line.days = null;}), /今回交付/);
+      assert.doesNotMatch(show(path, ({line}) => {line.quantity = 10;}), /今回交付/);
+      assert.doesNotMatch(show(path, ({line}) => {delete line.quantity_unit;}), /今回交付/);
+      assert.doesNotMatch(show(path, ({line}) => {line.quantity_unit = "回分";}), /今回交付/);
+      assert.doesNotMatch(show(path, ({line}) => {line.unknown_reasons = ["quantity"];}), /今回交付/);
+      assert.doesNotMatch(show(path, ({line}) => {line.drug_code = "690000002";}), /今回交付/);
+      assert.doesNotMatch(show(path, ({view, line}) => view.layers.dispensed.lines.push({...line})), /今回交付/);
+      if (path === "summary") {
+        assert.doesNotMatch(show(path, ({row}) => {row.changed_fields = ["usage"];}), /今回交付/);
+        continue;
+      }
+      assert.match(show(path, ({fields, line}) => {fields.brand.source = line.drug_name = "合成錠７「見本」";}), /今回交付14日分/);
+      // Even a plausible raw count and a summary difference cannot override the field verdict.
+      for (const change of [
+        ({fields}) => {fields.days.status = "unknown";}, ({fields}) => {fields.days.status = "same";},
+        ({fields}) => {delete fields.days;}, ({fields}) => {delete fields.brand;},
+        ({fields}) => {fields.days.source = 10;}, ({fields}) => {fields.days.prescription = 28;},
+        ({fields}) => {fields.brand.status = "unknown";}, ({fields}) => {fields.strength = {status: "different"};},
+        ({review}) => {review.comparisons[0].source_position = 2;}, ({review}) => {review.pairs = [];},
+        ({review}) => review.comparisons.push({...pair, prescription_position: 4}),
+        ({review}) => review.pairs.push({...pair, source_position: 2}),
+      ]) assert.doesNotMatch(show(path, change), /今回交付|交付差/, String(change));
+    }
+    assert.doesNotMatch(show("history", ({view, review}) => view.dispensing_sources.push(review)), /今回交付/);
+    // Without a trace, normalize both sides of the uniqueness check, including a newly entered row.
+    const original = {...drug, drug_name: "合成錠７", days: 28};
+    grid.saved({...record, paper_origin: {lines: [original]}});
+    assert.match(label(), /原本28日分/);
+    grid.insertRow(grid.rps()[0], grid.rows()[0], null, original);
+    assert.doesNotMatch(label() + content(grid.rows()[0].parts.prep), /原本/);
+    grid.saved({...record, paper_origin: {lines: [original, {...drug, days: 7}]}});
+    assert.doesNotMatch(label(), /原本/);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkHistoryEditSwitch1719() {
+  const {content} = require("../runtime");
+  for (const loaded of [false, true]) for (const scenario of ["first", "last", "oldFailure", "newFailure", "patient", "retry", "back"]) {
+    const h = rxWorkspaceHarness(), pending = [];
+    const records = [7, 8].map(id => rxPreviousRecord({prescription_id: id, has_linked_dispensing: true,
+      lines: [rxElectronicLine("合成錠" + id, {days: 21})], rp_numbers: [1], prep_groups: [], mixes: []}));
+    h.answers["hc/settings"] = {settings: {}};
+    h.answers["hc/pharmacy/prescriptions"] = ({id}) => id ?
+      new Promise((resolve, reject) => pending.push({id, resolve, reject})) : {items: records, previous: [], more: false};
+    const history = h.run("rxHistory")(1, () => true);
+    document.body.append(history);
+    const answer = async (request, failed = false) => {
+      const rx = records.find(r => r.prescription_id === request.id);
+      if (failed) request.reject(new Error("synthetic"));
+      else request.resolve({items: [{...rx, three_layer: dispensingDays(rx.lines, [rx.prescription_id === 7 ? 14 : 12])}]});
+      await settle();
+    };
+    try {
+      await history.registerReady;
+      const [a, b] = history.querySelectorAll(".rx-record");
+      for (const row of [a, b]) {row.open = true; row.ontoggle();}
+      if (loaded) {await answer(pending.shift()); await answer(pending.shift());}
+      for (const row of [a, b]) await button(row, "直す").onclick();
+      assert.deepEqual(pending.map(p => p.id), [7, 8]);
+      const [older, newer] = pending;
+      assert.equal(button(a, "直す").getAttribute("aria-pressed"), "false");
+      assert.equal(a.querySelector(".read-problem"), null);
+      if (scenario === "back") {
+        await button(a, "直す").onclick();
+        assert.deepEqual(pending.map(p => p.id), [7, 8, 7]);
+        await answer(older);
+        await answer(newer, true);
+        assert.equal(history.querySelector(".rx-workspace"), null);
+        assert.equal(history.querySelector(".read-problem"), null);
+        await answer(pending[2]);
+        assert.match(content(a.querySelector(".rx-person")), /処方ID 7/);
+        assert.equal(h.posts.length, 0);
+        continue;
+      }
+      const before = content(a.querySelector(".rx-panel"));
+      if (scenario === "patient") h.model.patient++;
+      if (scenario === "first") {
+        await answer(older);
+        assert.equal(history.querySelector(".rx-workspace"), null);
+      }
+      await answer(newer, scenario === "newFailure" || scenario === "retry");
+      if (scenario !== "first") await answer(older, scenario === "oldFailure");
+      assert.equal(content(a.querySelector(".rx-panel")), before);
+      assert.equal(a.querySelector(".rx-workspace"), null);
+      if (scenario === "retry") {
+        button(b, "もう一度読み込む").click();
+        assert.equal(pending.at(-1).id, 8);
+        await answer(pending.at(-1));
+      }
+      if (scenario === "newFailure" || scenario === "patient") {
+        assert.equal(history.querySelector(".rx-workspace"), null);
+        if (scenario === "newFailure") assert.match(content(b), /読み込めませんでした/);
+      } else {
+        assert.equal(history.querySelectorAll(".rx-workspace").length, 1);
+        assert.match(content(b.querySelector(".rx-person")), /処方ID 8/);
+        assert.match(content(b.querySelector(".rx-rp-head")), /今回交付12日分/);
+      }
+      assert.equal(h.posts.length, 0);
+    } finally {history.remove(); h.restore();}
+  }
+}
+
 async function checkHistoryDispensingDays1719() {
   const {content} = require("../runtime");
   const path = "hc/pharmacy/prescriptions";
@@ -2345,6 +2484,8 @@ module.exports = [
   whenPharmacy(collected("1719 checkPartialSchedules1719", checkPartialSchedules1719)),
   whenPharmacy(collected("1719 checkLegacyPaperPreview1719", checkLegacyPaperPreview1719)),
   whenPharmacy(collected("1719 checkStoredDispensingPositions1719", checkStoredDispensingPositions1719)),
+  whenPharmacy(collected("1719 日数の判定と一意に照合した行から交付差を示す", checkReviewedDays1719)),
+  whenPharmacy(collected("1719 複数の処方の詳細を読み込む間は最後に選んだ訂正だけを開く", checkHistoryEditSwitch1719)),
   whenPharmacy(collected("1719 処方履歴から直すときに該当する版の交付日数だけを使う", checkHistoryDispensingDays1719)),
   whenPharmacy(collected("1719 残薬の活用記録と競合後の最新処方でも操作者に対応する交付日数を開く", checkOtherCorrections1719)),
   whenPharmacy(collected("1719 checkDispensingFreshness1719", checkDispensingFreshness1719)),
