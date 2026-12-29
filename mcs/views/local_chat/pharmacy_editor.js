@@ -1004,6 +1004,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (jump && issues.length) correcting = true;
     if (correcting) return showProblems(issues, jump);
   };
+  // A capability response can resolve a failed check without an edit or a new submission.
+  grid.refreshProblems = () => {
+    const inSummary = problems.summary.contains(document.activeElement);
+    const remaining = refreshProblems();
+    if (remaining === false && entryPhase === "invalid") {
+      entryPhase = "";
+      showState();
+    }
+    if (inSummary) focusReadingStart(problems.summary.hidden ? heading : problems.summary, form);
+  };
   const receiveIssues = (positions, fields, jump = false) => {
     // Background comparisons must not mark an ordinary form before the first submission.
     if (!jump && !readFocus && !correcting) return false;

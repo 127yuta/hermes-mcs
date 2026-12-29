@@ -245,7 +245,123 @@ async function checkOpenIntervalCapability() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkMinuteRemoval() {
+  const h = rxWorkspaceHarness(), saved = record({[minutes]: 30});
+  h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: true};
+  const form = h.run("rxForm")(1, saved, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const edit = () => grid.instructionTarget(1).click();
+    const remove = () => button(editor, "この指示を外す").click();
+    const unchanged = () => {
+      assert.equal(editor.hidden, false);
+      assert.equal(grid.collectInstructions()[0].value[minutes], 30);
+      assert.equal(document.activeElement, editor.querySelector('[name="ix_scope"]'));
+      assert.match(content(editor), /指示の入力中に処方が変わりました/);
+    };
+    edit();
+    h.answers["hc/pharmacy/sources"] = () => {throw new Error("合成の取得失敗");};
+    h.model.actor = 2;
+    form.refreshActor();
+    await settle();
+    remove();
+    assert.match(content(editor), /分指定の最短間隔を保存できません/);
+    h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: true};
+    await button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+    assert.equal(grid.prnMinutes, true);
+    assert.doesNotMatch(content(editor), /分指定の最短間隔を保存できません/);
+    button(editor, "指示を反映").click();
+    unchanged();
+    remove();
+    unchanged();
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length + h.reviews.length, 0);
+    button(editor, "やめる").click();
+    edit();
+    h.model.meta.write_level = "read_only";
+    remove();
+    unchanged();
+    h.model.meta.write_level = "clinical_confirm";
+    button(editor, "やめる").click();
+    edit();
+    saved.version++;
+    remove();
+    unchanged();
+    button(editor, "やめる").click();
+    edit();
+    remove();
+    assert.equal(editor.hidden, true);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 1);
+    const sent = h.updated()[0][1];
+    assert.equal(sent.expected_version, saved.version);
+    assert.equal(sent.values.prn_interval_minutes, true);
+    assert.deepEqual(sent.values.instructions, []);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkMinuteRecovery() {
+  for (const failed of [false, true]) {
+    const h = rxWorkspaceHarness(), source = "hc/pharmacy/sources";
+    let answer;
+    h.answers[source] = () => {
+      if (failed) throw new Error("合成の取得失敗");
+      return new Promise(resolve => {answer = resolve;});
+    };
+    const form = h.run("rxForm")(1, record({[minutes]: 30}), () => {});
+    document.body.append(form);
+    try {
+      await settle();
+      const summary = form.querySelector(".form-problems"), add = form.querySelector(".rx-ix-add");
+      const issued = form.querySelector('[name="issued_on"]');
+      if (failed) h.type(form, "", issued);
+      await form.onsubmit({preventDefault() {}});
+      assert.match(content(summary), /分指定の最短間隔を保存できません/);
+      assert.equal(add.getAttribute("aria-invalid"), "true");
+      const enabled = {prn_interval_minutes: true};
+      if (failed) {
+        h.answers[source] = enabled;
+        await button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+      } else answer(enabled);
+      await settle();
+      assert.equal(form.grid.prnMinutes, true);
+      assert.equal(add.getAttribute("aria-invalid"), null);
+      assert.equal(add.getAttribute("aria-describedby"), null);
+      assert.doesNotMatch(content(form), /分指定の最短間隔を保存できません/);
+      assert.equal(summary.hidden, !failed);
+      assert.equal(form.dataset.rxStatus, failed ? "invalid" : "saved");
+      if (failed) {
+        assert.match(content(summary), /1か所.*処方日を入力/s);
+        assert.equal(issued.getAttribute("aria-invalid"), "true");
+      } else assert.equal(document.activeElement, form.querySelector(".rx-person"));
+      assert.equal(h.posts.length + h.reviews.length, 0);
+      assert.equal(form.grid.collectInstructions()[0].value[minutes], 30);
+      if (failed) continue;
+
+      // An unrelated field rejected by the server stays marked across a temporary loss of support.
+      h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+        data: {error: "invalid_fields", fields: ["lines.1.dosage.amount"]}});
+      await form.onsubmit({preventDefault() {}});
+      const amount = form.grid.rows()[0].inputs.amount, picker = form.querySelector(".rx-source-picker");
+      amount.focus();
+      h.answers[source] = {};
+      await picker.reload();
+      assert.match(content(summary), /2か所.*分指定の最短間隔を保存できません.*小数5桁/s);
+      h.answers[source] = enabled;
+      await picker.reload();
+      assert.equal(document.activeElement, amount);
+      assert.equal(amount.getAttribute("aria-invalid"), "true");
+      assert.match(content(summary), /1か所.*小数5桁/s);
+      assert.equal(h.updated().length + h.reviews.length, 0);
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("1733 操作者や処方の版が変わった指示は反映も削除もせず、開き直して確認する", checkMinuteRemoval)),
+  whenPharmacy(collected("1733 分指定の提供状態を取得できたら、保存を妨げていたエラーだけを解消する", checkMinuteRecovery)),
   whenPharmacy(collected("1733 編集中も提供状態に従い、操作者変更と取得失敗をまたいで最短間隔を保つ", checkOpenIntervalCapability)),
   whenPharmacy(collected("1733 患者を切り替えた後の遅い応答で分指定を開かず、時間指定を保つ", checkStaleCapability)),
   whenPharmacy(collected("1733 最短間隔は単位を変えたら再入力し、取消・未指定・上限・変換中を区別する", checkMinuteControls)),

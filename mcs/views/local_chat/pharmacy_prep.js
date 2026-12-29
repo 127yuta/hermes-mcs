@@ -218,6 +218,7 @@ function rxPrepEditor(grid, unmark) {
   editor.dataset.noDraft = "true";
   editor.hidden = true;
   const fieldIssues = formProblems(editor);
+  const error = el("p", "", "hc-caution", {role: "alert"});
   const comparisonBox = el("div", null, "rx-instruction-comparison", {"aria-live": "polite"});
   comparisonBox.hidden = true;
 
@@ -240,7 +241,11 @@ function rxPrepEditor(grid, unmark) {
     if (grid.prnMinutes === enabled) return;
     grid.prnMinutes = enabled;
     updatePrnInterval?.(enabled);
-    if (hasMinutes()) grid.drawInstructions();
+    if (enabled && error.textContent === RX_PRN_READ_ONLY) error.textContent = "";
+    if (hasMinutes()) {
+      grid.drawInstructions();
+      grid.refreshProblems?.();
+    }
   };
   grid.instructionPanel = box;
   grid.instructionComparisonBox = comparisonBox;
@@ -973,7 +978,6 @@ function rxPrepEditor(grid, unmark) {
       return;
     }
     const rows = namedRows();
-    const error = el("p", "", "hc-caution", {role: "alert"});
     const clearWarning = () => {
       fieldIssues.clear();
       error.textContent = "";
@@ -1120,14 +1124,17 @@ function rxPrepEditor(grid, unmark) {
       else grid.invalidateDisplay();
       (row?.inputs.drug_name || addButton).focus();
     };
-    const apply = () => {
+    const withCurrentInstruction = action => () => {
       clearWarning();
       if (form?.rxComposing) return;
       if (minuteReadOnly(existing)) return warn(RX_PRN_READ_ONLY);
-      if (blocked) return warn(blocked, scopeSelect);
       if (!picker.current() || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
         return warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
       }
+      action();
+    };
+    const apply = withCurrentInstruction(() => {
+      if (blocked) return warn(blocked, scopeSelect);
       if (existing && details.get(existing.kind)?.supported === false) return warn("元の指示をすべて表示できません。「やめる」で戻り、原本を確認してください。");
       if (!statusSelect.value) return warn("原本を確認して指示の状態を選んでください。", statusSelect);
       if (picker.flush.composing()) return;
@@ -1188,9 +1195,8 @@ function rxPrepEditor(grid, unmark) {
       grid.drawInstructions();
       grid.prepEdited();
       (row?.inputs.drug_name || addButton).focus();
-    };
-    const remove = () => {
-      if (minuteReadOnly(existing)) return warn(RX_PRN_READ_ONLY);
+    });
+    const remove = withCurrentInstruction(() => {
       if (existing) {
         const idx = grid.instructions.indexOf(existing);
         if (idx >= 0) grid.instructions.splice(idx, 1);
@@ -1199,7 +1205,7 @@ function rxPrepEditor(grid, unmark) {
       grid.drawInstructions();
       grid.prepEdited();
       addButton.focus();
-    };
+    });
 
     editor.replaceChildren(
       el("legend", existing ? `追加指示${grid.instructions.indexOf(existing) + 1}を編集` : "追加指示を追加"),
