@@ -661,6 +661,7 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
     paper = prep.get("paper_origin")
     source = copied or (before if before and not before.get("paper_origin") else None)
     codes = paper_lifecycle.registered_codes(source) if source else []
+    row_ids = None
     if paper:
         if any(map(any, codes)):
             raise InvalidFields(["paper_origin"])
@@ -680,6 +681,7 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
     for index, (sent, line) in enumerate(zip(values.get("lines", ()), lines), 1):
         if "portion_codes" in sent and ("portion_codes" not in line or sent["portion_codes"] != line["portion_codes"]):
             raise InvalidFields([f"lines.{index}.portion_codes"])
+    return row_ids
 
 
 def _instruction_lines(lines, prep, row_ids):
@@ -696,7 +698,7 @@ def _instruction_lines(lines, prep, row_ids):
 
 def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=None, copied=None, read=None):
     """Validate retained sources, qualifications and confirmations against the same finalized targets."""
-    _bind_portion_codes(values, lines, prep, before=before, copied=copied)
+    copy_rows = _bind_portion_codes(values, lines, prep, before=before, copied=copied)
     prior = before or copied
     if prior and (prior.get("instructions") or prior.get("medication_changes")) and (before or "copy_row_ids" in prep):
         # A copy names positions in its immediate source. Paper corrections use each edition's own trace.
@@ -716,6 +718,7 @@ def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=Non
     medication.bind(db, values, patient_id, lines, prep, actor=actor, before=prior if before else None, copied=copied)
     if "regular_copy" in values:
         prep["regular_copy"] = values["regular_copy"]
+    return copy_rows
 
 
 def _registration(db, values, row, lines, prep, read, selected, *, expected_source_version,
@@ -767,6 +770,17 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     return copied_from, method, fields, shown
 
 
+def _paper_write_basis(values, prep, *, before=None, read=None):
+    """紙原指示を追記する場合だけ、その根拠を返す。同じ内容の再送は前の根拠を維持する。"""
+    if not prep.get("paper_origin"):
+        return None
+    if before is not None:
+        prior = before.get("paper_origin")
+        if "paper_origin" not in values or prior and prep["paper_origin"] == paper_lifecycle.clean_paper_origin(prior):
+            return None
+    return "rx_original" if read is not None else "corrected"
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
               registration_choice=registration.OMITTED):
@@ -806,13 +820,18 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     _write_lines(db, prescription_id, lines, prep)
     if prep.get("instructions"):
         instruction_store.append_tx(db, "prescription", prescription_id, 1, row["patient_id"], actor, prep["instructions"])
-    if prep.get("paper_origin"):
+    if basis := _paper_write_basis(values, prep, read=read):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, 1, row["patient_id"], actor, prep["paper_origin"],
-                                             basis="rx_original" if read is not None else "corrected")
+                                             basis=basis)
     created = prescription(db, prescription_id)
     if "copy_origin" in checked:
         created["copy_origin"] = checked["copy_origin"]
-    saved = {**created, "regular_copy": prep["regular_copy"]} if "regular_copy" in prep else created
+    # 作成時に確認した元行と手入力の区別は、訂正後も作成記録から参照する。
+    saved = dict(created)
+    if "regular_copy" in prep:
+        saved["regular_copy"] = prep["regular_copy"]
+    elif "copy_row_ids" in prep:
+        saved["copy_row_ids"] = prep["copy_row_ids"]
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
@@ -844,7 +863,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
                                     expected_allergies_digest=expected_allergies_digest, positions=True)
     # An old prescription may have gaps. Replacing it renumbers positions, which invalidates dispensing links.
     positions = [line.pop("position") for line in before["lines"]]
-    row, lines, prep = _clean_correction(db, before, values, actor=actor)
+    row, lines, prep, copy_rows = _clean_correction(db, before, values, actor=actor)
     if (("copy_row_ids" in prep or "medication_changes" in prep
          or "instructions" in values and (before.get("instructions") or prep.get("instructions"))
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
@@ -867,11 +886,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     if before.get("instructions") or prep.get("instructions"):
         instruction_store.append_tx(db, "prescription", prescription_id, expected_version + 1,
                                     row["patient_id"], actor, prep.get("instructions", []))
-    if (prep.get("paper_origin") and "paper_origin" in values
-            and (not before.get("paper_origin")
-                 or prep["paper_origin"] != paper_lifecycle.clean_paper_origin(before["paper_origin"]))):
+    if basis := _paper_write_basis(values, prep, before=before):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, expected_version + 1, row["patient_id"], actor,
-                                             prep["paper_origin"], basis="corrected")
+                                             prep["paper_origin"], basis=basis)
     # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
     if (("medication_changes" in prep and before.get("medication_changes", []) != prep["medication_changes"])
@@ -901,6 +918,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     saved = dict(after)
     if "medication_withdrawals" in prep:
         saved["medication_withdrawals"] = prep["medication_withdrawals"]
+    if copy_rows is not None:
+        saved["copy_row_ids"] = copy_rows
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
@@ -1115,7 +1134,7 @@ def _clean_correction(db, before, values, *, actor=None):
         raise InvalidFields(before["unreadable_targets"])
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, before=before)
-    _bind_instructions(db, values, row["patient_id"], lines, prep, actor=actor, before=before)
+    copy_rows = _bind_instructions(db, values, row["patient_id"], lines, prep, actor=actor, before=before)
     read_sources.check_issue_date(row["issued_on"], before.get("dispensed_on"))
     if row["issued_on"] != before["issued_on"]:
         row["issued_on_basis"] = "corrected"
@@ -1123,7 +1142,8 @@ def _clean_correction(db, before, values, *, actor=None):
         row["issued_on_basis"] = before["issued_on_basis"]
     if "lines" not in values and _pack_members(prep["prep_groups"]) != _pack_members(before["prep_groups"]):
         raise ValueError("stale_client")
-    return row, lines, prep
+    # 見出しだけの訂正も検査済みの行対応を残す。確認用の入力や digest には追加しない。
+    return row, lines, prep, copy_rows
 
 
 def _check_carry_over(before, values, *, copying=False):
@@ -1193,6 +1213,7 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
     if read is not None and (prescription_id is not None or values.get("copied_from") is not None):
         raise InvalidFields(["read"])
     selected = registration.choice(registration_choice)
+    before = None
     if prescription_id is not None:
         if selected is not None:
             raise InvalidFields(["registration_choice"])
@@ -1203,25 +1224,33 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
             raise ValueError("prescription_voided")
         if expected_version is not UNREVIEWED:
             require_same_version(before, expected_version)
-        row, lines, prep = _clean_correction(db, before, values)
+        row, lines, prep, copy_rows = _clean_correction(db, before, values)
         _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                            expected_previous_key=expected_previous_key)
         source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
         digest = _review_digest(prescription_id, None, row, lines, prep, selection,
                                 before=before, links=_correction_links(db, before))
         shown = {"source_id": source_id, "selection": selection, "digest": digest, "duplicate": None}
+        # 訂正元の版は、まだ登録していない入力自身の version と区別する。
+        shown["current_version"] = before["version"]
+        shown.update({key: before[key] for key in ("copied_from", "copy_origin") if key in before})
         origin = before
     else:
         row, lines, prep = _clean_new(db, values, read)
-        _, _, fields, shown = _registration(
+        copied_from, _, fields, shown = _registration(
             db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,
             expected_previous_key=expected_previous_key, documents=documents)
+        if copied_from is not None:
+            shown["copied_from"] = copied_from
+        copy_rows = prep.get("copy_row_ids")
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
         origin = fields or {}
     if origin.get("read_source_kind"):
         shown.update(read_source_kind=origin["read_source_kind"], dispensed_on=origin.get("dispensed_on"))
     if "instructions" in prep:
         shown["instructions"] = prep["instructions"]
+    if copy_rows is not None:
+        shown["copy_row_ids"] = copy_rows
     for field in medication.INPUTS:
         if field in prep:
             shown[field] = prep[field]
@@ -1230,6 +1259,9 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
               "rp_numbers": rp.rp_numbers(lines)}
     if "paper_origin" in prep:
         result["paper_origin"] = prep["paper_origin"]
+        # 照合には保存後の根拠を使う。入力内容や確認用の digest には書き戻さない。
+        result["paper_origin_basis"] = (_paper_write_basis(values, prep, before=before, read=read)
+                                        or before["paper_origin"]["basis"])
         original = (paper_lifecycle.original_paper_origin(db, prescription_id)
                     if prescription_id is not None else prep["paper_origin"])
         result["three_layer"] = paper_lifecycle.three_layer_view(
