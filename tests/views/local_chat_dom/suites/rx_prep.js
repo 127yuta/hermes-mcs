@@ -1460,6 +1460,149 @@ function dispensingDays(lines, days, positions = lines.map((_, i) => i + 1)) {
     {prescription_position: position, status: "not_in_dispensed", unmatched_reason: "missing"})}}};
 }
 
+async function checkHistoryDispensingDays1719() {
+  const {content} = require("../runtime");
+  const path = "hc/pharmacy/prescriptions";
+  const opened = ["linked", "paper", "pending", "newer", "recheck", "unlinked", "failed", "late", "retryActor"];
+  for (const scenario of [...opened, "left", "folded", "another", "patient", "actor", "scope", "assignment",
+    "version", "header", "other", "lines", "voided", "unreadable"]) {
+    const h = rxWorkspaceHarness();
+    const revision = h.model.assignmentRevision;
+    const drug = rxElectronicLine("合成錠Ａ", {days: 21});
+    const rx = rxPreviousRecord({lines: [drug], rp_numbers: [1], prep_groups: [], mixes: [], has_linked_dispensing: true});
+    if (scenario === "paper") rx.paper_origin = {lines: [{...drug, days: 28}], trace: {row_ids: [1], excluded: []}};
+    const detail = (days = 14) => {
+      const three_layer = dispensingDays(rx.lines, [days]);
+      three_layer.layers.registered.header = {patient_id: 1, prescription_id: 7, version: 3};
+      return structuredClone({...rx, three_layer});
+    };
+    const pending = [];
+    h.answers["hc/settings"] = {settings: {}};
+    h.answers[path] = params => params.id ? new Promise((resolve, reject) => pending.push({resolve, reject, params})) :
+      {items: [rx], previous: [], more: false};
+    const history = h.run("rxHistory")(1, () => true);
+    document.body.append(history);
+    try {
+      await history.registerReady;
+      const row = history.querySelector(".rx-record");
+      row.open = true;
+      row.ontoggle();
+      const select = label => button(row, label).onclick();
+      const respond = async record => {pending.at(-1).resolve({items: [record]}); await settle();};
+      if (scenario !== "pending") {
+        await respond(detail());
+        assert.match(content(row.querySelector('[data-layer="dispensed"]')), /14日分/);
+      }
+      await select("直す");
+      await select("直す");
+      assert.equal(pending.length, scenario === "pending" ? 1 : 2, scenario);
+      assert.deepEqual({...pending.at(-1).params}, {patient: 1, id: 7, actor: 1});
+      const days = ["newer", "late", "retryActor"].includes(scenario) ? 12 : 14;
+      const record = detail(days);
+      const previous = pending.at(-1);
+      if (scenario === "late") {
+        await select("内容");
+        await select("直す");
+        assert.equal(pending.length, 3);
+      }
+      if (scenario === "left") await select("取り消す");
+      if (scenario === "folded") {row.open = false; row.ontoggle(); row.open = true; row.ontoggle();}
+      if (scenario === "another") history.rxStart.switchTo("manual");
+      if (scenario === "patient") h.model.patient++;
+      if (scenario === "actor") {
+        for (const actor of [2, 1]) {h.model.actor = actor; row.refreshActorRead();}
+      }
+      if (scenario === "scope") h.model.scope = "mine";
+      if (scenario === "assignment") h.model.assignmentRevision = (revision || 0) + 1;
+      if (scenario === "version") record.version++;
+      if (scenario === "header") record.three_layer.layers.registered.header.version++;
+      if (scenario === "other") record.patient_id++;
+      if (scenario === "lines") record.lines[0].days++;
+      if (scenario === "voided") record.voided_at = 1234;
+      if (scenario === "unreadable") record.unreadable_targets = ["instructions"];
+      if (scenario === "recheck") record.three_layer.recheck_dispensing = true;
+      if (scenario === "unlinked") {delete record.three_layer; delete record.has_linked_dispensing;}
+      if (scenario === "failed" || scenario === "retryActor") {
+        if (scenario === "failed") previous.reject(new Error("synthetic"));
+        else {h.model.actor = 2; row.refreshActorRead();}
+        await settle();
+        assert.equal(row.querySelector(".rx-workspace"), null);
+        button(row, "もう一度読み込む").click();
+        assert.equal(pending.length, 3);
+        assert.equal(pending.at(-1).params.actor, h.model.actor);
+      }
+      await respond(record);
+      if (scenario === "late" || scenario === "retryActor") {
+        previous.resolve({items: [detail()]});
+        await settle();
+        assert.equal(row.querySelectorAll(".rx-workspace").length, 1);
+      }
+      assert.equal(h.posts.length, 0, scenario);
+      assert.equal(rx.three_layer, undefined);
+      const form = row.querySelector(".rx-workspace");
+      if (!opened.includes(scenario)) {
+        assert.equal(form, null, scenario);
+        assert.doesNotMatch(content(row), /今回交付/, scenario);
+        if (scenario === "another") assert.equal(history.querySelectorAll(".rx-workspace").length, 1);
+        continue;
+      }
+      assert.ok(form && history.rxStart.hasEntry(), scenario);
+      const [rp] = form.grid.rps();
+      if (["recheck", "unlinked"].includes(scenario)) assert.doesNotMatch(content(rp.head), /今回交付/);
+      else {
+        const paper = scenario === "paper" ? "（原本28日分）" : "";
+        assert.ok(content(rp.head).includes(`処方21日分${paper}／今回交付${days}日分`), scenario);
+      }
+      if (scenario === "linked") {
+        h.model.actor = 2;
+        form.refreshActorRead();
+        assert.doesNotMatch(content(rp.head), /今回交付/);
+        assert.equal(rp.inputs.days.value, "21");
+      }
+      h.type(form, "18", rp.inputs.days);
+      h.type(form, "21", rp.inputs.days);
+      assert.doesNotMatch(content(rp.head), /今回交付/);
+      assert.equal(h.posts.length, 0);
+    } finally {h.model.assignmentRevision = revision; history.remove(); h.restore();}
+  }
+}
+
+async function checkOtherCorrections1719() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  h.model.resident = false;
+  const rx = rxPreviousRecord({lines: [rxElectronicLine("合成錠Ａ", {days: 21})], rp_numbers: [1], prep_groups: [], mixes: []});
+  const detail = {...rx, has_linked_dispensing: true, three_layer: dispensingDays(rx.lines, [14])};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = ({actor}) => ({items: [actor === 1 ? detail : rx], more: false});
+    const use = h.run("residualUseEntry")({patient_id: 1, unit: "錠"}, {prescription_id: 7, used_quantity: 1}, () => {});
+    host.append(use);
+    button(use, "処方と服用期間を確認").click();
+    await settle();
+    const entry = use.querySelector(".rx-record");
+    entry.ontoggle();
+    await button(entry, "直す").onclick();
+    await settle();
+    assert.match(content(entry.querySelector(".rx-rp-head")), /処方21日分／今回交付14日分/);
+    assert.equal(h.posts.length, 0);
+
+    // A correction outside the register can also accept a newer version after a conflict.
+    const form = h.run("rxForm")(1, {...rx, version: 2}, () => {});
+    host.replaceChildren(form);
+    await settle();
+    h.writes["pharmacy/prescription.update"] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    const submit = () => form.onsubmit({preventDefault() {}});
+    await Promise.all([submit(), submit()]);
+    await settle();
+    assert.equal(h.updated().length, 1);
+    assert.equal(h.updated()[0][1].expected_version, 2);
+    assert.match(content(host.querySelector(".rx-person")), /処方ID 7・第3版/);
+    assert.match(content(host.querySelector(".rx-rp-head")), /処方21日分／今回交付14日分/);
+  } finally {host.remove(); h.restore();}
+}
+
 async function checkStoredDispensingPositions1719() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness();
@@ -2202,6 +2345,8 @@ module.exports = [
   whenPharmacy(collected("1719 checkPartialSchedules1719", checkPartialSchedules1719)),
   whenPharmacy(collected("1719 checkLegacyPaperPreview1719", checkLegacyPaperPreview1719)),
   whenPharmacy(collected("1719 checkStoredDispensingPositions1719", checkStoredDispensingPositions1719)),
+  whenPharmacy(collected("1719 処方履歴から直すときに該当する版の交付日数だけを使う", checkHistoryDispensingDays1719)),
+  whenPharmacy(collected("1719 残薬の活用記録と競合後の最新処方でも操作者に対応する交付日数を開く", checkOtherCorrections1719)),
   whenPharmacy(collected("1719 checkDispensingFreshness1719", checkDispensingFreshness1719)),
   whenPharmacy(collected("1719 checkDispensingRecheck1719", checkDispensingRecheck1719)),
   whenPharmacy(collected("1719 checkReceiptDays1719", checkReceiptDays1719)),

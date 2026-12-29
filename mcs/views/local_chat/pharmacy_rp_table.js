@@ -601,6 +601,12 @@ function rxGrid(record, options = {}) {
     rebuildComparison();
     for (const rp of rps()) rp.refreshHead();
   };
+  grid.clearDispensingDays = () => {
+    const shown = [originRecord?.days, comparison?.days].filter(days => days?.dispensing.size);
+    if (!shown.length) return;
+    for (const days of shown) days.dispensing.clear();
+    for (const rp of rps()) rp.refreshHead();
+  };
   grid.dispensingSummary = () => {
     rebuildComparison();
     const comparisonData = comparison?.data;

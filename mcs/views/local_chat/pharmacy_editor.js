@@ -305,7 +305,7 @@ function rxWriteScope(form, patientId) {
 async function rxResolveConflict(record, active, label, open, sameVersion, editing = false) {
   if (!active()) return;
   const {patient_id: patient, prescription_id: id} = record;
-  const result = await api("hc/pharmacy/prescriptions", {patient, id}).catch(() => null);
+  const result = await rxPrescriptionDetail(patient, id).catch(() => null);
   if (!active()) return;
   const latest = result?.items?.[0];
   if (latest?.patient_id !== patient || latest.prescription_id !== id ||
@@ -1680,6 +1680,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     defaults?.invalidate();
     clearResume();
     previewTurn++;
+    grid.clearDispensingDays();
     closeOriginal();
     sourcePicker.hidden = true;
     sourcePicker.replaceChildren();
