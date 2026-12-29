@@ -320,7 +320,7 @@ def test_a_promise_without_a_subject_is_not_closed_by_the_verb_alone():
 
 @pytest.mark.parametrize("correction", [
     "すみません、間違えました。", "すみません。間違えました。", "先ほどのは、間違いでした。",
-    "訂正します。", "訂正いたします。", "訂正です。", "間違いです。",
+    "訂正します。", "訂正いたします。", "訂正です。", "間違いです。", "今のは間違いだった。",
 ])
 @pytest.mark.parametrize("split", [True, False])
 def test_a_corrected_call_report_is_not_completion_across_a_segment_break(correction, split):
@@ -331,6 +331,38 @@ def test_a_corrected_call_report_is_not_completion_across_a_segment_break(correc
 
 def test_mention_of_another_medicine_does_not_retract_the_previous_promise():
     _assert_promise_resolution("朝の薬の件で電話します。", ["違う薬の件もあります。"], False)
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_only_the_last_sentence_is_replaced_when_the_next_utterance_corrects_it(split):
+    promise = "朝の薬の件で電話します。"
+    dose = "夜の薬は1錠です。"
+    update = "すみません、間違えました。夜の薬は2錠です。"
+    texts = [promise + dose, update] if split else [promise + dose + update]
+    segments = [{"n": n, "text": text} for n, text in enumerate(texts)]
+    result = tc.extract_rule_candidates_from_segments(segments)
+    assert [c["quote"] for c in result["candidates"]] == [promise]
+    assert [(c["quote"], c["reason"]) for c in result["excluded"]] == [(dose, "self_corrected")]
+    for quote, accepted in [(promise, True), (dose, False), (promise + dose, False)]:
+        start = texts[0].index(quote)
+        answer = {"candidates": [{
+            "candidate_kind": "promise" if quote == promise else "check_item", "segment_n": 0,
+            "char_start": start, "char_end": start + len(quote), "quote": quote,
+            "existing_target_kind": "", "existing_target_id": 0, "hold_reason": "",
+        }]}
+        assert tc.PURPOSE.accept(tc._material(segments), answer) == (answer if accepted else None)
+    # 完了の報告に続く別件だけが訂正された場合も、報告は取り消さない。
+    done = "朝の薬の件で電話しました。" + dose
+    _assert_promise_resolution(promise, [done, update] if split else [done + update], True)
+
+
+def test_a_retracted_answer_does_not_resolve_a_question():
+    question = "朝の薬は何錠ですか？"
+    segments = [{"n": n, "text": text} for n, text in enumerate([
+        question, "確認できました。", "今のは間違いだった。確認はまだです。",
+    ])]
+    result = tc.extract_rule_candidates_from_segments(segments)
+    assert result["candidates"][0]["quote"] == question
 
 
 def _assert_promise_resolution(quote, replies, resolved, drugs=()):

@@ -112,7 +112,7 @@ _CANCEL_NEGATE_RE = re.compile(
     r"|やっぱり(?:不要|いらない|大丈夫|やめます|やめた)"
     r"|(?:電話|連絡|確認|配達|お届け)(?:は)?(?:不要|いらない|しなくて(?:いい|大丈夫))"
 )
-_CORRECTION_PHRASE = r"(?:訂正します|訂正いたします|訂正です|間違いです|間違いでした|間違えました)"
+_CORRECTION_PHRASE = r"(?:訂正します|訂正いたします|訂正です|間違い(?:です|でした|だった)|間違えました)"
 _CORRECTION_LEAD = r"(?:(?:いや|いえ|すみません|あ)[。、,\s]*)?(?:(?:さっき|先ほど|今)の(?:は)?[、,\s]*)?"
 _SELF_CORRECTION_PREFIX_RE = re.compile(
     rf"^\s*{_CORRECTION_LEAD}(?:{_CORRECTION_PHRASE}|間違いで|"
@@ -128,7 +128,7 @@ _MID_CORRECTION_RE = re.compile(
     rf"(?:{_CORRECTION_PHRASE}|違います|違いました|違う|違った))"
     r"[。、,！!\s]+"
 )
-_EXPLICIT_CORRECTION_RE = re.compile(r"訂正|間違えました|間違いでした")
+_EXPLICIT_CORRECTION_RE = re.compile(r"訂正|間違えました|間違い(?:です|でした|だった)")
 _SENTENCE_END_RE = re.compile(r"[。！？!?]")
 _RESOLVED_LATER_RE = re.compile(
     r"(?:もう|すでに)?(?:解決しました|解決した|解決済み|分かりました|わかりました|確認できました|確認済み|大丈夫になりました|助かりました|それで大丈夫です)"
@@ -415,11 +415,11 @@ def _promise_resolved(quote: str, later: list[dict]) -> bool:
     completed = re.compile(re.escape(action) + _PROMISE_END)
     for index, seg in enumerate(later):
         text = seg["text"]
-        if action not in text or _is_retracted_by_next_segment(index, later):
+        if action not in text:
             continue
         if _THIRD_PARTY_RE.search(text) or _INJECTION_RE.search(text):
             continue
-        spans, _ = _correction_spans(text)
+        spans, _ = _correction_spans(later, index)
         for start, end, _corrected in spans:
             for sentence in re.split(r"(?<=[。！？!?])", text[start:end]):
                 match = completed.search(sentence)
@@ -432,21 +432,18 @@ def _is_resolved_by_later_segment(index: int, segments: list[dict], drugs, *, qu
     if kind == "promise" or (_PROMISE_RE.search(quote) and not _QUESTION_RE.search(quote)):
         return _promise_resolved(quote, segments[index + 1:])
     current_words = _topic_keywords(quote, drugs)
-    for later in segments[index + 1:]:
+    for later_index, later in enumerate(segments[index + 1:], index + 1):
         later_text = later["text"]
         if not _RESOLVED_LATER_RE.search(later_text):
             continue
-        # 解決語があり、同じ話題語を共有するか直後の応答であれば解決済みとみなす。
-        if later["n"] == segments[index]["n"] + 1 or (current_words & _topic_keywords(later_text, drugs)):
-            return True
+        for start, end, _ in _correction_spans(segments, later_index)[0]:
+            answer = later_text[start:end]
+            # 訂正後も解決語が残り、同じ話題語を共有するか直後の応答であれば解決済みとみなす。
+            if _RESOLVED_LATER_RE.search(answer) and (
+                later["n"] == segments[index]["n"] + 1 or current_words & _topic_keywords(answer, drugs)
+            ):
+                return True
     return False
-
-
-def _is_retracted_by_next_segment(index: int, segments: list[dict]) -> bool:
-    if index + 1 >= len(segments):
-        return False
-    nxt = segments[index + 1]["text"]
-    return bool(_SELF_CORRECTION_PREFIX_RE.match(nxt))
 
 
 def _trim_span(text: str, start: int, end: int) -> tuple[int, int]:
@@ -473,24 +470,29 @@ def _post_correction_span(text: str) -> tuple[int, int, bool]:
     return start, end, True
 
 
-def _correction_spans(text: str) -> tuple[list[tuple[int, int, bool]], list[tuple[int, int]]]:
-    """候補にする範囲と、同じ発言の中で言い直されて置き換わった文の範囲を返す。
+def _correction_spans(segments: list[dict], index: int) -> tuple[list[tuple[int, int, bool]], list[tuple[int, int]]]:
+    """候補にする範囲と、同じ発言または次の発言で言い直されて置き換わった文の範囲を返す。
 
     置き換わったとみなすのは訂正の直前の1文だけ。それより前の別の話は候補の範囲に残す。
     """
+    text = segments[index]["text"]
     start, end, corrected = _post_correction_span(text)
     spans, replaced = [], []
-    for match in _MID_CORRECTION_RE.finditer(text, start, end):
-        if match.end() >= end:
-            break  # 言い直した内容がこの発言に無い。
-        old = text[start:match.start()].rstrip("。！？!?、, \t\n　")
+    boundaries = [(m.start(), m.end(), m.group()) for m in _MID_CORRECTION_RE.finditer(text, start, end)
+                  if m.end() < end]
+    if index + 1 < len(segments):
+        following = _SELF_CORRECTION_PREFIX_RE.match(segments[index + 1]["text"])
+        if following:
+            boundaries.append((end, end, following.group()))
+    for before, after, marker in boundaries:
+        old = text[start:before].rstrip("。！？!?、, \t\n　")
         old_start = start + max((m.end() for m in _SENTENCE_END_RE.finditer(old)), default=0)
-        if not _EXPLICIT_CORRECTION_RE.search(match.group()) and _QUESTION_RE.search(text[old_start:match.start()]):
+        if not _EXPLICIT_CORRECTION_RE.search(marker) and _QUESTION_RE.search(text[old_start:before]):
             continue  # 質問への「違います」は答えで、言い直しではない。「訂正します」は質問そのものの言い直し。
         if old:
             spans.append((*_trim_span(text, start, old_start), corrected))
-            replaced.append(_trim_span(text, old_start, match.start()))
-        start, corrected = match.end(), True
+            replaced.append(_trim_span(text, old_start, before))
+        start, corrected = after, True
     spans.append((*_trim_span(text, start, end), corrected))
     return [span for span in spans if span[0] < span[1]], replaced
 
@@ -581,19 +583,8 @@ def extract_rule_candidates_from_segments(
             })
             continue
 
-        # 3. 直後の発言で言い直し・訂正された旧発言は除外する。
-        if _is_retracted_by_next_segment(idx, norm_segments):
-            excluded.append({
-                "segment_n": seg_n,
-                "char_start": start,
-                "char_end": end,
-                "quote": text[start:end],
-                "reason": "self_corrected",
-            })
-            continue
-
-        # 4. 言い直しで置き換わった文は除き、残る範囲ごとに判定する。
-        spans, replaced = _correction_spans(text)
+        # 3. 言い直しで置き換わった文は除き、残る範囲ごとに判定する。
+        spans, replaced = _correction_spans(norm_segments, idx)
         excluded.extend({
             "segment_n": seg_n,
             "char_start": old_start,
@@ -604,7 +595,7 @@ def extract_rule_candidates_from_segments(
         for span_start, span_end, had_self_correction in spans:
             quote = text[span_start:span_end]
 
-            # 5. 取り消し・否定（「電話するつもりだったが不要」等）は候補から外す。
+            # 4. 取り消し・否定（「電話するつもりだったが不要」等）は候補から外す。
             if _CANCEL_NEGATE_RE.search(quote):
                 excluded.append({
                     "segment_n": seg_n,
@@ -620,7 +611,7 @@ def extract_rule_candidates_from_segments(
             kind, signals = _classify_span(quote, marked=marked, has_existing=target_id is not None, drugs=drugs)
             if kind is None:
                 continue
-            # 6. 約束の履行や取消しと、質問への回答を区別する。
+            # 5. 約束の履行や取消しと、質問への回答を区別する。
             if _is_resolved_by_later_segment(idx, norm_segments, drugs, quote=quote, kind=kind):
                 excluded.append({
                     "segment_n": seg_n,
@@ -1024,11 +1015,9 @@ def accept(material: dict, answer) -> dict | None:
             return None
         # 引用だけでは取消や言い直しが見えない。規則ベースと同じ範囲の中にあるかを、その範囲の全文で確かめる。
         inner_start, inner_end = _trim_span(text, start, end)
-        span = next((s for s in _correction_spans(text)[0] if s[0] <= inner_start and inner_end <= s[1]), None)
-        if span is None or _CANCEL_NEGATE_RE.search(text[span[0]:span[1]]):
-            return None
         idx = seg_index[seg_n]
-        if _is_retracted_by_next_segment(idx, segments):
+        span = next((s for s in _correction_spans(segments, idx)[0] if s[0] <= inner_start and inner_end <= s[1]), None)
+        if span is None or _CANCEL_NEGATE_RE.search(text[span[0]:span[1]]):
             return None
         if _is_resolved_by_later_segment(idx, segments, drugs, quote=text[span[0]:span[1]], kind=kind):
             return None
