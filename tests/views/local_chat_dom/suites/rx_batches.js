@@ -1590,8 +1590,12 @@ async function checkFinderMovedPaperDrug() {
     grid.moveRow(pending, target);
     begin();
     button(form, "1剤1薬の内訳").click();
-    assert.match(content(dialog()), /隔日（紙の原本）/);
+    assert.match(content(dialog()), /剤2　隔日/);
     assert.doesNotMatch(content(dialog()), /非表示の薬あり/);
+    const choices = dialog().querySelector("select");
+    choices.value = "1"; choices.listeners.change();
+    assert.match(content(dialog()), /対象外: 隔日（紙の原本）/);
+    assert.equal(h.run("rxBatchPlan")(grid, "days")[1].source, "紙の原本");
   });
 }
 
