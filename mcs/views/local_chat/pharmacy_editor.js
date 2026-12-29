@@ -229,10 +229,7 @@ function rxSamePrescriptionLine(line, input) {
   // Only these checkboxes are a set. The display order differs from the ledger's sorted keys.
   fields.timings = [...fields.timings].sort();
   if (!Object.keys(fields).every(key => rxEqual(line[key], fields[key]))) return false;
-  return rxEqual(line.dosage, {...dosage, amount: rxReviewedAmount(dosage.amount),
-    unit: dosage.unit.normalize("NFKC"), standard_unit: dosage.standard_unit.normalize("NFKC"),
-    conversion: rxReviewedAmount(dosage.conversion, true), single: rxReviewedAmount(dosage.single),
-    portions: dosage.portions.map(value => rxReviewedAmount(value))});
+  return rxEqual(line.dosage, rxReviewedDosage(dosage));
 }
 function rxPaperValues(origin) {
   if (!origin) return null;

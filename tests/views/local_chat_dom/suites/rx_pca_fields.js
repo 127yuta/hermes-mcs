@@ -426,13 +426,17 @@ async function checkLinkedSettings() {
   });
 }
 
-async function withInfusionCopy(instructions, check, {repeatDrug = false} = {}) {
+async function withInfusionCopy(instructions, check, {repeatDrug = false, rows} = {}) {
   await withEditor(async ({h, record}) => {
     const previous = {...record, effective_source_id: 21, instructions};
     if (repeatDrug) previous.lines = [record.lines[0], structuredClone(record.lines[0])];
+    if (rows) {
+      previous.lines = rows;
+      previous.rp_numbers = rows.map(row => row.rp_no);
+    }
     const before = JSON.stringify(previous);
     const {lines, prescription_id: id, version, issued_on, ...header} = previous;
-    const source = {...header, prescription_id: id, version, issued_on, drug_count: lines.length, rp_count: 1};
+    const source = {...header, prescription_id: id, version, issued_on, drug_count: lines.length, rp_count: new Set(previous.rp_numbers).size};
     h.answers["hc/pharmacy/prescriptions"] = params => ({previous: [source], items: params.id ? [previous] : [], more: false});
     for (const history of [false, true]) {
       const box = history ? h.run("rxDraftFrom")(previous, () => {}) : h.run("rxForm")(1, null, () => {}, {doFrom: source});
@@ -446,7 +450,7 @@ async function withInfusionCopy(instructions, check, {repeatDrug = false} = {}) 
         const form = history ? box.querySelector("form") : box;
         const {grid} = form, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
         const field = name => editor.querySelector('[name="ix_' + name + '"]');
-        assert.equal(grid.collectInstructions().length, 2);
+        assert.equal(grid.collectInstructions().length, instructions.length);
         await check({h, history, form, grid, editor, field, id, version});
         assert.equal(JSON.stringify(previous), before);
       } finally {box.remove();}
@@ -587,6 +591,46 @@ async function checkCopiedInfusionRows() {
   });
 }
 
+async function checkCopiedInfusionMatches() {
+  const line = (amount, drug = "合成注射薬A", usage = "用法A", rp_no = 1) => rxElectronicLine(drug, {
+    form: "5", unit: "管", route: "continuous_sc", amount, usage, rp_no,
+  });
+  for (const sibling of [line("2"), line("1", "合成注射薬Ａ"), line("1", "合成注射薬A", "用法Ａ", 2)]) {
+    await withInfusionCopy([flow], async ({h, form, grid, editor, field, id, version, history}) => {
+      grid.instructionTarget(1).click();
+      field("status").value = "unknown";
+      field("status").onchange();
+      button(editor, "指示を反映").click();
+      assert.ok(editor.hidden);
+      if (sibling.dosage.amount === "2") {
+        const other = grid.rows()[1];
+        const retained = {kind: "prescription", id, version};
+        assert.deepEqual({...grid.collectInstructions()[0].origin}, retained);
+        h.type(form, "1", other.inputs.amount);
+        assert.equal(grid.collectInstructions()[0].origin.kind, "corrected");
+        h.type(form, "2", other.inputs.amount);
+        assert.deepEqual({...grid.collectInstructions()[0].origin}, retained);
+        h.type(form, "1", other.inputs.amount);
+        grid.rows()[0].before(other);
+      }
+      const number = sibling.dosage.amount === "2" ? 2 : 1;
+      const expected = {kind: flow.kind, status: "unknown", targets: [{scope: "line", number}], origin: {kind: "corrected"}};
+      assert.equal(grid.displayRx().instructions[0].origin.kind, "corrected");
+      assert.deepEqual(JSON.parse(JSON.stringify(grid.collectInstructions())), [expected]);
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      const count = h.created().length;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.created().length, count + 1);
+      const payload = h.created().at(-1)[1];
+      assert.deepEqual(payload.values.instructions, [expected]);
+      assert.equal(payload.values.copied_from, id);
+      assert.equal(payload.expected_source_version, version);
+      assert.equal(Boolean(payload.expected_previous_key), !history);
+    }, {rows: [line("1"), sibling]});
+  }
+}
+
 async function checkUndatedCopy() {
   await withEditor(({grid, record, set, apply, open}) => {
     const source = {id: record.prescription_id, version: record.version};
@@ -697,5 +741,6 @@ async function checkInfusionEditions() {
 }
 
 module.exports = [checkPcaSubmission, checkPcaDraft, checkPcaContext, checkPcaDelivery, checkPcaLimitsAndCopy, checkIncompletePca, checkContinuousTargets,
-  checkPumpTargets, checkLinkedSettings, checkInfusionCopy, checkSameTargetCopy, checkCopiedInfusionRows, checkUndatedCopy, checkInfusionEditions]
+  checkPumpTargets, checkLinkedSettings, checkInfusionCopy, checkSameTargetCopy, checkCopiedInfusionRows, checkCopiedInfusionMatches,
+  checkUndatedCopy, checkInfusionEditions]
   .map(check => whenPharmacy(collected("x12 " + check.name, check)));

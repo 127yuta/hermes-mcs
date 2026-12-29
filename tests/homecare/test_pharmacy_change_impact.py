@@ -212,6 +212,15 @@ def test_edition_numbers_follow_current_order_and_only_sealed_removals_are_compa
     assert added["previous_number"] is None and added["current_number"] == 1
     unknown = detail(5, "inquiry", unsealed)
     assert unknown["saved"] == original and "instruction_comparison" not in unknown
+    for inquiry, expected in [(cleared, removed["current"]), (unsealed, original)]:
+        write("inquiry.answer", id=inquiry, expected_version=2, answered_at=DAY + "T11:00", answer="変更",
+              answer_source="合成の電話")
+        write("inquiry.resolve", id=inquiry, expected_version=3, status="partial", reflected_prescription_id=key,
+              prescription_version=5, reflected_scope="合成注射薬のみ")
+        reflected = detail(5, "inquiry", inquiry)
+        assert reflected["inquiry"]["sent_prescription"] == expected
+        assert reflected["saved"] == reflected["current"] == restored["current"]
+        assert "instruction_comparison" not in reflected
 
 
 def test_missing_digest_void_restore_and_explicit_replacement(case):

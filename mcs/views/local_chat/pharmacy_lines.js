@@ -349,6 +349,13 @@ function rxInstructionConfirmation(item) {
     deliveryProblem: delivery?.missing && delivery.message};
 }
 
+function rxInstructionConfirmationLabel(check, detailed) {
+  if (check.reconfirm) return "調剤には薬剤師の再確認が必要";
+  if (detailed && check.status === "unconfirmed") return "薬剤師未確認（要確認）";
+  if (detailed && check.status === "unknown") return "薬剤師の確認状態不明";
+  return RX_IX_CONFIRM_STATES[check.status] || "薬剤師の確認状態不明";
+}
+
 function rxInstructionOrigin(item) {
   const source = {prescription: "前の処方", dispensing: "調剤記録"}[item.origin?.kind];
   return source && item.origin.version && `根拠 ${source}（第${item.origin.version}版）`;
@@ -418,8 +425,8 @@ function rxInstructionSummary(item, rx) {
     if (v.ratio_text) parts.push("原本の比率 " + v.ratio_text);
   }
   const confirmation = rxInstructionConfirmation(item);
+  if (confirmation) parts.push(rxInstructionConfirmationLabel(confirmation, Boolean(rx)));
   if (confirmation?.reconfirm) {
-    parts.push("調剤には薬剤師の再確認が必要");
     if (rx && confirmation.deliveryProblem) details.push(confirmation.deliveryProblem);
     if (confirmation.overLimit) {
       if (rx) details.unshift("追加1回量が上限量を超えています。");
@@ -428,10 +435,6 @@ function rxInstructionSummary(item, rx) {
     if (rx && confirmation.missing.length) {
       details.unshift("確認記録はありますが、" + rxInstructionAxes(confirmation.missing) + "の記載がありません。");
     }
-  } else if (confirmation) {
-    const {status} = confirmation;
-    const states = {unconfirmed: "薬剤師未確認（要確認）", unknown: "薬剤師の確認状態不明"};
-    parts.push(rx && states[status] || RX_IX_CONFIRM_STATES[status]);
   }
   if (item.timings?.length) parts.push(item.timings.map(t => RX_TIMINGS[t] || t).join("・"));
   if (item._needsReconfirm) parts.push("前回Do再確認要");
@@ -553,6 +556,12 @@ function rxReviewedAmount(value, coefficient = false) {
   }
   const fraction = tail.replace(/0+$/, "");
   return fraction ? head + "." + fraction : head;
+}
+function rxReviewedDosage(dosage) {
+  return {...dosage, amount: rxReviewedAmount(dosage.amount),
+    unit: dosage.unit.normalize("NFKC"), standard_unit: dosage.standard_unit.normalize("NFKC"),
+    conversion: rxReviewedAmount(dosage.conversion, true), single: rxReviewedAmount(dosage.single),
+    portions: dosage.portions.map(value => rxReviewedAmount(value))};
 }
 // Keep the same decimal notation for the fields, the confirmation and the history.
 const RX_QUANTITY = new Intl.NumberFormat("ja-JP", {useGrouping: false, maximumSignificantDigits: 17});

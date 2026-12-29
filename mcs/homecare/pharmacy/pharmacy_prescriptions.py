@@ -327,6 +327,21 @@ def bind_course_members(record, lines, groups, *, for_review):
             record["instructions"] = orders
 
 
+def with_verified_clear(db, course):
+    """An absent audit field is not a removal. Trust only a sealed, empty instruction set."""
+    if not course or "instructions" in course or course.get("unreadable_targets"):
+        return course
+    # The live pointer survives metadata-only revisions. Archived records have no
+    # pointer, so a seal for a neighbouring version cannot establish their state.
+    cleared = db.execute("""
+        SELECT 1 FROM pharmacy_instruction_versions v
+        JOIN pharmacy_prescriptions p ON p.prescription_id=v.owner_id AND p.patient_id=v.patient_id
+        WHERE v.owner_kind='prescription' AND v.owner_id=? AND v.patient_id=? AND v.instruction_count=0
+          AND v.version=CASE WHEN p.version=? THEN p.instruction_version ELSE ? END""",
+        (course["prescription_id"], course["patient_id"], course["version"], course["version"])).fetchone()
+    return dict(course, instruction_state="cleared", instructions=[]) if cleared else course
+
+
 def _attach_instruction_state(record, empty_state, *, include_empty):
     """Use the pointer's meaning only after an empty list was read and the targets were checked."""
     if record.get("unreadable_targets"):

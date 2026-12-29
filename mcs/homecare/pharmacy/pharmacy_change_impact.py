@@ -361,21 +361,6 @@ def _matches_order(db, saved, order):
     return not changed
 
 
-def _with_verified_clear(db, course):
-    """An absent audit field is not a removal. Trust only a sealed, empty instruction set."""
-    if not course or "instructions" in course or course.get("unreadable_targets"):
-        return course
-    # The live pointer survives metadata-only revisions. Archived records have no
-    # pointer, so a seal for a neighbouring version cannot establish their state.
-    cleared = db.execute("""
-        SELECT 1 FROM pharmacy_instruction_versions v
-        JOIN pharmacy_prescriptions p ON p.prescription_id=v.owner_id AND p.patient_id=v.patient_id
-        WHERE v.owner_kind='prescription' AND v.owner_id=? AND v.patient_id=? AND v.instruction_count=0
-          AND v.version=CASE WHEN p.version=? THEN p.instruction_version ELSE ? END""",
-        (course["prescription_id"], course["patient_id"], course["version"], course["version"])).fetchone()
-    return dict(course, instruction_state="cleared", instructions=[]) if cleared else course
-
-
 def _detail(db, rx, row, ctx, selected):
     """Only a current row may open its own source and the specific prescription version it used."""
     patient, key, kind = rx["patient_id"], row["id"], row["kind"]
@@ -411,8 +396,8 @@ def _detail(db, rx, row, ctx, selected):
         detail["visit"] = dict(visit) if visit else None
     # Compare only the verified working edition, after checking the order digest.
     # Keep both source records intact and use the preview's unambiguous product pairs.
-    current = _with_verified_clear(db, rx)
-    saved = current if detail["saved"] is rx else _with_verified_clear(db, detail["saved"])
+    current = prescriptions.with_verified_clear(db, rx)
+    saved = current if detail["saved"] is rx else prescriptions.with_verified_clear(db, detail["saved"])
     detail.update(current=current, saved=saved)
     if (saved and saved["version"] != rx["version"] and saved.get("patient_id") == patient
             and saved.get("prescription_id") == rx["prescription_id"]

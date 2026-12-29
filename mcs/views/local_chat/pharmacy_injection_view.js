@@ -147,16 +147,24 @@ function rxInjectionStatus(item) {
 }
 
 function rxInjectionNotice(related, state, lostTarget, pending) {
-  if (related.length) return related.map(({number, item}) => {
-    const status = rxInjectionStatus(item);
-    if (!status && !item._needsReconfirm) return "追加指示" + number + "で投与方法を確認";
-    return rxInstructionLine(`追加指示${number}（${RX_IX_KINDS[item.kind].split("（")[0]}）`, status,
-      item._needsReconfirm && "原本で再確認してください。");
-  }).join("　");
-  if (pending) return "追加指示を確認できません。";
-  if (["unreadable", "unavailable"].includes(state) || lostTarget) return "追加指示を確認できません。原本を確認してください。";
-  if (state === "cleared") return "追加指示を解除済みです。";
-  return "注射の追加指示に投与量の記載なし";
+  if (related.length) {
+    const notices = el("span");
+    for (const [index, {number, item}] of related.entries()) {
+      if (index) notices.append("　");
+      const check = rxInstructionConfirmation(item);
+      const warning = check && check.status !== "confirmed";
+      const status = rxInjectionStatus(item) || (warning && rxInstructionConfirmationLabel(check, true));
+      const message = !status && !item._needsReconfirm ? "追加指示" + number + "で投与方法を確認" :
+        rxInstructionLine(`追加指示${number}（${RX_IX_KINDS[item.kind].split("（")[0]}）`, status,
+          item._needsReconfirm && "原本で再確認してください。");
+      notices.append(warning ? el("span", message, "hc-caution") : message);
+    }
+    return notices;
+  }
+  if (pending) return el("span", "追加指示を確認できません。");
+  if (["unreadable", "unavailable"].includes(state) || lostTarget) return el("span", "追加指示を確認できません。原本を確認してください。");
+  if (state === "cleared") return el("span", "追加指示を解除済みです。");
+  return el("span", "注射の追加指示に投与量の記載なし");
 }
 
 // Each group belongs to one projection entry, never to a drug name, a prep mode
@@ -187,7 +195,7 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   // An unknown or omitted instruction can cover the entire prescription. Keep
   // it in the common list if narrowing it to the injected drugs would lose rows.
   const dedicated = new Set(orders.filter(entry => !entry.stale && [...entry.keys].every(key => keys.has(key))));
-  const notice = (row, related) => el("span", rxInjectionNotice(related, model.index.state, lostTarget, pendingRps.has(row.rp)));
+  const notice = (row, related) => rxInjectionNotice(related, model.index.state, lostTarget, pendingRps.has(row.rp));
   const source = (row, extra) => el("div", null, "rx-injection-source", drug(row), caption(row),
     pendingRps.has(row.rp) ? el("div", `この剤の${[...pendingRps.get(row.rp)].join("、")}を原本で再確認してください。`, "hc-caution") : null,
     extra ? el("div", "構成薬・希釈液の指定なし", "hc-quiet") : null,

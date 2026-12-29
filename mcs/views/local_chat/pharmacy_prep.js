@@ -444,6 +444,37 @@ function rxPrepEditor(grid, unmark) {
     if (loadedInstructions.mode === "copy" && state === "cleared") return "empty";
     return state === "present" ? "unavailable" : state;
   };
+  // Match pharmacy_copy._comparison_key without joining separate numbers in a name or usage.
+  const copyText = text => text.normalize("NFKC").replace(/\s+/g, " ").split(/(?<=\d)([ ・()]+)(?=\d)/)
+    .map((part, i) => i % 2 ? part.replace(/ /g, "") : directoryKey(part).replace(/[・()]/g, "").replace(/[‐‑‒–—―−-]/g, "ー"));
+  const repeatedCourses = rows => {
+    const courses = new Map(), repeated = new Set();
+    for (const row of rows) {
+      const {drug: {key, drug_name, dosage, ...drug}, course} = identity(row);
+      const {form, form_name, code, supplements} = course.direction;
+      const notes = supplements.map(note => ({...note, text: note.text.replace(/[０-９]/g, n => n.normalize("NFKC"))}));
+      const signature = JSON.stringify([drug, copyText(drug_name), rxReviewedDosage(dosage), copyText(course.usage),
+        form, form_name, code, notes, course.days, course.times, row.line.pack_exclusion || "", row.line.pack_exclusion_note || ""]);
+      if (courses.has(signature)) {
+        repeated.add(courses.get(signature));
+        repeated.add(key);
+      } else courses.set(signature, key);
+    }
+    return repeated;
+  };
+  // A sibling can become identical after the operator has already reapplied the
+  // instruction. Keep the source intact and project the same origin for display and submission.
+  const instructionOrigins = rows => {
+    let repeated;
+    return item => {
+      if (loadedInstructions.mode === "copy" && rxIsInfusion(item) && !item._needsReconfirm &&
+          item.status !== "confirmed" && item.origin?.kind === "prescription") {
+        repeated ??= repeatedCourses(rows);
+        if (item._binding.drugs.some(drug => repeated.has(drug.key))) return {kind: "corrected"};
+      }
+      return item.origin;
+    };
+  };
   // Display positions include unfinished rows. Resolve the live keys first, independently
   // of collect() which intentionally drops unnamed rows and renumbers groups for the wire.
   grid.displayRx = () => {
@@ -458,6 +489,7 @@ function rxPrepEditor(grid, unmark) {
       positions: group.keys.map(key => positions.get(key)).filter(Boolean)}));
     const {changes} = grid.mixPlan();
     const mixes = grid.prep.mixes.map(mix => ({...mix, source: mix, change: changes.get(mix.mix_no)?.reason}));
+    const originFor = instructionOrigins(named);
     const instructions = grid.instructions.map(item => {
       const stale = changedTarget(item, named);
       const scope = item._scope;
@@ -465,7 +497,7 @@ function rxPrepEditor(grid, unmark) {
         scope === "rp" ? item._rps.map(rp => rps.indexOf(rp) + 1) : prepNumbers(item);
       const targets = scope === "prescription" ? [{scope}] : numbers.filter(Boolean).map(number => ({scope, number}));
       return {kind: item.kind, status: item.status, timings: item.timings?.slice(), starts_on: item.starts_on, ends_on: item.ends_on,
-        origin: item.origin && {...item.origin}, _needsReconfirm: item._needsReconfirm, targets, stale,
+        origin: item.origin && {...originFor(item)}, _needsReconfirm: item._needsReconfirm, targets, stale,
         value: stale ? undefined : currentValue(item, rows)};
     });
     const viewSource = grid.viewSource?.();
@@ -552,15 +584,7 @@ function rxPrepEditor(grid, unmark) {
     const rps = grid.rps().filter(rp => grid.rowsOf(rp).some(r => r.inputs.drug_name.value.trim()));
     // A local row number alone cannot prove the source when a course repeats.
     // Keep this decision even if the other row is removed during the edit.
-    const courses = new Map(), ambiguous = new Set();
-    if (copies.size) for (const row of rows) {
-      const {drug, course} = identity(row);
-      const key = JSON.stringify([{...drug, key: undefined}, course.usage, course.direction, course.days, course.times]);
-      if (courses.has(key)) {
-        ambiguous.add(courses.get(key));
-        ambiguous.add(drug.key);
-      } else courses.set(key, drug.key);
-    }
+    const ambiguous = copies.size ? repeatedCourses(rows) : new Set();
     grid.instructions = listItems.map(raw => {
       const cloned = JSON.parse(JSON.stringify(raw));
       const scope = cloned.targets?.[0]?.scope;
@@ -608,13 +632,14 @@ function rxPrepEditor(grid, unmark) {
 
   grid.collectInstructions = references => {
     const collected = [], rows = namedRows();
+    const originFor = instructionOrigins(rows);
     for (const item of grid.instructions) {
-      const targets = resolveTargets(item);
+      const targets = resolveTargets(item, rows);
       if (!targets.length) continue;
       const out = {
         kind: item.kind,
         status: item.status,
-        origin: item.origin || {kind: "manual"},
+        origin: originFor(item) || {kind: "manual"},
         targets,
       };
       if (item.starts_on) out.starts_on = item.starts_on;

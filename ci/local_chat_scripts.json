@@ -7044,6 +7044,7 @@
     "rxInstructionAxes",
     "rxInstructionComponentFields",
     "rxInstructionConfirmation",
+    "rxInstructionConfirmationLabel",
     "rxInstructionDose",
     "rxInstructionEdition",
     "rxInstructionFlag",
@@ -7071,6 +7072,7 @@
     "rxRateNeedsWeight",
     "rxRecordedQuantity",
     "rxReviewedAmount",
+    "rxReviewedDosage",
     "rxRowSerial",
     "rxRpNumbers",
     "rxSupplementText",
@@ -7499,6 +7501,8 @@
      "rxInjectionUseFields",
      "rxInstructionAdditionFields",
      "rxInstructionComponentFields",
+     "rxInstructionConfirmation",
+     "rxInstructionConfirmationLabel",
      "rxInstructionDose",
      "rxInstructionLine",
      "rxInstructionOrigin",
@@ -7654,6 +7658,7 @@
      "el"
     ],
     "record_forms.js": [
+     "directoryKey",
      "formProblems"
     ],
     "pharmacy_lines.js": [
@@ -7677,6 +7682,7 @@
      "rxIsInfusion",
      "rxPriorInstructionLabel",
      "rxRateNeedsWeight",
+     "rxReviewedDosage",
      "rxTimings"
     ],
     "pharmacy_drugs.js": [
@@ -8149,6 +8155,7 @@
      "rxPriorInstructionLabel",
      "rxPublicDrugCode",
      "rxReviewedAmount",
+     "rxReviewedDosage",
      "rxRpNumbers",
      "rxSupplementText"
     ],
