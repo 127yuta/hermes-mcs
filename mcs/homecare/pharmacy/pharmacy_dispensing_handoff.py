@@ -39,13 +39,20 @@ def _sees(viewer, patient_id) -> bool:
 
 
 def _receipt_guidance(receipts, prescription, patient_id, prescription_id) -> dict | None:
-    """処方は登録済みで受取だけ結ばれていないときの任意の案内。自動では結ばない。"""
+    """処方は登録済みで受取だけ結ばれていないときの任意の案内。自動では結ばない。
+
+    receipts は患者だけで絞った受取一覧の先頭ページ。結付は受取の行で判定し、処方の received_at は見ない。
+    """
     if receipts is None or not isinstance(prescription, dict) or prescription.get("voided_at") is not None \
             or any(not _positive(prescription.get(key)) or prescription[key] != value for key, value in
-                   (("patient_id", patient_id), ("prescription_id", prescription_id))) \
-            or "received_at" not in prescription or prescription["received_at"] is not None:
+                   (("patient_id", patient_id), ("prescription_id", prescription_id))):
         return None
-    pending = [row["receipt_id"] for row in _items(receipts, "receipts")
+    rows = _items(receipts, "receipts")
+    # 続きのページに、この処方へ結んだ受取があるかもしれない。
+    if receipts["more"] or any(row.get("prescription_id") == prescription_id and row.get("cancelled_at") is None
+                               for row in rows):
+        return None
+    pending = [row["receipt_id"] for row in rows
                if _positive(row.get("patient_id")) and row["patient_id"] == patient_id and _positive(row.get("receipt_id"))
                and all(key in row and row[key] is None for key in ("prescription_id", "cancelled_at"))]
     return {"action": "link_receipt", "optional": True, "patient_id": patient_id,
@@ -56,6 +63,8 @@ def resolve_instruction(page, *, patient_id, prescription_id, viewer, order_id=N
     """調剤ボードの応答から登録した処方の指図を解決する。権限外は None。
 
     focus_order_id は表示の優先順なので読まない。どの状態でも新規作成は勧めない（create_new は常に False）。
+    page は患者と処方だけで絞った先頭ページ。status・step・due_on・active で絞った応答は渡さない
+    （応答から絞り込みは分からず、隠れた指図があっても1件に特定してしまう）。
     """
     _require(patient_id=patient_id, prescription_id=prescription_id)
     if order_id is not None:
@@ -72,13 +81,13 @@ def resolve_instruction(page, *, patient_id, prescription_id, viewer, order_id=N
             continue
         diff_view.project_general_order(row)
         rows.append({key: row[key] for key in _CANDIDATE_FIELDS if key in row})
-    live = [row for row in rows if row["status"] != "cancelled"]
+    live = [row for row in rows if diff_view._text(row["status"]) != "cancelled"]
     named = [row for row in rows if row["order_id"] == order_id]
     # 続きのページがあるうちは「1件だけ」とも「該当なし」とも決められない。
     found = named if order_id is not None else ([] if page["more"] else live)
     if len(found) == 1:
         row = found[0]
-        state = "cancelled" if row["status"] == "cancelled" else "voided" if row.get("voided") else "resolved"
+        state = "cancelled" if diff_view._text(row["status"]) == "cancelled" else "voided" if row.get("voided") else "resolved"
         result.update(state=state, target=None if state == "cancelled" else row)
     elif page["more"]:
         result.update(state="incomplete", candidates=live)
@@ -95,7 +104,9 @@ def _line_number(key, rows, shown_keys, prescription) -> int | None:
     if not isinstance(key, str) or not key or shown_keys.count(key) != 1:
         return None
     matched = [row for row in rows if isinstance(row, dict) and row.get("target_key") == key]
+    # 反映先として範囲内に入った別の処方の行からは、行番号を借りない。
     current = len(matched) == 1 and _positive(matched[0].get("prescription_version")) \
+        and matched[0].get("prescription_id") in (None, prescription.get("prescription_id")) \
         and matched[0]["prescription_version"] == prescription.get("version")
     number = matched[0].get("line_no") if current else None
     lines = prescription.get("lines")
@@ -106,11 +117,15 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
     references = evidence.get("references") if isinstance(evidence, dict) else None
     if references is None:
         return [], "not_provided"
-    if not isinstance(references, (list, tuple)):
+    if not isinstance(references, (list, tuple)) or not all(isinstance(ref, dict) for ref in references):
         raise InvalidFields(["evidence.references"])
     shown = [target["target_key"] for target in diff["targets"]]
     inquiries = {row["inquiry_id"] for row in (*diff["inquiries"], *diff["residual_uses"]) if row["inquiry_id"]}
-    line_allowed = not set(diff["status_flags"]) - _LINE_SAFE_FLAGS
+    current = diff["versions"]["current"]
+    # record が指す処方の版・内容と違う処方を渡された場合は、行へ移らない。
+    line_allowed = not set(diff["status_flags"]) - _LINE_SAFE_FLAGS and all(
+        key not in order or (type(order[key]) is type(current[name]) and order[key] == current[name])
+        for key, name in (("current_version", "prescription_version"), ("current_digest", "digest")))
     links, complete = [], True
     for ref in references:
         if not diff_view._in_scope(ref, order):
@@ -126,8 +141,10 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
         if kind == "inquiry" and (not _positive(inquiry_id) or inquiry_id not in inquiries):
             complete = False
             continue
+        # 参照行の版は、その行の処方がこの指図の処方と確かめられる場合だけ使う。
+        bound = _positive(ref.get("prescription_id")) and ref["prescription_id"] == order["prescription_id"]
         version = ref.get("source_prescription_version" if other else "prescription_version")
-        version = version if _positive(version) else None
+        version = version if bound and _positive(version) else None
         dated = ref.get("dated_on") if calendar_date(ref.get("dated_on")) else None
         key, line = ref.get("target_key"), None
         if line_allowed and not other and version is not None and version == prescription.get("version") \

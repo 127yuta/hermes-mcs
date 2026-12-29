@@ -47,6 +47,7 @@ class ResolveTest(unittest.TestCase):
             (_page(), {}, "not_found", None, []),
             (_page(_order(patient_id=11), _order(prescription_id=101)), {}, "not_found", None, []),
             (_page(_order(status="cancelled")), {}, "cancelled", None, []),
+            (_page(_order(status=" cancelled ")), {}, "cancelled", None, []),
             (_page(_order(status="cancelled")), {"order_id": 200}, "cancelled", None, []),
             (_page(_order(voided=True)), {}, "voided", 200, []),
             (_page(_order(), more=True), {}, "incomplete", None, [200]),
@@ -73,12 +74,21 @@ class ResolveTest(unittest.TestCase):
         pending = {"receipt_id": 5, "patient_id": 10, "prescription_id": None, "cancelled_at": None}
         receipts = _page(pending, {**pending, "receipt_id": 6, "prescription_id": 100},
                          {**pending, "receipt_id": 7, "patient_id": 11})
-        before = copy.deepcopy((receipts, _rx()))
-        got = self.resolve(_page(_order()), prescription=before[1], receipts=receipts)["receipt_guidance"]
-        self.assertEqual((got["action"], got["optional"], got["receipt_ids"]), ("link_receipt", True, [5]))
-        self.assertEqual((receipts, _rx()), before)
-        self.assertIsNone(self.resolve(_page(_order()), prescription=_rx(received_at="2026-12-29T09:00"),
-                                       receipts=receipts)["receipt_guidance"])
+        entered = _rx(received_at="2026-12-29T09:00")  # received_at は手入力でき、結付を表さない。
+        before = copy.deepcopy((receipts, entered))
+        for rows, rx, expected in (
+                (_page(pending), entered, [5]),
+                (_page(pending, {**pending, "receipt_id": 7, "patient_id": 11}), _rx(), [5]),
+                (receipts, _rx(), None),
+                (_page(pending, {**pending, "receipt_id": 6, "prescription_id": 100, "cancelled_at": 1.0}), _rx(), [5]),
+                (_page(pending, more=True), _rx(), None)):
+            with self.subTest(rows=rows, rx=rx):
+                got = self.resolve(_page(_order()), prescription=rx, receipts=rows)["receipt_guidance"]
+                self.assertEqual(got and got["receipt_ids"], expected)
+                if got:
+                    self.assertEqual((got["action"], got["optional"]), ("link_receipt", True))
+        self.resolve(_page(_order()), prescription=entered, receipts=receipts)
+        self.assertEqual((receipts, entered), before)
 
 
 class DetailTest(unittest.TestCase):
@@ -120,6 +130,28 @@ class DetailTest(unittest.TestCase):
                                {**evidence["targets"][0], "confirmed": False}]
         self.assertIsNone(self.detail(evidence)["links"][0]["line"])
 
+    def test_line_link_needs_the_row_of_this_prescription(self):
+        foreign = {"prescription_id": 999, "reflected_prescription_id": 100}
+        unbound = self.evidence()
+        del unbound["references"][0]["prescription_id"]
+        elsewhere = self.evidence(**foreign, source_prescription_id=90, source_prescription_version=4)
+        for evidence in (self.evidence(**foreign), unbound, elsewhere):
+            got = self.detail(evidence)
+            link, = got["links"]
+            self.assertEqual((link["destination"], link["line"], link["target"], got["reference_state"]),
+                             ("residual", None, None, "partial_unavailable"))
+        borrowed = self.evidence()
+        borrowed["targets"][0].update(foreign)
+        self.assertIsNone(self.detail(borrowed)["links"][0]["line"])
+
+    def test_record_of_another_prescription_edition_gets_no_line_link(self):
+        digest = dispensing.content_digest(_rx(2))
+        for version, content, line in ((2, digest, 2), (3, digest, None), (2, "0" * 64, None)):
+            with self.subTest(version=version, content=content):
+                got = handoff.instruction_detail(_order(current_version=version, current_digest=content), _rx(2),
+                                                 viewer=_viewer(), evidence=self.evidence(), instruction_version=3)
+                self.assertEqual(got["links"][0]["line"], line)
+
     def test_other_prescription_uses_its_own_version(self):
         for extra, target, state in (({"source_prescription_version": 4}, (90, 4), "verified"),
                                      ({}, None, "partial_unavailable")):
@@ -138,8 +170,9 @@ class DetailTest(unittest.TestCase):
         restricted = self.detail(self.evidence(source_prescription_id=90),
                                  rx=_rx(2, source_id=7), viewer=_viewer(allowed_origins=[7]))
         self.assertEqual(restricted["links"], [])
-        with self.assertRaises(InvalidFields):
-            self.detail({"references": 1})
+        for references in (1, [None], [self.evidence()["references"][0], "x"]):
+            with self.subTest(references=references), self.assertRaises(InvalidFields):
+                self.detail({"references": references})
 
     def test_clerk_gets_only_presence_and_state(self):
         clerk = _viewer("core.clerk")
@@ -153,11 +186,18 @@ class DetailTest(unittest.TestCase):
         self.assertEqual(self.detail({})["diff"]["review_status"], "no_review_needed")
         for evidence in (None, {"unavailable_sources": ["old_pack"]}):
             self.assertEqual(self.detail(evidence)["diff"]["review_status"], "partial_unavailable")
+
+    def test_narcotic_pca_and_open_inquiry_each_require_review(self):
         order = _order(blocked_reasons=[{"kind": "narcotic_pca", "reason": "narcotic_pca_unconfirmed"}])
         inputs = (order, _rx(2), self.evidence())
         before = copy.deepcopy(inputs)
-        got = handoff.instruction_detail(order, inputs[1], viewer=_viewer(), evidence=inputs[2])
-        self.assertEqual((got["diff"]["review_status"], got["links"][0]["line"]), ("review_required", None))
+        inquiry = {"inquiries": self.evidence()["inquiries"]}
+        for case, evidence in ((order, {}), (_order(), inquiry)):
+            got = handoff.instruction_detail(case, _rx(2), viewer=_viewer(), evidence=evidence)
+            self.assertEqual(got["diff"]["review_status"], "review_required")
+        # 行リンクは版の一致だけで決める。未確認の PCA は確認済みにしない。
+        got = handoff.instruction_detail(order, inputs[1], viewer=_viewer(), evidence=inputs[2], instruction_version=3)
+        self.assertEqual((got["diff"]["review_status"], got["links"][0]["line"]), ("review_required", 2))
         self.assertEqual(inputs, before)
 
 
