@@ -2,11 +2,16 @@
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
 from unittest import TestCase
 
 from homecare_records import InvalidFields
-from homecare_testkit import connect, first_staff, patient
+from homecare_store import Conflict
+from homecare_testkit import REGISTRY, connect, first_staff, patient
+import pharmacy_api
 import pharmacy_dispensing as dispensing
+import pharmacy_instruction_diff as diff
 import pharmacy_instructions as instructions
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
@@ -57,15 +62,134 @@ class TestPcaConfirmation(TestCase):
         self.record = prescriptions.update(self.db, self.rid, {"instructions": list(items)}, actor=self.actor,
                                            expected_version=self.record["version"], expected_digest=digest)
 
-    def refused(self, *items):
+    def refused(self, *items, field="reconfirm"):
         with self.assertRaises(InvalidFields) as error:
             self.preview(*items)
-        self.assertEqual(error.exception.fields, ["instructions.1.reconfirm"])
+        self.assertEqual(error.exception.fields, [f"instructions.1.{field}"])
         with self.assertRaises(InvalidFields) as write:
             prescriptions.update(self.db, self.rid, {"instructions": list(items)}, actor=self.actor,
                                  expected_version=self.record["version"], expected_digest="0" * 64)
         self.assertEqual(write.exception.fields, error.exception.fields)
         self.assertEqual(prescriptions.prescription(self.db, self.rid)["version"], self.record["version"])
+
+    def assert_packaging_blocked(self, item, reason):
+        ctx = SimpleNamespace(actor=self.actor)
+        order = dispensing.write(self.db, {"prescription": self.rid, "expected_version": self.record["version"]},
+                                 "dispensing.create", ctx)["record"]
+        expected = {"kind": item["kind"], "reason": reason, "targets": item["targets"]}
+        self.assertEqual(order["blocked_reasons"], [expected])
+        blocker, = order["instruction_summary"]["blocking_reasons"]
+        self.assertEqual({key: blocker[key] for key in expected}, expected)
+        sections = order["required_detail_sections"]["open_sections"]
+        self.assertEqual([s["section"] for s in sections if s["needs_confirmation"]], [item["kind"]])
+        body = {"id": order["order_id"], "expected_version": order["version"], "step": "input", "action": "done"}
+        packaging = dispensing.write(self.db, body, "dispensing.step", ctx)["record"]
+        self.assertEqual(packaging["step"], "packaging")
+        for action in ("start", "done", "not_applicable"):
+            with self.assertRaisesRegex(Conflict, "unconfirmed_instruction"):
+                dispensing.write(self.db, {**body, "expected_version": packaging["version"], "step": "packaging",
+                                           "action": action, "reason": "合成理由"}, "dispensing.step", ctx)
+        current, = dispensing.for_prescription(self.db, self.record)
+        self.assertEqual(current["version"], packaging["version"])
+        self.assertFalse(current["ready"])
+
+    def test_per_kg_infusion_without_weight_is_transcribed_but_not_dispensed(self):
+        rate = self.infusion["value"]["rate"]
+        rate["per_kg"] = True
+        self.update(self.infusion)
+        self.assertEqual(self.record["instructions"], [self.infusion])
+        self.assert_packaging_blocked(self.infusion, "status_unknown")
+        rate["weight_kg"] = "50"
+        self.update(self.infusion)
+        self.assertEqual(dispensing._instruction_blockers(self.record), [])
+
+    def test_weight_and_single_bolus_are_checked_even_on_sealed_pca(self):
+        for field in ("basal_rate", "hourly_limit"):
+            with self.subTest(field=field):
+                old = deepcopy(self.pca)
+                value = old["value"]
+                if field == "basal_rate":
+                    value[field]["per_kg"] = True
+                else:
+                    value[field] = {"window_hours": 2, "max_amount": {"amount": "1/4", "unit": "mL",
+                                                                      "basis": "product", "meaning": "total"}}
+                self.refused(old, field=field)
+                self.assertFalse(instructions.is_narcotic_pca_confirmed(old))
+                self.assertEqual(dispensing._instruction_blockers({**self.record, "instructions": [old]})[0]["reason"],
+                                 "narcotic_pca_unconfirmed")
+                proof = value["confirmation"]
+                value["confirmation"] = {"status": "unconfirmed"}
+                self.assertEqual(self.preview(old)["instructions"], [old])
+                if field == "basal_rate":
+                    value[field]["weight_kg"] = "50"
+                else:
+                    value[field]["max_amount"]["amount"] = "1/2"
+                value["confirmation"] = {**proof, "evidence_version": "合成原本2"}
+                self.assertEqual(self.preview(old)["instructions"], [old])
+
+    def test_pharmacy_handoff_needs_prescriber_order_even_with_patient_request(self):
+        form = {"recipient": "pharmacy_to_nurse", "container": "prefilled_syringe", "patient_request_confirmed": True}
+        value = self.pca["value"]
+        value["delivery_form"] = form
+        self.refused(self.pca, field="delivery_form")
+        form["prescriber_order_confirmed"] = False
+        self.refused(self.pca, field="delivery_form")
+        proof = value["confirmation"]
+        value["confirmation"] = {"status": "unconfirmed"}
+        self.update(self.pca)
+        self.assert_packaging_blocked(self.pca, "narcotic_pca_unconfirmed")
+        value["confirmation"] = proof
+        form["prescriber_order_confirmed"] = True
+        del form["patient_request_confirmed"]
+        form["recipient"] = "nurse_proxy"
+        self.refused(self.pca, field="delivery_form")
+        form["recipient"] = "pharmacy_to_nurse"
+        self.update(self.pca)
+        self.assertEqual(dispensing._instruction_blockers(self.record), [])
+
+    def test_changed_window_or_device_requires_a_new_check(self):
+        value = self.pca["value"]
+        value["hourly_limit"] = {"window_hours": 1, "max_boluses": 4}
+        value["confirmation"]["evidence_version"] = "合成原本2"
+        self.update(self.pca, self.infusion)
+        for field, replacement in (("hourly_limit", {"window_hours": 2, "max_boluses": 4}),
+                                   ("device_kind", "合成交換ポンプ")):
+            with self.subTest(field=field):
+                changed = deepcopy(self.pca)
+                changed["value"][field] = replacement
+                self.refused(changed, self.infusion)
+                result = diff.compare_instructions([self.pca], [changed])
+                self.assertEqual(result["items"][0]["changed_axes"], [field])
+
+    def test_pump_replacement_and_reported_use_never_advance_work_or_record_administration(self):
+        lines = [line("合成甲注", 1, form="5", unit="袋", route="continuous_sc", total_quantity=1, total_unit="袋"),
+                 line("合成頓用薬", 2, form="2", times=2)]
+        rescue = _instruction("schedule", 2, pattern="prn_conditional", condition="合成条件の時")
+        values = {"patient_id": self.record["patient_id"], "issued_on": "2026-12-21", "institution": "合成病院",
+                  "lines": lines, "instructions": [self.pca, self.infusion, rescue], "prep_groups": [], "mixes": []}
+        request = {"values": values, "expected_digest": prescriptions.draft(self.db, values)["digest"],
+                   "request_key": f"{int(time.time() * 1000)}-synthetickey0001"}
+        saved, retry = [pharmacy_api.write(self.db, "prescription.create", request, actor=self.actor,
+                                           registry=REGISTRY)["record"] for _ in range(2)]
+        self.assertEqual(retry, saved)
+        self.record, self.rid = saved, saved["prescription_id"]
+        for change, note in (("rate_change", "合成残液の記載"), ("pump_change", "合成残液と実使用の報告あり")):
+            self.infusion["value"].update(change_kind=change, note=note)
+            if change == "rate_change":
+                self.infusion["value"]["rate"]["amount"] = self.pca["value"]["basal_rate"]["amount"] = "0.6"
+            else:
+                self.pca["value"]["device_kind"] = "合成交換ポンプ"
+            self.refused(self.pca, self.infusion, rescue)
+            self.pca["value"]["confirmation"]["evidence_version"] = "合成原本" + change
+            self.update(self.pca, self.infusion, rescue)
+            summary = diff.summarize_prior_instructions(saved, self.record)
+            self.assertFalse(summary["visit_sheet"]["auto_generated_administration"])
+            self.assertEqual(self.record["instructions"][2], rescue)
+        event, = self.db.execute("SELECT step,action FROM pharmacy_dispensing_events")
+        self.assertEqual(tuple(event), ("input", "done"))
+        for table in ("pharmacy_residual_items", "pharmacy_residual_uses", "pharmacy_supply_observations",
+                      "pharmacy_visit_records", "pharmacy_reports"):
+            self.assertIsNone(self.db.execute(f"SELECT 1 FROM {table}").fetchone(), table)
 
     def test_incomplete_continuous_settings_cannot_authorize_dispensing(self):
         for status in ("enabled", "disabled"):

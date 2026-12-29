@@ -8,10 +8,10 @@ from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict
 from pharmacy_instruction_complex import (
     COMPLEX_KINDS,
-    MIXTURE_KINDS,
-    check_mixture,
+    check_complex,
     clean_complex,
     is_narcotic_pca_confirmed,
+    rate_missing_weight,
 )
 from pharmacy_instruction_fields import (
     CONFIRMATION_STATES,
@@ -35,6 +35,7 @@ MAX_STEPS = 20
 _FIELDS = {"kind", "status", "origin", "targets", "starts_on", "ends_on", "timings", "value"}
 _STATES = ("unknown", "not_applicable", "omitted", "none", "conflict", "confirmed")
 _KINDS = ("schedule", "packing", "processing", *COMPLEX_KINDS)
+_ROUTED_INJECTIONS = ("injection", "continuous_infusion", "narcotic_pca")
 _METHODS = {
     "processing": ("crush", "divide", "decapsulate", "suspend"),
     "packing": ("one_pack", "separate", "excluded"),
@@ -77,6 +78,7 @@ __all__ = [
     "SCHEDULE_PATTERNS",
     "check_confirmations",
     "clean",
+    "confirmation_blocker",
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
     "mixture_conflicts",
@@ -129,9 +131,12 @@ def _binding(item, lines, groups, mixes, line_keys=None):
             details = (group["kind"], tuple(group["timings"]))
         elif scope == "mix":
             details = (mixes[target["number"] - 1]["ratio_text"],)
+        # A written ratio follows the order of the drugs within the mixture.
         members = [line_keys[pos - 1] if line_keys is not None else _line_identity(lines[pos - 1])
-                   for pos in positions([target], lines, groups)]
-        bound.append((details, tuple(sorted(members))))
+                   for pos in sorted(positions([target], lines, groups))]
+        if scope != "mix":
+            members.sort()
+        bound.append((details, tuple(members)))
     return scope, tuple(sorted(bound))
 
 
@@ -182,6 +187,14 @@ def _confirmation_signature(item, lines, prep, line_keys):
     if item["kind"] != "narcotic_pca":
         return binding, body
 
+    # A line or RP can refer to a mixture without naming it. Bind the ratio to
+    # all ingredients in table order, independently of the mixture number.
+    members = {}
+    for line, key in zip(lines, line_keys):
+        if line.get("mix_no") is not None:
+            members.setdefault(line["mix_no"], []).append(key)
+    ratios = {mix["mix_no"]: mix["ratio_text"] for mix in mixes}
+
     def clinical(order):
         # A saved unconfirmed order can be checked again against the same source. A row
         # renumbering or a different origin reference alone does not change the instructions.
@@ -189,7 +202,9 @@ def _confirmation_signature(item, lines, prep, line_keys):
         order.pop("origin", None)
         if "value" in order:
             order["value"] = {k: v for k, v in order["value"].items() if k != "confirmation"}
-        return _signature(order, lines, groups, mixes, line_keys)
+        numbers = {lines[n - 1].get("mix_no") for n in positions(order["targets"], lines, groups)} - {None}
+        mixtures = tuple(sorted((ratios[n], tuple(members[n])) for n in numbers))
+        return _signature(order, lines, groups, mixes, line_keys), mixtures
 
     selected = positions(item["targets"], lines, groups)
     related = [clinical(other) for other in prep.get("instructions", ())
@@ -252,6 +267,18 @@ def is_processing_confirmed(item):
         return False
     confirmation = value.get("confirmation")
     return isinstance(confirmation, dict) and confirmation.get("status") == "confirmed"
+
+
+def confirmation_blocker(item):
+    """Check what a transcribed instruction still needs before dispensing can proceed."""
+    kind = item.get("kind")
+    if kind == "processing" and not is_processing_confirmed(item):
+        return "processing_unconfirmed"
+    if kind == "narcotic_pca" and not is_narcotic_pca_confirmed(item):
+        return "narcotic_pca_unconfirmed"
+    if kind == "continuous_infusion" and rate_missing_weight((item.get("value") or {}).get("rate")):
+        return "status_unknown"
+    return None
 
 
 def _origin(value, before, copied_from, read):
@@ -618,6 +645,7 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
     period = _period(raw)
     item = {"kind": kind, "status": status, "origin": origin, "targets": targets, **period}
     scope = targets[0]["scope"]
+    unchanged = False
     if status == "confirmed":
         raw_value = raw.get("value")
         if kind == "schedule":
@@ -628,7 +656,7 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
             item["value"] = _processing(raw_value, scope, selected, groups, targets)
         else:
             # Retain an older edition only on the same rows. Dispensing still rechecks it.
-            unchanged = bool(kind in MIXTURE_KINDS and before and raw in before.get("instructions", ())
+            unchanged = bool(before and raw in before.get("instructions", ())
                              and selected == positions(targets, before["lines"], before["prep_groups"])
                              and all(lines[n - 1].get("rp_no") == before["lines"][n - 1].get("rp_no")
                                      and _line_identity(lines[n - 1]) == _line_identity(before["lines"][n - 1])
@@ -639,12 +667,12 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
                                           unchanged=unchanged, period=period)
     elif "value" in raw:
         raise FieldValueError("value")
-    return item, selected
+    return item, selected, unchanged
 
 
 def mixture_conflicts(item, rx):
     """Old sealed instructions remain readable. They cannot authorize contradictory dispensing."""
-    if item.get("kind") not in MIXTURE_KINDS or item.get("status") != "confirmed":
+    if item.get("kind") not in COMPLEX_KINDS or item.get("status") != "confirmed":
         return False
     lines = rx["lines"]
     selected = positions(item["targets"], lines, rx.get("prep_groups", ()))
@@ -652,7 +680,11 @@ def mixture_conflicts(item, rx):
         return True
     try:
         period = any(name in item for name in ("starts_on", "ends_on", "timings"))
-        check_mixture(item["kind"], item["value"], selected, lines, period)
+        check_complex(item["kind"], item["value"], item["targets"][0]["scope"], selected, lines, period)
+        if item["kind"] in _ROUTED_INJECTIONS:
+            others = ((other, positions(other["targets"], lines, rx.get("prep_groups", ())), False)
+                      for other in rx["instructions"] if other["kind"] in _ROUTED_INJECTIONS and other is not item)
+            _check_conflicts(others, item, selected, lines)
     except FieldValueError:
         return True
     return False
@@ -698,19 +730,34 @@ def _overlaps_timings(a, b):
     return bool(set(a_timings) & set(b_timings))
 
 
-def _check_conflicts(accepted, item, selected):
+def _check_conflicts(accepted, item, selected, lines, *, unchanged=False):
     if item["status"] != "confirmed":
         return
     kind = item["kind"]
-    if kind not in ("schedule", "packing", "processing"):
+    routed = kind in _ROUTED_INJECTIONS
+    if not routed and kind not in ("schedule", "packing", "processing"):
         return
-    for other, other_selected in accepted:
-        if other["status"] != "confirmed" or other["kind"] != kind:
+    if routed:
+        # The same route applies across injection kinds within each explicit RP.
+        rps = {lines[pos - 1].get("rp_no") for pos in selected} - {None}
+        selected = selected | {pos for pos, line in enumerate(lines, 1) if line.get("rp_no") in rps}
+    for other, other_selected, other_unchanged in accepted:
+        if other["status"] != "confirmed":
+            continue
+        if other["kind"] != kind and not (routed and other["kind"] in _ROUTED_INJECTIONS):
             continue
         if not (selected & other_selected):
             continue
         if not _overlaps_period(item, other) or not _overlaps_timings(item, other):
             continue
+        if routed:
+            if unchanged and other_unchanged:
+                continue
+            if kind == other["kind"] == "injection":
+                if _detail_key(item) == _detail_key(other):
+                    continue
+            elif item["value"]["route"] == other["value"]["route"]:
+                continue
         if kind == "processing" and item["value"]["method"] != other["value"]["method"]:
             continue
         raise FieldValueError("conflict")
@@ -729,13 +776,13 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
     line_keys = _line_keys(lines) if recorded else ()
     for index, entry in enumerate(raw, 1):
         try:
-            item, selected = _one(entry, lines, groups, mixes, before, copied_from, read)
+            item, selected, unchanged = _one(entry, lines, groups, mixes, before, copied_from, read)
             key = (item["kind"], _detail_key(item),
                    tuple(sorted((t["scope"], t.get("number", 0)) for t in item["targets"])),
                    tuple(item.get("timings", [])), item.get("starts_on"), item.get("ends_on"))
             if key in seen:
                 raise FieldValueError("duplicate")
-            _check_conflicts(accepted, item, selected)
+            _check_conflicts(accepted, item, selected, lines, unchanged=unchanged)
             seen.add(key)
             origin = item["origin"]
             # A retained reference is historical evidence. A new or changed one must belong
@@ -749,7 +796,7 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
                 confirmation = item["value"].get("confirmation")
                 if confirmation and "confirmed_by" in confirmation:
                     pharmacist_checks.append((index, confirmation["confirmed_by"]))
-            accepted.append((item, selected))
+            accepted.append((item, selected, unchanged))
             result.append(item)
         except ValueError as error:
             raise InvalidFields([f"instructions.{index}.{error}"]) from error

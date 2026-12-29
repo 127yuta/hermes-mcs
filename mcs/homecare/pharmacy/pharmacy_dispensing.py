@@ -13,7 +13,6 @@ from homecare_records import (InvalidFields, calendar_date, clock_time, page, re
                               require_same_version, text_field)
 from homecare_store import Conflict, audit, in_values, transaction
 import pharmacy_expected
-import pharmacy_instruction_complex as instruction_complex
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instruction_rules
@@ -202,10 +201,8 @@ def _instruction_blockers(rx):
         kind = item.get("kind")
         status = item.get("status")
         targets = list(item.get("targets") or ())
-        if kind == "processing" and not instruction_rules.is_processing_confirmed(item):
-            blockers.append({"kind": kind, "reason": "processing_unconfirmed", "targets": targets})
-        elif kind == "narcotic_pca" and not instruction_complex.is_narcotic_pca_confirmed(item):
-            blockers.append({"kind": kind, "reason": "narcotic_pca_unconfirmed", "targets": targets})
+        if reason := instruction_rules.confirmation_blocker(item):
+            blockers.append({"kind": kind, "reason": reason, "targets": targets})
         elif kind in ("continuous_infusion", "injection_mix") and status != "confirmed":
             blockers.append({"kind": kind, "reason": f"status_{status}", "targets": targets})
         elif status == "conflict" or instruction_rules.mixture_conflicts(item, rx):

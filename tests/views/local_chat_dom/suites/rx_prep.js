@@ -99,6 +99,7 @@ async function checkPrepEntry() {
 }
 
 async function checkPrepUndoAndSupplement() {
+  const {content} = require("../runtime");
   const h = rxWorkspaceHarness();
   try {
     for (const [index, label, remove] of [[0, "包A", "まとめを外す"], [2, "混合", "混合を解除"]]) {
@@ -121,7 +122,9 @@ async function checkPrepUndoAndSupplement() {
     await settle();
     numbered.removeRow(numbered.rows()[0]);
     assert.equal(numbered.collect().prep_groups[0].group_no, 1);
-    assert.equal(numbered.prepTarget("prep_groups", 1).textContent, "一包化1");
+    // The issue link uses the save position. The user still edits the second original group.
+    assert.equal(numbered.prepTarget("prep_groups", 1).textContent, "一包化2");
+    assert.match(content(numbered.rows()[0].parts.prep), /一包化2/);
     numbered.undo();
     assert.equal(numbered.prepTarget("prep_groups", 2).textContent, "一包化2");
     const single = rxElectronicLine("合成錠", {supplements: [{kind: "2", text: "一包化"}]});
@@ -135,6 +138,51 @@ async function checkPrepUndoAndSupplement() {
     grid.removeRow(grid.rows()[0]);
     apply();
     assert.match(panel.querySelector(".hc-caution").textContent, /並びが変わりました/);
+  } finally {h.restore();}
+}
+
+async function checkMethodLabels() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = ["合成A", "合成B"].map(name =>
+      rxElectronicLine(name, {one_pack: true, per_day: 2, timings: ["morning", "evening"]}));
+    const group = {group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"], label: "合成包"};
+    const {grid} = workspace(h, rxPreviousRecord({lines, rp_numbers: [1, 1], prep_groups: [group], mixes: []}));
+    await settle();
+    const [rp] = grid.rps(), [first, second] = grid.rows();
+    assert.match(content(rp.head), /一包化1.*合成包.*朝/);
+    for (const row of [first, second]) assert.doesNotMatch(content(row.parts.prep), /一包化/);
+    assert.equal(rp.head.querySelector(".chip-warn"), null);
+    const rule = (kind, number, timing, value) => ({kind, status: "confirmed", targets: [{scope: "line", number}],
+      timings: [timing], origin: {kind: "manual"}, value});
+    const scoped = rule("processing", 1, "morning", {method: "crush", confirmation: {status: "unconfirmed"}});
+    scoped.targets = [{scope: "group", number: 1}];
+    grid.loadInstructions([scoped], {mode: "edit"});
+    for (const row of [first, second]) {
+      const mark = content(row.parts.prep.querySelector(".chip-warn"));
+      assert.match(mark, /一包化1.*合成包.*朝.*粉砕・薬剤師未確認/);
+      assert.equal(content(row.parts.prep).match(/一包化/g).length, 1);
+    }
+    const items = [rule("processing", 1, "morning", {method: "crush", confirmation: {status: "unconfirmed"}}),
+      rule("packing", 2, "evening", {method: "excluded", exclusion_reason: "light"})];
+    grid.loadInstructions(items, {mode: "edit"});
+    assert.doesNotMatch(content(rp.head), /例外|全薬|一包化/);
+    assert.match(content(first.parts.prep.querySelector(".chip-warn")), /朝.*粉砕・薬剤師未確認/);
+    assert.doesNotMatch(content(first.parts.prep), /包外/);
+    assert.match(content(second.parts.prep), /一包化1.*朝.*夕.*包外（遮光）/s);
+    assert.doesNotMatch(content(second.parts.prep), /粉砕/);
+    assert.equal(second.parts.prep.querySelector(".chip-warn"), null);
+    assert.equal(content(grid.instructionTarget(1)), "追加指示1　朝　粉砕・薬剤師未確認　1薬　1行目");
+    assert.equal(content(grid.instructionTarget(2)), "追加指示2　夕　包外（遮光）　1薬　2行目");
+    assert.deepEqual(JSON.parse(JSON.stringify(grid.collectInstructions())), items);
+    h.type(grid.table, "10", rp.inputs.days);
+    assert.match(content(grid.instructionTarget(1)), /用法・期間を再確認/);
+    h.type(grid.table, "", first.inputs.drug_name);
+    assert.match(content(grid.instructionTarget(1)), /対象を再確認/);
+    assert.doesNotMatch(content(second.parts.prep), /粉砕|一包化/);
+    assert.match(content(grid.legend.querySelector(".chip-warn")), /合成包.*朝.*対象・服用時点を確認/);
+    assert.equal(h.created().length + h.updated().length, 0);
   } finally {h.restore();}
 }
 
@@ -672,6 +720,8 @@ async function checkInstructionFields() {
     assert.equal(field("rate_weight_kg").value, "");
     apply();
     const missingWeight = readCurrent();
+    assert.match(content(grid.rpOf(grid.rows()[6]).head), /持続注射・体重未記載のため流量比較不可/);
+    assert.equal(grid.instructionUnconfirmedForRp(grid.rpOf(grid.rows()[6])), 0);
     assert.match(missingWeight, /流量 0\.025mg\/kg\/分.*\n指示に体重の記載がないため、流量を比較できません。/);
     assert.match(missingWeight, /予定時間 24時間\n根拠 調剤記録（第4版）/);
     assert.deepEqual(collect(), [noWeight], "X11 preserves the original rate, time units and source without inferring a weight");
@@ -679,6 +729,20 @@ async function checkInstructionFields() {
       const fixed = review(instruction("continuous_infusion", [8], {route: "continuous_sc", rate: fixedRate}));
       assert.match(fixed, /流量 0\.025mg\/分/);
       assert.doesNotMatch(fixed, /比較できません|体重の記載/);
+    }
+    for (const pca_status of ["enabled", "disabled", "unknown"]) {
+      for (const basal_rate of [undefined, rate, {...rate, per_kg: false}, {...rate, per_kg: true}, {...rate, per_kg: true, weight_kg: "50.5"}]) {
+        const item = instruction("narcotic_pca", [8], {pca_status, basal_rate, confirmation: {status: "unconfirmed"}});
+        const before = JSON.stringify(item);
+        const shown = review(item);
+        const missing = basal_rate?.per_kg && !basal_rate.weight_kg;
+        assert.equal(shown.split("指示に体重の記載がないため、流量を比較できません。").length, missing ? 2 : 1);
+        assert.equal(h.run("rxInstructionSummary")(item).includes("体重未記載・流量比較不可"), Boolean(missing));
+        if (basal_rate?.per_kg) assert.match(shown, /基礎 0\.025mg\/kg\/分/);
+        if (basal_rate?.weight_kg) assert.match(shown, /体重 50\.5kg/);
+        assert.match(shown, /薬剤師未確認/);
+        assert.equal(JSON.stringify(item), before);
+      }
     }
     const pump = review(instruction("narcotic_pca", [8], {...pca, applied_at, concentration, device_kind: "合成ポンプ",
       basal_rate: {amount: "0.25", numerator_unit: "mL", time_unit: "hour"},
@@ -808,6 +872,27 @@ async function checkPcaReconfirmation() {
     // A separate infusion cannot fill gaps in the original pharmacist's PCA record.
     const settings = {applied_at: "適用日時", device_kind: "器具の種類", basal_rate: "基礎流量", concentration: "濃度"};
     const infusion = item("continuous_infusion", {...flow.value, applied_at: pca.value.applied_at, concentration: pca.value.concentration});
+    const checkReconfirmation = (old, ...reasons) => {
+      load(old, infusion);
+      const rp = grid.rps()[0];
+      const chip = grid.instructionPanel.querySelector(".rx-ix-chip");
+      const review = grid.instructionReviewFields()[0][1];
+      const history = content(h.run("rxSummary")({...record, instructions: [old, infusion]}));
+      for (const text of [content(chip), review, history]) {
+        assert.match(text, /調剤には薬剤師の再確認が必要/);
+        assert.doesNotMatch(text, /薬剤師確認済み/);
+      }
+      assert.ok(chip.className.split(" ").includes("chip-warn"));
+      assert.equal(grid.instructionUnconfirmedForRp(rp), 1);
+      assert.equal(grid.instructionSummaryForRp(rp)[0].label, "麻薬PCA要確認");
+      assert.equal(grid.instructionSummaryForRp(rp)[0].needs, true);
+      for (const text of [review, history]) {
+        for (const reason of reasons) assert.ok(text.includes(reason), reason);
+        assert.match(text, /根拠の版 合成第2版　確認日 2026-12-19/);
+      }
+      assert.deepEqual(collect(), [old, infusion]);
+      return content(chip);
+    };
     for (const extra of [{}, {pca_status: "enabled", bolus: {amount: "0.2", unit: "mL", basis: "product"}, lockout_minutes: 15}]) {
       const complete = {...pca, value: {...pca.value, ...extra}};
       load(complete);
@@ -817,21 +902,29 @@ async function checkPcaReconfirmation() {
       for (const [key, label] of Object.entries(settings)) {
         const old = {...complete, value: {...complete.value}};
         delete old.value[key];
-        load(old, infusion);
-        const chip = grid.instructionPanel.querySelector(".rx-ix-chip");
-        const review = grid.instructionReviewFields()[0][1];
-        const history = content(h.run("rxSummary")({...record, instructions: [old, infusion]}));
-        for (const text of [content(chip), review, history]) {
-          assert.match(text, /調剤には薬剤師の再確認が必要/, key);
-          assert.doesNotMatch(text, /薬剤師確認済み/);
-        }
-        assert.ok(chip.className.split(" ").includes("chip-warn"));
-        assert.equal(grid.instructionUnconfirmedForRp(rp), 1);
-        assert.equal(grid.instructionSummaryForRp(rp)[0], "麻薬PCA要確認");
-        assert.ok(review.includes(label + "の記載がありません。"));
-        assert.match(history, /根拠の版 合成第2版　確認日 2026-12-19/);
-        assert.deepEqual(collect(), [old, infusion]);
+        checkReconfirmation(old, label + "の記載がありません。");
       }
+    }
+    const perKg = {...rate, per_kg: true};
+    const weightReason = "指示に体重の記載がないため、流量を比較できません。";
+    const limitReason = "追加1回量が上限量を超えています。";
+    const withLimit = amount => ({pca_status: "enabled", bolus: {amount: "0.5", unit: "mL", basis: "product"},
+      lockout_minutes: 15, hourly_limit: {window_hours: 1, max_amount: {amount, unit: "mL", basis: "product", meaning: "total"}}});
+    const saved = fields => ({...pca, value: {...pca.value, ...fields}});
+    assert.match(checkReconfirmation(saved({basal_rate: perKg}), weightReason), /体重未記載・流量比較不可/);
+    for (const limit of ["0.25", "1/3"]) {
+      assert.match(checkReconfirmation(saved(withLimit(limit)), limitReason), /追加1回量が上限量を超えています/);
+    }
+    const combined = saved({...withLimit("0.25"), basal_rate: perKg});
+    delete combined.value.device_kind;
+    checkReconfirmation(combined, "器具の種類の記載がありません。", weightReason, limitReason);
+    for (const limit of ["0.5", "1/2", "2/3"]) {
+      const valid = saved({...withLimit(limit), basal_rate: {...perKg, weight_kg: "50.5"}});
+      load(valid);
+      assert.equal(grid.instructionUnconfirmedForRp(grid.rps()[0]), 0);
+      assert.match(content(grid.instructionPanel.querySelector(".rx-ix-chip")), /薬剤師確認済み/);
+      assert.match(grid.instructionReviewFields()[0][1], /薬剤師確認済み/);
+      assert.deepEqual(collect(), [valid]);
     }
     const stale = expected => {
       const label = content(grid.instructionPanel.querySelector(".rx-ix-chip"));
@@ -1002,6 +1095,7 @@ async function checkPreparationTargetChanges() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1719 checkMethodLabels", checkMethodLabels)),
   whenPharmacy(collected("x12 checkPcaReconfirmation", checkPcaReconfirmation)),
   whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),

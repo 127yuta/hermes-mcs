@@ -8,9 +8,12 @@ import sys
 
 import pytest
 
+from ci import import_graph
+
 ROOT = Path(__file__).resolve().parents[2]
 MODULES = {
     'backup_config': 'core/backup_config.py',
+    'patient_context_artifacts': 'core/patient_context_artifacts.py',
     'anthropic_client': 'llm/providers/anthropic_client.py',
     'openai_client': 'llm/providers/openai_client.py',
     'cloud_client': 'llm/transport/cloud_client.py',
@@ -168,27 +171,42 @@ def test_upward_import_check_reports_new_stale_and_unclassified_imports():
     assert _upward_import_problems(actual, {'a': {'x': 'intended', 'y': 'compat'}}) == ['b -> z: unclassified']
 
 
-def test_core_does_not_gain_new_upward_feature_imports():
-    modules = {path.stem: path for path in (ROOT / 'mcs').rglob('*.py') if path.name != '_mcs_path.py'}
+@pytest.fixture(scope='module')
+def module_imports():
+    package = ROOT / 'mcs'
+    modules = import_graph.find_modules(package)
+    edges = import_graph.build_edges(package, modules)
+    areas = {name: path.relative_to(package).parts[0] for name, path in modules.items()
+             if path.parent != package}
+    return areas, set().union(*edges.values())
 
-    def area(path):
-        parts = path.relative_to(ROOT / 'mcs').parts
-        return parts[0] if len(parts) > 1 else '(root)'
 
+def test_core_does_not_gain_new_upward_feature_imports(module_imports):
+    areas, imports = module_imports
     actual = {}
-    for path in (ROOT / 'mcs/core').rglob('*.py'):
-        tree = ast.parse(path.read_text())
-        imported = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split('.')[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module.split('.')[0])
-        upward = {name for name in imported
-                  if name in modules and area(modules[name]) != 'core'}
-        if upward:
-            actual[path.stem] = upward
+    for source, target in imports:
+        if areas.get(source) == 'core' and target in areas and areas[target] != 'core':
+            actual.setdefault(source, set()).add(target)
     assert _upward_import_problems(actual, CORE_UPWARD_IMPORTS) == []
+
+
+def test_patient_context_artifact_consumers_by_area(module_imports):
+    """Keep the placement decision in REPOSITORY_STRUCTURE.md in sync with direct imports."""
+    areas, imports = module_imports
+    consumers = {}
+    for source, target in imports:
+        if target == 'patient_context_artifacts':
+            consumers.setdefault(areas[source], set()).add(source)
+    assert consumers == {
+        'core': {'history_retention', 'inference_baseline', 'inference_dependency_loss',
+                 'mcs_queries', 'patient_context_scan_snapshot'},
+        'patients': {'patient_context_quality_controller', 'patient_context_quality_receipts',
+                     'patient_context_refresh_readiness', 'patient_context_refresh_save',
+                     'patient_context_refresh_sources', 'patient_context_refresh_state',
+                     'patient_context_refresh_work', 'patient_context_reset', 'patient_context_status'},
+        'llm': {'cloud_usage_tally'},
+        'extract': {'extract_llm_source_contract', 'extract_llm'},  # digest and compatibility export
+    }
 
 
 def _import_time_modules(body):

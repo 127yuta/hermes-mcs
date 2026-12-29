@@ -87,13 +87,14 @@ test("refused answers and lost connections are noted, cancelled or blocked or th
   }
 });
 
-function demoPage() {
+function demoPage(paths = []) {
   const element = () => ({
     hidden: false, disabled: false, open: false, textContent: "", returnValue: "",
     dataset: {},
     classList: {toggle() {}},
     setAttribute() {},
     addEventListener() {},
+    focus() {},
     querySelector: () => ({textContent: ""}),
     querySelectorAll: () => [],
     showModal() { this.open = true; },
@@ -101,9 +102,12 @@ function demoPage() {
     getBoundingClientRect: () => ({bottom: 0}),
   });
   const ids = Object.fromEntries(["demo-welcome", "demo-status", "demo-start", "demo-confirm", "demo-help", "demo-reset",
-    "demo-retry", "demo-open", "demo-close", "demo-notice", "demo-notice-action", "demo-notice-close", "demo-map",
+    "demo-retry", "demo-open", "demo-close", "demo-notice", "demo-notice-text", "demo-notice-action", "demo-notice-close", "demo-map",
     "demo-course", "demo-guide", "demo-hint", "demo-prev", "demo-next", "demo-pause", "demo-omitted", "demo-download"]
     .map(id => [id, element()]));
+  const choices = Object.fromEntries(paths.map(path => [path,
+    {...element(), dataset: {path}, querySelector: () => ({textContent: path})}]));
+  ids["demo-start"].querySelectorAll = () => Object.values(choices);
   const listeners = new Map(), sent = [], counts = {reloads: 0, terminated: 0}, clock = {now: 0, tick: null};
   let worker;
   class FakeWorker {
@@ -114,7 +118,7 @@ function demoPage() {
   const sandbox = {
     URL, Headers, Response, Uint8Array, atob, setTimeout: () => 1, clearTimeout() {},
     setInterval: fn => { clock.tick = fn; return 1; }, clearInterval() { clock.tick = null; },
-    performance: {now: () => clock.now}, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    performance: {now: () => clock.now}, requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame() {},
     Worker: FakeWorker,
     location: {href: "https://demo.invalid/hermes-mcs/", hash: "", search: "", reload() { counts.reloads++; }},
     history: {replaceState() {}},
@@ -122,7 +126,7 @@ function demoPage() {
     document: {
       currentScript: {src: "https://demo.invalid/hermes-mcs/assets/shell/demo.js", dataset: {worker: "worker.js", manifest: "manifest.json"}},
       getElementById: id => ids[id],
-      querySelector: () => ({href: ""}),
+      querySelector: selector => selector === ".demo-bar" ? element() : {href: ""},
       querySelectorAll: () => [],
       addEventListener() {},
     },
@@ -131,8 +135,36 @@ function demoPage() {
   const context = vm.createContext(sandbox);
   vm.runInContext(readFileSync(new URL("./demo.js", import.meta.url), "utf8"), context);
   const at = ms => { clock.now = ms; clock.tick?.(); };
-  return {ids, listeners, sent, counts, clock, at, worker, fetch: vm.runInContext("fetch", context)};
+  return {ids, choices, listeners, sent, counts, clock, at, worker, fetch: vm.runInContext("fetch", context)};
 }
+
+test("a board without replay data keeps free use and prescription history, and retries maps only on demand", async () => {
+  const {ids, choices, listeners, sent, worker, fetch} = demoPage(["conversation", "admission", "qr", "rx", "memo"]);
+  const example = {qr_practice_unavailable: "qr_reader_unavailable", conversation_unavailable: "transcription"};
+  worker.onmessage({data: {type: "ready", actor: 1, example, mapBytes: 16000000}});
+  const chats = fetch("api/chats");
+  await new Promise(setImmediate);
+  worker.onmessage({data: {type: "response", id: sent.at(-1).id, result: {status: 200, body: "{}"}}});
+  assert.equal((await chats).status, 200);
+  for (const name of ["qr", "admission", "conversation"]) {
+    assert(choices[name].hidden && choices[name].disabled);
+    assert(ids["demo-omitted"].textContent.includes(name));
+  }
+  assert.match(ids["demo-omitted"].textContent, /処方箋とお薬手帳/);
+  for (const name of ["rx", "memo"]) assert(!choices[name].hidden && !choices[name].disabled);
+  assert(!ids["demo-open"].hidden);
+  ids["demo-open"].onclick();
+  assert(!ids["demo-welcome"].open);
+  worker.onmessage({data: {type: "map", state: "failed", reason: "network"}});
+  assert.match(ids["demo-notice-text"].textContent, /約16 MB.*予定とメモは使えます/);
+  for (const show of listeners.get("pageshow")) show({persisted: true});
+  ids["demo-help"].onclick();
+  assert(!choices.memo.disabled);
+  assert(!sent.some(message => message.type === "map"));
+  ids["demo-open"].onclick();
+  ids["demo-notice-action"].onclick();
+  assert.equal(sent.filter(message => message.type === "map").length, 1);
+});
 
 test("pageshow with persisted true shows the stopped screen when the worker is gone", () => {
   const {ids, listeners, counts} = demoPage();

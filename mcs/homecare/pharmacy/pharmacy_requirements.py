@@ -1,7 +1,6 @@
 """算定要件の確認の補助（#442・#1344・#1345）。点数の計算・算定の可否の決定はしない。事実と「要確認」だけを出す。"""
 from __future__ import annotations
 
-import calendar
 import datetime
 import re
 import time
@@ -291,13 +290,12 @@ def contact_document_status(db, registry, patient_id) -> dict:
 
 # ---- #1345: 医師との同時訪問・複数名での訪問の確認項目と確認記録 ----
 
-def _add_months(day_iso: str, months: int) -> str:
-    d = datetime.date.fromisoformat(day_iso)
-    total = d.year * 12 + (d.month - 1) + months
-    year, month = divmod(total, 12)
-    month += 1
-    day = min(d.day, calendar.monthrange(year, month)[1])
-    return datetime.date(year, month, day).isoformat()
+def _within_six_calendar_months(previous: str, current: str) -> bool:
+    # 調剤報酬の別添3 通則9・区分15の9(1)。実施月を含む6暦月の記録を確認する。
+    first = datetime.date.fromisoformat(previous)
+    last = datetime.date.fromisoformat(current)
+    months = (last.year - first.year) * 12 + last.month - first.month
+    return 0 <= months < 6
 
 
 def _clean_joint_multi(values):
@@ -496,8 +494,7 @@ def joint_multi_checks(db, patient_id, month, *, building_candidates_list=None) 
             prev_date = prev["visit_date"] if prev else None
             within_6m = False
             if prev_date is not None:
-                six_months_after = _add_months(prev_date, 6)
-                within_6m = vdate < six_months_after
+                within_6m = _within_six_calendar_months(prev_date, vdate)
                 if within_6m:
                     findings.append({
                         "code": "joint_within_6_months",

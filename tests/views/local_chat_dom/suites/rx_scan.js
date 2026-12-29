@@ -338,6 +338,40 @@ async function checkScanLateResponse() {
   }
 }
 
+async function checkScanCameraPatientSwitch() {
+  const focused = document.activeElement;
+  const {model, panel, photo, uploads, starts, opened, discarded, restore} = scanHarness();
+  const navigator = sandbox.navigator, nextPatient = document.createElement("button");
+  const video = panel.querySelector("video"), stopped = [];
+  let grant, plays = 0;
+  try {
+    document.body.append(panel, nextPatient);
+    await photo(fixture.waiting);
+    sandbox.navigator = {mediaDevices: {getUserMedia: () => new Promise(resolve => {grant = resolve;})}};
+    video.play = async () => {plays++;};
+    const camera = button(panel, "続けて撮る");
+    const pending = camera.onclick();
+    assert.ok(camera.disabled);
+    model.patient = 2;
+    nextPatient.focus();
+    grant({getTracks: () => [1, 2].map(id => ({stop: () => stopped.push(id)}))});
+    await pending;
+    assert.deepEqual(stopped, [1, 2]);
+    assert.equal(plays, 0);
+    assert.equal(video.srcObject, null);
+    assert.ok(!panel.isConnected);
+    assert.equal(document.activeElement, nextPatient);
+    assert.deepEqual(discarded(), [fixture.waiting.scan_id]);
+    assert.equal(uploads().length, 1);
+    assert.equal(starts().length + opened.length, 0);
+  } finally {
+    if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator;
+    nextPatient.remove();
+    restore();
+    document.activeElement = focused;
+  }
+}
+
 async function checkScanCamera() {
   const navigator = sandbox.navigator, create = document.createElement;
   const {panel, uploads, restore} = scanHarness();
@@ -959,6 +993,7 @@ module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadRevi
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),
   whenPharmacy(collected("1603 checkScanLateResponse", checkScanLateResponse)),
+  whenPharmacy(collected("1603 checkScanCameraPatientSwitch", checkScanCameraPatientSwitch)),
   whenPharmacy(collected("1603 checkScanCamera", checkScanCamera)),
   whenPharmacy(collected("1603 checkScanAlternatives", checkScanAlternatives)),
   whenPharmacy(collected("1604 checkScanQueue", checkScanQueue)),

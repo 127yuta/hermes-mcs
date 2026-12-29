@@ -97,6 +97,9 @@ async function checkStructure() {
     const form = h.run("rxForm")(1, source, () => {});
     await settle();
     const grid = form.grid, [first, target] = grid.rps(), rows = grid.rows(), before = values(grid);
+    assert.match(content(first.head), /混合あり/);
+    assert.equal(first.head.querySelector(".chip-warn"), null);
+    assert.match(content(rows[4].parts.prep), /包外（吸湿）・全時点/);
     const same = () => {
       assert.equal(values(grid), before);
       assert.ok(grid.rps()[0] === first && grid.rps()[1] === target);
@@ -129,15 +132,18 @@ async function checkStructure() {
     assert.match(content(grid.history.bar), /戻せません/);
     assert.equal(h.updated().length, 0);
 
-    // U07 (#1654): Each RP heading (.rx-rp-head) always shows exception count and required-input count.
+    // A split mixture requires review. An ordinary exclusion does not.
     const rpsAfter = grid.rps();
     const head1 = content(rpsAfter[0].querySelector(".rx-rp-head"));
     const headLast = content(rpsAfter.at(-1).querySelector(".rx-rp-head"));
     assert.match(head1, /剤1・1薬/);
-    assert.match(head1, /例外1件（混合あり）/);
+    assert.match(head1, /混合の解除を確認/);
+    assert.match(content(rpsAfter[0].head.querySelector(".chip-warn")), /混合の解除を確認/);
     assert.match(head1, /要入力0件/);
     assert.match(headLast, /剤3・2薬/);
-    assert.match(headLast, /例外1件（包外あり）/);
+    assert.match(headLast, /包外あり/);
+    assert.doesNotMatch(head1 + headLast, /例外/);
+    assert.equal(rpsAfter.at(-1).head.querySelector(".chip-warn"), null);
     h.type(form, "", rows[3].inputs.amount);
     grid.changed();
     assert.match(content(rpsAfter.at(-1).querySelector(".rx-rp-head")), /要入力1件/);

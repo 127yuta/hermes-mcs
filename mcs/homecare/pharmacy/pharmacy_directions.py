@@ -195,12 +195,21 @@ def _check_details(entry, supplements, errors):
         errors.append("direction.extra")
 
 
+def route_conflicts(row, route, *, entry=None):
+    """Check an explicit route from either the line or its additional instruction."""
+    if not route or route == "other":
+        return False
+    if entry is None:
+        # Only a matching name and edition can bind a stored line to the current master.
+        code = (row.get("direction") or {}).get("code")
+        entry = master.direction_masters([row]).get(code)
+    return bool(entry and (route in entry["forbidden_routes"] or entry["routes"] and route not in entry["routes"]))
+
+
 def _check_consistency(entry, row, errors):
     if row["direction"]["form"] not in entry["forms"]:
         errors.append("direction.form")
-    route = row.get("route")
-    if route and route != "other" and (route in entry["forbidden_routes"]
-                                       or entry["routes"] and route not in entry["routes"]):
+    if route_conflicts(row, row.get("route"), entry=entry):
         errors.append("route")
     slots = row.get("timings")
     if slots and entry["timings"] and set(slots) != set(entry["timings"]):

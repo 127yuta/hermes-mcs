@@ -348,15 +348,21 @@ def _qr_scope(db, patient, actor):
 
 
 def prepare_qr_practice(db, registry, actor, example):
-    """Enable synthetic QR parse review & demo document draft handoff when the release supports prescriptions."""
+    """Only offer the paired example on boards that can read both papers and notebooks."""
     if (not {"prescription_id", "patient_id", "version"} <= _qr_columns(db, "pharmacy_prescriptions")
             or not {"patient_id", "version", "name", "status"} <= _qr_columns(db, "patients")
             or not {"staff_id", "version", "name", "active"} <= _qr_columns(db, "staff")):
         return None, "qr_schema_unavailable"
     try:
-        registry.module("pharmacy")
+        api = registry.module("pharmacy").api
     except (AttributeError, KeyError, LookupError):
         return None, "pharmacy_module_unavailable"
+    reader = getattr(api, "read_session", None)
+    if ("prescription.scan" not in getattr(api, "WRITES", {})
+            or not callable(getattr(reader, "scan", None))
+            or not callable(getattr(getattr(reader, "paper", None), "parse_rx", None))
+            or not callable(getattr(getattr(reader, "techo", None), "parse", None))):
+        return None, "qr_reader_unavailable"
     if (actor, example.get("patient")) != (1, 1):
         return None, "qr_sample_mismatch"
     key = dict(QR_SAMPLE, actor=actor, patient=example["patient"])

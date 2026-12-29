@@ -1,4 +1,5 @@
 """前回Doは選択時も登録時も同じ処方元の最新の処方を使う。"""
+import json
 import sqlite3
 import unittest
 
@@ -36,6 +37,81 @@ class PreviousPrescription(unittest.TestCase):
     def register(self, **options):
         return pharmacy_api.write(self.db, "prescription.create", {**self.body, **options},
                                   actor=self.actor, registry=REGISTRY)["record"]
+
+    def test_previous_do_and_history_keep_the_checked_source_after_correction(self):
+        source = self.old["prescription_id"]
+        prescriptions.update(self.db, source, {"note": "合成の訂正"}, expected_version=1, actor=self.other)
+        self.body["expected_source_version"] = 2
+        # The same source is latest for both actions. An earlier issue date keeps it latest for the second.
+        history = self.register(values=dict(self.body["values"], issued_on="2026-12-03"))
+        previous = self.register(expected_previous_key=self.key)
+        prescriptions.update(self.db, source, {"note": "合成の再訂正"}, expected_version=2, actor=self.other)
+        correction = {"id": previous["prescription_id"], "expected_version": 1,
+                      "expected_patient_id": self.patient_id, "values": {"note": "合成メモ"}}
+        corrected = pharmacy_api.write(self.db, "prescription.update", correction,
+                                       actor=self.other, registry=REGISTRY)["record"]
+        self.assertEqual((corrected["prescription_id"], corrected["version"]), (previous["prescription_id"], 2))
+        self.assertEqual(corrected["copy_origin"], previous["copy_origin"])
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        try:
+            ids = [source, history["prescription_id"], previous["prescription_id"]]
+            records_by_id = prescriptions.for_ids(self.db, ids)
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual(sum("pharmacy.prescription.create" in sql for sql in queries), 1)
+        self.assertNotIn("copy_origin", records_by_id[source])
+        for saved, current, kind in ((history, history, "history"), (previous, corrected, "previous_do")):
+            key = saved["prescription_id"]
+            self.assertEqual((saved["patient_id"], saved["entry_method"], saved["copied_from"]),
+                             (self.patient_id, "copy", source))
+            self.assertEqual(saved["copy_origin"], {"kind": kind, "source_version": 2})
+            self.assertEqual(records_by_id[key], current)
+            events = self.db.execute(
+                "SELECT kind,before_json,after_json FROM audit_events WHERE entity_id=? "
+                "AND kind IN ('pharmacy.prescription.create','pharmacy.prescription.update') ORDER BY event_id", (key,))
+            expected = [("pharmacy.prescription.create", None, saved)]
+            if kind == "previous_do":
+                expected.append(("pharmacy.prescription.update", previous, corrected))
+            self.assertEqual([(action, before and json.loads(before), json.loads(after))
+                              for action, before, after in events], expected)
+            order, = self.db.execute(
+                "SELECT o.patient_id,e.step,e.action FROM pharmacy_dispensing_orders o "
+                "JOIN pharmacy_dispensing_events e USING(order_id) WHERE o.prescription_id=?", (key,))
+            self.assertEqual(tuple(order), (self.patient_id, "input", "done"))
+
+    def test_review_cannot_switch_copy_route_or_source_version_without_same_day_conflicts(self):
+        self.body["values"]["issued_on"] = "2026-12-03"  # The copy source is not the comparison partner.
+
+        def preview(**options):
+            return pharmacy_api.write(self.db, "prescription.preview", {**self.body, **options},
+                                      actor=self.actor, registry=REGISTRY)["digest"]
+
+        history, previous = preview(), preview(expected_previous_key=self.key)
+        for options in ({"expected_digest": previous}, {"expected_digest": history, "expected_previous_key": self.key}):
+            with self.assertRaises(records.InvalidFields) as refused:
+                self.register(**options)
+            self.assertEqual(refused.exception.fields, ["expected_digest"])
+        prescriptions.update(self.db, self.old["prescription_id"], {"note": "合成の訂正"},
+                             expected_version=1, actor=self.other)
+        with self.assertRaises(records.InvalidFields) as refused:
+            self.register(expected_source_version=2, expected_digest=history)
+        self.assertEqual(refused.exception.fields, ["expected_digest"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0], 0)
+
+    def test_copy_origin_cannot_be_supplied_or_inferred_from_incomplete_or_ambiguous_evidence(self):
+        forged = {"kind": "previous_do", "source_version": 1}
+        with self.assertRaises(records.InvalidFields):
+            self.register(values=dict(self.body["values"], copy_origin=forged))
+        legacy = self.register(expected_source_version=None)
+        self.assertNotIn("copy_origin", legacy)
+        self.assertEqual(prescriptions.prescription(self.db, legacy["prescription_id"]), legacy)
+        copied = self.register(values=dict(self.body["values"], issued_on="2026-12-21"))
+        key = copied["prescription_id"]
+        with homecare_store.transaction(self.db):
+            homecare_store.audit(self.db, self.actor, "pharmacy.prescription.create", key, None,
+                                 dict(copied, copy_origin=forged))
+        self.assertNotIn("copy_origin", prescriptions.prescription(self.db, key))
 
     def test_new_same_day_record_blocks_do_but_not_copy_from_history(self):
         new = create_separate(self.db, dict(self.values, lines=[rx_line("合成薬B", days=7)]), actor=self.other)

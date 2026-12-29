@@ -8,7 +8,7 @@ import json
 import re
 
 from pharmacy_instruction_fields import FieldValueError
-from pharmacy_instructions import is_narcotic_pca_confirmed, is_processing_confirmed, positions
+from pharmacy_instructions import confirmation_blocker, is_narcotic_pca_confirmed, is_processing_confirmed, positions
 import pharmacy_rp as rp
 
 __all__ = [
@@ -853,17 +853,6 @@ def prior_timeline_changes(previous, current, pairs):
 # --- X14 (#1644): 必要な詳細欄だけを開く投影 -----------------------------------
 
 
-def _is_instruction_unconfirmed(item):
-    if item.get("status") != "confirmed":
-        return True
-    kind = item.get("kind")
-    if kind == "processing":
-        return not is_processing_confirmed(item)
-    if kind == "narcotic_pca":
-        return not is_narcotic_pca_confirmed(item)
-    return False
-
-
 def _must_reconfirm_present(item):
     kind = item.get("kind")
     fields = _MUST_RECONFIRM_FIELDS.get(kind, ())
@@ -939,7 +928,7 @@ def required_detail_sections(lines, instructions=None, *, previous_instructions=
         for t in item.get("targets") or ():
             _add_target(sec, dict(t))
         _add_reason(sec, "has_instruction")
-        if _is_instruction_unconfirmed(item):
+        if _unconfirmed_reason(item):
             sec["needs_confirmation"] = True
             _add_reason(sec, "unconfirmed")
 
@@ -1002,11 +991,7 @@ def required_detail_sections(lines, instructions=None, *, previous_instructions=
 def _unconfirmed_reason(item):
     if item.get("status") != "confirmed":
         return f"status_{item.get('status')}"
-    if item.get("kind") == "processing" and not is_processing_confirmed(item):
-        return "processing_unconfirmed"
-    if item.get("kind") == "narcotic_pca" and not is_narcotic_pca_confirmed(item):
-        return "narcotic_pca_unconfirmed"
-    return None
+    return confirmation_blocker(item)
 
 
 def _entry_summary_text(kind, status, changed_axes, unconfirmed_reason):
@@ -1105,7 +1090,7 @@ def _summaries(after, entries):
                 "unconfirmed": True,
             }
             unconfirmed_items.append(record)
-            if u_reason in ("processing_unconfirmed", "narcotic_pca_unconfirmed", "status_conflict"):
+            if item.get("status") == "confirmed" or u_reason == "status_conflict":
                 blocking_reasons.append(record)
                 for step in ("packaging", "audit", "set"):
                     if step not in blocked_steps:

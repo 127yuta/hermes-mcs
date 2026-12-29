@@ -303,7 +303,41 @@ async function checkAdmixtureTargets() {
   });
 }
 
+async function checkIndirectPcaMixture() {
+  const lines = ["甲", "乙"].map(name => ({...inject(1, "continuous_sc"), drug_name: "合成注" + name,
+    mix_no: 1, mixing: true}));
+  for (const scope of ["line", "rp"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const pca = item("narcotic_pca", 1, {route: "continuous_sc", narcotic_status: "narcotic", pca_status: "disabled",
+      device_kind: "合成ポンプ", applied_at: "2026-11-19T10:00",
+      basal_rate: {amount: "0.5", numerator_unit: "mL", time_unit: "hour"},
+      concentration: {numerator_amount: "1", numerator_unit: "mg", denominator_amount: "2", denominator_unit: "mL"},
+      delivery_form: {container: "bag", recipient: "pharmacy_to_nurse", prescriber_order_confirmed: true},
+      confirmation: {status: "confirmed", confirmed_by: 1, evidence_version: "合成版", evidence_date: "2026-11-19"}}, scope);
+    const rx = rxPreviousRecord({lines, rp_numbers: [1, 1], prep_groups: [], instructions: [pca],
+      mixes: [{mix_no: 1, rp_no: 1, ratio_text: "1:2", note: ""}]});
+    const form = h.run("rxForm")(1, rx, () => {});
+    document.body.append(form);
+    try {
+      await settle();
+      const grid = form.grid, mix = grid.prep.mixes[0];
+      const status = () => grid.collectInstructions()[0].value.confirmation.status;
+      mix.note = "合成追記";
+      assert.equal(status(), "confirmed");
+      mix.ratio_text = "2:1";
+      grid.drawInstructions();
+      assert.equal(status(), "unconfirmed");
+      assert.match(content(grid.instructionTarget(1)), /関連する注射指示を再確認/);
+      mix.ratio_text = "1:2";
+      assert.equal(status(), "confirmed");
+      grid.rows()[1].line.mix_no = null;
+      assert.equal(status(), "unconfirmed");
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("x12 checkIndirectPcaMixture", checkIndirectPcaMixture)),
   whenPharmacy(collected("x08 checkRestoringMissingComponent", checkRestoringMissingComponent)),
   whenPharmacy(collected("x03_x15 checkDoCourseCorrection", checkDoCourseCorrection)),
   whenPharmacy(collected("x10 checkAdmixtureTargets", checkAdmixtureTargets)),

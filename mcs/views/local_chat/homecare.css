@@ -2270,9 +2270,42 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-shortcuts .rx-starts:not(:empty) { flex-basis: auto; }
 .rx-table-tools { justify-content: end; align-self: start; }
 .rx-table-tools .rx-count { margin-inline-end: auto; }
-.rx-table-tools:has(.rx-dose-table[open]) { grid-column: 1 / -1; }
-.rx-main-area:has(.rx-dose-table[open]) { grid-template-rows: auto auto minmax(0, 1fr); }
-.rx-table-tools .rx-dose-table[open] { flex: 1 1 100%; }
+/* A view changes only the projection of the live grid. Keep the original and the patient in place. */
+.rx-lines:is([data-rx-view=prep], [data-rx-view=dose]) > :not(.rx-view-body, .rx-original) { display: none; }
+.rx-lines > .rx-view-body {
+  flex: 1 1 auto; height: 0; min-height: calc(3 * var(--size-44)); overflow: auto; overflow-anchor: none;
+}
+.rx-view-switch { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.rx-view-switch .text-button { border-radius: 0; border-block-end: solid var(--space-2) transparent; }
+.rx-view-switch [aria-pressed=true] { color: var(--accent-ink); border-color: currentColor; background: var(--accent-soft); }
+.rx-view-body, .rx-dose-body { container: rx-dose / inline-size; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.rx-view-drug { justify-content: start; text-align: start; max-width: 100%; flex-wrap: wrap; }
+.rx-view-mark { color: var(--accent-ink); font-size: var(--fs-xs); }
+.rx-view-drug[aria-current=true] { background: var(--accent-soft); }
+.rx-view-caption {
+  display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--space-8); font-weight: normal; color: var(--ink-2);
+}
+.rx-view-caption > span:last-of-type { flex-basis: 100%; }
+.rx-dose-grid td > span { display: block; }
+.rx-dose-grid tbody :is(th, td) { padding-block: var(--space-4); }
+.rx-dose-grid td > .hc-caution, .rx-pack-method:not(:empty) { font-weight: 600; }
+.rx-dose-grid td > .hc-caution { color: var(--warn-ink); }
+.rx-pack-set h4, .rx-dose-outside, .rx-view-rules h4 { margin: 0; padding: 0; }
+.rx-pack-set h4, .rx-view-rules h4 {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8);
+  padding-inline: var(--space-6); background: var(--bg-soft); border-block-end: 1px solid var(--line-strong);
+}
+.rx-pack-member, .rx-view-rule, .rx-dose-outside li {
+  display: grid; gap: var(--space-2) var(--space-8); align-items: baseline;
+  padding: var(--space-4) var(--space-6); border-block-end: 1px solid var(--line);
+}
+.rx-pack-method:empty { display: none; }
+.rx-pack-member > .text-button, .rx-view-rule > .text-button { justify-self: start; }
+.rx-rp-head-meta, .rx-prep-cell, .rx-ix-chip { min-width: 0; overflow-wrap: anywhere; }
+@container rx-dose (width >= 34rem) {
+  .rx-pack-member, .rx-view-rule { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .rx-pack-member:has(.rx-pack-method:not(:empty)) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(0, 2fr); }
+}
 .rx-reception, .rx-rail { display: grid; gap: var(--space-10); padding-top: var(--space-8); min-width: 0; }
 .rx-forward { justify-self: end; }
 .rx-context .rx-period-status p { margin: 0; }
@@ -2331,10 +2364,21 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-dose-table { min-width: 0; overflow-wrap: anywhere; }
 .rx-dose-table > summary { cursor: pointer; color: var(--accent-ink); min-height: var(--size-44); padding-block: var(--space-10); font-weight: 600; }
 .rx-dose-scroll { overflow-x: auto; max-width: 100%; }
-.rx-dose-grid { min-width: 34rem; table-layout: fixed; font-size: var(--fs-sm); }
+.rx-dose-grid { table-layout: fixed; font-size: var(--fs-sm); }
 .rx-dose-grid :is(th,td) { white-space: normal; overflow-wrap: anywhere; }
 .rx-dose-grid th:first-child { width: 32%; position: sticky; left: 0; background: var(--bg); }
 .rx-dose-grid small { display: block; color: var(--ink-2); }
+@container rx-dose (width < 34rem) {
+  .rx-dose-grid, .rx-dose-grid tbody, .rx-dose-grid tbody tr { display: block; }
+  .rx-dose-grid thead { position: absolute; clip-path: inset(50%); inline-size: var(--space-2); overflow: hidden; }
+  .rx-dose-grid tbody th:first-child { display: block; position: static; width: auto; background: var(--bg-soft); }
+  .rx-dose-grid tbody td {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    padding-block: var(--space-4); column-gap: var(--space-6);
+  }
+  .rx-dose-grid td::before { content: attr(data-label); grid-column: 1; color: var(--ink-2); font-weight: 600; }
+  .rx-dose-grid td > * { grid-column: 2; }
+}
 .rx-prep-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); font-size: var(--fs-sm); }
 .rx-missing:empty { display: none; }
 .rx-main-area .rx-diff { display: block; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; margin-block: 3px; }
@@ -2379,6 +2423,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-grid thead .rx-c-qty { width: 33%; }
 .rx-grid thead .rx-c-potency { width: 8em; }
 .rx-grid thead .rx-c-prep { width: 6.5em; }
+@container rx-main (width >= 48rem) {
+  .rx-grid:has(.rx-prep-cell > *) thead .rx-c-prep { width: 18%; }
+}
 .rx-grid thead .rx-c-op { width: 3em; }
 .rx-grid thead th { position: sticky; top: var(--ledger-after-index, 0px); z-index: 2; background: var(--bg); padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--line-strong);
   text-align: start; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
@@ -2590,13 +2637,16 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-adjustments { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8); align-items: center; }
 .rx-adjustments > * { min-width: 0; max-width: 100%; }
 .rx-adjustments .rx-prep-editor,
-.rx-adjustments .rx-instructions-box:has(.rx-instruction-editor:not([hidden]), .rx-instructions-list:not(:empty)) { flex-basis: 100%; }
+.rx-adjustments .rx-instructions-box:has(.rx-instruction-editor:not([hidden])) { flex-basis: 100%; }
+.rx-instructions-box:has(.rx-instruction-editor[hidden]) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8);
+}
 .rx-instructions-box { display: grid; gap: var(--space-6); }
 .rx-instructions-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .rx-instructions-hint { margin: 0; font-size: var(--fs-xs); }
 .rx-instructions-list { display: flex; flex-wrap: wrap; gap: var(--space-6); }
 .rx-instructions-list[hidden] { display: none; }
-.rx-ix-chip { min-height: var(--size-36); }
+.rx-ix-chip { min-height: var(--size-44); white-space: normal; max-width: 100%; }
 .rx-instruction-editor { display: grid; gap: var(--space-8); padding: var(--space-10) var(--space-12); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .rx-instruction-editor[hidden] { display: none; }
 .rx-instruction-editor .field-problem { color: var(--danger); white-space: normal; grid-column: 1 / -1; }
@@ -2651,7 +2701,27 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-date .rx-kind-field { gap: 0 var(--space-4); }
   .rx-date .rx-kind-note { margin-inline-start: auto; }
   .rx-table-tools { gap: 0 var(--space-6); align-items: center; }
-  .rx-table-tools .rx-count { margin-block: 0; }
+  .rx-table-tools .rx-count { margin-block: 0; min-width: 0; }
+  .rx-view-switch .text-button { padding-inline: var(--space-4); min-height: var(--size-44); }
+  .rx-date:has(.rx-period-status) { display: contents; }
+  .rx-date:has(.rx-period-status) > * { order: 2; }
+  .rx-context .rx-period-status .button, .rx-context .rx-next .button { padding-inline: var(--space-6); }
+  .rx-table-tools .rx-original-open { min-height: var(--size-44); padding-inline: var(--space-2); }
+  .rx-adjustments .rx-prep-legend { gap: var(--space-2) var(--space-4); }
+}
+@container rx-editor (width < 22rem) {
+  .rx-table-tools { justify-content: space-between; gap: 0 var(--space-2); }
+  .rx-table-tools .rx-count { flex: 1 1 0; }
+  .rx-table-tools .rx-view-switch .text-button { min-width: var(--size-44); padding-inline: var(--space-2); }
+  .rx-table-tools .rx-original-open { flex: 0 1 18%; min-width: var(--size-44); text-wrap: balance; line-height: 1.3; }
+  .rx-context > .rx-field-wide:has(.rx-dispensing-choice) { flex: 1 1 100%; }
+  .rx-context > .rx-field-wide > label:has(.rx-dispensing-choice) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center;
+  }
+  .rx-context > .rx-field-wide > label:has(.rx-dispensing-choice) span { white-space: normal; text-wrap: balance; }
+  .rx-context .rx-dispensing-choice { min-width: 0; width: 100%; }
+  .rx-context .rx-period-status { flex: 1 1 50%; }
+  .rx-context .rx-period-status .button { white-space: normal; line-height: 1.3; text-wrap: balance; }
   .rx-table-tools .rx-page-tools { margin-inline-start: auto; }
   .rx-main-area > .tabs .tab { flex: 1 1 auto; }
 }
@@ -2744,7 +2814,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-context .rx-origin-note { grid-area: 1 / 2; }
   .rx-context .rx-date { grid-area: 2 / 2; justify-self: end; }
   .rx-context .rx-next { grid-area: 1 / 3 / 3; display: grid; justify-items: end; gap: 0; }
-  .rx-table-tools:not(:has(.rx-dose-table[open])) { flex-wrap: nowrap; gap: var(--space-4); }
+  .rx-table-tools { gap: var(--space-4); }
   .rx-table-tools .rx-count { flex: 1 1 0; min-width: 0; }
   .rx-table-tools .rx-page-tools { gap: var(--space-2); }
   .rx-table-tools .rx-page-range { font-size: var(--fs-xs); }
@@ -2847,23 +2917,21 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
     .rx-context:not(:has(:is(.rx-read-switch, .rx-match-button):not([hidden]))):has(.rx-allergies .hc-quiet):has(.rx-allergies .hc-caution) .rx-patient-caution { grid-area: 4 / 2 / 5 / -1; }
   }
   /* Keep each stage in the same position when changing panels. */
-  .rx-workspace .rx-main-area:not(:has(.rx-dose-table[open])) {
+  .rx-workspace .rx-main-area {
     grid-template-columns: minmax(calc(3 * var(--size-44) + var(--space-12)), 1fr) minmax(0, 3fr);
     grid-template-rows: auto minmax(0, 1fr);
     column-gap: var(--space-4);
   }
-  .rx-workspace .rx-main-area:not(:has(.rx-dose-table[open])) > .tabbed-panel { grid-row: 2; }
+  .rx-workspace .rx-main-area > .tabbed-panel { grid-row: 2; }
   .rx-main-area > .tabs .tab { flex: 1 1 auto; white-space: normal; min-width: var(--size-44); padding: 0 var(--space-2); text-wrap: balance; line-height: 1.3; }
   .rx-main-area > .tabs { padding: 0; }
-  .rx-workspace[data-stage=lines] .rx-table-tools:not(:has(.rx-dose-table[open])) {
-    grid-column: 2; display: grid; grid-template-columns: minmax(0, 1fr) minmax(var(--size-44), 4.5em) minmax(var(--size-44), 3.5em) minmax(0, 1.6fr);
+  .rx-workspace[data-stage=lines] .rx-table-tools {
+    grid-column: 2; display: flex; flex-wrap: wrap;
     align-items: center; gap: var(--space-2); font-size: var(--fs-sm); line-height: 1.3;
   }
-  .rx-table-tools .rx-dose-table:not([open]) > summary, .rx-table-tools .rx-original-open {
+  .rx-table-tools .rx-original-open {
     padding: 0; line-height: 1.3; text-wrap: balance; font-size: var(--fs-sm); align-content: center;
   }
-  /* Keep the expanded summary above the count so it remains in reach. */
-  .rx-table-tools .rx-dose-table[open] { order: -1; }
   .rx-table-tools .rx-page-range { text-wrap: balance; }
 }
 /* Wrapped tabs and tools need their own height even after the last error clears.
@@ -6808,13 +6876,10 @@ body:has(> .visit-audio-band:not([hidden])) .workspace { padding-block-end: var(
   .rx-read-short { display: inline; }
 }
 @container rx-editor (width < 22rem) {
-  .rx-table-tools:has(.rx-read-bar):not(:has(.rx-dose-table[open])) {
-    display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--space-2);
-  }
-  .rx-table-tools:has(.rx-read-bar) :is(.rx-read-bar, .rx-page-tools) { grid-column: 1 / -1; }
+  .rx-table-tools:has(.rx-read-bar) { gap: var(--space-2); }
+  .rx-table-tools:has(.rx-read-bar) .rx-page-tools { flex-basis: 100%; }
   /* Reserve the breakdown line so a dose check does not push the active field below the viewport. */
   .rx-read-status { min-block-size: 2lh; }
-  .rx-table-tools:has(.rx-read-bar) .rx-dose-table:not([open]) > summary,
   .rx-table-tools:has(.rx-read-bar) .rx-original-open {
     padding-inline: 0; font-size: var(--fs-sm); line-height: 1.3; text-wrap: balance;
   }

@@ -89,13 +89,18 @@ export function respond(site, {method, path, search = "", base = "/", ifNoneMatc
 /** Add what every response needs once, instead of on each request. */
 export function prepare(source, {measureMemory = false} = {}) {
   const site = typeof source === "string" ? readSite(source) : source;
+  const rules = parseHeaders(site.files.get("_headers").toString());
   let measurementWorker;
   if (measureMemory) {
+    const cache = applyHeaders(rules, "/", {})["cache-control"];
+    if (site.files.get("index.html").includes('data-preview="true"') || /\b(?:private|no-store)\b/i.test(cache)) {
+      throw new Error("A private preview cannot measure public cache traffic");
+    }
     const workers = [...site.assets.keys()].filter(name => /^assets\/worker\/[0-9a-f]{64}\/worker\.js$/.test(name));
     if (workers.length !== 1) throw new Error("Expected one measurement worker");
     [measurementWorker] = workers;
   }
-  return {...site, measurementWorker, rules: parseHeaders(site.files.get("_headers").toString()),
+  return {...site, measurementWorker, rules,
     etags: new Map([...site.files].map(([name, bytes]) => [name, `"${sha256(bytes).slice(0, 32)}"`]))};
 }
 
