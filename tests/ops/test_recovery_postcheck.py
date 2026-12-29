@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import stat
 import sys
 from contextlib import closing
 
@@ -22,6 +23,28 @@ def _write(path, data):
 def _state(cid="c1", sha="abc123", at=1000.0, postcheck="pending"):
     return {"executed": {cid: {"result": "applied", "at": at, "postcheck": postcheck}},
             "applied": [{"command_id": cid, "sha": sha}]}
+
+
+def test_private_result_preserves_the_previous_record_on_publication_failure(monkeypatch, tmp_path):
+    path = tmp_path / "rp.json"
+    unrelated = tmp_path / "rp.json.tmp"
+    unrelated.write_bytes(b"unrelated")
+    monkeypatch.setattr(recovery_postcheck, "RESULT_FILE", str(path))
+    entry = recovery_postcheck._record("first", 100, 200, failed=["合成"])
+    expected = json.dumps({"last": entry, "verified": ["first"]}, ensure_ascii=False, sort_keys=True).encode()
+    assert path.read_bytes() == expected
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    def interrupt(staging, target):
+        assert os.path.dirname(staging) == str(tmp_path) and target == str(path)
+        assert stat.S_IMODE(os.stat(staging).st_mode) == 0o600
+        raise OSError("synthetic interruption")
+
+    monkeypatch.setattr(os, "replace", interrupt)
+    # Preserve the best-effort recording contract and retry this command on the next pass.
+    assert recovery_postcheck._record("second", 300, 400, failed=[])["result"] == "passed"
+    assert path.read_bytes() == expected and unrelated.read_bytes() == b"unrelated"
+    assert set(tmp_path.iterdir()) == {path, unrelated}
 
 
 def test_pending_entry_requires_settle(monkeypatch, tmp_path):
