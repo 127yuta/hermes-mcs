@@ -9,6 +9,7 @@ import time
 from homecare_records import InvalidFields, require_actor, text_field
 from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive, search_fold
+import pharmacy_fill_basis as fill_basis
 import pharmacy_instruction_store as instruction_store
 
 # Corporate forms and care-of words stripped only when pairing merge candidates; never merged automatically.
@@ -183,7 +184,7 @@ def previous_for_patient(db, patient_id, *, used=()):
     return previous_choices(db, patient_id, used=used)["previous"]
 
 
-def previous_choices(db, patient_id, *, used=(), regular_on=None):
+def previous_choices(db, patient_id, *, used=(), regular_on=None, exclude_id=None):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
@@ -208,6 +209,10 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None):
         excluded = {key(row) for row in rows}
     condition = "AND p.prescription_kind='regular' AND p.issued_on<=?" if regular_on else ""
     args = (patient_id, regular_on) if regular_on else (patient_id,)
+    if exclude_id is not None:
+        # 訂正中の自処方は順位を決める前に除く。直前の処方も同じ可読性検査に通す。
+        condition += " AND p.prescription_id<>?"
+        args += (exclude_id,)
     items = [dict(row) for row in db.execute(f"""
         SELECT patient_id, prescription_id, version, instruction_version, issued_on, dispensed_on,
                institution, department, prescription_kind, effective_source_id, merged_institution, merged_department
@@ -229,6 +234,8 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None):
     # Keep the ordering before checking targets. A sole surviving source is not necessarily
     # the latest prescription, nor was it necessarily the only source to choose from.
     choices = _usable_previous(db, items)
+    # 旧形式の剤数は明細を復号して数える。読めない処方を先にまとめて除く。
+    fill_basis.attach_previous(db, patient_id, choices, group_key)
     counts = course_counts(db, [item["prescription_id"] for item in choices])
     for item in choices:
         rp_count, drug_count = counts.get(item["prescription_id"], (0, 0))

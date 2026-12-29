@@ -155,7 +155,15 @@ def test_source_choices_include_older_pages_and_exclude_voided_and_other_patient
     monkeypatch.setattr(sources, "candidates", lambda _: pytest.fail("entry must not compare all source pairs"))
     assert pharmacy_api.read(db, "sources", {"patient": pid, "purpose": "entry"})["institutions"] == ["合成医院"]
     sources.merge(db, old["source_id"], current["source_id"], "合成確認", actor=actor, expected_version=1)
-    assert sources.previous_for_patient(db, pid) == page["previous"][:1]
+    # The selected edition is unchanged. Only the source relationship with the older paper has changed.
+    latest, = sources.previous_for_patient(db, pid)
+    before = page["previous"][0]
+    peers = before["fill_basis"]["same_day"]
+    assert peers[0]["prescription_id"] == old["prescription_id"] and not peers[0]["same_source"]
+    assert latest["fill_basis"]["revision"] != before["fill_basis"]["revision"]
+    assert latest == {**before, "fill_basis": {**before["fill_basis"],
+                      "same_day": [{**peers[0], "same_source": True}, *peers[1:]],
+                      "revision": latest["fill_basis"]["revision"]}}
 
 
 def test_first_page_initial_read_matches_the_client_request(ledger):
