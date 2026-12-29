@@ -259,16 +259,25 @@ function overdueCard(current) {
     const tail = el("div", null, "rx-reception-source");
     if (row.days_past) tail.append(el("span", row.days_past + "日"));
     const source = row.source;
-    if (!source || row.name === null) return tail;
+    if (!source || source.patient_id !== row.patient_id || row.name === null) return tail;
     const allowed = scopeAllowsPatient(row.patient_id);
-    if (allowed) tail.append(el("p", [dayLabel(source.issued_on), source.institution || "処方元未登録", source.department].filter(Boolean).join(" ")));
+    if (allowed) {
+      const title = [dayLabel(source.issued_on), source.institution || "処方元未登録", source.department].filter(Boolean).join(" ");
+      tail.append(el("p", rxDoLabel(source, title)));
+    }
     if (!canWriteNonclinical()) return tail;
-    const start = () => setScreen("patients", {patient: row.patient_id, tab: "edit", section: "prescriptions", onShown: tab => {
-      if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== row.patient_id ||
-          hc.patientIdentity?.patient_id !== row.patient_id || !scopeAllowsPatient(row.patient_id)) return;
-      hc.page?.querySelector('[data-register-section="prescriptions"]')?.openPrevious?.(source);
-    }});
-    tail.append(el("div", null, "rx-create-entry", ...coopScopedOpen("前回の内容で受け付ける", allowed, start)));
+    const actor = hc.actor;
+    const start = () => {
+      if (hc.actor !== actor || !rxCanEnter(row.patient_id)) return;
+      const scope = careScopeGuard();
+      return setScreen("patients", {patient: row.patient_id, tab: "edit", section: "prescriptions", onShown: tab => {
+        if (!scope() || tab !== "edit" || hc.mode !== "patients" || hc.patient !== row.patient_id ||
+            hc.patientIdentity?.patient_id !== row.patient_id || !rxCanEnter(row.patient_id)) return;
+        hc.page?.querySelector('[data-register-section="prescriptions"]')?.openPrevious?.(source);
+      }});
+    };
+    tail.append(el("div", null, rxSupportsMobileEntry() ? "" : "rx-create-entry",
+      ...coopScopedOpen("前回の内容で受け付ける", allowed, start)));
     return tail;
   };
   const part = pharmacyPart(title, current,

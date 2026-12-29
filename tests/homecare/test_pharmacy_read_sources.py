@@ -162,6 +162,9 @@ def test_old_and_new_comparison_is_symmetric_including_restore(tmp_path, upgrade
             old_id = _create(db, actor, pid, {"read_key": PAPER, "dispensed_on": None, "terms": {}})["prescription_id"]
         other = patient(db, actor)["patient_id"]
         held = _paper("a" * 64, PAPER)
+        review = {"patient_id": pid, "shown": None, "legacy_only": True}
+        assert sources.registered(db, [held["read_key"]], patient_id=pid,
+                                  legacy_keys={held["read_key"]: PAPER}) == ({held["read_key"]: review}, set())
         effective, released = sources.registered(db, [held["read_key"]], patient_id=other,
                                                  legacy_keys={held["read_key"]: PAPER})
         assert effective == {held["read_key"]: {"patient_id": None, "shown": None}} and not released
@@ -169,6 +172,7 @@ def test_old_and_new_comparison_is_symmetric_including_restore(tmp_path, upgrade
             _create(db, actor, other, held)
         prescriptions.void(db, old_id, "entry_error", "", expected_version=1, actor=actor)
         new = _create(db, actor, other, held)
+        assert sources.registered(db, [PAPER], patient_id=other) == ({PAPER: dict(review, patient_id=other)}, set())
         assert sources.registered(db, [PAPER], patient_id=pid) == ({PAPER: {"patient_id": None, "shown": None}}, set())
         with pytest.raises(store.Conflict, match="^read_registered$"):
             prescriptions.restore(db, old_id, "合成の理由", expected_version=2, actor=actor)

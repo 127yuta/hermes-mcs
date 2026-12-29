@@ -11,6 +11,7 @@ import pharmacy_fill_basis as basis
 import pharmacy_jahis_rx as paper
 import pharmacy_paper_lifecycle as lifecycle
 import pharmacy_prescriptions as rx
+import pharmacy_read_matches as matching
 import pharmacy_rx_products as products
 import rx_origin_cases as origin
 from rx_separate_testkit import create_separate
@@ -111,6 +112,27 @@ def test_same_name_with_incomparable_codes_and_legacy_prn_days(db):
     previous, = _previous(db, patient)
     dose, = previous["fill_basis"]["doses"]
     assert dose["times"] == 10 and dose["days"] is None
+
+
+def test_same_day_products_require_usable_codes_and_normalize_unconfirmed_names(db, monkeypatch):
+    monkeypatch.setattr(products.exclusions, "unavailable_codes", lambda: frozenset({"900000001"}))
+    actor, patient = kit.staff_and_patient(db)
+    for i, (a, b, uncertain, relation) in enumerate((
+        (("mhlw_medicine", "900000001", "合成薬A"), ("mhlw_medicine", "900000001", "合成薬B"), [], "unknown"),
+        (("mhlw_medicine", "690000001", "合成薬A５ｍｇ"), ("yj", "1234567A1111", "合成薬A5mg"), [1], "unknown"),
+        (("mhlw_medicine", "690000001", "合成薬A"), ("yj", "1234567A1111", "合成薬B"), [], "unknown"),
+        (("mhlw_medicine", "690000001", "合成薬A"), ("mhlw_medicine", "690000002", "合成薬B"), [], "different_products"),
+    ), 1):
+        for system, code, name in (a, b):
+            values = {"patient_id": patient, "issued_on": f"2026-01-0{i}", "institution": "合成旧",
+                      "lines": [{"drug_name": name, "code_system": system, "drug_code": code, "days": 7}]}
+            historical(db, values, actor=actor)
+        previous, = _previous(db, patient)
+        peer, = previous["fill_basis"]["same_day"]
+        assert (peer["overlap"], peer["uncertain"], peer["relation"]) == ([], uncertain, relation)
+        matches = matching.compare(db, patient, values)["matches"]
+        older, = [row for row in matches if row["id"] == peer["prescription_id"]]
+        assert older["differences"]["drug"] == ("different" if relation == "different_products" else "unknown")
 
 
 def test_zero_filled_codes_cannot_identify_another_departments_drug(db):

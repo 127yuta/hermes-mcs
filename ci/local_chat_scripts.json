@@ -8586,6 +8586,7 @@
     "rxSheetEntry",
     "rxSourceManagement",
     "rxSummary",
+    "rxSupportsMobileEntry",
     "rxTable",
     "rxVisitCandidates",
     "rxVoidForm",
@@ -11286,6 +11287,7 @@
     "homecare_registry.js": [
      "HC_ERRORS",
      "PATIENT_STATUS",
+     "careScopeGuard",
      "dayLabel",
      "emptyRow",
      "hc",
@@ -11353,6 +11355,7 @@
      "rxReadMappings"
     ],
     "pharmacy_editor.js": [
+     "rxDoLabel",
      "rxProfession"
     ],
     "pharmacy_receipts.js": [
@@ -11373,9 +11376,11 @@
      "visitResiduals"
     ],
     "pharmacy_history.js": [
+     "rxCanEnter",
      "rxHistory",
      "rxReviewEvents",
-     "rxSheetEntry"
+     "rxSheetEntry",
+     "rxSupportsMobileEntry"
     ],
     "pharmacy_change_worklist.js": [
      "appendScheduleWork",

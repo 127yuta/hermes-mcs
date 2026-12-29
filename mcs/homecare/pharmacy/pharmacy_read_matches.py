@@ -39,12 +39,10 @@ def _facts(lines, checks=(), *, include_schedule=True):
     for position, line in enumerate(lines, 1):
         unknown = set(line.get("unknown_reasons") or ())
         system = _DRUG_CODES.get(line["code_type"]) if "code_type" in line else line.get("code_system")
-        code = line.get("drug_code")
-        if (position in uncertain or unknown & _UNCERTAIN_DRUG or not products.valid_product_code(system, code)
-                or not (line.get("drug_name") or "").strip()):
+        if position in uncertain or unknown & _UNCERTAIN_DRUG or not (line.get("drug_name") or "").strip():
             drugs.append(None)
         else:
-            drugs.append((system, code))
+            drugs.append(products.product_key(system, line.get("drug_code")))
         text = (line.get("usage") or "").strip()
         direction = line.get("direction") or {}
         supplements = tuple((s["kind"], s["text"]) for s in direction.get("supplements", ()))

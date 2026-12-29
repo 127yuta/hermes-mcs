@@ -50,6 +50,7 @@ function rxScanCamera(video, ready) {
 
 const RX_SCAN_BLOCK = {
   already_registered: "このコードの処方は登録済みです。重ねて登録できません。",
+  legacy_review: "以前の記録と一部が一致します。同じ処方か確認できないため、このQRからは登録できません。原本と処方履歴を照合してください。",
   patient_mismatch: "患者が一致しません。患者を確かめてください。",
   patient_unverified: "患者を照合できない資料が含まれています。患者と原本を確かめ、資料を分けて撮ってください。",
   check_original: "この資料からは入力できません。患者と原本を確かめてください。",

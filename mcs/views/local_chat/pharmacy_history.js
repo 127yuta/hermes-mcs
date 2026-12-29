@@ -757,6 +757,11 @@ function rxSourceManagement(readPart = api) {
   return box;
 }
 
+function rxSupportsMobileEntry() {
+  return globalThis.CSS?.supports?.("container-type", "inline-size") &&
+    typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function";
+}
+
 // All ways into the patient's prescription editor share the same mounted form or scan.
 // A folded entry still owns its input. A late history response only changes the choices.
 function rxEntryActions(section, patientId, allowed, openEntry) {
@@ -945,10 +950,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   };
   section.className += " rx-register";
   // CSS handles width changes. The compact editor also needs its layout and review primitives.
-  if (globalThis.CSS?.supports?.("container-type", "inline-size") &&
-      typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function") {
-    section.dataset.rxMobile = "enabled";
-  }
+  if (rxSupportsMobileEntry()) section.dataset.rxMobile = "enabled";
   section.openPrevious = source => {
     if (source?.patient_id === patientId && canCopy(source)) start({doFrom: source, fromList: true});
   };

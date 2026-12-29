@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict, transaction
-from homecare_testkit import REGISTRY, connect, staff, staff_and_patient
+from homecare_testkit import REGISTRY, connect, patient, staff, staff_and_patient
 import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_dispensing as dispensing
@@ -21,7 +21,7 @@ import pharmacy_prep as prep
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
-from rx_testkit import line
+from rx_testkit import historical, line
 
 
 def _row(days, rp_no=1):
@@ -46,10 +46,10 @@ class TestLegacyPortionCodes(TestCase):
         self.db = self.enterContext(closing(connect(Path(folder) / "synthetic.db")))
         self.actor, self.pid = staff_and_patient(self.db)
 
-    def _history(self, origin, *, stored=False, confirmed=False):
+    def _history(self, origin, *, stored=False, confirmed=False, registered=None):
         # 旧版では原本の両行が残るが、登録明細には繰り上げたRP2の量だけが残る。
         values = {"patient_id": self.pid, "issued_on": "2026-12-17", "institution": "合成診療所",
-                  "lines": [_row(14)]}
+                  "lines": [registered or _row(14)]}
         if confirmed:
             proof = {"status": "confirmed", "confirmed_by": self.actor,
                      "evidence_date": values["issued_on"], "evidence_version": "合成原本1"}
@@ -472,6 +472,41 @@ class TestLegacyPortionCodes(TestCase):
         dose, = previous["fill_basis"]["doses"]
         self.assertEqual((dose["position"], dose["original"]), (1, 2))
         self.assertEqual(dose["original"], registered["origin_position"])
+
+    def test_equal_doses_follow_the_amount_and_days_instead_of_the_reused_rp(self):
+        origin = _origin()
+        for i, row in enumerate(origin["lines"], 1):
+            row.update(amount=str(i), per_day=1, portions=[], portion_codes=[])
+        drug = line(days=14, amount="2", per_day=1)
+        for amount, days, expected in (("1", 7, 2), ("2", 7, 2), ("1", 14, 2), ("2", 14, None)):
+            with self.subTest(amount=amount, days=days):
+                self.pid = patient(self.db, self.actor)["patient_id"]
+                origin["lines"][0].update(amount=amount, days=days)
+                record = self._history(origin, registered=drug)
+                registered, = record["three_layer"]["layers"]["registered"]["lines"]
+                previous, = sources.previous_for_patient(self.db, self.pid)
+                self.assertEqual(previous["prescription_id"], record["prescription_id"])
+                self.assertEqual(previous["fill_basis"]["doses"][0]["original"], expected)
+                self.assertEqual(registered["origin_position"], expected)
+                if expected is None:
+                    self.assertNotIn(registered["origin_key"], {"1:1", "2:1"})
+
+    def test_zero_codes_cannot_attach_a_different_drug_to_the_paper(self):
+        origin = _origin()
+        origin["lines"][0]["drug_code"] = "000000000"
+        old = historical(self.db, {"patient_id": self.pid, "issued_on": "2026-12-17", "lines": [
+            {"drug_name": "合成別薬", "code_system": "mhlw_medicine", "drug_code": "000000000",
+             "rp_no": 1, "usage": "合成用法", "days": 7}]}, actor=self.actor)
+        key = old["prescription_id"]
+        with transaction(self.db):
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, origin)
+        record, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "id": key},
+                                     registry=REGISTRY)["items"]
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        self.assertIsNone(registered["origin_position"])
+        self.assertNotIn(registered["origin_key"], {"1:1", "2:1"})
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertIsNone(previous["fill_basis"]["doses"][0]["original"])
 
     def test_reused_rp_number_cannot_resolve_identical_courses(self):
         record = self._history(_origin(first_days=14))

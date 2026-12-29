@@ -65,7 +65,7 @@ def _matches(db, requested):
     """
     return db.execute("""
         WITH wanted AS (SELECT key AS requested,value AS legacy FROM json_each(?))
-        SELECT w.requested,s.patient_id,s.released_at,p.prescription_id,p.issued_on,p.version
+        SELECT w.requested,s.read_key=w.requested AS exact,s.patient_id,s.released_at,p.prescription_id,p.issued_on,p.version
         FROM wanted w JOIN pharmacy_read_sources s ON s.read_key=w.requested
             OR (s.read_key_version IS NULL AND s.read_key=w.legacy)
             OR (w.legacy IS NULL AND s.legacy_read_key=w.requested)
@@ -90,6 +90,9 @@ def registered(db, keys, *, patient_id, legacy_keys=None):
         # An old paper can match more than one newer edition. Do not pick a prescription arbitrarily.
         if not own or key in effective:
             effective[key] = {"patient_id": None, "shown": None}
+        elif not row["exact"]:
+            # A legacy projection blocks acquisition in either direction but cannot identify the original paper.
+            effective[key] = {"patient_id": patient_id, "shown": None, "legacy_only": True}
         else:
             shown = ({"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}
                      if row["prescription_id"] is not None else None)

@@ -396,7 +396,7 @@ const rxReceivedNow = () => new Date(Date.now() + 9 * 3600e3).toISOString().slic
 const rxRpCount = record => new Set(record.rp_numbers?.length === record.lines.length ? record.rp_numbers : rxRpNumbers(record.lines)).size;
 function rxDoLabel(source, title) {
   const basis = source.fill_basis;
-  const sameDay = basis?.same_day?.length;
+  const sameDay = basis?.same_day?.length ?? basis?.same_day_count;
   const details = [title, rxFillLabel(basis?.paper)];
   if (sameDay) details.push(`処方ID ${source.prescription_id}・同日交付のほかの処方${sameDay}件`);
   return details.filter(Boolean).join("　");
@@ -410,7 +410,7 @@ function rxPreviousMenu(menu, place, button, sources, label, choose) {
 // Match pharmacy_sources.group_key for a previous prescription and the surviving source returned at save.
 const rxDoSourceKey = source => source.effective_source_id != null ? `source:${source.effective_source_id}` :
   "text:" + JSON.stringify([source.institution || "", source.department || ""]);
-const sameDoSource = (a, b) => a.prescription_id === b.prescription_id && a.version === b.version &&
+const sameDoSource = (a, b) => a.patient_id === b.patient_id && a.prescription_id === b.prescription_id && a.version === b.version &&
   rxDoSourceKey(a) === rxDoSourceKey(b) && a.fill_basis?.revision === b.fill_basis?.revision;
 
 // Positions count submitted drugs, excluding spare rows. Shared instructions can cover several changes.

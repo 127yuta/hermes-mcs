@@ -3,10 +3,10 @@ from collections import defaultdict
 import json
 
 from homecare_records import InvalidFields
-from mcs_util import payload_hash, positive
+from mcs_util import payload_hash, positive, search_fold
 import pharmacy_paper_lifecycle as paper
 from pharmacy_rp import prn_times
-from pharmacy_rx_products import valid_product_code
+from pharmacy_rx_products import product_key
 
 
 def paper_terms(origin, lines=None, *, original=None):
@@ -82,13 +82,16 @@ def _doses(origin, lines):
                "unit": line["quantity_unit"]}
 
 
-def _papers(db, patient, choices):
+# Keep patient and date (or prescription) paired when several patients share the same issue day.
+_PAIRS = "SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)"
+
+
+def _papers(db, days):
     """Return only live editions on the requested days. A re-read or a correction is not another course."""
     import pharmacy_prescriptions as prescriptions
 
-    days = sorted({item["issued_on"] for item in choices})
-    rows = db.execute("""
-        SELECT p.prescription_id, p.version, p.issued_on, p.institution, p.department,
+    rows = db.execute(f"""
+        SELECT p.patient_id, p.prescription_id, p.version, p.issued_on, p.institution, p.department,
                coalesce(s.merged_into,p.source_id) AS effective_source_id, p.read_source_kind,
                r.read_source_id, r.version AS read_version, l.position, l.code_system, l.drug_code, l.drug_name,
                l.rp_no, l.usage, l.line_kind, l.days, l.times, l.daily_quantity, l.quantity_unit,
@@ -99,8 +102,8 @@ def _papers(db, patient, choices):
           AND p.entry_method='read' AND r.released_at IS NULL AND r.read_key=p.read_key
           AND r.read_source_kind=p.read_source_kind AND r.read_source_version=p.read_source_version
         LEFT JOIN pharmacy_prescription_lines l ON p.prescription_id=l.prescription_id
-        WHERE p.patient_id=? AND p.voided_at IS NULL AND p.issued_on IN (SELECT value FROM json_each(?))
-        ORDER BY p.prescription_id,l.position""", (patient, json.dumps(days)))
+        WHERE p.voided_at IS NULL AND (p.patient_id,p.issued_on) IN ({_PAIRS})
+        ORDER BY p.prescription_id,l.position""", (json.dumps(days),))
     papers = {}
     for row in rows:
         key = row["prescription_id"]
@@ -117,10 +120,10 @@ def _papers(db, patient, choices):
               AND json_valid(after_json) ORDER BY event_id""", (ids,)):
         if row["reason"] in ("distinct", "other_department", "additional"):
             papers[row["entity_id"]]["decision"] = row["reason"]
-    for row in db.execute("""
+    for row in db.execute(f"""
             SELECT prescription_id,version,superseded_by FROM pharmacy_prescriptions
-            WHERE patient_id=? AND voided_at IS NOT NULL AND superseded_by IN (SELECT value FROM json_each(?))
-            ORDER BY prescription_id""", (patient, ids)):
+            WHERE voided_at IS NOT NULL AND (patient_id,superseded_by) IN ({_PAIRS})
+            ORDER BY prescription_id""", (json.dumps([(row["patient_id"], key) for key, row in papers.items()]),)):
         papers[row["superseded_by"]]["replaces"].append({"prescription_id": row["prescription_id"],
                                                        "version": row["version"]})
     return papers
@@ -131,68 +134,80 @@ def _overlap(products, peer):
     codes = set()
     systems = defaultdict(set)
     for system, code, name in peer.values():
-        valid = valid_product_code(system, code)
-        if valid:
-            codes.add((system, code))
-        if name:
-            systems[name].add(system if valid else None)
+        key = product_key(system, code)
+        if key:
+            codes.add(key)
+        if folded := search_fold(name):
+            systems[folded].add(system if key else None)
     overlap, uncertain = [], []
     for position, (system, code, name) in products.items():
         if (system, code) in codes:
             overlap.append(position)
-        elif name in systems and (not valid_product_code(system, code) or systems[name] != {system}):
+        elif (known := systems.get(search_fold(name))) and (not product_key(system, code) or known != {system}):
             uncertain.append(position)
     return overlap, uncertain
 
 
-def _activity(db, patient, ids):
+def _comparable(products, peer):
+    """Only comparable, valid codes can establish that the two prescriptions have no product in common."""
+    systems = {system if product_key(system, code) else None
+               for rows in (products, peer) for system, code, _ in rows.values()}
+    return bool(products and peer) and len(systems) == 1 and None not in systems
+
+
+def _activity(db, ids):
     """A receipt is for the prescription paper. Delivery work belongs to an episode, never an extra fill."""
     activity = defaultdict(lambda: {"receipts": [], "orders": [], "delivery_work": []})
-    params = patient, json.dumps(ids)
-    for row in db.execute("""
+    params = (json.dumps(ids),)
+    for row in db.execute(f"""
             SELECT prescription_id,receipt_id,version,channel,reception_source,cancelled_at
-            FROM pharmacy_rx_receipts WHERE patient_id=? AND prescription_id IN (SELECT value FROM json_each(?))
+            FROM pharmacy_rx_receipts WHERE (patient_id,prescription_id) IN ({_PAIRS})
             ORDER BY receipt_id""", params):
         activity[row["prescription_id"]]["receipts"].append(dict(row))
-    for row in db.execute("""
+    for row in db.execute(f"""
             SELECT prescription_id,order_id,version,content_version,kind,status,episode_id,due_on
-            FROM pharmacy_dispensing_orders WHERE patient_id=? AND prescription_id IN (SELECT value FROM json_each(?))
+            FROM pharmacy_dispensing_orders WHERE (patient_id,prescription_id) IN ({_PAIRS})
             ORDER BY order_id""", params):
         activity[row["prescription_id"]]["orders"].append(dict(row))
-    for row in db.execute("""
+    for row in db.execute(f"""
             SELECT DISTINCT o.prescription_id,w.episode_id,w.work_item_id,w.version,w.status
             FROM pharmacy_dispensing_orders o JOIN pharmacy_work_items w USING(patient_id,episode_id)
-            WHERE o.patient_id=? AND o.prescription_id IN (SELECT value FROM json_each(?)) AND w.kind='delivery'
+            WHERE (o.patient_id,o.prescription_id) IN ({_PAIRS}) AND w.kind='delivery'
             ORDER BY o.prescription_id,w.work_item_id""", params):
         activity[row["prescription_id"]]["delivery_work"].append(dict(row))
     return activity
 
 
-def attach_previous(db, patient, choices, group_key):
-    """Keep one latest choice per source, with same-day alternatives and their precise overlap for review."""
-    if not choices:
+def _basis_rows(db, targets, group_key):
+    """Use one snapshot and one set of queries for either the chart or the scoped reception list."""
+    if not targets:
         return
-    papers = _papers(db, patient, choices)
+    papers = _papers(db, sorted({(patient, row["issued_on"]) for patient, row in targets}))
     origins = paper.load_paper_origins(db, list(papers))
     originals = _originals(db, origins)
-    events = _activity(db, patient, [item["prescription_id"] for item in choices])
+    events = _activity(db, [(patient, row["prescription_id"]) for patient, row in targets])
     by_day = defaultdict(list)
     for ident, row in papers.items():
         row["key"] = group_key(row["effective_source_id"], row["institution"], row["department"])
         row["paper"] = paper_terms(origins.get(ident), row["lines"], original=originals.get(ident))
-        by_day[row["issued_on"]].append(row)
-    for choice in choices:
+        by_day[row["patient_id"], row["issued_on"]].append(row)
+    for patient, choice in targets:
         ident = choice["prescription_id"]
-        source = papers[ident]
+        source = papers.get(ident)
+        if (not source or source["patient_id"] != patient or source["version"] != choice["version"]
+                or source["issued_on"] != choice["issued_on"]):
+            raise InvalidFields(["prescription_id"])
         others = []
-        for peer in by_day[source["issued_on"]]:
+        for peer in by_day[patient, source["issued_on"]]:
             if peer is source:
                 continue
             shared, uncertain = _overlap(source["products"], peer["products"])
             same = peer["key"] == source["key"]
             if not same and not shared and not uncertain:
                 continue
-            relation = "possible_duplicate" if shared else "unknown" if uncertain else "different_products"
+            relation = "possible_duplicate" if shared else "unknown"
+            if not shared and _comparable(source["products"], peer["products"]):
+                relation = "different_products"
             if (source["read_source_id"] and peer["read_source_id"]
                     and source["read_source_kind"] == peer["read_source_kind"] == "rx"):
                 relation = "same_document" if source["read_source_id"] == peer["read_source_id"] else "different_papers"
@@ -203,8 +218,27 @@ def attach_previous(db, patient, choices, group_key):
         review = bool(terms and (terms["kind"] != "ordinary" or terms.get("original"))
                       or any(o["same_source"] for o in others))
         if terms or others or ident in events or source["replaces"] or source["decision"] or source["read_source_id"]:
-            choice["fill_basis"] = {"paper": terms, "same_day": others, "review": review,
-                                    "read_source_id": source["read_source_id"], "read_version": source["read_version"],
-                                    "decision": source["decision"], "replaces": source["replaces"],
-                                    "doses": list(_doses(origins.get(ident), source["lines"])), **events[ident]}
-            choice["fill_basis"]["revision"] = payload_hash(choice["fill_basis"])
+            basis = {"paper": terms, "same_day": others, "review": review,
+                     "read_source_id": source["read_source_id"], "read_version": source["read_version"],
+                     "decision": source["decision"], "replaces": source["replaces"],
+                     "doses": list(_doses(origins.get(ident), source["lines"])), **events[ident]}
+            basis["revision"] = payload_hash(basis)
+            yield choice, basis
+
+
+def attach_previous(db, patient, choices, group_key):
+    """Keep one latest choice per source, with same-day alternatives and their precise overlap for review."""
+    for choice, basis in _basis_rows(db, [(patient, item) for item in choices], group_key):
+        choice["fill_basis"] = basis
+
+
+def attach_reception(db, rows, group_key):
+    """見込み日一覧では患者・版と選択時の表示だけを渡し、受付や配達の詳細を載せない。"""
+    targets = []
+    for row in rows:
+        source = row["source"]
+        source["patient_id"] = row["patient_id"]
+        targets.append((row["patient_id"], source))
+    for source, basis in _basis_rows(db, targets, group_key):
+        source["fill_basis"] = {"revision": basis["revision"], "same_day_count": len(basis["same_day"]),
+                                "paper": basis["paper"] if basis["review"] else None}

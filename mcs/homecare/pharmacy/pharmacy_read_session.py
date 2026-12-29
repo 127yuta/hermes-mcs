@@ -746,8 +746,9 @@ def _responses(db, patient_id, completed, result, prescribers):
         draft.update(read_id=None, duplicate=None, voided_before=False)
         if record is not None and done is not None:
             own = done["patient_id"] == patient_id
+            reason = "legacy_review" if done.get("legacy_only") else "already_registered"
             draft.update(record=None, checks=[], dispensed_on=None, restore_prescriber=False,
-                         blocked="already_registered" if own else "check_original",
+                         blocked=reason if own else "check_original",
                          duplicate=done["shown"] if own else None)
             if own and done["shown"]:
                 draft["registered_version"] = done["registered_version"]

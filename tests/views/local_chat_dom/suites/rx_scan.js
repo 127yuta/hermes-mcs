@@ -114,6 +114,15 @@ async function checkScan() {
       assert.equal(drafts.length, 1);
     }
     tailOnly.leave();
+    const review = open();
+    answer = {...fixture.already_registered, drafts: [{...fixture.already_registered.drafts[0],
+      blocked: "legacy_review", duplicate: null, read_id: null, record: null}]};
+    await send(review);
+    assert.match(content(review), /以前の記録と一部が一致.*登録できません.*原本と処方履歴を照合/);
+    assert.doesNotMatch(content(review), /登録済み|処方ID/);
+    assert.ok(button(review, "処方入力へ").hidden);
+    assert.equal(drafts.length, 1);
+    review.leave();
     const card = document.createElement("section"), list = document.createElement("div"), done = open();
     card.className = "card";
     list.className = "rx-history";

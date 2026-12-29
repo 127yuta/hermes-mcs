@@ -8,6 +8,7 @@ import time
 from unittest import TestCase
 from unittest.mock import patch
 
+import homecare_links
 from homecare_records import InvalidFields
 import homecare_settings
 from homecare_store import Conflict, transaction
@@ -17,6 +18,7 @@ import pharmacy_copy
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_sources as documents
+import pharmacy_jahis_rx as jahis
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_matches as matches
@@ -110,6 +112,69 @@ class TestPaperTrace(TestCase):
                 self.assertEqual(header["refill_count"], 3)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0], 1)
+
+    def test_legacy_projection_blocks_a_rescan_without_identifying_an_edition(self):
+        pending = self.request("refill")
+        parsed = jahis.parse_rx(self.cases["legacy"].symbols[0][0])
+        held = {"read_key": origin.legacy_key("legacy"), "source_kind": "rx", "source_version": "11",
+                "dispensed_on": None, "source_issued_on": origin.ISSUED, "terms": {"row_ids": [1]},
+                "paper_origin": paper.extract_paper_origin(parsed)}
+        values = self.request("legacy")["values"]
+        digest = prescriptions.draft(self.db, values, read=held)["digest"]
+        with transaction(self.db):
+            saved = prescriptions.create_tx(self.db, values, actor=self.actor, read=held, expected_digest=digest)
+            dispensing.from_registration_tx(self.db, saved, self.actor)
+        self.assertEqual(saved["paper_origin"]["refill_count"], 2)
+        for name in ("legacy", "refill", "expiry"):
+            draft = self.scan(name)
+            self.assertEqual(draft["blocked"], "legacy_review")
+            for field in ("record", "duplicate", "read_id"):
+                self.assertIsNone(draft[field])
+            self.assertFalse({"registered_version", "scanned_fill", "fill", "paper_conflict"} & draft.keys())
+        # 先に撮影していた別の下書きにも、別受付の選択で旧キーの二重登録を許さない。
+        choice = separate_decision(self.write("preview", pending))
+        with self.assertRaisesRegex(Conflict, "^read_registered$"):
+            self.save(pending, **choice)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 1)
+
+    def test_expected_dates_recheck_the_same_patient_and_previous_edition_before_copying(self):
+        body = self.request("refill", received_at="2026-12-17T09:00")
+        body["values"]["lines"][0]["started_on"] = origin.ISSUED
+        saved = self.save(body)
+        other = patient(self.db, self.actor)["patient_id"]
+        homecare_links.link(self.db, self.pid, 11, actor=self.actor)
+        homecare_links.link(self.db, other, 12, actor=self.actor)
+        prescriptions.create(self.db, {**body["values"], "patient_id": other}, actor=self.actor)
+
+        def projected(today, allowed, name):
+            with patch.object(pharmacy_api.visits, "site_today", return_value=today):
+                data = pharmacy_api.read(self.db, "expected-overdue", {}, registry=REGISTRY, allowed=allowed)
+            return {row["patient_id"]: row["source"] for row in data["overdue"][name]}
+
+        def previous():
+            item, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                       registry=REGISTRY, allowed={11})["previous"]
+            return item
+
+        both = projected("2026-12-26", None, "upcoming")
+        self.assertEqual(set(both), {self.pid, other})
+        source = both[self.pid]
+        self.assertEqual(projected("2026-12-26", {11}, "upcoming"), {self.pid: source})
+        self.assertEqual(projected("2027-01-02", {12}, "past_by_source"), {other: both[other]})
+        full = previous()
+        for key in ("patient_id", "prescription_id", "version", "effective_source_id"):
+            self.assertEqual(source[key], full[key])
+        self.assertEqual(source["fill_basis"], {"revision": full["fill_basis"]["revision"], "same_day_count": 0,
+                                               "paper": full["fill_basis"]["paper"]})
+        self.assertEqual(source["fill_basis"]["paper"]["refill_count"], 3)
+        receipt = pharmacy_api.write(self.db, "receipt.record", {"values": {"patient_id": self.pid, "channel": "fax",
+                                     "received_at": "2026-12-17T09:00"}}, actor=self.actor)["record"]
+        pharmacy_api.write(self.db, "receipt.link", {"id": receipt["receipt_id"], "expected_version": receipt["version"],
+                           "prescription": saved["prescription_id"]}, actor=self.actor)
+        later = projected("2027-01-02", {11}, "past_by_source")[self.pid]
+        self.assertEqual(later["version"], source["version"])
+        self.assertNotEqual(later["fill_basis"]["revision"], source["fill_basis"]["revision"])
+        self.assertEqual(later["fill_basis"]["revision"], previous()["fill_basis"]["revision"])
 
     def _split_case(self, *extra):
         case = self.cases["paper"]

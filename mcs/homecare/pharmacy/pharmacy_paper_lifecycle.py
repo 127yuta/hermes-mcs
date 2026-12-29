@@ -13,6 +13,7 @@ import unicodedata
 
 from homecare_records import InvalidFields, calendar_date
 import pharmacy_read_sources as read_sources
+from pharmacy_rx_products import product_key
 import pharmacy_usage_master as usage_master
 
 # R06: 調剤作業・再監査に影響する項目と、受付・期間確認・資料関連・参考表示のみの項目を分離する。
@@ -845,41 +846,43 @@ _PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", "spli
                       "change_restrictions", "brand_preference", "prep", "usage_supplements", "supplements")
 
 
-def _same_legacy_portions(target, line):
-    """旧版の不均等用量は、用法・日数と各回の量が登録明細に一致する原行だけを候補にする。"""
+def _same_legacy_dose(target, line):
+    """振り直した剤番号ではなく、用法・日数・用量と各回の内訳で旧版の原行を絞る。"""
     dose = line.get("dosage") or {}
     direction = line.get("direction") or {}
-    return (direction.get("form") == "1" and target.get("form") in (None, "", "1")
+    amount = target.get("amount")
+    return (target.get("form") in (None, "", direction.get("form"))
+            and (not dose.get("portions") or direction.get("form") == "1")
             and target.get("usage") == line.get("usage")
             and target.get("usage_code") in (None, "", direction.get("code"))
             and target.get("per_day") in (None, line.get("per_day"))
             and target.get("days") == line.get("days") and target.get("times") == line.get("times")
             and target.get("unit") == dose.get("unit") and target.get("potency", "1") == dose.get("potency", "1")
-            and target.get("amount") in (None, "", dose.get("amount"))
-            and target.get("portions") == dose.get("portions"))
+            and (amount == dose.get("amount") if amount else bool(dose.get("portions")))
+            and (target.get("single") or "") == (dose.get("single") or "")
+            and (target.get("conversion") or "") == (dose.get("conversion") or "")
+            and (target.get("portions") or []) == (dose.get("portions") or []))
 
 
 def _registered_paper_target(line, paper_lines):
     """同じ位置に別の薬が入っても、その薬に以前の制限を移さない。"""
-    if not line.get("drug_code") or not line.get("code_system"):
+    key = product_key(line.get("code_system"), line.get("drug_code"))
+    if not key:
         return None
-    matches = [row for row in paper_lines if row.get("drug_code") == line["drug_code"]
-               and row.get("code_system") == line["code_system"]]
+    matches = [row for row in paper_lines if (row.get("code_system"), row.get("drug_code")) == key]
     position = line.get("origin_position", line.get("source_position"))
     if line.get("origin_key"):
         matches = [row for row in matches if row.get("origin_key") == line["origin_key"]]
     elif position is not None:
         matches = [row for row in matches if row.get("origin_position") == position]
-    elif (line.get("dosage") or {}).get("portions"):
-        # 除外後に振り直すRP番号や、時点コードの有無では同じ薬の候補を絞れない。
-        matches = [row for row in matches if _same_legacy_portions(row, line)]
-    elif line.get("rp_no") is not None:
-        # Rp numbers can be reused after a deletion. Distinguish repeated drugs by their written directions too.
+    else:
         if len(matches) > 1:
             matches = [row for row in matches if line.get("usage") and row.get("usage") == line["usage"]]
-        matches = [row for row in matches if row.get("rp_no") == line["rp_no"]]
-    else:
-        return None
+        if len(matches) > 1 or (line.get("dosage") or {}).get("portions"):
+            matches = [row for row in matches if _same_legacy_dose(row, line)]
+        else:
+            # Preserve explicit edits to a uniquely identified course, including a changed dose.
+            matches = [row for row in matches if line.get("rp_no") is not None and row.get("rp_no") == line["rp_no"]]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -898,7 +901,7 @@ def _paper_targets(current, lines):
 
 def _legacy_codes(target, line):
     """旧版は薬と用法、内訳まで一致しなければ、元のコードを現在の量に割り当てない。"""
-    if target and _same_legacy_portions(target, line):
+    if target and (line.get("dosage") or {}).get("portions") and _same_legacy_dose(target, line):
         return target.get("portion_codes") or []
     return []
 
@@ -920,7 +923,6 @@ def _registered_snapshot(registered):
         return _normalize_snapshot(registered)
     lines = registered.get("lines") or []
     targets = _paper_targets(current, lines)
-    used = {row["origin_key"] for row in targets if row}
     snap = _normalize_snapshot({**{k: current[k] for k in _PAPER_HEADER_FIELDS if k in current}, **registered})
     for line, row, target in zip(lines, snap["lines"], targets, strict=True):
         if target:
@@ -934,9 +936,10 @@ def _registered_snapshot(registered):
                     if len(source[key]) != len(row["portions"]):
                         continue
                 row[key] = source[key]
-        elif "trace" in current or row["origin_key"] in used or row["portions"]:
+        else:
             # An inserted or unresolved row must not claim a paper key derived from a reused Rp number.
             row["origin_key"] = f"registered:{row['position']}"
+            row["origin_position"] = None
     return snap
 
 
