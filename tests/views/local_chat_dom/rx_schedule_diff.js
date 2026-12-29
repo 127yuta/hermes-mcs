@@ -8,6 +8,7 @@ const first = "2028-01-01", seventh = "2028-01-07", change = "2028-01-08", last 
 const morning = ["morning"], evening = ["evening"];
 const drug = (rp_no, name, extra = {}) => rxElectronicLine("合成錠" + name, {rp_no, drug_code: "69000000" + rp_no,
   timings: morning, started_on: first, ended_on: last, days: 14, ...extra});
+const freeTextDrug = h => drug(1, "原文", {entry: {code: h.run("RX_EP_DUMMY"), name: "合成の原文用法"}, timings: []});
 const both = (rp, name) => drug(rp, name, {entry: {code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2},
   amount: "2", single: "1", timings: ["morning", "evening"]});
 const quantity = (amount, basis = "product") => ({amount, unit: "錠", meaning: "single", basis});
@@ -203,9 +204,74 @@ function checkScheduleStages() {
   } finally {h.restore();}
 }
 
+async function checkStepTimes() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const fourth = "2028-01-04";
+  const steps = [
+    {starts_on: first, ends_on: "2028-01-03", quantity: quantity("2")},
+    {starts_on: fourth, ends_on: seventh, timings: morning, quantity: quantity("1")},
+    {starts_on: change, ends_on: last, timings: morning, quantity: quantity("1/2")},
+  ];
+  const schedule = instruction("schedule", {pattern: "titration", direction: "decrease", steps}, first, last);
+  delete schedule.timings;
+  const rx = rxPreviousRecord({lines: [freeTextDrug(h)], instructions: [schedule], prep_groups: [], mixes: [], rp_numbers: [1], issued_on: first});
+  let form;
+  try {
+    const check = root => {
+      const calls = h.reads.length + h.posts.length;
+      const panel = open(root.querySelector(".rx-change"));
+      select(panel, change);
+      assert.equal(visible(panel).length, 1);
+      const row = visible(panel)[0];
+      assert.match(content(row), /朝.*段階・用量・適用期間/);
+      const [before, after] = row.querySelectorAll(".rx-change-side");
+      assert.match(content(before), /2028-01-07.*第2段階.*1回 製剤量 1錠.*2028-01-04〜2028-01-07/s);
+      assert.match(content(after), /2028-01-08.*第3段階.*1回 製剤量 1\/2錠.*2028-01-08〜2028-01-14/s);
+      assert.doesNotMatch(content(row), /前後不明|特定できません/);
+      select(panel, fourth);
+      const [unknown, known] = visible(panel)[0].querySelectorAll(".rx-change-side");
+      assert.match(content(visible(panel)[0]), /朝.*前後不明/);
+      assert.match(content(unknown), /第1段階.*服用時点を特定できません/s);
+      assert.doesNotMatch(content(unknown), /用量|2錠/);
+      assert.match(content(known), /第2段階.*1回 製剤量 1錠/s);
+      assert.match(content(root.querySelector(".rx-schedule-view")), /第1段階.*時点未定.*2錠.*服用時点を特定できません/s);
+      assert.equal(h.reads.length + h.posts.length, calls);
+    };
+    check(open(h.run("rxReadView")(rx).querySelector(".rx-dose-table")));
+    const draft = structuredClone(rx);
+    delete draft.prescription_id;
+    delete draft.version;
+    form = h.run("rxForm")(1, draft, () => assert.fail("preview only"));
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    form.querySelector('[data-rx-view="dose"]').click();
+    check(form);
+    h.review(() => false);
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    check(open(h.reviews.at(-1).controls.find(node => node.className === "rx-dose-table")));
+    assert.equal(h.created().length + h.updated().length, 0);
+
+    // Unknown dates and contradictory counts still block the whole course.
+    for (const [initial, reason] of [
+      [{days: 3, quantity: quantity("2")}, /第1段階の期間を特定できません/],
+      [{...steps[0], timings: morning, per_day: 2}, /服用時点を特定できません/],
+    ]) {
+      const uncertain = {...schedule, value: {...schedule.value, steps: [initial, ...steps.slice(1)]}};
+      const [blocked] = compare(h, {...rx, instructions: [uncertain]}).compare(change);
+      assert.deepEqual([...blocked.axes], ["前後不明"]);
+      for (const side of [blocked.before, blocked.after]) {
+        assert.match(side.warnings.join(), reason);
+        assert.equal(side.fields["用量"], undefined);
+      }
+    }
+  } finally {form?.remove(); h.restore();}
+}
+
 async function checkInstructionTimes() {
   const h = rxWorkspaceHarness({pharmacist: true});
-  const line = drug(1, "原文", {entry: {code: h.run("RX_EP_DUMMY"), name: "合成の原文用法"}, timings: []});
+  const line = freeTextDrug(h);
   const am = [daily("1", first, seventh), daily("1/2", change, last)];
   const instructions = [...am, daily("2", first, last, evening)];
   const rx = rxPreviousRecord({lines: [line], instructions, prep_groups: [], mixes: [], rp_numbers: [1], issued_on: first});
@@ -599,6 +665,7 @@ module.exports = [
   whenPharmacy(collected("1740 夕だけの別包と粉砕の解除は朝に適用せず、以前の包装を再開しない", checkEveningOnly)),
   whenPharmacy(collected("1740 重なり、空白、起点や時点不明を残し、補足を指示に変換しない", checkScheduleBoundaries)),
   whenPharmacy(collected("1740 年末・月末・閏日の段階と隔日の服用日を照合し、共通量を配分しない", checkScheduleStages)),
+  whenPharmacy(collected("1740 漸減で時点未指定の段階があっても、朝を指定した段階どうしは前日と比較する", checkStepTimes)),
   whenPharmacy(collected("1740 原文用法でも追加指示の時点ごとに比較し、確認画面から元の指示に戻る", checkInstructionTimes)),
   whenPharmacy(collected("1740 日別の照合理由と、未確認の時点を除いても残る1回量を比較に使う", checkChangeCalendar)),
   whenPharmacy(collected("1740 組の対象薬と追加指示を分け、加工は同じ方法の重複を示す", checkChangeMethods)),

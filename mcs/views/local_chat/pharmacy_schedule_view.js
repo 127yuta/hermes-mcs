@@ -136,7 +136,12 @@ function rxScheduleCourse(line, period, checks) {
     const applicable = rxScheduleTimes(rule.timings, timings);
     if (rule.timings?.length && !applicable.length) return {entry, step, kind: "excluded"};
     const {times, ...allocation} = rxDoseAllocation(entry, rule, applicable);
-    if (!times.length) warn("服用時点を特定できません");
+    if (!times.length) {
+      const reason = "服用時点を特定できません";
+      // Only an unspecified step time is local. A conflicting count still blocks the course.
+      if (step && !applicable.length) allocation.timingIssue = reason;
+      else warn(reason);
+    }
     const q = rule.quantity;
     if ((step || q) && (!q?.amount || !q.unit || !Object.hasOwn(RX_IX_BASES, q.basis) ||
         !["single", "day", "total"].includes(q.meaning))) warn("指示量と量の基準を確認してください");
@@ -275,8 +280,9 @@ function rxScheduleForRow(model, row, periods) {
   const firstDate = course => course.start || course.days[0]?.date || course.end || "9999-12-31";
   courses.sort((a, b) => firstDate(a).localeCompare(firstDate(b)));
   const byDate = new Map();
-  for (const {entry, reasons} of courses) {
+  for (const {entry, reasons, steps} of courses) {
     for (const reason of reasons) warn(rxScheduleReason(entry, reason));
+    for (const step of steps) if (step.timingIssue) warn(rxScheduleReason(entry, step.timingIssue));
   }
   const applies = day => day.kind === "dose" || day.kind === "rest";
   for (const course of courses) for (const day of course.days) {

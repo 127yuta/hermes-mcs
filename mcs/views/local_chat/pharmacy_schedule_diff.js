@@ -89,13 +89,14 @@ function rxChangeDose(row, timing, date, periods, plan) {
     if (!dose && pattern === "titration") return warn("この時点の段階の指定なし");
     if (dose?.kind === "gap") return warn("段階に空白");
     if (dose?.kind === "check") return warn(dose.reason);
-    state.kind = dose?.kind || "excluded";
     if (dose?.step) {
-      const step = value.steps[dose.step - 1];
       state.step = dose.step;
+      if (dose.timingIssue) return warn(dose.timingIssue);
+      const step = value.steps[dose.step - 1];
       start = step.starts_on || start;
       end = step.ends_on || end;
     }
+    state.kind = dose?.kind || "excluded";
   }
   const missing = rxDosePeriodCheck(start, end);
   if (missing) {
