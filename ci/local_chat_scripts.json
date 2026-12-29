@@ -7840,6 +7840,7 @@
     "rxDoSourceKey",
     "rxDrawMarks",
     "rxEntryCounter",
+    "rxEntryResume",
     "rxEntryViews",
     "rxFitWorkspace",
     "rxForm",
@@ -7885,6 +7886,7 @@
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
+     "canDraftClinical",
      "canFocusCareTarget",
      "careRangeGuard",
      "dayLabel",
@@ -7944,6 +7946,7 @@
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
      "RX_EP_ERRORS",
+     "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "rxByStaff",
      "rxEnter",
