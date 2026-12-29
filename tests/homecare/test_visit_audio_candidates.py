@@ -318,6 +318,21 @@ def test_a_promise_without_a_subject_is_not_closed_by_the_verb_alone():
     _assert_promise_resolution("明日電話します。", ["電話しました。"], False)
 
 
+@pytest.mark.parametrize("correction", [
+    "すみません、間違えました。", "すみません。間違えました。", "先ほどのは、間違いでした。",
+    "訂正します。", "訂正いたします。", "訂正です。", "間違いです。",
+])
+@pytest.mark.parametrize("split", [True, False])
+def test_a_corrected_call_report_is_not_completion_across_a_segment_break(correction, split):
+    reply = "朝の薬の件で電話しました。"
+    update = correction + "夜の薬の件でした。"
+    _assert_promise_resolution("朝の薬の件で電話します。", [reply, update] if split else [reply + update], False)
+
+
+def test_mention_of_another_medicine_does_not_retract_the_previous_promise():
+    _assert_promise_resolution("朝の薬の件で電話します。", ["違う薬の件もあります。"], False)
+
+
 def _assert_promise_resolution(quote, replies, resolved, drugs=()):
     segments = [{"n": n, "text": text} for n, text in enumerate([quote, *replies])]
     result = tc.extract_rule_candidates_from_segments(segments, drugs=drugs)
