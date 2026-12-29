@@ -227,13 +227,13 @@ function rxBatchHistory(grid, edited, home = null) {
   const warn = text => bar.replaceChildren(el("span", text));
   const remember = (summary, operation, apply) => {
     if (home && bar.parentNode !== home) home.append(bar);
-    const scope = grid.changeScope?.();
+    const scope = grid.operationScope();
     const undo = el("button", operation + "を戻す", "text-button", {type: "button"});
     bar.replaceChildren(el("span", summary), undo);
     bar.hidden = false;
     let running = false;
     undo.onclick = () => {
-      if (running || !bar.contains(undo) || (scope && !scope())) return;
+      if (running || !bar.contains(undo) || !scope()) return;
       if (grid.prepInput || grid.instructionInput || grid.pendingChoice()) {
         bar.firstChild.textContent = "選択中の候補や調剤方法・追加指示を確定するか、閉じてから戻してください。";
         return;
@@ -596,7 +596,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     return changes;
   };
   const choose = (trigger, operation) => {
-    const valid = grid.changeScope();
+    const valid = grid.operationScope();
     const plan = operation.plan;
     const stale = rxBatchStale(grid, "started_on", operation, plan);
     const {targets, count, excluded} = rxBatchSummary(plan);
@@ -662,7 +662,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   return {refresh, apply, choose};
 }
 
-function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField, patientId}) {
+function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, focusField, patientId}) {
   const grid = form.grid;
   let dialog = null;
   const close = () => {
@@ -683,8 +683,8 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
   };
   const begin = (back, operation = null) => {
     if (grid.bulkDays) {focusField(grid.bulkDays); return;}
-    const valid = grid.changeScope();
-    if (!valid()) return;
+    const valid = grid.changeScope(), canApply = grid.operationScope();
+    if (!canApply()) return;
     if (guidePending(false)) return;
     const plan = operation?.plan || rxBatchPlan(grid, "days");
     if (plan.blocked) {
@@ -714,9 +714,12 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
     const scoped = operation && operation.range !== "search";
     const notice = scoped ? el("p", "", "state-note", {role: "alert"}) : message;
     const finish = () => {
+      if (grid.bulkDays !== input) return;
       close();
+      if (!valid()) return;
       if (!scoped || applied) changed();
-      back.focus();
+      else resume();
+      if (!scoped) back.focus();
     };
     const breakdown = (body, done) => {
       const choices = el("select", null, "", {"aria-label": "剤ごとの変更と対象外の理由"});
@@ -751,10 +754,14 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
       return choices;
     };
     list.onclick = () => rxBatchDialog(list, "日数を変更する剤", patientId, valid, breakdown);
-    cancel.onclick = () => {if (grid.bulkDays === input) finish();};
+    cancel.onclick = finish;
     let applied = false;
     accept.onclick = () => {
       if (applied || grid.bulkDays !== input || !valid()) return;
+      if (!canApply()) {
+        notice.textContent = "処方の編集権限と受付を確認してください。";
+        return;
+      }
       if (guidePending(true)) return;
       if (stale()) {
         notice.textContent = "対象の薬や指示が変わりました。一括入力をやめて、もう一度開いてください。";
@@ -792,7 +799,7 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
         breakdown(body, done);
         body.append(field, notice, el("div", null, "hc-inline", accept, cancel));
         return input;
-      }, () => {if (grid.bulkDays === input) close();});
+      }, finish);
       input.select();
       return;
     }

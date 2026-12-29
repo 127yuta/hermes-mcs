@@ -1214,6 +1214,9 @@ function rxGrid(record, options = {}) {
   function openRowMenu(row, back) {
     const rp = grid.rpOf(row);
     if (!rp || !grid.menu) return;
+    // Leaving a dose field fires change. Commit it before reading the menu's targets.
+    row.op.focus({preventScroll: true});
+    if (!table.contains(row) || grid.rpOf(row) !== rp) return;
     const list = rps(), at = list.indexOf(rp), rows = rowsOf(rp), index = rows.indexOf(row);
     const selection = grid.readSelection();
     const run = action => {

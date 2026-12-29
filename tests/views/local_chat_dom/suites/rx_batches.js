@@ -186,11 +186,9 @@ async function checkChosenInstructions() {
 
 async function checkNavigationAndOrigin() {
   const h = rxWorkspaceHarness(), area = document.createElement("div");
-  const active = document.activeElement, show = Element.prototype.showModal, close = Element.prototype.close;
   let dialog;
+  const active = document.activeElement, restore = batchDialogs(node => {dialog = node;});
   try {
-    Element.prototype.showModal = function() {dialog = this; this.open = true;};
-    Element.prototype.close = function() {this.open = false; this.onclose?.();};
     const lines = Array.from({length: 60}, (_, i) => line(i + 1));
     lines[59].dosage.amount = "";
     const source = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued",
@@ -277,20 +275,16 @@ async function checkNavigationAndOrigin() {
     assert.deepEqual(sent().row_ids, Array.from({length: 60}, (_, i) => i + 1));
     assert.equal(h.created().length, 0);
   } finally {
-    if (dialog?.open) dialog.close();
-    if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
-    if (close) Element.prototype.close = close; else delete Element.prototype.close;
+    restore();
     document.activeElement = active;
     h.restore();
   }
 }
 
 async function checkInstructionRules() {
-  const h = rxWorkspaceHarness(), show = Element.prototype.showModal, close = Element.prototype.close;
   let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
   try {
-    Element.prototype.showModal = function() {dialog = this; this.open = true;};
-    Element.prototype.close = function() {this.open = false; this.onclose?.();};
     const mk = (extra = {}) => ({kind: "schedule", status: "confirmed", origin: {kind: "manual"}, timings: ["morning"], ...extra});
     const pk = (targets, extra = {}) => ({kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets, value: {method: "one_pack"}, ...extra});
     const reasons = grid => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
@@ -494,20 +488,92 @@ async function checkInstructionRules() {
     button(form3, "日数を戻す").click();
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
     assert.equal(h.created().length + h.updated().length, 0);
-  } finally {
+  } finally {restore(); h.restore();}
+}
+
+async function checkDoDaysPermission() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h), grid = form.grid, before = values(grid);
+    button(form, "日数だけ違う").click();
+    h.type(form, "14", grid.bulkDays);
+    h.model.meta.write_level = "read_only";
+    button(form, "日数を反映").click();
+    assert.equal(values(grid), before);
+    assert.match(content(form), /処方の編集権限と受付/);
+    assert.ok(grid.history.bar.hidden);
+    button(form, "一括入力をやめる").click();
+    button(form, "日数だけ違う").click();
+    assert.ok(!grid.bulkDays);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+function batchDialogs(opened) {
+  const show = Element.prototype.showModal, close = Element.prototype.close;
+  let dialog;
+  Element.prototype.showModal = function() {dialog = this; this.open = true; opened(this);};
+  Element.prototype.close = function() {this.open = false; this.onclose?.();};
+  return () => {
     if (dialog?.open) dialog.close();
     if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
     if (close) Element.prototype.close = close; else delete Element.prototype.close;
-    h.restore();
-  }
+  };
+}
+
+async function checkCancelledDays() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const read = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued", checks: [],
+      record: {issued_on: "2026-12-20", institution: "合成医院", lines: [line(1)], rp_numbers: [1],
+        direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}, prep_groups: [], mixes: []}};
+    const form = h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read});
+    const {grid} = form, [rp] = grid.rps();
+    const previews = () => h.posts.filter(([path]) => path.endsWith("prescription.preview"));
+    const open = () => {
+      form.querySelector(".rx-page-find").click();
+      const range = dialog.querySelector(".rx-batch-range");
+      range.value = "selected"; range.listeners.change();
+      button(dialog, "該当する剤の日数を変更").click();
+      h.type(dialog, "14", grid.bulkDays);
+    };
+    await settle(); h.flush(); await settle();
+    grid.toggleSelection(grid.rows()[0]);
+    const initial = previews().length;
+    open();
+    dialog.close();
+    h.flush(); await settle();
+    assert.equal(previews().length, initial, "closing without a prescription edit needs no comparison");
+    for (const [day, dismiss] of [[23, () => dialog.close()], [24, () => button(dialog, "一括入力をやめる").click()]]) {
+      const before = previews().length;
+      h.type(form, "2026-12-" + day, rp.inputs.started_on);
+      open();
+      await settle(); h.flush(); await settle();
+      assert.equal(rp.inputs.ended_on.value, "2026-12-" + (day + 6));
+      assert.equal(previews().length, before);
+      dismiss();
+      assert.equal(h.run("rxProblems")(form).length, 0);
+      assert.match(form.querySelector(".rx-read-status").getAttribute("aria-label"), /^要入力0件/);
+      assert.ok(form.querySelector(".rx-read-next").hidden);
+      h.flush(); await settle();
+      assert.equal(previews().length, before + 1);
+      assert.match(content(form.querySelector(".rx-outlook")), /比べる前回の処方はありません/);
+      const [sent] = previews().at(-1)[1].values.lines;
+      assert.equal(sent.ended_on, rp.inputs.ended_on.value);
+      assert.equal(sent.days, 7);
+    }
+    h.type(form, "", rp.inputs.days);
+    h.press(form, "F8");
+    assert.ok(document.activeElement === rp.inputs.days);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
 }
 
 async function checkSelectedBatches() {
-  const h = rxWorkspaceHarness(), show = Element.prototype.showModal, close = Element.prototype.close;
   let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
   try {
-    Element.prototype.showModal = function() {dialog = this; this.open = true;};
-    Element.prototype.close = function() {this.open = false; this.onclose?.();};
     const source = record([1, 2, 3, 4, 5, 6].map(i => line(i, {drug_name: (i === 3 ? "別名" : "対象") + i}))
       .concat(line(7, {rp_no: 4}), line(8, {rp_no: 5, form: "3"}), line(9, {rp_no: 6, form: "5"})));
     source.prep_groups = [{group_no: 1, kind: "crush", positions: [1, 2]}];
@@ -601,7 +667,12 @@ async function checkSelectedBatches() {
     openDays("page");
     button(dialog, "日数を反映").click();
     assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 7, 7]);
+    h.model.meta.write_level = "read_only";
     button(form, "日数を戻す").click();
+    assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 7, 7]);
+    h.model.meta.write_level = "clinical_confirm";
+    button(form, "日数を戻す").click();
+    assert.equal(values(grid), initial);
     search(); choose("page");
     button(dialog, "開始日を変更").click();
     h.type(dialog, "2026-12-25", dialog.querySelector("input"));
@@ -625,14 +696,10 @@ async function checkSelectedBatches() {
       assert.match(pending.reason, /未反映の追加指示/);
     }
     assert.equal(h.created().length + h.updated().length, 0);
-  } finally {
-    if (dialog?.open) dialog.close();
-    if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
-    if (close) Element.prototype.close = close; else delete Element.prototype.close;
-    h.restore();
-  }
+  } finally {restore(); h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1786 checkSelectedBatches", checkSelectedBatches)),
+module.exports = [
+  ...[checkSelectedBatches, checkCancelledDays, checkDoDaysPermission].map(check => whenPharmacy(collected("1786 " + check.name, check))),
   ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
     checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)))];

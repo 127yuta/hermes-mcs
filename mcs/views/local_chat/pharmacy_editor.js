@@ -1141,6 +1141,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const bulk = el("div", null, "rx-bulk-days");
   const batchDays = rxBatchDays(form, bulk, {
     counter, unmark: problems.unmark, changed: () => changed(), message, focusField, patientId,
+    resume: () => {refreshProblems(); resumePreview();},
   });
   const openFinder = rxBatchNavigator(form, patientId, () => rxProblems(form), issue => {
     if (!issue?.input) return;
@@ -1261,6 +1262,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     previewPaused = !canUseRead();
     if (busy || blocked || form.rxComposing || previewPaused || !current && linkage?.problem()) return;
     if (rxProblems(form).length) {
+      // A pending day count can be dismissed without another input event.
+      previewPaused = !!grid.bulkDays;
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
     }

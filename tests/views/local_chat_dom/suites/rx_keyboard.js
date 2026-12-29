@@ -1,7 +1,7 @@
 "use strict";
 // U06. Measure actual additions and removals, not just the number of rows after entry.
 const assert = require("node:assert/strict");
-const {button, document, content, settle} = require("../runtime");
+const {button, document, Element, StubEvent, content, settle} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 const {RX_TEST_AM, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxFillLine, rxPreviousRecord, rxChecked,
   rxWorkspaceHarness} = require("../rx_support");
@@ -311,6 +311,37 @@ async function checkCommittedCompositionPreview() {
   } finally {h.restore();}
 }
 
+async function checkMenuAfterDoseEdit() {
+  const h = rxWorkspaceHarness(), focus = Element.prototype.focus;
+  try {
+    for (const key of [" ", "g", "i"]) {
+      const source = rxPreviousRecord({lines: [rxElectronicLine()], rp_numbers: [1], prep_groups: [], mixes: []});
+      const form = h.run("rxForm")(1, source, () => {}), {grid} = form;
+      await settle();
+      const row = grid.rows()[0], {amount} = row.inputs;
+      amount.focus();
+      h.type(form, "2");
+      // A real text input commits its pending change as focus leaves it.
+      Element.prototype.focus = function() {
+        if (this !== amount && document.activeElement === amount) amount.dispatchEvent(new StubEvent("change", {bubbles: true}));
+        focus.call(this);
+      };
+      h.press(form, "F10", {shiftKey: true});
+      Element.prototype.focus = focus;
+      h.press(form, key);
+      assert.equal(amount.value, "2");
+      if (key === " ") {
+        assert.equal(row.getAttribute("aria-selected"), "true");
+        focused(amount);
+      } else {
+        const input = key === "g" ? grid.prepInput : grid.instructionInput;
+        assert.ok(input && input.rxTargets().length === 1 && input.rxTargets()[0] === row);
+      }
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {Element.prototype.focus = focus; h.restore();}
+}
+
 async function checkSelectionOnly() {
   const h = rxWorkspaceHarness();
   try {
@@ -393,5 +424,5 @@ async function checkSelectionKeepsDoSource() {
   } finally {h.restore();}
 }
 
-module.exports = [checkSelectionOnly, checkSelectionKeepsDoSource, checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
+module.exports = [checkMenuAfterDoseEdit, checkSelectionOnly, checkSelectionKeepsDoSource, checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
   checkKeyboardLayers].map(check => whenPharmacy(collected(check.name, check)));
