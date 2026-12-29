@@ -8111,6 +8111,7 @@
      "rxDose",
      "rxDoseTable",
      "rxDrawDoseView",
+     "rxInstructionState",
      "rxLineCount",
      "rxShownForm",
      "rxViewButtons"

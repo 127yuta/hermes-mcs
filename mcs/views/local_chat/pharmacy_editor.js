@@ -1995,6 +1995,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
       }));
       const reviewed = {...input, ...checked, lines: displayLines};
+      // A validated preview can omit an empty list. Keep the editor's distinction
+      // between no instructions, a cleared list and a missing history response.
+      if (!reviewed.instructions?.length) reviewed.instruction_state ??= rxInstructionState(grid.displayRx());
       let editTarget = null, openDetail = null;
       const inspection = rxDoseTable(() => reviewed, ({row, group, mix, number}) => {
         // Same submitted ordering and version guard as the other actions in this dialog.

@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, content, settle} = require("./runtime");
-const {RX_TEST_PRN, rxElectronicLine, rxWorkspaceHarness, rxChecked} = require("./rx_support");
+const {RX_TEST_MEALS, RX_TEST_PRN, rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness, rxChecked, rxOfficial} = require("./rx_support");
 const {whenPharmacy, collected} = require("./registry");
 
 const drug = "合成同名散 5mg";
@@ -9,6 +9,8 @@ const prn = (fields = {}) => rxElectronicLine(drug, {form: "2", amount: "2", uni
 const schedule = (number, value, fields = {}) => ({kind: "schedule", status: "confirmed", origin: {kind: "manual"},
   targets: [{scope: "line", number}], value: {pattern: "prn_conditional", ...value}, ...fields});
 const limits = {condition: "疼痛時", max_times: 5, max_per_day: 3, min_interval_hours: 6};
+const prescription = (lines, fields) => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no),
+  prep_groups: [], mixes: [], direction_masters: {[RX_TEST_MEALS.code]: RX_TEST_MEALS, [RX_TEST_PRN.code]: RX_TEST_PRN}, ...fields});
 
 function checkPrnProjection() {
   const h = rxWorkspaceHarness();
@@ -129,6 +131,132 @@ function checkPrnGaps() {
   } finally {h.restore();}
 }
 
+async function checkPrnChangeOfForm() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [{single: "1"}, {portions: ["0.5", "1", "1.5"]}, {}].map(fields =>
+      rxElectronicLine(drug, {entry: RX_TEST_MEALS, amount: "3", unit: "包", ...fields}));
+    const form = h.run("rxForm")(1, prescription(lines, {instructions: []}), () => {});
+    await settle();
+    const {grid} = form, [rp] = grid.rps(), rows = grid.rows(), {usage, days, times} = rp.inputs;
+    const switchTo = key => form.querySelector('[data-rx-view="' + key + '"]').click();
+    h.type(form, "2", rp.inputs.form);
+    h.type(form, "", days);
+    h.type(form, "10", times);
+    h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([RX_TEST_PRN]);
+    usage.focus();
+    h.type(form, RX_TEST_PRN.code);
+    h.press(form, "Enter");
+    await settle();
+    for (const row of rows) {
+      h.type(form, "2", row.inputs.amount);
+      row.amountCheck.click();
+      assert.equal(row.amountCheck, null);
+    }
+    for (const picked of [true, false]) {
+      if (!picked) h.type(form, "発熱時", usage);
+      assert.equal(rp.values().direction.code, picked ? RX_TEST_PRN.code : "");
+      const before = JSON.stringify(grid.collect());
+      switchTo("dose");
+      const entries = form.querySelector(".rx-view-body").querySelectorAll(".rx-prn");
+      assert.equal(entries.length, 3);
+      for (const [i, item] of entries.entries()) {
+        const dose = item.querySelector(".rx-prn-dose"), heading = content(item.firstChild);
+        assert.deepEqual(dose.querySelectorAll("strong").map(content), ["1回量 2包", "交付 10回分"]);
+        if (i < 2) {
+          const warning = content(dose.querySelector(".hc-caution"));
+          assert.match(warning, /内服の内訳.*要確認/);
+          assert.match(warning, i ? /不均等 0\.5包・1包・1\.5包/ : /1回量 1包/);
+          assert.doesNotMatch(content(item.querySelector(".rx-view-caption")), /1回量 1包|不均等/);
+        } else assert.doesNotMatch(content(item), /内服の内訳/);
+        if (picked) assert.match(heading, /頓服・疼痛時/);
+        else {
+          assert.match(heading, /頓服・用法未選択/);
+          assert.doesNotMatch(heading, /発熱時|疼痛時/);
+          assert.match(content(item), /用法を候補から選んでください。.*入力中の用法 発熱時/s);
+        }
+      }
+      entries[0].querySelector(".rx-view-drug").click();
+      assert.equal(document.activeElement, rows[0].inputs.drug_name);
+      assert.equal(JSON.stringify(grid.collect()), before);
+      assert.ok(rows.slice(0, 2).every(row => row.doseProblems().some(([, text]) => text.includes("内服のみ"))));
+    }
+    // The same free text can be explicitly chosen as the original wording.
+    h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([]);
+    usage.focus();
+    h.type(form, "発熱時");
+    h.press(form, "Enter");
+    await settle();
+    rp.querySelector(".rx-usage-other").click();
+    h.type(form, "", rows[0].more.single);
+    for (const field of rows[1].portions) h.type(form, "", field);
+    switchTo("dose");
+    const body = form.querySelector(".rx-view-body");
+    assert.match(content(body), /頓服・発熱時/);
+    assert.doesNotMatch(content(body), /用法未選択|入力中の用法|内服の内訳/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkPrnReviewStates() {
+  const h = rxWorkspaceHarness();
+  try {
+    const unknown = schedule(1, {}, {status: "unknown", value: undefined, ends_on: "2026-12-08"});
+    const known = schedule(1, {...limits, condition: "夜間の発熱時"}, {starts_on: "2026-12-09"});
+    const open = panel => {panel.open = true; panel.ontoggle(); return panel.querySelector(".rx-prn");};
+    for (const [fields, expected] of [
+      [{instructions: []}, "記録なし"], [{instruction_state: "empty"}, "記録なし"],
+      [{instruction_state: "cleared"}, "解除済み"], [{}, "有無は不明"],
+      [{instruction_state: "unavailable", instructions: []}, "有無は不明"],
+      [{instructions: [unknown, known]}, "指示ごとに確認"], [{instructions: [known, unknown]}, "指示ごとに確認"],
+    ]) {
+      const record = prescription([prn()], fields), form = h.run("rxForm")(1, record, () => {});
+      await settle();
+      const history = open(h.run("rxReadView")(record).querySelector(".rx-dose-table"));
+      assert.equal(history.querySelector("button"), null);
+      form.querySelector('[data-rx-view="dose"]').click();
+      const live = form.querySelector(".rx-view-body").querySelector(".rx-prn");
+      live.querySelector(".rx-view-drug").click();
+      const index = fields.instructions?.indexOf(known) ?? -1;
+      let review;
+      h.review(({controls}) => {
+        review = open(controls.find(n => n.matches(".rx-dose-table")));
+        const target = index < 0 ? review.querySelector(".rx-view-drug") :
+          review.querySelectorAll(".rx-prn-source")[index].querySelector("button");
+        target.click();
+        return false;
+      });
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.ok(review, expected);
+      for (const entry of [live, review, history]) {
+        assert.ok(content(entry).includes(expected), content(entry));
+        if (index < 0) {
+          assert.equal(content(entry.querySelector(".rx-prn-limits")), content(history.querySelector(".rx-prn-limits")));
+          continue;
+        }
+        assert.match(content(entry.firstChild), /頓服・指示ごとに確認/);
+        assert.doesNotMatch(content(entry.firstChild), /疼痛時|夜間の発熱時/);
+        const rules = entry.querySelectorAll(".rx-prn-rule");
+        assert.match(content(rules[index]), /頓服・夜間の発熱時.*最短間隔 6時間.*2026-12-09/s);
+        assert.match(content(rules[1 - index]), /不明.*2026-12-08/s);
+        assert.doesNotMatch(content(rules[1 - index]), /発熱時|最短間隔|1日上限/);
+        assert.match(content(entry.querySelector(".rx-view-caption")), /用法 疼痛時/);
+      }
+      const sent = h.posts.at(-1)[1].values;
+      assert.ok(!Object.hasOwn(sent, "instruction_state"));
+      if (index < 0) {
+        assert.ok(!Object.hasOwn(sent, "instructions"));
+        assert.equal(document.activeElement, form.grid.rows()[0].inputs.drug_name);
+      } else {
+        assert.equal(form.querySelector('[name="ix_condition"]').value, "夜間の発熱時");
+      }
+      form.remove();
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrnReadSaveAndCopy() {
   const h = rxWorkspaceHarness({readBasis: "rx_51"}), area = document.createElement("div");
   try {
@@ -189,5 +317,7 @@ async function checkPrnReadSaveAndCopy() {
 module.exports = [
   whenPharmacy(collected("頓服の薬別の1回量と剤の交付回分を指示ごとの条件・上限から区別する", checkPrnProjection)),
   whenPharmacy(collected("頓服の未記載・不明・失効・矛盾を補わず原本に戻す", checkPrnGaps)),
+  whenPharmacy(collected("頓服に切り替えた後の内服の内訳と候補未選択の用法を区別する", checkPrnChangeOfForm)),
+  whenPharmacy(collected("頓服の指示の順と取得状態を入力・確認・履歴で照合し、確認から訂正に戻る", checkPrnReviewStates)),
   whenPharmacy(collected("頓服の読取・訂正・確認・登録・履歴・前回Doで単位と未確認を保つ", checkPrnReadSaveAndCopy)),
 ];

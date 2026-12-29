@@ -48,35 +48,45 @@ function rxPrnRecord(model) {
   return (state === "cleared" ? "追加指示は解除済み。" : "") + "最短間隔・1日上限・投与可能回数の記録なし";
 }
 
-function rxPrnDose(row, rules, times) {
-  const {line} = row;
-  const {amount, unit, potency} = line.direction && line.dosage || {};
+function rxPrnDose(row, rules, times, caption, unselected) {
+  const {line, source} = row;
+  const {amount, unit, potency, single, portions} = line.direction && line.dosage || {};
   const count = rxPrnNumber(times, "回分", 999);
   const missing = amount == null || amount === "";
   const value = missing ? "未記載" + (unit ? "（単位 " + unit + "）" : "") : rxRecordedQuantity(amount, unit);
   const dose = "1回量 " + value + (unit ? "" : "（単位未記載）") + (potency === "2" ? "（力価）" : "");
   const facts = el("div", null, "rx-head hc-note rx-prn-dose", el("strong", dose),
     el("strong", "交付 " + count.text));
+  // rxDoseParts puts the current dose first, then any regular-only breakdown.
+  // Keep the latter together with its warning even after the new dose was checked.
+  if (line.direction && line.dosage) caption.firstChild.remove();
+  if (single || portions?.length) {
+    facts.append(el("div", null, "rx-head hc-caution", el("span", "内服の内訳が残っています（要確認）"),
+      single ? caption.firstChild : null, caption.querySelector(".rx-portion-note")));
+  }
+  if (unselected) {
+    facts.append(el("span", source ? "用法を候補から選んでください。" : "用法を原本で確認してください。", "hc-caution"));
+  }
   if (rules.some(({item}) => item._needsReconfirm)) {
     facts.append(el("span", "前回Do・入力内容を再確認", "hc-caution"));
   }
   if (line.unreadable_direction || !line.usage || !unit || !rxDoseRatio(String(amount))[0] ||
-      row.source?.amountCheck || row.source?.potencyCleared || line.direction && line.days != null || !count.valid) {
+      source?.amountCheck || source?.potencyCleared || line.direction && line.days != null || !count.valid) {
     facts.append(el("span", "用法・1回量・交付回分を原本で確認してください。", "hc-caution"));
   }
   return facts;
 }
 
-// Suppress only an exact repeat of the dose or count. The caption owns any
-// supplements, conversions, unreadable usage or warnings. Keep those intact.
-function rxPrnCaption({line, source}, caption, reason, times, heading) {
+// Suppress only an exact repeat. Retain supplements, conversions and warnings.
+function rxPrnCaption({line, source}, caption, reason, times, usageLabel) {
   const {usage, direction} = line;
-  const spans = caption.querySelectorAll("span");
-  if (direction && line.dosage) caption.firstChild.remove();
-  const text = spans[spans.length - 1];
+  const spans = caption.querySelectorAll("span"), text = spans[spans.length - 1];
   const period = rxPeriodText(line.started_on, line.ended_on);
-  if (!line.unreadable_direction && text.textContent === rxInstructionLine(usage, times && times + "回分", period)) {
-    text.textContent = rxInstructionLine(heading && usage && "用法 " + usage, period);
+  if (!line.unreadable_direction) {
+    if (text.textContent === rxInstructionLine(usage, times && times + "回分", period)) {
+      text.textContent = rxInstructionLine(usageLabel && usage, period);
+    }
+    if (usageLabel && usage) text.textContent = usageLabel + " " + text.textContent;
     if (!text.textContent) text.remove();
   }
   if (direction?.form_name && !line.unreadable_direction) caption.append(reason);
@@ -94,7 +104,9 @@ function rxViewPrn(entry, row, model, jump) {
   const times = line.times ?? (line.direction ? null : line.days);
   if (!jump) label.className = "rx-head";
   const blocks = [];
-  let heading;
+  // No individual period's condition represents the full set of instructions.
+  const unselected = !unreadable_direction && usage && line.direction && !line.direction.code;
+  let heading = unselected ? "頓服・用法未選択" : rules.length > 1 ? "頓服・指示ごとに確認" : "";
   for (const rule of rules) {
     const {item} = rule;
     const current = item.status === "confirmed" && !item._needsReconfirm && item.value?.pattern === "prn_conditional";
@@ -102,7 +114,7 @@ function rxViewPrn(entry, row, model, jump) {
     if (current) {
       const condition = typeof item.value.condition === "string" && item.value.condition.trim();
       const title = "頓服・" + (condition || "条件未記載");
-      if (!blocks.length) heading = title;
+      if (!heading) heading = title;
       else block.append(el("strong", title, "rx-prn-condition"));
       block.append(...rxPrnLimits(item.value, dosage?.unit, condition));
     } else {
@@ -115,9 +127,12 @@ function rxViewPrn(entry, row, model, jump) {
     block.append(rxPrnSource(rule, jump));
     blocks.push(block);
   }
-  label.append(el("span", heading || "頓服・" + (unreadable_direction ? "条件不明" : usage || "用法未記載"), "rx-prn-condition"));
-  rxPrnCaption(row, caption, reason, times, heading);
+  label.append(el("span", heading || "頓服・" + (unreadable_direction ? "条件不明" : usage || "用法未記載"),
+    rules.length > 1 ? "" : "rx-prn-condition"));
+  const facts = rxPrnDose(row, rules, times, caption, unselected);
+  const usageLabel = unselected && row.source ? "入力中の用法" : heading && "用法";
+  rxPrnCaption(row, caption, reason, times, usageLabel);
   if (!blocks.length) blocks.push(el("div", rxPrnRecord(model), "rx-prn-limits"));
   entry.className = [entry.className, "rx-prn"].filter(Boolean).join(" ");
-  entry.replaceChildren(label, rxPrnDose(row, rules, times), ...blocks, caption, ...marks);
+  entry.replaceChildren(label, facts, ...blocks, caption, ...marks);
 }
