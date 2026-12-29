@@ -301,7 +301,7 @@ const AUDIO_DELETED = "録音は消しました。", AUDIO_PENDING = "音声の�
 // (a consent changed or taken back, a visit refused), a statement being heard stops first.
 // When the page's one recording is released, every other recording part on screen is drawn again, so one that said
 // "another visit is recording" offers its start once more.
-function audioChanged(visitId = null, {stop = false, released = false, meetingId = null, ownerKey = null} = {}) {
+function audioChanged(visitId = null, {stop = false, released = null, meetingId = null, closedId = null} = {}) {
   if (stop && typeof visitTranscriptStop === "function") visitTranscriptStop();
   else if (typeof visitTranscriptRefresh === "function") {
     if (meetingId != null) visitTranscriptRefresh(null, {meetingId});
@@ -310,8 +310,8 @@ function audioChanged(visitId = null, {stop = false, released = false, meetingId
   if (!released) return;
   audioForget();
   for (const item of [...audioRecorders]) {
-    const same = ownerKey ? item.ownerKey === ownerKey : (visitId != null && item.visitId === visitId);
-    if (item.box.isConnected && !same) item.redraw();
+    // Only the original controls refresh themselves. The same visit may already have a new set.
+    if (item.box.isConnected && item !== released) item.redraw(item.ownerKey === released.ownerKey ? closedId : null);
   }
 }
 // A visit run borrows both parts from its row. Drop detached ones after the DOM move has settled,
@@ -356,7 +356,11 @@ function audioWatch(check, on) {
 function audioNow() {return Date.now();}
 // The one recording of this page, from the tap that prepares it until its end is told to the Mac. One device records
 // one visit or conference at a time; another says so instead of starting.
-let audioOwner = null; // {ownerKey, visitId, meetingId, prep, audioId once recording}
+let audioOwner = null; // {ownerKey, visitId, meetingId, prep, state, audioId once recording}
+function audioRecordingState(id, isMeeting = false) {
+  if (!audioOwner || id == null || id !== (isMeeting ? audioOwner.meetingId : audioOwner.visitId)) return null;
+  return audioOwner.state;
+}
 const AUDIO_BUSY = "ほかの訪問を録音しています。止めてから始めてください。";
 const AUDIO_MEETING_BUSY = "ほかの訪問またはカンファレンスを録音しています。止めてから始めてください。";
 function closeAudioInput(stream, context) {
@@ -495,20 +499,19 @@ function createAudioRecorder(target, patient, isMeeting) {
   let starting = false; // a second tap while the microphone is being opened does nothing
   let drawn = false, problem = null;
   let closedId = null; // the segment this screen just stopped; the board may still list it as recording briefly
-  box.recordingState = () => {
-    if (starting) return "starting";
-    if (live) return live.closing ? "stopping" : "recording";
-    return null;
-  };
+  box.recordingState = () => audioRecordingState(targetId, isMeeting);
   const statusReads = panelReads();
   const listed = {box, ownerKey, visitId: isMeeting ? null : targetId, meetingId: isMeeting ? targetId : null,
-    cancel: statusReads.cancel, redraw: () => {if (!live && !starting) draw().catch(() => {});}};
+    cancel: statusReads.cancel, redraw: stoppedId => {
+      if (stoppedId != null) closedId = stoppedId;
+      if (!live && !starting) draw().catch(() => {});
+    }};
 
   function button(text, tone, onclick) {
     return el("button", text, tone === "primary" ? "button button-primary" : tone === "text" ? "text-button" : "button",
       {type: "button", onclick});
   }
-  async function draw(focus = false) {
+  async function draw(focus = false, {afterStart = false} = {}) {
     const {signal, current} = statusReads.begin();
     const data = await audioStatus(targetParam, signal);
     if (!box.isConnected) {audioForget(); return;}
@@ -540,18 +543,25 @@ function createAudioRecorder(target, patient, isMeeting) {
     }
     // Sound that could not be removed yet is never called gone.
     if (deleted.length) lines.push(deleted.some(segment => !segment.purged_at) ? AUDIO_PENDING : AUDIO_DELETED);
+    const recording = box.recordingState();
     const elsewhere = data.live && data.live.audio_id !== closedId;
-    const waiting = data.blocked === null && data.live && !data.can_start;
+    const waiting = !recording && data.blocked === null && data.live && !data.can_start;
+    // Keep the initial refusal unless the server explains it. A later successful read can clear it.
+    if (message.textContent === HC_ERRORS.audio_not_allowed && (waiting || (!afterStart && data.can_start))) {
+      message.textContent = "";
+    }
     if (waiting) {
       const other = isMeeting ? "別の端末でこのカンファレンスを録音しています。" : "別の端末でこの訪問を録音しています。";
       lines.push(elsewhere ? other : "録音の停止がまだ反映されていません。少し待ってから状態を更新してください。");
     }
-    status.textContent = live ? "録音中です。画面の下の帯で止められます。" : lines.join("　");
+    status.textContent = recording === "stopping" ? "録音を止めています…" :
+      recording === "starting" ? "録音の準備をしています…" :
+      recording ? "録音中です。画面の下の帯で止められます。" : lines.join("　");
     consentLine.hidden = !data.consent_agreed;
     if (data.consent_agreed) consentLine.replaceChildren(el("span", "録音の同意あり"), button("同意を取り消す", "text", revoke));
     else consentLine.replaceChildren();
     controls.replaceChildren();
-    if (live) return;
+    if (recording) return;
     if (waiting) {
       const refresh = el("button", "録音の状態を更新する", "button");
       bindReadButton(refresh, async () => {
@@ -624,7 +634,8 @@ function createAudioRecorder(target, patient, isMeeting) {
     if (audioOwner) {message.textContent = busyText; return;}
     starting = true;
     const actor = hc.actor, prep = {done: false, stream: null, context: null};
-    audioOwner = {ownerKey, visitId: isMeeting ? null : targetId, meetingId: isMeeting ? targetId : null, prep};
+    audioOwner = {ownerKey, visitId: listed.visitId, meetingId: listed.meetingId, prep,
+      get state() {return !live ? "starting" : live.closing ? "stopping" : "recording";}};
     // Watched from the tap on. Once the part is hidden or the page goes out of sight, the start ends there and then:
     // the microphone closes, this page's one recording is released, and a permission or an answer that comes later
     // is let go at once.
@@ -648,10 +659,10 @@ function createAudioRecorder(target, patient, isMeeting) {
       closeAudioInput(prep.stream, prep.context);
       if (audioOwner?.prep === prep) {
         audioOwner = null;
-        audioChanged(isMeeting ? null : targetId, {released: true, meetingId: isMeeting ? targetId : null, ownerKey});
+        audioChanged(listed.visitId, {released: listed, meetingId: listed.meetingId});
       }
       message.textContent = text;
-      if (box.isConnected) draw(focus).catch(() => {});
+      if (box.isConnected) draw(focus, {afterStart: true}).catch(() => {});
     }
     const gone = () => {watch(); return prep.done;};
     try {
@@ -846,7 +857,7 @@ function createAudioRecorder(target, patient, isMeeting) {
     status.textContent = current.note || text;
     audioBand().ended(status.textContent, {contextLabel: ctxInfo.contextLabel, subjectSummary: ctxInfo.subjectSummary});
     current.done();
-    audioChanged(isMeeting ? null : targetId, {released: true, meetingId: isMeeting ? targetId : null, ownerKey});
+    audioChanged(listed.visitId, {released: listed, meetingId: listed.meetingId, closedId});
     if (!isMeeting && typeof audioStopSummaryView === "function" && box.isConnected && current.audioId) {
       box.querySelector(".visit-audio-stop-summary")?.remove();
       const summaryPanel = el("details", null, "hc-details visit-audio-stop-summary", el("summary", "停止後の録音状態・印を確認"));

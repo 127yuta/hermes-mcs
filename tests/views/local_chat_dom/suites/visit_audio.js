@@ -257,6 +257,31 @@ async function checkRecorderStartRefused() {
   });
 }
 
+async function checkRecorderStartLostToAnotherDevice(statusLost = false) {
+  await withAudio(async saved => {
+    const made = saved.browser([]), posts = [];
+    const active = {audio_id: 7, state: "recording", seconds: 2};
+    let latest = status();
+    sandbox.api = async () => latest;
+    sandbox.hcPost = async op => {
+      posts.push(op);
+      latest = statusLost ? null : status({can_start: false, live: active, segments: [active]});
+      throw Object.assign(new Error(run("HC_ERRORS.audio_not_allowed")), {code: "audio_not_allowed"});
+    };
+    const box = saved.recorder();
+    await settle();
+    await opened(box);
+    assert.ok(made.tracks[0].stopped);
+    assert.match(content(box), statusLost ? /録音の状態を読み込めませんでした/ : /別の端末でこの訪問を録音しています/);
+    assert.equal(button(box, "ここから録音を始める"), null);
+    latest = status({segments: [{...active, state: "sealed"}]});
+    await button(box, statusLost ? "もう一度読み込む" : "録音の状態を更新する").onclick();
+    assert.ok(button(box, "ここから録音を始める"));
+    assert.doesNotMatch(content(box), /別の端末|この訪問はいま録音できません/);
+    assert.deepEqual(posts, ["audio.start"]);
+  });
+}
+
 async function checkRecorderStartReadsAgainAndWatchesTheScreen() {
   await withAudio(async saved => {
     const log = [], posts = [];
@@ -389,10 +414,15 @@ async function checkVisitCompletionWaitsForRecorder() {
     await settle();
     const start = opened(box);
     await settle();
+    const same = saved.recorder(row);
+    assert.equal(same.recordingState(), "starting");
     await complete();
     assert.match(content(form), /録音の準備が終わるまで/);
     release();
     await start;
+    assert.equal(same.recordingState(), "recording");
+    assert.equal(sandbox.audioRecordingState(42), null);
+    assert.equal(sandbox.audioRecordingState(row.visit_id, true), null);
     await complete();
     assert.match(content(form), /画面の下の帯で録音を止めて/);
     const stopped = button(band(), "録音を止める").onclick();
@@ -406,6 +436,71 @@ async function checkVisitCompletionWaitsForRecorder() {
     await complete();
     assert.deepEqual(reviews, ["訪問を実施として記録しますか？"]);
     assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.stop"]);
+  });
+}
+
+async function checkReopenedVisitWaitsForRecorder() {
+  await withAudio(async saved => {
+    const hc = run("hc"), before = {...hc}, host = document.createElement("div");
+    document.body.append(host);
+    saved.cleanup = () => {host.remove(); Object.assign(hc, before);};
+    Object.assign(hc, {enabled: true, readOnly: false, actor: 1, scope: "all", mode: "visits",
+      staff: [{staff_id: 1, name: "合成 職員", active: true, qualifications: []}],
+      meta: {modules: [], visit_kinds: {visit: "合成訪問"}, write_level: "clinical_confirm"}});
+    const posts = [], reviews = [], made = saved.browser([]);
+    fakeBoard(saved, posts);
+    const active = {audio_id: 5, state: "recording", seconds: 1};
+    let latest = status(), release;
+    const answer = sandbox.hcPost;
+    sandbox.api = withoutTags(async path => path === "hc/audio-status" ? latest : {recordings: []});
+    sandbox.hcPost = async (op, body) => {
+      const receipt = await answer(op, body);
+      if (op === "audio.start") latest = status({can_start: false, live: active, segments: [active]});
+      else await new Promise(resolve => {release = resolve;});
+      return receipt;
+    };
+    sandbox.reviewAction = async review => {
+      reviews.push(review.accept);
+      return review.accept === "結果を待たずに閉じる";
+    };
+    const start = sandbox.visitRunButton({...VISIT, staff_id: 1, version: 3}, () => {}, PATIENT);
+    host.append(start);
+    const open = async () => {
+      await start.onclick();
+      await settle();
+      return saved.parts.keep(host.querySelector(".visit-run"));
+    };
+    const first = await open();
+    await opened(first);
+    made.nodes[0].port.onmessage({data: run("new Int16Array(3200)")});
+    const stopped = button(band(), "録音を止める").onclick();
+    await settle();
+    await first.closeRun();
+    assert.equal(first.isConnected, false);
+    const reopened = await open();
+    const box = reopened.querySelector(".visit-audio");
+    button(reopened, "訪問中へ").onclick();
+    button(reopened, "訪問を終える").onclick();
+    const form = button(reopened, "実施として記録").closest("form");
+    form.querySelector('[name="staff_id"]').value = "1";
+    const complete = () => form.onsubmit({preventDefault() {}});
+    for (const op of ["audio.piece", "audio.stop"]) {
+      assert.equal(posts.at(-1).op, op);
+      assert.equal(box.recordingState(), "stopping");
+      assert.doesNotMatch(content(box), /別の端末/);
+      await complete();
+      assert.match(content(form), /停止後にもう一度/);
+      assert.deepEqual(reviews, ["結果を待たずに閉じる"]);
+      release();
+      await settle();
+    }
+    await stopped;
+    assert.equal(box.recordingState(), null);
+    assert.match(content(box), /録音の停止がまだ反映されていません/);
+    assert.doesNotMatch(content(box), /別の端末/);
+    await complete();
+    assert.deepEqual(reviews, ["結果を待たずに閉じる", "実施として記録"]);
+    assert.deepEqual(posts.map(post => post.op), ["audio.start", "audio.piece", "audio.stop"]);
   });
 }
 
@@ -1330,12 +1425,15 @@ module.exports = [
   collected("V4-1b checkMeetingRecorderReadsAgain", checkMeetingRecorderReadsAgain),
   collected("V4-2 checkRecorderPermissionDenied", checkRecorderPermissionDenied),
   collected("V4-2b checkRecorderStartRefused", checkRecorderStartRefused),
+  collected("V4-2f checkRecorderStartLostToAnotherDevice", checkRecorderStartLostToAnotherDevice),
+  collected("V4-2g checkRecorderRetryAfterStartRefusal", () => checkRecorderStartLostToAnotherDevice(true)),
   collected("V4-2c checkRecorderStartReadsAgainAndWatchesTheScreen", checkRecorderStartReadsAgainAndWatchesTheScreen),
   collected("V4-2d checkMicrophoneLostBeforeStart", checkMicrophoneLostBeforeStart),
   collected("V4-2e checkLateStartReceipt", checkLateStartReceipt),
   collected("V4-3c checkStopDeadline", checkStopDeadline),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
   collected("V4-3d checkVisitCompletionWaitsForRecorder", checkVisitCompletionWaitsForRecorder),
+  collected("V4-3e checkReopenedVisitWaitsForRecorder", checkReopenedVisitWaitsForRecorder),
   collected("V4-3b checkRecorderClosedRowStopsAsAPersonWould", checkRecorderClosedRowStopsAsAPersonWould),
   collected("S11-1 checkRecorderStartGoesOnWhileShown", checkRecorderStartGoesOnWhileShown),
   collected("S11-6 checkRecorderLeftWhilePreparingClosesAtOnce", checkRecorderLeftWhilePreparingClosesAtOnce),

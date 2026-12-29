@@ -1782,6 +1782,7 @@
     "audioRecheck",
     "audioRecorderSupported",
     "audioRecorders",
+    "audioRecordingState",
     "audioRevokeRequest",
     "audioSavedConsent",
     "audioScreenWatch",
@@ -1817,6 +1818,7 @@
      "reviewField"
     ],
     "homecare_registry.js": [
+     "HC_ERRORS",
      "hc",
      "hcNav",
      "hcPost",
@@ -2919,7 +2921,8 @@
      "allergyNotice"
     ],
     "visit_audio.js": [
-     "audioRecheck"
+     "audioRecheck",
+     "audioRecordingState"
     ],
     "visit_transcript.js": [
      "visitVoiceBorrow"
