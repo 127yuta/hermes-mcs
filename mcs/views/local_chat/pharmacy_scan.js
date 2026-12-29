@@ -512,8 +512,13 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     if (closing && current?.state === "unresolved") return false;
     return current?.form.holdEntry();
   }
+  // A book can show a candidate before it has an editor of its own.
+  list.entryVisibility = hidden => {
+    if (hidden) for (const button of choices.querySelectorAll(".rx-match-button")) button.dismissMatches();
+  };
   // Both leaving the scan and choosing another read interrupt this comparison.
   function park() {
+    list.entryVisibility(true);
     current?.form.entryResume.park();
   }
   const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
@@ -613,7 +618,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       const actions = el("div", null, "rx-scan-actions");
       if (available(entry)) {
         const matches = rxMatchButton(patientId, entry.draft, () =>
-          live(entry) && !current && !deciding && available(entry) && !entry.uncertain);
+          live(entry) && !list.closest("[hidden]") && !current && !deciding && available(entry) && !entry.uncertain);
         if (matches) {
           matches.setAttribute("aria-label", matches.textContent + "　" + title);
           actions.append(matches);

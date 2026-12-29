@@ -402,6 +402,77 @@ async function bookScanMatch() {
   });
 }
 
+async function bookCautionWhileLoading(result) {
+  await withScannedMatch("techo", async ({h, panel, shown}) => {
+    const known = {...h.patient, caution_note: "合成の既知の注意"};
+    Object.assign(h.model.patientIdentity, known);
+    let finish;
+    h.answers["hc/patient"] = () => new Promise(resolve => {finish = resolve;});
+    button(panel, "新しい処方として入力する").click();
+    await settle();
+    const form = panel.querySelector(".rx-workspace");
+    if (result === "failed") {finish(null); await settle();}
+    form.querySelector(".rx-match-button").click();
+    row(shown()).click();
+    await settle();
+    const detail = shown().querySelector(".rx-read");
+    assert.match(content(form), /合成の既知の注意/);
+    assert.match(content(detail), /合成の既知の注意/);
+    assert.equal(form.reviewPatient(), null, "a note alone never authorizes a write");
+    if (result === "failed") {
+      shown().close();
+      h.answers["hc/patient"] = {patient: known};
+      await button(form.querySelector(".rx-allergies"), "更新する").onclick();
+      assert.equal(form.reviewPatient().expected_patient_version, known.version);
+    } else {
+      const fresh = {...known, version: 5, caution_note: result === "cleared" ? "" : "合成の新しい注意"};
+      finish({patient: fresh});
+      await settle();
+      assert.equal(form.reviewPatient().expected_patient_version, 5);
+      assert.ok(shown().open && shown().contains(detail));
+      for (const owner of [form, detail]) {
+        assert.doesNotMatch(content(owner), /合成の既知の注意/);
+        if (fresh.caution_note) assert.match(content(owner), /合成の新しい注意/);
+        else assert.doesNotMatch(content(owner), /患者の注意事項/);
+      }
+    }
+    assert.equal(h.created().length, 0);
+  });
+}
+
+async function interruptedQueueMatch(order) {
+  await withScannedMatch("techo", async ({h, panel, shown}) => {
+    const trigger = panel.querySelector(".rx-match-button"), list = panel.querySelector(".rx-read-queue");
+    const hidden = document.hidden;
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = () => resolve({items: [saved]});});
+    try {
+      trigger.click();
+      const old = shown();
+      row(old).click();
+      if (order === "shown") {finish(); await settle(); assert.ok(old.querySelector(".rx-read"));}
+      if (order === "park") assert.ok(panel.park());
+      else {
+        document.hidden = true;
+        list.entryVisibility?.(true);
+        document.hidden = false;
+        list.entryVisibility?.(false);
+      }
+      assert.ok(!old.open && !old.isConnected);
+      if (order !== "shown") {finish(); await settle(); assert.equal(old.querySelector(".rx-read"), null);}
+      assert.equal(panel.querySelector(".rx-workspace"), null);
+      assert.equal(h.created().length, 0);
+      if (order === "park") return;
+      h.answers[route] = {items: [{...saved, version: 4}]};
+      trigger.click();
+      row(shown()).click();
+      await settle();
+      assert.match(content(shown()), /最新の処方歴/);
+      assert.equal(shown().querySelector(".rx-read"), null);
+    } finally {document.hidden = hidden;}
+  });
+}
+
 async function switchedChartDuringMatch() {
   await withScannedMatch("techo", async ({h, card, panel, shown}) => {
     const trigger = panel.querySelector(".rx-match-button");
@@ -953,4 +1024,8 @@ module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previ
   reconcileHoldRequiresReviewAndKeepsRequestKey, reconcileLinkManyToManyCompareAndReview,
   reconcileLinkRequiresCompleteCurrentComparison, reconcileSourcesPanelHistoryAndReasonChoice, staleDispensingSourceHistory,
   linkedDispensingPrescription, dispensingLinkCombinedReviewHelper]
-  .map(test => whenPharmacy(collected("1609 " + test.name, test)));
+  .map(test => whenPharmacy(collected("1609 " + test.name, test))).concat(
+    ["pending", "cleared", "failed"].map(result =>
+      whenPharmacy(collected("1720 book caution " + result, () => bookCautionWhileLoading(result)))),
+    ["late", "shown", "park"].map(order =>
+      whenPharmacy(collected("1720 queue match " + order, () => interruptedQueueMatch(order)))));

@@ -141,7 +141,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
           if (rx.version !== match.version) heading.append(el("small",
             `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
         }
-        view.replaceChildren(rxReadView(rx, {caution: patientCaution?.()}));
+        view.replaceChildren(rxReadView(rx, {cautionNode: patientCaution?.(signal)}));
         if (match.read_source_kind === "techo") view.prepend(el("p",
           "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
       } catch {

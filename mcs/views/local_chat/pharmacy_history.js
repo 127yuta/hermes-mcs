@@ -492,8 +492,7 @@ function rxHistoryDetails(rx, current = null, entry = null) {
   return {load, clear, forCopy: render => legacy ? load(render, true) : render(rx)};
 }
 
-function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false,
-  caution = ledgerPatient(rx.patient_id)?.caution_note} = {}) {
+function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
@@ -513,7 +512,9 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   }));
   // The patient's own cautions sit on the same screen as every prescription detail:
   // a note about the person changes how the lines are read.
-  if (caution) view.prepend(el("p", `患者の注意事項　${caution}`, "rx-patient-caution"));
+  const caution = ledgerPatient(rx.patient_id)?.caution_note;
+  if (cautionNode) view.prepend(cautionNode);
+  else if (caution) view.prepend(el("p", `患者の注意事項　${caution}`, "rx-patient-caution"));
   if (rx.lines.some(line => line.unreadable_direction)) {
     const advice = rx.unreadable_targets || targetWarningShown ? "" : rx.voided_at
       ? "取消しを戻すときは、原本で用法を確認してください。" : "「直す」で原本と照らし合わせて入力してください。";

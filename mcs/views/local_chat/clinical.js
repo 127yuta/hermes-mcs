@@ -311,10 +311,12 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     }
     notice.updateFor(patientId, patient.allergies ?? undefined);
   };
-  notice.clear = () => {
+  notice.clear = (offerReload = false) => {
     reads.cancel();
     notice.ready = false;
     notice.replaceChildren();
+    if (offerReload) notice.append(el("button", "患者情報の表示を更新する", "text-button rx-reload-person",
+      {type: "button", onclick: () => load()}));
   };
   notice.updateFor = (id, allergies) => {
     if (patientId !== id) return;

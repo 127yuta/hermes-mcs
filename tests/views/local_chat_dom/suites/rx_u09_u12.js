@@ -1280,6 +1280,60 @@ function updatedPatient(h, version = 5) {
     allergies: {items: [{kind: "allergy", cause: "合成の新しい原因"}], none: {}}};
 }
 
+async function checkHistoryPatientRecovery(order) {
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const route = "hc/pharmacy/prescriptions", op = "pharmacy/prescription.confirm-periods";
+  const patient = updatedPatient(h);
+  const item = h.run("rxEntry")(record, () => {});
+  document.body.append(item);
+  const toggle = open => {item.open = open; item.ontoggle();};
+  try {
+    toggle(true);
+    await settle();
+    const view = item.querySelector(".rx-read"), confirm = button(view, "服用期間を確定する（薬剤師）");
+    const refresh = order === "refresh";
+    let old;
+    h.answers[route] = {items: [refresh ? record : {...record, version: 4}]};
+    h.answers["hc/patient"] = () => new Promise(resolve => {old = resolve;});
+    h.writes[op] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    h.review(options => options.title !== "最新の処方を確認" || (order === "close" ? false : new Promise(() => {})));
+    const action = confirm.onclick();
+    await settle();
+    assert.equal(h.reviews.length, refresh ? 1 : 2);
+    if (order !== "close") {
+      document.hidden = true;
+      view.entryVisibility(true);
+      document.hidden = false;
+      view.entryVisibility(false);
+    }
+    await action;
+    toggle(false);
+    toggle(true);
+    assert.equal(view.reviewPatient(), null);
+    const retry = view.querySelector(".rx-reload-person");
+    assert.ok(retry && !retry.disabled, "an invalidated history row can reload patient details");
+    await confirm.onclick();
+    assert.ok(document.activeElement === retry);
+    h.answers["hc/patient"] = null;
+    await retry.onclick();
+    assert.match(content(view), /読み込めません/);
+    assert.equal(view.reviewPatient(), null);
+    h.answers["hc/patient"] = {patient};
+    await button(view.querySelector(".rx-allergies"), "更新する").onclick();
+    if (refresh) {old({patient: h.patient}); await settle();}
+    assert.equal(view.reviewPatient().expected_patient_version, patient.version);
+    assert.equal(view.reviewPatient().expected_allergies_digest, patient.allergies_digest);
+    assert.match(content(view), /合成の新しい原因/);
+    assert.match(content(view), /更新後の合成注意/);
+    assert.equal(h.posts.filter(([name]) => name.endsWith(op)).length, 1);
+  } finally {
+    item.remove();
+    document.hidden = hidden;
+    h.restore();
+  }
+}
+
 async function checkInterruptedRefusal(mode, timing) {
   const period = mode === "confirm-periods", create = mode === "unused" || mode === "unknown";
   const h = rxWorkspaceHarness({pharmacist: period}), hidden = document.hidden, crypto = sandbox.crypto;
@@ -1910,6 +1964,8 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  ...["close", "interrupt", "refresh"].map(order =>
+    whenPharmacy(collected("u09_history_recovery_" + order, () => checkHistoryPatientRecovery(order)))),
   ...[false, true].flatMap(copy => ["basic", "remote", "allergy", "failed", "again"].map(change =>
     whenPharmacy(collected("u09_patient_" + (copy ? "copy_" : "edit_") + change, () => checkPatientOnReturn(copy, change))))),
   ...["unused", "unknown", "update", "confirm-periods"].flatMap(mode =>
