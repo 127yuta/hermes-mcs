@@ -107,6 +107,7 @@ function followupTextarea(label, name, attrs = {}) {
 
 // ---- VA44 (#1703): 約束→既存用件化パネル ----
 
+let followupSummarySeq = 0;
 function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => true, onSaved = null}) {
   const panel = el("section", null, "hearing-panel transcript-followup-promise", {"aria-label": "約束を既存用件として整理"});
   const help = typeof actionHelp === "function"
@@ -129,8 +130,8 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
   const hintCtrl = followupInput("期日の目安（例: 明日・3日後・来週火曜）", "relative_hint", {maxLength: 40, placeholder: "曖昧な表現は空欄のまま保存"});
   const dueCtrl = followupInput("期日（日付指定）", "due_on", {type: "date"});
   const holdCtrl = followupInput("保留理由（任意）", "hold_reason", {maxLength: 200});
-  const summaryCtrl = followupTextarea("用件の要点", "summary");
-  const summaryError = el("span", "", "hc-caution", {role: "status"});
+  const summaryError = el("span", "", "hc-caution", {role: "status", id: "followup-summary-error-" + ++followupSummarySeq});
+  const summaryCtrl = followupTextarea("用件の要点", "summary", {"aria-describedby": summaryError.id});
   summaryCtrl.node.append(summaryError);
 
   const status = el("p", "", "state-note", {role: "status", tabIndex: -1});
@@ -160,7 +161,9 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
     targetIdCtrl.input.value = "";
     targetIdCtrl.node.hidden = kindCtrl.select.value !== "contact";
     const task = kindCtrl.select.value === "task";
-    summaryCtrl.node.firstElementChild.textContent = task ? "用件の要点（160文字以内・改行なし）" : "用件の要点";
+    const summaryLabel = task ? "用件の要点（160文字以内・改行なし）" : "用件の要点";
+    summaryCtrl.node.firstElementChild.textContent = summaryLabel;
+    summaryCtrl.textarea.setAttribute("aria-label", summaryLabel);
     // タスクは貼り付けた文を切らず、サーバーと同じく Unicode の文字数で確かめる。
     if (task) summaryCtrl.textarea.removeAttribute("maxlength");
     else summaryCtrl.textarea.maxLength = 200;

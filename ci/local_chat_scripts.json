@@ -9620,6 +9620,7 @@
     "followupOpSeq",
     "followupOperationId",
     "followupSelect",
+    "followupSummarySeq",
     "followupTextarea",
     "pharmacyTranscriptNextQuestionsPanel",
     "pharmacyTranscriptPromisePanel",
