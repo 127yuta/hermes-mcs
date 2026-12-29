@@ -1037,7 +1037,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       focusReadingStart(lastField, form);
       return;
     }
-    const missing = currentProblems().find(({input}) => shown(input));
+    const missing = readFocus.currentIssues({recheck: true}).find(({input}) => shown(input));
     const target = missing?.input || heading;
     if (target !== heading) revealEditorField(target);
     focusReadingStart(target, form);
@@ -1071,8 +1071,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // Once a check has shown errors, a fresh response can mark the corrected value again.
   // This outlives the old response, whose targets stop applying as they are edited.
-  let applicable = null, incompleteStart = false;
-  const currentProblems = () => rxProblems(form, applicable?.());
+  let applicable = null, invalidDates = new Set();
+  const invalidDate = input => input === received ? input.validity?.valid === false : !!input.validity?.badInput;
   const validate = fields => {
     const order = new Map();
     return {issues: rxProblems(form, fields, order), order};
@@ -1081,7 +1081,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const fields = applicable?.();
     // A locally blocked retry still needs any unrelated server errors.
     const {issues, order} = checked && !fields?.length ? checked : validate(fields);
-    incompleteStart = !!startAll.validity?.badInput;
+    invalidDates = new Set(issues.map(issue => issue.input).filter(invalidDate));
     grid.refreshHeads(issues);
     if (applicable && !fields.length) applicable = null;
     return readFocus.refresh(issues, order, jump);
@@ -1097,7 +1097,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     showMatches(options.read);
   }
   readFocus = rxReadFocus(form, read?.source, problems, rail, {
-    equal: rxEqual, navigation, currentProblems, next,
+    equal: rxEqual, navigation, refreshProblems, next,
   });
   starts.dataset.noDraft = "true";
   const draftsEnabled = hc.editorDrafts !== false && globalThis.crypto?.subtle;
@@ -1208,17 +1208,18 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- The start of every rp left empty (design 3.6). A start the band filled follows the band; a typed one stays.
   const batchStarts = rxBatchStarts(grid, band, startAll, () => changed(), patientId);
-  // The batch can leave every RP untouched. Native date segments may even
-  // change badInput without changing value ("") or firing an input event.
-  const checkStart = () => {
-    if (!!startAll.validity?.badInput !== incompleteStart) refreshProblems();
+  // A native date segment can change validity while value stays "" and
+  // no input fires. Delegate to include RPs added or split during editing.
+  const checkDate = ({target}) => {
+    if (target !== startAll && target !== received && !["started_on", "ended_on"].includes(target.name)) return;
+    if (invalidDate(target) !== invalidDates.has(target)) refreshProblems();
   };
-  for (const type of ["change", "keyup", "blur"]) startAll.addEventListener(type, checkStart);
+  for (const type of ["change", "keyup", "focusout"]) form.addEventListener(type, checkDate);
   const bulk = el("div", null, "rx-bulk-days");
   const batchDays = rxBatchDays(form, bulk, {
     counter, unmark: problems.unmark, changed: () => changed(), message, focusField, patientId,
   });
-  const openFinder = rxBatchNavigator(form, patientId, currentProblems, navigation, readFocus,
+  const openFinder = rxBatchNavigator(form, patientId, navigation, readFocus,
     (trigger, scope) => batchDays.begin(trigger, scope), (trigger, scope) => batchStarts.choose(trigger, scope));
   const findButton = el("button", "探す", "text-button rx-page-find", {type: "button", "aria-haspopup": "dialog",
     onclick: () => openFinder(findButton)});
@@ -1484,7 +1485,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const entryInput = event => {
     const target = event?.target;
     if (!event.isComposing && !form.rxComposing) startNext(target);
-    if (target === startAll) checkStart();
+    if (target === startAll) checkDate(event);
     else if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) changed(true);
   };
   // A long conversion can outlast the preview timer. Some IMEs send no input after commit.

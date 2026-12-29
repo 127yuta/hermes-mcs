@@ -426,7 +426,7 @@ function rxReadComparison(form, source, equal, navigation) {
 // Only references from this prescription survive a redraw. A corrected
 // control still has a place in the validator's order. If it was removed,
 // continue from its nearest surviving neighbour in the requested direction.
-function rxReadFocus(form, source, problems, rail, {equal, navigation, currentProblems, next}) {
+function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshProblems, next}) {
   const grid = form.grid, tools = grid.count.parentNode;
   const status = el("span", "", "rx-read-status", {role: "status", "aria-atomic": "true"});
   const announcement = el("span", "", "sr-only", {role: "status", "aria-atomic": "true"});
@@ -442,7 +442,13 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
   bar.append(grid.count, status, ...controls.map(entry => entry.button), announcement);
   let comparison = source && rxReadComparison(form, source, equal, navigation);
   if (comparison) rail.prepend(problems.summary, comparison.node);
-  let issues = [], cursor = null, marked = false, opened = null;
+  let issues = [], cursor = null, marked = false, untouched = null;
+  // The finder and the tour use the same validated list, even after a
+  // preparation button has been replaced without changing the prescription.
+  const currentIssues = ({recheck = false} = {}) => {
+    if (recheck || issues.some(issue => !form.contains(issue.input))) refreshProblems();
+    return issues;
+  };
   const place = () => {
     const parent = tools.hidden ? next : tools;
     if (bar.parentNode !== parent) parent.prepend(bar);
@@ -493,15 +499,17 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
   // opened by this very tour may stay open while visiting a line field.
   const pending = () => grid.prepInput || grid.instructionInput || grid.bulkDays;
   const ready = target => navigation.ready() && [grid.prepInput, grid.instructionInput, grid.bulkDays]
-    .every(input => !input || input === opened?.input || input === target);
+    .every(input => !input || input === untouched || input === target);
   const focus = (issue, trigger, origin, reverse = false) => {
-    if (!ready(issue.input) || trigger && problems.linkFor(issue.input) !== trigger) return;
-    const index = issues.findIndex(entry => rxSameReference(entry.ref, issue.ref));
-    if (index < 0) return;
-    // Preparation and instruction buttons are rebuilt when a period changes.
-    const live = form.contains(issue.input) ? issue :
-      currentProblems().find(entry => rxSameReference(entry.ref, issue.ref));
+    if (trigger && problems.linkFor(issue.input) !== trigger) return;
+    const index = currentIssues().findIndex(entry => rxSameReference(entry.ref, issue.ref));
+    const live = issues[index];
     if (!live) return;
+    // A row-level server error can still point at an item being edited.
+    // Return to that editor without treating its unsaved changes as untouched.
+    const editing = live.ref.item && [grid.prepInput, grid.instructionInput]
+      .find(input => input && (input.prepItem || input.instructionItem) === live.ref.item);
+    if (!ready(editing || live.input)) return;
     const back = origin || {label: trigger ? "入力エラー" : "要入力の件数", restore: same => {
       // F8 also works outside the lines tab. When no issue remains the count moves back there.
       if (trigger && comparison) comparison.node.closest(".tabbed-panel").reveal();
@@ -512,9 +520,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
       return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
         "この欄は現在の要入力の一覧にありません。"};
     }};
-    const alreadyOpen = opened?.input === pending() && rxSameReference(opened?.ref, live.ref);
-    if (!navigation.move(alreadyOpen ? {input: opened.input} : live, back, true)) return;
-    if (live.open) opened = {input: pending(), ref: live.ref};
+    if (!navigation.move(editing ? {input: editing} : live, back, true)) return;
+    if (live.open && !editing) untouched = pending();
     remember(index);
     label();
     announcement.textContent = "要入力" + issues.length + "件　" + title(live);
@@ -525,10 +532,11 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
     if (index >= 0) {remember(index); label();}
   };
   form.addEventListener("focusin", track);
+  grid.instructionTargetsChanged = () => {untouched = null;};
   for (const type of ["input", "change", "keyup", "focusout"]) form.addEventListener(type, event => {
     // A native date may still be empty while a segment is being edited.
-    if (!opened || (type === "keyup" || type === "focusout") && !event.target.validity?.badInput) return;
-    if (event.target.closest?.(".rx-prep-editor, .rx-instruction-editor")) opened = null;
+    if (!untouched || (type === "keyup" || type === "focusout") && !event.target.validity?.badInput) return;
+    if (event.target.closest?.(".rx-prep-editor, .rx-instruction-editor")) untouched = null;
   });
   const mark = (jump = false) => {
     marked = true;
@@ -540,7 +548,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
   const refresh = (current, order, jump = false) => {
     source?.relocate();
     issues = current;
-    if (opened?.input !== pending()) opened = null;
+    if (untouched !== pending()) untouched = null;
     announcement.textContent = "";
     relocate(order);
     place();
@@ -564,9 +572,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
     return issues.length > 0;
   };
   function move(reverse) {
-    if (!issues.length || !ready()) return;
-    if (!marked && issues.some(issue => !form.contains(issue.input))) issues = currentProblems();
-    if (!issues.length) return;
+    if (!ready() || !currentIssues().length) return;
     if (!marked) mark();
     focus(destination(reverse), null, null, reverse);
   }
@@ -589,7 +595,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
     if (comparison && issues.length && !marked) mark();
   };
   const reset = () => {
-    cursor = opened = null;
+    cursor = untouched = null;
     marked = false;
     announcement.textContent = "";
     problems.clear();
@@ -600,5 +606,5 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
     comparison = source = null;
   };
   const disable = value => {for (const {button} of controls) button.disabled = value;};
-  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready};
+  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues};
 }

@@ -1027,7 +1027,11 @@ function rxPrepEditor(grid, unmark) {
 
     let fields = null;
     grid.prepStarted();
-    const picker = instructionTargets(scopeSelect, rows, row, existing, () => fields?.update());
+    const picker = instructionTargets(scopeSelect, rows, row, existing, () => {
+      // Target changes stay local to this editor until applied, including bulk selection.
+      grid.instructionTargetsChanged?.();
+      fields?.update();
+    });
     const {selectedTargets, selectedRows} = picker;
     const selected = () => selectedRows().map(r => ({label: rowLabel(r), number: rows.indexOf(r) + 1, rp: grid.rpOf(r)}));
 

@@ -198,7 +198,7 @@ function rxBatchDialog(trigger, title, patientId, valid, build) {
   field.focus();
 }
 
-function rxBatchNavigator(form, patientId, issues, navigation, readFocus, days, starts) {
+function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) {
   const grid = form.grid;
   return function find(trigger, previous) {
     if (!readFocus.ready()) return;
@@ -219,8 +219,8 @@ function rxBatchNavigator(form, patientId, issues, navigation, readFocus, days, 
         detail.textContent = current ? current.label + "　" + current.caption + (current.hidden ? "　この剤で非表示" + current.hidden + "薬" : "") : "";
       };
       const update = (restore = null) => {
+        const problems = readFocus.currentIssues({recheck: !result || !currentRevision()});
         currentRevision = grid.displayRevision();
-        const problems = issues();
         result = rxBatchMatches(grid, problems, query.value, unresolved.checked);
         const {matches, shown, reception, unbound} = result, total = grid.rows().length;
         choices.replaceChildren(...matches.map(({label}, i) => el("option", label, "", {value: String(i)})));
@@ -258,7 +258,7 @@ function rxBatchNavigator(form, patientId, issues, navigation, readFocus, days, 
             return {handled: true};
           }};
           if (!current.issue) return navigation.move({input: current.row.inputs.drug_name}, origin);
-          const live = issues().find(issue => rxSameReference(issue.ref, current.issue.ref));
+          const live = readFocus.currentIssues().find(issue => rxSameReference(issue.ref, current.issue.ref));
           if (live) readFocus.focus(live, null, origin);
           else trigger.focus();
         });

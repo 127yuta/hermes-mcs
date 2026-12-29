@@ -1138,6 +1138,17 @@ async function checkPackExclusionDestination() {
     h.press(form, "F8", {shiftKey: true});
     focused(grid.prepInput);
     h.type(form, "修正した合成の理由", grid.prepInput);
+    const editing = grid.prepInput;
+    await submit(form);
+    assert.equal(status(form), "要入力2件");
+    const links = form.querySelector(".form-problems").querySelectorAll("button");
+    assert.equal(links.length, 2, "the pending editor and the server error share one link");
+    const link = links.find(node => content(node).includes("包外"));
+    link.focus();
+    link.click();
+    focused(editing);
+    assert.equal(editing.value, "修正した合成の理由");
+    assert.equal(h.press(form, "F8").defaultPrevented, false, "returning does not discard the edit");
     button(grid.prepPanel, "入力に反映").click();
     assert.equal(status(form), "要入力1件");
     h.press(form, "F8");
