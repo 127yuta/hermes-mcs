@@ -1168,7 +1168,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // very same draft, never a past approval, and never a write.
   let checking = null;
   const inspect = (input, selected = {}) => {
-    const body = {...asRequest(input), ...selected}, key = JSON.stringify(body);
+    const body = {...asRequest(input), ...selected}, key = JSON.stringify([edits, body]);
     if (checking?.key === key && checking.scope.current()) return checking.result;
     const positions = capturePositions();
     const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(({ok, data, status}) => {
@@ -1211,7 +1211,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         outlook.contains(button) && rxShown(button);
     };
     return rxPrescriptionComparison(data, {reviewing, copy, kinds: RX_KINDS, defaults: !current && defaults?.review,
-      current, positions: current && rows.map(row => current.lines[row.loadedPosition - 1]?.position),
+      current, loadedPositions: current && rows.map(row => row.loadedPosition),
       available, jump: index => {
         const input = rows[index]?.inputs.drug_name;
         if (!input || input.disabled || !form.contains(input) || input.value.trim() !== data.lines[index].drug_name) return;
@@ -1309,9 +1309,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     views.refresh();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
     previewTurn++;
-    outlook.replaceChildren(el("h3", "前回との違い"), el("p", "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
     if (previewTimer) clearTimeout(previewTimer);
-    previewTimer = setTimeout(() => {previewTimer = null; if (form.isConnected) preview();}, 600);
+    const issue = !current && linkage?.problem();
+    outlook.replaceChildren(el("h3", "前回との違い"),
+      el("p", issue?.text || "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
+    previewTimer = issue ? null : setTimeout(() => {previewTimer = null; if (form.isConnected) preview();}, 600);
   }
   // Every edit by the staff counts (typed, chosen from a list, or a row operation), so an answer read for an older state
   // of the form is not laid over a newer one.

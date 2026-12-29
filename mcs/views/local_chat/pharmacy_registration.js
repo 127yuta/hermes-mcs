@@ -223,8 +223,12 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
     for (const [key, {link}] of choices) {
       if (!link.read_id || books.has(link.read_id)) continue;
       const option = [...select.children].find(option => option.value === key);
-      if (select.value === key) advice.textContent = "選んだ手帳は登録済みです。対象を選び直してください。";
+      if (option.disabled) continue;
       option.disabled = true;
+      if (select.value === key) {
+        advice.textContent = "選んだ手帳は登録済みです。対象を選び直してください。";
+        changed();
+      }
     }
   };
   return {container, selected, problem, refresh};

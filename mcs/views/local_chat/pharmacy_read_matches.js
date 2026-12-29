@@ -489,8 +489,35 @@ function rxComparisonList(data, rows, {available, jump}) {
   return [el("div", null, "rx-read-heading", status, filter), el("ul", null, "rx-differences", ...items)];
 }
 
+// checked_edges covers every saved drug, including unmatched drugs and split dispensings.
+// The prescription is loaded in stored-key order. Its public lines can omit those sparse keys.
+function rxSavedDispensingRows(source, {current, loadedPositions}, lines, rows) {
+  const mapped = new Map();
+  const saved = current.lines || [];
+  const keys = [...new Set(source.pairs.map(pair => pair.prescription_position).filter(pos => pos != null))].sort((a, b) => a - b);
+  const complete = keys.length === saved.length && keys.every((key, i) =>
+    Number.isSafeInteger(key) && key > 0 && (saved[i].position == null || saved[i].position === key));
+  const edge = pair => `${pair.prescription_position}/${pair.source_position}`;
+  const compared = new Set(source.comparisons.map(edge));
+  const missing = new Set(source.pairs.filter(pair => !pair.unmatched_reason && !compared.has(edge(pair)))
+    .map(pair => pair.prescription_position));
+  rows.forEach((notes, i) => {
+    const pos = loadedPositions?.[i], original = saved[pos - 1], key = keys[pos - 1];
+    if (!complete || !Number.isSafeInteger(pos) || !original?.drug_code || !original.code_system ||
+        loadedPositions.indexOf(pos) !== loadedPositions.lastIndexOf(pos) ||
+        !["drug_name", "code_system", "drug_code", "dosage", "direction", "days", "times"].every(field =>
+          rxEqual(original[field], lines[i][field]))) {
+      notes.push("手帳と比較不能（元の行を確認）");
+    } else {
+      if (missing.has(key)) notes.push("手帳と比較不能（照合結果を未取得）");
+      mapped.set(key, notes);
+    }
+  });
+  return mapped;
+}
+
 function rxPrescriptionComparison(data, options) {
-  const {reviewing, copy, defaults, current, positions, kinds} = options;
+  const {reviewing, copy, defaults, current, kinds} = options;
   const {previous, comparison_state: state, three_layer: view, dispensing_link: link} = data;
   const parts = [], extra = [], rows = data.lines.map(() => []);
   const heading = (label, source) => el("h3", label, "", el("small", "　" + source, "hc-quiet"));
@@ -534,27 +561,33 @@ function rxPrescriptionComparison(data, options) {
       }
     }
   }
-  for (const source of view?.dispensing_sources || []) {
+  const books = view?.dispensing_sources || [];
+  if (!books.length && (current?.has_linked_dispensing || current?.three_layer?.dispensing_sources?.length)) {
+    for (const row of rows) row.push("手帳と比較不能（照合結果を未取得）");
+  }
+  let unverifiedBook = false;
+  for (const source of books) {
     const target = current || view.layers.registered.header;
     const header = source.layer?.header;
     const sameBook = header && header.read_source_id === source.read_source_id && header.version === source.version;
-    if (!sameBook || !Array.isArray(source.comparisons) || !Array.isArray(source.pairs) ||
+    if (!sameBook || ![source.read_source_id, source.version, source.prescription_id, source.prescription_version].every(
+      id => Number.isSafeInteger(id) && id > 0) || !Array.isArray(source.comparisons) || !Array.isArray(source.pairs) ||
         source.prescription_id !== target.prescription_id || source.prescription_version > target.version ||
         view.recheck_dispensing && !source.comparisons.length) {
+      unverifiedBook = true;
       const ref = `処方ID ${source.prescription_id} 第${source.prescription_version}版`;
       parts.push(el("p", "手帳の調剤結果　" + rxComparisonSource(sameBook ? header : source, true) +
         `　${ref}との対応を再照合してください。`, "hc-caution"));
       continue;
     }
-    // Stored line positions can be sparse. They are not indices into today's input.
-    const mapped = new Map();
-    if (source.prescription_version === target.version) positions?.forEach((pos, i) => {
-      if (Number.isSafeInteger(pos) && positions.indexOf(pos) === positions.lastIndexOf(pos)) mapped.set(pos, rows[i]);
-    });
+    const sameEdition = current && source.prescription_version === current.version;
+    if (!sameEdition) unverifiedBook = true;
+    const mapped = sameEdition ? rxSavedDispensingRows(source, options, data.lines, rows) : new Map();
     parts.push(rxDispensingDifferences({...source, unmatched: source.pairs.filter(pair => pair.unmatched_reason)}, mapped));
   }
   if (extra.length) parts.push(list(extra));
   if (previous && data.marks || view?.layers?.paper_origin?.present || rows.some(notes => notes.length)) {
+    if (unverifiedBook) for (const row of rows) row.push("手帳と比較不能（照合先を確認）");
     parts.push(...rxComparisonList(data, rows, options));
   }
   if (data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));

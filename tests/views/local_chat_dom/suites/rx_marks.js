@@ -164,6 +164,83 @@ async function checkComparedSourcesAndReturn() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkSavedDispensingCorrection() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const trace = {row_ids: [1, 2, 3, 4], excluded: []};
+  const record = rxPreviousRecord({paper_origin: {version: 1, basis: "rx_original", trace}});
+  const form = h.run("rxForm")(1, record, () => assert.fail("preview only"));
+  document.body.append(form);
+  try {
+    await settle();
+    assert.ok(record.lines.every(line => !Object.hasOwn(line, "position")));
+    const header = {read_source_id: 9, version: 2, dispensed_on: "2026-11-20"};
+    const edge = {prescription_position: 2, source_position: 1};
+    const source = {...header, layer: {header}, prescription_id: 7, prescription_version: 3,
+      pairs: [4, 1, 3].map(prescription_position => ({prescription_position, unmatched_reason: "missing"})).concat(edge),
+      comparisons: [{...edge, fields: {days: {status: "different", prescription: 28, source: 14},
+        usage: {status: "unknown", reason: "unverified_usage"}}}]};
+    const registered = {present: true, header: {prescription_id: 7}, trace};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+      paper_origin: sent.values.paper_origin, previous: {issued_on: "2026-11-01"}, comparison_state: "ok",
+      marks: {lines: [], missing: [], groups: [], mixes: []},
+      three_layer: {layers: {registered}, dispensing_sources: [source]},
+    });
+    h.review(() => false);
+    button(form, "差分・確認").click();
+    h.type(form, "メモだけ訂正", form.querySelector('[name="note"]'));
+    await form.onsubmit({preventDefault() {}});
+    const outlook = form.querySelector(".rx-outlook"), jumps = outlook.querySelectorAll(".rx-compare-jump");
+    assert.match(content(outlook), /相違1薬.*比較不能1薬.*未照合3薬.*表示対象外 0薬/s);
+    assert.equal(jumps.length, 4);
+    for (const [i, jump] of jumps.entries()) {
+      assert.equal(jump.parentNode.hidden, false);
+      assert.match(content(jump.parentNode), i === 1 ? /資料ID 9 第2版.*調剤1行目/ : /手帳と未照合/);
+    }
+    const calls = [h.reads.length, h.posts.length];
+    jumps[1].click();
+    assert.equal(document.activeElement, form.grid.rows()[1].inputs.drug_name);
+    button(form, "差分・確認").click();
+    assert.deepEqual([h.reads.length, h.posts.length], calls);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkDebouncedReturnToSameDate() {
+  const h = rxWorkspaceHarness();
+  const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("preview only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const date = form.querySelector('[name="issued_on"]'), outlook = form.querySelector(".rx-outlook"), pending = [];
+    h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => pending.push(version => resolve(rxChecked(sent, {
+      previous: {prescription_id: 5, version, issued_on: "2026-11-01"}, comparison_state: "ok",
+      marks: {lines: [{position: 1, state: "added", fields: []}], missing: [], groups: [], mixes: []},
+    }))));
+    h.type(form, "2026-11-20", date);
+    h.flush(); await settle();
+    assert.equal(pending.length, 1);
+    h.type(form, "2026-11-21", date);
+    h.type(form, "2026-11-20", date);
+    h.flush(); await settle();
+    assert.equal(pending.length, 2, "the intermediate date never reached the server");
+    pending[0](4);
+    await settle();
+    assert.doesNotMatch(content(outlook), /第4版/);
+    assert.equal(outlook.querySelector(".rx-compare-jump"), null);
+    h.review(() => false);
+    const review = form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(pending.length, 2, "the same edit still shares the outstanding preview with review");
+    pending[1](5);
+    await review;
+    assert.match(content(outlook), /第5版/);
+    assert.ok(outlook.querySelector(".rx-compare-jump"));
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkPriorEditionAndScope() {
   const h = rxWorkspaceHarness();
   try {
@@ -232,5 +309,7 @@ function checkComparisonWithoutInventedLinks() {
 
 module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
   whenPharmacy(collected("1730 checkComparisonWithoutInventedLinks", checkComparisonWithoutInventedLinks)),
+  whenPharmacy(collected("1730 checkSavedDispensingCorrection", checkSavedDispensingCorrection)),
+  whenPharmacy(collected("1730 checkDebouncedReturnToSameDate", checkDebouncedReturnToSameDate)),
   whenPharmacy(collected("1730 checkComparedSourcesAndReturn", checkComparedSourcesAndReturn)),
   whenPharmacy(collected("1730 checkPriorEditionAndScope", checkPriorEditionAndScope))];

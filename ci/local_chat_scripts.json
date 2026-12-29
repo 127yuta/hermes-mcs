@@ -7736,7 +7736,8 @@
     "rxPriorDrugNotes",
     "rxPriorValue",
     "rxReconcileActions",
-    "rxReconcileComparison"
+    "rxReconcileComparison",
+    "rxSavedDispensingRows"
    ],
    "needs": {
     "ui_kit.js": [
@@ -7778,6 +7779,7 @@
     "pharmacy_lines.js": [
      "RX_IX_KINDS",
      "RX_IX_STATES",
+     "rxEqual",
      "rxInstructionAxes",
      "rxPriorInstructionLabel",
      "rxRecordedQuantity",

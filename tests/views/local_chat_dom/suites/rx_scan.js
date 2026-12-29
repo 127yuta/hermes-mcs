@@ -889,6 +889,76 @@ async function checkScanTechoOneScreenSelectionAndHistory() {
   } finally {h.restore();}
 }
 
+async function checkBookUsedByOtherPaper() {
+  const book = scanDraft("C", "techo");
+  await withReads([scanDraft("A"), scanDraft("B"), book], async ({h, open}) => {
+    const source = {read_source_id: null, version: null, read_source_kind: "techo", state: "preview",
+      dispensed_on: book.dispensed_on, lines: [{position: 1, drug_name: "合成C錠"}]};
+    const pair = {source_position: 1, prescription_position: 1};
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const chosen = body.dispensing_link.pairs;
+      const result = rxChecked(body, {digest: chosen ? "c".repeat(64) : null,
+        dispensing_link: {source, proposals: chosen ? [] : [pair], pairs: chosen || [], unmatched: [],
+          comparisons: [{...pair, fields: {days: {status: "different", prescription: 7, source: 10}}}]},
+        three_layer: {layers: {dispensed: {present: true, lines: source.lines}}}});
+      result.data.header.issued_on_basis = "rx_51";
+      return result;
+    };
+    const choose = async key => {
+      const form = await open(key), select = form.querySelector(".rx-dispensing-choice");
+      select.value = "scan-0";
+      await select.onchange();
+      return form;
+    };
+    const first = await choose("A");
+    h.flush(); await settle();
+    button(first, "差分・確認").click();
+    const outlook = first.querySelector(".rx-outlook"), jump = outlook.querySelector(".rx-compare-jump");
+    assert.match(content(jump.parentNode), /手帳の調剤1行目/);
+    first.querySelector(".rx-read-switch").onclick();
+    const other = await choose("B");
+    h.review(async options => {
+      const accept = document.createElement("button"), root = document.createElement("div");
+      root.append(...options.decision.evidence, options.decision.field, accept);
+      document.body.append(root);
+      try {
+        options.decision.bind(accept);
+        await settle();
+        assert.equal(accept.disabled, false);
+        return options.collect();
+      } finally {root.remove();}
+    });
+    h.writes["pharmacy/prescription.create"] = body => {
+      const result = registered(body);
+      result.data.dispensing_source = {read_source_id: 81, patient_id: 1, version: 2,
+        state: "linked", prescription_id: 61, prescription_version: 1};
+      return result;
+    };
+    await submitRead(other);
+    assert.equal(h.created().length, 1);
+    assert.equal(h.created()[0][1].dispensing_link.read_id, book.read_id);
+    const before = [h.reads.length, h.posts.length];
+    assert.equal(await open("A"), first);
+    assert.match(content(first), /選んだ手帳は登録済み/);
+    assert.equal(outlook.querySelector(".rx-compare-jump"), null);
+    assert.doesNotMatch(content(outlook), /手帳の調剤結果|計算し直しています/);
+    jump.click();
+    assert.equal(first.dataset.stage, "review");
+    await submitRead(first);
+    h.flush(); await settle();
+    assert.deepEqual([h.reads.length, h.posts.length], before);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(first.grid.rows()[0].inputs.drug_name.value, "合成A錠");
+    const select = first.querySelector(".rx-dispensing-choice");
+    select.value = "";
+    delete h.writes["pharmacy/prescription.preview"];
+    await select.onchange(); h.flush(); await settle();
+    assert.equal(h.posts.length, before[1] + 1);
+    assert.equal(h.posts.at(-1)[1].dispensing_link, undefined);
+    assert.equal(h.created().length, 1);
+  }, true);
+}
+
 async function joinedReadReview() {
   const paper = scanDraft("B"), book = scanDraft("C", "techo");
   paper.record.lines[0].days = 14;
@@ -989,6 +1059,7 @@ async function joinedReadReview() {
 }
 
 module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadReview)),
+  whenPharmacy(collected("1730 checkBookUsedByOtherPaper", checkBookUsedByOtherPaper)),
   whenPharmacy(collected("1429 checkScan", checkScan)),
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),

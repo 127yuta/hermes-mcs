@@ -941,25 +941,47 @@ function checkBookComparisonReferences() {
       assert.match(unsafe, /比較できません|比較不能/);
       assert.doesNotMatch(unsafe, /1錠|2錠|相違はありません/);
     }
+    const same = {source_position: 2, prescription_position: 6};
     const saved = {...source, layer: {header: source},
-      prescription_id: 7, prescription_version: 3, pairs: [edge], comparisons: data.comparisons};
-    const render = (record, recheck_dispensing = false) => {
-      const view = {dispensing_sources: [record], recheck_dispensing, layers: {registered: {header: prescription}}};
+      prescription_id: 7, prescription_version: 3, pairs: [same, edge],
+      comparisons: [...data.comparisons, {...same, fields: {days: {status: "same", prescription: 7, source: 7}}}]};
+    const first = rxElectronicLine("合成の薬乙", {position: 4});
+    const second = rxElectronicLine("合成の薬甲", {position: 6, drug_code: "690000002"});
+    const current = {...prescription, lines: [first, second], has_linked_dispensing: true};
+    const render = (record, {recheck_dispensing = false, loadedPositions = [2, 1], other = first, prior = {}} = {}) => {
+      const view = record && {dispensing_sources: [record], recheck_dispensing, layers: {registered: {header: prescription}}};
       const root = document.createElement("div");
-      root.append(...comparison({lines: [{drug_name: "合成の薬甲"}, {drug_name: "合成の薬乙"}], three_layer: view},
-        {current: prescription, kinds: h.run("RX_KINDS"), positions: [6, 4]}));
+      root.append(...comparison({lines: [second, other], three_layer: view, ...prior},
+        {current, kinds: h.run("RX_KINDS"), loadedPositions}));
       return root;
     };
     const mapped = render(saved).querySelectorAll(".rx-compare-jump");
     assert.equal(mapped[0].parentNode.hidden, true);
     assert.match(content(mapped[1].parentNode), /今回2行目.*合成の薬乙.*調剤1行目/s);
+    for (const uncertain of [render({...saved, pairs: [edge]}), render(saved, {loadedPositions: [2, 2]}),
+      render(saved, {loadedPositions: null}), render(saved, {loadedPositions: [2, null]}),
+      render(saved, {other: {...first, drug_code: second.drug_code}}), render(saved, {other: {...first, days: 14}})]) {
+      const row = uncertain.querySelectorAll(".rx-compare-jump")[1].parentNode;
+      assert.equal(row.hidden, false);
+      assert.match(content(row), /手帳と比較不能/);
+      assert.doesNotMatch(content(row), /調剤1行目/);
+    }
     const earlier = render({...saved, prescription_version: 2});
     assert.match(content(earlier), /処方ID 7 第2版/);
     assert.equal(earlier.querySelector(".rx-compare-jump"), null);
+    const prior = {previous: prescription, marks: {lines: [], missing: [], groups: [], mixes: []}};
+    const older = render({...saved, prescription_version: 2}, {prior});
+    assert.match(content(older), /表示対象外 0薬/);
+    assert.match(content(older.querySelector(".rx-compare-jump").parentNode), /手帳と比較不能（照合先を確認）/);
+    for (const partial of [render(null), render({...saved, comparisons: saved.comparisons.slice(1)})]) {
+      const row = partial.querySelectorAll(".rx-compare-jump")[1].parentNode;
+      assert.equal(row.hidden, false);
+      assert.match(content(row), /照合結果を未取得/);
+    }
     const reread = render({...saved, version: 3});
     assert.match(content(reread), /再照合/);
     assert.doesNotMatch(content(reread), /1錠|2錠/);
-    const cleared = render({...saved, pairs: [], comparisons: []}, true);
+    const cleared = render({...saved, pairs: [], comparisons: []}, {recheck_dispensing: true});
     assert.match(content(cleared), /再照合/);
     assert.doesNotMatch(content(cleared), /1錠|2錠|中止|処方を削除/);
   } finally {h.restore();}
