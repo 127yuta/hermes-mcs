@@ -410,8 +410,8 @@ const rxUsageHasSchedule = (() => {
     const [before, after, extra] = labels.replace(printStyle, "").split(bag);
     const lead = before.replace(group, "");
     if (extra !== undefined || (lead && after) || (lead && after === "" && !lead.endsWith("を"))) return false;
-    if (after === undefined && lead.includes("、") &&
-        lead.split("、").some(part => part && part.replace(/を$/, "").split("・").every(item => scheduleDay.test(item)))) {
+    if (!after && lead.includes("、") &&
+        lead.split("、").some(part => part && part.replace(/を$/, "").split(/[・と]/).every(item => scheduleDay.test(item)))) {
       return false;
     }
     const fields = (after ? after.replace(group, "") : lead).split(/[、・と]/).filter(Boolean);

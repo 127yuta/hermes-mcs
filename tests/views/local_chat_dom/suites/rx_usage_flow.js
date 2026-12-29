@@ -2207,7 +2207,7 @@ async function checkQrPackingScheduleUsageReuse() {
       ["２日間服用", true], ["１日１錠を２週間服用", true], ["７日間１日に１回朝食後", true],
       ["２週間１日１錠", true], ["２週間、毎日１回服用", true], ["１週間分を一包化", true],
       [printedFields, true], ["薬袋に服用時刻、月水金と服用量を印刷", true],
-      ["月曜日、服用日、服用回数を薬袋に印字", true],
+      ["月曜日、服用日、服用回数を薬袋に印字", false],
       ["月・水・金の服用量、服用時刻を印字", true],
       ["袋に月曜日と服用量を大きく印字", true],
       ["薬袋に「月曜日」と赤色で印字", true],
@@ -2974,6 +2974,11 @@ async function checkSameUsageDevinFindings() {
     assert.equal(has("1日2回、朝夕食後に服用、月曜日、曜日を印字", 2, twice), true);
     assert.equal(has("1日2回朝夕食後に服用、月水金、曜日を印字", 2, twice), true);
     assert.equal(has("1日2回、朝夕食後に服用、月水金、袋に曜日を印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、月水金、曜日を薬袋に印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、平日、日付を薬袋に印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、月曜日、服用量を袋に印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、月と水、曜日を印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、平日と土曜日、曜日を印字", 2, twice), true);
 
     // Devin #1: QR expires_on / 241 display checks do not block candidates, while mixed free_instructions still block.
     const makeLine = (rp_no, code, name, single) => ({
