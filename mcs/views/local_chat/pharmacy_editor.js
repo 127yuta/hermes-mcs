@@ -1559,7 +1559,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       hasEditors(form));
     const generation = edits, selected = ledgerPatient(patientId);
     const replacement = terms && regularCopy && canUseRead() && terms.issued_on === regularCopy.issued_on &&
-      sameDoSource(source, selectedSource) ? rxRegularReplacement(source, terms, selectedSource, copiedStarts(), copySource) : null;
+      sameDoSource(source, selectedSource) ? rxRegularReplacement(source, terms, copiedStarts(), copySource) : null;
     if (replacing && !await reviewAction({title: entered ? `入力中の${entered}行を置き換えますか？` : "入力中の内容を置き換えますか？",
       fields: [identity(), terms ? ["前回の定期", `${dayLabel(source.issued_on)}　${rxDoSourceTitle(source)}　${rxSourceEdition(source)}　${rxRegularCount(source)}`] :
         ["前回Do（全行）", doLabel(source)], ...(replacement?.fields || [])],

@@ -1076,6 +1076,62 @@ class TestRegularHistory(TestCase):
             assert refs["unresolved"] == ([issue] if reason == "unreadable" else [])
             assert refs["matches"] == [{"position": 1, "source": None, "reasons": [reason]}]
 
+    def test_unlinked_history_can_explain_a_hold_but_never_supply_a_row(self):
+        w = self.w
+        for name, broken in (("合成診療所", True), ("合成旧院", True), ("合成診療所", False)):
+            with self.subTest(name=name, broken=broken):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                old = w.create(FIRST, [_drug("A")])
+                key = old["prescription_id"]
+                # 「合成旧院」は今回の保存まで処方元の一覧にもない。
+                self.db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL, institution=? WHERE prescription_id=?",
+                                (name, key))
+                if broken:
+                    self.db.execute("UPDATE pharmacy_prescription_lines SET mix_no=1 WHERE prescription_id=?", (key,))
+                reason = "unreadable" if broken else "source_unknown"
+                issue = {"reason": reason, "prescription_id": key, "version": old["version"], "issued_on": FIRST}
+                choices = self.choices()
+                if broken:
+                    assert not choices["items"] and choices["unresolved"] == [
+                        {**issue, "institution": name, "department": "合成内科", "effective_source_id": None}]
+                else:
+                    item, = choices["items"]
+                    assert not item["positions"] and item["issues"] == [issue]
+                screen = _Routes(self.db, w.actor, w.pid)
+                values = w.values(NOW, [_drug("A")], institution=name, department="合成 内科")
+                saved, refs = self.preview_and_save(screen, {"values": values})
+                assert refs["unresolved"] == [issue]
+                assert refs["matches"] == [{"position": 1, "source": None, "reasons": [reason]}]
+                edit = {"id": saved["prescription_id"], "expected_version": saved["version"],
+                        "values": {"note": "合成訂正"}, "regular_references": {}}
+                assert screen.preview(edit)["regular_references"]["unresolved"] == [issue]
+
+    def test_unreadable_direction_holds_the_edition_before_matching_any_line(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A"), _drug("B")])
+        self.db.execute("UPDATE pharmacy_prescription_lines SET direction='{}' WHERE prescription_id=? AND position=1",
+                        (old["prescription_id"],))
+        item = self.source()
+        assert not item["positions"] and item["issues"] == [
+            {"reason": "unreadable", "prescription_id": old["prescription_id"], "version": old["version"], "issued_on": FIRST}]
+        values = w.values(NOW, [_drug("A"), _drug("B"), _drug("C")])
+        _, refs = self.preview_and_save(_Routes(self.db, w.actor, w.pid), {"values": values})
+        assert refs["unresolved"] == item["issues"]
+        assert refs["matches"] == [{"position": n, "source": None, "reasons": ["unreadable"]} for n in (1, 2, 3)]
+
+    def test_merge_does_not_transfer_an_unreadable_edition_to_another_department(self):
+        w = self.w
+        target = w.create(FIRST, [_drug("C")], kind="temporary")
+        old = w.create(MIDDLE, [_drug("A")], institution="合成旧院", department="合成別科")
+        sources.merge(self.db, old["source_id"], target["source_id"], "合成統合", expected_version=1, actor=w.actor)
+        self.db.execute("UPDATE pharmacy_prescription_lines SET mix_no=1 WHERE prescription_id=?", (old["prescription_id"],))
+        issue, = self.choices()["unresolved"]
+        assert issue["department"] == "合成別科" and issue["merged_department"] == "合成内科"
+        screen = _Routes(self.db, w.actor, w.pid)
+        _, refs = self.preview_and_save(screen, {"values": w.values(NOW, [_drug("A")])})
+        assert not refs["unresolved"]
+        assert refs["matches"] == [{"position": 1, "source": None, "reasons": ["no_previous_regular"]}]
+
     def test_void_restore_and_unreadable_latest_never_fall_back_while_effective(self):
         w = self.w
         first = w.create(FIRST, [_drug("A")])

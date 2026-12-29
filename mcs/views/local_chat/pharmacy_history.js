@@ -861,11 +861,11 @@ function rxRegularMatches(refs, request) {
 const rxSourceFold = value => (value || "").normalize("NFKC").toLowerCase()
   .replace(/[\p{White_Space}\u001c-\u001f]/gu, "").replace(/[^ı]+/gu, part => part.toUpperCase());
 
-// Keep the two spellings paired with their own department. Blank fields are
-// wildcards only while looking for a source, never when validating the draft.
+// A merge changes the source key, never the department recorded on the prescription.
+// Blank fields are wildcards only while looking for a source.
 function rxRegularSource(item, institution, department, partial = false) {
   const spellings = [{institution: item.institution || "", department: item.department || ""}];
-  if (item.merged_institution) {
+  if (item.merged_institution && rxSourceFold(item.merged_department) === rxSourceFold(item.department)) {
     spellings.unshift({institution: item.merged_institution, department: item.merged_department || ""});
   }
   const name = institution.value.trim(), dept = department.value.trim();
@@ -951,9 +951,9 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
   const mayHave = source => {
     if (!request?.active() || request.denied) return false;
     const {data} = request, key = rxDoSourceKey(source);
+    const sameSeries = item => rxDoSourceKey(item) === key && rxSourceFold(item.department) === rxSourceFold(source.department);
     return !data || data.omitted && !data.unresolved.length ||
-      data.unresolved.some(issue => !issue.institution || rxDoSourceKey(issue) === key) ||
-      data.items.some(item => item.source_key === key);
+      data.unresolved.some(issue => !issue.institution || sameSeries(issue)) || data.items.some(sameSeries);
   };
   return {area, load, clear, draw, mayHave, sync: () => request?.active() ? request.result : load()};
 }
@@ -962,15 +962,15 @@ const rxRegularRpNumbers = record => record.rp_numbers || rxRpNumbers(record.lin
 
 // A start belongs to the whole RP. Show it for newly eligible members before
 // replacing, using only dates entered on retained rows of this same edition.
-function rxRegularReplacement(item, terms, previous, starts, record) {
+function rxRegularReplacement(item, terms, starts, record) {
   const fields = [["照合した開始日", rxRegularDates(terms)]];
-  const prior = new Set(previous.positions), keep = new Map(), follow = new Set();
+  const keep = new Map(), follow = new Set();
   const numbers = rxRegularRpNumbers(record), shared = new Map();
   for (const n of item.positions) {
-    if (prior.has(n) && starts[n]?.day) shared.set(numbers[n - 1], starts[n]);
+    if (starts[n]?.day) shared.set(numbers[n - 1], starts[n]);
   }
   for (const {position, line, status} of item.rows) {
-    const was = prior.has(position), eligible = status === "eligible";
+    const was = Object.hasOwn(starts, position), eligible = status === "eligible";
     const label = `元の${position}行目 ${line.drug_name}`;
     const start = was ? starts[position] : shared.get(numbers[position - 1]);
     const date = start?.day;

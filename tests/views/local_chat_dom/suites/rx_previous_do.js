@@ -524,7 +524,7 @@ async function checkRegularReselection() {
 
 async function checkRegularBridgeEnd() {
   const crypto = sandbox.crypto;
-  for (const sameRp of [true, false]) {
+  for (const sameRp of [true, false]) for (const remove of [false, true]) {
     const h = rxWorkspaceHarness();
     try {
       sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000005"};
@@ -556,11 +556,25 @@ async function checkRegularBridgeEnd() {
       h.review(options => options.collect ? options.collect() : true);
       await choose();
       assert.equal(h.created().length, 0);
-      const rps = form.grid.rps();
-      assert.deepEqual(Array.from(form.grid.collect().lines, l => [l.rp_no, l.started_on]),
-        [[1, start], sameRp ? [1, start] : [2, null]]);
-      assert.ok(rps[0].startFromBand);
-      if (!sameRp) h.type(form, start, rps[1].inputs.started_on);
+      const starts = () => Array.from(form.grid.collect().lines, l => [l.rp_no, l.started_on]);
+      const expected = [[1, start], sameRp ? [1, start] : [2, null]];
+      assert.deepEqual(starts(), expected);
+      assert.ok(form.grid.rps()[0].startFromBand);
+      if (remove) {
+        // B was in the last selection, but is no longer on the form.
+        form.grid.removeRow(form.grid.rows()[1]);
+        await settle();
+        h.review(() => false);
+        await choose();
+        assert.equal(h.reviews.at(-1).fields.find(([key]) => key === "追加する薬")[1], addition);
+        assert.deepEqual(Array.from(form.grid.collect().lines, l => [l.drug_name, l.started_on]), [["合成薬A", start]]);
+        h.review(options => options.collect ? options.collect() : true);
+        await choose();
+        assert.deepEqual(Array.from(form.grid.rows(), row => row.loadedPosition), [2, 3]);
+        assert.deepEqual(starts(), expected);
+        assert.ok(form.grid.rps()[0].startFromBand);
+      }
+      if (!sameRp) h.type(form, start, form.grid.rps()[1].inputs.started_on);
       await settle();
       await submit();
       const [[, body]] = h.created();
@@ -575,7 +589,9 @@ async function checkRegularBridgeEnd() {
 }
 
 async function checkRegularUnresolvedReview() {
-  for (const reason of ["unreadable", "no_previous_regular"]) {
+  for (const [recorded, department, reason] of [
+    ["内科", "内科", "unreadable"], ["内科", "外科", "no_previous_regular"], ["外科", "内科", "no_previous_regular"],
+  ]) {
     const h = rxWorkspaceHarness();
     try {
       const unresolved = reason === "unreadable" ?
@@ -583,13 +599,15 @@ async function checkRegularUnresolvedReview() {
       const {read} = datedHistory(h);
       h.answers[route] = q => q.part === "previous-regular" ? {...read(q), items: [], omitted: "latest",
         unresolved: [{reason: "unreadable", prescription_id: 7, version: 3, issued_on: "2026-12-01",
-          institution: "合成旧院", department: "内科", merged_institution: "合成　診療所", merged_department: "内科",
+          institution: "合成旧院", department: recorded, merged_institution: "合成　診療所", merged_department: "内科",
           effective_source_id: 21}]} : read(q);
       h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {regular_references: {
         patient_id: 1, current: null, unresolved, matches: [{position: 1, source: null, reasons: [reason]}]}});
       const form = h.run("rxForm")(1, null, () => {});
       await settle();
-      const department = unresolved.length ? "内科" : "外科";
+      h.type(form, "合成旧院", form.querySelector('[name="institution"]'));
+      h.type(form, recorded, form.querySelector('[name="department"]'));
+      assert.match(content(form.querySelector(".rx-regular-sources")), /合成旧院.*処方を読み取れません/s);
       for (const [key, value] of Object.entries({issued_on: "2026-12-25", institution: "合成診療所", department, prescription_kind: "regular"})) {
         h.type(form, value, form.querySelector(`[name="${key}"]`));
       }
@@ -682,7 +700,7 @@ async function checkMergedRegularSource() {
 }
 
 async function checkTemporaryRegularContinuation() {
-  for (const state of ["pending", "failed", "empty", "denied", "other"]) {
+  for (const state of ["pending", "failed", "empty", "denied", "other", "otherDepartment"]) {
     const h = rxWorkspaceHarness();
     try {
       const {read} = datedHistory(h);
@@ -698,6 +716,8 @@ async function checkTemporaryRegularContinuation() {
         if (state === "empty") return {...read(q), items: []};
         if (state === "other") return {...read(q), items: [], omitted: "latest",
           unresolved: [{reason: "unreadable", institution: "合成別院", department: "内科", effective_source_id: 33}]};
+        if (state === "otherDepartment") return {...read(q), items: [], omitted: "latest",
+          unresolved: [{reason: "unreadable", institution: "合成旧院", department: "外科", effective_source_id: 21}]};
         throw Object.assign(new Error(), {status: state === "denied" ? 403 : 503});
       };
       h.type(form, "2026-12-25", form.querySelector('[name="issued_on"]'));
@@ -706,7 +726,7 @@ async function checkTemporaryRegularContinuation() {
       await settle();
       assert.equal(h.created().length, 1);
       const next = form.querySelector(".rx-do-next");
-      if (["empty", "denied", "other"].includes(state)) {assert.equal(next, null); continue;}
+      if (["empty", "denied", "other", "otherDepartment"].includes(state)) {assert.equal(next, null); continue;}
       assert.match(content(next), /前回の定期を探す/);
       h.model.patient = 2;
       await next.onclick();

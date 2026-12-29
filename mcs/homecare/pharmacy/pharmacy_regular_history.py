@@ -46,13 +46,9 @@ def _reference(row, reason):
             "issued_on": row["issued_on"], "reason": reason}
 
 
-def _unresolved(rows, directory, series):
-    """受付では処方元を選ぶ手掛かりを添え、登録前後の照合では今回の系列の版と理由だけを返す。"""
+def _unresolved(rows, directory):
+    """受付と登録前後で同じ処方元・診療科を照合できるようにする。"""
     for row, reason in rows:
-        if series is not None:
-            if _matches(row, series, "source_key"):
-                yield _reference(row, reason)
-            continue
         ref = dict(_reference(row, reason), institution=row["institution"], department=row["department"],
                    effective_source_id=row["source_key"])
         target = directory.get(row["source_key"])
@@ -208,8 +204,7 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
         item["used_positions"] = (list(range(1, item["drug_count"] + 1)) if ident in whole
                                   else sorted(rows.get(ident, ())))
     unresolved.extend((row, "unreadable") for row in latest.values())
-    series = _source(db, current) if current and unresolved else None
-    result["unresolved"] = list(_unresolved(unresolved, directory, series))
+    result["unresolved"] = list(_unresolved(unresolved, directory))
     return result
 
 
@@ -223,8 +218,29 @@ def _source(db, values):
     return key, search_fold(department)
 
 
-def _matches(item, source, key="effective_source_id"):
-    return item[key] is not None and (item[key], search_fold(item["department"])) == source
+def _matches(item, source):
+    key = item["effective_source_id"]
+    return key is not None and (key, search_fold(item["department"])) == source
+
+
+def _series_holds(result, current, series, item):
+    """処方全体の保留を集める。未紐付けの表記一致は保留の根拠に限り、元行を選ぶ根拠にしない。"""
+    spelling = sources.fold_of(current["institution"], current["department"])
+
+    def applies(row):
+        if row["effective_source_id"] is not None:
+            return _matches(row, series)
+        return (spelling and sources.fold_of(row["institution"], row["department"]) == spelling
+                and (not item or row["issued_on"] >= item["issued_on"]))
+
+    for ref in result["unresolved"]:
+        if "prescription_id" not in ref:
+            yield ref
+        elif applies(ref):
+            yield _reference(ref, ref["reason"])
+    for row in result["items"]:
+        if applies(row):
+            yield from row["issues"]
 
 
 def _identities(lines):
@@ -358,15 +374,13 @@ def references(db, result, current):
     """登録済みの処方とプレビューのどちらでも、比較相手や患者既定から引継ぎ元を補わない。"""
     series = _source(db, current)
     item = next((row for row in result["items"] if _matches(row, series)), None)
-    issues = set()
+    # 未紐付けの処方は、同じ表記の候補にも自身にも保留理由が付くことがある。
+    holds = {(ref.get("prescription_id"), ref["reason"]): ref for ref in _series_holds(result, current, series, item)}
+    issues = {ref["reason"] for ref in holds.values()}
     if not current["issued_on"]:
         issues.add("issued_on_required")
-    elif not series[0]:
-        issues.add("source_unknown")
-    elif not item:
-        issues.update(ref["reason"] for ref in result["unresolved"])
-        if not issues:
-            issues.add("no_previous_regular")
+    elif not item and not issues:
+        issues.add("no_previous_regular" if series[0] else "source_unknown")
     copied = "copy_origin" in current or current.get("copied_from") is not None
     if item and copied and (
             current.get("copied_from") != item["prescription_id"]
@@ -401,4 +415,4 @@ def references(db, result, current):
             if not reasons:
                 source = {field: row[field] for field in ("prescription_id", "version", "position", "stored_position")}
         matches.append({"position": index, "source": source, "reasons": sorted(reasons)})
-    return matches
+    return {"matches": matches, "unresolved": list(holds.values())}

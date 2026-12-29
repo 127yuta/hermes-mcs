@@ -817,7 +817,7 @@ def regular_references(db, patient, current, *, on=None, through=None, used=""):
                              used=used, current=current)
     return {"patient_id": patient, "current": current.get("prescription_id"),
             "current_version": current.get("version", current.get("current_version")),
-            "matches": history.references(db, result, current), "unresolved": result["unresolved"]}
+            **history.references(db, result, current)}
 
 
 def preview_references(db, draft, request):
