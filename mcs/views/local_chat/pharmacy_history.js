@@ -6,7 +6,7 @@ const RX_MISSING_TARGET_LABEL = "指示の対象薬が不明";
 function rxCanReusePrescription(rx) {
   return !rxCheckedTargets(rx).unreadable_targets && !rx.lines.some(line => line.unreadable_direction);
 }
-function rxPrepDetails(line, position, prep, copyFormat = "") {
+function rxPrepDetails(line, position, prep, copyFormat = "", edit = null) {
   const single = copyFormat === "line";
   const groups = prep.unreadable_targets ? [] : (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
@@ -32,21 +32,26 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
     const kind = RX_PREP_KINDS[group.kind] || group.kind;
     const name = `${kind}${group.group_no}`, timings = rxTimings(group.timings);
     if (single) details.push(timings ? `${name}(${timings})` : name);
-    else details.push([name, group.label, timings, group.note].filter(Boolean).join("　"));
+    else {
+      const text = [name, group.label, timings, group.note].filter(Boolean).join("　");
+      details.push(edit ? edit(text, {group}, "調剤グループ" + group.group_no) : text);
+    }
   }
   if (line.pack_exclusion) {
     const reason = RX_PACK_EXCLUSIONS[line.pack_exclusion] || line.pack_exclusion;
-    details.push(single ? "包外" : ["包外", reason, line.pack_exclusion_note].filter(Boolean).join("　"));
+    const text = single ? "包外" : ["包外", reason, line.pack_exclusion_note].filter(Boolean).join("　");
+    details.push(edit ? edit(text, {exclusion: position}, "包外の理由") : text);
   }
   if (line.mix_no && !prep.unreadable_targets) {
     const mix = prep.mixes?.find(item => item.mix_no === line.mix_no);
-    details.push(single ? `混合${line.mix_no}` : [`混合${line.mix_no}`, mix?.ratio_text, mix?.note].filter(Boolean).join("　"));
+    const text = single ? `混合${line.mix_no}` : [`混合${line.mix_no}`, mix?.ratio_text, mix?.note].filter(Boolean).join("　");
+    details.push(edit && mix ? edit(text, {mix}, "混合" + line.mix_no) : text);
   }
   if (!copyFormat && line.comment) details.push("コメント　" + line.comment);
   return details;
 }
 // The read view of the lines: one row per drug, the rp number first; an as-needed count reads as 回分.
-function rxTable(lines, prep = {}, copyFormat = "") {
+function rxTable(lines, prep = {}, copyFormat = "", edit = null) {
   // One 服用期間 column holds both dates, so the headings match the cells.
   const labels = ["剤", "薬剤名", "用量", "用法", "日数・回数", "服用期間", "区分"];
   const {table, body} = rowTable(labels, {label: "処方薬と服用期間", className: "rx-table"});
@@ -56,7 +61,8 @@ function rxTable(lines, prep = {}, copyFormat = "") {
     const row = el("tr", null, "", {role: "row"});
     const period = rxPeriodText(line.started_on, line.ended_on);
     const [amount, ...doseDetails] = rxDoseParts(line, prep, position + 1, copyFormat, rxPortionNote);
-    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), doseDetails, rxUsageDetails(line)];
+    const correct = edit && ((text, ref, label) => edit(text, ref, label, position));
+    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat, correct), doseDetails, rxUsageDetails(line)];
     const first = position === 0 || numbers[position - 1] !== numbers[position];
     const shared = [line.usage, rxLineCount(line), period, rxShownForm(line)];
     if (line.unreadable_direction) {
@@ -70,11 +76,14 @@ function rxTable(lines, prep = {}, copyFormat = "") {
     [first ? `剤${numbers[position]}` : "", line.drug_name, amount, ...shared].forEach((value, column) => {
       const more = details[column] || [];
       const warning = column === 1 && !copyFormat && prep.unverified_products?.includes(position + 1);
-      const empty = !value && !more.length && !warning;
+      const start = first && correct && column === 5;
+      const empty = !value && !more.length && !warning && !start;
       const repeated = repeat && column >= 3;
       const cell = el("td", null, [empty && "hc-none", repeated && "rx-rp-repeat"].filter(Boolean).join(" "), {role: "cell"});
       const content = repeated ? el("span", null, "rx-rp-value") : cell;
-      content.textContent = value || (empty ? "—" : "");
+      if (correct && column === 1) content.append(correct(value, {row: {position: position + 1}}, "薬品名"));
+      else if (start) content.append(correct(value || "開始日", {row: {position: position + 1}, period: true}, "服用開始日"));
+      else content.textContent = value || (empty ? "—" : "");
       if (warning) content.append(el("small", "薬品未照合", "hc-caution rx-product-warning"));
       for (const text of more) content.append(typeof text === "string" ? el("small", text) : text);
       if (repeated) cell.append(content);

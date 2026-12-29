@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {StubEvent, document, sandbox, content, button, settle, listeners} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {rxReviewLinks, rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {checkDisplaySources, checkDisplayCases, checkDisplayEditor, checkReworkScenarios} = require("../rx_display_cases");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -579,6 +579,15 @@ async function checkU09RegisteredScan() {
       assert.ok(!resume.hidden);
       resume.click();
       assert.ok(document.activeElement === drug.amount && drug.amount.value === "1.75");
+      if (source === "訂正" && destination === "resume") {
+        button(card, "別の処方をQRで撮る").click();
+        assert.ok(form.hidden);
+        form.grid.viewSource().version++;
+        button(card, "訂正に戻る").click();
+        assert.ok(!form.hidden && document.activeElement !== drug.amount);
+        assert.match(content(form.querySelector(".rx-next")), /処方の版が変わり/);
+        assert.equal(h.updated().length, 0);
+      }
     } finally {card?.querySelector(".rx-scan")?.leave(); h.restore();}
   }
 }
@@ -614,30 +623,31 @@ async function checkU10ConfirmReturnAndStates() {
     await rxFillLine(h, form, lines[1], second);
     assert.equal(form.dataset.rxStatus, "unsaved");
 
-    // Intercept reviewAction to verify record/dispensing delta and 1-action jump back to drug 2.
+    // Each correction takes one action in its own review and leaves the draft untouched.
     let reviewSeen = null;
     const origReview = sandbox.reviewAction;
-    sandbox.reviewAction = async opts => {
-      reviewSeen = opts;
-      assert.equal(form.dataset.rxStatus, "reviewing");
-      const jumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
-      assert.ok(jumps, "review dialog provides structured field jump controls");
-      const buttons = jumps.querySelectorAll("button");
-      assert.ok(buttons.some(b => /処方日を直す/.test(b.textContent)), "includes prescription date jump");
-      assert.ok(buttons.some(b => /開始日未入力/.test(b.textContent)), "includes missing start date jump");
-      const targetJump = buttons.find(b => /合成錠B.*直す/.test(b.textContent));
-      assert.ok(targetJump, "includes direct jump to 合成錠B");
-      targetJump.onclick();
-      return null;
-    };
     try {
-      await form.onsubmit({preventDefault() {}});
-      await settle();
+      for (const [pattern, field] of [
+        [/処方日.*修正/, form.querySelector('[name="issued_on"]')],
+        [/剤2 .*服用開始日.*修正/, form.grid.rps()[1].inputs.started_on],
+        [/合成錠B.*薬品名.*修正/, form.grid.rows()[1].inputs.drug_name],
+      ]) {
+        sandbox.reviewAction = async opts => {
+          reviewSeen = opts;
+          assert.equal(form.dataset.rxStatus, "reviewing");
+          const links = rxReviewLinks(opts).filter(b => pattern.test(b.getAttribute("aria-label")));
+          assert.equal(links.length, 1);
+          links[0].click();
+          return null;
+        };
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        assert.ok(document.activeElement === field, String(pattern));
+        assert.equal(h.created().length + h.updated().length, 0);
+      }
     } finally {sandbox.reviewAction = origReview;}
 
     assert.ok(reviewSeen.fields.some(([k, v]) => k === "作成される記録" && /処方 \+1・調剤作業 \+1/.test(v)));
-    assert.equal(h.created().length, 0, "jumping back from review performs zero writes");
-    assert.ok(document.activeElement === form.grid.rows()[1].inputs.drug_name, "focus lands directly on chosen drug");
     assert.equal(form.grid.rows()[0].inputs.amount.value, "1", "unchanged row keeps its value");
 
     // Edit drug 2 amount, then test unknown outcome -> cannot open new create, only resend.
@@ -706,7 +716,7 @@ async function checkU10ConfirmReturnAndStates() {
     let bigJumps = null, bigFields = null, failure = null;
     const origReview2 = sandbox.reviewAction;
     sandbox.reviewAction = async opts => {
-      bigJumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
+      bigJumps = rxReviewLinks(opts).filter(b => b.getAttribute("aria-label").includes("薬品名"));
       bigFields = opts.fields;
       const owner = document.createElement("div"), submit = document.createElement("button");
       owner.append(...opts.decision.evidence, opts.decision.field, submit);
@@ -723,8 +733,8 @@ async function checkU10ConfirmReturnAndStates() {
       await settle();
     } finally {sandbox.reviewAction = origReview2;}
     if (failure) throw failure;
-    assert.ok(bigJumps && bigJumps.querySelectorAll("button").length <= 10, "60-drug review jumps do not bloat");
-    assert.ok(bigJumps.querySelector(".rx-review-jump-select"), "60-drug review offers compact select jump");
+    assert.equal(bigJumps.length, 60, "one direct correction per medicine, paged by reviewAction");
+    assert.deepEqual(bigJumps.map(b => b.textContent), sixty.map(line => line.drug_name + "　修正"));
     assert.ok(bigFields.some(([k, v]) => k === "調剤資料の関連付け" && /資料ID 88・第2版/.test(v)), "review shows dispensingLink summary");
     const lastCreate = h.created().at(-1)[1];
     assert.deepEqual(lastCreate.dispensing_link, {...dl, pairs}, "all 60 lines have a reviewed decision");

@@ -1184,7 +1184,7 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = false;
     addButton.setAttribute("aria-expanded", "true");
     if (change === "pca" && !part) part = "reconfirm";
-    const correction = {targets: "scope", conflict: "scope", duplicate: "scope", diluent: "extra_mode",
+    const correction = {targets: "scope", conflict: "scope", duplicate: "scope", diluent: "extra_mode", packing: "pack_method",
       rate: initialKind === "narcotic_pca" ? "basal_amount" : "rate_amount", basal_rate: "basal_amount",
       concentration: initialKind === "injection" ? "inj_concentration_amount" : "conc_numerator_amount",
       reconfirm: "confirm_status"}[part];

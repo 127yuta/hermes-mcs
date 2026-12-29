@@ -460,26 +460,37 @@ function rxPaperComparison(view, rows, extra, kinds) {
     "薬剤・受付欄に変更なし";
 }
 
-function rxComparisonList(data, rows, {available, jump}) {
+function rxComparisonList(data, rows, {available, jump, list = {}, sources = []}) {
   const status = el("span", "", "hc-quiet", {role: "status"});
   const filter = el("button", "", "text-button rx-compare-filter", {type: "button"});
   const hidden = rows.filter(notes => !notes.length).length;
-  let all = false, selected = null;
+  let all = Boolean(list.all), selected = null;
+  list.links = new Map();
   const items = rows.map((notes, i) => {
     const text = `今回${i + 1}行目　${data.lines[i].drug_name}`;
     const button = el("button", text + "の入力へ", "text-button rx-compare-jump", {type: "button",
       onclick: () => {
-        if (!available(button)) return;
+        if (!available(button) || !jump(i)) return;
         selected?.button.removeAttribute("aria-current");
+        list.selected = sources[i];
         selected = {button, text};
         button.setAttribute("aria-current", "true");
         refresh();
-        jump(i);
       }});
+    if (sources[i]) list.links.set(sources[i], button);
+    if (sources[i] && sources[i] === list.selected && (all || notes.length)) {
+      selected = {button, text};
+      button.setAttribute("aria-current", "true");
+    }
     return el("li", null, "", button, notes.map(note => el("div", note)));
   });
   const refresh = () => {
+    list.all = all;
     items.forEach((item, i) => {item.hidden = !all && !rows[i].length;});
+    if (selected?.button.parentNode.hidden) {
+      selected.button.removeAttribute("aria-current");
+      selected = list.selected = null;
+    }
     filter.textContent = all ? "変更だけ" : "全件";
     status.textContent = [(all ? "全件" : "変更だけ") + `　表示対象外 ${all ? 0 : hidden}薬`,
       selected && "選択中　" + selected.text].filter(Boolean).join("　");

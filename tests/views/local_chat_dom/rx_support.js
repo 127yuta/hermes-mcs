@@ -170,5 +170,12 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
-module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
+// reviewAction renders the field values alongside the table. Preserve the raw
+// values for checks that verify the evidence or the outgoing prescription.
+function rxReviewLinks({fields, controls}) {
+  const values = fields.flatMap(([, , render]) => typeof render === "function" ? [render()] : []);
+  return [...values, ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
+}
+
+module.exports = {rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
   rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord};

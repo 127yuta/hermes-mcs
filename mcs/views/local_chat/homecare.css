@@ -2626,8 +2626,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-confirm-periods { display: flex; align-items: center; gap: var(--space-8); min-height: var(--size-44); font-weight: 600; }
 .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8) var(--space-12); }
 .rx-workspace[data-stage="review"] .rx-next .rx-jump { display: inline-flex; align-self: center; }
-.rx-review-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-8); }
-.rx-review-jumps .text-button, .rx-review-jump-select { min-height: var(--size-44); }
+.rx-review-jump, .rx-input-back, .rx-dose-grid td > .text-button {
+  min-height: var(--size-44); min-width: 0; max-width: 100%; text-align: start; white-space: normal;
+  justify-content: start; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: .2em;
+}
+.rx-table .rx-review-jump { grid-column: 2; padding-inline: 0; }
 .rx-rp-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); margin-bottom: var(--space-4); font-size: var(--fs-xs); color: var(--muted); }
 .rx-rp-head[hidden] { display: none; }
 .rx-rp-head-title { font-weight: 600; color: var(--ink); }

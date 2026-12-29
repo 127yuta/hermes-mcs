@@ -63,6 +63,14 @@ async function checkEntryViewOrigin(pending = "") {
       assert.notEqual(b.dataset.selected, "1");
       assert.equal(state(), before);
     }
+    tab("prep");
+    body.querySelectorAll(".rx-view-drug").find(link => link.rxSource === b).click();
+    assert.ok(document.activeElement === b.inputs.drug_name);
+    assert.equal(unfinished(), editor, "do not replace the unrelated edit");
+    button(form, "調剤別に戻る").click();
+    assert.ok(body.contains(document.activeElement) && document.activeElement.rxSource === b);
+    assert.equal(state(), before);
+    tab("order");
     const hits = h.run("rxBatchMatches")(grid, [{input: evening, text: "夕の量を確認"}], "", true);
     assert.equal(hits.matches.length, 1);
     assert.equal(hits.matches[0].row, b);
@@ -84,6 +92,55 @@ async function checkEntryViewOrigin(pending = "") {
     assert.notEqual(document.activeElement, a.inputs.drug_name);
     assert.equal(state(), before);
   } finally {h.restore();}
+}
+
+async function checkPackingReturn() {
+  const h = rxWorkspaceHarness();
+  const lines = Array.from({length: 60}, (_, i) => rxElectronicLine("合成同名錠 " + (i + 1) + "mg", {
+    entry: RX_TEST_MEALS, rp_no: Math.floor(i / 2) + 1, amount: "3", timings: ["morning", "noon", "evening"],
+    drug_code: String(690000101 + i)}));
+  const instructions = ["morning", "evening"].map(timing => ({kind: "packing", status: "confirmed",
+    origin: {kind: "manual"}, targets: [59, 60].map(number => ({scope: "line", number})), timings: [timing],
+    value: {method: "separate", reason: "timing"}}));
+  const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], instructions});
+  const form = h.run("rxForm")(1, record, () => assert.fail("inspection cannot save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid, body = form.querySelector(".rx-view-body");
+    const evening = () => body.querySelectorAll("button").find(b => /60行目.*夕.*追加指示2.*包装を修正/.test(b.getAttribute("aria-label")));
+    form.querySelector('[data-rx-view="dose"]').click();
+    const link = evening();
+    assert.ok(link);
+    form.rxComposing = grid.rows()[59].inputs.drug_name;
+    link.click();
+    assert.ok(!grid.instructionInput);
+    form.rxComposing = null;
+    const modal = document.createElement("dialog");
+    modal.open = true;
+    document.body.append(modal);
+    link.click();
+    modal.remove();
+    assert.ok(!grid.instructionInput);
+    link.click();
+    const panel = grid.instructionPanel, method = panel.querySelector('[name="ix_pack_method"]');
+    assert.ok(method && document.activeElement === method);
+    assert.equal(panel.querySelector("legend").textContent, "追加指示2を編集");
+    const reason = panel.querySelector('[name="ix_pack_reason"]');
+    h.type(form, "powder", reason);
+    button(panel, "指示を反映").click();
+    assert.equal(grid.instructions[0].value.reason, "timing");
+    assert.equal(grid.instructions[1].value.reason, "powder");
+    button(form, "服用・投与に戻る").click();
+    assert.ok(document.activeElement === evening(), "same drug, same time and same shared instruction");
+    evening().click();
+    button(panel, "やめる").click();
+    record.version++;
+    button(form, "服用・投与に戻る").click();
+    assert.ok(document.activeElement === body);
+    assert.match(content(form.querySelector(".rx-next")), /版が変わり/);
+    assert.equal(h.reviews.length + h.created().length + h.updated().length, 0);
+  } finally {form.remove(); h.restore();}
 }
 
 async function checkEmptyEntryView() {
@@ -1011,6 +1068,7 @@ async function checkHistoryDraftOnSwitch() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1731 60薬目の夕の別包を修正して同じ時点に戻る", checkPackingReturn)),
   whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", () => checkEntryViewOrigin())),
   whenPharmacy(collected("他薬の混合・追加指示を未反映のまま元の行の内訳に戻る", async () => {
     for (const pending of ["mix", "processing"]) await checkEntryViewOrigin(pending);

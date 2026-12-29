@@ -376,13 +376,19 @@ function rxDoseMarks(row, timing, onMethod) {
 }
 
 function rxViewAction(text, jump, ref, cls = "text-button") {
-  return jump ? el("button", text, cls, {type: "button", onclick: () => jump(ref)}) : el("span", text);
+  if (!jump) return el("span", text);
+  const button = el("button", text, cls, {type: "button", onclick: () => jump(ref, button)});
+  button.rxViewRef = ref;
+  return button;
 }
 
-function rxViewDrug(row, jump) {
+function rxViewDrug(row, jump, section) {
   const label = [row.rp && "剤" + row.rp, row.position + "行目", row.line.drug_name || "薬品名未入力"].filter(Boolean).join("　");
-  const button = rxViewAction(label, jump, {row}, "text-button rx-view-drug");
-  if (jump) button.rxSource = row.source;
+  const button = rxViewAction(label, jump, {row, section}, "text-button rx-view-drug");
+  if (jump) {
+    button.rxSource = row.source;
+    button.setAttribute("aria-label", [label, rxTimings(row.slots), "薬品名を修正"].filter(Boolean).join("　"));
+  }
   return button;
 }
 
@@ -404,7 +410,7 @@ function rxViewInstructions(model, jump) {
     const warn = problem || item._needsReconfirm || status && status.status !== "confirmed" ||
       ["unknown", "conflict"].includes(item.status) || !Object.hasOwn(RX_IX_KINDS, item.kind);
     const label = "追加指示" + number;
-    const heading = rxViewAction(label, jump, {number});
+    const heading = rxViewAction(label, jump, {number, rule: true});
     const kind = item.kind === "packing" ? "包装" : (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
     const description = problem ? kind + "　" + problem : rxInstructionSummary(item, model.rx);
     list.append(el("div", null, "rx-view-rule", heading, el("span", description, warn ? "hc-caution hc-note" : "hc-note")));
@@ -425,7 +431,7 @@ function rxViewGroups(body, model, jump) {
       const {line} = row;
       listed.add(row);
       const notes = [methods?.(row), line.comment].filter(Boolean);
-      block.append(el("div", null, "rx-pack-member", rxViewDrug(row, jump), rxDrugCaption(row, rx),
+      block.append(el("div", null, "rx-pack-member", rxViewDrug(row, jump, ref), rxDrugCaption(row, rx),
         el("span", notes.join("　"), "rx-pack-method")));
     }
     body.append(block);
@@ -485,8 +491,21 @@ function rxViewTiming(body, model, jump) {
       }
       const single = !line.dosage?.portions?.length && line.dosage?.single
         ? rxRecordedQuantity(line.dosage.single, line.dosage.unit) : "";
-      tr.append(el("td", null, "", attrs, el("strong", single || "○"),
-        ...rxDoseMarks(row, key).map(mark => el("span", mark, /未確認|再確認|範囲を確認|実施不可/.test(mark) ? "hc-caution" : ""))));
+      // A displayed mark can combine several instructions. Only a unique
+      // owner can open a specific packing field for this medicine and time.
+      const owners = new Map();
+      const marks = rxDoseMarks(row, key, (text, number) => {
+        if (owners.has(text) && owners.get(text) !== number) owners.set(text, null);
+        else owners.set(text, number);
+      });
+      tr.append(el("td", null, "", attrs, el("strong", single || "○"), ...marks.map(mark => {
+        const number = owners.get(mark), item = model.instructions[number - 1]?.item;
+        const warn = /未確認|再確認|範囲を確認|実施不可/.test(mark);
+        if (!jump || item?.kind !== "packing") return el("span", mark, warn ? "hc-caution" : "");
+        const link = rxViewAction(mark, jump, {number, member: row, timing: key}, warn ? "text-button hc-caution" : "text-button");
+        link.setAttribute("aria-label", [label.textContent, RX_TIMINGS[key], "追加指示" + number, mark, "包装を修正"].join("　"));
+        return link;
+      })));
     }
     list.append(tr);
   }
@@ -500,8 +519,8 @@ function rxViewTiming(body, model, jump) {
 function rxDrawDoseView(body, rx, view, jump) {
   body.replaceChildren();
   const model = rxDoseProjection(rx);
-  const activate = jump && (ref => {
-    if (model.index.current() && canWriteNonclinical()) jump(ref);
+  const activate = jump && ((ref, button) => {
+    if (model.index.current() && canWriteNonclinical() && body.contains(button)) jump(ref, button, view);
   });
   if (model.missing) body.append(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
   if (rx.pending) body.append(el("p", "編集中の指示はまだ表示に反映されていません。", "hc-caution"));

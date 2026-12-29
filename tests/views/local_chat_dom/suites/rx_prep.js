@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
+const {rxReviewLinks, rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
   checkPrepRenumbering} = require("../rx_prep_plan");
@@ -369,8 +369,9 @@ async function checkMixDisplayNumbers() {
     assert.equal(grid.collectInstructions()[0].targets[0].number, 1);
     const draft = JSON.stringify(grid.collect());
     h.review(options => {
-      const jumps = options.controls.find(c => c?.className === "rx-review-jumps");
-      button(jumps, "混合1を直す").click();
+      const links = rxReviewLinks(options).filter(b => b.textContent.startsWith("混合1　"));
+      assert.equal(links.length, 1);
+      links[0].click();
       return null;
     });
     await form.onsubmit({preventDefault() {}});

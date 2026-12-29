@@ -164,6 +164,55 @@ async function checkComparedSourcesAndReturn() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkCorrectionReturn() {
+  const h = rxWorkspaceHarness(), record = rxPreviousRecord();
+  const form = h.run("rxForm")(1, record, () => assert.fail("only navigating"));
+  document.body.append(form);
+  try {
+    await settle();
+    const previous = {prescription_id: 5, version: 4, issued_on: "2026-11-01"};
+    let positions = [1, 2, 3];
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+      previous: {...previous}, comparison_state: "ok", marks: {groups: [], mixes: [], missing: [],
+        lines: positions.map(position => ({position, state: "added", fields: []}))},
+    });
+    const second = form.grid.rows()[1], outlook = form.querySelector(".rx-outlook");
+    const jumps = () => outlook.querySelectorAll(".rx-compare-jump");
+    const change = text => h.type(form, text, second.more.comment);
+    const render = async () => {h.flush(); await settle();};
+    const back = () => button(form, "前回との差に戻る").click();
+    change("比較"); await render();
+    button(form, "差分・確認").click();
+    assert.equal(jumps().filter(b => !b.parentNode.hidden).length, 3);
+    jumps()[1].click();
+    assert.ok(document.activeElement === second.inputs.drug_name);
+    change("訂正");
+    back();
+    assert.ok(document.activeElement === outlook, "wait on the comparison while its preview is outstanding");
+    await render();
+    assert.ok(document.activeElement === jumps()[1]);
+    jumps()[1].click();
+    positions = [1, 3];
+    change("解消"); await render();
+    back();
+    assert.ok(document.activeElement === outlook.querySelector("h3"));
+    assert.match(content(form.querySelector(".rx-next")), /差は解消/);
+    assert.ok(jumps()[1].parentNode.hidden);
+    outlook.querySelector(".rx-compare-filter").click();
+    jumps()[1].click();
+    change("表示を維持"); await render();
+    back();
+    assert.ok(document.activeElement === jumps()[1] && !jumps()[1].parentNode.hidden);
+    jumps()[1].click();
+    previous.version++;
+    change("別の版"); await render();
+    back();
+    assert.ok(document.activeElement === outlook.querySelector("h3"));
+    assert.match(content(form.querySelector(".rx-next")), /版が変わり/);
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkSavedDispensingCorrection() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const trace = {row_ids: [1, 2, 3, 4], excluded: []};
@@ -336,6 +385,7 @@ function checkComparisonWithoutInventedLinks() {
 
 module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
   whenPharmacy(collected("1730 checkComparisonWithoutInventedLinks", checkComparisonWithoutInventedLinks)),
+  whenPharmacy(collected("1731 前回差の同じ薬へ戻り、差の解消と別版を区別する", checkCorrectionReturn)),
   whenPharmacy(collected("1730 checkSavedDispensingCorrection", checkSavedDispensingCorrection)),
   whenPharmacy(collected("1730 checkDebouncedReturnToSameDate", checkDebouncedReturnToSameDate)),
   whenPharmacy(collected("1730 checkComparedSourcesAndReturn", checkComparedSourcesAndReturn)),

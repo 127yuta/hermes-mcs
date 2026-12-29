@@ -531,6 +531,10 @@ async function checkScanQueue() {
     assert.equal(h.reviews.length, 0);
     const second = await open("B");
     assert.notEqual(first, second);
+    const focused = document.activeElement;
+    first.focusEntry();
+    first.querySelector(".rx-read-next").onclick();
+    assert.ok(document.activeElement === focused, "the parked read cannot take focus from a different prescription");
     assert.equal(second.querySelector('[name="issued_on"]').value, "2026-12-17");
     assert.equal(second.grid.rps()[0].inputs.started_on.value, "");
     assert.equal(h.run("editingControls")(panel).length, 3);
