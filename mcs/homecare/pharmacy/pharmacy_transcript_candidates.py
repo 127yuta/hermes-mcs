@@ -1309,9 +1309,15 @@ def decide_candidate_tx(
         "created_at": now_val,
     }
     decision_id = db.execute(
-        f"INSERT INTO pharmacy_transcript_candidate_decisions({','.join(fields)}) "
-        f"VALUES({','.join('?' for _ in fields)})",
-        tuple(fields.values()),
+        """INSERT INTO pharmacy_transcript_candidate_decisions (
+            patient_id, visit_id, audio_id, transcript_version, candidate_digest, candidate_kind,
+            segment_n, char_start, char_end, decision, adjusted_start, adjusted_end, existing_target_kind,
+            existing_target_id, hold_reason, operation_id, actor, created_at
+        ) VALUES (
+            :patient_id, :visit_id, :audio_id, :transcript_version, :candidate_digest, :candidate_kind,
+            :segment_n, :char_start, :char_end, :decision, :adjusted_start, :adjusted_end, :existing_target_kind,
+            :existing_target_id, :hold_reason, :operation_id, :actor, :created_at
+        )""", fields,
     ).lastrowid
     record = dict(fields, decision_id=decision_id)
     # 監査ログには発言本文を複製せず、ID・位置・種別・採否のみを残す。

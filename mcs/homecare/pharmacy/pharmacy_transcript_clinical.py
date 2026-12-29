@@ -885,10 +885,7 @@ def save_transcript_facts_batch_tx(
 
         now_val = time.time()
         data.update(identity_key=key, actor=staff_id, created_at=now_val)
-        fid = db.execute(
-            f"INSERT INTO pharmacy_hearing_facts ({','.join(data)}) VALUES ({','.join('?' for _ in data)})",
-            tuple(data.values()),
-        ).lastrowid
+        fid = hearings.insert_fact_tx(db, data)
         details = {k: data[k] for k in ("patient_id", "visit_id", "version", "supersedes", "supplements", "withdrawn")}
         audit(db, staff_id, "pharmacy.hearing.save", fid, None, details)
 
