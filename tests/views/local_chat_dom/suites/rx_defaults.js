@@ -104,6 +104,10 @@ async function checkRxDefaults() {
     const scope = editor.querySelector('[name="ix_scope"]');
     scope.value = "group";
     scope.onchange();
+    const target = editor.querySelector('[name="ix_target"]');
+    assert.equal(target.checked, false, "a rebuilt group needs an explicit selection");
+    target.checked = true;
+    target.dispatchEvent({type: "change", bubbles: true});
     editor.querySelector('[name="ix_status"]').value = "unknown";
     button(editor, "指示を反映").click();
     const checkTargets = () => {

@@ -66,6 +66,51 @@ async function checkUnreadableDirection() {
   } finally {h.restore();}
 }
 
+async function checkUnreadableTimings() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const open = source => {
+    const entry = h.run("rxEntry")(source, () => {});
+    entry.open = true;
+    entry.ontoggle();
+    return entry;
+  };
+  try {
+    for (const timings of [null, ["morning", "BAD"], ["morning", "morning"], [["morning"]]]) {
+      const source = rxPreviousRecord({period_confirmed_at: null});
+      // The second drug shares the first drug's Rp. A valid first row must not supply its schedule.
+      source.lines[1].timings = timings;
+      if (timings === null) {
+        source.lines[1].unreadable_direction = true;
+        source.unreadable_targets = ["lines.2.timings"];
+      }
+      const entry = open(source);
+      assert.match(content(entry), /服用時点を読み取れません。原本を確認してください/);
+      assert.doesNotMatch(content(entry), /対象の薬を特定|服用期間を確定|BAD|false/);
+      const row = entry.querySelector(".rx-table").querySelector("tbody").children[1];
+      assert.match(content(row.children[1]), /見本錠B/);
+      assert.equal(content(row.children[3]), "服用時点を読み取れません");
+      assert.equal(entry.querySelector(".rx-dose-table"), null);
+      for (const label of ["直す", "この処方から作る", "写す", "この処方で調剤"]) assert.equal(button(entry, label), null);
+      assert.ok(button(entry, "取り消す"));
+      if (source.unreadable_targets) {
+        const blocked = h.run("rxForm")(1, source, () => {});
+        assert.match(content(blocked), /原本を確認/);
+        assert.ok(!blocked.grid);
+      }
+      // A legacy response without the server's warning must still suppress the broken RP's usage.
+      const legacy = {...source, unreadable_targets: undefined};
+      const [first, second] = rxRps(h.run("rxForm")(1, legacy, () => {}));
+      assert.equal(first.inputs.usage.value, "");
+      assert.deepEqual([...first.values().timings], []);
+      assert.ok(second.inputs.usage.value);
+    }
+    const valid = open(rxPreviousRecord({lines: [rxElectronicLine("合成頓服", {form: "2", times: 4, timings: []})],
+      rp_numbers: [1], prep_groups: [], mixes: []}));
+    assert.ok(button(valid, "この処方から作る") && button(valid, "直す") && valid.querySelector(".rx-dose-table"));
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkUnreadableTargets() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const instructions = [{kind: "processing", status: "confirmed", targets: [{scope: "line", number: 1}],
@@ -697,7 +742,7 @@ async function checkPrescriptionCarryInstructions() {
     }
     for (const move of [false, true]) {
       const first = {...oral, started_on: null, ended_on: null};
-      const second = {...oral, drug_name: "合成錠B", drug_code: "690000002",
+      const second = {...oral, rp_no: 2, drug_name: "合成錠B", drug_code: "690000002",
         started_on: "2026-12-20", ended_on: "2026-12-26"};
       const edit = await open({...record([first, second]), rp_numbers: [1, 2]});
       const [target, source] = edit.grid.rps();
@@ -718,7 +763,7 @@ async function checkPrescriptionCarryInstructions() {
     for (const calculating of [0, 1]) {
       const first = {...oral, started_on: "2026-12-20", ended_on: null};
       const edit = await open({...record([first, {...first, drug_name: "合成錠B",
-        drug_code: "690000002"}]), rp_numbers: [1, 2]});
+        drug_code: "690000002", rp_no: 2}]), rp_numbers: [1, 2]});
       const [a, b] = edit.grid.rps();
       const active = [a, b][calculating];
       h.type(edit, "7", active.inputs.days);
@@ -1590,6 +1635,7 @@ module.exports = [
   whenPharmacy(collected("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious)),
   whenPharmacy(collected("Electronic history", checkElectronicHistory)),
   whenPharmacy(collected("Unreadable prescription direction", checkUnreadableDirection)),
+  whenPharmacy(collected("Unreadable prescription timings", checkUnreadableTimings)),
   whenPharmacy(collected("Unreadable instruction targets", checkUnreadableTargets)),
   whenPharmacy(collected("Omitted previous source", checkOmittedPreviousSource)),
   whenPharmacy(collected("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo)),

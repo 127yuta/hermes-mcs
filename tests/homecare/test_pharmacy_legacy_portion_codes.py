@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict, transaction
-from homecare_testkit import REGISTRY, connect, staff, staff_and_patient
+from homecare_testkit import REGISTRY, connect, patient, staff, staff_and_patient
 import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_dispensing as dispensing
@@ -21,11 +21,17 @@ import pharmacy_prep as prep
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
-from rx_testkit import line
+from rx_testkit import historical, line
 
 
 def _row(days, rp_no=1):
     return line(rp_no=rp_no, amount="2", portions=["1.5", "0.5"], per_day=2, days=days)
+
+
+def _converted_row():
+    row = _row(14)
+    row["dosage"].update(standard_unit="mg", conversion="2")
+    return row
 
 
 def _origin(first_days=7):
@@ -38,6 +44,15 @@ def _origin(first_days=7):
     ]})
 
 
+def _single_split():
+    origin = _origin()
+    origin["lines"].pop()
+    origin["split"] = {"current": 1, "total": 2}
+    origin["lines"][0].update(amount="1", per_day=1, portions=[], portion_codes=[],
+                              split_current=7, split_total=14, change_restrictions=["generic_prohibited"])
+    return origin
+
+
 class TestLegacyPortionCodes(TestCase):
     def setUp(self):
         folder = self.enterContext(TemporaryDirectory())
@@ -46,10 +61,10 @@ class TestLegacyPortionCodes(TestCase):
         self.db = self.enterContext(closing(connect(Path(folder) / "synthetic.db")))
         self.actor, self.pid = staff_and_patient(self.db)
 
-    def _history(self, origin, *, stored=False, confirmed=False):
+    def _history(self, origin, *, stored=False, confirmed=False, registered=None, additional=(), price_links=()):
         # 旧版では原本の両行が残るが、登録明細には繰り上げたRP2の量だけが残る。
         values = {"patient_id": self.pid, "issued_on": "2026-12-17", "institution": "合成診療所",
-                  "lines": [_row(14)]}
+                  "lines": [registered or _row(14), *additional]}
         if confirmed:
             proof = {"status": "confirmed", "confirmed_by": self.actor,
                      "evidence_date": values["issued_on"], "evidence_version": "合成原本1"}
@@ -60,7 +75,7 @@ class TestLegacyPortionCodes(TestCase):
         saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)
         key = saved["prescription_id"]
         with transaction(self.db):
-            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, origin)
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, origin, price_links=price_links)
             if stored:
                 # 対応表がなく、振り直したRP番号で取得した時点が明細に保存済みの旧版。
                 dosage = {**saved["lines"][0]["dosage"], "portion_codes": ["C1", "C2"]}
@@ -414,6 +429,100 @@ class TestLegacyPortionCodes(TestCase):
         saved = prescriptions.update(self.db, key, values, **checked)
         self.assertEqual(saved["lines"], before["lines"])
 
+    def test_line_comment_preserves_saved_codes_without_inferring_a_conversion(self):
+        original = _origin(first_days=14)
+        original["lines"].pop()
+        before = self._history(original, stored=True, registered=_converted_row())
+        key = before["prescription_id"]
+        edited = {**before["lines"][0], "comment": "合成コメント"}
+        codes = edited.pop("portion_codes")
+        values = {"lines": [edited], "prep_groups": [], "mixes": [], "paper_origin": before["paper_origin"]}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        self.assertEqual(shown["lines"][0]["portion_codes"], codes)
+        self.assertIsNone(shown["three_layer"]["layers"]["registered"]["lines"][0]["origin_position"])
+        self.assertEqual(paper.registered_codes({"paper_origin": original, "lines": [edited]}), [[]])
+        for change in ({"days": 7}, {"usage": "合成別用法"}, {"dosage": {**edited["dosage"], "conversion": "3"}},
+                       {"portion_codes": ["C2", "C1"]}):
+            with self.subTest(change=change), self.assertRaises(InvalidFields):
+                prescriptions.draft(self.db, {**values, "lines": [{**edited, **change}]}, prescription_id=key)
+        prescriptions.update(self.db, key, values, actor=self.actor, expected_version=1, expected_digest=shown["digest"])
+        saved = prescriptions.prescription(self.db, key)
+        self.assertEqual(saved["lines"], [{**edited, "portion_codes": codes}])
+        self.assertEqual(self._previous_do(saved, timed=True)["portion_codes"], codes)
+
+    def test_linked_yj_comment_keeps_the_saved_times_even_when_the_paper_has_them_in_reverse(self):
+        yj = {"code_system": "yj", "drug_code": "9990000F1001"}
+        links = [["yj", yj["drug_code"], "690000001", "合成薬A"]]
+        for matched in (False, True):
+            with self.subTest(matched=matched):
+                self.pid = patient(self.db, self.actor)["patient_id"]
+                origin = _origin()
+                if matched:
+                    for row in origin["lines"]:
+                        row.update(yj)
+                before = self._history(origin, stored=True, registered={**_row(14), **yj}, price_links=links)
+                key = before["prescription_id"]
+                edited = {**before["lines"][0], "comment": "合成コメント"}
+                codes = edited.pop("portion_codes")
+                values = {"lines": [edited], "prep_groups": [], "mixes": [], "paper_origin": before["paper_origin"]}
+                shown = prescriptions.draft(self.db, values, prescription_id=key)
+                self.assertEqual(shown["lines"], [{**edited, "portion_codes": codes}])
+                checked = {"actor": self.actor, "expected_version": 1, "expected_digest": shown["digest"]}
+                forged = {**values, "lines": [{**edited, "portion_codes": ["C2", "C1"]}]}
+                with self.assertRaises(InvalidFields) as error:
+                    prescriptions.update(self.db, key, forged, **checked)
+                self.assertEqual(error.exception.fields, ["lines.1.portion_codes"])
+                prescriptions.update(self.db, key, values, **checked)
+                saved, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "id": key},
+                                            registry=REGISTRY)["items"]
+                self.assertEqual(saved["lines"], shown["lines"])
+                registered, = saved["three_layer"]["layers"]["registered"]["lines"]
+                self.assertEqual((registered["origin_position"], registered["portion_codes"]),
+                                 (2 if matched else None, codes))
+                self.assertEqual(self._previous_do(saved, timed=True)["portion_codes"], codes)
+
+    def test_verified_code_switch_keeps_the_converted_rows_times_in_both_directions(self):
+        links = [["yj", "9990000F1001", "690000001", "合成薬A"]]
+        saved = self._history(_origin(), stored=True, registered=_converted_row(), price_links=links)
+        key = saved["prescription_id"]
+        for system, code in (("yj", "9990000F1001"), ("mhlw_medicine", "690000001")):
+            edited = {**saved["lines"][0], "code_system": system, "drug_code": code}
+            edited.pop("portion_codes")
+            values = {"lines": [edited], "prep_groups": [], "mixes": [], "paper_origin": saved["paper_origin"]}
+            shown = prescriptions.draft(self.db, values, prescription_id=key)
+            self.assertIsNone(shown["three_layer"]["layers"]["registered"]["lines"][0]["origin_position"])
+            self.assertEqual(shown["lines"], [{**edited, "portion_codes": ["C1", "C2"]}])
+            saved = prescriptions.update(self.db, key, values, actor=self.actor, expected_version=saved["version"],
+                                         expected_digest=shown["digest"])
+            self.assertEqual(saved["lines"], shown["lines"])
+        self.assertEqual(self._previous_do(saved, timed=True)["portion_codes"], ["C1", "C2"])
+
+    def test_unresolved_saved_times_block_an_unverified_code_switch_but_not_a_distinct_drug(self):
+        before = self._history(_origin(), stored=True, registered=_converted_row())
+        key = before["prescription_id"]
+        self.assertIsNone(before["three_layer"]["layers"]["registered"]["lines"][0]["origin_position"])
+        edited = {**before["lines"][0], "code_system": "yj", "drug_code": "9990000F1001"}
+        edited.pop("portion_codes")
+        other = {**edited, "drug_name": "合成薬B"}
+        values = {"lines": [other], "prep_groups": [], "mixes": [], "paper_origin": before["paper_origin"]}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        checked = {"actor": self.actor, "expected_version": 1, "expected_digest": shown["digest"]}
+        for name in ("合成薬A", "合成薬Ａ「甲１」"):
+            ambiguous = {**values, "lines": [{**edited, "drug_name": name}]}
+            with self.subTest(name=name):
+                with self.assertRaises(InvalidFields) as preview:
+                    prescriptions.draft(self.db, ambiguous, prescription_id=key)
+                with self.assertRaises(InvalidFields) as save:
+                    prescriptions.update(self.db, key, ambiguous, **checked)
+                self.assertEqual(preview.exception.fields, ["paper_origin"])
+                self.assertEqual(save.exception.fields, ["paper_origin"])
+        unchanged = prescriptions.prescription(self.db, key)
+        self.assertEqual((unchanged["version"], unchanged["lines"]), (1, before["lines"]))
+        self.assertEqual(self._previous_do(unchanged, timed=True)["portion_codes"], ["C1", "C2"])
+        saved = prescriptions.update(self.db, key, values, **checked)
+        self.assertEqual(saved["lines"], [other])
+        self.assertEqual(paper.registered_codes(saved), [[]])
+
     def test_reordered_portions_still_require_the_original_and_matching_doses(self):
         before = self._history(_origin(), stored=True)
         key = before["prescription_id"]
@@ -463,9 +572,158 @@ class TestLegacyPortionCodes(TestCase):
             self.assertNotIn("1.5錠（時点コード C1）", text)
         self.assertEqual(prescriptions.prescription(self.db, key), original)
 
+    def test_previous_fill_uses_the_original_doses_after_renumbering(self):
+        origin = _origin(first_days=14)
+        origin["lines"][0]["portions"].reverse()
+        record = self._history(origin)
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        dose, = previous["fill_basis"]["doses"]
+        self.assertEqual((dose["position"], dose["original"]), (1, 2))
+        self.assertEqual(dose["original"], registered["origin_position"])
+
+    def test_equal_doses_follow_the_amount_and_days_instead_of_the_reused_rp(self):
+        origin = _origin()
+        for i, row in enumerate(origin["lines"], 1):
+            row.update(amount=str(i), per_day=1, portions=[], portion_codes=[])
+        drug = line(days=14, amount="2", per_day=1)
+        for amount, days, expected in (("1", 7, 2), ("2", 7, 2), ("1", 14, 2), ("2", 14, None)):
+            with self.subTest(amount=amount, days=days):
+                self.pid = patient(self.db, self.actor)["patient_id"]
+                origin["lines"][0].update(amount=amount, days=days)
+                record = self._history(origin, registered=drug)
+                registered, = record["three_layer"]["layers"]["registered"]["lines"]
+                previous, = sources.previous_for_patient(self.db, self.pid)
+                self.assertEqual(previous["prescription_id"], record["prescription_id"])
+                self.assertEqual(previous["fill_basis"]["doses"][0]["original"], expected)
+                self.assertEqual(registered["origin_position"], expected)
+                if expected is None:
+                    self.assertNotIn(registered["origin_key"], {"1:1", "2:1"})
+
+    def test_corrected_usage_cannot_move_a_different_courses_split_or_brand_preference(self):
+        origin = _origin()
+        origin["split"] = {"current": 1, "total": 2}
+        for i, row in enumerate(origin["lines"], 1):
+            row.update(amount=str(i), per_day=1, portions=[], portion_codes=[], split_current=row["days"],
+                       split_total=28, usage="合成用法" if i == 1 else "合成用法夕", brand_preference=i == 1)
+        # 第2剤だけを繰り上げ、用法を第1剤と同じに訂正した旧版。量と日数は第2剤のまま。
+        record = self._history(origin, registered=line(days=14, amount="2", per_day=1))
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        self.assertIsNone(registered["origin_position"])
+        self.assertIsNone(registered["split_current"])
+        self.assertIsNone(registered["split_total"])
+        self.assertFalse(registered["brand_preference"])
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertIsNone(previous["fill_basis"]["doses"][0]["original"])
+
+    def test_day_correction_cannot_switch_to_the_other_courses_instructions(self):
+        original = _origin()
+        original["split"] = {"current": 1, "total": 2}
+        for row, days in zip(original["lines"], (14, 7), strict=True):
+            row.update(days=days, amount="1", per_day=1, portions=[], portion_codes=[],
+                       split_current=days, split_total=2 * days)
+        original["lines"][0]["change_restrictions"] = ["generic_prohibited"]
+        original["lines"][1]["brand_preference"] = True
+        before = self._history(original, registered=line(days=14, per_day=1))
+        key = before["prescription_id"]
+        values = {"lines": [{**before["lines"][0], "days": 7}], "paper_origin": before["paper_origin"],
+                  "prep_groups": [], "mixes": []}
+        with self.assertRaises(InvalidFields) as preview:
+            prescriptions.draft(self.db, values, prescription_id=key)
+        self.assertEqual(preview.exception.fields, ["paper_origin"])
+        with self.assertRaises(InvalidFields) as save:
+            prescriptions.update(self.db, key, values, actor=self.actor, expected_version=1)
+        self.assertEqual(save.exception.fields, ["paper_origin"])
+        after = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "id": key, "previous": "1"},
+                                  registry=REGISTRY)
+        record, = after["items"]
+        self.assertEqual(record["version"], 1)
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual((registered["origin_position"], registered["split_current"], registered["split_total"]),
+                         (1, 14, 28))
+        self.assertEqual(registered["change_restrictions"], ["generic_prohibited"])
+        self.assertFalse(registered["brand_preference"])
+        self.assertEqual(after["previous"][0]["fill_basis"]["doses"][0]["original"], 1)
+
+    def test_reordering_two_registered_courses_keeps_the_only_paper_row_with_its_dose(self):
+        before = self._history(_single_split(), registered=line(days=7, per_day=1),
+                               additional=[line(rp_no=2, days=14, per_day=1, usage="合成別用法")])
+        key = before["prescription_id"]
+        first, other = before["lines"]
+        reordered = [{**other, "rp_no": 1}, {**first, "rp_no": 2}]
+        edit = {"paper_origin": before["paper_origin"], "prep_groups": [], "mixes": [], "lines": reordered}
+        # 別用法だけを残すと、同じ製品・原行の組でも指示の受け手が替わる。
+        removed = {**edit, "lines": reordered[:1]}
+        changed = deepcopy(edit)
+        changed["paper_origin"]["lines"][0].update(days=14, usage=other["usage"])
+        for invalid in (removed, changed):
+            with self.assertRaises(InvalidFields) as preview:
+                prescriptions.draft(self.db, invalid, prescription_id=key)
+            self.assertEqual(preview.exception.fields, ["paper_origin"])
+            with self.assertRaises(InvalidFields) as save:
+                prescriptions.update(self.db, key, invalid, actor=self.actor, expected_version=1)
+            self.assertEqual(save.exception.fields, ["paper_origin"])
+        shown = prescriptions.draft(self.db, edit, prescription_id=key)
+        prescriptions.update(self.db, key, edit, actor=self.actor, expected_version=1, expected_digest=shown["digest"])
+        after = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "id": key, "previous": "1"},
+                                  registry=REGISTRY)
+        for view in (shown, after["items"][0]):
+            rows = view["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual([(r["days"], r["origin_position"], r["split_current"], r["change_restrictions"])
+                              for r in rows], [(14, None, None, []), (7, 1, 7, ["generic_prohibited"])])
+        self.assertEqual([row["original"] for row in after["previous"][0]["fill_basis"]["doses"]], [None, 1])
+
+    def test_a_single_course_can_change_dose_but_an_added_course_cannot_take_its_paper_row(self):
+        before = self._history(_single_split(), registered=line(days=7, per_day=1))
+        key = before["prescription_id"]
+        row, = before["lines"]
+        edited = line(days=7, per_day=1, amount="2")
+        values = {"paper_origin": before["paper_origin"], "prep_groups": [], "mixes": [], "lines": [edited]}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        prescriptions.update(self.db, key, values, actor=self.actor, expected_version=1, expected_digest=shown["digest"])
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertEqual(previous["fill_basis"]["doses"][0]["original"], 1)
+        added = {**values, "lines": [row, {**edited, "rp_no": 2}]}
+        with self.assertRaises(InvalidFields) as error:
+            prescriptions.draft(self.db, added, prescription_id=key)
+        self.assertEqual(error.exception.fields, ["paper_origin"])
+        with self.assertRaises(InvalidFields) as error:
+            prescriptions.update(self.db, key, added, actor=self.actor, expected_version=2)
+        self.assertEqual(error.exception.fields, ["paper_origin"])
+        self.assertEqual(prescriptions.prescription(self.db, key)["version"], 2)
+
+    def test_injection_route_identifies_the_same_course_in_history_and_previous_do(self):
+        original = _origin()
+        for row, route in zip(original["lines"], ("intravenous", "subcutaneous"), strict=True):
+            row.update(days=None, form="5", route=route, unit="mL", amount="1", per_day=None, portions=[], portion_codes=[])
+        record = self._history(original, registered=line(form="5", route="subcutaneous", unit="mL"))
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual(registered["origin_position"], 2)
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertEqual(previous["fill_basis"]["doses"][0]["original"], 2)
+
+    def test_zero_codes_cannot_attach_a_different_drug_to_the_paper(self):
+        origin = _origin()
+        origin["lines"][0]["drug_code"] = "000000000"
+        old = historical(self.db, {"patient_id": self.pid, "issued_on": "2026-12-17", "lines": [
+            {"drug_name": "合成別薬", "code_system": "mhlw_medicine", "drug_code": "000000000",
+             "rp_no": 1, "usage": "合成用法", "days": 7}]}, actor=self.actor)
+        key = old["prescription_id"]
+        with transaction(self.db):
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, origin)
+        record, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "id": key},
+                                     registry=REGISTRY)["items"]
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        self.assertIsNone(registered["origin_position"])
+        self.assertNotIn(registered["origin_key"], {"1:1", "2:1"})
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertIsNone(previous["fill_basis"]["doses"][0]["original"])
+
     def test_reused_rp_number_cannot_resolve_identical_courses(self):
         record = self._history(_origin(first_days=14))
         registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertIsNone(previous["fill_basis"]["doses"][0]["original"])
         self.assertEqual(registered["portion_codes"], [])
         self.assertNotIn(registered["origin_key"], {row["origin_key"] for row in record["paper_origin"]["lines"]})
         self.assertNotIn("時点コード", copying.line_text(record, 1))
@@ -473,6 +731,118 @@ class TestLegacyPortionCodes(TestCase):
 
 
 class TestPortionTargets(TestCase):
+    def test_registered_fields_distinguish_both_rows_even_when_one_is_blank(self):
+        # 旧原本には用法・用量の確定値がない。直前版の1項目と、今回訂正する日数か用量で区別する。
+        original = paper.clean_paper_origin({
+            "lines": [{"origin_position": i, "rp_no": i, "drug_code": "690000001", "code_system": "mhlw_medicine",
+                       "change_restrictions": ["generic_prohibited"] if i == 2 else []} for i in (1, 2)],
+            "trace": {"row_ids": [1, 2], "excluded": []}})
+
+        def course(*, form_name="", standard_unit="", conversion="", **values):
+            row = line(**values)
+            row["direction"]["form_name"] = form_name
+            row["dosage"].update(standard_unit=standard_unit, conversion=conversion)
+            return row
+
+        for field, first, second in (
+            ("form", course(), course(form="3")),
+            ("form_name", course(form="9"), course(form="9", form_name="合成")),
+            ("route", course(form="5", route=""), course(form="5", route="subcutaneous")),
+            ("usage", course(), course(usage="合成別用法")),
+            ("supplements", course(), course(supplements=[{"kind": "3", "text": "隔日"}])),
+            ("timings", course(timings=[]), course(timings=["morning"])),
+            ("interval_days", course(interval_days=None), course(interval_days=2)),
+            ("interval_days", course(interval_days=1), course(interval_days=2)),
+            ("per_day", course(per_day=None), course(per_day=2)),
+            ("days", course(form="3", days=None), course(form="3", days=7)),
+            ("times", course(form="2", times=5), course(form="2", times=10)),
+            ("amount", course(), course(amount="2")),
+            ("unit", course(), course(unit="包")),
+            ("potency", course(), course(potency="2")),
+            ("standard_unit", course(standard_unit="包", conversion="2"), course(standard_unit="個", conversion="2")),
+            ("conversion", course(standard_unit="包", conversion="2"), course(standard_unit="包", conversion="3")),
+            ("conversion", course(), course(standard_unit="包", conversion="2")),
+            ("single", course(per_day=2), course(per_day=2, single="0.5")),
+            ("portions", course(per_day=2), course(per_day=2, portions=["0.25", "0.75"])),
+        ):
+            def revised(row, number, rp_no=1):
+                result = deepcopy(row)
+                result["rp_no"] = rp_no
+                if field in ("days", "times"):
+                    result["dosage"]["amount"] = str(number)
+                else:
+                    result["days"] = number
+                return result
+
+            old = [revised(first, 14), revised(second, 10, 2)]
+            before = {"paper_origin": original, "lines": old}
+            for kept, other_days in ((1, 10), (2, 14)):
+                with self.subTest(field=field, kept=kept):
+                    correct = {**original, "trace": {"row_ids": [kept], "excluded": [3 - kept]}}
+                    wrong = {**original, "trace": {"row_ids": [3 - kept], "excluded": [kept]}}
+                    kept_row = revised(old[kept - 1], 9)
+                    paper.bind_paper_lines(correct, [kept_row], before=before, editing_lines=True)
+                    mixed = revised(kept_row, other_days)
+                    for snap, row in ((wrong, kept_row), (wrong, mixed), (correct, mixed)):
+                        with self.assertRaises(InvalidFields) as error:
+                            paper.bind_paper_lines(snap, [row], before=before, editing_lines=True)
+                        self.assertEqual(error.exception.fields, ["paper_origin"])
+
+    def test_traced_corrections_compare_each_confirmed_difference_when_another_field_is_edited(self):
+        origin = _origin()
+        for item in origin["lines"]:
+            item.update(portion_codes=[], portions=[], split_current=item["days"], split_total=28)
+        origin.update(split={"current": 1, "total": 2}, trace={"row_ids": [1, 2], "excluded": []})
+        for first, second in (({"unit": "錠"}, {"unit": "包"}), ({"potency": "1"}, {"potency": "2"}),
+                              ({"timings": ["morning"]}, {"timings": ["evening"]}),
+                              ({"interval_days": 2}, {"interval_days": 3}),
+                              ({"form": "5", "route": "intravenous"}, {"form": "5", "route": "subcutaneous"})):
+            with self.subTest(first=first):
+                old = [line(rp_no=i, days=None if "route" in fields else 7 * i, **fields)
+                       for i, fields in enumerate((first, second), 1)]
+                before = {"paper_origin": origin, "lines": old}
+                kept = line(days=None if "route" in second else 9, amount="2", **second)
+                correct = {**origin, "trace": {"row_ids": [2], "excluded": [1]}}
+                wrong = {**origin, "trace": {"row_ids": [1], "excluded": [2]}}
+                paper.bind_paper_lines(correct, [kept], before=before, editing_lines=True)
+                with self.assertRaises(InvalidFields):
+                    paper.bind_paper_lines(wrong, [kept], before=before, editing_lines=True)
+
+    def test_already_bound_identical_courses_keep_their_codes_but_cannot_exchange_or_reassign_them(self):
+        origin = {**_origin(first_days=14), "trace": {"row_ids": [1, 2], "excluded": []}}
+        before = {"paper_origin": origin, "lines": [_row(14), _row(14, 2)]}
+        changed = [{**_row(14), "comment": "合成訂正"}, _row(14, 2)]
+        paper.bind_paper_lines(origin, changed, before=before, editing_lines=True)
+        self.assertEqual([row["portion_codes"] for row in changed], [["C1", "C2"], ["C2", "C1"]])
+        for ids, excluded in (([2, 1], []), ([2], [1]), ([1], [2])):
+            revised = {**origin, "trace": {"row_ids": ids, "excluded": excluded}}
+            with self.assertRaises(InvalidFields):
+                paper.bind_paper_lines(revised, changed[:len(ids)], before=before, editing_lines=True)
+
+    def test_traced_course_can_move_or_change_dose_but_cannot_take_its_siblings_place(self):
+        origin = {**_single_split(), "trace": {"row_ids": [1, None], "excluded": []}}
+        first, other = line(days=7, per_day=1), line(rp_no=2, days=14, per_day=1)
+        before = {"paper_origin": origin, "lines": [first, other]}
+        moved = [{**other, "rp_no": 1}, {**first, "rp_no": 2}]
+        reordered = {**origin, "trace": {"row_ids": [None, 1], "excluded": []}}
+        reduced = {**origin, "trace": {"row_ids": [1], "excluded": []}}
+        for paper_edit, lines in ((origin, moved), (reordered, [first, other]), (reduced, moved[:1])):
+            with self.assertRaises(InvalidFields):
+                paper.bind_paper_lines(paper_edit, lines, before=before, editing_lines=True)
+        paper.bind_paper_lines(reordered, moved, before=before, editing_lines=True)
+        paper.bind_paper_lines(origin, [line(days=7, per_day=1, amount="2"), other], before=before, editing_lines=True)
+
+    def test_explicit_and_inferred_claims_must_agree_and_be_unique(self):
+        origin = _single_split()
+        inferred = line(days=7, per_day=1, rp_no=2)
+        other = line(days=14, per_day=1)
+        self.assertEqual(paper._paper_targets(origin, [other, inferred]), [None, origin["lines"][0]])
+        for hint in ({"origin_key": "1:1"}, {"origin_position": 1}, {"source_position": 1}):
+            with self.subTest(hint=hint):
+                self.assertEqual(paper._paper_targets(origin, [{**other, **hint}, inferred]), [None, None])
+        self.assertEqual(paper._paper_targets(origin, [{**other, "origin_key": "1:1", "origin_position": 2}]), [None])
+        self.assertEqual(paper._paper_targets(origin, [inferred, {**inferred, "rp_no": 1}]), [None, None])
+
     def test_only_a_unique_match_in_both_directions_can_supply_codes(self):
         origin = _origin()
         record = {"paper_origin": origin, "lines": [_row(14), _row(7, 2)]}
@@ -493,6 +863,21 @@ class TestPortionTargets(TestCase):
                 origin = _origin(first_days=14)
                 origin["lines"][0].update(change)
                 self.assertEqual(paper.registered_codes({"paper_origin": origin, "lines": [_row(14)]}), [["C2", "C1"]])
+
+    def test_saved_codes_move_with_the_course_even_if_the_paper_suggests_other_codes(self):
+        original = _origin()
+        before = {"paper_origin": original, "lines": [
+            {**_row(7), "portion_codes": ["A1", "A2"]}, {**_row(14, 2), "portion_codes": ["B1", "B2"]}]}
+        moved = [_row(14), _row(7, 2)]
+        paper.bind_paper_lines(original, moved, before=before, editing_lines=True)
+        self.assertEqual([row["portion_codes"] for row in moved], [["B1", "B2"], ["A1", "A2"]])
+
+    def test_unresolved_saved_codes_need_a_unique_registered_course_in_both_editions(self):
+        original = _origin(first_days=14)
+        stored = {**_row(14), "portion_codes": ["A1", "A2"]}
+        for old, new in (([stored, _row(14, 2)], [_row(14)]), ([stored], [_row(14), _row(14, 2)])):
+            with self.assertRaises(InvalidFields):
+                paper.bind_paper_lines(original, new, before={"paper_origin": original, "lines": old}, editing_lines=True)
 
     def test_trace_still_identifies_an_otherwise_indistinguishable_row(self):
         origin = {**_origin(first_days=14), "trace": {"row_ids": [2], "excluded": [1]}}

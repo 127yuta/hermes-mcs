@@ -188,7 +188,8 @@ class JobRun:
             raw_jev_client, self.guard, self.reserve_fn,
             cutoff=self.transport_deadline if self.lane == "backlog" else None,
             transport=(local_judge_transport if local_judge_transport is not None else self.jev_transport),
-            timing=self.jev_timing, config_path=self.cfg_path)
+            timing=self.jev_timing, config_path=self.cfg_path,
+            check_stop=lambda: semantic_jev_window.check_standing_stop(self.ledger, retryable=True))
 
     def record_bundle(self):
         """Record the evaluated bundle once and select the targets with a full body."""

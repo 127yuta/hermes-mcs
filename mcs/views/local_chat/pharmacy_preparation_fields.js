@@ -209,9 +209,32 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       injection ? value.diluent : topical ? value.base : value.excipient, true);
     if (extras) extras.text("name", injection ? "希釈液名" : topical ? "基剤名" : "賦形剤名");
     if (extras) extras.pick("mode", "加え方", addition);
+    let updateDiluent, missingDiluent;
     if (injection) {
       extras.quantity("volume", "希釈液量", "mL", "product", "preparation single");
-      extras.pick("line_no", "処方行から指定する場合", Object.fromEntries(selected("all").map(({number, label}) => [number, label])));
+      const line = extras.pick("line_no", "対象の薬から希釈液を選ぶ（任意）", {});
+      line.parentNode.classList.add("rx-ix-diluent");
+      const reason = el("p", "", "hc-caution", {role: "status", id: `rx-diluent-${++recordControlId}`});
+      area.append(reason);
+      line.setAttribute("aria-describedby", reason.id);
+      // These line numbers refer to the editor's fixed row order. An omitted
+      // option must not silently turn a linked diluent into a free-text one.
+      missingDiluent = String(value.diluent?.line_no ?? "");
+      updateDiluent = rows => {
+        const previous = line.value || missingDiluent;
+        const found = rows.find(row => String(row.number) === previous);
+        missingDiluent = found ? "" : previous;
+        line.replaceChildren(el("option", "選択", "", {value: ""}),
+          ...rows.map(row => el("option", row.label, "", {value: String(row.number)})));
+        line.value = found ? previous : "";
+        reason.hidden = !previous;
+        reason.className = missingDiluent ? "hc-caution" : "hc-quiet";
+        reason.textContent = missingDiluent ?
+          `希釈液に指定した${missingDiluent}行目が対象外です。対象に戻すか、別の希釈液を選んでください。` :
+          found ? "希釈液　" + found.label : "";
+        if (missingDiluent) extras.root.open = true;
+      };
+      line.onchange = () => updateDiluent(ordered());
     } else if (!mixing) {
       extras.quantity("quantity", topical ? "基剤の量" : "賦形量", units, topical ? undefined : "product",
         topical ? "preparation total" : undefined);
@@ -275,6 +298,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     };
     update = () => {
       const rows = ordered();
+      updateDiluent?.(rows);
       if (!rows.length || rows.length > 20) {
         list.replaceChildren(el("p", "対象の薬を1～20行選んでください。", "hc-caution"));
         return;
@@ -290,6 +314,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
         checkInjectionRoute(main, out);
         main.required(out, "prep_mode", "調製方法");
         main.required(out, "bags", "調製個数");
+        if (missingDiluent) reject("希釈液は対象の薬から選んでください。", extras.inputs.line_no);
         optional(out, "diluent", extras, {volume: "希釈液量", name: "希釈液名", mode: "加え方"});
         if (out.diluent?.line_no) {
           out.diluent.line_no = Number(out.diluent.line_no);

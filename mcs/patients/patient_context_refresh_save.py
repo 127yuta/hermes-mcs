@@ -17,7 +17,7 @@ import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import writer_lock
-from patient_context_refresh_unit import _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms
+from patient_context_refresh_unit import _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms, _observed_snapshot
 
 
 # failure breakdown beside the attempt count: the scan row is where lane B
@@ -323,6 +323,7 @@ def _recheck_inputs(u):
     ledger, pid, snapshot, source_keys = u.ledger, u.pid, u.snapshot, u.source_keys
     ready, actual, write_state = patient_context_refresh_readiness._readiness_for_write(ledger, pid, u.cfg, u.write_proof, deadline=u.deadline,
         complete=u.complete, allow_dependency_repair=u.lane != "A", source_keys=source_keys)
+    actual = _observed_snapshot(u, actual)
     fresh, scans_now = u.fresh, u.scans_now
     if actual is not None:
         fresh = actual
