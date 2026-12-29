@@ -3,77 +3,68 @@ from copy import deepcopy
 from datetime import datetime
 from fractions import Fraction
 
+from homecare_records import InvalidFields
+from mcs_util import positive
+from pharmacy_directions import check_supplements
+from pharmacy_instruction_complex import COMPLEX_KINDS, clean_complex
 import pharmacy_instructions as instructions
+from pharmacy_paper_lifecycle import clean_paper_origin
+from pharmacy_prescriptions import LINE_FIELDS, MAX_LINES
+from pharmacy_residuals import day_reasons
 import pharmacy_rp as rp
-
-# A preview carries prescription fields only. In particular, a staff confirmation is not a line attribute.
-_FIELDS = (*rp.RP_SHARED, "rp_no", "drug_name", "drug_code", "code_system", "dose", "dosage", "usage_read",
-           "daily_quantity", "quantity_unit", "total_quantity", "total_unit", "portion_codes", "comment",
-           "one_pack", "mixing", "mix_no", "pack_exclusion", "pack_exclusion_note")
-
-
-class _Blocked(ValueError):
-    """The caller must resolve this source before retrying the whole preview."""
 
 
 def _require(condition, field):
     if not condition:
-        raise _Blocked(field)
-
-
-def _positive(value):
-    return type(value) is int and value > 0
+        raise InvalidFields([field])
 
 
 def _matches(record, rx, *keys):
-    return all(_positive(record[k]) and _positive(rx[k]) and record[k] == rx[k] for k in keys)
+    return all(positive(record[k]) and positive(rx[k]) and record[k] == rx[k] for k in keys)
 
 
 def _recorded(value):
-    if not isinstance(value, str) or len(value) < 16 or value[10] != "T":
-        return False
     try:
-        datetime.fromisoformat(value)
+        return bool(isinstance(value, str) and len(value) >= 16 and value[10] == "T" and datetime.fromisoformat(value))
     except ValueError:
         return False
-    return True
 
 
 def _days(rx, edits, answer):
     if answer is None:
         return {}
-    _require(_positive(answer["inquiry_id"]) and _positive(answer["version"])
-             and _positive(answer["expected_version"]) and answer["version"] == answer["expected_version"]
-             and answer["status"] == "sent" and _recorded(answer["answered_at"])
-             and _matches(answer, rx, "prescription_id", "patient_id")
-             and _positive(answer["sent_prescription_version"]) and answer["sent_prescription_version"] == rx["version"],
-             "answer")
+    _require(positive(answer["inquiry_id"]) and _matches(answer, rx, "prescription_id", "patient_id")
+             and positive(answer["version"]) and positive(answer["expected_version"])
+             and answer["version"] == answer["expected_version"] and answer["status"] == "sent"
+             and positive(answer["sent_prescription_version"]) and answer["sent_prescription_version"] == rx["version"]
+             and _recorded(answer["answered_at"]), "answer")
     days = answer["days_by_line"]
     _require(isinstance(days, dict) and days, "answer.targets")
     changed = {}
     for pos, size in days.items():
-        _require(_positive(pos) and pos <= len(rx["lines"]), "answer.targets")
+        _require(positive(pos) and pos <= len(rx["lines"]), "answer.targets")
         line = rx["lines"][pos - 1]
-        _require(line["line_kind"] == "regular" and _positive(line["days"])
-                 and _positive(size) and size <= line["days"] <= 999, f"lines.{pos}.days")
+        _require(line["line_kind"] == "regular" and positive(line["days"])
+                 and positive(size) and size <= line["days"] <= 999, f"lines.{pos}.days")
         if size != line["days"]:
             _require(pos in edits, "answer.targets")
             changed[pos] = size
     return changed
 
 
-def _amount(raw, line, daily):
+def _amount(raw, rx, pos, daily):
     if raw is None:
         return None
     quantity, unit = raw["quantity"], raw["unit"]
     _require(isinstance(unit, str) and (quantity is None or
              (type(quantity) in (int, float) and 0 <= quantity < float("inf"))), "quantity")
     days = None
+    line = rx["lines"][pos - 1]
     dose = line.get("daily_quantity")
     if (daily and type(dose) in (int, float) and 0 < dose < float("inf")
             and quantity is not None and unit and unit == line.get("quantity_unit")):
         ratio = Fraction(str(quantity)) / Fraction(str(dose))
-        if ratio.denominator == 1 and ratio <= 9999:
+        if ratio.denominator == 1 and ratio <= 9999 and not day_reasons(rx, proposed_days=int(ratio))[pos - 1]:
             days = int(ratio)
     return dict(quantity=quantity, unit=unit, days=days)
 
@@ -81,51 +72,44 @@ def _amount(raw, line, daily):
 def _uses(rx, counts, line, key):
     # A use on another row or another count can still block the same product. Legacy uses keep the name.
     product = (line["code_system"] or "", line["drug_code"] or line["drug_name"])
-    refs = []
-    for count in counts:
-        for use in count["uses"]:
-            if use["prescription_id"] != rx["prescription_id"] or use["cancelled_at"] is not None:
-                continue
-            if count["item_key"] == key or (use["drug_system"], use["drug_key"]) in (product, ("", line["drug_name"])):
-                refs.append(dict(item_key=count["item_key"], use_id=use["use_id"], version=use["version"],
-                                 prescription_version=use["prescription_version"], line_no=use["line_no"],
-                                 prescription_id=use["prescription_id"]))
-    return refs
+    fields = ("use_id", "version", "prescription_id", "prescription_version", "line_no")
+    return [dict(item_key=count["item_key"], **{k: use[k] for k in fields})
+            for count in counts for use in count["uses"]
+            if use["prescription_id"] == rx["prescription_id"] and use["cancelled_at"] is None
+            and (count["item_key"] == key or (use["drug_system"], use["drug_key"]) in (product, ("", line["drug_name"])))]
 
 
 def _display(rx, counts, deliveries, pos, edit, new_pos, after):
     _require(not edit.keys() - {"item_key", "proposal", "use_planned"}, f"adjustments.{pos}")
     line = rx["lines"][pos - 1]
-    reasons_by_line = rx.get("residual_day_reasons")
-    daily = (isinstance(reasons_by_line, list) and len(reasons_by_line) == len(rx["lines"])
-             and reasons_by_line[pos - 1] == "" and line["line_kind"] == "regular"
-             and line.get("interval_days") in (None, 1))
+    flags = rx.get("residual_day_reasons")
+    daily = (isinstance(flags, list) and len(flags) == len(rx["lines"]) and flags[pos - 1] == ""
+             and line["line_kind"] == "regular" and line.get("interval_days") in (None, 1))
     key = edit.get("item_key")
     hand, reasons = None, []
     if key is not None:
         matches = [c for c in counts if c["item_key"] == key]
-        _require(_positive(key) and len(matches) == 1 and pos in matches[0]["candidate_lines"], "counts")
+        _require(positive(key) and len(matches) == 1 and pos in matches[0]["candidate_lines"], "counts")
         count, = matches
         reasons = list(count["reasons"])
-        hand = _amount(dict(quantity=count["remaining"], unit=count["unit"]), line, daily and not reasons)
-    proposal = _amount(edit.get("proposal"), line, daily)
+        hand = _amount(dict(quantity=count["remaining"], unit=count["unit"]), rx, pos, daily and not reasons)
+    proposal = _amount(edit.get("proposal"), rx, pos, daily)
     refs = _uses(rx, counts, line, key)
     state = "交付案" if proposal and proposal["quantity"] is not None else "入力中"
-    if refs:
-        if any(u["line_no"] == pos and u["prescription_version"] == rx["version"] for u in refs):
-            state = "使用記録あり"
-    elif edit.get("use_planned") is True and hand and hand["quantity"] and not reasons:
+    if any(u["line_no"] == pos and u["prescription_version"] == rx["version"] for u in refs):
+        state = "使用記録あり"
+    elif not refs and edit.get("use_planned") is True and hand and hand["quantity"] and not reasons:
         state = "使用予定"
-    if any(_matches(d, rx, "prescription_id", "patient_id") and _positive(d["prescription_version"])
-           and d["prescription_version"] == rx["version"] and _positive(d["line_no"]) and d["line_no"] == pos
-           and _positive(d["delivery_id"]) and _recorded(d["delivered_at"]) and d["cancelled_at"] is None
+    if any(_matches(d, rx, "prescription_id", "patient_id") and positive(d["prescription_version"])
+           and d["prescription_version"] == rx["version"] and positive(d["line_no"]) and d["line_no"] == pos
+           and positive(d["delivery_id"]) and _recorded(d["delivered_at"]) and d["cancelled_at"] is None
            for d in deliveries):
         state = "交付済"
     days, per_day = after.get("days"), line.get("per_day")
     return dict(old_line=pos, line_no=new_pos, rp_no=after["rp_no"], state=state,
                 original_days=line.get("days"), prescribed_days=days,
                 total_quantity=line.get("total_quantity"), total_unit=line.get("total_unit"), times=line.get("times"),
-                planned_doses=days * per_day if daily and _positive(days) and _positive(per_day) else None,
+                planned_doses=days * per_day if daily and positive(days) and positive(per_day) else None,
                 proposal=proposal, on_hand=hand, reasons=reasons, existing_uses=refs,
                 use_action="review_existing" if refs else None)
 
@@ -149,25 +133,21 @@ def _partition(lines, changed):
 
 def _trace(rx, numbers, lines, review):
     paper = rx.get("paper_origin")
-    origins = paper["trace"]["row_ids"] if paper else list(range(1, len(lines) + 1))
+    origins = range(1, len(lines) + 1) if paper is None else clean_paper_origin(paper).get("trace", {}).get("row_ids", [])
+    _require(len(origins) == len(lines), "paper_origin")
     copies = rx.get("copy_row_ids", [None] * len(lines))
+    _require(isinstance(copies, list) and len(copies) == len(lines), "copy_row_ids")
+    known = [p for p in copies if p is not None]
+    _require(all(positive(p) and p <= MAX_LINES for p in known) and len(set(known)) == len(known), "copy_row_ids")
     once = rx.get("once_only", [])
-    _require(all(_positive(p) and p in numbers for p in once), "once_only")
-    for field, rows in (("paper_origin", origins), ("copy_row_ids", copies)):
-        known = [p for p in rows if p is not None]
-        _require(len(rows) == len(lines) and all(map(_positive, known)) and len(set(known)) == len(known), field)
+    _require(all(positive(p) and p in numbers for p in once), "once_only")
     trace = []
     for pos, old in enumerate(rx["lines"], 1):
         new, source, copy = numbers[pos], origins[pos - 1], copies[pos - 1]
         origin = paper["lines"][source - 1] if paper and source else old
-        if paper and source:
-            _require(origin["origin_position"] == source and _positive(origin["rp_no"]), "paper_origin")
-        if copy is not None or rx.get("copied_from"):
-            review.append(f"lines.{new}.copy_row_id")
-        if pos in once:
-            review.append(f"lines.{new}.once_only")
-        if paper and not source:
-            review.append(f"lines.{new}.origin")
+        _require(positive(origin.get("rp_no")), "paper_origin")
+        checks = {"copy_row_id": copy or rx.get("copied_from"), "once_only": pos in once, "origin": source is None}
+        review.extend(f"lines.{new}.{key}" for key, needed in checks.items() if needed)
         trace.append(dict(original_rp=origin["rp_no"] if source else None, original_line=source,
                           old_rp=old["rp_no"], old_line=pos, rp_no=lines[new - 1]["rp_no"], line_no=new,
                           copy_row_id=copy, once_only=pos in once))
@@ -177,48 +157,50 @@ def _trace(rx, numbers, lines, review):
 def _instructions(rx, lines, groups, numbers, children):
     # Return links back to the original instructions, never an old decision or a confirmation to save.
     pending = []
-    _require(isinstance(rx["instructions"], list) and len(rx["instructions"]) <= instructions.MAX_INSTRUCTIONS,
-             "instructions")
-    instructions.clean_targets([{"scope": "prescription"}], lines, groups, rx["mixes"])
-    for index, item in enumerate(rx["instructions"], 1):
+    items = rx["instructions"]
+    _require(isinstance(items, list) and len(items) <= instructions.MAX_INSTRUCTIONS, "instructions")
+    for index, raw in enumerate(items, 1):
         try:
-            targets = instructions.clean_targets(item.get("targets"), rx["lines"], rx["prep_groups"], rx["mixes"])
+            refs = instructions.clean_targets(raw.get("targets"), rx["lines"], rx["prep_groups"], rx["mixes"])
+            old = instructions.positions(refs, rx["lines"], rx["prep_groups"])
+            value = raw.get("value", {})
+            parts = (*value.get("components", ()), value.get("diluent", {}))
+            _require(all(positive(p["line_no"]) and p["line_no"] in old for p in parts if "line_no" in p), "targets")
+            item, = instructions.ordered_targets([dict(raw, targets=refs)], numbers)
+            targets, scope = item["targets"], refs[0]["scope"]
+            if scope == "rp":
+                targets = [dict(scope=scope, number=n) for t in refs for n in children[t["number"]]]
+            selected = instructions.positions(targets, lines, groups)
+            _require(selected == {numbers[p] for p in old}, "targets")
+            if item["kind"] in COMPLEX_KINDS and ("value" in item or item.get("status") == "confirmed"):
+                period = item.keys() & {"starts_on", "ends_on", "timings"}
+                clean_complex(item["kind"], item.get("value"), scope, selected, lines, groups, targets, period=period)
         except ValueError:
-            raise _Blocked(f"instructions.{index}.targets") from None
-        old = instructions.positions(targets, rx["lines"], rx["prep_groups"])
-        value = item.get("value", {})
-        for part in (*value.get("components", ()), value.get("diluent", {})):
-            if "line_no" in part:
-                _require(_positive(part["line_no"]) and part["line_no"] in old, f"instructions.{index}.targets")
-        scope = targets[0]["scope"]
-        if scope == "rp":
-            targets = [dict(scope=scope, number=n) for t in targets for n in children[t["number"]]]
-        elif scope == "line":
-            targets = [dict(scope=scope, number=numbers[t["number"]]) for t in targets]
-        selected = instructions.positions(targets, lines, groups)
-        _require(selected == {numbers[p] for p in old}, f"instructions.{index}.targets")
+            raise InvalidFields([f"instructions.{index}.targets"]) from None
         pending.append(dict(instruction_no=index, kind=item["kind"], targets=targets, positions=sorted(selected)))
     return pending
 
 
 def _build(rx, edits, evidence, allowed, expected_version, answer, deliveries):
     _require(allowed is True, "permission")
-    _require(_positive(expected_version) and expected_version == rx["version"] and rx.get("voided_at") is None
+    _require(positive(expected_version) and expected_version == rx["version"] and rx.get("voided_at") is None
              and _matches(evidence, rx, "patient_id", "prescription_id", "version"), "prescription_version")
     before = rx["lines"]
     _require(rp.is_rp_form(before) and not rx.get("unreadable_targets"), "lines")
     for pos, row in enumerate(before, 1):
         _require(row["rp_no"] > 0 and not row.get("unreadable_direction")
-                 and (row.get("mix_no") is None or _positive(row["mix_no"])), f"lines.{pos}")
+                 and (row.get("mix_no") is None or positive(row["mix_no"])), f"lines.{pos}")
     _require(not rp.rp_errors(before), "lines")
-    _require(isinstance(edits, dict) and all(_positive(p) and p <= len(before) for p in edits), "adjustments")
+    _require(isinstance(edits, dict) and all(positive(p) and p <= len(before) for p in edits), "adjustments")
     changed = _days(rx, edits, answer)
-    lines = [dict(mix_no=None, pack_exclusion="") | {k: deepcopy(row[k]) for k in _FIELDS if k in row} for row in before]
+    fields = (*LINE_FIELDS, "portion_codes")
+    lines = [dict(mix_no=None, pack_exclusion="") | {k: deepcopy(row[k]) for k in fields if k in row} for row in before]
     bad = []
     groups, mixes = rp.clean_prep(rx["prep_groups"], rx["mixes"], lines, bad)
     if bad:
-        raise _Blocked(bad[0])
+        raise InvalidFields([bad[0]])
     lines, numbers, children = _partition(lines, changed)
+    _require(len(lines) <= MAX_LINES, "lines")
     review = [f"lines.{numbers[p]}.period" for p in changed]
     for group in groups:
         group["positions"] = sorted(numbers[p] for p in group["positions"])
@@ -231,9 +213,10 @@ def _build(rx, edits, evidence, allowed, expected_version, answer, deliveries):
             mix["ratio_text"] = ""
             review.append(f"mixes.{mix['mix_no']}.ratio_text")
     bad = rp.rp_errors(lines)
+    check_supplements(lines, bad)
     rp.clean_prep(groups, mixes, lines, bad)
     if bad:
-        raise _Blocked(bad[0])
+        raise InvalidFields([bad[0]])
     trace = _trace(rx, numbers, lines, review)
     pending = _instructions(rx, lines, groups, numbers, children)
     rows = [_display(rx, evidence["counts"], deliveries, p, edits[p], numbers[p], lines[numbers[p] - 1])
@@ -246,8 +229,8 @@ def plan(rx, adjustments, evidence, *, allowed, expected_version, answer=None, d
     """Preview an ordered, normalized prescription. A failure never exposes a partial candidate."""
     try:
         candidate = _build(rx, adjustments, evidence, allowed, expected_version, answer, deliveries)
-    except _Blocked as blocked:
-        return {"error": str(blocked), "plan": None}
+    except InvalidFields as blocked:
+        return {"error": blocked.fields[0], "plan": None}
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return {"error": "unrepresentable", "plan": None}
     return {"error": None, "plan": candidate}

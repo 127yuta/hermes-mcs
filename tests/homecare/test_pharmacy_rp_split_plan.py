@@ -3,13 +3,13 @@ from copy import deepcopy
 
 import pharmacy_rp as rp
 from pharmacy_rp_split_plan import plan
+from rx_testkit import line as drug
 
 
-def _case(drugs="AB"):
-    lines = [dict(drug_name=f"合成薬{name}", drug_code=str(name), code_system="synthetic",
-                  rp_no=1, mix_no=None, pack_exclusion="", line_kind="regular", days=28,
-                  started_on="2026-01-01", ended_on="2026-01-28", usage="毎朝夕", direction={"supplements": []},
-                  per_day=2, timings=["morning", "evening"], daily_quantity=2, quantity_unit="錠") for name in drugs]
+def _case(drugs="AB", amount=2, **fields):
+    lines = [drug(f"合成薬{name}", drug_code=str(name), code_system="synthetic", mix_no=None, pack_exclusion="",
+                  started_on="2026-01-01", ended_on="2026-01-28", days=28, usage="毎朝夕", per_day=2, timings=["morning", "evening"],
+                  amount=str(amount), daily_quantity=amount, quantity_unit="錠", **fields) for name in drugs]
     rx = dict(patient_id=7, prescription_id=8, version=2, lines=lines, prep_groups=[], mixes=[], instructions=[],
               residual_day_reasons=[""] * len(lines), period_confirmed_by=3)
     count = dict(item_key=4, remaining=14, unit="錠", candidate_lines=[1], uses=[], reasons=[])
@@ -30,11 +30,10 @@ def _check(case, error=None):
     before = deepcopy(case)
     result = plan(**case)
     assert case == before
-    if error:
-        assert result == {"plan": None, "error": error}
-        return
-    assert result["error"] is None and not rp.rp_errors(result["plan"]["lines"])
-    return result["plan"]
+    if error is None:
+        assert result["error"] is None and not rp.rp_errors(result["plan"]["lines"])
+        return result["plan"]
+    assert result == {"plan": None, "error": error}
 
 
 def test_supply_only_then_prescription_change_with_original_numbers():
@@ -55,12 +54,27 @@ def test_supply_only_then_prescription_change_with_original_numbers():
     assert [(r["original_rp"], r["original_line"], r["rp_no"], r["line_no"]) for r in result["trace"]] == [
         (9, 2, 1, 1), (9, 1, 2, 2)]
     assert "fill" not in result and result["review"] == ["lines.1.period"]
+    for ids, excluded in (([1, 2], [1]), ([None, 2], []), ([1, None], [2, 2])):
+        rx["paper_origin"]["trace"] = dict(row_ids=ids, excluded=excluded)
+        _check(case, "paper_origin")
+
+
+def test_quantity_span_reaches_a_later_weekday_rule():
+    case = _case("A", amount=1)
+    case["rx"]["lines"][0].update(days=5, ended_on="2026-01-05", usage="毎朝", per_day=1, timings=["morning"])
+    case["rx"]["instructions"] = [dict(kind="schedule", status="confirmed", targets=[dict(scope="line", number=1)],
+                                       starts_on="2026-01-08", value=dict(pattern="weekdays", weekdays=["thu"]))]
+    for hand, proposal in ((8, 7), (7, 8)):
+        case["evidence"]["counts"][0]["remaining"] = hand
+        case["adjustments"][1]["proposal"]["quantity"] = proposal
+        row, = _check(case)["adjustments"]
+        for key, amount in (("on_hand", hand), ("proposal", proposal)):
+            assert row[key] == dict(quantity=amount, unit="錠", days=7 if amount == 7 else None)
 
 
 def test_states_need_line_specific_evidence_and_unknown_is_not_zero():
     case = _case()
-    count = case["evidence"]["counts"][0]
-    edit = case["adjustments"][1]
+    count, edit = case["evidence"]["counts"][0], case["adjustments"][1]
     count["remaining"] = edit["proposal"]["quantity"] = None
     row, = _check(case)["adjustments"]
     assert row["state"] == "入力中" and row["proposal"]["quantity"] is row["on_hand"]["quantity"] is None
@@ -155,17 +169,30 @@ def test_permissions_versions_and_unrepresentable_split_return_nothing():
     _check(case, "lines.1.pack_exclusion")
 
 
+def test_line_mixing_and_shared_single_dose_are_rechecked_after_split():
+    case = _case()
+    _shorten(case, 1)
+    for scope, method in (("same_rp", "at_use"), ("explicit_split", "compound")):
+        case["rx"]["instructions"] = [dict(kind="mixing", status="confirmed", value=dict(method=method, mix_scope=scope),
+                                           targets=[dict(scope="line", number=p) for p in (1, 2)])]
+        _check(dict(case, answer=None))
+        _check(case, "instructions.1.targets")
+    case = _case(amount=1, single="1/2", supplements=[dict(kind="7", text="1回1錠")])
+    _check(case)
+    _shorten(case, 1)
+    _check(case, "lines.1.direction.single.1")
+
+
 def test_rp_group_and_mix_limits_are_atomic():
     case = _case(range(60))
     rx = case["rx"]
-    for number, line in enumerate(rx["lines"], 1):
-        line["rp_no"] = number
+    rx["lines"] = [dict(line, rp_no=number) for number, line in enumerate(rx["lines"], 1)]
     rx["prep_groups"] = [dict(group_no=i, kind="one_pack", positions=[i]) for i in range(1, 21)]
     assert _check(case)["lines"][-1]["rp_no"] == rp.MAX_RP
     rx["prep_groups"].append(dict(group_no=21, kind="one_pack", positions=[21]))
     _check(case, "prep_groups")
     rx["prep_groups"] = []
-    rx["lines"].append(dict(line, drug_code="60"))
+    rx["lines"].append(dict(rx["lines"][-1], drug_code="60"))
     _shorten(case, 60)
     _check(case, "rp_limit")
     case = _case(range(42))
@@ -185,7 +212,8 @@ def test_later_rp_and_mix_move_together_and_bad_links_block_the_whole_plan():
     result = _check(case)
     assert [r["rp_no"] for r in result["lines"]] == [1, 2, 3, 3]
     assert result["mixes"][0]["rp_no"] == 3 and result["mixes"][0]["ratio_text"] == "1:2"
-    _check(dict(case, rx=dict(rx, copy_row_ids=[2, 2, 3, 4])), "copy_row_ids")
+    for copies in ([2, 2, 3, 4], [61, None, 3, 4]):
+        _check(dict(case, rx=dict(rx, copy_row_ids=copies)), "copy_row_ids")
     _check(dict(case, rx=dict(rx, once_only=[5])), "once_only")
     rx["instructions"] = [dict(kind="mixing", targets=[dict(scope="mix", number=1)],
                                value={"components": [{"line_no": 2}]})]
