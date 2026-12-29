@@ -140,7 +140,7 @@ class Evidence:
                 for n in sorted(targets):
                     pos = self.links.get(n) if prior else n
                     line = rx["lines"][n - 1]
-                    if not pos or expected.same_daily_schedule(line, rule, targets):
+                    if not pos or expected.same_daily_schedule(line, rule, targets, instructions=rx["instructions"]):
                         continue
                     ref = {"number": number, "position": n, "scope": "previous" if prior else "current"}
                     if prior:

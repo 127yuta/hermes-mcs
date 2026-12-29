@@ -366,6 +366,28 @@ class TestCarryover(TestCase):
             self.assertEqual(prior["reference"], _ref(extra))
             self.assertEqual((prior["starts_on"], prior["ends_on"]), (day, day))
 
+    def test_previous_temporary_sibling_uses_current_dose_days_but_a_regular_duplicate_still_needs_review(self):
+        for day, role in ((6, "temporary"), (7, "temporary"), (6, "continue")):
+            with self.subTest(day=day, role=role):
+                self.patient = self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                when = f"2027-01-{day:02}"
+                regular = _drug("A", days=14, started_on="2026-12-18", ended_on="2026-12-31")
+                extra = _drug("A", 2, amount="2", days=1, started_on=when, ended_on=when)
+                order = _item(position=2, role=role, start=when, ends_on=when)
+                rx = self.w.create("2026-12-18", [regular, extra], changes=[order], prep_groups=[_group(1, 1)])
+                old = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                                     registry=kit.REGISTRY, actor=self.actor)
+                rule = care._schedule(5, 11, dates=[7, 9])
+                for rows, matches in self._windows(old, [_drug("A")], "A", instructions=[rule]):
+                    overlap = day == 7 or role == "continue"
+                    self.assertEqual(matches[0]["source"], None if overlap else dict(_ref(old), stored_position=1))
+                    self.assertEqual("relation_missing" in matches[0]["reasons"], overlap)
+                    facts = [f for f in rows["A"]["evidence"] if "relation_missing" in f["reasons"]]
+                    self.assertEqual([(f["starts_on"], f["ends_on"]) for f in facts], [(when, when)] if overlap else [])
+                    if not overlap:
+                        self.assertEqual(rows["A"]["source"], matches[0]["source"])
+                        self.assertEqual(_pack(rows["A"]), _january_hold(5, 11))
+
     def test_previous_specific_dates_use_the_calendar_window_for_the_next_regular_course(self):
         for rule in _specific_week("2026-12-25", "2026-12-31", ["2026-12-25", "2026-12-27"]):
             with self.subTest(rule=rule):
@@ -524,6 +546,23 @@ class TestCarryover(TestCase):
                 for rows, matches in self._windows(old, drugs, "DBACX" if sibling else "DBAC", **fields):
                     self.assertIn("relation_missing", matches[2]["reasons"])
                     self._check_overlap(rows, morning=held)
+
+    def test_impossible_weekdays_cannot_exclude_an_overlap_after_completing_either_boundary(self):
+        for start, end, weekday, doses in ((None, 11, "tue", 1), (5, None, "mon", 1), (None, 11, "wed", 2)):
+            with self.subTest(start=start, end=end, weekday=weekday, doses=doses):
+                old, drugs = self._overlap_case()
+                extra = _drug("A", days=7, started_on="2027-01-05", ended_on="2027-01-11")
+                value = {"pattern": "weekdays", "weekdays": [weekday], "calendar_days": 6, "dose_days": doses}
+                explicit = dict(care._daily(start or 6, end or 10), value=value)
+                with self.assertRaises(InvalidFields) as caught:
+                    self.draft([extra], day="2027-01-03", kind="temporary", instructions=[explicit])
+                field = "weekdays" if doses == 1 else "dose_days"
+                self.assertEqual(caught.exception.fields, [f"instructions.1.{field}"])
+                rule = dict(care._daily(start, end), value=value)
+                self.w.create("2027-01-03", [extra], kind="temporary", instructions=[rule])
+                for rows, matches in self._windows(old, drugs, "DBAC"):
+                    self.assertIn("relation_missing", matches[2]["reasons"])
+                    self._check_overlap(rows, morning=(5, 11))
 
     def test_overlap_structured_interval_requires_a_confirmed_first_day(self):
         for step, confirmed in ((2, True), (3, True), (19, True), (2, False)):
@@ -803,6 +842,33 @@ class TestCarryover(TestCase):
                 self.assertTrue(rows["D"]["period"]["eligible"])
                 self.assertTrue(all(p["eligible"] for p in rows["D"]["packing"]))
 
+    def test_stale_stop_still_blocks_confirmation_but_only_affects_packs_from_its_effective_slot(self):
+        for day in (15, 29):
+            with self.subTest(day=day):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)])
+                start = f"2027-01-{day}"
+                stop = _item("stop", previous=_ref(old), start=start, timings=["evening"])
+                change = self.w.create("2026-12-26", [_drug("F", started_on="2026-12-26")], kind="temporary",
+                                       changes=[stop])
+                revised = self.w.update(old, note="合成の訂正")
+                event, = self.w.detail(change, "2027-01-01")["events"]
+                self.assertIn("previous_changed", event["issues"])
+                with self.assertRaises(Conflict) as caught:
+                    prescriptions.confirm_periods(self.db, change["prescription_id"], expected_version=change["version"],
+                                                  registry=kit.REGISTRY, actor=self.actor)
+                self.assertEqual(caught.exception.fields, ["medication_changes.1.previous"])
+                for rows, matches in self._windows(revised, _twice_daily("AB", 28), "AB"):
+                    self.assertEqual("previous_changed" in matches[0]["reasons"], day == 15)
+                    facts = [f for f in rows["A"]["evidence"] if "previous_changed" in f["reasons"]]
+                    self.assertEqual([(f["timing"], f["starts_on"]) for f in facts],
+                                     [("evening", start)] if day == 15 else [])
+                    self.assertEqual(rows["A"]["period"]["next_start"], None if day == 15 else "2027-01-01")
+                    evening = _january_hold(15, 28) if day == 15 else _january_hold()
+                    for key in "AB":
+                        self.assertEqual(_pack(rows[key]), _january_hold())
+                        self.assertEqual(_pack(rows[key], "evening"), evening)
+
     def test_schedule_calendar_days_and_entered_end_use_the_same_inclusive_boundary(self):
         old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)])
         for end, dated in product((7, None), (False, True)):
@@ -876,6 +942,30 @@ class TestCarryover(TestCase):
                 self.assertFalse(rows["A"]["period"]["eligible"])
                 self.assertTrue(rows["B"]["period"]["eligible"])
                 self.assertEqual(_pack(rows["D"]), [("2027-01-01", "2027-01-28", True)])
+
+    def test_same_single_dose_for_every_slot_keeps_the_pack_only_for_matching_daily_periods(self):
+        both = [care._quantity(care._daily(None, None, timing=None), "1")]
+        split = [care._quantity(care._daily(None, None, timing=slot), "1") for slot in ("morning", "evening")]
+        morning = care._quantity(care._daily(5, 11), "1")
+        evening = care._quantity(care._daily(None, 11, timing="evening"), "1")
+        evening["value"]["calendar_days"] = 7
+        later = care._quantity(care._daily(12, 18, timing="evening"), "1")
+        other = care._quantity(care._daily(5, 11, timing="evening", position=2), "1")
+        for prior, current, am, pm in (
+            (both, split, (), ()), (split, both, (), ()), (split, [evening, morning], (), ()),
+            (both, [morning], (5, 11), ()), (both, [morning, later], (5, 11), (12, 18)),
+            (both, [morning, care._quantity(evening, "2")], (5, 11), (5, 11)),
+            (both, [morning, other], (5, 11), (5, 11)),
+        ):
+            with self.subTest(prior=prior, current=current):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)], instructions=prior)
+                for rows, _ in self._windows(old, _twice_daily("AB", 28), "AB", instructions=current):
+                    self.assertIsNone(rows["A"]["period"]["next_start"])
+                    self.assertEqual("schedule_changed" in rows["A"]["period"]["reasons"], bool(am or pm))
+                    for key in "AB":
+                        self.assertEqual(_pack(rows[key]), _january_hold(*am))
+                        self.assertEqual(_pack(rows[key], "evening"), _january_hold(*pm))
 
     def test_regular_pack_members_end_on_their_own_last_day(self):
         old = self.previous([_drug(k, i, days=14) for i, k in enumerate("AB", 1)], prep_groups=[_group(1, 1, 2)])

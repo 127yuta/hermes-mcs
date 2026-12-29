@@ -17,7 +17,7 @@ import pharmacy_copy as copying
 from pharmacy_directions import spacing
 from pharmacy_expected import (line_timings, resolve_line_timings, same_schedule_dose, schedule_bounds,
                                timing_bounds, timing_schedules)
-from pharmacy_instruction_fields import WEEKDAYS
+from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
 from pharmacy_instructions import course_line_keys, positions as instruction_positions
 from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
 from pharmacy_paper_lifecycle import traced_lines
@@ -389,8 +389,9 @@ class _Overlaps:
     non_dosing: set[tuple[_RowKey, str]]
 
     def unpaired(self, key, other, slot, *, effective_order=False):
-        # 今回の非服用日は別の処方との重複から外す。前回の同一版に残る併用の未確認は消さない。
-        if key[:2] != other[:2] and (key, slot) in self.non_dosing:
+        # 前回の定期同士は複製時の併用を確認する。同じ版でも臨時の指示は今回の服用日だけで照合する。
+        renewal = key[:2] == other[:2] and not effective_order
+        if not renewal and (key, slot) in self.non_dosing:
             return False
         # 単独の臨時行は有効な指示で一度だけ照合し、元の行からは数えない。
         return (key != other and (key, slot) not in self.inactive and (effective_order or (other, slot) not in self.inactive)
@@ -431,10 +432,13 @@ def _changed_references(courses, events, editions):
                     yield index, key, slot
 
 
-def _hold_changed_references(references, events, decisions):
+def _hold_changed_references(references, events, decisions, day):
     """旧行をその時点で外すか保留した指示だけを、今回の処方と定期候補の両方に反映する。"""
     for index, key, slot in references:
         event = events[index]
+        # 参照先の版が変わっても、予約した指示の発効前は現行版の行を保留しない。
+        if _period(event, day, slot) == "future":
+            continue
         if event["before"]:
             row = decisions[slot].get(_key(event["before"]))
             if not row or (index not in row.blocked and index not in row.pending):
@@ -514,10 +518,15 @@ def _dose_intervals(line, issued_on, slots, rules, earliest):
             start, end = schedule_bounds(line, issued_on, rule)
             if not end:
                 start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
+            weekdays = tuple(value.get("weekdays", ()))
+            if weekdays and start and end and count_weekdays(start, end, weekdays) < value.get("dose_days", 1):
+                # 明記した両端なら受理できない指示。補った日付や曜日で重複の候補を絞らない。
+                yield _DoseInterval(rule.get("starts_on") or line.get("started_on") or earliest,
+                                    rule.get("ends_on") or line.get("ended_on"))
+                continue
             # 発行日で隔日の起点は補わない。曜日は開始日が不明でも暦と照合できる。
             interval = 2 if value["pattern"] == "every_other_day" and start else None
-            yield _DoseInterval(start or earliest, end, tuple(value.get("weekdays", ())), interval,
-                                tuple(value.get("dates", ())))
+            yield _DoseInterval(start or earliest, end, weekdays, interval, tuple(value.get("dates", ())))
 
 
 def _changes_dose(rx, line, rule):
@@ -703,7 +712,7 @@ def _review_intervals(courses, events, editions, source_keys, on, through, bound
     days = _review_days(events, courses.values(), on, through, chain(periods.values(), short.values()), detail)
     for day, following in zip(days, days[1:] + [None], strict=True):
         resolved, decisions = _resolve(events, day, SLOTS)
-        _hold_changed_references(changed, resolved, decisions)
+        _hold_changed_references(changed, resolved, decisions, day)
         overlaps = _overlap_rows(resolved, decisions, day, source_keys, periods, short, current)
         yield day, following, resolved, decisions, overlaps
 

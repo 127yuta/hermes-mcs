@@ -330,7 +330,7 @@ def same_schedule_dose(line, rule, targets, *, instructions=()):
         return True
     if len(targets) != 1:
         return False
-    # 期間の照合では、全時点に同じ1回量が明記されていれば合計を1日量と比べられる。
+    # 全時点に同じ1回量が明記されていれば合計を1日量と比べられる。
     # 一部の時点だけの指定からほかの時点の量は補わない。
     if dose["meaning"] == "single" and scope != slots and value["pattern"] == "daily":
         for other in instructions:
@@ -342,16 +342,28 @@ def same_schedule_dose(line, rule, targets, *, instructions=()):
     return pharmacy_dosage.quantity_matches(line, dose, len(slots), whole=scope == slots)
 
 
-def same_daily_schedule(line, rule, targets):
-    """同量と確認できる連日指示だけを通常の包装とみなす。"""
-    if rule["status"] != "confirmed":
-        return False
+def _daily_period(rule):
+    """包装の照合では同じ期間を指定した連日指示だけをまとめる。"""
+    if rule["kind"] != "schedule" or rule["status"] != "confirmed":
+        return None
     value = rule["value"]
-    days = value.get("calendar_days")
-    if rule.get("starts_on") and rule.get("ends_on"):
-        days = calendar_span(rule["starts_on"], rule["ends_on"])
-    return (value["pattern"] == "daily" and value.get("start_basis") != "unknown"
-            and value.get("dose_days") in (None, days) and same_schedule_dose(line, rule, targets))
+    if value["pattern"] != "daily" or value.get("start_basis") == "unknown":
+        return None
+    scoped = _scoped_schedule(rule)
+    start, end = scoped.get("starts_on"), scoped.get("ends_on")
+    days = calendar_span(start, end) if start and end else value.get("calendar_days")
+    if value.get("calendar_days", days) != days or value.get("dose_days") not in (None, days):
+        return None
+    return start, end, days, None if start else value.get("start_basis")
+
+
+def same_daily_schedule(line, rule, targets, *, instructions=()):
+    """同量と確認できる連日指示だけを通常の包装とみなす。"""
+    period = _daily_period(rule)
+    if period is None:
+        return False
+    matching = (other for other in instructions if _daily_period(other) == period)
+    return same_schedule_dose(line, rule, targets, instructions=matching)
 
 
 def _scoped_schedule(rule, *, line=None):
