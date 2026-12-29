@@ -130,7 +130,9 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   const choices = new Map();
   const select = rxSelect("dispensing_choice", {"": "処方のみ登録"});
   select.className = "rx-dispensing-choice";
-  const load = el("option", "保留中の調剤資料を探す", "", {value: "load"});
+  const searchLabel = "保留中の調剤資料を探す";
+  const load = el("option", searchLabel, "", {value: "load"});
+  const searches = sectionRuntime({turn: 0}, "turn");
   let offset = 0, revision;
   const confirmations = el("div");
   const checks = new Map();
@@ -159,7 +161,7 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   } else {
     if (!canLink && !books?.size) return null;
     if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));
-    select.append(load);
+    select.append(el("option", "登録する資料を選択", "", {value: "choose", disabled: true, hidden: true}), load);
     const add = (key, label, link, date, unknown = false) => {
       const option = el("option", label, "", {value: key});
       select.insertBefore(option, load);
@@ -184,13 +186,16 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
         describe();
         return;
       }
+      // Leave the search action selectable again without choosing prescription-only registration.
+      select.value = "choose";
       select.disabled = true;
+      const {signal, current} = searches.begin();
       advice.textContent = "保留中の調剤資料を確認しています。";
       try {
         const start = offset;
         const data = await api("hc/pharmacy/dispensing-sources", {patient: patientId, actor,
-          ...(start ? {offset: start, revision} : {})});
-        if (!active() || !container.isConnected) return;
+          ...(start ? {offset: start, revision} : {})}, {signal});
+        if (!current() || !active() || !container.isConnected) return;
         if (!Array.isArray(data.items) || !data.revision || start && data.revision !== revision ||
             data.items.some(row => row.patient_id !== patientId)) throw new Error();
         if (!start) {
@@ -201,6 +206,8 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
           }
         }
         reads?.observe(data.items);
+        // This page may itself reveal a restoration. Keep a fresh first page, never append to a retired list.
+        if (start && !current()) return;
         for (const row of data.items) {
           const link = {read_source_id: row.read_source_id, expected_version: row.version};
           if (row.state !== "pending" || unavailable(link)) continue;
@@ -210,13 +217,13 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
         }
         offset += data.items.length;
         revision = data.revision;
-        load.textContent = data.more ? "続きを探す" : "登録する資料を選択";
+        load.textContent = data.more ? "続きを探す" : searchLabel;
         load.disabled = !data.more;
         advice.textContent = "対象を選んでください。該当する資料がなければ「処方のみ登録」を選べます。";
       } catch {
-        advice.textContent = "調剤資料を確認できません。選び直してください。";
+        if (current() && active() && container.isConnected) advice.textContent = "調剤資料を確認できません。選び直してください。";
       } finally {
-        select.disabled = false;
+        if (current()) select.disabled = false;
       }
     };
     issued.addEventListener("input", () => {if (choices.has(select.value)) describe();});
@@ -269,10 +276,13 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
     }
     // A restored edition can be absent from a previously exhausted list. Never select it automatically.
     if (restartList) {
+      searches.cancel();
+      select.disabled = false;
+      if (select.value === "choose") advice.textContent = "調剤資料が更新されました。保留中の調剤資料をもう一度探してください。";
       offset = 0;
       revision = undefined;
       load.disabled = false;
-      load.textContent = "保留中の調剤資料を探す";
+      load.textContent = searchLabel;
     }
   };
   return {container, selected, problem, refresh, expired, registered};

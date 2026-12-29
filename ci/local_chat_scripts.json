@@ -7908,7 +7908,8 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "el"
+     "el",
+     "sectionRuntime"
     ],
     "homecare_registry.js": [
      "careScopeGuard",

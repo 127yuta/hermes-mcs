@@ -458,18 +458,30 @@ function openScan(patientId, onDraft, current, onClose) {
 // Retain only the newest edition and its availability, never the contents of a book.
 function rxDispensingVersions(patientId, owner) {
   const latest = new Map(), writes = new Set();
-  // A check of the old edition can be refused before the history write returns.
-  // Wait only for this patient's matching write. Only observe() can retire a choice.
+  // A check or registration can be refused before or after the history receipt.
+  // Only attribute the conflict to a write against the same book and patient versions.
   function beginChange({read_source_id: id, expected_version: version, expected_patient_version: patientVersion}) {
-    let finish;
-    const done = new Promise(resolve => {finish = resolve;});
-    const write = {id, version, patientVersion, done};
+    let settle;
+    const done = new Promise(resolve => {settle = resolve;});
+    const edition = {id, version, patientVersion};
+    const write = {edition, done};
     writes.add(write);
-    return () => {writes.delete(write); finish();};
+    return {
+      confirm(record) {
+        if (record.patient_id !== patientId || record.read_source_id !== id || record.version <= version) return;
+        observe([record]);
+        const row = latest.get(id);
+        if (record.version === version + 1 && row?.version === record.version) row.change = edition;
+      },
+      finish() {writes.delete(write); settle();},
+    };
   }
-  function waitForChange(link, patientVersion) {
-    return Promise.all([...writes].filter(write => write.id === link.read_source_id &&
-      write.version === link.expected_version && write.patientVersion === patientVersion).map(write => write.done));
+  async function confirmedChange({dispensing_link: link, expected_patient_version: patientVersion}, {status, code}) {
+    if (status !== 409 || code !== "version_conflict" || !link?.read_source_id) return false;
+    const matches = edition => edition?.id === link.read_source_id &&
+      edition.version === link.expected_version && edition.patientVersion === patientVersion;
+    await Promise.all([...writes].filter(write => matches(write.edition)).map(write => write.done));
+    return matches(latest.get(link.read_source_id)?.change);
   }
   function observe(rows) {
     let changed = false, restored = false;
@@ -491,7 +503,11 @@ function rxDispensingVersions(patientId, owner) {
     if (row.state === "pending") return link.expected_version < row.version ? "updated" : "";
     return row.state || "updated";
   }
-  return {observe, unavailable, beginChange, waitForChange};
+  // Corrections compare already linked editions. Only a newer edition retires one.
+  function superseded(sources) {
+    return sources?.some(({read_source_id: id, version}) => latest.get(id)?.version > version);
+  }
+  return {observe, unavailable, superseded, beginChange, confirmedChange};
 }
 
 // A read ID never changes owner. Keep an opened form mounted while another draft

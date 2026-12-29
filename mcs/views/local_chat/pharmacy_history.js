@@ -680,7 +680,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
-    if (writable && !rx.unreadable_targets && !rx.voided_at) panels.set("edit", otherTask("直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})));
+    if (writable && !rx.unreadable_targets && !rx.voided_at) panels.set("edit", otherTask("直す", () =>
+      rxForm(rx.patient_id, rx, reload, {openLatest, dispensingReads: start?.dispensingVersions})));
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);

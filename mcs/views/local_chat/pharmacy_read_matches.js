@@ -1080,7 +1080,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   const commit = async (action, payload, at) => {
     setBusy(true);
     status.textContent = "記録しています…";
-    const finish = source && sourceVersions?.beginChange(payload);
+    const change = source && sourceVersions?.beginChange(payload);
     try {
       const saved = await hcPost("pharmacy/prescription.reconcile", payload, {
         quiet: true,
@@ -1088,10 +1088,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
           Number.isSafeInteger(reply.record.read_source_id) && Number.isSafeInteger(reply.record.version)),
       });
       // The history may have closed while the confirmed write was in flight.
-      if (source && samePatient() &&
-          saved.record.read_source_id === source.read_source_id && saved.record.version > source.version) {
-        sourceVersions?.observe([saved.record]);
-      }
+      if (change && samePatient()) change.confirm(saved.record);
       if (!active()) return;
       pending = null;
       resendBtn.hidden = true;
@@ -1122,7 +1119,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       }
       status.textContent = error?.message || "操作を完了できませんでした。最新の状態を確認してください。";
       setBusy(false);
-    } finally {finish?.();}
+    } finally {change?.finish();}
   };
 
   resendBtn.onclick = async () => {
