@@ -166,6 +166,48 @@ def _previous_snapshot(previous, prior, online):
     return previous if online else old
 
 
+def _confirmed_untagged_merge(pins, approvals, log):
+    merged = pins["merged_sha"]
+    return (merged and pins["release_sha"] and pins["published_sha"] is None and "merge" in approvals
+            and log.get("merge") == {"status": "verified", "sha": merged, "ref": "commit:" + merged}
+            and all(row["status"] == "absent" or (key not in ("tag", "publish") and row["status"] == "verified")
+                    for key, row in log.items()))
+
+
+def _supplement_history(repo, old, pins):
+    candidate, merged = pins["candidate_sha"], pins["merged_sha"]
+    base = old["release_sha"]
+    parents = git.parents(repo, merged)
+    return (len(parents) == 2 and parents[1] == candidate and candidate != base
+            and git.is_ancestor(repo, old["candidate_sha"], old["merged_sha"])
+            and git.is_ancestor(repo, old["merged_sha"], base)
+            and git.is_ancestor(repo, base, parents[0]) and git.is_ancestor(repo, base, candidate)
+            and not git.is_ancestor(repo, candidate, parents[0])
+            and git.is_ancestor(repo, candidate, merged)
+            and git.is_ancestor(repo, merged, pins["release_sha"]))
+
+
+def _operations(repo, version, pins, approvals, source, observations, *, prior, mode, online):
+    previous = prior["operations"] if prior else {}
+    if (mode != "supplement" or previous.get("merge", {}).get("status") != "verified"
+            or not pins["merged_sha"] or pins["merged_sha"] == prior["pins"]["merged_sha"]):
+        return policy.operations(source, previous, pins)
+
+    # A separate PR may follow a confirmed merge before tagging. The previous
+    # receipt stays in the immutable revision. Every other operation still applies.
+    old = prior["pins"]
+    if (not online or prior["version"] != version or prior["inventory"].get("online") is not True
+            or prior["publication"].get("tag_exists") is not False
+            or observations.get("github", {}).get(f"git/ref/tags/v{version}", False) is not None
+            or pins["candidate_sha"] == old["candidate_sha"]
+            or not _confirmed_untagged_merge(old, policy.permissions(prior["approvals"], old), previous)):
+        raise ValueError("operation_already_verified")
+    log = policy.operations(source, {k: v for k, v in previous.items() if k != "merge"}, pins)
+    if not _confirmed_untagged_merge(pins, approvals, log) or not _supplement_history(repo, old, pins):
+        raise ValueError("operation_already_verified")
+    return log
+
+
 def _publication_history(result, prior, online):
     """Retain identifiers through outages without carrying forward any passing verdict."""
     if not prior:
@@ -306,7 +348,8 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
     # must specify this edition and show a receipt tied to the exact release SHA.
     observations.update(distribution=facts.get("distribution"), approved=online and "publish" in approvals,
                         manual_approved=online and "manual" in approvals)
-    log = policy.operations(facts.get("operations", {}), prior["operations"] if prior else {}, pins)
+    log = _operations(repo, version, pins, approvals, facts.get("operations", {}), observations,
+                      prior=prior, mode=mode, online=online)
     if (log.get("restore", {}).get("status") in ("verified", "in_progress", "unknown")
             or log.get("production", {}).get("status") in ("in_progress", "unknown", "absent")):
         pins["production_verified_sha"] = None
