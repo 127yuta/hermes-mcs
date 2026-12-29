@@ -7247,6 +7247,7 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_EP_ERRORS",
      "RX_EP_FORMS",
      "RX_EP_SUPPLEMENTS",
      "rxControl",

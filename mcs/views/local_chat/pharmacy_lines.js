@@ -880,16 +880,20 @@ function rxPortionCheck(row, open) {
     if (unit) state.issue = [row.inputs.unit, state.pending];
   } else if (!row.inputs.potency.value || row.amountCheck || row.editingProduct) {
     state.pending = "薬品と用量・単位・力価区分を確認してください。";
-  } else if (rp?.inputs.per_day.validity?.valid === false || rp?.directions.countConflict()) {
-    // A blank count permits the original slots. Zero or a partial number cannot confirm a sum.
-    state.pending = "1日の回数を確認してください。";
-  }
+  } else if (rp) state.pending = rp.directions.countProblem();
   if (!parts.length && !readCount) return state;
   const at = (index, hint, message) => ({...state, hint, issue: [row.portions[index], (index + 1) + "回目" + message]});
-  if (readCount && daily && daily !== readCount) {
-    const {per_day, usage} = rp.inputs;
-    const pending = "読み取った内訳は" + readCount + "回分です。用法と1日の回数を確認してください。";
-    return {...state, pending, issue: [per_day.readOnly ? usage : per_day, pending]};
+  // Match _paper_dose_errors for each original 221. A shared 181 declaration
+  // is a separate check, never a value for per_day or the number of slots.
+  if (readCount) {
+    const countIssues = [], prefix = "読み取った内訳は" + readCount + "回分です。";
+    if (daily && daily !== readCount) {
+      const {per_day, usage} = rp.inputs;
+      countIssues.push([per_day.readOnly ? usage : per_day, prefix + "用法と1日の回数を確認してください。", "per_day"]);
+    }
+    const supplement = rp.directions.conflictingSupplement(readCount);
+    if (supplement) countIssues.push([supplement, prefix + "用法補足の回数を確認してください。", "direction.extra"]);
+    if (countIssues.length) return {...state, pending: countIssues[0][1], countIssues};
   }
   const count = daily || readCount || Math.max(2, parts.length);
   const validCount = Number.isInteger(count) && count >= 2 && count <= row.portions.length;
@@ -922,7 +926,8 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
   }
   const daily = row.dailyCount;
   if (parts.length || readCount) {
-    if (issue) issues.push(issue);
+    if (check.countIssues) issues.push(...check.countIssues);
+    else if (issue) issues.push(issue);
     else if (!total && row.inputs.amount.value.trim()) issues.push([row.inputs.amount, RX_EP_ERRORS["dosage.amount"]]);
     else if (sum !== undefined && sum !== total) {
       issues.push([row.portionTotal, "内訳合計と1日量が合いません。各回の量と1日量を確認してください。"]);
@@ -1103,11 +1108,21 @@ function rxAmountDetails(row, id, toggle, summary) {
     if (key === "single") return singleField.hidden ? total : single;
     return !uneven && (switcher.hidden || single.value.trim()) ? single : total;
   };
-  // Shared directions and timing boxes can change without an input event on this drug.
+  // Shared directions can change without an input event on this drug. Keep
+  // the closed summary and the open comparison on the same validation result.
+  let summaryParts = [], invalidSummary = false;
   row.doseProblems = () => {
     const check = rxPortionCheck(row, !panel.hidden && uneven);
-    if (uneven && !row.closest("form")?.rxComposing) showPortions(check);
-    return rxDoseProblems(row, check);
+    const issues = rxDoseProblems(row, check);
+    if (!row.closest("form")?.rxComposing) {
+      if (uneven) showPortions(check);
+      const issue = issues[0]?.[1];
+      const extra = issue && (panel.hidden || !uneven) && !summaryParts.includes(issue);
+      const text = (extra ? [...summaryParts, issue] : summaryParts).join(" ／ ");
+      if (summary.textContent !== text) summary.textContent = text;
+      summary.classList.toggle("hc-caution", invalidSummary || Boolean(issue));
+    }
+    return issues;
   };
   const announce = () => {
     if (panel.hidden || !uneven || row.closest("form")?.rxComposing || announced === status) return;
@@ -1137,7 +1152,6 @@ function rxAmountDetails(row, id, toggle, summary) {
     const factor = conversion.value.trim(), target = standard.value.trim();
     const normalized = rxReviewedAmount(factor);
     const revised = /^\d{1,6}\.\d{6,}$/.test(normalized) ? rxReviewedAmount(normalized, true) : normalized;
-    const issue = row.doseProblems()[0]?.[1];
     const invalid = raw && !rxDoseUnits(raw);
     const factorUnits = rxDoseUnits(revised);
     const stored = factor && factorUnits && revised !== normalized
@@ -1158,9 +1172,9 @@ function rxAmountDetails(row, id, toggle, summary) {
     ];
     if (invalid) details.push(RX_EP_ERRORS["dosage.amount"]);
     if (factor && !factorUnits) details.push("換算係数を確認してください。");
-    if (issue && (panel.hidden || !uneven) && !details.includes(issue)) details.push(issue);
-    summary.textContent = details.filter(Boolean).join(" ／ ");
-    summary.classList.toggle("hc-caution", Boolean(invalid || issue || factor && !factorUnits));
+    summaryParts = details.filter(Boolean);
+    invalidSummary = Boolean(invalid || factor && !factorUnits);
+    row.doseProblems();
     toggle.setAttribute("aria-label", row.drugLabel + "の用量内訳とコメント");
     problem.textContent = "";
   };

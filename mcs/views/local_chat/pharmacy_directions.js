@@ -302,6 +302,19 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const shortcut = el("span", "", "rx-usage-number");
   const countConflict = () => perDay.value && (selected?.per_day && Number(perDay.value) !== selected.per_day ||
     selected?.variable || selected?.as_needed);
+  const countProblem = () => {
+    if (countConflict()) return RX_EP_ERRORS.per_day;
+    if (selected?.specify_count && !(Number(perDay.value) >= 11)) {
+      return "○回の用法には11〜99回を記入します。1〜10回は回数別の用法を選んでください。";
+    }
+    return perDay.validity?.valid === false ? "1日の回数は1〜99の整数で入力してください。" : "";
+  };
+  // Match pharmacy_directions._declared_counts. A limit, condition or time is not a daily count.
+  const conflictingSupplement = count => supplements.fields.find(({kind, input}) => {
+    if (kind.value !== "5") return false;
+    const match = rxUsageKey(input.value).match(/^(1日)?(\d{1,2})回$/);
+    return match && (match[1] || selected?.specify_count) && Number(match[2]) !== (selected?.per_day || count);
+  })?.input;
   const hint = () => {
     const item = selected;
     const conflict = item?.forms?.length && form.value && !item.forms.includes(form.value);
@@ -383,7 +396,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    composing: () => composing, choosing: picker.choosing, countConflict,
+    composing: () => composing, choosing: picker.choosing, countProblem, conflictingSupplement,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
     save: () => ({selected, fixed}), restore: state => {chosenFor = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

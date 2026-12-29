@@ -483,6 +483,118 @@ async function checkReadPortionAndSharedCount() {
   } finally {h.restore();}
 }
 
+async function checkDeclaredPortionFrequency() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await openReadDoses(h, {A: {}, B: {portions: ["1.5", "0.5"]}});
+    const {grid} = form, [rp] = grid.rps(), [one, two] = grid.rows();
+    h.answers[candidates] = rxOfficial([]);
+    await typed(h, form, rp.inputs.usage, "合成の原文");
+    rp.querySelector(".rx-usage-other").onclick();
+    const {fields, panel} = rp.directions.supplements;
+    panel.tagName = "DETAILS"; // The browser's tagName used by revealEditorField.
+    const next = form.querySelector(".rx-read-next"), total = two.portionTotal;
+    const issues = fields => h.run("rxProblems")(form, fields);
+    const original = JSON.stringify(grid.collect().lines.map(line => line.dosage));
+    two.openMore();
+    panel.lastChild.click();
+    h.type(form, "1日3回まで", fields[0].input);
+    panel.lastChild.click();
+    const {input, kind} = fields[1];
+    for (const text of ["3回", "朝夕に3回", "1日100回", "１日　２回"]) {
+      h.type(form, text, input);
+      assert.equal(issues().length, 0);
+      assert.match(content(total), /内訳合計 2錠（一致）/);
+    }
+    h.type(form, "1", kind);
+    h.type(form, "1日3回", input);
+    assert.equal(issues().length, 0, "only a continuation declares a count");
+    h.type(form, "5", kind);
+    for (const text of ["1日3回", "１ 日０３回", "1日0回"]) {
+      h.type(form, text, input);
+      const before = JSON.stringify(grid.collect());
+      assert.equal(rp.inputs.per_day.value, "");
+      assert.match(content(rp.querySelector(".rx-rp-head")), /要入力1件/);
+      assert.match(content(total), /内訳は2回分.*補足/);
+      assert.doesNotMatch(total.getAttribute("aria-label"), /内訳合計|一致/);
+      for (const errors of [issues(), issues(["lines.2.direction.extra"])]) {
+        assert.ok(errors.length === 1 && errors[0].input === input);
+        assert.match(errors[0].text, /薬剤2.*内訳は2回分/);
+        const find = text => h.run("rxBatchMatches")(grid, errors, text, true);
+        assert.equal(find("合成薬A").matches.length, 0);
+        const {matches, shown} = find("");
+        assert.ok(matches.length === 1 && matches[0].row === two && shown.has(two) && !shown.has(one));
+      }
+      panel.open = false;
+      two.portions[0].focus();
+      h.press(form, "F8");
+      assert.ok(panel.open && document.activeElement === input && !next.hidden);
+      const links = form.querySelector(".form-problems").querySelectorAll("button");
+      assert.equal(links.length, 1);
+      for (const label of [next.title, next.getAttribute("aria-label"), content(links[0])]) {
+        assert.match(label, /薬剤2.*内訳は2回分/);
+      }
+      links[0].click();
+      assert.ok(document.activeElement === input);
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(JSON.stringify(grid.collect()), before);
+      assert.equal(h.posts.length, 0);
+    }
+    two.parts.detail.click();
+    assert.match(content(two.querySelector(".rx-amount-summary")), /補足/);
+    h.type(form, "1日2回", input);
+    assert.doesNotMatch(content(two.querySelector(".rx-amount-summary")), /補足/);
+    assert.ok(next.hidden && !issues().length);
+    assert.match(content(rp.querySelector(".rx-rp-head")), /要入力0件/);
+    two.openMore();
+    assert.match(content(total), /内訳合計 2錠（一致）/);
+    assert.ok(grid.collect().lines.every(line => line.per_day === null));
+    assert.equal(JSON.stringify(grid.collect().lines.map(line => line.dosage)), original);
+  } finally {h.restore();}
+}
+
+async function checkSpecifiedPortionFrequency() {
+  const h = rxWorkspaceHarness();
+  try {
+    const entry = {code: "137Z000000000000", name: "１日○回　口腔内塗布", forms: ["1", "4", "3", "6", "9"],
+      per_day: null, specify_count: true, guide: true, site: 0};
+    h.answers[candidates] = rxOfficial([entry]);
+    const form = await openReadDoses(h, {A: {}, B: {portions: ["1", "0.5", "0.5"]}});
+    const {grid} = form, [rp] = grid.rps(), row = grid.rows()[1], count = rp.inputs.per_day;
+    await typed(h, form, rp.inputs.usage, entry.code);
+    row.openMore();
+    const original = JSON.stringify(grid.collect().lines[1].dosage);
+    const supplement = rp.directions.supplements.fields[0].input;
+    for (const value of ["3", "10", "11", "99", "3"]) {
+      h.type(form, value, count);
+      const limit = Number(value) < 11, mismatch = value !== "3";
+      const fields = ["lines.2.per_day"];
+      if (mismatch) fields.push("lines.2.direction.extra");
+      for (const errors of [h.run("rxProblems")(form), h.run("rxProblems")(form, fields)]) {
+        assert.ok(errors.length === fields.length && errors[0].input === count);
+        assert.equal(errors[0].text.includes("11〜99回"), limit);
+        assert.equal(errors[0].text.includes("内訳は3回分"), mismatch);
+        if (mismatch) assert.ok(errors[1].input === supplement && /薬剤2.*補足/.test(errors[1].text));
+        const first = h.run("rxBatchMatches")(grid, errors, "合成薬A", true);
+        assert.equal(first.matches.length, Number(limit), "only the shared usage constraint applies to A");
+      }
+      assert.doesNotMatch(content(row.portionTotal) + row.portionTotal.getAttribute("aria-label"), /内訳合計|一致/);
+      assert.ok(content(rp.querySelector(".rx-rp-head")).includes("要入力" + fields.length + "件"));
+    }
+    h.press(form, "F8");
+    assert.ok(document.activeElement === count);
+    assert.match(form.querySelector(".rx-read-next").title, /11〜99回/);
+    h.type(form, "2回", supplement);
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.input === supplement));
+    h.type(form, "3回", supplement);
+    assert.equal(h.run("rxProblems")(form).length, 1);
+    assert.equal(JSON.stringify(grid.collect().lines[1].dosage), original);
+    const valid = await openReadDoses(h, {A: {entry, per_day: 11, supplements: [{kind: "5", text: "11回"}]}});
+    assert.equal(h.run("rxProblems")(valid).length, 0);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkClosedPortionName() {
   const h = rxWorkspaceHarness();
   try {
@@ -848,6 +960,7 @@ async function checkManualAndReadUsageParity() {
 
 module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, checkOnlyConflictingDoseIsMarked,
   checkPortionSlotsAndComparisons, checkPortionOriginalOrderAndGaps, checkPortionSourceEditionAndRead,
-  checkReadPortionSharedTarget, checkJoinedPortionReasons, checkReadPortionAndSharedCount, checkClosedPortionName,
+  checkReadPortionSharedTarget, checkJoinedPortionReasons, checkReadPortionAndSharedCount,
+  checkDeclaredPortionFrequency, checkSpecifiedPortionFrequency, checkClosedPortionName,
   checkReadSingleRejectedWithPortions, checkReadSingleSwitchAfterRejection, checkInvalidPortionFrequency, checkReadPortionsWithoutFrequency,
   checkDoseBasisAndPrecision, checkManualAndReadUsageParity].map(check => whenPharmacy(collected(check.name, check)));

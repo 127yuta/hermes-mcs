@@ -117,6 +117,7 @@ function rxServerProblem(row, rp, name) {
 }
 function rxProblems(form, serverFields = []) {
   const grid = form.grid, issues = new Map();
+  const remaining = new Set(serverFields || []);
   const issue = (input, text, prefix = "", open = null, recheck = false, doseRow = null) => {
     if (!input) return;
     if (!issues.has(input)) issues.set(input, {input, text, prefix, open, recheck});
@@ -169,8 +170,11 @@ function rxProblems(form, serverFields = []) {
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
-      for (const [input, text] of row.doseProblems()) {
+      for (const [input, text, field] of row.doseProblems()) {
         problem(input, text, {doseRow: rxDrugForField(input) ? null : row});
+        // The scan reports this drug's conflict on a shared control. Keep its precise
+        // destination and reason instead of adding a second, Rp-wide error.
+        if (field && remaining.size) remaining.delete("lines." + (namedRows.indexOf(row) + 1) + "." + field);
       }
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
@@ -200,14 +204,11 @@ function rxProblems(form, serverFields = []) {
     for (const {input} of rp.directions.supplements.fields) {
       if (!input.value.trim()) mark(input, "補足を入力するか、不要なら外してください。");
     }
-    if (rp.directions.countConflict()) mark(get("per_day"), RX_EP_ERRORS.per_day);
-    if (entry?.specify_count && !(Number(get("per_day").value) >= 11)) {
-      mark(get("per_day"), "○回の用法には11〜99回を記入します。1〜10回は回数別の用法を選んでください。");
-    }
-    if (get("per_day").validity?.valid === false) mark(get("per_day"), "1日の回数は1〜99の整数で入力してください。");
+    const countProblem = rp.directions.countProblem();
+    if (countProblem) mark(get("per_day"), countProblem);
     if (get("interval_days").validity?.valid === false) mark(get("interval_days"), "間隔は1〜31の整数で入力してください。");
   });
-  for (const key of serverFields || []) {
+  for (const key of remaining) {
     const [top, index, ...fields] = key.split(".");
     const row = top === "lines" && namedRows[Number(index) - 1];
     if (row) {
