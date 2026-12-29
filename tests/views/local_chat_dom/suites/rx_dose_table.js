@@ -436,6 +436,127 @@ function checkDoseGroupSchedules() {
   } finally {h.restore();}
 }
 
+function checkDoseHistoryCourses() {
+  const h = rxWorkspaceHarness();
+  try {
+    const rx = doseScheduleRecord(), [first] = rx.instructions;
+    const next = {...first, targets: [{scope: "line", number: 1}], starts_on: "2028-03-03", ends_on: "2028-03-05"};
+    const draw = later => {
+      rx.instructions = [later, first];
+      const panel = h.run("rxReadView")(rx).querySelector(".rx-dose-table");
+      panel.open = true;
+      panel.ontoggle();
+      return day => {
+        doseDate(panel, "2028-03-" + day);
+        const rows = panel.querySelector("tbody").children;
+        const source = openDoseSource(rows.at(-1).querySelector('[data-label="朝"]'));
+        const member = source.querySelectorAll("p").find(node => content(node).includes("1行目"));
+        return {member: content(member), morning: content(rows[0].querySelector('[data-label="朝"]')),
+          evening: content(rows[0].querySelector('[data-label="夕"]')), status: content(panel.querySelector(".rx-dose-status"))};
+      };
+    };
+    const specific = {...next, value: {pattern: "specific_dates", dates: ["2028-03-03", "2028-03-05"]}};
+    const at = draw(specific);
+    assert.match(at("02").member, /3\/2/);
+    for (const day of ["03", "05"]) {
+      const {member} = at(day);
+      assert.ok(member.includes("指定日 2028-03-" + day));
+      assert.match(member, /追加指示1.*日ごとの指示を確認/);
+      assert.doesNotMatch(member, /期間外|3\/2/);
+    }
+    assert.match(at("04").member, /表示日は指定日に含まれません.*日ごとの指示を確認/);
+    assert.match(at("06").member, /表示日は期間外/);
+    const cycle = draw({...next, timings: [], ends_on: undefined,
+      value: {pattern: "cycle", on_days: 1, off_days: 1, phase: "on"}});
+    assert.doesNotMatch(cycle("05").member, /期間外|3\/2/);
+    assert.match(cycle("06").member, /日ごとの指示を確認/);
+    const unclear = draw({...next, starts_on: undefined, value: {pattern: "daily", start_basis: "unknown"}});
+    assert.match(unclear("05").member, /開始日を確認.*追加指示1/);
+    for (const status of ["unknown", "conflict", "omitted"]) {
+      const pending = draw({...next, status, value: undefined});
+      assert.match(pending("02").morning, /1錠.*一包化/s);
+      const {member, morning, evening, status: summary} = pending("05");
+      assert.match(member, /確認.*追加指示1/);
+      assert.doesNotMatch(member, /期間外/);
+      assert.match(morning, /期間要確認.*追加指示1/s);
+      assert.doesNotMatch(morning, /1錠|○|一包化|期間外/);
+      assert.match(evening, /1錠/);
+      assert.match(summary, /期間要確認1薬/);
+      assert.match(pending("06").member, /表示日は期間外/);
+    }
+    for (const other of [{...specific, timings: ["evening"]}, {...specific, targets: [{scope: "line", number: 2}]},
+      {...specific, stale: "course"}, {...next, status: "none", value: undefined},
+      {...next, status: "not_applicable", value: undefined}]) {
+      const {member} = draw(other)("05");
+      assert.match(member, /期間外.*追加指示2/);
+      assert.doesNotMatch(member, /指定日|追加指示1/);
+    }
+    // A count of dispensed days cannot supply a missing end for the later course.
+    Object.assign(rx.lines[0], {days: 2, ended_on: null});
+    const open = {...next, ends_on: undefined};
+    assert.match(draw({...open, value: {pattern: "every_other_day"}})("05").member, /終了日を確認.*追加指示1/);
+    assert.match(draw({...open, status: "unknown", value: undefined})("05").morning, /期間要確認.*追加指示1/s);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkDoseHistoryGroupTimings() {
+  const h = rxWorkspaceHarness();
+  try {
+    const drug = (rp_no, name, extra) => rxElectronicLine(name, {rp_no, drug_code: "69000000" + rp_no,
+      started_on: "2028-03-01", ended_on: "2028-03-07", single: "1", one_pack: true, ...extra});
+    const evening = {entry: {name: "１日１回夕食後　服用", code: "1011000004000000", per_day: 1}, timings: ["evening"]};
+    const lines = [drug(1, "合成朝錠", {}), drug(2, "合成夕錠", evening), drug(3, "合成夕隔日錠", {...evening, interval_days: 2}),
+      drug(4, "合成夕指定錠", evening), drug(5, "合成時点不明錠", {usage_read: "rule", direction: null, timings: ["morning"]})];
+    const positions = lines.map(line => line.rp_no);
+    const rx = rxPreviousRecord({lines, rp_numbers: positions, mixes: [], issued_on: "2028-03-01",
+      direction_masters: {[RX_TEST_AM.code]: {...RX_TEST_AM, timings: ["morning"]}},
+      prep_groups: [{group_no: 1, kind: "one_pack", positions, timings: []}],
+      instructions: [{kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 4}],
+        value: {pattern: "specific_dates", dates: ["2028-03-05"]}}]});
+    const original = structuredClone(rx);
+    const projection = h.run("rxDoseProjection")(rx);
+    for (const row of projection.rows.slice(2, 4)) assert.equal(row.slots, null, "表外の薬は時点別の一括変更に加えない");
+    const panel = h.run("rxReadView")(rx).querySelector(".rx-dose-table");
+    panel.open = true;
+    panel.ontoggle();
+    const rows = panel.querySelector("tbody").children;
+    const cell = (n, time) => rows[n - 1].querySelector('[data-label="' + time + '"]');
+    assert.equal(content(cell(2, "朝")), "—");
+    assert.equal(content(cell(1, "夕")), "—");
+    for (const day of ["", "2028-03-05"]) {
+      doseDate(panel, day);
+      button(panel, "朝").click();
+      const morning = content(openDoseSource(cell(1, "朝")));
+      assert.match(morning, /合成朝錠/);
+      assert.doesNotMatch(morning, /合成夕/);
+      assert.match(morning, /合成時点不明錠.*時点.*確認/);
+      button(panel, "朝").click();
+      const night = content(openDoseSource(cell(2, "夕")));
+      assert.doesNotMatch(night, /合成朝錠/);
+      assert.match(night, /合成夕錠.*合成夕隔日錠.*日ごとの指示を確認.*合成夕指定錠.*日ごとの指示を確認/s);
+      assert.match(night, /合成時点不明錠.*時点.*確認/);
+    }
+    button(panel, "調剤別").click();
+    assert.equal(panel.querySelector(".rx-pack-set").querySelectorAll(".rx-pack-member").length, lines.length);
+    assert.deepEqual(rx, original);
+    // A group instruction still opens its original scope, distinct from the filtered member list.
+    rx.instructions.push({kind: "packing", status: "confirmed", targets: [{scope: "group", number: 1}],
+      value: {method: "one_pack"}});
+    const jumps = [], edit = h.run("rxDoseTable")(() => rx, ref => jumps.push(ref));
+    edit.open = true;
+    edit.ontoggle();
+    const source = openDoseSource(edit.querySelector('[data-label="朝"]'));
+    assert.doesNotMatch(source.querySelectorAll("p").map(content).join(""), /合成夕/);
+    assert.match(content(source.querySelector(".hc-note")), /元の追加指示（絞り込み前）.*合成朝錠.*合成夕錠/s);
+    assert.match(content(source), /元の指示は5薬/);
+    source.querySelector("button").click();
+    assert.equal(jumps[0].number, 2);
+    assert.equal(jumps[0].timing, "morning");
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 function checkDoseSupplements() {
   const h = rxWorkspaceHarness();
   try {
@@ -1399,6 +1520,8 @@ module.exports = [
   whenPharmacy(collected("1722 暦日数の境界と起点不明を時点別に判定し、期間要確認の薬を重複して数えない", checkDosePeriodBounds)),
   whenPharmacy(collected("1722 記載された量と追加指示を比較し、複数薬の量を個々の薬に割り振らない", checkDoseInstructionQuantities)),
   whenPharmacy(collected("1722 一包化の内訳で該当する薬だけ日ごとの指示の確認を促す", checkDoseGroupSchedules)),
+  whenPharmacy(collected("1722 履歴で毎日の後に続く指定日・未確認の指示を同じ時点と対象だけに反映する", checkDoseHistoryCourses)),
+  whenPharmacy(collected("1722 履歴で時点指定のない包を服用時点に合わせ、時点不明の薬は確認を促す", checkDoseHistoryGroupTimings)),
   whenPharmacy(collected("1722 用法補足の一包化と粉砕を時点別の指示に置き換えない", checkDoseSupplements)),
   whenPharmacy(collected("1722 時点・薬・表示日で絞っても表外、別の時点の指示、服用期間を見失わない", checkDoseFilters)),
   whenPharmacy(collected("1722 全時点の変更、前回の指示、未取得を区別し、元の対象と期間を渡す", checkDoseSources)),

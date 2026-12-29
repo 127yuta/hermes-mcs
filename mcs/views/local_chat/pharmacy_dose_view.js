@@ -120,16 +120,20 @@ function rxDoseSlots(line, master) {
   const missing = line.dosage?.portions?.length ? "表のどの時点か特定できません" : "時点の記録なし";
   if (line.unreadable_direction) return {reason: "用法を読み取れません"};
   if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
-  if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) return {reason: "隔日・間隔指定", spaced: true};
-  if (!dir && line.usage_read !== "manual") return {reason: missing};
-  if (line.timings?.length) return rxKnownTimings(line.timings) && (line.per_day == null || line.per_day === line.timings.length)
-    ? {slots: line.timings} : {reason: "時点を確認してください"};
   const times = master?.timings;
-  if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
+  let result = {reason: missing};
+  if (line.timings?.length && (dir || line.usage_read === "manual")) {
+    result = rxKnownTimings(line.timings) && (line.per_day == null || line.per_day === line.timings.length)
+      ? {slots: line.timings} : {reason: "時点を確認してください"};
+  } else if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
       master.name === line.usage && (!master.forms?.length || master.forms.includes(dir.form)) &&
       rxKnownTimings(times) && times.length && master.per_day === times.length &&
-      (line.per_day == null || line.per_day === times.length)) return {slots: times, fromCode: true};
-  return {reason: missing};
+      (line.per_day == null || line.per_day === times.length)) result = {slots: times, fromCode: true};
+  // Spacing prevents a daily cell, but does not erase a recorded time from a group's breakdown.
+  if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) {
+    return {reason: "隔日・間隔指定", spaced: true, recordedSlots: result.slots};
+  }
+  return result;
 }
 
 const RX_MISSING_TARGET_NOTICE = "指示の対象の薬を特定できません。原本を確認してください。";
@@ -164,7 +168,7 @@ function rxViewScopeMatches(item, groups) {
 }
 
 function rxDoseDayCheck(row, timings) {
-  const special = row.instructions.some(({item}) => item.kind === "schedule" && item.status === "confirmed" &&
+  const special = row.schedules.some(({item}) => item.status === "confirmed" &&
     item.value?.pattern && item.value.pattern !== "daily" &&
     (!timings?.length || !item.timings?.length || item.timings.some(t => timings.includes(t))));
   return row.spaced || special ? "日ごとの指示を確認" : "";
@@ -274,6 +278,9 @@ function rxDoseProjection(rx) {
     row.standalonePack = row.line.one_pack && !rx.unreadable_targets &&
       !groups.some(g => g.kind === "one_pack" && g.positions?.includes(row.position));
     row.standaloneMix = row.line.mixing && !row.line.mix_no && !rx.unreadable_targets;
+    // Keep the recorded times for group details without making a non-daily row eligible for a bulk edit.
+    row.recordedSlots ??= row.slots;
+    row.schedules = row.instructions.filter(({item}) => item.kind === "schedule" && !["none", "not_applicable"].includes(item.status));
     const check = rxDoseDayCheck(row);
     if (check) {
       row.slots = null;
@@ -503,22 +510,35 @@ function rxViewGroups(body, model, jump) {
 // timings. A gap between two instructions is not an ordinary dosing day.
 function rxDosePeriods(row, timing) {
   const {line} = row;
-  const daily = row.instructions.filter(({item}) => item.kind === "schedule" && item.status === "confirmed" &&
-    !item._needsReconfirm && item.value?.pattern === "daily" && (!item.timings?.length || item.timings.includes(timing)));
-  return (daily.length ? daily : [null]).map(entry => {
-    const item = entry?.item;
-    const start = item?.value.start_basis === "unknown" ? null : item?.starts_on || line.started_on;
+  const schedules = row.schedules.filter(({item}) => !item.timings?.length || item.timings.includes(timing));
+  const confirmed = ({item}) => item.status === "confirmed" && !item._needsReconfirm && item.value?.pattern;
+  // A pending instruction can require a check on its dates, but cannot replace the ordinary course.
+  if (!schedules.some(confirmed)) schedules.unshift(null);
+  return schedules.map(entry => {
+    const item = entry?.item, value = item?.value;
+    const start = value?.start_basis === "unknown" ? null : item?.starts_on || line.started_on;
     const starts_on = rxDoseValidDay(start) ? start : null;
     const end = item?.ends_on || line.ended_on;
     let ends_on = rxDoseValidDay(end) ? end : null;
+    if (entry && !confirmed(entry)) {
+      return {starts_on, ends_on, entry, check: item._needsReconfirm ? "前回Do再確認要" : "服用日程を確認"};
+    }
+    if (value?.pattern === "specific_dates") {
+      const dates = value.dates;
+      if (!Array.isArray(dates) || !dates.length || new Set(dates).size !== dates.length || dates.some(date =>
+        !rxDoseValidDay(date) || !rxDoseOnDay({starts_on, ends_on}, date))) return {entry, check: "指定日を確認"};
+      const ordered = [...dates].sort();
+      return {starts_on: starts_on || ordered[0], ends_on: ends_on || ordered.at(-1), entry, dates: ordered};
+    }
     // pharmacy_expected._schedule_dates: recorded ends take precedence.
     // Only a daily course can fall back to the line's days. dose_days is not a calendar span.
-    const days = item?.value.calendar_days ?? (row.slots?.includes(timing) && line.days);
+    const days = value?.calendar_days ?? (row.slots?.includes(timing) && line.days);
     if (!end && starts_on && Number.isInteger(days) && days > 0 && days <= 3650) {
       const last = shiftDay(starts_on, days - 1);
       if (isDayValue(last)) ends_on = last;
     }
-    return {starts_on, ends_on, entry, calculated: !end && !!ends_on, check: rxDosePeriodCheck(starts_on, ends_on)};
+    return {starts_on, ends_on, entry, quantity: value?.quantity, calculated: !end && !!ends_on,
+      check: rxDosePeriodCheck(starts_on, ends_on)};
   });
 }
 
@@ -555,18 +575,27 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump}) {
       const scope = [rxScopeText(group), group.note].filter(Boolean).join("　");
       if (scope) details.append(el("p", scope));
       for (const member of members) {
-        const {line, position} = member;
+        const {line, position, recordedSlots} = member;
+        if (recordedSlots && !recordedSlots.includes(timing)) continue;
+        const uncertain = !recordedSlots && "服用時点を確認";
         const special = rxDoseDayCheck(member, [timing]);
         const periods = rxDosePeriods(member, timing);
         const {active, outside, check} = rxDosePeriodState(periods, day);
-        const dates = (active.length ? active : periods).map(p =>
-          rxPeriodText(p.starts_on, p.ends_on) + (p.calculated ? "（日数から計算）" : ""));
-        details.append(el("p", [position + "行目", line.drug_name, ...dates, outside, check, special].filter(Boolean).join("　"),
-          special || check ? "hc-caution" : ""));
+        const dates = (active.length ? active : periods).map(p => {
+          if (!p.dates) return rxPeriodText(p.starts_on, p.ends_on) + (p.calculated ? "（日数から計算）" : "");
+          const specified = day && active.length ? (p.dates.includes(day) ? "指定日 " + day : "表示日は指定日に含まれません") :
+            "指定日 " + p.dates.join("・");
+          return specified + "（追加指示" + p.entry.number + "）";
+        });
+        details.append(el("p", [position + "行目", line.drug_name, uncertain, ...dates, outside, check, special].filter(Boolean).join("　"),
+          uncertain || special || check ? "hc-caution" : ""));
       }
     }
     if (item?._needsReconfirm) details.append(el("p", "前回の指示です。今回の内容を再確認してください。", "hc-caution"));
-    if (item) details.append(el("div", rxInstructionSummary(item, model.rx), "hc-note"));
+    if (item) {
+      const original = group && entry.keys.size > 1 ? "元の追加指示（絞り込み前）\n" : "";
+      details.append(el("div", original + rxInstructionSummary(item, model.rx), "hc-note"));
+    }
     if (!jump) return;
     const count = entry ? entry.keys.size : group.positions.length;
     const target = entry ? "追加指示" + number : rxGroupName(group);
@@ -584,21 +613,20 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump}) {
 
 function rxDoseCellQuantity(cell, dosage, periods) {
   const single = !dosage?.portions?.length && dosage?.single ? rxRecordedQuantity(dosage.single, dosage.unit) : "";
-  const specified = periods.filter(p => p.entry?.item.value.quantity);
+  const specified = periods.filter(p => p.quantity);
   if (!specified.length) {
     cell.replaceChildren(el("strong", single || "○"));
     return;
   }
   cell.replaceChildren();
   if (single) cell.append(el("span", "処方行の1回量 " + single + (dosage.potency === "2" ? "（力価）" : "")));
-  for (const {entry, starts_on, ends_on} of specified) {
-    const {item, number, positions} = entry;
+  for (const {entry, quantity: q, starts_on, ends_on} of specified) {
+    const {number, positions} = entry;
     const label = "追加指示" + number;
     if (positions.size > 1) {
       cell.append(el("span", label + "（" + positions.size + "薬共通）　薬ごとの量を確認", "hc-caution"));
       continue;
     }
-    const q = item.value.quantity;
     const range = periods.length > 1 && rxPeriodText(starts_on, ends_on);
     cell.append(el("span", [label, range, rxInstructionDose(q)].filter(Boolean).join("　")));
     if (!single || q.meaning !== "single") continue;
