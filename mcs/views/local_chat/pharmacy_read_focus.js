@@ -3,11 +3,12 @@
 // single_conflicts checks the recorded unit first. A suffix alone is ambiguous
 // (g vs mg), and a package size starting with a digit needs a separating space.
 function rxDirectSupplement(text, unit) {
-  const dose = text.normalize("NFKC").trim(), suffix = unit.normalize("NFKC").trim();
+  const value = text.normalize("NFKC").trim(), suffix = unit.normalize("NFKC").trim();
+  const dose = value.endsWith(suffix) ? value : value.replace(/ *[。.]$/, "");
   if (!suffix || !dose.endsWith(suffix)) return false;
   const prefix = dose.slice(0, -suffix.length);
   if (/^[\d.]/.test(suffix) && !prefix.endsWith(" ")) return false;
-  return /^(?:1回量? *:? *)?\d+(?:[./]\d+)? *$/.test(prefix);
+  return /^(?:1\s*回(?:\s*量|\s*につき)? *:? *)?\d+(?:[./]\d+)? *$/.test(prefix);
 }
 
 // A response names positions in the submitted prescription. Keep row, rp and preparation
@@ -15,6 +16,7 @@ function rxDirectSupplement(text, unit) {
 function rxReadPositions(form, values, equal) {
   const grid = form.grid;
   const named = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  const medication = grid.medication?.collect();
   // direction.extra also covers missing times and conditions. Only retire a
   // count error when neither the usage nor the current dose still conflicts.
   const countConflict = (row, rp) => {
@@ -89,6 +91,8 @@ function rxReadPositions(form, values, equal) {
         // A required group can be absent. Leave the link to the row operations
         // available until a group is created, without pointing at a replacement.
         else if (!item && index === "1" && !grid.prepTarget(kind, 1) && unchangedRows()) result.push(field);
+      } else if (kind === "medication_changes" || kind === "medication_withdrawals") {
+        if (unchangedRows() && equal(medication, grid.medication?.collect())) result.push(field);
       } else if (kind === "instructions") {
         const i = Number(index) - 1, item = references[i];
         if (!unchangedRows()) continue;
