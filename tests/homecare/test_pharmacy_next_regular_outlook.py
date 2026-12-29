@@ -157,30 +157,64 @@ class NextRegularOutlookTest(unittest.TestCase):
                 res = self.run_eval(rx_course(None, "2026-02-01", self.second["lines"], medication_changes=[change]), history=history)
                 self.assertEqual([it["classification"] for it in res["items"]], expected)
 
-    def test_voided_normal_and_malformed_changes(self):
-        for flag in (dict(voided=True), dict(void_kind="wrong_patient")):
-            res = self.run_eval(self.marked, normal={**self.normal, **flag})
-            self.assertEqual(res["summary"]["packaging_plan"]["action"], "unset")
+    def test_voided_inputs_and_malformed_changes(self):
+        for flag in (dict(voided_at=10), dict(voided=True), dict(void_kind="wrong_patient")):
+            with self.subTest(flag=flag):
+                res = self.run_eval(self.marked, normal={**self.normal, **flag})
+                self.assertEqual(res["summary"]["packaging_plan"]["action"], "unset")
+                void = self.run_eval(self.marked, normal=self.normal, history=[self.normal, dict(self.marked, version=2, **flag)])
+                self.assertEqual((void["status"], void["reason"], void["items"]), ("failed", "draft_voided", []))
         for bad in ([None], [dict(relation="stop", previous="x")]):
             res = self.run_eval({**self.second, "medication_changes": bad})
             self.assertEqual((res["status"], res["reason"]), ("failed", "invalid_medication_changes"))
 
+    def test_source_position_only_events_are_not_dropped(self):
+        unsaved = rx_course(None, "2026-03-01", self.second["lines"])
+        ends, recheck, second_only = [outlook.ENDS_THIS_TIME] * 2, [outlook.NEEDS_RECHECK] * 2, [outlook.CANDIDATE, outlook.NEEDS_RECHECK]
+        rows = (("transfer_position", dict(kind="transfer", source_position=1), ends, ends),
+                ("stop_source", dict(kind="stop", source_prescription_id=1, source_position=2), recheck, second_only),
+                ("stop_both_ids", dict(kind="stop", prescription_id=2, source_prescription_id=1, source_position=2), recheck, second_only),
+                ("stop_no_id", dict(kind="stop", source_position=2), recheck, recheck))
+        for label, extra, marked, plain in rows:
+            for draft, expected in ((self.marked, marked), (unsaved, plain)):
+                with self.subTest(case=label, draft=draft["prescription_id"]):
+                    res = self.run_eval(draft, normal=self.normal, history=[self.normal], latest_events=[dict(ACCESS, **extra)])
+                    self.assertEqual([it["classification"] for it in res["items"]], expected)
+                    self.assertNotEqual(res["summary"]["packaging_plan"]["action"], "restore")
+
+    def test_unverifiable_inputs_stay_safe_without_leaking(self):
+        both = [outlook.NEEDS_RECHECK] * 2
+        rows = (("hidden_stop", dict(kind="stop", scope="patient", authorized=False, drug_name="秘匿薬", note="秘匿理由")),
+                ("hidden_transfer", dict(kind="transfer", scope="patient", authorized=False, note="秘匿理由")),
+                ("void_without_id", dict(kind="void")),
+                ("blank_name_stop", dict(kind="stop", drug_name=" 　")))
+        for label, extra in rows:
+            with self.subTest(case=label):
+                res = self.run_eval(self.marked, normal=self.normal, latest_events=[{**ACCESS, **extra}])
+                self.assertEqual(([it["classification"] for it in res["items"]], res["summary"]["packaging_plan"]["action"]), (both, "unset"))
+                self.assertNotIn("秘匿", json.dumps(res, ensure_ascii=False))
+        hidden = self.run_eval(self.marked, normal={**self.normal, "authorized": False})
+        self.assertEqual(hidden["summary"]["packaging_plan"]["action"], "unset")
+        change = shaped(dict(relation="stop", previous=dict(prescription_id=1, version=1, position=2), starts_on="2026-02-01", evidence="prescription", confirmation="confirmed"))
+        res = self.run_eval(rx_course(None, "2026-02-01", self.second["lines"], medication_changes=[change]), previous=self.normal)
+        self.assertEqual([it["classification"] for it in res["items"]], [outlook.CANDIDATE, outlook.NEEDS_RECHECK])
+
     def test_latest_reconciliation_insufficient_basis_and_disabled_flag(self):
-        res_stop = self.run_eval(self.second, latest_events=[dict(ACCESS, event_id=1, version=1, kind="stop", position=1)])
-        self.assertEqual((res_stop["items"][0]["classification"], res_stop["items"][1]["axes"]["packaging"]["action"]), (outlook.ENDS_THIS_TIME, "unset"))
-        res_pt = self.run_eval(self.marked, normal=self.normal, latest_events=[dict(ACCESS, kind="stop", scope="patient")])
-        self.assertEqual(([it["classification"] for it in res_pt["items"]], res_pt["summary"]["packaging_plan"]["action"]), ([outlook.ENDS_THIS_TIME, outlook.ENDS_THIS_TIME], "unset"))
-        for ev in (dict(ACCESS, kind="stop"), dict(ACCESS, kind="stop", drug_code="690000002"), dict(ACCESS, kind="stop", drug_code="690000999"), dict(ACCESS, kind="stop", position=99)):
-            r = self.run_eval(self.marked, normal=self.normal, latest_events=[ev])
-            self.assertEqual(r["summary"]["packaging_plan"]["action"], "unset")
-            self.assertTrue(all(it["classification"] != outlook.CANDIDATE and not it["next_addition_allowed"] for it in r["items"]))
-        for vflag in (dict(voided_at=10), dict(voided=True)):
-            r_void = self.run_eval(self.marked, normal=self.normal, history=[self.normal, dict(self.marked, version=2, **vflag)])
-            self.assertEqual((r_void["status"], r_void["reason"], r_void["items"]), ("failed", "draft_voided", []))
+        ends, recheck = [outlook.ENDS_THIS_TIME] * 2, [outlook.NEEDS_RECHECK] * 2
+        rows = (("line_stop", dict(event_id=1, version=1, kind="stop", position=1), [outlook.ENDS_THIS_TIME, outlook.NEEDS_RECHECK]),
+                ("patient_stop", dict(kind="stop", scope="patient"), ends), ("patient_transfer", dict(kind="transfer", scope="patient"), ends),
+                ("unscoped_stop", dict(kind="stop"), recheck), ("code_without_system", dict(kind="stop", drug_code="690000002"), recheck),
+                ("unknown_code", dict(kind="stop", drug_code="690000999"), recheck), ("position_out_of_range", dict(kind="stop", position=99), recheck),
+                ("strength_change", dict(kind="strength_change", drug_code="690000002", code_system="mhlw_medicine"), recheck))
+        for label, extra, expected in rows:
+            with self.subTest(case=label):
+                res = self.run_eval(self.marked, normal=self.normal, latest_events=[dict(ACCESS, **extra)])
+                self.assertEqual([it["classification"] for it in res["items"]], expected)
+                self.assertEqual(res["summary"]["packaging_plan"]["action"], "unset")
+                self.assertTrue(all(it["next_addition_allowed"] is (it["classification"] == outlook.CANDIDATE) for it in res["items"]))
+        departed = self.run_eval(self.second, latest_events=[dict(ACCESS, kind="stop", position=1)])
+        self.assertEqual((departed["items"][1]["axes"]["packaging"]["action"], departed["items"][1]["reasons"]), ("unset", ["copack_member_departed"]))
         self.assertEqual(self.run_eval(self.second, history=None)["status"], "failed")
-        self.assertEqual([it["classification"] for it in self.run_eval(self.second, latest_events=[dict(ACCESS, kind="transfer", scope="patient")])["items"]], [outlook.ENDS_THIS_TIME, outlook.ENDS_THIS_TIME])
-        res_sc = self.run_eval(self.second, latest_events=[dict(ACCESS, kind="strength_change", drug_code="690000002", code_system="mhlw_medicine")])
-        self.assertEqual((res_sc["items"][1]["classification"], res_sc["items"][1]["axes"]["packaging"]["action"]), (outlook.NEEDS_RECHECK, "unset"))
         res_bad = self.run_eval(rx_course(None, "2026-04-01", [regular_line("合成薬X", "690000020", unreadable_direction=True)]), zero_dispense_inputs=dict(prescriptions=None))
         self.assertEqual([it["classification"] for it in res_bad["items"]], [outlook.INSUFFICIENT_BASIS, outlook.INSUFFICIENT_BASIS])
         for flag in (dict(disabled=True), dict(recovery=True)):

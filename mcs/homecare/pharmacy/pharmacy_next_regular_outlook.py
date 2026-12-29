@@ -45,6 +45,13 @@ def _product(line):
         return product_key(line.get("code_system"), line.get("drug_code")) if isinstance(line, dict) else None
     except ValueError:
         return None
+def _code(row):
+    return str(row.get("drug_code") or "").strip()
+def _name(row):
+    return search_fold(row.get("drug_name")) or ""
+def _patient_wide(ev):
+    """患者全体に効くイベント。転院は薬も今回の行番号も指さなければ全体とみなす。"""
+    return ev.get("scope") == "patient" or ev.get("kind") == "transfer" and not (ev.get("position") is not None or _code(ev) or _name(ev))
 
 def _latest(rows, field, patient_id):
     if not isinstance(rows, (list, tuple)):
@@ -71,15 +78,20 @@ def _collect_events(events, patient_id):
     active = [ev for ev in (*latest.values(), *(ev for ev in vis if "event_id" not in ev)) if ev.get("cancelled_at") is None]
     defs = [v for ev in active if ev.get("kind") == "defaults_revision"
             for v in (next((ev.get(k) for k in ("defaults_revision", "revision") if type(ev.get(k)) is int and ev.get(k) >= 0), None),) if v is not None]
-    return {"void_ids": {ev["prescription_id"] for ev in active if ev.get("kind") == "void" and positive(ev.get("prescription_id"))},
+    voids = [ev.get("prescription_id") for ev in active if ev.get("kind") == "void"]
+    # 権限外の患者全体中止・転院は、内容を読まず「要再確認」の根拠にだけ使う。
+    hidden = any(isinstance(ev, dict) and ev.get("authorized") is False and ev.get("patient_id") == patient_id and ev.get("cancelled_at") is None
+                 and ev.get("kind") in ("stop", "transfer") and ev.get("scope") == "patient" for ev in events)
+    return {"void_ids": {v for v in voids if positive(v)},
+            "unverified": [rsn for rsn, hit in (("latest_event_unverified", hidden), ("latest_void_unscoped", not all(map(positive, voids)))) if hit],
             "defaults": defs, "targeted": [ev for ev in active if ev.get("kind") in ("stop", "transfer", "strength_change")]}
 
 def _match_zd_event(ev, *, prod=None, name_fold="", ref=None):
-    if ev.get("kind") in ("stop", "transfer") and (ev.get("scope") == "patient" or ev.get("kind") == "transfer" and not any(ev.get(k) for k in ("position", "source_position", "drug_code", "drug_name"))):
+    if _patient_wide(ev):
         return True
     if ref and ev.get("source_position") == ref.get("source_position") and ev.get("source_prescription_id") in (None, ref.get("source_prescription_id")):
         return True
-    return bool((prod and ev.get("code_system") and ev.get("drug_code") and _product(ev) == prod) or (name_fold and ev.get("drug_name") and search_fold(ev["drug_name"]) == name_fold))
+    return bool((prod and ev.get("code_system") and ev.get("drug_code") and _product(ev) == prod) or (name_fold and _name(ev) == name_fold))
 
 def _source_line(rows, patient_id, prescription_id, position, version=None):
     """別処方の指す行を引く。閲覧できない行や範囲外は None（呼出側は安全側へ倒す）。"""
@@ -95,30 +107,41 @@ def _source_line(rows, patient_id, prescription_id, position, version=None):
 
 def _same_drug(lines, ref):
     """コード体系を問わず、コードか薬名が一致する今回行。どちらも無ければ None。"""
-    code, name = str(ref.get("drug_code") or "").strip(), search_fold(ref.get("drug_name") or "")
+    code, name = _code(ref), _name(ref)
     if not (code or name):
         return None
     return [p for p, ln in enumerate(lines, 1) if isinstance(ln, dict) and (
-        code and str(ln.get("drug_code") or "").strip() == code or name and search_fold(ln.get("drug_name") or "") == name)]
+        code and _code(ln) == code or name and _name(ln) == name)]
 
-def _event_effects(targeted, draft, prods, name_folds, sources):
+def _referred_lines(draft, sources, prescription_id, position, version=None, ref=None):
+    """別処方が指す薬と同じ今回行。薬を特定できなければ None、該当行がなければ空。"""
+    if ref is None and positive(prescription_id):
+        ref = _source_line(sources, draft["patient_id"], prescription_id, position, version)
+    return _same_drug(draft["lines"], ref or {})
+
+def _event_effects(events, draft, prods, name_folds, sources):
     lines, n = draft["lines"], len(draft["lines"])
     all_p = range(1, n + 1)
     kinds, rechecks = {i: set() for i in all_p}, {i: set() for i in all_p}
     def add(bag, targets, val):
         for p in targets:
             bag[p].add(val)
-    for ev in targeted:
+    for reason in events["unverified"]:
+        add(rechecks, all_p, reason)
+    for ev in events["targeted"]:
         kind, has_pos = ev["kind"], ev.get("position") is not None
-        has_code, has_sys, has_name = bool(ev.get("drug_code")), bool(ev.get("code_system")), bool(ev.get("drug_name"))
-        unscoped = not (has_pos or ev.get("source_position") is not None or has_code or has_name)
+        has_code, has_sys, has_name = bool(_code(ev)), bool(ev.get("code_system")), bool(_name(ev))
+        unscoped = not (has_pos or has_code or has_name)
+        # 行番号しか手掛かりがないイベントは、source_position と対の処方IDから薬を引いて照合する。
+        source_only = unscoped and ev.get("source_position") is not None
+        ids = (ev.get("prescription_id"), ev.get("source_prescription_id"))
+        pid = next((i for i in (ids[::-1] if source_only else ids) if i is not None), None)
         # 患者全体の中止・転院は、付いている処方IDに関係なく全行へ効く。
-        if ev.get("scope") == "patient" or unscoped and kind == "transfer":
+        if _patient_wide(ev):
             add(kinds, all_p, kind)
-        elif ev.get("prescription_id") not in (None, draft.get("prescription_id")):
+        elif source_only or pid not in (None, draft.get("prescription_id")):
             position = ev["position"] if has_pos else ev.get("source_position")
-            ref = ev if has_code or has_name else _source_line(sources, draft["patient_id"], ev["prescription_id"], position)
-            targets = _same_drug(lines, ref or {})
+            targets = _referred_lines(draft, sources, pid, position, ref=ev if has_code or has_name else None)
             add(rechecks, all_p if targets is None else targets, f"latest_{kind}_other_prescription")
         elif unscoped:
             add(rechecks, all_p, f"latest_{kind}_unscoped")
@@ -127,13 +150,12 @@ def _event_effects(targeted, draft, prods, name_folds, sources):
                 ok = positive(ev["position"]) and ev["position"] <= n
                 add(kinds if ok else rechecks, (ev["position"],) if ok else all_p, kind if ok else f"latest_{kind}_position_out_of_range")
             if has_code and not has_sys:
-                code_s = str(ev["drug_code"]).strip()
-                add(rechecks, [p for p, ln in enumerate(lines, 1) if isinstance(ln, dict) and str(ln.get("drug_code") or "").strip() == code_s] or all_p, f"latest_{kind}_code_system_missing")
+                add(rechecks, _same_drug(lines, {"drug_code": ev["drug_code"]}) or all_p, f"latest_{kind}_code_system_missing")
             elif has_code and has_sys:
                 ep = _product(ev)
                 add(rechecks if ep is None else kinds, all_p if ep is None else [p for p in all_p if prods[p - 1] == ep], f"latest_{kind}_invalid_code" if ep is None else kind)
-            if has_name and (nf := search_fold(ev["drug_name"])):
-                add(kinds, [p for p in all_p if name_folds[p - 1] == nf], kind)
+            if has_name:
+                add(kinds, [p for p in all_p if name_folds[p - 1] == _name(ev)], kind)
     return kinds, rechecks
 
 def _collect_changes(draft, sources):
@@ -161,8 +183,7 @@ def _collect_changes(draft, sources):
         if pid is None or same:
             prev_map[pp].append(c) if positive(pp) and pp <= n else (oob := True)
         elif c.get("relation") in ("stop", "hold"):
-            ref = _source_line(sources, draft["patient_id"], pid, pp, prev.get("version"))
-            targets = _same_drug(draft["lines"], ref or {})
+            targets = _referred_lines(draft, sources, pid, pp, prev.get("version"))
             if targets is None:
                 oob = True
             else:
@@ -205,7 +226,7 @@ def _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, 
     cur_h = history_latest.get(draft.get("prescription_id")) if positive(draft.get("prescription_id")) else None
     if draft_stopped or cur_h is not None and (cur_h["version"] != (draft.get("version") or 1) or cur_h.get("stopped") is True):
         return "draft_superseded_or_stopped"
-    if normal is None or onetime.classify(normal) != "normal":
+    if normal is None or normal.get("authorized") is False or onetime.classify(normal) != "normal":
         return "consecutive_or_missing_normal"
     nid = normal.get("prescription_id")
     latest_n = history_latest.get(nid)
@@ -270,7 +291,7 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
     hist, events = _latest(history, "prescription_id", pid), _collect_events(latest_events, pid)
     if hist is None or events is None:
         return _empty("failed", reason="history_conflict")
-    sources = (*hist.values(), normal, *history)
+    sources = (*hist.values(), normal, previous, *history)
     if (chg_info := _collect_changes(draft, sources)) is None:
         return _empty("failed", reason="invalid_medication_changes")
     cur_h = hist.get(draft["prescription_id"]) if positive(draft.get("prescription_id")) else None
@@ -284,7 +305,7 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
     draft_stopped = draft.get("stopped") is True or bool(cur_h and cur_h.get("stopped") is True)
     names = [((ln.get("drug_name") or "").strip() if isinstance(ln, dict) else "") for ln in draft["lines"]]
     prods, name_folds = [_product(ln) for ln in draft["lines"]], [search_fold(nm) for nm in names]
-    ev_kinds, ev_rechecks = _event_effects(events["targeted"], draft, prods, name_folds, sources)
+    ev_kinds, ev_rechecks = _event_effects(events, draft, prods, name_folds, sources)
     issued_ok, pre, excluded = calendar_date(draft.get("issued_on")), [], set()
     for pos, (line, name, prod) in enumerate(zip(draft["lines"], names, prods, strict=True), 1):
         orders, ev_k, ev_rc, cur_c, prev_c = _line_orders(draft, pos), ev_kinds[pos], ev_rechecks[pos], cur_chgs[pos], prev_chgs[pos]
