@@ -28,6 +28,7 @@ DAY = "2027-01-04"
 END = "2027-01-31"
 DELIVERY = [{"position": 1, "days": 21}]
 CHECKS = [{"position": 1, "regimen_unchanged": True, "notebook_used": True}]
+INFORM = {"checks": CHECKS, "paper_source": {"residual_instruction": "reduce_inform"}}
 
 
 def drug(**values):
@@ -97,15 +98,24 @@ class ResidualReconciliation(TestCase):
         with transaction(self.db):
             return inquiries.write_tx(self.db, "inquiry." + action, fields, actor=self.actor, registry=kit.REGISTRY)
 
-    def ask(self, rx):
+    def ask(self, rx, **extra):
         row = self.inquiry("save", values={"patient_id": self.patient, "prescription_id": rx["prescription_id"],
                            "kind": "inquiry", "category": "residual", "target_drug": "合成薬A", "content": "合成の照会",
-                           "rationale": "合成の調整理由", "to_whom": "合成先", "channel": "phone"})
+                           "rationale": "合成の調整理由", "to_whom": "合成先", "channel": "phone", **extra})
         return self.inquiry("send", row, sent_at=DAY + "T08:00")
 
-    def resolve(self, rx, after):
-        answer = self.inquiry("answer", self.ask(rx), answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+    def resolve(self, rx, after, **extra):
+        answer = self.inquiry("answer", self.ask(rx, **extra), answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
         return self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=after["prescription_id"])
+
+    def preview_and_register(self, rx, item, **amount):
+        preview = self.read(rx, **INFORM, draft_uses=[draft(item, **amount)])
+        self.assertEqual(preview["uses"], [])
+        used = self.use(rx, item, line_no=1, **amount)
+        saved = self.read(rx, **INFORM)
+        self.assertEqual(saved["draft_uses"], [])
+        self.assertEqual(saved["uses"][0]["use_id"], used["uses"][0]["use_id"])
+        return preview, saved
 
     def visit(self, day=DAY):
         return visits.create(self.db, kit.REGISTRY, {"patient_id": self.patient, "staff_id": self.actor,
@@ -182,6 +192,183 @@ class ResidualReconciliation(TestCase):
         self.assertEqual((row["effective_days"], row["active_days"], row["disp_days"]), (21, 7, 21))
         self.assertEqual((row["planned_days"], row["started_on"], row["ended_on"]), (28, DAY, END))
         self.assertTrue(row["double_reduction_guard"])
+
+    def test_stop_and_hold_override_the_course_only_on_affected_rows_and_dates(self):
+        self.issue(issued_on="2026-12-07")
+        for relation in ("stop", "hold"):
+            with self.subTest(relation=relation):
+                change = {"relation": relation, "previous": {"position": 1}, "starts_on": DAY,
+                          "confirmation": "confirmed", "evidence": "prescription"}
+                later = dict(change, previous={"position": 2}, starts_on="2027-02-01")
+                rx = self.issue(drug(timings=["morning"]), drug(rp_no=2, timings=["evening"]),
+                                institution="合成" + relation, medication_changes=[change, later])
+                rx = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=1,
+                                                   actor=self.actor, registry=kit.REGISTRY)
+                item = self.count(28)
+                full = self.read(rx, **INFORM, draft_uses=[draft(item, used_quantity=28)])["lines"][0]
+                self.assertEqual((full["route"], full["zero_delivery_check"]), ("review", False))
+                for result in self.preview_and_register(rx, item, days=7):
+                    row, other = result["lines"]
+                    self.assertEqual((row["route"], row["reasons"]), ("review", ["medication_change"]))
+                    self.assertEqual((row["planned_days"], row["started_on"], row["ended_on"], row["active_days"]),
+                                     (None, None, None, None))
+                    self.assertEqual((row["original_days"], row["effective_days"], row["not_dispensed"]), (28, 28, False))
+                    self.assertEqual((other["planned_days"], other["started_on"], other["ended_on"]), (28, DAY, END))
+                self.assertIsNone(self.evidence(rx)["reconciliation"]["lines"][0]["planned_days"])
+
+    def test_shorter_daily_schedule_preserves_confirmed_course_and_information_route(self):
+        def daily(days):
+            return [{"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                     "targets": [{"scope": "line", "number": 1}],
+                     "value": {"pattern": "daily", "dose_days": days, "calendar_days": days}}]
+
+        self.issue(issued_on="2026-12-07")
+        rx = self.issue(instructions=daily(28))
+        rx = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=1,
+                                           actor=self.actor, registry=kit.REGISTRY)
+        after = self.issue(drug(days=21, ended_on=None), institution="合成反映先", instructions=daily(21))
+        self.resolve(rx, after)
+        for result, active in zip(self.preview_and_register(rx, self.count(), days=7), (None, 7), strict=True):
+            row, = result["lines"]
+            self.assertEqual((row["effective_days"], row["active_days"], row["planned_days"]), (21, active, 28))
+            self.assertEqual((row["route"], row["double_reduction_guard"]), ("reduce_inform", True))
+        row, = self.read(rx, **INFORM, explicit_deliveries=DELIVERY)["lines"]
+        self.assertEqual((row["disp_days"], row["planned_days"], row["started_on"], row["ended_on"]), (21, 28, DAY, END))
+
+    def test_mid_course_hold_on_reflected_row_and_withdrawal_preserve_the_use(self):
+        self.issue(issued_on="2026-12-07")
+        rx = self.issue()
+        after = self.issue(drug(drug_name="合成薬B", drug_code="690000002"), drug(), institution="合成反映先")
+        self.resolve(rx, after)
+        used = self.use(rx, self.count(), days=7)
+        change = {"relation": "hold", "confirmation": "confirmed", "evidence": "prescription",
+                  "previous": {"prescription_id": after["prescription_id"], "version": after["version"], "position": 2},
+                  "starts_on": "2027-01-12", "ends_on": "2027-01-13"}
+        order = self.issue(institution="合成休止", medication_changes=[change])
+        row, = self.read(rx, **INFORM)["lines"]
+        self.assertEqual((row["route"], row["planned_days"], row["active_days"]), ("review", None, None))
+        self.assertEqual(row["use_id"], used["uses"][0]["use_id"])
+        edit = {"medication_changes": [], "medication_withdrawals": [{"number": 1, "reason": "withdrawn"}]}
+        key = order["prescription_id"]
+        preview = prescriptions.draft(self.db, edit, prescription_id=key)
+        prescriptions.update(self.db, key, edit, actor=self.actor, expected_version=1, expected_digest=preview["digest"])
+        restored, = self.read(rx, **INFORM)["lines"]
+        self.assertEqual((restored["route"], restored["planned_days"], restored["active_days"]), ("reduce_inform", 28, 7))
+        self.assertEqual(restored["use_id"], row["use_id"])
+
+    def test_confirmed_non_daily_total_is_not_a_consecutive_day_estimate(self):
+        self.issue(issued_on="2026-12-07")
+        schedule = {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                    "targets": [{"scope": "line", "number": 1}],
+                    "value": {"pattern": "every_other_day", "start_basis": "first_dose", "dose_days": 7,
+                              "calendar_days": 13, "quantity": {"meaning": "single", "basis": "product",
+                                                               "amount": "1", "unit": "錠"}}}
+        rx = self.issue(drug(days=7, ended_on=None), instructions=[schedule])
+        item = self.count()
+        with self.assertRaisesRegex(Conflict, "residual_days_unavailable"):
+            self.read(rx, draft_uses=[draft(item, days=7)])
+        partial = self.read(rx, **INFORM, draft_uses=[draft(item, used_quantity=6)])["lines"][0]
+        self.assertEqual((partial["route"], partial["zero_delivery_check"]), ("reduce_inform", False))
+        for result in self.preview_and_register(rx, item, used_quantity=7):
+            row, = result["lines"]
+            self.assertEqual((row["route"], row["zero_delivery_check"], row["not_dispensed"]), ("prior_inquiry", True, False))
+            self.assertEqual((row["active_days"], row["allocation"], row["ended_on"]), (None, None, "2027-01-16"))
+        self.assertTrue(self.evidence(rx)["reconciliation"]["lines"][0]["zero_delivery_check"])
+
+    def test_applied_dose_and_timing_changes_override_unchanged_check_and_old_day_estimate(self):
+        self.issue(issued_on="2026-12-07")
+        for label, before, after, amount, full in (
+                ("減量", drug(amount="2"), drug(), 28, True), ("増量", drug(), drug(amount="2"), 28, False),
+                ("時点", drug(timings=["morning"]), drug(timings=["evening"]), 7, False)):
+            with self.subTest(label=label):
+                rx = self.issue(before, institution="合成元" + label)
+                target = self.issue(after, institution="合成先" + label)
+                resolved = self.resolve(rx, target)
+                item = self.count(amount)
+                with self.assertRaisesRegex(Conflict, "residual_days_unavailable"):
+                    self.read(rx, **INFORM, draft_uses=[draft(item, days=7)])
+                for result in self.preview_and_register(rx, item, used_quantity=amount):
+                    row, = result["lines"]
+                    self.assertEqual((row["route"], row["active_days"]), ("prior_inquiry", None))
+                    self.assertIn("regimen_changed", row["reasons"])
+                    self.assertEqual(row["zero_delivery_check"], full)
+                    self.assertEqual(row["prior_inquiry_id"], resolved["inquiry_id"])
+                    self.assertNotIn("follow_up", row)
+                self.assertIn("regimen_changed", self.read(target, **INFORM)["lines"][0]["reasons"])
+                self.assertIsNone(self.evidence(rx)["reconciliation"]["lines"][0]["active_days"])
+
+    def test_in_place_reflection_uses_the_sent_edition_for_dose_comparison(self):
+        self.issue(issued_on="2026-12-07")
+        rx = self.issue(drug(amount="2"))
+        answer = self.inquiry("answer", self.ask(rx), answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+        changed = prescriptions.update(self.db, rx["prescription_id"], {"lines": [drug()], "prep_groups": [], "mixes": []},
+                                       expected_version=rx["version"], actor=self.actor)
+        self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
+        for result in self.preview_and_register(changed, self.count(), used_quantity=7):
+            row, = result["lines"]
+            self.assertIn("regimen_changed", row["reasons"])
+            self.assertEqual((row["route"], row["active_days"], row["zero_delivery_check"]), ("prior_inquiry", None, False))
+
+    def test_topical_totals_and_prn_counts_guard_reduction_without_changing_regimen(self):
+        self.issue(issued_on="2026-12-07")
+        for unit, before, after, delivery in (
+                ("g", line(form="3", amount="28", unit="g"), line(form="3", amount="21", unit="g"),
+                 {"amount": "21", "unit": "g"}),
+                ("錠", line(form="2", amount="2", times=10), line(form="2", amount="2", times=7), {"times": 7})):
+            with self.subTest(unit=unit):
+                rx = self.issue(before, institution="合成元" + unit)
+                self.assertFalse(self.read(rx)["lines"][0]["double_reduction_guard"])
+                supplied = self.read(rx, explicit_deliveries=[{"position": 1, **delivery}])
+                self.assertTrue(supplied["lines"][0]["double_reduction_guard"])
+                target = self.issue(after, institution="合成先" + unit)
+                self.resolve(rx, target)
+                for paper in (rx, target):
+                    self.assertTrue(self.read(paper)["lines"][0]["double_reduction_guard"])
+                for result in self.preview_and_register(rx, self.count(unit=unit), used_quantity=7):
+                    row, = result["lines"]
+                    self.assertEqual((row["route"], row["active_days"], row["double_reduction_guard"]),
+                                     ("reduce_inform", None, True))
+
+    def test_prior_inquiry_checks_item_and_line_independently_of_registered_use(self):
+        rx = self.issue()
+        item = self.count(28)
+        resolved = self.resolve(rx, rx, residual_item_key=item["item_key"])
+        zero = {"explicit_deliveries": [{"position": 1, "days": 0}]}
+        before = self.read(rx, **zero)
+        preview = self.read(rx, **zero, draft_uses=[draft(item, days=28)])
+        used = self.use(rx, item, days=28)
+        saved = self.read(rx, **zero)
+        self.use(rx, used, reason="合成の取消理由")
+        for result in (before, preview, saved, self.read(rx, **zero)):
+            row, = result["lines"]
+            self.assertEqual((row["route"], row["prior_inquiry_id"]), ("prior_inquiry", resolved["inquiry_id"]))
+        other = self.count()
+        mismatch = self.read(rx, **zero, draft_uses=[draft(other, days=7)])
+        self.assertIsNone(mismatch["lines"][0]["prior_inquiry_id"])
+        unrelated = self.count(drug_name="合成薬B", drug_code="690000002")
+        two = self.issue(drug(), drug(drug_name="合成薬B", drug_code="690000002"), institution="合成別紙")
+        self.resolve(two, two, residual_item_key=unrelated["item_key"])
+        self.assertIsNone(self.read(two, **zero)["lines"][0]["prior_inquiry_id"])
+
+    def test_prn_delivery_is_compared_to_the_reflected_count(self):
+        rx = self.issue(line(form="2", times=7))
+        after = self.issue(line(form="2", times=10), institution="合成反映先")
+        self.resolve(rx, after)
+        for times, reduced in ((10, False), (7, True)):
+            result = self.read(rx, explicit_deliveries=[{"position": 1, "times": times}])
+            self.assertEqual(result["lines"][0]["double_reduction_guard"], reduced)
+
+    def test_unknown_legacy_unit_never_qualifies_a_draft_or_a_saved_use(self):
+        self.issue(issued_on="2026-12-07")
+        old = historical(self.db, {"patient_id": self.patient, "issued_on": DAY,
+                         "lines": [{"drug_name": "合成薬A"}]}, actor=self.actor)
+        item = self.count(unit="日分", code_system="", drug_code="")
+        for result in self.preview_and_register(old, item, used_quantity=7):
+            use, = result["draft_uses"] or result["uses"]
+            self.assertEqual((use["state"], use["reasons"]), ("recheck", ["check_unit"]))
+            row, = result["lines"]
+            self.assertEqual((row["route"], row["active_days"], row["zero_delivery_check"]), ("review", None, False))
+            self.assertIn("check_unit", row["reasons"])
 
     def test_units_measurements_and_inexact_balance_alone_never_change_a_plan(self):
         rx = self.issue(drug(amount="2", started_on=None, ended_on=None))

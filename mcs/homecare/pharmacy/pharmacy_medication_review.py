@@ -475,6 +475,44 @@ def _review_days(events, courses, on, through):
     return sorted(days)
 
 
+def _period_decisions(courses, recorded, referenced, days):
+    """同じ旧版・行・時点の指示を、定期候補と残薬の照合で同じ順序で適用する。"""
+    changed = list(_changed_references(courses, recorded, referenced))
+    for day in days:
+        events, decisions = _resolve(recorded, day, SLOTS)
+        _hold_changed_references(changed, events, decisions)
+        yield day, events, decisions
+
+
+def blocked_courses(db, patient, periods):
+    """処方IDと表示順ごとに、予定期間の一部でも中止・休止や判断待ちがある行を返す。"""
+    if not periods:
+        return set()
+    try:
+        courses = _active(db, patient, set())
+        if not courses:
+            return set()
+        courses.update(load_courses(db, patient, {pid for pid, _ in periods} - courses.keys()))
+        if not history.readable_changes(courses):
+            return set(periods)
+        recorded, referenced = _events(db, patient, courses)
+    except (json.JSONDecodeError, RecursionError):
+        return set(periods)
+    bounds = {day for period in periods.values() for day in period}
+    days = bounds.union(_review_days(recorded, (), min(bounds), max(bounds)))
+    blocked = set()
+    for day, _, decisions in _period_decisions(courses, recorded, referenced, sorted(days)):
+        for rows in decisions.values():
+            for (pid, version, position), row in rows.items():
+                key = pid, position
+                if key not in periods or version != courses[pid]["version"]:
+                    continue
+                start, end = periods[key]
+                if start <= day <= end and (row.blocked or row.pending):
+                    blocked.add(key)
+    return blocked
+
+
 def _overlap_rows(events, decisions, day, source_keys):
     """併用と単独の臨時薬は時点ごとに、つなぎはどの時点かに適用がある日ごとに照合する。"""
     paired = defaultdict(set)
@@ -718,11 +756,9 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                    for other in later[source] for i in range(1, len(courses[other]["lines"]) + 1)]
         rows = [dict(_line(rx, i), checks=defaultdict(set), references=set()) for i in range(1, len(rx["lines"]) + 1)]
         items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
-    changed = list(_changed_references(courses, recorded, referenced))
     renewed = {}
-    for day in _review_days(recorded, (courses[key] for key in ids), on, through):
-        events, decisions = _resolve(recorded, day, SLOTS)
-        _hold_changed_references(changed, events, decisions)
+    days = _review_days(recorded, (courses[key] for key in ids), on, through)
+    for day, events, decisions in _period_decisions(courses, recorded, referenced, days):
         if current:
             _check_current(current, events, decisions, result["current_reasons"])
         overlaps = _overlap_rows(events, decisions, day, source_keys)

@@ -4,6 +4,7 @@ import json
 
 from homecare_records import calendar_date
 import pharmacy_dosage as dosage
+import pharmacy_residuals as residuals
 import pharmacy_visit_report as visit_report
 
 
@@ -44,13 +45,16 @@ def _records(db, rx, visits):
     return records
 
 
-def references(db, rx, basis, items):
+def references(db, rx, basis, items, active):
     """Visit links are explicit. A patient match, date or drug name alone is insufficient."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
     inquiries = {r["inquiry_id"]: dict(r) for r in db.execute("""
         SELECT inquiry_id,visit_id,residual_item_key FROM pharmacy_inquiries
         WHERE patient_id=? AND (prescription_id=? OR reflected_prescription_id=?)
           AND kind='inquiry' AND category='residual' AND status IN ('reflected','partial')""", (patient, pid, pid))}
+    for inquiry in inquiries.values():
+        if key := inquiry["residual_item_key"]:
+            inquiry["targets"] = set(residuals.matching_lines(items[key], rx)) if key in items else set()
     refs = {"history": _history(db, rx), "inquiries": inquiries}
     if basis["original_instructions"]["status"] != "reduce_inform":
         return refs
@@ -62,13 +66,16 @@ def references(db, rx, basis, items):
             WHERE o.patient_id=? AND o.prescription_id=? AND o.status<>'cancelled'
                 AND o.content_digest=? AND e.phase<>'cancelled'""",
         (patient, pid, patient, pid, basis["original_prescription"]["content_digest"]))}
-    related = visits | {i["visit_id"] for i in items if i["visit_id"]}
+    related = visits | {visit for use in active if (visit := items[use["item_key"]]["visit_id"])}
     related.update(i["visit_id"] for i in inquiries.values() if i["visit_id"])
     return {**refs, "visits": visits, "records": _records(db, rx, related)}
 
 
-def _regimen_changed(line, entered):
-    if "times" in entered and line["times"] != entered["times"]:
+def regimen_changed(line, eff, entered, checked):
+    """An unchanged check cannot override the applied inquiry or the actual entered dose."""
+    if eff["regimen_changed"] or checked.get("regimen_unchanged") is False:
+        return True
+    if "times" in entered and eff["times"] != entered["times"]:
         return True
     if "amount" not in entered:
         return False
@@ -92,12 +99,13 @@ def _followup(records, item, delivery, checked, books, reason):
             "deadline_rule": "next_business_day", "due_on": None}
 
 
-def review(refs, instruction, line, eff, *, item, entered, delivery, checked, books, comparison, registered):
+def review(refs, instruction, line, eff, *, item, delivery, checked, books, comparison, registered, reasons):
     """Report which facts need checking. Never complete or send an inquiry or a report."""
     inquiry = refs["inquiries"].get(eff["applied_inquiry_id"])
-    if inquiry and inquiry["residual_item_key"] and inquiry["residual_item_key"] != (item or {}).get("item_key"):
+    if inquiry and inquiry["residual_item_key"] and (
+            line["ordinal"] not in inquiry["targets"] or item and inquiry["residual_item_key"] != item["item_key"]):
         inquiry = None
-    reasons = []
+    reasons = list(reasons)
     if comparison["zero_delivery_check"]:
         reasons.append("zero_delivery")
     if comparison["delivery_conflict"]:
@@ -110,9 +118,7 @@ def review(refs, instruction, line, eff, *, item, entered, delivery, checked, bo
         for field in ("storage", "appearance"):
             if not item or not item[field].strip():
                 reasons.append(field + "_unconfirmed")
-        if checked.get("regimen_unchanged") is False or _regimen_changed(line, entered):
-            reasons.append("regimen_changed")
-        elif not checked.get("regimen_unchanged"):
+        if "regimen_changed" not in reasons and not checked.get("regimen_unchanged"):
             reasons.append("regimen_unconfirmed")
     if eff["conflict"]:
         reasons.append("inquiry_conflict")

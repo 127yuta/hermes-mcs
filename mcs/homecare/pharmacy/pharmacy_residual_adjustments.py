@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from decimal import Decimal
 import hashlib
 import json
 import re
@@ -9,6 +10,7 @@ import re
 import homecare_links
 from homecare_records import record_id
 from homecare_store import read_snapshot
+import pharmacy_directions as directions
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_dosage as dosage_mod
@@ -16,6 +18,7 @@ import pharmacy_expected as expected_mod
 import pharmacy_inquiries as inquiries_mod
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
+import pharmacy_residuals as residuals
 
 _POS_TOKEN_RE = re.compile(r"(?:pos(?:ition)?\s*[:=]\s*|行\s*)([1-9][0-9]*)(?:のみ|だけ)?")
 _SUFFIX_RE = re.compile(r"(?:のみ|だけ)$")
@@ -80,6 +83,32 @@ def _schedule_sig(raw_line):
     return tuple(sorted(
         json.dumps({k: inst.get(k) for k in ("status", "starts_on", "ends_on", "timings", "value")}, sort_keys=True, ensure_ascii=False)
         for inst in (raw_line.get("schedule_instructions") or ()) if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")))
+
+
+def _regimen(line):
+    """A topical total or a PRN count can change without changing the dose or the timing."""
+    # A daily instruction that still describes the whole line may repeat a reduced
+    # course length. Check it against the unscheduled line, as day_reasons does.
+    base = dict(line)
+    schedules = base.pop("schedule_instructions", ())
+    schedule = _schedule_sig(line) if schedules and residuals._day_reason(base, schedules) else ()
+    return (prescriptions._period_course(line), prescriptions._period_dose(line), schedule,
+            line.get("interval_days"), line.get("portion_codes"), line.get("route"), line.get("administration"))
+
+
+def _total_quantity(line):
+    """Use the prescribed multiplier, never the number of calendar days spanned by a schedule."""
+    if line.get("unreadable_direction"):
+        return None
+    if line.get("dosage") and line.get("direction"):
+        count = directions.dispensing_quantity(line)
+        if count and (amount := dosage_mod._number(line["dosage"].get("amount"))):
+            return str(Decimal(amount) * count)
+    if line.get("total_quantity") and line.get("total_unit"):
+        return str(line["total_quantity"])
+    if line.get("daily_quantity") and line.get("quantity_unit") and line.get("days"):
+        return str(Decimal(str(line["daily_quantity"])) * line["days"])
+    return None
 
 
 def _rx_rows(rx, *, positions):
@@ -419,12 +448,15 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             orig["rp_no"], orig["rp_no"], orig["days"], orig["days"], orig["started_on"],
             _effective_end(orig_raw, orig["started_on"]), None, None)
         eff_raw, group_key, line_ogs, paired_refs = orig_raw, ("orig", queried_id, orig["rp_no"]), [], []
+        before_raw, effective_id, effective_ordinal = orig_raw, queried_id, orig["ordinal"]
         if len(cands) == 1 and not c_ids:
             _, u = cands[0]
             b, a, inq = u["before"], u["after"], u["inquiry"]
             st = a["started_on"] if a["started_on"] is not None else orig["started_on"]
             orig_rp, dy, orig_dy = b["rp_no"], a["days"], b["days"]
+            before_raw = u["before_meta"][b["line_key"]]["raw_line"]
             eff_raw = u["after_meta"][a["line_key"]]["raw_line"]
+            effective_id, effective_ordinal = inq["reflected_prescription_id"], a["ordinal"]
             en, inq_id, reason = _effective_end(eff_raw, st), inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
             line_ogs = [(inq["prescription_id"], b["rp_no"])]
             if inq["reflected_prescription_id"] != queried_id:
@@ -439,6 +471,10 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         lines.append({"line_key": orig["line_key"], "position": orig["position"], "drug_name": orig["drug_name"],
                       "rp_no": rp_no, "original_rp_no": orig_rp, "split_from_original_rp": None,
                       "days": dy, "original_days": orig_dy, "started_on": st, "ended_on": en,
+                      "effective_prescription_id": effective_id, "effective_ordinal": effective_ordinal,
+                      "original_times": before_raw.get("times"), "times": eff_raw.get("times"),
+                      "original_total_quantity": _total_quantity(before_raw), "total_quantity": _total_quantity(eff_raw),
+                      "regimen_changed": inq_id is not None and _regimen(before_raw) != _regimen(eff_raw),
                       "applied_inquiry_id": inq_id, "reason": reason, "conflict": bool(c_ids), "conflicting_inquiry_ids": list(c_ids)})
         memberships.append([group_key, (orig["rp_no"], idx), line_ogs, paired_refs,
                             _eff_shared_key(eff_raw, dy, st) if group_key[0] == "orig" and paired_refs else None, en, _schedule_sig(eff_raw)])

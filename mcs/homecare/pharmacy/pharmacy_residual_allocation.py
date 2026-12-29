@@ -58,6 +58,11 @@ def _origins(db, rx):
     return {row["use_id"]: row for row in rows}
 
 
+def _same_unit(row, target):
+    """A name-only legacy match does not establish the prescription unit."""
+    return bool(target and target["unit"] and target["unit"] == row["unit"])
+
+
 def registered(db, rx, original, items):
     """Keep an unresolved or cancelled use in history without assigning it to a corrected line."""
     origins = _origins(db, rx)
@@ -86,7 +91,7 @@ def registered(db, rx, original, items):
             if not origin["item_version"]:
                 reasons.append("item_version_unknown")
             elif use["cancelled_at"] is None:
-                if origin["unit"] != row["unit"] or not target or target["unit"] != row["unit"]:
+                if origin["unit"] != row["unit"] or not _same_unit(row, target):
                     reasons.append("check_unit")
                 if row["remaining"] is None:
                     reasons.append("check_balance")
@@ -101,7 +106,7 @@ def registered(db, rx, original, items):
     return result
 
 
-def drafts(db, rx, original, items, requests):
+def drafts(db, rx, original, items, requests, *, changed_regimens):
     """Validate against registered uses via #436 and check duplicates within this unsaved batch."""
     by_item = {row["item_key"]: row for row in items}
     seen, products = set(), []
@@ -113,7 +118,7 @@ def drafts(db, rx, original, items, requests):
             raise InvalidFields(["draft_uses"])
         row = by_item[req["item_key"]]
         require_same_version(row, req.get("item_version"))
-        plan = residuals._plan(db, row, rx, req, row["uses"])
+        plan = residuals._plan(db, row, rx, req, row["uses"], changed_regimens=changed_regimens)
         balance = row["remaining"]
         if balance is None or _uncertain(plan["used_quantity"]):
             raise InvalidFields(["used_quantity"])
@@ -125,8 +130,10 @@ def drafts(db, rx, original, items, requests):
             raise Conflict("residual_duplicate")
         seen.add(row["item_key"])
         products.append(target)
+        reasons = [] if _same_unit(row, target) else ["check_unit"]
         result.append({"item_key": row["item_key"], "item_version": row["version"], "line_key": target["line_key"],
                        "line_no": plan["line_no"], "prescription_version": rx["version"], "unit": row["unit"],
+                       "state": "recheck" if reasons else "draft", "reasons": reasons,
                        "used_quantity": plan["used_quantity"], "days": req.get("days")})
     return result
 
