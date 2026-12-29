@@ -184,6 +184,7 @@ def _verify_entity(
         return None
     inspection = audio_registry.inspect(
         root,
+        only_digest=config_digest,
         verify_hashes=verify_hashes,
         macos_version=macos_version,
         arch=arch,

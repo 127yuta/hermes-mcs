@@ -1214,6 +1214,7 @@ def check_production_asr_gate(
     root_path = Path(root)
     inspection = audio_registry.inspect(
         root_path,
+        only_digest=config_digest,
         verify_hashes=True,
         macos_version=macos_version,
         arch=arch,

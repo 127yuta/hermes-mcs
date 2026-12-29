@@ -293,6 +293,33 @@ def test_executable_with_data_role_is_rejected_even_with_valid_model_data(tmp_pa
     assert candidate.reasons == ("invalid_artifacts",)
 
 
+def test_selected_inspection_only_reads_its_files_and_detects_duplicate_registry_ids(tmp_path, monkeypatch):
+    entry = _make_entry(tmp_path, entry_id="selected", generation_id="g-picked")
+    other = _make_entry(tmp_path, entry_id="other", generation_id="g-other", weights_bytes=b"other-synthetic-weights")
+    _write_registry(tmp_path, [entry, other])
+    platform = {"macos_version": "15.0", "arch": "arm64"}
+    selected, alternative = reg.inspect(tmp_path, **platform).candidates
+    assert selected.status == alternative.status == reg.STATUS_AVAILABLE
+    hashed = []
+    original = reg._stream_sha256_nofollow
+
+    def track_hash(path):
+        hashed.append(path.relative_to(tmp_path / reg.V2_GENERATIONS_REL).parts[0])
+        return original(path)
+
+    monkeypatch.setattr(reg, "_stream_sha256_nofollow", track_hash)
+    result = reg.inspect(tmp_path, only_digest=selected.config_digest, **platform)
+    assert result.candidates == (selected,)
+    assert hashed == ["g-picked"] * len(selected.artifacts)
+    _write_registry(tmp_path, [entry, {**other, "entry_id": "selected"}])
+    duplicate, = reg.inspect(tmp_path, only_digest=selected.config_digest, **platform).candidates
+    assert duplicate.status == reg.STATUS_UNAVAILABLE and "duplicate_entry_id" in duplicate.reasons
+    _write_registry(tmp_path, [entry, {**entry, "entry_id": "other"}])
+    duplicated = reg.inspect(tmp_path, only_digest=selected.config_digest, **platform)
+    assert len(duplicated.candidates) == 2
+    assert all(c.status == reg.STATUS_UNAVAILABLE and "duplicate_candidate_id" in c.reasons for c in duplicated.candidates)
+
+
 def test_post_inspection_entity_change_is_detected(tmp_path):
     entry = _make_entry(tmp_path, entry_id="live", generation_id="g-live", quantization="q4")
     _write_registry(tmp_path, [entry])

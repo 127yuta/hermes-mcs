@@ -278,7 +278,7 @@ def _lookup_approved_target(
     if report_digest is not None and (type(report_digest) is not str or not _SHA256_RE.fullmatch(report_digest)):
         raise AudioSwitchError("invalid_fields", status=400)
 
-    inspection = audio_registry.inspect(root, verify_hashes=False)
+    inspection = audio_registry.inspect(root, only_digest=config_digest, verify_hashes=False)
     if inspection.registry_broken:
         raise AudioSwitchError("registry_corrupt", status=409)
     cand = inspection.by_digest(config_digest)

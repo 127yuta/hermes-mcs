@@ -664,6 +664,7 @@ def _inspect_entry(
     index: int,
     *,
     verify_hashes: bool,
+    only_digest: str | None,
     running_digest: str | None,
     macos_version: str,
     arch: str,
@@ -751,8 +752,10 @@ def _inspect_entry(
     if probe.STATUS_UNSUPPORTED in compat.values():
         reasons.append("platform_unsupported")
 
-    base_dir = root / V2_GENERATIONS_REL / gen_id
-    reasons.extend(_verify_artifacts_on_disk(base_dir, artifacts, verify_hashes=verify_hashes))
+    # 対象を絞っても、台帳内の重複を検出するため全候補の識別子は求める。
+    if only_digest is None or digest == only_digest:
+        base_dir = root / V2_GENERATIONS_REL / gen_id
+        reasons.extend(_verify_artifacts_on_disk(base_dir, artifacts, verify_hashes=verify_hashes))
 
     unique_reasons = tuple(sorted(set(reasons)))
     status = STATUS_AVAILABLE if not unique_reasons else STATUS_UNAVAILABLE
@@ -784,11 +787,12 @@ def inspect(
     root: str | Path,
     *,
     verify_hashes: bool = True,
+    only_digest: str | None = None,
     running_digest: str | None = None,
     macos_version: str | None = None,
     arch: str | None = None,
 ) -> RegistryInspection:
-    """明示操作で v2 構成台帳を検査する。モデル起動やネットワーク通信は一切行わない。"""
+    """v2 構成台帳を検査する。構成指定時はその実体だけを調べ、該当する候補だけを返す。"""
     root_path = Path(root)
     mac_ver = (_platform.mac_ver()[0] or "15.0") if macos_version is None else macos_version
     cpu_arch = (_platform.machine() or "arm64") if arch is None else arch
@@ -844,6 +848,7 @@ def inspect(
             entry,
             idx,
             verify_hashes=verify_hashes,
+            only_digest=only_digest,
             running_digest=running_digest,
             macos_version=mac_ver,
             arch=cpu_arch,
@@ -862,6 +867,8 @@ def inspect(
 
     final_candidates: list[AudioCandidate] = []
     for cand, eid in inspected:
+        if only_digest is not None and cand.config_digest != only_digest:
+            continue
         dup_reasons = list(cand.reasons)
         if cand.config_digest and cid_counts.get(cand.candidate_id, 0) > 1:
             dup_reasons.append("duplicate_candidate_id")
@@ -932,7 +939,7 @@ def verify_for_activation(
     registry = root / V2_REGISTRY_REL
     # 台帳読込みと同じ範囲で親も確認する。同じ実体へ向けたリンクへの置き換えも認めない。
     revisions = {path: _file_revision(path) for path in (registry.parent.parent, registry.parent, registry)}
-    inspection = inspect(root, verify_hashes=False, macos_version=macos_version, arch=arch)
+    inspection = inspect(root, only_digest=config_digest, verify_hashes=False, macos_version=macos_version, arch=arch)
     candidate = inspection.by_digest(config_digest)
     if (inspection.registry_broken or candidate is None or candidate.status != STATUS_AVAILABLE
             or candidate.diarizer.get("method") != diarizer_mode):
@@ -966,8 +973,7 @@ def verify_runtime_entity(
     """照合後の実体変更を検出するため、指定構成のディスク実体を再照合する。"""
     if not isinstance(config_digest, str) or not _SHA256.fullmatch(config_digest):
         return False, "invalid_config_digest"
-    # 台帳全体では重複や利用条件も調べる。内容を再読込するのは実際に使う世代だけ。
-    result = inspect(root, verify_hashes=False, macos_version=macos_version, arch=arch)
+    result = inspect(root, only_digest=config_digest, macos_version=macos_version, arch=arch)
     if result.registry_broken:
         return False, "registry_corrupt"
     cand = result.by_digest(config_digest)
@@ -975,7 +981,4 @@ def verify_runtime_entity(
         return False, "candidate_not_found"
     if cand.status != STATUS_AVAILABLE:
         return False, cand.reasons[0] if cand.reasons else "candidate_unavailable"
-    problems = _verify_artifacts_on_disk(Path(root) / V2_GENERATIONS_REL / cand.generation_id, cand.artifacts)
-    if problems:
-        return False, problems[0]
     return True, ""
