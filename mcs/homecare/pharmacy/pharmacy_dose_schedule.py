@@ -35,7 +35,7 @@ _FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings
                    "invalid_timings", "invalid_per_day", "invalid_interval_days", "direction_form_",
                    "unknown_direction_", "mixed_timing_", "end_before_start")
 _END_BLOCKERS = frozenset({"days_conflict", "invalid_days", "invalid_days_kind", "end_conflict", "invalid_ends_on"})
-_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_non_daily_", "free_text_non_daily",
+_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_non_daily_", "free_text_non_daily", "mixed_timing_schedule",
                   "non_daily_schedule:", "schedule_unconfirmed", "schedule_uncertain", "unreadable_direction", "unknown_direction_code", "usage_direction_unresolved")
 
 
@@ -192,7 +192,8 @@ def _inspect_schedules(item: dict, matched: list[dict], slots: list[str], reason
     for field, code in (("interruptions", "interruption"), ("holds", "hold"), ("steps", "steps")):
         if item.get(field):
             _add(reasons, f"non_daily_schedule:{code}")
-    for inst in (i for i in matched if i.get("kind") == "schedule"):
+    scheds = [i for i in matched if i.get("kind") == "schedule"]
+    for inst in scheds:
         val = inst.get("value") if isinstance(inst.get("value"), dict) else {}
         pat = val.get("pattern")
         if inst.get("status") != "confirmed":
@@ -203,7 +204,7 @@ def _inspect_schedules(item: dict, matched: list[dict], slots: list[str], reason
             _add(reasons, "schedule_uncertain")
         else:
             if (it := inst.get("timings")) is not None:
-                if not isinstance(it, list) or not it or any(not isinstance(s, str) for s in it):
+                if not isinstance(it, list) or not it or any(not isinstance(s, str) or s not in pharmacy_usage.TIMING_WORDS for s in it) or len(set(it)) != len(it):
                     _add(reasons, "schedule_uncertain")
                     continue
                 if not slots or set(it) != set(slots):
@@ -212,10 +213,9 @@ def _inspect_schedules(item: dict, matched: list[dict], slots: list[str], reason
             daily.append(inst)
     if len(daily) > 1:
         _add(reasons, "schedule_uncertain")
-    elif len(daily) == 1:
+    elif len(scheds) == 1 and len(daily) == 1:
         inst, val = daily[0], daily[0]["value"]
-        overrides.update({k: inst[k] for k in ("starts_on", "ends_on") if inst.get(k) is not None},
-                         **{k: val[k] for k in ("start_basis", "calendar_days", "dose_days", "per_day") if k in val})
+        overrides.update({k: inst[k] for k in ("starts_on", "ends_on") if inst.get(k) is not None}, **{k: val[k] for k in ("start_basis", "calendar_days", "dose_days", "per_day") if k in val})
     return overrides
 
 
@@ -330,7 +330,6 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     first_t, last_t = _boundary(item.get("first_timing"), slots, reasons, "first"), _boundary(item.get("last_timing"), slots, reasons, "last")
     if first_t and last_t and starts_on and starts_on == ends_on and SLOTS.index(first_t) > SLOTS.index(last_t):
         _add(reasons, "same_day_timing_reversed")
-
     only_limit = reasons == ["period_limit_exceeded"] and bool(starts_on and slots and span)
     if not reasons or only_limit:
         start_dt = datetime.date.fromisoformat(starts_on)
@@ -342,8 +341,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         return _result(key, item, "unresolved" if only_limit else "resolved", basis, timings=slots, starts_on=starts_on, ends_on=ends_on,
                        first_dose={"date": schedule[0]["date"], "timing": schedule[0]["timings"][0]},
                        last_dose=None if only_limit else {"date": schedule[-1]["date"], "timing": schedule[-1]["timings"][-1]},
-                       dosing_days=None if only_limit else len(schedule), planned_doses=None if only_limit else sum(len(d["timings"]) for d in schedule),
-                       schedule=schedule, truncated=only_limit, unresolved_reasons=reasons if only_limit else [])
+                       dosing_days=None if only_limit else len(schedule), planned_doses=None if only_limit else sum(len(d["timings"]) for d in schedule), schedule=schedule, truncated=only_limit, unresolved_reasons=reasons if only_limit else [])
     fi = SLOTS.index(first_t) if first_t else -1
     day0 = [s for s in slots if SLOTS.index(s) >= fi] if starts_on and slots and not any(r.startswith(_FIRST_BLOCKERS) for r in reasons) else []
     return _result(key, item, "unresolved", basis, timings=slots, starts_on=starts_on, ends_on=ends_on,

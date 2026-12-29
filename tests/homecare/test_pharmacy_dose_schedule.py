@@ -88,6 +88,7 @@ class PharmacyDoseScheduleTests(TestCase):
             ("end_before", _item(starts_on="2026-02-01", ends_on="2026-01-10"), "end_before_start"), ("unreadable", _item(unreadable_direction=True), "unreadable_direction"),
             ("non_daily_eod", _item(schedule_pattern="every_other_day"), "non_daily_schedule:every_other_day"),
             ("non_daily_cyc", _item(instructions=[_inst(value={"pattern": "cycle", "on_days": 7, "off_days": 7})]), "non_daily_schedule:cycle"),
+            ("dup_inst_t", _item(timings=["morning"], ends_on=None, instructions=[{**_inst(value={"pattern": "daily"}), "timings": ["morning", "morning"], "ends_on": "2026-01-20"}]), "schedule_uncertain"),
         ):
             res = dose_schedule.expand_drug_schedule(spec)
             self.assertEqual((res["status"], res["planned_doses"], res["dosing_days"]), ("unresolved", None, None), label)
@@ -96,9 +97,13 @@ class PharmacyDoseScheduleTests(TestCase):
         for spec in (_item(ends_on=None, days=14, days_kind="bad"), _item(ends_on=None, days=14, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "3", "text": "隔日"}])),
                      _item(ends_on=None, calendar_days=28, instructions=[_inst(value={"pattern": "daily", "calendar_days": 14})]),
                      _item(ends_on="2026-01-20", ended_on="2026-01-25", consecutive_days=28), _item(ends_on=None, days=14, unreadable_direction=True),
-                     _item(ends_on=None, days=14, direction=_dir(edition="20240101")), _item(ends_on=None, consecutive_days=14, start_basis="issued_on"),
-                     _item(ends_on=None, instructions=[{**_inst(value={"pattern": "daily"}), "timings": ["morning"], "ends_on": "2026-01-20"}])):
+                     _item(ends_on=None, days=14, direction=_dir(edition="20240101")), _item(ends_on=None, days=14, instructions=[{**_inst(value={"pattern": "daily"}), "timings": ["morning"], "ends_on": "2026-01-30"}]),
+                     _item(ends_on=None, instructions=[{**_inst(value={"pattern": "daily"}), "timings": ["morning"], "ends_on": "2026-01-30"}, {**_inst(value={"pattern": "daily"}), "ends_on": "2026-01-20"}])):
             self.assertIsNone(dose_schedule.expand_drug_schedule(spec)["ends_on"])
+        for spec in (_item(ends_on=None, consecutive_days=14, start_basis="issued_on"), _item(ends_on=None, consecutive_days=14, start_basis="bad_basis"),
+                     _item(ends_on=None, consecutive_days=14, start_basis="specified_date", instructions=[_inst(value={"pattern": "daily", "start_basis": "after_current_finish"})])):
+            self.assertEqual((r := dose_schedule.expand_drug_schedule(spec))["starts_on"], r["ends_on"])
+            self.assertIsNone(r["starts_on"])
         self.assertIsNone(dose_schedule.expand_drug_schedule(_item(starts_on="2026-02-01", ends_on="2026-01-10"))["first_dose"])
         lim = dose_schedule.expand_drug_schedule(_item(starts_on="2026-01-01", ends_on="2027-06-01"), max_days=30)
         self.assertEqual((lim["status"], lim["truncated"], lim["planned_doses"], lim["dosing_days"], lim["last_dose"], len(lim["schedule"])), ("unresolved", True, None, None, None, 30))
