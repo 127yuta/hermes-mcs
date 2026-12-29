@@ -295,6 +295,26 @@ class PharmacyEntrySummaryTest(unittest.TestCase):
         adm = summary.summarize_entry({**head, "lines": [_line(1, None, "合成薬1")]}, continuation=plan)
         self.assertEqual((adm["administration"]["continuable_count"], adm["administration"]["undecided_count"]), (0, 1))
 
+    def test_plan_matches_stored_positions_within_an_rp_and_requires_blank_rows(self):
+        head = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
+        plan = cont.plan_continuation(head, [_cont_entry(2, 1), _cont_entry(5, 1)])
+        res = summary.summarize_entry({**head, "lines": [_line(2, 1, "合成薬2"), _line(5, 1, "合成薬5")]},
+                                      continuation=plan)
+        self.assertEqual([r["positions"] for r in res["references"]["admin_continuable"]], [[2, 5]])
+
+        def run(blank_rp, *, listed):
+            entry = _cont_entry(1, blank_rp)
+            del entry["previous_prescription"], entry["previous_line"]
+            entries = [*([entry] if listed else []), _cont_entry(2, 1)]
+            lines = [_line(1, blank_rp, ""), _line(2, 1, "合成薬1")]
+            adm = summary.summarize_entry({**head, "lines": lines},
+                                          continuation=cont.plan_continuation(head, entries))["administration"]
+            return adm["continuable_count"], adm["individual_count"], adm["undecided_count"]
+
+        # 空行も計画に必要。薬と同じ剤番号の空行は、作る側が剤ごと参考扱いにする。
+        self.assertEqual((run(9, listed=True), run(9, listed=False), run(1, listed=True)),
+                         ((1, 0, 0), (0, 0, 1), (0, 1, 0)))
+
     def test_blank_row_keeps_its_number_and_stray_numbers_are_uncomparable(self):
         head = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
         previous = [_line(1, 1, "合成薬1"), _line(2, 2, "合成薬2")]

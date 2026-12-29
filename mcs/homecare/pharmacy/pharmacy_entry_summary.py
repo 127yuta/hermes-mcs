@@ -262,7 +262,7 @@ def _ix_positions(ix, by_pos, rp_pos, grp_pos, mix_pos):
             raise InvalidFields(["instructions"])
     return sorted({p for p in ps if p in by_pos})
 
-def _collect_attention(current, active, by_pos, comparison, missing_inputs):
+def _collect_attention(current, active, by_pos, missing_inputs):
     _seq(missing_inputs, "missing_inputs", None)
     rp_pos, mix_pos, grp_pos, res_map, reconfirm, missing, seen = {}, {}, {}, {}, [], [], set()
     for r in active:
@@ -315,8 +315,8 @@ def _dispensing(rows, by_pos, comparison, carryover, status, res_map, stray):
     cmp_d, carry_d = _dict_opt(comparison, "comparison"), _dict_opt(carryover, "carryover")
     prev_rx, marks = _dict_opt(cmp_d.get("previous"), "comparison"), _dict_opt(cmp_d.get("marks"), "marks")
     u_p2c, paired = _line_pairs(cmp_d, by_pos)
-    carry_r = {pos: r for r in _seq(carry_d.get("rows"), "carryover") if (pos := _pos_opt(r.get("position"),
-        "carryover")) is not None}
+    carry_r = {pos: r for r in _seq(carry_d.get("rows"), "carryover")
+               if (pos := _pos_opt(r.get("position"), "carryover")) is not None}
     sources = {p: _source(carry_r[p].get("source")) for p in rows if p in carry_r}
     for p, c in u_p2c.items():
         sources.setdefault(c, _source({"position": p}, prev_rx=prev_rx))
@@ -361,8 +361,8 @@ def _dispensing(rows, by_pos, comparison, carryover, status, res_map, stray):
                         _mark_drug(per[pos], "uncomp" if unc else "changed", basis, m_ts)
         for item in _seq(_dict_opt(cmp_d.get("instruction_comparison"), "comparison").get("items"), "comparison"):
             st, kind = _str_opt(item.get("status"), "comparison") or "", _str_opt(item.get("kind"), "comparison") or ""
-            cp, pp = _pos_seq(item.get("current_positions"), "comparison"), _pos_seq(item.get("previous_positions"),
-                "comparison")
+            cp = _pos_seq(item.get("current_positions"), "comparison")
+            pp = _pos_seq(item.get("previous_positions"), "comparison")
             if st != "same":
                 ts, unres = _targets(cp, pp, per, u_p2c, miss_prev)
                 if kind in _RES_IX:
@@ -425,8 +425,8 @@ def _dispensing(rows, by_pos, comparison, carryover, status, res_map, stray):
 
 def _administration(current, rows_all, by_pos, continuation, carryover, fetch_status, sources, waiting, stray):
     cont_d, carry_d = _dict_opt(continuation, "continuation"), _dict_opt(carryover, "carryover")
-    cont_l = {pos: r for r in _seq(cont_d.get("lines"), "continuation") if (pos := _pos_opt(r.get("position"),
-        "continuation")) is not None}
+    cont_l = {pos: r for r in _seq(cont_d.get("lines"), "continuation")
+              if (pos := _pos_opt(r.get("position"), "continuation")) is not None}
     cont_rp = {}
     for g in _seq(cont_d.get("rp_groups"), "continuation"):
         _chk(isinstance(g.get("decision"), str), "continuation")
@@ -437,13 +437,13 @@ def _administration(current, rows_all, by_pos, continuation, carryover, fetch_st
     blank_stored = all_stored - {r["position"] for r in by_pos.values()}
     planned = set(cont_l).union(*(_pos_seq(g.get("positions"), "continuation") for g in cont_rp.values()))
     mismatch = stray or (continuation is not None and planned != all_stored)
-    carry_r = {pos: r for r in _seq(carry_d.get("rows"), "carryover") if (pos := _pos_opt(r.get("position"),
-        "carryover")) is not None}
+    carry_r = {pos: r for r in _seq(carry_d.get("rows"), "carryover")
+               if (pos := _pos_opt(r.get("position"), "carryover")) is not None}
     rp_map, buckets, s_groups = {}, {k: [] for k in _REFS[9:]}, {}
     for r in by_pos.values():
         rp_map.setdefault((0, r["rp_no"], 0) if r["rp_no"] is not None else (1, 0, r["position"]), []).append(r)
-    rx_kind, issued = current.get("prescription_kind"), current.get("issued_on") or _str_opt(cont_d.get("issued_on"),
-        "continuation")
+    rx_kind = current.get("prescription_kind")
+    issued = current.get("issued_on") or _str_opt(cont_d.get("issued_on"), "continuation")
     ref_yr = int(issued[:4]) if isinstance(issued, str) and calendar_date(issued) else None
     evaluated = bool(cont_l or cont_rp or carry_r)
     adm_blocked = fetch_status == "failed" or (fetch_status in ("not_fetched",
@@ -452,8 +452,8 @@ def _administration(current, rows_all, by_pos, continuation, carryover, fetch_st
         rows = rp_map[key]
         rp_no, positions, cg = rows[0]["rp_no"], [r["idx"] for r in rows], cont_rp.get(key)
         stored = [r["position"] for r in rows]
-        roles, reasons, ts, rp_srcs, manual = set(), _str_set(_dict_opt(cg, "continuation").get("reasons"),
-            "continuation"), set(), [], False
+        reasons = _str_set(_dict_opt(cg, "continuation").get("reasons"), "continuation")
+        roles, ts, rp_srcs, manual = set(), set(), [], False
         for r in rows:
             line, cl = r["line"], _dict_opt(cont_l.get(r["position"]), "continuation")
             cp = _dict_opt(_dict_opt(carry_r.get(r["idx"]), "carryover").get("period"), "carryover")
@@ -485,18 +485,17 @@ def _administration(current, rows_all, by_pos, continuation, carryover, fetch_st
                 c_dates = {_str_opt(cl.get("auto_started_on"), "continuation") for p in stored
                            if (cl := cont_l.get(p)) and cl.get("decision") == "auto_initial"}
             # 計画の剤が今回の剤の全行を評価していなければ、自動でも個別でもなく未決にする。
-            partial = cg is not None and set(_pos_seq(cg.get("positions"),
-                "continuation")) - blank_stored != set(stored)
+            partial = (cg is not None
+                       and set(_pos_seq(cg.get("positions"), "continuation")) - blank_stored != set(stored))
             c_ok = (continuation is not None and not cont_d.get("provisional") and len(c_dates) == 1
                     and calendar_date(next(iter(c_dates)))
-                    and (cg["decision"] == "auto_initial" if cg else
-                         all(_dict_opt(cont_l.get(p),
-                             "continuation").get("decision") == "auto_initial" for p in stored)))
+                    and (cg["decision"] == "auto_initial" if cg else all(
+                        _dict_opt(cont_l.get(p), "continuation").get("decision") == "auto_initial" for p in stored)))
             k_ok = carryover is not None and all(
                 _dict_opt(_dict_opt(carry_r.get(p), "carryover").get("period"), "carryover").get("eligible") is True
                 for p in positions)
-            k_dates = {_str_opt(carry_r[p]["period"].get("next_start"),
-                "carryover") for p in positions} if k_ok else set()
+            k_dates = ({_str_opt(carry_r[p]["period"].get("next_start"), "carryover") for p in positions}
+                       if k_ok else set())
             k_ok = k_ok and len(k_dates) == 1 and calendar_date(next(iter(k_dates)))
             has_eval = not partial and (cg is not None or any(p in cont_l for p in stored)
                                         or any(p in carry_r for p in positions))
@@ -553,7 +552,7 @@ def summarize_entry(current, *, comparison=None, continuation=None, carryover=No
     stray = _stray_numbers(rows, comparison, carryover)
     status = _resolve_status(current, active, comparison, carryover)
     prev_only, omitted_r, uncertain_r = _previous_only(comparison)
-    res_map, missing_r, reconfirm_r = _collect_attention(current, active, by_pos, comparison, missing_inputs)
+    res_map, missing_r, reconfirm_r = _collect_attention(current, active, by_pos, missing_inputs)
     disp, same_r, chg_r, new_r, uncomp_r, res_r, sources = _dispensing(
         rows, by_pos, comparison, carryover, status, res_map, stray)
     admin, admin_r = _administration(
