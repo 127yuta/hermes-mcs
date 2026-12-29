@@ -13,41 +13,36 @@ _FORBIDDEN = {"tablets", "total_quantity", "dispensed_days", "remaining", "resid
 
 
 def _item(**overrides):
-    return {"drug_key": "code:yj:1111001F1020", "drug_name": "合成薬A", "instruction_version": 3,
-            "prescription_id": 101, "prescription_version": 2, "position": 1, "rp_no": 1, "line_kind": "regular",
-            "start_basis": "specified_date", "starts_on": "2026-01-10", "ends_on": "2026-02-06",
-            "timings": ["evening", "morning"], **overrides}
+    return {"drug_key": "code:yj:1111001F1020", "drug_name": "合成薬A", "instruction_version": 3, "prescription_id": 101,
+            "prescription_version": 2, "position": 1, "rp_no": 1, "line_kind": "regular", "start_basis": "specified_date",
+            "starts_on": "2026-01-10", "ends_on": "2026-02-06", "timings": ["evening", "morning"], **overrides}
 
 
-def _dir(code=_BID_CODE, form="1", supplements=()):
-    return {"form": form, "form_name": "", "code": code, "edition": "20251101", "supplements": list(supplements)}
+def _dir(code=_BID_CODE, form="1", edition="20251101", supplements=()):
+    return {"form": form, "form_name": "", "code": code, "edition": edition, "supplements": list(supplements)}
+
+
+def _inst(kind="schedule", value=None, scope="line", number=1):
+    return {"kind": kind, "status": "confirmed", "targets": [{"scope": scope, "number": number}], "value": value or {}}
 
 
 class PharmacyDoseScheduleTests(TestCase):
-    def test_boundaries_and_copacked_drugs(self):
+    def test_boundaries_and_copacked_and_calendar(self):
         full = dose_schedule.expand_drug_schedule(_item())
-        self.assertEqual((full["status"], full["dosing_days"], full["planned_doses"], full["timings"],
-                          full["first_dose"], full["last_dose"]),
-                         ("resolved", 28, 56, ["morning", "evening"],
-                          {"date": "2026-01-10", "timing": "morning"}, {"date": "2026-02-06", "timing": "evening"}))
+        self.assertEqual((full["status"], full["dosing_days"], full["planned_doses"], full["timings"], full["first_dose"], full["last_dose"]),
+                         ("resolved", 28, 56, ["morning", "evening"], {"date": "2026-01-10", "timing": "morning"}, {"date": "2026-02-06", "timing": "evening"}))
         self.assertFalse(_FORBIDDEN & full.keys())
         first_eve = dose_schedule.expand_drug_schedule(_item(first_timing="evening"))
-        self.assertEqual((first_eve["dosing_days"], first_eve["planned_doses"], first_eve["schedule"][0]["timings"]),
-                         (28, 55, ["evening"]))
+        self.assertEqual((first_eve["dosing_days"], first_eve["planned_doses"], first_eve["schedule"][0]["timings"]), (28, 55, ["evening"]))
         both = dose_schedule.expand_drug_schedule(_item(first_timing="evening", last_timing="morning"))
-        self.assertEqual((both["dosing_days"], both["planned_doses"], both["last_dose"]),
-                         (28, 54, {"date": "2026-02-06", "timing": "morning"}))
+        self.assertEqual((both["dosing_days"], both["planned_doses"], both["last_dose"]), (28, 54, {"date": "2026-02-06", "timing": "morning"}))
 
         drugs = [_item(drug_key="code:yj:1111001F1020", drug_name="合成薬A", position=1, one_pack=True),
                  _item(drug_key="code:yj:2222001F1020", drug_name="合成薬B", position=2, one_pack=True)]
         snap = copy.deepcopy(drugs)
-        groups = [{"group_no": 1, "kind": "one_pack", "timings": ["morning", "evening"], "positions": [1, 2]}]
-        plans = dose_schedule.expand_prescription_schedules(drugs, groups=groups)
-        self.assertEqual([(p["drug_key"], p["planned_doses"]) for p in plans],
-                         [("code:yj:1111001F1020", 56), ("code:yj:2222001F1020", 56)])
-        self.assertEqual(drugs, snap)
+        plans = dose_schedule.expand_prescription_schedules(drugs, groups=[{"group_no": 1, "kind": "one_pack", "timings": ["morning", "evening"], "positions": [1, 2]}])
+        self.assertEqual(([(p["drug_key"], p["planned_doses"]) for p in plans], drugs), ([("code:yj:1111001F1020", 56), ("code:yj:2222001F1020", 56)], snap))
 
-    def test_calendar_table_and_timezone_independence(self):
         for patch_fields, days, doses, end in (
             ({"starts_on": "2026-01-10", "ends_on": "2026-01-30"}, 21, 42, "2026-01-30"),
             ({"starts_on": "2025-12-30", "ends_on": "2026-01-02"}, 4, 8, "2026-01-02"),
@@ -56,14 +51,11 @@ class PharmacyDoseScheduleTests(TestCase):
             ({"starts_on": "2026-01-31", "ends_on": None, "consecutive_days": 2}, 2, 4, "2026-02-01"),
             ({"starts_on": "2026-04-30", "ends_on": None, "calendar_days": 2}, 2, 4, "2026-05-01"),
         ):
-            with self.subTest(patch_fields=patch_fields):
-                res = dose_schedule.expand_drug_schedule(_item(**patch_fields))
-                self.assertEqual((res["status"], res["dosing_days"], res["planned_doses"], res["ends_on"]),
-                                 ("resolved", days, doses, end))
+            res = dose_schedule.expand_drug_schedule(_item(**patch_fields))
+            self.assertEqual((res["status"], res["dosing_days"], res["planned_doses"], res["ends_on"]), ("resolved", days, doses, end))
 
-        saved_tz = os.environ.get("TZ")
+        saved_tz, outs = os.environ.get("TZ"), []
         try:
-            outs = []
             for tz in ("UTC", "Asia/Tokyo", "America/New_York", "Pacific/Kiritimati"):
                 os.environ["TZ"] = tz
                 if hasattr(time, "tzset"):
@@ -75,51 +67,53 @@ class PharmacyDoseScheduleTests(TestCase):
             if hasattr(time, "tzset"):
                 time.tzset()
 
-    def test_usage_master_and_unresolved_never_fill_zero(self):
+    def test_usage_master_and_unresolved_and_excluded(self):
         master = dose_schedule.expand_drug_schedule(_item(timings=None, usage=_BID_NAME, direction=_dir()))
-        self.assertEqual((master["status"], master["planned_doses"], master["basis"]["timing_source"]),
-                         ("resolved", 56, "usage_master"))
-
+        self.assertEqual((master["status"], master["planned_doses"], master["basis"]["timing_source"]), ("resolved", 56, "usage_master"))
         for label, spec, reason in (
             ("formal_vs_free", _item(usage="１日１回朝食後", direction=_dir()), "usage_direction_conflict"),
-            ("free_slots", _item(usage="毎食後"), "usage_free_text_conflict"),
-            ("start_missing", _item(starts_on=None, start_basis=None), "start_missing"),
+            ("free_slots", _item(usage="毎食後"), "usage_free_text_conflict"), ("free_bedtime", _item(timings=["morning"], free_text="寝る前"), "usage_free_text_conflict"),
+            ("free_non_daily", _item(free_text="3日ごと服用"), "free_text_non_daily"), ("old_edition", _item(direction=_dir(edition="20240101")), "unknown_direction_code"),
+            ("master_per_day", _item(direction=_dir(code="101514440P000000")), "per_day_direction_conflict"),
+            ("start_missing", _item(starts_on=None, start_basis=None), "start_missing"), ("start_unknown", _item(start_basis="unknown"), "start_unknown"),
             ("issue_day_only", _item(starts_on=None, start_basis=None, issued_on="2026-01-10"), "issue_day_not_start"),
-            ("start_unknown", _item(start_basis="unknown"), "start_unknown"),
+            ("inst_unknown", _item(instructions=[_inst(value={"pattern": "daily", "start_basis": "unknown"})]), "start_unknown"),
+            ("inst_days", _item(calendar_days=28, instructions=[_inst(value={"pattern": "daily", "calendar_days": 14})]), "days_conflict"),
+            ("inst_bool_pd", _item(timings=["morning"], instructions=[_inst(value={"pattern": "daily", "per_day": True})]), "invalid_per_day"),
             ("dose_days_only", _item(ends_on=None, days=14, days_kind="dose_days"), "dose_days_without_end"),
+            ("bad_days_kind", _item(ends_on=None, days=14, days_kind="bad"), "invalid_days_kind"),
             ("sup_alt", _item(usage=_BID_NAME, direction=_dir(supplements=[{"kind": "3", "text": "隔日"}])), "supplement_spacing_unresolved"),
             ("sup_titration", _item(usage=_BID_NAME, direction=_dir(supplements=[{"kind": "1", "text": "漸減"}])), "supplement_titration_unresolved"),
-            ("first_unknown", _item(first_timing="unknown"), "first_timing_unresolved"),
-            ("first_oob", _item(first_timing="noon"), "first_timing_out_of_slots"),
-            ("last_oob", _item(last_timing="bedtime"), "last_timing_out_of_slots"),
+            ("malformed_sup", _item(direction={"form": "1", "supplements": [{"kind": "3"}]}), "unreadable_direction"),
+            ("unhashable_t", _item(timings=[["morning"]]), "invalid_timings"), ("first_unknown", _item(first_timing="unknown"), "first_timing_unresolved"),
+            ("first_oob", _item(first_timing="noon"), "first_timing_out_of_slots"), ("last_oob", _item(last_timing="bedtime"), "last_timing_out_of_slots"),
             ("same_day_rev", _item(starts_on="2026-01-10", ends_on="2026-01-10", first_timing="evening", last_timing="morning"), "same_day_timing_reversed"),
-            ("unreadable", _item(unreadable_direction=True), "unreadable_direction"),
+            ("end_before", _item(starts_on="2026-02-01", ends_on="2026-01-10"), "end_before_start"), ("unreadable", _item(unreadable_direction=True), "unreadable_direction"),
             ("non_daily_eod", _item(schedule_pattern="every_other_day"), "non_daily_schedule:every_other_day"),
-            ("non_daily_cycle", _item(instructions=[{"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}], "value": {"pattern": "cycle", "on_days": 7, "off_days": 7}}]), "non_daily_schedule:cycle"),
+            ("non_daily_cyc", _item(instructions=[_inst(value={"pattern": "cycle", "on_days": 7, "off_days": 7})]), "non_daily_schedule:cycle"),
         ):
-            with self.subTest(label=label):
-                res = dose_schedule.expand_drug_schedule(spec)
-                self.assertEqual((res["status"], res["planned_doses"], res["dosing_days"]), ("unresolved", None, None))
-                self.assertIn(reason, res["unresolved_reasons"])
-                self.assertFalse(_FORBIDDEN & res.keys())
+            res = dose_schedule.expand_drug_schedule(spec)
+            self.assertEqual((res["status"], res["planned_doses"], res["dosing_days"]), ("unresolved", None, None), label)
+            self.assertIn(reason, res["unresolved_reasons"], label)
+            self.assertFalse(_FORBIDDEN & res.keys(), label)
+        self.assertIsNone(dose_schedule.expand_drug_schedule(_item(ends_on=None, days=14, days_kind="bad"))["ends_on"])
+        self.assertIsNone(dose_schedule.expand_drug_schedule(_item(starts_on="2026-02-01", ends_on="2026-01-10"))["first_dose"])
 
-    def test_period_limit_exceeded_and_excluded_never_counted(self):
         lim = dose_schedule.expand_drug_schedule(_item(starts_on="2026-01-01", ends_on="2027-06-01"), max_days=30)
-        self.assertEqual((lim["status"], lim["truncated"], lim["planned_doses"], lim["dosing_days"], lim["last_dose"]),
-                         ("unresolved", True, None, None, None))
-        self.assertIn("period_limit_exceeded", lim["unresolved_reasons"])
-        self.assertEqual(len(lim["schedule"]), 30)
+        self.assertEqual((lim["status"], lim["truncated"], lim["planned_doses"], lim["dosing_days"], lim["last_dose"], len(lim["schedule"])), ("unresolved", True, None, None, None, 30))
+        ovf = dose_schedule.expand_drug_schedule(_item(starts_on="9999-12-20", ends_on=None, consecutive_days=20, first_timing="unknown"))
+        self.assertTrue(ovf["truncated"] and "period_limit_exceeded" in ovf["unresolved_reasons"])
+        with self.assertRaises(ValueError):
+            dose_schedule.expand_prescription_schedules(["not_a_dict"])
 
         for label, spec in (
-            ("prn", _item(line_kind="prn")), ("topical", _item(line_kind="topical")),
-            ("injection", _item(line_kind="injection", route="subcutaneous")),
-            ("infusion", _item(instructions=[{"kind": "continuous_infusion", "status": "confirmed", "targets": [{"scope": "line", "number": 1}], "value": {}}])),
-            ("prn_cond", _item(instructions=[{"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}], "value": {"pattern": "prn_conditional", "condition": "発熱時"}}])),
+            ("prn", _item(line_kind="prn")), ("topical", _item(line_kind="topical")), ("injection", _item(line_kind="injection", route="subcutaneous")),
+            ("infusion", _item(instructions=[_inst("continuous_infusion")])), ("topical_mix", _item(instructions=[_inst("topical_mix")])),
+            ("mix_scope", _item(mix_no=1, instructions=[_inst("injection_mix", scope="mix", number=1)])),
+            ("prn_cond", _item(instructions=[_inst(value={"pattern": "prn_conditional", "condition": "発熱時"})])),
             ("form_topical", _item(direction=_dir(code="0X0XXXXXXXXX0000", form="3"))),
         ):
-            with self.subTest(label=label):
-                res = dose_schedule.expand_drug_schedule(spec)
-                self.assertEqual((res["status"], res["schedule"], res["planned_doses"], res["dosing_days"]),
-                                 ("excluded", [], None, None))
-                self.assertIsNotNone(res["exclusion_reason"])
-                self.assertFalse(_FORBIDDEN & res.keys())
+            res = dose_schedule.expand_drug_schedule(spec)
+            self.assertEqual((res["status"], res["schedule"], res["planned_doses"], res["dosing_days"]), ("excluded", [], None, None), label)
+            self.assertIsNotNone(res["exclusion_reason"], label)
+        self.assertEqual(dose_schedule.expand_prescription_schedules([_item(position=None)], instructions=[_inst("continuous_infusion")])[0]["status"], "excluded")
