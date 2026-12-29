@@ -18,8 +18,10 @@ import unicodedata
 
 import homecare_audio as audio
 import homecare_audio_consent as consent
+import homecare_contacts as contacts
 import homecare_documents as documents
 import homecare_links as links
+import homecare_notifications as notifications
 import homecare_records as records
 from homecare_auth import require_level
 from homecare_store import Conflict, audit, read_snapshot, transaction
@@ -1753,7 +1755,59 @@ def _current_adoptions(db, uses: list[dict], provs: list[dict]) -> tuple[list[di
     ]
 
 
-def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int) -> dict:
+def _open_promise_targets(db, patient_id, promises, allowed, registry):
+    """追記専用の約束には登録時の状態しかない。用件の現在の状態と版を種類ごとに照合する。"""
+    ids = {kind: set() for kind in PROMISE_TARGET_KINDS}
+    active = [p for p in promises if p["status"] in ("open", "deferred")]
+    for p in active:
+        ids[p["target_kind"]].add(p["target_id"])
+
+    targets = {}
+    if ids["task"]:
+        scope, args = notifications.project_scope_sql(db, "t.project_id", allowed)
+        for row in db.execute(
+            "SELECT t.task_id,t.status,t.version FROM tenant_tasks t WHERE t.patient_id=? "
+            "AND t.task_id IN (SELECT value FROM json_each(?)) AND t.status IN ('open','in_progress') "
+            f"AND {scope}", (patient_id, json.dumps(sorted(ids["task"])), *args),
+        ):
+            targets["task", row["task_id"]] = row["status"], row["version"]
+    if ids["inquiry"]:
+        for row in db.execute(
+            "SELECT i.inquiry_id,i.status,i.version FROM pharmacy_inquiries i "
+            "LEFT JOIN pharmacy_prescriptions rx ON rx.prescription_id=i.prescription_id AND rx.patient_id=i.patient_id "
+            "WHERE i.patient_id=? AND i.inquiry_id IN (SELECT value FROM json_each(?)) "
+            "AND i.status IN ('draft','sent') AND i.answered_at IS NULL AND rx.voided_at IS NULL",
+            (patient_id, json.dumps(sorted(ids["inquiry"]))),
+        ):
+            targets["inquiry", row["inquiry_id"]] = row["status"], row["version"]
+    if ids["carryover"]:
+        # 訪問の訂正で要再確認になった印は、既存の一覧と同じく完了に数えない。
+        for row in db.execute(
+            "SELECT c.carryover_id,count(m.mark_id)+1 AS version FROM visit_carryovers c "
+            "LEFT JOIN visit_carryover_results m USING(carryover_id) "
+            "WHERE c.patient_id=? AND c.carryover_id IN (SELECT value FROM json_each(?)) "
+            "GROUP BY c.carryover_id HAVING count(*) FILTER (WHERE m.action != 'carried')=0",
+            (patient_id, json.dumps(sorted(ids["carryover"]))),
+        ):
+            targets["carryover", row["carryover_id"]] = "open", row["version"]
+    if ids["contact"]:
+        waiting = {r["thread_id"]: r["result"] for r in contacts.waiting_threads(db, registry, site_today(), {patient_id})}
+        # 連絡の追記と打ち消しのどちらでも、古い画面からの確認を無効にする。
+        for row in db.execute(
+            "SELECT c.contact_id,c.thread_id,count(*) AS version FROM contact_logs c "
+            "JOIN contact_logs t ON t.thread_id=c.thread_id AND t.patient_id=c.patient_id "
+            "WHERE c.patient_id=? AND c.contact_id IN (SELECT value FROM json_each(?)) GROUP BY c.contact_id",
+            (patient_id, json.dumps(sorted(ids["contact"]))),
+        ):
+            if row["thread_id"] in waiting:
+                targets["contact", row["contact_id"]] = waiting[row["thread_id"]], row["version"]
+    return {
+        p["promise_link_id"]: targets[p["target_kind"], p["target_id"]]
+        for p in active if (p["target_kind"], p["target_id"]) in targets
+    }
+
+
+def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int, open_promises: dict) -> dict | None:
     """採用先の状態から 編集中差分提示 / 確定後訂正経路 / 提供済み当時版参照 を区別する。"""
     if target_kind == "record" and table_exists(db, "pharmacy_visit_records"):
         row = db.execute(
@@ -1838,9 +1892,12 @@ def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int) -> 
                 "handling_label": "編集中：差分を確認して見直し",
                 "auto_overwrite_allowed": False,
             }
+    state = open_promises.get(target_id) if target_kind == "promise" else ("open", 1)
+    if state is None:
+        return None
     return {
-        "target_status": "open",
-        "target_version": 1,
+        "target_status": state[0],
+        "target_version": state[1],
         "handling_mode": "editing_diff",
         "handling_label": "未解決用件：内容を確認して更新",
         "auto_overwrite_allowed": False,
@@ -1876,6 +1933,7 @@ def compute_change_reconfirmations(
     audio_id: int,
     actor_context: dict | None = None,
     allowed: set[int] | None = None,
+    registry=None,
     now: float | None = None,
 ) -> dict:
     """3C変更影響と採用先受領記録・共有影響を突き合わせ、採用済み影響範囲のみ抽出する（VA46）。
@@ -1957,11 +2015,11 @@ def compute_change_reconfirmations(
             dict(r)
             for r in db.execute(
                 "SELECT * FROM pharmacy_transcript_promise_links WHERE patient_id=? AND visit_id=? "
-                "AND status IN ('open','deferred') "
                 "AND fact_id IN (SELECT value FROM json_each(?)) ORDER BY promise_link_id",
                 (patient_id, visit_id, json.dumps(sorted(facts_by_id))),
             ).fetchall()
         ]
+    open_promises = _open_promise_targets(db, patient_id, adopted_promises, allowed, registry)
     adopted_provs = []
     if table_exists(db, "pharmacy_transcript_provenance"):
         adopted_provs = [
@@ -1995,7 +2053,10 @@ def compute_change_reconfirmations(
         key = (seg_n, target_kind, target_id, target_field)
         entry = grouped.get(key)
         if entry is None:
-            lifecycle = _target_lifecycle(db, patient_id, target_kind, target_id)
+            lifecycle = _target_lifecycle(db, patient_id, target_kind, target_id, open_promises)
+            # 完了した用件に使った発言も採用済み。閲覧だけの箇所に数えず、再確認からだけ外す。
+            if lifecycle is None:
+                return
             entry = {
                 "patient_id": patient_id,
                 "visit_id": visit_id,
@@ -2237,6 +2298,7 @@ def record_reconfirmation_tx(
     target_version: int = 1,
     status: str = "pending",
     expected_impact_digest: str | None = None,
+    registry=None,
     now: float | None = None,
 ) -> dict:
     """再確認キュー項目を重複防止・理由併記・追記専用で記録する（VA46）。"""
@@ -2330,6 +2392,7 @@ def record_reconfirmation_tx(
             audio_id=audio_id,
             actor_context=actor_context,
             allowed=allowed,
+            registry=registry,
             now=now_val,
         )
         matched = next(
@@ -2928,7 +2991,7 @@ def read(db, params, ctx):
             aid = records.record_id(params.get("audio"))
             return compute_change_reconfirmations(
                 db, patient_id=patient, visit_id=visit, audio_id=aid,
-                actor_context=ctx.actor_context, allowed=ctx.allowed,
+                actor_context=ctx.actor_context, allowed=ctx.allowed, registry=ctx.registry,
             )
         if part == "questions":
             target_visit = records.record_id(params["target_visit"]) if params.get("target_visit") else None
@@ -3016,6 +3079,7 @@ def write(db, body, op, ctx):
                 reasons=body.get("reasons"),
                 status=body.get("status", "pending"),
                 expected_impact_digest=body.get("expected_impact_digest"),
+                registry=ctx.registry,
                 operation_id=body.get("operation_id"),
                 actor=ctx.actor,
                 actor_context=actor_context,

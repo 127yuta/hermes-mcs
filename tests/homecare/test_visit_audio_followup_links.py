@@ -15,15 +15,20 @@ import pytest
 import homecare_api
 import homecare_audio as audio
 import homecare_audio_consent as consent
+import homecare_carryovers as carryovers
+import homecare_contacts as contacts
 from homecare_document_context import ContextError
 import homecare_documents as documents
+import homecare_links as links
 import homecare_records as records
 import homecare_schema_contract as schema_contract
 import homecare_store
+import homecare_tasks as tasks
 import homecare_testkit as kit
 import homecare_transcript_curation as curation
 import homecare_visits as visits
 import pharmacy_hearings as hearings
+import pharmacy_inquiries as inquiries
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as visit_records
 import pharmacy_transcript_followup as followup
@@ -1128,7 +1133,139 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
         db.close()
 
 
-# ---- 5. VA47 (#1706): 聞き残しの次回訪問質問戻し ----
+@pytest.fixture
+def promise_visit(tmp_path):
+    db, _ = _connect_db(tmp_path)
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        text = "明日電話します。"
+        aid = _seed_transcript(db, actor, patient, visit, text)
+        fact = _insert_fact(db, actor, patient, visit, source_id=aid, body=text)
+        context = {"staff_id": actor, "auth_method": "session", "resident": True}
+        scope = {"patient_id": patient, "visit_id": visit, "actor_context": context}
+        api = {"registry": kit.REGISTRY, "actor_context": context}
+
+        def link(kind, **kwargs):
+            with homecare_store.transaction(db):
+                return followup.find_or_create_promise_link_tx(
+                    db, **scope, fact_id=fact["fact_id"], target_kind=kind, actor=actor, summary="電話の約束",
+                    operation_id=f"op-promise-create-{kind}", **kwargs,
+                )
+
+        def correct():
+            with homecare_store.transaction(db):
+                curation.add_correction_tx(
+                    db, **scope, audio_id=aid, transcript_version=1, segment_n=0, char_start=0, char_end=2,
+                    action="correct", corrected_text="明後日", expected_version=0, operation_id="op-promise-edit", actor=actor,
+                )
+
+        def current(allowed=None):
+            report = homecare_api.read(db, "pharmacy/transcript-followup", {
+                "patient": patient, "visit": visit, "part": "reconfirmations", "audio": aid,
+            }, allowed=allowed, **api)
+            assert report["discard_unadopted_fact_ids"] == [] and report["excluded_view_only_count"] == 0
+            return {item["target_field"]: item for item in report["items"]}
+
+        def confirm(seen, op):
+            return homecare_api.write(db, "pharmacy/transcript-followup.reconfirm", {
+                "actor": actor, "patient": patient, "visit": visit, "audio_id": aid,
+                "segment_n": seen["segment_n"], "target_kind": "promise", "target_field": seen["target_field"],
+                "target_id": seen["target_id"], "target_version": seen["target_version"], "reasons": seen["reasons"],
+                "status": "resolved", "expected_impact_digest": seen["impact_digest"], "operation_id": op,
+            }, allowed=None, **api)
+
+        yield db, actor, scope, link, correct, current, confirm
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("closed", ["done", "cancelled"])
+def test_task_promise_checks_the_live_task_and_rejects_a_stale_review(promise_visit, closed):
+    db, actor, scope, link, correct, current, confirm = promise_visit
+    task = link("task")
+
+    def update(version, status):
+        with homecare_store.transaction(db):
+            tasks.update_tx(db, task["target_id"], {"version": version, "status": status}, actor=actor)
+
+    update(1, closed)
+    correct()
+    assert current() == {}
+    update(2, "in_progress")
+    seen = current()["task"]
+    assert seen["target_id"] == task["promise_link_id"]
+    assert (seen["target_status"], seen["target_version"], seen["queue_status"]) == ("in_progress", 3, "pending")
+    update(3, closed)
+    with pytest.raises(homecare_store.Conflict):
+        confirm(seen, "op-closed-task")
+    update(4, "open")
+    with pytest.raises(homecare_store.Conflict):
+        confirm(seen, "op-stale-task")
+    fresh = current()["task"]
+    assert fresh["target_version"] == 5 and fresh["impact_digest"] != seen["impact_digest"]
+    confirm(fresh, "op-reopened-task")
+    assert current()["task"]["queue_status"] == "resolved"
+    assert followup.list_promise_links(db, **scope)["items"][0]["status"] == "open"
+
+
+def test_linked_task_stays_in_its_own_room_when_the_patient_moves(promise_visit):
+    db, actor, scope, link, correct, current, _confirm = promise_visit
+    patient = scope["patient_id"]
+    links.link(db, patient, 101, actor=actor)
+    with homecare_store.transaction(db):
+        task = tasks.create_tx(db, {"title": "合成の電話確認", "project_id": 101, "patient_id": patient}, actor=actor)
+    link("task", target_id=task["task_id"])
+    correct()
+    assert set(current({101})) == {"task"}
+    links.unlink(db, patient, 101, actor=actor, reason="部屋を変更")
+    links.link(db, patient, 202, actor=actor, reason="部屋を変更")
+    assert current({202}) == {}
+    assert set(current({101, 202})) == {"task"}
+
+
+def test_a_finished_promise_does_not_hide_other_open_matters_from_the_same_words(promise_visit):
+    db, actor, scope, link, correct, current, confirm = promise_visit
+    patient = scope["patient_id"]
+
+    def call(result, after=None):
+        values = {"recipient_kind": "patient", "recipient_id": patient, "channel": "phone", "direction": "out",
+                  "result": result, "contacted_at": "2025-01-01T10:00"}
+        if after is None:
+            values["purpose"] = "core.other"
+        with homecare_store.transaction(db):
+            return contacts.record_tx(db, kit.REGISTRY, patient, values, actor=actor, after=after)["contact_id"]
+
+    carry = link("carryover")
+    inquiry = link("inquiry")
+    first = call("absent")
+    link("contact", target_id=first, status="deferred")
+    correct()
+    assert set(current()) == {"carryover", "inquiry", "contact"}
+    carryovers.mark(db, carry["target_id"], None, {"action": "withdrawn"}, actor=actor)
+    assert set(current()) == {"inquiry", "contact"}
+    with homecare_store.transaction(db):
+        inquiries.write_tx(db, "inquiry.withdraw", {
+            "id": inquiry["target_id"], "expected_version": 1, "reason": "確認を終了",
+        }, actor=actor, registry=kit.REGISTRY)
+    second = call("waiting", first)
+    remaining = current()
+    assert set(remaining) == {"contact"}
+    assert (remaining["contact"]["target_status"], remaining["contact"]["target_version"]) == ("waiting", 2)
+    reply = call("replied", second)
+    assert current() == {}
+    with homecare_store.transaction(db):
+        contacts.reverse_tx(db, kit.REGISTRY, reply, "返事の記録を訂正", actor=actor)
+    reopened = current()["contact"]
+    assert (reopened["target_status"], reopened["target_version"]) == ("waiting", 4)
+    with pytest.raises(homecare_store.Conflict):
+        confirm(remaining["contact"], "op-contact-before-reply")
+
 
 def test_a_promise_from_a_corrected_statement_is_checked_again_when_its_words_change(tmp_path):
     db, _ = _connect_db(tmp_path, "corrected-promise.db")
@@ -1481,6 +1618,8 @@ def test_a_finished_check_returns_only_when_the_adopted_words_change_again(tmp_p
     finally:
         db.close()
 
+
+# ---- 5. VA47 (#1706): 聞き残しの次回訪問質問戻し ----
 
 def test_the_same_question_for_two_storage_places_stays_two_questions(tmp_path):
     db, _ = _connect_db(tmp_path, "question-storage.db")
