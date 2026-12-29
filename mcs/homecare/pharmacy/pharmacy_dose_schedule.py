@@ -26,7 +26,7 @@ _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infu
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
 _DAILY_COUNT_RE = re.compile(r"(?:1日に?|毎日)([0-9]{1,2})回")
 _NON_DAILY_RE = re.compile(
-    r"隔日|隔週|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9]+日(?:おき|置き)|週に?[0-9]+回|"
+    r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9]+日(?:おき|置き)|週に?[0-9]+回|"
     r"[月火水木金土日]曜|漸減|漸増|休薬|交互|指定日|頓服|頓用|必要時|適宜|[0-9]+[～〜~-][0-9]+回")
 _SLOT_WORDS = (("起床時", ("waking",)), ("毎食", ("morning", "noon", "evening")), ("朝", ("morning",)),
                ("昼", ("noon",)), ("夕", ("evening",)), ("眠前", ("bedtime",)), ("就寝", ("bedtime",)), ("寝る前", ("bedtime",)))
@@ -79,6 +79,14 @@ def _decode_timings(raw, reasons: list[str]):
     return [slot for slot in SLOTS if slot in raw]
 
 
+def _valid_target(target) -> bool:
+    if not isinstance(target, dict) or not isinstance(scope := target.get("scope"), str):
+        return False
+    if scope == "prescription":
+        return target.get("number") is None
+    return scope in ("rp", "line", "mix", "group") and type(target.get("number")) is int and target["number"] >= 1
+
+
 def _matching_instructions(item: dict, instructions, reasons: list[str], *, lines=None, groups=None, position=None) -> list[dict]:
     def group_hit(target: dict) -> bool:
         try:
@@ -101,7 +109,7 @@ def _matching_instructions(item: dict, instructions, reasons: list[str], *, line
             if id(inst) in seen or inst.get("status") in ("none", "not_applicable"):
                 continue
             targets = inst.get("targets")
-            if (not attached and targets is None) or (targets is not None and (not isinstance(targets, list) or not targets or any(not isinstance(t, dict) or not isinstance(t.get("scope"), str) or t["scope"] not in ("prescription", "rp", "line", "mix", "group") for t in targets))):
+            if (not attached and targets is None) or (targets is not None and (not isinstance(targets, list) or not targets or any(not _valid_target(t) for t in targets))):
                 _add(reasons, "schedule_uncertain")
                 continue
             if attached if targets is None else any(t.get("scope") == "prescription" or (t.get("scope") == "rp" and rp_no is not None and t.get("number") == rp_no)
@@ -260,7 +268,7 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
         days_kind = _add(reasons, "invalid_days_kind")
     counts = {"calendar_days": merge_pos(item.get("calendar_days"), overrides.get("calendar_days")),
               "consecutive_days": pos(item.get("consecutive_days")), "dose_days": merge_pos(item.get("dose_days"), overrides.get("dose_days"))}
-    if (gdays := pos(item.get("days"))) is not None and "invalid_days_kind" not in reasons:
+    if (gdays := pos(item.get("days"))) is not None and "invalid_days_kind" not in reasons and (days_kind is not None or not explicit_end):
         bucket = days_kind or "consecutive_days"
         if counts[bucket] not in (None, gdays):
             _add(reasons, "days_conflict")
