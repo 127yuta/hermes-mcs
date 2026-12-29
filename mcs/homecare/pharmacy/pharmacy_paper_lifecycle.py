@@ -15,7 +15,7 @@ from homecare_records import InvalidFields, calendar_date
 import pharmacy_directions as directions
 from pharmacy_read_context import PaperRow
 import pharmacy_read_sources as read_sources
-from pharmacy_rx_products import product_key
+from pharmacy_rx_products import excluded_medicines, product_key
 import pharmacy_usage_master as usage_master
 
 # R06: 調剤作業・再監査に影響する項目と、受付・期間確認・資料関連・参考表示のみの項目を分離する。
@@ -847,6 +847,7 @@ _PAPER_HEADER_FIELDS = ("expires_on", "residual_instruction", "split", "refill_c
 _PAPER_INSTRUCTIONS = ("split_current", "split_total", "portion_codes", "change_restrictions", "brand_preference",
                        "prep", "usage_supplements", "supplements")
 _PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", *_PAPER_INSTRUCTIONS)
+_COURSE_FIELDS = tuple(i for i, name in enumerate(PaperRow._fields) if name not in {"product", "master_name"})
 
 
 def _same_legacy_dose(target, line):
@@ -1259,11 +1260,12 @@ def _paper_row_id(target):
     return (target["origin_key"], target.get("origin_position")) if target else None
 
 
-def paper_row(line, *, source=None):
+def paper_row(line, *, source=None, master_name=None):
     """読取時の確定値と、登録・訂正した明細を同じ単位で比べる。"""
     if source is not None:
         # 211・221・241 と総量の反映後に、登録と同じ用法・回数・用量の正規化を通す。
         # 未確定の欄は空のまま残し、入力後の通常検査で必須項目を確かめる。
+        master_name = line.get("drug_name") or master_name
         normalized = dict(line)
         directions.clean(line, normalized, [])
         line = normalized
@@ -1281,7 +1283,7 @@ def paper_row(line, *, source=None):
             single = None
         if source.has_portions and not portions:
             portions = None
-    return PaperRow(product=product_key(*_line_product(line)),
+    return PaperRow(product=product_key(*_line_product(line)), master_name=master_name,
                     form=None if source and source.form_unresolved else direction.get("form") or None,
                     form_name=direction.get("form_name") or None, route=line.get("route") or None,
                     usage=(code, line["usage"]) if code else None,
@@ -1308,6 +1310,7 @@ class _PaperProducts:
                 raise InvalidFields(["paper_origin"])
             self.aliases[key] = product
             self.names.setdefault(product, set()).add(name)
+        self.linked_systems = {(system, product) for (system, _), product in self.aliases.items()}
 
     def normalized(self, lines):
         """照合用の複製だけコードをそろえる。屋号のない薬名を介して異なる屋号を結ばない。"""
@@ -1340,25 +1343,32 @@ class _PaperProducts:
                     for row, line in zip(read_rows, compared, strict=True)]
         return _PaperBindings(compared, targets, rows=rows, products=self)
 
-    def course_groups(self, by_product):
-        """対応を確認できない同名薬は、指示の取り違えを検出するためだけに比べる。"""
+    @staticmethod
+    def evidence(line, row):
+        """未確定の原コードや読取時の辞書名を、製品の移動・復元を認める根拠と分ける。"""
+        raw = None
+        code = line.get("drug_code")
+        if not row.product and code and code.strip("0") and code not in excluded_medicines():
+            raw = line.get("code_type"), code
+        names = {line.get("drug_name"), row.master_name} - {None, ""}
+        return row.product, raw, names
+
+    def comparable(self, left, right):
+        """別製品と判別できない組では、除外や選び直しの前後で指示の取り違えを調べる。"""
         from pharmacy_read_draft import drug_name_conflict
 
-        pending = {key: rows for key, rows in by_product.items() if key and key[0] == "yj"}
-        if not pending:
-            return by_product
-        # 未確定のYJでも別の行の指示は取れない。製品の移動・復元を認める根拠には使わない。
-        known = {product for (system, _), product in self.aliases.items() if system == "yj"}
-        groups = {key: list(rows) for key, rows in by_product.items()}
-        for key, rows in by_product.items():
-            if not key or key[0] != "mhlw_medicine" or key in known:
-                continue
-            for yj, others in pending.items():
-                if any(not drug_name_conflict(row["drug_name"], other["drug_name"])
-                       for _, row, _ in rows for _, other, _ in others):
-                    groups[key].extend(others)
-                    groups[yj].extend(rows)
-        return groups
+        product, raw, names = left
+        other, other_raw, other_names = right
+        if product and other:
+            if product == other:
+                return True
+            if (product[0] == other[0] or (product[0], other) in self.linked_systems
+                    or (other[0], product) in self.linked_systems):
+                return False
+        elif raw and raw == other_raw:
+            return True
+        # 原本と辞書の両方が空欄でも、別製品と断定できない。
+        return not any(drug_name_conflict(a, b) for a in names for b in other_names)
 
 
 class _PaperBindings:
@@ -1371,48 +1381,65 @@ class _PaperBindings:
         self.origin_products = {}
         self.by_product = {}
         self.groups = {}
+        self.products = products
+        self.courses = []
         for index, (row, target) in enumerate(zip(lines, targets, strict=True), 1):
             product = rows[index - 1].product if rows is not None else _line_product(row)
             origin = _paper_row_id(target)
             entry = (index, row, target)
+            if products:
+                course = rows[index - 1]
+                self.courses.append((origin, course, products.evidence(row, course)))
             if origin:
                 self.by_origin[origin] = entry
                 self.origin_products[origin] = product
             self.by_product.setdefault(product, []).append(entry)
             self.groups.setdefault((product, origin), []).append(entry)
-        self.course_groups = products.course_groups(self.by_product) if products else self.by_product
 
     def counts(self):
         return Counter({key: len(rows) for key, rows in self.groups.items()})
 
-    def courses(self, product):
-        """確定済みの対応がそのままなら、見分けのつかない行も付け直さない。"""
-        return [(_paper_row_id(target), self.rows[i - 1]) for i, _, target in self.course_groups.get(product, ())]
+    def _drug(self, origin):
+        index = self.by_origin[origin][0]
+        return self.courses[index - 1][2]
 
-    def _counterpart(self, target, row):
+    def related_courses(self, origin, receiving):
+        """薬の選び直しの前後で、取り違えの可能性がある行をその版の順に返す。"""
+        before, after = self._drug(origin), receiving._drug(origin)
+        comparable = self.products.comparable
+        replaced = not comparable(before, after)
+        related = []
+        for key, row, drug in self.courses:
+            if key == origin or comparable(before, drug) or (before != after and comparable(after, drug)):
+                related.append((key, row))
+            elif replaced:
+                # 別の薬に変更し、同時に他の薬も消えた場合は、製品だけではどちらを残したか決められない。
+                if receiving._counterpart(key, row) is None or (key and not comparable(drug, receiving._drug(key))):
+                    related.append((key, row))
+        return related
+
+    def _counterpart(self, origin, row):
         """もう一方の版に残った原行。原行のない手入力分は内容が同じ場合だけ参照する。"""
-        if target:
-            entry = self.by_origin.get(_paper_row_id(target))
+        if origin:
+            entry = self.by_origin.get(origin)
             return self.rows[entry[0] - 1] if entry else None
         if any(self.rows[i - 1] == row for i, _, _ in self.groups.get((row.product, None), ())):
             return row
         return None
 
-    def course_conflict(self, origin, receiving, *, reverse=False):
+    def course_conflict(self, origin, receiving, courses, *, reverse=False):
         """同じ製品の別行と区別できる確定値だけを使い、除外行・追加行とも照合する。"""
         index, _, target = self.by_origin[origin]
         expected = self.rows[index - 1]
-        if not expected.product:
-            return False
         actual = receiving.rows[receiving.by_origin[origin][0] - 1]
-        for other_index, _, peer in self.course_groups[expected.product]:
-            if other_index == index:
+        for other_id, other in courses:
+            if other_id == origin:
                 continue
-            other = self.rows[other_index - 1]
-            retained = receiving._counterpart(peer, other)
+            peer = self.by_origin[other_id][2] if other_id else None
+            retained = receiving._counterpart(other_id, other)
             identified = False
-            # 製品コード自体を用法・用量の違いに数えない。
-            for field in range(1, len(expected)):
+            # 製品コードや辞書名を用法・用量の違いに数えない。
+            for field in _COURSE_FIELDS:
                 wanted, alternative, value = expected[field], other[field], actual[field]
                 if wanted == alternative or None in (wanted, alternative, value):
                     continue
@@ -1466,10 +1493,13 @@ def _paper_sources(previous, current, *, prior, trace):
             conflicts.add(origin)
             continue
         if previous.rows is not None:
-            # 製品を選び直した場合も、選び直す前の同一製品の別行や、追加した同一製品の行と照合する。
-            if prior and previous.courses(product) == current.courses(product):
+            old_courses = previous.related_courses(origin, current)
+            new_courses = current.related_courses(origin, previous)
+            # 確定済みの対応がそのままなら、見分けのつかない行も付け直さない。
+            if prior and old_courses == new_courses:
                 continue
-            if previous.course_conflict(origin, current) or current.course_conflict(origin, previous, reverse=True):
+            if (previous.course_conflict(origin, current, old_courses)
+                    or current.course_conflict(origin, previous, new_courses, reverse=True)):
                 conflicts.add(origin)
             continue
         if product != replacement or same_course(source, line):

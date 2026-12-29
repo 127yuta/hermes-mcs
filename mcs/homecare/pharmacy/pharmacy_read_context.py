@@ -54,6 +54,7 @@ class SourceLine:
 class PaperRow(NamedTuple):
     """読取・登録・訂正で共通の照合値。None は未確定で、指示がないと確認できた空欄とは区別する。"""
     product: tuple[str, str] | None
+    master_name: str | None  # 読取時の辞書名。原本の空欄を埋めず、取り違えの検出にだけ使う。
     form: str | None
     form_name: str | None
     route: str | None

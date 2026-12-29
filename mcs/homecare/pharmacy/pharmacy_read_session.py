@@ -401,7 +401,10 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
     paper_rows = ()
     price_links = ()
     if paper_origin is not None:
-        paper_rows = tuple(paper_lifecycle.paper_row(row, source=src)
+        # 薬名のないレセプトコードは、単位などの不一致で選択を保留しても辞書名を照合できる。
+        names = {check["line"]: check["master"] for check in draft["checks"]
+                 if check["kind"] == "drug_conflict" and check.get("master") and not check.get("read")}
+        paper_rows = tuple(paper_lifecycle.paper_row(row, source=src, master_name=names.get(src.position))
                            for row, src in zip(lines, source_lines, strict=True))
         # 211 の換算を含む製品照合の後、手入力や製品の選び直しが入る前に固定する。
         price_links = tuple(sorted({

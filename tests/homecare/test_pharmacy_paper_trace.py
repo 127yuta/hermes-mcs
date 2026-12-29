@@ -38,6 +38,12 @@ def _candidate(code):
     return code, origin.lookup({code})[code]
 
 
+def _choose_receipt(row, code):
+    _, item = _candidate(code)
+    row.update(code_system="mhlw_medicine", drug_name=item["name"], drug_code=code,
+               selection_digest=products.selection_digest("mhlw_medicine", code, item))
+
+
 def _packing(method):
     return {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
             "targets": [{"scope": "line", "number": 1}], "value": {"method": method}}
@@ -701,6 +707,130 @@ class TestPaperTrace(TestCase):
 
     def test_original_receipt_and_direct_yj_use_the_read_product_even_after_reordering(self):
         self._check_yj_correction("2,690000011,合成先発錠５ｍｇ", kept=1, reorder=True)
+
+    def _pending_pair(self, first, second, *, usage="１日２回朝夕食前　服用", unit="錠"):
+        self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,20", "102,2,10,20", f"111,2,1,,{usage},2",
+                         f"201,2,1,1,{second},2,1,{unit}",
+                         first=["101,1,1,,28", "102,1,14,28", f"111,1,1,,{origin.USAGE},2",
+                                f"201,1,1,1,{first},2,1,{unit}"])
+        return self.request("split", row_ids=(2,), excluded=(1,))
+
+    def test_unresolved_price_code_cannot_take_an_excluded_rows_split_or_restriction(self):
+        price = "3,9990000F1001,合成後発錠５ｍｇ"
+        body = self._pending_pair(price, price)
+        row, = body["values"]["lines"]
+        self.assertEqual(row["drug_code"], "")
+        _choose_receipt(row, "690000012")
+        saved = self._check_second_product_only(body)
+        self.assertFalse(paper.load_price_links(self.db, saved["prescription_id"]))
+        self.assertEqual([(r["code_type"], r["drug_code"]) for r in saved["paper_origin"]["lines"]],
+                         [("mhlw", "9990000F1001")] * 2)
+
+    def test_unresolved_original_code_or_compatible_names_trigger_the_same_course_check(self):
+        price = "3,9990000F1001,合成先発錠５ｍｇ"
+        for first, second in (("3,9990000F1001,合成別表記", price), (price, "4,9990000F1001,合成先発錠５ｍｇ"),
+                              ("1,,合成先発錠5mg", "6,999000001,合成先発錠５ｍｇ")):
+            with self.subTest(first=first):
+                body = self._pending_pair(first, second)
+                row, = body["values"]["lines"]
+                _choose_receipt(row, "690000011")
+                row["days"] = 9
+                shown = self.write("preview", body)
+                body["read"].update(row_ids=[1], excluded=[2])
+                self._reject_paper_assignment(body, shown["digest"])
+        # 薬名も用法も同じで、日数を両方の原行と異なる値にすると、変更不可の有無を決められない。
+        body = self._pending_pair(price, price, usage=origin.USAGE)
+        row, = body["values"]["lines"]
+        _choose_receipt(row, "690000011")
+        row["days"] = 9
+        for kept in (1, 2):
+            body["read"].update(row_ids=[kept], excluded=[3 - kept])
+            self._reject_paper_assignment(body, "0" * 64)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 0)
+
+    def test_blank_receipt_name_checks_the_read_name_without_confirming_an_unresolved_yj(self):
+        body = self._yj_pair(packets=False, row_ids=(2, 1), excluded=(), timed=False, resolved="2,690000011,", found=False)
+        partial = deepcopy(body)
+        row = partial["values"]["lines"][0]
+        row["days"] = 9
+        partial["values"]["lines"] = [row]
+        # 辞書名だけでは除外した薬のレセプトコードを使えない。YJの直接入力と別規格の選び直しは可能。
+        for code in (None, "690000014", "690000011"):
+            if code:
+                _choose_receipt(row, code)
+            partial["read"].update(row_ids=[2], excluded=[1])
+            if code == "690000011":
+                self._reject_paper_assignment(partial, "0" * 64)
+            else:
+                self.write("preview", partial)
+            partial["read"].update(row_ids=[1], excluded=[2])
+            self._reject_paper_assignment(partial, "0" * 64)
+        saved = self.save(body)
+        self.assertEqual(saved["paper_origin"]["lines"][0]["drug_name"], "")
+        edit = self._keep_before_meals(saved)
+        self._reject_paper_assignment(edit, "0" * 64)
+        wrong = deepcopy(edit)
+        wrong["values"]["paper_origin"]["trace"] = {"row_ids": [1], "excluded": [2]}
+        self._reject_paper_assignment(wrong, "0" * 64)
+        edit["values"]["lines"][0].update(code_system="yj", drug_code="9990000F1001")
+        shown = self.write("preview", edit)
+        self.save(edit, expected_digest=shown["digest"])
+        for result in (shown, self.history(saved["prescription_id"])):
+            registered, = result["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((registered["origin_position"], registered["days"], registered["split_current"],
+                              registered["change_restrictions"]), (2, 9, 10, []))
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        self.assertEqual([p["current"] for p in previous["fill_basis"]["paper"]["portions"]], [10])
+
+    def test_blank_receipt_name_keeps_the_confirmed_yj_after_reordering(self):
+        with patch.object(session, "_candidate_lookup", return_value={"code": {"9990000F1001": _candidate("690000011")}}):
+            body = self._pending_pair("2,690000011,", "4,9990000F1001,合成先発錠５ｍｇ")
+        row, = body["values"]["lines"]
+        self.assertEqual(row["drug_code"], "690000011")
+        row["days"] = 9
+        shown = self.write("preview", body)
+        body["read"].update(row_ids=[1], excluded=[2])
+        self._reject_paper_assignment(body, shown["digest"])
+        self._check_yj_correction("2,690000011,", reorder=True)
+
+    def test_reselecting_a_product_while_dropping_another_checks_both_courses(self):
+        for code in ("690000011", "690000014"):
+            with self.subTest(code=code):
+                body = self._pending_pair("2,690000012,", "3,9990000F1001,合成先発錠５ｍｇ")
+                row, = body["values"]["lines"]
+                _choose_receipt(row, code)
+                row["days"] = 9
+                shown = self.write("preview", body)
+                body["read"].update(row_ids=[1], excluded=[2])
+                self._reject_paper_assignment(body, shown["digest"])
+
+    def test_distinct_drugs_with_the_same_course_are_not_all_grouped_as_unknown(self):
+        for first, unit in (("3,9990000F1002,合成後発錠５ｍｇ", "錠"), ("2,690000012,", "錠"), ("2,690000012,", "包")):
+            with self.subTest(first=first, unit=unit):
+                body = self._pending_pair(first, "3,9990000F1001,合成先発錠５ｍｇ", usage=origin.USAGE, unit=unit)
+                row, = body["values"]["lines"]
+                row.update(code_system="yj", drug_code="9990000F1001", drug_name="合成先発錠５ｍｇ", days=9)
+                shown = self.write("preview", body)
+                registered, = shown["three_layer"]["layers"]["registered"]["lines"]
+                self.assertEqual((registered["origin_position"], registered["split_current"],
+                                  registered["change_restrictions"]), (2, 10, []))
+
+    def test_reselection_keeps_a_distinct_unchanged_manual_line_with_the_same_course(self):
+        self._split_case()
+        body = self.request("split", row_ids=(1, None))
+        rows = body["values"]["lines"]
+        rows[1] = {**deepcopy(rows[0]), "rp_no": 2}
+        _choose_receipt(rows[1], "690000012")
+        saved = self.save(body)
+        rows = deepcopy(saved["lines"])
+        _choose_receipt(rows[0], "690000014")
+        edit = {"id": saved["prescription_id"], "expected_version": 1, "values": {
+            "lines": rows, "paper_origin": saved["paper_origin"], "prep_groups": [], "mixes": []}}
+        after = self.save(edit)
+        registered = self.history(edit["id"])["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual(after["lines"][1], saved["lines"][1])
+        self.assertEqual([(r["origin_position"], r["split_current"]) for r in registered], [(1, 14), (None, None)])
 
     def test_unconfirmed_price_code_cannot_borrow_a_receipt_by_name_or_by_client_claim(self):
         body = self._yj_pair(packets=False, row_ids=(2, 1), excluded=(), timed=False,
