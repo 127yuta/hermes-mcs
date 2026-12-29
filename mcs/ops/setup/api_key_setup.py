@@ -152,7 +152,7 @@ def _save(path, updates, expected, *, parent_identity=None, admission=None):
                              tmp_prefix='.env.stage-', makedirs=False)
         check(replaced=True)
         saved, _ = _snapshot(path)
-        if saved != body or any(mcs_util.private_env_value(key, path.parent) != value
+        if saved != body or any(not mcs_util.saved_provider_key_matches(key, path.parent, value)
                                 for key, value in updates.items() if key in dict(KEYS)):
             raise ValueError('env_save_unverified')
 
@@ -200,8 +200,10 @@ def run(root=None, *, admission=None):
         print('送信範囲や費用上限などの条件を満たすと、未処理のまま残っている過去の投稿や要約もAnthropicまたはOpenAIに送られることがあります。')
         updates = {}
         for key, label in KEYS:
-            problem = mcs_util.private_env_problem(key, root)
+            problem = mcs_util.private_env_problem(key, root, stored=True)
             status = '登録済み' if problem is None else '未登録' if problem in ('env_file_missing', 'key_missing') else '確認が必要'
+            if mcs_util.provider_enabled(key, root) is False:
+                status += '（送信オフ。キーを変更しても再開しません）'
             print(f'{label}: {status}\n  1) 入力・変更する\n  2) 現在のまま（推奨）\n  0) 中止する')
             choice = _choose('選択 [2]: ')
             if choice == '0':

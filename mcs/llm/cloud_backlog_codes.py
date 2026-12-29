@@ -346,14 +346,14 @@ def _context_pass_observation(result):
     # The classified reason the cloud did not serve the unit; only declared codes pass.
     stop = result.get("cloud_refusal")
     if stop is not None:
-        record["cloud_refusal"] = (stop if type(stop) is str and stop in cloud_send_admission.REFUSAL_CODES
+        record["cloud_refusal"] = (stop if type(stop) is str and stop in cloud_send_admission.refusal_codes()
                                    else "unclassified")
     # When the paid-history check refused: the stop before it and how the request compared.
     history_stop = result.get("history_stop")
     if history_stop is not None:
         import cloud_inference
         record["history_stop"] = (history_stop if type(history_stop) is str and (
-            history_stop in cloud_send_admission.REFUSAL_CODES or history_stop == "no_stop") else "unclassified")
+            history_stop in cloud_send_admission.refusal_codes() or history_stop == "no_stop") else "unclassified")
         for key, allowed in cloud_inference._HISTORY_OBSERVATIONS.items():
             value = result.get("history_" + key)
             if value is not None:

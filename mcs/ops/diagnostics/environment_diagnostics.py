@@ -136,6 +136,12 @@ _KEY_REASONS = {
 }
 
 
+_SWITCH_STOPS = {
+    "provider_disabled": "{provider}への送信はオフです。再開する場合は「LLM稼働状況」で送信先と上限を確認してください。",
+    "provider_switch_invalid": "{provider}の送信設定が重複しているか値を読み取れないため、送信しません。",
+}
+
+
 _CLOUD_STOPS = {
     "config_invalid": "cloud_llmの設定に誤りがあるため、{provider}へは送信しません。"
                       "`mcs settings doctor`で誤りを確認してください。エラーコード: config_invalid",
@@ -160,6 +166,8 @@ def cloud_stop_message(stop: str, provider: str, root) -> str:
         return external_transfer.hold_message(provider, external_transfer.status(root))
     if stop.startswith("key:"):
         reason = stop.removeprefix("key:")
+        if reason in _SWITCH_STOPS:
+            return _SWITCH_STOPS[reason].format(provider=provider) + f"エラーコード: {reason}"
         why = (f"{provider}のAPIキーを使えません（{_KEY_REASONS[reason]}）" if reason in _KEY_REASONS
                else f"{provider}のAPIキーが登録されていません")
         return f"{why}。{provider}へは送信しません。エラーコード: {reason}"
@@ -183,11 +191,13 @@ def cloud_setting_warnings(cfg: dict, root, *, semantic=None) -> list[str]:
     for key, label in (*((module.KEY_ENV, module.DISPLAY_NAME) for module in provider_registry.PROVIDER_MODULES.values()),
                        ("TYPESAFE_API_KEY", "Jev")):
         reason = mcs_util.private_env_problem(key, root)
-        if reason in _KEY_REASONS:   # present but rejected; plain absence is reported elsewhere
+        if reason in _SWITCH_STOPS:
+            out.append(cloud_stop_message("key:" + reason, label, root))
+        elif reason in _KEY_REASONS:   # present but rejected; plain absence is reported elsewhere
             out.append(f"{key}（{label}）を使えません: {_KEY_REASONS[reason]}。"
                        f"このキーは使われず、{label}への送信は行いません。エラーコード: {reason}")
-    cloud, errors, held = (cloud_policy.resolve_selection(cfg, root) if cfg
-                           else (*cloud_policy.cloud_config({}), None))
+    cloud, errors, _key, held = (cloud_policy.diagnostic_selection(cfg, root) if cfg
+                                 else (*cloud_policy.cloud_config({}), False, None))
     provider = provider_registry.display_name(cloud.get("provider"), "外部AI")
     import external_transfer
     import semantic_policy
@@ -270,7 +280,8 @@ def jev_notice(cfg: dict, root) -> str | None:
         return None   # local judgment needs no TypeSafe key
     if block is not None and (not isinstance(block, dict) or "mode" in block) or _extract_qc_requested(cfg):
         return None   # an explicit mode or a requested QC is checked by check_environment
-    if mcs_util.private_env_value("TYPESAFE_API_KEY", root):
+    if (mcs_util.private_env_value("TYPESAFE_API_KEY", root)
+            or mcs_util.private_env_problem("TYPESAFE_API_KEY", root) in _SWITCH_STOPS):
         return None
     return "Jev: 未導入（Jev への送信は行いません）"
 
@@ -548,12 +559,14 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                 "`hermes gateway restart`で新しいプログラムを読み込んでください")
     from semantic_policy import local_judge, resolved_off_cause, semantic_config
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
+    jev_switched_off = (not jev_key_present and mcs_util.private_env_problem("TYPESAFE_API_KEY", paths.root)
+                        in _SWITCH_STOPS)
     scfg, semantic_errors = semantic_config(cfg, key_present=jev_key_present, root=paths.root)
     cause = resolved_off_cause(scfg, semantic_errors)
     block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
     qc_requested = _extract_qc_requested(cfg)
     explicit_mode = isinstance(block, dict) and "mode" in block
-    if (cause is None and not jev_key_present and not local_judge(scfg)
+    if (cause is None and not jev_key_present and not jev_switched_off and not local_judge(scfg)
             and explicit_mode and not qc_requested):
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
         warnings.append("TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません。"
@@ -561,8 +574,11 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                         "エラーコード: no_api_key")
     qc_problem = cause or (_qc_jev_problem(scfg, jev_key_present) if qc_requested else None)
     if qc_requested and qc_problem is not None:
+        remedy = ("「LLM稼働状況」でJevの送信設定を確認してください"
+                  if jev_switched_off and qc_problem == "no_key"
+                  else _qc_remedy(qc_problem, jev_key_present or jev_switched_off, local=local_judge(scfg)))
         warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は作成されません。"
-                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=local_judge(scfg))}。エラーコード: extract_qc_inactive")
+                        f"使う場合は{remedy}。エラーコード: extract_qc_inactive")
     warnings.extend(cloud_setting_warnings(cfg, paths.root, semantic=scfg))
     labels = launch_agents_to_check(cfg) if paths.platform == "darwin" else []
     if labels:

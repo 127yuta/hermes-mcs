@@ -124,6 +124,12 @@ class ResidualDispensing(TestCase):
         delivered, = final["explicit_deliveries"]
         self.assertEqual((delivered["position"], delivered["days"], delivered["split_original_rp"]), (1, 20, False))
         self.assertEqual(delivered["days_comparison"]["status"], "different")
+        for days, status in ((21, "different"), (28, "same")):
+            with self.subTest(delivered_days=days):
+                row = dict(inputs["explicit_deliveries"][0], days=days)
+                item, = self.read(pid, **edit, explicit_deliveries=[row])["explicit_deliveries"]
+                self.assertEqual(item["days_comparison"]["prescription"], 28)
+                self.assertEqual(item["days_comparison"]["status"], status)
         self.assertEqual(self.read(after)["dispensing_records"], [])
         self.assertNotEqual(final["revision"], self.read(pid, **edit)["revision"])
 

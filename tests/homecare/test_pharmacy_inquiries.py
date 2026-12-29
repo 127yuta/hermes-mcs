@@ -373,3 +373,23 @@ def test_wrong_patient_void_blocks_only_that_prescription_in_inquiry_history(wor
     rx.void(db, source, "entry_error", "", expected_version=3, actor=actor)
     normal = detail()
     assert normal["target_voided_at"] and not normal["target_wrong_patient"] and normal["sent_prescription"]["version"] == 1
+
+
+def test_undecided_answer_correction_partial_resolve_and_dual_reference_dedup(world):
+    db, actor, clerk, pid, _ = world
+    source, target = (prescription(db, actor, pid) for _ in range(2))
+    sent = write(db, actor, "send", write(db, clerk, "save", values=draft(pid, kind="inquiry", prescription_id=source)), sent_at=SENT)
+    assert pharmacy_api.read(db, "inquiries.of-prescription", {"patient": pid, "prescription": source})["unanswered_count"] == 1
+    corrected = write(db, clerk, "answer", write(db, clerk, "answer", sent, **ANSWER), **{**ANSWER, "answer": "合成の訂正回答"}, reason="確認追記")
+    assert corrected["status"] == "sent" and pharmacy_api.read(db, "inquiries.of-prescription", {"patient": pid, "prescription": source})["unanswered_count"] == 0
+    final = write(db, actor, "resolve", corrected, status="partial", reflected_prescription_id=target, reflected_scope="合成薬Aのみ")
+    for op, extra in (("answer", {**ANSWER, "reason": "再回答"}), ("withdraw", {"reason": "確定後取消"})):
+        with pytest.raises(ValueError, match="bad_transition"):
+            write(db, actor, op, final, **extra)
+    same = write(db, actor, "send", write(db, clerk, "save", values=draft(pid, kind="inquiry", prescription_id=source)), sent_at=SENT)
+    write(db, actor, "resolve", write(db, clerk, "answer", same, **ANSWER), status="reflected", reflected_prescription_id=source)
+    src_items = pharmacy_api.read(db, "inquiries.of-prescription", {"patient": pid, "prescription": source})["items"]
+    tgt_items = pharmacy_api.read(db, "inquiries.of-prescription", {"patient": pid, "prescription": target})["items"]
+    assert len(src_items) == 2 and len({it["inquiry_id"] for it in src_items}) == 2 and [it["inquiry_id"] for it in tgt_items] == [final["inquiry_id"]]
+    counts = {r["prescription_id"]: r["inquiry_count"] for r in pharmacy_api.read(db, "prescriptions", {"patient": pid})["items"]}
+    assert (counts[source], counts[target]) == (2, 1)

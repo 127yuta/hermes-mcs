@@ -31,7 +31,7 @@ _QUANTITY = {"1": ("days", "日分"), "3": ("times", "回分")}
 _UNDECIDED = frozenset({"6", "7"})
 _FIXED_UNIT = "調剤"
 _KATAKANA = str.maketrans({i: i - 0x60 for i in range(0x30A1, 0x30F7)})
-# 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえる。「」で囲んだ屋号は分けて比べる（_same_drug）。
+# 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえる。「」で囲んだ屋号は分けて比べる。
 _DASHES = str.maketrans({char: "-" for char in "ー－‐‑‒–—―−ｰ"})
 _MAKER = re.compile(r"「[^「」]+」\Z")
 # 薬名全体を照合した上で、規格や配合順の違いと名前の違いを区別して知らせる。
@@ -54,17 +54,26 @@ def _name_key(text):
     return "".join(folded.split())
 
 
-def _drug_key(name):
+def drug_name_key(name):
     """薬名を比べる形（「」の屋号を除いた名前, 屋号）。幅・空白・大文字小文字・かなの表記・長音やハイフンをそろえる。"""
     folded = preserve_number_gaps(name or "").rstrip().translate(_DASHES)
     return (_name_key(_MAKER.sub("", folded)).casefold(),
             _name_key("".join(_MAKER.findall(folded))).casefold())
 
 
+def drug_name_conflict(name, listed):
+    """屋号を除いた薬名から規格を比べる。屋号は両方にあるときだけ照合し、薬名だけで品目は決めない。"""
+    (base, maker), (listed_base, listed_maker) = drug_name_key(name), drug_name_key(listed)
+    if base != listed_base:
+        return "strength" if _STRENGTH.findall(base) != _STRENGTH.findall(listed_base) else "name"
+    if maker and listed_maker and maker != listed_maker:
+        return "name"
+    return None
+
+
 def _same_drug(read, master):
-    """読んだ薬名とマスターの薬名が同じか。屋号は両方にあるときだけ比べ、片方だけに付くのは表示の違いとする。"""
-    (name, maker), (master_name, master_maker) = _drug_key(read), _drug_key(master)
-    return name == master_name and (not maker or not master_maker or maker == master_maker)
+    """読んだ薬名とマスターの薬名が同じか。"""
+    return drug_name_conflict(read, master) is None
 
 
 def _kana_only(text):
@@ -206,17 +215,12 @@ def _usage(text, form, per_day, code, mappings):
     return (None, None, reason) if reason else (found, source, None)
 
 
-def _strengths(name):
-    folded = "".join(preserve_number_gaps(name or "").casefold().split())
-    return _STRENGTH.findall(folded)
-
-
 def _conflict(drug, form, item, basis, unit):
     name, listed = drug["name"], item["name"]
     if name:
-        if _strengths(name) != _strengths(listed):
-            return "strength"
-        if not _same_drug(name, listed) or (basis == "name" and exact_name_key(name) != exact_name_key(listed)):
+        if reason := drug_name_conflict(name, listed):
+            return reason
+        if basis == "name" and exact_name_key(name) != exact_name_key(listed):
             return "name"
     # 手帳08の一般名は矛盾を検出するためだけに使い、調剤銘柄を探す名前にはしない。
     if (drug.get("generic_name") and item.get("generic_name")
@@ -431,7 +435,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
     人が結んだ対応（``read_mappings.applicable``）、``excluded`` は処方に使えないコード、``candidates`` は
     ``candidate_queries`` を引いて 1 件に決まった品目（{``code``: {コード: (品目のコード, 品目)}, ``name``: {薬名: …}}）。
     患者が合わなければ初期値を作らない。戻り値は {``patient``: 照合の結果, ``mismatch``: 合わなかった項目, ``blocked``, ``drafts``, ``digest``}。
-    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``checks``, ``blocked``}。"""
+    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``dispensing_no``, ``checks``, ``blocked``}。"""
     match, differs = patient_match(parsed["patient"], patient)
     result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
     # 患者を照合できない・版の表に無いレコードがある、はどの下書きの注意にも出す。
@@ -447,6 +451,10 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
         result["blocked"] = "institution_code_unset"
     if result["blocked"]:
         return result
+    # 薬品行のない情報提供も同じ薬局・作成者の条件で照合し、下書きは作らない。
+    if count := sum(item["omitted"]["421"] for item in parsed.get("information_only", ())
+                    if code and not _source_block(item, code)):
+        result["information_only_421"] = count
     for rx in parsed["prescriptions"]:
         blocked = _source_block(rx, code)
         if blocked:
@@ -460,6 +468,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
             result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         else:
             # 調剤した日は処方の記録に別の項目として残す（登録の段で使う）。
-            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"], "checks": checks,
+            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"],
+                                     "dispensing_no": rx["dispensing_no"], "checks": checks,
                                      "blocked": None})
     return result
