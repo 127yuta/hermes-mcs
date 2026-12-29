@@ -470,12 +470,13 @@ function rxPrepEditor(grid, unmark) {
 
   grid.instructionNeedsCheck = number => rxIxNeedsConfirm(grid.instructions[number - 1]);
   grid.instructionSummaryForRp = rp => {
-    const out = [];
+    const out = [], seen = new Set();
     for (const item of grid.instructions) {
       if (!itemMatchesRp(item, rp)) continue;
       const needs = rxIxNeedsConfirm(item), stale = flaggedTargets.get(item)?.problem;
       const kind = (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
       if (!needs && ["processing", "packing"].includes(item.kind)) continue;
+      const origin = item._scope === "prescription" ? "処方全体・" : item._scope === "rp" ? "剤全体・" : "";
       let label = rxMethodLabel(item);
       if (stale) label = kind + "・" + stale;
       else if (needs && item.kind === "narcotic_pca") label = "麻薬PCA要確認";
@@ -483,7 +484,11 @@ function rxPrepEditor(grid, unmark) {
       else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
         label += "・体重未記載のため流量比較不可";
       }
-      out.push({label, needs});
+      label = origin + label;
+      const key = (needs ? "1:" : "0:") + label;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({label, needs, scope: item._scope, kind: item.kind, stale: Boolean(stale)});
     }
     return out;
   };

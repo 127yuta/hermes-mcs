@@ -411,7 +411,7 @@ function rxDrawMarks(grid, data) {
   for (const node of grid.diffNodes || []) node.remove();
   grid.diffNodes = [];
   const marks = data?.previous && data.marks;
-  if (!marks) return;
+  if (!marks) {grid.setComparison?.(data); return;}
   const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
   const seen = new Map();
   const show = (target, state, text) => {
@@ -462,6 +462,7 @@ function rxDrawMarks(grid, data) {
       }
     }
   }
+  grid.setComparison?.(data);
 }
 
 // A shared visible-time clock keeps no reference to any editor after navigation.

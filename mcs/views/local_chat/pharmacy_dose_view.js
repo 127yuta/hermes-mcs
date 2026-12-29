@@ -294,9 +294,23 @@ function rxDoseMarks(row, timing, onMethod) {
   };
   for (const {item, number} of row.instructions) {
     if (!["packing", "processing"].includes(item.kind) || !applies(item)) continue;
+    const scopeKind = item.targets?.[0]?.scope;
     const groupTargets = item.targets.filter(t => t.scope === "group");
-    const scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && applies(g));
+    let scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && applies(g));
     if (groupTargets.length && !scoped.length) continue;
+    // Deduplicate a line-scoped crush instruction that states the same fact as an existing crush group.
+    if (!groupTargets.length && scopeKind === "line" && item.kind === "processing" &&
+        item.status === "confirmed" && item.value?.method === "crush" && !item.starts_on && !item.ends_on) {
+      const same = groups.filter(g => g.kind === "crush" && applies(g) &&
+        rxEqual(g.timings || [], item.timings || []) && !g.starts_on && !g.ends_on);
+      if (same.length === 1) scoped = same;
+    }
+    // Avoid duplicating an identical full-timing line pack exclusion chip.
+    if (!groupTargets.length && scopeKind === "line" && item.kind === "packing" && item.status === "confirmed" &&
+        item.value?.method === "excluded" && !item.timings?.length && !item.starts_on && !item.ends_on &&
+        !item._needsReconfirm && line.pack_exclusion && item.value?.exclusion_reason === line.pack_exclusion) {
+      continue;
+    }
     if (item.kind === "packing" && item.status === "confirmed" && !item._needsReconfirm) {
       packing.push({method: item.value?.method, rule: item});
     }

@@ -239,7 +239,140 @@ function rxGrid(record, options = {}) {
   grid.rpOf = row => row.closest(".rx-rp");
   // Group the same deduplicated fields used for registration. Header and
   // preparation controls outside the drug table do not belong to a single Rp.
+  const shortPeriod = (start, end) => {
+    if (!start && !end) return "";
+    const sameYear = start && end && start.slice(0, 4) === end.slice(0, 4);
+    const fmt = iso => {
+      if (!iso) return "";
+      const m = /^(\d{4})-0?(\d+)-0?(\d+)$/.exec(iso);
+      if (!m) return iso;
+      return sameYear || !start || !end ? `${m[2]}/${m[3]}` : `${m[1]}/${m[2]}/${m[3]}`;
+    };
+    return `${fmt(start)}〜${fmt(end)}`;
+  };
   const requiredByRp = new Map(), requiredInputs = new Set();
+  let comparisonData = null;
+  const comparisonByRp = new Map(), comparisonByKey = new Map();
+  const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable"]);
+  const rebuildComparison = () => {
+    comparisonByRp.clear();
+    comparisonByKey.clear();
+    const data = comparisonData;
+    if (!data) return;
+    const named = allRows().filter(row => row.inputs.drug_name.value.trim());
+    const globalUncomparable = UNCOMPARABLE_STATES.has(data.comparison_state);
+    const hasPrev = Boolean(data.previous) && !globalUncomparable;
+    const marks = data.previous && data.marks ? data.marks : null;
+    const byPos = new Map();
+    const touch = pos => {
+      if (!byPos.has(pos)) byPos.set(pos, {state: "", fields: [], methodChanged: false, uncomparable: false, anyChanged: false});
+      return byPos.get(pos);
+    };
+    for (const mark of marks?.lines || []) {
+      const info = touch(mark.position);
+      info.state = mark.state;
+      info.fields = (mark.fields || []).map(f => f.key);
+      if (mark.state === "uncertain") info.uncomparable = true;
+      else if (mark.state === "changed" || mark.state === "added") info.anyChanged = true;
+      if (info.fields.includes("pack_exclusion")) info.methodChanged = true;
+    }
+    for (const list of [marks?.groups || [], marks?.mixes || []]) {
+      for (const mark of list) {
+        if (mark.state === "same") continue;
+        for (const pos of mark.positions || []) {
+          const info = touch(pos);
+          if (mark.state === "uncertain") info.uncomparable = true;
+          else {info.methodChanged = true; info.anyChanged = true;}
+        }
+      }
+    }
+    const ixByRp = new Map();
+    for (const entry of data.instruction_comparison?.items || []) {
+      if (entry.status === "same") continue;
+      const uncomp = Boolean(entry.uncomparable_axes?.length) || entry.status === "uncomparable" || entry.status === "uncertain";
+      const isMethod = entry.kind === "packing" || entry.kind === "processing";
+      const touchedRps = new Set();
+      for (const pos of entry.current_positions || []) {
+        const row = named[pos - 1];
+        if (!row) continue;
+        const info = touch(pos);
+        if (uncomp) info.uncomparable = true;
+        else {info.anyChanged = true; if (isMethod) info.methodChanged = true;}
+        const rp = grid.rpOf(row);
+        if (rp) touchedRps.add(rp);
+      }
+      for (const rp of touchedRps) {
+        const rec = ixByRp.get(rp) || {count: 0, uncomparable: false};
+        rec.count++;
+        if (uncomp) rec.uncomparable = true;
+        ixByRp.set(rp, rec);
+      }
+    }
+    const prevConfirmed = Boolean(data.previous?.period_confirmed);
+    named.forEach((row, idx) => {
+      const rp = grid.rpOf(row);
+      const info = byPos.get(idx + 1);
+      const uncomparable = globalUncomparable || Boolean(info?.uncomparable);
+      const added = !uncomparable && info?.state === "added";
+      const methodChanged = !uncomparable && Boolean(info?.methodChanged);
+      const anyChanged = !uncomparable && Boolean(info?.anyChanged);
+      const daysOnlyDiff = Boolean(hasPrev && !uncomparable && !methodChanged && info?.state === "changed" &&
+        info.fields.length && info.fields.every(k => k === "days" || k === "times"));
+      const methodComparison = uncomparable ? "uncomparable" : !hasPrev ? "none" :
+        added ? "added" : methodChanged ? "changed" : "same";
+      const started = rp?.inputs.started_on.value || "";
+      const carried = Boolean(started && rp?.startFromCarried && prevConfirmed);
+      const periodOrigin = carried ? "carried" : started ? "manual" :
+        data.previous && !prevConfirmed ? "unconfirmed_previous" : "none";
+      const entry = {key: row.dataset.key, rp: rp?.number || 0, methodComparison, daysOnlyDiff,
+        anyChanged, periodOrigin, canCarryStartDate: Boolean(hasPrev && prevConfirmed)};
+      comparisonByKey.set(row.dataset.key, entry);
+      if (rp) {
+        const sum = comparisonByRp.get(rp) || {changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0,
+          instructionDiffs: 0, instructionUncomparable: false};
+        if (uncomparable) sum.uncomparableDrugs++;
+        else if (anyChanged) sum.changedDrugs++;
+        else if (hasPrev) sum.sameDrugs++;
+        comparisonByRp.set(rp, sum);
+      }
+    });
+    for (const [rp, rec] of ixByRp) {
+      const sum = comparisonByRp.get(rp) || {changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0,
+        instructionDiffs: 0, instructionUncomparable: false};
+      sum.instructionDiffs = rec.count;
+      sum.instructionUncomparable = rec.uncomparable;
+      comparisonByRp.set(rp, sum);
+    }
+  };
+  grid.setComparison = data => {
+    comparisonData = data || null;
+    rebuildComparison();
+    for (const rp of rps()) rp.refreshHead();
+  };
+  grid.dispensingSummary = () => {
+    rebuildComparison();
+    const prevConfirmed = Boolean(comparisonData?.previous?.period_confirmed);
+    const hasPrev = Boolean(comparisonData?.previous) && !UNCOMPARABLE_STATES.has(comparisonData?.comparison_state);
+    const drugs = allRows().filter(row => row.inputs.drug_name.value.trim()).map(row => {
+      const existing = comparisonByKey.get(row.dataset.key);
+      if (existing) return {...existing};
+      const rp = grid.rpOf(row);
+      const started = rp?.inputs.started_on.value || "";
+      const periodOrigin = started ? "manual" : comparisonData?.previous && !prevConfirmed ? "unconfirmed_previous" : "none";
+      return {key: row.dataset.key, rp: rp?.number || 0, methodComparison: "none", daysOnlyDiff: false,
+        anyChanged: false, periodOrigin, canCarryStartDate: Boolean(hasPrev && prevConfirmed)};
+    });
+    const rpSummaries = rps().map(rp => {
+      const cmp = comparisonByRp.get(rp) || {changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0,
+        instructionDiffs: 0, instructionUncomparable: false};
+      const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
+      return {rp: rp.number, drugCount: rowsOf(rp).length, missingCount: missing,
+        changedDrugCount: cmp.changedDrugs, uncomparableDrugCount: cmp.uncomparableDrugs,
+        sameDrugCount: cmp.sameDrugs, instructionDiffCount: cmp.instructionDiffs,
+        sharedPack: rp.sharedPack || "", periodText: shortPeriod(rp.inputs.started_on.value, rp.inputs.ended_on.value)};
+    });
+    return {rps: rpSummaries, drugs};
+  };
   grid.refreshHeads = issues => {
     // Redraw the live legend only on a change of review state, including a restored dose or period.
     if (prep.mixes.length) {
@@ -253,6 +386,7 @@ function rxGrid(record, options = {}) {
       if (rp) requiredByRp.set(rp, (requiredByRp.get(rp) || 0) + 1);
       else requiredInputs.add(input);
     }
+    if (comparisonData) rebuildComparison();
     for (const rp of rps()) rp.refreshHead();
   };
   grid.prep = prep;
@@ -573,29 +707,40 @@ function rxGrid(record, options = {}) {
       const drugs = rowsOf(rp);
       const title = "剤" + rp.number + "・" + drugs.length + "薬";
       const methods = [], checks = [];
+      const addUnique = (list, text) => {if (text && !list.includes(text)) list.push(text);};
+      // Label RP-level supplements with their origin so they are not mistaken for confirmed drug instructions.
       for (const item of directions.direction().supplements || []) {
-        if (item?.text) methods.push(rxSupplementText(item));
+        if (item?.text) addUnique(methods, "剤補足:" + rxSupplementText(item));
       }
-      if (rp.hasSpacing()) methods.push("間隔指定");
-      if (rp.periodWarning.textContent) checks.push("期間を確認");
-      if (rp.sharedPack) methods.push(rp.sharedPack);
-      if (drugs.some(row => row.line.pack_exclusion)) methods.push("包外あり");
-      if (drugs.some(row => shownChanges.has(row.line.mix_no))) checks.push("混合の解除を確認");
-      else if (drugs.some(row => row.line.mix_no)) methods.push("混合あり");
-      for (const {label, needs} of grid.instructionSummaryForRp?.(rp) || []) (needs ? checks : methods).push(label);
+      if (rp.hasSpacing()) addUnique(methods, "間隔指定");
+      if (rp.periodWarning.textContent) addUnique(checks, "期間を確認");
+      if (rp.sharedPack) addUnique(methods, rp.sharedPack);
+      if (drugs.some(row => row.line.pack_exclusion)) addUnique(methods, "包外あり");
+      if (drugs.some(row => shownChanges.has(row.line.mix_no))) addUnique(checks, "混合の解除を確認");
+      else if (drugs.some(row => row.line.mix_no)) addUnique(methods, "混合あり");
+      for (const {label, needs} of grid.instructionSummaryForRp?.(rp) || []) addUnique(needs ? checks : methods, label);
       const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
-      const summary = [usage.value.trim() || RX_EP_FORMS[form.value] || "用法未入力",
-        days.value && days.value + "日", times.value && times.value + "回分"].filter(Boolean).join("　");
-      const key = JSON.stringify([title, summary, methods, checks, missing]);
+      const cmp = comparisonByRp.get(rp) || null;
+      const period = shortPeriod(started.value, ended.value);
+      const daysUnit = form.value && form.value !== "1" && form.value !== "2" ? "日間" : "日分";
+      const usageText = usage.value.trim() || drugs.find(row => row.line.usage)?.line.usage || RX_EP_FORMS[form.value] || "用法未入力";
+      const summary = [usageText, days.value && days.value + daysUnit, times.value && times.value + "回分", period].filter(Boolean).join("　");
+      const timingKey = timingBoxes.filter(box => box.checked).map(box => box.name.slice(7)).join(",");
+      const cmpKey = cmp ? [cmp.uncomparableDrugs, cmp.changedDrugs, cmp.instructionDiffs, cmp.instructionUncomparable] : null;
+      const key = JSON.stringify([title, summary, timingKey, methods, checks, missing, cmpKey]);
       if (key === lastHeadKey) return;
       lastHeadKey = key;
       rpHead.setAttribute("aria-label", title + "の要約");
       rpHeadTitle.textContent = title;
       const nodes = [];
       if (summary) nodes.push(el("span", summary, "rx-rp-head-usage"));
-      if (methods.length) nodes.push(el("span", methods.join("　"), "rx-rp-head-methods"));
-      if (checks.length) nodes.push(chip(checks.join("・"), "warn"));
+      // Priority order: missing inputs & required checks -> prior comparison diffs -> quiet normal methods.
       nodes.push(chip("要入力" + missing + "件", missing ? "warn" : "muted"));
+      if (checks.length) nodes.push(chip(checks.join("・"), "warn"));
+      if (cmp?.uncomparableDrugs) nodes.push(chip("前回比較不能" + cmp.uncomparableDrugs + "薬", "warn"));
+      if (cmp?.changedDrugs) nodes.push(chip("前回差" + cmp.changedDrugs + "薬", "info"));
+      if (cmp?.instructionDiffs) nodes.push(chip("指示差" + cmp.instructionDiffs + "件", cmp.instructionUncomparable ? "warn" : "info"));
+      if (methods.length) nodes.push(el("span", methods.join("　"), "rx-rp-head-methods"));
       rpHeadMeta.replaceChildren(...nodes);
     };
     // A conflicting manual count remains editable. It cannot change a fixed
@@ -631,7 +776,7 @@ function rxGrid(record, options = {}) {
       countWarning.textContent = prn && days.value ? "頓服です。「日分」を空にして「回分」を入力してください。" :
         !prn && times.value ? "頓服の「回分」が残っています。回数を空にするか、剤形を確認してください。" : "";
     };
-    for (const input of [...timingBoxes, interval]) input.addEventListener("input", showSchedule);
+    for (const input of [...timingBoxes, interval]) input.addEventListener("input", () => {showSchedule(); rp.refreshHead();});
     for (const input of [days, times]) input.addEventListener("input", showCounts);
     const applyKind = () => {
       const value = form.value;
@@ -669,7 +814,7 @@ function rxGrid(record, options = {}) {
       if (eligible && !ended.value && !ended.validity?.badInput && periodRequest &&
           periodRequest.asked.started_on === started.value && periodRequest.asked.days === String(count)) return;
       rp.cancelPeriod();
-      const show = () => {periodText.textContent = rxPeriodText(started.value, ended.value);};
+      const show = () => {periodText.textContent = rxPeriodText(started.value, ended.value); rp.refreshHead();};
       if (ended.validity?.badInput || (onlyDerived && ended.value && !derived)) {show(); return;}
       if (derived) ended.value = "";
       derived = false;
@@ -710,6 +855,7 @@ function rxGrid(record, options = {}) {
       endCleared = !ended.value && !ended.validity?.badInput;
       derived = false; periodNote.textContent = ""; rp.periodWarning.textContent = "";
       periodText.textContent = rxPeriodText(started.value, ended.value);
+      rp.refreshHead();
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false;});
@@ -744,6 +890,7 @@ function rxGrid(record, options = {}) {
       days.value = original.days;
       rp.adopt(original.state, {keepDirection: true});
       periodText.textContent = rxPeriodText(started.value, ended.value);
+      rp.refreshHead();
       showCounts();
       if (original.state.calculating && !ended.value) rp.refreshPeriod(true);
     };
@@ -1371,7 +1518,8 @@ function rxTablePages(form, grid, controls) {
       const box = target.getBoundingClientRect();
       // After reflow the notice above the quantity may be partly outside the page.
       // Keep both in view only when the focused field will still fit.
-      const notice = wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff")?.getBoundingClientRect();
+      const notice = (wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff") ||
+        wanted.querySelector(".rx-rp-head"))?.getBoundingClientRect();
       const start = notice && notice.top < box.top && box.bottom - notice.top <= room ? notice.top : box.top;
       if (start < top) port.scrollTop -= Math.ceil(top - start);
       else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
