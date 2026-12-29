@@ -34,6 +34,20 @@ def _ref(rx, position=1):
     return {"prescription_id": rx["prescription_id"], "version": rx["version"], "position": position}
 
 
+def _copy(w, source, day, lines, *, positions=None, **fields):
+    values = w.values(day, lines, copied_from=source["prescription_id"], **fields)
+    request = {"values": values, "expected_source_version": source["version"]}
+    if positions is not None:
+        request["expected_previous_key"] = source["source_key"]
+        values["regular_copy"] = {"on": day, "through": day, "revision": source["revision"], "positions": positions}
+    return request
+
+
+def _packing(number, **fields):
+    return {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
+            "targets": [{"scope": "line", "number": number}], "value": {"method": "separate"}, **fields}
+
+
 @contextmanager
 def _world(db):
     with (patch("pharmacy_rx_products._lookup", return_value={}),
@@ -156,6 +170,173 @@ class TestMedicationChanges(TestCase):
         self.db = kit.connect(Path(folder) / "synthetic.db")
         self.addCleanup(self.db.close)
         self.w = self.enterContext(_world(self.db))
+
+    def _reject_copy(self, request, field):
+        with self.assertRaises(InvalidFields) as preview:
+            self.w.write("prescription.preview", request)
+        with self.assertRaises(InvalidFields) as save:
+            self.w.write("prescription.create", {**request, "request_key": f"{int(time.time() * 1000)}-synthetic-refused",
+                                                  "expected_digest": "invalid"})
+        assert preview.exception.fields == save.exception.fields == [field]
+
+    def test_total_in_a_correction_needs_the_previous_editions_actual_period(self):
+        w = self.w
+        for period, applies in (({}, "review"), ({"started_on": "2027-01-01", "ended_on": "2027-01-28"}, "before")):
+            w.pid = kit.patient(self.db, w.actor)["patient_id"]
+            old = w.create("2027-01-01", [_drug("A", amount="2", **period)])
+            item = _item("total", previous=_ref(old), role="continue", ends_on="2027-01-07")
+            rx = w.update(old, lines=[_drug("A")], prep_groups=[], mixes=[], medication_changes=[item])
+            event, = w.detail(rx, "2027-01-08")["events"]
+            assert event["before"]["version"] == 1 and event["after"]["version"] == 2
+            assert [event[side]["line"]["dosage"]["amount"] for side in ("before", "after")] == ["2", "1"]
+            assert event["timings"]["morning"] == {"state": "ended", "applies": applies}
+            source, = w.regular("2027-01-08")
+            assert not source["positions"]
+            if not period:
+                assert source["rows"][0]["checks"][0]["reasons"] == ["continuation_unknown"]
+
+    def test_later_stop_follows_both_sides_and_only_the_affected_timing(self):
+        w = self.w
+        slots = ("morning", "evening")
+        for relation, stop_side, initial, remaining in (
+                ("add", "old", "both", "after"), ("add", "new", "both", "before"), ("switch", "new", "after", "none")):
+            with self.subTest(relation=relation, stop_side=stop_side):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                old = w.create("2027-01-01", [_drug("A", slots=slots)])
+                change = _item(relation, previous=_ref(old), role="new", start="2027-01-04")
+                new = w.create("2027-01-03", [_drug("A" if relation == "add" else "B", slots=slots)], changes=[change])
+                target = _ref(old if stop_side == "old" else new)
+                w.create("2027-01-05", [_drug("Z")], kind="temporary",
+                         changes=[_item("stop", previous=target, first_timing="evening")])
+                event = w.detail(new)["events"][0]
+                assert event["timings"]["morning"]["applies"] == initial
+                assert event["timings"]["evening"]["applies"] == remaining
+                assert w.detail(new, "2027-01-07")["events"][0]["timings"]["morning"]["applies"] == remaining
+                assert w.regular("2027-01-07")[0]["positions"] == ([1] if stop_side == "old" else [])
+
+    def test_ended_and_superseded_restart_cannot_be_copied_even_after_preview(self):
+        w = self.w
+        for expires in (False, True):
+            with self.subTest(expires=expires):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                old = w.create("2027-01-01", [_drug("A")])
+                item = _item("resume", previous=_ref(old), role="continue", start="2027-01-04")
+                if expires:
+                    item["ends_on"] = "2027-01-05"
+                rx = w.create("2027-01-02", [_drug("A")], changes=[item])
+                assert w.regular("2027-01-04")[0]["positions"] == [1]
+                day = "2027-01-08"
+                if not expires:
+                    source, = w.regular(day)
+                    body = w.request(**_copy(w, source, day, [_drug("A")], positions=[1]))
+                    w.create("2027-01-03", [_drug("Z")], kind="temporary", changes=[_item("stop", previous=_ref(old))])
+                    with self.assertRaises(Conflict):
+                        w.write("prescription.create", body)
+                state = "ended" if expires else "superseded"
+                assert w.detail(rx, day)["events"][0]["timings"]["morning"] == {"state": state, "applies": "none"}
+                assert not w.regular("2027-01-05", through=day)[0]["positions"]
+                source, = w.regular(day)
+                assert source["positions"] == [] and state in source["rows"][0]["checks"][0]["reasons"]
+                self._reject_copy(_copy(w, source, day, [_drug("A")], positions=[1]), "regular_copy.positions")
+
+    def test_relation_resolves_only_the_named_pair_at_its_timing(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", amount="2")])
+        change = _item("total", previous=_ref(old), role="continue")
+        lines = [_drug("A"), _drug("A", 2, amount="3"), _drug("A", 3, slots=("evening",)), _drug("Z", 4)]
+        w.create("2027-01-03", lines, changes=[change])
+        source, = w.regular("2027-01-06")
+        assert source["positions"] == [3, 4] and source["review_count"] == 2
+        for row in source["rows"][:2]:
+            assert row["checks"][0]["reasons"] == ["relation_missing"]
+        self._reject_copy(_copy(w, source, "2027-01-06", lines, positions=[1, 2, 3, 4]), "regular_copy.positions")
+
+    def test_renumbered_instruction_must_match_the_original_target_and_content(self):
+        w = self.w
+        b = _packing(2)
+        c = _packing(3, value={"method": "separate", "reason": "timing"})
+        old = w.create("2027-01-01", [_drug("A"), _drug("B", 2), _drug("C", 3)],
+                       changes=[_item(position=2, start="2027-01-01")], instructions=[b, c])
+        source, = w.regular()
+        assert source["positions"] == [1, 3]
+        origin = {"kind": "prescription", "id": old["prescription_id"], "version": 1}
+        lines = [_drug("A"), _drug("C", 2)]
+        for bad in (dict(b, origin=origin), b):
+            self._reject_copy(_copy(w, source, "2027-01-04", lines, positions=[1, 3], instructions=[bad]),
+                              "instructions.1.targets")
+        correct = dict(c, targets=[{"scope": "line", "number": 2}], origin=origin)
+        inserted = [_drug("A"), _drug("D", 2), _drug("C", 3)]
+        request = _copy(w, source, "2027-01-04", inserted, positions=[1, None, 3], instructions=[b, dict(c, origin=origin)])
+        assert w.write("prescription.preview", request)["instructions"] == request["values"]["instructions"]
+        request["values"]["instructions"][0] = dict(b, origin=origin)
+        self._reject_copy(request, "instructions.1.targets")
+        request = _copy(w, source, "2027-01-04", lines, positions=[1, 3], instructions=[correct])
+        saved = w.write("prescription.create", w.request(**request))["record"]
+        assert saved["instructions"] == [correct] and saved["lines"][1]["drug_name"] == "合成薬C"
+
+    def test_regular_copy_cannot_shrink_an_instruction_by_reusing_a_group_number(self):
+        w = self.w
+        for scope in ("group", "rp", "prescription"):
+            with self.subTest(scope=scope):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                target = {"scope": scope} if scope == "prescription" else {"scope": scope, "number": 1}
+                order = _packing(1, targets=[target])
+                group = {"group_no": 1, "kind": "separate", "positions": [1, 2]}
+                old = w.create("2027-01-01", [_drug("A"), _drug("B"), _drug("C", 2)],
+                               changes=[_item(position=2, start="2027-01-01")], instructions=[order], prep_groups=[group])
+                source, = w.regular()
+                copied = dict(order, origin={"kind": "prescription", "id": old["prescription_id"], "version": 1})
+                request = _copy(w, source, "2027-01-04", [_drug("A"), _drug("C", 2)], positions=[1, 3],
+                                prep_groups=[dict(group, positions=[1])], instructions=[copied])
+                self._reject_copy(request, "instructions.1.targets")
+
+    def test_versioned_copies_reject_old_confirmations_and_periods_but_accept_new_input(self):
+        w = self.w
+        proof = {"status": "confirmed", "confirmed_by": w.actor, "evidence_version": "合成版1", "evidence_date": "2026-12-01"}
+        crush = dict(_packing(1), kind="processing", value={"method": "crush", "confirmation": proof})
+        limited = _packing(1, starts_on="2026-12-01", ends_on="2026-12-15")
+        old = w.create("2026-12-01", [_drug("A")], instructions=[crush, limited])
+        origin = {"kind": "prescription", "id": old["prescription_id"], "version": old["version"]}
+        source, = w.regular()
+        for positions in (None, [1]):
+            for item in (crush, limited):
+                for kind in (origin, item["origin"], {"kind": "corrected"}):
+                    with self.subTest(positions=positions, item=item["kind"], kind=kind["kind"]):
+                        request = _copy(w, source, "2027-01-04", [_drug("A")], positions=positions,
+                                        instructions=[dict(item, origin=kind)])
+                        self._reject_copy(request, "instructions.1.reconfirm")
+        fresh = dict(crush, value={"method": "crush", "confirmation": dict(proof, evidence_date="2027-01-04")})
+        current = _packing(1, starts_on="2027-01-04", ends_on="2027-01-07", origin={"kind": "corrected"})
+        pending = [dict(crush, origin=origin, value={"method": "crush", "confirmation": {"status": "unconfirmed"}}),
+                   {"kind": "packing", "status": "unknown", "targets": limited["targets"], "origin": origin}]
+        cleared = _copy(w, source, "2027-01-04", [_drug("A")], positions=[1], instructions=pending)
+        assert w.write("prescription.preview", cleared)["instructions"] == pending
+        request = _copy(w, source, "2027-01-04", [_drug("A")], positions=[1], instructions=[fresh, current])
+        assert w.write("prescription.create", w.request(**request))["record"]["instructions"] == [fresh, current]
+
+    def test_history_copy_requires_a_new_infusion_time(self):
+        w = self.w
+        drug = line("合成注射", form="5", unit="袋", route="continuous_sc", total_quantity=1, total_unit="袋")
+        value = {"route": "continuous_sc", "rate": {"amount": "0.5", "numerator_unit": "mL", "time_unit": "hour"},
+                 "applied_at": "2027-01-01T09:00"}
+        infusion = dict(_packing(1), kind="continuous_infusion", value=value)
+        old = w.create("2027-01-01", [drug], instructions=[infusion])
+        request = _copy(w, old, "2027-01-04", [drug], instructions=[infusion])
+        self._reject_copy(request, "instructions.1.reconfirm")
+        new = dict(infusion, value=dict(value, applied_at="2027-01-04T09:00"))
+        request["values"]["instructions"] = [new]
+        assert w.write("prescription.create", w.request(**request))["record"]["instructions"] == [new]
+
+    def test_implicit_first_dose_conflicts_with_explicit_restart_at_that_same_time(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A")])
+        changes = [_item("resume", role="continue", previous=_ref(old), first_timing="morning"),
+                   _item("stop", previous=_ref(old))]
+        w.create("2027-01-04", [_drug("A")], changes=changes)
+        events = w.detail(old)["events"]
+        assert [e["timings"]["morning"] for e in events] == [{"state": "conflict", "applies": "review"}] * 2
+        source, = w.regular("2027-01-06")
+        assert not source["positions"] and source["rows"][0]["checks"][0]["reasons"] == ["conflict"]
 
     def test_e01_e02_keep_whole_do_and_offer_only_the_explicit_regular_source(self):
         w = self.w

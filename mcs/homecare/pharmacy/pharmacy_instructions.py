@@ -82,6 +82,7 @@ __all__ = [
     "PROCESSING_ROUTES",
     "SCHEDULE_PATTERNS",
     "check_confirmations",
+    "check_copied_instructions",
     "clean",
     "confirmation_blocker",
     "course_line_keys",
@@ -242,14 +243,15 @@ def _take_recorded(recorded, signature):
     return True
 
 
+def _evidence(item):
+    check = item.get("value", {}).get("confirmation", {})
+    if "confirmed_by" in check:
+        return check["confirmed_by"], check["evidence_version"], check["evidence_date"]
+
+
 def check_confirmations(lines, prep, *, before, actor, copying=False):
     """Only the saving pharmacist can make a new judgement. Never move an old one to another drug."""
-    def evidence(item):
-        check = item.get("value", {}).get("confirmation", {})
-        if "confirmed_by" in check:
-            return check["confirmed_by"], check["evidence_version"], check["evidence_date"]
-
-    checks = [(i, item, key) for i, item in enumerate(prep.get("instructions", ()), 1) if (key := evidence(item))]
+    checks = [(i, item, key) for i, item in enumerate(prep.get("instructions", ()), 1) if (key := _evidence(item))]
     if not checks:
         return
     previous = (before or {}).get("instructions", ())
@@ -260,7 +262,7 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
         if old["kind"] not in ("processing", "narcotic_pca"):
             continue
         signature = _confirmation_signature(old, before["lines"], before, old_keys)
-        if key := evidence(old):
+        if key := _evidence(old):
             prior.setdefault(key, set()).add(signature[0])
             recorded[signature] += 1
         elif not copying:
@@ -276,6 +278,64 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
             raise InvalidFields([f"instructions.{index}.reconfirm"])
         if actor is not None and key[0] != actor:
             raise InvalidFields([f"instructions.{index}.confirmed_by"])
+
+
+def _limited(item):
+    value = item.get("value", {})
+    return item.get("starts_on") or item.get("ends_on") or value.get("dates") or value.get("steps")
+
+
+def _copy_restrictions(item):
+    """Compare the original decision itself, even if the caller changed the origin or notes."""
+    value = item.get("value", {})
+    if proof := _evidence(item):
+        yield "confirmation", proof
+    if applied := value.get("applied_at"):
+        yield "applied_at", applied
+    if item["status"] == "confirmed" and _limited(item):
+        schedule = json.dumps([value.get("dates"), value.get("steps")], sort_keys=True)
+        yield "period", item["kind"], _detail_key(item), item.get("starts_on"), item.get("ends_on"), schedule
+    delivery = value.get("delivery_form", {})
+    for key in delivery.keys() - {"recipient", "container"}:
+        yield "delivery", key, delivery[key], value.get("applied_at")
+
+
+def _copy_signature(item, lines, prep, row_ids):
+    """Resolve scope, members, ordered mixture and component numbers in the immediate source edition."""
+    order = {k: v for k, v in item.items() if k != "origin"}
+    if item["status"] == "confirmed" and _limited(item):
+        order = {k: v for k, v in order.items() if k not in ("starts_on", "ends_on", "value")}
+        order["status"] = "unknown"
+    elif "value" in order:
+        value = {k: v for k, v in order["value"].items() if k not in ("confirmation", "applied_at")}
+        if "delivery_form" in value:
+            value["delivery_form"] = {k: v for k, v in value["delivery_form"].items() if k in ("recipient", "container")}
+        order["value"] = value
+    return _signature(order, lines, prep["prep_groups"], prep["mixes"], row_ids)
+
+
+def check_copied_instructions(source, lines, prep):
+    """版を指定した複製で前回の実績・承認を転記しない。定期の抽出では元の対象も照合する。"""
+    previous = source.get("instructions", ())
+    restricted = {key for item in previous for key in _copy_restrictions(item)}
+    mapping = prep.get("regular_copy", {}).get("positions")
+    if mapping:
+        original = range(1, len(source["lines"]) + 1)
+        # Zero cannot match an original row. An inserted row must receive its own instruction.
+        row_ids = [pos or 0 for pos in mapping]
+        recorded = Counter(_copy_signature(item, source["lines"], source, original) for item in previous)
+    for index, item in enumerate(prep.get("instructions", ()), 1):
+        carried = item["origin"]["kind"] == "prescription"
+        if any(carried or key in restricted for key in _copy_restrictions(item)):
+            raise InvalidFields([f"instructions.{index}.reconfirm"])
+        if not mapping:
+            continue
+        if not carried:
+            selected = positions(item["targets"], lines, prep["prep_groups"])
+            if item not in previous or not any(row_ids[n - 1] for n in selected):
+                continue
+        if not _take_recorded(recorded, _copy_signature(item, lines, prep, row_ids)):
+            raise InvalidFields([f"instructions.{index}.targets"])
 
 
 def is_processing_confirmed(item):

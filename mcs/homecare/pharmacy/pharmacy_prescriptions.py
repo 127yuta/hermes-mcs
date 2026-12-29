@@ -604,8 +604,6 @@ def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=Non
     instructions.check_confirmations(lines, prep, before=prior, actor=actor, copying=before is None)
     medication.bind(db, values, patient_id, lines, prep, actor=actor, before=prior if before else None, copied=copied)
     if "regular_copy" in values:
-        from pharmacy_medication_review import check_copied_instructions
-        check_copied_instructions(prep.get("instructions", ()))
         prep["regular_copy"] = values["regular_copy"]
 
 
@@ -621,6 +619,8 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     origin = _check_copy_source(db, patient_id, values, expected_source_version=expected_source_version,
                                 expected_previous_key=expected_previous_key)
     _bind_instructions(db, values, patient_id, lines, prep, actor=actor, copied=origin, read=read)
+    if origin and expected_source_version is not None and prep.get("instructions"):
+        instructions.check_copied_instructions(origin, lines, prep)
     copied_from = origin["prescription_id"] if origin else None
     method = "read" if read is not None else "copy" if origin else "manual"
     if not preview and (conflicts and selected is None
