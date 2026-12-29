@@ -191,7 +191,7 @@ def previous_for_patient(db, patient_id, *, used=()):
     return previous_choices(db, patient_id, used=used)["previous"]
 
 
-def previous_choices(db, patient_id, *, used=()):
+def previous_choices(db, patient_id, *, used=(), regular_on=None):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
@@ -214,6 +214,8 @@ def previous_choices(db, patient_id, *, used=()):
         if len(rows) != len(used):
             raise ValueError("not_found")
         excluded = {key(row) for row in rows}
+    condition = "AND p.prescription_kind='regular' AND p.issued_on<=?" if regular_on else ""
+    args = (patient_id, regular_on) if regular_on else (patient_id,)
     items = [dict(row) for row in db.execute(f"""
         SELECT patient_id, prescription_id, version, instruction_version, issued_on, dispensed_on,
                institution, department, prescription_kind, effective_source_id, merged_institution, merged_department,
@@ -233,9 +235,9 @@ def previous_choices(db, patient_id, *, used=()):
           ) AS rank
           FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
           LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL
-          WHERE p.patient_id=? AND {EFFECTIVE}
+          WHERE p.patient_id=? AND {EFFECTIVE} {condition}
         ) latest WHERE rank=1
-        ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
+        ORDER BY issued_on DESC, prescription_id DESC""", args)
              if not excluded or key(row) not in excluded]
     # Keep the ordering before either filter. A sole surviving source is not necessarily
     # the latest prescription, nor was it necessarily the only source to choose from.

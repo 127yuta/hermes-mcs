@@ -1,0 +1,306 @@
+"""処方の版に属する薬ごとの扱い。入力時の参照、確認、訂正と撤回を同じ取引で検査する。"""
+from __future__ import annotations
+
+from collections import Counter
+
+from homecare_auth import require_level
+from homecare_records import InvalidFields, calendar_date, qualifications
+from homecare_store import Conflict, in_values
+from mcs_util import canonical, positive
+import pharmacy_instructions as instructions
+import pharmacy_staff
+
+SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
+_ROLES = ("continue", "new", "temporary", "bridge", "unknown")
+_STOP = ("stop", "hold")
+_RELATIONS = ("none", "add", "total", "replace", "switch", *_STOP, "resume", "unknown")
+_FIELDS = {"role", "relation", "position", "previous", "timings", "starts_on", "first_timing", "ends_on",
+           "last_timing", "evidence", "reason_id", "reason_version", "confirmation", "pending_reason"}
+INPUTS = ("medication_changes", "medication_withdrawals", "regular_copy")
+
+
+def _clinical(values):
+    items = values.get("medication_changes")
+    return values.get("medication_withdrawals") or isinstance(items, list) and any(
+        isinstance(item, dict) and (item.get("confirmation") == "confirmed" or item.get("reason_id"))
+        for item in items)
+
+
+def check_writer(db, values, ctx, *, preview=False):
+    """登録と受領済みの再送で同じ権限を求める。未確定の入力は処方の入力権限で行える。"""
+    if isinstance(values, dict) and _clinical(values):
+        if (not positive(ctx.staff_id) or not preview and ctx.actor != ctx.staff_id
+                or (ctx.actor_context or {}).get("auth_method") != "session"):
+            raise ValueError("auth_required")
+        pharmacy_staff.require_pharmacist(db, ctx.staff_id, ctx.registry)
+
+
+def load_courses(db, patient, ids):
+    """同じ患者の処方だけを照合する。患者を取り違えた処方は参照させない。"""
+    import pharmacy_prescriptions as prescriptions
+
+    if not ids:
+        return {}
+    marks, args = in_values(sorted(ids))
+    keys = {row[0] for row in db.execute(
+        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id IN ({marks}) "
+        "AND void_kind IS NOT 'wrong_patient'", (patient, *args))}
+    return prescriptions.courses_by_id(db, keys, positions=True)
+
+
+def recheck_receipt(db, record, *, regular):
+    """既に保存した回答でも、ほかの処方の訂正や根拠の撤回を見落とさない。"""
+    from pharmacy_change_reasons import medication_evidence
+
+    items = record.get("medication_changes", ())
+    previous = {(ref["prescription_id"], ref["version"]) for item in items
+                if "prescription_id" in (ref := item.get("previous", {}))}
+    if regular:
+        previous.add((record["copied_from"], record["copy_origin"]["source_version"]))
+    if previous:
+        marks, args = in_values(sorted({key for key, _ in previous}))
+        live = db.execute(f"SELECT prescription_id,version FROM pharmacy_prescriptions WHERE patient_id=? "
+                          f"AND prescription_id IN ({marks}) AND voided_at IS NULL", (record["patient_id"], *args))
+        if {tuple(row) for row in live} != previous:
+            raise Conflict("version_conflict")
+    reasons = medication_evidence(db, record["patient_id"], {item["reason_id"] for item in items if "reason_id" in item})
+    if any(reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]
+           for item in items if "reason_id" in item):
+        raise Conflict("version_conflict")
+
+
+def source_editions(db, courses, references):
+    """旧行の番号は指定された版の表示順。訂正で空いた番号を現行版の行で補わない。"""
+    from pharmacy_change_impact import archived_prescriptions
+
+    editions = {}
+    for key, version in set(references):
+        rx = courses.get(key)
+        if not rx:
+            continue
+        if rx["version"] == version:
+            editions[key, version] = rx
+        elif version < rx["version"]:
+            saved = archived_prescriptions(db, rx, version).get(version)
+            if saved and saved.get("voided_at") is None:
+                editions[key, version] = saved
+    return editions
+
+
+def product(line):
+    """一致しても併用や置換は確定しない。重なりを確認するためのコードだけを返す。"""
+    if line.get("code_system") and line.get("drug_code"):
+        return line["code_system"], line["drug_code"]
+    return None
+
+
+def _shape(item, field):
+    if not isinstance(item, dict) or item.keys() - _FIELDS:
+        raise InvalidFields([field])
+    relation, status = item.get("relation"), item.get("confirmation")
+    if relation not in _RELATIONS or status not in ("confirmed", "pending", "conflict"):
+        raise InvalidFields([field])
+    previous = item.get("previous")
+    if relation in _STOP:
+        if "position" in item or "role" in item:
+            raise InvalidFields([field])
+    elif item.get("role") not in _ROLES or not positive(item.get("position")):
+        raise InvalidFields([field])
+    if previous is not None:
+        if (not isinstance(previous, dict) or previous.keys() not in ({"position"}, {"prescription_id", "version", "position"})
+                or not all(positive(value) for value in previous.values())
+                or "prescription_id" not in previous and previous["position"] == item.get("position")):
+            raise InvalidFields([field + ".previous"])
+    elif relation not in ("none", "unknown") or "previous" in item:
+        raise InvalidFields([field + ".previous"])
+    if relation == "none" and previous and item.get("role") != "continue":
+        raise InvalidFields([field + ".relation"])
+    start, end = item.get("starts_on"), item.get("ends_on")
+    first, last = item.get("first_timing"), item.get("last_timing")
+    if (not calendar_date(start) and (status == "confirmed" or "starts_on" in item)
+            or "ends_on" in item and (not start or not calendar_date(end) or end < start)
+            or "first_timing" in item and (not start or first not in SLOTS)
+            or "last_timing" in item and (not end or last not in SLOTS)
+            or first and last and start == end and SLOTS.index(first) > SLOTS.index(last)
+            or status == "confirmed" and relation == "replace" and not end
+            or relation in ("stop", "switch") and end):
+        raise InvalidFields([field + ".starts_on"])
+    slots = item.get("timings", [])
+    if (not isinstance(slots, list) or len(slots) > len(SLOTS)
+            or any(slot not in SLOTS for slot in slots) or len(set(slots)) != len(slots)):
+        raise InvalidFields([field + ".timings"])
+    evidence = item.get("evidence")
+    if evidence == "change_reason":
+        if not positive(item.get("reason_id")) or not positive(item.get("reason_version")):
+            raise InvalidFields([field + ".reason_id"])
+    elif evidence not in ("prescription", "unknown") or "reason_id" in item or "reason_version" in item:
+        raise InvalidFields([field + ".evidence"])
+    if status == "confirmed":
+        if "pending_reason" in item or "unknown" in (relation, item.get("role"), evidence):
+            raise InvalidFields([field + ".confirmation"])
+    elif item.get("pending_reason") not in ("relation", "evidence", "period", "timing", "target", "conflict"):
+        raise InvalidFields([field + ".pending_reason"])
+    return {**item, "timings": sorted(slots, key=SLOTS.index)}
+
+
+def _withdrawals(raw, old):
+    if not isinstance(raw, list) or len(raw) > len(old):
+        raise InvalidFields(["medication_withdrawals"])
+    numbers = set()
+    for item in raw:
+        if (not isinstance(item, dict) or item.keys() != {"number", "reason"} or not positive(item["number"])
+                or item["number"] > len(old) or item["number"] in numbers
+                or item["reason"] not in ("correction", "withdrawn", "wrong_target")):
+            raise InvalidFields(["medication_withdrawals"])
+        numbers.add(item["number"])
+    return numbers
+
+
+def _binding(item, keys):
+    """行順だけが変わったら同じ明細へ結び直す。用量変更や区別できない行は撤回・再入力する。"""
+    bound = dict(item)
+    if "position" in item:
+        bound["position"] = keys[item["position"] - 1]
+    previous = item.get("previous")
+    if previous and "prescription_id" not in previous:
+        bound["previous"] = {"position": keys[previous["position"] - 1]}
+    return canonical(bound)
+
+
+def _retained(before, items, lines, withdrawals):
+    old = before.get("medication_changes", []) if before else []
+    removed = _withdrawals(withdrawals, old)
+    if not old:
+        return set()
+    original = instructions.course_line_keys(before["lines"])
+    revised = instructions.course_line_keys(lines)
+    remaining = Counter(_binding(item, original) for i, item in enumerate(old, 1) if i not in removed)
+    retained = set()
+    for i, item in enumerate(items):
+        binding = _binding(item, revised)
+        if remaining[binding]:
+            remaining[binding] -= 1
+            retained.add(i)
+    if any(remaining.values()):
+        raise InvalidFields(["medication_withdrawals"])
+    return retained
+
+
+def _check_reason(item, reason, previous, prior, before, lines, db):
+    """変更理由は既存の行対と版が一致するときだけ参照する。理由そのものは登録しない。"""
+    if (not reason or item["reason_version"] != reason["version"]
+            or item["confirmation"] == "confirmed" and (
+                reason["confirmation"] != "confirmed" or reason["reason_kind"] not in ("explicit", "assessment")
+                or item["relation"] == "resume" and reason["reason_kind"] != "explicit")):
+        raise Conflict("version_conflict")
+    old = None
+    if previous and "prescription_id" in previous:
+        old = (previous["prescription_id"], previous["version"], prior.get("position", previous["position"]))
+    target = (reason["prescription_id"], reason["prescription_version"], reason["position"])
+    if item["relation"] in _STOP:
+        if target != old or reason["change_kind"] != "stop":
+            raise InvalidFields(["medication_changes.reason_id"])
+        return
+    if (not before or target[:2] != (before["prescription_id"], before["version"])
+            or reason["change_kind"] == "stop" or previous and not old):
+        raise InvalidFields(["medication_changes.reason_id"])
+    positions = [row[0] for row in db.execute(
+        "SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position", (target[0],))]
+    prior_key = ((reason["previous_id"], reason["previous_version"], reason["previous_position"])
+                 if reason["previous_id"] else None)
+    if (old != prior_key or target[2] not in positions or
+            instructions.course_line_keys(before["lines"])[positions.index(target[2])]
+            != instructions.course_line_keys(lines)[item["position"] - 1]):
+        raise InvalidFields(["medication_changes.reason_id"])
+
+
+def _check_targets(item, prior, current, field):
+    from pharmacy_expected import line_timings
+
+    relation = item["relation"]
+    if (relation in ("add", "total", "resume") or relation == "none" and prior) and (
+            not product(current) or product(current) != product(prior)):
+        raise InvalidFields([field + ".previous"])
+    targets = [line for line in (prior, current) if line]
+    if any(line.get("unreadable_direction") for line in targets) and item["confirmation"] == "confirmed":
+        raise InvalidFields([field + ".previous"])
+    slots = set(item["timings"])
+    known = [set(line_timings(line)) for line in targets]
+    if slots and any(not slots <= times for times in known):
+        raise InvalidFields([field + ".timings"])
+    boundaries = {item[key] for key in ("first_timing", "last_timing") if key in item}
+    if boundaries and not boundaries <= (slots or set.union(*known)):
+        raise InvalidFields([field + ".timings"])
+
+
+def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
+    """プレビューと保存で同じ検査を行い、確認の対象を処方の digest に含める。"""
+    if "medication_changes" not in values:
+        if "medication_withdrawals" in values:
+            raise InvalidFields(["medication_changes"])
+        if before and before.get("medication_changes") and (
+                any(k in values for k in ("lines", "instructions", "paper_origin"))
+                or any(k in values and values[k] != before[k] for k in ("issued_on", "prescription_kind"))):
+            raise ValueError("stale_client")
+        return
+    from pharmacy_change_reasons import medication_evidence
+
+    if actor is not None and _clinical(values):
+        require_level("clinical_confirm")
+        if pharmacy_staff.PHARMACIST not in qualifications(db, actor):
+            raise ValueError("pharmacist_required")
+    raw = values["medication_changes"]
+    if not isinstance(raw, list) or len(raw) > instructions.MAX_INSTRUCTIONS:
+        raise InvalidFields(["medication_changes"])
+    items = [_shape(item, f"medication_changes.{i}") for i, item in enumerate(raw, 1)]
+    if len(set(map(canonical, items))) != len(items):
+        raise InvalidFields(["medication_changes"])
+    if copied:
+        for item in items:
+            if any({**item, "position": None} == {**prior, "position": None}
+                   for prior in copied.get("medication_changes", ())):
+                raise InvalidFields(["medication_changes"])
+    refs = set()
+    for item in items:
+        previous = item.get("previous", {})
+        if "prescription_id" in previous:
+            refs.add((previous["prescription_id"], previous["version"]))
+        elif previous.get("position", 0) > len(lines):
+            raise InvalidFields(["medication_changes.previous"])
+        if item.get("position", 0) > len(lines):
+            raise InvalidFields(["medication_changes.position"])
+    withdrawals = values.get("medication_withdrawals", [])
+    retained = _retained(before, items, lines, withdrawals)
+    courses = load_courses(db, patient, {key for key, _ in refs})
+    editions = source_editions(db, courses, refs)
+    reasons = medication_evidence(db, patient, {item["reason_id"] for item in items if "reason_id" in item})
+    for i, item in enumerate(items):
+        field = f"medication_changes.{i + 1}"
+        previous = item.get("previous")
+        prior = None
+        if previous:
+            source = lines
+            if "prescription_id" in previous:
+                key, version = previous["prescription_id"], previous["version"]
+                rx = editions.get((key, version))
+                if (not rx or courses[key]["voided_at"] is not None or i not in retained
+                        and key != (before or {}).get("prescription_id") and courses[key]["version"] != version):
+                    raise Conflict("version_conflict")
+                source = rx["lines"]
+            if previous["position"] > len(source):
+                raise InvalidFields([field + ".previous"])
+            prior = source[previous["position"] - 1]
+        current = lines[item["position"] - 1] if "position" in item else None
+        _check_targets(item, prior, current, field)
+        if "reason_id" in item:
+            reason = reasons.get(item["reason_id"])
+            if not reason or reason["version"] != item["reason_version"]:
+                raise Conflict("version_conflict")
+            if i not in retained:
+                _check_reason(item, reason, previous, prior, before, lines, db)
+    if items or withdrawals:
+        prep["medication_changes"] = items
+        if withdrawals:
+            prep["medication_withdrawals"] = withdrawals
+        if refs:
+            prep["medication_versions"] = sorted((key, course["version"]) for key, course in courses.items())

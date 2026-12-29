@@ -84,6 +84,7 @@ __all__ = [
     "check_confirmations",
     "clean",
     "confirmation_blocker",
+    "course_line_keys",
     "has_prn_interval_minutes",
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
@@ -128,7 +129,7 @@ def _line_identity(line):
         "days", "times", "started_on", "ended_on", "origin_position", "portion_codes")], sort_keys=True)
 
 
-def _line_keys(lines):
+def course_line_keys(lines):
     """A unique product course can move. Repeated courses need the same occurrence and layout."""
     identities = [_line_identity(line) for line in lines]
     locations = {}
@@ -253,8 +254,8 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
         return
     previous = (before or {}).get("instructions", ())
     prior, held, recorded = {}, set(), Counter()
-    old_keys = _line_keys(before["lines"]) if previous else ()
-    line_keys = _line_keys(lines)
+    old_keys = course_line_keys(before["lines"]) if previous else ()
+    line_keys = course_line_keys(lines)
     for old in previous:
         if old["kind"] not in ("processing", "narcotic_pca"):
             continue
@@ -804,11 +805,11 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
         raise InvalidFields(["instructions"])
     result, accepted, seen, sources, pharmacist_checks = [], [], set(), set(), []
     previous = (before or {}).get("instructions", ())
-    old_keys = _line_keys(before["lines"]) if previous else ()
+    old_keys = course_line_keys(before["lines"]) if previous else ()
     recorded = Counter(_signature(old, before["lines"], before["prep_groups"], before["mixes"], old_keys)
                        for old in previous if "id" in old["origin"]
                        or "confirmed_by" in old.get("value", {}).get("confirmation", {}))
-    line_keys = _line_keys(lines) if recorded else ()
+    line_keys = course_line_keys(lines) if recorded else ()
     for index, entry in enumerate(raw, 1):
         try:
             item, selected, unchanged = _one(

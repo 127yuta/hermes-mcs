@@ -1,0 +1,475 @@
+"""薬品行と服用時点ごとの変更、旧版の扱い、定期候補。入力は全て合成。"""
+from contextlib import closing, contextmanager
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+
+import homecare_api
+from homecare_records import InvalidFields
+import homecare_store
+from homecare_store import Conflict
+import homecare_testkit as kit
+import pharmacy_dispensing
+import pharmacy_prescriptions as prescriptions
+from rx_separate_testkit import separate_decision
+from rx_testkit import line
+from rx_timeline_cases import replay
+
+
+def _drug(key, rp=1, *, amount="1", slots=("morning",), days=28, **extra):
+    return line("合成薬" + key, rp, drug_code=f"6900000{ord(key) - 64:02}", amount=amount, days=days,
+                per_day=len(slots), timings=list(slots), **extra)
+
+
+def _item(relation="none", *, start="2027-01-06", **fields):
+    target = {} if relation in ("stop", "hold") else {"role": "temporary", "position": 1}
+    return {**target, "relation": relation, "starts_on": start, "confirmation": "confirmed",
+            "evidence": "prescription", **fields}
+
+
+def _ref(rx, position=1):
+    return {"prescription_id": rx["prescription_id"], "version": rx["version"], "position": position}
+
+
+@contextmanager
+def _world(db):
+    with (patch("pharmacy_rx_products._lookup", return_value={}),
+          patch("pharmacy_copy.generic_resolver", return_value=None)):
+        yield _World(db)
+
+
+class _World:
+    def __init__(self, db):
+        self.db = db
+        self.actor, self.pid = kit.staff_and_patient(db)
+        self.serial = 0
+
+    def write(self, op, body, *, actor=None, allowed=None, method="session"):
+        actor = actor or self.actor
+        return homecare_api.write(self.db, "pharmacy/" + op, {"actor": actor, **body}, registry=kit.REGISTRY,
+                                  allowed=allowed, actor_context={"staff_id": actor, "resident": True, "auth_method": method})
+
+    def read(self, *, allowed=None, **params):
+        return homecare_api.read(self.db, "pharmacy/prescriptions", {"patient": self.pid, **params},
+                                 registry=kit.REGISTRY, allowed=allowed)
+
+    def detail(self, rx, day="2027-01-06", **params):
+        return self.read(part="medication-changes", id=rx["prescription_id"], version=rx["version"], on=day, **params)
+
+    def regular(self, day="2027-01-04", **params):
+        return self.read(part="previous-regular", on=day, **params)["items"]
+
+    def values(self, day, drugs, *, kind="regular", changes=None, **extra):
+        values = {"patient_id": self.pid, "issued_on": day, "institution": "合成診療所", "department": "合成内科",
+                  "prescription_kind": kind, "lines": drugs, "prep_groups": [], "mixes": [], **extra}
+        if changes is not None:
+            values["medication_changes"] = changes
+        return values
+
+    def request(self, values, *, editing=None, **params):
+        body = {"values": values, **params}
+        if editing:
+            body.update(id=editing["prescription_id"], expected_version=editing["version"])
+        preview = self.write("prescription.preview", body)
+        if "registration" in preview:
+            body.update(separate_decision(preview))
+        else:
+            body.update(expected_digest=preview["digest"])
+        if not editing:
+            self.serial += 1
+            body["request_key"] = f"{int(time.time() * 1000)}-synthetic-rx-{self.serial:04}"
+        return body
+
+    def create(self, day, drugs, **params):
+        values = self.values(day, drugs, **params)
+        return self.write("prescription.create", self.request(values))["record"]
+
+    def update(self, rx, **fields):
+        return self.write("prescription.update", self.request(fields, editing=rx))["record"]
+
+
+def _timeline(w, case):
+    """Use the catalog's row identities, dates and amounts. Never derive the expected outcome from the product."""
+    data = replay(case)
+    entry, detail = data["entry"], data["events"][0]["detail"]
+
+    def drug(key, pos):
+        source = data["lines"][key]
+        return _drug(source["name"][-1], pos, slots=source["timings"], days=source["days"], amount=source["daily"])
+
+    if case == "E01":
+        return w.create(data["previous"]["issued_on"], [drug("A", 1), drug("C", 2)],
+                        changes=[_item(position=2, start=data["events"][0]["effective"][:10],
+                                       ends_on=data["previous"]["ends"]["C"])])
+    if case in ("E02", "E06"):
+        old = w.create(data["previous"]["issued_on"], [drug("A", 1)] + ([drug("Z", 2)] if case == "E06" else []))
+        if case == "E02":
+            w.create(detail["issued_on"], [drug("B", 1)], kind="temporary")
+        else:
+            w.create(detail["from"], [drug("T", 1)], kind="temporary",
+                     changes=[_item(role="bridge", start=detail["from"], ends_on=detail["through"])])
+        return old
+    change = _item(entry["relation"], position=2, previous={"position": 1}, start=detail["start"], ends_on="2027-01-08")
+    return w.create(entry["issued_on"], [drug("A", 1), drug("T", 2), drug("Z", 3)], changes=[change])
+
+
+def _answered_resume(w, old):
+    rx = w.create("2027-01-04", [_drug("A")])
+    key = rx["prescription_id"]
+    qid = w.write("inquiry.save", {"values": {
+        "patient_id": w.pid, "prescription_id": key, "kind": "inquiry", "category": "other", "channel": "phone",
+        "content": "合成の照会", "rationale": "合成の検討", "to_whom": "合成医師"}})["record"]["inquiry_id"]
+    w.write("inquiry.send", {"id": qid, "expected_version": 1, "sent_at": "2027-01-04T10:00"})
+    w.write("inquiry.answer", {"id": qid, "expected_version": 2, "answered_at": "2027-01-04T11:00",
+                               "answer": "合成の再開指示", "answer_source": "電話"})
+    cause = w.write("change-cause.create", {
+        "prescription_id": key, "expected_prescription_version": 1, "inquiry_id": qid, "expected_target_version": 3})["record"]
+    reason = w.write("change-reason.create", {
+        "patient": w.pid, "prescription_id": key, "prescription_version": 1, "position": 1,
+        "previous_id": old["prescription_id"], "previous_version": 1, "previous_position": 1, "change_kind": "other",
+        "reason_kind": "explicit", "cause_id": cause["cause_id"], "target_version": 3, "source_field": "answer",
+        "source_quote": "合成の再開指示", "speaker": "合成医師", "stated_on": "2027-01-04",
+        "confirmation": "confirmed", "expected_head": 0})["record"]
+    item = _item("resume", previous=_ref(old), role="continue", start="2027-01-09", evidence="change_reason",
+                 reason_id=reason["reason_id"], reason_version=reason["version"])
+    return w.update(rx, medication_changes=[item]), qid
+
+
+def test_existing_prescriptions_keep_the_same_public_shape_after_migration(tmp_path):
+    core, pharmacy = kit.REGISTRY.modules
+    prior = kit.through(pharmacy, "medication_changes", tmp_path / "previous", before=True)
+    path = tmp_path / "synthetic.db"
+    with closing(homecare_store.connect(path, [core, prior])) as db, _world(db) as w:
+        old = w.create("2026-12-07", [_drug("A")])
+    with closing(kit.connect(path)) as db:
+        assert prescriptions.prescription(db, old["prescription_id"]) == old
+        assert db.execute("SELECT medication_changes FROM pharmacy_prescriptions").fetchone()[0] is None
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+class TestMedicationChanges(TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.db = kit.connect(Path(folder) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+
+    def test_e01_e02_keep_whole_do_and_offer_only_the_explicit_regular_source(self):
+        w = self.w
+        old = _timeline(w, "E01")
+        source, = w.regular()
+        assert source["positions"] == [1] and source["excluded_count"] == 1
+        assert [row["position"] for row in source["rows"]] == [1, 2]
+        assert source["rows"][1]["checks"][0]["reasons"] == ["temporary"]
+        assert len(w.read(id=old["prescription_id"])["items"][0]["lines"]) == 2
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        old = _timeline(w, "E02")
+        source, = w.regular()
+        assert source["prescription_id"] == old["prescription_id"] and source["positions"] == [1]
+        assert source["skipped_count"] == 1
+        assert source["skipped"][0]["reason"] == "temporary_prescription"
+        assert w.read(previous="1")["previous"][0]["prescription_kind"] == "temporary"
+        assert w.regular(used=str(old["prescription_id"])) == []
+
+    def test_e03_to_e05_preserve_both_amounts_and_treat_the_boundary_differently(self):
+        w = self.w
+        for case, during, after in (("E03", "both", "before"), ("E04", "after", "before"), ("E05", "after", "review")):
+            w.pid = kit.patient(self.db, w.actor)["patient_id"]
+            rx = _timeline(w, case)
+            for day, expected in (("05", "before"), ("06", during), ("08", during), ("09", after)):
+                event, = w.detail(rx, "2027-01-" + day)["events"]
+                assert event["timings"]["morning"]["applies"] == expected
+                assert event["timings"]["evening"]["applies"] == "none"
+                assert [event[side]["line"]["dosage"]["amount"] for side in ("before", "after")] == ["1", "2"]
+                assert event["item"]["relation"] == replay(case)["entry"]["relation"]
+            assert w.regular("2027-01-09")[0]["positions"] == ([3] if case == "E05" else [1, 3])
+
+    def test_e06_bridge_evening_overlaps_only_its_product_until_the_last_day(self):
+        w = self.w
+        _timeline(w, "E06")
+        for day in ("04", "05"):
+            choice, = w.regular("2027-01-" + day)
+            assert choice["positions"] == [2]
+            assert choice["rows"][0]["checks"][0]["reasons"] == ["bridge_overlap"]
+        assert w.regular("2027-01-06")[0]["positions"] == [1, 2]
+
+    def test_one_timing_is_not_a_whole_line_and_a_stop_can_have_no_new_line(self):
+        w = self.w
+        old = w.create("2026-12-07", [_drug("A", amount="2", slots=("morning", "evening")), _drug("Z", 2)])
+        change = _item("stop", previous=_ref(old), timings=["evening"], first_timing="evening")
+        rx = w.create("2027-01-01", [_drug("B")], kind="temporary", changes=[change])
+        event, = w.detail(rx)["events"]
+        assert event["after"] is None and event["before"]["line"]["dosage"]["amount"] == "2"
+        assert event["timings"]["morning"]["applies"] == "before"
+        assert event["timings"]["evening"] == {"state": "active", "applies": "none"}
+        assert w.regular("2027-01-05")[0]["positions"] == [1, 2]
+        source, = w.regular("2027-01-06")
+        assert source["positions"] == [2] and source["review_count"] == 1
+        assert [c["timing"] for c in source["rows"][0]["checks"]] == ["morning", "evening"]
+        assert {c["timing"]: c["status"] for c in source["rows"][0]["checks"]} == {
+            "morning": "eligible", "evening": "excluded"}
+
+    def test_reverse_record_order_pause_expiry_restart_and_same_time_conflict(self):
+        w = self.w
+        slots = ("morning", "evening")
+        old = w.create("2026-12-07", [_drug("A", slots=slots, amount="2")])
+        resumed = _item("resume", previous=_ref(old), role="continue", start="2027-01-09", first_timing="evening")
+        pause = _item("hold", previous=_ref(old), first_timing="evening", ends_on="2027-01-07", last_timing="morning")
+        rx = w.create("2027-01-04", [_drug("A", slots=slots)], changes=[resumed, pause])
+        a, b = w.detail(rx)["events"]
+        assert [a["number"], b["number"]] == [2, 1]
+        assert a["timings"]["morning"]["applies"] == "before" and a["timings"]["evening"]["applies"] == "none"
+        assert b["timings"]["evening"]["applies"] == "none"
+        a, _ = w.detail(rx, "2027-01-07")["events"]
+        assert a["timings"]["evening"]["state"] == "awaiting_resume"
+        a, b = w.detail(rx, "2027-01-09")["events"]
+        assert a["timings"]["morning"]["state"] == "awaiting_resume"
+        assert a["timings"]["evening"]["state"] == "superseded" and b["timings"]["evening"]["applies"] == "after"
+        assert b["after"]["line"]["dosage"]["amount"] == "1"
+        conflict = _item("stop", previous=_ref(old), first_timing="evening", start="2027-01-09")
+        w.create("2027-01-05", [_drug("Z")], changes=[conflict], kind="temporary")
+        events = w.detail(old, "2027-01-09")["events"]
+        assert [event["timings"]["evening"]["state"] for event in events][-2:] == ["conflict", "conflict"]
+
+    def test_evening_changes_keep_both_doses_and_expiry_never_revives_an_ended_course(self):
+        w = self.w
+        slots = ("morning", "evening")
+        for relation, expected in (("add", "both"), ("total", "after"), ("replace", "after"), ("unknown", "review")):
+            w.pid = kit.patient(self.db, w.actor)["patient_id"]
+            old = w.create("2026-12-07", [_drug("A", slots=slots, amount="2", ended_on="2027-01-08")])
+            item = _item(relation, previous=_ref(old), first_timing="evening", ends_on="2027-01-08")
+            if relation == "unknown":
+                item.update(confirmation="pending", pending_reason="relation")
+            rx = w.create("2027-01-04", [_drug("A", slots=slots)], kind="temporary", changes=[item])
+            event, = w.detail(rx)["events"]
+            assert event["timings"]["morning"]["applies"] == "before"
+            assert event["timings"]["evening"]["applies"] == expected
+            assert [event[side]["line"]["dosage"]["amount"] for side in ("before", "after")] == ["2", "1"]
+            assert w.detail(rx, "2027-01-09")["events"][0]["timings"]["morning"]["applies"] == "review"
+
+    def test_answer_predates_stop_record_and_a_new_answer_does_not_reconfirm_the_old_one(self):
+        w = self.w
+        old = w.create("2026-12-07", [_drug("A", amount="2")])
+        rx, question = _answered_resume(w, old)
+        w.create("2027-01-05", [_drug("Z")], changes=[_item("stop", previous=_ref(old))], kind="temporary")
+        events = w.detail(old, "2027-01-09")["events"]
+        assert [e["timings"]["morning"]["state"] for e in events] == ["superseded", "active"]
+        assert "合成の再開指示" not in json.dumps(events, ensure_ascii=False)
+        assert w.regular("2027-01-09")[0]["positions"] == [1]
+        w.write("inquiry.answer", {"id": question, "expected_version": 3, "answered_at": "2027-01-04T11:00",
+                                   "answer": "合成の訂正", "answer_source": "電話", "reason": "記載訂正"})
+        assert w.detail(rx, "2027-01-09")["events"][0]["issues"] == ["reason_unavailable"]
+        assert w.regular("2027-01-09")[0]["positions"] == []
+        revised = _item("resume", role="continue", previous=_ref(old), start="2027-01-11")
+        changed = w.update(rx, medication_changes=[revised], medication_withdrawals=[{"number": 1, "reason": "correction"}])
+        assert w.detail(rx)["events"][0]["item"]["starts_on"] == "2027-01-09"
+        assert w.detail(changed)["events"][0]["item"]["starts_on"] == "2027-01-11"
+        assert w.regular("2027-01-09")[0]["positions"] == []
+        assert w.regular("2027-01-11")[0]["positions"] == [1]
+
+    def test_reorder_correct_withdraw_and_recover_original_version(self):
+        w = self.w
+        rx = _timeline(w, "E05")
+        original, = rx["medication_changes"]
+        revised = dict(original, position=1, previous={"position": 2})
+        lines = [dict(rx["lines"][n], rp_no=i) for i, n in enumerate((1, 0, 2), 1)]
+        values = {"lines": lines, "prep_groups": [], "mixes": []}
+        with self.assertRaisesRegex(ValueError, "stale_client"):
+            w.update(rx, **values)
+        with self.assertRaises(InvalidFields):
+            w.update(rx, **values, medication_changes=[original])
+        moved = w.update(rx, **values, medication_changes=[revised])
+        for record, positions in ((rx, [1, 2]), (moved, [2, 1])):
+            event, = w.detail(record)["events"]
+            assert [event[side]["position"] for side in ("before", "after")] == positions
+            assert event["before"]["line"]["dosage"]["amount"] == "1"
+        with self.assertRaises(InvalidFields):
+            w.update(moved, medication_changes=[])
+        removal = [{"number": 1, "reason": "correction"}]
+        updated = w.update(moved, medication_changes=[], medication_withdrawals=removal)
+        assert "medication_changes" not in updated
+        assert w.detail(updated)["withdrawals"] == [dict(removal[0], version=moved["version"])]
+        assert w.detail(moved)["events"][0]["item"] == revised
+        assert pharmacy_dispensing.content_digest(moved) != pharmacy_dispensing.content_digest(updated)
+        with self.assertRaises(Conflict):
+            w.update(moved, medication_changes=[], medication_withdrawals=removal)
+
+    def test_old_editions_are_not_retargeted_or_exposed_after_a_wrong_patient_void(self):
+        w = self.w
+        old = w.create("2026-12-07", [_drug("A"), _drug("Z", 2)])
+        item = _item("switch", previous=_ref(old), role="new")
+        rx = w.create("2027-01-03", [_drug("B")], changes=[item], kind="temporary")
+        edited = w.update(old, lines=[_drug("Z"), _drug("A", 2)], prep_groups=[], mixes=[])
+        event, = w.detail(rx)["events"]
+        assert event["before"]["line"]["drug_name"] == "合成薬A"
+        assert event["issues"] == ["previous_changed"] and event["timings"]["morning"]["applies"] == "review"
+        assert w.regular("2027-01-06")[0]["positions"] == [1]
+        with self.assertRaises(Conflict):
+            w.create("2027-01-04", [_drug("B")], changes=[item])
+        w.write("prescription.void", {"id": old["prescription_id"], "kind": "wrong_patient",
+                                      "expected_version": edited["version"]})
+        event, = w.detail(rx)["events"]
+        assert event["before"] is None and "missing_row" in event["issues"]
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            w.detail(old)
+
+    def test_checked_reason_points_to_the_exact_existing_row_and_rechecks_withdrawal(self):
+        w = self.w
+        old = w.create("2026-12-07", [_drug("A"), _drug("B", 2)])
+        reason = w.write("change-reason.create", {
+            "patient": w.pid, "prescription_id": old["prescription_id"], "prescription_version": 1,
+            "position": 1, "change_kind": "stop", "reason_kind": "assessment", "assessment": "合成の見立て",
+            "confirmation": "confirmed", "expected_head": 0})["record"]
+        item = _item("stop", previous=_ref(old), evidence="change_reason",
+                     reason_id=reason["reason_id"], reason_version=reason["version"])
+        with self.assertRaises(InvalidFields):
+            w.create("2027-01-02", [_drug("Z")], changes=[dict(item, previous=_ref(old, 2))])
+        rx = w.create("2027-01-02", [_drug("Z")], changes=[item], kind="temporary")
+        assert self.db.execute("SELECT COUNT(*) FROM pharmacy_change_reasons").fetchone()[0] == 1
+        assert w.regular("2027-01-06")[0]["positions"] == [2]
+        assert "合成の見立て" not in json.dumps(w.detail(rx), ensure_ascii=False)
+        w.write("change-reason.remove", {"patient": w.pid, "id": reason["reason_id"], "expected_version": 1,
+                                         "withdrawal": "合成の訂正"})
+        assert w.detail(rx)["events"][0]["issues"] == ["reason_unavailable"]
+        assert w.regular("2027-01-06")[0]["review_count"] == 1
+
+    def test_receipt_rechecks_actor_and_scope_and_does_not_register_twice(self):
+        w = self.w
+        clerk = kit.staff(self.db, w.actor)["staff_id"]
+        values = w.values("2027-01-04", [_drug("A")], changes=[_item()])
+        body = w.request(values)
+        with self.assertRaises(InvalidFields):
+            w.write("prescription.create", {k: v for k, v in body.items() if k != "request_key"})
+        with self.assertRaisesRegex(ValueError, "pharmacist_required"):
+            w.write("prescription.create", body, actor=clerk)
+        with self.assertRaisesRegex(ValueError, "auth_required"):
+            w.write("prescription.create", body, method="none")
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            w.write("prescription.create", body, allowed=set())
+        rx = w.write("prescription.create", body)["record"]
+        assert w.write("prescription.create", body)["record"] == rx
+        assert self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+        assert self.db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.prescription.create'").fetchone()[0] == 1
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            w.detail(rx, allowed=set())
+        with self.assertRaises(InvalidFields):
+            w.write("prescription.create", {**body, "values": dict(values, medication_changes=[])})
+        assert w.update(rx, note="合成メモ")["medication_changes"] == rx["medication_changes"]
+        with self.assertRaises(Conflict):
+            w.write("prescription.create", body)
+
+    def test_legacy_unknown_pending_and_bad_boundaries(self):
+        w = self.w
+        old = w.create("2026-12-07", [_drug("A")], kind="")
+        assert "medication_changes" not in old and not w.regular()
+        unknown = _item("unknown", role="unknown", previous=_ref(old), pending_reason="relation",
+                        confirmation="pending", evidence="unknown")
+        values = w.values("2027-01-03", [_drug("A")], changes=[unknown])
+        clerk = kit.staff(self.db, w.actor)["staff_id"]
+        rx = w.write("prescription.create", w.request(values), actor=clerk)["record"]
+        event, = w.detail(rx)["events"]
+        assert event["item"]["pending_reason"] == "relation"
+        assert event["timings"]["morning"]["applies"] == "review" and w.regular("2027-01-06")[0]["positions"] == []
+        invalid = ({"position": True}, {"timings": ["morning", "morning"]}, {"timings": ["noon"]},
+                   {"starts_on": "2027-02-29"}, {"first_timing": "evening"}, {"ends_on": "2027-01-05"},
+                   {"confirmation": "confirmed"}, {"reason_id": 1}, {"previous": {"position": 1}})
+        for changed in invalid:
+            with self.assertRaises(InvalidFields):
+                w.request(dict(values, medication_changes=[dict(unknown, **changed)]))
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        with self.assertRaises(Conflict):
+            w.create("2027-01-04", [_drug("A")], changes=[unknown])
+
+    def test_regular_copy_checks_source_timings_and_later_events_and_never_inherits_decisions(self):
+        w = self.w
+        old = _timeline(w, "E01")
+        w.create("2027-01-02", [_drug("B")], kind="temporary")
+        source, = w.regular()
+        copy = {"on": "2027-01-04", "through": "2027-01-04", "revision": source["revision"], "positions": [1]}
+        values = w.values("2027-01-04", [_drug("A")], copied_from=old["prescription_id"], regular_copy=copy)
+        params = {"expected_previous_key": source["source_key"], "expected_source_version": source["version"]}
+        for changed in ({"regular_copy": dict(copy, positions=[2])}, {"lines": [_drug("A", slots=("evening",))]}):
+            with self.assertRaises(InvalidFields):
+                w.request({**values, **changed}, **params)
+        body = w.request(values, **params)
+        w.create("2027-01-03", [_drug("Z")], kind="temporary", changes=[_item("stop", previous=_ref(old))])
+        with self.assertRaises(Conflict):
+            w.write("prescription.create", body)
+        source, = w.regular()
+        values["regular_copy"]["revision"] = source["revision"]
+        fresh = w.request(values, **params)
+        rx = w.write("prescription.create", fresh)["record"]
+        assert w.write("prescription.create", fresh)["record"] == rx
+        assert "medication_changes" not in rx and rx["period_confirmed_by"] is None
+        assert rx["copy_origin"] == {"kind": "previous_do", "source_version": old["version"]}
+        audit = self.db.execute("SELECT after_json FROM audit_events WHERE entity_id=? AND kind='pharmacy.prescription.create'",
+                                (rx["prescription_id"],)).fetchone()
+        assert json.loads(audit[0])["regular_copy"] == values["regular_copy"]
+        assert prescriptions.prescription(self.db, old["prescription_id"])["medication_changes"] == old["medication_changes"]
+        w.update(old, note="合成の追記")
+        with self.assertRaises(Conflict):
+            w.write("prescription.create", fresh)
+
+    def test_same_days_prn_bridge_and_time_limited_packaging_are_independent(self):
+        w = self.w
+        limited = {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
+                   "targets": [{"scope": "line", "number": 1}], "starts_on": "2026-12-14",
+                   "ends_on": "2026-12-20", "value": {"method": "separate"}}
+        prn = line("合成薬D", 3, form="2", drug_code="690000004", times=7, ended_on="2026-12-20")
+        old = w.create("2026-12-14", [_drug("A", days=7), _drug("B", 2, days=7), prn],
+                       changes=[_item(position=2, start="2026-12-14", ends_on="2026-12-20")],
+                       note="合成の調整メモ", instructions=[limited])
+        w.create("2027-01-02", [_drug("C", days=7)], kind="temporary",
+                 changes=[_item(role="bridge", start="2027-01-02", ends_on="2027-01-08")])
+        source, = w.regular()
+        assert source["positions"] == [1] and source["excluded_count"] == 2
+        assert source["rows"][2]["checks"][0]["reasons"] == ["ended_prn"]
+        assert "note" not in source and "instructions" not in source
+        assert old["instructions"][0]["targets"] == [{"scope": "line", "number": 1}]
+        copied = dict(limited, origin={"kind": "prescription", "id": old["prescription_id"], "version": 1})
+        values = w.values("2027-01-04", [_drug("A", days=7)], copied_from=old["prescription_id"],
+                          regular_copy={"on": "2027-01-04", "through": "2027-01-04",
+                                        "positions": [1], "revision": source["revision"]})
+        for fields in ({"instructions": [copied]}, {"instructions": [], "note": old["note"]}):
+            with self.assertRaises(InvalidFields):
+                w.request({**values, **fields}, expected_source_version=1, expected_previous_key=source["source_key"])
+
+    def test_gaps_use_display_order_and_unknown_overlap_does_not_create_a_relation(self):
+        w = self.w
+        old = w.create("2026-12-07", [_drug("Z"), _drug("A", 2, amount="2")])
+        self.db.execute("UPDATE pharmacy_prescription_lines SET position=8 WHERE position=2")
+        item = _item("total", previous=_ref(old, 2), start="2027-01-02", ends_on="2027-01-06")
+        rx = w.create("2027-01-01", [_drug("A")], kind="temporary", changes=[item])
+        event, = w.detail(rx)["events"]
+        assert event["before"]["position"] == 2 and event["before"]["line"]["dosage"]["amount"] == "2"
+        assert event["after"]["line"]["dosage"]["amount"] == "1"
+        assert w.regular()[0]["positions"] == [1]
+        assert w.detail(rx, "2027-01-07")["events"][0]["timings"]["morning"]["applies"] == "review"
+        assert w.regular("2027-01-07")[0]["rows"][1]["checks"][0]["reasons"] == ["continuation_unknown"]
+        other = w.create("2027-01-07", [_drug("A"), _drug("A", 2, amount="2"), _drug("A", 3, slots=("evening",))])
+        assert "medication_changes" not in other
+        assert w.regular("2027-01-07")[0]["positions"] == [3]
+
+    def test_preview_source_revision_and_confirmation_rollback(self):
+        w = self.w
+        base = w.create("2026-12-07", [_drug("A")])
+        values = w.values("2027-01-04", [_drug("A")], changes=[_item("add", previous=_ref(base))])
+        request = w.request(values)
+        with self.assertRaises(InvalidFields):
+            w.write("prescription.create", dict(request, confirm_periods=True))
+        assert self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+        assert not self.db.execute("SELECT 1 FROM write_requests WHERE request_key=?", (request["request_key"],)).fetchone()
+        revised = w.update(base, note="合成の再確認")
+        with self.assertRaises(Conflict):
+            w.write("prescription.create", request)
+        values["medication_changes"][0]["previous"] = _ref(revised)
+        with self.assertRaises(InvalidFields):
+            w.write("prescription.create", request)
+        fresh = w.request(values)
+        w.write("prescription.create", fresh)
+        w.update(revised, note="合成の追記")
+        with self.assertRaises(Conflict):
+            w.write("prescription.create", fresh)
