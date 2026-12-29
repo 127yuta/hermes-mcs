@@ -1556,10 +1556,10 @@ def _quoted_fields(db, visit_id, source, excerpts):
         for key, (whole, parts, selected) in fields.items():
             if key in quoted:
                 continue
-            # 職員の加筆前に選んだ範囲は短くても直接照合できる。
+            # 文に分けた後は完全一致で比較する。語尾の部分一致で別の注意事項を消さない。
+            # 区間全体と欄全体の従来の照合、および加筆前に選んだ短い範囲の照合は維持する。
             if (parts & statements or any(part in segment for part in selected)
-                    or any(len(part) >= 6 and part in segment for part in parts)
-                    or any(len(phrase) >= 4 and phrase in whole for phrase in statements)):
+                    or len(segment) >= 4 and (segment in whole or len(whole) >= 6 and whole in segment)):
                 quoted.add(key)
         if len(quoted) == len(fields):
             break

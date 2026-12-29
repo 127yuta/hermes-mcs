@@ -71,8 +71,16 @@ def report_fields(db, key, source):
     """Exclude internal adoptions and direct statements from every automatic copy and shortening input."""
     import pharmacy_transcript_sources as transcript_sources
 
-    result = _filtered(source, origins.classified(db, [key]), record_uses(db, key))
-    for field in transcript_sources.unshareable_report_fields(db, key, result, patient=result.get("patient_id")):
+    original = dict(source)
+    result = _filtered(original, origins.classified(db, [key]), record_uses(db, key))
+    # Inspect the original field even if a record or memo selection already removed part of it.
+    # Also check any new wording formed by joining the remaining portions.
+    patient = original.get("patient_id")
+    excluded = transcript_sources.unshareable_report_fields(db, key, original, patient=patient)
+    changed = {k: v for k, v in result.items() if v and v != original[k] and k not in excluded}
+    if changed:
+        excluded.update(transcript_sources.unshareable_report_fields(db, key, changed, patient=patient))
+    for field in excluded:
         result[field] = ""
     return result
 

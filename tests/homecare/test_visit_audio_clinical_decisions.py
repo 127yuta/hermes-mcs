@@ -444,6 +444,27 @@ def test_reports_recheck_automatic_copies_when_a_transcript_becomes_available(db
     assert shorten.collect(db, {"id": other_key})[0]["guidance"] == quote
 
 
+def test_automatic_copy_checks_the_untrimmed_field_but_not_unrelated_sentence_endings(db):
+    import pharmacy_hearing_evidence as evidence
+    from test_pharmacy_hearings import post, select, sources
+    from test_pharmacy_visit_report import World
+
+    world = World(db)
+    visit = world.visit()
+    actor, patient, key = world.pharmacist, world.pid, visit["visit_id"]
+    clean, quote, caution = "書類を確認します。", "朝は不在です。", "玄関の段差で転倒しそうです。"
+    record = world.record(visit, guidance=clean + quote, points=clean, consultation=caution)
+    field = next(s for s in sources(db, patient, key)["sources"]
+                 if s["source_kind"] == "record" and s["field"] == "guidance")
+    post(db, actor, patient, key, version=visit["version"], facts=[select(field, len(clean), len(clean + quote))])
+    values = {"patient_id": patient, "guidance": clean + quote, "points": clean, "consultation": caution}
+    assert evidence.report_fields(db, record["record_id"], values)["guidance"] == clean
+    _seed_transcript(db, actor, patient, key, "はい。そうです。" + quote)
+    assert evidence.report_fields(db, record["record_id"], values) == {**values, "guidance": ""}
+    assert evidence.shareable(db, record["record_id"], patient, "physician", {"consultation": caution})
+    assert not evidence.shareable(db, record["record_id"], patient, "physician", {"consultation": "そうです。"})
+
+
 @pytest.mark.parametrize("body,statement,flag,blocked", [
     ("はい。", "はい。", 1, True),
     ("「痛い。」", "痛い。", 1, True),
