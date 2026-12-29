@@ -1,5 +1,5 @@
 """今回の処方日を基準に、前回の定期の版と薬ごとの引継ぎ元を特定する。"""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from homecare_records import InvalidFields, calendar_date, record_id
@@ -289,11 +289,17 @@ def _series_holds(result, current, series, item):
             yield from row["issues"]
 
 
-def dosage_issue(line, slots):
+def shared_rps(lines):
+    """同じ処方版の中で、用法補足を複数の薬が共有する剤番号を返す。"""
+    counts = Counter(line["rp_no"] for line in lines if positive(line.get("rp_no")))
+    return {number for number, count in counts.items() if count > 1}
+
+
+def dosage_issue(line, slots, *, shared):
     """定期候補と今回の入力を、旧指示と同じ用量・回数の条件で照合する。"""
     if not copying.comparable(line):
         return "dosage"
-    if not directions.timing_count_matches(line, slots):
+    if not directions.timing_count_matches(line, slots, shared=shared):
         return "timing_count"
     return None
 
@@ -301,6 +307,7 @@ def dosage_issue(line, slots):
 def _identities(lines):
     """日数と期間を外しても前後で一意な行だけを使う。重複の並び順は対応の根拠にならない。"""
     projected = [dict(line, days=None, started_on=None, ended_on=None, origin_position=None) for line in lines]
+    shared = shared_rps(lines)
     for line, key in zip(lines, course_line_keys(projected), strict=True):
         direction = line.get("direction")
         if (line.get("code_system") not in ("mhlw_medicine", "yj")
@@ -313,7 +320,7 @@ def _identities(lines):
         elif len(key) != 1:
             # course_line_keys は重複にだけ位置と並びを付ける。この照合ではそれを使わない。
             yield None, "ambiguous_line"
-        elif issue := dosage_issue(line, slots):
+        elif issue := dosage_issue(line, slots, shared=line.get("rp_no") in shared):
             yield None, issue
         else:
             yield key, None

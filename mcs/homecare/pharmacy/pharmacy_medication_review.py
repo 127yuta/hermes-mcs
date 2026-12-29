@@ -52,13 +52,16 @@ def _active(db, patient, wanted):
     return load_courses(db, patient, ids | wanted)
 
 
-def _previous_timings(line):
+def _previous_timings(line, lines):
     """旧指示は用量も読める明細で照合する。時点欄の欠落は指定なしとは区別する。"""
     if "timings" not in line or not copying.comparable(line):
         return None
     slots = resolve_line_timings(line)
-    if slots is not None and line.get("direction") and not directions.timing_count_matches(line, slots):
-        return None
+    if slots is not None and line.get("direction"):
+        # 訂正で薬が減った場合も、補足を共有していたかは参照した版で確かめる。
+        shared = line.get("rp_no") in history.shared_rps(lines)
+        if not directions.timing_count_matches(line, slots, shared=shared):
+            return None
     return slots
 
 
@@ -90,7 +93,7 @@ def _events(db, patient, courses, fields=_LINE_FIELDS):
         after = _line(rx, item.get("position"), fields)
         resolved = {}
         if before:
-            resolved["before"] = _previous_timings(before["line"])
+            resolved["before"] = _previous_timings(before["line"], source["lines"])
         if after:
             resolved["after"] = resolve_line_timings(after["line"])
         if before and (resolved["before"] is None or not timings_match(item, resolved.values())):
@@ -541,10 +544,10 @@ def _overlap_rows(events, decisions, day, source_keys):
     return _Overlaps(paired, inactive | (defined - regular), effective, source_keys)
 
 
-def _candidate(ref, events, decisions, overlaps, day):
+def _candidate(ref, events, decisions, overlaps, day, *, shared):
     line = ref["line"]
     slots = sorted(line_timings(line), key=SLOTS.index)
-    dosage_issue = history.dosage_issue(line, slots) if slots and line.get("direction") else None
+    dosage_issue = history.dosage_issue(line, slots, shared=shared) if slots and line.get("direction") else None
     checks, references = {}, set()
     for slot in slots or ["unknown"]:
         issues = set()
@@ -638,7 +641,9 @@ def _renewed_positions(origin, latest):
 
 
 def _review_rows(refs, skipped, events, decisions, overlaps, day):
-    rows = [_candidate(ref, events, decisions, overlaps, day) for ref in refs]
+    shared = history.shared_rps(ref["line"] for ref in refs)
+    rows = [_candidate(ref, events, decisions, overlaps, day, shared=ref["line"].get("rp_no") in shared)
+            for ref in refs]
     _check_overlaps(rows, skipped, overlaps, day)
     return rows
 
@@ -845,10 +850,12 @@ def check_regular_copy(db, patient, origin, values, cleaned, expected_key, expec
         raise InvalidFields(["note"])
     if "issued_on" in request:
         history.check_copy(db, match, origin, values, cleaned)
-    elif any(pos and not directions.timing_count_matches(line, line_timings(line))
-             for pos, line in zip(positions, cleaned, strict=True)):
-        # 開始日だけを送る旧形式では用量を修正できる。修正後の量も元の時点数と照合する。
-        raise InvalidFields(["regular_copy.positions"])
+    else:
+        # 開始日だけを送る旧形式では用量を修正できる。修正後の剤ごとに時点数と照合する。
+        shared = history.shared_rps(cleaned)
+        for pos, line in zip(positions, cleaned, strict=True):
+            if pos and not directions.timing_count_matches(line, line_timings(line), shared=line["rp_no"] in shared):
+                raise InvalidFields(["regular_copy.positions"])
     for pos, line in zip(positions, lines, strict=True):
         if pos is None:
             continue

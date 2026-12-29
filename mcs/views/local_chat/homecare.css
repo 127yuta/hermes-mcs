@@ -2584,6 +2584,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-grid .rx-portion-toggle { min-height: var(--control); font-size: var(--fs-sm); }
 .rx-portion-problem { flex-basis: 100%; font-size: var(--fs-sm); }
 .rx-portion-problem:empty { display: none; }
+.rx-portion-total[aria-invalid="true"] { margin-block-end: var(--space-6); }
 .rx-portions { display: grid; min-width: 0; flex: 1 1 24rem; grid-auto-columns: minmax(0, 9rem); grid-auto-flow: column; gap: var(--space-6); }
 .rx-units { grid-column: 1 / -1; }
 .rx-units summary, .rx-options summary { cursor: pointer; color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; padding-block: 5px; }
