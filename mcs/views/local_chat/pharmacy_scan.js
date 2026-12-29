@@ -241,6 +241,7 @@ function openScan(patientId, onDraft, current, onClose) {
   };
   root.park = () => {
     if (!active() || document.hidden || pending?.controller || queue?.hold?.()) return false;
+    queue?.park?.();
     // Invalidate a late camera grant or frame without discarding the read IDs or the queue.
     pending = null;
     lens.stop();
@@ -511,6 +512,10 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     if (closing && current?.state === "unresolved") return false;
     return current?.form.holdEntry();
   }
+  // Both leaving the scan and choosing another read interrupt this comparison.
+  function park() {
+    current?.form.entryResume.park();
+  }
   const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
   function resume() {
     if (!active() || document.hidden || document.documentElement?.hidden) return;
@@ -587,7 +592,10 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   }
   function showList(message = "", focus = true) {
     if (!pending.size) return close(true);
-    if (current) parked.append(current.form);
+    if (current) {
+      park();
+      parked.append(current.form);
+    }
     current = null;
     list.hidden = false;
     const count = remaining();
@@ -645,8 +653,10 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     }
     if (focus) resume();
   }
-  function update(entry, state) {
+  function update(entry, state, {interrupted = false} = {}) {
     if (!live(entry)) return;
+    // Only a final status of that parked ID survives, never a decision about the active draft.
+    if (interrupted && (entry === current || !["scan_expired", "read_registered"].includes(state))) return;
     if (state === "outcome_unknown" || state === "ready") entry.uncertain = state === "outcome_unknown";
     else if (state === "version_conflict" || state === "scan_unavailable") {
       for (const other of pending.values()) if (available(other)) other.state = state;
@@ -685,7 +695,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft,
         dispensingReads: references, onLinkedRead: id => references.delete(id),
         canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
-        onReadState: state => update(entry, state)});
+        onReadState: (state, options) => update(entry, state, options)});
       if (entry.row) trackEditor(entry.row, false);
       const note = entry.note = el("span", "", "hc-quiet", {role: "status"});
       const back = entry.back = el("button", pending.size === 1 ? "お薬手帳に戻る" : "ほかの処方を選ぶ", "text-button rx-read-switch", {type: "button", onclick: () => {
@@ -702,7 +712,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   }
   if (pending.size === 1 && paper) open(pending.values().next().value);
   else showList();
-  return {resume, hold, stop};
+  return {resume, park, hold, stop};
 }
 
 function rxScanEntry(section, patientId, current, onDraft) {

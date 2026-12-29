@@ -7865,6 +7865,7 @@
     "rxDoSourceKey",
     "rxDrawMarks",
     "rxEntryCounter",
+    "rxEntryDecisions",
     "rxEntryResume",
     "rxEntryViews",
     "rxFitWorkspace",

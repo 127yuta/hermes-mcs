@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {StubEvent, document, sandbox, content, button, settle, listeners} = require("../runtime");
+const {Element, StubEvent, document, sandbox, content, button, settle, listeners} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {checkDisplaySources, checkDisplayCases, checkDisplayEditor, checkReworkScenarios} = require("../rx_display_cases");
 const {whenPharmacy, collected} = require("../registry");
@@ -934,6 +934,75 @@ async function checkInterruptedPreview() {
   }
 }
 
+async function checkParkedQrComparison(destination) {
+  const h = rxWorkspaceHarness();
+  const draft = id => ({
+    read_id: "synthetic-" + id, source_kind: "rx", source_version: "11", date_basis: "issued", checks: [], patient: "match",
+    record: {issued_on: "2026-12-20", institution: "合成病院" + id, department: "内科", prescriber: "", prescription_kind: "",
+      lines: [rxElectronicLine("合成QR錠" + id, {selection_digest: "a".repeat(64)})],
+      product_units: {1: "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}},
+  });
+  h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+  h.writes["pharmacy/prescription.scan"] = () => ({ok: true, data: {...fixture.complete,
+    prescription_count: 2, rp_count: 2, line_count: 2, drafts: [draft(1), draft(2)]}});
+  h.writes["pharmacy/prescription.scan-start"] = () => ({ok: true, data: {ok: true}});
+  h.writes["pharmacy/prescription.scan-discard"] = () => ({ok: true, data: {}});
+  const card = h.run("rxHistory")(1, () => true, () => {});
+  document.body.append(card);
+  try {
+    await settle();
+    button(card, "手入力").click();
+    button(card, "別の処方をQRで撮る").click();
+    const scan = card.querySelector(".rx-scan"), reads = [];
+    await sendPhoto(scan);
+    await button(scan, "処方入力へ").onclick();
+    const select = i => scan.querySelectorAll(".rx-read-select")[i].click();
+    h.writes["pharmacy/prescription.preview"] = body => new Promise(resolve => {
+      assert.equal(body.read.id, "synthetic-1");
+      reads.push(institution => {
+        const reply = rxChecked(body, {previous: {issued_on: "2026-11-20", institution}});
+        reply.data.header.issued_on_basis = "rx_51";
+        resolve(reply);
+      });
+    });
+    select(0);
+    await settle();
+    const form = scan.querySelector(".rx-workspace");
+    h.type(form, "2.75", form.grid.rows()[0].inputs.amount);
+    h.flush();
+    await settle();
+    assert.equal(reads.length, 1);
+    if (destination === "manual") {
+      card.querySelector(".rx-parked-resume").click();
+      card.querySelector(".rx-parked-scan-resume").click();
+    } else {
+      form.querySelector(".rx-read-switch").click();
+      select(1);
+      scan.querySelector(".rx-read-switch").click();
+      select(0);
+    }
+    await settle();
+    assert.equal(form.grid.rows()[0].inputs.amount.value, "2.75");
+    h.review(() => false);
+    const submit = form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(reads.length, 2, "registration may only share the new comparison");
+    reads[0]("合成・中断前の比較");
+    await settle();
+    assert.equal(h.reviews.length, 0);
+    reads[1]("合成・復帰後の比較");
+    await submit;
+    const shown = h.reviews[0].controls.map(content).join(" ");
+    assert.match(shown, /合成・復帰後の比較/);
+    assert.doesNotMatch(shown, /合成・中断前の比較/);
+    assert.equal(h.created().length, 0);
+  } finally {
+    card.querySelector(".rx-scan")?.leave();
+    card.remove();
+    h.restore();
+  }
+}
+
 async function checkReviewAcrossQr() {
   const hidden = document.hidden;
   for (const [mode, order, fail] of [
@@ -1040,6 +1109,56 @@ async function checkReviewAcrossQr() {
       document.hidden = hidden;
       h.restore();
     }
+  }
+}
+
+async function checkOpenConflictAfterReturn(mode) {
+  const {reviewAction, ResizeObserver} = sandbox, {showModal, close} = Element.prototype;
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const history = mode === "history", op = history ? "confirm-periods" : mode;
+  let dialog, opened, version = 4;
+  h.answers["hc/pharmacy/prescriptions"] = () => ({items: [{...record, version}]});
+  h.writes["pharmacy/prescription." + op] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+  h.review(options => options.title === "最新の処方を確認" ? reviewAction(options) : options.collect?.() ?? true);
+  const openLatest = latest => {opened = latest.version;};
+  const form = history ? h.run("rxReadView")(record) : h.run("rxForm")(1, record, () => {}, {openLatest});
+  if (history) form.append(h.run("rxConfirmation")(1, record, () => {}, form, null, openLatest));
+  document.body.append(form);
+  try {
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    Element.prototype.showModal = function() {dialog = this; this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    await settle();
+    if (op !== "confirm-periods") h.type(form, "未保存の合成メモ", form.querySelector('[name="note"]'));
+    const action = op === "confirm-periods" ? button(form, "服用期間を確定する（薬剤師）").onclick() :
+      form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.ok(dialog?.open);
+    assert.match(content(dialog), /第4版/);
+    version = 5;
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.hidden = false;
+    form.entryVisibility(false);
+    await settle();
+    assert.ok(!dialog.open && !dialog.isConnected);
+    await action;
+    if (history) assert.ok(!button(form, "服用期間を確定する（薬剤師）").disabled);
+    else {
+      assert.ok(!form.querySelector(".rx-main-area").inert && !form.entryResume.ready());
+      assert.ok(!form.querySelector(".rx-entry-return").hidden);
+    }
+    assert.equal(opened, undefined);
+    assert.equal(h.posts.filter(([path]) => /prescription\.(update|confirm-periods)$/.test(path)).length, 1);
+    if (op === "update") assert.equal(form.querySelector('[name="note"]').value, "未保存の合成メモ");
+  } finally {
+    if (dialog?.open) dialog.close();
+    Object.assign(Element.prototype, {showModal, close});
+    sandbox.ResizeObserver = ResizeObserver;
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
   }
 }
 
@@ -1443,6 +1562,8 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  ...["update", "confirm-periods", "history"].map(op => whenPharmacy(collected("u09_open_conflict_" + op, () => checkOpenConflictAfterReturn(op)))),
+  ...["manual", "queue"].map(to => whenPharmacy(collected("u09_parked_qr_" + to, () => checkParkedQrComparison(to)))),
   whenPharmacy(collected("u09_conflict_after_return", checkConflictAfterReturn)),
   whenPharmacy(collected("u09_first_operator_after_failure", checkFirstOperatorAfterFailure)),
   whenPharmacy(collected("u09_interrupt_review", checkInterruptionInReview)),

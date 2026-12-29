@@ -43,11 +43,14 @@ function rxSafetyBand(form, patientId, initial, area = form) {
   });
   area.prepend(allergies);
   showCaution(initial || opened);
-  form.reviewPatient = () => allergies.ready && rxPatientMatches(opened, reviewed) ?
-    rxPatientReview(patientId, reviewed) : null;
-  form.allergyFields = () => reviewed.allergies.items.map(item =>
-    [ALLERGY_KINDS[item.kind] || item.kind, [item.cause, item.symptom].filter(Boolean).join("　")]);
-  return {allergies, opened};
+  const patientReady = selected => allergies.ready && rxPatientMatches(selected, reviewed);
+  form.reviewPatient = () => patientReady(opened) ? rxPatientReview(patientId, reviewed) : null;
+  form.safetyFields = () => [
+    ...reviewed.allergies.items.map(item =>
+      [ALLERGY_KINDS[item.kind] || item.kind, [item.cause, item.symptom].filter(Boolean).join("　")]),
+    ...(reviewed.caution_note ? [["患者の注意事項", reviewed.caution_note]] : []),
+  ];
+  return {allergies, opened, patientReady};
 }
 function rxSourceLabel(source) {return [source.name, source.department].filter(Boolean).join(" ・ ");}
 function rxSourcePicker(form, patientId) {
@@ -302,15 +305,58 @@ function rxWriteScope(form, patientId) {
     patient === hc.patient && (!patient || patient === patientId) && scopeAllowsPatient(patientId);
   return {current, visible: () => current() && rxShown(form)};
 }
-async function rxResolveConflict(form, record, active, label, open, sameVersion, editing = false) {
+// The editor and the history view share the lifetime of a conflict read and its dialog.
+function rxEntryDecisions(ready = () => true, checking = () => null) {
+  // A failed or superseded check retires any confirmation already on screen.
+  // Retrying can unblock a new decision, never a delayed acceptance of the old one.
+  let invalidated = 0;
+  // A superseded read or dialog need not settle to release the editor. Never
+  // include a write in these waits: it still owns its receipt after a return.
+  const waiting = new Set();
+  const wait = async (start, expireOnHide = false, dialog = null) => {
+    const task = {expireOnHide, dialog};
+    const retired = new Promise(resolve => {task.retire = resolve;});
+    waiting.add(task);
+    try {return await Promise.race([retired, start()]);}
+    finally {waiting.delete(task);}
+  };
+  const invalidate = () => {
+    invalidated++;
+    for (const task of waiting) {
+      task.dialog?.abort();
+      task.retire();
+    }
+    waiting.clear();
+  };
+  const approval = ({expireOnHide = false} = {}) => {
+    const opened = invalidated;
+    const current = () => opened === invalidated;
+    const allowed = async () => {
+      if (!current()) return false;
+      const pending = checking();
+      if (pending) await pending;
+      return current() && ready();
+    };
+    const review = options => {
+      const dialog = globalThis.AbortController ? new AbortController() : null;
+      return wait(() => reviewAction({...options, signal: dialog?.signal}), expireOnHide, dialog);
+    };
+    return {current, allowed, prepare: start => wait(start, true), review};
+  };
+  const interrupt = force => {
+    if (force || [...waiting].some(task => task.expireOnHide)) invalidate();
+  };
+  return {wait, approval, interrupt, invalidate};
+}
+async function rxResolveConflict(decisions, record, active, label, open, sameVersion, editing = false) {
   // The write has already been refused. Its follow-up read and decision can
   // expire independently, even when the same editor is visible again.
-  const approval = form.entryResume?.approval();
-  const current = () => active() && (!approval || approval.current());
+  const approval = decisions.approval({expireOnHide: true});
+  const current = () => active() && approval.current();
   if (!current()) return;
   const {patient_id: patient, prescription_id: id} = record;
   const read = () => api("hc/pharmacy/prescriptions", {patient, id}).catch(() => null);
-  const result = approval ? await approval.prepare(read) : await read();
+  const result = await approval.prepare(read);
   if (!current()) return;
   const latest = result?.items?.[0];
   if (latest?.patient_id !== patient || latest.prescription_id !== id ||
@@ -323,8 +369,7 @@ async function rxResolveConflict(form, record, active, label, open, sameVersion,
     (editing ? "入力は保存していません。" : "今回の確定操作は反映されていません。");
   const fields = [...rxIdentity(latest), ["版", `第${record.version}版 → 第${latest.version}版`]];
   if (latest.note) fields.push(["最新のメモ", latest.note]);
-  const ask = approval?.review || reviewAction;
-  const accepted = await ask({title: latest.voided_at ? "取り消された処方" : "最新の処方を確認",
+  const accepted = await approval.review({title: latest.voided_at ? "取り消された処方" : "最新の処方を確認",
     fields, controls: [rxTable(latest.lines, latest)], accept: editing ? "入力を破棄して最新を開く" : "最新を開く"});
   if (accepted && current()) await open(latest);
 }
@@ -360,6 +405,8 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
   const label = el("p", null, "hc-caution", {role: "status"});
   area.append(restrictToActor(el("p", "薬剤師による服用期間の確定待ち", "hc-caution"), () => !rxProfession()), label);
   const confirm = el("button", "服用期間を確定する（薬剤師）", "button", {type: "button"});
+  const decisions = form.entryResume || rxEntryDecisions();
+  if (!form.entryResume) form.entryVisibility = hidden => {if (hidden) decisions.interrupt();};
   const ready = () => rxShown(confirm) && canConfirmClinical() && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
   confirm.onclick = async () => {
     if (confirm.disabled) return;
@@ -370,12 +417,11 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
     const review = form.reviewPatient();
     if (!review) {label.textContent = RX_PATIENT_CHANGED; return;}
-    const actor = hc.actor, turn = form.actorTurn, approval = form.entryResume?.approval();
+    const actor = hc.actor, turn = form.actorTurn, approval = decisions.approval();
     const {visible: active} = rxWriteScope(area, patientId);
-    const ask = approval?.review || reviewAction;
-    const accepted = await ask({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.allergyFields()],
+    const accepted = await approval.review({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.safetyFields()],
       controls: [rxTable(record.lines, record), rxDoseTable(() => record)], accept: "服用期間を確定"});
-    if (!accepted || approval && (!await approval.allowed() || !approval.current())) return;
+    if (!accepted || !await approval.allowed() || !approval.current()) return;
     if (turn !== form.actorTurn || !active() || !ready()) return;
     if (JSON.stringify(review) !== JSON.stringify(form.reviewPatient())) {
       label.textContent = "患者情報が変わりました。もう一度確認してください。";
@@ -394,7 +440,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     } catch (error) {
       if (!active()) {confirm.disabled = error.code === "outcome_unknown"; return;}
       label.textContent = error.message;
-      if (["version_conflict", "prescription_voided"].includes(error.code)) await rxResolveConflict(form, record, active, label, open, async () => {
+      if (["version_conflict", "prescription_voided"].includes(error.code)) await rxResolveConflict(decisions, record, active, label, open, async () => {
         label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
         await form.querySelector(".rx-allergies").reload();
       });
@@ -482,7 +528,7 @@ const rxVisibleTime = (() => {
   let hiddenAt = document.hidden ? Date.now() : null, hidden = 0;
   const notify = () => {
     const covered = document.hidden || Boolean(document.documentElement?.hidden);
-    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(covered);
+    for (const form of document.body.querySelectorAll(".rx-workspace, .rx-read")) form.entryVisibility?.(covered);
   };
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden) hiddenAt ??= Date.now();
@@ -691,35 +737,8 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
     guide.hidden = true;
     status.textContent = "";
   };
-  // A failed or superseded check retires any confirmation already on screen.
-  // Retrying can unblock a new decision, never a delayed acceptance of the old one.
-  let invalidated = 0;
-  // A superseded read or dialog need not settle to release the editor. Never
-  // include a write in these waits: it still owns its receipt after a return.
-  const waiting = new Set();
-  const wait = async (start, preparing = false) => {
-    const task = {preparing};
-    const retired = new Promise(resolve => {task.retire = resolve;});
-    waiting.add(task);
-    try {return await Promise.race([retired, start()]);}
-    finally {waiting.delete(task);}
-  };
-  const invalidate = () => {
-    invalidated++;
-    for (const task of waiting) task.retire();
-    waiting.clear();
-  };
   const ready = () => visible() && !interrupted && !check;
-  const approval = () => {
-    const opened = invalidated;
-    const current = () => opened === invalidated;
-    const allowed = async () => {
-      if (!current()) return false;
-      if (check?.pending) await check.pending;
-      return current() && ready();
-    };
-    return {current, allowed, prepare: start => wait(start, true), review: options => wait(() => reviewAction(options))};
-  };
+  const {wait, approval, interrupt, invalidate} = rxEntryDecisions(ready, () => check?.pending);
   const reset = (owner, replacement) => {
     invalidate();
     check = null;
@@ -735,9 +754,11 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
   };
   const valid = () => point && !covered() && !check && point.current() && form.contains(point.field) &&
     rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
-  const finish = (visit, problem) => {
+  const finish = (visit, data) => {
     if (check !== visit) return;
     if (covered() || !visit.canCompare()) return pause(visit);
+    // Only the active visit can refresh the choices or decide which draft to keep.
+    const problem = visit.validate?.(data);
     if (problem) {
       invalidate();
       visit.pending = null;
@@ -761,7 +782,7 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
     check = visit;
     if (!visit.verify) return finish(visit);
     guide.hidden = true;
-    visit.pending = wait(() => visit.verify().then(problem => finish(visit, problem)));
+    visit.pending = wait(() => visit.verify().then(data => finish(visit, data)));
     return visit.pending;
   };
   retry.onclick = () => {
@@ -774,7 +795,7 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
       interrupted = null;
       return compare(visit);
     }
-    if (parked || check || [...waiting].some(task => task.preparing)) invalidate();
+    interrupt(parked || check);
     if (interrupted) return;
     check = null;
     guide.hidden = true;
@@ -818,10 +839,10 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
       else if (check?.parked && visible() && check.canCompare()) compare(check);
       if (focus && check?.pending) {
         // Only a deliberate return from the parked entry may wait for its field.
-        const visit = check, opened = invalidated;
+        const visit = check, {current} = approval();
         const follow = watchActionFocus(document.activeElement, {reading: true, owner: form});
         visit.pending.then(() => {
-          if (follow() && ready() && opened === invalidated && visit.canReturn() && !form.rxComposing) focus();
+          if (follow() && ready() && current() && visit.canReturn() && !form.rxComposing) focus();
         });
       }
       return ready();
@@ -845,7 +866,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const identity = () => rxPatient(patientId);
   const context = el("div", null, "rx-context");
-  const {opened, allergies} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
+  const {opened, allergies, patientReady} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
   let current = record?.prescription_id && !copiedFrom ? record : null;
   let copySource = copiedFrom ? record : null;
   const usedSources = new Set(options.used || []);
@@ -1193,10 +1214,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const canCompare = () => owner() &&
       source === current && copy === copiedFrom && version === (current?.version ?? copiedFrom?.version) &&
       !blocked && !pending && !sending && (!busy || reviewing && entryPhase === "reviewing");
-    const verify = async () => {
+    const verify = () => (choice ? readSources(id) : api("hc/pharmacy/prescriptions", {patient: patientId, id})).catch(() => null);
+    let apply = null;
+    const validate = data => {
+      // A failed read of an abandoned replacement says nothing about the draft still on screen.
+      if (replacement && !replacement.unchanged()) return;
       const unavailable = "処方の最新版を確認できません。入力は残っています。";
       try {
-        const data = choice ? await readSources(id) : await api("hc/pharmacy/prescriptions", {patient: patientId, id});
         if (!Array.isArray(data?.items) || choice && !Array.isArray(data.previous)) return unavailable;
         const latest = data.items[0];
         // A deliberate history copy may start from a voided edition. 前回Do never may.
@@ -1209,14 +1233,24 @@ function rxForm(patientId, record, onSaved, options = {}) {
             !source && latest.lines.some(line => line.unreadable_direction)) {
           return "処方が更新されたか、元の処方を確認できません。入力を残しました。履歴と原本を確認してください。";
         }
+        if (replacement) {
+          setSources(data);
+          showSources();
+          const selected = findSource(choice, replacement.requireOnly);
+          if (!selected) {
+            message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice();
+            return;
+          }
+          apply = () => replacement.apply(selected);
+        }
       } catch {
         return unavailable;
       }
     };
-    return {canCompare, verify: id ? verify : null,
+    return {canCompare, verify: id ? verify : null, validate: id ? validate : null,
       blurred: () => {if (revision === edits) revision++;},
       resume: () => {
-        if (replacement && replacement.apply()) return;
+        if (apply) return apply();
         // If staff edited a previous copy during the check, verify its own source.
         if (replacement && copy) {
           clearResume(owner);
@@ -1238,10 +1272,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const started = interruptions, active = resume.ready(), owner = entryOwner();
     return incoming => {
       const uninterrupted = active && started === interruptions && resume.ready() && owner();
-      // An empty form can show a provisional copy. Keep an existing draft
-      // and any open instruction editor intact until the source is verified.
-      const replacement = !uninterrupted && incoming?.replacing ? incoming : null;
-      if (!replacement) incoming?.apply();
+      // Never install an implicit choice before checking that it is still the only one.
+      const replacement = !uninterrupted && (incoming?.replacing || incoming?.requireOnly) ? incoming : null;
+      if (!replacement) incoming?.apply(incoming.choice);
       clearResume(uninterrupted ? null : owner, replacement);
       if (!busy) resume.activate();
       return uninterrupted;
@@ -1365,7 +1398,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (checking?.key === key && checking.scope.current()) return checking.result;
     const positions = capturePositions(), started = interruptions;
     const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(({ok, data, status}) => {
-      if (started !== interruptions) throw new Error("画面を開き直したため、もう一度処方を確認してください。");
+      if (started !== interruptions) {
+        // The queue still owns the read ID. It may have expired while another draft was open.
+        if (!ok && body.read) options.onReadState?.(data?.error, {interrupted: true});
+        throw new Error("画面を開き直したため、もう一度処方を確認してください。");
+      }
       if (!ok) {
         const reason = status === 413 ? "処方の入力が上限を超えています。メモや補足の長さを確認してください。" :
           HC_ERRORS[data?.error] || "処方の内容を確認できません。";
@@ -1524,6 +1561,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const availableSources = () => sources.filter(source => source !== selectedSource &&
     !usedSources.has(source.prescription_id) && !usedSources.has(rxDoSourceKey(source)));
   const onlyAvailable = open => open.length === 1 && !sourceOmitted;
+  const findSource = (source, requireOnly) => {
+    const open = availableSources();
+    return (!requireOnly || onlyAvailable(open)) && open.find(item => sameDoSource(item, source));
+  };
   const rememberSource = source => {
     usedSources.add(source.prescription_id);
     usedSources.add(rxDoSourceKey(source));
@@ -1560,6 +1601,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     for (const item of data.items || []) if (item.patient_id === patientId) records.set(item.prescription_id, item);
     sources = data.previous.filter(source => source.patient_id === patientId);
     sourceOmitted = Boolean(data.previous_omitted);
+    if (selectedSource) selectedSource = sources.find(item => sameDoSource(item, selectedSource)) || selectedSource;
     for (const source of sources) if (usedSources.has(source.prescription_id)) rememberSource(source);
   };
   const loadSources = async startFrom => {
@@ -1578,8 +1620,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (startFrom && generation !== edits && !busy) {
         message.textContent = "読み込むあいだに入力が変わったので、前回の処方を写していません。";
       } else if (startFrom && !busy) {
-        const start = availableSources().find(source => sameDoSource(source, startFrom));
-        if (start && (!options.onlyPrevious || onlyAvailable(availableSources()))) await doFrom(start, options.onlyPrevious, receive);
+        const start = findSource(startFrom, options.onlyPrevious);
+        if (start) await doFrom(start, options.onlyPrevious, receive);
         else message.textContent = "前回の処方が変わりました。" + sourceAdvice();
       }
     } catch {
@@ -1669,9 +1711,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     doReading = true;
     doButton.disabled = true;
     try {
-      const [found, {patient}] = await Promise.all([
-        readSources(source.prescription_id),
-        api("hc/patient", {patient: patientId})]);
+      // The safety band owns patient freshness even if the source check takes longer.
+      const [found] = await Promise.all([readSources(source.prescription_id), allergies.reload()]);
       const previous = found?.items?.[0];
       // The saved state may still be unknown. Keep the exact inputs and the retry notice together.
       if (!form.isConnected || blocked) return;
@@ -1679,11 +1720,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに処方を保存したので、前回Do を写していません。";
         return;
       }
-      if (!rxPatientMatches(selected, patient) || !rxPatientMatches(opened, patient)) {
-        message.textContent = "患者の情報が変わったため写していません。台帳の表示を更新してください。";
-        return;
-      }
       const unchanged = () => {
+        if (!patientReady(selected) || !patientReady(opened)) {
+          message.textContent = "患者の情報を確認できないため写していません。台帳の表示を更新してください。";
+          return false;
+        }
         if (edits === generation && scope.current() && !busy &&
             before.every(([input, value, partial]) => input.value === value && Boolean(input.validity?.badInput) === partial)) return true;
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
@@ -1691,10 +1732,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       };
       if (!unchanged()) return;
       setSources(found);
-      if (selectedSource) selectedSource = sources.find(item => sameDoSource(item, selectedSource)) || selectedSource;
       // Even a named source must not be copied implicitly if a second institution appeared while loading.
-      const open = availableSources();
-      const latest = (!requireOnly || onlyAvailable(open)) && open.find(item => sameDoSource(item, source));
+      const latest = findSource(source, requireOnly);
       if (!latest || !previous || previous.prescription_id !== source.prescription_id || previous.patient_id !== patientId ||
           previous.version !== source.version || previous.voided_at) {
         message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice(); return;
@@ -1708,13 +1747,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "用法を読み取れないため写していません。処方の履歴で用法を直してください。";
         return;
       }
-      const apply = () => {
-        if (!unchanged()) return false;
-        applyPrevious(previous, latest, patient);
-        return true;
-      };
+      const apply = selected => applyPrevious(previous, selected);
       message.textContent = "";
-      if (receive({choice: latest, replacing, apply})) focusReadingStart(issued, form);
+      if (receive({choice: latest, replacing, requireOnly, unchanged, apply})) focusReadingStart(issued, form);
     } catch {
       if (scope.current() && !blocked) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
     } finally {
@@ -1722,9 +1757,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       showSources();
     }
   };
-  const applyPrevious = (previous, latest, patient) => {
-    // The patient snapshot used for this copy supersedes even a pending initial safety read.
-    allergies.updatePatient(patient);
+  const applyPrevious = (previous, latest) => {
     for (const [input, key] of [[institution, "institution"], [department, "department"], [prescriber, "prescriber"], [kind, "prescription_kind"]]) {
       input.value = previous[key] || "";
     }
@@ -1737,7 +1770,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // The grid reads the source while restoring dated instructions. Bind the whole edition first.
     copySource = previous;
     copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
-      dispensed_on: previous.dispensed_on || null, patient};
+      dispensed_on: previous.dispensed_on || null};
     selectedSource = latest;
     grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
     const references = previous.note ? ["前回のメモ　" + previous.note] : [];
@@ -2177,7 +2210,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const dated = read ? options.read : current?.entry_method === "read" || current?.dispensed_on ? current : null;
       const dates = dated ? rxReadDates(checked.header, dated) : [["処方日", input.issued_on]];
-      const details = [identity(), ...form.allergyFields(), ...dates, ["受付日時（日本時間）", input.received_at.replace("T", " ")],
+      const details = [identity(), ...form.safetyFields(), ...dates, ["受付日時（日本時間）", input.received_at.replace("T", " ")],
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution],
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`],
         ["作成される記録", current ? "既存の処方を更新（新規受付 +0・調剤作業 +0）" : "処方 +1・調剤作業 +1"]];
@@ -2436,7 +2469,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       message.textContent = reason;
     } else if (conflict) {
       if (!current && !copiedFrom) message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
-      if (current) await rxResolveConflict(form, current, active, message, openLatest, recheckPatient, true);
+      if (current) await rxResolveConflict(resume, current, active, message, openLatest, recheckPatient, true);
       else recheckPatient();
     }
     if (error.fields?.includes("expected_digest") || error.fields?.includes("registration_choice")) {
