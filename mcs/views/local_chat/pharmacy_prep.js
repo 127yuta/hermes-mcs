@@ -259,13 +259,14 @@ function rxPrepEditor(grid, unmark) {
   // Bulk recovery and defaults rebuild objects. Match only one-to-one,
   // using the original row keys. A mixture's ratio follows ingredient order.
   grid.relinkPrep = (scope, replacements) => {
+    const rows = scope === "group" ? namedRows() : [];
     const unique = entries => {
       const result = new Map();
       for (const entry of entries) {
-        const keys = scope === "group" ? [...entry.keys].sort() : entry.members.map(member => member.key);
-        if (keys.length < (scope === "group" ? 1 : 2)) continue;
-        const key = JSON.stringify(scope === "group" ? [entry.kind, [...(entry.timings || [])].sort(), keys] :
-          [entry.ratio_text || "", keys]);
+        const state = scope === "group" ? groupState(entry, rows) :
+          {ratio: entry.ratio_text || "", keys: entry.members.map(member => member.key)};
+        if (state.keys.length < (scope === "group" ? 1 : 2)) continue;
+        const key = JSON.stringify(state);
         result.set(key, result.has(key) ? null : entry);
       }
       return result;
