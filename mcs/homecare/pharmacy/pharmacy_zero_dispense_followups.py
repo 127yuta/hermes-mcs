@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 from homecare_records import calendar_date
-from mcs_util import payload_hash, positive, search_fold
+from mcs_util import canonical, payload_hash, positive, search_fold
 from pharmacy_rx_products import product_key
 from pharmacy_sources import group_key
 
@@ -11,22 +11,21 @@ _RESOLVED = ("stop", "switch", "replace", "transfer")
 _EVIDENCE = ("adjustment_id", "version", "prescription_id", "prescription_version", "inquiry_id", "inquiry_version", "outcome")
 
 
-def _visible(row, patient):
-    return positive(row.get("patient_id")) and row["patient_id"] == patient and row.get("authorized") is True
+def _visible(rows, patient):
+    return (row for row in rows if row.get("authorized") is True
+            and positive(row.get("patient_id")) and row["patient_id"] == patient)
 
 
-def _latest(rows, patient, field):
+def _latest(rows, field):
     """経路だけが違う重複を許し、旧版も含めて矛盾を検査してから最新版を選ぶ。"""
     editions = defaultdict(dict)
     for row in rows:
-        if not _visible(row, patient):
-            continue
         ident, version = row.get(field), row.get("version")
         if not positive(ident) or not positive(version):
-            return None
+            raise ValueError("invalid_version")
         other = editions[ident].get(version)
-        if other and {**row, "via": None} != {**other, "via": None}:
-            return None
+        if other and canonical(dict(row, via=None)) != canonical(dict(other, via=None)):
+            raise ValueError("version_conflict")
         editions[ident][version] = row
     return {ident: versions[max(versions)] for ident, versions in editions.items()}
 
@@ -89,9 +88,7 @@ def _basis(record, source, previous, current, inquiry):
     if source.get("prescription_kind") == "temporary" or record.get("role") in ("temporary", "bridge"):
         end = source["lines"][record["source_position"] - 1].get("ended_on")
         return "ended" if calendar_date(end) and end < current["issued_on"] else "continuation_unknown"
-    if record.get("role") != "continue":
-        return "continuation_unknown"
-    return None
+    return None if record.get("role") == "continue" else "continuation_unknown"
 
 
 def _product(line):
@@ -120,11 +117,8 @@ def _compare(source, position, papers, decisions, courses, origins):
         else:
             return "unresolved", "decision_unknown"
     if resolved:
-        if links or len(resolved) > 1:
-            return "unresolved", "decision_unknown"
-        return "excluded", resolved.pop()
-    matches = []
-    uncertain = False
+        return ("excluded", resolved.pop()) if len(resolved) == 1 and not links else ("unresolved", "decision_unknown")
+    matches, uncertain = [], False
     for paper in papers:
         if _unread(paper):
             return "unresolved", "unreadable"
@@ -136,9 +130,7 @@ def _compare(source, position, papers, decisions, courses, origins):
             elif same or same_name:
                 uncertain = True
     if not matches:
-        if uncertain or links:
-            return "unresolved", "product_unknown"
-        return "candidates", None
+        return ("unresolved", "product_unknown") if uncertain or links else ("candidates", None)
     if len(matches) == 1 and links == set(matches) and len(origins[matches[0]]) == 1 and not uncertain:
         groups = [g["group_no"] for g in source.get("prep_groups", ())
                   if g.get("kind") in ("one_pack", "separate") and position in g["positions"]]
@@ -149,14 +141,12 @@ def _compare(source, position, papers, decisions, courses, origins):
     return "excluded", "listed"
 
 
-def _decisions(rows, patient, courses):
+def _decisions(rows, courses):
     """元行から判断を、今回の行から参照元の重複を調べる。"""
     by_line, origins = defaultdict(list), defaultdict(set)
     for row in rows:
-        if not _visible(row, patient) or row.get("cancelled_at") is not None:
-            continue
         key, ident = _key(row), row.get("prescription_id")
-        if not key or key[0] not in courses or ident not in courses:
+        if row.get("cancelled_at") is not None or not key or key[0] not in courses or ident not in courses:
             continue
         by_line[key].append(row)
         if positive(row.get("position")):
@@ -166,49 +156,53 @@ def _decisions(rows, patient, courses):
 
 def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, confirmations, inquiries=()):
     """同じ時点で読んだ処方・根拠・判断を照合する。取得失敗は空の一覧と区別して None で渡す。"""
-    result = {"status": "failed", "candidates": [], "references": [], "excluded": [], "unresolved": []}
+    failed = dict(status="failed", candidates=[], references=[], excluded=[], unresolved=[])
     if (not positive(patient_id) or not positive(current_id)
             or any(rows is None for rows in (prescriptions, adjustments, decisions, confirmations, inquiries))):
-        return result
-    courses = _latest(prescriptions, patient_id, "prescription_id")
-    records = _latest(adjustments, patient_id, "adjustment_id")
-    answers = _latest(inquiries, patient_id, "inquiry_id")
-    if courses is None or records is None or answers is None:
-        return result
+        return failed
+    prescriptions = list(_visible(prescriptions, patient_id))
+    try:
+        courses = _latest(prescriptions, "prescription_id")
+        records = _latest(_visible(adjustments, patient_id), "adjustment_id")
+        answers = _latest(_visible(inquiries, patient_id), "inquiry_id")
+    except (TypeError, ValueError):
+        return failed
     courses = {ident: rx for ident, rx in courses.items() if rx.get("void_kind") != "wrong_patient"}
     current = courses.get(current_id)
     if (not current or any("voided_at" not in rx or "issued_on" not in rx for rx in courses.values())
             or current["voided_at"] is not None):
-        return result
-    # 取消版も確認の再評価に使う。記載の照合と返却には有効な処方だけを使う。
-    day_versions = sorted([ident, rx["version"]] for ident, rx in courses.items()
-                          if rx["issued_on"] == current["issued_on"])
-    active_versions = [[ident, version] for ident, version in day_versions if courses[ident]["voided_at"] is None]
+        return failed
+    # 旧版で同日だった別紙も、取消・発行日訂正後の最新版で確認を再評価する。
+    day = current["issued_on"]
+    same_day = {rx["prescription_id"] for rx in prescriptions if rx.get("issued_on") == day}
+    day_versions = [[i, courses[i]["version"]] for i in sorted(courses.keys() & same_day)]
+    active_versions = [[i, v] for i, v in day_versions if courses[i]["voided_at"] is None and courses[i]["issued_on"] == day]
     papers = [courses[ident] for ident, _ in active_versions]
-    result.update(status="ok", current_id=current_id, issue_versions=active_versions)
-    by_line, origins = _decisions(decisions, patient_id, courses)
-    checked = {(_key(row), row["revision"]) for row in confirmations
-               if _visible(row, patient_id) and row.get("revision") and row.get("cancelled_at") is None}
+    result = dict(status="ok", current_id=current_id, issue_versions=active_versions,
+                  candidates=[], references=[], excluded=[], unresolved=[])
+    by_line, origins = _decisions(_visible(decisions, patient_id), courses)
+    checked = {(_key(row), row["revision"]) for row in _visible(confirmations, patient_id)
+               if row.get("revision") and row.get("cancelled_at") is None}
     evidence = defaultdict(list)
     for record in records.values():
-        key = _key(record)
-        if key is None:
-            result["unresolved"].append({"reason": "origin_unknown"})
-            continue
+        source_id = record.get("source_prescription_id")
         previous = courses.get(record.get("prescription_id"))
         inquiry = answers.get(record.get("inquiry_id"))
-        if (key[0] not in courses or not previous or (record.get("inquiry_id") is not None and not inquiry)
+        if (not previous or (positive(source_id) and source_id not in courses)
+                or (record.get("inquiry_id") is not None and not inquiry)
                 or inquiry and (inquiry.get("target_wrong_patient") or inquiry.get("reflected_wrong_patient"))):
             continue
-        evidence[key].append((record, previous, inquiry))
+        if key := _key(record):
+            evidence[key].append((record, previous, inquiry))
+        else:
+            result["unresolved"].append({"reason": "origin_unknown"})
 
     for key, entries in sorted(evidence.items()):
         source = courses[key[0]]
         ref = dict(zip(_SOURCE, key))
         active, reasons = [], set()
         for record, previous, inquiry in entries:
-            reason = _basis(record, source, previous, current, inquiry)
-            if reason:
+            if reason := _basis(record, source, previous, current, inquiry):
                 reasons.add(reason)
             else:
                 active.append({k: record[k] for k in _EVIDENCE if k in record})
@@ -216,7 +210,10 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
             pending = reasons - {"cancelled", "withdrawn", "ended"}
             result["unresolved" if pending else "excluded"].append(dict(ref, reason=min(pending or reasons)))
             continue
-        bucket, detail = _compare(source, key[2], papers, by_line[key], courses, origins)
+        try:
+            bucket, detail = _compare(source, key[2], papers, by_line[key], courses, origins)
+        except ValueError:  # 製品の除外一覧を読めない場合も途中の結果を返さない。
+            return failed
         if bucket == "candidates":
             active.sort(key=lambda record: record["adjustment_id"])
             revision = payload_hash((patient_id, key, active, current_id, day_versions))

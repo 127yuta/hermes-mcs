@@ -33,6 +33,7 @@ class ZeroDispenseTest(TestCase):
         self.adjustment = dict(ACCESS, **REF, prescription_id=32, prescription_version=1, adjustment_id=4,
                                version=2, category="residual", outcome="not_dispensed", role="continue",
                                scope="linked", cancelled_at=None)
+        self.missing_position = dict(self.adjustment, adjustment_id=5, source_position=None)
         self.history = [self.current, self.source, self.previous]
         self.data = dict(prescriptions=self.history, adjustments=[self.adjustment], decisions=[], confirmations=[])
 
@@ -42,6 +43,11 @@ class ZeroDispenseTest(TestCase):
         result = evaluate(7, 35, **data)
         assert before == data
         return result
+
+    def pending_only(self, **changes):
+        result = self.read(**changes)
+        assert result["unresolved"] and not any(result[k] for k in ("candidates", "references", "excluded"))
+        return result["unresolved"]
 
     def test_older_source_once_across_routes_with_and_without_temporary_papers(self):
         expected = self.read()
@@ -68,31 +74,30 @@ class ZeroDispenseTest(TestCase):
         result = self.read(decisions=links)
         assert not result["references"] and not result["candidates"]
 
-    def test_same_day_late_arrival_and_void(self):
+    def test_same_day_late_arrival_void_and_date_correction(self):
         first, = self.read()["candidates"]
         checked = [dict(ACCESS, **first)]
         assert self.read(confirmations=checked)["excluded"] == [dict(REF, reason="confirmed")]
         extra = paper(36, 25, A)
         for fields in (dict(original_read=False), dict(source_key=9), dict(department="別科")):
-            result = self.read(prescriptions=self.history + [dict(extra, **fields)])
-            assert result["unresolved"] and not result["excluded"] and not result["candidates"]
+            self.pending_only(prescriptions=self.history + [dict(extra, **fields)])
         self.history.append(extra)
         result = self.read()
         assert result["excluded"] == [dict(REF, reason="listed")]
         assert not result["references"] and not result["candidates"] and result == self.read()
         assert result["issue_versions"] == [[35, 1], [36, 1]]
-        self.history.append(dict(extra, version=2, voided_at=20))
-        result = self.read()
-        assert result["issue_versions"] == [[35, 1]]
-        assert result["candidates"][0]["revision"] != first["revision"]
-        assert self.read(confirmations=checked) == result
+        for fields in (dict(voided_at=20), dict(issued_on="2026-12-26")):
+            amended = dict(extra, version=2, **fields)
+            result = self.read(prescriptions=self.history + [amended])
+            assert result["issue_versions"] == [[35, 1]]
+            assert result["candidates"][0]["revision"] != first["revision"]
+            assert self.read(prescriptions=[amended] + self.history, confirmations=checked) == result
 
     def test_exclusions_are_specific_to_a_confirmed_line(self):
         for relation in ("stop", "transfer", "replace", "switch"):
             assert self.read(decisions=[decision(relation)])["excluded"] == [dict(REF, reason=relation)]
         for fields in (dict(scope="unknown"), dict(confirmation="pending"), dict(prescription_version=2)):
-            result = self.read(decisions=[decision("stop", **fields)])
-            assert result["unresolved"] and not result["excluded"] and not result["candidates"]
+            self.pending_only(decisions=[decision("stop", **fields)])
         assert self.read(decisions=[decision("stop", source_position=2)])["candidates"]
         for role in ("temporary", "bridge"):
             assert self.read(adjustments=[dict(self.adjustment, role=role)])["excluded"] == [dict(REF, reason="ended")]
@@ -104,12 +109,10 @@ class ZeroDispenseTest(TestCase):
         assert empty["status"] == "ok" and not any(empty[k] for k in ("candidates", "excluded", "unresolved"))
         for changes in (dict(scope="unknown"), dict(category="other"), dict(role="unknown"), dict(outcome=None),
                         dict(source_position=0), dict(source_position=9), dict(source_prescription_version=2)):
-            result = self.read(adjustments=[dict(self.adjustment, **changes)])
-            assert result["unresolved"] and not result["candidates"] and not result["excluded"]
+            self.pending_only(adjustments=[dict(self.adjustment, **changes)])
         for rx in self.history:
             for changes in (dict(source_key=9), dict(source_key=None), dict(department="別科"), dict(original_read=False)):
-                result = self.read(prescriptions=[dict(r, **changes) if r is rx else r for r in self.history])
-                assert result["unresolved"] and not result["excluded"] and not result["candidates"]
+                self.pending_only(prescriptions=[dict(r, **changes) if r is rx else r for r in self.history])
         self.previous["issued_on"] = self.current["issued_on"]
         assert self.read()["unresolved"] == [dict(REF, reason="period_unknown")]
 
@@ -117,9 +120,7 @@ class ZeroDispenseTest(TestCase):
         self.current["lines"].append(A)
         with patch("pharmacy_rx_exclusions.unavailable_codes", return_value=frozenset({A["drug_code"]})):
             for links in ([], [decision("resume", position=2)]):
-                result = self.read(decisions=links)
-                assert result["unresolved"] == [dict(REF, reason="product_unknown")]
-                assert not any(result[k] for k in ("candidates", "references", "excluded"))
+                assert self.pending_only(decisions=links) == [dict(REF, reason="product_unknown")]
 
     def test_product_identity_and_explicit_packaging_reference_only(self):
         link = decision("none", role="continue", position=2)
@@ -127,8 +128,7 @@ class ZeroDispenseTest(TestCase):
                         dict(drug_name="合成薬A 別規格")):
             self.current["lines"] = [B, dict(A, **changes)]
             for links in ([], [link]):
-                result = self.read(decisions=links)
-                assert result["unresolved"] and not any(result[k] for k in ("candidates", "references", "excluded"))
+                self.pending_only(decisions=links)
         self.current["lines"] = [B, dict(A, days=5, dosage={"amount": "3"}, started_on=None, one_pack=None)]
         self.history.append(paper(33, 14, dict(A, dosage={"amount": "2"}), prescription_kind="temporary"))
         assert self.read()["excluded"] == [dict(REF, reason="listed")]
@@ -168,8 +168,8 @@ class ZeroDispenseTest(TestCase):
 
     def test_invalidated_or_superseded_source_is_not_reused(self):
         for voided in (10, None):
-            result = self.read(prescriptions=self.history + [dict(self.source, version=4, voided_at=voided)])
-            assert not result["candidates"] and result["unresolved"] == [dict(REF, reason="source_changed")]
+            history = self.history + [dict(self.source, version=4, voided_at=voided)]
+            assert self.pending_only(prescriptions=history) == [dict(REF, reason="source_changed")]
 
     def test_newer_adjustment_does_not_inherit_an_earlier_confirmation(self):
         first, = self.read()["candidates"]
@@ -184,10 +184,12 @@ class ZeroDispenseTest(TestCase):
         assert self.read()["excluded"] == [dict(REF, reason="confirmed")]
 
     def test_wrong_patient_void_hides_all_dependent_evidence(self):
+        assert self.pending_only(adjustments=[self.missing_position]) == [dict(reason="origin_unknown")]
         for rx in (self.source, self.previous):
             void = dict(rx, version=rx["version"] + 1, voided_at=10, void_kind="wrong_patient")
             for history in (self.history + [void], [void] + self.history):
-                assert self.read(prescriptions=history) == self.read(adjustments=[])
+                for record in (self.adjustment, self.missing_position):
+                    assert self.read(prescriptions=history, adjustments=[record]) == self.read(adjustments=[])
 
     def test_patient_and_access_checks_precede_matching(self):
         base = self.read()
@@ -203,10 +205,16 @@ class ZeroDispenseTest(TestCase):
         assert self.read()["status"] == "failed"
 
     def test_unavailable_is_distinct_from_no_evidence(self):
-        assert self.read(adjustments=[self.adjustment, dict(self.adjustment, cancelled_at=12)])["status"] == "failed"
+        failed = dict(status="failed", candidates=[], references=[], excluded=[], unresolved=[])
+        for field in (*self.data, "inquiries"):
+            assert self.read(**{field: None}) == failed
         old = dict(self.adjustment, version=1)
         conflict = dict(old, cancelled_at=12)
-        for records in ([old, conflict, self.adjustment], [self.adjustment, old, conflict]):
-            assert self.read(adjustments=records)["status"] == "failed"
-        for field in (*self.data, "inquiries"):
-            assert self.read(**{field: None}) == dict(status="failed", candidates=[], references=[], excluded=[], unresolved=[])
+        for records in ([self.adjustment, dict(self.adjustment, cancelled_at=12)],
+                        [old, conflict, self.adjustment], [self.adjustment, old, conflict]):
+            assert self.read(adjustments=records) == failed
+        typed = dict(self.current, original_read=1)
+        for history in (self.history + [typed], [typed] + self.history):
+            assert self.read(prescriptions=history) == failed
+        with patch("pharmacy_rx_exclusions.unavailable_codes", side_effect=ValueError):
+            assert self.read(adjustments=[self.missing_position, self.adjustment]) == failed
