@@ -14,7 +14,7 @@ from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
 from pharmacy_expected import line_timings
 from pharmacy_instructions import course_line_keys
-from pharmacy_medication_changes import SLOTS, load_courses, product, source_editions
+from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions
 import pharmacy_regular_history as history
 import pharmacy_sources as sources
 import pharmacy_prescriptions as prescriptions
@@ -83,6 +83,17 @@ def _events(db, patient, courses, fields=_LINE_FIELDS):
         events.append({"prescription_id": key, "version": rx["version"], "number": number, "item": item,
                        "before": before, "after": after, "issues": issues, "slots": slots})
     return sorted(events, key=_start), editions
+
+
+def check_period_references(db, record):
+    """期間確定の取引内で、保存した版が参照する旧指示と根拠を履歴と同じ条件で再照合する。"""
+    events, _ = _events(db, record["patient_id"], {record["prescription_id"]: record})
+    for event in events:
+        issues = event["issues"]
+        if "previous_changed" in issues or "missing_row" in issues:
+            raise reference_conflict(f"medication_changes.{event['number']}.previous")
+        if "reason_unavailable" in issues:
+            raise reference_conflict(f"medication_changes.{event['number']}.reason_id")
 
 
 def _affected(event):

@@ -17,6 +17,7 @@ import pharmacy_directions as directions
 import pharmacy_dosage
 from pharmacy_dosage import with_unit
 import pharmacy_instruction_diff as instruction_diff
+from pharmacy_medication_changes import product as medication_product
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
@@ -1000,13 +1001,15 @@ def course_details(previous, current, *, generics=_UNSET):
     return _course_details(previous, current, generics)
 
 
-def _previous(db, rx, key, skip=()):
+def _previous(db, rx, key, skip=(), *, regular_only=False):
     """The patient's effective non-temporary prescription issued just before this one.
 
     ``key`` limits the candidates to one surviving source id and the sources merged into it;
     None looks at every source. A temporary prescription never replaces the regular course,
     so it is never a comparison partner. ``skip`` names prescriptions a caller left out (the
     visit report's 「載せない処方」); the partner is then the next older one."""
+    current = rx["prescription_id"] or 2 ** 62  # New drafts follow saved entries on the same day.
+    kind = "prescription_kind='regular'" if regular_only else "prescription_kind<>'temporary'"
     source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
               if key is not None else "")
     skip = tuple(skip)
@@ -1014,11 +1017,26 @@ def _previous(db, rx, key, skip=()):
     return db.execute(
         "SELECT prescription_id, issued_on, institution, department, version FROM pharmacy_prescriptions "
         f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-        "AND prescription_kind<>'temporary' "
+        f"AND {kind} "
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
-        (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
+        (rx["patient_id"], current, rx["issued_on"], rx["issued_on"], current,
          *((key, key) if key is not None else ()), *skip)).fetchone()
+
+
+def medication_previous(db, draft):
+    """臨時処方の同薬照合に限り、同じ処方元の直近の明示定期を参照する。差分や複製には使わない。"""
+    if draft["prescription_kind"] != "temporary" or not draft["source_id"]:
+        return None
+    # A validated draft already carries the surviving source id.
+    found = _previous(db, draft, draft["source_id"], regular_only=True)
+    if not found:
+        return None
+    prior = prescriptions.prescription(db, found["prescription_id"], for_review=True)
+    drugs = {medication_product(line) for line in draft["lines"]} - {None}
+    if comparison_problem(prior) or not any(medication_product(line) in drugs for line in prior["lines"]):
+        return None
+    return reference(prior)
 
 
 def partner_id(db, rx, skip=()):

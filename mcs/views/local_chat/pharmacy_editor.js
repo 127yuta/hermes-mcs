@@ -389,8 +389,9 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       if (!active()) {confirm.disabled = error.code === "outcome_unknown"; return;}
       label.textContent = error.message;
       const ref = rxMedicationConflict(error);
-      if (ref?.[2] === "reason_id" && record.medication_changes?.[Number(ref[1]) - 1]?.reason_id) {
-        label.textContent = `薬の変更${ref[1]}の変更理由を確認できないため、服用期間を確定できません。処方を訂正して変更理由を選び直してください。`;
+      if (ref && record.medication_changes?.[Number(ref[1]) - 1]?.[ref[2]]) {
+        const field = ref[2] === "previous" ? "旧指示" : "変更理由";
+        label.textContent = `薬の変更${ref[1]}の${field}を確認できないため、服用期間を確定できません。処方を訂正して${field}を選び直してください。`;
       } else if (["version_conflict", "prescription_voided"].includes(error.code)) {
         await rxResolveConflict(record, active, label, open, async () => {
           label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
@@ -1225,15 +1226,18 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (changes.length) parts.push(list(changes.slice(0, shown)));
       else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
       if (changes.length > shown) parts.push(el("details", null, "", el("summary", `ほか${changes.length - shown}件`), list(changes.slice(shown))));
-    } else parts.push(el("h3", "前回との違い"), el("p", rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
+    } else parts.push(el("h3", "前回との違い"), el("p", data.medication_previous ?
+      "臨時の処方です。前回の定期とは同じ薬の指示だけを照合します。" :
+      rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
     if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
     return parts;
   };
   const drawComparison = data => {
     rxDrawMarks(grid, data);
     grid.renderInstructionComparison?.(data?.instruction_comparison);
-    const turn = previewTurn, scope = data?.previous && rxWriteScope(form, patientId);
-    grid.medication.compare(data?.previous, records,
+    const prior = data?.previous || data?.medication_previous;
+    const turn = previewTurn, scope = prior && rxWriteScope(form, patientId);
+    grid.medication.compare(prior, records,
       () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
     if (data) outlook.replaceChildren(...comparisonParts(data));
   };

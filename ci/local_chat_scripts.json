@@ -8688,7 +8688,7 @@
     "rxMedicationOriginals",
     "rxMedicationPair",
     "rxMedicationTerms",
-    "rxPeriodReasons",
+    "rxPeriodReferences",
     "rxPrepDetails",
     "rxReadView",
     "rxReasonSide",

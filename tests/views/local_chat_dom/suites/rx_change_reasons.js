@@ -605,6 +605,50 @@ async function medicationPeriodReason() {
   } finally {review.remove(); done();}
 }
 
+async function medicationPeriodPrevious() {
+  const hold = {previous: medPlan.previous, relation: "hold", timings: ["morning"], starts_on: "2027-01-07",
+    ends_on: "2027-01-08", evidence: "prescription", confirmation: "confirmed"};
+  const start = {position: 1, role: "new", relation: "none", timings: [], starts_on: "2027-01-06",
+    evidence: "prescription", confirmation: "confirmed"};
+  const b = rxElectronicLine("合成薬Ｂ", {drug_code: "690000002", started_on: "2027-01-06", ended_on: "2027-01-12"});
+  const {h, form, detail, done} = medicationCase([start, hold], true, [b], {period_confirmed_at: null, period_confirmed_by: null});
+  const review = document.createElement("dialog");
+  document.body.append(review);
+  try {
+    await settle();
+    const confirm = button(form, "服用期間を確定する（薬剤師）");
+    const operation = "pharmacy/prescription.confirm-periods";
+    h.writes[operation] = () => ({ok: false, status: 409,
+      data: {error: "version_conflict", fields: ["medication_changes.2.previous"]}});
+    const before = h.reads.length;
+    for (const changed of [true, false]) {
+      h.answers[prescriptions] = p => {
+        assert.equal(p.part, "medication-changes");
+        const page = detail(p.on);
+        if (changed) page.events[1].issues = ["previous_changed"];
+        return page;
+      };
+      h.review(async ({controls}) => {
+        const accept = document.createElement("button");
+        accept.type = "submit";
+        review.replaceChildren(...controls, accept);
+        await settle();
+        const [first, second] = review.querySelectorAll(".rx-med-note");
+        assert.doesNotMatch(content(first), /要確認|旧指示/);
+        assert.match(content(second), changed ? /薬の変更2.*現在は要確認.*旧指示.*確定できません/ : /旧指示を照合しました/);
+        assert.equal(accept.disabled, changed);
+        return !accept.disabled;
+      });
+      await confirm.onclick();
+      assert.equal(h.posts.length, changed ? 0 : 1);
+    }
+    assert.equal(h.reads.length - before, 2, "one scoped read per dialog, no patient or version reload after conflict");
+    const message = content(form.querySelector(".rx-period-status"));
+    assert.match(message, /薬の変更2.*旧指示.*服用期間.*確定できません.*訂正/);
+    assert.doesNotMatch(message, /患者情報|薬の変更1|変更理由/);
+  } finally {review.remove(); done();}
+}
+
 async function medicationHistory() {
   const {h, rx, detail, done} = medicationCase();
   const view = h.run("rxReadView")(rx);
@@ -1280,10 +1324,61 @@ async function medicationInjectionOverlap() {
   } finally {done();}
 }
 
+const morningEvening = {code: "1012040400000000", name: "１日２回朝夕食後　服用", forms: ["1"], per_day: 2,
+  timings: ["morning", "evening"]};
+const morningNoon = {...morningEvening, code: "1012004400000000", name: "１日２回朝昼食後　服用", timings: ["morning", "noon"]};
+
+async function medicationTemporaryPreview() {
+  const daily = rxElectronicLine("合成薬Ａ", {timings: ["morning"], started_on: "2027-01-07", ended_on: "2027-01-13"});
+  const spaced = {...daily, interval_days: 2, started_on: "2027-01-01"};
+  const twice = (entry, started_on, ended_on) => rxElectronicLine("合成薬Ａ", {entry, amount: "6", interval_days: 2, started_on, ended_on});
+  const injection = rxElectronicLine("合成注射薬", {form: "5", unit: "袋", route: "intravenous",
+    started_on: "2027-01-01", ended_on: "2027-01-13"});
+  const supplement = {...daily.direction, supplements: [{kind: "3", text: "隔日"}]};
+  for (const [name, earlier, next, pattern] of [
+    ["interval only", spaced, daily, /旧指示.*間隔 2日.*今回/s],
+    ["supplement only", {...daily, direction: supplement}, daily, /旧指示.*隔日.*今回/s],
+    ["shared morning", twice(morningNoon, "2027-01-01", "2027-01-13"), twice(morningEvening, "2027-01-07", "2027-01-19"),
+      /旧指示.*朝昼.*今回.*朝夕/s],
+    ["route only", injection, {...injection, started_on: "2027-01-07", route: "subcutaneous"}, /旧指示.*静脈.*今回.*皮下/s],
+    ["daily spelling", {...daily, interval_days: 1}, daily, null],
+    ["no shared time", {...spaced, timings: ["evening"]}, daily, null],
+    ["ended yesterday", {...spaced, days: 3, started_on: "2027-01-02", ended_on: "2027-01-06"}, daily, null],
+    ["starts on last day", {...spaced, days: 4, ended_on: "2027-01-07"}, daily, /間隔 2日/],
+  ]) {
+    const {h, grid, med, form, field, prior, done} = medicationCase([], true, [next], {
+      prescription_kind: "temporary", direction_masters: {[morningEvening.code]: morningEvening}});
+    try {
+      await settle();
+      const old = {...prior, lines: [earlier], prescription_kind: "regular", direction_masters: {[morningNoon.code]: morningNoon}};
+      const {prescription_id, version, issued_on} = old;
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
+        comparison_state: "temporary", previous: null, medication_previous: {prescription_id, version, issued_on}});
+      h.answers[prescriptions] = {items: [old]};
+      h.type(form, next.dosage.amount, grid.rows()[0].inputs.amount);
+      h.flush();
+      await settle();
+      assert.ok(h.reads.some(([path, p]) => path === prescriptions && p.id === prescription_id && p.patient === 1), name);
+      assert.match(content(form.querySelector(".rx-outlook")), /臨時.*同じ薬の指示だけ/);
+      const hint = med.panel.querySelector(".rx-med-hints").querySelector("button");
+      assert.equal(!!hint, !!pattern, name);
+      if (hint) {
+        hint.click();
+        assert.equal(document.activeElement, field("previous"));
+        assert.equal(field("previous").value, JSON.stringify({prescription_id, version, position: 1}));
+        assert.equal(field("relation").value, "");
+        assert.match(content(med.panel.querySelector(".rx-med-pair")), pattern);
+        button(med.panel, "やめる").click();
+        assert.equal(document.activeElement, grid.rows()[0].inputs.drug_name);
+      }
+      assert.equal(med.collect().medication_changes, undefined);
+      assert.equal(h.updated().length, 0);
+    } finally {done();}
+  }
+}
+
 async function medicationMasterTimings() {
-  const evening = {code: "1012040400000000", name: "１日２回朝夕食後　服用", forms: ["1"], per_day: 2,
-    timings: ["morning", "evening"]};
-  const noon = {...evening, code: "1012004400000000", name: "１日２回朝昼食後　服用", timings: ["morning", "noon"]};
+  const evening = morningEvening, noon = morningNoon;
   for (const spacing of [{}, {interval_days: 2}, {supplements: [{kind: "3", text: "隔日"}]}]) {
     const line = rxElectronicLine("合成薬Ａ", {entry: evening, amount: "6", ...spacing,
       started_on: "2027-01-07", ended_on: spacing.interval_days ? "2027-01-19" : "2027-01-13"});
@@ -1463,6 +1558,8 @@ module.exports = [
   whenPharmacy(collected("1760 correct only the reviewed change while comparison arrives", medicationReviewComparison)),
   whenPharmacy(collected("1760 stop a removed dose or use an exact earlier-to-current reason", medicationPriorEdition)),
   whenPharmacy(collected("1760 recheck a reason before confirming the saved periods", medicationPeriodReason)),
+  whenPharmacy(collected("1760 recheck the previous edition before and during period confirmation", medicationPeriodPrevious)),
+  whenPharmacy(collected("1760 temporary preview offers a separate reference only for overlapping changed directions", medicationTemporaryPreview)),
   whenPharmacy(collected("1760 compare changed injection routes and methods on the same row", medicationInjectionOverlap)),
   whenPharmacy(collected("1760 retain the injection route and method through each review", medicationInjection)),
   whenPharmacy(collected("1760 an explicit resumption uses only an exact current reason pair", medicationReasonPair)),

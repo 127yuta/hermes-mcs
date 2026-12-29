@@ -210,17 +210,11 @@ def _retained_rows(editions, before, lines):
     return retained
 
 
-def _reference_conflict(field):
+def reference_conflict(field):
     """旧指示・根拠の変更を撮影条件や患者の失効と区別する。受領済みの再送には使わない。"""
     error = Conflict("version_conflict")
     error.fields = [field]
     return error
-
-
-def check_period_reasons(db, record):
-    """処方の版が変わらない変更理由の撤回や照会回答の訂正も、期間の確定前に検査する。"""
-    if record.get("medication_changes") and (number := _stale_reason(db, record)):
-        raise _reference_conflict(f"medication_changes.{number}.reason_id")
 
 
 def _check_reason(item, reason, previous, prior, before, lines, db, field):
@@ -228,7 +222,7 @@ def _check_reason(item, reason, previous, prior, before, lines, db, field):
     if item["confirmation"] == "confirmed" and (
             reason["confirmation"] != "confirmed" or reason["reason_kind"] not in ("explicit", "assessment")
             or item["relation"] == "resume" and reason["reason_kind"] != "explicit"):
-        raise _reference_conflict(field)
+        raise reference_conflict(field)
     old = None
     if previous and "prescription_id" in previous:
         old = (previous["prescription_id"], previous["version"], prior.get("position", previous["position"]))
@@ -322,7 +316,7 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
                 rx = editions.get((key, version))
                 if (not rx or courses[key]["voided_at"] is not None or i not in retained
                         and key != (before or {}).get("prescription_id") and courses[key]["version"] != version):
-                    raise _reference_conflict(field + ".previous")
+                    raise reference_conflict(field + ".previous")
                 # 今回の行自体の訂正は旧版を参照できる。別に残す旧行は今回の表示順で指定する。
                 kept = retained_rows.get((key, version, previous["position"]))
                 if kept and kept != item.get("position"):
@@ -336,7 +330,7 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
         if "reason_id" in item:
             reason = reasons.get(item["reason_id"])
             if not reason or reason["version"] != item["reason_version"]:
-                raise _reference_conflict(field + ".reason_id")
+                raise reference_conflict(field + ".reason_id")
             if i not in retained:
                 _check_reason(item, reason, previous, prior, before, lines, db, field + ".reason_id")
     if items or withdrawals:

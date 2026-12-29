@@ -509,7 +509,7 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     source_id = sources.find(db, row["institution"], row["department"])
     if source_id is None and sources.fold_of(row["institution"], row["department"]):
         source_id = -1
-    subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
+    subject = {**row, "prescription_id": prescription_id, "source_id": source_id}
     selection = pharmacy_copy.select_comparison(db, subject)
     previous = selection["previous"]
     selection.update(pharmacy_copy.course_details(
@@ -1532,7 +1532,9 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)
-    medication.check_period_reasons(db, before)
+    if before.get("medication_changes"):
+        from pharmacy_medication_review import check_period_references
+        check_period_references(db, before)
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))

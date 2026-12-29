@@ -250,9 +250,11 @@ const rxMedicationTimings = timings => [...(timings || [])].sort();
 function rxMedicationDoseKey({line, rx, displayPosition, position, slots}) {
   const dosage = rxReviewedDosage(line.dosage);
   const codes = dosage?.portions?.length ? rxViewPortionCodes(line, rx, displayPosition || position) : null;
+  // Match pharmacy_directions.spacing without guessing an interval from free text.
+  const spacing = (line.direction?.supplements || []).filter(item => item.kind === "3").map(item => item.text);
   // Compare the same resolved times used to check overlap, including a verified master entry.
   return [dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null,
-    line.route || "", line.administration || ""];
+    line.interval_days || 1, spacing, line.route || "", line.administration || ""];
 }
 function rxMedicationSameDirections(left, right) {
   const reviewed = line => line && {...line, dosage: rxReviewedDosage(line.dosage)};

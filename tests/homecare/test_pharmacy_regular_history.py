@@ -20,6 +20,7 @@ import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import history_for_prescription
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+import rx_testkit
 from test_pharmacy_medication_changes import _copy, _drug, _item, _ref, _world
 import test_pharmacy_paper_trace as trace
 
@@ -440,6 +441,111 @@ class TestRegularHistory(TestCase):
         corrected = screen.preview(dict(update, regular_references={}))
         assert corrected["regular_references"] == stored
         screen.preview(dict(update, expected_version=2, regular_references={}), status=409)
+
+    def test_resident_medication_detail_scopes_actor_timing_and_a_hold_reason(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A", started_on=FIRST)])
+        screen = _Routes(self.db, w.actor, w.pid)
+        reason = screen.request("change-reason.create", {
+            "patient": w.pid, "prescription_id": old["prescription_id"], "prescription_version": 1,
+            "position": 1, "change_kind": "stop", "reason_kind": "assessment", "assessment": "合成の評価",
+            "confirmation": "confirmed", "expected_head": 0})["record"]
+        hold = _item("hold", previous=_ref(old), start=MIDDLE, ends_on=NOW, timings=["morning"],
+                     evidence="change_reason", reason_id=reason["reason_id"], reason_version=reason["version"])
+        rx = w.create(MIDDLE, [_drug("B", started_on=MIDDLE)], kind="temporary", changes=[hold])
+        key = rx["prescription_id"]
+        params = {"part": "medication-changes", "id": key, "version": rx["version"], "on": NOW}
+        event, = screen.read(**params)["events"]
+        assert not event["issues"] and len(event["timings"]) == 5
+        assert event["timings"]["morning"]["state"] == "active"
+        for slot, state in (("morning", "active"), ("evening", "unaffected")):
+            scoped, = screen.read(**params, timing=slot)["events"]
+            assert scoped["timings"] == {slot: event["timings"][slot]} and scoped["timings"][slot]["state"] == state
+        for invalid in ({"timing": "unknown"}, {"timing": ["morning", "evening"]}, {"unused": 1},
+                        {"actor": w.actor}, {"timing": "morning", "offset": 1}, {"part": "other", "timing": "morning"}):
+            screen.read(**{**params, **invalid}, status=400)
+        screen.read(**dict(params, version=99), status=409)
+        other = kit.patient(self.db, w.actor)["patient_id"]
+        assert screen.read(**params, patient=other, status=400)["error"] == "not_found"
+        clerk = kit.staff(self.db, w.actor)["staff_id"]
+        for context in (None, {"staff_id": w.actor, "auth_method": "none"}, {"staff_id": clerk, "auth_method": "session"}):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                kit.homecare_api.read(self.db, "pharmacy/prescriptions", dict(params, patient=w.pid, actor=str(w.actor)),
+                                      registry=kit.REGISTRY, actor_context=context)
+        request = {"id": key, "expected_version": rx["version"]}
+        office = _Routes(self.db, clerk, w.pid)
+        assert office.request("prescription.confirm-periods", request, status=400)["error"] == "pharmacist_required"
+        saved = screen.request("prescription.confirm-periods", request)["record"]
+        assert saved["period_confirmed_by"] == w.actor
+        screen.request("change-reason.remove", {"patient": w.pid, "id": reason["reason_id"], "expected_version": 1,
+                                                "withdrawal": "合成の訂正"})
+        event, = screen.read(**dict(params, version=saved["version"]))["events"]
+        assert event["issues"] == ["reason_unavailable"]
+        assert event["timings"]["morning"]["applies"] == "review"
+        kit.links.link(self.db, w.pid, 11, actor=w.actor)
+        screen.server.allowed = set()
+        assert screen.read(**params, status=400)["error"] == "project_not_allowed"
+
+    def test_resident_confirmation_rechecks_previous_after_the_dialog_opened(self):
+        w = self.w
+        for action in ("correction", "entry_error", "wrong_patient"):
+            with self.subTest(action=action):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                screen = _Routes(self.db, w.actor, w.pid)
+                old = w.create(FIRST, [_drug("A", started_on=FIRST)])
+                hold = _item("hold", previous=_ref(old), start=MIDDLE, ends_on=NOW, timings=["morning"])
+                rx = w.create(MIDDLE, [_drug("B", started_on=MIDDLE)], kind="temporary",
+                              changes=[_item(role="new", start=NOW), hold])
+                params = {"part": "medication-changes", "id": rx["prescription_id"], "version": rx["version"], "on": NOW}
+                event = screen.read(**params)["events"][0]
+                assert event["number"] == 2 and not event["issues"]
+                request = {"id": rx["prescription_id"], "expected_version": rx["version"]}
+                if action == "correction":
+                    changed = w.request({"lines": [_drug("A", amount="2", started_on=FIRST)], "prep_groups": [], "mixes": []},
+                                        editing=old)
+                    screen.request("prescription.update", changed)
+                else:
+                    screen.request("prescription.void", {"id": old["prescription_id"], "expected_version": old["version"],
+                                                         "kind": action})
+                event = screen.read(**params)["events"][0]
+                assert "previous_changed" in event["issues"] and event["timings"]["morning"]["applies"] == "review"
+                if action == "wrong_patient":
+                    assert event["before"] is None
+                refused = screen.request("prescription.confirm-periods", request, status=409)
+                assert refused["error"] == "version_conflict" and refused["fields"] == ["medication_changes.2.previous"]
+                unchanged = prescriptions.prescription(self.db, rx["prescription_id"])
+                assert unchanged["version"] == rx["version"] and unchanged["period_confirmed_at"] is None
+
+    def test_temporary_preview_names_only_the_same_source_regular_for_medication_review(self):
+        w = self.w
+        screen = _Routes(self.db, w.actor, w.pid)
+        before = _drug("A", slots=("morning", "noon"), interval_days=2)
+        after = _drug("A", slots=("morning", "evening"), interval_days=2)
+        injection = rx_testkit.line("合成注射薬", 2, form="5", unit="袋", drug_code="690000003", route="intravenous")
+        old = w.create(FIRST, [before, injection])
+        w.create("2026-12-02", [before], kind="temporary")
+        w.create("2026-12-03", [before], department="合成外科")
+        w.create(NOW, [before])
+        values = w.values(MIDDLE, [after, dict(injection, route="subcutaneous")], kind="temporary")
+        ref = {field: old[field] for field in ("prescription_id", "version", "issued_on", "institution", "department")}
+        shown = screen.preview({"values": values})
+        assert shown["comparison_state"] == "temporary" and shown["previous"] is shown["expected_next"] is None
+        assert not shown["differences"] and shown["medication_previous"] == ref
+        assert "regular_references" not in shown and "medication_changes" not in shown
+        assert screen.preview({"values": dict(values, issued_on=FIRST)})["medication_previous"] == ref
+        for changed in ({"lines": [_drug("B")]}, {"institution": "別の合成診療所"}, {"issued_on": "2026-11-30"},
+                        {"patient_id": kit.patient(self.db, w.actor)["patient_id"]}):
+            assert "medication_previous" not in screen.preview({"values": {**values, **changed}})
+        regular = screen.preview({"values": dict(values, prescription_kind="regular")})
+        assert regular["previous"] == ref and "medication_previous" not in regular
+        saved = screen.request("prescription.create", w.request(values))["record"]
+        assert "medication_changes" not in saved and "medication_previous" not in saved
+        edit = {"id": saved["prescription_id"], "expected_version": 1, "values": {"note": "合成の訂正"}}
+        assert screen.preview(edit)["medication_previous"] == ref
+        w.update(old, note="合成の更新")
+        assert screen.preview(edit)["medication_previous"] == dict(ref, version=2)
+        screen.request("prescription.void", {"id": old["prescription_id"], "expected_version": 2, "kind": "entry_error"})
+        assert "medication_previous" not in screen.preview(edit)
 
     def test_moving_the_issue_date_cannot_pick_a_same_day_peer_by_id(self):
         w = self.w

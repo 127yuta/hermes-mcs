@@ -646,9 +646,9 @@ function rxMedicationHistory(rx) {
   }, {className: "review-evidence rx-med-details"});
 }
 
-// A reason can be withdrawn without changing the saved prescription. Check all
-// linked reasons in one read for this review, never one request per row.
-async function rxPeriodReasons(rx, checks) {
+// A referenced prescription or reason can change independently of this edition.
+// Check every link in one read for this review, never one request per row.
+async function rxPeriodReferences(rx, checks) {
   const anchor = checks[0].status;
   const {visible} = rxWriteScope(anchor, rx.patient_id);
   // reviewAction mounts these controls synchronously. Lock only this dialog's
@@ -656,21 +656,24 @@ async function rxPeriodReasons(rx, checks) {
   await Promise.resolve();
   if (!visible()) return;
   const dialog = anchor.closest("dialog");
-  const submit = Array.from(dialog?.querySelectorAll("button") || []).find(button => button.type === "submit" && !button.disabled);
+  if (!dialog) return;
+  const submit = Array.from(dialog.querySelectorAll("button")).find(button => button.type === "submit" && !button.disabled);
   if (submit) submit.disabled = true;
   const result = await rxMedicationOriginals(rx).catch(() => null);
   if (!visible()) return;
   let ready = true;
-  for (const {number, status} of checks) {
+  for (const {number, status, label} of checks) {
     const issues = result?.events.get(number)?.issues;
     if (Array.isArray(issues) && !issues.length) {
-      status.textContent = "変更理由を照合しました。";
+      status.textContent = label + "を照合しました。";
       status.className = "hc-note";
       continue;
     }
     ready = false;
     if (!Array.isArray(issues)) {
-      status.textContent = "変更理由を照合できません。処方履歴を更新してください。";
+      status.textContent = label + "を照合できません。処方履歴を更新してください。";
+    } else if (issues.includes("previous_changed") || issues.includes("missing_row")) {
+      status.textContent = `薬の変更${number}　現在は要確認です。旧指示を確認できないため、服用期間を確定できません。処方を訂正してください。`;
     } else if (issues.includes("reason_unavailable")) {
       status.textContent = "現在は要確認です。変更理由を参照できないため、服用期間を確定できません。処方を訂正してください。";
     } else {
@@ -692,15 +695,16 @@ function rxSavedDoseTables(read, {history = false} = {}) {
         `旧指示　処方${previous.prescription_id}・第${previous.version}版・${previous.position}行目` :
         [!position && "旧指示", pos + "行目", rx.lines[pos - 1]?.drug_name || "対象を参照できません"].filter(Boolean).join("　");
       const note = el("p", null, item.confirmation === "confirmed" ? "rx-med-note hc-note" : "rx-med-note hc-caution");
-      if (!history && item.reason_id) {
-        const status = el("strong", "変更理由を照合中です。", "hc-caution", {role: "status"});
-        checks.push({number: index + 1, status});
+      if (!history && (item.reason_id || previous?.prescription_id)) {
+        const label = [previous?.prescription_id && "旧指示", item.reason_id && "変更理由"].filter(Boolean).join("と");
+        const status = el("strong", label + "を照合中です。", "hc-caution", {role: "status"});
+        checks.push({number: index + 1, status, label});
         note.append(status, "　");
       }
       note.append([target, "記録時", rxMedicationLabel(item), rxMedicationTerms(item)].join("　"));
       tables.push(note);
     }
-    if (checks.length) rxPeriodReasons(rx, checks);
+    if (checks.length) rxPeriodReferences(rx, checks);
   }
   tables.push(rxDoseTable(read));
   return tables;
