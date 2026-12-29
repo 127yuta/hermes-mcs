@@ -8047,6 +8047,9 @@
      "rxPrepDetails",
      "rxReadView",
      "rxTable"
+    ],
+    "pharmacy_change_reasons.js": [
+     "rxMedicationEditor"
     ]
    },
    "needs_at_load": {}
@@ -8575,6 +8578,13 @@
    "provides": [
     "RX_DIFF_EXCLUDED",
     "RX_DIFF_FIELDS",
+    "RX_MED_CONFIRM",
+    "RX_MED_PENDING",
+    "RX_MED_RELATIONS",
+    "RX_MED_ROLES",
+    "RX_MED_SLOTS",
+    "RX_MED_STOPS",
+    "RX_MED_WITHDRAW",
     "RX_MISSING_TARGET_LABEL",
     "RX_MOBILE_NOTE",
     "rxAppendInstructions",
@@ -8594,8 +8604,16 @@
     "rxHistoryMatches",
     "rxIdentity",
     "rxLineLabel",
+    "rxMedicationDetail",
+    "rxMedicationHistory",
+    "rxMedicationLabel",
+    "rxMedicationLineMatches",
+    "rxMedicationPair",
+    "rxMedicationTerms",
     "rxPrepDetails",
     "rxReadView",
+    "rxReasonSide",
+    "rxReasonUsage",
     "rxRestore",
     "rxReviewEvents",
     "rxSheetEntry",
@@ -8668,6 +8686,7 @@
      "registerRecordKey"
     ],
     "pharmacy_parts.js": [
+     "pharmacyReadPanel",
      "rxPatient",
      "rxSourceName"
     ],
@@ -8682,6 +8701,7 @@
      "RX_CODE_SYSTEMS",
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
+     "RX_TIMINGS",
      "rxCheckedTargets",
      "rxEqual",
      "rxInstructionSummary",
@@ -8699,6 +8719,7 @@
     ],
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES",
+     "rxLabeled",
      "rxMenu",
      "rxShown"
     ],
@@ -8916,30 +8937,58 @@
     "RX_REASON_TYPE",
     "rxChangeLine",
     "rxChangeReasons",
+    "rxMedicationClinical",
+    "rxMedicationEditor",
+    "rxMedicationInput",
+    "rxMedicationOriginals",
+    "rxMedicationReasons",
+    "rxMedicationRef",
+    "rxMedicationResolve",
+    "rxMedicationRows",
+    "rxMedicationSameDrug",
+    "rxMedicationStored",
+    "rxMedicationValue",
     "rxReasonEntry",
     "rxReasonForm",
     "rxReasonHistory",
     "rxReasonName",
     "rxReasonObservations",
-    "rxReasonOriginal",
-    "rxReasonSide",
-    "rxReasonUsage"
+    "rxReasonOriginal"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
      "postTime"
     ],
+    "homecare_registry.js": [
+     "hc",
+     "siteToday"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
     "record_forms.js": [
-     "canConfirmClinical"
+     "canConfirmClinical",
+     "canWriteNonclinical",
+     "canWriteQualified",
+     "revealEditorField"
     ],
     "pharmacy_parts.js": [
      "pharmacyReadPanel"
     ],
+    "pharmacy_lines.js": [
+     "RX_TIMINGS",
+     "rxEqual"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxEditingKey",
+     "rxLabeled",
+     "rxRowAction",
+     "rxSelect"
+    ],
     "pharmacy_dose_view.js": [
      "rxDose",
-     "rxLineCount",
-     "rxUsageDetails"
+     "rxDoseProjection"
     ],
     "pharmacy_receipts.js": [
      "rxPaperAction"
@@ -8951,13 +9000,31 @@
      "outcomeResult"
     ],
     "pharmacy_history.js": [
-     "rxChangeImpact"
+     "RX_MED_CONFIRM",
+     "RX_MED_PENDING",
+     "RX_MED_RELATIONS",
+     "RX_MED_ROLES",
+     "RX_MED_SLOTS",
+     "RX_MED_STOPS",
+     "RX_MED_WITHDRAW",
+     "rxChangeImpact",
+     "rxMedicationDetail",
+     "rxMedicationLabel",
+     "rxMedicationLineMatches",
+     "rxMedicationPair",
+     "rxMedicationTerms",
+     "rxReasonSide",
+     "rxReasonUsage"
     ],
     "pharmacy_change_impact.js": [
      "rxChangePanel"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "pharmacy_rp_table.js": [
+     "rxRowAction"
+    ]
+   }
   },
   {
    "name": "pharmacy_drug_timeline.js",

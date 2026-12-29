@@ -15,6 +15,7 @@ function rxDirectSupplement(text, unit) {
 function rxReadPositions(form, values, equal) {
   const grid = form.grid;
   const named = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  const medication = grid.medication?.collect();
   const sent = named().map(row => {
     const rp = grid.rpOf(row);
     return {row, rp, drug: rxDrugValues(row), directions: rp.values()};
@@ -78,6 +79,8 @@ function rxReadPositions(form, values, equal) {
         // A required group can be absent. Leave the link to the row operations
         // available until a group is created, without pointing at a replacement.
         else if (!item && index === "1" && !grid.prepTarget(kind, 1) && unchangedRows()) result.push(field);
+      } else if (kind === "medication_changes" || kind === "medication_withdrawals") {
+        if (unchangedRows() && equal(medication, grid.medication?.collect())) result.push(field);
       } else if (kind === "instructions") {
         const i = Number(index) - 1, item = references[i];
         if (!unchangedRows()) continue;
