@@ -237,6 +237,8 @@ function rxGrid(record, options = {}) {
   grid.rows = allRows;
   grid.rowsOf = rowsOf;
   grid.rpOf = row => row.closest(".rx-rp");
+  // A split dose is edited in a sibling row. Keep the link to its own drug even after moves.
+  grid.drugOf = field => field?.closest?.(".rx-drug") || field?.closest?.(".rx-amount-row")?.drug;
   // Group the same deduplicated fields used for registration. Header and
   // preparation controls outside the drug table do not belong to a single Rp.
   const requiredByRp = new Map(), requiredInputs = new Set();
