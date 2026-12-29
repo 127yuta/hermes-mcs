@@ -7,7 +7,9 @@ from homecare_store import transaction
 import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api as api
+import pharmacy_directions as directions
 import pharmacy_episodes as episodes
+import pharmacy_expected as expected
 import pharmacy_fill_basis as basis
 import pharmacy_jahis_rx as paper
 import pharmacy_paper_lifecycle as lifecycle
@@ -120,7 +122,7 @@ def test_unreadable_legacy_course_is_removed_before_counting_other_sources(db, d
     actor, patient = kit.staff_and_patient(db)
     values = {"patient_id": patient, "institution": "合成医院", "issued_on": "2026-12-01",
               "lines": [{"drug_name": "合成旧薬", "days": 7, "code_system": "mhlw_medicine", "drug_code": "690000001"}]}
-    historical(db, values, actor=actor)
+    older = historical(db, values, actor=actor)["prescription_id"]
     good = historical(db, {**values, "institution": "合成別院", "issued_on": "2026-12-12"}, actor=actor)["prescription_id"]
     damaged = historical(db, {**values, "issued_on": "2026-12-12"}, actor=actor)["prescription_id"]
     with transaction(db):
@@ -149,8 +151,69 @@ def test_unreadable_legacy_course_is_removed_before_counting_other_sources(db, d
         return len(queries)
 
     single = read({good})
+    # The prescription history normally requests the full page, without a selected prescription ID.
+    before = db.total_changes
+    page = api.read(db, "prescriptions", {"patient": patient, "previous": "1"}, registry=kit.REGISTRY)
+    assert db.total_changes == before
+    assert [row["prescription_id"] for row in page["items"]] == [damaged, good, older]
+    broken, other, prior = page["items"]
+    field = "lines.1.timings" if damaged_part == "line" else "prep_groups.1.timings"
+    assert broken["unreadable_targets"] == [field]
+    assert broken["lines"][0]["timings"] == (None if damaged_part == "line" else [])
+    assert all("unreadable_targets" not in item for item in (other, prior))
+    assert page["previous_omitted"] == "latest"
+    assert [row["prescription_id"] for row in page["previous"]] == [good]
     others = {historical(db, {**values, "institution": f"合成別院{i}"}, actor=actor)["prescription_id"] for i in range(5)}
     assert read({good, *others}) == single
+
+
+def test_history_copy_and_correction_recheck_every_drug_in_the_rp(db):
+    actor, patient = kit.staff_and_patient(db)
+    shared = {"usage": "１日１回朝食後　服用", "code": "1011000400000000", "per_day": 1,
+              "days": 7, "timings": ["morning"]}
+    values = {"patient_id": patient, "institution": "合成医院", "issued_on": "2026-12-12",
+              "lines": [line("合成薬甲", **shared), line("合成薬乙", drug_code="690000002", **shared)]}
+    saved = rx.create(db, values, actor=actor)
+    key = saved["prescription_id"]
+    edit = {"lines": saved["lines"], "prep_groups": [], "mixes": []}
+    copy = {**values, **edit, "issued_on": "2026-12-31", "copied_from": key}
+    checks = {"expected_source_version": saved["version"]}
+    shown = rx.draft(db, copy, **checks)
+    reviewed = rx.draft(db, edit, prescription_id=key, expected_version=saved["version"])
+    assert matching.compare(db, patient, values)["matches"][0]["differences"]["usage"] == "same"
+    for raw in ('["morning","BAD"]', '["morning","morning"]', '["morning",null]', '['):
+        with transaction(db):
+            db.execute("UPDATE pharmacy_prescription_lines SET timings=? WHERE prescription_id=? AND position=2",
+                       (raw, key))
+        before = db.total_changes
+        page = api.read(db, "prescriptions", {"patient": patient, "previous": "1"}, registry=kit.REGISTRY)
+        broken, = page["items"]
+        assert page["previous"] == [] and page["previous_omitted"] == "latest"
+        assert broken["unreadable_targets"] == ["lines.2.timings"]
+        first, second = broken["lines"]
+        assert first == saved["lines"][0] and second["drug_name"] == "合成薬乙"
+        assert second["timings"] is None and second["unreadable_direction"] is True
+        assert expected.line_timings(second) == []  # 読めなかった時点を標準用法から補わない。
+        assert matching.compare(db, patient, values)["matches"][0]["differences"]["usage"] == "unknown"
+        with pytest.raises(directions.UnreadableTimings):
+            rx.draft(db, copy, **checks)
+        with pytest.raises(directions.UnreadableTimings):
+            rx.create(db, copy, actor=actor, expected_digest=shown["digest"], **checks)
+        with pytest.raises(InvalidFields) as preview:
+            rx.draft(db, edit, prescription_id=key, expected_version=saved["version"])
+        with pytest.raises(InvalidFields) as update:
+            rx.update(db, key, edit, actor=actor, expected_version=saved["version"], expected_digest=reviewed["digest"])
+        assert preview.value.fields == update.value.fields == ["lines.2.timings"]
+        assert db.total_changes == before
+    # A separate institution's as-needed prescription legitimately has no dosing slots.
+    as_needed = {**values, "institution": "合成別院", "lines": [line("合成頓服", form="2", times=4, timings=[])]}
+    valid = rx.create(db, as_needed, actor=actor)
+    candidate, = _previous(db, patient)
+    assert candidate["prescription_id"] == valid["prescription_id"]
+    draft = {**as_needed, "issued_on": "2026-12-31", "copied_from": valid["prescription_id"],
+             "prep_groups": [], "mixes": []}
+    copied = _register(db, actor, draft)
+    assert copied["lines"][0]["timings"] == [] and copied["lines"][0]["times"] == 4
 
 
 def test_same_day_products_require_usable_codes_and_normalize_unconfirmed_names(db, monkeypatch):

@@ -5,7 +5,7 @@ import json
 from homecare_records import InvalidFields
 from mcs_util import payload_hash, positive, search_fold
 import pharmacy_paper_lifecycle as paper
-from pharmacy_rp import prn_times, read_group_timings, valid_stored_timings
+from pharmacy_rp import prn_times, read_stored_timings
 from pharmacy_rx_products import product_key
 
 
@@ -114,8 +114,6 @@ def _papers(db, days):
             if papers[key]["lines"] is not None:
                 try:
                     line = prescriptions._line(row)
-                    if not valid_stored_timings(line["timings"]):
-                        raise InvalidFields(["timings"])
                 except (ValueError, RecursionError):
                     # 読めない明細があれば処方の一部だけを写さない。同日交付の製品照合は残す。
                     papers[key]["lines"] = None
@@ -126,7 +124,7 @@ def _papers(db, days):
     for row in db.execute("""
             SELECT prescription_id,timings FROM pharmacy_prescription_prep_groups
             WHERE prescription_id IN (SELECT value FROM json_each(?))""", (ids,)):
-        if read_group_timings(row["timings"]) is None:
+        if read_stored_timings(row["timings"]) is None:
             papers[row["prescription_id"]]["lines"] = None
     # A separate-registration decision names the new record, not a particular pair among the old records.
     for row in db.execute("""

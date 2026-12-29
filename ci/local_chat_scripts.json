@@ -7246,7 +7246,8 @@
     "rxStoredLines",
     "rxTableBreaks",
     "rxTablePages",
-    "rxTag"
+    "rxTag",
+    "rxUnreadableTiming"
    ],
    "needs": {
     "ui_kit.js": [
@@ -7292,6 +7293,7 @@
     "pharmacy_dose_view.js": [
      "rxDoseMarks",
      "rxGroupName",
+     "rxKnownTimings",
      "rxScopeText"
     ]
    },
@@ -8577,6 +8579,7 @@
     "rxHistoryAction",
     "rxHistoryDetails",
     "rxHistoryMatches",
+    "rxHistoryProblem",
     "rxIdentity",
     "rxLineLabel",
     "rxPrepDetails",
@@ -8685,7 +8688,8 @@
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES",
      "rxMenu",
-     "rxShown"
+     "rxShown",
+     "rxUnreadableTiming"
     ],
     "pharmacy_dose_view.js": [
      "RX_MISSING_TARGET_NOTICE",

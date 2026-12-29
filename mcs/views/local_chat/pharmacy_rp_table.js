@@ -192,6 +192,11 @@ function rxInstructionReview(rp, hasDrug) {
   };
 }
 
+function rxUnreadableTiming({timings = []}) {
+  // A missing field on an older draft is allowed. Null from a stored row means the read failed.
+  return !Array.isArray(timings) || timings.some(key => typeof key !== "string") || !rxKnownTimings(timings);
+}
+
 function rxStoredLines(record) {
   return (record?.lines || []).map((line, index) => ({
     ...line, masterUnit: record.product_units?.[index + 1] || line.masterUnit,
@@ -469,7 +474,7 @@ function rxGrid(record, options = {}) {
   function rpBody(lines, pending = false) {
     const rp = el("tbody", null, pending ? "rx-new-rp" : "rx-rp");
     // One unreadable line invalidates the shared instruction for this Rp.
-    const first = lines.some(line => line.unreadable_direction)
+    const first = lines.some(line => line.unreadable_direction || rxUnreadableTiming(line))
       ? {...lines[0], direction: null, line_kind: "", usage_read: "", usage: ""} : lines[0] || {};
     rp.originalSupplements = first.direction?.supplements || [];
     const legacy = {regular: "1", prn: "2", topical: "3", injection: "5"};

@@ -361,9 +361,121 @@ class TestPaperTrace(TestCase):
         self.assertEqual(again["fill"]["original"]["portions"], again["scanned_fill"]["portions"])
         self.assertEqual(again["fill"]["registered"], [{"position": 1, "days": 14, "times": None}])
 
-    def test_reordering_different_products_must_move_their_paper_rows_too(self):
+    def _two_split_products(self):
         self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,20", "102,2,10,20", f"111,2,1,,{origin.USAGE},2",
                          "201,2,1,1,2,690000012,合成後発錠５ｍｇ,2,1,錠")
+
+    def _reject_paper_assignment(self, body, digest):
+        with self.assertRaises(InvalidFields) as preview:
+            self.write("preview", body)
+        with self.assertRaises(InvalidFields) as save:
+            self.save(body, expected_digest=digest)
+        for error in (preview.exception, save.exception):
+            self.assertEqual(error.fields, ["paper_origin"])
+
+    def _assert_reordered_split(self, shown, key):
+        for record in (shown, self.history(key)):
+            rows = record["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual([(r["drug_code"], r["origin_position"], r["split_current"], r["change_restrictions"])
+                              for r in rows], [("690000012", 2, 10, []), ("690000011", 1, 14, ["generic_prohibited"])])
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        self.assertEqual([r["original"] for r in previous["fill_basis"]["doses"]], [2, 1])
+
+    def test_initial_qr_registration_checks_reordered_products_before_binding_split_and_restrictions(self):
+        self._two_split_products()
+        correct = self.request("split", row_ids=(2, 1))
+        shown = self.write("preview", correct)
+        stale = deepcopy(correct)
+        stale["read"]["row_ids"] = [1, 2]
+        for days in ((10, 14), (9, 12)):
+            with self.subTest(days=days):
+                for row, n in zip(stale["values"]["lines"], days, strict=True):
+                    row["days"] = n
+                self._reject_paper_assignment(stale, shown["digest"])
+        for table in ("pharmacy_prescriptions", "pharmacy_paper_prescriptions", "pharmacy_dispensing_orders"):
+            self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        saved = self.save(correct, expected_digest=shown["digest"])
+        self._assert_reordered_split(shown, saved["prescription_id"])
+
+    def test_initial_qr_registration_checks_distinct_courses_of_the_same_product(self):
+        correct = self.request("repeated_paper", row_ids=(3, 1), excluded=(2,))
+        shown = self.write("preview", correct)
+        stale = {**correct, "read": {**correct["read"], "row_ids": [1, 3]}}
+        self._reject_paper_assignment(stale, shown["digest"])
+        saved = self.save(correct, expected_digest=shown["digest"])
+        self.assertEqual(saved["paper_origin"]["trace"], {"row_ids": [3, 1], "excluded": [2]})
+
+    def test_explicit_correction_can_restore_the_original_mapping_of_a_previously_swapped_pair(self):
+        self._two_split_products()
+        correct = self.request("split", row_ids=(2, 1))
+        snap = self.write("preview", correct)["paper_origin"]
+        # 旧版で明細だけが並べ替えられ、原行番号の訂正が必要になった登録を再現する。
+        saved = prescriptions.create(self.db, correct["values"], actor=self.actor)
+        key = saved["prescription_id"]
+        stale = {**snap, "trace": {"row_ids": [1, 2], "excluded": []}}
+        with transaction(self.db):
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, stale)
+        values = {"lines": saved["lines"], "prep_groups": [], "mixes": [], "paper_origin": snap}
+        edit = {"id": key, "expected_version": 1, "values": values}
+        shown = self.write("preview", edit)
+        after = self.save(edit, expected_digest=shown["digest"])
+        self.assertEqual(after["version"], 2)
+        self.assertEqual([item["trace"] for item in paper.history_for_prescription(self.db, key)],
+                         [stale["trace"], snap["trace"]])
+        self._assert_reordered_split(shown, key)
+
+    def test_partial_fill_cannot_take_the_other_course_after_a_product_reselection(self):
+        body = self.request("repeated_paper", row_ids=(1, 3), excluded=(2,))
+        replacement = origin.lookup({"690000012"})["690000012"]
+        body["values"]["lines"][0].update(
+            drug_code="690000012", drug_name=replacement["name"],
+            selection_digest=products.selection_digest("mhlw_medicine", "690000012", replacement))
+        saved = self.save(body)
+        # 原本の第1行と第3行は同じ製品。第1行を別製品にした後で、7日分の第3行だけ残す。
+        snap = {**saved["paper_origin"], "trace": {"row_ids": [3], "excluded": [1, 2]}}
+        edit = {"id": saved["prescription_id"], "expected_version": 1, "values": {
+            "lines": [{**saved["lines"][1], "rp_no": 1}], "prep_groups": [], "mixes": [], "paper_origin": snap}}
+        shown = self.write("preview", edit)
+        wrong = deepcopy(edit)
+        wrong["values"]["paper_origin"]["trace"] = {"row_ids": [1], "excluded": [2, 3]}
+        self._reject_paper_assignment(wrong, shown["digest"])
+        after = self.save(edit, expected_digest=shown["digest"])
+        self.assertEqual(after["paper_origin"]["trace"], snap["trace"])
+        self.assertEqual(after["lines"][0]["days"], 7)
+
+    def test_legacy_addition_cannot_revive_a_removed_products_split_and_restrictions(self):
+        self._split_case("101,2,1,,20", "102,2,10,20", "111,2,1,,１日１回朝食後　服用,1",
+                         "201,2,1,1,2,690000012,合成後発錠５ｍｇ,1,1,錠", "281,2,1,1,3,後発品変更不可,")
+        request = self.request("split", row_ids=(1, 2))
+        snap = self.write("preview", request)["paper_origin"]
+        snap.pop("trace")
+        saved = self.save({"values": {**request["values"], "paper_origin": snap}})
+        key = saved["prescription_id"]
+        first, removed = saved["lines"]
+        edit = {"id": key, "expected_version": 1, "values": {
+            "lines": [first], "prep_groups": [], "mixes": [], "paper_origin": snap}}
+        self.save(edit)
+        edit["expected_version"] = 2
+        new = line("合成後発錠１０ｍｇ", 2, drug_code="690000014", days=3, per_day=1, usage="合成夕", amount="2")
+        edit["values"]["lines"] = [first, new]
+        shown = self.write("preview", edit)
+        for addition in ({**new, "drug_code": removed["drug_code"], "drug_name": removed["drug_name"]}, removed):
+            with self.subTest(days=addition["days"]):
+                wrong = {**edit, "values": {**edit["values"], "lines": [first, addition]}}
+                self._reject_paper_assignment(wrong, shown["digest"])
+        self.assertEqual(self.history(key)["version"], 2)
+        self.save(edit, expected_digest=shown["digest"])
+        for record in (shown, self.history(key)):
+            added = record["three_layer"]["layers"]["registered"]["lines"][1]
+            self.assertEqual((added["origin_position"], added["split_current"], added["change_restrictions"]),
+                             (None, None, []))
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        self.assertEqual([r["original"] for r in previous["fill_basis"]["doses"]], [1, None])
+
+    def test_reordering_different_products_must_move_their_paper_rows_too(self):
+        self._two_split_products()
         saved = self.save(self.request("split", row_ids=(1, 2)))
         key = saved["prescription_id"]
         moved = [{**row, "rp_no": i} for i, row in enumerate(reversed(saved["lines"]), 1)]
@@ -375,21 +487,10 @@ class TestPaperTrace(TestCase):
         for days in ((10, 14), (9, 12)):
             with self.subTest(days=days):
                 stale["values"]["lines"] = [{**row, "days": n} for row, n in zip(moved, days, strict=True)]
-                with self.assertRaises(InvalidFields) as preview:
-                    self.write("preview", stale)
-                with self.assertRaises(InvalidFields) as save:
-                    self.save(stale, expected_digest=shown["digest"])
-                for error in (preview.exception, save.exception):
-                    self.assertEqual(error.fields, ["paper_origin"])
+                self._reject_paper_assignment(stale, shown["digest"])
         self.assertEqual(self.history(key)["version"], 1)
         self.save(corrected, expected_digest=shown["digest"])
-        for record in (shown, self.history(key)):
-            rows = record["three_layer"]["layers"]["registered"]["lines"]
-            self.assertEqual([(r["drug_code"], r["origin_position"], r["split_current"], r["change_restrictions"])
-                              for r in rows], [("690000012", 2, 10, []), ("690000011", 1, 14, ["generic_prohibited"])])
-        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
-                                      registry=REGISTRY)["previous"]
-        self.assertEqual([r["original"] for r in previous["fill_basis"]["doses"]], [2, 1])
+        self._assert_reordered_split(shown, key)
 
         # 別行の薬との入れ替えを伴わない製品の選び直しは許可する。
         replacement = origin.lookup({"690000014"})["690000014"]

@@ -870,7 +870,7 @@ def _line_product(line):
     return line.get("code_system"), line.get("drug_code")
 
 
-def _legacy_candidates(line, paper_lines, registered):
+def _paper_candidates(line, paper_lines, registered, *, legacy):
     """原本と登録のどちらに同じ薬が複数あっても、剤番号だけで対応を決めない。"""
     key = product_key(*_line_product(line))
     if not key:
@@ -878,7 +878,7 @@ def _legacy_candidates(line, paper_lines, registered):
     matches = [row for row in paper_lines if _line_product(row) == key]
     position = line.get("origin_position", line.get("source_position"))
     origin = line.get("origin_key")
-    if origin or position is not None:
+    if legacy and (origin or position is not None):
         return [row for row in matches if (not origin or row.get("origin_key") == origin)
                 and (position is None or type(position) is int and row.get("origin_position") == position)]
     repeated = len(matches) > 1 or registered[key] > 1
@@ -886,8 +886,20 @@ def _legacy_candidates(line, paper_lines, registered):
         return []
     if repeated or (line.get("dosage") or {}).get("portions"):
         return [row for row in matches if _same_legacy_dose(row, line)]
+    if not legacy:
+        # 対応表を明示して並べ替えるときは、剤番号も振り直される。
+        return matches
     # 原本・登録ともに1行なら、用量を訂正しても同じ剤の指示を保つ。
     return [row for row in matches if line.get("rp_no") is not None and row.get("rp_no") == line["rp_no"]]
+
+
+def _match_paper_lines(paper_lines, lines, *, legacy):
+    """製品と用法・用量から、原本と登録明細の両方向に一意な組だけを返す。"""
+    registered = Counter(map(_line_product, lines))
+    candidates = [_paper_candidates(line, paper_lines, registered, legacy=legacy) for line in lines]
+    counts = Counter(row["origin_key"] for group in candidates for row in group if row.get("origin_key"))
+    return [group[0] if len(group) == 1 and counts[group[0].get("origin_key")] == 1 else None
+            for group in candidates]
 
 
 def _paper_targets(current, lines):
@@ -898,12 +910,7 @@ def _paper_targets(current, lines):
         if len(trace["row_ids"]) != len(lines):
             raise InvalidFields(["paper_origin"])
         return [paper_lines[pos - 1] if pos is not None else None for pos in trace["row_ids"]]
-    registered = Counter(map(_line_product, lines))
-    candidates = [_legacy_candidates(line, paper_lines, registered) for line in lines]
-    # 明示された対応も含めて両方向に一意な組だけを採用する。
-    counts = Counter(row["origin_key"] for group in candidates for row in group if row.get("origin_key"))
-    return [group[0] if len(group) == 1 and counts[group[0].get("origin_key")] == 1 else None
-            for group in candidates]
+    return _match_paper_lines(paper_lines, lines, legacy=True)
 
 
 def _legacy_codes(target, line):
@@ -1245,13 +1252,28 @@ def _checked_codes(line, index, codes, previous):
     return _portion_codes(codes, portions)
 
 
-def _legacy_bindings(lines, targets):
-    """剤番号や並び順が変わっても、同じ製品・原行に対応する明細をまとめる。"""
-    groups = {}
-    for index, (row, target) in enumerate(zip(lines, targets, strict=True), 1):
-        origin = (target["origin_key"], target.get("origin_position")) if target else None
-        groups.setdefault((_line_product(row), origin), []).append((index, row, target))
-    return groups
+def _paper_row_id(target):
+    return (target["origin_key"], target.get("origin_position")) if target else None
+
+
+class _PaperBindings:
+    """採用した原行、同じ製品の別明細、対応のない追加行を同じ版の中で照合する。"""
+
+    def __init__(self, lines, targets):
+        self.lines = lines
+        self.by_origin = {}
+        self.by_product = {}
+        self.groups = {}
+        for index, (row, target) in enumerate(zip(lines, targets, strict=True), 1):
+            product, origin = _line_product(row), _paper_row_id(target)
+            entry = (index, row, target)
+            if origin:
+                self.by_origin[origin] = entry
+            self.by_product.setdefault(product, []).append(row)
+            self.groups.setdefault((product, origin), []).append(entry)
+
+    def counts(self):
+        return Counter({key: len(rows) for key, rows in self.groups.items()})
 
 
 def _same_registered_course(before, after):
@@ -1260,56 +1282,57 @@ def _same_registered_course(before, after):
         "usage", "direction", "line_kind", "route", "per_day", "timings", "interval_days", "days", "times", "dosage"))
 
 
-def _moved_products(saved, old, lines, trace):
-    """同じ原行に残る製品を差し引き、別の原行や追加行に移った製品を特定する。"""
-    before = Counter(zip(map(_line_product, saved), old["row_ids"], strict=True))
-    after = Counter(zip(map(_line_product, lines), trace["row_ids"], strict=True))
-    return {product for product, _ in before - after} & {product for product, _ in after - before}
+def _restored_origins(previous, current):
+    """保存済みの紙から、以前は別の原行を指し、今回正しい原行に戻る明細を特定する。"""
+    originals = [target for _, _, target in previous.by_origin.values()]
+    old = _match_paper_lines(originals, previous.lines, legacy=False)
+    new = _match_paper_lines(originals, current.lines, legacy=False)
+    # 以前から原行を持たない追加行は、同じ製品でも付け替えの根拠にしない。
+    misplaced = {_paper_row_id(old[i - 1]) for key, (i, _, _) in previous.by_origin.items()
+                 if old[i - 1] and _paper_row_id(old[i - 1]) != key}
+    return {key for key, (i, _, _) in current.by_origin.items()
+            if key in misplaced and _paper_row_id(new[i - 1]) == key}
 
 
-def _check_paper_recipient(source, line, saved, lines, *, moved_products=None):
-    """同じ原行に結び付く薬が、訂正前後で別の明細にすり替わらないようにする。"""
-    product, replacement = _line_product(source), _line_product(line)
-    if product != replacement:
-        # 製品の選び直しは許可する。日数や用量も訂正したときに別行との入れ替えを見逃さない。
-        if moved_products and (product in moved_products or replacement in moved_products):
-            raise InvalidFields(["paper_origin"])
-        return
-    if _same_registered_course(source, line):
-        return
-    # 対応表がなければ、どちらかの版に同薬が複数あるだけで、受け手を一意に追えない。
-    for edition, other in ((saved, line), (lines, source)):
-        courses = [row for row in edition if _line_product(row) == product]
-        if len(courses) > 1 and (moved_products is None or any(_same_registered_course(row, other) for row in courses)):
-            raise InvalidFields(["paper_origin"])
-
-
-def _bind_legacy_correction(before, lines, targets):
-    """旧版で採用していなかった原行への付け替えを防ぎ、登録済みの時点は明細から引き継ぐ。"""
-    saved = before["lines"]
-    original = _legacy_bindings(saved, _paper_targets(before["paper_origin"], saved))
-    current = _legacy_bindings(lines, targets)
-    products = {product for product, _ in original}
-    for (product, origin), matches in current.items():
-        if not origin or product not in products:
+def _check_paper_recipients(previous, current, *, prior, trace):
+    """初回は採用する原本、訂正は直前に採用していた原行と登録明細を基準にする。"""
+    # 対応表のない旧版でも、削除した原行を追加行に復活させない。
+    if not current.by_origin.keys() <= previous.by_origin.keys():
+        raise InvalidFields(["paper_origin"])
+    before, after = previous.counts(), current.counts()
+    moved = {product for product, _ in before - after} & {product for product, _ in after - before}
+    same_course = _same_registered_course if prior else _same_legacy_dose
+    conflicts = set()
+    for origin, (_, line, _) in current.by_origin.items():
+        _, source, _ = previous.by_origin[origin]
+        product, replacement = _line_product(source), _line_product(line)
+        if product != replacement:
+            # 他の行と入れ替わらない製品の選び直しは許可する。
+            if not trace or product in moved or replacement in moved:
+                conflicts.add(origin)
             continue
-        previous = original.get((product, origin))
-        if not previous:
-            raise InvalidFields(["paper_origin"])
-        (_, source, _), = previous
-        (_, line, _), = matches
-        _check_paper_recipient(source, line, saved, lines)
+        if same_course(source, line):
+            continue
+        old, new = previous.by_product[product], current.by_product[product]
+        if ((len(old) > 1 and (not trace or any(same_course(row, line) for row in old)))
+                or (len(new) > 1 and (not trace or any(same_course(source, row) for row in new)))):
+            conflicts.add(origin)
+    if conflicts and (not prior or not trace or trace == prior["trace"]
+                      or not conflicts <= _restored_origins(previous, current)):
+        raise InvalidFields(["paper_origin"])
 
-    retained = {product for product, _ in current}
-    for (product, origin), sources in original.items():
-        if product not in retained:
+
+def _bind_legacy_correction(saved, current):
+    """照合済みの明細から旧版で保存した時点を引き継ぐ。"""
+    for (product, origin), sources in saved.groups.items():
+        if product not in current.by_product:
             continue
         for _, source, prior in sources:
             previous = _legacy_codes(prior, source)
             stored = source.get("portion_codes")
             if not (stored or any(previous)):
                 continue
-            matches = current.get((product, origin), [])
+            matches = current.groups.get((product, origin), [])
             if not prior:
                 # 原本と対応しなくても、訂正前後で登録済みの用法・用量が一意なら時点を保つ。
                 if sum(_same_registered_course(source, row) for _, row, _ in sources) != 1:
@@ -1351,22 +1374,19 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
                 line["portion_codes"] = _checked_codes(line, index, codes, saved)
         return
     targets = _paper_targets(origin, lines)
+    current = _PaperBindings(lines, targets)
+    if prior:
+        saved = before["lines"]
+        previous = _PaperBindings(saved, _paper_targets(prior, saved))
+    else:
+        accepted = [target for target in targets if target]
+        previous = _PaperBindings(accepted, accepted)
+    _check_paper_recipients(previous, current, prior=prior, trace=trace)
     if prior and not old:
-        _bind_legacy_correction(before, lines, targets)
+        _bind_legacy_correction(previous, current)
         return
-    previous = {}
-    moved = None
-    if old:
-        for line, target in zip(before["lines"], _paper_targets(prior, before["lines"]), strict=True):
-            if target:
-                previous[target["origin_key"]] = line
-        moved = _moved_products(before["lines"], old, lines, trace)
-    for index, (line, target) in enumerate(zip(lines, targets, strict=True), 1):
-        if not target:
-            continue
-        source = previous.get(target["origin_key"])
-        if source:
-            _check_paper_recipient(source, line, before["lines"], lines, moved_products=moved)
+    for row_id, (index, line, target) in current.by_origin.items():
+        source = previous.by_origin[row_id][1] if old else None
         codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
         if not any(codes or ()):
             if source and source.get("portion_codes"):

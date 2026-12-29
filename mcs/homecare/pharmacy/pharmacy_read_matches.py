@@ -258,11 +258,6 @@ def _courses(db, ids):
                 continue
             line = dict(row)
             directions.read_line(line, allow_unreadable=True)
-            if line["timings"] is not None:
-                try:
-                    line["timings"] = json.loads(line["timings"])
-                except (ValueError, TypeError, RecursionError):
-                    line["unreadable_direction"] = True
             lines.append(rp.prn_times(line))
         courses[rx_id] = {"dispensed_on": day, "facts": _facts(lines),
                           "identities": Counter(map(_line_identity, lines))}

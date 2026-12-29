@@ -188,9 +188,8 @@ def _line(row, *, for_review=False):
     # Only rows predating Rp entry can contain an as-needed count in the days column.
     line = dict(row)
     directions.read_line(line, allow_unreadable=for_review)
-    for field in ("timings", "dosage"):
-        if line[field] is not None:
-            line[field] = json.loads(line[field])
+    if line["dosage"] is not None:
+        line["dosage"] = json.loads(line["dosage"])
     if isinstance(line["dosage"], dict) and "portion_codes" in line["dosage"]:
         line["portion_codes"] = line["dosage"].pop("portion_codes")
     for field in ("one_pack", "mixing"):
@@ -250,6 +249,11 @@ def _attach_copy_origins(db, rows):
 
 def index_course_members(lines, groups, orders=()):
     """Use row numbers for both preparation and additional instructions in a freshly read course."""
+    # 前回Doの対象確認では位置だけを読む。明細を読んだ場合は、時点が欠けた処方を丸ごと保留する。
+    missing = [f"lines.{index}.timings" for index, line in enumerate(lines, 1)
+               if "timings" in line.keys() and line["timings"] is None]
+    if missing:
+        raise InvalidFields(missing)
     if not groups and not orders:
         return
     numbers = {line["position"]: index for index, line in enumerate(lines, 1)}
@@ -324,7 +328,7 @@ def stored_course_parts(db, ids, *, positions=False):
     for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
                             f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
         shown = {"group_no": group["group_no"], "kind": group["kind"], "label": group["label"],
-                 "timings": rp.read_group_timings(group["timings"]), "note": group["note"], "positions": []}
+                 "timings": rp.read_stored_timings(group["timings"]), "note": group["note"], "positions": []}
         by_number[group["prescription_id"], group["group_no"]] = shown
         groups[group["prescription_id"]].append(shown)
     for member in db.execute("SELECT prescription_id,group_no,position FROM pharmacy_prescription_prep_members "
@@ -516,7 +520,13 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
         return None
     if not positive(copied_from):
         raise InvalidFields(["copied_from"])
-    origin = prescription(db, copied_from)
+    try:
+        origin = prescription(db, copied_from)
+    except directions.UnreadableTimings:
+        # A selected 前回Do source is no longer available, even if its version did not change.
+        if expected_previous_key is not None:
+            raise Conflict("version_conflict") from None
+        raise
     require_same_version(origin, expected_source_version, optional=expected_previous_key is None)
     # The patient on a wrong-patient void is precisely the person this prescription did not belong to.
     if origin["patient_id"] != patient_id or origin["void_kind"] == "wrong_patient":

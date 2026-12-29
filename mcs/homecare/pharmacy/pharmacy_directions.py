@@ -7,6 +7,7 @@ import unicodedata
 
 from mcs_util import strict_json
 import pharmacy_dosage as dosage
+from pharmacy_rp import read_stored_timings
 import pharmacy_usage_master as master
 
 FORMS = {"1": "内服", "2": "頓服", "3": "外用", "4": "内服滴剤", "5": "注射", "6": "医療材料", "9": "不明"}
@@ -65,6 +66,10 @@ class UnreadableDirection(ValueError):
     """A stored electronic direction cannot safely be interpreted as a dosing schedule."""
 
 
+class UnreadableTimings(UnreadableDirection):
+    """A stored timing list cannot be projected onto a prescription editor without losing information."""
+
+
 def read_stored(raw):
     """Read stored instructions without looking them up against a newer usage master."""
     try:
@@ -82,7 +87,7 @@ def read_stored(raw):
 
 
 def read_line(line, *, allow_unreadable=False):
-    """Keep a failed read distinct from a legacy line without a structured direction."""
+    """Read the saved schedule, including timings on legacy rows without a structured direction."""
     if line["direction"] is not None:
         try:
             line["direction"] = read_stored(line["direction"])
@@ -91,6 +96,11 @@ def read_line(line, *, allow_unreadable=False):
                 raise
             line["direction"] = None
             line["unreadable_direction"] = True
+    line["timings"] = read_stored_timings(line["timings"])
+    if line["timings"] is None:
+        if not allow_unreadable:
+            raise UnreadableTimings("invalid_direction")
+        line["unreadable_direction"] = True
 
 
 def _compact(text):
