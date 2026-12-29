@@ -1559,6 +1559,82 @@ class TestPaperTrace(TestCase):
         self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], [2])
         self.assertEqual([p["current"] for p in previous["fill_basis"]["paper"]["portions"]], [10])
 
+    def _second_restricted(self, drug):
+        self._split_case("101,2,1,,20", "102,2,10,20", f"111,2,1,,{origin.USAGE},2",
+                         f"201,2,1,1,2,{drug},2,1,錠", "281,2,1,1,3,後発品変更不可,")
+        return self.request("split", row_ids=(1, 2))
+
+    def _check_registered_blank(self, **specified):
+        body = self._second_restricted("690000011,合成先発錠５ｍｇ")
+        second = body["values"]["lines"][1]
+        if "supplements" in specified:
+            second["direction"]["supplements"] = specified.pop("supplements")
+        second.update(specified)
+        saved = self.save(body)
+        key = saved["prescription_id"]
+        for kept, other_days in ((1, 10), (2, 14)):
+            with self.subTest(kept=kept):
+                correct = self._linked_edit(saved, [kept])
+                correct["values"]["lines"][0]["days"] = 9
+                shown = self.write("preview", correct)
+                wrong = deepcopy(correct)
+                wrong["values"]["paper_origin"]["trace"] = {"row_ids": [3 - kept], "excluded": [kept]}
+                for days in (9, other_days):
+                    wrong["values"]["lines"][0]["days"] = days
+                    self._reject_paper_assignment(wrong, shown["digest"])
+                # 正しい原行を指定しても、他方の日数と組み合わせることはできない。
+                mixed = deepcopy(correct)
+                mixed["values"]["lines"][0]["days"] = other_days
+                self._reject_paper_assignment(mixed, shown["digest"])
+        self.assertEqual(self.history(key)["version"], 1)
+        self.save(correct, expected_digest=shown["digest"])
+        for view in (shown, self.history(key)):
+            row, = view["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((row["origin_position"], row["days"], row["split_current"], row["change_restrictions"]),
+                             (2, 9, 10, ["generic_prohibited"]))
+            for field in ("interval_days", "timings", "direction"):
+                self.assertEqual(view["lines"][0][field], saved["lines"][1][field])
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        dose, = previous["fill_basis"]["doses"]
+        again = self.scan("split")
+        self.assertEqual(again["fill"], previous["fill_basis"]["paper"])
+        portion, = again["fill"]["portions"]
+        self.assertEqual((dose["original"], dose["days"], portion["positions"], portion["current"]), (2, 9, [2], 10))
+
+    def test_interval_distinguishes_every_other_day_from_no_specified_interval(self):
+        self._check_registered_blank(interval_days=2)
+
+    def test_explicit_times_differ_from_empty_even_when_the_usage_names_the_same_times(self):
+        self._check_registered_blank(timings=["morning", "evening"])
+
+    def test_direction_supplement_distinguishes_the_course_from_one_without_it(self):
+        self._check_registered_blank(supplements=[{"kind": "3", "text": "隔日"}])
+
+    def test_legacy_unique_products_keep_their_instructions_after_reordering_and_renumbering(self):
+        body = self._second_restricted("690000012,合成後発錠５ｍｇ")
+        snap = self.write("preview", body)["paper_origin"]
+        snap.pop("trace")
+        saved = self.save({"values": {**body["values"], "paper_origin": snap}})
+        key = saved["prescription_id"]
+        first, second = saved["lines"]
+        for positions in ((2, 1), (1, 2), (2,)):
+            with self.subTest(positions=positions):
+                lines = [{**(first if pos == 1 else second), "rp_no": i} for i, pos in enumerate(positions, 1)]
+                edit = {"id": key, "expected_version": saved["version"], "values": {
+                    "lines": lines, "prep_groups": [], "mixes": [], "paper_origin": snap}}
+                shown = self.write("preview", edit)
+                saved = self.save(edit, expected_digest=shown["digest"])
+                for view in (shown, self.history(key)):
+                    registered = view["three_layer"]["layers"]["registered"]
+                    self.assertNotIn("trace", registered)
+                    self.assertEqual([(r["origin_position"], r["split_current"], r["change_restrictions"])
+                                      for r in registered["lines"]],
+                                     [(1, 14, []) if pos == 1 else (2, 10, ["generic_prohibited"]) for pos in positions])
+                previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                              registry=REGISTRY)["previous"]
+                self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], list(positions))
+
     def test_legacy_addition_cannot_revive_a_removed_products_split_and_restrictions(self):
         self._split_case("101,2,1,,20", "102,2,10,20", "111,2,1,,１日１回朝食後　服用,1",
                          "201,2,1,1,2,690000012,合成後発錠５ｍｇ,1,1,錠", "281,2,1,1,3,後発品変更不可,")

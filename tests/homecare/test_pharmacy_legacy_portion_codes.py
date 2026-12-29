@@ -654,6 +654,63 @@ class TestLegacyPortionCodes(TestCase):
 
 
 class TestPortionTargets(TestCase):
+    def test_registered_fields_distinguish_both_rows_even_when_one_is_blank(self):
+        # 旧原本には用法・用量の確定値がない。直前版の1項目と、今回訂正する日数か用量で区別する。
+        original = paper.clean_paper_origin({
+            "lines": [{"origin_position": i, "rp_no": i, "drug_code": "690000001", "code_system": "mhlw_medicine",
+                       "change_restrictions": ["generic_prohibited"] if i == 2 else []} for i in (1, 2)],
+            "trace": {"row_ids": [1, 2], "excluded": []}})
+
+        def course(*, form_name="", standard_unit="", conversion="", **values):
+            row = line(**values)
+            row["direction"]["form_name"] = form_name
+            row["dosage"].update(standard_unit=standard_unit, conversion=conversion)
+            return row
+
+        for field, first, second in (
+            ("form", course(), course(form="3")),
+            ("form_name", course(form="9"), course(form="9", form_name="合成")),
+            ("route", course(form="5", route=""), course(form="5", route="subcutaneous")),
+            ("usage", course(), course(usage="合成別用法")),
+            ("supplements", course(), course(supplements=[{"kind": "3", "text": "隔日"}])),
+            ("timings", course(timings=[]), course(timings=["morning"])),
+            ("interval_days", course(interval_days=None), course(interval_days=2)),
+            ("interval_days", course(interval_days=1), course(interval_days=2)),
+            ("per_day", course(per_day=None), course(per_day=2)),
+            ("days", course(form="3", days=None), course(form="3", days=7)),
+            ("times", course(form="2", times=5), course(form="2", times=10)),
+            ("amount", course(), course(amount="2")),
+            ("unit", course(), course(unit="包")),
+            ("potency", course(), course(potency="2")),
+            ("standard_unit", course(standard_unit="包", conversion="2"), course(standard_unit="個", conversion="2")),
+            ("conversion", course(standard_unit="包", conversion="2"), course(standard_unit="包", conversion="3")),
+            ("conversion", course(), course(standard_unit="包", conversion="2")),
+            ("single", course(per_day=2), course(per_day=2, single="0.5")),
+            ("portions", course(per_day=2), course(per_day=2, portions=["0.25", "0.75"])),
+        ):
+            def revised(row, number, rp_no=1):
+                result = deepcopy(row)
+                result["rp_no"] = rp_no
+                if field in ("days", "times"):
+                    result["dosage"]["amount"] = str(number)
+                else:
+                    result["days"] = number
+                return result
+
+            old = [revised(first, 14), revised(second, 10, 2)]
+            before = {"paper_origin": original, "lines": old}
+            for kept, other_days in ((1, 10), (2, 14)):
+                with self.subTest(field=field, kept=kept):
+                    correct = {**original, "trace": {"row_ids": [kept], "excluded": [3 - kept]}}
+                    wrong = {**original, "trace": {"row_ids": [3 - kept], "excluded": [kept]}}
+                    kept_row = revised(old[kept - 1], 9)
+                    paper.bind_paper_lines(correct, [kept_row], before=before, editing_lines=True)
+                    mixed = revised(kept_row, other_days)
+                    for snap, row in ((wrong, kept_row), (wrong, mixed), (correct, mixed)):
+                        with self.assertRaises(InvalidFields) as error:
+                            paper.bind_paper_lines(snap, [row], before=before, editing_lines=True)
+                        self.assertEqual(error.exception.fields, ["paper_origin"])
+
     def test_traced_corrections_compare_each_confirmed_difference_when_another_field_is_edited(self):
         origin = _origin()
         for item in origin["lines"]:

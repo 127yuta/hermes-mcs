@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 import time
+from typing import NamedTuple
 import unicodedata
 
 from homecare_records import InvalidFields, calendar_date
@@ -848,8 +849,7 @@ _PAPER_HEADER_FIELDS = ("expires_on", "residual_instruction", "split", "refill_c
 _PAPER_INSTRUCTIONS = ("split_current", "split_total", "portion_codes", "change_restrictions", "brand_preference",
                        "prep", "usage_supplements", "supplements")
 _PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", *_PAPER_INSTRUCTIONS)
-_COURSE_FIELDS = tuple(i for i, name in enumerate(PaperRow._fields) if name not in {"product", "master_name"})
-_COURSE_NAMES = frozenset(PaperRow._fields[i] for i in _COURSE_FIELDS)
+_COURSE_NAMES = frozenset(PaperRow._fields) - {"product", "master_name"}
 
 
 def _same_legacy_dose(target, line):
@@ -892,8 +892,8 @@ def _paper_candidates(line, paper_lines, registered):
         return []
     if repeated or (line.get("dosage") or {}).get("portions"):
         return [row for row in matches if _same_legacy_dose(row, line)]
-    # 原本・登録ともに1行なら、用量を訂正しても同じ剤の指示を保つ。
-    return [row for row in matches if line.get("rp_no") is not None and row.get("rp_no") == line["rp_no"]]
+    # 原本・登録ともに製品が1行なら、剤番号の振り直しや均等な用量の訂正後も対応を保つ。
+    return matches
 
 
 def _unique_targets(candidates):
@@ -1312,9 +1312,13 @@ def _original_course(line):
     return paper_row({**line, "direction": direction, "dosage": line})
 
 
+def _course_values(row):
+    return {name: getattr(row, name) for name in _COURSE_NAMES}
+
+
 def _read_courses(rows):
     """原文とは別に、読取時に照合した項目だけを保存する。未確定の欄は補わない。"""
-    return [{name: getattr(row, name) for name in _COURSE_NAMES} for row in rows]
+    return list(map(_course_values, rows))
 
 
 def _course_tuple(value):
@@ -1371,6 +1375,24 @@ def _related_keys(origin, groups, possible):
     return related
 
 
+class _Course(NamedTuple):
+    """同じ製品の別明細と区別できる項目だけを持つ。原文や保存用の読取値は変えない。"""
+    product: tuple[str, str] | None
+    master_name: str | None
+    fields: dict
+
+
+def _confirmed_course(row, *, registered=None):
+    """原本の未確定値は比較しない。検証済みの登録明細では「指定なし」も確定した値。"""
+    fields = _course_values(row)
+    if registered is None or not registered.get("direction"):
+        fields = {name: value for name, value in fields.items() if value is not None}
+    else:
+        # 用法から分かる時点とは別に、登録明細同士では時点欄が空かどうかも照合する。
+        fields["entered_timings"] = tuple(sorted(registered.get("timings") or ()))
+    return _Course(row.product, row.master_name, fields)
+
+
 class _PaperProducts:
     """原コードによる取り違えの検出と、読取時に確定した製品の対応を分ける。"""
 
@@ -1399,7 +1421,7 @@ class _PaperProducts:
             source = (system, code) if system and code and code.strip("0") and code not in excluded else None
             self.sources.append(source)
             product = self.aliases.get(source) or row.product or product_key(line.get("code_system") or system, code)
-            rows.append(row._replace(product=product))
+            rows.append(_confirmed_course(row._replace(product=product)))
         self.original = _PaperBindings(self.normalized(lines), lines, rows)
 
     def normalized(self, lines):
@@ -1423,7 +1445,8 @@ class _PaperProducts:
 
     def bindings(self, lines, targets):
         compared = self.normalized(lines)
-        return _PaperBindings(compared, targets, list(map(paper_row, compared)))
+        rows = [_confirmed_course(paper_row(line), registered=line) for line in compared]
+        return _PaperBindings(compared, targets, rows)
 
     def comparable(self, left, right):
         """別製品と判別できない組では、除外や選び直しの前後で指示の取り違えを調べる。"""
@@ -1540,8 +1563,8 @@ class _PaperBindings:
         candidates = [
             [line for line, source in zip(original.lines, original.rows, strict=True)
              if source.product and source.product == row.product
-             and (source.usage or source.amount or source.portions)
-             and all(source[i] is None or source[i] == row[i] for i in _COURSE_FIELDS)]
+             and (source.fields.get("usage") or source.fields.get("amount") or source.fields.get("portions"))
+             and source.fields.items() <= row.fields.items()]
             for row in self.rows
         ]
         # 追加明細も一意性の検査に含めるが、原行の移動元にはしない。
@@ -1553,16 +1576,17 @@ class _PaperBindings:
 def _distinguishes(expected, other, actual, retained, *, reverse):
     """別行を示す値が一つでもあれば False、区別できる値がなければ None を返す。"""
     identified = None
-    for field in _COURSE_FIELDS:
+    for field in expected.keys() & other.keys() & actual.keys():
         wanted, alternative, value = expected[field], other[field], actual[field]
-        if wanted == alternative or None in (wanted, alternative, value):
+        if wanted == alternative:
             continue
         # 訂正で初めて差が付いた項目は、訂正前の行を区別できない。
-        if reverse and retained is not None and retained[field] in (None, value):
+        known = retained is not None and field in retained
+        if reverse and retained is not None and (not known or retained[field] == value):
             continue
         if value == alternative:
             return False
-        if value == wanted or retained is not None and retained[field] == alternative:
+        if value == wanted or known and retained[field] == alternative:
             identified = True
     return identified
 
@@ -1577,7 +1601,9 @@ def _course_checks(origin, left, right, peers, *, reverse, previous):
             continue
         # 手入力の行が以前からあったかは、紙の原本からは分からない。
         receiving = previous if reverse and not other_id else right
-        result = _distinguishes(expected, other, actual, receiving._counterpart(other_id, other), reverse=reverse)
+        retained = receiving._counterpart(other_id, other)
+        result = _distinguishes(expected.fields, other.fields, actual.fields,
+                                retained.fields if retained else None, reverse=reverse)
         peer = left.by_origin[other_id][2] if other_id else None
         if result is not None or any((target.get(k) or None) != ((peer or {}).get(k) or None) for k in _PAPER_INSTRUCTIONS):
             yield (reverse, other_id or i), result
