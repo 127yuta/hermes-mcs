@@ -273,20 +273,21 @@ function rxGrid(record, options = {}) {
       Boolean(data.previous && data.comparison_state && data.comparison_state !== "ok");
     const globalUncomparable = stateBad || Boolean(data.previous && !marks);
     const hasPrev = Boolean(data.previous) && !globalUncomparable;
-    const byPos = new Map(), prevToCurr = new Map(), prevCounts = new Map();
+    const byPos = new Map(), prevToCurrs = new Map(), currToPrevs = new Map();
     const addPair = (prev, curr) => {
-      if (!Number.isInteger(prev) || !Number.isInteger(curr)) return;
-      if (prevToCurr.get(prev) === curr) return;
-      prevCounts.set(prev, (prevCounts.get(prev) || 0) + 1);
-      prevToCurr.set(prev, curr);
+      if (prev == null || curr == null || prev === "" || curr === "") return;
+      const p = Number(prev), c = Number(curr);
+      if (!Number.isInteger(p) || p < 1 || !Number.isInteger(c) || c < 1) return;
+      (prevToCurrs.get(p) || prevToCurrs.set(p, new Set()).get(p)).add(c);
+      (currToPrevs.get(c) || currToPrevs.set(c, new Set()).get(c)).add(p);
     };
     if (Array.isArray(data.line_pairs)) {
       for (const pair of data.line_pairs) {
-        if (Array.isArray(pair)) addPair(Number(pair[0]), Number(pair[1]));
-        else if (pair && typeof pair === "object") addPair(Number(pair.previous_position ?? pair.prev), Number(pair.position ?? pair.curr));
+        if (Array.isArray(pair)) addPair(pair[0], pair[1]);
+        else if (pair && typeof pair === "object") addPair(pair.previous_position ?? pair.prev, pair.position ?? pair.curr);
       }
     } else if (data.line_pairs && typeof data.line_pairs === "object") {
-      for (const [prev, curr] of Object.entries(data.line_pairs)) addPair(Number(prev), Number(curr));
+      for (const [prev, curr] of Object.entries(data.line_pairs)) addPair(prev, curr);
     }
     const touch = pos => byPos.get(pos) || byPos.set(pos, {state: "", fields: [], methodChanged: false, uncomparable: false, anyChanged: false, ixDiff: false}).get(pos);
     for (const mark of marks?.lines || []) {
@@ -298,15 +299,22 @@ function rxGrid(record, options = {}) {
       if (info.fields.includes("pack_exclusion")) info.methodChanged = true;
       if (Number.isInteger(mark.previous_position)) addPair(mark.previous_position, mark.position);
     }
-    const currPaired = new Set();
-    for (const [prev, curr] of prevToCurr) if (prevCounts.get(prev) === 1) currPaired.add(curr);
+    const uniquePrevToCurr = new Map(), currPaired = new Set();
+    for (const [prev, currs] of prevToCurrs) {
+      if (currs.size !== 1) continue;
+      const [curr] = currs;
+      if (curr <= named.length && currToPrevs.get(curr)?.size === 1) {
+        uniquePrevToCurr.set(prev, curr);
+        currPaired.add(curr);
+      }
+    }
     const missingPrev = new Set((marks?.missing || []).filter(m => m.state === "missing" && Number.isInteger(m.position)).map(m => m.position));
     const resolvePrev = list => {
       if (!list?.length) return {targets: [], unresolved: true};
       const targets = [];
       let unresolved = false;
       for (const p of list) {
-        if (prevCounts.get(p) === 1) targets.push(prevToCurr.get(p));
+        if (uniquePrevToCurr.has(p)) targets.push(uniquePrevToCurr.get(p));
         else if (!missingPrev.has(p)) unresolved = true;
       }
       return {targets, unresolved};
@@ -351,7 +359,7 @@ function rxGrid(record, options = {}) {
     named.forEach((row, idx) => {
       const pos = idx + 1, rp = grid.rpOf(row), info = byPos.get(pos);
       const uncomparable = globalUncomparable || Boolean(info?.uncomparable) ||
-        Boolean(unresolvedPriorMethod && !currPaired.has(pos) && !info?.methodChanged && info?.state !== "added");
+        Boolean(unresolvedPriorMethod && !currPaired.has(pos) && info?.state !== "added");
       const added = !uncomparable && info?.state === "added";
       const methodChanged = !uncomparable && Boolean(info?.methodChanged);
       const anyChanged = !globalUncomparable && Boolean(info?.anyChanged);
@@ -377,6 +385,14 @@ function rxGrid(record, options = {}) {
       comparisonByRp.set(rp, sum);
     }
   };
+  const keepOrigin = (rec, {copied = false} = {}) => {
+    if (!rec) return null;
+    const next = {};
+    if (!copied && rec.paper_origin) next.paper_origin = rec.paper_origin;
+    if (!copied && rec.three_layer) next.three_layer = rec.three_layer;
+    if (rec.prescription_kind) next.prescription_kind = rec.prescription_kind;
+    return Object.keys(next).length ? next : null;
+  };
   const rxKind = () => {
     const live = grid.prescriptionKind?.() ?? table.closest("form")?.querySelector('[name="prescription_kind"]')?.value;
     if (live !== undefined) return live;
@@ -391,22 +407,29 @@ function rxGrid(record, options = {}) {
     const namedRows = allRows().filter(r => r.inputs.drug_name.value.trim());
     const rowPos = new Map(namedRows.map((r, i) => [r, i + 1]));
     const paperLines = Array.isArray(paperOrigin?.lines) ? paperOrigin.lines : null;
-    if (paperLines && paperLines.length === namedRows.length) {
+    const rowIds = threeLayer?.layers?.registered?.trace?.row_ids || paperOrigin?.trace?.row_ids;
+    const hasTrace = Array.isArray(rowIds) && rowIds.length === namedRows.length;
+    if (paperLines && (hasTrace || paperLines.length === namedRows.length)) {
       for (const row of drugs) {
-        const pos = rowPos.get(row), paperLine = pos ? paperLines[pos - 1] : null;
+        const pos = rowPos.get(row);
+        const originPos = pos ? (hasTrace ? rowIds[pos - 1] : pos) : null;
+        const paperLine = Number.isInteger(originPos) && originPos >= 1 ? paperLines[originPos - 1] : null;
         if (!paperLine || paperLine.days == null || String(paperLine.days) === String(daysVal)) continue;
-        const sameName = !paperLine.drug_name || paperLine.drug_name.trim() === row.inputs.drug_name.value.trim();
+        if (paperLine.drug_code && row.dataset.code && paperLine.drug_code !== row.dataset.code) continue;
         const sameCode = Boolean(paperLine.drug_code && row.dataset.code && paperLine.drug_code === row.dataset.code);
-        if (sameName || sameCode) return `処方${paperLine.days}${daysUnit}／今回交付${daysVal}${daysUnit}`;
+        const sameName = Boolean(paperLine.drug_name?.trim()) && paperLine.drug_name.trim() === row.inputs.drug_name.value.trim();
+        if (sameCode || sameName) return `処方${paperLine.days}${daysUnit}／今回交付${daysVal}${daysUnit}`;
       }
     }
     const dispLines = threeLayer?.layers?.dispensed?.present && Array.isArray(threeLayer.layers.dispensed.lines) ? threeLayer.layers.dispensed.lines : null;
-    const cmpRows = threeLayer?.comparisons?.registered_vs_dispensed?.rows || threeLayer?.comparisons?.origin_vs_dispensed?.rows;
+    const cmpRows = threeLayer?.comparisons?.registered_vs_dispensed?.rows;
     if (dispLines && Array.isArray(cmpRows)) {
       for (const row of drugs) {
         const pos = rowPos.get(row);
         if (!pos) continue;
-        const matches = cmpRows.filter(r => (r.prescription_position === pos && Number.isInteger(r.source_position)) || (r.index === pos && r.dispensed));
+        const matches = cmpRows.filter(r =>
+          !r.changed_fields?.includes("drug") &&
+          ((r.prescription_position === pos && Number.isInteger(r.source_position)) || (r.index === pos && r.dispensed)));
         if (matches.length !== 1) continue;
         const match = matches[0];
         const dispDays = Number.isInteger(match?.source_position) ? dispLines[match.source_position - 1]?.days : match?.dispensed?.days;
@@ -1063,9 +1086,12 @@ function rxGrid(record, options = {}) {
   grid.load = (lines, groups = [], mixes = [], rpNumbers = null) => {
     originRecord = null;
     clearComparison();
+    requiredByRp.clear();
+    requiredInputs.clear();
     dropUndo();
     grid.history?.clear();
     grid.clearPrepEditor?.();
+    grid.clearInstructions?.();
     for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
     const byRp = new Map();
@@ -1090,9 +1116,12 @@ function rxGrid(record, options = {}) {
   grid.reset = () => {
     originRecord = null;
     clearComparison();
+    requiredByRp.clear();
+    requiredInputs.clear();
     dropUndo();
     grid.history?.clear();
     grid.clearPrepEditor?.();
+    grid.clearInstructions?.();
     for (const rp of rps()) removeRp(rp);
     fresh.before(rpBody([]));
     prep.groups = []; prep.mixes = [];
@@ -1350,7 +1379,8 @@ function rxGrid(record, options = {}) {
   }
   // A successful save can leave the workspace open. Reopen the approved rows here too, so every
   // usage check, quantity and preparation instruction starts from that save. Picker marks stay local.
-  grid.saved = ({lines, prep_groups, mixes}) => {
+  grid.saved = savedRecord => {
+    const {lines, prep_groups, mixes} = savedRecord;
     // Match collect's order, skipping empty rps. Never infer automatic dates or totals from saved values.
     const bodies = rps().filter(rp => named(rp).length);
     const states = bodies.map(rp => rp.carry());
@@ -1360,7 +1390,8 @@ function rxGrid(record, options = {}) {
       return {...line, form_code: form, adopted: adopted ? adopted === "1" : null, masterUnit};
     });
     grid.load(saved, prep_groups, mixes);
-    rps().forEach((rp, index) => rp.adopt({...states[index], review: null}));
+    originRecord = keepOrigin(savedRecord);
+    rps().forEach((rp, index) => {rp.adopt({...states[index], review: null}); rp.refreshHead();});
   }
 
   // ---- Menus.
@@ -1498,10 +1529,8 @@ function rxGrid(record, options = {}) {
   grid.leave = () => options.leave?.();
   newPending();
   grid.load(rxStoredLines(record), record?.prep_groups, record?.mixes, record?.rp_numbers);
-  if (record?.paper_origin || record?.three_layer || record?.prescription_kind) {
-    originRecord = record;
-    for (const rp of rps()) rp.refreshHead();
-  }
+  originRecord = keepOrigin(record, {copied: Boolean(options.copied)});
+  if (originRecord) for (const rp of rps()) rp.refreshHead();
   return grid;
 }
 function rxOverLimit(count) {

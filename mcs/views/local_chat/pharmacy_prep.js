@@ -514,6 +514,14 @@ function rxPrepEditor(grid, unmark) {
     addButton.setAttribute("aria-expanded", "false");
     grid.instructionInput = null;
   };
+  grid.clearInstructions = () => {
+    grid.clearInstructionEditor();
+    grid.instructions = [];
+    hadSavedInstructions = false;
+    savedPca = [];
+    flaggedTargets.clear();
+    itemButtons.clear();
+  };
 
   grid.loadInstructions = (items, {mode = "create", source = null, previous = null} = {}) => {
     grid.clearInstructionEditor();

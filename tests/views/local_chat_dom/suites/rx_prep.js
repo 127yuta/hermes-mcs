@@ -4,8 +4,8 @@ const {document, button, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
-function workspace(h, record) {
-  const form = h.run("rxForm")(1, {...record, period_confirmed_at: null}, () => {});
+function workspace(h, record, options = {}) {
+  const form = h.run("rxForm")(1, {...record, period_confirmed_at: null}, () => {}, options);
   const grid = form.grid, panel = grid.prepPanel;
   const menu = (index, key) => {
     grid.rows()[index].inputs.drug_name.focus();
@@ -1289,14 +1289,17 @@ async function checkRpHeadAndComparison1719() {
     rp.inputs.usage.value = "朝夕食後";
     rp.refreshHead();
 
-    // 4. Production-shaped mixed prescription notes, line_pairs isolation, coexistence, unreadable/legacy precedence.
+    // 4. Production-shaped mixed prescription notes, grid.load clearing, line_pairs multiplicity/bounds, coexistence, unreadable/legacy precedence.
     const mixLines = [
       rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]}),
       rxElectronicLine("合成B", {rp_no: 2, days: 28, usage: "朝夕食後", timings: ["morning", "evening"]}),
       rxElectronicLine("合成C", {rp_no: 3, days: 5, usage: "朝食後", timings: ["morning"]}),
       rxElectronicLine("合成D", {rp_no: 4, days: 28, usage: "朝食後", timings: ["morning"]}),
     ];
+    // grid.load itself clears prior prescription-wide instructions and required markers without needing a separate clear.
     grid.load(mixLines, [], [], [1, 2, 3, 4]);
+    assert.equal(grid.instructions.length, 0);
+    assert.equal(grid.rps()[3].head.querySelector(".chip-warn")?.textContent ?? null, null);
     grid.loadInstructions([
       {kind: "schedule", status: "confirmed", timings: ["evening"], origin: {kind: "manual"},
         targets: [{scope: "line", number: 2}], value: {pattern: "daily", start_basis: "first_dose"}},
@@ -1304,16 +1307,18 @@ async function checkRpHeadAndComparison1719() {
     grid.refreshHeads(h.run("rxProblems")(form));
     assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "none");
     assert.equal(grid.rps()[3].head.querySelector(".chip-warn")?.textContent ?? null, null);
-    // Paper origin 28 days vs entered 21 days on Rp 1, schedule first_dose evening on Rp 2, unchanged Rp 1 one-pack removal via line_pairs,
-    // and Rp 2 dose change + dispensed_only instruction coexistence without tainting Rp 3/4.
+    // Paper origin 28 days vs entered 21 days on Rp 1 (with trace.row_ids), schedule first_dose evening on Rp 2,
+    // unchanged Rp 1 one-pack removal via line_pairs, and Rp 2 dose change + dispensed_only coexistence without tainting Rp 3/4.
     h.run("rxDrawMarks")(grid, {
       previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
       previous_period_confirmed: true, comparison_state: "ok",
       line_pairs: [[1, 1], [2, 2], [3, 3], [4, 4]],
       three_layer: {layers: {
         paper_origin: {present: true, lines: [
+          {drug_name: "除外薬", days: 14},
           {drug_name: "合成A", days: 28}, {drug_name: "合成B", days: 28}, {drug_name: "合成C", days: 5}, {drug_name: "合成D", days: 28},
         ]},
+        registered: {present: true, trace: {row_ids: [2, 3, 4, 5], excluded: [1]}},
         dispensed: {present: false, lines: []},
       }},
       marks: {
@@ -1333,6 +1338,68 @@ async function checkRpHeadAndComparison1719() {
     assert.doesNotMatch(content(grid.rps()[3].head), /前回比較不能|前回差/);
     assert.equal(grid.rps()[3].head.querySelector(".chip-warn")?.textContent ?? null, null);
     assert.equal(grid.dispensingSummary().drugs[3].methodComparison, "same");
+    // Many-to-1 / 1-to-many / conflicting marks vs line_pairs / out-of-range pairs / unpaired methodChanged + unresolved prior stay uncomparable.
+    h.run("rxDrawMarks")(grid, {
+      previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
+      previous_period_confirmed: true, comparison_state: "ok",
+      line_pairs: [[1, 1], [2, 1], [3, 99], {previous_position: null, position: 4}, [4, 4]],
+      marks: {
+        lines: [{position: 2, state: "changed", fields: [{key: "pack_exclusion", label: "包外", before: "", after: "吸湿"}]}],
+        groups: [{state: "missing", previous_number: 1, positions: [], previous_positions: [1], fields: []}],
+        mixes: [], missing: [],
+      },
+    });
+    assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "uncomparable");
+    assert.equal(grid.dispensingSummary().drugs[1].methodComparison, "uncomparable");
+    assert.equal(grid.dispensingSummary().drugs[1].anyChanged, true);
+    assert.equal(grid.dispensingSummary().drugs[3].methodComparison, "same");
+    // Conflicting marks.lines previous_position vs line_pairs on same curr is treated as ambiguous, not unique.
+    h.run("rxDrawMarks")(grid, {
+      previous: {prescription_id: 300, version: 1}, previous_period_confirmed: true, comparison_state: "ok",
+      line_pairs: [[1, 1], [4, 4]],
+      marks: {
+        lines: [{position: 1, previous_position: 2, state: "changed", fields: [{key: "days", label: "日数", before: "7", after: "21"}]}],
+        groups: [{state: "missing", previous_number: 1, positions: [], previous_positions: [1], fields: []}],
+        mixes: [], missing: [],
+      },
+    });
+    assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "uncomparable");
+    assert.equal(grid.dispensingSummary().drugs[3].methodComparison, "same");
+    // Blank paper drug_name or changed_fields:["drug"] in registered_vs_dispensed must not borrow another drug's days.
+    h.run("rxDrawMarks")(grid, {
+      previous: {prescription_id: 300, version: 1}, previous_period_confirmed: true, comparison_state: "ok",
+      line_pairs: [[1, 1], [2, 2], [3, 3], [4, 4]],
+      three_layer: {
+        layers: {
+          paper_origin: {present: true, lines: [{drug_name: "", days: 99}, {drug_name: "合成B", days: 28}, {drug_name: "合成C", days: 5}, {drug_name: "合成D", days: 28}]},
+          dispensed: {present: true, lines: [{drug_name: "別薬X", days: 14}, {drug_name: "合成B", days: 28}, {drug_name: "合成C", days: 5}, {drug_name: "合成D", days: 28}]},
+        },
+        comparisons: {registered_vs_dispensed: {rows: [{index: 1, status: "different", changed_fields: ["drug", "days"], dispensed: {days: 14}}]}},
+      },
+      marks: {lines: [], groups: [], mixes: [], missing: []},
+    });
+    assert.doesNotMatch(content(grid.rps()[0].head), /処方99日分|今回交付14日分/);
+    // Copied prescription must not carry prior paper_origin days, while grid.saved() preserves saved paper_origin days.
+    const paperRec = rxPreviousRecord({
+      lines: [rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]})],
+      rp_numbers: [1], prep_groups: [], mixes: [], instructions: [],
+      paper_origin: {lines: [{drug_name: "合成A", days: 28}]},
+    });
+    const wCopy = workspace(h, paperRec, {copiedFrom: {id: 7, version: 3, issued_on: "2026-11-19"}});
+    await settle();
+    assert.doesNotMatch(content(wCopy.grid.rps()[0].head), /処方28日分/);
+    wCopy.form.remove();
+    const wEdit = workspace(h, paperRec);
+    await settle();
+    assert.match(content(wEdit.grid.rps()[0].head), /処方28日分／今回交付21日分/);
+    wEdit.grid.saved(paperRec);
+    assert.match(content(wEdit.grid.rps()[0].head), /処方28日分／今回交付21日分/);
+    wEdit.grid.loadInstructions([
+      {kind: "schedule", status: "unconfirmed", timings: [], origin: {kind: "paper"}, targets: [{scope: "prescription"}], value: {}},
+    ]);
+    wEdit.grid.reset();
+    assert.equal(wEdit.grid.instructions.length, 0);
+    wEdit.form.remove();
     // Removed drug in marks.missing or ambiguous prior group does not taint unambiguously paired Rp 4.
     h.run("rxDrawMarks")(grid, {
       previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
