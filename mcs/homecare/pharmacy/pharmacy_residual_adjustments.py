@@ -19,13 +19,13 @@ import pharmacy_prescriptions as prescriptions
 
 _POS_TOKEN_RE = re.compile(r"(?:pos(?:ition)?\s*[:=]\s*|行\s*)([1-9][0-9]*)(?:のみ|だけ)?")
 _SUFFIX_RE = re.compile(r"(?:のみ|だけ)$")
-_INQ_SQL = (
+_INQ_SELECT = (
     "SELECT i.*, t.version AS target_current_version, t.voided_at AS target_voided_at, "
     "t.void_kind IS 'wrong_patient' AS target_wrong_patient, r.void_kind IS 'wrong_patient' AS reflected_wrong_patient, "
     "r.voided_at AS reflected_voided_at, r.version AS current_version FROM pharmacy_inquiries i "
     "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id AND t.patient_id=i.patient_id "
-    "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id AND r.patient_id=i.patient_id "
-    "WHERE i.patient_id=? AND (i.prescription_id=? OR i.reflected_prescription_id=?) ORDER BY i.inquiry_id ASC")
+    "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id AND r.patient_id=i.patient_id ")
+_INQ_SQL = _INQ_SELECT + "WHERE i.patient_id=? AND (i.prescription_id=? OR i.reflected_prescription_id=?) ORDER BY i.inquiry_id ASC"
 
 
 def _same_drug(a, b):
@@ -156,21 +156,62 @@ def _instructions(db, patient, pid, origin, paper_src, techo_parsed, techo_draft
             "techo_421": {"present": c421 > 0, "count": c421, "converted_to_measured": False}}
 
 
-def _has_line_update_between(db, pid, v_from, v_to):
-    if v_from >= v_to:
+def _is_receipt_reception_update(db, patient, pid, ev):
+    try:
+        before = json.loads(ev["before_json"] or "")
+        after = json.loads(ev["after_json"] or "")
+    except ValueError:
+        return False
+    if not (isinstance(before, dict) and isinstance(after, dict)):
+        return False
+    if (before.get("patient_id") != patient or after.get("patient_id") != patient
+            or before.get("prescription_id") != pid or after.get("prescription_id") != pid):
+        return False
+    if before.get("received_at") == after.get("received_at") or before.get("note") != after.get("note"):
+        return False
+    b_lines, a_lines = before.get("lines"), after.get("lines")
+    if not (isinstance(b_lines, list) and isinstance(a_lines, list)):
+        return False
+    if [dispensing_sources.line_digest(ln) for ln in b_lines] != [dispensing_sources.line_digest(ln) for ln in a_lines]:
+        return False
+    try:
+        if dispensing.content_digest({**before, "paper_origin": None}) != dispensing.content_digest({**after, "paper_origin": None}):
+            return False
+    except KeyError:
+        return False
+    updated_at = after.get("updated_at")
+    if updated_at is None:
         return False
     return db.execute(
-        "SELECT 1 FROM audit_events WHERE entity_id=? AND kind='pharmacy.prescription.update' "
+        "SELECT 1 FROM audit_events WHERE event_id>? AND actor_staff_id IS ? "
+        "AND kind IN ('pharmacy.receipt.link','pharmacy.receipt.unlink','pharmacy.receipt.cancel') "
+        "AND CASE WHEN json_valid(after_json) AND json_valid(before_json) THEN "
+        "json_extract(after_json,'$.patient_id')=? AND json_extract(after_json,'$.updated_at')=? AND ("
+        "(kind='pharmacy.receipt.link' AND json_extract(after_json,'$.prescription_id')=? "
+        "AND json_extract(after_json,'$.reception_source')=1 AND json_extract(after_json,'$.received_at') IS ?) "
+        "OR (kind IN ('pharmacy.receipt.unlink','pharmacy.receipt.cancel') "
+        "AND json_extract(before_json,'$.prescription_id')=? AND json_extract(before_json,'$.reception_source')=1)"
+        ") END LIMIT 1",
+        (ev["event_id"], ev["actor_staff_id"], patient, updated_at, pid, after.get("received_at"), pid)).fetchone() is not None
+
+
+def _has_line_update_between(db, patient, pid, v_from, v_to):
+    if v_from >= v_to:
+        return False
+    events = db.execute(
+        "SELECT event_id,actor_staff_id,before_json,after_json FROM audit_events "
+        "WHERE entity_id=? AND kind='pharmacy.prescription.update' "
         "AND CASE WHEN json_valid(after_json) THEN "
-        "json_extract(after_json,'$.version')>? AND json_extract(after_json,'$.version')<=? END LIMIT 1",
-        (pid, v_from, v_to)).fetchone() is not None
+        "json_extract(after_json,'$.version')>? AND json_extract(after_json,'$.version')<=? END ORDER BY event_id ASC",
+        (pid, v_from, v_to)).fetchall()
+    return any(not _is_receipt_reception_update(db, patient, pid, ev) for ev in events)
 
 
-def _sent_rows(db, rx_id, sent_rx, sent_version, current_rx, current_rows, current_meta):
+def _sent_rows(db, patient, rx_id, sent_rx, sent_version, current_rx, current_rows, current_meta):
     if all(type(ln.get("position")) is int and ln["position"] > 0 for ln in sent_rx["lines"]):
         rows, _, meta = _rx_rows(sent_rx, positions=True)
         return rows, meta, True
-    if (not _has_line_update_between(db, rx_id, sent_version, current_rx["version"])
+    if (not _has_line_update_between(db, patient, rx_id, sent_version, current_rx["version"])
             and len(sent_rx["lines"]) == len(current_rows)
             and [dispensing_sources.line_digest(ln) for ln in sent_rx["lines"]] == [r["line_digest"] for r in current_rows]):
         return current_rows, current_meta, True
@@ -260,10 +301,10 @@ def _evaluate(db, patient, rx, row, cache):
         sent_dig = dispensing.content_digest(sent_rx)
         if src_rx.get("unreadable_targets") or (src_id, row["sent_prescription_version"], sent_dig) in dispensing.compare_work(db, {src_id: src_clean}, [(src_id, row["sent_prescription_version"], sent_dig)])[1]:
             return {**base, "resolution": "source_stale", "reason": "source_content_changed"}
-        before_rows, before_meta, has_stored_positions = _sent_rows(db, src_id, sent_rx, row["sent_prescription_version"], src_rx, src_rows, src_meta)
+        before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, src_id, sent_rx, row["sent_prescription_version"], src_rx, src_rows, src_meta)
         source_target_keys = {b["line_key"]: src_rows[b["ordinal"] - 1]["line_key"] for b in before_rows}
     else:
-        before_rows, before_meta, has_stored_positions = _sent_rows(db, ref_id, sent_rx, row["sent_prescription_version"], ref_rx, ref_rows, ref_meta)
+        before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, ref_id, sent_rx, row["sent_prescription_version"], ref_rx, ref_rows, ref_meta)
     scoped, err = _resolve_scope(row, before_rows, has_stored_positions=has_stored_positions)
     if err or not scoped:
         return {**base, "resolution": "unapplied", "reason": err or "invalid_scope"}
@@ -277,7 +318,9 @@ def _evaluate(db, patient, rx, row, cache):
                         "invalid_quantity" if bad_days else None)
         if cerr:
             return {**base, "resolution": "unapplied", "reason": cerr}
-        updates.append({"target_key": a["line_key"] if ref_id == pid else source_target_keys[b["line_key"]],
+        source_key = source_target_keys[b["line_key"]] if row["prescription_id"] != ref_id else a["line_key"]
+        target_key = a["line_key"] if ref_id == pid else (source_key if row["prescription_id"] == pid else None)
+        updates.append({"target_key": target_key, "source_key": source_key, "reflected_key": a["line_key"],
                         "before": b, "after": a, "inquiry": row, "before_rows": before_rows, "after_rows": ref_rows,
                         "before_meta": before_meta, "after_meta": ref_meta, "source_target_keys": source_target_keys})
     return {**base, "resolution": "candidate", "updates": updates}
@@ -292,20 +335,53 @@ def _split_rps(before_rows, after_rows, updates, before_meta, after_meta):
         or len({p["days"] for m in ms if (p := app.get(m["line_key"]) or _pair_after(m, before_rows, after_rows, before_meta, after_meta)[0])}) > 1)}
 
 
-def _build_effective(original, evals, queried_id, orig_meta):
-    by_target, conflicts, conflicted, applied = {}, [], set(), set()
-    for ev in evals:
-        for u in (ev["updates"] if ev["resolution"] == "candidate" else ()):
-            by_target.setdefault(u["target_key"], []).append((ev, u))
+def _competing_evals(db, patient, rx, rows, evals, cache):
+    direct_ids = {r["inquiry_id"] for r in rows}
+    shared_ids = sorted({x for ev in evals if ev["resolution"] == "candidate"
+                         for x in (ev["prescription_id"], ev["reflected_prescription_id"]) if x})
+    if not shared_ids:
+        return []
+    marks = ",".join("?" for _ in shared_ids)
+    extra = db.execute(
+        f"{_INQ_SELECT}WHERE i.patient_id=? AND i.status IN ('reflected','partial') "
+        f"AND (i.prescription_id IN ({marks}) OR i.reflected_prescription_id IN ({marks})) "
+        "ORDER BY i.inquiry_id ASC",
+        (patient, *shared_ids, *shared_ids)).fetchall()
+    return [_evaluate(db, patient, rx, dict(r), cache) for r in extra if r["inquiry_id"] not in direct_ids]
+
+
+def _build_effective(original, evals, queried_id, orig_meta, competing=()):
+    direct_ids = {ev["inquiry_id"] for ev in evals}
+    by_target, by_claim, conflicts, conflicted, applied = {}, {}, [], set(), set()
+    for ev in (*evals, *competing):
+        if ev["resolution"] != "candidate":
+            continue
+        for u in ev["updates"]:
+            by_claim.setdefault(u["source_key"], set()).add(ev["inquiry_id"])
+            by_claim.setdefault(u["reflected_key"], set()).add(ev["inquiry_id"])
+            if u["target_key"] is not None and ev["inquiry_id"] in direct_ids:
+                by_target.setdefault(u["target_key"], []).append((ev, u))
     for orig in original["lines"]:
-        if len(cands := by_target.get(orig["line_key"], [])) > 1:
-            ids = [ev["inquiry_id"] for ev, _ in cands]
+        line_cands = by_target.get(orig["line_key"], [])
+        c_ids = set()
+        if len(line_cands) > 1:
+            c_ids.update(ev["inquiry_id"] for ev, _ in line_cands)
+        for _, u in line_cands:
+            for ck in (u["source_key"], u["reflected_key"]):
+                if len(by_claim.get(ck, ())) > 1:
+                    c_ids.update(by_claim[ck])
+        if c_ids:
+            ids = sorted(c_ids)
             conflicted.update(ids)
-            for ev, _ in cands:
+            for ev, _ in line_cands:
                 ev.update(resolution="conflict", reason="multiple_inquiries")
             conflicts.append({"line_key": orig["line_key"], "inquiry_ids": ids})
     for ev in evals:
-        if ev["resolution"] == "candidate" and ev["updates"] and ev["inquiry_id"] not in conflicted:
+        if ev["resolution"] == "candidate" and any(
+                len(by_claim.get(ck, ())) > 1 for u in ev["updates"] for ck in (u["source_key"], u["reflected_key"])):
+            ev.update(resolution="conflict", reason="multiple_inquiries")
+            conflicted.add(ev["inquiry_id"])
+        elif ev["resolution"] == "candidate" and ev["updates"] and ev["inquiry_id"] not in conflicted:
             ev["resolution"] = "applied"
             applied.add(ev["inquiry_id"])
     lines, memberships, has_split = [], [], False
@@ -316,7 +392,7 @@ def _build_effective(original, evals, queried_id, orig_meta):
         rp_no, orig_rp, split_rp, dy, orig_dy, st, en, inq_id, reason = (
             orig["rp_no"], orig["rp_no"], None, orig["days"], orig["days"], orig["started_on"],
             _effective_end(orig_raw, orig["started_on"]), None, None)
-        group_key, order_key = ("orig", orig["rp_no"]), (orig["rp_no"], 0, orig["rp_no"], 0)
+        group_key, order_key = ("orig", orig["rp_no"]), (orig["rp_no"], 0, orig["rp_no"], 0, 0)
         if len(cands) == 1 and not c_ids:
             ev, u = cands[0]
             b, a, inq = u["before"], u["after"], u["inquiry"]
@@ -326,8 +402,8 @@ def _build_effective(original, evals, queried_id, orig_meta):
             if split_rp is not None:
                 has_split = True
                 rp_no = a["rp_no"]
-                group_key = ("split", inq["inquiry_id"], b["rp_no"], a["rp_no"], a["days"])
-                order_key = (orig["rp_no"], 1, a["rp_no"], a["days"] or 0)
+                group_key = ("split", inq["reflected_prescription_id"], b["rp_no"], a["rp_no"], a["days"])
+                order_key = (orig["rp_no"], 1, a["rp_no"], a["days"] or 0, inq["reflected_prescription_id"])
             a_raw = u["after_meta"][a["line_key"]]["raw_line"]
             en, inq_id, reason = _effective_end(a_raw, st), inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
         elif not c_ids:
@@ -340,8 +416,9 @@ def _build_effective(original, evals, queried_id, orig_meta):
                                      else u0["source_target_keys"][m["line_key"]] == orig["line_key"])), None):
                     orig_rp, split_rp, rp_no = hit[0]["rp_no"], hit[0]["rp_no"], hit[1]["rp_no"]
                     has_split = True
-                    group_key = ("split", ev["inquiry_id"], hit[0]["rp_no"], hit[1]["rp_no"], hit[1]["days"])
-                    order_key = (orig["rp_no"], 1, hit[1]["rp_no"], hit[1]["days"] or 0)
+                    ref_id = u0["inquiry"]["reflected_prescription_id"]
+                    group_key = ("split", ref_id, hit[0]["rp_no"], hit[1]["rp_no"], hit[1]["days"])
+                    order_key = (orig["rp_no"], 1, hit[1]["rp_no"], hit[1]["days"] or 0, ref_id)
                     break
         lines.append({"line_key": orig["line_key"], "position": orig["position"], "drug_name": orig["drug_name"],
                       "rp_no": rp_no, "original_rp_no": orig_rp, "split_from_original_rp": split_rp,
@@ -377,13 +454,15 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
         original = {"prescription_id": pid, "version": rx["version"], "issued_on": rx["issued_on"],
                     "prescription_kind": rx.get("prescription_kind") or "", "voided": rx["voided_at"] is not None,
                     "content_digest": dispensing.content_digest(clean_rx), "lines": orig_rows}
+        cache = {pid: rx}
         rows = [dict(r) for r in db.execute(_INQ_SQL, (patient, pid, pid))]
-        evals = [_evaluate(db, patient, rx, r, {pid: rx}) for r in rows]
+        evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
+        competing = _competing_evals(db, patient, rx, rows, evals, cache)
         data = {"patient_id": patient, "prescription_id": pid, "original_prescription": original,
                 "original_instructions": _instructions(db, patient, pid, origin, paper_source, techo_parsed, techo_drafts),
                 "inquiries": {"unanswered_count": sum(1 for r in rows if r["status"] == "sent" and r["answered_at"] is None and r["target_voided_at"] is None),
                               "undecided_count": sum(1 for r in rows if r["status"] == "sent" and r["answered_at"] is not None and r["target_voided_at"] is None),
                               "items": evals},
-                "effective_prescription": _build_effective(original, evals, pid, orig_meta)}
+                "effective_prescription": _build_effective(original, evals, pid, orig_meta, competing)}
         data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
         return data
