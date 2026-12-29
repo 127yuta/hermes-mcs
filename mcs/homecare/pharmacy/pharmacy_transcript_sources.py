@@ -13,6 +13,7 @@ import homecare_audio_consent as consent
 import homecare_links as links
 import homecare_records as records
 import homecare_settings
+from homecare_store import Conflict
 import homecare_transcript_curation as curation
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, fold_map, positive, strict_json
@@ -1503,10 +1504,9 @@ def _reselect_gates_satisfied(reselect: dict | None) -> bool:
     return all(reselect.get(k) is True for k in required)
 
 
-def _visit_transcript_texts(db, visit_id: int) -> list[str]:
+def _visit_transcript_texts(db, visit_id: int):
     if not table_exists(db, "visit_audio") or not table_exists(db, "visit_transcript_segments"):
-        return []
-    texts: list[str] = []
+        return
     has_corr = table_exists(db, "visit_transcript_corrections")
     for row in db.execute(
         "SELECT a.audio_id,t.version AS transcript_version,s.n,s.text "
@@ -1516,21 +1516,35 @@ def _visit_transcript_texts(db, visit_id: int) -> list[str]:
         (visit_id,),
     ):
         if row["text"]:
-            texts.append(row["text"])
+            yield row["text"]
         if has_corr:
             corr_rows = db.execute(
                 "SELECT * FROM visit_transcript_corrections "
                 "WHERE audio_id=? AND transcript_version=? AND segment_n=? ORDER BY version ASC",
                 (row["audio_id"], row["transcript_version"], row["n"]),
-            ).fetchall()
-            if corr_rows:
-                try:
-                    confirmed_body = curation.confirmed_segment_text(row["text"], corr_rows)
-                    if confirmed_body:
-                        texts.append(confirmed_body)
-                except ValueError:
-                    pass
-    return texts
+            )
+            yield from curation.iter_corrected_segment_texts(row["text"], corr_rows)
+
+
+def _quoted_fields(db, visit_id, source, excerpts):
+    """原文や過去の訂正文をまとめて保持せず、照合対象の欄だけを残す。"""
+    def fold(text):
+        return fold_map(text)[0].strip("。、,.!?")
+
+    fields = {key: (fold(value), [fold(part) for part in excerpts if part in value])
+              for key, value in source.items() if isinstance(value, str)}
+    quoted = set()
+    for text in _visit_transcript_texts(db, visit_id):
+        segment = fold(text)
+        if not segment:
+            continue
+        for key, (value, parts) in fields.items():
+            # 職員の加筆前に選んだ範囲は短くても直接照合できる。
+            if any(part and (part in segment or len(segment) >= 4 and segment in part) for part in parts) or (
+                len(segment) >= 4 and (segment in value or len(value) >= 6 and value in segment)
+            ):
+                quoted.add(key)
+    return quoted
 
 
 def _check_reselect_clean(
@@ -1541,15 +1555,11 @@ def _check_reselect_clean(
     excerpts は欄の文のうち引用した範囲。職員が加筆しても、会話原文の一部なら除外する。
     """
     violations = []
-    raw_segments = [fold_map(t)[0].strip("。、,.!?") for t in _visit_transcript_texts(db, visit_id)]
-    raw_segments = [seg for seg in raw_segments if seg]
-
-    def quotes_transcript(text: str, *, excerpt=False) -> bool:
-        folded = fold_map(text)[0].strip("。、,.!?")
-        # 職員の自由記入欄と違い、選び直した範囲は短くても原文と直接照合できる。
-        if excerpt and folded and any(folded in seg for seg in raw_segments):
-            return True
-        return any(len(seg) >= 4 and (seg in folded or len(folded) >= 6 and folded in seg) for seg in raw_segments)
+    try:
+        quoted = _quoted_fields(db, visit_id, source, excerpts)
+    except Conflict:
+        # 原文と訂正履歴を照合できないときは、引用がないと判断しない。
+        return [{"field": key, "reason": "unknown_origin", "scope": "field"} for key in source]
 
     # 会話由来の採用範囲・由来台帳が付いた欄も検査対象にする。
     tainted_fields: set[str] = set()
@@ -1586,7 +1596,7 @@ def _check_reselect_clean(
         if key in tainted_fields:
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
-        if quotes_transcript(value) or any(part in value and quotes_transcript(part, excerpt=True) for part in excerpts):
+        if key in quoted:
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
     return violations

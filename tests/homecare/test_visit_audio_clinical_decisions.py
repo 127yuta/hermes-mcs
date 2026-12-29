@@ -313,7 +313,7 @@ def test_va40_usage_context_and_idempotent_batch_save(tmp_path):
         db.close()
 
 
-def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
+def test_hearing_shows_current_text_but_reports_exclude_reverted_quotes(tmp_path, monkeypatch):
     import homecare_transcript_curation as curation
     import pharmacy_hearings as hearings
 
@@ -329,11 +329,11 @@ def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
         corrected = "朝の薬AAが残っています。"
         audio_id = _seed_transcript(db, actor, patient, visit, original)
 
-        def change(version, action, **values):
+        def change(version, action, *, start=0, end=2, **values):
             with homecare_store.transaction(db):
                 return curation.add_correction_tx(
                     db, actor_context=ctx, actor=actor, patient_id=patient, visit_id=visit, audio_id=audio_id,
-                    transcript_version=1, segment_n=0, char_start=0, char_end=2, expected_version=version,
+                    transcript_version=1, segment_n=0, char_start=start, char_end=end, expected_version=version,
                     operation_id=f"synthetic-correction-{version}", action=action, **values,
                 )
 
@@ -357,7 +357,25 @@ def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
         assert sources(ctx) == [original]
         assert not sources(None)
         assert allowed(unrelated)
-        assert not allowed(original)
+        assert not allowed(original) and not allowed(corrected)
+        copied = {"visit_id": visit, "source_kind": "record", "field": "guidance", "quote": corrected}
+        assert not ts.report_excerpt_allowed(db, copied, 0, 4, inserted=corrected[:4] + " は確認済み")
+
+        # 2箇所の訂正と片方だけ取り消した中間の版も対象。成立しなかった組合せは除外しない。
+        evening = change(2, "correct", corrected_text="夕の")
+        other = change(3, "correct", start=3, end=5, corrected_text="BB")
+        change(4, "revert", reverts_correction_id=evening["correction_id"])
+        change(5, "needs_check", start=4, end=5)
+        assert sources(ctx) == ["合成薬BBが残っています。"]
+        change(6, "revert", start=3, end=5, reverts_correction_id=other["correction_id"])
+        assert sources(ctx) == [original]
+        before = db.total_changes
+        for text in (original, corrected, "夕の薬AAが残っています。", "夕の薬BBが残っています。", "合成薬BBが残っています。"):
+            assert not allowed(text)
+        assert allowed("朝の薬BBが残っています。") and allowed(unrelated)
+        monkeypatch.setattr(curation, "original_span_digest", lambda *_: "0" * 64)
+        assert not allowed(unrelated)
+        assert db.total_changes == before
     finally:
         db.close()
 
