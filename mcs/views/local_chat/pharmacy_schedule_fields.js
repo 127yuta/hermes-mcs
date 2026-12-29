@@ -50,7 +50,7 @@ function rxScheduleFields({area, value, kind, section, common, reject, startsOn,
   }
   const main = common("服用スケジュール", "ix_");
   const pattern = main.pick("pattern", "パターン", patterns);
-  main.pick("start_basis", "開始の根拠", {specified_date: "指定日", after_current_finish: "手元の薬が終了後", first_dose: "初回服用", unknown: "不明"});
+  main.pick("start_basis", "開始の根拠", RX_IX_START_BASES);
   main.integer("calendar_days", "暦日数", 3650);
   main.integer("dose_days", "実服用日数", 3650);
   const dateInPeriod = (date, control) => {
