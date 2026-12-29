@@ -167,18 +167,24 @@ function checkDoseRows(panel, test, rx, errors) {
   const grid = panel.querySelector(".rx-dose-grid");
   const timed = grid?.querySelector("tbody").children || [];
   const outside = panel.querySelector(".rx-dose-outside")?.children || [];
+  const sources = panel.querySelectorAll(".rx-injection-source");
   const slots = Object.keys(timings).filter(slot => Object.values(test.rows).some(row => row.slots.includes(slot)));
   const headers = grid?.querySelector("thead").querySelectorAll("th").slice(1) || [];
   if (Boolean(grid) !== Boolean(slots.length) || headers.map(th => th.textContent).join() !== slots.map(s => timings[s]).join()) {
     errors.add("columns");
   }
-  assert.equal(timed.length + outside.length, rx.lines.length);
+  assert.equal(timed.length + outside.length + sources.length, rx.lines.length);
   const byName = new Map(timed.map(item => [content(item.children[0]).split("\n").find(Boolean), item]));
   const otherRows = new Map(outside.map(item => [item.firstChild.textContent, item]));
-  assert.deepEqual(new Set([...byName.keys(), ...otherRows.keys()]), new Set(rx.lines.map((_, i) => lineLabel(rx, i + 1))));
+  const injections = new Map(sources.map(node => [node.firstChild.textContent, node.closest(".rx-pack-member")]));
+  assert.deepEqual(new Set([...byName.keys(), ...otherRows.keys(), ...injections.keys()]),
+    new Set(rx.lines.map((_, i) => lineLabel(rx, i + 1))));
   for (const [key, expected] of Object.entries(test.rows)) {
     const label = lineLabel(rx, Number(key.slice(1)));
-    const row = byName.get(label), other = otherRows.get(label);
+    const row = byName.get(label), injection = injections.get(label), other = injection || otherRows.get(label);
+    if (Boolean(injection) !== Boolean(expected.injection) || injection && !matches(injection, expected.injection)) {
+      errors.add("injection " + key);
+    }
     if (!expected.slots.length) {
       if (row || !other) errors.add("timing " + key);
       if (expected.caption && (!other || !matches(other, {show: expected.caption, hide: expected.hide}))) errors.add("caption " + key);
@@ -317,7 +323,8 @@ function checkDisplayCases() {
           negative("sparse", rx => {rx.lines[1].dosage.single = "";}, ["row L2", "timing L2"]);
           negative("crossRp", rx => {rx.prep_groups[0].positions = [1, 4];},
             ["row L3", "group 一包化1　合成包甲", "group 調剤グループの指定なし"]);
-          negative("pca", rx => {rx.instructions[0].targets[0].number = 3;}, ["instruction 1"]);
+          negative("pca", rx => {rx.instructions[0].targets[0].number = 3;}, ["injection L1", "instruction 1"]);
+          negative("pca", rx => {rx.instructions[1].targets[0].number = 2;}, ["injection L1", "injection L2", "instruction 2"]);
         } else {
           negative("strength", ({lines}) => {[lines[0], lines[1]] = [lines[1], lines[0]];}, ["row L1", "row L2"]);
           negative("single", rx => {rx.lines[0].dosage.unit = "g";}, ["row L1"]);

@@ -1711,6 +1711,70 @@ function regularScenario(h, change) {
   return {form, area, input, choose, date, submit, regular};
 }
 
+// 定期薬だけの写しで行番号が繰り上がっても、持続注射・麻薬PCAは参考を示し、不明か新しい確定入力で送る。
+async function checkRegularInfusions(entered) {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+    const {form, area, date, choose, submit, regular} = regularScenario(h, item => {
+      if (!item.rows) return;
+      item.positions = [2, 3];
+      item.review_count = 0;
+      item.rows[2] = {...item.rows[2], status: "eligible", checks: [{status: "eligible", timing: "morning", reasons: []}]};
+    });
+    const order = (kind, number, value) => ({kind, status: "confirmed", targets: [{scope: "line", number}],
+      origin: {kind: "manual"}, value: {route: "continuous_sc", applied_at: "2026-12-01T09:00", ...value}});
+    for (const [index, key] of [[1, "A"], [2, "B"]]) regular.lines[index] = rxElectronicLine("合成薬" + key, {
+      rp_no: index + 1, form: "5", drug_code: String(690000001 + index), amount: "8", unit: "管", route: "continuous_sc",
+      administration: "合成指示", entry: {name: "合成注射用法", code: "3071000000000011", per_day: 1}, started_on: "2026-12-01"});
+    const rate = {amount: "0.5", numerator_unit: "mL", time_unit: "hour"};
+    regular.instructions = [order("continuous_infusion", 2, {rate}), order("narcotic_pca", 3,
+      {narcotic_status: "narcotic", basal_rate: rate, confirmation: {status: "unconfirmed"}})];
+    await date();
+    await choose();
+    assert.ok(area.isConnected);
+    const grid = form.grid, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const field = name => editor.querySelector('[name="ix_' + name + '"]');
+    const set = (name, value) => {
+      field(name).value = value;
+      field(name).onchange?.();
+    };
+    assert.match(content(form), /前回の指示（参考）.*持続注射.*前回の指示（参考）.*PCA/s);
+    for (const number of [1, 2]) {
+      grid.instructionTarget(number).click();
+      const prior = content(editor.querySelector(".rx-prior-infusion"));
+      assert.match(prior, number === 1 ? /合成薬A/ : /合成薬B/);
+      assert.doesNotMatch(prior, /合成薬C/);
+      assert.equal(field("status").value, "", "the pharmacist chooses the status again");
+      set("status", entered && number === 1 ? "confirmed" : "unknown");
+      if (entered && number === 1) {
+        assert.equal(field("rate_amount").value, "");
+        assert.equal(field("cont_applied_at").value, "");
+        set("cont_route", "continuous_sc");
+        set("rate_amount", "2");
+        set("rate_numerator_unit", "mL");
+        set("rate_time_unit", "hour");
+        set("cont_applied_at", "2026-12-26T09:00");
+      }
+      button(editor, "指示を反映").click();
+      assert.ok(editor.hidden, content(editor).slice(-200));
+    }
+    await submit();
+    const [[, body]] = h.created();
+    assert.deepEqual(body.values.regular_copy.positions, [2, 3]);
+    const unknown = (kind, number) => ({kind, status: "unknown", targets: [{scope: "line", number}],
+      origin: {kind: "prescription", id: 7, version: 3}});
+    const [first, second] = JSON.parse(JSON.stringify(body.values.instructions));
+    assert.deepEqual(second, unknown("narcotic_pca", 2));
+    if (!entered) return assert.deepEqual(first, unknown("continuous_infusion", 1));
+    assert.deepEqual(first.origin, {kind: "corrected"});
+    assert.deepEqual(first.targets, [{scope: "line", number: 1}]);
+    assert.equal(first.status, "confirmed");
+    assert.equal(first.value.rate.amount, "2");
+    assert.match(first.value.applied_at, /^2026-12-26T09:00/);
+  } finally {sandbox.crypto = crypto; h.restore();}
+}
+
 async function checkRegularReasonAtStart() {
   const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
   try {
@@ -2638,6 +2702,8 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
     checkInterruptedRegularReplacement, checkTemporaryRegularContinuation].map(test =>
     whenPharmacy(collected("1748 " + test.name, test))),
   pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
+  [false, true].map(entered => whenPharmacy(collected("1728 regular infusions " + (entered ? "entered" : "unknown"),
+    () => checkRegularInfusions(entered)))),
   replacementStaff, recovery, staffSources, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
   ["retry", "failed", "replace"].map(step =>
     whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));

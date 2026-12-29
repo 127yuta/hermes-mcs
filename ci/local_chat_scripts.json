@@ -6996,6 +6996,10 @@
     "RX_EP_FORMS",
     "RX_EP_KINDS",
     "RX_EP_SUPPLEMENTS",
+    "RX_INJECTION_CONTAINERS",
+    "RX_INJECTION_INGREDIENT_UNITS",
+    "RX_INJECTION_MODES",
+    "RX_INJECTION_TECHNIQUES",
     "RX_INPUT",
     "RX_IX_AXES",
     "RX_IX_BASES",
@@ -7012,6 +7016,7 @@
     "RX_IX_WEEKDAYS",
     "RX_LINE_KINDS",
     "RX_PACK_EXCLUSIONS",
+    "RX_PCA_DELIVERY",
     "RX_PREP_KINDS",
     "RX_PRN_INTERVALS",
     "RX_QUANTITY",
@@ -7037,26 +7042,35 @@
     "rxEqual",
     "rxEquivalentQuantity",
     "rxHasPrnMinutes",
+    "rxInfusionTime",
+    "rxInjectionModeLabel",
+    "rxInjectionParts",
+    "rxInjectionUseFields",
     "rxInput",
+    "rxInstructionAdditionFields",
     "rxInstructionAxes",
-    "rxInstructionComponent",
+    "rxInstructionComponentFields",
     "rxInstructionConfirmation",
+    "rxInstructionConfirmationLabel",
     "rxInstructionDose",
+    "rxInstructionEdition",
     "rxInstructionFlag",
     "rxInstructionInfusion",
-    "rxInstructionInjection",
     "rxInstructionLine",
     "rxInstructionMixture",
+    "rxInstructionOrigin",
     "rxInstructionPeriod",
     "rxInstructionRateLabel",
     "rxInstructionSchedule",
     "rxInstructionSummary",
     "rxInstructionTargets",
+    "rxIsInfusion",
     "rxIsMinutePrn",
     "rxLineRow",
     "rxMenuButton",
     "rxNotify",
     "rxNumber",
+    "rxPcaDeliveryRule",
     "rxPeriodText",
     "rxPortionCheck",
     "rxPortionCode",
@@ -7443,9 +7457,30 @@
   {
    "name": "pharmacy_infusion_fields.js",
    "provides": [
-    "rxInfusionFields"
+    "rxInfusionFields",
+    "rxPcaDelivery"
    ],
-   "needs": {},
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "record_forms.js": [
+     "recordControlId"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_CONFIRM_STATES",
+     "RX_IX_CONT_ROUTES",
+     "RX_IX_TIME_UNITS",
+     "rxBolusExceedsLimit",
+     "rxEqual",
+     "rxInstructionConfirmation",
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxInstructionRateLabel",
+     "rxPcaDeliveryRule",
+     "rxRateNeedsWeight"
+    ]
+   },
    "needs_at_load": {}
   },
   {
@@ -7461,10 +7496,15 @@
      "recordControlId"
     ],
     "pharmacy_lines.js": [
+     "RX_INJECTION_CONTAINERS",
+     "RX_INJECTION_INGREDIENT_UNITS",
+     "RX_INJECTION_MODES",
+     "RX_INJECTION_TECHNIQUES",
      "RX_ROUTES",
      "rxDoseRatio",
      "rxDoseUnits",
      "rxEqual",
+     "rxIsInfusion",
      "rxReviewedAmount"
     ],
     "pharmacy_rp_table.js": [
@@ -7476,6 +7516,56 @@
     ],
     "pharmacy_infusion_fields.js": [
      "rxInfusionFields"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_injection_view.js",
+   "provides": [
+    "rxInjectionDose",
+    "rxInjectionFacts",
+    "rxInjectionLine",
+    "rxInjectionMix",
+    "rxInjectionNotice",
+    "rxInjectionRouteProblem",
+    "rxInjectionStatus",
+    "rxInjectionSupplyProblem",
+    "rxInjectionView",
+    "rxInjectionVolumeProblem"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDisclosureEscape",
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_INJECTION_CONTAINERS",
+     "RX_INJECTION_INGREDIENT_UNITS",
+     "RX_INJECTION_TECHNIQUES",
+     "RX_IX_KINDS",
+     "RX_IX_STATES",
+     "RX_ROUTES",
+     "rxDoseRatio",
+     "rxInjectionModeLabel",
+     "rxInjectionParts",
+     "rxInjectionUseFields",
+     "rxInstructionAdditionFields",
+     "rxInstructionComponentFields",
+     "rxInstructionConfirmation",
+     "rxInstructionConfirmationLabel",
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxInstructionOrigin",
+     "rxIsInfusion",
+     "rxRateNeedsWeight",
+     "rxRecordedQuantity",
+     "rxTargetLines",
+     "rxTimings"
+    ],
+    "pharmacy_directions.js": [
+     "RX_EP_DUMMY",
+     "RX_EP_EDITION"
     ]
    },
    "needs_at_load": {}
@@ -7582,6 +7672,7 @@
      "rxCheckedTargets",
      "rxConversionDetails",
      "rxEqual",
+     "rxInjectionModeLabel",
      "rxInstructionConfirmation",
      "rxInstructionSummary",
      "rxPeriodText",
@@ -7597,6 +7688,10 @@
      "RX_EP_DUMMY",
      "RX_EP_EDITION",
      "rxDirectionFormConflict"
+    ],
+    "pharmacy_injection_view.js": [
+     "rxInjectionLine",
+     "rxInjectionView"
     ],
     "pharmacy_prn_view.js": [
      "rxViewPrn"
@@ -7651,9 +7746,11 @@
      "el"
     ],
     "record_forms.js": [
+     "directoryKey",
      "formProblems"
     ],
     "pharmacy_lines.js": [
+     "RX_INJECTION_MODES",
      "RX_IX_CONFIRM_STATES",
      "RX_IX_KINDS",
      "RX_IX_PROC_ROUTES",
@@ -7670,12 +7767,15 @@
      "rxEqual",
      "rxHasPrnMinutes",
      "rxInstructionConfirmation",
+     "rxInstructionEdition",
      "rxInstructionLine",
      "rxInstructionPeriod",
      "rxInstructionSummary",
+     "rxIsInfusion",
      "rxIsMinutePrn",
      "rxPriorInstructionLabel",
      "rxRateNeedsWeight",
+     "rxReviewedDosage",
      "rxTimings"
     ],
     "pharmacy_drugs.js": [
@@ -8160,11 +8260,13 @@
      "rxHasPrnMinutes",
      "rxInput",
      "rxInstructionLine",
+     "rxIsInfusion",
      "rxNotify",
      "rxPriorInstructionLabel",
      "rxPublicDrugCode",
      "rxReadDoseCounts",
      "rxReviewedAmount",
+     "rxReviewedDosage",
      "rxRpNumbers",
      "rxSupplementText"
     ],
@@ -8941,8 +9043,13 @@
      "RX_TIMINGS",
      "rxCheckedTargets",
      "rxEqual",
+     "rxInstructionAxes",
+     "rxInstructionEdition",
+     "rxInstructionLine",
      "rxInstructionSummary",
+     "rxIsInfusion",
      "rxPeriodText",
+     "rxPriorInstructionLabel",
      "rxPublicDrugCode",
      "rxRpNumbers",
      "rxTargetLines",

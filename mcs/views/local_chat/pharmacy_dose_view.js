@@ -140,6 +140,8 @@ const RX_MISSING_TARGET_NOTICE = "指示の対象の薬を特定できません�
 
 function rxViewTargets(item, rx, rows, groups, mixes) {
   const targets = item.targets || [], scope = targets[0]?.scope;
+  const injection = item.status === "confirmed" && (item.kind === "injection" || item.kind === "injection_mix");
+  if (injection && !["line", "rp"].includes(scope) && !(scope === "mix" && item.kind === "injection_mix")) return null;
   const positions = new Set();
   for (const target of targets) {
     if (target?.scope !== scope || (scope !== "prescription" && !(Number.isInteger(target?.number) && target.number > 0))) return null;
@@ -149,10 +151,12 @@ function rxViewTargets(item, rx, rows, groups, mixes) {
     // their display positions but do not join a prescription or RP instruction.
     let matched = false;
     for (const n of rxTargetLines([target], rx).positions) {
-      if (!rows[n - 1]?.line.drug_name?.trim()) {
+      const line = rows[n - 1]?.line;
+      if (!line?.drug_name?.trim()) {
         if (rx.rows && (scope === "prescription" || scope === "rp")) continue;
         return null;
       }
+      if (injection && !rxInjectionLine(line)) return null;
       positions.add(n);
       matched = true;
     }
@@ -337,6 +341,7 @@ function rxMethodLabel(item) {
     if (v.method === "excluded") return rxExclusionText(v.exclusion_reason);
     return [({one_pack: "一包化", separate: "別包"})[v.method] || "包装を確認", v.group_label].filter(Boolean).join(" ");
   }
+  if (item.kind === "injection_mix") return rxInjectionModeLabel(v.prep_mode);
   if (item.kind === "processing") return (RX_IX_PROC_METHODS[v.method] || "加工") + "・" + rxProcessingCheckLabel(item);
   return name;
 }
@@ -443,9 +448,11 @@ function rxDrugCaption(row, rx) {
     rx.unverified_products?.includes(position) ? el("small", "薬品未照合", "hc-caution rx-product-warning") : null);
 }
 
-function rxViewInstructions(model, jump) {
+function rxViewInstructions(model, jump, shown) {
   const list = el("div", null, "rx-view-rules");
-  for (const {item, number, stale} of model.instructions) {
+  for (const entry of model.instructions) {
+    if (shown?.has(entry)) continue;
+    const {item, number, stale} = entry;
     const problem = stale === "course" ? "用法・期間を再確認" : stale === "pca" ? "関連する注射指示を再確認" :
       stale ? "対象の薬を再確認" : "";
     const status = rxInstructionConfirmation(item);
@@ -509,11 +516,16 @@ function rxViewGroups(body, model, jump) {
 
 function rxViewTiming(body, model, jump) {
   const {rx, rows} = model;
+  const injections = [];
   const columns = ["waking", "morning", "noon", "evening", "bedtime"].filter(key => rows.some(row => row.slots?.includes(key)));
   const {table, body: list} = rowTable(["薬品名・用法", ...columns.map(key => RX_TIMINGS[key])], {label: "服用時点と一包化", className: "rx-dose-grid"});
   const outside = el("ul", null, "rx-dose-outside");
   for (const row of rows) {
     const {line, slots, reason, fromCode} = row;
+    if (rxInjectionLine(line)) {
+      injections.push(row);
+      continue;
+    }
     const label = rxViewDrug(row, jump);
     if (reason) {
       const entry = el("li", null, "", label, el("span", reason, "hc-quiet"), rxDrugCaption(row, rx));
@@ -544,6 +556,20 @@ function rxViewTiming(body, model, jump) {
       el("div", null, "rx-dose-scroll", {tabIndex: 0, role: "region", "aria-label": "服用時点の表"}, table));
   }
   if (outside.children.length) body.append(el("h4", "時点の表に入らない薬"), outside);
+  if (injections.length) {
+    const {section, shown} = rxInjectionView(model, injections, {
+      drug: row => rxViewDrug(row, jump),
+      caption: row => {
+        const caption = rxDrugCaption(row, rx), marks = rxDoseMarks(row);
+        if (marks.length) caption.append(el("span", marks.join("　")));
+        return caption;
+      },
+      instruction: number => rxViewAction("追加指示" + number, jump, {number}),
+      overlaps: rxPeriodsOverlap,
+    });
+    body.append(section);
+    return shown;
+  }
 }
 
 function rxDrawDoseView(body, rx, view, jump) {
@@ -559,9 +585,8 @@ function rxDrawDoseView(body, rx, view, jump) {
     body.append(el("p", ["混合" + mix.mix_no + "　解除の確認が必要です。", mix.change,
       mix.ratio_text && "元の比率 " + mix.ratio_text].filter(Boolean).join("　"), "hc-caution"));
   }
-  if (view === "prep") rxViewGroups(body, model, activate);
-  else rxViewTiming(body, model, activate);
-  if (model.instructions.length) body.append(rxViewInstructions(model, activate));
+  const shown = view === "prep" ? rxViewGroups(body, model, activate) : rxViewTiming(body, model, activate);
+  if (model.instructions.length > (shown?.size || 0)) body.append(rxViewInstructions(model, activate, shown));
   if (!model.rows.length) body.append(el("p", "薬品名を入力すると、ここに表示します。", "hc-quiet"));
 }
 

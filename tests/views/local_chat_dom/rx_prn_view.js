@@ -53,7 +53,9 @@ function checkPrnProjection() {
     assert.match(content(c), /左側.*1回量 0\.50g（力価）.*交付 5回分/s);
     assert.doesNotMatch(content(c), /右側|追加指示3|1回量 2包/);
     for (const item of items) assert.doesNotMatch(content(item), /PCA|注射だけ|ロックアウト|0\.07|17分|791|792|日分|実績|残薬/);
-    assert.match(content(root.querySelector(".rx-view-rules")), /PCA.*17分.*注射だけの条件/s);
+    assert.match(content(root.querySelector(".rx-view-rules")), /PCA.*17分/s);
+    assert.match(content(root.querySelector(".rx-injections")), /追加指示5.*注射だけの条件/s);
+    assert.doesNotMatch(content(root.querySelector(".rx-view-rules")), /注射だけの条件/);
     a.querySelector(".rx-view-drug").click();
     right.querySelector("button").click();
     assert.equal(jumps[0].row.line, rx.lines[2]);
@@ -70,7 +72,9 @@ function checkPrnProjection() {
     assert.match(content(minute), /最短間隔 30分/);
     assert.doesNotMatch(content(minute), /PCA|注射だけ/);
     for (const item of others) assert.doesNotMatch(content(item), /最短間隔 30分/);
-    assert.match(content(root.querySelector(".rx-view-rules")), /PCA.*30分.*注射だけの条件/s);
+    assert.match(content(root.querySelector(".rx-view-rules")), /PCA.*30分/s);
+    assert.match(content(root.querySelector(".rx-injections")), /追加指示5.*注射だけの条件/s);
+    assert.doesNotMatch(content(root.querySelector(".rx-view-rules")), /注射だけの条件/);
     const twins = [prn(), prn({rp_no: 2})];
     const draw = h.run("rxDrawDoseView");
     draw(root, {lines: twins, instructions: [schedule(1, limits), schedule(2, {...limits, condition: "発熱時"})]}, "dose");

@@ -340,10 +340,7 @@ function rxSamePrescriptionLine(line, input) {
   // Only these checkboxes are a set. The display order differs from the ledger's sorted keys.
   fields.timings = [...fields.timings].sort();
   if (!Object.keys(fields).every(key => rxEqual(line[key], fields[key]))) return false;
-  return rxEqual(line.dosage, {...dosage, amount: rxReviewedAmount(dosage.amount),
-    unit: dosage.unit.normalize("NFKC"), standard_unit: dosage.standard_unit.normalize("NFKC"),
-    conversion: rxReviewedAmount(dosage.conversion, true), single: rxReviewedAmount(dosage.single),
-    portions: dosage.portions.map(value => rxReviewedAmount(value))});
+  return rxEqual(line.dosage, rxReviewedDosage(dosage));
 }
 function rxPaperValues(origin) {
   if (!origin) return null;
@@ -1401,7 +1398,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         value: {method: "crush", confirmation: {status: "unconfirmed"}}});
     }
   }
-  if (initialInstructions?.length) {
+  if (initialInstructions?.length || copiedFrom) {
     grid.loadInstructions?.(initialInstructions, {
       mode: current ? "edit" : copiedFrom ? "copy" : paperCrush ? "paperCrush" : "create",
       source: copiedFrom,
@@ -2616,7 +2613,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       source: {id: copiedFrom.id, version: copiedFrom.version}});
     priorNotes.hidden = !references.length;
     priorNotes.open = false;
-    priorNotes.replaceChildren(el("summary", "前回のメモ・期間指定（参考）"),
+    const label = copied.instructions?.some(rxIsInfusion) ? "前回のメモ・期間指定・投与指示（参考）" : "前回のメモ・期間指定（参考）";
+    priorNotes.replaceChildren(el("summary", label),
       ...references.map(text => el("p", text, "hc-note")));
     for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
     receipt?.remove();
@@ -3082,6 +3080,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       previewTurn++;
       const plan = grid.mixPlan();
       input = values(plan);
+      // A validated preview can omit an empty list. Keep the editor's distinction
+      // between no instructions, a cleared list and a missing or unreadable history.
+      const instructionState = rxInstructionState(grid.displayRx());
       const before = snapshot(input);
       const checked = await approval.prepare(() => inspect(input));
       const medicationReview = checked?.medication_changes && stillReviewing() && before === snapshot() ?
@@ -3147,10 +3148,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const displayLines = checked.lines.map((line, index) => ({
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
       }));
-      const reviewed = {...input, ...checked, lines: displayLines};
-      // A validated preview can omit an empty list. Keep the editor's distinction
-      // between no instructions, a cleared list and a missing history response.
-      if (!reviewed.instructions?.length) reviewed.instruction_state ??= rxInstructionState(grid.displayRx());
+      const reviewed = {...input, ...checked, lines: displayLines, instruction_state: instructionState};
       let editTarget = null, openDetail = null;
       const inspection = rxDoseTable(() => reviewed, ({row, group, mix, number}) => {
         // Same submitted ordering and version guard as the other actions in this dialog.
