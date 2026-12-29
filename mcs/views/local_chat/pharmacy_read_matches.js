@@ -40,6 +40,14 @@ function rxMatchScope(patientId, trigger, current) {
 function rxMatchButton(patientId, data, current) {
   if (!Array.isArray(data?.matches) || !data.matches.length) return null;
   const trigger = el("button", null, "text-button rx-match-button", {type: "button", "aria-haspopup": "dialog"});
+  // An interruption retires the viewer as well as its in-flight detail. A
+  // delayed close event must not restore focus into the resumed editor.
+  let viewer = null;
+  trigger.dismissMatches = () => {
+    const dialog = viewer;
+    viewer = null;
+    if (dialog?.open) dialog.close();
+  };
   // A preview may arrive while the operator is reading. Keep the owner and the open
   // comparison intact. Only the next click uses the new candidates and their scope.
   trigger.updateMatches = next => {
@@ -50,7 +58,10 @@ function rxMatchButton(patientId, data, current) {
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
     const valid = rxMatchScope(patientId, trigger, current);
     trigger.onclick = () => {
-      if (!trigger.hidden && valid()) rxMatchDialog(patientId, comparison, trigger, valid);
+      if (trigger.hidden || viewer?.open || !valid()) return;
+      const dialog = rxMatchDialog(patientId, comparison, trigger, () => viewer === dialog && valid());
+      viewer = dialog;
+      dialog.addEventListener("close", () => {if (viewer === dialog) viewer = null;}, {once: true});
     };
   };
   trigger.updateMatches(data);

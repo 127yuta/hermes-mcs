@@ -50,7 +50,7 @@ function rxSafetyBand(form, patientId, initial, area = form) {
       [ALLERGY_KINDS[item.kind] || item.kind, [item.cause, item.symptom].filter(Boolean).join("　")]),
     ...(reviewed.caution_note ? [["患者の注意事項", reviewed.caution_note]] : []),
   ];
-  return {allergies, opened, patientReady};
+  return {allergies, opened, patientReady, invalidatePatient: () => {reviewed = null;}};
 }
 function rxSourceLabel(source) {return [source.name, source.department].filter(Boolean).join(" ・ ");}
 function rxSourcePicker(form, patientId) {
@@ -884,7 +884,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const identity = () => rxPatient(patientId);
   const context = el("div", null, "rx-context");
-  const {opened, allergies, patientReady} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
+  const {opened, allergies, patientReady, invalidatePatient} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
   let current = record?.prescription_id && !copiedFrom ? record : null;
   let copySource = copiedFrom ? record : null;
   const usedSources = new Set(options.used || []);
@@ -1195,6 +1195,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
   let previewTimer = null, previewTurn = 0, previewPaused = false;
   let checking = null, interruptions = 0;
+  let refusedOwner = null;
   let sources = [], selectedSource = null, retrySources = false, sourceOmitted = false;
   const entryOwner = () => {
     const scope = rxWriteScope(form, patientId);
@@ -1216,10 +1217,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Retire the shared read too: the first comparison after unlock needs a fresh response.
     checking = null;
     interruptions++;
+    if (ready) {
+      matchButton?.dismissMatches();
+      showMatches(null);
+    }
     for (const rp of grid.rps()) rp.pausePeriod();
     if (ready && !blocked && !pending) {
       read?.duplicate(null);
-      showMatches(null);
       drawComparison(null);
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方を確認してから比較を更新します。", "hc-quiet"));
     }
@@ -1238,6 +1242,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const unavailable = "処方の最新版を確認できません。入力は残っています。";
       try {
         if (!Array.isArray(data?.items) || choice && !Array.isArray(data.previous)) return unavailable;
+        if (choice && refusedOwner?.()) refreshSources(data);
         const latest = data.items[0];
         // A deliberate history copy may start from a voided edition. 前回Do never may.
         const voidedCopy = copy && !choice && copySource?.voided_at && copySource.voided_at === latest?.voided_at &&
@@ -1270,12 +1275,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
           resume.activate();
           return;
         }
+        // A refusal can arrive on either side of the return. This check has
+        // already verified the edition, so no second prescription read is needed.
+        if (refusedOwner?.()) patientConflict();
+        refusedOwner = null;
         for (const rp of grid.rps()) rp.resumePeriod();
         if (suggestion && starts.contains(suggestion)) suggestion.hidden = suggestion.disabled = false;
       },
       canReturn: () => canCompare() && !busy && revision === edits && stage === form.dataset.stage};
   }, resumePreview);
   const clearResume = (owner, replacement) => {
+    refusedOwner = null;
     resume.reset(owner, replacement);
     restorePlace = lastField = null;
   };
@@ -1617,17 +1627,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (selectedSource) selectedSource = sources.find(item => sameDoSource(item, selectedSource)) || selectedSource;
     for (const source of sources) if (usedSources.has(source.prescription_id)) rememberSource(source);
   };
-  const loadSources = async startFrom => {
+  const refreshSources = data => {
+    setSources(data);
+    retrySources = false;
+    showSources();
+  };
+  const loadSources = async (startFrom, conflict = null) => {
     const scope = rxWriteScope(form, patientId), generation = edits;
+    const active = () => scope.current() && !current && (!conflict || conflict.current());
     const receive = startFrom && beginEdition();
     doButton.disabled = true;
     try {
-      const data = await readSources();
-      if (!scope.current() || current) return;
-      setSources(data);
+      const data = await (conflict ? conflict.prepare(readSources) : readSources());
+      if (!active()) return;
       const retried = retrySources;
-      retrySources = false;
-      showSources();
+      refreshSources(data);
       if (blocked) return;
       if (retried) message.textContent = "前回の処方の表示を更新しました。" + sourceAdvice();
       if (startFrom && generation !== edits && !busy) {
@@ -1638,7 +1652,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         else message.textContent = "前回の処方が変わりました。" + sourceAdvice();
       }
     } catch {
-      if (!scope.current() || current) return;
+      if (!active()) return;
       retrySources = true;
       doButton.disabled = false;
       doButton.lastChild.textContent = "読み込めませんでした。もう一度読み込む";
@@ -2143,6 +2157,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     message.append(retry);
   }
+  function patientConflict() {
+    // Enter and the period button must not reuse the refused clinical review.
+    invalidatePatient();
+    if (current) message.textContent = "訂正は保存していません。患者情報を更新して、入力内容を確認してください。";
+    else if (copiedFrom) {
+      message.textContent = "患者情報または写し元の処方が変わったため、登録していません。入力は残っています。";
+      if (selectedSource && (retrySources || !sources.includes(selectedSource))) message.textContent += sourceAdvice();
+    } else message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
+    recheckPatient();
+  }
   const showProblems = (issues, focus = true) => {
     const available = grid.changeScope();
     return problems.show(issues, {focus, jump: ({input, open}) => {
@@ -2485,22 +2509,27 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const conflict = error.code === "version_conflict" || (current && error.code === "prescription_voided");
     entryPhase = conflict ? "conflict" : error.fields?.length ? "invalid" : "";
     showState();
-    if (conflict && (!resume.ready() || !active())) {lock(false); return;}
     drawComparison(null);
     outlook.replaceChildren(el("h3", "前回との違い"), el("p", "もう一度確認すると、比較結果を表示します。", "hc-quiet"));
+    // Settle the write even under the screen curtain. In particular an unused
+    // request key ends the resend lock before the return check can start.
     saveFailed(error, save, message, !current);
     blocked = save.disabled;
-    if (!current && selectedSource && error.code === "version_conflict") {
-      await loadSources();
-      message.textContent = "患者または前回の処方が変わったため、登録していません。入力を残しています。" + sourceAdvice();
-    }
     const reason = readError(error);
     if (reason) {
       message.textContent = reason;
     } else if (conflict) {
-      if (!current && !copiedFrom) message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
-      if (current) await rxResolveConflict(resume, current, active, message, openLatest, recheckPatient, true);
-      else recheckPatient();
+      const visible = () => resume.ready() && active();
+      if (current) await rxResolveConflict(resume, current, active, message, openLatest, patientConflict, true);
+      else {
+        if (selectedSource && visible()) await loadSources(null, resume.approval());
+        if (visible()) patientConflict();
+      }
+      if (!visible()) {
+        if (!resume.ready() && error.code === "version_conflict") refusedOwner = active;
+        lock(false);
+        return;
+      }
     }
     if (error.fields?.includes("expected_digest") || error.fields?.includes("registration_choice")) {
       message.textContent = "処方内容・薬品の照合結果・比較先のいずれかが変わりました。入力を残しています。もう一度確認してください。";

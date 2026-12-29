@@ -1275,6 +1275,106 @@ async function checkUpdateAfterReturn(result) {
   } finally {restore();}
 }
 
+async function checkInterruptedRefusal(mode, timing) {
+  const h = rxWorkspaceHarness(), hidden = document.hidden, crypto = sandbox.crypto;
+  const create = mode !== "update", op = "pharmacy/prescription." + (create ? "create" : "update");
+  const record = rxPreviousRecord(), writes = create ? h.created : h.updated;
+  const page = {items: [record], previous: [record], more: false}, route = "hc/pharmacy/prescriptions";
+  h.answers[route] = page;
+  const form = h.run("rxForm")(1, create ? null : record, () => {});
+  document.body.append(form);
+  const submit = () => form.onsubmit({preventDefault() {}});
+  const save = form.querySelector(".rx-next").querySelector(".button-primary"), resend = form.querySelector(".rx-resend");
+  const note = form.querySelector('[name="note"]'), main = form.querySelector(".rx-main-area");
+  let answer, serial = 0;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-00000000000" + (++serial)};
+    await settle();
+    if (create) {
+      await form.querySelector(".rx-do").onclick();
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    }
+    h.type(form, "未保存の合成メモ", note);
+    h.writes[op] = () => create && writes().length === 1 ? {unknown: true} :
+      new Promise(resolve => {answer = resolve;});
+    if (create) {
+      await submit();
+      assert.ok(main.inert && !resend.hidden && save.disabled);
+    }
+    const action = create ? resend.onclick() : submit();
+    await settle();
+    const sent = writes().length;
+    assert.equal(sent, create ? 2 : 1);
+    if (create) {
+      assert.ok(writes()[0][1].request_key);
+      assert.deepEqual(writes()[1][1], writes()[0][1]);
+    }
+    const refuse = () => answer({ok: false, status: 409, data: {
+      error: "version_conflict", ...(mode === "unused" ? {request_key_unused: true} : {}),
+    }});
+    let obsolete;
+    if (timing === "checking") {
+      h.answers[route] = () => new Promise(resolve => {obsolete = resolve;});
+      refuse();
+      await settle();
+      assert.ok(obsolete);
+    }
+    const reads = [];
+    h.answers[route] = ({id}) => {reads.push(id); return page;};
+    document.hidden = true;
+    form.entryVisibility(true);
+    if (timing === "hidden") {refuse(); await settle();}
+    assert.deepEqual(reads, []);
+    document.hidden = false;
+    form.entryVisibility(false);
+    await settle();
+    if (timing === "returned") {assert.deepEqual(reads, []); refuse();}
+    if (obsolete) {
+      assert.ok(!main.inert, "a retired conflict read cannot keep the form locked");
+      obsolete({items: [{...record, version: 4}], previous: [{...record, version: 4}]});
+    }
+    await action;
+    await settle();
+    assert.equal(note.value, "未保存の合成メモ");
+    assert.ok(resend.hidden);
+    assert.equal(writes().length, sent);
+    if (mode === "unknown") {
+      assert.ok(main.inert && save.disabled);
+      assert.equal(form.dataset.rxStatus, "unknown");
+      assert.match(content(form.querySelector(".rx-next")), /登録結果が不明.*履歴/);
+      await submit();
+      assert.equal(writes().length, sent);
+      return;
+    }
+    assert.ok(!main.inert && !save.disabled && !save.hidden && form.entryResume.ready());
+    assert.deepEqual(reads, [record.prescription_id], "reuse the return check for the refused write");
+    assert.ok(form.querySelector(".rx-reload-person"));
+    assert.doesNotMatch(content(form.querySelector(".rx-next")), /写せる処方がありません|処方元を選び直して/);
+    await submit();
+    assert.equal(h.reviews.length, 1, "do not offer the refused patient details for review");
+    assert.equal(writes().length, sent);
+    const patient = {...h.patient, version: 5, allergies_digest: "e".repeat(64), caution_note: "更新後の合成注意",
+      allergies: {items: [{kind: "allergy", cause: "合成の新しい原因"}], none: {}}};
+    h.answers["hc/patient"] = {patient};
+    await button(form, "患者情報の表示を更新する").onclick();
+    assert.equal(writes().length, sent);
+    delete h.writes[op];
+    await submit();
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /合成の新しい原因.*更新後の合成注意/);
+    assert.equal(writes().length, sent + 1);
+    const body = writes().at(-1)[1];
+    assert.equal(body.expected_patient_version, patient.version);
+    assert.equal(body.expected_allergies_digest, patient.allergies_digest);
+    assert.deepEqual(body.values, writes()[0][1].values);
+    if (create) assert.notEqual(body.request_key, writes()[0][1].request_key);
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkChangedConflictTarget() {
   for (const mode of ["history", "update"]) {
     const {h, record, op, submit, checkRetained, restore} = conflictEntry(mode);
@@ -1714,6 +1814,9 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  ...["unused", "unknown", "update"].flatMap(mode =>
+    (mode === "unknown" ? ["hidden", "returned"] : ["checking", "hidden", "returned"]).map(timing =>
+      whenPharmacy(collected("u09_refusal_" + mode + "_" + timing, () => checkInterruptedRefusal(mode, timing))))),
   ...["changed", "voided", "same", "failed", "again", "saved"].map(result =>
     whenPharmacy(collected("u09_update_after_return_" + result, () => checkUpdateAfterReturn(result)))),
   ...["update", "confirm-periods", "history", "curtain"].map(op =>

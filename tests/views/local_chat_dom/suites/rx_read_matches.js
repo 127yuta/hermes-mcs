@@ -198,6 +198,47 @@ async function previewDuringMatch() {
   });
 }
 
+async function interruptedMatch() {
+  for (const order of ["before", "after", "alreadyShown"]) {
+    await withScannedMatch("rx", async ({h, panel, shown}) => {
+      const form = panel.querySelector(".rx-workspace"), hidden = document.hidden;
+      const trigger = form.querySelector(".rx-match-button");
+      let finish;
+      h.answers[route] = () => new Promise(resolve => {finish = () => resolve({items: [saved]});});
+      h.writes["pharmacy/prescription.preview"] = body => {
+        const result = rxChecked(body, {matches: [{...match, version: 4}]});
+        result.data.header.issued_on_basis = "rx_51";
+        return result;
+      };
+      try {
+        trigger.click();
+        const old = shown();
+        assert.match(content(row(old)), /第3版/);
+        row(old).click();
+        if (order === "alreadyShown") {finish(); await settle(); assert.ok(old.querySelector(".rx-read"));}
+        document.hidden = true;
+        form.entryVisibility(true);
+        if (order === "before") {finish(); await settle();}
+        document.hidden = false;
+        form.entryVisibility(false);
+        await settle();
+        if (order === "after") {finish(); await settle();}
+        assert.ok(!old.open && !old.isConnected);
+        if (order !== "alreadyShown") assert.equal(old.querySelector(".rx-read"), null);
+        assert.ok(!trigger.hidden);
+        trigger.click();
+        assert.match(content(row(shown())), /第4版/);
+        h.answers[route] = {items: [{...saved, version: 4, note: "合成の新版"}]};
+        row(shown()).click();
+        await settle();
+        assert.match(content(shown().querySelector(".rx-read")), /合成の新版/);
+        assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成の読取薬");
+        assert.equal(h.created().length, 0);
+      } finally {document.hidden = hidden;}
+    });
+  }
+}
+
 async function matchScopeChanged() {
   for (const change of [{actor: 2}, {staff: [{staff_id: 1, active: false}]}, {patient: 2}, {patient: null},
     {scope: "limited", scopeResolved: {patients: []}}, null]) {
@@ -907,7 +948,7 @@ async function dispensingLinkCombinedReviewHelper() {
   } finally {h.restore();}
 }
 
-module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, matchScopeChanged,
+module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, interruptedMatch, matchScopeChanged,
   invalidMatchSummary, prescriptionScanMatch, bookScanMatch, switchedChartDuringMatch,
   reconcileHoldRequiresReviewAndKeepsRequestKey, reconcileLinkManyToManyCompareAndReview,
   reconcileLinkRequiresCompleteCurrentComparison, reconcileSourcesPanelHistoryAndReasonChoice, staleDispensingSourceHistory,
