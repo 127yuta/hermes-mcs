@@ -8123,6 +8123,7 @@
      "rxComparisonLabel",
      "rxIdentity",
      "rxPrepDetails",
+     "rxPrescriptionDetail",
      "rxReadView",
      "rxTable"
     ]
@@ -8583,7 +8584,8 @@
      "paperDrugSearch"
     ],
     "pharmacy_history.js": [
-     "rxEntry"
+     "rxEntry",
+     "rxPrescriptionDetail"
     ],
     "pharmacy_record_checklist.js": [
      "visitAutosaveGuard"
@@ -8673,6 +8675,7 @@
     "rxIdentity",
     "rxLineLabel",
     "rxPrepDetails",
+    "rxPrescriptionDetail",
     "rxReadView",
     "rxRestore",
     "rxReviewEvents",
