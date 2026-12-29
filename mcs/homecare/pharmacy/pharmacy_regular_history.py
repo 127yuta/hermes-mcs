@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import date, timedelta
 
-from homecare_records import InvalidFields, record_id
+from homecare_records import InvalidFields, calendar_date, record_id
 from homecare_store import Conflict
 from mcs_util import positive, search_fold
 from pharmacy_change_impact import audited_prescriptions
@@ -116,7 +116,37 @@ def _series_issues(item, records, source, issued_on, on, through):
             yield _reference(row, "kind_unknown")
 
 
-def choices(db, patient, headers, issued_on, on, through, used, current):
+def current_editions(db, current):
+    """複製元の行と訂正前の処方日を、同じ患者・処方の一意な保存記録で照合する。"""
+    if not current or not current.get("prescription_id"):
+        return {}
+    corrected = current.get("issued_on_basis") == "corrected"
+    if not corrected and not current.get("copied_from"):
+        return {}
+    version = current.get("version", current.get("current_version"))
+    editions = audited_prescriptions(db, current, version, retained_rows=True)
+    if corrected and (len(editions) != version or any(not calendar_date(rx.get("issued_on")) for rx in editions.values())):
+        return None
+    return editions
+
+
+def _former_regular_days(db, editions, latest):
+    """訂正前の定期と同日に出た別紙は、処方日を後ろへ移しても自動で引継ぎ元にしない。"""
+    days = {row["issued_on"] for row in latest.values()}
+    merged, prior = {}, set()
+    for row in editions.values():
+        if (row.get("voided_at") is not None or row.get("prescription_kind") != "regular"
+                or row.get("issued_on") not in days):
+            continue
+        source = row.get("source_id")
+        if source not in merged:
+            merged[source] = sources.key_of(db, row)
+        key = sources.group_key(merged[source], row.get("institution"), row.get("department"))
+        prior.add((key, row["issued_on"]))
+    return prior
+
+
+def choices(db, patient, headers, issued_on, on, through, used, current, editions):
     """同じスナップショットで直近の定期を検査し、読めない最新版を飛ばさない。"""
     whole, rows = _used(db, headers, used)
     cutoff = date.max
@@ -126,16 +156,13 @@ def choices(db, patient, headers, issued_on, on, through, used, current):
             return {"previous": [], "unresolved": []}
         cutoff -= timedelta(days=1)
     last = cutoff.isoformat()
-    result = sources.previous_choices(db, patient, regular_on=last)
+    result = sources.previous_choices(db, patient, regular_on=last, exclude_id=current)
     directory = {row["source_id"]: row for row in sources.for_patient(db, patient)}
     records, latest = defaultdict(list), {}
     unlinked = [(row["institution"], row["department"]) for row in headers if row["source_key"] is None]
     spellings = sources.find_many(db, unlinked)
-    edited = None
     for row in headers:
         if row["prescription_id"] == current:
-            if row["prescription_kind"] == "regular" and row["issued_on"] <= last:
-                edited = row
             continue
         key = sources.group_key(row["source_key"], row["institution"], row["department"])
         records[key].append(row)
@@ -147,20 +174,14 @@ def choices(db, patient, headers, issued_on, on, through, used, current):
     unresolved = [_reference(row, "same_day") for row in headers
                   if row["prescription_id"] != current and row["issued_on"] == issued_on
                   and sources.group_key(row["source_key"], row["institution"], row["department"]) not in latest]
-    # 処方日を後ろへ訂正する場合、訂正前の自分自身が直近に入ることがある。
-    # その系列だけ、見出しで特定した直前の処方を同じ検査に通す。
-    if edited:
-        key = sources.group_key(edited["source_key"], edited["institution"], edited["department"])
-        prior = latest.get(key)
-        exclude = {current}
-        if prior and prior["issued_on"] == edited["issued_on"]:
-            exclude.add(prior["prescription_id"])
+    former_days = _former_regular_days(db, editions, latest)
+    excluded = set()
+    for key, row in list(latest.items()):
+        if (key, row["issued_on"]) in former_days:
+            excluded.add(row["prescription_id"])
             unresolved.append(_reference(latest.pop(key), "multiple_papers"))
-        elif prior and prior["issued_on"] < edited["issued_on"]:
-            choices = sources.previous_choices(db, patient, regular_on=prior["issued_on"])
-            result["previous"].extend(item for item in choices["previous"]
-                                      if item["prescription_id"] == prior["prescription_id"])
-        result["previous"] = [item for item in result["previous"] if item["prescription_id"] not in exclude]
+    if excluded:
+        result["previous"] = [item for item in result["previous"] if item["prescription_id"] not in excluded]
     for item in result["previous"]:
         key = sources.group_key(item["effective_source_id"], item["institution"], item["department"])
         latest.pop(key, None)
@@ -254,50 +275,41 @@ def _pairs(previous, current):
         yield pos, None if pos else issue or "no_unique_match"
 
 
-def _declared_positions(record):
+def _copy_links(before, after, record):
+    """作成・訂正とも、申告した元行と明細の一致を確かめる。時点付きの旧版で申告がなければ保留する。"""
     if "regular_copy" in record:
         request = record["regular_copy"]
-        return request.get("positions") if isinstance(request, dict) else None
-    return record.get("copy_row_ids")
+        links = request.get("positions") if isinstance(request, dict) else None
+    elif "copy_row_ids" in record:
+        links = record["copy_row_ids"]
+    elif any(any(line.get("portion_codes") or ()) for line in before):
+        return [None] * len(after)
+    else:
+        # 時点コードのない履歴複製・訂正では行番号を指定できない。
+        return [pos for pos, _ in _pairs(before, after)]
+    if not isinstance(links, list) or len(links) != len(after):
+        return [None] * len(after)
+    return [pos if positive(link) and link == pos else None
+            for link, (pos, _) in zip(links, _pairs(before, after), strict=True)]
 
 
-def _corrected_positions(positions, before, after, record):
-    """訂正の行番号は直前の版を指す。手入力の指定や途中で失われた対応を薬の一致で補わない。"""
-    matches = [pos for pos, _ in _pairs(before, after)]
-    links = record.get("copy_row_ids", matches)
-    if not isinstance(links, list) or len(links) != len(matches):
-        return [None] * len(matches)
-    return [positions[pos - 1] if positive(link) and link == pos else None
-            for link, pos in zip(links, matches, strict=True)]
-
-
-def _copied_positions(db, previous, current, lines):
+def _copied_positions(editions, previous, current, lines):
     """作成時に写した行を、各版の訂正と入力中の明細を通して追う。"""
-    if not current.get("prescription_id"):
-        return _declared_positions(current)
-    version = current.get("version", current.get("current_version"))
-    editions = audited_prescriptions(db, current, version)
+    version = current.get("version", current.get("current_version", 0))
     if len(editions) != version or any(
             rx.get(k) != current[k] for rx in editions.values() for k in ("copied_from", "copy_origin")):
         return [None] * len(lines)
-    created = editions[1]
-    initial = copying.registered_lines(created)
-    if "regular_copy" in created or "copy_row_ids" in created:
-        positions = _declared_positions(created)
-    elif any(any(line.get("portion_codes") or ()) for line in previous):
-        # 旧版の時点付き複製で申告が残っていない場合、手入力行と区別できない。
-        return [None] * len(lines)
-    else:
-        positions = [pos for pos, _ in _pairs(previous, initial)]
-    if not isinstance(positions, list) or len(positions) != len(initial):
-        return [None] * len(lines)
-    before = initial
-    for number in range(2, version + 1):
-        record = editions[number]
+    records = [editions[number] for number in range(1, version + 1)]
+    if "version" not in current:
+        records.append(current)
+    positions = list(range(1, len(previous) + 1))
+    before = previous
+    for record in records:
         after = copying.registered_lines(record)
-        positions = _corrected_positions(positions, before, after, record)
+        links = _copy_links(before, after, record)
+        positions = [positions[pos - 1] if pos else None for pos in links]
         before = after
-    return _corrected_positions(positions, before, lines, current)
+    return positions if len(positions) == len(lines) else [None] * len(lines)
 
 
 def check_copy(db, item, origin, values):
@@ -343,7 +355,7 @@ def references(db, result, current):
         issues.add("not_regular")
     previous = [row["line"] for row in item.get("rows", ())] if item else []
     lines = copying.registered_lines(current)
-    declared = _copied_positions(db, previous, current, lines) if copied and not issues else None
+    declared = _copied_positions(result["current_editions"], previous, current, lines) if copied and not issues else None
     matches = []
     for index, (pos, issue) in enumerate(_pairs(previous, lines), 1):
         reasons = issues.copy()

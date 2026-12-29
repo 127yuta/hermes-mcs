@@ -21,7 +21,8 @@ import pharmacy_residuals as residuals
 import pharmacy_reuse as reuse
 from pharmacy_staff import require_pharmacist
 
-_EVENTS = ("create", "update", "void", "restore", "confirm-periods")
+_RETAINED_COURSE = ("void", "restore", "confirm-periods")
+_EVENTS = ("create", "update", *_RETAINED_COURSE)
 _BUCKET = {"review": 0, "unknown": 1, "history": 2}
 
 
@@ -287,13 +288,13 @@ def archived_prescriptions(db, rx, version=None):
     return audited_prescriptions(db, rx, rx["version"] - 1, version=version)
 
 
-def audited_prescriptions(db, rx, through, *, version=None):
+def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False):
     """指定版までの一意な監査記録を、登録時や訂正時の行対応も含めて読む。"""
     if through < 1 or rx.get("void_kind") == "wrong_patient":
         return {}
     kinds = ["pharmacy.prescription." + name for name in _EVENTS]
     rows = db.execute(
-        "SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN (SELECT value FROM json_each(?)) "
+        "SELECT after_json,kind FROM audit_events WHERE entity_id=? AND kind IN (SELECT value FROM json_each(?)) "
         "AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.patient_id')=? AND "
         "json_extract(after_json,'$.prescription_id')=? AND json_extract(after_json,'$.version')<=? "
         "AND (? IS NULL OR json_extract(after_json,'$.version')=?) END",
@@ -311,6 +312,9 @@ def audited_prescriptions(db, rx, through, *, version=None):
         lines = record.get("lines")
         if (record.get("void_kind") != "wrong_patient" and isinstance(lines, list) and lines
                 and all(isinstance(line, dict) and line.get("drug_name") for line in lines)):
+            # 明細を差し替えない操作に限り、操作の種類から行の対応が確定する。
+            if retained_rows and row[1].rsplit(".", 1)[-1] in _RETAINED_COURSE:
+                record["copy_row_ids"] = list(range(1, len(lines) + 1))
             editions[v] = record
     return editions
 

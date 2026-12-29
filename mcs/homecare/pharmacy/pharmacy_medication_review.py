@@ -600,13 +600,14 @@ def _include_draft(courses, source_keys, draft):
     return courses[key]
 
 
-def _check_current(current, decisions, reasons):
-    """今回の版で中止・保留した行も、前回の同じ薬から引き継がない。"""
+def _check_current(current, events, decisions, reasons):
+    """今回の行の中止・保留と、継続以外の明示指示を薬の一致より優先する。"""
     edition = current["prescription_id"], current["version"]
     for rows in decisions.values():
         for key, row in rows.items():
-            if key[:2] == edition and (row.blocked or row.pending):
-                reasons[key[2]].update(row.blocked.values(), row.pending.values())
+            if key[:2] == edition:
+                roles = {events[i]["item"]["role"] for i in row.active}
+                reasons[key[2]].update(row.blocked.values(), row.pending.values(), roles - {"continue"})
 
 
 def _unreadable(patient, issued_on, on, through):
@@ -624,7 +625,12 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     if issued_on is None:
         choices = sources.previous_choices(db, patient, used=used, regular_on=on)
     else:
-        choices = history.choices(db, patient, headers, issued_on, on, through, used, current_id)
+        editions = history.current_editions(db, current)
+        if editions is None:
+            return _unreadable(patient, issued_on, on, through)
+        if current:
+            result["current_editions"] = editions
+        choices = history.choices(db, patient, headers, issued_on, on, through, used, current_id, editions)
         result.update(issued_on=issued_on, unresolved=choices["unresolved"])
     result["omitted"] = choices.get("previous_omitted")
 
@@ -689,7 +695,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         events, decisions = _resolve(recorded, day, SLOTS)
         _hold_changed_references(courses, events, decisions)
         if current:
-            _check_current(current, decisions, result["current_reasons"])
+            _check_current(current, events, decisions, result["current_reasons"])
         overlaps = _overlap_rows(events, decisions, day, source_keys)
         for item in items:
             source = item["source_key"]

@@ -661,6 +661,7 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
     paper = prep.get("paper_origin")
     source = copied or (before if before and not before.get("paper_origin") else None)
     codes = paper_lifecycle.registered_codes(source) if source else []
+    row_ids = None
     if paper:
         if any(map(any, codes)):
             raise InvalidFields(["paper_origin"])
@@ -680,6 +681,7 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
     for index, (sent, line) in enumerate(zip(values.get("lines", ()), lines), 1):
         if "portion_codes" in sent and ("portion_codes" not in line or sent["portion_codes"] != line["portion_codes"]):
             raise InvalidFields([f"lines.{index}.portion_codes"])
+    return row_ids
 
 
 def _instruction_lines(lines, prep, row_ids):
@@ -696,7 +698,7 @@ def _instruction_lines(lines, prep, row_ids):
 
 def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=None, copied=None, read=None):
     """Validate retained sources, qualifications and confirmations against the same finalized targets."""
-    _bind_portion_codes(values, lines, prep, before=before, copied=copied)
+    copy_rows = _bind_portion_codes(values, lines, prep, before=before, copied=copied)
     prior = before or copied
     if prior and (prior.get("instructions") or prior.get("medication_changes")) and (before or "copy_row_ids" in prep):
         # A copy names positions in its immediate source. Paper corrections use each edition's own trace.
@@ -716,6 +718,7 @@ def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=Non
     medication.bind(db, values, patient_id, lines, prep, actor=actor, before=prior if before else None, copied=copied)
     if "regular_copy" in values:
         prep["regular_copy"] = values["regular_copy"]
+    return copy_rows
 
 
 def _registration(db, values, row, lines, prep, read, selected, *, expected_source_version,
@@ -860,7 +863,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
                                     expected_allergies_digest=expected_allergies_digest, positions=True)
     # An old prescription may have gaps. Replacing it renumbers positions, which invalidates dispensing links.
     positions = [line.pop("position") for line in before["lines"]]
-    row, lines, prep = _clean_correction(db, before, values, actor=actor)
+    row, lines, prep, copy_rows = _clean_correction(db, before, values, actor=actor)
     if (("copy_row_ids" in prep or "medication_changes" in prep
          or "instructions" in values and (before.get("instructions") or prep.get("instructions"))
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
@@ -913,9 +916,10 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
 
     lifecycle.prescription_changed_tx(db, after, actor=actor, previously_stale={key for key, _, stale in links if stale})
     saved = dict(after)
-    for field in ("medication_withdrawals", "copy_row_ids"):
-        if field in prep:
-            saved[field] = prep[field]
+    if "medication_withdrawals" in prep:
+        saved["medication_withdrawals"] = prep["medication_withdrawals"]
+    if copy_rows is not None:
+        saved["copy_row_ids"] = copy_rows
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
@@ -1130,7 +1134,7 @@ def _clean_correction(db, before, values, *, actor=None):
         raise InvalidFields(before["unreadable_targets"])
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, before=before)
-    _bind_instructions(db, values, row["patient_id"], lines, prep, actor=actor, before=before)
+    copy_rows = _bind_instructions(db, values, row["patient_id"], lines, prep, actor=actor, before=before)
     read_sources.check_issue_date(row["issued_on"], before.get("dispensed_on"))
     if row["issued_on"] != before["issued_on"]:
         row["issued_on_basis"] = "corrected"
@@ -1138,7 +1142,8 @@ def _clean_correction(db, before, values, *, actor=None):
         row["issued_on_basis"] = before["issued_on_basis"]
     if "lines" not in values and _pack_members(prep["prep_groups"]) != _pack_members(before["prep_groups"]):
         raise ValueError("stale_client")
-    return row, lines, prep
+    # 見出しだけの訂正も検査済みの行対応を残す。確認用の入力や digest には追加しない。
+    return row, lines, prep, copy_rows
 
 
 def _check_carry_over(before, values, *, copying=False):
@@ -1219,7 +1224,7 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
             raise ValueError("prescription_voided")
         if expected_version is not UNREVIEWED:
             require_same_version(before, expected_version)
-        row, lines, prep = _clean_correction(db, before, values)
+        row, lines, prep, copy_rows = _clean_correction(db, before, values)
         _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                            expected_previous_key=expected_previous_key)
         source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
@@ -1237,13 +1242,16 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
             expected_previous_key=expected_previous_key, documents=documents)
         if copied_from is not None:
             shown["copied_from"] = copied_from
+        copy_rows = prep.get("copy_row_ids")
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
         origin = fields or {}
     if origin.get("read_source_kind"):
         shown.update(read_source_kind=origin["read_source_kind"], dispensed_on=origin.get("dispensed_on"))
     if "instructions" in prep:
         shown["instructions"] = prep["instructions"]
-    for field in (*medication.INPUTS, "copy_row_ids"):
+    if copy_rows is not None:
+        shown["copy_row_ids"] = copy_rows
+    for field in medication.INPUTS:
         if field in prep:
             shown[field] = prep[field]
     result = {**row, **shown, "prescription_id": prescription_id, "lines": lines,

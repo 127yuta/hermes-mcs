@@ -138,6 +138,63 @@ class TestRegularPaper(TestCase):
         saved = case.save(edit, expected_digest=shown["digest"])
         assert screen.read(current=key, current_version=saved["version"])["matches"] == [copied, manual]
 
+    def test_timed_regular_copy_requires_the_links_of_every_correction(self):
+        for days in (14, 7):
+            with self.subTest(days=days):
+                case, screen, source, body = self.timed_copy([1, 2])
+                day = body["values"]["issued_on"]
+                item, = review.read(case.db, case.pid, {"part": "previous-regular", "on": day})["items"]
+                body["expected_previous_key"] = item["source_key"]
+                body["values"]["regular_copy"] = {"on": day, "through": day, "revision": item["revision"],
+                                                   "positions": [1, 2]}
+                current = case.save(body)
+                key = current["prescription_id"]
+                first, second = current["lines"]
+                assert second["days"] == 14 and first["portion_codes"] and not second.get("portion_codes")
+                values = {"lines": [first, dict(second, days=days)], "prep_groups": [], "mixes": [],
+                          "copy_row_ids": [1, None]}
+                edit = {"id": key, "expected_version": 1, "values": values}
+                shown = screen.preview(dict(edit, regular_references={}))
+                saved = case.save(edit, expected_digest=shown["digest"])
+                matches = screen.read(current=key, current_version=saved["version"])["matches"]
+                assert matches == shown["regular_references"]["matches"]
+                assert matches[0]["source"] == {**_ref(source), "stored_position": 1}
+                assert matches[1] == {"position": 2, "source": None, "reasons": ["unlinked_copy_row"]}
+
+                # 旧版は作成時の regular_copy だけを記録し、訂正時の copy_row_ids を保存していない。
+                def legacy(raw):
+                    record = json.loads(raw)
+                    if record["version"] == 2:
+                        assert record.pop("copy_row_ids") == [1, None]
+                    return record
+
+                with patch.object(impact, "loads_dict", legacy):
+                    held = screen.read(current=key, current_version=2)["matches"]
+                    assert all(m["source"] is None and m["reasons"] == ["unlinked_copy_row"] for m in held)
+                    later = dict(edit, expected_version=2, values=dict(values, copy_row_ids=[1, 2]))
+                    check = screen.preview(dict(later, regular_references={}))
+                    assert check["regular_references"]["matches"] == held
+                    revised = case.save(later, expected_digest=check["digest"])
+                    assert screen.read(current=key, current_version=revised["version"])["matches"] == held
+
+    def test_timed_copy_keeps_verified_rows_across_duration_and_metadata_changes(self):
+        case, screen, source, body = self.timed_copy([1, 2])
+        current = case.save(body)
+        key = current["prescription_id"]
+        lines = [dict(line, started_on=current["issued_on"], days=7) for line in current["lines"]]
+        values = {"lines": lines, "copy_row_ids": [1, 2], "prep_groups": [], "mixes": []}
+        edit = {"id": key, "expected_version": 1, "values": values}
+        shown = screen.preview(dict(edit, regular_references={}))
+        expected = [{"position": i, "source": {**_ref(source, i), "stored_position": i}, "reasons": []} for i in (1, 2)]
+        assert shown["regular_references"]["matches"] == expected
+        saved = case.save(edit, expected_digest=shown["digest"])
+        noted = prescriptions.update(case.db, key, {"note": "合成訂正"}, actor=case.actor, expected_version=saved["version"])
+        confirmed = prescriptions.confirm_periods(case.db, key, actor=case.actor, expected_version=noted["version"],
+                                                  registry=kit.REGISTRY)
+        voided = prescriptions.void(case.db, key, "entry_error", "", actor=case.actor, expected_version=confirmed["version"])
+        restored = prescriptions.restore(case.db, key, "合成再有効化", actor=case.actor, expected_version=voided["version"])
+        assert screen.read(current=key, current_version=restored["version"])["matches"] == expected
+
     def test_history_copy_keeps_the_checked_row_ids_of_timed_and_manual_lines(self):
         case, screen, saved, body = self.timed_copy([1, None])
         body["regular_references"] = {}
@@ -284,6 +341,17 @@ class TestRegularHistory(TestCase):
         return self.w.read(part="previous-regular", current=current["prescription_id"],
                            current_version=current["version"], **params)["matches"]
 
+    def preview_and_save(self, screen, body):
+        shown = screen.preview(dict(body, regular_references={}))
+        refs = shown.pop("regular_references")
+        approved = self.w.request(**body)
+        assert approved["expected_digest"] == shown["digest"]
+        operation = "prescription.update" if "id" in body else "prescription.create"
+        saved = screen.request(operation, approved)["record"]
+        edition = {"current": saved["prescription_id"], "current_version": saved["version"]}
+        assert screen.read(**edition) == {**refs, **edition}
+        return saved, refs
+
     def test_five_query_fields_preserve_used_rows_range_and_checked_edition(self):
         w = self.w
         old = w.create(FIRST, [_drug("A"), _drug("B", 2)])
@@ -321,16 +389,35 @@ class TestRegularHistory(TestCase):
 
     def test_moving_the_issue_date_cannot_pick_a_same_day_peer_by_id(self):
         w = self.w
-        first = w.create(FIRST, [_drug("A")])
-        second = w.create(FIRST, [_drug("A")])
+        for index in (0, 1):
+            with self.subTest(index=index):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                papers = [w.create(FIRST, [_drug("A")]) for _ in range(2)]
+                edited, other = papers[index], papers[1 - index]
+                screen = _Routes(self.db, w.actor, w.pid)
+                body = {"id": edited["prescription_id"], "expected_version": 1, "values": {"issued_on": NOW}}
+                saved, refs = self.preview_and_save(screen, body)
+                assert refs["matches"][0]["source"] is None
+                assert refs["unresolved"] == [{"reason": "multiple_papers", "prescription_id": other["prescription_id"],
+                                               "version": other["version"], "issued_on": FIRST}]
+                later = dict(body, expected_version=saved["version"], values={"note": "合成訂正"})
+                revised, checked = self.preview_and_save(screen, later)
+                assert checked["matches"] == refs["matches"] and checked["unresolved"] == refs["unresolved"]
+                newer = w.create(MIDDLE, [_drug("A")])
+                assert self.matches(revised)[0]["source"] == {**_ref(newer), "stored_position": 1}
+
+    def test_moving_a_single_regular_prescription_preserves_the_previous_source(self):
+        w = self.w
+        prior = w.create(FIRST, [_drug("A")])
+        edited = w.create(MIDDLE, [_drug("A")])
+        w.create(MIDDLE, [_drug("A")], department="合成別科")
         screen = _Routes(self.db, w.actor, w.pid)
-        for edited, other in ((first, second), (second, first)):
-            body = {"id": edited["prescription_id"], "expected_version": edited["version"],
-                    "values": {"issued_on": NOW}, "regular_references": {}}
-            refs = screen.preview(body)["regular_references"]
-            assert refs["matches"][0]["source"] is None
-            assert refs["unresolved"] == [{"reason": "multiple_papers", "prescription_id": other["prescription_id"],
-                                           "version": other["version"], "issued_on": FIRST}]
+        body = {"id": edited["prescription_id"], "expected_version": 1, "values": {"issued_on": NOW}}
+        saved, refs = self.preview_and_save(screen, body)
+        assert not refs["unresolved"] and refs["matches"][0]["source"] == {**_ref(prior), "stored_position": 1}
+        with patch.object(impact, "loads_dict", return_value={}):
+            held = screen.read(current=saved["prescription_id"], current_version=saved["version"])
+            assert held["unresolved"] == [{"reason": "unreadable"}] and not held["matches"][0]["source"]
 
     def test_all_same_day_renewals_in_the_window_count_for_eligibility_and_revision(self):
         w = self.w
@@ -413,6 +500,32 @@ class TestRegularHistory(TestCase):
 
     def test_draft_replaces_the_saved_changes_including_withdrawals_for_each_row(self):
         self._check_stop(local=False)
+
+    def test_confirmed_new_row_overrides_only_its_own_regular_reference_until_withdrawn(self):
+        w = self.w
+        for mode in ("manual", "regular_copy", "correction"):
+            with self.subTest(mode=mode):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                lines = [_drug("A"), _drug("A", 2, slots=("evening",))]
+                old = w.create(FIRST, lines)
+                screen = _Routes(self.db, w.actor, w.pid)
+                changes = [_item(role="new", start=NOW), _item(role="continue", position=2, start=NOW)]
+                if mode == "correction":
+                    current = w.create(NOW, lines)
+                    body = {"id": current["prescription_id"], "expected_version": 1, "values": {}}
+                elif mode == "regular_copy":
+                    body = self.copy(self.source(), lines, [1, 2])
+                else:
+                    body = {"values": w.values(NOW, lines)}
+                body["values"]["medication_changes"] = changes
+                saved, refs = self.preview_and_save(screen, body)
+                assert refs["matches"] == [{"position": 1, "source": None, "reasons": ["new"]},
+                                           {"position": 2, "source": {**_ref(old, 2), "stored_position": 2}, "reasons": []}]
+                edit = {"id": saved["prescription_id"], "expected_version": saved["version"],
+                        "values": {"medication_changes": changes[1:],
+                                   "medication_withdrawals": [{"number": 1, "reason": "wrong_target"}]}}
+                _, cleared = self.preview_and_save(screen, edit)
+                assert [m["source"]["position"] for m in cleared["matches"]] == [1, 2]
 
     def test_stop_on_the_current_row_blocks_only_that_row_in_preview_and_after_save(self):
         self._check_stop(local=True)
