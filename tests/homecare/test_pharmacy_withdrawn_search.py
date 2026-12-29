@@ -8,6 +8,7 @@ from unittest.mock import patch
 import uuid
 
 import care_search
+import homecare_api
 from homecare_document_context import ContextRequest, Recipient
 import homecare_document_pipeline as pipeline
 import homecare_documents as documents
@@ -222,16 +223,31 @@ class LaterRestriction(SearchCase):
         for item in items:
             self.assertNotIn(WORDS, item["excerpt"])
 
-    def register(self, **extra):
-        source = next(s for s in self.world.read("hearings", visit=self.visit, sources="1")["sources"]
-                      if s["source_kind"] == "memo")
+    def register(self, kind="memo", *, end=len(WORDS), **extra):
+        data = self.world.read("hearings", visit=self.visit, sources="1")
+        source = next(s for s in data["sources"] if s["source_kind"] == kind)
         fact = {k: source[k] for k in pharmacy_hearings.ORIGIN}
-        fact.update(start=0, end=len(WORDS), speaker="patient", subject="patient", kind="statement",
+        fact.update(start=0, end=end, speaker="patient", subject="patient", kind="statement",
                     certainty="direct", observed_on=DAY, purposes=["record", "profile", "plan"], **extra)
         return self.world.save("hearing.save", patient=self.world.patient, visit=self.visit,
-                               expected_visit_version=1, facts=[fact])["fact_ids"][0]
+                               expected_visit_version=data["visit"]["version"], facts=[fact])["fact_ids"][0]
+
+    def correct_and_withdraw(self, kind="memo", end=len(WORDS), version=1):
+        corrected = self.register(kind, end=end, supersedes=self.fact, expected_version=version,
+                                  speaker_name="合成本人", reason="発言者名の訂正")
+        world = self.world
+        wish = world.save("wish.record", patient=world.patient, expected_version=world.read()["revision"],
+                          values=dict(response="stated", fact_id=corrected, fact_version=version + 1,
+                                      sharing="internal", purposes=["plan"]))["wish_id"]
+        world.wish(None, wish, response="withdrawn")
 
     def test_correction_before_wish_does_not_release_previous_adoptions(self):
+        self.adopt_before_correction(append=False)
+
+    def test_new_memo_version_keeps_previous_adoptions_private(self):
+        self.adopt_before_correction(append=True)
+
+    def adopt_before_correction(self, *, append):
         world = self.world
         self.fact = world.hear(WORDS, purposes=["record", "profile", "plan"])
         self.visit = self.db.execute("SELECT visit_id FROM pharmacy_hearing_facts WHERE fact_id=?",
@@ -239,14 +255,66 @@ class LaterRestriction(SearchCase):
         world.save("care-plan.create", values={"patient_id": world.patient, "policy": NOTE})
         self.adopt("profile", "supplies")
         self.adopt("plan", "policy")
-        corrected = self.register(supersedes=self.fact, expected_version=1, speaker_name="合成本人", reason="発言者名の訂正")
-        wish = world.save("wish.record", patient=world.patient, expected_version=world.read()["revision"],
-                          values=dict(response="stated", fact_id=corrected, fact_version=2,
-                                      sharing="internal", purposes=["plan"]))["wish_id"]
-        world.wish(None, wish, response="withdrawn")
+        if append:
+            homecare_memos.add(self.db, self.visit, WORDS + "\n合成の追記", actor=world.actor)
+        self.correct_and_withdraw()
         self.assertFalse(self.search(WORDS))
         item, = self.search(NOTE, group="plans")
         self.assertNotIn(WORDS, item["excerpt"])
+
+    def test_multiple_corrections_leave_another_visit_searchable(self):
+        world = self.world
+        self.fact = world.hear(WORDS, purposes=["profile", "plan"])
+        self.visit = self.db.execute("SELECT visit_id FROM pharmacy_hearing_facts WHERE fact_id=?",
+                                     (self.fact,)).fetchone()[0]
+        self.adopt("profile", "supplies")
+        homecare_memos.add(self.db, self.visit, WORDS + "\n" + NOTE, actor=world.actor)
+        self.fact = self.register(supersedes=self.fact, expected_version=1, reason="合成の追記")
+        self.correct_and_withdraw(version=2)
+        world.hear(WORDS)
+        item, = self.search(WORDS, actor=self.clerk)
+        self.assertEqual(item["source"], "visits")
+        self.assertNotEqual(item["visit_id"], self.visit)
+
+    def test_partial_record_adoption_before_correction(self):
+        self.check_record_after_correction("memo", WORDS + "を伝えた")
+
+    def test_contact_record_adoption_before_correction(self):
+        self.check_record_after_correction("contact", WORDS)
+
+    def check_record_after_correction(self, kind, text):
+        world = self.world
+        self.visit = kit.visits.create(self.db, kit.REGISTRY, dict(
+            patient_id=world.patient, visit_date=DAY, kind="pharmacy.home_visit", staff_id=world.actor,
+            status="planned" if kind == "contact" else "done"), actor=world.actor)["visit_id"]
+        if kind == "memo":
+            homecare_memos.add(self.db, self.visit, text, actor=world.actor)
+        else:
+            homecare_api.write(self.db, "visit-contact.record", dict(
+                actor=world.actor, visit=self.visit, expected_version=1, values=dict(
+                    recipient_kind="patient", recipient_id=world.patient, channel="phone", direction="out",
+                    result="reached", decision="confirmed", contacted_at=DAY + "T09:00", memo=text)),
+                **world._context(world.actor))
+            kit.visits.update(self.db, kit.REGISTRY, self.visit, {"status": "done"},
+                              expected_version=kit.visits.visit(self.db, self.visit)["version"], actor=world.actor)
+        self.fact = self.register(kind, end=len(text))
+        key = self.adopt("record", "consultation")
+        with homecare_store.transaction(self.db):
+            values = records._snapshot(records._record(self.db, key)) | {"patient_specific": NOTE}
+            records.update_tx(self.db, key, values, actor=world.actor, expected_version=1)
+            records.confirm_tx(self.db, kit.REGISTRY, key, actor=world.actor, expected_version=2)
+        self.correct_and_withdraw(kind, len(text))
+        self.assertEqual(records._record(self.db, key)["consultation"], WORDS)
+        with self.subTest(path="search"):
+            self.assertFalse(self.search(WORDS, actor=self.clerk, group="records"))
+        with self.subTest(path="excerpt"):
+            item, = self.search(NOTE, actor=self.clerk, group="records")
+            self.assertNotIn(WORDS, item["excerpt"])
+        for detail, position in ((False, ()), (True, (DAY, key, 0))):
+            with self.subTest(detail=detail):
+                row, = pharmacy_evidence.rows(self.db, world.patient, "records", DAY, DAY, position, detail=detail)
+                self.assertNotIn(WORDS, str(row))
+                self.assertIn(NOTE, str(row))
 
 
 class CoreSearch(unittest.TestCase):

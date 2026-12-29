@@ -104,6 +104,23 @@ def _prescriptions(search):
                             voided=voided)
 
 
+# A correction can bind the same statement to a new source version. Keep
+# the original adoption protected in either direction, even if offsets moved.
+# UNION bounds traversal to distinct facts in this patient's visit.
+_WISH_LINK = """EXISTS (
+    WITH RECURSIVE history(id) AS (
+        SELECT f.fact_id
+        UNION
+        SELECT n.fact_id FROM history h JOIN pharmacy_hearing_facts n ON n.supersedes=h.id
+        WHERE n.patient_id=f.patient_id AND n.visit_id=f.visit_id
+        UNION
+        SELECT n.supersedes FROM history h JOIN pharmacy_hearing_facts n ON n.fact_id=h.id
+        WHERE n.patient_id=f.patient_id AND n.visit_id=f.visit_id AND n.supersedes IS NOT NULL
+    )
+    SELECT 1 FROM history h JOIN pharmacy_wishes w ON w.fact_id=h.id AND w.patient_id=f.patient_id
+)"""
+
+
 def visit_memos(db, rows):
     """A wish permits specific uses, never a new excerpt. Keep unrelated memo text."""
     if not table_exists(db, "pharmacy_wishes"):
@@ -119,7 +136,7 @@ def visit_memos(db, rows):
                     "LEFT JOIN visit_memos m ON m.memo_id=f.source_id AND m.patient_id=f.patient_id "
                     "AND m.visit_id=f.visit_id AND m.memo_id=f.source_version "
                     "WHERE f.source_kind='memo' "
-                    "AND EXISTS (SELECT 1 FROM pharmacy_wishes w WHERE w.fact_id=f.fact_id AND w.patient_id=f.patient_id)",
+                    f"AND {_WISH_LINK}",
                     (json.dumps(visits),)):
                 protected[fact["patient_id"], fact["visit_id"]].append(fact)
         for row in batch:
@@ -141,6 +158,26 @@ def visit_memos(db, rows):
             yield row if body == row["body"] else dict(row, body=body)
 
 
+def _restricted_uses(db, ids, purposes):
+    """Recheck each receipt against its correction history and overlapping original selections."""
+    if not ids:
+        return ()
+    return db.execute(
+        "SELECT u.* FROM pharmacy_hearing_uses u "
+        "LEFT JOIN pharmacy_hearing_facts f ON f.fact_id=u.fact_id AND f.patient_id=u.patient_id "
+        "AND f.visit_id=u.visit_id AND f.version=u.fact_version "
+        "WHERE u.purpose IN (SELECT value FROM json_each(?)) AND u.status='saved' "
+        "AND u.target_id IN (SELECT value FROM json_each(?)) "
+        f"AND (u.wish_id<>0 OR f.fact_id IS NULL OR {_WISH_LINK} OR EXISTS "
+        # Independent selections can also cover the same words.
+        "(SELECT 1 FROM pharmacy_hearing_facts o JOIN pharmacy_wishes w "
+        "ON w.patient_id=o.patient_id AND w.fact_id=o.fact_id "
+        "WHERE o.patient_id=f.patient_id AND o.visit_id=f.visit_id AND o.source_kind=f.source_kind "
+        "AND o.source_id=f.source_id AND o.source_version=f.source_version AND o.field=f.field "
+        "AND o.source_digest=f.source_digest AND o.start<f.start+u.end AND o.end>f.start+u.start))",
+        (json.dumps(purposes), json.dumps(ids)))
+
+
 def searchable_values(db, rows, key, purposes):
     """An approved destination is not permission to republish a wish in search.
 
@@ -152,21 +189,8 @@ def searchable_values(db, rows, key, purposes):
     for batch in batched(rows, 96):
         ids = [row[key] for row, _ in batch if row[key] is not None]
         hidden = defaultdict(list)
-        if ids:
-            for use in db.execute(
-                    "SELECT u.* FROM pharmacy_hearing_uses u "
-                    "JOIN pharmacy_hearing_facts f ON f.fact_id=u.fact_id AND f.patient_id=u.patient_id "
-                    "WHERE u.purpose IN (SELECT value FROM json_each(?)) AND u.status='saved' "
-                    "AND u.target_id IN (SELECT value FROM json_each(?)) AND (u.wish_id<>0 OR EXISTS "
-                    # A correction can change the speaker or fact ID, but not
-                    # which words were copied from this particular source.
-                    "(SELECT 1 FROM pharmacy_hearing_facts o JOIN pharmacy_wishes w "
-                    "ON w.patient_id=o.patient_id AND w.fact_id=o.fact_id "
-                    "WHERE o.patient_id=f.patient_id AND o.visit_id=f.visit_id AND o.source_kind=f.source_kind "
-                    "AND o.source_id=f.source_id AND o.source_version=f.source_version AND o.field=f.field "
-                    "AND o.source_digest=f.source_digest AND o.start<f.start+u.end AND o.end>f.start+u.start))",
-                    (json.dumps(purposes), json.dumps(ids))):
-                hidden[use["target_id"], use["patient_id"]].append(use)
+        for use in _restricted_uses(db, ids, purposes):
+            hidden[use["target_id"], use["patient_id"]].append(use)
         for row, values in batch:
             uses = hidden.get((row[key], row["patient_id"]))
             yield row, evidence._filtered(values, (), uses) if uses else values
@@ -179,13 +203,13 @@ def _wish_facts(db, keys):
         "SELECT f.fact_id FROM pharmacy_visit_records r JOIN pharmacy_hearing_facts f "
         "ON f.patient_id=r.patient_id AND f.visit_id=r.visit_id "
         "WHERE r.record_id IN (SELECT value FROM json_each(?)) "
-        "AND EXISTS (SELECT 1 FROM pharmacy_wishes w WHERE w.fact_id=f.fact_id AND w.patient_id=f.patient_id)",
+        f"AND {_WISH_LINK}",
         (json.dumps(keys),))}
     if wishes:
         for fact in origins.classified(db, keys):
             if fact["fact_id"] in wishes:
                 facts[fact["record_id"]].append(fact)
-    return facts, wishes
+    return facts
 
 
 def searchable_records(db, rows):
@@ -193,16 +217,17 @@ def searchable_records(db, rows):
     if not table_exists(db, "pharmacy_wishes"):
         yield from rows
         return
+    receipts = table_exists(db, "pharmacy_hearing_uses")
     for batch in batched(rows, 96):
         keys = [r["record_id"] for r in batch]
-        facts, wishes = _wish_facts(db, keys)
-        if not wishes:
+        facts = _wish_facts(db, keys)
+        uses = defaultdict(list)
+        if receipts:
+            for use in spans.current(db, _restricted_uses(db, keys, ("record",))):
+                uses[use["target_id"]].append(use)
+        if not facts and not uses:
             yield from batch
             continue
-        uses = defaultdict(list)
-        for use in spans.record_uses(db, keys):
-            if use["fact_id"] in wishes or use["wish_id"]:
-                uses[use["target_id"]].append(use)
         for row in batch:
             key = row["record_id"]
             yield evidence._filtered(row, facts[key], uses[key])
@@ -227,7 +252,7 @@ def _report_values(search, rows):
     for batch in batched(rows, 96):
         facts = {}
         if check_wishes:
-            facts, _ = _wish_facts(search.db, [r["record_id"] for r in batch])
+            facts = _wish_facts(search.db, [r["record_id"] for r in batch])
         ids = {r["document_id"] for r in batch if r["document_id"] is not None and r["status"] == "confirmed"}
         read = documents.confirmed_values_reader(search.rows, ids)
         for row in batch:
