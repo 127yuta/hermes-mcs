@@ -19,6 +19,7 @@ import homecare_search
 import homecare_store
 import pharmacy_coverages
 import pharmacy_evidence
+import pharmacy_hearing_spans as spans
 import pharmacy_hearings
 import pharmacy_visit_report
 import pharmacy_records_reports as records
@@ -81,6 +82,9 @@ class SearchCase(unittest.TestCase):
 class WithdrawnSearch(SearchCase):
     def setUp(self):
         super().setUp()
+        self.adopt_record()
+
+    def adopt_record(self):
         world = self.world
         self.fact = world.hear(WORDS, purposes=["record", "profile", "plan", "doctor"])
         self.wish = world.wish(self.fact, sharing="selected", purposes=["record", "plan", "doctor"])
@@ -154,17 +158,90 @@ class WithdrawnSearch(SearchCase):
         item, = self.search("合成計画", group="plans")
         self.assertNotIn(WORDS, item["excerpt"])
 
-    def test_withdrawn_quote_in_report_draft(self):
+    def quoted_report(self):
         db, actor = self.db, self.world.actor
         with homecare_store.transaction(db):
             records.confirm_tx(db, kit.REGISTRY, self.key, actor=actor, expected_version=2)
         doc = self.generate_report()
-        self.adopt("doctor", "key_message")
+        self.assertEqual(self.adopt("doctor", "key_message"), doc["document_id"])
+        return doc["document_id"]
+
+    def save_message(self, key, text):
+        with homecare_store.transaction(self.db):
+            return documents.save_draft_tx(self.db, kit.REGISTRY, key, {"key_message": text}, actor=self.world.actor,
+                                           expected_version=documents.row(self.db, key)["version"])
+
+    def test_withdrawn_quote_in_report_draft(self):
+        key = self.quoted_report()
         self.world.wish(None, self.wish, response="withdrawn")
         self.assertFalse(self.search(WORDS, group="reports", actor=self.clerk))
         item, = self.search("合成医院", group="reports", actor=self.clerk)
-        self.assertEqual(item["document_id"], doc["document_id"])
+        self.assertEqual(item["document_id"], key)
         self.assertNotIn(WORDS, item["excerpt"])
+
+    def test_report_search_keeps_the_prefix_of_a_moved_quote_even_after_withdrawal(self):
+        key = self.quoted_report()
+        prefix = "合成の訪問時刻を調整"
+        self.save_message(key, prefix + "\n" + WORDS)
+        for withdrawn in (False, True):
+            if withdrawn:
+                self.world.wish(None, self.wish, response="withdrawn")
+            before = self.db.total_changes
+            options = dict(group="reports", actor=self.clerk, patient=self.world.patient)
+            self.assertFalse(self.search(WORDS, **options))
+            item, = self.search(prefix, **options)
+            self.assertEqual(item["document_id"], key)
+            self.assertIn(prefix, item["excerpt"])
+            self.assertNotIn(WORDS, item["excerpt"])
+            self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(documents.draft_values(documents.row(self.db, key))["key_message"], prefix + "\n" + WORDS)
+
+    def test_ambiguous_report_quote_withholds_only_its_field(self):
+        key = self.quoted_report()
+        prefix = "合成の追記"
+        self.save_message(key, prefix + "\n" + WORDS.replace("の", "の　") + "\n" + WORDS)
+        self.assertFalse(self.search(WORDS, group="reports"))
+        self.assertFalse(self.search(prefix, group="reports"))
+        item, = self.search(NOTE, group="reports")
+        self.assertNotIn(WORDS, item["excerpt"])
+
+    def test_invalid_report_span_cannot_release_the_original_quote(self):
+        key = self.quoted_report()
+        prefix = "合成の前置き文"
+        saved = self.save_message(key, prefix + "\n" + WORDS)
+        use = self.db.execute("SELECT use_id FROM pharmacy_hearing_uses WHERE purpose='doctor'").fetchone()[0]
+        for span in ([use, 0, 0, spans.digest(""), True], [use, 0, len(prefix), spans.digest(prefix), False], [use]):
+            homecare_store.audit(self.db, self.world.actor, "document.save", key, None,
+                                 {"version": saved["version"] + 1, "hearing_spans": [span]})
+            self.assertFalse(self.search(WORDS, group="reports"))
+            self.assertFalse(self.search(prefix, group="reports"))
+            item, = self.search(NOTE, group="reports")
+            self.assertNotIn(WORDS, item["excerpt"])
+
+    def test_report_positions_are_batched_and_scoped_by_patient_and_document(self):
+        def results():
+            statements = []
+            self.db.set_trace_callback(statements.append)
+            try:
+                items = self.search("合成の追記", group="reports")
+            finally:
+                self.db.set_trace_callback(None)
+            return {i["document_id"] for i in items}, len(statements)
+
+        patient = self.world.patient
+        first = self.quoted_report()
+        self.save_message(first, "合成の追記\n" + WORDS)
+        ids, count = results()
+        self.assertEqual(ids, {first})
+        self.world.patient = kit.patient(self.db, self.world.actor)["patient_id"]
+        kit.links.link(self.db, self.world.patient, 12, actor=self.world.actor)
+        self.world.allowed = {12}
+        self.adopt_record()
+        second = self.quoted_report()
+        self.save_message(second, "別の合成の追記\n" + WORDS)
+        self.assertEqual(results(), ({first, second}, count))
+        self.assertFalse(self.search(WORDS, group="reports"))
+        self.assertFalse(self.search("別の合成の追記", group="reports", patient=patient))
 
     def test_missing_module_after_kind_change(self):
         world = self.world

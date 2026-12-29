@@ -7,7 +7,7 @@ import sqlite3
 import time
 
 import homecare_documents as documents
-from mcs_util import fold_map
+from mcs_util import fold_find, fold_map
 import pharmacy_coverages
 import pharmacy_episodes as episodes
 import pharmacy_hearing_evidence as evidence
@@ -178,6 +178,40 @@ def _restricted_uses(db, ids, purposes):
         (json.dumps(purposes), json.dumps(ids)))
 
 
+def _report_positions(db, receipts):
+    """Replay saves and cancelled corrections once for the scoped batch."""
+    try:
+        return {u["use_id"]: u for u in spans.current(db, receipts, document=True)}
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "malformed JSON":
+            raise
+        return {}
+
+
+def _searchable_report(values, receipts, positions):
+    # A save may move a quote, but must not replace the original receipt with a
+    # different digest or remove the protection from an ambiguous copy.
+    values = dict(values)
+    verified = []
+    for receipt in receipts:
+        field = receipt["field"]
+        text = values.get(field)
+        use = positions.get(receipt["use_id"])
+        if (use and isinstance(text, str) and use.get("removed", False) is False
+                and type(use["offset"]) is int and type(use["length"]) is int
+                and use["length"] == receipt["length"] and use["inserted_digest"] == receipt["inserted_digest"]
+                and 0 <= use["offset"] < use["offset"] + use["length"] <= len(text)):
+            start = use["offset"]
+            end = start + spans.width(receipt)
+            if fold_find(text, text[start:end], casefold=True) == (start, end):
+                verified.append(use)
+                continue
+        values.pop(field, None)
+    return evidence._filtered(values, (), verified)
+
+
 def searchable_values(db, rows, key, purposes):
     """An approved destination is not permission to republish a wish in search.
 
@@ -189,11 +223,16 @@ def searchable_values(db, rows, key, purposes):
     for batch in batched(rows, 96):
         ids = [row[key] for row, _ in batch if row[key] is not None]
         hidden = defaultdict(list)
-        for use in _restricted_uses(db, ids, purposes):
+        receipts = list(_restricted_uses(db, ids, purposes))
+        positions = _report_positions(db, receipts) if key == "document_id" else None
+        for use in receipts:
             hidden[use["target_id"], use["patient_id"]].append(use)
         for row, values in batch:
             uses = hidden.get((row[key], row["patient_id"]))
-            yield row, evidence._filtered(values, (), uses) if uses else values
+            if uses:
+                values = (_searchable_report(values, uses, positions) if positions is not None
+                          else evidence._filtered(values, (), uses))
+            yield row, values
 
 
 def _wish_facts(db, keys):
