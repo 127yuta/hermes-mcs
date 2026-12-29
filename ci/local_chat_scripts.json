@@ -7669,6 +7669,7 @@
     "RX_SCAN_ERROR",
     "RX_SCAN_PROBLEM",
     "openScan",
+    "rxDispensingVersions",
     "rxReadQueue",
     "rxScanCamera",
     "rxScanEntry"
@@ -8784,6 +8785,7 @@
      "rxUsageDetails"
     ],
     "pharmacy_scan.js": [
+     "rxDispensingVersions",
      "rxReadQueue",
      "rxScanEntry"
     ],

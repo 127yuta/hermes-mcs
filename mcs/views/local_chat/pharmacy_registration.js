@@ -130,8 +130,23 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   const choices = new Map();
   const select = rxSelect("dispensing_choice", {"": "処方のみ登録"});
   select.className = "rx-dispensing-choice";
+  const load = el("option", "保留中の調剤資料を探す", "", {value: "load"});
+  let offset = 0, revision;
   const confirmations = el("div");
   const checks = new Map();
+  const unavailable = link => link.read_id ? !books.has(link.read_id) && "linked" : reads?.unavailable(link);
+  function registered(link, source) {
+    if (link.read_id) books?.delete(link.read_id);
+    reads?.observe([source]);
+  }
+  function expired() {
+    const choice = choices.get(select.value);
+    const state = choice && unavailable(choice.link);
+    if (!state) return "";
+    if (state === "linked") return "選んだ手帳は登録済みです。対象を選び直してください。";
+    if (state === "voided") return "選んだ手帳は取り消されました。対象を選び直してください。";
+    return "選んだ手帳の版が変わりました。対象を選び直してください。";
+  }
   function identify(name, source) {
     const input = el("input", null, "", {type: "checkbox", name});
     input.onchange = () => changed();
@@ -144,18 +159,20 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   } else {
     if (!canLink && !books?.size) return null;
     if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));
+    select.append(load);
+    const add = (key, label, link, date, unknown = false) => {
+      const option = el("option", label, "", {value: key});
+      select.insertBefore(option, load);
+      choices.set(key, {option, label, link, date, unknown});
+    };
     for (const [id, {draft: item, label}] of books || []) {
       if (!canLink || ![item.patient, draft?.patient].every(value => ["match", "unknown"].includes(value))) continue;
       const key = "scan-" + choices.size;
       const text = `手帳${choices.size + 1}　${label}　${item.record.lines[0]?.drug_name || "薬品名なし"}`;
-      select.append(el("option", text, "", {value: key}));
-      choices.set(key, {link: {read_id: id}, label: text, date: item.dispensed_on, unknown: item.patient === "unknown"});
+      add(key, text, {read_id: id}, item.dispensed_on, item.patient === "unknown");
     }
     if (!canLink) advice.textContent = "参照のみ（照合は薬剤師が行います）　" + [...books.values()].map(x => x.label).join(" ／ ");
     else if (books?.size) advice.textContent = "選ばなかった手帳は保存しません。";
-    const load = el("option", "保留中の調剤資料を探す", "", {value: "load"});
-    select.append(load);
-    let offset = 0, revision;
     select.onchange = async () => {
       checks.clear();
       confirmations.replaceChildren();
@@ -170,18 +187,26 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
       select.disabled = true;
       advice.textContent = "保留中の調剤資料を確認しています。";
       try {
+        const start = offset;
         const data = await api("hc/pharmacy/dispensing-sources", {patient: patientId, actor,
-          ...(offset ? {offset, revision} : {})});
+          ...(start ? {offset: start, revision} : {})});
         if (!active() || !container.isConnected) return;
-        if (!Array.isArray(data.items) || !data.revision || offset && data.revision !== revision ||
+        if (!Array.isArray(data.items) || !data.revision || start && data.revision !== revision ||
             data.items.some(row => row.patient_id !== patientId)) throw new Error();
+        if (!start) {
+          for (const [key, choice] of choices) {
+            if (choice.link.read_id) continue;
+            choice.option.remove();
+            choices.delete(key);
+          }
+        }
+        reads?.observe(data.items);
         for (const row of data.items) {
           const link = {read_source_id: row.read_source_id, expected_version: row.version};
-          if (row.state !== "pending" || reads?.linked(link)) continue;
+          if (row.state !== "pending" || unavailable(link)) continue;
           const key = "held-" + row.read_source_id;
           const label = `調剤日 ${row.dispensed_on}　${row.source_institution}　資料ID ${row.read_source_id}・第${row.version}版`;
-          select.insertBefore(el("option", label, "", {value: key}), load);
-          choices.set(key, {label, date: row.dispensed_on, link});
+          add(key, label, link, row.dispensed_on);
         }
         offset += data.items.length;
         revision = data.revision;
@@ -198,17 +223,14 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   }
   function describe() {
     const choice = choices.get(select.value);
-    if (choice && reads?.linked(choice.link)) {
-      advice.textContent = "選んだ手帳は登録済みです。対象を選び直してください。";
-      return;
-    }
-    advice.textContent = choice ? choice.label + (choice.date < issued.value ? "　" + RX_EARLY_DISPENSING : "") : "調剤資料は保存しません。";
+    advice.textContent = expired() || (choice ? choice.label + (choice.date < issued.value ? "　" + RX_EARLY_DISPENSING : "") :
+      "調剤資料は保存しません。");
   }
   container.append(advice, confirmations);
   const selected = () => {
     const link = book ? canLink && {read_id: draft.read_id} : choices.get(select.value)?.link;
     if (!link) return !book && select.value ? undefined : null;
-    if (!book && reads?.linked(link)) return undefined;
+    if (!book && unavailable(link)) return undefined;
     const result = {...link};
     for (const [name, input] of checks) {
       if (!input.checked) return undefined;
@@ -217,6 +239,8 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
     return result;
   };
   const problem = () => {
+    const reason = expired();
+    if (reason) return {input: select, text: reason};
     if (choices.get(select.value)?.date < issued.value) return {input: select, text: RX_EARLY_DISPENSING};
     for (const input of checks.values()) {
       if (!input.checked) return {input, text: "原本で患者を確認してください。"};
@@ -225,19 +249,33 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
     if (selected() && !active()) return {input: book ? container : select, text: "薬剤師と患者を確認できません。登録を中止しました。"};
     return null;
   };
-  const refresh = () => {
-    for (const [key, {link}] of choices) {
-      if (!reads?.linked(link)) continue;
-      const option = [...select.children].find(option => option.value === key);
-      if (option.disabled) continue;
+  const refresh = (restartList = false) => {
+    for (const [key, choice] of choices) {
+      const {link, option} = choice;
+      const state = unavailable(link);
+      if (!state || choice.expired === state) continue;
+      choice.expired = state;
       option.disabled = true;
+      if (link.read_source_id) {
+        option.textContent = `資料ID ${link.read_source_id}（選択不可）`;
+        restartList = true;
+      }
       if (select.value === key) {
+        checks.clear();
+        confirmations.replaceChildren();
         describe();
         changed();
       }
     }
+    // A restored edition can be absent from a previously exhausted list. Never select it automatically.
+    if (restartList) {
+      offset = 0;
+      revision = undefined;
+      load.disabled = false;
+      load.textContent = "保留中の調剤資料を探す";
+    }
   };
-  return {container, selected, problem, refresh};
+  return {container, selected, problem, refresh, expired, registered};
 }
 
 // The same dialog owns the correspondence, the optional separate-registration reason,

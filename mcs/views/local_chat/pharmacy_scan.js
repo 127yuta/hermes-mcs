@@ -454,22 +454,42 @@ function openScan(patientId, onDraft, current, onClose) {
   return root;
 }
 
+// Held sources belong to the patient's register, including folded forms and later scans.
+// Retain only the newest edition and its availability, never the contents of a book.
+function rxDispensingVersions(patientId, owner) {
+  const latest = new Map();
+  function observe(rows) {
+    let changed = false, restored = false;
+    for (const row of rows) {
+      if (row?.patient_id !== patientId) continue;
+      const {read_source_id: id, version, state} = row;
+      if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(version) || version < 1) continue;
+      if (latest.get(id)?.version >= version) continue;
+      if (state === "pending" && latest.has(id)) restored = true;
+      latest.set(id, {version, state});
+      changed = true;
+    }
+    // Retire outstanding comparisons too, before a parked form can receive an old answer.
+    if (changed) for (const form of owner.querySelectorAll(".rx-workspace")) form.refreshDispensing?.(restored);
+  }
+  function unavailable(link) {
+    const row = latest.get(link.read_source_id);
+    if (!row || link.expected_version > row.version) return "";
+    if (row.state === "pending") return link.expected_version < row.version ? "updated" : "";
+    return row.state || "updated";
+  }
+  return {observe, unavailable};
+}
+
 // A read ID never changes owner. Keep an opened form mounted while another draft
 // is in use: the rows, undo stack, selected products and pending checks belong to it.
 function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const book = draft => draft.source_kind ? draft.source_kind === "techo" : Boolean(draft.dispensed_on);
   const paper = drafts.some(draft => !book(draft));
-  const pending = new Map(), references = new Map(), linkedVersions = new Map();
-  // A scan is single-use. A held source can return to pending in a newer version.
-  const dispensingReads = {
-    books: references,
-    linked: link => link.read_id ? !references.has(link.read_id) :
-      link.expected_version <= (linkedVersions.get(link.read_source_id) ?? 0),
-    markLinked(link) {
-      if (link.read_id) references.delete(link.read_id);
-      else linkedVersions.set(link.read_source_id, link.expected_version);
-    },
-  };
+  const pending = new Map(), references = new Map();
+  const versions = area.closest(".rx-register")?.rxStart?.dispensingVersions || rxDispensingVersions(patientId, area);
+  // Only a single scan owns its transient read IDs.
+  const dispensingReads = {...versions, books: references};
   for (const draft of drafts) {
     const {record, read_id: id} = draft;
     const origin = book(draft) ? "お薬手帳" : "処方箋";
@@ -496,6 +516,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         dispensingPanel = rxDispensingSourcesPanel({
           patientId,
           isCurrent: () => active() && !document.hidden && !dispensingHost.hidden,
+          onSources: versions.observe,
           onChanged: () => reload?.(),
         });
         dispensingHost.replaceChildren(dispensingPanel);
@@ -524,7 +545,10 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
   function resume() {
     if (!active() || document.hidden || document.documentElement?.hidden) return;
-    if (current) return current.form.focusEntry();
+    if (current) {
+      current.form.refreshDispensing?.();
+      return current.form.focusEntry();
+    }
     const back = fromHistory && live(fromHistory) && available(fromHistory) && fromHistory.row?.querySelector(".rx-read-history");
     focusReadingStart(back || choices.querySelector(".rx-read-history, .rx-read-select") || summary, area.closest(".rx-scan") || list);
   }
@@ -705,7 +729,6 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       if (pending.size > 1 || book(draft)) context.append(note, back);
     }
     editor.append(entry.form);
-    entry.form.refreshDispensing?.();
     describe(entry);
     resume();
   }
@@ -730,6 +753,7 @@ function rxScanEntry(section, patientId, current, onDraft) {
     if (opening) {
       dispensingHost.replaceChildren(rxDispensingSourcesPanel({
         patientId,
+        onSources: section.rxStart.dispensingVersions.observe,
         isCurrent: () => current() && !document.hidden && !dispensingHost.hidden,
       }));
     } else {

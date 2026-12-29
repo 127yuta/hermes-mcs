@@ -1138,7 +1138,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     ? rxDispensingChoice(patientId, options.read, options.dispensingReads, issued, () => changed(true)) : null;
   if (linkage) {
     (read ? context : sheet).append(linkage.container);
-    form.refreshDispensing = linkage.refresh;
+    form.refreshDispensing = restored => {if (!current) linkage.refresh(restored);};
   }
   function dispensingLink() {
     return current ? null : options.dispensingLink || linkage?.selected();
@@ -1924,7 +1924,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
-    const stillReviewing = () => scope.visible() && samePatient() && canUseRead();
+    const stillReviewing = () => scope.visible() && samePatient() && canUseRead() && (current || !linkage?.expired());
     lock(true);
     entryPhase = "reviewing";
     showState();
@@ -2196,6 +2196,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
   };
   const reportFailure = async (error, active, positions = error.positions) => {
+    // A history receipt can retire just this choice while its check is in flight.
+    if (error.code === "version_conflict" && !current && linkage?.expired()) {
+      entryPhase = "";
+      showState();
+      lock(false);
+      return;
+    }
     const conflict = error.code === "version_conflict" || (current && error.code === "prescription_voided");
     entryPhase = conflict ? "conflict" : error.fields?.length ? "invalid" : "";
     showState();
@@ -2261,7 +2268,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor))));
       current = result.record;
       copySource = null;
-      if (body.dispensing_link) options.dispensingReads?.markLinked(body.dispensing_link);
+      if (body.dispensing_link) linkage?.registered(body.dispensing_link, result.dispensing_source);
       linkage?.container.remove();
       pending = null;
       blocked = false;
@@ -2327,7 +2334,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         {type: "button", disabled: true, onclick: () => {
           if (busy || blocked || !form.isConnected) return;
           return leaveEditors(form, () => {
-            const fresh = rxForm(patientId, null, onSaved, {doFrom: source, used: [...usedSources]});
+            const fresh = rxForm(patientId, null, onSaved, {doFrom: source, used: [...usedSources],
+              dispensingReads: options.dispensingReads});
             form.parentNode.insertBefore(fresh, form);
             form.remove();
           }).catch(fail);

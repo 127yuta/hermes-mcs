@@ -1015,7 +1015,7 @@ async function rxReconcileComparison(base, current) {
 // 同じ画面の権限境界の中で実行する。最終確認ダイアログと結果不明時の受付キー保持を必須とする。
 function rxReconcileActions({patientId, patientVersion = null, getPatientVersion = null, readId = null,
     patientUnknown = false, source = null, match = null, matches = null, canClinical = null,
-    readOnly = false, onDone = null, isCurrent = () => true, owner = null}) {
+    readOnly = false, onDone = null, onSources = null, isCurrent = () => true, owner = null}) {
   const box = el("div", null, "rx-reconcile-actions");
   const controls = el("div", null, "hc-inline rx-reconcile-buttons");
   const workspace = el("div", null, "rx-reconcile-workspace");
@@ -1023,9 +1023,8 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   const clinicalAllowed = rxCanConfirmDispensing(canClinical);
   const holdAllowed = !readOnly && canWriteNonclinical();
   const scope = careScopeGuard();
-  const startedActor = hc.actor;
-  const active = () => box.isConnected && !document.hidden && isCurrent() && scope() &&
-    hc.patient === patientId && hc.actor === startedActor && scopeAllowsPatient(patientId);
+  const samePatient = () => scope() && hc.patient === patientId && scopeAllowsPatient(patientId);
+  const active = () => box.isConnected && !document.hidden && isCurrent() && samePatient();
 
   let busy = false, pending = null;
   const resendBtn = el("button", "同じ受付番号で再送", "button button-primary rx-reconcile-resend", {type: "button", hidden: true});
@@ -1087,6 +1086,11 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
         verify: reply => Boolean(reply?.record && reply.record.patient_id === patientId &&
           Number.isSafeInteger(reply.record.read_source_id) && Number.isSafeInteger(reply.record.version)),
       });
+      // The history may have closed while the confirmed write was in flight.
+      if (source && samePatient() &&
+          saved.record.read_source_id === source.read_source_id && saved.record.version > source.version) {
+        onSources?.([saved.record]);
+      }
       if (!active()) return;
       pending = null;
       resendBtn.hidden = true;
@@ -1423,7 +1427,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
 
 // Q18: 患者別の調剤資料履歴パネル（読取停止中でも既存履歴の参照と権限付き解除/取消/復元が可能）。
 function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientVersion = null,
-    canClinical = null, isCurrent = () => true, onChanged = null, openPrescription = null}) {
+    canClinical = null, isCurrent = () => true, onChanged = null, onSources = null, openPrescription = null}) {
   const root = el("section", null, "rx-dispensing-sources", {"aria-label": "調剤資料履歴"});
   const clinicalAllowed = rxCanConfirmDispensing(canClinical);
   const scope = careScopeGuard();
@@ -1453,6 +1457,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
           return;
         }
         // A corrected prescription can invalidate a link without changing the source's version.
+        onSources?.([record]);
         updateSummary(record);
         const detail = el("div", null, "rx-dispensing-detail");
         const lines = Array.isArray(record.lines) ? record.lines : [];
@@ -1503,7 +1508,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
             date_basis: "issued", issued_on: rx.issued_on, dispensed_on: rx.dispensed_on ?? null,
             institution: rx.institution || "", department: rx.department || ""}));
         detail.append(rxReconcileActions({
-          patientId, patientVersion, getPatientVersion, source: record,
+          patientId, patientVersion, getPatientVersion, source: record, onSources,
           matches: rxCandidates,
           canClinical: clinicalAllowed, isCurrent: active, owner: trigger,
           onDone: (saved, action) => {
@@ -1578,6 +1583,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
       const data = await api("hc/pharmacy/dispensing-sources", params, {signal});
       if (!fresh()) return;
       const next = Array.isArray(data?.items) ? data.items : [];
+      onSources?.(next);
       items = offset === 0 ? next : [...items, ...next];
       revision = data?.revision || null;
       more = Boolean(data?.more);

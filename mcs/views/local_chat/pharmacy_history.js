@@ -824,6 +824,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       form.hidden = false;
       row.open = true;
     } else if (area.hidden) reveal();
+    form.refreshDispensing?.();
     revealEditorField(form);
     refresh();
     return true;
@@ -1085,7 +1086,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       section.rxStart.refresh();
       focusReceipt();
     }
-  }, opening)} : null);
+  }, {...opening, dispensingReads: section.rxStart.dispensingVersions})} : null);
   const flow = pharmacyRegisterFlow(section, patientId, current, "prescriptions");
   flow.after(receipt, rxMentionReview(patientId));
   let operator = hc.actor;
@@ -1112,6 +1113,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     try {area.reveal();} finally {opening = undefined;}
   });
   section.rxStart.refreshHistory = () => redraw?.();
+  section.rxStart.dispensingVersions = rxDispensingVersions(patientId, section);
   // A registered read no longer has a form to display a failed history refresh.
   // The receipt survives and can retry the list alone, never the registration.
   const readSaved = rx => {
