@@ -553,6 +553,7 @@ function rxMedicationPair(item, before, after) {
 function rxMedicationLineMatches(line, other) {
   return !!line?.drug_name && !!other && ["drug_name", "code_system", "drug_code", "rp_no", "line_kind", "direction",
     "usage", "usage_read", "timings", "per_day", "interval_days", "dose", "dosage", "portion_codes", "days", "times",
+    "route", "administration",
     "daily_quantity", "quantity_unit", "total_quantity", "total_unit",
     "started_on", "ended_on", "unreadable_direction"].every(k => rxEqual(line[k] ?? null, other[k] ?? null));
 }

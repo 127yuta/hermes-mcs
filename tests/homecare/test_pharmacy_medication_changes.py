@@ -261,6 +261,34 @@ class TestMedicationChanges(TestCase):
         assert event["timings"]["morning"] == {"state": "active", "applies": "after"}
         assert w.regular("2027-01-06")[0]["positions"] == [1]
 
+    def test_self_correction_reason_uses_the_archived_pair_and_rejects_a_future_edition(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", amount="2")])
+        edited = w.update(old, lines=[_drug("A")], prep_groups=[], mixes=[])
+        reason = w.write("change-reason.create", {
+            "patient": w.pid, "prescription_id": edited["prescription_id"], "prescription_version": 2, "position": 1,
+            "previous_id": old["prescription_id"], "previous_version": 1, "previous_position": 1,
+            "change_kind": "decrease", "reason_kind": "assessment", "assessment": "合成の評価",
+            "confirmation": "confirmed", "expected_head": 0})["record"]
+        item = _item("total", previous=_ref(old), evidence="change_reason",
+                     reason_id=reason["reason_id"], reason_version=reason["version"])
+        with self.assertRaises(Conflict):
+            w.update(edited, medication_changes=[dict(item, previous={**_ref(old), "version": 3})])
+        rx = w.update(edited, medication_changes=[item])
+        event, = w.detail(rx)["events"]
+        assert event["before"]["version"] == 1 and event["item"]["reason_id"] == reason["reason_id"]
+        assert event["issues"] == []
+
+    def test_injection_directions_survive_the_selected_edition_and_the_registered_hold(self):
+        w = self.w
+        directions = {"route": "intravenous", "administration": "合成の投与方法"}
+        old = w.create("2027-01-01", [line("合成注射薬", form="5", unit="袋", **directions)])
+        rx = w.create("2027-01-06", [_drug("B")], changes=[_item("hold", previous=_ref(old))])
+        w.update(old, note="合成の訂正")
+        for row in (w.detail(old)["lines"][0], w.detail(rx)["events"][0]["before"]):
+            assert row["version"] == 1
+            assert directions.items() <= row["line"].items()
+
     def test_stale_external_reference_still_holds_only_the_referenced_slot(self):
         w = self.w
         evening = _drug("A", 2, slots=("evening",))
@@ -1535,6 +1563,9 @@ class TestMedicationChanges(TestCase):
         assert "合成の見立て" not in json.dumps(w.detail(rx), ensure_ascii=False)
         w.write("change-reason.remove", {"patient": w.pid, "id": reason["reason_id"], "expected_version": 1,
                                          "withdrawal": "合成の訂正"})
+        with self.assertRaises(Conflict) as refused:
+            w.write("prescription.preview", {"values": w.values("2027-01-03", [_drug("Z")], changes=[item])})
+        assert homecare_api.error_body(refused.exception)["fields"] == ["medication_changes.1.reason_id"]
         assert w.detail(rx)["events"][0]["issues"] == ["reason_unavailable"]
         assert w.regular("2027-01-06")[0]["review_count"] == 1
 
@@ -1665,13 +1696,17 @@ class TestMedicationChanges(TestCase):
         assert self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
         assert not self.db.execute("SELECT 1 FROM write_requests WHERE request_key=?", (request["request_key"],)).fetchone()
         revised = w.update(base, note="合成の再確認")
-        with self.assertRaises(Conflict):
-            w.write("prescription.create", request)
+        for op, body in (("prescription.preview", {"values": values}), ("prescription.create", request)):
+            with self.assertRaises(Conflict) as refused:
+                w.write(op, body)
+            error = homecare_api.error_body(refused.exception)
+            assert error["error"] == "version_conflict" and error["fields"] == ["medication_changes.1.previous"]
         values["medication_changes"][0]["previous"] = _ref(revised)
         with self.assertRaises(InvalidFields):
             w.write("prescription.create", request)
         fresh = w.request(values)
         w.write("prescription.create", fresh)
         w.update(revised, note="合成の追記")
-        with self.assertRaises(Conflict):
+        with self.assertRaises(Conflict) as replay:
             w.write("prescription.create", fresh)
+        assert "fields" not in homecare_api.error_body(replay.exception)

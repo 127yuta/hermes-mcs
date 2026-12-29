@@ -461,18 +461,131 @@ async function medicationReasonPair() {
   } finally {done();}
 }
 
+async function medicationPriorEdition() {
+  const {h, grid, med, form, field, set, rx, prior, detail, submit, done} = medicationCase([]);
+  try {
+    await settle();
+    const before = {...detail("").lines[0], version: 1, line: prior.lines[0]};
+    const kept = {...detail("").lines[1], version: 1};
+    const after = {...detail("").lines[0], position: 4};
+    const previous = {prescription_id: 42, version: 1, position: 1};
+    const ref = JSON.stringify(previous);
+    const read = () => button(form, "旧版を読む").onclick();
+    const has = key => field("previous").options.some(option => option.value === JSON.stringify(key));
+    let head = rx.version;
+    h.answers[prescriptions] = p => p.part ?
+      {...detail(p.on), current_version: head, version: 1, historical: true, lines: [before, kept]} :
+      {items: [rx, {...rx, version: 4}], more: false};
+    button(form, "中止・休止を指定").click();
+    await button(form, "履歴から選ぶ").onclick();
+    assert.ok(!has({...previous, version: 4}));
+    const requests = h.reads.length;
+    for (const edition of ["0", "1.5", "3", "4"]) {
+      set({edition});
+      await read();
+      assert.equal(h.reads.length, requests, "only an earlier edition can be requested");
+    }
+    set({edition: "1"});
+    head++;
+    await read();
+    assert.ok(!has(previous), "a changed head requires a new review");
+    head--;
+    await read();
+    assert.ok(has(previous));
+    assert.ok(!has({...previous, position: 2}), "a retained row must be selected in the current input");
+    assert.ok(has({position: 2}));
+    const reason = {state: "current", reason_id: 11, version: 2, change_kind: "decrease", confirmation: "confirmed",
+      reason_kind: "assessment", pair: {before, after}};
+    h.answers[route] = p => ({patient_id: 1, prescription_id: 42, version: p.version, current_version: 3,
+      voided: false, current_lines: [after], items: [reason, {...reason, state: "historical", reason_id: 12,
+        change_kind: "stop", pair: {before, after: null}}, {...reason, reason_id: 13, state: "withdrawn"},
+        {...reason, reason_id: 14, pair: {before: {...before, version: 2}, after}}]});
+    set({previous: ref, relation: "stop", starts_on: "2027-01-06", evidence: "change_reason", confirmation: "confirmed"});
+    await settle();
+    assert.deepEqual(field("reason").options.map(o => o.value), ["", "12"]);
+    set({reason: "12"});
+    button(form, "変更を反映").click();
+    assert.equal(med.collect().medication_changes[0].previous.version, 1);
+    med.targets()[0].click();
+    button(form, "この変更を外す").click();
+    med.open(grid.rows()[0]);
+    assert.ok(!has({position: 1}), "the same input row cannot point to itself");
+    set({edition: "1"});
+    await read();
+    set({previous: ref, role: "continue", relation: "total", starts_on: "2027-01-06", evidence: "change_reason",
+      confirmation: "confirmed"});
+    await settle();
+    assert.deepEqual(field("reason").options.map(o => o.value), ["", "11"]);
+    set({reason: "11"});
+    button(form, "変更を反映").click();
+    await submit();
+    const item = h.updated()[0][1].values.medication_changes[0];
+    assert.deepEqual(item.previous, previous);
+    assert.deepEqual([item.position, item.reason_id, item.reason_version], [1, 11, 2]);
+  } finally {done();}
+}
+
+async function medicationInjection() {
+  const hold = {previous: medPlan.previous, relation: "hold", starts_on: medPlan.starts_on, timings: [],
+    evidence: "prescription", confirmation: "confirmed"};
+  const {h, rx, med, prior, detail, field, submit, done} = medicationCase([hold]);
+  const view = h.run("rxReadView")(rx);
+  document.body.append(view);
+  try {
+    prior.lines[0] = rxElectronicLine("合成注射薬", {form: "5", unit: "袋", route: "intravenous", administration: "合成の投与方法"});
+    const directions = /経路 静脈.*投与方法 合成の投与方法/s;
+    med.targets()[0].click();
+    await settle();
+    assert.match(content(field("previous")), directions);
+    assert.match(content(med.panel.querySelector(".rx-med-pair")), directions);
+    button(med.panel, "やめる").click();
+    h.review(() => false);
+    await submit();
+    assert.match(h.reviews[0].controls.map(content).join(" "), directions);
+    const panel = view.querySelector(".rx-med-details");
+    await open(panel);
+    assert.match(content(panel), directions);
+    for (const key of ["route", "administration"]) {
+      const data = detail("2027-01-06");
+      data.lines[0].line = {...data.lines[0].line, [key]: prior.lines[0][key]};
+      assert.throws(() => h.run("rxMedicationDetail")(rx, data, 3, data.on), /版と薬の行/);
+    }
+  } finally {view.remove(); done();}
+}
+
 async function medicationOverlap() {
   const {h, grid, med, form, field, set, prior, done} = medicationCase([]);
   try {
     await settle();
-    med.render({...prior, lines: [{...prior.lines[0], drug_code: "690000099"}]});
+    const compare = async amount => {
+      h.type(form, amount, grid.rows()[0].inputs.amount);
+      h.flush();
+      await settle();
+    };
+    let version = 1;
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
+      previous: {prescription_id: prior.prescription_id, version, issued_on: prior.issued_on}});
+    h.answers[prescriptions] = {items: [{...prior, version, lines: [{...prior.lines[0], drug_code: "690000099"}]}]};
+    await compare("4");
     assert.equal(med.panel.querySelector(".rx-med-hints").children.length, 0, "a name alone never identifies a product");
-    med.render(prior);
+    version = prior.version;
+    h.answers[prescriptions] = {items: [{...prior, version: 3}]};
+    await compare("5");
+    assert.match(content(med.panel), /前回の薬を照合できません/);
+    let resolve;
+    h.answers[prescriptions] = () => new Promise(done => {resolve = done;});
+    await compare("6");
+    h.answers[prescriptions] = {items: [prior]};
+    await compare("3");
+    resolve({items: [{...prior, patient_id: 2}]});
+    await settle();
+    assert.doesNotMatch(content(med.panel), /前回の薬を照合できません/);
+    assert.ok(h.reads.some(([path, p]) => path === prescriptions && p.id === 31 && p.patient === 1));
     const match = med.panel.querySelector(".rx-med-hints").querySelector("button");
     assert.ok(match);
     assert.equal(med.collect().medication_changes, undefined);
     match.click();
-    assert.match(content(med.panel.querySelector(".rx-med-pair")), /旧指示.*2カプセル.*今回.*1カプセル/s);
+    assert.match(content(med.panel.querySelector(".rx-med-pair")), /旧指示.*2カプセル.*今回.*3カプセル/s);
     assert.equal(field("role").value, "");
     assert.equal(field("relation").value, "");
     set({role: "bridge", relation: "add", evidence: "prescription", confirmation: "confirmed", starts_on: "2027-01-06"});
@@ -495,6 +608,8 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1760 stop a removed dose or use an exact earlier-to-current reason", medicationPriorEdition)),
+  whenPharmacy(collected("1760 retain the injection route and method through each review", medicationInjection)),
   whenPharmacy(collected("1760 an explicit resumption uses only an exact current reason pair", medicationReasonPair)),
   whenPharmacy(collected("1760 product overlap offers comparison only, stop follows the old row", medicationOverlap)),
   whenPharmacy(collected("1760 correct a total to an addition and review the exact pair", medicationCorrection)),

@@ -204,24 +204,30 @@ def _retained_rows(editions, before, lines):
     return retained
 
 
-def _check_reason(item, reason, previous, prior, before, lines, db):
+def _reference_conflict(field):
+    """旧指示・根拠の変更を撮影条件や患者の失効と区別する。受領済みの再送には使わない。"""
+    error = Conflict("version_conflict")
+    error.fields = [field]
+    return error
+
+
+def _check_reason(item, reason, previous, prior, before, lines, db, field):
     """変更理由は既存の行対と版が一致するときだけ参照する。理由そのものは登録しない。"""
-    if (not reason or item["reason_version"] != reason["version"]
-            or item["confirmation"] == "confirmed" and (
-                reason["confirmation"] != "confirmed" or reason["reason_kind"] not in ("explicit", "assessment")
-                or item["relation"] == "resume" and reason["reason_kind"] != "explicit")):
-        raise Conflict("version_conflict")
+    if item["confirmation"] == "confirmed" and (
+            reason["confirmation"] != "confirmed" or reason["reason_kind"] not in ("explicit", "assessment")
+            or item["relation"] == "resume" and reason["reason_kind"] != "explicit"):
+        raise _reference_conflict(field)
     old = None
     if previous and "prescription_id" in previous:
         old = (previous["prescription_id"], previous["version"], prior.get("position", previous["position"]))
     target = (reason["prescription_id"], reason["prescription_version"], reason["position"])
     if item["relation"] in _STOP:
         if target != old or reason["change_kind"] != "stop":
-            raise InvalidFields(["medication_changes.reason_id"])
+            raise InvalidFields([field])
         return
     if (not before or target[:2] != (before["prescription_id"], before["version"])
             or reason["change_kind"] == "stop" or previous and not old):
-        raise InvalidFields(["medication_changes.reason_id"])
+        raise InvalidFields([field])
     positions = [row[0] for row in db.execute(
         "SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position", (target[0],))]
     prior_key = ((reason["previous_id"], reason["previous_version"], reason["previous_position"])
@@ -229,7 +235,7 @@ def _check_reason(item, reason, previous, prior, before, lines, db):
     if (old != prior_key or target[2] not in positions or
             instructions.course_line_keys(before["lines"])[positions.index(target[2])]
             != instructions.course_line_keys(lines)[item["position"] - 1]):
-        raise InvalidFields(["medication_changes.reason_id"])
+        raise InvalidFields([field])
 
 
 def _check_targets(item, prior, current, field):
@@ -304,7 +310,7 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
                 rx = editions.get((key, version))
                 if (not rx or courses[key]["voided_at"] is not None or i not in retained
                         and key != (before or {}).get("prescription_id") and courses[key]["version"] != version):
-                    raise Conflict("version_conflict")
+                    raise _reference_conflict(field + ".previous")
                 # 今回の行自体の訂正は旧版を参照できる。別に残す旧行は今回の表示順で指定する。
                 kept = retained_rows.get((key, version, previous["position"]))
                 if kept and kept != item.get("position"):
@@ -318,9 +324,9 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
         if "reason_id" in item:
             reason = reasons.get(item["reason_id"])
             if not reason or reason["version"] != item["reason_version"]:
-                raise Conflict("version_conflict")
+                raise _reference_conflict(field + ".reason_id")
             if i not in retained:
-                _check_reason(item, reason, previous, prior, before, lines, db)
+                _check_reason(item, reason, previous, prior, before, lines, db, field + ".reason_id")
     if items or withdrawals:
         prep["medication_changes"] = items
         if withdrawals:

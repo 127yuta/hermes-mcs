@@ -1223,11 +1223,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const drawComparison = data => {
     rxDrawMarks(grid, data);
     grid.renderInstructionComparison?.(data?.instruction_comparison);
-    const prior = data?.previous && records.get(data.previous.prescription_id);
-    grid.medication.render(prior && prior.version === data.previous.version ? prior : null);
+    const turn = previewTurn, scope = data?.previous && rxWriteScope(form, patientId);
+    grid.medication.compare(data?.previous, records,
+      () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
     if (data) outlook.replaceChildren(...comparisonParts(data));
   };
+  let referenceError;
   const readError = error => {
+    const ref = error.code === "version_conflict" && error.fields?.length === 1 &&
+      /^medication_changes\.([1-9]\d*)\.(previous|reason_id)$/.exec(error.fields[0]);
+    if (ref && grid.medication.targets()[Number(ref[1]) - 1]) {
+      const label = ref[2] === "previous" ? "旧指示" : "変更理由";
+      referenceError = `薬の変更${ref[1]}の${label}を確認できません。入力は残っています。${label}を選び直してください。`;
+      return referenceError;
+    }
     if (error.fields?.includes("dispensing_link.dispensed_on")) return RX_EARLY_DISPENSING;
     if (!read) return "";
     const retry = "入力は残っています。「やめる」で閉じ、最初から撮り直してください。";
@@ -1269,8 +1278,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {
         outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
+        if (blocked || reason === referenceError) message.textContent = reason;
         if (blocked) {
-          message.textContent = reason;
           const onSave = document.activeElement === save;
           lock(false);
           if (onSave && scope.visible()) focusReadingStart(next);
@@ -1303,7 +1312,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
     defaults?.refresh();
-    if (message.textContent === RX_EARLY_DISPENSING) message.textContent = "";
+    if (message.textContent === RX_EARLY_DISPENSING || message.textContent === referenceError) message.textContent = "";
     batchStarts.refresh();
     refreshNext();
     if (!form.rxComposing) refreshProblems();
@@ -2209,11 +2218,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     outlook.replaceChildren(el("h3", "前回との違い"), el("p", "もう一度確認すると、比較結果を表示します。", "hc-quiet"));
     saveFailed(error, save, message, !current);
     blocked = save.disabled;
-    if (!current && selectedSource && error.code === "version_conflict") {
+    const reason = readError(error);
+    if (!reason && !current && selectedSource && error.code === "version_conflict") {
       await loadSources();
       message.textContent = "患者または前回の処方が変わったため、登録していません。入力を残しています。" + sourceAdvice();
     }
-    const reason = readError(error);
     if (reason) {
       message.textContent = reason;
     } else if (conflict) {

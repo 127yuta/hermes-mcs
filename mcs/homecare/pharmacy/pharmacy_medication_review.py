@@ -21,18 +21,19 @@ import pharmacy_prescriptions as prescriptions
 _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "direction", "usage", "usage_read", "timings",
                 "per_day", "interval_days", "dose", "dosage", "portion_codes", "daily_quantity", "quantity_unit",
                 "total_quantity", "total_unit", "days", "times", "started_on", "ended_on", "unreadable_direction")
+_DETAIL_FIELDS = (*_LINE_FIELDS, "route", "administration")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
 _RowKey = tuple[int, int, int]
 
 
-def _line(rx, position):
+def _line(rx, position, fields=_LINE_FIELDS):
     if not rx or not position or position > len(rx["lines"]):
         return None
     line = rx["lines"][position - 1]
     return {"prescription_id": rx["prescription_id"], "version": rx["version"], "position": position,
-            "issued_on": rx["issued_on"], "line": {key: line[key] for key in _LINE_FIELDS if key in line}}
+            "issued_on": rx["issued_on"], "line": {key: line[key] for key in fields if key in line}}
 
 
 def _key(ref):
@@ -46,7 +47,7 @@ def _active(db, patient, wanted):
     return load_courses(db, patient, ids | wanted)
 
 
-def _events(db, patient, courses):
+def _events(db, patient, courses, fields=_LINE_FIELDS):
     rows = [(rx, n, item) for rx in courses.values()
             for n, item in enumerate(rx.get("medication_changes", ()), 1)]
     refs = {(ref["prescription_id"], ref["version"]) for _, _, item in rows
@@ -67,12 +68,12 @@ def _events(db, patient, courses):
                 source = editions.get((old, version))
                 if not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
                     issues.append("previous_changed")
-            before = _line(source, previous["position"])
+            before = _line(source, previous["position"], fields)
             if not before:
                 issues.append("missing_row")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:
             issues.append("reason_unavailable")
-        after = _line(rx, item.get("position"))
+        after = _line(rx, item.get("position"), fields)
         slots = {side: sorted(line_timings(ref["line"]), key=SLOTS.index) if ref else []
                  for side, ref in (("before", before), ("after", after))}
         events.append({"prescription_id": key, "version": rx["version"], "number": number, "item": item,
@@ -327,7 +328,7 @@ def _detail(db, patient, params, on):
         courses = {key: selected}
     else:
         selected = current
-    events, _ = _resolve(_events(db, patient, courses), on, slots)
+    events, _ = _resolve(_events(db, patient, courses, _DETAIL_FIELDS), on, slots)
     visible = [event for event in events if event["prescription_id"] == key
                or (event["item"].get("previous") or {}).get("prescription_id") == key]
     withdrawn = []
@@ -341,7 +342,7 @@ def _detail(db, patient, params, on):
         withdrawn.extend(dict(item, version=saved["version"] - 1) for item in saved["medication_withdrawals"])
     return {"patient_id": patient, "prescription_id": key, "version": version, "current_version": current["version"],
             "historical": historical, "voided": selected.get("voided_at") is not None, "on": on,
-            "lines": [_line(selected, i) for i in range(1, len(selected["lines"]) + 1)],
+            "lines": [_line(selected, i, _DETAIL_FIELDS) for i in range(1, len(selected["lines"]) + 1)],
             "events": visible, "withdrawals": withdrawn}
 
 
