@@ -351,9 +351,9 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
     reproduce under no current shape belong to a rebound or superseded input -- the
     guard judges their reuse as before -- so the unit is new work and None is returned.
     Only the scope the row's own binding reproduces is used, so adoption keeps exactly
-    the validation the recovery path already performs. A message extraction
-    can also take the matching reservation in ``bound_reservation`` to verify
-    the sender when a checkpoint skips the original request."""
+    the validation the recovery path already performs. Keep the matching
+    reservation in ``bound_reservation`` to verify the sender even when
+    a checkpoint or an unanswered attempt leaves no answer to adopt."""
     # Read reservations and their settlement proofs from one accounting snapshot.
     # An older paid attempt still owns the unit after a later unsent reservation.
     with cloud_policy._accounting_snapshot(ledger.db):
@@ -385,7 +385,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         for scope, shape in scopes.candidates(meta, model):
             if mcs_util.payload_hash([raw_binding, scope]) == recorded:
                 if bound_reservation is not None:
-                    bound_reservation.update(meta)
+                    bound_reservation.update(artifact_id=row["artifact_id"], reservation=meta)
                 return shape
             if not attachment:
                 continue
@@ -448,6 +448,10 @@ class _UnitGuard:
         self.reserved_caps = {}
 
     def _pinned(self, live, pin, *, inference):
+        # A send-only pin must not acquire a stored patient contract's right
+        # to outlive an explicit change of provider, even after reservation.
+        if self.pin is None and cloud_policy.cloud_config(live)[0]["provider"] != "auto":
+            raise CloudObservationIncomplete("cloud_profile_changed")
         state, saved = _resolve_pin(live, pin, self.route, self.purpose)
         if state.state == "usable":
             return state.settings, state.key, state.selection
@@ -617,7 +621,9 @@ class CloudInferenceUnit:
         self._semantic_send_blocked = route == "semantic_backlog" and (
             not semantic_send_open or cloud_policy.semantic_kept_local(raw_cfg, root=HOME))
         history = None
-        self._bound_reservation = {} if route == "reextract" and message_id is not None else None
+        split = route in ("reextract", "semantic_backlog") and message_id is not None
+        retry = route == "patient_context" and purpose == "patient_context"
+        self._bound_reservation = {} if split or retry else None
         if input_binding is not None and ledger is not None and (purpose != "quality_repair" or pin is None):
             # Caller selections describe new work. A matching reservation takes precedence
             # even when the caller has already distributed the unit -- and over a caller's
@@ -713,7 +719,7 @@ class CloudInferenceUnit:
                     or not cloud_policy.in_scope(now, route, project_id)):
                 return True
             if key and self._bound_reservation:
-                self._verify_sender(self._bound_reservation)
+                self._verify_sender(self._bound_reservation["reservation"])
             return False
 
         guard = _UnitGuard(self, changed_scope, current, dispatch_current, updater,
@@ -1102,15 +1108,42 @@ class CloudInferenceUnit:
             history.append(reservation)
         return answer
 
-    def _continue_extraction(self):
-        """Keep one paid message's frame, but require a live contract for each new send."""
-        if (self.route != "reextract" or self.message_id is None or self.pin is not None
-                or self.input_binding is None or not (self.answered_reservations or self._bound_reservation)
+    def _continuation_receipt(self, body):
+        """An exact retry still goes through the retry guard. A new part needs a paid prefix."""
+        bound = self._bound_reservation
+        if bound is None:
+            return None
+        receipt = bound.get("reservation")
+        if receipt and receipt.get("request_fp") == mcs_util.payload_hash(body):
+            return receipt
+        if self.route == "patient_context":
+            return None
+        if self.answered_reservations:
+            return self.answered_reservations[-1]
+        if receipt:
+            # A checkpoint can skip answer recovery. An outstanding reservation
+            # alone is not evidence that its part completed.
+            try:
+                proof = cloud_usage_accounting.reservation_evidence(self.ledger.db, bound["artifact_id"])
+            except (ValueError, sqlite3.Error):
+                raise CloudObservationIncomplete("cloud_receipt_unverified") from None
+            if proof["reservation"] == receipt:
+                return receipt
+        return None
+
+    def _continuation_settings(self, body):
+        """Keep a split input or exact retry on its verified automatic sender."""
+        receipt = self._continuation_receipt(body)
+        if (self.pin is not None or not receipt or self.input_binding is None
+                or receipt.get("input_binding") != self._input_binding()
                 or cloud_policy.cloud_config(self._profile_cfg)[0]["provider"] != "auto"):
             raise CloudObservationIncomplete("cloud_profile_changed")
         pin = cloud_profile_contract.route_contract(
             self._profile_cfg, self.selection, route=self.route, purpose=self.purpose, root=HOME, wait=False)
-        if pin is None or pin[self.purpose] != cloud_profile_contract.selection_contract(self.selection):
+        # A repair and its original work share an input but have distinct profiles.
+        recorded = {**receipt, "provider": cloud_usage_accounting.model_provider(receipt["model"])}
+        if (pin is None or pin[self.purpose] != cloud_profile_contract.selection_contract(self.selection)
+                or cloud_profile_contract.selection_contract(recorded) not in pin.values()):
             raise CloudObservationIncomplete("cloud_profile_changed")
         # Do not change self.pin: earlier answers and checkpoints have an unpinned scope.
         self._send_pin = pin
@@ -1124,11 +1157,14 @@ class CloudInferenceUnit:
             # envelopes and incomplete receipts use the reservation guard.
             self.commit_guard()
             try:
+                # The previous prompt's temporary send authority ends with that prompt.
+                self._send_pin = self.pin
+                body = self._body(*request)
                 judged["cloud_llm"] = self._current_settings()
                 if judged["cloud_llm"]["provider"] != self.selection["provider"]:
-                    judged["cloud_llm"] = self._continue_extraction()
+                    judged["cloud_llm"] = self._continuation_settings(body)
                 reason = cloud_policy.request_send_block_reason(self.ledger,
-                    {"cloud_llm": judged["cloud_llm"]}, self._body(*request),
+                    {"cloud_llm": judged["cloud_llm"]}, body,
                     route=self.route, project_id=self.project_id, message_id=self.message_id,
                     unit_key=self.unit_key, owner=self.owner, selection=self.selection,
                     input_binding=self._input_binding(), answer_current=self._answer_current,

@@ -20,6 +20,10 @@ import semantic_transport as transport
 import test_cloud_switch_settlement as settlement
 
 
+class Interrupted(BaseException):
+    pass
+
+
 class SemanticSwitchRecovery(unittest.TestCase):
     def setUp(self):
         self.cloud = cloud = settlement.CloudSwitchSettlement()
@@ -48,25 +52,27 @@ class SemanticSwitchRecovery(unittest.TestCase):
             self.assertIsNotNone(chat)
             yield chat
 
-    def stage(self, chat, phase):
+    def stage(self, chat, phase, *, split=False):
         transport.set_inference_target(2, phase)
         if phase == "facts":
             self.cloud.reply = '{"facts":[]}'
             member = next(m for m in self.bundle["members"] if m["message_id"] == 2)
-            result = semantic_extraction.extract_facts_resumable(chat, member)
+            options = {"chunk_size": 10, "ledger": self.cloud.ledger} if split else {}
+            result = semantic_extraction.extract_facts_resumable(chat, member, **options)
             self.assertTrue(result["complete"])
+            self.assertEqual(result["chunks_completed"], 2 if split else 1)
             self.assertEqual(result["producer_evidence"]["providers"], ["openai"])
         else:
             self.cloud.reply = '{"claims":[],"limitations":["synthetic"]}'
+            facts = [{"kind": "other", "status": "planned", "polarity": "affirmed", "statement": str(i)}
+                     for i in range(2)] if split else []
             with transport.trace_inference() as observed:
-                result = semantic_llm.summarize(chat, self.bundle, 2, [], {})
+                result = semantic_llm.summarize(chat, self.bundle, 2, facts, {}, parts=[[0], [1]] if split else None)
             self.assertEqual(result["limitations"], ["synthetic"])
-            self.assertEqual(observed, ["openai"])
+            self.assertEqual(observed, ["openai"] * (2 if split else 1))
+        return result
 
-    def interrupt(self, phase):
-        class Interrupted(BaseException):
-            pass
-
+    def interrupt(self, phase, *, split=False):
         record = cloud_usage_record.record_result
 
         def stop_after_receipt(*args, **kwargs):
@@ -75,7 +81,7 @@ class SemanticSwitchRecovery(unittest.TestCase):
 
         with (self.session() as chat, patch.object(cloud_usage_record, "record_result", stop_after_receipt),
               self.assertRaises(Interrupted)):
-            self.stage(chat, phase)
+            self.stage(chat, phase, split=split)
         ledger = self.cloud.ledger
         receipt = json.loads(ledger.artifacts("cloud_usage_reserve")[-1]["meta"])
         result = json.loads(ledger.artifacts("cloud_usage_result")[-1]["meta"])
@@ -107,6 +113,59 @@ class SemanticSwitchRecovery(unittest.TestCase):
         self.assertEqual(self.cloud.posts, ["openai", "openai"])
         self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_reserve")), 2)
         self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_result")), 2)
+        self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_disposition"))
+
+    def test_split_stages_recover_the_first_answer_and_send_only_the_remainder(self):
+        paid = {phase: self.interrupt(phase, split=True) for phase in ("facts", "summary")}
+        self.cloud.switch()
+        with self.session() as chat:
+            for phase, first in paid.items():
+                self.stage(chat, phase, split=True)
+                last = transport.inference_receipt()
+                self.assertEqual(transport.inference_requests()[-2:], [first["reservation_id"], last["reservation_id"]])
+                self.assertNotEqual(first["logical_request_fp"], last["logical_request_fp"])
+                for field in ("unit_key", "owner", "input_binding", "model", "effort", "profile", "max_tokens"):
+                    self.assertEqual(last[field], first[field])
+                self.assertNotIn("pin", last)
+        self.assertEqual(self.cloud.posts, ["openai"] * 4)
+        self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_reserve")), 4)
+        self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_result")), 4)
+        self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_disposition"))
+
+    def test_cached_first_chunk_still_requires_the_original_key_and_live_budget(self):
+        first = self.interrupt("facts", split=True)
+        self.cloud.switch()
+        budget = self.cloud.block["provider_budgets"]["openai"]
+        budget["daily_cost_limit_usd"] = 0
+        with self.session() as chat:
+            with self.assertRaises(transport.runtime.LLMNotSent):
+                self.stage(chat, "facts", split=True)
+            self.assertEqual(transport.inference_requests(), [first["reservation_id"]])
+        self.assertEqual(len(self.cloud.ledger.artifacts(semantic_extraction.KIND_CHUNK)), 1)
+        budget["daily_cost_limit_usd"] = 1
+        self.cloud.switch(replace=True)
+        with self.session() as chat, self.assertRaisesRegex(transport.runtime.LLMNotSent, "^cloud_guard$"):
+            self.stage(chat, "facts", split=True)
+        self.assertEqual(self.cloud.posts, ["openai"])
+        self.cloud.switch()
+        with self.session() as chat:
+            result = self.stage(chat, "facts", split=True)
+            self.assertEqual(result["reused_chunks"], [0])
+        self.assertEqual(self.cloud.posts, ["openai", "openai"])
+        self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_disposition"))
+
+    def test_a_missing_result_does_not_authorize_a_different_part(self):
+        with (self.session() as chat, patch.object(cloud_usage_record, "record_result", side_effect=Interrupted),
+              self.assertRaises(Interrupted)):
+            self.stage(chat, "facts", split=True)
+        self.cloud.switch()
+        with self.session() as chat:
+            transport.set_inference_target(2, "facts")
+            with self.assertRaisesRegex(transport.runtime.LLMNotSent, "^cloud_guard$"):
+                chat("synthetic next part")
+        self.assertEqual(self.cloud.posts, ["openai"])
+        self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_reserve")), 1)
+        self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_result"))
         self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_disposition"))
 
     def test_recovery_holds_until_sender_and_approval_are_verified(self):

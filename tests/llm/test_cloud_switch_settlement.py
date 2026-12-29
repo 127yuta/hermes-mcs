@@ -1,6 +1,7 @@
 """Synthetic HTTP and real accounting for provider switches across a paid request."""
 from contextlib import closing, contextmanager, ExitStack, nullcontext
 from datetime import datetime
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ import cloud_client
 import cloud_inference
 import cloud_policy
 import cloud_profile_contract
+import cloud_request_guard
 import cloud_usage_record
 import cloud_usage_tally
 import external_transfer
@@ -208,8 +210,8 @@ class CloudSwitchSettlement(unittest.TestCase):
             pass
 
         for failure in ("timeout", "http_500"):
-            for proof in ("changed", "legacy", "same"):
-                with self.subTest(failure=failure, proof=proof), self.callers("patient_context"):
+            for proof, priority in product(("changed", "legacy", "same"), ("off", "on")):
+                with self.subTest(failure=failure, proof=proof, priority=priority), self.callers("patient_context"):
                     self.seed_summary()
                     self.on_post = lambda: None
                     self.status = 500
@@ -241,14 +243,26 @@ class CloudSwitchSettlement(unittest.TestCase):
                     before = cloud_usage_tally.usage_report(self.ledger)
                     self.status = 200
                     self.on_post = lambda: None
-                    self.switch(other="off", replace=proof == "changed")
+                    self.switch(other=priority, replace=proof == "changed")
+                    self.assertEqual(cloud_inference.resolve_cloud_settings(self.cfg)["provider"],
+                                     self.other if priority == "on" else self.original)
                     with patch.object(time, "time", return_value=time.time() + 1800):
                         resumed = self.context_work()
+                        if proof == "same":
+                            self.save_context(resumed)
                     self.assertTrue(resumed.generation_decision["resume"])
                     if proof == "same":
                         self.assertIsNone(resumed.deferred_reason)
                         self.assertIsNotNone(resumed.result)
                         self.assertEqual(self.posts, [self.original] * 3)
+                        self.assertEqual(self.ledger.artifacts("cloud_usage_result")[:2], results)
+                        self.assertEqual(cloud_usage_tally.usage_report(self.ledger)["daily_requests"], 3)
+                        reservations = self.ledger.artifacts("cloud_usage_reserve")
+                        _, failed, retried = [json.loads(r["meta"]) for r in reservations]
+                        fields = ("unit_key", "input_binding", "request_fp", "model", "effort", "profile", "max_tokens")
+                        for field in fields:
+                            self.assertEqual(retried[field], failed[field])
+                        self.assertNotIn("pin", retried)
                     else:
                         self.assertIsNone(resumed.result)
                         self.assertEqual(resumed.deferred_reason, "patient_context_readiness_unverified")
@@ -357,7 +371,7 @@ class CloudSwitchSettlement(unittest.TestCase):
                 self.assertEqual(len({json.loads(r["meta"])["logical_request_fp"] for r in reservations}), 2)
                 self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
 
-    def unit(self, *, binding="original"):
+    def unit(self, *, binding="original", max_attempts=2):
         pin = None
         if self.pinned:
             pin = cloud_profile_contract.route_contract(self.cfg, {"provider": self.original},
@@ -367,7 +381,7 @@ class CloudSwitchSettlement(unittest.TestCase):
         return cloud_inference.CloudInferenceUnit(self.ledger, self.cfg, route=self.route, project_id=1,
             unit_key="synthetic", message_id=1, deadline=time.monotonic() + 120,
             current=lambda: self.current, dispatch=lambda call, **kw: call(), transport=self.transport,
-            input_binding=mcs_util.payload_hash(binding), pin=pin, max_attempts=2)
+            input_binding=mcs_util.payload_hash(binding), pin=pin, max_attempts=max_attempts)
 
     def ask(self, unit, prompt="synthetic prompt"):
         return unit(prompt, deadline=time.monotonic() + 60, max_tokens=100)
@@ -572,6 +586,52 @@ class CloudSwitchSettlement(unittest.TestCase):
                 result, = self.ledger.artifacts("cloud_usage_result")
                 self.assertNotIn("disposition", json.loads(result["meta"]))
                 self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+
+    def test_retry_permission_does_not_outlive_an_explicit_provider_change_or_cover_another_prompt(self):
+        with self.scenario():
+            self.status = 500
+            with self.assertRaises(cloud_inference.CloudFallback):
+                self.ask(self.unit(max_attempts=1))
+            self.status = 200
+            with patch.object(time, "time", return_value=time.time() + 1800):
+                unit = self.unit()
+                reserve = unit.reserve
+
+                def change_after_reserve(body, timeout):
+                    reservation = reserve(body, timeout)
+                    self.block["provider"] = self.other
+                    return reservation
+
+                unit.reserve = change_after_reserve
+                with self.assertRaises(cloud_inference.CloudObservationIncomplete):
+                    self.ask(unit)
+                self.assertEqual(self.posts, [self.original])
+                self.assertEqual(json.loads(self.ledger.artifacts("cloud_usage_result")[-1]["meta"])["http_class"],
+                                 "not_sent")
+                self.block["provider"] = "auto"
+                resumed = self.unit()
+                self.ask(resumed)
+                with self.assertRaises(cloud_inference.CloudObservationIncomplete):
+                    self.ask(resumed, "another synthetic request")
+                self.assertEqual(self.posts, [self.original, self.original])
+
+    def test_switch_and_restarts_do_not_reset_the_billed_retry_limit(self):
+        with self.scenario():
+            self.status = 500
+            limit = cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+            for attempt in range(limit):
+                with patch.object(time, "time", return_value=time.time() + attempt * 1800):
+                    unit = self.unit(max_attempts=1)
+                    with self.assertRaises(cloud_inference.CloudFallback):
+                        self.ask(unit)
+                    self.assertEqual(unit.refusal, ("after_send", "http_5xx"))
+            self.status = 200
+            with (patch.object(time, "time", return_value=time.time() + limit * 1800),
+                  self.assertRaises(cloud_client.CloudNotSent)):
+                self.ask(self.unit())
+            self.assertEqual(self.posts, [self.original] * limit)
+            self.assertEqual(len(self.ledger.artifacts("cloud_usage_result")), limit)
+            self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
 
     def test_recovery_still_requires_the_original_binding_and_receipt(self):
         with self.scenario("reextract"):
