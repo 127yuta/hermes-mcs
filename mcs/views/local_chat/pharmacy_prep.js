@@ -50,6 +50,7 @@ function rxPrepEditor(grid, unmark) {
       const button = action(title, () => open(type, row, item), "chip rx-prep-edit" + (needs ? " chip-warn" : ""));
       button.prepItem = item;
       button.openProblem = part => open(type, row, item, part, button);
+      if (type === "group") button.openCell = (drug, cell) => open(type, drug, item, null, button, cell);
       if (key) targets.set(key, button);
       buttons.push(button);
     }
@@ -82,12 +83,13 @@ function rxPrepEditor(grid, unmark) {
     grid.drawInstructions(model, {changes, numbers});
   };
 
-  function open(type, row, item, part, source) {
+  function open(type, row, item, part, source, cell) {
     if (grid.prepInput) {grid.prepInput.focus(); return;}
     const group = type === "group", mix = type === "mix";
     const mixPlan = mix && item ? grid.mixPlan() : null;
     const mixLabel = mixPlan && rxMixLabel(item.mix_no, mixPlan.numbers);
-    const title = group ? "調剤をまとめる" : mix ? "混合にする" : "一包化から外す";
+    const title = cell ? `この薬の${RX_TIMINGS[cell.timing]}だけを編集（全期間）` :
+      group ? "調剤をまとめる" : mix ? "混合にする" : "一包化から外す";
     const error = el("p", "", "hc-caution", {role: "alert"});
     const warn = (text, input) => {error.textContent = text; input?.focus();};
     const controls = el("div", null, "rx-prep-fields");
@@ -101,12 +103,19 @@ function rxPrepEditor(grid, unmark) {
     const original = identity();
     const members = [], timings = [];
     panel.append(el("legend", mixLabel ? mixLabel + "を編集" : title));
-    let kind, reason, label, ratio;
+    let kind, reason, label, ratio, opening;
+    if (cell) {
+      const code = row.inputs.drug_code.value;
+      panel.append(el("strong", [row.drugLabel, row.inputs.drug_name.value, code && "薬剤コード " + code].filter(Boolean).join("　"), "hc-note"));
+    } else if (group && item) {
+      panel.append(el("p", `組全体を編集します。対象は${item.keys.length}薬（${rxTimings(item.timings) || "全時点"}・全期間）です。`));
+    }
     if (group) {
-      kind = rxSelect("prep_kind", RX_PREP_KINDS, item?.kind || "one_pack");
+      const {one_pack, separate} = RX_PREP_KINDS;
+      kind = rxSelect("prep_kind", cell ? {one_pack, separate} : RX_PREP_KINDS, item?.kind || "one_pack");
       panel.append(rxLabeled("種類", kind));
     }
-    if (group || mix) {
+    if (!cell && (group || mix)) {
       const drugs = el("fieldset", null, "rx-prep-members", el("legend", mix ? "同じ剤の薬を2つ以上、表の順に混合" : "対象の薬"));
       for (const drug of named()) {
         const checked = item ? (group ? item.keys.includes(drug.dataset.key) : drug.line.mix_no === item.mix_no) :
@@ -124,35 +133,59 @@ function rxPrepEditor(grid, unmark) {
           timings.push(input);
         }
         panel.append(times);
-        label = text("名前（20字まで）", "prep_label", 20, item?.label);
       } else {
         const change = mixPlan?.changes.get(item.mix_no);
         if (change) panel.append(el("p", change.reason + "元の比率を確認し、必要なら入れ直してください。", "hc-caution"));
         ratio = text((mixLabel ? mixLabel + "の" : "") + "比率（表の順、40字まで）", "prep_ratio", 40, item?.ratio_text);
       }
-    } else {
+    } else if (!cell) {
       reason = rxSelect("prep_reason", {"": "理由を選ぶ", ...RX_PACK_EXCLUSIONS}, row.line.pack_exclusion);
       panel.append(el("p", row.drugLabel + "　" + row.inputs.drug_name.value + "をすべての一包化グループから外します。"),
         rxLabeled("包外の理由", reason));
     }
+    if (group) label = text("名前（20字まで）", "prep_label", 20, item?.label);
     const note = text(reason ? "理由の補足（その他は必須、100字まで）" : "指示（100字まで）", "prep_note", 100,
       reason ? row.line.pack_exclusion_note : item?.note);
+    if (cell) {
+      // A new bag has no label or instruction until the user supplies one.
+      const drafts = new Map();
+      let previous = kind.value;
+      kind.onchange = () => {
+        drafts.set(previous, [label.value, note.value]);
+        [label.value, note.value] = drafts.get(kind.value) || ["", ""];
+        previous = kind.value;
+      };
+    }
     const stale = () => {
-      if (identity() === original) return false;
+      if (identity() === original && (!group || !item || grid.prep.groups.includes(item))) return false;
       warn("薬剤や並びが変わりました。「やめる」を選び、もう一度開いてください。");
       return true;
     };
     const finish = plan => {
+      if (!panel.contains(controls)) return;
       grid.clearPrepEditor();
       if (plan) rxApplyPrep(grid, plan);
       else grid.changed();
       (grid.rows().includes(row) ? row : grid.rows()[0])?.inputs.drug_name.focus();
     };
-    const selectedRows = () => members.filter(member => member.input.checked).map(member => member.drug);
+    const selectedRows = () => cell ? [row] : members.filter(member => member.input.checked).map(member => member.drug);
     const apply = () => {
+      if (!panel.contains(controls)) return;
       if (stale()) return;
       const rows = selectedRows();
       const memo = note.value.trim();
+      if (cell) {
+        const live = rxDoseProjection(grid.displayRx());
+        const {snapshot, sources} = rxPrepSnapshot(live);
+        if (grid.instructionInput || live.rx.viewSource?.voided_at || !opening.matches(snapshot, sources)) {
+          return warn("薬・服用時点・期間または指示が変わりました。「やめる」で戻り、表を開き直してください。");
+        }
+        const {plan, error} = rxPrepCellPlan(opening.model, item, cell, {
+          kind: kind.value, label: label.value.trim(), note: memo, unresolvedPaper: grid.unresolvedPaperPrep?.(),
+        });
+        if (error) return warn(error);
+        return finish(plan);
+      }
       if (reason) {
         if (!reason.value) return warn("包外の理由を選んでください。", reason);
         if (reason.value === "other" && !memo) return warn("その他の理由を補足に入力してください。", note);
@@ -182,19 +215,24 @@ function rxPrepEditor(grid, unmark) {
     if (!grid.undoBar.hidden) panel.append(el("p", "調剤を変更すると、外した薬を元に戻せなくなります。", "hc-caution"));
     panel.append(controls, error, el("div", null, "rx-prep-fields",
       action("入力に反映", apply, "button"), action("やめる", () => finish()),
-      item && action(group ? "まとめを外す" : mix ? "混合を解除" : "包外を解除", () => {if (!stale()) finish({type, item, row, remove: true});})));
+      item && !cell ? action(group ? "まとめを外す" : mix ? "混合を解除" : "包外を解除",
+        () => {if (!stale()) finish({type, item, row, remove: true});}) : null));
     panel.hidden = false;
     const member = members.find(entry => entry.input.checked)?.input;
     const fields = {ratio_text: ratio, label, note, positions: member, rp_no: member,
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
     const target = Object.hasOwn(fields, part) && fields[part];
+    grid.prepStarted();
+    if (cell) {
+      const model = rxDoseProjection(grid.displayRx());
+      opening = {model, matches: rxPrepSnapshot(model).matches};
+    }
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
     grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
     if (description) grid.prepInput.setAttribute("aria-describedby", description);
     if (part) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
-    grid.prepStarted();
     grid.prepInput.focus();
   }
   grid.openPrep = open;
@@ -1212,6 +1250,8 @@ function rxApplyPrep(grid, plan) {
   if (type === "defaults") {
     groups = plan.groups;
     for (const [target, mark] of plan.marks) Object.assign(target.line, mark);
+  } else if (type === "cell") {
+    groups = plan.groups;
   } else if (type === "exclude") {
     row.line.pack_exclusion = plan.reason || "";
     row.line.pack_exclusion_note = plan.note || "";

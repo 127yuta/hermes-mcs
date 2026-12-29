@@ -592,14 +592,20 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
     if (!jump) return;
     const count = entry ? entry.keys.size : group.positions.length;
     const target = entry ? "追加指示" + number : rxGroupName(group);
-    const ref = entry ? {number} : {group};
     const scope = item || group;
-    if (count > 1 || scope.timings?.length !== 1) {
+    const range = scope.starts_on || scope.ends_on ? rxScopeText({...scope, timings: []}) : "全期間";
+    if (!entry && group.kind !== "crush") {
+      details.append(rxViewAction(`この薬の${RX_TIMINGS[timing]}だけを編集（${range}）`, jump,
+        {group, key: row.key, position: row.position, timing, starts_on: scope.starts_on, ends_on: scope.ends_on}));
+    }
+    const shared = count > 1 || scope.timings?.length !== 1;
+    if (shared) {
       const when = rxTimings(scope.timings) || "時点の指定なし";
       details.append(el("p", `元の指示は${count}薬（${when}）が対象です。表の絞り込みは引き継ぎません。`, "hc-caution"));
     }
-    details.append(rxViewAction(target + "を開く（対象" + count + "薬）", jump,
-      {...ref, key: row.key, timing, starts_on: scope.starts_on, ends_on: scope.ends_on}));
+    const ref = entry ? {number, key: row.key, timing, starts_on: item.starts_on, ends_on: item.ends_on} : {group};
+    const title = entry ? target + (shared ? "全体を開く" : "を開く") : target + "の組全体を編集";
+    details.append(rxViewAction(`${title}（対象${count}薬・${range}）`, jump, ref));
   };
   return details;
 }

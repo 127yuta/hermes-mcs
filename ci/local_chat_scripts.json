@@ -7608,10 +7608,12 @@
   {
    "name": "pharmacy_prep_plan.js",
    "provides": [
+    "rxPrepCellPlan",
     "rxPrepPlan",
     "rxPrepPlanProblem",
     "rxPrepPlanState",
     "rxPrepPlanSupported",
+    "rxPrepSnapshot",
     "rxPrepTimingsOverlap"
    ],
    "needs": {
@@ -7634,6 +7636,9 @@
     "pharmacy_dose_view.js": [
      "rxKnownTimings",
      "rxPeriodsOverlap"
+    ],
+    "pharmacy_schedule_view.js": [
+     "rxSchedulePeriods"
     ]
    },
    "needs_at_load": {}
@@ -7694,6 +7699,10 @@
      "rxMethodLabel",
      "rxScopeText",
      "rxShownForm"
+    ],
+    "pharmacy_prep_plan.js": [
+     "rxPrepCellPlan",
+     "rxPrepSnapshot"
     ]
    },
    "needs_at_load": {
