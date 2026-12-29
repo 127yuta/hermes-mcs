@@ -288,6 +288,20 @@ def spacing(line):
     return days if days > 1 else None, tuple(item["text"] for item in supplemental if item["kind"] == "3")
 
 
+def timing_count_conflicts(row, count, *, shared):
+    """Check explicit doses against known slots without deriving a schedule from text."""
+    direction = row.get("direction") or {}
+    supplements = direction.get("supplements", ())
+    if any(value != count for value in _declared_counts(None, supplements)):
+        return True
+    if direction and row.get("dosage") and dosage.count_conflicts(row, count):
+        return True
+    # A shared 181 dose does not identify a drug. Do not compare it as if
+    # each drug had that dose, or treat it as proof of a first dose.
+    return any(shared or not row.get("dosage") or dosage.single_conflicts(row, item["text"], daily_count=count)
+               for item in supplements if item["kind"] == "7")
+
+
 def check_supplements(lines, errors):
     """Check unambiguous 181 values only. A group instruction is not a dose per drug."""
     for pos, row in enumerate(lines, 1):

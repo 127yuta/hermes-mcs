@@ -557,6 +557,41 @@ class CareTransitions(TestCase):
         self.assertNotIn("current_starts", refs[3])
         self.assertCountEqual(refs[4]["current_starts"], [morning, {**evening, "starts_on": "2027-01-17"}])
 
+    def test_initial_dose_does_not_assign_a_shared_supplement_to_individual_drugs(self):
+        prior = self.issue(_drug())
+        period = {"start": "2027-01-16", "end": "2027-01-29"}
+        shared = {**period, "supplements": [{"kind": "7", "text": "1錠"}]}
+        new = self.issue(_drug(**shared), dict(_drug(2, **shared), rp_no=1), dict(_drug(3, **period), rp_no=2),
+                         issued_on="2027-01-15")
+        header = self.header(discharged_on="2027-01-15")
+        for n in (1, 2, 3):
+            self.confirmed(header, new, n)
+        result = self.read(prior, current=new["prescription_id"], current_version=new["version"])
+        self.assertEqual(_started_positions(result), [3])
+
+    def test_initial_dose_cross_checks_supplements_even_with_a_daily_schedule(self):
+        prior = self.issue(_drug())
+        period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "2"}
+        twice = {**period, "timings": ["morning", "evening"]}
+        single = [{"kind": "7", "text": "１錠"}]
+        new = self.issue(
+            _drug(**period, supplements=single),
+            _drug(2, **twice, supplements=[{"kind": "5", "text": "1日1回"}]),
+            _drug(3, **twice, supplements=single),
+            _drug(4, **twice, supplements=[{"kind": "5", "text": "１日２回"}]),
+            _drug(5, **period, supplements=[{"kind": "7", "text": "2錠"}]),
+            issued_on="2027-01-15", instructions=[_daily(16, 29, timing=None, position=n) for n in (2, 4)])
+        header = self.header(discharged_on="2027-01-15")
+        for n in range(1, 6):
+            self.confirmed(header, new, n)
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        result = self.read(prior, **params)
+        self.assertEqual(len(_with(result, "discharged")), 5)
+        self.assertEqual(_started_positions(result), [3, 4, 5])
+        seen = self.observe(new, positions=(2,), timing="morning", starts_on=period["start"], ends_on=period["start"])
+        self.confirmed(header, new, 2, seen=seen)
+        self.assertEqual(_started_positions(self.read(prior, **params)), [3, 4, 5])
+
     def test_dose_breakdown_must_fit_the_recorded_slots_even_without_a_count(self):
         prior = self.issue(_drug())
         start, end = "2027-01-16", "2027-01-29"

@@ -1,5 +1,5 @@
 """入退院や滞在先の変更を、前回処方の版・薬の行・服用時点ごとに照合する。"""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date
@@ -11,7 +11,6 @@ from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash
 import pharmacy_directions
 import pharmacy_discharge as discharge
-import pharmacy_dosage
 import pharmacy_expected as expected
 import pharmacy_home_observations as observations
 import pharmacy_prescriptions as prescriptions
@@ -84,9 +83,7 @@ def _days(start, end):
 
 def _first_dose(line, slots, rules, start, end):
     """Require a dosing day for this course before a discharge observation can narrow its slots."""
-    if not slots or any(pharmacy_directions.spacing(line)):
-        return None
-    if line.get("direction") and line.get("dosage") and pharmacy_dosage.count_conflicts(line, len(slots)):
+    if any(pharmacy_directions.spacing(line)):
         return None
     if not rules:
         # A taper or free-text continuation can change the days. Only a confirmed
@@ -113,8 +110,11 @@ def _first_dose(line, slots, rules, start, end):
 
 def _courses(rx):
     """Resolve instructions on ordered rows, but expose the stored positions used by discharge and home records."""
+    rp_counts = Counter(line.get("rp_no") for line in rx["lines"])
     for n, line in enumerate(rx["lines"], 1):
         slots = tuple(expected.line_timings(line))
+        eligible = bool(slots) and not pharmacy_directions.timing_count_conflicts(
+            line, len(slots), shared=rp_counts[line.get("rp_no")] > 1)
         rules = expected.line_schedules(rx.get("instructions"), n, line.get("rp_no"))
         # A morning exception must not replace the evening's own dates. Inside
         # each slot only its applicable instructions cover the whole selection.
@@ -145,7 +145,7 @@ def _courses(rx):
                              and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
             end = end.isoformat() if end else None
-            first = _first_dose(line, slots, known, start, end) if confirmed and not pending else None
+            first = _first_dose(line, slots, known, start, end) if confirmed and eligible and not pending else None
             yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
 
 
