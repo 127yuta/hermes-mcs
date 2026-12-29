@@ -47,6 +47,8 @@ CLOCK_SLACK_SECONDS = 10
 KEEP_DAYS = 30
 _PUBLIC = ("audio_id,visit_id,patient_id,state,version,next_seq,samples,has_gap,created_at,updated_at,delete_after,"
            "record_confirmed_at,deleted_at,deleted_reason,purged_at")
+_PUBLIC_MEETING = ("audio_id,visit_id,meeting_id,patient_id,state,version,next_seq,samples,has_gap,created_at,"
+                   "updated_at,delete_after,record_confirmed_at,deleted_at,deleted_reason,purged_at")
 # Why the screen stopped: a person pressed stop, or the visit's row / the patient's screen was closed. Anything else
 # (hidden, the page left, the microphone lost) is "interrupted": the segment keeps a gap even if the last piece arrived.
 STOP_REASONS = ("stopped", "closed", "interrupted")
@@ -67,8 +69,18 @@ def _switched_on(db):
 def ledger_mark(db):
     """How many consent and refusal rows the ledger holds. Both tables only ever grow, so a ledger put back to an
     earlier copy (an update's rollback, a backup restored by hand) holds fewer than the audio folder last saw."""
-    return db.execute("SELECT (SELECT count(*) FROM audio_consents)+(SELECT count(*) FROM visit_audio_refusals)"
-                      ).fetchone()[0]
+    base = db.execute(
+        "SELECT (SELECT count(*) FROM audio_consents)+(SELECT count(*) FROM visit_audio_refusals)"
+    ).fetchone()[0]
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audio_diarization_consents'"
+    ).fetchone() is not None:
+        base += db.execute("SELECT count(*) FROM audio_diarization_consents").fetchone()[0]
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_audio_refusals'"
+    ).fetchone() is not None:
+        base += db.execute("SELECT count(*) FROM meeting_audio_refusals").fetchone()[0]
+    return base
 
 
 def _mark_state(db):
@@ -265,17 +277,39 @@ def open_root(db, *, create=False):
     return fd
 
 
+def _has_meeting_column(db):
+    return any(col["name"] == "meeting_id" for col in db.execute("PRAGMA table_info(visit_audio)"))
+
+
+def _public_columns(db):
+    return _PUBLIC_MEETING if _has_meeting_column(db) else _PUBLIC
+
+
 def public(row):
     """A segment as the screen sees it: no file name, no content."""
-    out = {key: row[key] for key in _PUBLIC.split(",")}
+    keys = row.keys() if hasattr(row, "keys") else ()
+    cols = _PUBLIC_MEETING.split(",") if "meeting_id" in keys else _PUBLIC.split(",")
+    out = {key: row[key] for key in cols}
     out["seconds"] = row["samples"] // SAMPLE_RATE
     out["has_gap"] = bool(row["has_gap"])
     return out
 
 
 def _row(db, visit_id, audio_id):
-    row = db.execute(f"SELECT {_PUBLIC},actor,consent_id,storage_key,last_digest,visit_date,session_tag FROM visit_audio "
+    cols = _public_columns(db)
+    row = db.execute(f"SELECT {cols},actor,consent_id,storage_key,last_digest,visit_date,session_tag FROM visit_audio "
                      "WHERE audio_id=? AND visit_id=?", (audio_id, visit_id)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return row
+
+
+def _meeting_row(db, meeting_id, audio_id):
+    row = db.execute(
+        f"SELECT {_PUBLIC_MEETING},actor,consent_id,storage_key,last_digest,visit_date,session_tag FROM visit_audio "
+        "WHERE audio_id=? AND meeting_id=?",
+        (audio_id, meeting_id),
+    ).fetchone()
     if row is None:
         raise ValueError("not_found")
     return row
@@ -291,8 +325,45 @@ def _visit(db, visit_id):
     return row
 
 
+def _meeting(db, meeting_id):
+    if not positive(meeting_id):
+        raise InvalidFields(["meeting"])
+    row = db.execute(
+        "SELECT m.meeting_id,m.patient_id,m.kind,m.meeting_date,m.start_time,m.end_time,m.version,"
+        "p.name AS patient_name "
+        "FROM patient_meetings m JOIN patients p ON p.patient_id=m.patient_id "
+        "WHERE m.meeting_id=?",
+        (meeting_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return row
+
+
+def _meeting_attendees(db, meeting_id):
+    return [
+        row["staff_id"]
+        for row in db.execute(
+            "SELECT staff_id FROM patient_meeting_staff WHERE meeting_id=? ORDER BY staff_id",
+            (meeting_id,),
+        )
+    ]
+
+
 def refused(db, visit_id):
+    if not positive(visit_id):
+        return False
     return db.execute("SELECT 1 FROM visit_audio_refusals WHERE visit_id=?", (visit_id,)).fetchone() is not None
+
+
+def meeting_refused(db, meeting_id):
+    if not positive(meeting_id):
+        return False
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_audio_refusals'"
+    ).fetchone() is None:
+        return False
+    return db.execute("SELECT 1 FROM meeting_audio_refusals WHERE meeting_id=?", (meeting_id,)).fetchone() is not None
 
 
 def blocker(db, visit, *, starting, today=None):
@@ -307,15 +378,33 @@ def blocker(db, visit, *, starting, today=None):
         return "visit_closed"
     if starting and visit["visit_date"] != (today or visits.site_today()):
         return "not_today"
-    if starting and not _transcription_ready(db):
+    if starting and not _transcription_ready(db, visit["patient_id"]):
         return "transcription_not_ready"
     return None
 
 
-def _transcription_ready(db):
+def _transcription_ready(db, patient_id, *, meeting=False):
     """A recording is started only when what it is for can follow: the sound is turned into text on this Mac."""
     import homecare_transcription  # it reads this module's rows; imported here to keep the two apart
-    return homecare_transcription.ready(db)
+    return homecare_transcription.ready(db, meeting=meeting, patient_id=patient_id)
+
+
+def meeting_blocker(db, meeting, *, starting, today=None, transcription_ready=None):
+    """Why this meeting may not be recorded now, as a fixed code, or None. Checked on every piece, not only at start."""
+    if not recording_enabled(db):
+        return "disabled"
+    if consent.recording_consent(db, meeting["patient_id"]) is None:
+        return "no_consent"
+    if meeting_refused(db, meeting["meeting_id"]):
+        return "refused"
+    if starting and meeting["meeting_date"] != (today or visits.site_today()):
+        return "not_today"
+    if starting:
+        ready = (_transcription_ready(db, meeting["patient_id"], meeting=True)
+                 if transcription_ready is None else bool(transcription_ready))
+        if not ready:
+            return "transcription_not_ready"
+    return None
 
 
 def assignment_blocker(visit, staff_id):
@@ -327,22 +416,32 @@ def assignment_blocker(visit, staff_id):
     return None
 
 
+def meeting_assignment_blocker(attendee_ids, staff_id):
+    """Only a staff member attending the meeting records it; no one records a meeting without attendees."""
+    if not attendee_ids:
+        return "unassigned"
+    if staff_id not in attendee_ids:
+        return "not_assigned"
+    return None
+
+
 def _visit_samples(db, visit_id):
     return db.execute("SELECT coalesce(sum(samples),0) FROM visit_audio WHERE visit_id=? AND state<>'deleted'",
                       (visit_id,)).fetchone()[0]
 
 
-def _live(row, now):
-    """A recording segment counts as live only while pieces keep arriving and its keeping period has not passed."""
-    return row["state"] == "recording" and now - row["updated_at"] <= IDLE_SECONDS and row["delete_after"] > now
+def _meeting_samples(db, meeting_id):
+    return db.execute("SELECT coalesce(sum(samples),0) FROM visit_audio WHERE meeting_id=? AND state<>'deleted'",
+                      (meeting_id,)).fetchone()[0]
 
 
-def status(db, visit_id, *, actor_context=None, now=None):
-    """What the visit screen needs: may this visit be recorded (``blocked``), may the caller record it
-    (``caller_blocked``), the live segment, and every segment's state. A start is offered only when both allow it."""
-    now = time.time() if now is None else now
-    visit = _visit(db, visit_id)
-    rows = db.execute(f"SELECT {_PUBLIC} FROM visit_audio WHERE visit_id=? ORDER BY audio_id", (visit_id,)).fetchall()
+def _live(row, now, *, received_at=None):
+    """Measure the idle gap at receipt, before model checks. The retention deadline still applies at write time."""
+    gap_at = now if received_at is None else received_at
+    return row["state"] == "recording" and gap_at - row["updated_at"] <= IDLE_SECONDS and row["delete_after"] > now
+
+
+def _project_segments(rows, now):
     segments = []
     for row in rows:
         item = public(row)
@@ -353,6 +452,17 @@ def status(db, visit_id, *, actor_context=None, now=None):
             item.update(state="interrupted", has_gap=True)
         segments.append(item)
     live = next((item for item in segments if item["state"] == "recording"), None)
+    return segments, live
+
+
+def status(db, visit_id, *, actor_context=None, now=None):
+    """What the visit screen needs: may this visit be recorded (``blocked``), may the caller record it
+    (``caller_blocked``), the live segment, and every segment's state. A start is offered only when both allow it."""
+    now = time.time() if now is None else now
+    visit = _visit(db, visit_id)
+    cols = _public_columns(db)
+    rows = db.execute(f"SELECT {cols} FROM visit_audio WHERE visit_id=? ORDER BY audio_id", (visit_id,)).fetchall()
+    segments, live = _project_segments(rows, now)
     reason = blocker(db, visit, starting=True)
     if reason is None and _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
         reason = "too_long"
@@ -364,6 +474,51 @@ def status(db, visit_id, *, actor_context=None, now=None):
             "blocked": reason, "caller_blocked": caller, "can_start": reason is None and caller is None and live is None,
             "live": live, "segments": segments, "piece_max_samples": PIECE_MAX_SAMPLES, "sample_rate": SAMPLE_RATE,
             "idle_seconds": IDLE_SECONDS, "hold_pieces": HOLD_PIECES}
+
+
+def meeting_status(db, meeting_id, *, actor=None, actor_context=None, now=None, transcription_ready=None):
+    """What the meeting screen needs: may this meeting be recorded (``blocked``), may the caller record it
+    (``caller_blocked``), the live segment, and every segment's state."""
+    now = time.time() if now is None else now
+    meeting = _meeting(db, meeting_id)
+    attendee_ids = _meeting_attendees(db, meeting_id)
+    rows = db.execute(
+        f"SELECT {_PUBLIC_MEETING} FROM visit_audio WHERE meeting_id=? ORDER BY audio_id",
+        (meeting_id,),
+    ).fetchall()
+    segments, live = _project_segments(rows, now)
+    reason = meeting_blocker(db, meeting, starting=True, transcription_ready=transcription_ready)
+    if reason is None and _meeting_samples(db, meeting_id) >= VISIT_MAX_SAMPLES:
+        reason = "too_long"
+    staff_id = (actor_context or {}).get("staff_id")
+    if staff_id is None and actor is not None:
+        staff_id = actor
+    caller = caller_blocker(db, actor_context) or meeting_assignment_blocker(attendee_ids, staff_id)
+    holder = consent.recording_consent(db, meeting["patient_id"])
+    return {
+        "meeting_id": meeting_id,
+        "meeting_date": meeting["meeting_date"],
+        "start_time": meeting["start_time"],
+        "end_time": meeting["end_time"],
+        "meeting_kind": meeting["kind"],
+        "patient_id": meeting["patient_id"],
+        "patient_name": meeting["patient_name"],
+        "meeting_version": meeting["version"],
+        "attendee_ids": attendee_ids,
+        "recording_enabled": recording_enabled(db),
+        "restored": restored(db),
+        "consent_agreed": holder is not None,
+        "consent_id": holder["consent_id"] if holder else None,
+        "blocked": reason,
+        "caller_blocked": caller,
+        "can_start": reason is None and caller is None and live is None,
+        "live": live,
+        "segments": segments,
+        "piece_max_samples": PIECE_MAX_SAMPLES,
+        "sample_rate": SAMPLE_RATE,
+        "idle_seconds": IDLE_SECONDS,
+        "hold_pieces": HOLD_PIECES,
+    }
 
 
 def _close(db, where, args, *, whole, now):
@@ -396,12 +551,18 @@ def close_for_visit_tx(db, visit_id, *, now=None):
 
 def playable(db, row, *, now=None):
     """May this segment's sound still be read? Only while it is kept (not deleted, not past its keeping period),
-    finished, the visit is not refused, and the patient's consent is still the one it was recorded under. The screen
-    is told only yes or no; why the sound is gone (withdrawal, refusal, expiry) is not said."""
+    finished, the visit or meeting is not refused, and the patient's consent is still the one it was recorded under.
+    The screen is told only yes or no; why the sound is gone (withdrawal, refusal, expiry) is not said."""
     now = time.time() if now is None else now
     if row["state"] not in ("sealed", "interrupted") or row["deleted_at"] is not None or row["purged_at"] is not None:
         return False
-    if row["delete_after"] <= now or row["samples"] <= 0 or refused(db, row["visit_id"]):
+    if row["delete_after"] <= now or row["samples"] <= 0:
+        return False
+    visit_id = row["visit_id"]
+    meeting_id = row["meeting_id"] if "meeting_id" in row.keys() else None
+    if visit_id is not None and refused(db, visit_id):
+        return False
+    if meeting_id is not None and meeting_refused(db, meeting_id):
         return False
     if restored(db):
         return False  # an older ledger's consent is not trusted until a person has looked at the consents
@@ -482,6 +643,20 @@ def _floor(db):
     return floor
 
 
+def _allocate_audio_file(db):
+    """Verify disk floor and create one empty 0600 private file in homecare_audio/, returning its 32-hex key."""
+    floor = _floor(db)
+    key = secrets.token_hex(16)
+    fd = open_root(db, create=True)
+    try:
+        if not homecare_files.enough_free(root_for(db), PIECE_MAX_SAMPLES * SAMPLE_BYTES, floor_mb=floor):
+            raise ValueError("disk_full")
+        os.close(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd))
+    finally:
+        os.close(fd)
+    return key
+
+
 def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id, now=None):
     """Open a new segment for the visit; the empty file is made inside the caller's write transaction.
 
@@ -506,22 +681,16 @@ def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id
     close_idle(db, None, now)
     if db.execute("SELECT 1 FROM visit_audio WHERE visit_id=? AND state='recording'", (visit_id,)).fetchone():
         raise Conflict("audio_not_allowed")  # another device is recording this visit right now
-    # One sign-in (one device) records one visit at a time. The other recording is never cut here: it ends when it
-    # is stopped, or after IDLE_SECONDS without a piece (close_idle above).
-    if db.execute("SELECT 1 FROM visit_audio WHERE session_tag=? AND state='recording' AND visit_id<>?",
-                  (tag, visit_id)).fetchone():
+    # One sign-in (one device) records one visit or meeting at a time. The other recording is never cut here:
+    # it ends when it is stopped, or after IDLE_SECONDS without a piece (close_idle above).
+    if db.execute(
+        "SELECT 1 FROM visit_audio WHERE session_tag=? AND state='recording' AND (visit_id IS NULL OR visit_id<>?)",
+        (tag, visit_id),
+    ).fetchone():
         raise Conflict("audio_busy")
     if _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
         raise Conflict("audio_too_long")
-    floor = _floor(db)
-    key = secrets.token_hex(16)
-    fd = open_root(db, create=True)
-    try:
-        if not homecare_files.enough_free(root_for(db), PIECE_MAX_SAMPLES * SAMPLE_BYTES, floor_mb=floor):
-            raise ValueError("disk_full")
-        os.close(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd))
-    finally:
-        os.close(fd)
+    key = _allocate_audio_file(db)
     audio_id = db.execute(
         "INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,storage_key,"
         "created_at,updated_at,delete_after) VALUES(?,?,?,?,?,?,'recording',?,?,?,?)",
@@ -529,6 +698,48 @@ def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id
          now + KEEP_DAYS * 86400)).lastrowid
     audit(db, actor, "audio.start", audio_id, None, {"visit_id": visit_id, "consent_id": holder["consent_id"]})
     return public(_row(db, visit_id, audio_id))
+
+
+def start_meeting_tx(db, registry, meeting_id, expected_meeting_version, consent_id, *,
+                     actor, actor_context=None, now=None, transcription_ready=None):
+    """Open a new segment for the conference/meeting inside the caller's write transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("audio write outside transaction")
+    now = time.time() if now is None else now
+    require_actor(db, actor)
+    tag = _require_session(db, actor_context, actor)
+    meeting = _meeting(db, meeting_id)
+    attendee_ids = _meeting_attendees(db, meeting_id)
+    check_tx(db, None)
+    reason = meeting_blocker(db, meeting, starting=True, transcription_ready=transcription_ready)
+    if reason == "disabled":
+        raise ValueError("module_disabled")
+    if reason is not None or meeting_assignment_blocker(attendee_ids, actor) is not None:
+        raise Conflict("audio_not_allowed")
+    holder = consent.recording_consent(db, meeting["patient_id"])
+    if (type(expected_meeting_version) is not int or expected_meeting_version != meeting["version"]
+            or type(consent_id) is not int or consent_id != holder["consent_id"]):
+        raise Conflict("version_conflict")
+    close_idle(db, None, now)
+    if db.execute("SELECT 1 FROM visit_audio WHERE meeting_id=? AND state='recording'", (meeting_id,)).fetchone():
+        raise Conflict("audio_not_allowed")
+    if db.execute(
+        "SELECT 1 FROM visit_audio WHERE session_tag=? AND state='recording' "
+        "AND (meeting_id IS NULL OR meeting_id<>?)",
+        (tag, meeting_id),
+    ).fetchone():
+        raise Conflict("audio_busy")
+    if _meeting_samples(db, meeting_id) >= VISIT_MAX_SAMPLES:
+        raise Conflict("audio_too_long")
+    key = _allocate_audio_file(db)
+    audio_id = db.execute(
+        "INSERT INTO visit_audio(visit_id,meeting_id,patient_id,consent_id,actor,visit_date,session_tag,state,"
+        "storage_key,created_at,updated_at,delete_after) VALUES(NULL,?,?,?,?,?,?,'recording',?,?,?,?)",
+        (meeting_id, meeting["patient_id"], holder["consent_id"], actor, meeting["meeting_date"], tag, key, now, now,
+         now + KEEP_DAYS * 86400),
+    ).lastrowid
+    audit(db, actor, "audio.start", audio_id, None, {"meeting_id": meeting_id, "consent_id": holder["consent_id"]})
+    return public(_meeting_row(db, meeting_id, audio_id))
 
 
 def _decode(pcm):
@@ -576,6 +787,44 @@ def _piece_refusal(db, visit, row, seq, samples, now):
     return None
 
 
+def _meeting_piece_refusal(db, meeting, attendee_ids, row, seq, samples, now):
+    """Why this meeting piece ends its segment, as the Conflict code, or None."""
+    holder = consent.recording_consent(db, meeting["patient_id"])
+    if (meeting_blocker(db, meeting, starting=False, transcription_ready=True) is not None
+            or holder is None or holder["consent_id"] != row["consent_id"]
+            or row["actor"] not in attendee_ids or meeting["meeting_date"] != row["visit_date"]):
+        return "audio_not_allowed"
+    if not _live(row, now) or seq != row["next_seq"]:
+        return "audio_out_of_order"
+    if _meeting_samples(db, meeting["meeting_id"]) + samples > VISIT_MAX_SAMPLES:
+        return "audio_too_long"
+    if row["samples"] + samples > (now - row["created_at"] + CLOCK_SLACK_SECONDS) * SAMPLE_RATE:
+        return "audio_out_of_order"
+    return None
+
+
+def _commit_piece_tx(db, row, audio_id, seq, data, refusal, audit_context, *, actor, now):
+    """Shared piece commit/refusal handling for both visit and meeting segments."""
+    digest = hashlib.sha256(data).hexdigest()
+    if row["state"] == "recording" and seq == row["next_seq"] - 1 and digest == row["last_digest"]:
+        return {"audio_id": audio_id, "next_seq": row["next_seq"], "seconds": row["samples"] // SAMPLE_RATE}
+    samples = len(data) // SAMPLE_BYTES
+    if row["state"] != "recording":
+        raise Conflict(refusal or "audio_out_of_order")  # already closed (or deleted): nothing more to close
+    if refusal is not None:
+        _close(db, "audio_id=?", (audio_id,), whole=False, now=now)
+        audit(db, actor, "audio.stop", audio_id, None, {
+            **audit_context, "state": "interrupted", "samples": row["samples"], "has_gap": True, "reason": refusal,
+        })
+        return {"closed": refusal}
+    if not homecare_files.enough_free(root_for(db), len(data), floor_mb=_floor(db)):
+        raise ValueError("disk_full")
+    _append(db, row["storage_key"], row["samples"] * SAMPLE_BYTES, data)
+    db.execute("UPDATE visit_audio SET samples=samples+?,next_seq=next_seq+1,last_digest=?,updated_at=? "
+               "WHERE audio_id=?", (samples, digest, now, audio_id))
+    return {"audio_id": audio_id, "next_seq": row["next_seq"] + 1, "seconds": (row["samples"] + samples) // SAMPLE_RATE}
+
+
 def piece_tx(db, visit_id, audio_id, seq, pcm, *, actor, actor_context, now=None):
     """Add one piece in order. The same last piece sent again gets the same answer.
 
@@ -593,27 +842,43 @@ def piece_tx(db, visit_id, audio_id, seq, pcm, *, actor, actor_context, now=None
     row = _row(db, visit_id, audio_id)
     if row["actor"] != actor or row["session_tag"] != tag or row["patient_id"] != visit["patient_id"]:
         raise Conflict("audio_not_allowed")
-    digest = hashlib.sha256(data).hexdigest()
-    if row["state"] == "recording" and seq == row["next_seq"] - 1 and digest == row["last_digest"]:
-        return {"audio_id": audio_id, "next_seq": row["next_seq"], "seconds": row["samples"] // SAMPLE_RATE}
     samples = len(data) // SAMPLE_BYTES
     refusal = _piece_refusal(db, visit, row, seq, samples, now)
-    if row["state"] != "recording":
-        raise Conflict(refusal or "audio_out_of_order")  # already closed (or deleted): nothing more to close
-    if refusal is not None:
-        _close(db, "audio_id=?", (audio_id,), whole=False, now=now)
-        audit(db, actor, "audio.stop", audio_id, None, {"visit_id": visit_id, "state": "interrupted",
-                                                         "samples": row["samples"], "has_gap": True, "reason": refusal})
-        return {"closed": refusal}
-    if not homecare_files.enough_free(root_for(db), len(data), floor_mb=_floor(db)):
-        raise ValueError("disk_full")
-    _append(db, row["storage_key"], row["samples"] * SAMPLE_BYTES, data)
-    db.execute("UPDATE visit_audio SET samples=samples+?,next_seq=next_seq+1,last_digest=?,updated_at=? "
-               "WHERE audio_id=?", (samples, digest, now, audio_id))
-    return {"audio_id": audio_id, "next_seq": row["next_seq"] + 1, "seconds": (row["samples"] + samples) // SAMPLE_RATE}
+    return _commit_piece_tx(db, row, audio_id, seq, data, refusal, {"visit_id": visit_id}, actor=actor, now=now)
 
 
-def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None):
+def piece_meeting_tx(db, meeting_id, audio_id, seq, pcm_b64, *, actor, actor_context=None, now=None):
+    """Add one PCM piece in order to a conference/meeting recording segment."""
+    if not db.in_transaction:
+        raise RuntimeError("audio write outside transaction")
+    now = time.time() if now is None else now
+    require_actor(db, actor)
+    tag = _require_session(db, actor_context, actor)
+    if type(seq) is not int or seq < 0:
+        raise InvalidFields(["seq"])
+    data = _decode(pcm_b64)
+    meeting = _meeting(db, meeting_id)
+    row = _meeting_row(db, meeting_id, audio_id)
+    if row["actor"] != actor or row["session_tag"] != tag or row["patient_id"] != meeting["patient_id"]:
+        raise Conflict("audio_not_allowed")
+    attendee_ids = _meeting_attendees(db, meeting_id)
+    samples = len(data) // SAMPLE_BYTES
+    refusal = _meeting_piece_refusal(db, meeting, attendee_ids, row, seq, samples, now)
+    return _commit_piece_tx(db, row, audio_id, seq, data, refusal, {"meeting_id": meeting_id}, actor=actor, now=now)
+
+
+def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, reason, audit_context, now, received_at):
+    if row["state"] == "recording":
+        whole = (reason != "interrupted" and last_seq == row["next_seq"] - 1
+                 and _live(row, now, received_at=received_at))
+        _close(db, "audio_id=?", (audio_id,), whole=whole, now=now)
+        audit(db, actor, "audio.stop", audio_id, None, {
+            **audit_context, "state": "sealed" if whole else "interrupted",
+            "samples": row["samples"], "has_gap": not whole, "reason": reason,
+        })
+
+
+def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None, received_at=None):
     """Close a segment. It is whole only when a person stopped it or closed its screen (``reason``) and the device's
     last piece is the last one received; anything else keeps a gap. Stopping is always allowed."""
     if not db.in_transaction:
@@ -625,13 +890,28 @@ def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None):
     if reason not in STOP_REASONS:
         raise InvalidFields(["reason"])
     row = _row(db, visit_id, audio_id)
-    if row["state"] == "recording":
-        whole = reason != "interrupted" and last_seq == row["next_seq"] - 1 and _live(row, now)
-        _close(db, "audio_id=?", (audio_id,), whole=whole, now=now)
-        audit(db, actor, "audio.stop", audio_id, None, {"visit_id": visit_id, "state": "sealed" if whole else "interrupted",
-                                                         "samples": row["samples"], "has_gap": not whole,
-                                                         "reason": reason})
+    _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, reason=reason,
+                     audit_context={"visit_id": visit_id}, now=now, received_at=received_at)
     return public(_row(db, visit_id, audio_id))
+
+
+def stop_meeting_tx(db, meeting_id, audio_id, last_seq, *, actor, actor_context=None, reason="stopped", now=None,
+                    received_at=None):
+    """Close a conference/meeting recording segment cleanly."""
+    if not db.in_transaction:
+        raise RuntimeError("audio write outside transaction")
+    now = time.time() if now is None else now
+    require_actor(db, actor)
+    if actor_context is not None and actor_context.get("staff_id") is not None and actor_context.get("staff_id") != actor:
+        raise ValueError("actor_required")
+    if type(last_seq) is not int or last_seq < -1:
+        raise InvalidFields(["last_seq"])
+    if reason not in STOP_REASONS:
+        raise InvalidFields(["reason"])
+    row = _meeting_row(db, meeting_id, audio_id)
+    _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, reason=reason,
+                     audit_context={"meeting_id": meeting_id}, now=now, received_at=received_at)
+    return public(_meeting_row(db, meeting_id, audio_id))
 
 
 def refuse_tx(db, visit_id, *, actor):
@@ -645,3 +925,32 @@ def refuse_tx(db, visit_id, *, actor):
                    (visit_id, visit["patient_id"], actor, time.time()))
         audit(db, actor, "audio.refuse", visit_id, None, {"patient_id": visit["patient_id"]})
     return visit
+
+
+def refuse_meeting_tx(db, registry, meeting_id, *, actor, actor_context=None, now=None):
+    """Record that this conference/meeting is not recorded and mark existing segments deleted ('refused')."""
+    if not db.in_transaction:
+        raise RuntimeError("audio write outside transaction")
+    now = time.time() if now is None else now
+    require_actor(db, actor)
+    if actor_context is not None and actor_context.get("staff_id") is not None and actor_context.get("staff_id") != actor:
+        raise ValueError("actor_required")
+    meeting = _meeting(db, meeting_id)
+    if not meeting_refused(db, meeting_id):
+        db.execute(
+            "INSERT INTO meeting_audio_refusals(meeting_id,patient_id,actor,created_at) VALUES(?,?,?,?)",
+            (meeting_id, meeting["patient_id"], actor, now),
+        )
+        audit(db, actor, "audio.refuse", meeting_id, None,
+              {"meeting_id": meeting_id, "patient_id": meeting["patient_id"]})
+    import homecare_audio_retention as retention
+    deleted_ids = retention.discard_tx(
+        db, reason="refused", meeting_id=meeting_id, actor=actor, registry=registry, now=now,
+    )
+    return {
+        "meeting_id": meeting_id,
+        "patient_id": meeting["patient_id"],
+        "refused": True,
+        "deleted_audio_ids": deleted_ids,
+        "deleted_segments": len(deleted_ids),
+    }

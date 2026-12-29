@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {StubEvent, document, sandbox, content, button, settle, listeners} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxChecked, RX_TEST_AM} = require("../rx_support");
-const {checkDisplaySources, checkDisplayCases, checkDisplayEditor} = require("../rx_display_cases");
+const {checkDisplaySources, checkDisplayCases, checkDisplayEditor, checkReworkScenarios} = require("../rx_display_cases");
 const {whenPharmacy, collected} = require("../registry");
 
 const fixture = require("../../../fixtures/rx_read_scan.json");
@@ -640,4 +640,5 @@ module.exports = [
   whenPharmacy(collected("rx_display_sources", checkDisplaySources)),
   whenPharmacy(collected("rx_display_cases", checkDisplayCases)),
   whenPharmacy(collected("rx_display_editor", checkDisplayEditor)),
+  whenPharmacy(collected("rx_rework_scenarios", checkReworkScenarios)),
 ];

@@ -1222,22 +1222,22 @@ def courses_by_id(db, ids, *, positions=False):
 def effective_history(db, patient_id, limit):
     """Read each effective course and partner once for review, preserving flags on unreadable editions."""
     get(db, "patient", patient_id)
-    page = list(db.execute(
-        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ?", (patient_id, limit)))
-    ids = dict.fromkeys(row["prescription_id"] for row in page)
-    # Scan headers only, including older courses beyond the page boundary.
+    # The oldest-first headers already determine both the page and its off-page partners.
     headers = history_headers(db, patient_id)
     total = len(headers)
+    page = headers[total - limit:] if 0 <= limit < total else headers
+    if not page:
+        return total, []
+    ids = {row["prescription_id"] for row in page}
     partners = comparison_partners(headers, ids)
-    missing = {prior for _, prior, _ in partners.values() if prior is not None and prior not in ids}
-    if missing:
-        page.extend(db.execute(
-            f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
-            f"AND prescription_id IN ({','.join('?' * len(missing))})", (patient_id, *missing)))
-    courses = {rx["prescription_id"]: rx for rx in _with_lines(db, page, for_review=True)}
+    ids.update(prior for _, prior, _ in partners.values() if prior is not None)
+    marks, args = in_values(sorted(ids))
+    rows = db.execute(f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+                      f"AND prescription_id IN ({marks})", (patient_id, *args))
+    courses = {rx["prescription_id"]: rx for rx in _with_lines(db, rows, for_review=True)}
     history = []
-    for i in ids:
+    for row in reversed(page):
+        i = row["prescription_id"]
         key, prior, other = partners.get(i, (None, None, None))
         history.append((courses[i], key, courses.get(prior), other))
     return total, history

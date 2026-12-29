@@ -89,7 +89,7 @@ def _identity(db, patient):
     return patient, row["version"], head, projects, activation
 
 
-def eligible(db, patient, target, *, visit=None, single=None):
+def eligible(db, patient, target, *, visit=None, single=None, ctx=None, internal_check=False):
     """Resolve the exact approved U1 span again; a destination already touched by a person takes precedence."""
     import pharmacy_hearings
     import pharmacy_reuse
@@ -98,11 +98,11 @@ def eligible(db, patient, target, *, visit=None, single=None):
     identity = _identity(db, patient)
     if identity is None:
         return {}
-    if single is None:
-        facts = pharmacy_hearings.available(db, patient, USE, visit=visit)
-    else:
-        facts = [pharmacy_hearings.current(db, patient, single["fact_id"], single["version"], USE)]
-    if not facts:
+    facts = pharmacy_hearings.available(
+        db, patient, USE, visit=visit, ids=[single["fact_id"]] if single else None,
+        ctx=ctx, internal_check=internal_check,
+    )
+    if not facts or single and facts[0]["version"] != single["version"]:
         return {}
     # A pharmacist can edit and confirm a visit record without using the hearing picker.
     visits = sorted({fact["visit_id"] for fact in facts})
@@ -214,5 +214,5 @@ def read(db, params, ctx):
         cfg = load_config_checked(wait=False)
         if cfg is not None and contract.readiness(db, ctx.registry, CODE, cfg, root=HOME) == "ready":
             target = contract.resolve(db, ctx.registry, CODE, cfg, HOME)
-    facts = eligible(db, patient, target, visit=visit)
+    facts = eligible(db, patient, target, visit=visit, ctx=ctx)
     return {**base, **_result(db, facts, ready=target is not None)}

@@ -25,6 +25,21 @@ WITHHELD = frozenset({
     # The office report marks cooperating pharmacy statistics as unavailable.
     "invalid_cooperation_history",
     "bad_route_data", "no_applicable_rule", "unknown_importer", "unknown_module", "unknown_output_kind", "unknown_system_actor",
+    # visit-audio local probe/registry/approval/staging/lock/bench/eval helpers: answered by their own CLIs/ops routes, not ledger error_body
+    "approval_path_invalid", "approval_receipt_conflict", "bad_manifest", "bad_phase", "bad_plan", "bad_status",
+    "baseline_must_be_synthetic", "baseline_not_approval_eligible", "candidate_artifact_mismatch", "confirm_human_required",
+    "corpus_must_be_synthetic", "cross_recording_matching_must_remain_disabled",
+    "diagnostic_corpus_must_not_be_approval_eligible", "duration_limit_exceeded",
+    "empty_cases", "empty_participants", "invalid_baseline_root", "invalid_corpus_root", "invalid_mode", "invalid_modes",
+    "invalid_num_speakers_modes",
+    "invalid_timeline_parameters", "invalid_viewport_width", "invalid_wav_frames",
+    "meeting_recording_must_remain_disabled", "missing_baseline_version",
+    "missing_critical_errors_dict", "multiperson_corpus_must_not_be_approval_eligible",
+    "negative_milliseconds", "negative_offset_samples", "odd_pcm_byte_length",
+    "production_telemetry_forbidden", "registry_corrupt", "run_busy", "size_limit_exceeded", "stale_plan",
+    "symlink_rejected", "timeout_invalid", "too_large", "trial_must_be_dict", "unexpected_corpus_kind",
+    "unexpected_wav_format", "unsupported_corpus_version", "unsupported_target",
+    "voiceprint_matching_must_remain_disabled",
 })
 
 

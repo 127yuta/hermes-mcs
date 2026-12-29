@@ -28,7 +28,8 @@ async function withChecklist(test, {record = null, choiceData = null, extras = {
     };
     // The draft panels are checked in their own suite. Here they only report what became of a candidate.
     sandbox.visitRecordDraft = (visit, patient, fields, none, limits, conversation) => ({box: document.createElement("div"),
-      related: document.createElement("div"), decision: () => conversation ? null : h.decision});
+      related: document.createElement("div"), decision: () => conversation ? null : h.decision,
+      transcriptRefs: () => conversation ? h.refs || [] : []});
     const schedule = sandbox.setTimeout;
     sandbox.setTimeout = (step, delay) => {h.delays.push(delay); return schedule(step, delay);};
     sandbox.hcPost = async (op, body, options) => {
@@ -497,6 +498,17 @@ async function checkLostCandidateProvenance() {
       assert.equal(h.list.dataset.unsaved, "true");
     }, {record, choiceData});
   }
+  // A quoted statement's mark is not shown by a record read either.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.refs = [{field: "guidance", audio_id: 5}];
+    h.ledger = {...before, version: 6, guidance: "合成の引用"};
+    h.type("guidance", "合成の引用");
+    await runTimers();
+    assert.deepEqual(h.posts[0][1].transcript_refs, h.refs);
+    assert.match(h.status(), /出典と採否/);
+    assert.equal(h.list.dataset.unsaved, "true");
+  }, {record: before});
   // A change back to the initial text while offline does not resolve the earlier send.
   await withChecklist(async h => {
     h.answer = lost;

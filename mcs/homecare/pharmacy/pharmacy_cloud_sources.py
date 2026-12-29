@@ -202,21 +202,30 @@ def memo(db, patient, target):
 
 
 def record_allowed(db, record):
-    """会話の候補を一度でも欄に入れた記録は渡さない。確定時にまとめた依頼の用途で決め、用途の分からない依頼も断る。"""
-    return db.execute(
+    """会話の候補を一度でも欄に入れた記録や会話由来の聞き取り・編集由来を持つ記録は渡さない。"""
+    import pharmacy_transcript_sources as transcript_sources
+
+    if db.execute(
         "SELECT 1 FROM audit_events c,json_each(c.after_json,'$.inference_requests') used "
         "LEFT JOIN audit_events r ON r.event_id=used.value AND r.kind='inference.request' "
         "WHERE c.kind='visit_record.confirm' AND c.entity_id=? "
-        "AND json_extract(r.after_json,'$.purpose') IS NOT 'pharmacy.visit_memo' LIMIT 1", (record,)).fetchone() is None
+        "AND json_extract(r.after_json,'$.purpose') IS NOT 'pharmacy.visit_memo' LIMIT 1", (record,)).fetchone() is not None:
+        return False
+    return not transcript_sources.record_has_transcript_provenance(db, record)
 
 
 def report(db, patient, target):
     if not record_allowed(db, target):
         raise ValueError("invalid_fields")
     from pharmacy_hearing_evidence import report_fields
+    import pharmacy_transcript_sources as transcript_sources
 
     fields = read(db, patient, target, {k: ("pharmacy_visit_records", k) for k in ("guidance", "consultation", "points")})
     safe = report_fields(db, target, fields)
+    checked = transcript_sources.filter_for_cloud_or_share(db, target, safe, destination="cloud_shorten")
+    if not checked["allowed"] or checked["excluded_count"]:
+        raise ValueError("invalid_fields")
+    safe = checked["fields"]
     for field, value in safe.items():
         if value != fields[field]:
             _check_text(db, patient, value)

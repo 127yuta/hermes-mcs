@@ -10,6 +10,7 @@ import homecare_contact_texts as contact_texts
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
 import homecare_inference_contract as inference_contract
+import homecare_meeting_summary as meeting_summary
 from homecare_report_contract import Report
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
@@ -320,6 +321,7 @@ class Module:
     # Typed document kinds the module declares (#1101): a tuple of homecare_document_contract.Schema, every
     # kind namespaced ``<module>.``. The registry loads them into one contract that resolves kinds and versions.
     documents: tuple = ()
+    inferences: dict = field(default_factory=dict)
     api: object = None
     statistics: object = None
     # These errands need an explicitly arranged destination. Do not assume the patient's usual address.
@@ -524,12 +526,21 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               unavailable_events=("core.leave", "core.meeting", "core.training", *CONFERENCES),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",)),
-                             "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state",)),
+                             "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state", "audio.diarization.save")),
                              "core.audio_retention": SystemActor("録音の保存期限",
-                                                                 ("audio.delete", "audio.purged", "settings.update"))},
+                                                                 ("audio.delete", "audio.purged", "audio.diarization.", "settings.update"))},
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA,
+              inferences={meeting_summary.CODE: meeting_summary.PURPOSE},
+              inference_contracts={meeting_summary.CODE: inference_contract.InferenceContract(
+                  corpus=("homecare_meeting_summary_cases.json",
+                          "6ba461c478bf59a2addab183796b45ad8611694091dce0275f6dd65b37f78754"),
+                  split_cases=True, extra_fields=frozenset({"retention"}),
+                  validate_report=inference_contract.retention_reported,
+                  check_level=inference_contract.retention_met)},
               code_labels={"core.visit.status": homecare_states.VISIT_LABELS},
               contact_purposes=contact_texts.CORE_PURPOSES)
+
+inference_contract.register_contracts(CORE.inference_contracts)
 
 
 def _is_drafter(drafter):

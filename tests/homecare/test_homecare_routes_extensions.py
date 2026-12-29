@@ -48,7 +48,10 @@ def test_the_transcript_routes_keep_their_declarations_in_the_core_tables():
         "handler": transcript_routes.write_transcribe, "actor": "required", "transactional": True,
         "idempotent": False, "kind": "write", "level": "nonclinical_write",
         "dated_request_key": False, "effect": None}
-    assert homecare_api._WRITE_ROW_REFS["audio.transcribe"] == (("visit", "visits", "visit_id", False),)
+    assert homecare_api._WRITE_ROW_REFS["audio.transcribe"] == (
+        ("visit", "visits", "visit_id", False),
+        ("meeting", "patient_meetings", "meeting_id", False),
+    )
 
 
 def test_every_table_of_a_module_is_added_and_the_core_tables_stay_as_they_were(monkeypatch):

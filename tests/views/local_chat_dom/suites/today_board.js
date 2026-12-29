@@ -1214,3 +1214,23 @@ async function checkChangeWorkContactReference() {
   });
 }
 module.exports.push(whenPharmacy(collected("today points to the one existing callback", checkChangeWorkContactReference)));
+
+// 録音は済んだ訪問にも付く。続きの確認は、予定ではなくカルテの訪問と同じ発言を開く。
+async function checkRecordingReviewOpensItsStatement() {
+  await withBoard(async h => {
+    h.answers["hc/schedule"] = () => ({visits: [visit(4, {status: "done"})]});
+    h.answers["hc/transcript-review-summary"] = () => ({counts: {ready_unreviewed: 1}, items: [{visit_id: 4, patient_id: 4, visit_date: DAY,
+      start_time: "14:00", state: "ready_unreviewed", recording_count: 1, review_version: 0,
+      resume_target: {audio_id: 5, transcript_version: 2, last_segment_n: 14, last_mark_id: null}}]});
+    const page = await h.open(), panel = page.querySelector(".today-audio-resume");
+    panel.open = true;
+    panel.ontoggle();
+    await settle();
+    button(panel, "続きを確認する").onclick();
+    const [screen, options] = h.moves.at(-1);
+    assert.deepEqual([screen, options.patient, options.tab, options.chartOrigin.screen], ["patients", 4, "visits", "today"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(options.section)),
+      {visit: 4, date: DAY, audioResume: {audio_id: 5, version: 2, segment: 14}});
+  });
+}
+module.exports.push(collected("today recordings open the statement in the chart", checkRecordingReviewOpensItsStatement));

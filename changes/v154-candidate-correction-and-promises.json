@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "訪問会話の約束と、訂正した発言から採用した候補の扱いを修正",
+  "summary": "「分かりました」という相づちや別の薬の話が続いても、約束は確認候補に残ります。訂正した発言を薬歴に転記した直後に、同じ訂正の確認をもう一度求めることもなくなります。",
+  "upgrade": "設定の変更は不要です。候補を開いた後に元の発言が訂正された場合は、最新の内容を確認してから採用してください。",
+  "details": [
+    "候補の抽出と推論結果の検査で、約束と同じ対象について、その行動を終えたか取り消したと分かる発言を照合します。",
+    "候補を採用するときと薬歴を保存するときに、発言ごとの訂正版を照合します。保存後に発言を訂正した場合は、引き続き再確認の対象です。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_transcript_candidates.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py",
+    "tests/homecare/test_visit_audio_candidates.py"
+  ]
+}

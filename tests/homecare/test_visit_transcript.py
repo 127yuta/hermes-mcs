@@ -6,6 +6,7 @@ import base64
 import contextlib
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,7 @@ from homecare_store import Conflict, transaction
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TAG = "a" * 32
 DAY = 86400
+READY = homecare_transcription.ready  # 下の fixture が差し替えるので、本物を先に控える。
 
 
 @pytest.fixture(autouse=True)
@@ -420,6 +422,93 @@ def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
     # Only a failed one: a queued text is not asked for again.
     with pytest.raises(Conflict, match="audio_not_allowed"):
         ask(2)
+
+
+def test_a_visit_needs_a_configuration_usable_for_this_patient_before_recording(world, monkeypatch):
+    db, actor, (patient, _) = world
+    visit = new_visit(db, actor, patient)
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
+               " VALUES('core.audio.transcription_enabled','core','true',?,1,1)", (actor,))
+    pipeline = homecare_transcription._pipeline_v2()
+    monkeypatch.setattr(homecare_transcription, "ready", READY)
+    monkeypatch.setattr(homecare_transcription, "_v2_selected", lambda _root: True)
+    monkeypatch.setattr(homecare_transcription.engine, "approved", lambda _root: {"engine": "a" * 64})
+    active = SimpleNamespace(diarizer_mode="fluidaudio_diarizer")
+    monkeypatch.setattr(pipeline, "resolve_active_config", lambda *_a, **_kw: (active, None))
+    monkeypatch.setattr(pipeline, "find_approved_fallback_none", lambda *_a, **_kw: None)
+    shown = audio.status(db, visit, actor_context=session(actor))
+    assert shown["blocked"] == "transcription_not_ready" and not shown["can_start"]
+
+    def start():
+        with transaction(db):
+            return audio.start_tx(db, visit, actor=actor, actor_context=session(actor),
+                                  expected_version=shown["visit_version"], consent_id=shown["consent_id"])
+
+    with pytest.raises(Conflict, match="audio_not_allowed"):
+        start()
+    assert not db.execute("SELECT 1 FROM visit_audio WHERE visit_id=?", (visit,)).fetchone()
+    fallback = SimpleNamespace(diarizer_mode="none")
+    monkeypatch.setattr(pipeline, "find_approved_fallback_none", lambda *_a, **_kw: (fallback, None))
+    assert audio.status(db, visit, actor_context=session(actor))["can_start"]
+    assert start()["state"] == "recording"
+
+
+def test_a_visit_the_new_way_refuses_is_not_sent_to_the_old_way(world, monkeypatch):
+    db, actor, (patient, _) = world
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
+               " VALUES('core.audio.transcription_enabled','core','true',?,1,1)", (actor,))
+    visit = new_visit(db, actor, patient)
+    key = recorded(db, actor, visit, statements=())
+    db.execute("DELETE FROM visit_transcripts WHERE audio_id=?", (key,))
+    v2 = homecare_transcription._pipeline_v2()
+    monkeypatch.setattr(homecare_transcription.engine, "approved", lambda _root: {"engine": "a" * 64, "model": "b" * 64})
+    monkeypatch.setattr(v2, "enqueue_v2", lambda *args, **kwargs: False)
+    monkeypatch.setattr(v2, "retryable_v2", lambda *args, **kwargs: False)
+    on = [True]
+    monkeypatch.setattr(v2, "ready_v2", lambda *args, **kwargs: on[0])
+
+    def current():
+        row = read(db, "transcript", {"patient": patient, "visit": visit}, actor=actor)["recordings"][0]
+        return row["retryable"], row["blocked_reason"]
+
+    def request():
+        return homecare_api.write(db, "audio.transcribe", {"actor": actor, "visit": visit, "audio": key,
+                                                           "expected_version": None},
+                                  registry=REGISTRY, allowed=None, actor_context=session(actor))
+
+    assert current() == (False, "transcription_needs_diarization")
+    with pytest.raises(Conflict, match="transcription_needs_diarization"):
+        request()
+    assert db.execute("SELECT count(*) FROM visit_transcripts").fetchone()[0] == 0
+    assert "transcription_needs_diarization" in homecare_api.ERRORS
+    # 録音そのものを使えないときは、話者分離を理由にしない。
+    db.execute("UPDATE homecare_settings SET value_json='false',version=version+1 WHERE key='core.audio.transcription_enabled'")
+    assert current() == (False, "")
+    # 新しい方式を使っていない導入先は、これまでどおり旧方式で受け付ける。
+    db.execute("UPDATE homecare_settings SET value_json='true',version=version+1 WHERE key='core.audio.transcription_enabled'")
+    on[0] = False
+    assert current() == (True, "")
+    # 新しい方式を選んだまま使えないだけなら、旧方式へ回さず、その理由を返す。
+    selected = [True]
+    monkeypatch.setattr(homecare_transcription, "_v2_selected", lambda _root: selected[0])
+    assert current() == (False, "transcription_config_unusable")
+    with pytest.raises(Conflict, match="transcription_config_unusable"):
+        request()
+    assert db.execute("SELECT count(*) FROM visit_transcripts").fetchone()[0] == 0
+    assert "transcription_config_unusable" in homecare_api.ERRORS
+    # 録音の開始条件も同じ。会議の録音は、これまでどおり旧方式で文字にする。
+    assert READY(db) is False
+    assert READY(db, meeting=True) is True
+    selected[0] = False
+    assert READY(db) is True
+    assert request()["queued"]
+
+
+@pytest.mark.parametrize("reason,selected", [("no_active_approval", False), ("active_pointer_invalid", True), ("active_config_mismatch", True)])
+def test_a_broken_choice_of_the_new_way_is_still_a_choice(tmp_path, monkeypatch, reason, selected):
+    import homecare_audio_approval
+    monkeypatch.setattr(homecare_audio_approval, "check_v2_readiness", lambda _root: SimpleNamespace(reason=reason))
+    assert homecare_transcription._v2_selected(tmp_path) is selected
 
 
 def test_first_request_checks_readiness_and_requires_an_explicit_absent_version(world, monkeypatch):

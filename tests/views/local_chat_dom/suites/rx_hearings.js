@@ -445,6 +445,75 @@ async function clearDateErrorOnStartChange() {
   });
 }
 
-module.exports = [reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
+async function comparesOnlyTwoOrMoreStatements() {
+  for (const [facts, expected] of [[[31], []], [[31, 32], ["31,32"]]]) {
+    await withHearing(async ({h, panel, visit}) => {
+      const compared = [];
+      h.answers["hc/pharmacy/transcript-claims"] = params => {compared.push(String(params.fact_ids)); return null;};
+      h.answers["hc/pharmacy/transcript-usage-context"] = () => null;
+      h.answers["hc/pharmacy/transcript-leftover"] = () => null;
+      h.answers["hc/pharmacy/transcript-night-prn"] = () => null;
+      const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
+      details.open = true;
+      await details.ontoggle();
+      await settle();
+      assert.deepEqual(compared, expected);
+      assert.doesNotMatch(content(details), /読み込めませんでした/);
+    }, (source, data) => {
+      data.items = facts.map(id => ({fact_id: id, version: 1, visit_id: 7, patient_id: 1, visit_date: "2026-12-10",
+        source_kind: "transcript", source_id: 8, source_version: 1, field: "seg:0:c:0", quote: "合成の発言", start: 0, end: 5,
+        speaker: "patient", speaker_name: "", subject: "patient", subject_name: "", kind: "statement", certainty: "direct",
+        observed_on: "", starts_on: "", ends_on: "", purposes: ["record"], withdrawn: 0, targets: []}));
+      // The read also returns earlier versions, which cannot be compared any more.
+      const old = {fact_id: 21, version: 1, visit_id: 7, patient_id: 1, source_kind: "transcript", source_id: 8,
+        source_version: 1, field: "seg:0:c:0", start: 0, end: 5, withdrawn: 0, stale: true};
+      data.items.push({...old, replaced_by: 31}, {...old, fact_id: 22, replaced_by: null});
+    });
+  }
+}
+
+async function usageFollowsTheLatestCorrection() {
+  await withHearing(async ({h, panel}) => {
+    const asked = [];
+    h.answers["hc/pharmacy/transcript-usage-context"] = params => {asked.push(params); return null;};
+    const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
+    details.open = true;
+    await details.ontoggle();
+    await settle();
+    assert.equal(asked.length, 1);
+    assert.deepEqual([asked[0].audio, asked[0].version, asked[0].segment], [8, 1, 0]);
+    const [selection] = JSON.parse(asked[0].selections);
+    assert.deepEqual([selection.start, selection.end, selection.correction_version], [0, 4, 10]);
+  }, (source, data) => {
+    // The read lists the recognized text first, then each correction of it, then the next statement.
+    const spoken = (field, body) => ({...source, source_kind: "transcript", source_id: 8, source_version: 1, field, body,
+      ranges: [[0, [...body].length]]});
+    data.sources = [spoken("seg:0:c:0", "合成の長い発言です"), spoken("seg:0:c:9", "合成の発言です"),
+      spoken("seg:0:c:10", "𠮷の発言"), spoken("seg:1:c:0", "次の合成の発言です")];
+  });
+}
+
+async function unavailableNightFactIsReadAgain() {
+  await withHearing(async ({h, panel}) => {
+    h.answers["hc/pharmacy/transcript-leftover"] = () => null;
+    h.answers["hc/pharmacy/transcript-night-prn"] = () => ({timeline: [], unavailable: [{fact_id: 31, reason: "source_unavailable"}]});
+    const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
+    details.open = true;
+    await details.ontoggle();
+    await settle();
+    const lists = () => h.reads.filter(read => JSON.stringify(read).includes('"hc/pharmacy/hearings"')).length;
+    const before = lists();
+    await button(details, "最新の内容を読み込む").onclick();
+    await settle();
+    assert.equal(lists(), before + 1);
+  }, (source, data) => {
+    data.items = [{fact_id: 31, version: 1, visit_id: 7, patient_id: 1, visit_date: "2026-12-10",
+      source_kind: "transcript", source_id: 8, source_version: 1, field: "seg:0:c:0", quote: "合成の発言", start: 0, end: 5,
+      speaker: "patient", speaker_name: "", subject: "patient", subject_name: "", kind: "statement", certainty: "direct",
+      observed_on: "", starts_on: "", ends_on: "", purposes: ["record"], withdrawn: 0, targets: []}];
+  });
+}
+
+module.exports = [unavailableNightFactIsReadAgain, usageFollowsTheLatestCorrection, comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
   correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

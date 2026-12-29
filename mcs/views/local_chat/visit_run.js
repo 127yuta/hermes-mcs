@@ -636,6 +636,11 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     if (issues.show(problems)) return;
     const blocked = () => {
       if (started !== step) return "工程を移動したため、実施の記録を中止しました。もう一度内容を確認してください。";
+      // A reopened run has new controls while the previous ones may still be sending the last piece.
+      const recording = audioRecordingState(row.visit_id);
+      if (recording === "starting") return "録音の準備が終わるまでお待ちください。";
+      if (recording === "stopping") return "録音を止めています。停止後にもう一度「実施として記録」を押してください。";
+      if (recording) return "画面の下の帯で録音を止めてから、実施として記録してください。";
       if (root.querySelector('[aria-busy="true"]') || editingControls(root).some(editor => editor !== form))
         return "ほかの入力を先に保存してください。";
       const now = read();
@@ -643,7 +648,11 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
         return "実施内容が変わりました。もう一度内容を確認してください。";
     };
     const reason = blocked();
-    if (reason) {actions.message.textContent = reason; return;}
+    if (reason) {
+      actions.message.textContent = reason;
+      actions.message.scrollIntoView({block: "nearest"});
+      return;
+    }
     const values = {status: "done", staff_id: staffId, ...actual};
     const changedRound = row.round_id && staffId !== row.staff_id;
     const version = row.version;

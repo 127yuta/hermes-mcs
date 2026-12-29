@@ -119,7 +119,7 @@ def disclosure_impacts(db, key, patient, relation, values, *, cache=None, source
         if any(row["patient_id"] != patient for row in rows):
             raise Conflict("version_conflict")
         saved["facts"] = rows
-    memos = [f for f in saved["facts"] if f["source_kind"] == "memo"]
+    memos = [f for f in saved["facts"] if f["source_kind"] in ("memo", "transcript")]
     # Memo placements were never explicit adoptions to this recipient. Inspect the frozen values too,
     # including legacy reports without a visit-record version. A later correction cannot release them.
     automatic = {(f["fact_id"], field): _impact(f, field, True, uncertain)
@@ -163,11 +163,18 @@ def permitted_ranges(confirmed, portions, purpose, key):
             if max(a, c) < min(b, d)]
 
 
-def confirmed_ranges(db, fact, record, *, uses=None, permits=None):
+def confirmed_ranges(db, fact, record, *, uses=None, permits=None, copying=True):
     """A memo can supply only the unchanged portion a pharmacist confirmed in the visit record."""
     if not record or record["status"] != "confirmed":
         return []
+    # 医師・ケアマネジャー向けの報告では、転記先の欄名や加筆後の文から出典を推測しない。
+    if copying and fact["source_kind"] == "transcript":
+        return []
     if fact["confirmed"] and fact["source_id"] == record["record_id"] and fact["source_version"] == record["version"]:
+        if copying:
+            import pharmacy_transcript_sources as transcript_sources
+            if transcript_sources.record_has_transcript_provenance(db, record["record_id"], field=fact["field"]):
+                return []
         return [[0, len(fact["quote"])]]
     if uses is None:
         uses = record_uses(db, record["record_id"])
@@ -218,6 +225,8 @@ class HearingEvidence(EvidenceReader):
 
     def batch(self, db, patient, uses, *, allowed):
         """A snapshot-local reader for edition comparisons. It cannot outlive the calling read transaction."""
+        import pharmacy_transcript_sources as transcript_sources
+
         homecare_links.require_patient_scope(db, patient, allowed)
         uses = [use for use in uses if use["purpose"] in RELATIONS.values() and use["patient_id"] == patient]
         facts = {f["fact_id"]: f for f in hearings.adopted_facts(db, patient, {u["fact_id"] for u in uses})}
@@ -247,7 +256,8 @@ class HearingEvidence(EvidenceReader):
             ranges = confirmed_ranges(db, fact, record, uses=evidence[record["record_id"], use["fact_id"]],
                                       permits=internal_permits)
             ranges = permitted_ranges(ranges, portions, use["purpose"], use["fact_id"])
-            if any(a <= use["start"] < use["end"] <= b for a, b in ranges):
+            if (any(a <= use["start"] < use["end"] <= b for a, b in ranges)
+                    and transcript_sources.report_excerpt_allowed(db, fact, use["start"], use["end"])):
                 observations[use["use_id"]] = Observation(patient, use["fact_version"], "confirmed", fact["visit_date"])
         return HearingEvidence(observations)
 

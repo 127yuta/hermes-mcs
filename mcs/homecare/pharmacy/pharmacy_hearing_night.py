@@ -68,7 +68,9 @@ def _process(db, registry, cfg, root, target, item, previous):
                 or contract.readiness(db, registry, CODE, fresh, root=root, target=target) != "ready"
                 or not lease.active(db, CODE, key, request)):
             return False
-        live = organize.eligible(db, fact["patient_id"], target, visit=fact["visit_id"], single=fact).get(key)
+        live = organize.eligible(
+            db, fact["patient_id"], target, visit=fact["visit_id"], single=fact, internal_check=True,
+        ).get(key)
         return live is not None and live.revision == item.revision
 
     @contextmanager
@@ -121,7 +123,7 @@ def prepare(db, registry, cfg, root, deadline):
             return
         try:
             with store.read_snapshot(db):
-                items = organize.eligible(db, row[0], target)
+                items = organize.eligible(db, row[0], target, internal_check=True)
                 saved = organize._saved(db, items)
             for key, item in items.items():
                 prior = saved.get(key)

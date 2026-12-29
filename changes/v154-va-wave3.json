@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "訪問録音の管理API・ページ話者投影・印・確認再開・話者役割/訂正・聞き取り出典とクラウド除外境界を追加します",
+  "summary": "管理者向けの訪問録音稼働状況・候補比較実行・承認済み構成切替API（比較・切替とも既定無効、患者情報や絶対パスは非出力）と、訪問画面向けのページ単位話者投影、訪問中の印、確認再開集約、録音内の話者役割・発言例外・原文保持訂正、聞き取り出典（source_kind='transcript'、再利用既定無効）および会話由来の外部推論・共有除外境界を追加します。",
+  "upgrade": "新設の比較・切替・聞き取り再利用設定はすべて既定で無効です。既存DBでは前進移行（core 0089〜0090、pharmacy 0082）が自動適用され、従来の録音・文字起こし・聞き取り・クラウド除外動作を維持します。",
+  "details": [
+    "音声専用の共通管理認可・稼働状況API（api/ops/audio.status）・比較計画/実行/中止API（api/ops/audio.runs）・承認済み構成の予約切替/取消/復帰API（api/ops/audio.switch）を追加しました（VA16・VA19・VA21）。",
+    "既存発言ページAPIのitems/nextと文字版を維持したページ単位話者投影、訪問中の印（visit_audio_marks）、職員・訪問・文字版単位の確認再開集約（visit_transcript_reviews）を追加しました（VA23・VA32・VA33）。",
+    "録音内の匿名話者役割・発言範囲例外・原文保持訂正の追記台帳（visit_transcript_speaker_roles/segment_speakers/corrections）とオフサイト除外処理を追加しました（VA34・VA36）。",
+    "会話下書き11欄の引用・手入力保護、pharmacy_hearing_factsのtranscript出典対応、および聞き取り経由・手動引用・由来不明を含む会話由来情報の外部推論・共有除外台帳（pharmacy_transcript_provenance）を追加しました（VA25・VA38・VA39）。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_audio_ops.py",
+    "mcs/ops/local_chat/local_chat_audio_runs.py",
+    "mcs/ops/local_chat/local_chat_audio_switch.py",
+    "mcs/homecare/core/homecare_transcript_projections.py",
+    "mcs/homecare/core/homecare_transcript_curation.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_sources.py",
+    "mcs/homecare/core/migrations/0089_visit_audio_marks_and_reviews.sql",
+    "mcs/homecare/core/migrations/0090_visit_transcript_roles_and_edits.sql",
+    "mcs/homecare/pharmacy/migrations/0082_hearing_transcript_source.sql"
+  ]
+}
