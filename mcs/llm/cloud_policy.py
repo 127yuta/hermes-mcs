@@ -96,7 +96,7 @@ from cloud_history_scope import (
     history_selection_check as history_selection_check,
 )
 from mcs_util import (private_env_problem, private_env_value, provider_switches, payload_hash, strict_json,
-                      until_epoch)
+                      until_epoch, valid_hash)
 from cloud_circuit import ACCOUNT_STOPS
 from cloud_send_admission import PROVIDER_FAILOVER
 import cloud_request_guard
@@ -1070,7 +1070,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
                    on_reserved_tx=None, selection=None, input_binding=None, answer_current=None, pin=None,
-                   scan_snapshot=None):
+                   scan_snapshot=None, credential_tag=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -1099,6 +1099,11 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                     price_version=_price_definition(model, now=now)["price_version"],
                     max_cost_usd=str(maximum), input_bound=bound,
                     input_chars=sum(len(text) for text in _texts(body)), timeout_seconds=float(timeout))
+        if credential_tag is not None and input_binding is not None:
+            tag = credential_tag(meta["reservation_id"], meta["request_fp"], input_binding)
+            if not valid_hash(tag):
+                raise ValueError("cloud_key_unverified")
+            meta["credential_tag_v1"] = tag
 
         def check():
             cloud_request_guard._guard_repeated_request(ledger, meta, current_body=body,

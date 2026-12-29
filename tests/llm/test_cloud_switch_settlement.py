@@ -40,7 +40,8 @@ import provider_registry
 
 class CloudSwitchSettlement(unittest.TestCase):
     @contextmanager
-    def scenario(self, route="patient_context", original="openai", *, pinned=False, implicit=False, mid=1):
+    def scenario(self, route="patient_context", original="openai", *, pinned=False, implicit=False,
+                 mid=1, body="synthetic"):
         other, = set(provider_registry.CLOUD_PROVIDERS) - {original}
         self.original, self.other = original, other
         self.route, self.pinned = route, pinned
@@ -70,7 +71,7 @@ class CloudSwitchSettlement(unittest.TestCase):
             self.switch(other="off")
             self.ledger.save_patient(UnreadPatient(1, "medical", "synthetic", "", "", ""))
             self.ledger.save_messages([Message(mid, 1, None, 1, "synthetic", "user", "", "",
-                day + "T10:00:00+09:00", "<p>synthetic</p>", "full", False, 0)])
+                day + "T10:00:00+09:00", f"<p>{body}</p>", "full", False, 0)])
             yield
 
     def switch(self, *, other="on", original="on", replace=False):
@@ -103,8 +104,8 @@ class CloudSwitchSettlement(unittest.TestCase):
         return 200, {}, json.dumps(reply).encode()
 
     @contextmanager
-    def callers(self, route, original="openai", *, mid=1):
-        with self.scenario(route, original, mid=mid), ExitStack() as stack:
+    def callers(self, route, original="openai", *, mid=1, body="synthetic"):
+        with self.scenario(route, original, mid=mid, body=body), ExitStack() as stack:
             self.block["routes"] = [route]
             self.cfg["semantic"] = {"mode": "off"}
             for module in (extract_llm, extract_llm_provider, extract_llm_selection, extract_llm_prepare):
@@ -179,6 +180,28 @@ class CloudSwitchSettlement(unittest.TestCase):
                 self.assertEqual(self.posts, [self.original, self.original])  # scan and overview
                 self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
 
+    def test_overview_restart_checks_the_key_used_for_the_paid_answer(self):
+        with self.callers("patient_context"):
+            self.seed_summary()
+            paid = self.context_work()
+            self.assertIsNone(paid.deferred_reason)
+            paid.return_generation("unknown")
+            self.switch(replace=True)
+            held = self.context_work()
+            self.assertTrue(held.generation_decision["resume"])
+            self.assertIsNone(held.result)
+            self.assertEqual(held.deferred_reason, "patient_context_readiness_unverified")
+            self.assertNotIn("cloud_receipts", held.meta)
+            self.assertFalse(self.ledger.artifacts(refresh.KIND))
+            self.assertEqual(self.posts, [self.original, self.original])
+            self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+            held.return_generation("unknown")
+            self.switch()
+            recovered = self.context_work()
+            self.save_context(recovered)
+            self.assertEqual(recovered.meta["cloud_receipts"], paid.meta["cloud_receipts"])
+            self.assertEqual(self.posts, [self.original, self.original])
+
     def test_priority_switch_cannot_rebind_an_overview(self):
         for change in ("patient", "occurrence", "key", "review"):
             with self.subTest(change=change), self.callers("patient_context"):
@@ -201,21 +224,26 @@ class CloudSwitchSettlement(unittest.TestCase):
                 self.assertEqual(json.loads(result["meta"])["disposition"], "discarded_scope")
                 self.assertEqual(self.posts, [self.original, self.original])
 
+    def seed_extraction(self):
+        self.assertEqual(cloud_profile_contract.distributed_provider(self.cfg, ("reextract", "3")), self.other)
+        db = self.ledger.db
+        self.reply = '{"symptoms":[]}'
+        with db:
+            db.execute("UPDATE messages SET first_seen=?", (time.time() - 1200,))
+            db.execute("UPDATE message_revisions SET observed_at=?", (time.time() - 1200,))
+            cloud_policy.capture_history_tx(db, "synthetic", time.time())
+        row = dict(db.execute("SELECT * FROM messages WHERE message_id=3").fetchone())
+        self.ledger.artifact_add(extract_llm.KIND, "{}", project_id=1, message_id=3,
+            meta={"hash": row["content_hash"], "extract_version": extract_llm.EXTRACT_VERSION - 1})
+        return row
+
+    def run_extraction(self, seconds=0):
+        with patch.object(time, "time", return_value=time.time() + seconds):
+            return extract_llm.run_pending(self.ledger, limit=1, background=True, cloud_only=True)
+
     def test_priority_switch_between_extraction_passes_reuses_the_paid_frame(self):
         with self.callers("reextract", mid=3):
-            self.assertEqual(cloud_profile_contract.distributed_provider(self.cfg, ("reextract", "3")), self.other)
-            db = self.ledger.db
-            self.reply = '{"symptoms":[]}'
-            with db:
-                db.execute("UPDATE messages SET first_seen=?", (time.time() - 1200,))
-                db.execute("UPDATE message_revisions SET observed_at=?", (time.time() - 1200,))
-                cloud_policy.capture_history_tx(db, "synthetic", time.time())
-            row = dict(db.execute("SELECT * FROM messages WHERE message_id=3").fetchone())
-            self.ledger.artifact_add(extract_llm.KIND, "{}", project_id=1, message_id=3,
-                meta={"hash": row["content_hash"], "extract_version": extract_llm.EXTRACT_VERSION - 1})
-
-            def run():
-                return extract_llm.run_pending(self.ledger, limit=1, background=True, cloud_only=True)
+            row = self.seed_extraction()
 
             record = cloud_inference.cloud_usage_record.record_result
 
@@ -224,20 +252,56 @@ class CloudSwitchSettlement(unittest.TestCase):
                 raise cloud_inference.CloudObservationIncomplete("synthetic_interruption")
 
             with patch.object(cloud_inference.cloud_usage_record, "record_result", interrupt):
-                first = run()
+                first = self.run_extraction()
             self.assertEqual(first["done"], 0)
             self.assertEqual(self.posts, [self.original], first)
             frame, = self.ledger.artifacts(extraction_context.KIND)
             self.assertEqual(cloud_inference.resolve_cloud_settings(self.cfg)["provider"], self.other)
             # Resume after the interrupted pass's bounded claim has expired.
-            with patch.object(time, "time", return_value=time.time() + 1800):
-                resumed = run()
+            resumed = self.run_extraction(1800)
             self.assertEqual(resumed["done"], 1, resumed)
-            self.assertEqual(extract_llm.cloud_completion_any(db, row)[1]["backend"], self.original)
+            self.assertEqual(extract_llm.cloud_completion_any(self.ledger.db, row)[1]["backend"], self.original)
             self.assertEqual(self.ledger.artifacts(extraction_context.KIND), [frame])
             self.assertEqual(self.posts, [self.original])
             self.assertEqual(len(self.ledger.artifacts("cloud_usage_reserve")), 1)
             self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+
+    def test_priority_switch_during_split_extraction_finishes_only_unsent_chunks(self):
+        for restart in (None, "cap", "off"):
+            with (self.subTest(restart=restart),
+                  self.callers("reextract", mid=3, body="確認。" * 5 + "<br>" + "変更。" * 5)):
+                row = self.seed_extraction()
+                self.assertEqual(len(extract_llm_prepare.plan_chunks(row["body_text"])), 2)
+                if restart:
+                    budget = self.block["provider_budgets"][self.original]
+
+                    def pause_sender():
+                        if restart == "off":
+                            self.switch(original="off")
+                        else:
+                            self.switch()
+                            budget["daily_cost_limit_usd"] = 0
+
+                    self.on_post = pause_sender
+                    self.assertEqual(self.run_extraction()["done"], 0)
+                    self.assertEqual(len(self.ledger.artifacts("extract_llm_chunk")), 1)
+                    self.assertEqual(self.posts, [self.original])
+                    self.on_post = self.switch
+                    if restart == "cap":
+                        budget["daily_cost_limit_usd"] = 1
+                        self.switch(replace=True)
+                    self.assertEqual(self.run_extraction(1800)["done"], 0)
+                    self.assertEqual(self.posts, [self.original])
+                    self.switch()
+                result = self.run_extraction(3600 if restart else 0)
+                self.assertEqual(result["done"], 1, result["defer_reasons"])
+                self.assertEqual(self.posts, [self.original, self.original])
+                self.assertEqual(extract_llm.cloud_completion_any(self.ledger.db, row)[1]["backend"], self.original)
+                self.assertEqual(len(self.ledger.artifacts(extraction_context.KIND)), 1)
+                reservations = self.ledger.artifacts("cloud_usage_reserve")
+                self.assertEqual(len(reservations), 2)
+                self.assertEqual(len({json.loads(r["meta"])["logical_request_fp"] for r in reservations}), 2)
+                self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
 
     def unit(self, *, binding="original"):
         pin = None
@@ -358,6 +422,28 @@ class CloudSwitchSettlement(unittest.TestCase):
             self.assertTrue(self.ask(self.unit())["reused_response"])
             self.assertEqual(self.posts, [self.original])
 
+    def test_missing_or_wrong_sender_proof_preserves_accounting_without_a_resend(self):
+        for proof in ("missing", "mismatched"):
+            with self.subTest(proof=proof), self.scenario("patient_context", "anthropic", pinned=True):
+                self.ask(self.unit())
+                before = cloud_usage_tally.usage_report(self.ledger)
+                for kind in ("cloud_usage_reserve", "cloud_usage_result"):
+                    row, = self.ledger.artifacts(kind)
+                    for provider in (self.original, self.other):
+                        self.assertNotIn("synthetic-" + provider, row["meta"] + row["content"])
+                with self.ledger.db as db:
+                    if proof == "missing":
+                        db.execute("UPDATE artifacts SET meta=json_remove(meta, '$.credential_tag_v1') "
+                                   "WHERE kind='cloud_usage_reserve'")
+                    else:
+                        db.execute("UPDATE artifacts SET meta=json_set(meta, '$.credential_tag_v1', ?) "
+                                   "WHERE kind='cloud_usage_reserve'", ("0" * 64,))
+                with self.assertRaisesRegex(cloud_inference.CloudObservationIncomplete, "cloud_key_unverified"):
+                    self.ask(self.unit())
+                self.assertEqual(self.posts, [self.original])
+                self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+                self.assertEqual(before, cloud_usage_tally.usage_report(self.ledger))
+
     def test_review_loss_before_a_send_still_names_the_original_denial(self):
         with self.scenario():
             self.block["provider"] = self.original
@@ -385,6 +471,39 @@ class CloudSwitchSettlement(unittest.TestCase):
             result, = self.ledger.artifacts("cloud_usage_result")
             self.assertEqual(json.loads(result["meta"])["http_class"], "not_sent")
             self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+
+    def test_split_continuation_rechecks_the_sender_before_each_post(self):
+        for change in ("off", "key", "mode", "review", "model", "source", "cap"):
+            with self.subTest(change=change), self.scenario("reextract"):
+                unit = self.unit()
+                self.ask(unit)
+                reserve = unit.reserve
+
+                def stop_after_reserve(body, timeout):
+                    reservation = reserve(body, timeout)
+                    if change == "off":
+                        self.switch(original="off")
+                    elif change == "key":
+                        self.switch(replace=True)
+                    elif change == "mode":
+                        self.block["mode"] = "off"
+                    elif change == "review":
+                        self.review = {"state": "acknowledged", "acknowledged": {"services": [self.other]}}
+                    elif change == "model":
+                        self.block["model"] = "gpt-6.2-sol"
+                    elif change == "source":
+                        self.current = False
+                    else:
+                        self.block["provider_budgets"][self.original]["daily_cost_limit_usd"] = 0
+                    return reservation
+
+                unit.reserve = stop_after_reserve
+                with self.assertRaises(cloud_inference.CloudFallback):
+                    self.ask(unit, "second synthetic prompt")
+                self.assertEqual(self.posts, [self.original])
+                self.assertCountEqual([json.loads(r["meta"])["http_class"]
+                                       for r in self.ledger.artifacts("cloud_usage_result")], ["http_200", "not_sent"])
+                self.assertEqual(cloud_usage_tally.usage_report(self.ledger)["unresolved_requests"], 0)
 
     def test_switch_between_attempts_never_retries_or_moves_the_request(self):
         for disabled in (False, True):

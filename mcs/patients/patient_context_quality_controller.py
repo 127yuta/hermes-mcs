@@ -1139,7 +1139,9 @@ class _QualityStep:
                 return self.refused("jev_scope_excluded")
         if paused(reader.db, self.pid):
             return self.refused("patient_paused")
-        if cloud_policy.stopped(reader) and not self.judge_local:
+        # A standing stop blocks every new dispatch and the later pass, not
+        # settlement of the response already received for this reservation.
+        if not settling and not self.judge_local and cloud_policy.stopped(reader):
             return self.refused("cloud_stopped")
         name, key = cloud_policy.selected_credential(extract_llm.HOME, live)
         if key != self.cloud_key or key and name != self.cloud_key_name:

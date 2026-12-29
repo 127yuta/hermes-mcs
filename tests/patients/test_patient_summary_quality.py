@@ -1434,6 +1434,43 @@ def test_switch_after_post_keeps_answer_for_original_request(quality_owner, tmp_
     assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
 
 
+def test_global_stop_after_post_settles_only_the_reserved_answer(quality_owner, monkeypatch):
+    import cloud_policy
+
+    led, clock, cfg, doc, sends, _ = quality_owner
+    original = semantic_jev.JevClient
+
+    def client(**kwargs):
+        instance = original(**kwargs)
+        post = instance._post_fn
+
+        def stop_during_call(body, timeout):
+            answer = post(body, timeout)
+            cloud_policy.stop(led)
+            return answer
+
+        instance._post_fn = stop_during_call
+        return instance
+
+    def check():
+        return patient_context_quality_controller._quality_step(
+            led, 1, cfg, "2026-10-17", doc, clock.mono + 600, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, "patient_context", 1))
+
+    monkeypatch.setattr(semantic_jev, "JevClient", client)
+    status, identity = check()
+    assert status == "pending" and len(sends) == 1
+    reservation, = [json.loads(row["meta"]) for row in led.artifacts("semantic_usage")]
+    assert semantic_runtime.patient_summary_usage_resolved(led.db, 1, reservation)
+    assert not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+    with patient_context_refresh_state.capture_quality_detail() as detail:
+        assert check()[0] == "deferred" and detail["code"] == "cloud_stopped"
+    assert len(sends) == 1 and not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+    cloud_policy.resume(led)
+    assert check()[0] == "passed" and len(sends) == 1
+    assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+
+
 def test_answer_received_after_the_deadline_is_kept_and_reused(quality_owner, monkeypatch):
     led, clock, cfg, doc, sends, _ = quality_owner
     post = semantic_jev.JevClient

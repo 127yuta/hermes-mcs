@@ -322,9 +322,12 @@ def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
             cfg, {"provider": name}, route="reextract", purpose="backlog", root=HOME)
         if pin is None:
             continue
-        state = cloud_profile_contract.resolve_contract(
-            cfg, pin, route="reextract", purpose="backlog", root=HOME)
+        state, saved = cloud_inference._resolve_pin(cfg, pin, "reextract", "backlog")
         candidate = state.selection
+        if candidate is None and state.reason == "key_unverified":
+            # A disabled sender still owns its paid frame. Reconstruct only its shape;
+            # the inference guard must verify its key before recovery or a new request.
+            candidate = saved
         if candidate is None:
             continue
         model = candidate["model"]
