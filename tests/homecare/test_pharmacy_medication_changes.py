@@ -622,6 +622,33 @@ class TestMedicationChanges(TestCase):
         assert changed["positions"] == [2] and changed["rows"][0]["checks"][0]["reasons"] == ["previous_changed"]
         assert changed["rows"][0]["references"][0]["number"] == 1
 
+    def test_new_regular_checks_each_drugs_own_preparation_even_without_a_group(self):
+        w = self.w
+        on, through = "2027-01-04", "2027-01-08"
+        outside = {"pack_exclusion": "moisture", "pack_exclusion_note": "合成の指示"}
+        for before, after in (
+            ({"one_pack": True}, outside),
+            (outside, {"one_pack": True}),
+            ({"one_pack": True}, {"one_pack": False}),
+            ({"mixing": False}, {"mixing": True}),
+            (outside, {**outside, "pack_exclusion": "light"}),
+            (outside, {**outside, "pack_exclusion_note": "合成の追記"}),
+            ({"comment": "合成の調製指示"}, {"comment": ""}),
+        ):
+            with self.subTest(before=before, after=after):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                w.create("2027-01-01", [_drug("A", **before), _drug("B", 2, **outside)])
+                w.create("2027-01-06", [_drug("B", **outside), _drug("A", 2, **after)])
+                source, = w.regular(on, through=through)
+                assert source["positions"] == [2] and source["review_count"] == 1
+                assert source["rows"][0]["checks"][0]["reasons"] == ["previous_changed"]
+                assert w.regular(on, through="2027-01-05")[0]["positions"] == [1, 2]
+                assert w.regular(through)[0]["positions"] == [1, 2]
+                lines = [_drug("A", started_on=through, **before), _drug("B", 2, started_on=through, **outside)]
+                request = _copy(w, source, on, lines, positions=[1, 2])
+                request["values"]["regular_copy"]["through"] = through
+                self._reject_copy(request, "regular_copy.positions")
+
     def test_same_day_latest_regular_checks_moved_instructions_only_on_their_targets(self):
         w = self.w
         on, through = "2027-01-04", "2027-01-08"
@@ -941,6 +968,21 @@ class TestMedicationChanges(TestCase):
                 self._reject_copy(_copy(w, source, day, lines, positions=[1, 2, 3]), "regular_copy.positions")
         span, = w.regular("2027-01-05", through="2027-01-08", used=str(other["prescription_id"]))
         assert span["positions"] == [2, 3] and span["skipped_count"] == 0
+
+    def test_direct_unresolved_instruction_is_not_cleared_by_its_end_date(self):
+        w = self.w
+        for pending in (False, True):
+            w.pid = kit.patient(self.db, w.actor)["patient_id"]
+            old = w.create("2027-01-01", [_drug("A"), _drug("Z", 2)])
+            item = _item("add", previous=_ref(old), start="2027-01-04", ends_on="2027-01-08")
+            if pending:
+                item.update(evidence="unknown", confirmation="pending", pending_reason="evidence")
+            extra = _drug("A", days=5, started_on="2027-01-04", ended_on="2027-01-08")
+            w.create("2027-01-03", [extra], kind="temporary", changes=[item])
+            for day in ("2027-01-09", "2027-01-25"):
+                source, = w.regular(day)
+                assert source["positions"] == ([2] if pending else [1, 2])
+                assert source["rows"][0]["checks"][0]["reasons"] == (["pending"] if pending else [])
 
     def test_total_and_pending_for_an_older_row_hold_only_overlapping_doses_in_either_issue_order(self):
         w = self.w

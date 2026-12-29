@@ -542,8 +542,17 @@ def _renewed_positions(origin, latest):
             if order["status"] != "same":
                 prior.update(order["previous_positions"])
                 current.update(order["current_positions"])
-    return {i: positions[key] for i, key in enumerate(old, 1)
-            if i not in prior and key in positions and positions[key] not in current}
+    # 行単独の調製指示は、調製群にも追加指示にも属さない。同じ薬の対応を決めた後で照合する。
+    fields = ("one_pack", "mixing", "pack_exclusion", "pack_exclusion_note", "comment")
+    matched = {}
+    for i, key in enumerate(old, 1):
+        j = positions.get(key)
+        if j is None or i in prior or j in current:
+            continue
+        before, after = origin["lines"][i - 1], latest["lines"][j - 1]
+        if all(before.get(field) == after.get(field) for field in fields):
+            matched[i] = j
+    return matched
 
 
 def _review_rows(refs, skipped, events, decisions, overlaps, day):
