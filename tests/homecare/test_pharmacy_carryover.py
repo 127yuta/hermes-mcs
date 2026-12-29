@@ -43,6 +43,16 @@ def _pack(row, timing="morning"):
     return [(r["starts_on"], r["ends_on"], r["eligible"]) for r in row["packing"] if r["timing"] == timing]
 
 
+def _twice_daily(keys, days):
+    return [_drug(k, i, days=days, slots=("morning", "evening"), amount="2") for i, k in enumerate(keys, 1)]
+
+
+def _january_hold(first, last):
+    """28日分のうち、指定した初日から末日までだけを保留する期待値。"""
+    intervals = ((1, first - 1, True), (first, last, False), (last + 1, 28, True))
+    return [(f"2027-01-{a:02}", f"2027-01-{b:02}", eligible) for a, b, eligible in intervals if a <= b]
+
+
 class TestCarryover(TestCase):
     def setUp(self):
         self.enterContext(patch("mcs_util.load_config", return_value={}))
@@ -80,6 +90,165 @@ class TestCarryover(TestCase):
         values = {key: line[key] for key in ("drug_name", "code_system", "drug_code")}
         values.update(patient_id=self.w.pid, quantity=7, unit="錠", reuse=True)
         return api.write(self.db, "residual.save", {"values": values}, actor=self.actor)["record"]
+
+    def _windows(self, old, drugs, keys, **fields):
+        """#1748 の実際の初日・全期間の応答を、保存前と保存後の両方で照合する。"""
+        for saved in (False, True):
+            current = self.w.create("2027-01-01", drugs, **fields) if saved else self.draft(drugs, **fields)
+            full = (review.regular_references(self.db, self.patient, current, through="2027-01-28") if saved
+                    else review.preview_references(self.db, current, {"through": "2027-01-28"}))
+            for refs in (None, full):
+                yield _rows(self.read(old, current, keys, refs=refs)), full["matches"]
+
+    def test_sibling_overlaps_only_its_active_doses_or_bridge_dates(self):
+        boundary = {"first_timing": "evening", "last_timing": "morning"}
+        pending = {"confirmation": "pending", "pending_reason": "evidence"}
+        for role, fields, morning, evening in (
+            ("temporary", {}, (5, 7), None), ("bridge", {}, (5, 7), (5, 7)),
+            ("temporary", boundary, (6, 7), (5, 6)), ("bridge", boundary, (5, 7), (5, 7)),
+            ("continue", pending, (5, 7), None),
+        ):
+            with self.subTest(role=role, fields=fields):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("ABD", 14), prep_groups=[_group(1, 1, 2), _group(2, 3)])
+                extra = _item(role=role, position=4, start="2027-01-05", ends_on="2027-01-07", **fields)
+                slots = ("morning", "evening") if "first_timing" in fields else ("morning",)
+                drugs = _twice_daily("DBA", 28) + [_drug("A", 4, amount=str(2 * len(slots)), slots=slots, days=3)]
+                for rows, matches in self._windows(old, drugs, "DBAX", changes=[extra]):
+                    if role == "continue":
+                        self.assertIn("pending", rows["A"]["period"]["reasons"])
+                    else:
+                        reason = "bridge_overlap" if role == "bridge" else "relation_missing"
+                        self.assertIn(reason, matches[2]["reasons"])
+                        self.assertIn(reason, rows["A"]["period"]["reasons"])
+                    self.assertIsNone(rows["A"]["period"]["next_start"])
+                    self.assertTrue(rows["B"]["period"]["eligible"])
+                    self.assertFalse(rows["X"]["period"]["eligible"])
+                    for slot, held in (("morning", morning), ("evening", evening)):
+                        for key in "AB":
+                            self.assertEqual(_pack(rows[key], slot), _january_hold(*held) if held else
+                                             [("2027-01-01", "2027-01-28", True)])
+                        self.assertEqual(_pack(rows["D"], slot), [("2027-01-01", "2027-01-28", True)])
+
+    def test_temporary_sibling_does_not_resolve_an_independent_overlap_in_the_previous_edition(self):
+        old = self.previous([_drug("A", days=14), _drug("A", 2, amount="3", days=14), _drug("D", 3, days=14)],
+                            prep_groups=[_group(1, 1), _group(2, 2), _group(3, 3)])
+        drugs = [_drug("A"), _drug("D", 2), _drug("A", 3, amount="2", days=3)]
+        extra = _item(position=3, start="2027-01-05", ends_on="2027-01-07")
+        for rows, matches in self._windows(old, drugs, "ADX", changes=[extra]):
+            self.assertEqual(matches[0]["reasons"], ["relation_missing"])
+            self.assertIsNone(rows["A"]["period"]["next_start"])
+            self.assertTrue(rows["A"]["packing"])
+            self.assertFalse(any(p["eligible"] for p in rows["A"]["packing"]))
+            self.assertEqual(_pack(rows["D"]), [("2027-01-01", "2027-01-28", True)])
+
+    def test_unlinked_continuation_expires_after_its_last_dose_in_either_edition(self):
+        for prior, limited in product((False, True), repeat=2):
+            with self.subTest(prior=prior, limited=limited):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                rule = _item(role="continue", start="2026-12-18" if prior else "2027-01-01")
+                if limited:
+                    rule.update(ends_on="2027-01-07", last_timing="morning")
+                old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)],
+                                    changes=[rule] if prior else [])
+                for rows, matches in self._windows(old, _twice_daily("AB", 28), "AB", changes=[] if prior else [rule]):
+                    self.assertEqual("ended" in matches[0]["reasons"], limited)
+                    self.assertEqual("ended" in rows["A"]["period"]["reasons"], limited)
+                    self.assertEqual(rows["A"]["period"]["next_start"], None if limited else "2027-01-01")
+                    self.assertTrue(rows["B"]["period"]["eligible"])
+                    for key in "AB":
+                        for slot, first in (("morning", 8), ("evening", 7)):
+                            self.assertEqual(_pack(rows[key], slot), _january_hold(first, 28) if limited else
+                                             [("2027-01-01", "2027-01-28", True)])
+
+    def test_two_continuations_leave_only_the_gap_uncovered(self):
+        old = self.previous([_drug("A", days=14)], prep_groups=[_group(1, 1)])
+        rules = [_item(role="continue", start="2027-01-10"),
+                 _item(role="continue", start="2027-01-01", ends_on="2027-01-07")]
+        for rows, matches in self._windows(old, [_drug("A")], "A", changes=rules):
+            self.assertEqual(matches[0]["reasons"], ["ended", "future"])
+            self.assertEqual(_pack(rows["A"]), _january_hold(8, 9))
+            self.assertIsNone(rows["A"]["period"]["next_start"])
+
+    def test_earlier_temporary_paper_is_checked_by_course_dates_and_invalidates_only_a_real_overlap(self):
+        for issued, start, days in (("2026-12-15", "2026-12-15", 24), ("2026-12-15", "2027-01-05", 3),
+                                    ("2026-12-22", "2027-01-05", 3)):
+            with self.subTest(issued=issued, start=start):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)])
+                current = self.draft(_twice_daily("AB", 28))
+                initial = self.read(old, current, "AB")
+                self.w.create("2026-12-12", [_drug("A", started_on="2026-12-12", days=6)], kind="temporary")
+                self.w.create("2026-12-13", [_drug("A", started_on="2027-01-29", days=3)], kind="temporary")
+                self.w.create("2026-12-14", [_drug("A")])
+                self.assertEqual(initial, self.read(old, current, "AB", revision=initial["revision"]))
+                end = "2027-01-07" if issued == "2026-12-22" or days == 24 else None
+                self.w.create(issued, [_drug("A", started_on=start, ended_on=end, days=days)], kind="temporary")
+                with self.assertRaises(Conflict):
+                    self.read(old, current, "AB", revision=initial["revision"])
+                for refs in (None, review.preview_references(self.db, current, {"through": "2027-01-28"})):
+                    result = self.read(old, current, "AB", refs=refs)
+                    self.assertEqual(result["history"]["changes"], "present")
+                    rows = _rows(result)
+                    self.assertIn("relation_missing", rows["A"]["period"]["reasons"])
+                    self.assertTrue(rows["B"]["period"]["eligible"])
+                    for key in "AB":
+                        self.assertEqual(_pack(rows[key]), _january_hold(5 if days == 3 else 1, 7))
+                        self.assertEqual(_pack(rows[key], "evening"), [("2027-01-01", "2027-01-28", True)])
+
+    def test_pending_evening_stop_or_hold_preserves_the_shared_morning(self):
+        for relation, day in product(("stop", "hold"), ("2027-01-01", "2027-01-05")):
+            with self.subTest(relation=relation, day=day):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)])
+                order = _item(relation, start=day, previous=_ref(old), timings=["evening"],
+                              confirmation="pending", pending_reason="evidence")
+                for rows, matches in self._windows(old, _twice_daily("AB", 28), "AB", changes=[order]):
+                    self.assertIn("pending", matches[0]["reasons"])
+                    self.assertIsNone(rows["A"]["period"]["next_start"])
+                    self.assertTrue(rows["B"]["period"]["eligible"])
+                    for key in "AB":
+                        self.assertEqual(_pack(rows[key]), [("2027-01-01", "2027-01-28", True)])
+                        self.assertEqual(_pack(rows[key], "evening"), _january_hold(int(day[-2:]), 28))
+
+    def test_stop_on_the_earlier_edition_follows_the_verified_row_and_timing_after_reordering(self):
+        old = self.previous(_twice_daily("ABD", 14), prep_groups=[_group(1, 1, 2), _group(2, 3)])
+        first = self.w.create("2027-01-01", _twice_daily("ADB", 14))
+        stop = _item("stop", start="2027-01-05", previous=_ref(first), timings=["evening"])
+        fields = {"lines": _twice_daily("DAB", 28), "prep_groups": [], "mixes": [], "medication_changes": [stop]}
+        for saved in (False, True):
+            current = (self.w.update(first, **fields) if saved else
+                       prescriptions.draft(self.db, fields, prescription_id=first["prescription_id"],
+                                           expected_version=first["version"]))
+            full = review.regular_references(self.db, self.patient, current, through="2027-01-28")
+            self.assertEqual(full["matches"][1]["reasons"], ["previous_changed"])
+            for refs in (None, full):
+                rows = _rows(self.read(old, current, "DAB", refs=refs))
+                self.assertIn("previous_changed", rows["A"]["period"]["reasons"])
+                for key in "AB":
+                    self.assertEqual(_pack(rows[key]), [("2027-01-01", "2027-01-28", True)])
+                    self.assertEqual(_pack(rows[key], "evening"), _january_hold(5, 28))
+                self.assertTrue(rows["D"]["period"]["eligible"])
+                self.assertTrue(all(p["eligible"] for p in rows["D"]["packing"]))
+
+    def test_schedule_calendar_days_and_entered_end_use_the_same_inclusive_boundary(self):
+        old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)])
+        for end, dated in product((7, None), (False, True)):
+            rule = care._quantity(care._daily(4, end), "2")
+            if not end:
+                rule["value"]["calendar_days"] = 4
+            drugs = _twice_daily("AB", 28)
+            if dated:
+                drugs[0].update(started_on="2027-01-01", ended_on="2027-01-28")
+            rows = _rows(self.read(old, self.draft(drugs, instructions=[rule]), "AB"))
+            for key in "AB":
+                self.assertEqual(_pack(rows[key]), _january_hold(4, 7))
+                self.assertEqual(_pack(rows[key], "evening"), [("2027-01-01", "2027-01-28", True)])
+            # 服用日数を照合しても、同じ量で毎日服用する指示だけでは保留しない。
+            rule["value"] = {k: v for k, v in rule["value"].items() if k != "quantity"}
+            rule["value"]["dose_days"] = 4
+            stable = self.read(old, self.draft(drugs, instructions=[rule]), "AB")
+            self.assertTrue(all(p["eligible"] for row in stable["rows"] for p in row["packing"]))
 
     def test_regular_continuation_is_superseded_even_after_the_temporary_course_ends(self):
         old = self.previous([_drug("A", days=14)], prep_groups=[_group(1, 1)])

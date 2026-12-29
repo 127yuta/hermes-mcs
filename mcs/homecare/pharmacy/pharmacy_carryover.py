@@ -338,7 +338,7 @@ def _row(current, pos, key, match, protected, target, old, evidence, history):
     packing_source = source
     if old and not source:
         # 行全体の source と日付は保留したまま。除外理由を時点付きの原指示ですべて説明できる場合だけ分ける。
-        timed = {reason for fact in facts if fact["kind"] == "medication_change" and fact["timing"]
+        timed = {reason for fact in facts if fact["kind"] in ("medication_change", "prescription") and fact["timing"]
                  for reason in fact["reasons"]}
         if set(match["reasons"]) <= timed:
             reasons.difference_update(match["reasons"])
