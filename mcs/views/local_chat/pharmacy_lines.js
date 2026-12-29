@@ -99,6 +99,15 @@ const RX_IX_CONT_ROUTES = {
 };
 
 const RX_IX_BASES = {product: "製剤量", ingredient: "原薬量", potency: "力価"};
+const RX_INJECTION_TECHNIQUES = {single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"};
+const RX_INJECTION_INGREDIENT_UNITS = ["mg", "μg", "g", "単位", "mEq"];
+const RX_INJECTION_MODES = {admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
+  dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"};
+function rxInjectionModeLabel(mode) {
+  return Object.hasOwn(RX_INJECTION_MODES, mode) ? RX_INJECTION_MODES[mode] : "調製方法を要確認";
+}
+const RX_INJECTION_CONTAINERS = {bag: "バッグ", syringe: "シリンジ", cassette: "カセット",
+  pump_reservoir: "ポンプ用容器", bottle: "ボトル", other: "その他の容器"};
 const RX_IX_MEANINGS = {single: "1回", day: "1日", total: "全量", preparation: "1調製", container: "1容器"};
 const rxInstructionDose = (q, label) => [
   label || RX_IX_MEANINGS[q.meaning], RX_IX_BASES[q.basis], rxRecordedQuantity(q.amount, q.unit),
@@ -139,7 +148,7 @@ function rxInstructionTargets(targets, rx, value) {
   for (const number of [...positions].sort((a, b) => a - b)) {
     const name = number + "行目 " + (lines[number - 1]?.drug_name || "対象を要確認");
     const c = components.get(number);
-    if (c) drugs.push(name + " " + rxInstructionComponent(c, value));
+    if (c) drugs.push(name + " " + rxInstructionComponentFields(c, value).join(" "));
     else if (value.diluent?.line_no === number) drugs.push(name + "（希釈液）");
     else if (components.size) drugs.push(name);
     else labels.push(name);
@@ -147,7 +156,7 @@ function rxInstructionTargets(targets, rx, value) {
   return {where: labels.filter(Boolean).join("・"), drugs};
 }
 
-function rxInstructionComponent(c, value) {
+function rxInstructionComponentFields(c, value) {
   const role = {active: "主薬", base: "基剤", base_solution: "基本液", additive: "添加剤",
     diluent: value.prep_mode ? "希釈液" : "希釈剤", other: "その他"}[c.role];
   const ratioBasis = {mass: "質量", volume: "体積", equal: "等量", other: "その他"}[c.ratio_basis];
@@ -161,7 +170,15 @@ function rxInstructionComponent(c, value) {
     c.ratio ? `比率（${ratioBasis || "基準の記載なし"}） ${c.ratio}` : ratioBasis && "比率の基準 " + ratioBasis,
     c.tube_size && "市販チューブ " + rxInstructionDose(c.tube_size), c.tube_count && "チューブ数 " + c.tube_count + "本",
     ({before: "溶解前", after: "溶解後"})[c.reconstitution], rxInstructionFlag("別包", c.separate_pack),
-  ].filter(Boolean).join(" ");
+  ].filter(Boolean);
+}
+
+function rxInstructionAdditionFields(label, addition, drugName) {
+  const modes = {added: "指定量を加える", q_s_to_total: "指定の全量にする"};
+  const amount = addition.volume || addition.quantity;
+  const source = drugName && drugName !== addition.name ? " " + drugName : "";
+  return [[label, addition.name, addition.line_no && `（${addition.line_no}行目${source}）`].filter(Boolean).join(" "),
+    modes[addition.mode], amount && rxInstructionDose(amount)].filter(Boolean);
 }
 
 function rxInstructionMixture(v) {
@@ -169,14 +186,10 @@ function rxInstructionMixture(v) {
     ({same_rp: "同じ剤の混合", explicit_split: "混合する薬を指定", single_agent: "単剤"})[v.mix_scope],
     ({each_amount: "各製剤の量", total_amount: "全量指定", q_s_to_total: "全量まで加える",
       equal_ratio: "等量", as_needed: "適量"})[v.finish_mode],
-    ({bag: "バッグ", syringe: "シリンジ", cassette: "カセット", pump_reservoir: "ポンプ用容器", bottle: "ボトル", other: "その他の容器"})[v.container],
+    RX_INJECTION_CONTAINERS[v.container],
     v.quantity && "調製量 " + rxInstructionDose(v.quantity), v.finish_quantity && "仕上がり " + rxInstructionDose(v.finish_quantity)];
-  const modes = {added: "指定量を加える", q_s_to_total: "指定の全量にする"};
   for (const [label, addition] of [["希釈液", v.diluent], ["基剤", v.base], ["賦形剤", v.excipient]]) {
-    if (!addition) continue;
-    const amount = addition.volume || addition.quantity;
-    parts.push([label, addition.name, addition.line_no && `（${addition.line_no}行目）`, modes[addition.mode],
-      amount && rxInstructionDose(amount)].filter(Boolean).join(" "));
+    if (addition) parts.push(rxInstructionAdditionFields(label, addition).join(" "));
   }
   const {containers, packets, site} = v;
   const lines = [rxInstructionLine(...parts)];
@@ -211,7 +224,24 @@ function rxInstructionSchedule(v) {
   return lines;
 }
 
-function rxInstructionInjection(v) {
+function rxInjectionParts(v) {
+  const supply = v.dispensed_units, delivery = [];
+  if (supply) {
+    delivery.push(supply.count && supply.unit ? `交付${supply.count}${supply.unit}` : "交付数・単位を要確認");
+    if (supply.per_unit) {
+      const label = supply.per_unit.meaning === "container" ? `1${supply.unit || "容器"}あたり` :
+        supply.per_unit.meaning === "total" ? "要確認（内容量欄の全量）" : "要確認（内容量の区分不明）";
+      delivery.push(rxInstructionDose(supply.per_unit, label));
+    }
+    if (supply.total_quantity) delivery.push(rxInstructionDose(supply.total_quantity, "交付総量"));
+  }
+  const q = v.dose;
+  const dose = q && ["投与量", RX_IX_BASES[q.basis] || "基準を要確認", (RX_IX_MEANINGS[q.meaning] || "量の区分不明 ") +
+    rxRecordedQuantity(q.amount, q.unit)].filter(Boolean).join(" ");
+  return {route: RX_ROUTES[v.route] || v.route, technique: RX_INJECTION_TECHNIQUES[v.technique], delivery, dose};
+}
+
+function rxInjectionUseFields(v) {
   const device = {pen: "ペン", cartridge: "カートリッジ", vial: "バイアル", ampoule: "アンプル",
     syringe: "シリンジ", bag: "バッグ", pump: "ポンプ", other: "その他"}[v.device];
   const actor = {patient: "本人", family: "家族", nurse: "看護師", physician: "医師", unknown: "不明"}[v.administrator];
@@ -219,11 +249,11 @@ function rxInstructionInjection(v) {
     v.concentration && "濃度 " + rxRecordedQuantity(v.concentration.amount, v.concentration.unit)];
   if (v.interval) {
     const {pattern, every, times_per_day, condition} = v.interval;
-    const period = {once: "1回のみ", daily: "毎日", every_n_hours: every + "時間ごと", every_n_days: every + "日ごと",
+    const period = {once: "1回のみ", daily: "毎日", every_n_hours: every && every + "時間ごと", every_n_days: every && every + "日ごと",
       weekly: "毎週", prn: "必要時", continuous: "持続"}[pattern];
-    parts.push("間隔 " + period, times_per_day && "1日" + times_per_day + "回", condition && "投与条件 " + condition);
+    parts.push(period ? "間隔 " + period : "間隔を要確認", times_per_day && "1日" + times_per_day + "回", condition && "投与条件 " + condition);
   }
-  return rxInstructionLine(...parts);
+  return parts.filter(Boolean);
 }
 
 function rxRateNeedsWeight(rate) {
@@ -307,6 +337,11 @@ function rxInstructionConfirmation(item) {
     deliveryProblem: delivery?.missing && delivery.message};
 }
 
+function rxInstructionOrigin(item) {
+  const source = {prescription: "前の処方", dispensing: "調剤記録"}[item.origin?.kind];
+  return source && item.origin.version && `根拠 ${source}（第${item.origin.version}版）`;
+}
+
 // Without a prescription this is the short edit button. Review and history
 // supply the same saved shape, including the resolved positions of this version.
 function rxInstructionSummary(item, rx) {
@@ -349,26 +384,13 @@ function rxInstructionSummary(item, rx) {
     } else if (item.kind === "continuous_infusion" && v.applied_at) parts.push(v.applied_at.replace("T", " "));
     if (!rx && rxRateNeedsWeight(v.rate || v.basal_rate)) parts.push("体重未記載・流量比較不可");
   } else if (item.kind === "injection") {
-    if (v.route) parts.push(RX_ROUTES[v.route] || v.route);
-    if (v.technique) parts.push(({single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"})[v.technique]);
-    const supply = v.dispensed_units;
-    if (supply) {
-      parts.push(`交付${supply.count}${supply.unit}`);
-      if (supply.per_unit) {
-        const label = supply.per_unit.meaning === "container" ? `1${supply.unit}あたり` :
-          supply.per_unit.meaning === "total" ? "要確認（内容量欄の全量）" : "要確認（内容量の区分不明）";
-        parts.push(rxInstructionDose(supply.per_unit, label));
-      }
-      if (supply.total_quantity) parts.push(rxInstructionDose(supply.total_quantity, "交付総量"));
-    }
-    if (v.dose) {
-      const meaning = RX_IX_MEANINGS[v.dose.meaning] || "量の区分不明 ";
-      parts.push(["投与量", RX_IX_BASES[v.dose.basis], meaning + rxRecordedQuantity(v.dose.amount, v.dose.unit)].filter(Boolean).join(" "));
-    }
-    if (rx) details.push(rxInstructionInjection(v));
+    const {route, technique, delivery, dose} = rxInjectionParts(v);
+    parts.push(route, technique, ...delivery, dose || "投与量の記載なし");
+    if (rx) details.push(rxInstructionLine(...rxInjectionUseFields(v)));
   } else if (item.kind === "injection_mix") {
-    if (v.prep_mode) parts.push(({reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
-      dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"})[v.prep_mode]);
+    const mode = rxInjectionModeLabel(v.prep_mode);
+    if (!rx) parts[0] = mode;
+    else if (v.prep_mode !== "admixture") parts.push(mode);
     if (v.bags) parts.push(`調製${v.bags}個`);
     if (v.total_volume?.amount) parts.push("仕上がり " + rxInstructionDose(v.total_volume));
   } else if (item.kind === "topical_mix") {
@@ -409,13 +431,12 @@ function rxInstructionSummary(item, rx) {
     details.push(...rxInstructionMixture(v));
   }
   const check = v.confirmation;
-  const source = {prescription: "前の処方", dispensing: "調剤記録"}[item.origin?.kind];
   return [rxInstructionLine(where, ...parts), period, ...details, ...drugs,
     v.note && "補足 " + v.note,
     check && rxInstructionLine(check.evidence_source && "根拠資料 " + check.evidence_source,
       check.evidence_version && "根拠の版 " + check.evidence_version, check.evidence_date && "確認日 " + check.evidence_date),
     check?.note && "確認メモ " + check.note,
-    source && item.origin.version && `根拠 ${source}（第${item.origin.version}版）`,
+    rxInstructionOrigin(item),
   ].filter(Boolean).join("\n");
 }
 

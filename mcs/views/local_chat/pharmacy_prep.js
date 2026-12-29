@@ -228,7 +228,7 @@ function rxPrepEditor(grid, unmark) {
   grid.instructionPanel = box;
   grid.instructionComparisonBox = comparisonBox;
   grid.instructionInput = null;
-  let hadSavedInstructions = false;
+  let loadedInstructions = {mode: "create", present: false};
   const itemButtons = new Map();
   grid.instructionTarget = number => itemButtons.get(number);
   const flaggedTargets = new Map();
@@ -433,6 +433,17 @@ function rxPrepEditor(grid, unmark) {
     move(out.diluent);
     return out;
   };
+  // Both edits and copies must send [] when the last saved instruction is
+  // removed. The preview response omits that empty list.
+  grid.hasSavedInstructions = () => loadedInstructions.present && ["edit", "copy"].includes(loadedInstructions.mode);
+  grid.instructionState = (source = grid.viewSource?.()) => {
+    if (grid.instructions.length) return "present";
+    if (grid.hasSavedInstructions()) return "cleared";
+    const state = source?.instruction_state ??
+      (source?.prescription_id && !Array.isArray(source.instructions) ? "unavailable" : "empty");
+    if (loadedInstructions.mode === "copy" && state === "cleared") return "empty";
+    return state === "present" ? "unavailable" : state;
+  };
   // Display positions include unfinished rows. Resolve the live keys first, independently
   // of collect() which intentionally drops unnamed rows and renumbers groups for the wire.
   grid.displayRx = () => {
@@ -458,12 +469,8 @@ function rxPrepEditor(grid, unmark) {
         value: stale ? undefined : currentValue(item, rows)};
     });
     const viewSource = grid.viewSource?.();
-    const state = viewSource?.instruction_state ??
-      (viewSource?.prescription_id && !Array.isArray(viewSource.instructions) ? "unavailable" : undefined);
     return {lines, prep_groups, mixes, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
-      unreadable_targets: viewSource?.unreadable_targets,
-      instruction_state: instructions.length ? "present" : hadSavedInstructions ? "cleared" :
-        state === "present" ? "unavailable" : state,
+      unreadable_targets: viewSource?.unreadable_targets, instruction_state: grid.instructionState(viewSource),
       pending: grid.prepInput || grid.instructionInput};
   };
   const rowLabel = row => {
@@ -496,8 +503,11 @@ function rxPrepEditor(grid, unmark) {
       let label = rxMethodLabel(item);
       if (stale) label = kind + "・" + stale;
       else if (needs && item.kind === "narcotic_pca") label = "麻薬PCA要確認";
-      else if (item._needsReconfirm || unsupported(item)) label = kind + "を再確認";
-      else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
+      else if (item._needsReconfirm || unsupported(item)) {
+        const knownMix = item.kind === "injection_mix" && item.status === "confirmed" &&
+          Object.hasOwn(RX_INJECTION_MODES, item.value?.prep_mode);
+        label = (knownMix ? label : kind) + "を再確認";
+      } else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
         label += "・体重未記載のため流量比較不可";
       }
       out.push({label, needs});
@@ -524,7 +534,7 @@ function rxPrepEditor(grid, unmark) {
     grid.invalidateDisplay();
     grid.clearInstructionEditor();
     const listItems = Array.isArray(items) ? items : [];
-    hadSavedInstructions = ["edit", "copy"].includes(mode) && listItems.length > 0;
+    loadedInstructions = {mode, present: listItems.length > 0};
     const copies = new Map();
     if (mode === "copy") for (const item of listItems) {
       if (!rxIsInfusion(item)) continue;
@@ -605,7 +615,6 @@ function rxPrepEditor(grid, unmark) {
     }
     return collected;
   };
-  grid.hasSavedInstructions = () => hadSavedInstructions;
 
   const instructionLabel = item => {
     if (!["packing", "processing"].includes(item.kind)) return rxInstructionSummary(item);
@@ -1054,15 +1063,22 @@ function rxPrepEditor(grid, unmark) {
       collectValue = () => null;
       detailArea.replaceChildren();
       if (blocked) {warn(blocked); return;}
-      const kind = kindSelect.value;
       if (statusSelect.value !== "confirmed") {
         if (!statusSelect.value) detailArea.append(el("p", (change === "course" ? courseWarning : "原本の指示を確認してください。") +
           "状態で「確定指示」を選ぶと詳細を入力できます。", "hc-quiet"));
         return;
       }
+      fields = fieldsFor(kindSelect.value);
+      detailArea.append(fields.area);
+      fields.update();
+      collectValue = fields.read;
+    };
+    const fieldsFor = kind => {
       if (!details.has(kind)) {
         const area = el("div", null, "rx-ix-confirm");
-        const value = existing?.kind === kind && existing.value ? currentValue(existing, rows) : {};
+        const original = existing?.kind === kind ? existing : null;
+        const value = original?.value ? currentValue(original, rows) : {};
+        const originalRows = original ? targetRows(original, rows) : [];
         const source = existing?.origin;
         area.append(el("p", source?.kind === "prescription" || source?.kind === "dispensing" ?
           `根拠　${source.kind === "prescription" ? "前の処方" : "調剤記録"}（第${source.version}版）。今回の原本と照合してください。` :
@@ -1070,14 +1086,15 @@ function rxPrepEditor(grid, unmark) {
         const controls = rxPreparationFields({area, kind, value, scope: scopeSelect, selected, selectedTimings, startsOn, endsOn, warn,
           resetInfusion: existing?.kind === kind && Boolean(change),
           isOriginal: candidate => matchesExisting(candidate, selectedTargets(), selectedTimings()),
-          originalTargets: existing?.kind === kind && !existing._needsReconfirm ? targetRows(existing, rows).map(r => rows.indexOf(r) + 1) : [],
+          // An RP may include drugs outside the preparation, including a replaced diluent.
+          // Changing the selection must never make a newly selected row optional.
+          canOmitComponent: number => originalRows.includes(rows[number - 1]) && (kind === "injection_mix" ?
+            scopeSelect.value === "rp" && (original._scope === "rp" || value.diluent?.line_no === number) :
+            !original._needsReconfirm && scopeSelect.value !== "line"),
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
         details.set(kind, {area, ...controls});
       }
-      fields = details.get(kind);
-      detailArea.append(fields.area);
-      fields.update();
-      collectValue = fields.read;
+      return details.get(kind);
     };
 
     kindSelect.onchange = () => {
@@ -1089,6 +1106,11 @@ function rxPrepEditor(grid, unmark) {
       drawFields();
     };
     statusSelect.onchange = drawFields;
+    // Round-trip a copied mixture against its original rows before the picker can change.
+    // Keep the status blank. update() and read() use the live selection when editing.
+    if (!blocked && existing?._needsReconfirm && existing.kind === "injection_mix" && existing.status === "confirmed") {
+      fieldsFor(existing.kind);
+    }
     drawFields();
     if (change === "course" && !blocked) {
       // Preserve the round-trip check of the stored fields, even when choosing another status.

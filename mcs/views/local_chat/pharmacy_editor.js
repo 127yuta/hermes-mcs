@@ -861,7 +861,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         value: {method: "crush", confirmation: {status: "unconfirmed"}}});
     }
   }
-  if (initialInstructions?.length) {
+  if (initialInstructions?.length || copiedFrom) {
     grid.loadInstructions?.(initialInstructions, {
       mode: current ? "edit" : copiedFrom ? "copy" : paperCrush ? "paperCrush" : "create",
       source: copiedFrom,
@@ -1933,6 +1933,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       previewTurn++;
       const plan = grid.mixPlan();
       input = values(plan);
+      const instructionState = grid.instructionState();
       const before = snapshot(input);
       const checked = await inspect(input);
       if (!stillReviewing() || before !== snapshot()) {
@@ -1996,7 +1997,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const displayLines = checked.lines.map((line, index) => ({
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
       }));
-      const reviewed = {...input, ...checked, lines: displayLines};
+      const reviewed = {...input, ...checked, lines: displayLines, instruction_state: instructionState};
       let editTarget = null, openDetail = null;
       const inspection = rxDoseTable(() => reviewed, ({row, group, mix, number}) => {
         // Same submitted ordering and version guard as the other actions in this dialog.
