@@ -9,7 +9,8 @@
     "編集中に分指定が使えなくなっても、入力した数値と単位を残し、分の欄を読み取り専用にします。",
     "操作者や権限、処方の版が変わると、開いたままの追加指示は反映も削除もできません。「やめる」で戻って指示を開き直してください。",
     "分指定が使えるようになると、保存できないという警告が消えます。ほかの入力エラーは残ります。",
-    "分指定が使えずに前回の処方を写せなかった場合は、使えるようになってからもう一度「前回Do」を押してください。保留していた前回との比較は、必要な欄がそろうと最新の入力で再開します。",
+    "分指定が使えずに前回の処方を写せなかった場合は、分指定が使えるようになってから、画面の案内に従ってもう一度「前回Do」を押してください。保留していた前回との比較は、必要な欄がそろうと最新の入力で再開します。",
+    "入力権限がなければ「前回Do」を押すよう案内しません。確認中や読み込み中に入力権限を失っても、処方日やメモなどの入力内容は残ります。",
     "分指定を保存できない画面から既存の指示が消える更新を防ぎます。"
   ],
   "refs": ["mcs/views/local_chat/pharmacy_schedule_fields.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py", "docs/specs/pharmacy-prn-view.md"]

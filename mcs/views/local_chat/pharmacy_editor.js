@@ -739,6 +739,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const form = el("form", null, "rx-form rx-workspace actor-restricted", {noValidate: true});
   form.actorTurn = 0;
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
+  const warn = text => {message.dataset.tone = "warn"; message.textContent = text;};
   const identity = () => rxPatient(patientId);
   const context = el("div", null, "rx-context");
   const {opened, allergies} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
@@ -750,7 +751,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let ready = false;
   const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
     leave: () => {memo.open = true; focusField(note);}, reviewTarget: () => save,
-    message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
+    message: warn, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
   grid.viewSource = () => {
@@ -1006,9 +1007,24 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const blockedDo = RX_PRN_READ_ONLY + "前回の処方は写していません。履歴で内容を確認してください。";
   const retryDo = "前回の処方は写していません。もう一度「前回Do」を押してください。";
+  const refreshNextDo = () => {
+    for (const button of after.querySelectorAll(".rx-do-next")) button.disabled = busy || blocked || !rxCanEnter(patientId);
+  };
+  // The form can stay mounted while the operator loses permission to enter prescriptions.
+  const checkDoPermission = () => {
+    if (rxCanEnter(patientId)) return true;
+    doButton.disabled = true;
+    refreshNextDo();
+    warn("入力権限がないため、前回の処方は写していません。入力内容はそのままです。");
+    const active = document.activeElement;
+    if (!document.hidden && rxShown(form) && (active === document.body || (active?.disabled && form.contains(active)))) {
+      focusReadingStart(next, form);
+    }
+    return false;
+  };
   // Only refresh the notice that is still on screen. Never replay a copy or a submission.
   grid.prnMinutesChanged = affected => {
-    if (message.textContent === blockedDo || message.textContent === retryDo) {
+    if ((message.textContent === blockedDo || message.textContent === retryDo) && checkDoPermission()) {
       message.textContent = grid.prnMinutes ? retryDo : blockedDo;
     }
     if (!affected) return;
@@ -1124,7 +1140,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     resend.disabled = busy;
     toInputs.disabled = busy || blocked;
     if (readFocus) readFocus.next.disabled = busy || blocked;
-    for (const button of after.querySelectorAll(".rx-do-next")) button.disabled = busy || blocked;
+    refreshNextDo();
   };
 
   // ---- Rows read from elsewhere wait for a person: fix them or keep them (design 3.11).
@@ -1384,7 +1400,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     usedSources.add(rxDoSourceKey(source));
   };
   const records = new Map();
-  const sourceAdvice = () => retrySources ? "前回Do でもう一度読み込んでください。" :
+  const sourceAdvice = () => !rxCanEnter(patientId) ? "" : retrySources ? "前回Do でもう一度読み込んでください。" :
     availableSources().length ? "前回Do の処方元を選び直してください。" : "写せる処方がありません。処方の記録を確認してください。";
   const doSourceTitle = source => {
     const merged = [source.merged_institution, source.merged_department].filter(Boolean).join(" ");
@@ -1427,7 +1443,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const retried = retrySources;
       retrySources = false;
       showSources();
-      if (blocked) return;
+      if (blocked || ((retried || startFrom) && !checkDoPermission())) return;
       if (retried) message.textContent = "前回の処方の表示を更新しました。" + sourceAdvice();
       if (startFrom && generation !== edits && !busy) {
         message.textContent = "読み込むあいだに入力が変わったので、前回の処方を写していません。";
@@ -1439,8 +1455,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch {
       if (!scope.current() || current) return;
       retrySources = true;
-      doButton.disabled = false;
-      doButton.lastChild.textContent = "読み込めませんでした。もう一度読み込む";
+      doButton.disabled = !rxCanEnter(patientId);
+      doButton.lastChild.textContent = doButton.disabled ? "読み込めませんでした。" : "読み込めませんでした。もう一度読み込む";
       doButton.removeAttribute("aria-label");
     }
   };
@@ -1448,7 +1464,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const showSources = () => {
     const open = availableSources();
     const none = !sources.length && !usedSources.size ? "前回の処方はありません" : "前回の処方はすべて写しました";
-    doButton.disabled = !open.length;
+    doButton.disabled = !open.length || !rxCanEnter(patientId);
     doButton.hidden = !open.length;
     doButton.lastChild.textContent = !open.length ? none : onlyAvailable(open) ? doLabel(open[0]) :
       open.length === 1 ? "写せる処方元を選ぶ" : `処方元 ${open.length}か所から選ぶ`;
@@ -1458,6 +1474,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The same form is now an editor. Never start a copy into a saved or saving record.
   let doReading = false;
   const canCopy = () => !read && !doReading && !busy && !blocked && !current && form.isConnected;
+  const canStartDo = () => canCopy() && checkDoPermission();
   const receipt = !record && options.receipt?.patient_id === patientId && !options.doFrom && !options.origin ?
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
@@ -1495,18 +1512,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
     starts.replaceChildren(...items);
   };
   const doFrom = async (source, requireOnly = false) => {
-    if (!canCopy()) return;
+    if (!canStartDo()) return;
     const scope = rxWriteScope(form, patientId);
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
     // the screen filled is not the staff's own).
     const entered = grid.rows().filter(row => row.inputs.drug_name.value.trim()).length;
     const fields = [issued, institution, department, prescriber, kind, note, startAll];
     const heading = fields.some(input => String(input.value ?? "").trim() || input.validity?.badInput);
-    if ((entered || heading || hasEditors(form)) && !await reviewAction({title: entered ? `入力中の${entered}行を置き換えますか？` : "入力中の内容を置き換えますか？",
+    const replace = !(entered || heading || hasEditors(form)) || await reviewAction({
+      title: entered ? `入力中の${entered}行を置き換えますか？` : "入力中の内容を置き換えますか？",
       fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入力中の剤と薬剤、医療機関・診療科・処方医・定期/臨時を前回の内容に置き換えます。処方日とメモは空欄になり、前回のメモは参考として表示します。",
-      accept: "置き換える"})) return;
-    if (!canCopy() || !scope.current()) return;
+      accept: "置き換える"});
+    if (!scope.current() || !canStartDo() || !replace) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
     // makes the rows a saved prescription, which 前回Do never replaces).
     const generation = edits, selected = ledgerPatient(patientId);
@@ -1531,6 +1549,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "患者の情報が変わったため写していません。台帳の表示を更新してください。";
         return;
       }
+      if (!checkDoPermission()) return;
       if (edits !== generation || !scope.current() || busy ||
           before.some(([input, value, partial]) => input.value !== value || Boolean(input.validity?.badInput) !== partial)) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
@@ -1603,14 +1622,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
       bindPrescription();
       if (!document.hidden && !document.documentElement?.hidden) focusReadingStart(issued, form);
     } catch {
-      if (scope.current() && !blocked) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
+      if (scope.current() && !blocked && checkDoPermission()) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
     } finally {
       doReading = false;
       showSources();
     }
   };
   doButton.onclick = async () => {
-    if (doButton.disabled) return;
+    if (doButton.disabled || !canStartDo()) return;
     if (retrySources) return loadSources();
     const open = availableSources();
     if (onlyAvailable(open)) return doFrom(open[0], true);
@@ -2373,12 +2392,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const nextSources = remaining.map(source =>
       el("button", `続けて ${doSourceTitle(source)} ${source.issued_on ? dayLabel(source.issued_on) : ""}をDo`, "button rx-do-next",
         {type: "button", disabled: true, onclick: () => {
-          if (busy || blocked || !form.isConnected) return;
+          const scope = rxWriteScope(form, patientId);
+          const active = () => !busy && !blocked && scope.current() && checkDoPermission();
+          if (!active()) return;
           return leaveEditors(form, () => {
             const fresh = rxForm(patientId, null, onSaved, {doFrom: source, used: [...usedSources]});
             form.parentNode.insertBefore(fresh, form);
             form.remove();
-          }).catch(fail);
+          }, {current: active}).catch(fail);
         }}));
     after.append(...nextSources.slice(0, 3));
     if (nextSources.length > 3) after.append(el("details", null, "hc-details",

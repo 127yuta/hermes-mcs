@@ -341,6 +341,19 @@ async function checkPrescriptionDoPrevious() {
     assert.match(h.reviews.at(-1).title, /未保存の入力/);
     assert.ok(holder.querySelector(".rx-form") === two);
     assert.equal(two.querySelector('[name="note"]').value, "合成の再編集");
+    // A continuation must still be allowed before it discards the edited record.
+    const reviews = h.reviews.length;
+    h.review(() => {h.model.meta.write_level = "read_only"; return true;});
+    await next.onclick(); await settle();
+    assert.equal(h.reviews.length, reviews + 1);
+    assert.ok(holder.querySelector(".rx-form") === two);
+    assert.equal(two.querySelector('[name="note"]').value, "合成の再編集");
+    assert.ok(h.run("hasEditors")(two));
+    assert.equal(next.disabled, true);
+    assert.equal(two.querySelector(".rx-next").querySelector(".state-note").dataset.tone, "warn");
+    await next.onclick();
+    assert.equal(h.reviews.length, reviews + 1);
+    h.model.meta.write_level = "clinical_confirm";
     h.review(() => true);
     let finishUpdate;
     h.writes["pharmacy/prescription.update"] = body => new Promise(resolve => {

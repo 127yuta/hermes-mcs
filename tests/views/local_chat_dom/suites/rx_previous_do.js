@@ -249,9 +249,10 @@ function minuteRecord(minutes) {
       value: {pattern: "prn_conditional", condition: "合成条件", min_interval_minutes: minutes}}]});
 }
 
-async function checkMinuteCopyRecovery() {
+async function checkMinuteCopyRecovery(revokeAt = null) {
   const h = rxWorkspaceHarness(), previous = minuteRecord(30), source = "hc/pharmacy/sources";
-  h.answers[route] = params => ({items: params.id ? [previous] : [], previous: [sourceOf(previous)], more: false});
+  const page = params => ({items: params.id ? [previous] : [], previous: [sourceOf(previous)], more: false});
+  h.answers[route] = page;
   h.answers[source] = () => {throw new Error("合成の取得失敗");};
   const form = h.run("rxForm")(1, null, () => {});
   document.body.append(form);
@@ -261,16 +262,49 @@ async function checkMinuteCopyRecovery() {
     await copy.onclick();
     assert.match(content(form), /分指定の最短間隔を保存できません.*写していません/s);
     h.type(form, "2026-12-20", issued);
+    const note = h.type(form, "合成の入力メモ", form.querySelector('[name="note"]'));
+    const revoke = () => {h.model.meta.write_level = "read_only";};
+    const notice = () => content(form.querySelector(".rx-next"));
+    const reads = () => h.reads.filter(([path, params]) => path === route && params.id).length;
     h.answers[source] = {prn_interval_minutes: true};
-    await button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+    const loading = button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+    if (revokeAt === "sources") {issued.focus(); revoke();}
+    await loading;
     assert.doesNotMatch(content(form), /保存できません/);
-    assert.match(content(form.querySelector(".rx-next")), /写していません.*もう一度.*前回Do/s);
+    if (revokeAt === "sources") {
+      assert.doesNotMatch(notice(), /もう一度/);
+      assert.match(notice(), /入力権限/);
+      assert.equal(copy.disabled, true);
+    } else assert.match(notice(), /写していません.*もう一度.*前回Do/s);
     assert.equal(issued.value, "2026-12-20");
+    assert.equal(note.value, "合成の入力メモ");
     assert.equal(form.grid.collect().lines.length, 0);
     assert.equal(h.reviews.length, 0);
-    assert.equal(h.reads.filter(([path, params]) => path === route && params.id).length, 1);
+    assert.equal(reads(), 1);
+    if (revokeAt !== "sources") copy.focus();
+    if (revokeAt === "start") revoke();
+    if (revokeAt === "review") h.review(() => {revoke(); return true;});
+    if (revokeAt === "read") h.answers[route] = params => {revoke(); return page(params);};
     await copy.onclick();
+    if (revokeAt) {
+      assert.equal(h.run("rxCanEnter")(1), false);
+      assert.equal(issued.value, "2026-12-20");
+      assert.equal(note.value, "合成の入力メモ");
+      assert.equal(form.grid.collect().lines.length, 0);
+      assert.equal(form.grid.viewSource(), null);
+      assert.ok(h.run("hasEditors")(form));
+      assert.equal(copy.disabled, true);
+      assert.ok(document.activeElement === (revokeAt === "sources" ? issued : form.querySelector(".rx-next")));
+      assert.equal(h.reviews.length, ["review", "read"].includes(revokeAt) ? 1 : 0);
+      assert.equal(reads(), revokeAt === "read" ? 2 : 1);
+      assert.equal(h.posts.length, 0);
+      assert.match(notice(), /権限|閲覧専用/);
+      assert.doesNotMatch(notice(), /もう一度/);
+      return;
+    }
     assert.equal(h.reviews.length, 1);
+    assert.equal(issued.value, "");
+    assert.equal(note.value, "");
     assert.match(content(form.grid.instructionTarget(1)), /前回の最短間隔 30分/);
     assert.doesNotMatch(content(form.querySelector(".rx-next")), /写していません/);
     assert.equal(h.posts.length, 0);
@@ -395,3 +429,7 @@ async function checkUnreadableTargets() {
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkMinuteCopy, checkMinuteCopyRecovery, checkInterruptedCopy].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));
+for (const phase of ["sources", "start", "review", "read"]) {
+  module.exports.push(whenPharmacy(collected("1733 前回Doの入力権限を失っても編集中の処方を保つ " + phase,
+    () => checkMinuteCopyRecovery(phase))));
+}
