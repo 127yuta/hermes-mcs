@@ -248,22 +248,86 @@ async function checkPrnOriginalText() {
   } finally {h.restore();}
 }
 
+function prnDraft(h, record = null, draft = null) {
+  const form = h.run("rxForm")(1, record, () => {});
+  const rows = h.run("rxDraftRows")(form, form.grid);
+  const field = form.querySelector('[name="rx_rows"]');
+  if (draft !== null) {
+    assert.ok(field.draftAccept(draft));
+    field.value = draft;
+    field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+  }
+  return {form, snapshot: () => {rows.sync(); return field.value;}};
+}
+
+async function checkPrnUnverifiedUsage() {
+  const h = rxWorkspaceHarness();
+  try {
+    const line = rxElectronicLine(drug, {entry: RX_TEST_MEALS, amount: "3", unit: "包",
+      supplements: [{kind: "5", text: "合成の補足"}]});
+    const unselected = (form, text) => {
+      const rp = form.grid.rps()[0];
+      assert.equal(rp.values().direction.code, "");
+      assert.equal(rp.inputs.usage.value, text);
+      assert.ok(h.run("rxProblems")(form).some(issue => issue.input === rp.inputs.usage));
+      form.querySelector('[data-rx-view="dose"]').click();
+      const item = form.querySelector(".rx-view-body").querySelector(".rx-prn");
+      assert.match(content(item.firstChild), /頓服・用法未選択/);
+      assert.doesNotMatch(content(item.firstChild), /朝昼夕食後|疼痛時/);
+      assert.match(content(item.querySelector(".rx-prn-dose")), /1回量 2包.*交付 10回分.*用法を候補から選んでください/s);
+      const caption = content(item.querySelector(".rx-view-caption"));
+      assert.ok(caption.includes("入力中の用法 " + text) && caption.includes("合成の補足"));
+      item.querySelector(".rx-view-drug").click();
+    };
+    for (const [edition, master] of [["20240401", RX_TEST_MEALS], [line.direction.edition, null],
+      [line.direction.edition, {...RX_TEST_MEALS, forms: []}]]) {
+      const record = prescription([{...line, direction: {...line.direction, edition}}],
+        {instructions: [], direction_masters: master ? {[master.code]: master} : {}});
+      const saved = structuredClone(record), {form, snapshot} = prnDraft(h, record);
+      await settle();
+      const [rp] = form.grid.rps(), [row] = form.grid.rows(), {form: kind, usage, days, per_day, times} = rp.inputs;
+      h.type(form, "1", kind);
+      assert.equal(rp.values().direction.code, RX_TEST_MEALS.code);
+      assert.equal(rp.values().direction.edition, edition);
+      h.type(form, "2", kind);
+      assert.equal(days.value, "7");
+      assert.equal(per_day.value, "3");
+      assert.ok(!rp.querySelector(".rx-usage-retry").hidden);
+      assert.match(content(rp.querySelector(".rx-usage-status")), /用法を再検索/);
+      h.type(form, "", days);
+      h.type(form, "", per_day);
+      h.type(form, "10", times);
+      h.type(form, "2", row.inputs.amount);
+      row.amountCheck.click();
+      unselected(form, line.usage);
+      // A draft from before the fix kept the old code when only the form changed.
+      const oldDraft = JSON.parse(snapshot());
+      oldDraft[1][0][6] = false;
+      unselected(prnDraft(h, record, JSON.stringify(oldDraft)).form, line.usage);
+      h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([RX_TEST_PRN]);
+      usage.focus();
+      h.type(form, RX_TEST_PRN.code);
+      h.press(form, "Enter");
+      await settle();
+      assert.equal(rp.values().direction.code, RX_TEST_PRN.code);
+      assert.equal(rp.values().direction.edition, line.direction.edition);
+      assert.ok(!h.run("rxProblems")(form).some(issue => issue.input === usage));
+      form.querySelector('[data-rx-view="dose"]').click();
+      assert.match(content(form.querySelector(".rx-view-body").querySelector(".rx-prn").firstChild), /頓服・疼痛時/);
+      unselected(prnDraft(h, record, snapshot()).form, RX_TEST_PRN.name);
+      assert.deepEqual(record, saved);
+    }
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrnRestoredOriginal(reselect = false) {
   const h = rxWorkspaceHarness();
   try {
-    const start = () => {
-      const form = h.run("rxForm")(1, null, () => {});
-      const rows = h.run("rxDraftRows")(form, form.grid);
-      return {form, rows, field: form.querySelector('[name="rx_rows"]')};
-    };
-    const first = start();
+    const first = prnDraft(h);
     h.type(first.form, "1", first.form.grid.rps()[0].inputs.form);
     h.type(first.form, drug, first.form.grid.rows()[0].inputs.drug_name);
-    first.rows.sync();
-    const {form, field} = start();
-    assert.ok(field.draftAccept(first.field.value));
-    field.value = first.field.value;
-    field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+    const {form} = prnDraft(h, null, first.snapshot());
     const rp = form.grid.rps()[0], {form: kind, usage} = rp.inputs;
     assert.equal(kind.value, "1");
     const original = "毎日朝昼夕食後に1錠ずつ服用";
@@ -481,6 +545,7 @@ module.exports = [
   whenPharmacy(collected("頓服の未記載・不明・失効・矛盾を補わず原本に戻す", checkPrnGaps)),
   whenPharmacy(collected("履歴で読めなかった頓服の訂正中も未選択の用法と追加指示を区別する", checkPrnUnreadableCorrection)),
   whenPharmacy(collected("頓服に切り替えた直後の内服用法を確定した使用条件にしない", checkPrnRetainedUsage)),
+  whenPharmacy(collected("旧版や対応剤形を確認できない内服用法は頓服への変更時と下書き復元時に選び直す", checkPrnUnverifiedUsage)),
   whenPharmacy(collected("剤形を変更した原文用法は頓服で選び直すまで下書きに戻す", checkPrnOriginalText)),
   whenPharmacy(collected("内服の下書き復元後に選んだ原文を頓服へ引き継がない", checkPrnRestoredOriginal)),
   whenPharmacy(collected("剤形が空欄の時に選び直した原文を頓服へ引き継がない", () => checkPrnRestoredOriginal(true))),

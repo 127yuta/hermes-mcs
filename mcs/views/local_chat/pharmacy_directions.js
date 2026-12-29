@@ -287,7 +287,8 @@ function rxSupplementFields(saved, changed) {
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const dir = first.direction;
   const entry = first.direction_master;
-  const official = dir?.edition === RX_EP_EDITION && entry?.code === dir.code && entry?.name === first.usage;
+  const official = dir?.edition === RX_EP_EDITION && dir.code !== RX_EP_DUMMY && entry?.code === dir.code &&
+    entry?.name === first.usage && Array.isArray(entry?.forms) && entry.forms.length > 0;
   let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
   // Only a pick in this list applies to these rows. A copied direction carries no such choice.
   let chosenFor = null;
@@ -376,9 +377,10 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   usage.addEventListener("blur", () => {
     if (!selected && usage.value.trim() && !status.textContent) status.textContent = "用法の候補を選んでください。";
   });
-  // Draft restoration sets the form directly. Check the same binding as on a manual edit.
+  // Keep known form conflicts visible. Free text and unverified codes need a
+  // new choice when the form changes, including when a draft sets it directly.
   const checkForm = () => {
-    if (selected?.code === RX_EP_DUMMY && selectedForm !== form.value) clear();
+    if (selectedForm !== form.value && !selected?.forms?.length) clear();
     selectedForm = form.value;
   };
   form.addEventListener("input", () => {
