@@ -366,22 +366,35 @@ class _Overlaps:
                 and other not in self.paired.get((key, slot), ()))
 
 
+def _hold_changed_references(courses, events, decisions):
+    """別処方が参照する旧版の薬と時点だけを、定期候補と今回の版の両方で保留する。"""
+    for index, event in enumerate(events):
+        if "previous_changed" not in event["issues"]:
+            continue
+        rx = courses.get(event["item"]["previous"]["prescription_id"])
+        if not rx:
+            continue
+        before = event["before"]
+        for position, line in enumerate(rx["lines"], 1):
+            key = rx["prescription_id"], rx["version"], position
+            if key == _key(event["after"]) or before and product(line) != product(before["line"]):
+                continue
+            for slot in line_timings(line) or SLOTS:
+                if event["timings"][slot]["state"] != "unaffected" and (not before or _at_slot(event, "before", slot)):
+                    decisions[slot][key].pending[index] = "previous_changed"
+
+
 def _copy_warning(ref, event, slot, overlaps, index, reason):
     """複製固有の制約だけを加える。旧行・今回の行の有効性は時点ごとの判定に従う。"""
     item, key = event["item"], _key(ref)
     state = event["timings"][slot]["state"]
-    previous = item.get("previous")
-    original = _key(event["before"])
     after = _key(event["after"])
     same = after == key
-    linked = original == key
+    linked = _key(event["before"]) == key
     role, relation = item.get("role"), item["relation"]
     effective = overlaps.effective[index]
-    if ("previous_changed" in event["issues"] and previous.get("prescription_id") == key[0]
-            and state != "unaffected" and not same):
-        # 自処方の旧版を参照した訂正は有効。別の処方の参照切れだけを該当時点で保留する。
-        if not original or _at_slot(event, "before", slot) and product(ref["line"]) == product(event["before"]["line"]):
-            return "previous_changed"
+    if reason == "previous_changed":
+        return reason
     if not same and effective:
         drug = product(ref["line"])
         source, kind = overlaps.sources[after[0]]
@@ -646,16 +659,24 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     if current:
         if "version" not in current:
             current = _include_draft(courses, source_keys, current)
+        else:
+            # 自身に変更指示がない版も、別の処方から参照されていることがある。
+            courses[current_id] = current
         result["current_reasons"] = defaultdict(set)
     recorded = _events(db, patient, courses)
     # 別の処方の行番号は、指定された版を読み出して初めて検査できる。
     if issued_on is not None and any("missing_row" in event["issues"] for event in recorded):
         return _unreadable(patient, issued_on, on, through)
+    if current:
+        result["current_previous"] = defaultdict(set)
+        for event in recorded:
+            if event["prescription_id"] == current["prescription_id"] and event["before"] and event["after"]:
+                result["current_previous"][event["after"]["position"]].add(_key(event["before"]))
     evidence = payload_hash(recorded)
     items = result["items"]
     renewals = {}
     for source, header in anchors.items():
-        renewals[source] = history.renewals(regulars[source], header.get("issues"))
+        renewals[source] = history.renewals(regulars[source], header.get("issues"), courses)
         key = header["prescription_id"]
         rx = courses[key]
         skipped = [{**_line(courses[other], i), "reason": "temporary_prescription"
@@ -666,6 +687,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     renewed = {}
     for day in _review_days(recorded, (courses[key] for key in ids), on, through):
         events, decisions = _resolve(recorded, day, SLOTS)
+        _hold_changed_references(courses, events, decisions)
         if current:
             _check_current(current, decisions, result["current_reasons"])
         overlaps = _overlap_rows(events, decisions, day, source_keys)

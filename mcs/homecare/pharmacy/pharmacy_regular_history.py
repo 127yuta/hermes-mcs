@@ -46,11 +46,13 @@ def _reference(row, reason):
             "issued_on": row["issued_on"], "reason": reason}
 
 
-def renewals(records, issues):
+def renewals(records, issues, courses):
     """開始案の途中でも定期を発行日ごとに特定する。従来の on だけの照会は同日の最終登録を使う。"""
     by_day = defaultdict(list)
     for row in records:
         by_day[row["issued_on"]].append(row)
+        if issues is not None and _needs_fill_review(courses[row["prescription_id"]]):
+            issues.append(_reference(row, "fill_review"))
     selected = {}
     for day, papers in by_day.items():
         if issues is not None and len(papers) > 1:
@@ -209,7 +211,9 @@ def _identities(lines):
 
 def _needs_fill_review(rx):
     paper = rx.get("paper_origin") or {}
-    return paper.get("split") or paper.get("note_divided") or paper.get("refill_count") or paper.get("basis") == "corrected"
+    return (any(paper.get(field) for field in ("split", "note_divided", "refill_count"))
+            or rx.get("paper_origin_basis", paper.get("basis")) == "corrected"
+            or any(line.get("split_current") or line.get("split_total") for line in paper.get("lines", ())))
 
 
 def check_rows(item, rx, events, through):
@@ -351,6 +355,10 @@ def references(db, result, current):
             reasons.add("unlinked_copy_row")
         if not reasons:
             row = item["rows"][pos - 1]
+            # 明示した旧行と違う処方・版・行を、薬の一致だけで引継ぎ元にしない。
+            key = row["prescription_id"], row["version"], row["position"]
+            if any(previous != key for previous in result["current_previous"].get(index, ())):
+                reasons.add("conflict")
             reasons.update(reason for check in row["checks"] for reason in check["reasons"])
             reasons.update(result["current_reasons"].get(index, ()))
             if not reasons:

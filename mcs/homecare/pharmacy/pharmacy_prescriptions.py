@@ -767,6 +767,17 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     return copied_from, method, fields, shown
 
 
+def _paper_write_basis(values, prep, *, before=None, read=None):
+    """紙原指示を追記する場合だけ、その根拠を返す。同じ内容の再送は前の根拠を維持する。"""
+    if not prep.get("paper_origin"):
+        return None
+    if before is not None:
+        prior = before.get("paper_origin")
+        if "paper_origin" not in values or prior and prep["paper_origin"] == paper_lifecycle.clean_paper_origin(prior):
+            return None
+    return "rx_original" if read is not None else "corrected"
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
               registration_choice=registration.OMITTED):
@@ -806,9 +817,9 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     _write_lines(db, prescription_id, lines, prep)
     if prep.get("instructions"):
         instruction_store.append_tx(db, "prescription", prescription_id, 1, row["patient_id"], actor, prep["instructions"])
-    if prep.get("paper_origin"):
+    if basis := _paper_write_basis(values, prep, read=read):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, 1, row["patient_id"], actor, prep["paper_origin"],
-                                             basis="rx_original" if read is not None else "corrected")
+                                             basis=basis)
     created = prescription(db, prescription_id)
     if "copy_origin" in checked:
         created["copy_origin"] = checked["copy_origin"]
@@ -872,11 +883,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     if before.get("instructions") or prep.get("instructions"):
         instruction_store.append_tx(db, "prescription", prescription_id, expected_version + 1,
                                     row["patient_id"], actor, prep.get("instructions", []))
-    if (prep.get("paper_origin") and "paper_origin" in values
-            and (not before.get("paper_origin")
-                 or prep["paper_origin"] != paper_lifecycle.clean_paper_origin(before["paper_origin"]))):
+    if basis := _paper_write_basis(values, prep, before=before):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, expected_version + 1, row["patient_id"], actor,
-                                             prep["paper_origin"], basis="corrected")
+                                             prep["paper_origin"], basis=basis)
     # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
     if (("medication_changes" in prep and before.get("medication_changes", []) != prep["medication_changes"])
@@ -1199,6 +1208,7 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
     if read is not None and (prescription_id is not None or values.get("copied_from") is not None):
         raise InvalidFields(["read"])
     selected = registration.choice(registration_choice)
+    before = None
     if prescription_id is not None:
         if selected is not None:
             raise InvalidFields(["registration_choice"])
@@ -1241,6 +1251,9 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
               "rp_numbers": rp.rp_numbers(lines)}
     if "paper_origin" in prep:
         result["paper_origin"] = prep["paper_origin"]
+        # 照合には保存後の根拠を使う。入力内容や確認用の digest には書き戻さない。
+        result["paper_origin_basis"] = (_paper_write_basis(values, prep, before=before, read=read)
+                                        or before["paper_origin"]["basis"])
         original = (paper_lifecycle.original_paper_origin(db, prescription_id)
                     if prescription_id is not None else prep["paper_origin"])
         result["three_layer"] = paper_lifecycle.three_layer_view(
