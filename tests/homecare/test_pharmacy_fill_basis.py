@@ -85,10 +85,23 @@ def test_divided_note_and_invalid_number_never_become_days(db, monkeypatch):
     assert _previous(db, patient) == []
 
 
+def test_split_without_a_single_unit_does_not_guess_days_or_times():
+    item = {"origin_position": 1, "rp_no": 1, "split_current": 7, "split_total": 14}
+    for fields in ({}, {"days": 7, "times": 7}):
+        terms = basis.paper_terms({"split": {"current": 1, "total": 2}, "lines": [{**item, **fields}]})
+        assert terms["portions"][0]["unit"] is None and "registered" not in terms
+
+
 def test_same_name_with_incomparable_codes_and_legacy_prn_days(db):
     current = {1: ("mhlw_medicine", "690000001", "合成同名薬")}
-    for alternate in (("yj", "000000000000"), (None, None)):
-        assert basis._overlap(current, {2: (*alternate, "合成同名薬")}) == ([], [1])
+    assert basis._overlap(current, {2: ("yj", "1234567A1111", "合成同名薬")}) == ([], [1])
+    for alternate in (("yj", "000000000000"), ("mhlw_medicine", "000000000"),
+                      ("mhlw_medicine", "666660000"), ("unknown", "690000001"), (None, None)):
+        peer = {2: (*alternate, "合成同名薬")}
+        assert basis._overlap(current, peer) == ([], [1])
+        assert basis._overlap(peer, current) == ([], [2])
+        assert basis._overlap(peer, peer) == ([], [2])
+        assert basis._overlap(peer, {1: (*alternate, "合成別薬")}) == ([], [])
     assert basis._overlap(current, {2: ("mhlw_medicine", "690000002", "合成同名薬")}) == ([], [])
     actor, patient = kit.staff_and_patient(db)
     values = {"patient_id": patient, "issued_on": "2026-01-01", "institution": "合成旧",
@@ -98,6 +111,19 @@ def test_same_name_with_incomparable_codes_and_legacy_prn_days(db):
     previous, = _previous(db, patient)
     dose, = previous["fill_basis"]["doses"]
     assert dose["times"] == 10 and dose["days"] is None
+
+
+def test_zero_filled_codes_cannot_identify_another_departments_drug(db):
+    actor, patient = kit.staff_and_patient(db)
+    for department, name in (("内科", "合成同名薬"), ("外科", "合成同名薬"), ("眼科", "合成別薬")):
+        historical(db, {"patient_id": patient, "institution": "合成旧", "department": department,
+                        "issued_on": "2026-01-01", "lines": [{"drug_name": name, "code_system": "mhlw_medicine",
+                                                             "drug_code": "000000000", "days": 7}]}, actor=actor)
+    choices = {row["department"]: row for row in _previous(db, patient)}
+    assert "fill_basis" not in choices["眼科"]
+    peer, = choices["内科"]["fill_basis"]["same_day"]
+    assert peer["prescription_id"] == choices["外科"]["prescription_id"]
+    assert peer["relation"] == "unknown" and peer["uncertain"] == [1] and not peer["overlap"]
 
 
 def test_source_scope_and_replacement_do_not_duplicate_a_course(db):

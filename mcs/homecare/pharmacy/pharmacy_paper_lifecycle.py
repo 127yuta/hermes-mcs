@@ -1456,21 +1456,22 @@ def _decode_paper_row(row):
     return data
 
 
-def load_paper_origins(db, prescription_ids):
-    """指定した処方ID群の最新版紙原指示を1クエリで一括取得する。旧スキーマでは空を返す。"""
+def load_paper_origins(db, prescription_ids, *, first=False):
+    """指定した処方ID群の最新または最初の紙原指示を一括取得する。旧スキーマでは空を返す。"""
     ids = [pid for pid in prescription_ids if type(pid) is int and pid > 0]
     if not ids:
         return {}
+    edition = "MIN" if first else "MAX"
     try:
         rows = db.execute(
-            """SELECT p.prescription_id, p.version, p.basis, p.work_digest, p.origin_json
+            f"""SELECT p.prescription_id, p.version, p.basis, p.work_digest, p.origin_json
                FROM pharmacy_paper_prescriptions p
                JOIN (
-                   SELECT prescription_id, MAX(version) AS max_ver
+                   SELECT prescription_id, {edition}(version) AS selected_version
                    FROM pharmacy_paper_prescriptions
                    WHERE prescription_id IN (SELECT value FROM json_each(?))
                    GROUP BY prescription_id
-               ) latest ON latest.prescription_id = p.prescription_id AND latest.max_ver = p.version""",
+               ) chosen ON chosen.prescription_id = p.prescription_id AND chosen.selected_version = p.version""",
             (json.dumps(ids),),
         )
     except sqlite3.OperationalError:
@@ -1490,16 +1491,7 @@ def attach_paper_origins(db, records):
 
 def original_paper_origin(db, prescription_id):
     """処方の第1版（読取時の紙原指示）を返す。未保存または旧スキーマでは None。"""
-    try:
-        row = db.execute(
-            """SELECT prescription_id, version, basis, work_digest, origin_json
-               FROM pharmacy_paper_prescriptions
-               WHERE prescription_id=? ORDER BY version ASC LIMIT 1""",
-            (prescription_id,),
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    return _decode_paper_row(row) if row is not None else None
+    return load_paper_origins(db, [prescription_id], first=True).get(prescription_id)
 
 
 def history_for_prescription(db, prescription_id):

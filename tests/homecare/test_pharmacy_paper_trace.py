@@ -19,6 +19,7 @@ import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_sources as documents
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
+import pharmacy_read_matches as matches
 import pharmacy_read_session as session
 import pharmacy_rx_products as products
 import rx_origin_cases as origin
@@ -110,14 +111,17 @@ class TestPaperTrace(TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0], 1)
 
-    def test_rescan_keeps_scanned_split_separate_from_correction_and_registered_days(self):
+    def _split_case(self, *extra):
         case = self.cases["paper"]
         (data, _), = case.symbols
         rows = data.decode("shift_jis").split("\r\n")
         start = next(i for i, row in enumerate(rows) if row.startswith("82,"))
         rp = next(i for i, row in enumerate(rows) if row.startswith("101,"))
-        raw = _raw(rows[:start] + ["63,2,1", "101,1,1,,28", "102,1,14,28"] + rows[rp+1:-1])
+        raw = _raw(rows[:start] + ["63,2,1", "101,1,1,,28", "102,1,14,28"] + rows[rp+1:-1] + list(extra))
         self.cases["split"] = replace(case, symbols=((raw, None),))
+
+    def test_rescan_keeps_scanned_split_separate_from_correction_and_registered_days(self):
+        self._split_case()
         saved = self.save(self.request("split"))
         key = saved["prescription_id"]
         for version, current in ((1, 14), (2, 8)):
@@ -127,6 +131,9 @@ class TestPaperTrace(TestCase):
             saved = self.save({"id": key, "expected_version": version, "values": revised})
             again = self.scan("split")
             assert again["blocked"] == "already_registered" and again["duplicate"]["prescription_id"] == key
+            assert again["registered_version"] == saved["version"] == version + 1
+            if version == 1:
+                assert again["fill"]["version"] == 1 and "original" not in again["fill"]
             previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
                                           registry=REGISTRY)["previous"]
             assert again["fill"] == previous["fill_basis"]["paper"]
@@ -134,6 +141,30 @@ class TestPaperTrace(TestCase):
             assert again["fill"]["portions"][0]["current"] == current
             assert again["fill"]["registered"] == [{"position": 1, "days": 7, "times": None}]
             assert self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+
+    def test_multiple_split_amounts_agree_on_do_match_and_rescan(self):
+        self._split_case("101,2,1,,20", "102,2,10,20", f"111,2,1,,{origin.USAGE},2",
+                         "201,2,1,1,2,690000012,合成後発錠５ｍｇ,2,1,錠")
+        request = self.request("split", row_ids=(1, 2))
+        saved = self.save(request)
+        snap = deepcopy(saved["paper_origin"])
+        snap["lines"][0]["split_current"] = 8
+        revised = [{**saved["lines"][0], "days": 7}, saved["lines"][1]]
+        self.save({"id": saved["prescription_id"], "expected_version": 1, "values": {
+            "lines": revised, "prep_groups": [], "mixes": [], "paper_origin": snap}})
+        again = self.scan("split")
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        match, = matches.compare(self.db, self.pid, request["values"])["matches"]
+        fill = previous["fill_basis"]["paper"]
+        assert match["fill"] == again["fill"] == fill
+        assert again["registered_version"] == match["version"] == 2
+        assert again["duplicate"] == {"prescription_id": saved["prescription_id"], "issued_on": saved["issued_on"]}
+        assert fill["original"]["portions"] == again["scanned_fill"]["portions"]
+        assert [(p["rp_no"], p["current"]) for p in fill["original"]["portions"]] == [(1, 14), (2, 10)]
+        assert [(p["rp_no"], p["current"]) for p in fill["portions"]] == [(1, 8), (2, 10)]
+        assert [(r["position"], r["days"]) for r in fill["registered"]] == [(1, 7), (2, 10)]
+        assert self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
 
     def test_distinct_papers_and_reread_share_the_registered_fill(self):
         first = self.save(self.request("paper"))
@@ -324,6 +355,9 @@ class TestPaperTrace(TestCase):
         self.pid = patient(self.db, self.actor, birth_date="1955-01-01")["patient_id"]
         self.save(self.request("legacy"))
         self.pid = original
+        blocked = self.scan("legacy")
+        assert blocked["blocked"] == "check_original" and blocked["duplicate"] is None
+        assert not {"registered_version", "fill", "scanned_fill"}.intersection(blocked)
         with self.assertRaisesRegex(Conflict, "^read_registered$"):
             self.write("preview", held)
 

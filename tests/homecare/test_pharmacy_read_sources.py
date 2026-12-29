@@ -82,7 +82,8 @@ def test_upgrade_preserves_content_and_maps_each_read_once_including_replacement
                     (ids["active"], pid, PAPER, None), (ids["voided"], pid, BOOK, 1),
                     (previous, pid, PAPER, 1), (foreign, other, "e" * 64, None)]
             assert sources.registered(db, [PAPER, BOOK, "e" * 64], patient_id=pid) == ({
-                PAPER: {"patient_id": pid, "shown": {"prescription_id": ids["active"], "issued_on": origin.ISSUED}},
+                PAPER: {"patient_id": pid, "registered_version": 1,
+                        "shown": {"prescription_id": ids["active"], "issued_on": origin.ISSUED}},
                 "e" * 64: {"patient_id": None, "shown": None}}, {BOOK})
             assert sources.registered(db, [PAPER, BOOK], patient_id=other) == (
                 {PAPER: {"patient_id": None, "shown": None}}, set())

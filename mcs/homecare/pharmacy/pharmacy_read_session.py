@@ -750,6 +750,7 @@ def _responses(db, patient_id, completed, result, prescribers):
                          blocked="already_registered" if own else "check_original",
                          duplicate=done["shown"] if own else None)
             if own and done["shown"]:
+                draft["registered_version"] = done["registered_version"]
                 if terms := papers.get(done["shown"]["prescription_id"]):
                     draft["fill"] = terms
                 if entry.read is not None and (original := entry.read.paper_origin()):

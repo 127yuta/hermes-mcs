@@ -261,7 +261,7 @@ function openScan(patientId, onDraft, current, onClose) {
     else focusAction();
   };
   refresh();
-  function showRegistered({duplicate, fill, scanned_fill}) {
+  function showRegistered({duplicate, registered_version, fill, scanned_fill}) {
     const id = duplicate?.prescription_id;
     if (!Number.isSafeInteger(id) || id < 1) return;
     const key = [patientId, "prescription_id", id].join(":");
@@ -274,17 +274,24 @@ function openScan(patientId, onDraft, current, onClose) {
         const selector = '[data-register-record="' + key + '"]';
         if (!history?.querySelector(selector)) await history?.showOlderRecord?.({id, key}, valid);
         if (!valid()) return;
-        const hit = history?.querySelector(selector);
-        if (!hit?.isConnected) throw new Error();
+        const matches = history?.querySelectorAll(selector);
+        const hit = matches?.length === 1 ? matches[0] : null;
+        if (!hit?.isConnected || !Number.isSafeInteger(registered_version) || registered_version < 1 ||
+            hit.registerVersion !== registered_version) {
+          status.textContent = "読み取り時と同じ版の処方を確認できません。処方履歴の表示を更新してください。";
+          return;
+        }
         hit.open = true;
         hit.querySelector("summary")?.focus();
       } catch {
         if (valid()) status.textContent = "登録済みの処方を開けませんでした。処方履歴の表示を更新してください。";
       } finally {jump.disabled = false;}
     });
-    const saved = rxFillLabel(fill);
     const scanned = rxFillLabel(scanned_fill);
-    if (scanned_fill && scanned !== rxFillLabel({...fill, registered: null})) {
+    // The just-scanned paper can already show the original quantities. Avoid repeating them in the saved label.
+    const record = fill?.original && scanned_fill && scanned === rxFillLabel(fill.original) ? {...fill, original: null} : fill;
+    const saved = rxFillLabel(record);
+    if (scanned_fill && scanned !== rxFillLabel({...record, registered: null})) {
       const fromPaper = scanned || "分割・リフィルの記載なし";
       const fromRecord = fill ? saved || "分割・リフィルの記載なし" : "指示を確認できません";
       registered.append(el("p", `今回読み取った紙　${fromPaper}　登録済みの指示　${fromRecord}`, "hc-caution"));

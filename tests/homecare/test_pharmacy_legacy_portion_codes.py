@@ -463,9 +463,21 @@ class TestLegacyPortionCodes(TestCase):
             self.assertNotIn("1.5錠（時点コード C1）", text)
         self.assertEqual(prescriptions.prescription(self.db, key), original)
 
+    def test_previous_fill_uses_the_original_doses_after_renumbering(self):
+        origin = _origin(first_days=14)
+        origin["lines"][0]["portions"].reverse()
+        record = self._history(origin)
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        dose, = previous["fill_basis"]["doses"]
+        self.assertEqual((dose["position"], dose["original"]), (1, 2))
+        self.assertEqual(dose["original"], registered["origin_position"])
+
     def test_reused_rp_number_cannot_resolve_identical_courses(self):
         record = self._history(_origin(first_days=14))
         registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertIsNone(previous["fill_basis"]["doses"][0]["original"])
         self.assertEqual(registered["portion_codes"], [])
         self.assertNotIn(registered["origin_key"], {row["origin_key"] for row in record["paper_origin"]["lines"]})
         self.assertNotIn("時点コード", copying.line_text(record, 1))

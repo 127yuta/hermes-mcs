@@ -3,12 +3,13 @@ from collections import defaultdict
 import json
 
 from homecare_records import InvalidFields
-from mcs_util import payload_hash
+from mcs_util import payload_hash, positive
 import pharmacy_paper_lifecycle as paper
 from pharmacy_rp import prn_times
+from pharmacy_rx_products import valid_product_code
 
 
-def paper_terms(origin, lines=None):
+def paper_terms(origin, lines=None, *, original=None):
     """The original quantity is not the current portion. A refill limit never identifies the current fill."""
     if not origin:
         return None
@@ -26,8 +27,9 @@ def paper_terms(origin, lines=None):
             if selected is not None and pos not in selected:
                 continue
             current, total = line.get("split_current"), line.get("split_total")
-            unit = "日分" if line.get("days") else "回分" if line.get("times") else None
-            if not split or not current or not total or current > total:
+            days, times = line.get("days"), line.get("times")
+            unit = "日分" if positive(days) and times is None else "回分" if positive(times) and days is None else None
+            if not split or not positive(current) or not positive(total) or current > total:
                 current = total = None
             key = (line["rp_no"], current, total, unit)
             grouped.setdefault(key, []).append(pos)
@@ -36,24 +38,36 @@ def paper_terms(origin, lines=None):
     result = {"kind": kind, "version": origin.get("version"), "basis": origin.get("basis"),
               "split": split, "portions": portions, "refill_count": limit, "current_fill": None,
               "procedure": origin.get("residual_instruction")}
-    if divided and lines is not None:
+    if original and original["basis"] == "rx_original":
+        first = paper_terms(original)
+        if any(first[key] != result[key] for key in ("kind", "split", "portions", "refill_count")):
+            result["original"] = first
+    if lines is not None and (divided or result.get("original", {}).get("kind") == "split"):
         result["registered"] = [{"position": row["position"], "days": row["days"], "times": row["times"]}
                                 for row in lines]
     return result
 
 
+def _originals(db, origins):
+    """Only an actual source edition can supply pre-correction amounts."""
+    corrected = [key for key, row in origins.items() if row["basis"] == "corrected" and row["version"] > 1]
+    return paper.load_paper_origins(db, corrected, first=True)
+
+
 def registered_terms(db, ids):
     """Read the current paper and the amounts actually registered in the same snapshot."""
     origins = paper.load_paper_origins(db, ids)
-    divided = [key for key, origin in origins.items() if origin.get("split") or origin.get("note_divided")]
+    originals = _originals(db, origins)
+    divided = {key for rows in (origins, originals) for key, origin in rows.items()
+               if origin.get("split") or origin.get("note_divided")}
     lines = defaultdict(list)
     if divided:
         for row in db.execute("""
                 SELECT prescription_id,position,line_kind,days,times FROM pharmacy_prescription_lines
                 WHERE prescription_id IN (SELECT value FROM json_each(?)) ORDER BY prescription_id,position""",
-                              (json.dumps(divided),)):
+                              (json.dumps(sorted(divided)),)):
             lines[row["prescription_id"]].append(prn_times(dict(row)))
-    return {key: paper_terms(origin, lines[key]) for key, origin in origins.items()}
+    return {key: paper_terms(origin, lines[key], original=originals.get(key)) for key, origin in origins.items()}
 
 
 def _doses(origin, lines):
@@ -70,12 +84,15 @@ def _doses(origin, lines):
 
 def _papers(db, patient, choices):
     """Return only live editions on the requested days. A re-read or a correction is not another course."""
+    import pharmacy_prescriptions as prescriptions
+
     days = sorted({item["issued_on"] for item in choices})
     rows = db.execute("""
         SELECT p.prescription_id, p.version, p.issued_on, p.institution, p.department,
                coalesce(s.merged_into,p.source_id) AS effective_source_id, p.read_source_kind,
                r.read_source_id, r.version AS read_version, l.position, l.code_system, l.drug_code, l.drug_name,
-               l.rp_no, l.usage, l.line_kind, l.days, l.times, l.daily_quantity, l.quantity_unit
+               l.rp_no, l.usage, l.line_kind, l.days, l.times, l.daily_quantity, l.quantity_unit,
+               l.direction, l.dosage, l.per_day, l.timings, l.one_pack, l.mixing
         FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING(source_id)
         LEFT JOIN pharmacy_read_prescriptions b USING(prescription_id)
         LEFT JOIN pharmacy_read_sources r ON r.read_source_id=b.read_source_id AND r.patient_id=p.patient_id
@@ -91,7 +108,7 @@ def _papers(db, patient, choices):
             papers[key] = {**dict(row), "products": {}, "lines": [], "decision": None, "replaces": []}
         if row["position"] is not None:
             papers[key]["products"][row["position"]] = (row["code_system"], row["drug_code"], row["drug_name"])
-            papers[key]["lines"].append(prn_times(dict(row)))
+            papers[key]["lines"].append(prescriptions._line(row, for_review=True))
     ids = json.dumps(list(papers))
     # A separate-registration decision names the new record, not a particular pair among the old records.
     for row in db.execute("""
@@ -111,16 +128,19 @@ def _papers(db, patient, choices):
 
 def _overlap(products, peer):
     """Only compare codes in the same system. A name can suggest a review, never an exact match."""
-    codes = {(system, code) for system, code, _ in peer.values() if system and code}
+    codes = set()
     systems = defaultdict(set)
     for system, code, name in peer.values():
+        valid = valid_product_code(system, code)
+        if valid:
+            codes.add((system, code))
         if name:
-            systems[name].add(system if code else None)
+            systems[name].add(system if valid else None)
     overlap, uncertain = [], []
     for position, (system, code, name) in products.items():
-        if code and (system, code) in codes:
+        if (system, code) in codes:
             overlap.append(position)
-        elif name in systems and (not system or not code or systems[name] != {system}):
+        elif name in systems and (not valid_product_code(system, code) or systems[name] != {system}):
             uncertain.append(position)
     return overlap, uncertain
 
@@ -154,11 +174,12 @@ def attach_previous(db, patient, choices, group_key):
         return
     papers = _papers(db, patient, choices)
     origins = paper.load_paper_origins(db, list(papers))
+    originals = _originals(db, origins)
     events = _activity(db, patient, [item["prescription_id"] for item in choices])
     by_day = defaultdict(list)
     for ident, row in papers.items():
         row["key"] = group_key(row["effective_source_id"], row["institution"], row["department"])
-        row["paper"] = paper_terms(origins.get(ident), row["lines"])
+        row["paper"] = paper_terms(origins.get(ident), row["lines"], original=originals.get(ident))
         by_day[row["issued_on"]].append(row)
     for choice in choices:
         ident = choice["prescription_id"]
@@ -179,7 +200,8 @@ def attach_previous(db, patient, choices, group_key):
                            "same_source": same, "overlap": shared, "uncertain": uncertain, "relation": relation,
                            "decision": peer["decision"], "paper": peer["paper"]})
         terms = source["paper"]
-        review = bool(terms and terms["kind"] != "ordinary" or any(o["same_source"] for o in others))
+        review = bool(terms and (terms["kind"] != "ordinary" or terms.get("original"))
+                      or any(o["same_source"] for o in others))
         if terms or others or ident in events or source["replaces"] or source["decision"] or source["read_source_id"]:
             choice["fill_basis"] = {"paper": terms, "same_day": others, "review": review,
                                     "read_source_id": source["read_source_id"], "read_version": source["read_version"],
