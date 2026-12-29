@@ -1,0 +1,192 @@
+"""#1866 合成の処方3回分で、今回の指図と次回に戻せる包装を区別する。"""
+from copy import deepcopy
+import unittest
+
+import pharmacy_onetime_packaging as pack
+
+
+def group(number, kind, timings, *positions):
+    return {"group_no": number, "kind": kind, "timings": timings, "positions": list(positions),
+            "label": "", "note": ""}
+
+
+def course(number, groups):
+    day = f"2026-0{number}-01"
+    lines = [{"drug_name": f"合成薬{name}錠1mg", "code_system": "mhlw_medicine", "drug_code": f"99999999{pos}",
+              "rp_no": 1, "timings": ["evening", "morning"], "started_on": day, "days": 28, "pack_exclusion": "",
+              "one_pack": any(g["kind"] == "one_pack" and pos in g["positions"] for g in groups)}
+             for pos, name in enumerate("AB", 1)]
+    rx = {"patient_id": 4, "source_key": 7, "prescription_id": number, "version": 1, "issued_on": day,
+          "voided_at": None, "content_changed": False, "defaults_revision": 2, "period_applicable": False,
+          "original_specified": False, "pharmacist_confirmation": False, "crush_restricted": False, "stopped": False,
+          "lines": lines, "prep_groups": groups, "instructions": [], "mixes": []}
+    if number > 1:
+        rx.update(copied_from=number - 1, copy_origin={"kind": "previous_do", "source_version": 1}, copy_row_ids=[1, 2])
+    return rx
+
+
+class OnetimePackaging(unittest.TestCase):
+    def setUp(self):
+        self.first = course(1, [group(1, "one_pack", ["evening", "morning"], 1, 2)])
+        self.second = course(2, [group(1, "one_pack", ["morning"], 1, 2),
+                                 group(2, "separate", ["evening"], 1), group(3, "separate", ["evening"], 2)])
+        self.third = course(3, [])
+        before = deepcopy((self.first, self.second))
+        self.mark = pack.mark(self.second, [2, 3], normal=self.first)
+        self.assertEqual(before, (self.first, self.second))
+        self.marked = {**self.second, "onetime": self.mark}
+
+    def plan(self, **changes):
+        args = dict(previous=self.marked, current=self.third, normal=self.first, supported=True)
+        args.update(changes)
+        before = deepcopy(args)
+        result = pack.carry_over(**args)
+        self.assertEqual(args, before)
+        return result
+
+    def unset(self, **changes):
+        self.assertEqual(self.plan(**changes), {"action": "unset"})
+
+    def test_only_evening_returns_to_normal(self):
+        self.assertEqual(pack.classify(self.marked), "onetime")
+        self.assertEqual(self.mark["normal"]["positions"], [1, 2])
+        self.assertEqual(self.mark["normal"]["prescription_id"], 1)
+        self.assertEqual(self.mark["targets"][0], {"group_no": 2, "kind": "separate",
+                                                   "positions": [1], "timings": ["evening"]})
+        plan = self.plan()
+        morning = self.second["prep_groups"][0]
+        self.assertEqual(plan, {"action": "restore", "one_pack": [True, True],
+                                "prep_groups": [morning, group(2, "one_pack", ["evening"], 1, 2)]})
+        plan["prep_groups"][0]["positions"].clear()
+        self.assertEqual(morning["positions"], [1, 2])
+        self.assertEqual(self.marked["prep_groups"][1]["kind"], "separate")
+        self.assertEqual(self.third["lines"][0]["started_on"], "2026-03-01")
+
+    def test_ordinary_change_and_explicit_clear_both_keep_separate(self):
+        before = deepcopy(self.marked)
+        cleared = pack.correction(self.marked, supported=True, echoed=self.mark, clear=True)
+        self.assertIsNone(cleared)
+        self.assertEqual(self.marked, before)
+        for previous in (self.second, {**self.marked, "onetime": cleared}):
+            self.assertEqual(pack.classify(previous), "normal")
+            self.assertEqual(self.plan(previous=previous), {"action": "carry"})
+            self.assertEqual(previous["prep_groups"][1], group(2, "separate", ["evening"], 1))
+        self.assertIsNone(pack.correction(self.second))
+
+    def test_false_is_no_mark_and_not_a_separate_order(self):
+        first = course(1, [group(1, "separate", ["evening"], 1, 2)])
+        second = course(2, [group(1, "one_pack", ["evening"], 1, 2)])
+        second["onetime"] = pack.mark(second, [1], normal=first)
+        first["lines"][0]["one_pack"] = None
+        plan = self.plan(previous=second, normal=first)
+        self.assertEqual(plan["one_pack"], [None, None])
+        self.assertEqual(plan["prep_groups"], first["prep_groups"])
+
+    def test_protected_and_period_instructions(self):
+        for key in ("original_specified", "pharmacist_confirmation", "crush_restricted", "stopped", "period_applicable"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "use_period|protected"):
+                pack.mark({**self.second, key: True}, [2, 3])
+            self.unset(current={**self.third, key: True})
+        order = {"kind": "packing", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+                 "timings": ["evening"], "starts_on": "2026-02-02", "ends_on": "2026-02-04",
+                 "value": {"method": "separate", "reason": "physician"}}
+        for item in (order, {**order, "kind": "processing", "value": {"method": "crush"}}):
+            rx = {**self.second, "instructions": [item]}
+            before = deepcopy(rx)
+            with self.assertRaisesRegex(ValueError, "use_period"):
+                pack.mark(rx, [2])
+            self.assertEqual(before, rx)
+            self.unset(current={**self.third, "instructions": [item]})
+
+    def test_original_and_pharmacist_decisions_are_not_temporary(self):
+        for kind, value in (("packing", {"method": "separate", "reason": "physician"}),
+                            ("processing", {"method": "crush", "confirmation": {"status": "contraindicated"}})):
+            order = {"kind": kind, "value": value, "status": "confirmed", "targets": [{"scope": "rp", "number": 1}]}
+            with self.assertRaisesRegex(ValueError, "protected"):
+                pack.mark({**self.second, "instructions": [order]}, [2])
+            self.unset(current={**self.third, "instructions": [order]})
+        rx = course(2, [group(1, "separate", ["evening"], 1)])
+        rx["lines"][0]["pack_exclusion"] = "light"
+        with self.assertRaises(ValueError):
+            pack.mark(rx, [1])
+
+    def test_other_group_instruction_cannot_move_when_evening_groups_merge(self):
+        rx = deepcopy(self.second)
+        rx["prep_groups"].append(group(4, "crush", ["morning"], 2))
+        rx["instructions"] = [{"kind": "processing", "targets": [{"scope": "group", "number": 4}],
+                               "timings": ["morning"], "value": {"method": "crush"}}]
+        rx["onetime"] = pack.mark(rx, [2, 3], normal=self.first)
+        self.unset(previous=rx)
+
+    def test_morning_group_order_does_not_block_evening(self):
+        order = {"kind": "packing", "status": "confirmed", "targets": [{"scope": "group", "number": 1}],
+                 "value": {"method": "one_pack"}}
+        rx = {**self.second, "instructions": [order]}
+        rx["onetime"] = pack.mark(rx, [2, 3], normal=self.first)
+        self.assertEqual(self.plan(previous=rx)["prep_groups"][0], self.second["prep_groups"][0])
+
+    def test_no_ambiguous_or_partial_groups(self):
+        for extra in (group(4, "one_pack", ["evening"], 1), group(4, "separate", [], 2),
+                      group(4, "crush", ["evening", "evening"], 1)):
+            with self.assertRaises(ValueError):
+                pack.mark({**self.second, "prep_groups": [*self.second["prep_groups"], extra]}, [2])
+        for numbers in ([True], [0], [], [2, 2], [4]):
+            with self.assertRaises(ValueError):
+                pack.mark(self.second, numbers)
+        partial = pack.mark(self.second, [2], normal=self.first)
+        self.unset(previous={**self.second, "onetime": partial})
+
+    def test_content_expiry_never_becomes_an_ordinary_copy(self):
+        for change in ({"version": 2}, {"voided_at": 1}, {"status": "cancelled"}, {"content_changed": True},
+                       {"onetime": {}}, {"lines": self.second["lines"][::-1]}, {"prep_groups": []},
+                       {"copy_row_ids": [2, 1]}, {"prep_groups": self.second["prep_groups"][::-1]}):
+            previous = {**self.marked, **change}
+            self.assertEqual(pack.classify(previous), "expired")
+            self.unset(previous=previous)
+        self.unset(previous={**self.second, "content_changed": True})
+
+    def test_no_restoration_across_revision_or_origin_changes(self):
+        for change in ({"version": 2}, {"prescription_id": 8}, {"voided_at": 1}, {"content_changed": True},
+                       {"patient_id": 9}, {"source_key": 9}, {"prep_groups": []}):
+            self.unset(normal={**self.first, **change})
+        for change in ({"patient_id": 8}, {"source_key": 9}, {"defaults_revision": 3}, {"copied_from": 1},
+                       {"copy_row_ids": [2, 1]}, {"copy_row_ids": [1, 1]}, {"copy_row_ids": [True, 2]},
+                       {"copy_origin": {"kind": "history", "source_version": 1}},
+                       {"copy_origin": {"kind": "previous_do", "source_version": 2}}):
+            self.unset(current={**self.third, **change})
+
+    def test_changed_drugs_or_timings_do_not_restore(self):
+        a, b = self.third["lines"]
+        for lines in ([b], [a, {**b, "drug_name": "合成薬B錠2mg"}], [a, b, {**b, "drug_code": "999999993"}],
+                      [a, a], [{**a, "timings": ["morning"]}, b], [a, {**b, "timings": None}],
+                      [{**a, "pack_exclusion": "moisture"}, b], [a, {**b, "one_pack": True}]):
+            self.unset(current={**self.third, "lines": lines})
+        self.unset(current={**self.third, "lines": [b, a]})
+        reordered = {**self.third, "lines": [b, a], "copy_row_ids": [2, 1]}
+        self.assertEqual(self.plan(current=reordered)["action"], "restore")
+
+    def test_no_search_past_a_missing_or_second_temporary_change(self):
+        no_source = pack.mark(self.second, [2, 3])
+        self.unset(previous={**self.second, "onetime": no_source})
+        history = {**self.second, "copy_origin": {"kind": "history", "source_version": 1}}
+        self.assertIsNone(pack.mark(history, [2, 3], normal=self.first)["normal"])
+        unrelated = {**self.first, "prescription_id": 9}
+        self.assertIsNone(pack.mark(self.second, [2, 3], normal=unrelated)["normal"])
+        for flag in ("temporary_drug_ended", "repacked", "collected", "period_ended"):
+            self.unset(normal=None, current={**self.third, flag: True})
+        third = course(3, deepcopy(self.second["prep_groups"]))
+        third["onetime"] = pack.mark(third, [2, 3], normal=self.marked)
+        self.assertIsNone(third["onetime"]["normal"])
+        for source in (self.marked, self.first):
+            self.unset(previous=third, current=course(4, []), normal=source)
+
+    def test_legacy_and_recovery_keep_saved_meaning(self):
+        for args in ({}, {"supported": True}, {"echoed": self.mark}, {"supported": True, "echoed": {}}):
+            with self.assertRaisesRegex(ValueError, "stale_client"):
+                pack.correction(self.marked, **args)
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            pack.mark(self.second, [2], recovery=True)
+        self.unset(supported=False)
+        self.unset(recovery=True)
+        self.assertEqual(pack.classify(self.marked), "onetime")
+        self.assertEqual(pack.correction(self.marked, supported=True, echoed=self.mark), self.mark)
