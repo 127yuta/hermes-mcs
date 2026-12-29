@@ -79,25 +79,27 @@ class _Course:
         return only_dates and covered < calendar_span(start, end)
 
 
-def _instruction_first_day(line, rule):
+def _instruction_first_day(line, rule, period):
     """Check the days of one instruction before combining consecutive periods on this slot."""
     value = rule["value"]
     if value.get("start_basis") == "unknown":
         return None
-    start, detail = expected._schedule_dates(line, rule)
-    if not start or not detail:
-        return None
-    end = detail["end"].isoformat()
-    span = calendar_span(start, end)
-    calendar_days = value.get("calendar_days", span)
     if value["pattern"] == "daily":
-        return start if calendar_days == span and value.get("dose_days", span) == span else None
+        daily = expected.daily_schedule_period(line, rule)
+        if not daily:
+            return None
+        start, end, *_ = daily
+        return start if end else None
     if value["pattern"] != "specific_dates" or not (dates := value.get("dates")):
         return None
+    # 指定日はこの時点の指示が1件のときに限る。照合済みの適用期間と初回の服用日を区別する。
+    start, end = period.start, period.end
+    span = calendar_span(start, end)
+    calendar_days = value.get("calendar_days", span)
     # The first or last specified dose can bound the known days without
     # occupying the first or last day of the full calendar period.
     entered_start = rule.get("starts_on") or line.get("started_on")
-    entered_end = detail["derivation"] != "schedule_specific_dates"
+    entered_end = rule.get("ends_on") or line.get("ended_on")
     if span > calendar_days or (entered_start and entered_end and span != calendar_days):
         return None
     if value.get("dose_days", len(dates)) != len(dates) or not all(start <= day <= end for day in dates):
@@ -105,22 +107,23 @@ def _instruction_first_day(line, rule):
     return min(dates)
 
 
-def _first_dose(line, slots, rules, start, *, lines):
+def _first_dose(line, slots, period, *, lines):
     """Require a dosing day for this course before a discharge observation can narrow its slots."""
     if any(pharmacy_directions.spacing(line)):
         return None
+    rules = period.rules
     if not rules:
         # A taper or free-text continuation can change the days. Only a confirmed
         # schedule for this slot can resolve it, never the contents of the note.
         supplements = (line.get("direction") or {}).get("supplements", ())
-        return None if any(item["kind"] in ("1", "5") for item in supplements) else start
+        return None if any(item["kind"] in ("1", "5") for item in supplements) else period.start
 
     first_days = []
     for rule in rules:
         value = rule["value"]
         if len(rules) > 1 and value["pattern"] != "daily":
             return None
-        day = _instruction_first_day(line, rule)
+        day = _instruction_first_day(line, rule, period)
         if not day:
             return None
         first_days.append(day)
@@ -143,41 +146,15 @@ def _courses(rx):
     for n, line in enumerate(rx["lines"], 1):
         slots = tuple(expected.line_timings(line))
         shared = rp_counts[line.get("rp_no")] > 1
-        rules = expected.line_schedules(rx.get("instructions"), n, line.get("rp_no"))
-        # A morning exception must not replace the evening's own dates. Inside
-        # each slot only its applicable instructions cover the whole selection.
-        split = slots and any(rule.get("timings") for rule in rules)
-        for timing in slots if split else (None,):
-            selected = [rule for rule in rules if not timing or not rule.get("timings") or timing in rule["timings"]]
-            pending = tuple((r.get("starts_on"), r.get("ends_on")) for r in selected
-                            if r["status"] not in ("none", "not_applicable", "confirmed"))
-            # An unconfirmed exception is a separate check for its effective
-            # interval. It does not erase the underlying course's boundaries.
-            known = tuple(r for r in selected if r["status"] == "confirmed")
-            if not slots and any(r.get("timings") for r in known):
-                # The remaining timings cannot be identified. A single dated
-                # exception is not the period of the entire medicine.
-                period = {"mark": "unknown"}
-            else:
-                period = expected.line_period(dict(line, schedule_instructions=[dict(r, timings=[]) for r in known]),
-                                              rx["issued_on"])
-            start = period.get("start") if period["mark"] != "point" else None
-            end = period.get("end") or period.get("recorded_end")
-            if period.get("start_substituted"):
-                start = None
-                if period.get("derivation") != "entered_end":
-                    end = None
-            elif period.get("reason") in ("no_days", "spacing") and not known:
-                start = line.get("started_on") or None
-            confirmed = bool(period["mark"] == "period" and start and end and rx["period_confirmed_at"]
-                             and line["line_kind"] == "regular"
+        for period in expected.timing_periods(rx, n, slots):
+            confirmed = bool(period.complete and rx["period_confirmed_at"] and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
-            end = end.isoformat() if end else None
             first = None
-            if confirmed and slots and not pending and pharmacy_directions.first_dose_matches(
-                    line, len(slots), shared=shared, rules=known):
-                first = _first_dose(line, slots, known, start, lines=rx["lines"])
-            yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
+            if confirmed and slots and not period.pending and pharmacy_directions.first_dose_matches(
+                    line, len(slots), shared=shared, rules=period.rules):
+                first = _first_dose(line, slots, period, lines=rx["lines"])
+            yield _Course(line["position"], period.timing, slots, period.start, period.end, confirmed,
+                          period.pending, first, period.rules)
 
 
 def _by_position(courses):

@@ -46,6 +46,20 @@ def valid_product_code(system, code):
             and bool(_CODES[system].fullmatch(code) and code.strip("0")) and code not in _UNAVAILABLE)
 
 
+def _code_error(system, code):
+    if not valid_product_code(system, code):
+        return "drug_code"
+    # 201 uses receipt code type 2 for both. A material label cannot make a patient-choice code usable.
+    if system in ("mhlw_medicine", "mhlw_material") and code in exclusions.unavailable_codes():
+        return "drug_code.patient_choice"
+    return None
+
+
+def product_key(system, code):
+    """登録できないコードは、旧記録の照合でも製品の識別に使わない。"""
+    return None if _code_error(system, code) else (system, code)
+
+
 def _product(line, prefix, bad):
     system, code = line.get("code_system"), line.get("drug_code")
     material = line["direction"]["form"] == "6"
@@ -57,12 +71,8 @@ def _product(line, prefix, bad):
         if not code:
             bad.append(prefix + "drug_code")
         return False
-    if not valid_product_code(system, code):
-        bad.append(prefix + "drug_code")
-        return False
-    # 201 uses receipt code type 2 for both. A material label cannot make a known patient-choice code usable.
-    if system in ("mhlw_medicine", "mhlw_material") and code in exclusions.unavailable_codes():
-        bad.append(prefix + "drug_code.patient_choice")
+    if error := _code_error(system, code):
+        bad.append(prefix + error)
         return False
     return name_valid
 

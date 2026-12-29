@@ -81,6 +81,9 @@ def _oral_single_matches(values, amount, count):
     return amount > 0 and _single_matches(values["amount"], amount, count)
 
 
+_SINGLE_LABEL = r"1\s*回(?:\s*量|\s*につき)?"
+
+
 def single_conflicts(row, text, *, daily_count=None):
     """Compare a standalone dose in the recorded unit or its explicit equivalent."""
     form, values = row["direction"]["form"], row["dosage"]
@@ -90,7 +93,8 @@ def single_conflicts(row, text, *, daily_count=None):
     for unit, factor in _units(values):
         # A package size starting with a digit needs a separator.
         separator = r" +" if unit[:1].isdigit() or unit.startswith(".") else r" *"
-        match = re.fullmatch(r"(?:1回量? *:? *)?([0-9]+(?:[./][0-9]+)?)" + separator + re.escape(unit), text)
+        match = re.fullmatch(rf"(?:{_SINGLE_LABEL} *:? *)?([0-9]+(?:[./][0-9]+)?)"
+                             + separator + re.escape(unit) + r"(?: *[。.])?", text)
         if match:
             try:
                 amount = Fraction(match[1]) / Fraction(factor)
@@ -129,7 +133,7 @@ def quantity_matches(row, quantity, count, *, whole):
 def supplement_matches(row, text, count, *, single):
     """A 181 single dose can omit its label. A continuation must identify the amount's meaning."""
     # Preserve digit boundaries. NFKC on the whole note could turn a superscript into another digit.
-    match = re.fullmatch(r"(?:(1\s*回(?:\s*量|\s*につき)?|1\s*日\s*量)\s*[:：]?\s*)?"
+    match = re.fullmatch(rf"(?:({_SINGLE_LABEL}|1\s*日\s*量)\s*[:：]?\s*)?"
                          r"([0-9]+(?:[./][0-9]+)?)(\s*)(\S+?)\s*。?", text.translate(_WIDTH))
     if not match or not (single or match[1]):
         return False
