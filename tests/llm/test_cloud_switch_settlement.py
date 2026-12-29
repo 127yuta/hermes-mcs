@@ -454,6 +454,23 @@ class CloudSwitchSettlement(unittest.TestCase):
                 self.assertEqual(recovered, first)
                 self.assertEqual(self.posts, [self.original])
 
+    def test_an_alternate_for_new_work_cannot_validate_a_stale_sender_profile(self):
+        with self.scenario("reextract", "anthropic"):
+            self.block["provider_order"] = [self.original, self.other]
+            self.block["provider_budgets"][self.original]["daily_cost_limit_usd"] = 0.05
+            unit = self.unit()
+            self.assertEqual(unit.selection["profile"], "haiku-medium")
+            self.switch()
+            self.block["provider_profiles"] = {self.original: {"backlog": "sonnet-high"}}
+            chosen, errors = cloud_profile_contract.resolve_profile(
+                self.cfg, route=self.route, purpose="backlog", root=cloud_inference.HOME,
+                ledger=self.ledger, ordered=True)
+            self.assertFalse(errors)
+            self.assertEqual(chosen["provider"], self.other)
+            with self.assertRaisesRegex(cloud_inference.CloudObservationIncomplete, "cloud_profile_changed"):
+                self.ask(unit)
+            self.assertFalse(self.posts or self.ledger.artifacts("cloud_usage_reserve"))
+
     def test_a_switch_never_hides_loss_of_the_original_grant(self):
         for change in ("replace", "replace_stopped", "review", "review_stopped", "source",
                        "mode", "shadow", "dry_run", "project", "route", "provider", "order", "model"):

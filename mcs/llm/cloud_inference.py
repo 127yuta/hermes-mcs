@@ -132,16 +132,22 @@ def _send_blocked(reason):
         pass
 
 
-def _live_config():
-    cfg = load_config()
+def live_config():
+    """Read a fresh configuration for selection and for the subsequent send guards."""
+    try:
+        cfg = load_config()
+    except mcs_util.ProviderSettingsUnreadable:
+        raise CloudObservationIncomplete("cloud_config_unverified") from None
     if not isinstance(cfg, dict) or not cfg:
         raise CloudObservationIncomplete("cloud_config_unverified")
+    if cfg.get("provider_unavailable"):
+        raise CloudObservationIncomplete("cloud_provider_unverified")
     return cfg
 
 
 def _read_settings(resolve):
     try:
-        return resolve(_live_config())
+        return resolve(live_config())
     except CloudFallback:
         raise
     except Exception:
@@ -150,6 +156,14 @@ def _read_settings(resolve):
 
 def _current_cloud_settings():
     return _read_settings(resolve_cloud_settings)
+
+
+def _check_selected_view(cfg, settings):
+    """A key or review change during a split-config read can invalidate its projection."""
+    from provider_config_loader import AutomaticCloudView
+    cloud = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+    if isinstance(cloud, AutomaticCloudView) and cloud.selected_provider != settings["provider"]:
+        raise CloudObservationIncomplete("cloud_profile_unverified")
 
 
 _TRANSIENT_READ_RETRY_S = 1.0  # margin only, the connection retains its own lock timeout
@@ -491,9 +505,6 @@ class _UnitGuard:
         return _read_settings(resolve)
 
     def _live_profile(self, live, inference):
-        if live.get("provider_unavailable"):
-            # A provider-file mismatch is not an owner's stop.
-            raise CloudObservationIncomplete("cloud_provider_unverified")
         if isinstance(live.get("cloud_llm"), dict) and live["cloud_llm"].get("mode") == "off":
             self.unit._refuse("pre_send", "mode_off")
             self.unit._denial_proven = True
@@ -503,9 +514,13 @@ class _UnitGuard:
         if pin is not None:
             now, live_key, chosen = self._pinned(live, pin, inference=inference)
         else:
-            now = resolve_cloud_settings(live)
-            chosen, errors = cloud_profile_contract.resolve_runtime_profile(
-                live, route=self.route, purpose=self.purpose, root=HOME, ledger=self.ledger)
+            # Only new units may fail over. A different provider's profile
+            # cannot validate this client's request when its cap is full.
+            now, errors = cloud_policy.resolve_settings(live, HOME)
+            _check_selected_view(live, now)
+            chosen, profile_errors = cloud_profile_contract.profile_for_settings(
+                live, now, route=self.route, purpose=self.purpose)
+            errors = errors or profile_errors
             # Use the key of this unit's provider, even if auto would now choose another.
             live_key = cloud_policy.provider_key(provider, HOME)
         loss = cloud_request_guard.terminal_loss_code(
@@ -539,7 +554,7 @@ class _UnitGuard:
         # Transient prices may change. The client and body require the same
         # provider and model contract. Historical selections stay fixed.
         selected = self.unit.selection
-        if self.fixed_selection or dict(chosen) == dict(selected) or chosen["provider"] != selected["provider"]:
+        if self.fixed_selection or dict(chosen) == dict(selected):
             return
         keys = ("provider", "profile", "model", "effort", "max_tokens", "structured_output")
         if all(chosen.get(k) == selected.get(k) for k in keys):
@@ -574,7 +589,7 @@ class _UnitGuard:
             # Restoring the old source or scope cannot revive a discarded answer.
             raise CloudFallback("cloud_unit_changed")
         try:
-            live = _live_config()
+            live = live_config()
             now, live_key, chosen, stopped = self._live_profile(live, inference)
             changed = self.changed_scope(now, live_key, stopped=stopped)
             denied = changed or writer_lock.updater_state() != self.updater or self.updater[0]
@@ -823,6 +838,8 @@ class CloudInferenceUnit:
             history_selection = history[1] if len(history) > 1 else None
         if pin is None:
             settings = history[2] if history and len(history) > 2 else resolve_cloud_settings(cfg)
+            if history is None:
+                _check_selected_view(cfg, settings)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
             if history_selection is not None:

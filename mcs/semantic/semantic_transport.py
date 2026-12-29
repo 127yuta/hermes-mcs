@@ -464,6 +464,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             ledger.db, job["project_id"], job["message_id"]) == scope_snapshot
 
     unit_key = f"semantic:{job['job_id']}:{pl.get('generation', '')}"
+    generation = runtime.config_generation(cfg)
     providers = {}
     profile_errors = (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError)
     history_errors = (sqlite3.Error, cloud_client.CloudError, cloud_inference.CloudObservationIncomplete)
@@ -483,8 +484,16 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         if key not in providers:
             import semantic_llm
             import semantic_summary_chunks
+            # The job's initial view may expose a different automatic provider's
+            # model and profiles. Select each new member from one current view,
+            # keeping the job's scope and the cached unit for subsequent parts.
+            unit_cfg = cfg
+            if _inference_target.get() is not None:
+                unit_cfg = cloud_inference.live_config()
+                if runtime.config_generation(unit_cfg) != generation:
+                    raise cloud_inference.CloudObservationIncomplete("cloud_config_unverified")
             providers[key] = cloud_inference.CloudInferenceUnit(
-                ledger, cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
+                ledger, unit_cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
                 semantic_send_open=send_open, message_id=mid, owner=owner, input_binding=binding,
                 unit_key=unit_key,
                 deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
@@ -620,6 +629,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                   or fallback_current is not None and not fallback_current(mid)))
         return error
 
+    def guard_hold(provider=None):
+        # A slot or a reservation alone is not a POST. Keep the drain from
+        # charging an attempt when a pre-send check refused the member.
+        error = runtime.LLMNotSent("cloud_guard")
+        error.unsent = provider is None or not provider.possibly_sent
+        return error
+
     def call_local(prompt, timeout, max_tokens=None):
         if not scoped_current():
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
@@ -700,7 +716,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         try:
             provider = get_provider(_inference_purpose.get(), mid, identity)
         except history_errors:
-            raise runtime.LLMNotSent('cloud_guard') from None
+            raise guard_hold() from None
         except profile_errors as error:
             raise runtime.LLMNotSent('cloud_profile_unavailable') from error
         _job_model.set(provider)
@@ -762,7 +778,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                        and refusal[1] in _SETTLED_REPEAT_REFUSALS)
             raise not_sent from error
         except cloud_inference.CloudObservationIncomplete:
-            raise runtime.LLMNotSent('cloud_guard') from None
+            raise guard_hold(provider) from None
         except cloud_inference.CloudBusy:
             if provider.possibly_sent and not sent_before:
                 possibly_sent_targets.add(mid)
@@ -804,12 +820,10 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                       and refusal[0] == "pre_send" else None)
                 not_sent.send_provider = provider.selection["provider"]
                 raise not_sent from error
-            # A restored reservation can lose its sender or approval between
-            # selection and recovery. No model failed if the guard stopped
-            # this still-current input before any send or adoption.
-            if (current() and str(error) == 'cloud_unit_changed'
-                    and provider.provider_fixed and not provider.effect_started):
-                raise runtime.LLMNotSent('cloud_guard') from None
+            # Both new and restored units can lose their sender or approval
+            # between selection and the first send or adoption.
+            if str(error) == 'cloud_unit_changed' and not provider.possibly_sent and current():
+                raise guard_hold(provider) from None
             return _failed("cloud_failed")
         error = local_llm.acceptance_error(response)
         if error:

@@ -16,8 +16,9 @@ class AutomaticCloudView(dict):
 
     _projected_keys = ("model", "profiles", "provider_profiles")
 
-    def __init__(self, cloud, contracts):
+    def __init__(self, cloud, contracts, selected_provider):
         super().__init__(cloud)
+        self.selected_provider = selected_provider
         self._projection = payload_hash(self._projected())
         self._contracts = payload_hash(contracts)
 
@@ -80,5 +81,5 @@ def load_provider_config(
                             if key in ("model", "profiles")}
                      for name in provider_settings.CLOUD_PROVIDERS}
         if any(contracts.values()):
-            view["cloud_llm"] = AutomaticCloudView(cloud, contracts)
+            view["cloud_llm"] = AutomaticCloudView(cloud, contracts, selected["provider"])
     return view

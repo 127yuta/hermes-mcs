@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 import cloud_usage_record
 import inference_dependency_loss
 from mcs_contract import Message
@@ -17,6 +18,7 @@ from mcs_util import payload_hash
 import provider_registry
 import provider_settings
 import semantic_drain
+import semantic_due_selection
 import semantic_extraction
 import semantic_job_processor
 import semantic_llm
@@ -48,12 +50,10 @@ def capture_history(ledger):
         cloud_policy.capture_history_tx(db, "synthetic-scope", time.time())
 
 
-class SemanticJobSwitch(unittest.TestCase):
-    """Exercise the real job, configuration loader and guard across the HTTP boundary."""
-
-    def setUp(self):
+class _SemanticJobCase(unittest.TestCase):
+    def prepare(self, original, *, body="synthetic", replies=()):
         self.cloud = cloud = settlement.CloudSwitchSettlement()
-        self.enterContext(cloud.scenario("semantic_backlog", body="synthetic. " * 280 + "tail."))
+        self.enterContext(cloud.scenario("semantic_backlog", original, body=body))
         self.enterContext(patch.object(time, "monotonic", return_value=100))
         self.enterContext(patch.object(transport, "HOME", cloud_inference.HOME))
         self.path = cloud.env.parent / "config.json"
@@ -66,7 +66,11 @@ class SemanticJobSwitch(unittest.TestCase):
         self.common, self.providers = provider_settings.split_legacy(
             cloud.cfg, {model: name for name, model in cloud_policy.PROVIDERS.items()})
         self.ledger = cloud.ledger
-        self.ledger.semantic_seed(1, [1], {"source": "history_import"})
+        if replies:
+            self.ledger.save_messages([Message(mid, 1, 1, 1, "synthetic", "user", "", "",
+                "2026-01-01T10:00:00+09:00", f"<p>{text}</p>", "full", False, 0)
+                for mid, text in enumerate(replies, 2)])
+        self.ledger.semantic_seed(1, list(range(1, 2 + len(replies))), {"source": "history_import"})
         capture_history(self.ledger)
 
     def save(self):
@@ -83,6 +87,13 @@ class SemanticJobSwitch(unittest.TestCase):
 
     def load(self):
         return mcs_util.load_config(str(self.path))
+
+
+class SemanticJobSwitch(_SemanticJobCase):
+    """Exercise the real job, configuration loader and guard across the HTTP boundary."""
+
+    def setUp(self):
+        self.prepare("openai", body="synthetic. " * 280 + "tail.")
 
     def process(self):
         job = self.ledger.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
@@ -168,6 +179,127 @@ class SemanticJobSwitch(unittest.TestCase):
         self.assertEqual(json.loads(result["meta"])["disposition"], "discarded_scope")
         self.assertEqual(self.cloud.posts, ["openai"])
         self.assertFalse(self.ledger.artifacts(semantic_extraction.KIND_CHUNK))
+
+
+class SemanticDrainSwitch(_SemanticJobCase):
+    """A single durable job covers the original message and its replies."""
+
+    def thread(self, original, *, body="synthetic"):
+        self.prepare(original, body=body, replies=["synthetic reply"])
+        self.providers["jev"]["daily_request_budget"] = 0
+        self.enterContext(patch.object(semantic_due_selection, "load_config", self.load))
+        self.enterContext(patch.object(semantic_due_selection, "_cloud_selection_progress", None))
+        self.enterContext(patch.dict(semantic_due_selection._BACKLOG_TURN))
+        self.wire = []
+
+        def post(client, method, body, timeout, **kwargs):
+            self.wire.append(body["model"])
+            return self.cloud.post(client, method, body, timeout, **kwargs)
+
+        for module in provider_registry.PROVIDER_MODULES.values():
+            self.enterContext(patch.object(module.client_class(), "request", post))
+        # Give the preferred provider the distribution turn on this thread.
+        with self.ledger.db as db:
+            db.execute("UPDATE fetch_jobs SET attempts=5, payload=json_set(payload,'$.generation',?) "
+                       "WHERE kind='semantic'", ("synthetic-thread",))
+
+    def drain(self, *, expected="done"):
+        self.save()
+        cfg = self.load()
+        job, = self.ledger.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'")
+        key = ("semantic_backlog", f"semantic:{job['job_id']}:{runtime.parse_payload(job)['generation']}")
+        self.assertEqual(cloud_profile_contract.distributed_provider(cfg, key), self.cloud.other)
+        result = {"errors": []}
+        out = semantic_drain.run_due(self.ledger, cfg, result, time.monotonic() + 1800,
+                                     cfg_path=str(self.path), lane="backlog", cloud_only=True, max_jobs=1)
+        self.assertFalse(result["errors"])
+        row, = self.ledger.db.execute("SELECT state, attempts, reason_code FROM fetch_jobs WHERE kind='semantic'")
+        self.assertEqual(tuple(row), (expected, 5, None), (tuple(row), self.cloud.posts))
+        self.assertEqual([m["status"] for m in out["job_metrics"]],
+                         ["done" if expected == "done" else "deferred"])
+        self.assertEqual(out["failed"], 0)
+        self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+        reservations = [json.loads(r["meta"]) for r in self.ledger.artifacts("cloud_usage_reserve")]
+        self.assertEqual(self.wire, [r["model"] for r in reservations])
+        results = [json.loads(r["meta"]) for r in self.ledger.artifacts("cloud_usage_result")]
+        self.assertEqual([(r["reservation_id"], r["http_class"], r.get("disposition")) for r in results],
+                         [(r["reservation_id"], "http_200", None) for r in reservations])
+        return [(r["owner"]["semantic_target_id"], r["profile"]) for r in reservations]
+
+    def test_new_member_respects_the_selected_profile_before_budget_failover(self):
+        self.thread("openai")
+        self.providers["anthropic"]["profiles"] = {"backlog": "sonnet-high"}
+        self.providers["anthropic"]["budget"]["daily_cost_limit_usd"] = 0.05
+        self.assertEqual(self.drain(), [(1, "luna-medium"), (2, "luna-medium")])
+        self.assertEqual(self.cloud.posts, ["openai", "openai"])
+
+    def test_new_member_uses_the_other_providers_explicit_model(self):
+        self.thread("anthropic")
+        self.providers["openai"]["model"] = provider_registry.PROVIDER_MODULES["openai"].SOL62_MODEL
+        self.assertEqual(self.drain(), [(1, "haiku-medium"), (2, "sol62-medium")])
+        self.assertEqual(self.cloud.posts, ["anthropic", "openai"])
+
+    def test_new_member_rechecks_a_cap_tightened_during_the_first_post(self):
+        self.thread("openai")
+        self.providers["anthropic"]["profiles"] = {"backlog": "sonnet-high"}
+
+        def tighten():
+            self.cloud.switch()
+            self.providers["anthropic"]["budget"]["daily_cost_limit_usd"] = 0.05
+            self.save()
+
+        self.cloud.on_post = tighten
+        self.assertEqual(self.drain(), [(1, "luna-medium"), (2, "luna-medium")])
+        self.assertEqual(self.cloud.posts, ["openai", "openai"])
+
+    def test_split_member_stays_on_sender_then_next_member_uses_its_own_profile(self):
+        self.thread("openai", body="synthetic. " * 280 + "tail.")
+        self.providers["openai"]["model"] = provider_registry.PROVIDER_MODULES["openai"].SOL62_MODEL
+        self.providers["anthropic"]["profiles"] = {"backlog": "sonnet-high"}
+        self.assertEqual(self.drain(), [(1, "sol62-medium"), (1, "sol62-medium"), (2, "sonnet-high")])
+        self.assertEqual(self.cloud.posts, ["openai", "openai", "anthropic"])
+
+    def test_switch_after_member_selection_defers_without_spending_the_last_attempt(self):
+        self.thread("anthropic")
+        self.cloud.on_post = lambda: None
+        select = transport.set_inference_target
+
+        def change_after_selection(mid, phase="facts"):
+            select(mid, phase)
+            if mid == 2:
+                self.cloud.switch()
+
+        with patch.object(transport, "set_inference_target", change_after_selection):
+            self.assertEqual(self.drain(expected="pending"), [(1, "haiku-medium")])
+        self.assertEqual(self.cloud.posts, ["anthropic"])
+
+    def test_mismatched_automatic_view_never_authorizes_defaults_or_spends_an_attempt(self):
+        self.thread("openai")
+        self.providers["anthropic"]["profiles"] = {"backlog": "sonnet-high"}
+        self.save()
+        old = self.load()
+
+        def switched_during_read():
+            # The key changed between projecting the block and choosing a provider.
+            return old if transport._inference_target.get() == (2, "facts") else self.load()
+
+        with patch.object(cloud_inference, "load_config", switched_during_read):
+            self.assertEqual(self.drain(expected="pending"), [(1, "luna-medium")])
+            # A second pass has no fresh progress to protect it from a charged retry.
+            with patch.object(time, "time", return_value=time.time() + 3600):
+                self.assertEqual(self.drain(expected="pending"), [(1, "luna-medium")])
+        self.assertEqual(self.cloud.posts, ["openai"])
+        with (patch.object(time, "time", return_value=time.time() + 7200),
+              patch.object(time, "monotonic", return_value=time.monotonic() + 7200)):
+            self.assertEqual(self.drain(), [(1, "luna-medium"), (2, "sonnet-high")])
+        self.assertEqual(self.cloud.posts, ["openai", "anthropic"])
+
+    def test_unchanged_provider_keeps_the_last_attempt(self):
+        self.thread("anthropic")
+        self.providers["openai"]["model"] = provider_registry.PROVIDER_MODULES["openai"].SOL62_MODEL
+        self.cloud.on_post = lambda: None
+        self.assertEqual(self.drain(), [(1, "haiku-medium"), (2, "haiku-medium")])
+        self.assertEqual(self.cloud.posts, ["anthropic", "anthropic"])
 
 
 class SemanticSwitchRecovery(unittest.TestCase):
