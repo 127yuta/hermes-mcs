@@ -14,7 +14,8 @@ from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
 from pharmacy_expected import line_timings
 from pharmacy_instructions import course_line_keys
-from pharmacy_medication_changes import SLOTS, load_courses, product, source_editions
+from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions
+from pharmacy_paper_lifecycle import traced_lines
 import pharmacy_regular_history as history
 import pharmacy_sources as sources
 import pharmacy_prescriptions as prescriptions
@@ -22,18 +23,21 @@ import pharmacy_prescriptions as prescriptions
 _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "direction", "usage", "usage_read", "timings",
                 "per_day", "interval_days", "dose", "dosage", "portion_codes", "daily_quantity", "quantity_unit",
                 "total_quantity", "total_unit", "days", "times", "started_on", "ended_on", "unreadable_direction")
+_DETAIL_FIELDS = (*_LINE_FIELDS, "route", "administration")
+# Repeated courses in the selected edition also need the layout used by course_line_keys.
+_EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no", "origin_position")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
 _RowKey = tuple[int, int, int]
 
 
-def _line(rx, position):
+def _line(rx, position, fields=_LINE_FIELDS):
     if not rx or not position or position > len(rx["lines"]):
         return None
     line = rx["lines"][position - 1]
     return {"prescription_id": rx["prescription_id"], "version": rx["version"], "position": position,
-            "issued_on": rx["issued_on"], "line": {key: line[key] for key in _LINE_FIELDS if key in line}}
+            "issued_on": rx["issued_on"], "line": {key: line[key] for key in fields if key in line}}
 
 
 def _key(ref):
@@ -47,7 +51,7 @@ def _active(db, patient, wanted):
     return load_courses(db, patient, ids | wanted)
 
 
-def _events(db, patient, courses):
+def _events(db, patient, courses, fields=_LINE_FIELDS):
     """時点別の判断と、その旧行を取り出した処方版を同じ読取りから返す。"""
     rows = [(rx, n, item) for rx in courses.values()
             for n, item in enumerate(rx.get("medication_changes", ()), 1)]
@@ -69,17 +73,30 @@ def _events(db, patient, courses):
                 source = editions.get((old, version))
                 if not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
                     issues.append("previous_changed")
-            before = _line(source, previous["position"])
+            before = _line(source, previous["position"], fields)
             if not before:
                 issues.append("missing_row")
+            elif before["line"].get("unreadable_direction"):
+                issues.append("unreadable_direction")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:
             issues.append("reason_unavailable")
-        after = _line(rx, item.get("position"))
+        after = _line(rx, item.get("position"), fields)
         slots = {side: sorted(line_timings(ref["line"]), key=SLOTS.index) if ref else []
                  for side, ref in (("before", before), ("after", after))}
         events.append({"prescription_id": key, "version": rx["version"], "number": number, "item": item,
                        "before": before, "after": after, "issues": issues, "slots": slots})
     return sorted(events, key=_start), editions
+
+
+def check_period_references(db, record):
+    """期間確定の取引内で、保存した版が参照する旧指示と根拠を履歴と同じ条件で再照合する。"""
+    events, _ = _events(db, record["patient_id"], {record["prescription_id"]: record})
+    for event in events:
+        issues = event["issues"]
+        if any(issue in issues for issue in ("previous_changed", "missing_row", "unreadable_direction")):
+            raise reference_conflict(f"medication_changes.{event['number']}.previous")
+        if "reason_unavailable" in issues:
+            raise reference_conflict(f"medication_changes.{event['number']}.reason_id")
 
 
 def _affected(event):
@@ -329,7 +346,7 @@ def _detail(db, patient, params, on):
         courses = {key: selected}
     else:
         selected = current
-    recorded, _ = _events(db, patient, courses)
+    recorded, _ = _events(db, patient, courses, _DETAIL_FIELDS)
     events, _ = _resolve(recorded, on, slots)
     visible = [event for event in events if event["prescription_id"] == key
                or (event["item"].get("previous") or {}).get("prescription_id") == key]
@@ -342,9 +359,10 @@ def _detail(db, patient, params, on):
                           (key, patient, key, version)):
         saved = json.loads(row[0])
         withdrawn.extend(dict(item, version=saved["version"] - 1) for item in saved["medication_withdrawals"])
+    selected = {**selected, "lines": traced_lines(selected["lines"], selected.get("paper_origin"))}
     return {"patient_id": patient, "prescription_id": key, "version": version, "current_version": current["version"],
             "historical": historical, "voided": selected.get("voided_at") is not None, "on": on,
-            "lines": [_line(selected, i) for i in range(1, len(selected["lines"]) + 1)],
+            "lines": [_line(selected, i, _EDITION_FIELDS) for i in range(1, len(selected["lines"]) + 1)],
             "events": visible, "withdrawals": withdrawn}
 
 
@@ -530,9 +548,10 @@ def _candidate(ref, events, decisions, overlaps, day):
     return {**ref, "checks": checks, "references": references}
 
 
-def _summarize(ref):
+def _summarize(ref, prescription_issues):
     checks = []
-    for slot, issues in ref["checks"].items():
+    for slot, reasons in ref["checks"].items():
+        issues = reasons | prescription_issues
         status = "review" if issues - _EXCLUDED else "excluded" if issues else "eligible"
         checks.append({"timing": slot, "status": status, "reasons": sorted(issues)})
     statuses = {check["status"] for check in checks}
@@ -684,7 +703,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         if kind != "regular":
             later[source].append(key)
             ids.add(key)
-        elif issued > on:
+        elif issued >= on and key != anchors[source]["prescription_id"]:
             regulars[source].append(row)
             ids.add(key)
     courses = _active(db, patient, ids)
@@ -710,7 +729,9 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     items = result["items"]
     renewals = {}
     for source, header in anchors.items():
-        renewals[source] = history.renewals(regulars[source], header.get("issues"), courses)
+        # 初日の複製元は選択済み。同日の別紙も今回分の確認には含めるが、途中の更新としては扱わない。
+        subsequent = (row for row in regulars[source] if row["issued_on"] > on)
+        renewals[source] = history.renewals(subsequent, header.get("issues"))
         key = header["prescription_id"]
         rx = courses[key]
         skipped = [{**_line(courses[other], i), "reason": "temporary_prescription"
@@ -744,9 +765,11 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
     for item in items:
+        history.check_fills(item, regulars[item["source_key"]], courses)
         if issued_on is not None:
             history.check_rows(item, courses[item["prescription_id"]], recorded, through)
-        rows = item["rows"] = [_summarize(ref) for ref in item["rows"]]
+        prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
+        rows = item["rows"] = [_summarize(ref, prescription_issues) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]
         item["excluded_count"] = sum(row["status"] == "excluded" for row in rows)
         item["review_count"] = sum(row["status"] == "review" for row in rows)

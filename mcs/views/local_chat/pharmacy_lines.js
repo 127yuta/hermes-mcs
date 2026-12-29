@@ -485,6 +485,16 @@ function rxReviewedAmount(value, coefficient = false) {
   const fraction = tail.replace(/0+$/, "");
   return fraction ? head + "." + fraction : head;
 }
+// Compare as reviewed by the prescription preview. Keep the original spelling
+// in the fields, the comparison panel and the request.
+function rxReviewedDosage(dose) {
+  if (!Array.isArray(dose?.portions) ||
+      ![dose.amount, dose.single, dose.conversion, dose.unit, dose.standard_unit, ...dose.portions]
+        .every(value => typeof value === "string")) return dose;
+  return {...dose, amount: rxReviewedAmount(dose.amount), single: rxReviewedAmount(dose.single),
+    portions: dose.portions.map(value => rxReviewedAmount(value)), conversion: rxReviewedAmount(dose.conversion, true),
+    unit: dose.unit.normalize("NFKC"), standard_unit: dose.standard_unit.normalize("NFKC")};
+}
 // Keep the same decimal notation for the fields, the confirmation and the history.
 const RX_QUANTITY = new Intl.NumberFormat("ja-JP", {useGrouping: false, maximumSignificantDigits: 17});
 function rxQuantity(amount, unit) {

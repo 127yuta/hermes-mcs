@@ -2,7 +2,7 @@
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, sandbox, settle} = require("../runtime");
-const {rxChecked, rxElectronicLine, rxFillLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
+const {rxChecked, rxElectronicLine, rxFillLine, rxPreviousRecord, rxSplitFill, rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -20,8 +20,10 @@ async function checkPreviousChoice() {
       dispensed_on: "2026-11-21", entry_method: "read", read_source_kind: "techo"});
     const source = {...sourceOf(old), merged_institution: "合成甲医院", merged_department: "内科"};
     const other = {...sourceOf(old), prescription_id: 8, effective_source_id: 21, institution: "合成甲医院",
-      department: "外科", prescription_kind: "temporary", dispensed_on: null};
-    const third = {...other, institution: "合成乙医院", prescription_id: 9, effective_source_id: 22, department: ""};
+      department: "外科", prescription_kind: "temporary", dispensed_on: null,
+      fill_basis: {review: true, paper: rxSplitFill(), same_day: []}};
+    const third = {...other, institution: "合成乙医院", prescription_id: 9, effective_source_id: 22, department: "",
+      fill_basis: {review: true, paper: {kind: "refill", refill_count: 3}, same_day: [{prescription_id: 10}]}};
     const previous = [source, other, third];
     h.answers["hc/pharmacy/prep-defaults"] = {items: [{revision: 3, effective_on: "2026-11-20",
       values: {packs: [], drugs: [], print: [], crush_all: false, note: "", holder: ""}}]};
@@ -33,6 +35,8 @@ async function checkPreviousChoice() {
     const menu = content(form.querySelector(".rx-do-menu"));
     assert.match(menu, /交付日 .*11\/19.*手帳の調剤日 .*11\/21.*合成甲医院 内科.*合成旧館 旧内科.*定期.*2剤・4薬/s);
     assert.match(menu, /合成甲医院 外科.*臨時.*合成乙医院/s);
+    const split = /原本.*剤1 今回14日分／全28日分、剤2 今回10日分.*訂正後の指示.*剤1 今回8日分.*剤2 今回10日分.*登録 1行目 7日分、2行目 10日分/;
+    assert.match(menu, split);
     assert.equal(form.grid.collect().lines.length, 0);
     h.press(form, "1");
     await settle();
@@ -96,6 +100,8 @@ async function checkPreviousChoice() {
     const next = form.querySelectorAll(".rx-do-next");
     assert.equal(next.length, 2);
     assert.ok(next.every(item => !content(item).includes("旧館")));
+    assert.ok(next.some(item => split.test(content(item))));
+    assert.ok(next.some(item => /合成乙医院.*総使用3回.*処方ID 9.*同日交付のほかの処方1件/.test(content(item))));
   } finally {h.restore();}
 }
 
@@ -238,6 +244,47 @@ async function checkOmittedSourceRequiresChoice() {
       assert.equal(form.grid.collect().lines.length, 4);
     }
     assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkFillChoice() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = rxPreviousRecord({institution: "合成医院", effective_source_id: 17});
+    const basis = {paper: {kind: "split", split: {current: 1, total: 2},
+      portions: [{current: 14, total: 28, unit: "日分"}], registered: [{days: 7, times: null}]},
+    same_day: [{prescription_id: 6}], review: true};
+    const source = revision => ({...sourceOf(old), fill_basis: {...basis, revision}});
+    let reads = 0;
+    h.answers[route] = params => {
+      if (params.id) reads++;
+      return {items: params.id ? [old] : [], previous: [source(reads ? "updated" : "first")], more: false};
+    };
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const copy = form.querySelector(".rx-do");
+    await copy.onclick();
+    assert.equal(reads, 0);
+    const menu = form.querySelector(".rx-do-menu");
+    assert.match(content(menu), /分割 全2回の1回目.*今回14日分／全28日分.*登録 7日分.*同日交付のほかの処方1件/);
+    h.press(form, "1");
+    await settle();
+    assert.equal(reads, 1);
+    assert.equal(form.grid.collect().lines.length, 0);
+    assert.match(content(form), /前回の処方が変わったため写していません/);
+    await copy.onclick();
+    h.press(form, "1");
+    await settle();
+    assert.equal(reads, 2);
+    assert.equal(form.grid.collect().lines.length, old.lines.length);
+    const history = h.run("rxHistory")(1, () => true);
+    await settle();
+    history.querySelector(".rx-open-do").click();
+    await settle();
+    const choices = content(history.querySelector(".rx-do-menu"));
+    assert.match(choices, /直近.*定期.*分割 全2回の1回目.*同日交付のほかの処方1件.*前回の定期を探す/s);
+    assert.equal(choices.match(/分割 全2回/g).length, 1);
+    assert.equal(h.created().length + h.updated().length, 0);
   } finally {h.restore();}
 }
 
@@ -762,6 +809,7 @@ async function checkMixedAndExplicitCopies() {
     await whole.onclick();
     await settle();
     assert.equal(entry.grid.collect().lines.length, 3);
+    assert.equal(entry.grid.medication.collect().medication_changes, undefined);
     assert.equal(entry.querySelector('[name="prescription_kind"]').value, "");
     assert.doesNotMatch(content(entry.querySelector(".rx-starts")), /同じ内容/);
     assert.ok(h.run("rxProblems")(entry).some(issue => issue.text.includes("今回の区分")));
@@ -771,6 +819,7 @@ async function checkMixedAndExplicitCopies() {
     await settle();
     const explicit = history.querySelector(".rx-form");
     assert.equal(explicit.grid.collect().lines.length, 3);
+    assert.equal(explicit.grid.medication.collect().medication_changes, undefined);
     assert.equal(explicit.querySelector(".rx-regular-sources"), null);
     assert.match(content(explicit.querySelector(".rx-origin-note")), /履歴指定/);
     const {temp} = datedHistory(h);
@@ -785,6 +834,51 @@ async function checkMixedAndExplicitCopies() {
     assert.equal(form.querySelector('[name="prescription_kind"]').value, "temporary");
     assert.equal(h.posts.length, 0);
   } finally {h.restore();}
+}
+
+async function checkRegularMedicationChanges() {
+  const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+    const {form, date, choose, submit} = regularScenario(h, () => {});
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+      regular_copy: sent.values.regular_copy, medication_changes: sent.values.medication_changes,
+      regular_references: {patient_id: 1, current: null, unresolved: [],
+        matches: [{position: 1, source: null, reasons: ["temporary"]}]}});
+    await date();
+    const med = form.grid.medication;
+    button(form, "中止・休止を指定").click();
+    const editing = med.editing;
+    assert.ok(editing);
+    h.review(() => false);
+    await choose();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(med.editing, editing);
+    assert.equal(form.grid.collect().lines.length, 0);
+    h.review(options => options.collect ? options.collect() : true);
+    await choose();
+    assert.equal(med.editing, undefined);
+    assert.equal(med.collect().medication_changes, undefined);
+    med.open(form.grid.rows()[0]);
+    const change = {role: "temporary", relation: "none", evidence: "prescription", starts_on: "2026-12-25",
+      ends_on: "2026-12-27", confirmation: "confirmed"};
+    for (const [key, value] of Object.entries(change)) {
+      const field = med.panel.querySelector(`[name="med_${key}"]`);
+      field.value = value;
+      field.onchange?.();
+    }
+    button(form, "変更を反映").click();
+    await settle();
+    await submit();
+    assert.equal(h.created().length, 1);
+    const preview = h.posts.filter(([path]) => path.endsWith("prescription.preview")).at(-1)[1];
+    for (const body of [preview, h.created()[0][1]]) {
+      assert.deepEqual(body.values.regular_copy.positions, [2]);
+      assert.equal(body.values.lines[0].drug_name, "合成薬A");
+      assert.deepEqual(body.values.medication_changes, [{...change, position: 1, timings: []}]);
+      assert.ok(!body.confirm_periods);
+    }
+  } finally {sandbox.crypto = crypto; h.restore();}
 }
 
 async function checkRegularReadGuards() {
@@ -892,9 +986,9 @@ async function checkRegularDraftGuards() {
 }
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
+  checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
   whenPharmacy(collected("1655 " + test.name, test))).concat(
-  [checkDatedRegularSave, checkMixedAndExplicitCopies, checkRegularReadGuards, checkRegularDraftGuards,
+  [checkDatedRegularSave, checkMixedAndExplicitCopies, checkRegularMedicationChanges, checkRegularReadGuards, checkRegularDraftGuards,
     checkRegularReasonAtStart, checkRegularReselection, checkRegularBridgeEnd, checkRegularUnresolvedReview,
     checkRegularSpelling, checkMergedRegularSource, checkTemporaryRegularContinuation].map(test =>
     whenPharmacy(collected("1748 " + test.name, test))));
