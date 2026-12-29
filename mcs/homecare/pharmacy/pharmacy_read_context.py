@@ -103,6 +103,8 @@ class Read:
     paper_origin_json: str | None = None
     pending_prep: tuple[str, ...] = ()  # 81 で対象を特定できなかった一包化・粉砕の種別だけ。
     paper_rows: tuple[PaperRow, ...] = ()  # 除外前の原行順。原文を書き換えずに読取時の判断を固定する。
+    # 読取時にコードで特定した品目だけ。原コードの種別・値、レセプトコード、辞書の薬名。
+    price_links: tuple[tuple[str, str, str, str], ...] = ()
 
     @property
     def patient_version(self):

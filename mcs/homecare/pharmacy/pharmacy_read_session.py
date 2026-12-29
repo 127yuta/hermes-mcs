@@ -399,9 +399,17 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
     lines = draft["record"]["lines"]
     source_lines = context.source_lines(parsed, rx, draft)
     paper_rows = ()
+    price_links = ()
     if paper_origin is not None:
         paper_rows = tuple(paper_lifecycle.paper_row(row, source=src)
                            for row, src in zip(lines, source_lines, strict=True))
+        # 211 の換算を含む製品照合の後、手入力や製品の選び直しが入る前に固定する。
+        price_links = tuple(sorted({
+            (src.code_type, src.drug_code, row.product[1], line["drug_name"])
+            for src, row, line in zip(source_lines, paper_rows, lines, strict=True)
+            if src.code_type in read_draft.PRICE_CODE_TYPES and src.drug_code
+            and row.product and row.product[0] == "mhlw_medicine"
+        }))
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
                 scan_id=scan_id, read_key=key, source_kind=parsed.get("format", "techo"), source_version=parsed["version"],
                 source_position=index + 1, dispensing_no=rx.get("dispensing_no"), source_issued_on=rx.get("issued_on"),
@@ -411,7 +419,7 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
                 line_rps=tuple(line["rp_no"] for line in lines), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires,
                 read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json,
-                pending_prep=pending_prep, paper_rows=paper_rows)
+                pending_prep=pending_prep, paper_rows=paper_rows, price_links=price_links)
 
 
 def _parts(scan, symbols, result, failures):
@@ -1086,7 +1094,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
         terms.update(institution_code=held.source_institution_code,
                      read_key_version=held.read_key_version,
                      legacy_read_key=held.legacy_read_key,
-                     paper_rows=held.paper_rows,
+                     paper_rows=held.paper_rows, price_links=held.price_links,
                      source_lines=[(row.form, row.quantity, row.usage_code_type, row.usage_code,
                                     row.form_unresolved, row.conversion_unresolved, row.portions_unresolved)
                                    for row in held.source_lines])

@@ -102,6 +102,8 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
     if read is not None and read.get("paper_origin") is not None:
         # A first edition must be the server-held original. Edit the prescription, or correct a saved edition.
         prep["paper_origin"] = paper_lifecycle.read_origin(read)
+        if links := read["terms"].get("price_links"):
+            prep["price_links"] = links
         if "paper_origin" in values:
             supplied = paper_lifecycle.clean_paper_origin(values["paper_origin"])
             supplied.setdefault("trace", prep["paper_origin"]["trace"])
@@ -120,6 +122,9 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
     elif before and before.get("paper_origin") and copied_from is None:
         # _check_carry_over has established that the edit does not drop line-dependent paper instructions.
         prep["paper_origin"] = before["paper_origin"]
+    if before and (before.get("paper_origin") or {}).get("trace"):
+        if links := paper_lifecycle.load_price_links(db, before["prescription_id"]):
+            prep["price_links"] = links
     return row, cleaned, prep
 
 
@@ -673,7 +678,8 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None, read=N
         if any(map(any, codes)):
             raise InvalidFields(["paper_origin"])
         paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values,
-                                          read_rows=read["terms"].get("paper_rows") if read else None)
+                                          read_rows=read["terms"].get("paper_rows") if read else None,
+                                          price_links=prep.get("price_links", ()))
     elif any(map(any, codes)):
         if "lines" in values:
             if "copy_row_ids" not in values:
@@ -817,7 +823,8 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         instruction_store.append_tx(db, "prescription", prescription_id, 1, row["patient_id"], actor, prep["instructions"])
     if prep.get("paper_origin"):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, 1, row["patient_id"], actor, prep["paper_origin"],
-                                             basis="rx_original" if read is not None else "corrected")
+                                             basis="rx_original" if read is not None else "corrected",
+                                             price_links=prep.get("price_links", ()))
     created = prescription(db, prescription_id)
     if "copy_origin" in checked:
         created["copy_origin"] = checked["copy_origin"]

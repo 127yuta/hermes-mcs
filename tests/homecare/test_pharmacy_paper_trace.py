@@ -594,7 +594,7 @@ class TestPaperTrace(TestCase):
         saved = self.save(correct, expected_digest=shown["digest"])
         self.assertEqual(saved["lines"][0]["portion_codes"], ["C3", "C4"])
 
-    def _yj_pair(self, *, packets, row_ids, excluded, timed):
+    def _yj_pair(self, *, packets, row_ids, excluded, timed, resolved="4,9990000F1001,合成先発錠５ｍｇ", found=True):
         # 登録明細の先頭だけ原本のYJコードを直接入力する。原本の行順は固定しない。
         direct = row_ids[0]
 
@@ -603,8 +603,9 @@ class TestPaperTrace(TestCase):
                 days, usage, unit, codes = 10, "１日２回朝夕食前　服用", "包" if packets else "錠", "C3,C4"
             else:
                 days, usage, unit, codes = 14, origin.USAGE, "錠", "C1,C2"
+            drug = "4,9990000F1001,合成先発錠５ｍｇ" if number == direct else resolved
             rows = [f"101,{number},1,,28", f"102,{number},{days},28", f"111,{number},1,,{usage},2",
-                    f"201,{number},1,1,4,9990000F1001,合成先発錠５ｍｇ,2,1,{unit}"]
+                    f"201,{number},1,1,{drug},2,1,{unit}"]
             if timed:
                 rows.append(f"221,{number},1,1.5,0.5,,,,{codes},,,")
             if number != direct:
@@ -612,11 +613,11 @@ class TestPaperTrace(TestCase):
             return rows
 
         self._split_case(*rp(2), first=rp(1))
-        candidates = {"code": {"9990000F1001": _candidate("690000011")}}
+        candidates = {"code": {"9990000F1001": _candidate("690000011")}} if found else {}
         with patch.object(session, "_candidate_lookup", return_value=candidates):
             body = self.request("split", row_ids=row_ids, excluded=excluded)
         row = body["values"]["lines"][0]
-        self.assertEqual(row["drug_code"], "" if packets else "690000011")
+        self.assertEqual(row["drug_code"], "" if packets or not found else "690000011")
         row.pop("selection_digest", None)
         row.update(code_system="yj", drug_code="9990000F1001", drug_name="合成先発錠５ｍｇ")
         return body
@@ -641,22 +642,125 @@ class TestPaperTrace(TestCase):
                                       registry=REGISTRY)["previous"]
         self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], [2])
 
-    def test_receipt_and_direct_yj_still_match_the_same_product_when_correcting_a_saved_edition(self):
-        saved = self.save(self._yj_pair(packets=False, row_ids=(2, 1), excluded=(), timed=False))
-        direct, resolved = saved["lines"]
-        self.assertEqual([direct["code_system"], resolved["code_system"]], ["yj", "mhlw_medicine"])
-        row = {**direct, "code_system": resolved["code_system"], "drug_code": resolved["drug_code"], "days": 9}
-        snapshot = {**saved["paper_origin"], "trace": {"row_ids": [2], "excluded": [1]}}
-        edit = {"id": saved["prescription_id"], "expected_version": 1, "values": {
+    def _keep_before_meals(self, saved, *, receipt="690000011"):
+        trace = saved["paper_origin"]["trace"]
+        (kept, direct), = [(pos, row) for pos, row in zip(trace["row_ids"], saved["lines"], strict=True)
+                           if row["code_system"] == "yj"]
+        row = {**direct, "rp_no": 1, "code_system": "mhlw_medicine", "drug_code": receipt, "days": 9}
+        snapshot = {**saved["paper_origin"], "trace": {"row_ids": [kept], "excluded": [3 - kept]}}
+        return {"id": saved["prescription_id"], "expected_version": saved["version"], "values": {
             "lines": [row], "prep_groups": [], "mixes": [], "paper_origin": snapshot}}
+
+    def _check_yj_correction(self, resolved, *, kept=2, reorder=False):
+        other = 3 - kept
+        body = self._yj_pair(packets=False, row_ids=(kept, other), excluded=(), timed=False, resolved=resolved)
+        partial = deepcopy(body)
+        partial["values"]["lines"] = partial["values"]["lines"][:1]
+        partial["values"]["lines"][0]["days"] = 9
+        partial["read"].update(row_ids=[kept], excluded=[other])
+        shown = self.write("preview", partial)
+        partial["read"].update(row_ids=[other], excluded=[kept])
+        self._reject_paper_assignment(partial, shown["digest"])
+
+        saved = self.save(body)
+        key = saved["prescription_id"]
+        self.assertEqual([r["code_system"] for r in saved["lines"]], ["yj", "mhlw_medicine"])
+        self.assertNotIn("price_links", json.dumps(saved))
+        # 捨てた読取セッションや辞書の再検索、直前の原指示の版に依存しない。
+        with (patch.object(session, "STORE", session.Store()),
+              patch.object(session, "_candidate_lookup", side_effect=AssertionError)):
+            if reorder:
+                snapshot = {**saved["paper_origin"], "trace": {"row_ids": [other, kept], "excluded": []}}
+                rows = [{**row, "rp_no": i} for i, row in enumerate(reversed(saved["lines"]), 1)]
+                self.save({"id": key, "expected_version": 1, "values": {
+                    "lines": rows, "prep_groups": [], "mixes": [], "paper_origin": snapshot}})
+            edit = self._keep_before_meals(self.history(key))
+            shown = self.write("preview", edit)
+            wrong = deepcopy(edit)
+            wrong["values"]["paper_origin"]["trace"] = {"row_ids": [other], "excluded": [kept]}
+            self._reject_paper_assignment(wrong, shown["digest"])
+            self.assertEqual(self.history(key)["version"], edit["expected_version"])
+            self.save(edit, expected_digest=shown["digest"])
+        for record in (shown, self.history(key)):
+            self.assertNotIn("price_links", json.dumps(record))
+            row, = record["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((row["origin_position"], row["days"], row["split_current"], row["change_restrictions"]),
+                             (kept, 9, 10, []))
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        dose, = previous["fill_basis"]["doses"]
+        portion, = previous["fill_basis"]["paper"]["portions"]
+        self.assertEqual((dose["original"], dose["days"], portion["current"]), (kept, 9, 10))
+        self.assertEqual(paper.original_paper_origin(self.db, key), saved["paper_origin"])
+
+    def test_receipt_and_direct_yj_still_match_the_same_product_when_correcting_a_saved_edition(self):
+        self._check_yj_correction("4,9990000F1001,合成先発錠５ｍｇ")
+
+    def test_yj_with_maker_only_on_the_restricted_row_keeps_its_confirmed_product(self):
+        self._check_yj_correction("4,9990000F1001,合成先発錠５ｍｇ「合成」")
+
+    def test_original_receipt_and_direct_yj_use_the_read_product_even_after_reordering(self):
+        self._check_yj_correction("2,690000011,合成先発錠５ｍｇ", kept=1, reorder=True)
+
+    def test_unconfirmed_price_code_cannot_borrow_a_receipt_by_name_or_by_client_claim(self):
+        body = self._yj_pair(packets=False, row_ids=(2, 1), excluded=(), timed=False,
+                             resolved="2,690000011,合成先発錠５ｍｇ", found=False)
+        partial = deepcopy(body)
+        direct, receipt = partial["values"]["lines"]
+        direct.update({k: receipt[k] for k in ("code_system", "drug_code", "selection_digest")}, days=9)
+        partial["values"]["lines"] = [direct]
+        for kept in (1, 2):
+            partial["read"].update(row_ids=[kept], excluded=[3 - kept])
+            self._reject_paper_assignment(partial, "0" * 64)
+        links = [["yj", "9990000F1001", "690000011", "合成先発錠５ｍｇ"]]
+        forged = deepcopy(body)
+        forged["read"]["price_links"] = links
+        self._reject_paper_assignment(forged, "0" * 64, "read")
+        saved = self.save(body)
+        self.assertFalse(paper.load_price_links(self.db, saved["prescription_id"]))
+        edit = self._keep_before_meals(saved)
+        forged = deepcopy(edit)
+        forged["values"]["paper_origin"]["price_links"] = links
+        self._reject_paper_assignment(forged, "0" * 64)
+        for kept in (1, 2):
+            edit["values"]["paper_origin"]["trace"] = {"row_ids": [kept], "excluded": [3 - kept]}
+            self._reject_paper_assignment(edit, "0" * 64)
+        self.assertEqual(self.history(edit["id"])["version"], 1)
+
+    def test_reselected_same_name_receipt_cannot_replace_the_read_code_link(self):
+        alternative = {**_candidate("690000011")[1], "code": "690000015"}
+
+        def lookup(codes):
+            return {**origin.lookup(codes), **({"690000015": alternative} if "690000015" in codes else {})}
+
+        with patch.object(products, "_lookup", lookup):
+            body = self._yj_pair(packets=False, row_ids=(2, 1), excluded=(), timed=False)
+            other = body["values"]["lines"][1]
+            other.update(drug_code="690000015", selection_digest=products.selection_digest(
+                "mhlw_medicine", "690000015", alternative))
+            saved = self.save(body)
+            edit = self._keep_before_meals(saved)
+            shown = self.write("preview", edit)
+            self._reject_paper_assignment(self._keep_before_meals(saved, receipt="690000015"), shown["digest"])
+            self.save(edit, expected_digest=shown["digest"])
+            row, = self.history(edit["id"])["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((row["drug_code"], row["origin_position"], row["split_current"]), ("690000011", 2, 10))
+
+    def test_incompatible_makers_or_strengths_cannot_be_joined_via_a_makerless_name(self):
+        body = self._yj_pair(packets=False, row_ids=(2, 1), excluded=(), timed=False,
+                             resolved="4,9990000F1001,合成先発錠５ｍｇ「合成」")
+        shown = self.write("preview", body)
+        for name in ("合成先発錠５ｍｇ「見本」", "合成先発錠１０ｍｇ"):
+            wrong = deepcopy(body)
+            wrong["values"]["lines"][0]["drug_name"] = name
+            self._reject_paper_assignment(wrong, shown["digest"])
+        saved = self.save(body, expected_digest=shown["digest"])
+        edit = self._keep_before_meals(saved)
         shown = self.write("preview", edit)
-        wrong = deepcopy(edit)
-        wrong["values"]["paper_origin"]["trace"] = {"row_ids": [1], "excluded": [2]}
-        self._reject_paper_assignment(wrong, shown["digest"])
-        self.save(edit, expected_digest=shown["digest"])
-        row, = self.history(edit["id"])["three_layer"]["layers"]["registered"]["lines"]
-        self.assertEqual((row["origin_position"], row["days"], row["split_current"], row["change_restrictions"]),
-                         (2, 9, 10, []))
+        for name in ("合成先発錠５ｍｇ「見本」", "合成先発錠１０ｍｇ"):
+            wrong = deepcopy(edit)
+            wrong["values"]["lines"][0].update(code_system="yj", drug_code="9990000F1001", drug_name=name)
+            self._reject_paper_assignment(wrong, shown["digest"])
 
     def test_reselected_strength_does_not_become_an_alias_of_the_paper_yj(self):
         body = self._yj_pair(packets=False, row_ids=(2, 1), excluded=(), timed=False)

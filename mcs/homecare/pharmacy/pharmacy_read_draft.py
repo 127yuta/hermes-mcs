@@ -211,12 +211,21 @@ def _strengths(name):
     return _STRENGTH.findall(folded)
 
 
+def drug_name_conflict(name, listed):
+    """コードで特定した品目の規格と薬名を照合する。名前の一致だけで品目は決めない。"""
+    if _strengths(name) != _strengths(listed):
+        return "strength"
+    if not _same_drug(name, listed):
+        return "name"
+    return None
+
+
 def _conflict(drug, form, item, basis, unit):
     name, listed = drug["name"], item["name"]
     if name:
-        if _strengths(name) != _strengths(listed):
-            return "strength"
-        if not _same_drug(name, listed) or (basis == "name" and exact_name_key(name) != exact_name_key(listed)):
+        if reason := drug_name_conflict(name, listed):
+            return reason
+        if basis == "name" and exact_name_key(name) != exact_name_key(listed):
             return "name"
     # 手帳08の一般名は矛盾を検出するためだけに使い、調剤銘柄を探す名前にはしない。
     if (drug.get("generic_name") and item.get("generic_name")
