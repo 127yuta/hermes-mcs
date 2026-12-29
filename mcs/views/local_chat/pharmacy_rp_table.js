@@ -1004,7 +1004,8 @@ function rxGrid(record, options = {}) {
       if (live) return live;
       drugs ??= rowsOf(rp);
       if (drugs.some(row => row.line.unreadable_direction)) return null;
-      const targets = drugs.filter(row => row.inputs.drug_name.value.trim());
+      // A drug still belongs to the Rp while its name is being corrected.
+      const targets = drugs.filter(row => !spare(row));
       const common = legacyUsage.get(targets[0]);
       return common && targets.every(row => legacyUsage.get(row) === common) ? common : "";
     };

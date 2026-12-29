@@ -2579,11 +2579,26 @@ async function checkRpHeadAndComparison1719() {
         assert.ok(groups.joinPrevious(b));
         assert.equal(content(a.head).includes("朝食後"), second === "朝食後");
         assert.equal(a.inputs.usage.value, "");
+        const editName = () => {
+          const field = moved.inputs.drug_name, saved = field.value;
+          h.type(entry, "", field);
+          assert.ok(groups.needsName(moved));
+          assert.equal(content(a.head).includes("朝食後"), second === "朝食後");
+          h.type(entry, saved, field);
+        };
+        editName();
         groups.split(moved);
+        assert.match(content(a.head), /朝食後/);
+        const extra = groups.insertRow(a);
+        assert.match(content(a.head), /朝食後/);
+        h.type(entry, "2", extra.inputs.amount);
+        assert.doesNotMatch(content(a.head), /朝食後/);
+        groups.removeRow(extra, {undo: false});
         assert.match(content(a.head), /朝食後/);
         if (second) assert.ok(content(groups.rps()[1].head).includes(second));
         groups.moveRow(moved, a);
         assert.equal(content(a.head).includes("朝食後"), second === "朝食後");
+        editName();
         h.type(entry, "昼食後", a.inputs.usage);
         h.type(entry, "", a.inputs.usage);
         groups.split(moved);
