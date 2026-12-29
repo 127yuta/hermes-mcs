@@ -7964,8 +7964,13 @@
     "rxConfirmation",
     "rxDoLabel",
     "rxDoSourceKey",
+    "rxDoSourceTitle",
+    "rxDoSummary",
     "rxDrawMarks",
+    "rxEditionProblem",
     "rxEntryCounter",
+    "rxEntryCovered",
+    "rxEntryDecisions",
     "rxEntryResume",
     "rxEntryViews",
     "rxFitWorkspace",
@@ -8009,7 +8014,8 @@
      "readProblem",
      "reviewAction",
      "reviewField",
-     "tabbedPanels"
+     "tabbedPanels",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
@@ -8066,6 +8072,7 @@
      "sharedPdfNotice"
     ],
     "pharmacy_parts.js": [
+     "pharmacyReferenceDenied",
      "rxPatient",
      "rxSourceName"
     ],
@@ -8101,7 +8108,8 @@
      "rxShown",
      "rxStoredLines",
      "rxTablePages",
-     "rxTag"
+     "rxTag",
+     "rxUnreadableTiming"
     ],
     "pharmacy_rx_batches.js": [
      "rxBatchDays",
@@ -8150,11 +8158,25 @@
     "pharmacy_history.js": [
      "rxCanEnter",
      "rxComparisonLabel",
+     "rxDifferentDepartment",
+     "rxHistoryProblem",
      "rxIdentity",
      "rxPrepDetails",
      "rxPrescriptionDetail",
+     "rxReadRegular",
      "rxReadView",
+     "rxRegularCount",
+     "rxRegularDraft",
+     "rxRegularExceptions",
+     "rxRegularMatches",
+     "rxRegularReason",
+     "rxRegularReplacement",
+     "rxRegularSource",
+     "rxRegularSources",
+     "rxRegularUnresolved",
      "rxSavedDoseTables",
+     "rxSourceEdition",
+     "rxSourceFold",
      "rxTable"
     ],
     "pharmacy_change_reasons.js": [
@@ -8697,12 +8719,14 @@
     "RX_MED_WITHDRAW",
     "RX_MISSING_TARGET_LABEL",
     "RX_MOBILE_NOTE",
+    "RX_REGULAR_REASONS",
     "rxAppendInstructions",
     "rxCanEnter",
     "rxCanReusePrescription",
     "rxChangeImpact",
     "rxComparisonLabel",
     "rxCopyButtons",
+    "rxDifferentDepartment",
     "rxDraftFrom",
     "rxEntry",
     "rxEntryActions",
@@ -8725,13 +8749,28 @@
     "rxPeriodReferences",
     "rxPrepDetails",
     "rxPrescriptionDetail",
+    "rxReadRegular",
     "rxReadView",
     "rxReasonSide",
     "rxReasonUsage",
+    "rxRegularCount",
+    "rxRegularDates",
+    "rxRegularDraft",
+    "rxRegularExceptions",
+    "rxRegularIssue",
+    "rxRegularMatches",
+    "rxRegularReason",
+    "rxRegularReplacement",
+    "rxRegularRpNumbers",
+    "rxRegularSource",
+    "rxRegularSources",
+    "rxRegularUnresolved",
     "rxRestore",
     "rxReviewEvents",
     "rxSavedDoseTables",
     "rxSheetEntry",
+    "rxSourceEdition",
+    "rxSourceFold",
     "rxSourceManagement",
     "rxSummary",
     "rxSupportsMobileEntry",
@@ -8774,6 +8813,7 @@
      "siteToday"
     ],
     "app_runtime.js": [
+     "acquisitionLabel",
      "api"
     ],
     "app.js": [
@@ -8787,6 +8827,7 @@
      "directoryKey",
      "guardForm",
      "preserveEditors",
+     "recordControlId",
      "recordTasks",
      "revealEditorField",
      "staffLabel"
@@ -8802,9 +8843,10 @@
      "registerRecordKey"
     ],
     "pharmacy_parts.js": [
+     "isDayValue",
      "pharmacyReadPanel",
-     "rxPatient",
-     "rxSourceName"
+     "pharmacyReferenceDenied",
+     "rxPatient"
     ],
     "pharmacy_flow.js": [
      "pharmacyDispensingTarget",
@@ -8824,6 +8866,7 @@
      "rxPeriodText",
      "rxPublicDrugCode",
      "rxRpNumbers",
+     "rxTargetLines",
      "rxTimings"
     ],
     "pharmacy_drugs.js": [
@@ -8838,6 +8881,7 @@
      "rxLabeled",
      "rxMenu",
      "rxShown",
+     "rxStoredLines",
      "rxUnreadableTiming"
     ],
     "pharmacy_dose_view.js": [
@@ -8866,6 +8910,9 @@
      "RX_METHODS",
      "RX_PATIENT_CHANGED",
      "rxConfirmation",
+     "rxDoSourceKey",
+     "rxDoSourceTitle",
+     "rxDoSummary",
      "rxForm",
      "rxPatientMatches",
      "rxPatientReview",

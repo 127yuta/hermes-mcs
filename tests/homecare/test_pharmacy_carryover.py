@@ -1073,10 +1073,12 @@ class TestCarryover(TestCase):
                 drugs[0] = dict(_drug("A", slots=("morning", "evening"), **fields), per_day=None)
                 old = self.previous([dict(line, days=14) for line in drugs], prep_groups=[_group(1, 1, 2), _group(2, 3)])
                 for rows, _ in self._windows(old, drugs, "ABD", instructions=rules):
-                    self.assertEqual("dosage" in rows["A"]["period"]["reasons"], not eligible)
+                    self.assertEqual("timing_count" in rows["A"]["period"]["reasons"], not eligible)
                     self.assertEqual("schedule_changed" in rows["A"]["period"]["reasons"], bool(rules) and not eligible)
                     for key, slot in product("ABD", ("morning", "evening")):
-                        self.assertEqual(_pack(rows[key], slot), [("2027-01-01", "2027-01-28", key == "D" or eligible)])
+                        expected = ((None, None, False) if key == "A" and not eligible
+                                    else ("2027-01-01", "2027-01-28", key == "D" or eligible))
+                        self.assertEqual(_pack(rows[key], slot), [expected])
 
     def test_split_doses_compare_the_period_resolved_on_the_target_line(self):
         for start, end, fields, eligible in (

@@ -635,7 +635,7 @@ def _write_lines(db, prescription_id, lines, prep):
                    [(prescription_id, mix["mix_no"], mix["rp_no"], mix["ratio_text"], mix["note"]) for mix in prep["mixes"]])
 
 
-def _check_copy_source(db, patient_id, values, *, expected_source_version, expected_previous_key):
+def _check_copy_source(db, patient_id, values, lines, *, expected_source_version, expected_previous_key):
     """Check the source of a new draft both in the preview and inside the registration transaction."""
     copied_from = values.get("copied_from")
     if copied_from is None:
@@ -659,7 +659,7 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
     # does not increment the copied prescription's version.
     if "regular_copy" in values:
         from pharmacy_medication_review import check_regular_copy
-        check_regular_copy(db, patient_id, origin, values, expected_previous_key, expected_source_version)
+        check_regular_copy(db, patient_id, origin, values, lines, expected_previous_key, expected_source_version)
     elif expected_previous_key is not None:
         if not isinstance(expected_previous_key, str) or not expected_previous_key:
             raise InvalidFields(["expected_previous_key"])
@@ -748,7 +748,7 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     conflicts = result["conflicts"]
     patient = _review_patient(db, patient_id, expected_patient_version, expected_allergies_digest,
                               bind=bool(conflicts))
-    origin = _check_copy_source(db, patient_id, values, expected_source_version=expected_source_version,
+    origin = _check_copy_source(db, patient_id, values, lines, expected_source_version=expected_source_version,
                                 expected_previous_key=expected_previous_key)
     _bind_instructions(db, values, patient_id, lines, prep, actor=actor, copied=origin, read=read)
     if origin and expected_source_version is not None and (prep.get("instructions") or "regular_copy" in prep):
@@ -1251,7 +1251,7 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         if expected_version is not UNREVIEWED:
             require_same_version(before, expected_version)
         row, lines, prep, copy_rows = _clean_correction(db, before, values)
-        _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
+        _check_copy_source(db, row["patient_id"], values, lines, expected_source_version=expected_source_version,
                            expected_previous_key=expected_previous_key)
         source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
         digest = _review_digest(prescription_id, None, row, lines, prep, selection,

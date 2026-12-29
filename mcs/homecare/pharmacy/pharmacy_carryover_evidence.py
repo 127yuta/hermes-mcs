@@ -49,7 +49,7 @@ def packing_references(db, current, matches):
     item = next((r for r in result["items"] if history._matches(r, series)), None)
     if not item:
         return refs
-    verified = history.references(db, result, current)
+    verified = history.references(db, result, current)["matches"]
     pairs = history._pairs([r["line"] for r in item["rows"]], pharmacy_copy.registered_lines(current))
     for match, (old, _) in zip(verified, pairs, strict=True):
         pos = match["position"]
@@ -299,7 +299,7 @@ class Evidence:
         rx, current = self.previous, self.current
         key, editing = rx["prescription_id"], current.get("prescription_id")
         headers = prescriptions.history_headers(db, self.patient)
-        source_keys = {h["prescription_id"]: (sources.group_key(h["source_key"], h["institution"], h["department"]),
+        source_keys = {h["prescription_id"]: (history.series_key(h["source_key"], h["institution"], h["department"]),
                                               h["prescription_kind"]) for h in headers}
         # 過去の定期を新しい定期と取り違えない。臨時・区分不明の重なりは発行順でなく服用期間で調べる。
         others = {h["prescription_id"] for h in headers if h["prescription_id"] not in (key, editing)
