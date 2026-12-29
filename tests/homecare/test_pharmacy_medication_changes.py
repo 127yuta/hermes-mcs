@@ -556,6 +556,107 @@ class TestMedicationChanges(TestCase):
         request["values"]["regular_copy"]["through"] = through
         self._reject_copy(request, "regular_copy.positions")
 
+    def test_new_regular_invalidates_a_window_preview_even_without_medication_changes(self):
+        w = self.w
+        on, through = "2027-01-04", "2027-01-08"
+        old = w.create("2027-01-01", [_drug("A", amount="3")])
+        initial, = w.regular(on, through=through)
+        request = _copy(w, initial, on, [_drug("A", amount="3", started_on=through)], positions=[1])
+        copy = request["values"]["regular_copy"]
+        copy["through"] = through
+        preview = w.request(**request)
+        latest = w.create("2027-01-06", [_drug("A")])
+        changed, = w.regular(on, through=through)
+        assert changed["prescription_id"] == old["prescription_id"] and not changed["positions"]
+        assert changed["review_count"] == 1 and changed["skipped_count"] == 0
+        assert changed["rows"][0]["checks"][0]["reasons"] == ["previous_changed"]
+        assert changed["revision"] != initial["revision"]
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            w.write("prescription.preview", request)
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            w.write("prescription.create", preview)
+        copy["revision"] = changed["revision"]
+        self._reject_copy(request, "regular_copy.positions")
+        revised = w.update(latest, note="合成の訂正")
+        assert w.regular(on, through=through)[0]["revision"] != changed["revision"]
+        before, = w.regular(on, through="2027-01-05")
+        assert before["prescription_id"] == old["prescription_id"] and before["positions"] == [1]
+        for start in ("2027-01-06", through):
+            source, = w.regular(start, through=through)
+            assert (source["prescription_id"], source["version"]) == (latest["prescription_id"], revised["version"])
+            assert source["positions"] == [1] and source["rows"][0]["line"]["dosage"]["amount"] == "1"
+        saved = w.write("prescription.create", w.request(**_copy(w, source, through, [_drug("A")], positions=[1])))
+        assert saved["record"]["lines"][0]["dosage"]["amount"] == "1"
+
+    def test_intermediate_regular_checks_each_source_and_preserves_unchanged_rows_after_reordering(self):
+        w = self.w
+        on, through = "2027-01-04", "2027-01-08"
+        evening = _drug("A", 2, slots=("evening",))
+        lines = [_drug("A", amount="3"), evening, _drug("Z", 3)]
+        old = w.create("2027-01-01", lines)
+        other = w.create("2027-01-02", lines, institution="合成別院")
+        original = w.regular(on, through=through)[0]
+        w.create("2027-01-06", [_drug("Z"), evening, _drug("A", 3)])
+        last = w.create("2027-01-07", lines)
+        sources = {s["prescription_id"]: s for s in w.regular(on, through=through)}
+        assert sources[other["prescription_id"]] == original
+        source = sources[old["prescription_id"]]
+        assert source["positions"] == [2, 3] and source["review_count"] == 1
+        assert w.regular(through)[0]["prescription_id"] == last["prescription_id"]
+        assert w.regular(through)[0]["positions"] == [1, 2, 3]
+        request = _copy(w, source, on, [dict(evening, rp_no=1), _drug("Z", 2)], positions=[2, 3])
+        request["values"]["regular_copy"]["through"] = through
+        w.write("prescription.create", w.request(**request))
+
+    def test_new_regular_must_be_eligible_at_every_start_date_even_with_the_same_dose(self):
+        w = self.w
+        on, through = "2027-01-04", "2027-01-08"
+        w.create("2027-01-01", [_drug("A"), _drug("Z", 2)])
+        latest = w.create("2027-01-05", [_drug("A"), _drug("Z", 2)])
+        source, = w.regular(on, through=through)
+        assert source["positions"] == [1, 2]
+        stop = _item("stop", previous=_ref(latest), start=through)
+        w.create("2027-01-07", [_drug("B")], kind="temporary", changes=[stop])
+        assert w.regular(on, through="2027-01-07")[0]["positions"] == [1, 2]
+        changed, = w.regular(on, through=through)
+        assert changed["positions"] == [2] and changed["rows"][0]["checks"][0]["reasons"] == ["previous_changed"]
+        assert changed["rows"][0]["references"][0]["number"] == 1
+
+    def test_same_day_latest_regular_checks_moved_instructions_only_on_their_targets(self):
+        w = self.w
+        on, through = "2027-01-04", "2027-01-08"
+        lines = [_drug("A"), _drug("B", 2), _drug("Z", 3)]
+        w.create("2027-01-01", lines, instructions=[_packing(1)])
+        w.create(through, [_drug("Z", amount="3")])
+        last = w.create(through, lines, instructions=[_packing(2)])
+        source, = w.regular(on, through=through)
+        assert source["positions"] == [3] and source["review_count"] == 2
+        assert w.regular(through)[0]["prescription_id"] == last["prescription_id"]
+        assert w.regular(on, through="2027-01-07")[0]["positions"] == [1, 2, 3]
+
+    def test_issue_boundaries_for_short_courses_and_new_regulars_use_a_fixed_query_count(self):
+        w = self.w
+
+        def reads(through):
+            queries = []
+            self.db.set_trace_callback(lambda sql: queries.append(sql.split()[0]))
+            try:
+                source, = w.regular("2027-01-04", through=through)
+            finally:
+                self.db.set_trace_callback(None)
+            return len(queries), source
+
+        w.create("2027-01-01", [_drug("A")])
+        w.create("2027-01-05", [_drug("A")])
+        w.create("2027-01-06", [_drug("A", ended_on="2027-01-06")], kind="temporary")
+        w.create("2027-01-07", [_drug("A")])
+        one, before = reads("2027-01-05")
+        many, span = reads("2027-01-08")
+        assert one == many and before["positions"] == [1]
+        assert not span["positions"] and span["skipped_count"] == 1
+        assert "relation_missing" in span["rows"][0]["checks"][0]["reasons"]
+        assert w.regular("2027-01-08")[0]["positions"] == [1]
+
     def test_an_explicit_later_restart_can_reuse_the_same_line_after_expiry(self):
         w = self.w
         old = w.create("2027-01-01", [_drug("A", amount="2")])
@@ -814,6 +915,96 @@ class TestMedicationChanges(TestCase):
                                                         "version": 1, "number": 1}]
         self._reject_copy(_copy(w, source, date, [_drug("A"), _drug("Z", 2)], positions=[1, 2]),
                           "regular_copy.positions")
+
+    def test_cross_source_bridge_holds_the_named_morning_row_from_its_first_evening(self):
+        w = self.w
+        day = "2027-01-06"
+        lines = [_drug("A", amount="2"), _drug("A", 2, slots=("evening",)), _drug("Z", 3)]
+        old = w.create("2027-01-01", lines)
+        other = w.create("2027-01-01", [_drug("A")], institution="合成第三院")
+        bridge = _item("add", role="bridge", previous=_ref(old), first_timing="evening", ends_on="2027-01-09")
+        extra = w.create("2027-01-02", [_drug("A", slots=("evening",))], institution="合成別院",
+                         kind="temporary", changes=[bridge])
+        w.create("2027-01-03", [_drug("B")], kind="temporary", institution="合成別院",
+                 changes=[_item("stop", previous=_ref(extra), start="2027-01-08")])
+        event, stop = w.detail(extra, day)["events"]
+        assert stop["item"]["relation"] == "stop"
+        assert event["timings"]["morning"]["state"] == "future" and event["timings"]["evening"]["state"] == "active"
+        for date in ("05", "06", "07", "08"):
+            sources = {s["prescription_id"]: s for s in w.regular("2027-01-" + date)}
+            assert sources[other["prescription_id"]]["positions"] == [1]
+            source = sources[old["prescription_id"]]
+            held = date in ("06", "07")
+            assert source["positions"] == ([2, 3] if held else [1, 2, 3])
+            assert source["rows"][0]["checks"][0]["reasons"] == (["bridge_overlap"] if held else [])
+            if date == "06":
+                self._reject_copy(_copy(w, source, day, lines, positions=[1, 2, 3]), "regular_copy.positions")
+        span, = w.regular("2027-01-05", through="2027-01-08", used=str(other["prescription_id"]))
+        assert span["positions"] == [2, 3] and span["skipped_count"] == 0
+
+    def test_total_and_pending_for_an_older_row_hold_only_overlapping_doses_in_either_issue_order(self):
+        w = self.w
+        day = "2027-01-06"
+        for issued, skipped in (("2027-01-02", 0), ("2027-01-04", 1)):
+            for relation in ("total", "unknown", "replace"):
+                with self.subTest(issued=issued, relation=relation):
+                    w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                    old = w.create("2027-01-01", [_drug("A", amount="2")])
+                    lines = [_drug("A", amount="3"), _drug("A", 2, slots=("evening",)), _drug("Z", 3)]
+                    latest = w.create("2027-01-03", lines)
+                    other = w.create("2027-01-03", [_drug("A")], institution="合成別院")
+                    initial, = w.regular(day, used=str(other["prescription_id"]))
+                    preview = w.request(**_copy(w, initial, day, lines, positions=[1, 2, 3]))
+                    item = _item(relation, previous=_ref(old), start="2027-01-04", ends_on="2027-01-08")
+                    if relation == "unknown":
+                        item.update(role="unknown", confirmation="pending", pending_reason="relation")
+                    extra = w.create(issued, [_drug("A")], kind="temporary", changes=[item])
+                    with self.assertRaisesRegex(Conflict, "version_conflict"):
+                        w.write("prescription.create", preview)
+                    sources = {s["prescription_id"]: s for s in w.regular(day)}
+                    assert sources[other["prescription_id"]]["positions"] == [1]
+                    source = sources[latest["prescription_id"]]
+                    assert source["positions"] == [2, 3] and source["skipped_count"] == skipped
+                    assert source["rows"][0]["checks"][0]["reasons"] == ["relation_missing"]
+                    assert source["rows"][0]["references"] == [{"prescription_id": extra["prescription_id"],
+                                                                "version": 1, "number": 1}]
+                    for date in ("2027-01-03", "2027-01-09"):
+                        active, = w.regular(date, used=str(other["prescription_id"]))
+                        assert active["positions"] == [1, 2, 3]
+                    span, = w.regular("2027-01-03", through="2027-01-09", used=str(other["prescription_id"]))
+                    assert span["positions"] == [2, 3]
+                    self._reject_copy(_copy(w, source, day, lines, positions=[1, 2, 3]), "regular_copy.positions")
+
+    def test_pending_overlap_observes_first_and_last_timing_and_only_a_named_pair_resolves_a_total(self):
+        w = self.w
+        slots = ("morning", "evening")
+        old = w.create("2027-01-01", [_drug("A", slots=slots)])
+        pending = _item("unknown", previous=_ref(old), confirmation="pending", pending_reason="relation",
+                        first_timing="evening", ends_on="2027-01-07", last_timing="morning")
+        w.create("2027-01-03", [_drug("A", slots=slots, amount="3")])
+        w.create("2027-01-04", [_drug("A", slots=slots)], kind="temporary", changes=[pending])
+        for day, held in (("05", []), ("06", ["evening"]), ("07", ["morning"]), ("08", [])):
+            source, = w.regular("2027-01-" + day)
+            assert [c["timing"] for c in source["rows"][0]["checks"] if c["reasons"]] == held
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        old = w.create("2027-01-01", [_drug("A")])
+        latest = w.create("2027-01-03", [_drug("A", amount="3")])
+        total = _item("total", previous=_ref(old), start="2027-01-04", ends_on="2027-01-08")
+        pair = _item("add", previous=_ref(latest), start="2027-01-05", ends_on="2027-01-06")
+        w.create("2027-01-02", [_drug("A", amount="2")], kind="temporary", changes=[total, pair])
+        for day, positions in (("04", []), ("05", [1]), ("06", [1]), ("07", []), ("09", [1])):
+            assert w.regular("2027-01-" + day)[0]["positions"] == positions
+
+    def test_an_ordinary_regular_total_in_the_history_does_not_hold_the_next_regular(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A")])
+        total = _item("total", previous=_ref(old), role="continue", start="2027-01-02")
+        w.create("2027-01-02", [_drug("A", amount="2")], changes=[total])
+        lines = [_drug("A", amount="3")]
+        latest = w.create("2027-01-03", lines)
+        source, = w.regular("2027-01-06")
+        assert source["prescription_id"] == latest["prescription_id"] and source["positions"] == [1]
+        w.write("prescription.create", w.request(**_copy(w, source, "2027-01-06", lines, positions=[1])))
 
     def test_active_addition_to_an_older_dose_holds_the_new_regular_regardless_of_issue_order(self):
         w = self.w
