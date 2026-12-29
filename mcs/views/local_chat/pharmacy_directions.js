@@ -310,7 +310,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     return perDay.validity?.valid === false ? "1日の回数は1〜99の整数で入力してください。" : "";
   };
   // Keep each standalone 181 count attached to its own input (_declared_counts).
-  const conflictingSupplements = (readCount, portions) => {
+  const conflictingSupplements = (readCount = 0, portions = 0) => {
     const declared = [];
     supplements.fields.forEach(({kind, input}, index) => {
       if (kind.value !== "5") return;
@@ -320,10 +320,10 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     if (!declared.length) return [];
     const shared = !readCount && !hasOneDrug();
     let expected = selected?.per_day || readCount || Number(perDay.value);
-    // With a blank, unlisted 111, check_supplements compares only a lone
-    // drug's portions. In a group the declarations must still agree with each other.
+    // Only a single drug's complete, validated portions can supply the comparison.
+    // Even without that evidence, the declarations must agree with each other.
     if (!expected && (!selected || selected.code === RX_EP_DUMMY)) {
-      if (!shared) expected = portions;
+      if (!shared && portions) expected = portions;
       else {
         const counts = new Set(declared.map(item => item.value).filter(Boolean));
         if (counts.size === 1) [expected] = counts;

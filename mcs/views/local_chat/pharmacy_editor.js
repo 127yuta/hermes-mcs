@@ -223,7 +223,17 @@ function rxProblems(form, serverFields = []) {
           part !== "mix_no" ? () => grid.openPrep("exclude", row, row.line, part) : null);
         continue;
       }
-      const {target, text} = rxServerProblem(row, rp, fields.join("."));
+      const name = fields.join(".");
+      // A preview can reject 181 before any portions are entered. Resolve
+      // explicit count conflicts first; unrelated errors keep their usual target.
+      if (name === "direction.extra") {
+        const conflicts = rp.directions.conflictingSupplements();
+        if (conflicts.length) {
+          for (const {input, text} of conflicts) issue(input, text, rp.getAttribute("aria-label") + "　");
+          continue;
+        }
+      }
+      const {target, text} = rxServerProblem(row, rp, name);
       issue(target, text, rp.getAttribute("aria-label") + " 薬剤" + row.number + "　");
     } else if (RX_FORM.some(([field]) => field === top)) issue(rxInput(form, top), "入力を確認してください。");
   }
