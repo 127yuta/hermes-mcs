@@ -66,6 +66,62 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
             with self.subTest(finish=finish):
                 await self._check_rollback(finish)
 
+    async def test_new_marker_is_not_masked_by_a_future_memory_hold(self):
+        store = channel_kind_store
+        path = store._state_path(self.root)
+        clock = SimpleNamespace(time=lambda: 1010)
+        private = {"ok": True, "channel": {"is_private": True}}
+
+        async def old_lookup(channel):
+            # A second observer manages to record just the file.
+            store._mark_shared(path, [channel])
+            store.os.utime(store._marker(path, channel), (1003, 1003))
+            clock.time = lambda: 1005
+            return private
+
+        with patch.object(channel_kind, "time", clock), patch.object(store, "time", clock):
+            with patch.object(store, "_mark_shared", side_effect=OSError), patch.object(
+                    store.os, "open", side_effect=OSError):
+                store._publish_shared(self.root, [MAIN])
+            clock.time = lambda: 1000
+            self.client.conversations_info.side_effect = old_lookup
+            self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "external_shared"})
+            self.assertTrue(store.send_held(self.root, MAIN))
+            self.client.conversations_info.side_effect = [private]
+            self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "private"})
+
+    async def test_new_memory_hold_is_not_masked_by_a_future_marker(self):
+        store = channel_kind_store
+        path = store._state_path(self.root)
+        store._mark_shared(path, [MAIN])
+        store.os.utime(store._marker(path, MAIN), (1010, 1010))
+        clock = SimpleNamespace(time=lambda: 1000)
+
+        async def old_lookup(channel):
+            clock.time = lambda: 1003
+            with patch.object(store, "_mark_shared", side_effect=OSError):
+                store._publish_shared(self.root, [channel])
+            clock.time = lambda: 1005
+            return {"ok": True, "channel": {"is_private": True}}
+
+        with patch.object(channel_kind, "time", clock), patch.object(store, "time", clock):
+            self.client.conversations_info.side_effect = old_lookup
+            self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "external_shared"})
+            self.assertTrue(store.send_held(self.root, MAIN))
+
+    async def test_repeated_share_at_the_same_clock_reading_is_a_new_hold(self):
+        clock = SimpleNamespace(time=lambda: 1000)
+
+        async def old_lookup(channel):
+            self.hold()
+            return {"ok": True, "channel": {"is_private": True}}
+
+        with patch.object(channel_kind, "time", clock), patch.object(channel_kind_store, "time", clock):
+            self.hold()
+            self.client.conversations_info.side_effect = old_lookup
+            self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "external_shared"})
+            self.assertTrue(channel_kind_store.send_held(self.root, MAIN))
+
     async def _check_rollback(self, finish):
         clock = SimpleNamespace(time=lambda: 1000)
         private = {"ok": True, "channel": {"is_private": True}}

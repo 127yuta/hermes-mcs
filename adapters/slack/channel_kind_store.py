@@ -18,7 +18,7 @@ KINDS = {"public", "private", "dm", "external_shared", "unverified"}
 _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9_]+$")
 # Only for observations that could not be published even as an empty file.
 # Use the same incoming / saving generations as the on-disk markers.
-_UNPUBLISHED: dict[str, float] = {}
+_UNPUBLISHED: dict[str, tuple[float, object]] = {}
 
 
 def is_channel_id(value) -> bool:
@@ -50,6 +50,11 @@ def _read(path):
             if stamp > time.time() and kind != "external_shared":
                 continue
             channels[cid] = {"kind": kind, "observed_at": stamp}
+            # Older channel records have no generation. Their first new
+            # observation must be distinct even if the wall clock repeats.
+            generation = item.get("hold_generation")
+            if kind == "external_shared" and isinstance(generation, str) and re.fullmatch("[0-9a-f]{32}", generation):
+                channels[cid]["hold_generation"] = generation
     return channels
 
 
@@ -72,15 +77,20 @@ def _pending_holds(path, ids, *, claim=False):
             # published while this snapshot is being saved stays at 'new'.
             with suppress(FileNotFoundError):
                 os.replace(new, saving)
-            stamp = _UNPUBLISHED.pop(new, None)
-            if stamp is not None:
-                _UNPUBLISHED[saving] = stamp
-        for name in (saving,) if claim else (new, saving):
-            stamp = _UNPUBLISHED.get(name)
-            if stamp is not None:
-                pending[cid] = max(pending.get(cid, 0), stamp)
+            memory = _UNPUBLISHED.pop(new, None)
+            if memory is not None:
+                _UNPUBLISHED[saving] = memory
+        # Compare the two sources separately. A future-dated in-memory
+        # hold must not hide a new file from another process (or vice versa).
+        # Incoming replaces saving independently for each source on claim.
+        memory = disk = None
+        for name in (saving,) if claim else (saving, new):
+            memory = _UNPUBLISHED.get(name, memory)
             with suppress(FileNotFoundError):
-                pending[cid] = max(pending.get(cid, 0), os.lstat(name).st_mtime)
+                info = os.lstat(name)
+                disk = (info.st_mtime, info.st_dev, info.st_ino, info.st_mtime_ns)
+        if memory or disk:
+            pending[cid] = (memory, disk)
     return pending
 
 
@@ -145,12 +155,21 @@ def _publish_shared(root, ids):
                 os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
                 fsync_dir(os.path.dirname(path))
             except OSError:
-                _UNPUBLISHED[name] = time.time()
+                _UNPUBLISHED[name] = (time.time(), object())
+
+
+def _observation(kind, stamp):
+    """Distinguish repeated holds even if two writes have the same timestamp."""
+    entry = {"kind": kind, "observed_at": stamp}
+    if kind == "external_shared":
+        entry["hold_generation"] = os.urandom(16).hex()
+    return entry
 
 
 def _hold_versions(pending, entries):
     """Keep both observations: a marker may supersede an older saved hold."""
-    saved = {cid: item["observed_at"] for cid, item in entries.items() if item["kind"] == "external_shared"}
+    saved = {cid: (item["observed_at"], item.get("hold_generation"))
+             for cid, item in entries.items() if item["kind"] == "external_shared"}
     return {cid: (saved.get(cid), pending.get(cid)) for cid in saved.keys() | pending.keys()}
 
 
@@ -253,7 +272,8 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
         for cid, kind in kinds.items():
             previous = channels.get(cid)
             if cid in pending:
-                previous = {"kind": "external_shared", "observed_at": pending[cid]}
+                stamp = max(source[0] for source in pending[cid] if source)
+                previous = _observation("external_shared", stamp)
                 channels[cid] = previous
             if previous:
                 # A background probe has no authority to lift a hold, even
@@ -267,7 +287,7 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
                 if kind == "unverified" and previous["kind"] == "external_shared":
                     held.add(cid)
                     continue
-            channels[cid] = {"kind": kind, "observed_at": now}
+            channels[cid] = _observation(kind, now)
         if channels == original and not pending:
             return held
         raw = json.dumps({"version": 1, "updated_at": now, "channels": channels},
