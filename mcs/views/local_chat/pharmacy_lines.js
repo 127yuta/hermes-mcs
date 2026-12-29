@@ -883,17 +883,26 @@ function rxPortionCheck(row, open) {
   } else if (rp) state.pending = rp.directions.countProblem();
   if (!parts.length && !readCount) return state;
   const at = (index, hint, message) => ({...state, hint, issue: [row.portions[index], (index + 1) + "回目" + message]});
-  // Match _paper_dose_errors for each original 221. A shared 181 declaration
-  // is a separate check, never a value for per_day or the number of slots.
-  if (readCount) {
-    const countIssues = [], prefix = "読み取った内訳は" + readCount + "回分です。";
-    if (daily && daily !== readCount) {
+  // An original 221 constrains even incomplete entries. Otherwise check the
+  // completed portions, never filling per_day or the slots from a supplement.
+  const checkCounts = () => {
+    const countIssues = [];
+    const prefix = readCount ? "読み取った内訳は" + readCount + "回分です。" : "入力した内訳は" + parts.length + "回分です。";
+    if (readCount && daily && daily !== readCount) {
       const {per_day, usage} = rp.inputs;
       countIssues.push([per_day.readOnly ? usage : per_day, prefix + "用法と1日の回数を確認してください。", "per_day"]);
     }
-    const supplement = rp.directions.conflictingSupplement(readCount);
-    if (supplement) countIssues.push([supplement, prefix + "用法補足の回数を確認してください。", "direction.extra"]);
-    if (countIssues.length) return {...state, pending: countIssues[0][1], countIssues};
+    for (const {input, text, shared} of rp.directions.conflictingSupplements(readCount, parts.length)) {
+      countIssues.push([input, shared ? text : prefix + text, "direction.extra", shared]);
+    }
+    if (countIssues.length) {
+      state.countIssues = countIssues;
+      state.pending = countIssues[0][1];
+    }
+  };
+  if (readCount) {
+    checkCounts();
+    if (state.countIssues) return state;
   }
   const count = daily || readCount || Math.max(2, parts.length);
   const validCount = Number.isInteger(count) && count >= 2 && count <= row.portions.length;
@@ -909,6 +918,7 @@ function rxPortionCheck(row, open) {
     if (dose === null) return at(i, "正の数で整数6桁・小数5桁まで", "の" + RX_EP_ERRORS["dosage.amount"]);
     sum += dose;
   }
+  if (!readCount && rp && !state.pending && sum === total) checkCounts();
   if (!state.pending) state.sum = sum;
   return state;
 }

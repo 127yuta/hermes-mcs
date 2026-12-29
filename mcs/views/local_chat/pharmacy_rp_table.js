@@ -527,6 +527,7 @@ function rxGrid(record, options = {}) {
     const toggle = el("button", "詳細", "text-button rx-rp-detail", {type: "button", "aria-expanded": "false"});
     // A newly chosen usage still needs its day or dose count checked, even on a correction.
     const directions = rxDirectionFields(first, {form, perDay, id: "rx-usage-" + ++serial,
+      hasOneDrug: () => named(rp).length === 1,
       next: () => (form.value === "2" ? times : days).focus(), periodChanged: () => rp.refreshPeriod(true)});
     const {usage, supplements} = directions;
     const rpHead = el("div", null, "rx-rp-head", {role: "group"});

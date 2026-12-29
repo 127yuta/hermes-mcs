@@ -170,11 +170,14 @@ function rxProblems(form, serverFields = []) {
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
-      for (const [input, text, field] of row.doseProblems()) {
-        problem(input, text, {doseRow: rxDrugForField(input) ? null : row});
-        // The scan reports this drug's conflict on a shared control. Keep its precise
-        // destination and reason instead of adding a second, Rp-wide error.
-        if (field && remaining.size) remaining.delete("lines." + (namedRows.indexOf(row) + 1) + "." + field);
+      for (const [input, text, field, shared] of row.doseProblems()) {
+        if (shared) mark(input, text);
+        else problem(input, text, {doseRow: rxDrugForField(input) ? null : row});
+        // _daily_count can report the same Rp conflict on every submitted line.
+        // A scanned 221 instead belongs only to the original drug.
+        if (field && remaining.size) for (const source of shared ? named : [row]) {
+          remaining.delete("lines." + (namedRows.indexOf(source) + 1) + "." + field);
+        }
       }
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
