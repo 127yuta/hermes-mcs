@@ -468,7 +468,11 @@ async function checkSamePrescriptionUsageExclusions() {
   } finally {h.restore();}
 }
 
-const restrictedWeekdays = ["服用は月曜日の朝食後のみ", "週１回、月曜日朝食後", "月水金の朝に服用"];
+const restrictedSchedules = [
+  "服用は月曜日の朝食後のみ", "週１回、月曜日朝食後", "月水金の朝に服用",
+  "月〜金の朝食後に服用", "１回／週、朝食後に服用", "１日置きに服用",
+  "火～木の夕食後", "金-日の就寝前", "水から土まで内服", "二回 / ２週間", "二日置き",
+];
 const printedFields = "袋に月曜日と服用量、服用時刻を印字";
 
 async function checkQrPackingScheduleUsageReuse() {
@@ -506,16 +510,24 @@ async function checkQrPackingScheduleUsageReuse() {
       }
     };
     // The same restriction may be the 111 itself or part of a packing/crushing note.
-    for (const text of restrictedWeekdays) await check({usage: text}, false);
+    for (const text of restrictedSchedules) await check({usage: text}, false);
     for (const [text, reusable] of [
-      ...restrictedWeekdays.map(text => [text, false]),
+      ...restrictedSchedules.map(text => [text, false]),
       ["投与は、火・木・土の発熱時に限る", false],
       ["水曜夕食後", false], ["週に２回、朝食後", false],
       [printedFields, true], ["薬袋に服用時刻、月水金と服用量を印刷", true],
       ["月曜日、服用日、服用回数を薬袋に印字", true],
       ["月・水・金の服用量、服用時刻を印字", true],
+      ["袋に月曜日と服用量を大きく印字", true],
+      ["薬袋に「月曜日」と赤色で印字", true],
+      ["火〜木の服用量を分包紙に青字で印刷", true],
+      ["ラベルに金曜日の服用時刻を太く黒色で印刷", true],
       ["毎日朝食後に服用、" + printedFields, true],
       ["毎日、水で服用", true],
+      ["袋に月曜日と服用量を大きく印字、火～木の朝食後に服用", false],
+      ["月〜金の朝食後、薬袋に「月曜日」と赤色で印字", false],
+      ["１回／週、袋に月曜日を大きく印字", false],
+      ["薬袋に月曜日を赤色で印刷、２日置きに服用", false],
       [printedFields + "、服用は火木の夕食後のみ", false],
       ["月曜朝食後、" + printedFields, false],
       ["服用は月曜日、服用量と服用時刻を印字", false],
@@ -598,7 +610,7 @@ async function checkSameUsageSourceRowsAndStaleChoices() {
       const supplement = rp.directions.supplements;
       for (const [originalText, text] of [
         ["袋に曜日を印字", "袋に曜日を印字、月曜日は、朝食後に服用"],
-        ...restrictedWeekdays.map(text => [printedFields, text]),
+        ...restrictedSchedules.map(text => [printedFields, text]),
       ]) {
         supplement.replace([{kind: "2", text: originalText}]);
         const shown = option();
