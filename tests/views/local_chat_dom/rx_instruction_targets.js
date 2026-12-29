@@ -42,14 +42,55 @@ async function withPicker(record, exercise) {
       assert.ok(control && !control.disabled && !control.hidden, text);
       control.click();
     };
+    const toggleRow = n => {
+      const row = grid.rows()[n - 1], wasSelected = row.dataset.selected === "1";
+      row.op.click();
+      const item = form.querySelector(".rx-menu-item");
+      assert.match(content(item), /この行を選ぶ/);
+      item.click();
+      assert.equal(row.getAttribute("aria-selected"), String(!wasSelected));
+      assert.equal(document.activeElement, row.inputs.drug_name);
+    };
     const selected = () => Array.from(grid.instructionInput.rxTargets(), row => grid.rows().indexOf(row) + 1);
     const counts = () => editor.querySelector(".rx-ix-counts").textContent;
-    await exercise({h, form, grid, editor, field, fire, checks, pick, selected, counts, filter, click,
+    await exercise({h, form, grid, editor, field, fire, checks, pick, selected, counts, filter, click, toggleRow,
       set: (name, value) => choose(field(name), value)});
   } finally {form.remove(); h.restore();}
 }
 
 async function checkInstructionTargets() {
+  await withPicker(rxPreviousRecord(), async ({h, form, grid, pick, selected, click, set, toggleRow}) => {
+    const before = JSON.stringify(grid.collect()), requests = [h.reads.length, h.posts.length];
+    const current = grid.displayScope();
+    for (const marked of [true, false]) {
+      toggleRow(1);
+      h.flush();
+      await settle();
+      assert.equal(grid.rows()[0].dataset.selected === "1", marked);
+      assert.ok(current());
+      assert.equal(form.dataset.unsaved, undefined);
+      assert.deepEqual([h.reads.length, h.posts.length], requests);
+    }
+    grid.openInstruction("packing");
+    pick(3);
+    pick(4);
+    toggleRow(1);
+    assert.deepEqual(selected(), [3, 4]);
+    assert.equal(form.dataset.unsaved, undefined);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    set("status", "unknown");
+    click("指示を反映");
+    assert.deepEqual(Array.from(grid.collectInstructions()[0].targets, t => t.number), [3, 4]);
+    assert.equal(form.dataset.unsaved, "true");
+    grid.instructionTarget(1).click();
+    assert.deepEqual(selected(), [3, 4]);
+    click("やめる");
+    grid.openInstruction("packing", grid.rows()[1]);
+    assert.deepEqual(selected(), [2]);
+    click("やめる");
+    grid.instructionPanel.querySelector(".rx-ix-add").click();
+    assert.deepEqual(selected(), [1]);
+  });
   const lines = Array.from({length: 60}, (_, i) => rxElectronicLine("合成カプセル " + (i % 2 ? "10mg" : "５ｍｇ"), {
     rp_no: Math.floor(i / 12) + 1, drug_code: String(690000001 + i), one_pack: i < 2 || i === 12 || i === 13 || null,
     usage: i < 12 ? "合成の定期用法" : "合成の臨時用法", timings: i < 12 ? ["morning"] : i < 24 ? ["evening"] : [],
@@ -58,10 +99,12 @@ async function checkInstructionTargets() {
     group_no: i + 1, kind: "one_pack", label: "合成包", timings: lines[positions[0] - 1].timings, note: "", positions,
   }));
   await withPicker(rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups, mixes: []}),
-    async ({h, form, grid, editor, field, fire, checks, pick, selected, counts, filter, click, set}) => {
+    async ({h, form, grid, editor, field, fire, checks, pick, selected, counts, filter, click, set, toggleRow}) => {
       const before = JSON.stringify(grid.collect()), writes = h.posts.length, reads = h.reads.length;
-      grid.rows()[59].dataset.selected = "1";
+      toggleRow(60);
       grid.openInstruction("packing");
+      assert.deepEqual(selected(), [60]);
+      pick(60, false);
       assert.deepEqual(selected(), []);
       const search = field("filter"), status = editor.querySelector(".rx-ix-counts");
       assert.equal(status.getAttribute("role"), "status");
@@ -130,6 +173,7 @@ async function checkInstructionTargets() {
       await settle();
       assert.deepEqual([h.posts.length, h.reads.length, h.reviews.length], [writes, reads, 0]);
       assert.equal(form.dataset.unsaved, undefined);
+      toggleRow(60);
       grid.openInstruction("packing");
       assert.deepEqual(selected(), []);
       for (const n of seven) pick(n);
@@ -220,6 +264,74 @@ async function checkInstructionDiluent() {
 }
 
 async function checkInstructionStaleTargets() {
+  const lines = ["A", "B", "C"].map((letter, i) => rxElectronicLine("合成錠" + letter, {
+    drug_code: String(690000001 + i), one_pack: true, timings: ["morning"], rp_no: i === 2 ? 2 : 1,
+  }));
+  const prep_groups = [
+    {group_no: 1, kind: "crush", positions: [1], timings: [], label: "", note: ""},
+    {group_no: 2, kind: "one_pack", positions: [1, 2, 3], timings: ["morning"], label: "合成包", note: ""},
+  ];
+  const record = rxPreviousRecord({lines, rp_numbers: [1, 1, 2], prep_groups, mixes: []});
+  await withPicker(record, ({grid, click, set, selected, filter, editor, checks, pick}) => {
+    const [a, b] = grid.rows(), group = grid.prep.groups[1], keys = [...group.keys];
+    const peers = () => editor.querySelector(".rx-ix-peers");
+    grid.removeRow(a);
+    const [saved] = grid.collect().prep_groups;
+    assert.equal(saved.group_no, 1);
+    assert.deepEqual(Array.from(saved.positions), [1, 2]);
+    grid.openInstruction("packing", b);
+    filter("合成錠B");
+    assert.deepEqual(selected(), [1]);
+    assert.ok(!peers().hidden);
+    assert.match(content(peers()), /同じ包のほかの薬 1薬（対象外）[\s\S]*合成錠C/);
+    assert.doesNotMatch(content(peers()), /合成錠A/);
+    set("scope", "group");
+    assert.ok(checks()[0].disabled);
+    assert.match(content(checks()[1].parentNode), /グループ2.*2薬[\s\S]*合成錠B[\s\S]*合成錠C/);
+    pick(2);
+    assert.deepEqual(selected(), [1, 2]);
+    click("やめる");
+    assert.deepEqual([...group.keys], keys);
+    grid.undo();
+    assert.equal(grid.rows()[0], a);
+    grid.openInstruction("packing", b);
+    assert.match(content(peers()), /同じ包のほかの薬 2薬（対象外）[\s\S]*合成錠A[\s\S]*合成錠C/);
+    click("やめる");
+    grid.removeRow(a);
+    grid.openInstruction("packing", b);
+    filter("合成錠B");
+    set("status", "unknown");
+    click("指示を反映");
+    assert.deepEqual(Array.from(grid.collectInstructions()[0].targets, t => [t.scope, t.number]), [["line", 1]]);
+    assert.deepEqual(Array.from(grid.collect().prep_groups[0].positions), [1, 2]);
+    grid.openInstruction("processing");
+    set("scope", "group");
+    pick(2);
+    set("status", "unknown");
+    click("指示を反映");
+    assert.equal(grid.instructions[1]._preps[0], group);
+    assert.deepEqual(Array.from(grid.collectInstructions()[1].targets, t => [t.scope, t.number]), [["group", 1]]);
+  });
+  await withPicker(record, ({grid, click, set, editor, checks, pick}) => {
+    // A second, unresolved pack must not make the known pack look exhaustive.
+    const [a, b] = grid.rows();
+    grid.prep.groups.push({group_no: 3, kind: "one_pack", keys: [a.dataset.key, b.dataset.key], timings: ["invalid"]});
+    grid.openInstruction("packing", b);
+    assert.ok(editor.querySelector(".rx-ix-peers").hidden);
+    assert.match(content(editor.querySelector(".rx-ix-targets")), /構成を確認/);
+    set("status", "unknown");
+    click("指示を反映");
+    assert.match(document.activeElement.textContent, /構成を確認/);
+    assert.ok(!document.activeElement.hidden);
+    assert.equal(grid.instructions.length, 0);
+    set("scope", "group");
+    assert.ok(checks()[2].disabled);
+    set("scope", "line");
+    pick(2, false);
+    pick(3);
+    click("指示を反映");
+    assert.deepEqual(Array.from(grid.collectInstructions()[0].targets, t => t.number), [3]);
+  });
   await withPicker(rxPreviousRecord(), ({grid, click, set, selected, editor, checks}) => {
     const open = () => {grid.openInstruction("packing", grid.rows()[0]); set("status", "unknown");};
     const reject = () => {
