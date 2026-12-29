@@ -206,14 +206,14 @@ async function checkDailyWorkUx() {
     assert.doesNotMatch(content(page.querySelector(".today-read-warnings")), /直前の記録/);
     run('hcMain(el("div"))'); // A new trip to Today does not keep the previous screen's receipts.
     // Reconnection checks the whole document, while navigation checks the active page.
-    const mounted = document.body.contains(page);
-    if (!mounted) document.body.append(page);
-    // Two reasons for the same post must not become a second submission while a receipt is outstanding.
-    run("todayPlace().pages = 3");
-    failSecondPage = true;
-    await run("showToday()");
+    const mounted = document.body.contains(page), wasConnected = page.isConnected;
     const command = sandbox.runOpsCommand;
     try {
+      if (!mounted) document.body.append(page);
+      // Two reasons for the same post must not become a second submission while a receipt is outstanding.
+      run("todayPlace().pages = 3");
+      failSecondPage = true;
+      await run("showToday()");
       let calls = 0;
       sandbox.runOpsCommand = async () => {
         calls++;
@@ -307,7 +307,11 @@ async function checkDailyWorkUx() {
       assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
       assert.equal(calls, 1);
     } finally {
-      if (!mounted) page.remove();
+      if (!mounted) {
+        page.remove();
+        // The mock shell keeps panel-view connected even when it lives outside body.
+        page.isConnected = wasConnected;
+      }
       sandbox.runOpsCommand = command;
     }
     const outsideApi = sandbox.api, submitOutside = sandbox.submitExternalDoneAction;
