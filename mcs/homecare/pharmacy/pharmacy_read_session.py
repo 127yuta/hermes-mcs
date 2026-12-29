@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import hashlib
@@ -694,6 +694,7 @@ def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
     """1 資料の照合済みの区切り。撮影を追加しても、前の資料の判断や発行期限は変更しない。"""
     entries = []
     is_rx = item.get("format") == "rx"
+    dispensing_refs = defaultdict(lambda: secrets.token_urlsafe(24))
     for index, rx in enumerate(item["prescriptions"]):
         if is_rx:
             keys = item["paper_keys"] if index == 0 and "paper_keys" in item else paper_lifecycle.paper_read_keys(item, index=index)
@@ -708,6 +709,11 @@ def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
         read = None
         if draft["record"] is not None:
             prescribers[key] = draft["record"]["prescriber"]
+            if not is_rx:
+                # 421 は同じ調剤の全医師に載る。資料の指紋を渡さず、この資料の同一調剤だけで共有する。
+                for check in draft["checks"]:
+                    if check["kind"] == "not_transcribed" and check["record"] == "421":
+                        check["dispensing_ref"] = dispensing_refs[draft["dispensing_no"]]
             if item["photo_count"] > 1:
                 draft["checks"].append({"kind": "same_paper", "count": item["photo_count"]})
             read = _read_of(scan_id, held, item, index, draft, outcome["patient"], versions, key, expires,

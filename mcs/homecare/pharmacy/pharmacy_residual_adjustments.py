@@ -19,7 +19,7 @@ import pharmacy_prescriptions as prescriptions
 from pharmacy_read_draft import drug_name_conflict
 
 _POS_TOKEN_RE = re.compile(r"(?:pos(?:ition)?\s*[:=]\s*|行\s*)([1-9][0-9]*)(?:のみ|だけ)?")
-_SUFFIX_RE = re.compile(r"(?:のみ|だけ)$")
+_SCOPE_SEPARATOR = re.compile(r"[,、/]")
 _INQ_SELECT = (
     "SELECT i.*, t.version AS target_current_version, t.voided_at AS target_voided_at, "
     "t.void_kind IS 'wrong_patient' AS target_wrong_patient, r.void_kind IS 'wrong_patient' AS reflected_wrong_patient, "
@@ -156,6 +156,34 @@ def _match_paper(rx_lines, current, original):
     return out
 
 
+def _techo_421_count(parsed, drafts):
+    """同じ調剤の医師別の控えは一度だけ数える。解析結果と下書きは併算しない。"""
+    if parsed is not None:
+        items = parsed.get("prescriptions") if isinstance(parsed, dict) else None
+        if not isinstance(items, list):
+            items = [parsed]
+    else:
+        items = drafts.get("drafts", []) if isinstance(drafts, dict) else (drafts or ())
+    counts = {}
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        key = item.get("dispensing_no")
+        if key is None:
+            key = ("row", index)
+        if parsed is not None:
+            count = int((item.get("omitted") or {}).get("421") or 0)
+        else:
+            count = 0
+            for check in item.get("checks") or ():
+                if isinstance(check, dict) and check.get("kind") == "not_transcribed" and str(check.get("record")) == "421":
+                    # scan は複数資料をまとめるので、資料ごとに振り直す調剤番号だけでは識別できない。
+                    key = check.get("dispensing_ref") or key
+                    count += int(check.get("count") or 0)
+        counts[key] = max(counts.get(key, 0), count)
+    return sum(counts.values())
+
+
 def _instructions(db, patient, pid, origin, paper_src, techo_parsed, techo_drafts):
     def norm(v):
         return "unspecified" if v in (None, "", "none") else (v if v in ("inquiry", "reduce_inform", "inform") else "unknown")
@@ -171,24 +199,7 @@ def _instructions(db, patient, pid, origin, paper_src, techo_parsed, techo_draft
                                "WHERE patient_id=? AND prescription_id=? AND cancelled_at IS NULL ORDER BY received_at,receipt_id", (patient, pid))]
     vals = sorted({x["instruction"] for x in (*p62, *rcs) if x["instruction"] != "unspecified"})
     status = "unspecified" if not vals else ("conflict" if len(vals) > 1 else vals[0])
-    if techo_parsed is not None:
-        by_d = {}
-        for i, it in enumerate((techo_parsed["prescriptions"] if isinstance(techo_parsed.get("prescriptions"), list) else [techo_parsed]) if isinstance(techo_parsed, dict) else ()):
-            if isinstance(it, dict):
-                k = it.get("dispensing_no") if it.get("dispensing_no") is not None else f"i:{i}"
-                by_d[k] = max(by_d.get(k, 0), int((it.get("omitted") or {}).get("421") or 0))
-        c421 = sum(by_d.values())
-    else:
-        drs = techo_drafts.get("drafts", []) if isinstance(techo_drafts, dict) else (techo_drafts or ())
-        by_d = {}
-        for i, dr in enumerate(drs):
-            if not isinstance(dr, dict):
-                continue
-            k = dr.get("dispensing_no") if dr.get("dispensing_no") is not None else f"i:{i}"
-            cnt = sum(int(c.get("count") or 0) for c in (dr.get("checks") or ())
-                      if isinstance(c, dict) and c.get("kind") == "not_transcribed" and str(c.get("record")) == "421")
-            by_d[k] = max(by_d.get(k, 0), cnt)
-        c421 = sum(by_d.values())
+    c421 = _techo_421_count(techo_parsed, techo_drafts)
     return {"status": status, "style": "new" if status == "reduce_inform" else ("legacy" if status == "inform" else None),
             "conflict": status == "conflict", "applied_reduction": False, "paper_62": p62, "receipts": rcs,
             "techo_421": {"present": c421 > 0, "count": c421, "converted_to_measured": False}}
@@ -263,6 +274,25 @@ def _sent_rows(db, patient, rx_id, sent_rx, sent_version, current_rx, current_ro
     return rows, meta, False
 
 
+def _scope_names(scope, before_rows):
+    """薬名全体と列挙の両方を照合する。完全に読める区切り方が複数なら None。"""
+    by_name = {}
+    for row in before_rows:
+        if name := row["drug_name"]:
+            for suffix in ("", "のみ", "だけ"):
+                by_name.setdefault(name + suffix, []).append(row)
+    # 区切りの直後の位置をキーに、そこまでに決まった行を保持する。複数の候補があれば以降も曖昧とする。
+    paths = {0: ()}
+    for end in [m.start() for m in _SCOPE_SEPARATOR.finditer(scope)] + [len(scope)]:
+        choices = [(prefix, hits) for start, prefix in paths.items()
+                   if (hits := by_name.get(scope[start:end].strip()))]
+        if choices:
+            prefix, hits = choices[0]
+            unique = len(choices) == len(hits) == 1 and prefix is not None
+            paths[end + 1] = (*prefix, hits[0]) if unique else None
+    return paths.get(len(scope) + 1, ())
+
+
 def _resolve_scope(row, before_rows, *, has_stored_positions):
     scope = (row.get("reflected_scope") or "").strip()
     by_pos = {r["position"]: r for r in before_rows if r["position"] is not None}
@@ -278,21 +308,20 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
             if not has_stored_positions:
                 return None, "invalid_scope"
             return ([by_pos[p] for p in sorted(set(raw_pos))], None) if all(p in by_pos for p in raw_pos) else (None, "invalid_scope")
-        if not (parts := [t.strip() for t in re.split(r"[,、/]", scope) if t.strip()]):
-            return None, "unspecific_scope"
+        matched = _scope_names(scope, before_rows)
+        if matched is None:
+            return None, "ambiguous_target"
+        parts = [t.strip() for t in _SCOPE_SEPARATOR.split(scope)]
         if all(_POS_TOKEN_RE.fullmatch(t) for t in parts):
+            if matched:
+                return None, "ambiguous_target"
             if not has_stored_positions:
                 return None, "invalid_scope"
             pos = sorted({int(_POS_TOKEN_RE.fullmatch(t).group(1)) for t in parts})
             return ([by_pos[p] for p in pos], None) if all(p in by_pos for p in pos) else (None, "invalid_scope")
-        matched, seen = [], set()
-        for tok in (_SUFFIX_RE.sub("", t) for t in parts):
-            if len(hits := [r for r in before_rows if r["drug_name"] == tok]) != 1:
-                return None, "unspecific_scope" if not hits else "ambiguous_target"
-            if hits[0]["line_key"] not in seen:
-                seen.add(hits[0]["line_key"])
-                matched.append(hits[0])
-        return (matched, None) if matched else (None, "unspecific_scope")
+        if not matched:
+            return None, "unspecific_scope"
+        return list({r["line_key"]: r for r in matched}.values()), None
     if row["status"] == "partial" or not (target := (row.get("target_drug") or "").strip()):
         return None, "unspecific_scope"
     hits = [r for r in before_rows if r["drug_name"] == target]
@@ -334,19 +363,25 @@ def _evaluate(db, patient, rx, row, cache):
     if ref_rx["patient_id"] != patient or ref_rx["void_kind"] == "wrong_patient" or ref_rx["voided_at"] is not None or ref_rx.get("unreadable_targets") or row["reflected_version"] > ref_rx["version"]:
         return {**base, "resolution": "source_stale", "reason": "reflected_unavailable"}
     ref_rows, ref_clean, ref_meta = _rx_rows(ref_rx, positions=True)
-    if (ref_id, row["reflected_version"], row["prescription_digest"]) in dispensing.compare_work(db, {ref_id: ref_clean}, [(ref_id, row["reflected_version"], row["prescription_digest"])])[1]:
-        return {**base, "resolution": "source_stale", "reason": "reflected_content_changed"}
-    source_target_keys = {}
-    if row["prescription_id"] != ref_id:
-        src_id = row["prescription_id"]
+    src_id = row["prescription_id"]
+    if src_id == ref_id:
+        src_rx, src_rows, src_clean, src_meta = ref_rx, ref_rows, ref_clean, ref_meta
+    else:
         src_rx = cache[src_id] if src_id in cache else cache.setdefault(src_id, prescriptions.prescription(db, src_id, for_review=True, positions=True))
         src_rows, src_clean, src_meta = _rx_rows(src_rx, positions=True)
-        if src_rx.get("unreadable_targets") or (src_id, row["sent_prescription_version"], sent_dig) in dispensing.compare_work(db, {src_id: src_clean}, [(src_id, row["sent_prescription_version"], sent_dig)])[1]:
-            return {**base, "resolution": "source_stale", "reason": "source_content_changed"}
-        before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, src_id, sent_rx, row["sent_prescription_version"], src_rx, src_rows, src_meta)
+    reflected = (ref_id, row["reflected_version"], row["prescription_digest"])
+    sent = (src_id, row["sent_prescription_version"], sent_dig)
+    # 同じ処方の訂正版に反映した場合だけ、送信版とは異なる内容を認める。
+    revised = src_id == ref_id and row["sent_prescription_version"] < row["reflected_version"]
+    _, changed = dispensing.compare_work(db, {ref_id: ref_clean, src_id: src_clean}, [reflected] if revised else [reflected, sent])
+    if reflected in changed:
+        return {**base, "resolution": "source_stale", "reason": "reflected_content_changed"}
+    if src_rx.get("unreadable_targets") or sent in changed:
+        return {**base, "resolution": "source_stale", "reason": "source_content_changed"}
+    before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, src_id, sent_rx, row["sent_prescription_version"], src_rx, src_rows, src_meta)
+    source_target_keys = {}
+    if src_id != ref_id:
         source_target_keys = {b["line_key"]: src_rows[b["ordinal"] - 1]["line_key"] for b in before_rows}
-    else:
-        before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, ref_id, sent_rx, row["sent_prescription_version"], ref_rx, ref_rows, ref_meta)
     scoped, err = _resolve_scope(row, before_rows, has_stored_positions=has_stored_positions)
     if err or not scoped:
         return {**base, "resolution": "unapplied", "reason": err or "invalid_scope"}
