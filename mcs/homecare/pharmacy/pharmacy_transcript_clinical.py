@@ -1785,7 +1785,7 @@ def record_night_link_tx(
             and existing["actor"] == staff_id
         ):
             rec = dict(existing)
-            # 旧版の別訪問への関連付けは再送でも返さない。正しい控えの再送では出典を再採用しない。
+            # 開発中の版で別の訪問に結び付けた結果は再送でも返さない。正しい控えの再送では出典を再採用しない。
             if rec.pop("source_visit") != visit_id:
                 raise ValueError("not_found")
             rec["idempotent"] = True

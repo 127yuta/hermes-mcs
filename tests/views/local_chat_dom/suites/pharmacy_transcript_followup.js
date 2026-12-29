@@ -277,6 +277,12 @@ async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
     assert.equal(posts.length, 2);
     assert.notEqual(posts[0].body.operation_id, posts[1].body.operation_id);
     assert.deepEqual([posts[1].body.target_id, posts[1].body.target_version, posts[1].body.field], [41, 6, "body"]);
+    sandbox.hcPost = async () => {
+      throw Object.assign(new Error("別の患者の処方"), {code: "copy_not_allowed"});
+    };
+    await button(panel, "医師への報告へ個別保存").onclick();
+    assert.match(content(panel), /保存できませんでした。.*引用する範囲と反映先/);
+    assert.doesNotMatch(content(panel), /別の患者の処方/);
     panel.remove();
   } finally {
     restoreGlobals(saved);

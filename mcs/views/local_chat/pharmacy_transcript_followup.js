@@ -1,6 +1,13 @@
 "use strict";
 // 訪問会話からの約束用件化（VA44）・宛先別個別再利用（VA45）・変更時影響再確認（VA46）・
-// 次回訪問前質問戻し（VA47）のパネル。ui_kit.js と既存トークン・クラスのみに依存し、ブラウザ保存領域は使わない。
+// 次回訪問前質問戻し（VA47）のパネル。共通の画面部品と読取り・保存処理を使い、ブラウザ保存領域は使わない。
+
+// 聞き取りと宛先別の転記では、処方のコピーと同じエラーコードを別の意味で使う。
+function hearingReuseProblem(error) {
+  return error?.code === "copy_not_allowed"
+    ? "この内容は選んだ欄に使えません。引用する範囲と反映先を確認してください。"
+    : error?.message || "";
+}
 
 const TRANSCRIPT_FOLLOWUP_PROMISE_KINDS = {
   carryover: "次回確認",
@@ -449,7 +456,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
             el("button", "保存結果を確認する", "button", {type: "button", onclick: verifyReceipt}));
         } else {
           rowStatus.className = "state-note";
-          rowStatus.textContent = "保存できませんでした。" + (error?.message || "");
+          rowStatus.textContent = "保存できませんでした。" + hearingReuseProblem(error);
         }
       } finally {
         setBusy(false);

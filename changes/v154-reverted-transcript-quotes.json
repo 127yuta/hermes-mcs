@@ -1,11 +1,12 @@
 {
   "category": "fixed",
   "title": "取り消した訂正文も報告書への引用から除外",
-  "summary": "訪問中の会話を訂正してから取り消した場合も、取り消した文や、そこから選んで加筆した引用を外部向けの報告書に転記できないようにしました。聞き取り画面には、これまでどおり現在の確認文を表示します。",
-  "upgrade": "設定の変更は不要です。報告書には、確定した業務記録から会話の引用を含まない箇所を選び直してください。",
+  "summary": "聞き取りから外部向けの報告書に引用する箇所を選ぶとき、取り消した訂正文やその一部を選んだ後で加筆しても、転記できないようにしました。聞き取り画面には現在の文を表示します。",
+  "upgrade": "設定の変更は不要です。転記済みの引用が後の訂正文と一致すると、その訂正を取り消しても下書きを確定できません。該当する引用を外し、確定した業務記録から必要な箇所を選び直してください。",
   "details": [
     "同じ訪問の原文と、訂正や取消のたびに実際に表示対象になった文を照合します。原文と訂正履歴の対応を確認できない場合は転記を止めます。",
+    "聞き取りの転記や宛先別の個別保存で選んだ内容を使えないときは、引用範囲と反映先の確認を案内します。",
     "過去の文を別に保存しません。録音や再利用の既定値、閲覧範囲、宛先と目的の確認、送信条件は変わりません。"
   ],
-  "refs": ["#1698", "mcs/homecare/core/homecare_transcript_curation.py", "mcs/homecare/pharmacy/pharmacy_transcript_sources.py", "tests/homecare/test_visit_audio_clinical_decisions.py"]
+  "refs": ["#1698", "mcs/homecare/core/homecare_transcript_curation.py", "mcs/homecare/pharmacy/pharmacy_transcript_sources.py", "mcs/views/local_chat/pharmacy_reuse.js", "mcs/views/local_chat/pharmacy_transcript_followup.js", "tests/homecare/test_visit_audio_clinical_decisions.py"]
 }
