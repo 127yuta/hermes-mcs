@@ -286,13 +286,15 @@ function prescriptionAllergies(patientId, initial, onPatient) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
   const state = {turn: 0}, reads = sectionRuntime(state, "turn");
   let reading = null;
-  const load = async () => {
+  const load = async (current = () => true, deadline = null) => {
     const read = reads.begin();
     reading = state.turn;
     notice.ready = false;
     notice.replaceChildren(el("span", "アレルギー・副作用歴を確認しています。", "hc-quiet"));
-    const data = await api("hc/patient", {patient: patientId}, {signal: read.signal}).catch(() => null);
-    if (read.current()) notice.updatePatient(data?.patient);
+    const signal = deadline && read.signal && AbortSignal.any ?
+      AbortSignal.any([read.signal, deadline]) : deadline || read.signal;
+    const data = await api("hc/patient", {patient: patientId}, {signal}).catch(() => null);
+    if (read.current() && current()) notice.updatePatient(data?.patient);
   };
   notice.reload = load;
   notice.readVersion = () => reading === state.turn ? null : state.turn;
@@ -309,17 +311,21 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     }
     notice.updateFor(patientId, patient.allergies ?? undefined);
   };
-  notice.updateFor = (id, allergies) => {
-    if (patientId !== id) return;
+  notice.clear = () => {
     reads.cancel();
     notice.ready = false;
+    notice.replaceChildren();
+  };
+  notice.updateFor = (id, allergies) => {
+    if (patientId !== id) return;
+    notice.clear();
     if (allergies === null) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を更新しています。", "hc-quiet"));
       return;
     }
     if (!Array.isArray(allergies?.items)) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を読み込めませんでした。", "state-note"),
-        el("button", "更新する", "text-button", {type: "button", onclick: load}));
+        el("button", "更新する", "text-button", {type: "button", onclick: () => load()}));
       return;
     }
     notice.ready = true;

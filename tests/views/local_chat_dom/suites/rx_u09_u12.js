@@ -1275,15 +1275,22 @@ async function checkUpdateAfterReturn(result) {
   } finally {restore();}
 }
 
+function updatedPatient(h, version = 5) {
+  return {...h.patient, version, allergies_digest: "e".repeat(64), caution_note: "更新後の合成注意",
+    allergies: {items: [{kind: "allergy", cause: "合成の新しい原因"}], none: {}}};
+}
+
 async function checkInterruptedRefusal(mode, timing) {
-  const h = rxWorkspaceHarness(), hidden = document.hidden, crypto = sandbox.crypto;
-  const create = mode !== "update", op = "pharmacy/prescription." + (create ? "create" : "update");
-  const record = rxPreviousRecord(), writes = create ? h.created : h.updated;
+  const period = mode === "confirm-periods", create = mode === "unused" || mode === "unknown";
+  const h = rxWorkspaceHarness({pharmacist: period}), hidden = document.hidden, crypto = sandbox.crypto;
+  const op = "pharmacy/prescription." + (create ? "create" : mode);
+  const record = rxPreviousRecord(period ? {period_confirmed_at: null, period_confirmed_by: null} : {});
+  const writes = () => h.posts.filter(([path]) => path.endsWith(op));
   const page = {items: [record], previous: [record], more: false}, route = "hc/pharmacy/prescriptions";
   h.answers[route] = page;
   const form = h.run("rxForm")(1, create ? null : record, () => {});
   document.body.append(form);
-  const submit = () => form.onsubmit({preventDefault() {}});
+  const submit = () => period ? button(form, "服用期間を確定する（薬剤師）").onclick() : form.onsubmit({preventDefault() {}});
   const save = form.querySelector(".rx-next").querySelector(".button-primary"), resend = form.querySelector(".rx-resend");
   const note = form.querySelector('[name="note"]'), main = form.querySelector(".rx-main-area");
   let answer, serial = 0;
@@ -1294,7 +1301,7 @@ async function checkInterruptedRefusal(mode, timing) {
       await form.querySelector(".rx-do").onclick();
       h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
     }
-    h.type(form, "未保存の合成メモ", note);
+    if (!period) h.type(form, "未保存の合成メモ", note);
     h.writes[op] = () => create && writes().length === 1 ? {unknown: true} :
       new Promise(resolve => {answer = resolve;});
     if (create) {
@@ -1313,8 +1320,10 @@ async function checkInterruptedRefusal(mode, timing) {
       error: "version_conflict", ...(mode === "unused" ? {request_key_unused: true} : {}),
     }});
     let obsolete;
-    if (timing === "checking") {
-      h.answers[route] = () => new Promise(resolve => {obsolete = resolve;});
+    if (timing === "checking" || timing === "refreshing") {
+      if (timing === "refreshing") {
+        h.answers["hc/patient"] = () => new Promise(resolve => {obsolete = () => resolve({patient: h.patient});});
+      } else h.answers[route] = () => new Promise(resolve => {obsolete = resolve;});
       refuse();
       await settle();
       assert.ok(obsolete);
@@ -1335,7 +1344,7 @@ async function checkInterruptedRefusal(mode, timing) {
     }
     await action;
     await settle();
-    assert.equal(note.value, "未保存の合成メモ");
+    assert.equal(note.value, period ? record.note : "未保存の合成メモ");
     assert.ok(resend.hidden);
     assert.equal(writes().length, sent);
     if (mode === "unknown") {
@@ -1349,26 +1358,113 @@ async function checkInterruptedRefusal(mode, timing) {
     assert.ok(!main.inert && !save.disabled && !save.hidden && form.entryResume.ready());
     assert.deepEqual(reads, [record.prescription_id], "reuse the return check for the refused write");
     assert.ok(form.querySelector(".rx-reload-person"));
+    assert.equal(form.reviewPatient(), null);
+    if (period) {
+      assert.match(content(form.querySelector(".rx-next")), /服用期間を確定できませんでした/);
+      assert.doesNotMatch(content(form), /訂正は保存していません/);
+    }
     assert.doesNotMatch(content(form.querySelector(".rx-next")), /写せる処方がありません|処方元を選び直して/);
     await submit();
     assert.equal(h.reviews.length, 1, "do not offer the refused patient details for review");
     assert.equal(writes().length, sent);
-    const patient = {...h.patient, version: 5, allergies_digest: "e".repeat(64), caution_note: "更新後の合成注意",
-      allergies: {items: [{kind: "allergy", cause: "合成の新しい原因"}], none: {}}};
+    const patient = updatedPatient(h);
     h.answers["hc/patient"] = {patient};
     await button(form, "患者情報の表示を更新する").onclick();
     assert.equal(writes().length, sent);
     delete h.writes[op];
+    if (period) h.writes[op] = () => ({ok: true,
+      data: {record: {...record, version: 4, period_confirmed_at: 1796000000, period_confirmed_by: 1}}});
     await submit();
     assert.match(JSON.stringify(h.reviews.at(-1).fields), /合成の新しい原因.*更新後の合成注意/);
     assert.equal(writes().length, sent + 1);
     const body = writes().at(-1)[1];
     assert.equal(body.expected_patient_version, patient.version);
     assert.equal(body.expected_allergies_digest, patient.allergies_digest);
-    assert.deepEqual(body.values, writes()[0][1].values);
+    if (period) assert.deepEqual([body.id, body.expected_version], [record.prescription_id, record.version]);
+    else assert.deepEqual(body.values, writes()[0][1].values);
     if (create) assert.notEqual(body.request_key, writes()[0][1].request_key);
   } finally {
     if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
+async function checkPatientOnReturn(copy, change) {
+  const h = rxWorkspaceHarness(), hidden = document.hidden, record = rxPreviousRecord();
+  const route = "hc/pharmacy/prescriptions", patient = updatedPatient(h, change === "allergy" ? 2 : 5);
+  h.model.patientIdentity = {...h.patient};
+  h.answers[route] = {items: [record], previous: [record]};
+  const form = h.run("rxForm")(1, copy ? null : record, () => {});
+  document.body.append(form);
+  const submit = () => form.onsubmit({preventDefault() {}});
+  const writes = copy ? h.created : h.updated;
+  const hide = () => {document.hidden = true; form.entryVisibility(true);};
+  const show = () => {document.hidden = false; return form.entryVisibility(false);};
+  try {
+    await settle();
+    if (copy) {
+      await form.querySelector(".rx-do").onclick();
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    }
+    const note = form.querySelector('[name="note"]');
+    h.type(form, "残す合成メモ", note);
+    const reads = [], before = h.reads.length;
+    h.answers["hc/patient"] = () => new Promise(resolve => reads.push(resolve));
+    const reviewing = change === "allergy" || change === "remote";
+    let previous;
+    if (reviewing) {
+      h.review(options => {const choice = options.collect(); hide(); show(); return choice;});
+      previous = submit();
+    } else {
+      note.focus();
+      hide();
+      document.activeElement = document.body;
+      if (change === "basic") h.model.patientIdentity = {...patient};
+      else Object.assign(h.model.patientIdentity, patient);
+      show();
+    }
+    await settle();
+    assert.equal(reads.length, 1);
+    assert.equal(h.reads.slice(before).filter(([path]) => path === route).length, 1);
+    assert.ok(!form.entryResume.ready());
+    await submit();
+    assert.equal(writes().length, 0);
+    if (change === "again") {
+      hide();
+      show();
+      assert.equal(reads.length, 2);
+    }
+    const response = {...patient};
+    if (change === "basic") delete response.caution_note; // Supplied on the register for this edition.
+    reads.at(-1)(change === "failed" ? null : {patient: response});
+    await previous;
+    await settle();
+    if (change === "failed") {
+      const guide = form.querySelector(".rx-entry-return");
+      assert.ok(!guide.hidden && !form.entryResume.ready());
+      assert.match(content(guide), /患者情報を確認できません/);
+      await submit();
+      assert.equal(writes().length, 0);
+      h.answers["hc/patient"] = {patient};
+      await button(guide, "もう一度確認").onclick();
+    }
+    if (change === "again") {reads[0]({patient: h.patient}); await settle();}
+    assert.ok(form.entryResume.ready() && form.querySelector(".rx-entry-return").hidden);
+    assert.ok(!form.querySelector(".rx-main-area").inert);
+    assert.equal(writes().length, 0, "returning cannot accept the earlier approval");
+    assert.equal(note.value, "残す合成メモ");
+    assert.equal(h.reviews.length, Number(reviewing));
+    h.review(options => options.collect());
+    await submit();
+    assert.equal(writes().length, 1);
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /合成の新しい原因.*更新後の合成注意/);
+    const body = writes()[0][1];
+    assert.equal(body.expected_patient_version, patient.version);
+    assert.equal(body.expected_allergies_digest, patient.allergies_digest);
+    assert.equal(body.values.note, note.value);
+  } finally {
     document.hidden = hidden;
     form.remove();
     h.restore();
@@ -1814,8 +1910,11 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
-  ...["unused", "unknown", "update"].flatMap(mode =>
-    (mode === "unknown" ? ["hidden", "returned"] : ["checking", "hidden", "returned"]).map(timing =>
+  ...[false, true].flatMap(copy => ["basic", "remote", "allergy", "failed", "again"].map(change =>
+    whenPharmacy(collected("u09_patient_" + (copy ? "copy_" : "edit_") + change, () => checkPatientOnReturn(copy, change))))),
+  ...["unused", "unknown", "update", "confirm-periods"].flatMap(mode =>
+    [...(mode === "unknown" ? [] : ["checking"]), ...(mode === "confirm-periods" ? ["refreshing"] : []),
+      "hidden", "returned"].map(timing =>
       whenPharmacy(collected("u09_refusal_" + mode + "_" + timing, () => checkInterruptedRefusal(mode, timing))))),
   ...["changed", "voided", "same", "failed", "again", "saved"].map(result =>
     whenPharmacy(collected("u09_update_after_return_" + result, () => checkUpdateAfterReturn(result)))),
