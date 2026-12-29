@@ -7907,7 +7907,8 @@
      "readProblem",
      "reviewAction",
      "reviewField",
-     "tabbedPanels"
+     "tabbedPanels",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
