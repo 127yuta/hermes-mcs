@@ -407,9 +407,11 @@ async function checkInstructionRules() {
     assert.ok(!assess.items[1].days.eligible && !assess.items[1].continueStart.eligible);
     const cleared = h.run("rxInvalidateAutoStart")(grid, {previousMatch: matched});
     assert.ok(cleared.length === 1 && cleared[0] === rps[1] && rps[1].inputs.started_on.value === "" && rps[0].inputs.started_on.value === "2026-12-25");
-    // Review regressions: undated packing instruction conflicts and undo isolation across prescription-wide packing.
-    const form2 = h.run("rxForm")(1, record([line(1, {rp_no: 1}), line(2, {rp_no: 2}), line(3, {rp_no: 3, one_pack: true}),
-      line(4, {rp_no: 4, pack_exclusion: "moisture"})]), () => {});
+    // Review regressions: undated packing instruction conflicts (incl. stale course/target & group/excluded) and undo isolation.
+    const rec2 = record([line(1, {rp_no: 1}), line(2, {rp_no: 2}), line(3, {rp_no: 3, one_pack: true}),
+      line(4, {rp_no: 4, pack_exclusion: "moisture"}), line(5, {rp_no: 5, one_pack: true})]);
+    rec2.prep_groups = [{group_no: 1, kind: "one_pack", timings: ["morning"], label: "朝包", positions: [5]}];
+    const form2 = h.run("rxForm")(1, rec2, () => {});
     await settle();
     const g2 = form2.grid, rps2 = g2.rps();
     // Undated conflicting packing instructions (one_pack+separate, one_pack+one_pack) are excluded; disjoint timings and single undated one_pack stay eligible.
@@ -420,14 +422,23 @@ async function checkInstructionRules() {
       pk([{scope: "rp", number: 2}], {timings: ["evening"], value: {method: "separate"}}),
       pk([{scope: "rp", number: 3}], {timings: ["morning"], value: {method: "excluded"}}),
       pk([{scope: "rp", number: 4}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 5}], {timings: ["morning"], value: {method: "excluded"}}),
     ]);
-    assert.deepEqual(reasons(g2), ["範囲衝突", "", "範囲衝突", "範囲衝突"]);
+    assert.deepEqual(reasons(g2), ["範囲衝突", "", "範囲衝突", "範囲衝突", "範囲衝突"]);
+    // Entering started_on (stale="course") or changing dose (stale="target") must not erase undated packing conflicts.
+    h.type(form2, "2026-12-25", rps2[0].inputs.started_on);
+    h.type(form2, "2", g2.rowsOf(rps2[3])[0].inputs.amount);
+    assert.deepEqual(reasons(g2), ["範囲衝突", "", "範囲衝突", "範囲衝突", "範囲衝突"]);
+    // Group (one_pack morning) with evening excluded is non-conflicting; group kind mismatch is rejected by scopeBad.
     g2.loadInstructions([
       pk([{scope: "rp", number: 1}], {value: {method: "one_pack"}}),
       pk([{scope: "rp", number: 1}], {value: {method: "one_pack"}}),
       pk([{scope: "rp", number: 2}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 5}], {timings: ["evening"], value: {method: "excluded"}}),
     ]);
-    assert.deepEqual(reasons(g2).slice(0, 2), ["範囲衝突", ""]);
+    assert.deepEqual([reasons(g2)[0], reasons(g2)[1], reasons(g2)[4]], ["範囲衝突", "", ""]);
+    g2.loadInstructions([pk([{scope: "group", number: 1}], {value: {method: "separate"}})]);
+    assert.equal(reasons(g2)[4], "用法・期間を再確認");
     // Prescription-wide undated one_pack: editing RP2 dose after bulk days still lets RP1 undo to 7 while preserving RP2.
     const prev3 = record([line(1, {rp_no: 1}), line(2, {rp_no: 2})]);
     prev3.instructions = [pk([{scope: "prescription"}], {value: {method: "one_pack"}})];
@@ -445,8 +456,19 @@ async function checkInstructionRules() {
     assert.equal(u2.inputs.days.value, "14");
     assert.equal(row2.inputs.amount.value, "2");
     assert.match(content(g3.history.bar), /剤2は個別の変更を残しました/);
+    // Also when snapshot has entry.stale === "" (bulk change 14 -> 7 matching _binding), editing RP2 dose still lets RP1 undo to 14.
+    h.type(form3, "1", row2.inputs.amount);
+    h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    h.type(form3, "14", u1.inputs.days); h.type(form3, "14", u2.inputs.days);
+    setDays(h, form3, "7");
+    h.type(form3, "2", row2.inputs.amount);
+    button(form3, "日数を戻す").click();
+    assert.equal(u1.inputs.days.value, "14");
+    assert.equal(u2.inputs.days.value, "7");
+    assert.equal(row2.inputs.amount.value, "2");
     // Editing the instruction itself after bulk days blocks undo on RP1 too; editing dose before apply still triggers stale check.
-    h.type(form3, "7", u2.inputs.days);
+    h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     h.type(form3, "1", row2.inputs.amount);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
     setDays(h, form3, "14");

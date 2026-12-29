@@ -12,6 +12,17 @@ function rxBatchInstructionFacts(grid) {
   const model = rxDoseProjection(rx);
   const rpByNumber = new Map(rps.map(rp => [rp.number, rp]));
   const rpByRowKey = new Map(grid.rows().map(row => [row.dataset.key, grid.rpOf(row)]));
+  const liveKeys = new Set(rpByRowKey.keys());
+  const rawRowKeys = raw => {
+    if (!raw || raw._missingTarget) return [];
+    if (raw._scope === "prescription") return [...liveKeys];
+    const keys = raw._scope === "line" ? raw._keys || [] :
+      raw._scope === "rp" ? (raw._rps || []).filter(rp => grid.table.contains(rp)).flatMap(rp => grid.rowsOf(rp).map(r => r.dataset.key)) :
+      raw._scope === "group" ? (raw._preps || []).filter(g => (grid.prep?.groups || []).includes(g)).flatMap(g => g.keys || []) :
+      raw._scope === "mix" ? (raw._preps || []).filter(m => (grid.prep?.mixes || []).includes(m))
+        .flatMap(m => grid.rows().filter(r => r.line.mix_no === m.mix_no).map(r => r.dataset.key)) : [];
+    return [...new Set(keys.filter(key => liveKeys.has(key)))];
+  };
   const overlap = (a, b) => !a?.length || !b?.length || a.some(t => b.includes(t));
   const ixFix = n => () => grid.instructionTarget?.(n) || grid.instructionPanel?.querySelector("button") || null;
   const grpFix = n => () => grid.prepTarget?.("prep_groups", n) || grid.legend?.querySelector("button") || null;
@@ -38,6 +49,8 @@ function rxBatchInstructionFacts(grid) {
     const unsupported = !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status);
     const dateRelated = isSched || hasPeriod, inverted = Boolean(item.starts_on && item.ends_on && item.starts_on > item.ends_on);
     const scopeBad = !rxKnownTimings(item.timings ?? []) || inverted ||
+      (item.kind === "packing" && item.status === "confirmed" && (raw?._scope === "mix" ||
+        (raw?._scope === "group" && (raw._preps || []).some(g => g && g.kind !== value?.method)))) ||
       (raw?._scope === "group" && item.timings?.length && (raw._preps || []).some(g => g?.timings?.length && !item.timings.some(t => g.timings.includes(t))));
     const relevant = dateRelated || item.status === "conflict" || item.status === "unknown" || unsupported || scopeBad;
     let daysReason = "", continueReason = "";
@@ -102,6 +115,20 @@ function rxBatchInstructionFacts(grid) {
       record(rp, blocker, "daysBlocker"); record(rp, blocker, "continueBlocker");
     }
   }
+  const packIxByKey = new Map();
+  model.instructions.forEach((entry, index) => {
+    const raw = rawList[index];
+    if (entry.item.kind !== "packing" || entry.item.status !== "confirmed") return;
+    const keys = entry.stale ? rawRowKeys(raw) :
+      [...entry.positions].map(pos => model.rows[pos - 1]?.source?.dataset?.key).filter(Boolean);
+    const method = entry.stale ? raw?.value?.method : entry.item.value?.method;
+    const pack = {kind: "instruction", method, rule: entry.item, groupNo: null,
+      source: "追加指示" + entry.number, fix: ixFix(entry.number), fixLabel: "追加指示を確認"};
+    for (const key of keys) {
+      if (!packIxByKey.has(key)) packIxByKey.set(key, []);
+      packIxByKey.get(key).push(pack);
+    }
+  });
   for (const row of model.rows) {
     const rp = rpByNumber.get(row.rp);
     if (!rp) continue;
@@ -123,8 +150,7 @@ function rxBatchInstructionFacts(grid) {
       ...(row.standalonePack ? [{kind: "standalone", method: "one_pack", rule: {}, groupNo: null, source: "一包化", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
       ...row.groups.filter(g => g.kind === "one_pack" || g.kind === "separate").map(g => ({
         kind: "group", method: g.kind, rule: g, groupNo: g.group_no, source: rxGroupName(g), fix: grpFix(g.group_no), fixLabel: "調剤欄を確認"})),
-      ...active.filter(({item}) => item.kind === "packing" && item.status === "confirmed").map(({item, number}) => ({
-        kind: "instruction", method: item.value?.method, rule: item, groupNo: null, source: "追加指示" + number, fix: ixFix(number), fixLabel: "追加指示を確認"})),
+      ...(packIxByKey.get(row.source?.dataset?.key) || []),
     ];
     for (let i = 0; i < packs.length; i++) {
       for (let j = i + 1; j < packs.length; j++) {
@@ -143,7 +169,7 @@ function rxBatchInstructionFacts(grid) {
       }
     }
   }
-  return {byRp, globalBlockers, model, candidateRps, rpByRowKey};
+  return {byRp, globalBlockers, model, candidateRps, rpByRowKey, rawRowKeys};
 }
 
 // Only the current unsaved prescription owns this operation. A calculated end arriving
@@ -158,27 +184,29 @@ function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
   const facts = cachedFacts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
   let extra = [Boolean(grid.instructionInput), Boolean(grid.prepInput)];
   if (facts?.model) {
-    const {model, candidateRps} = facts;
+    const {model, candidateRps, rawRowKeys} = facts;
     const rowKeys = new Set(grid.rowsOf(rp).map(row => row.dataset.key));
     const rawList = grid.instructions || [];
     const items = [];
     model.instructions.forEach((entry, index) => {
       const raw = rawList[index];
-      const resolved = [...entry.positions].some(pos => model.rows[pos - 1]?.rp === rp.number);
-      const candidates = resolved ? [rp] : candidateRps(raw);
-      if (!resolved && candidates.length && !candidates.includes(rp)) return;
       if (forUndo) {
+        const allKeys = rawRowKeys(raw), rpKeys = allKeys.filter(key => rowKeys.has(key));
+        const candidates = rpKeys.length ? [rp] : candidateRps(raw);
+        if (!rpKeys.length && candidates.length && !candidates.includes(rp)) return;
         const scopeTargets = raw?._scope === "line" ? raw._keys || [] :
           raw?._scope === "rp" ? (raw._rps || []).map(target => grid.table.contains(target) ? target.number : -1) :
-          raw?._scope === "group" || raw?._scope === "mix" ? (raw._preps || []).map(p => p?.group_no ?? p?.mix_no ?? null) : [];
-        const rpKeys = [...entry.positions].map(pos => model.rows[pos - 1])
-          .filter(row => row?.rp === rp.number).map(row => row.source?.dataset?.key || "");
+          raw?._scope === "group" ? (raw._preps || []).map(g => (grid.prep?.groups || []).includes(g) ? g.group_no : -1) :
+          raw?._scope === "mix" ? (raw._preps || []).map(m => (grid.prep?.mixes || []).includes(m) ? m.mix_no : -1) : [];
         const bound = (raw?._binding?.drugs || []).flatMap((drug, i) =>
           rowKeys.has(drug.key) ? [[drug, raw._binding.courses?.[i] || null]] : []);
         items.push([index, entry.item.kind, entry.item.status, entry.item.timings || [],
           entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
           raw?._scope || "", Boolean(raw?._missingTarget), scopeTargets, rpKeys, bound, raw?.value ?? null]);
       } else {
+        const resolved = [...entry.positions].some(pos => model.rows[pos - 1]?.rp === rp.number);
+        const candidates = resolved ? [rp] : candidateRps(raw);
+        if (!resolved && candidates.length && !candidates.includes(rp)) return;
         items.push([index, entry.item.kind, entry.item.status, entry.stale, entry.item.timings || [],
           entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
           raw?._scope || "", entry.item.targets || [], raw?._keys || [], [...entry.positions], raw?.value ?? null]);
