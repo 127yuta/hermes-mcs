@@ -85,11 +85,11 @@ def _instruction_first_day(line, rule, period):
     if value.get("start_basis") == "unknown":
         return None
     if value["pattern"] == "daily":
-        start, detail = expected._schedule_dates(line, expected._scoped_schedule(rule, line=line))
-        if not start or not detail:
+        daily = expected.daily_schedule_period(line, rule)
+        if not daily:
             return None
-        span = calendar_span(start, detail["end"].isoformat())
-        return start if value.get("calendar_days", span) == span and value.get("dose_days", span) == span else None
+        start, end, *_ = daily
+        return start if end else None
     if value["pattern"] != "specific_dates" or not (dates := value.get("dates")):
         return None
     # 指定日はこの時点の指示が1件のときに限る。照合済みの適用期間と初回の服用日を区別する。

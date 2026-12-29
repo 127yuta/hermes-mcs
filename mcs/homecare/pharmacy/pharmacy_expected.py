@@ -151,6 +151,16 @@ def resolve_line_timings(line):
     return list(slots)
 
 
+def checked_line_timings(line, lines):
+    """同じ版の剤で補足を共有していたかを確かめ、全時点の回数と用量を照合する。"""
+    slots = resolve_line_timings(line)
+    if slots is not None and line.get("direction"):
+        shared = sum(other.get("rp_no") == line.get("rp_no") for other in lines) > 1
+        if not line.get("dosage") or not pharmacy_directions.timing_count_matches(line, slots, shared=shared):
+            return None
+    return slots
+
+
 def _schedule_start(line, inst):
     """An explicitly unknown start cannot inherit the date of another timing on this line."""
     if inst["value"].get("start_basis") == "unknown":
@@ -322,7 +332,10 @@ def timing_schedules(rx, position, slots):
 def same_schedule_dose(line, rule, targets, *, lines, instructions):
     """時点の指定範囲で回数と量を比べる。複数薬の合計を各薬に割り振らない。"""
     value = rule["value"]
-    slots = set(line_timings(line))
+    resolved = checked_line_timings(line, lines)
+    if resolved is None:
+        return False
+    slots = set(resolved)
     scope = set(rule.get("timings") or slots)
     if value.get("steps") or not scope <= slots or value.get("per_day", len(scope)) != len(scope):
         return False
@@ -349,31 +362,35 @@ def same_schedule_dose(line, rule, targets, *, lines, instructions):
     return pharmacy_dosage.quantity_matches(line, dose, len(slots), whole=scope == slots)
 
 
-def _daily_period(rule):
-    """包装の照合では同じ期間を指定した連日指示だけをまとめる。"""
+def daily_schedule_period(line, rule):
+    """薬品行と連日指示から期間を求め、暦日数と服用日数を照合する。"""
     if rule["kind"] != "schedule" or rule["status"] != "confirmed":
         return None
     value = rule["value"]
     if value["pattern"] != "daily" or value.get("start_basis") == "unknown":
         return None
-    scoped = _scoped_schedule(rule)
-    start, end = scoped.get("starts_on"), scoped.get("ends_on")
+    try:
+        start, detail = _schedule_dates(line, _scoped_schedule(rule, line=line))
+    except OverflowError:
+        return None
+    end = detail["end"].isoformat() if detail else None
     days = calendar_span(start, end) if start and end else value.get("calendar_days")
-    if value.get("calendar_days", days) != days or value.get("dose_days") not in (None, days):
+    if ((days is not None and days < 1) or value.get("calendar_days", days) != days
+            or value.get("dose_days") not in (None, days)):
         return None
     return start, end, days, None if start else value.get("start_basis")
 
 
 def same_daily_schedule(line, rule, targets, *, lines, instructions):
     """同量と確認できる連日指示だけを通常の包装とみなす。"""
-    period = _daily_period(rule)
+    period = daily_schedule_period(line, rule)
     if period is None:
         return False
-    matching = (other for other in instructions if _daily_period(other) == period)
+    matching = (other for other in instructions if daily_schedule_period(line, other) == period)
     return same_schedule_dose(line, rule, targets, lines=lines, instructions=matching)
 
 
-def _scoped_schedule(rule, *, line=None):
+def _calendar_schedule(rule, *, line=None):
     """選択済みの時点で照合するため、原指示を変えずに暦日数から適用期間を補う。"""
     scoped = dict(rule, timings=[])
     value = rule.get("value") or {}
@@ -382,8 +399,7 @@ def _scoped_schedule(rule, *, line=None):
     # 暦日数の起点は指示に明記された片端だけ。服用日や薬品行の日付からは数えない。
     if not days or bool(start) == bool(end):
         return scoped
-    if not dates and (value.get("start_basis") == "unknown"
-                      or value["pattern"] not in ("daily", "every_other_day", "weekdays")):
+    if not dates and value["pattern"] not in ("daily", "every_other_day", "weekdays"):
         return scoped
     anchor = datetime.date.fromisoformat(start or end)
     span = datetime.timedelta(days=days - 1)
@@ -400,6 +416,14 @@ def _scoped_schedule(rule, *, line=None):
         first = min(dates[0], other.isoformat()) if dates else other.isoformat()
         scoped["starts_on"] = max(first, line["started_on"]) if line and line.get("started_on") else first
     return scoped
+
+
+def _scoped_schedule(rule, *, line=None):
+    """開始根拠が不明な指示に、暦日数から求めた服用開始日を与えない。"""
+    value = rule.get("value") or {}
+    if value.get("start_basis") == "unknown" and not value.get("dates"):
+        return dict(rule, timings=[])
+    return _calendar_schedule(rule, line=line)
 
 
 def schedule_bounds(line, issued_on, rule):
@@ -424,9 +448,14 @@ def schedule_interval(line, issued_on, rule, *, slots=None):
         start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
     value = rule["value"]
     weekdays = tuple(value.get("weekdays", ()))
-    if weekdays and start and end and count_weekdays(start, end, weekdays) < value.get("dose_days", 1):
-        # 両端を明記すれば受理できない指示。補った日付も曜日も範囲を絞る根拠にしない。
-        return rule.get("starts_on") or line.get("started_on"), rule.get("ends_on") or line.get("ended_on"), ()
+    if weekdays:
+        # 開始根拠が不明でも、指示と薬品行が許す暦の範囲で曜日を検査する。
+        calendar = _calendar_schedule(rule, line=line)
+        first = calendar.get("starts_on") or start or line.get("started_on")
+        last = calendar.get("ends_on") or end or line.get("ended_on")
+        if first and last and count_weekdays(first, last, weekdays) < value.get("dose_days", 1):
+            # 両端を明記すれば受理できない指示。補った日付も曜日も範囲を絞る根拠にしない。
+            return rule.get("starts_on") or line.get("started_on"), rule.get("ends_on") or line.get("ended_on"), ()
     return start, end, weekdays
 
 

@@ -572,6 +572,20 @@ class TestCarryover(TestCase):
                     self.assertIn("relation_missing", matches[2]["reasons"])
                     self._check_overlap(rows, morning=(5, 11))
 
+    def test_unknown_start_still_checks_weekdays_against_the_declared_calendar_window(self):
+        for first, weekday, doses, held in ((6, "tue", 1, (6, 11)), (5, "tue", 1, (5, 11)),
+                                             (6, "wed", 2, (6, 11)), (6, "wed", 1, (6, 6))):
+            with self.subTest(first=first, weekday=weekday, doses=doses):
+                old, drugs = self._overlap_case()
+                start = f"2027-01-{first:02}"
+                extra = _drug("A", days=12 - first, started_on=start, ended_on="2027-01-11")
+                value = {"pattern": "weekdays", "start_basis": "unknown", "weekdays": [weekday],
+                         "calendar_days": 6, "dose_days": doses}
+                self.w.create(start, [extra], kind="temporary", instructions=[dict(care._daily(None, 11), value=value)])
+                for rows, matches in self._windows(old, drugs, "DBAC"):
+                    self.assertIn("relation_missing", matches[2]["reasons"])
+                    self._check_overlap(rows, morning=held)
+
     def test_impossible_weekdays_cannot_shorten_a_shared_regular_pack(self):
         held = [("2027-01-05", "2027-01-11", False)]
         valid = [("2027-01-05", "2027-01-05", True), ("2027-01-06", "2027-01-11", False)]
@@ -1042,6 +1056,47 @@ class TestCarryover(TestCase):
                     self.assertEqual("schedule_changed" in rows["A"]["period"]["reasons"], bool(held))
                     for key, slot in product("AB", ("morning", "evening")):
                         self.assertEqual(_pack(rows[key], slot), _january_hold(*held))
+
+    def test_line_and_split_doses_check_the_original_timing_count_even_without_per_day(self):
+        am = care._quantity(care._daily(None, None), "0.5")
+        pm = care._quantity(care._daily(None, None, timing="evening"), "1/2")
+        conflict = {"amount": "2", "single": "0.5"}
+        for fields, rules, eligible in (
+            (conflict, [am, pm], False), (conflict, [am], False), (conflict, [], False),
+            ({"amount": "1.5", "portions": ["0.5"] * 3}, [am, pm], False),
+            ({"supplements": [{"kind": "5", "text": "毎日1回。"}]}, [am, pm], False),
+            ({"single": "1/2"}, [am, pm], True), ({"single": "1/2"}, [], True),
+        ):
+            with self.subTest(fields=fields, rules=rules):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                drugs = _twice_daily("ABD", 28)
+                drugs[0] = dict(_drug("A", slots=("morning", "evening"), **fields), per_day=None)
+                old = self.previous([dict(line, days=14) for line in drugs], prep_groups=[_group(1, 1, 2), _group(2, 3)])
+                for rows, _ in self._windows(old, drugs, "ABD", instructions=rules):
+                    self.assertEqual("dosage" in rows["A"]["period"]["reasons"], not eligible)
+                    self.assertEqual("schedule_changed" in rows["A"]["period"]["reasons"], bool(rules) and not eligible)
+                    for key, slot in product("ABD", ("morning", "evening")):
+                        self.assertEqual(_pack(rows[key], slot), [("2027-01-01", "2027-01-28", key == "D" or eligible)])
+
+    def test_split_doses_compare_the_period_resolved_on_the_target_line(self):
+        for start, end, fields, eligible in (
+            (None, 11, {}, True), (5, None, {}, True), (None, None, {}, True), (5, 11, {}, True),
+            (None, 11, {"dose_days": 7}, True), (None, 11, {"dose_days": 6}, False),
+            (None, 11, {"start_basis": "unknown"}, False),
+        ):
+            with self.subTest(start=start, end=end, fields=fields):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                drugs = [_drug(k, i, slots=("morning", "evening"), days=7) for i, k in enumerate("AB", 1)]
+                old = self.previous([dict(line, days=14) for line in drugs], start="2026-12-22",
+                                    prep_groups=[_group(1, 1, 2)])
+                drugs[0].update(started_on="2027-01-05", ended_on="2027-01-11")
+                am = care._quantity(care._daily(start, end), "0.5")
+                am["value"].update(fields)
+                pm = care._quantity(care._daily(5, 11, timing="evening"), "1/2")
+                for rows, _ in self._windows(old, drugs, "AB", instructions=[am, pm]):
+                    self.assertEqual("schedule_changed" in rows["A"]["period"]["reasons"], not eligible)
+                    for key, slot in product("AB", ("morning", "evening")):
+                        self.assertEqual(_pack(rows[key], slot), [("2027-01-05", "2027-01-11", eligible)])
 
     def test_regular_pack_members_end_on_their_own_last_day(self):
         old = self.previous([_drug(k, i, days=14) for i, k in enumerate("AB", 1)], prep_groups=[_group(1, 1, 2)])

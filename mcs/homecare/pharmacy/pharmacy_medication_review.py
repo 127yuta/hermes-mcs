@@ -15,8 +15,8 @@ from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
 import pharmacy_directions as directions
-from pharmacy_expected import (line_timings, resolve_line_timings, same_schedule_dose, schedule_interval,
-                               timing_bounds, timing_schedules)
+from pharmacy_expected import (checked_line_timings, line_timings, resolve_line_timings, same_schedule_dose,
+                               schedule_interval, timing_bounds, timing_schedules)
 from pharmacy_instruction_fields import WEEKDAYS
 from pharmacy_instructions import course_line_keys, positions as instruction_positions
 from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
@@ -61,13 +61,7 @@ def _previous_timings(line, lines):
     """旧指示は用量も読める明細で照合する。時点欄の欠落は指定なしとは区別する。"""
     if "timings" not in line or not copying.comparable(line):
         return None
-    slots = resolve_line_timings(line)
-    if slots is not None and line.get("direction"):
-        # 訂正で薬が減った場合も、補足を共有していたかは参照した版で確かめる。
-        shared = sum(other.get("rp_no") == line.get("rp_no") for other in lines) > 1
-        if not directions.timing_count_matches(line, slots, shared=shared):
-            return None
-    return slots
+    return checked_line_timings(line, lines)
 
 
 def _events(db, patient, courses, fields=_LINE_FIELDS):

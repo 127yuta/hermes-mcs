@@ -9,7 +9,7 @@ from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash, positive
 from pharmacy_carryover_evidence import Evidence, READ_ERRORS, line_keys, packing_references
 import pharmacy_directions
-from pharmacy_expected import line_timings
+from pharmacy_expected import checked_line_timings, line_timings
 from pharmacy_instructions import positions
 from pharmacy_medication_changes import SLOTS
 import pharmacy_paper_lifecycle as paper
@@ -331,6 +331,10 @@ def _row(current, pos, key, match, protected, target, old, evidence, history):
         reasons.add("no_unique_match")
     if _fill_review(current, target) or old and _fill_review(previous, evidence.paper[old - 1]):
         reasons.add("fill_review")
+    # 薬品行自体の矛盾は、追加指示のない時点にも及ぶ。剤の構成は版ごとに確認する。
+    if old and (checked_line_timings(line, current["lines"]) is None
+                or checked_line_timings(previous["lines"][old - 1], previous["lines"]) is None):
+        reasons.add("dosage")
     origin = _origin(current)
     original_prep = bool(target and target.get("prep") or (current.get("paper_origin") or {}).get("note_prep")
                          or any(s["kind"] == "2" for s in (line.get("direction") or {}).get("supplements", ())))
