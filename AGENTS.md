@@ -57,6 +57,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
   版に向けた実装は、バージョン別のリリースブランチ `release/<版>` をベースに 1 Issue ≒ 1 PR（Draft PR）で積み上げ、最後に `release/<版>` から `main` へリリース PR を1本開く（`docs/development/GITHUB_WORKFLOW.md`「バージョン別ブランチと事前 PR の運用」）。
   対象 Issue は **実装予定バージョンが数値順で最も若い版**（`即時適用` → `v1.5.3` → `v1.5.4` → `v1.7.0` → … → `版未定`）から順に着手し、同一版内では依存順（先行差分なし優先）→ Issue 番号昇順で選ぶ。PR タイトル先頭に `[vX.Y.Z]`、版ラベル（例: `v1.5.4`）、本文に実装予定バージョンを必ず記載する。`release/<版>` 向け個別 PR は手元で静的検査を通してから Draft PR で作成し、取り込む順に所有者が Ready 化して CI を実行・マージする。
+  定期・継続実行では、未マージ Draft PR の同時オープン上限（1版あたり 6 本）、`PR作成済み` ラベルおよび全 open PR 照合による二重着手防止、既存 open PR との変更ファイル重複回避、空きディスク容量 10GB 未満・GitHub API 残量 500 未満での自動停止、push 完了後の作業用 worktree 即時削除、仕様不明・3回失敗時の `保留` 撤退、先行版更新時の追従確認を必須とする（詳細は `docs/development/GITHUB_WORKFLOW.md`）。
   置き場所は Mac では `~/.mcs-wt/<名前>`。Codex・Herdr などが自動で作る worktree はその既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
   `main` は worktree に取り出さず、版ブランチは公開済みの直前版なら `origin/main`、未マージの先行版に依存するなら直前の `origin/release/<前版>` から作る。個別 PR の作業ブランチは `origin/release/<版>` から作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
@@ -118,7 +119,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 
 - agmsg team `devflow-mcs` と devflow の運用は廃止済み（2026-10-02）。その座席・受信コマンド・フックを使わず、中央設定を推測で再作成しない。
 - レビューの受入は技術的な受入で、merge・配備の許可ではない。
-- 修正済みの issue は削除（delete）せず、履歴を残して close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」）。`release/<版>` に実装済みで `main` 未マージの issue には `実装済み:リリース待ち` ラベルを付け、`main` 向け最終リリース PR の `Closes #番号` で自動 close する。
+- 修正済みの issue は削除（delete）せず、履歴を残して close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」）。Draft PR を作成したら `PR作成済み`、`release/<版>` へマージ済みで `main` 未マージになったら `実装済み:リリース待ち` ラベルへ付け替え、`main` 向け最終リリース PR の `Closes #番号` で自動 close する。
 - GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。`main` 向け PR は下書きにしない（所有者 2026-11-17）。`release/<版>` 向け事前 PR は Draft で作成する（所有者 2026-12-29）。merge・tag・Release・配備の許可は含まない。
 
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること
