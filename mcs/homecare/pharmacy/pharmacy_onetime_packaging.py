@@ -3,6 +3,8 @@ from copy import deepcopy
 
 from homecare_records import calendar_date
 from mcs_util import canonical, payload_hash, positive
+import pharmacy_expected as expected
+from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions
 import pharmacy_rp as rp
 
@@ -27,9 +29,8 @@ def _packaging(rx):
     _check(_effective(rx) and "voided_at" in rx and rx.get("content_changed") is False)
     _check(rx.get("period_applicable") is False, "use_period")
     _check(all(rx.get(key) is False for key in _GUARDS), "protected")
-    _check(positive(rx["patient_id"]) and positive(rx["source_key"]))
-    _check(calendar_date(rx["issued_on"]) and isinstance(rx["instructions"], list))
-    _check(type(rx["defaults_revision"]) is int and rx["defaults_revision"] >= 0)
+    _check(positive(rx["patient_id"]) and positive(rx["source_key"]) and calendar_date(rx["issued_on"]))
+    _check(isinstance(rx["instructions"], list) and type(rx["defaults_revision"]) is int and rx["defaults_revision"] >= 0)
     lines, bad = rx["lines"], []
     _check(isinstance(lines, list) and lines)
     for line in lines:
@@ -51,8 +52,7 @@ def _packaging(rx):
                 cells = {(pos, t) for t in group["timings"] or slots}
                 _check(not occupied.intersection(cells) and not lines[pos - 1]["pack_exclusion"])
                 occupied.update(cells)
-    for line, ref in zip(lines, refs, strict=True):
-        _check(bool(line.get("one_pack")) == bool(ref.get("one_pack")), "ambiguous_mark")
+    _check([bool(r.get("one_pack")) for r in lines] == [bool(r.get("one_pack")) for r in refs], "ambiguous_mark")
     return groups
 
 
@@ -64,7 +64,6 @@ def _targets(rx, groups, numbers):
     cells = {(p, t) for g in selected for p in g["positions"] for t in g["timings"]}
     _protect(rx, groups, cells)
     return selected, cells
-
 
 def _protect(rx, groups, cells, *, retained=()):
     kept = {(p, t, g["kind"]) for g in retained for p in g["positions"]
@@ -98,9 +97,7 @@ def _reference(rx):
 
 def _schedules(rx, ids):
     """版ごとに追加指示の対象を解決し、写し元の行番号で服用条件を比較する。"""
-    for order in rx["instructions"]:
-        if order["kind"] != "schedule":
-            continue
+    for order in (o for o in rx["instructions"] if o["kind"] == "schedule"):
         refs, slots = order["targets"], set(order.get("timings", ()))
         positions = instructions.positions(refs, rx["lines"], rx["prep_groups"])
         rows = sorted(ids[p - 1] for p in positions if not slots or not slots.isdisjoint(rx["lines"][p - 1]["timings"]))
@@ -109,24 +106,42 @@ def _schedules(rx, ids):
             body = {k: v for k, v in order.items() if k not in ("origin", "targets")}
             yield canonical([refs[0]["scope"], rows, body])
 
+def _dosing(rx, position, slot):
+    """同包する時点だけの服用期間を解決する。処方日による開始日の推定は使わない。"""
+    line = {"ended_on": None, **rx["lines"][position - 1]}
+    rules = [dict(r, timings=[]) for r in expected.line_schedules(rx["instructions"], position, line["rp_no"])
+             if r["status"] == "confirmed" and (not r.get("timings") or slot in r["timings"])]
+    _check(len(rules) <= 1 and slot in expected.line_timings(line) and positive(line["days"]))
+    period = expected.line_period(dict(line, schedule_instructions=rules), rx["issued_on"])
+    _check(period["mark"] == "period" and not period.get("start_substituted"))
+    value = rules[0]["value"] if rules else {"pattern": "daily"}
+    span = calendar_span(period["start"], period["end"].isoformat())
+    step = {"daily": 1, "every_other_day": 2}.get(value["pattern"])
+    _check(step and line["line_kind"] == "regular" and line.get("interval_days") in (None, step))
+    doses = (span + step - 1) // step
+    _check(span > 0 and value.get("calendar_days", span) == span and value.get("dose_days", doses) == doses)
+    return period["start"], period["end"], line["days"], step
 
-def _mapping(source, dest):
+def _mapping(source, dest, groups):
     """前回Doの指定元と全行の一対一対応を照合する。番号だけでは対応を決めない。"""
-    origin, ids = dest["copy_origin"], dest["copy_row_ids"]
+    origin, ids, lines = dest["copy_origin"], dest["copy_row_ids"], source["lines"]
     _check(origin["kind"] == "previous_do" and positive(origin["source_version"])
            and origin["source_version"] == source["version"] and positive(dest["copied_from"])
            and dest["copied_from"] == source["prescription_id"] != dest.get("prescription_id"))
     _check(source["issued_on"] <= dest["issued_on"])
     _check(all(source[k] == dest[k] for k in ("patient_id", "source_key", "defaults_revision")))
-    lines = source["lines"]
     positions = range(1, len(lines) + 1)
     _check(isinstance(ids, list) and all(positive(i) for i in ids) and sorted(ids) == list(positions))
-    _check(len({(line["code_system"], line["drug_code"]) for line in lines}) == len(lines))
-    _check(len({line["drug_name"] for line in lines}) == len(lines))
+    _check(len({(r["code_system"], r["drug_code"]) for r in lines}) == len(lines) == len({r["drug_name"] for r in lines}))
     for old, line in zip(ids, dest["lines"], strict=True):
         _check(all(line.get(k) == lines[old - 1].get(k) for k in _LINE_FIELDS))
     _check(sorted(_schedules(source, positions)) == sorted(_schedules(dest, ids)))
-    return {old: new for new, old in enumerate(ids, 1)}
+    mapping = {old: new for new, old in enumerate(ids, 1)}
+    for group in (g for g in groups if g["kind"] == "one_pack"):
+        members = group["positions"]
+        for slot in group["timings"] or {t for p in members for t in lines[p - 1]["timings"]}:
+            _check(len({(_dosing(source, p, slot), _dosing(dest, mapping[p], slot)) for p in members}) == 1)
+    return mapping
 
 
 def _marker(rx, selected, normal):
@@ -145,8 +160,7 @@ def mark(rx, group_nos, *, normal=None, recovery=False):
         raise ValueError("invalid_packaging") from None
     try:
         _check(classify(normal) == "normal")
-        _packaging(normal)
-        _mapping(normal, rx)
+        _mapping(normal, rx, _packaging(normal))
         reference = {**_reference(normal), "positions": rx["copy_row_ids"]}
     except _INVALID:
         reference = None  # 追えない由来を残さず、今回の別包を通常扱いにもしない。
@@ -156,8 +170,7 @@ def mark(rx, group_nos, *, normal=None, recovery=False):
 def _read(rx):
     if not _effective(rx) or rx.get("content_changed", False) is not False:
         return "expired", None
-    saved = rx.get("onetime")
-    if saved is None:
+    if (saved := rx.get("onetime")) is None:
         return "normal", None
     try:
         groups = _packaging(rx)
@@ -185,9 +198,7 @@ def correction(rx, *, echoed=None, clear=False, supported=False):
 def _restore(groups, cells, mapping):
     """変更前の組から今回限りの時点を取り出す。組の一部の薬だけは戻せない。"""
     restored, covered = [], set()
-    for group in groups:
-        if group["kind"] == "crush":
-            continue
+    for group in (g for g in groups if g["kind"] != "crush"):
         members = sorted(mapping[p] for p in group["positions"])
         timings = [t for t in group["timings"] if all((p, t) in cells for p in members)]
         if timings:
@@ -202,29 +213,24 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
     state, selection = _read(previous)
     if state == "normal":
         return {"action": "carry"}
-    unset = {"action": "unset"}
-    if state == "expired" or recovery is not False or supported is not True or normal is None:
-        return unset
-    groups, numbers, cells = selection
     try:
-        saved = previous["onetime"]
+        _check(state == "onetime" and recovery is False and supported is True and normal is not None)
+        groups, numbers, cells = selection
         _check(classify(normal) == "normal" and current.get("onetime") is None)
         _check(not _packaging(current) and current.get("prescription_id") != normal["prescription_id"])
-        before = _packaging(normal)
-        _check(canonical(saved["normal"]) == canonical({**_reference(normal), "positions": previous["copy_row_ids"]}))
-        old, new = _mapping(normal, previous), _mapping(previous, current)
-        _protect(normal, before, {(previous["copy_row_ids"][p - 1], t) for p, t in cells})
-        restored = _restore(before, cells, old)
+        before, ids = _packaging(normal), previous["copy_row_ids"]
+        _check(canonical(previous["onetime"]["normal"]) == canonical(dict(_reference(normal), positions=ids)))
+        _protect(normal, before, {(ids[p - 1], t) for p, t in cells})
+        restored = _restore(before, cells, _mapping(normal, previous, before))
         retained = [g for g in groups if g["group_no"] not in numbers]
         index = numbers[0] - 1
         plan = retained[:index] + restored + retained[index:]
         _check(len(plan) <= rp.MAX_GROUPS)
         # 群の統合・分割で追加指示の参照先が変わるなら、一括反映できない。
-        for order in previous["instructions"]:
-            for ref in order["targets"]:
-                if ref["scope"] == "group":
-                    index = ref["number"] - 1
-                    _check(0 <= index < len(plan) and plan[index] is groups[index])
+        for ref in (r for order in previous["instructions"] for r in order["targets"] if r["scope"] == "group"):
+            index = ref["number"] - 1
+            _check(0 <= index < len(plan) and plan[index] is groups[index])
+        new = _mapping(previous, current, plan)
         for index, group in enumerate(plan, 1):
             group.update(group_no=index, positions=sorted(new[p] for p in group["positions"]))
         _protect(current, plan, {(new[p], t) for p, t in cells}, retained=retained)
@@ -232,4 +238,4 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         return {"action": "restore", "prep_groups": plan,
                 "one_pack": [True if n in packed else None for n in range(1, len(new) + 1)]}
     except _INVALID:
-        return unset
+        return {"action": "unset"}
