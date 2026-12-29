@@ -18,6 +18,7 @@ function leavingEditors() {
 }
 // Synthetic prescriptions use official usage codes with fully invented products.
 const RX_TEST_AM = {code: "1011000400000000", name: "１日１回朝食後　服用", forms: ["1", "4", "6", "9"], per_day: 1, site: 0};
+const RX_TEST_12H = {code: "1022000000000000", name: "１日２回　１２時間毎　服用", forms: ["1", "4", "6", "9"], per_day: 2, site: 0, timings: []};
 const RX_TEST_MEALS = {code: "1013044400000000", name: "１日３回朝昼夕食後　服用", forms: ["1", "4", "6", "9"], per_day: 3, site: 0};
 const RX_TEST_PRN = {code: "1050110000000000", name: "疼痛時　服用", forms: ["2", "4", "6", "9"], per_day: null, as_needed: true, site: 0};
 const RX_TEST_SKIN = {code: "2B72000000000000", name: "１日２回　塗布", forms: ["3", "6", "9"], per_day: 2, site: 3};
@@ -153,6 +154,14 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
 }
 const rxRps = form => form.querySelectorAll(".rx-rp");
 
+function rxSplitFill() {
+  const original = {kind: "split", basis: "rx_original", split: {current: 1, total: 2}, portions: [
+    {rp_no: 1, current: 14, total: 28, unit: "日分", positions: [1]},
+    {rp_no: 2, current: 10, total: 20, unit: "日分", positions: [2]}]};
+  return {...original, basis: "corrected", original, portions: [{...original.portions[0], current: 8}, original.portions[1]],
+    registered: [{position: 1, days: 7, times: null}, {position: 2, days: 10, times: null}]};
+}
+
 function rxPreviousRecord(extra = {}) {
   const first = {days: 28, timings: ["morning"], started_on: "2026-11-20", ended_on: "2026-12-17", one_pack: true,
     single: "1", daily_quantity: 1, quantity_unit: "錠", dose: "1錠", total_quantity: null, total_unit: "", usage_read: "manual"};
@@ -170,5 +179,5 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
-module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
-  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord};
+module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
+  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};

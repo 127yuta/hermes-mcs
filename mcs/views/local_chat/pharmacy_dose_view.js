@@ -122,15 +122,28 @@ function rxDoseSlots(line, master) {
   const missing = line.dosage?.portions?.length ? "表のどの時点か特定できません" : "時点の記録なし";
   if (line.unreadable_direction) return {reason: "用法を読み取れません"};
   if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
-  const times = master?.timings;
+  const entry = rxDirectionMasterMatches(line, master) ? master : null;
+  const times = entry?.timings, count = line.per_day ?? entry?.per_day;
+  const recorded = line.timings?.length && (dir || line.usage_read === "manual");
+  if (recorded && (!rxKnownTimings(line.timings) || count != null && count !== line.timings.length)) {
+    return {reason: "1日の回数と服用時点が合いません。", timingConflict: true};
+  }
+  // An hourly direction can fix the count without specifying any meal times.
+  if (rxDirectionCountConflict(entry, line.per_day)) {
+    return {reason: rxInstructionLine(!recorded && missing, "1日の回数が用法と合いません。"), countConflict: true};
+  }
   let result = {reason: missing};
-  if (line.timings?.length && (dir || line.usage_read === "manual")) {
-    result = rxKnownTimings(line.timings) && (line.per_day == null || line.per_day === line.timings.length)
-      ? {slots: line.timings} : {reason: "時点を確認してください"};
-  } else if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
-      master.name === line.usage && (!master.forms?.length || master.forms.includes(dir.form)) &&
-      rxKnownTimings(times) && times.length && master.per_day === times.length &&
-      (line.per_day == null || line.per_day === times.length)) result = {slots: times, fromCode: true};
+  if (recorded) {
+    // As on save, compare the set of explicit times, independently of checkbox order.
+    if (times?.length && (!rxKnownTimings(times) || times.length !== line.timings.length ||
+        times.some(t => !line.timings.includes(t)))) {
+      return {reason: RX_EP_ERRORS.timings, timingConflict: true};
+    }
+    result = {slots: line.timings};
+  } else if (rxKnownTimings(times) && times.length && !rxDirectionFormConflict(master, dir.form) &&
+      master.per_day === times.length && (line.per_day == null || line.per_day === times.length)) {
+    result = {slots: times, fromCode: true};
+  }
   // Spacing prevents a daily cell, but does not erase a recorded time from a group's breakdown.
   if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) {
     return {reason: "隔日・間隔指定", spaced: true, recordedSlots: result.slots, fromCode: result.fromCode};
@@ -169,11 +182,15 @@ function rxViewScopeMatches(item, groups) {
   });
 }
 
-function rxDoseDayCheck(row, timings) {
-  const special = row.schedules.some(({item}) => item.status === "confirmed" &&
+function rxDoseDayCheck(row, timings, {includeCalendar = true} = {}) {
+  const special = row.schedules.filter(({item}) => item.status === "confirmed" &&
     item.value?.pattern && item.value.pattern !== "daily" &&
     (!timings?.length || !item.timings?.length || item.timings.some(t => timings.includes(t))));
-  return row.spaced || special ? "日ごとの指示を確認" : "";
+  // Conditional PRN instructions have no calendar. Preserve their original scope.
+  const prn = special.filter(({item}) => item.value.pattern === "prn_conditional");
+  const sources = prn.map(entry => "追加指示" + entry.number).join("・");
+  return rxInstructionLine(sources && sources + "（条件付き頓用）の対象の薬を確認",
+    includeCalendar && (row.spaced || special.length > prn.length) && "日ごとの指示を確認");
 }
 
 function rxInstructionState(rx) {
@@ -245,7 +262,12 @@ function rxDoseProjection(rx) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
-    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source: rx.rows?.[index],
+    const source = rx.rows?.[index];
+    // Only the editor supplies new text while the saved direction is still unreadable.
+    const retypedUsage = source && line.unreadable_direction && line.direction?.form === "2" && line.usage
+      ? [line.usage, ...rxUsageDetails(line)] : null;
+    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source, retypedUsage,
+      formConflict: rxDirectionFormConflict(master, line.direction?.form),
       groups: [], instructions: [], ...rxDoseSlots(line, master)};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
@@ -270,8 +292,13 @@ function rxDoseProjection(rx) {
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
-    const positions = !item.stale && rxViewTargets(item, rx, rows, usable, mixed);
+    const positions = (!item.stale || item.stale === "course") && rxViewTargets(item, rx, rows, usable, mixed);
     const stale = item.stale || (!positions ? "target" : !rxViewScopeMatches(item, usable) ? "course" : "");
+    // A changed course retains the drug identities for warnings only. Never
+    // attach the stale instruction or guess a scope after a target was lost.
+    if (stale && item.kind === "schedule") {
+      for (const row of rows) if (!positions || positions.has(row.position)) row.staleSchedule = true;
+    }
     const entry = {item, number: i + 1, stale, positions: stale ? new Set() : positions};
     for (const n of entry.positions) rows[n - 1].instructions.push(entry);
     return entry;
@@ -287,7 +314,9 @@ function rxDoseProjection(rx) {
     row.schedules = row.instructions.filter(({item}) => item.kind === "schedule" && !["none", "not_applicable"].includes(item.status));
     if (rxDoseDayCheck(row)) {
       row.slots = null;
-      row.reason ||= rxDoseDayCheck(row, row.recordedSlots);
+      const check = rxDoseDayCheck(row, row.recordedSlots, {includeCalendar: !row.reason});
+      if (!row.reason) row.reason = check;
+      else if (!rxAsNeeded(row.line)) row.targetCheck = check;
     }
   }
   const missing = rx.unreadable_targets || usable.length !== groups.length ||
@@ -343,9 +372,6 @@ function rxPeriodsOverlap(a, b) {
 }
 
 function rxDoseOnDay(period, day) {
-  // Keep a contradictory row visible for correction. Stale instructions
-  // with reversed dates never enter the projection.
-  if (period.starts_on && period.ends_on && period.starts_on > period.ends_on) return true;
   return !day || rxPeriodsOverlap(period, {starts_on: day, ends_on: day});
 }
 
@@ -353,7 +379,8 @@ function rxDoseGroupMethod(group, mark, item, timing, label) {
   if (item.status !== "confirmed" || item.value?.method !== group.kind) return mark + " " + label;
   const check = item.kind === "processing" ? rxProcessingCheckLabel(item) : item._needsReconfirm && "再確認";
   const extra = item.value.group_label !== group.label && item.value.group_label;
-  const scope = rxScopeText({...item, timings: timing || rxEqual(group.timings, item.timings) ? [] : item.timings});
+  const sameTimings = rxEqual([...(group.timings || [])].sort(), [...(item.timings || [])].sort());
+  const scope = rxScopeText({...item, timings: timing || sameTimings ? [] : item.timings});
   return [mark + (check ? "・" + check : ""), extra, scope].filter(Boolean).join(" ");
 }
 
@@ -364,8 +391,11 @@ function rxDoseEntries(row, timing, day) {
   const applies = rule => (!timing || !rule.timings?.length || rule.timings.includes(timing)) && rxDoseOnDay(rule, day);
   const groupMark = group => [rxGroupName(group), !timing && rxScopeText(group)].filter(Boolean).join(" ");
   const parts = [], packing = [], grouped = new Map();
-  if (line.pack_exclusion) {
-    parts.push({text: rxExclusionText(line.pack_exclusion) + "・全時点", kind: "packing", note: line.pack_exclusion_note});
+  const exclusion = line.pack_exclusion && {
+    text: rxExclusionText(line.pack_exclusion) + "・全時点", kind: "packing", note: line.pack_exclusion_note,
+  };
+  if (exclusion) {
+    parts.push(exclusion);
     packing.push({method: "excluded", rule: {}});
   }
   if (row.standalonePack) {
@@ -383,12 +413,27 @@ function rxDoseEntries(row, timing, day) {
   for (const entry of row.instructions) {
     const {item} = entry;
     if (!["packing", "processing"].includes(item.kind) || !applies(item)) continue;
+    const scopeKind = item.targets?.[0]?.scope;
     const groupTargets = item.targets.filter(t => t.scope === "group");
-    const scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && grouped.has(g));
+    let scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && grouped.has(g));
     if (groupTargets.length && !scoped.length) continue;
     if (timing && item._needsReconfirm) {
       const kind = item.kind === "packing" ? "包装" : "加工";
       parts.push({text: [kind, "前回Do再確認要", rxScopeText(item)].filter(Boolean).join("　"), kind: item.kind, entry});
+      continue;
+    }
+    // Deduplicate a line-scoped crush instruction that states the same fact as an existing crush group.
+    if (!groupTargets.length && scopeKind === "line" && item.kind === "processing" &&
+        item.status === "confirmed" && item.value?.method === "crush" && !item.starts_on && !item.ends_on) {
+      const same = groups.filter(g => g.kind === "crush" && grouped.has(g) &&
+        rxEqual([...(g.timings || [])].sort(), [...(item.timings || [])].sort()) && !g.starts_on && !g.ends_on);
+      if (same.length === 1) scoped = same;
+    }
+    // Share only the label. The source still needs its period check and original instruction.
+    if (exclusion && !exclusion.entry && scopeKind === "line" && item.kind === "packing" && item.status === "confirmed" &&
+        item.value?.method === "excluded" && !item.timings?.length && !item.starts_on && !item.ends_on &&
+        !item._needsReconfirm && item.value.exclusion_reason === line.pack_exclusion) {
+      exclusion.entry = entry;
       continue;
     }
     if (item.kind === "packing" && item.status === "confirmed" && !item._needsReconfirm) {
@@ -547,6 +592,13 @@ function rxDosePeriodCheck(start, end) {
   return start > end ? "服用期間を確認" : "";
 }
 
+// A possible overlap is enough to withhold a dose. Packaging and processing
+// need a course with both dates resolved before we can dismiss the warning.
+function rxDoseOverlapsCourse(periods, range, {requireBounds = false} = {}) {
+  return periods.some(p => !p.check && rxPeriodsOverlap(p, range) &&
+    (!requireBounds || !rxDosePeriodCheck(p.starts_on, p.ends_on)));
+}
+
 function rxDosePeriodState(periods, day) {
   const active = periods.filter(period => rxDoseOnDay(period, day));
   if (!periods.length) return {active};
@@ -560,19 +612,19 @@ function rxDosePeriodState(periods, day) {
   }).filter(Boolean);
   // With no date selected a pending course can invalidate a displayed
   // dose only where the two periods overlap, including their endpoints.
-  const uncertain = day ? !!checks.length : active.some(p => p.check &&
-    (!p.pending || active.some(other => !other.check && rxPeriodsOverlap(p, other))));
+  const uncertain = day ? !!checks.length : active.some(p => p.check && (!p.pending || rxDoseOverlapsCourse(active, p)));
   return {active, check: checks.join("　"), uncertain};
 }
 
 function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, schedules}) {
   const {text, entry, group, note} = mark;
   const {item, number} = entry || {};
-  const mismatch = item && !periods.some(period => rxPeriodsOverlap(item, period));
+  const mismatch = item && !rxDoseOverlapsCourse(periods, item, {requireBounds: true});
   const warn = mismatch || /未確認|再確認|要確認|範囲を確認|実施不可|不明/.test(text);
-  const label = [text, number && "追加指示" + number, mismatch && "服用期間を確認"].filter(Boolean).join("　");
   const cls = warn ? "hc-caution" : "";
   if (!entry && !group) return el("span", [text, note].filter(Boolean).join("　"), cls);
+  const label = [text, number && "追加指示" + number, mismatch && "服用期間を確認",
+    note && "処方行の補足 " + note].filter(Boolean).join("　");
   // Expand on demand. A prescription-wide instruction can cover 60 medicines.
   const details = el("details", null, "rx-dose-source", el("summary", label, cls));
   details.ontoggle = () => {
@@ -723,10 +775,13 @@ function rxViewTiming(body, model, jump, schedules) {
     const {line, recordedSlots: slots, reason, fromCode} = row;
     const label = rxViewDrug(row, jump);
     if (reason || !slots?.length) {
-      if (!reason || /時点|読み取れません|未設定|不明/.test(reason)) uncertain++;
-      const entry = el("li", null, "", label, el("span", reason || "時点を確認してください", "hc-quiet"), rxDrugCaption(row, rx));
+      if (!reason || row.countConflict || /時点|読み取れません|未設定|不明/.test(reason)) uncertain++;
+      const entry = el("li", null, "", label, el("span", reason || "時点を確認してください", "hc-quiet"));
+      if (row.targetCheck) entry.append(el("span", row.targetCheck, "hc-caution"));
+      entry.append(rxDrugCaption(row, rx));
       const marks = rxDoseMarks(row);
       if (marks.length) entry.append(el("span", marks.join("　")));
+      rxViewPrn(entry, row, model, jump);
       outside.append(entry);
       continue;
     }

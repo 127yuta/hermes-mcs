@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "1日の回数が用法と合わない薬の日別表示と一包化の分割を保留",
+  "summary": "「12時間毎」のように服用時点を指定しない用法でも、1日の回数が合わないときは日ごとの量を表示しません。その薬を含む時点指定のない一包化を分けようとすると、該当する行番号を示して元の組を保ちます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "追加指示の対象の薬が分かるときは、その薬の期間を訂正しても別の薬の隔日表示や頓服の記録は変わりません。",
+    "服用間隔と指定日が合わないときは、一包化の内訳にも理由と追加指示の番号を示します。",
+    "定期薬の服用時点が分からないときも、処方全体に条件付き頓用の指示があれば、指示番号を示して対象の薬の確認を促します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_dose_view.js",
+    "mcs/views/local_chat/pharmacy_schedule_view.js",
+    "mcs/views/local_chat/pharmacy_prn_view.js"
+  ]
+}

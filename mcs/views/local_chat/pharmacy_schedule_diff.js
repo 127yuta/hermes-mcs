@@ -60,7 +60,7 @@ function rxChangeDose(row, timing, date, periods, plan) {
   for (const p of active) {
     if (p.entry) state.sources.add(p.entry);
     if (p.entry?.item.value?.start_basis === "unknown") state.warnings.push("起点不明");
-    else if (p.check) state.warnings.push(p.check);
+    else if (p.check) state.warnings.push(rxScheduleReason(p.entry, p.check));
   }
   if (active.length > 1) {
     state.fields["適用期間"] = active.filter(p => p.entry).map(p =>

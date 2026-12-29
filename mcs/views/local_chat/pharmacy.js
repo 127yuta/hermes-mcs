@@ -258,17 +258,37 @@ function overdueCard(current) {
   const entry = row => {
     const tail = el("div", null, "rx-reception-source");
     if (row.days_past) tail.append(el("span", row.days_past + "日"));
-    const source = row.source;
-    if (!source || row.name === null) return tail;
+    const forecast = row.source, source = row.previous || forecast;
+    if (!forecast || forecast.patient_id !== row.patient_id || source.patient_id !== row.patient_id || row.name === null) return tail;
     const allowed = scopeAllowsPatient(row.patient_id);
-    if (allowed) tail.append(el("p", [dayLabel(source.issued_on), source.institution || "処方元未登録", source.department].filter(Boolean).join(" ")));
+    const different = source.prescription_id !== forecast.prescription_id;
+    const basis = row.basis;
+    const calculation = basis?.prescription_id && basis.prescription_id !== source.prescription_id ?
+      `計算のもと　処方ID ${basis.prescription_id}${basis.days ? `（${basis.days}日分）` : ""}` : "";
+    const choose = !allowed || different || Boolean(calculation);
+    if (allowed) {
+      if (calculation) tail.append(el("p", calculation));
+      const title = [choose && "前回Doの写し元", dayLabel(source.issued_on),
+        source.institution || "処方元未登録", source.department, source.prescription_kind === "temporary" && "臨時",
+        choose && !source.fill_basis?.same_day_count && `処方ID ${source.prescription_id}`].filter(Boolean).join(" ");
+      tail.append(el("p", rxDoLabel(source, title)));
+    }
     if (!canWriteNonclinical()) return tail;
-    const start = () => setScreen("patients", {patient: row.patient_id, tab: "edit", section: "prescriptions", onShown: tab => {
-      if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== row.patient_id ||
-          hc.patientIdentity?.patient_id !== row.patient_id || !scopeAllowsPatient(row.patient_id)) return;
-      hc.page?.querySelector('[data-register-section="prescriptions"]')?.openPrevious?.(source);
-    }});
-    tail.append(el("div", null, "rx-create-entry", ...coopScopedOpen("前回の内容で受け付ける", allowed, start)));
+    const {actor, user, assignmentRevision} = hc;
+    const start = () => {
+      if (!current() || !tail.isConnected || hc.actor !== actor || hc.user !== user ||
+          hc.assignmentRevision !== assignmentRevision || !rxCanEnter(row.patient_id)) return;
+      const scope = careScopeGuard();
+      const canEnter = () => scope() && hc.mode === "patients" && hc.patient === row.patient_id &&
+        hc.patientIdentity?.patient_id === row.patient_id && rxCanEnter(row.patient_id);
+      return setScreen("patients", {patient: row.patient_id, tab: "edit", section: "prescriptions", onShown: tab => {
+        if (tab !== "edit" || !canEnter()) return;
+        hc.page?.querySelector('[data-register-section="prescriptions"]')?.openPrevious?.(source,
+          {current: canEnter, forecast, calculation, choose});
+      }});
+    };
+    tail.append(el("div", null, rxSupportsMobileEntry() ? "" : "rx-create-entry",
+      ...coopScopedOpen(choose ? "前回Doの写し元を選ぶ" : "前回の内容で受け付ける", allowed, start)));
     return tail;
   };
   const part = pharmacyPart(title, current,

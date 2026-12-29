@@ -206,14 +206,14 @@ async function checkDailyWorkUx() {
     assert.doesNotMatch(content(page.querySelector(".today-read-warnings")), /直前の記録/);
     run('hcMain(el("div"))'); // A new trip to Today does not keep the previous screen's receipts.
     // Reconnection checks the whole document, while navigation checks the active page.
-    const mounted = document.body.contains(page);
-    if (!mounted) document.body.append(page);
-    // Two reasons for the same post must not become a second submission while a receipt is outstanding.
-    run("todayPlace().pages = 3");
-    failSecondPage = true;
-    await run("showToday()");
+    const mounted = document.body.contains(page), wasConnected = page.isConnected;
     const command = sandbox.runOpsCommand;
     try {
+      if (!mounted) document.body.append(page);
+      // Two reasons for the same post must not become a second submission while a receipt is outstanding.
+      run("todayPlace().pages = 3");
+      failSecondPage = true;
+      await run("showToday()");
       let calls = 0;
       sandbox.runOpsCommand = async () => {
         calls++;
@@ -307,7 +307,11 @@ async function checkDailyWorkUx() {
       assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
       assert.equal(calls, 1);
     } finally {
-      if (!mounted) page.remove();
+      if (!mounted) {
+        page.remove();
+        // The mock shell keeps panel-view connected even when it lives outside body.
+        page.isConnected = wasConnected;
+      }
       sandbox.runOpsCommand = command;
     }
     const outsideApi = sandbox.api, submitOutside = sandbox.submitExternalDoneAction;
@@ -1265,7 +1269,16 @@ async function checkPrescriptionDraftGuard() {
       if (scenario === "renamed") h.model.patientIdentity = {...h.patient, name: "合成 変更後"};
       finish({patient});
       await read;
-      assert.match(content(form), /患者の情報が変わったため写していません/);
+      const notice = /患者の情報を確認できないため写していません。台帳の表示を更新してください。/;
+      if (scenario === "switch") {
+        // A reply for the old patient must neither replace the draft nor publish a notice for the new one.
+        assert.equal(h.model.patient, 2);
+        assert.doesNotMatch(content(form), notice);
+      } else {
+        assert.match(content(form), notice, scenario);
+      }
+      assert.doesNotMatch(content(form), /前回の処方を読み込んでいます/);
+      assert.equal(form.querySelector(".rx-do").disabled, false);
       assert.equal(form.querySelector('[name="drug_name"]').value, "入力中の薬");
       assert.equal(form.querySelector('[name="institution"]').value, "");
       assert.equal(h.created().length, 0);
