@@ -439,6 +439,34 @@ def test_reports_recheck_automatic_copies_when_a_transcript_becomes_available(db
     assert shorten.collect(db, {"id": other_key})[0]["guidance"] == quote
 
 
+@pytest.mark.parametrize("body,statement,flag,blocked", [
+    ("はい。", "はい。", 1, True),
+    ("", "残薬なし", 1, False),
+    ("残薬なし", "残薬なし", 0, True),
+])
+def test_generated_leftover_label_is_not_a_recorded_statement(db, monkeypatch, body, statement, flag, blocked):
+    import pharmacy_records_reports as reports
+    from test_pharmacy_visit_report import RECORD, World, copying, report_review
+
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    monkeypatch.setattr(report_review.pharmacy_drug_search, "config", lambda: {})
+    world = World(db)
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    world.coverage()
+    visit = world.visit()
+    record = world.record(visit, leftover=body, leftover_none=flag)
+    document = world.generate(world.open(visit))
+    assert document["values"]["leftover"] == ("残薬なし　はい。" if body == "はい。" else "残薬なし")
+    _seed_transcript(db, world.pharmacist, world.pid, visit["visit_id"], statement)
+    assert ("evidence_missing" in world.get(document)["problems"]) is blocked
+    # The saved document is still based on the original version, even when its checkbox has since changed.
+    with homecare_store.transaction(db):
+        reports.correct_tx(db, record["record_id"], {**RECORD, "leftover": "別の確認内容", "leftover_none": 1 - flag},
+                           reason="合成の訂正", expected_version=record["version"], actor=world.pharmacist)
+    assert ("evidence_missing" in world.get(document)["problems"]) is blocked
+
+
 def test_reverted_correction_blocks_existing_report_quote_until_replaced(db, monkeypatch):
     import homecare_documents
     import homecare_transcript_curation as curation

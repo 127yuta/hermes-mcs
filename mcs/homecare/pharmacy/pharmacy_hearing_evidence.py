@@ -12,6 +12,7 @@ from homecare_document_context import EvidenceReader, Observation
 from homecare_store import Conflict
 
 RELATIONS = {"physician": "doctor", "caremanager": "care_manager"}
+NO_LEFTOVER = "残薬なし"
 
 
 def record_uses(db, key):
@@ -78,12 +79,18 @@ def _safe_excerpt(value, safe):
     return value == safe or all(line in parts for line in value.split("\n"))
 
 
+def _leftover_text(source, values):
+    value = values.get("leftover")
+    # Only the document form prepends a label. Old forms store the flag separately.
+    if not value or "leftover_none" in values or not source["leftover_none"]:
+        return value
+    return "" if value == NO_LEFTOVER else value.removeprefix(NO_LEFTOVER + "　")
+
+
 def _exposed(source, facts, uses, values):
     safe = _filtered(source, facts, uses)
     for field in {f["field"] for f in facts if f["source_kind"] == "record"}:
-        value = values.get(field)
-        if field == "leftover" and source["leftover_none"] and value:
-            value = value.removeprefix("残薬なし").removeprefix("　")
+        value = _leftover_text(source, values) if field == "leftover" else values.get(field)
         if any(text and not _safe_excerpt(text, safe[field] or "")
                for text in (value, values.get(field + "_excerpt"))):
             yield field
@@ -160,9 +167,20 @@ def shareable(db, key, patient, relation, values, *, generating=False, source_ve
     """Check a frozen report against restrictions added after its record was copied."""
     import pharmacy_transcript_sources as transcript_sources
 
-    if transcript_sources.unshareable_report_fields(db, key, values, patient=patient):
+    cache = {}
+    content = values
+    if "leftover_none" not in values and (values.get("leftover") or "").startswith(NO_LEFTOVER):
+        # The current checkbox may have changed since this document was generated.
+        if source_version is None:
+            return False
+        try:
+            source = _disclosed_source(db, key, patient, source_version, cache.setdefault((patient, key), {}))
+        except Conflict:
+            return False
+        content = dict(values, leftover=_leftover_text(source, values))
+    if transcript_sources.unshareable_report_fields(db, key, content, patient=patient):
         return False
-    impacts = disclosure_impacts(db, key, patient, relation, values, source_version=source_version)
+    impacts = disclosure_impacts(db, key, patient, relation, values, cache=cache, source_version=source_version)
     return not any(generating or item["restricted"] for item in impacts)
 
 

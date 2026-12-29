@@ -390,6 +390,13 @@ def test_manual_confirmed_record_reselect_conditional_allow_and_artifact_rejecti
         assert clean["allowed"] is True
         assert clean["excluded_count"] == 0
         assert clean["fields"] == {"guidance": "起立時の注意点を説明した。"}
+        for text in ("確認済み。話者A：合成の連絡", "Ｓ１：合成の連絡", "ＳＥＧ：０：Ｃ：０", "Ｓ１錠の数量確認"):
+            permitted = text.endswith("数量確認")
+            fact = {"field": "guidance", "quote": text, "source_kind": "record", "visit_id": visit}
+            assert ts.report_excerpt_allowed(db, fact, 0, len(text)) is permitted
+            for destination in DENY_DESTINATIONS:
+                result = ts.filter_for_cloud_or_share(db, rec, {"guidance": text}, destination=destination)
+                assert result["allowed"] is permitted
     finally:
         db.close()
 

@@ -145,8 +145,8 @@ _ANONYMOUS_SPEAKER = re.compile(
     re.IGNORECASE,
 )
 _ANONYMOUS_SPEAKER_INLINE = re.compile(
-    r"(?:^|[\s\[\(（【:])(?:S0*[1-9][0-9]{0,2}|speaker[\s_\-]*0*[1-9][0-9]{0,2}|spk[\s_\-]*0*[1-9][0-9]{0,2}"
-    r"|話者[\s_\-]*(?:[0-9]+|[A-Z]|[①-⑳]))(?=$|[\s\]\)）】:：])",
+    r"(?:^|[\s\[\(【:。！？!?.、,「『])(?:S0*[1-9][0-9]{0,2}|speaker[\s_\-]*0*[1-9][0-9]{0,2}|spk[\s_\-]*0*[1-9][0-9]{0,2}"
+    r"|話者[\s_\-]*(?:[0-9]+|[A-Z]))(?=$|[\s\]\)】:。！？!?、,」』])",
     re.IGNORECASE,
 )
 _PHYSICIAN_TARGET = re.compile(r"医師|処方医|主治医|先生")
@@ -382,7 +382,7 @@ def validate_draft_payload(
         if _DISALLOWED_SOURCE.search(source):
             rejected.append({"index": idx, "field": field, "reason": "disallowed_source"})
             continue
-        if _ANONYMOUS_SPEAKER_INLINE.search(text):
+        if _is_anonymous_speaker_label(text):
             rejected.append({"index": idx, "field": field, "reason": "speaker_projection_forbidden"})
             continue
         review = conversation._review(source)
@@ -1603,10 +1603,10 @@ def _check_reselect_clean(
             continue
         if not isinstance(value, str):
             continue
-        if _INTERNAL_MARKER.search(value):
+        if _INTERNAL_MARKER.search(unicodedata.normalize("NFKC", value)):
             violations.append({"field": key, "reason": "internal_marker_forbidden", "scope": "field"})
             continue
-        if _ANONYMOUS_SPEAKER_INLINE.search(value):
+        if _is_anonymous_speaker_label(value):
             violations.append({"field": key, "reason": "speaker_label_forbidden", "scope": "field"})
             continue
         if key.removesuffix("_excerpt") in tainted_fields:

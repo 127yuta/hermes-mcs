@@ -15,7 +15,7 @@ import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_directions as directions
-from pharmacy_hearing_evidence import HEARING, report_fields, shareable
+from pharmacy_hearing_evidence import HEARING, NO_LEFTOVER, report_fields, shareable
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
 import pharmacy_paper_lifecycle as paper
@@ -30,7 +30,6 @@ from homecare_document_pipeline import Drafter
 from homecare_store import Conflict
 
 KIND = "pharmacy.visit_report"
-NO_LEFTOVER = "残薬なし"
 INSURANCE_UNKNOWN = "未登録"
 TITLES = {"medical": "在宅患者訪問薬剤管理指導 報告書", "care": "居宅療養管理指導 報告書", None: "訪問の報告書"}
 # 処方の1行の上限。調剤の指示の1グループは、60行の処方の薬の名前をすべて挙げ得る。
