@@ -1597,14 +1597,19 @@ async function checkPeriodAcrossTasks(task, delayed, edit, order) {
     await settle();
     h.review(() => true);
     if (order === "during") {release(); await settle();}
+    const status = () => item.querySelector(".rx-period-status").children.find(node => node.getAttribute("role") === "status").textContent;
+    assert.match(status(), /確定を保留/);
     await confirm().onclick();
     assert.equal(sent().length, 0);
     assert.equal(confirm().getAttribute("aria-disabled"), "true");
     assert.equal(h.reads.filter(([name]) => name === route).length, order === "again" ? 3 : 2);
     latest(order === "failed" ? null : {items: [same ? record : {...record, version: 4}]});
     await settle();
+    if (same) assert.equal(status(), "");
+    else assert.match(status(), /履歴を更新して最新の処方を確認/);
     if (!["early", "during"].includes(order)) {release(); await settle();}
     assert.equal(confirm().getAttribute("aria-disabled") === "true", !same);
+    assert.doesNotMatch(status(), /確定を保留/);
     await confirm().onclick();
     assert.equal(h.reviews.length, same ? 2 : 1);
     assert.equal(sent().length, Number(same));

@@ -505,9 +505,9 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
   const hold = "処方と患者情報を確認するまで服用期間の確定を保留します。";
   const readEdition = signal => rxPrescriptionDetail(patientId, record.prescription_id,
     (path, params) => api(path, params, {signal})).catch(() => null);
-  const showHeld = (notice = checking() ? hold : refused) => {
+  const showHeld = () => {
     confirm.setAttribute("aria-disabled", "true");
-    label.textContent = (period.reason || "") + notice;
+    label.textContent = (period.reason || "") + (checking() ? hold : refused);
   };
   // The record owns the check. Each new panel still needs its own patient
   // review and approval, even if the first panel left while the reads ran.
@@ -524,8 +524,8 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       edition.patientReady = null;
       if (checking()) period.check = null;
       if (problem || expired() && period.reason) {
-        showHeld(expired() ? refused : hold);
         period.expiredVersion = record.version;
+        showHeld();
         return;
       }
       period.expiredVersion = null;
@@ -1395,8 +1395,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let read = options.read ? rxReadNotes(form, options.read) : null;
   // A parked form remains connected, but belongs to its original scan and operator.
   const canUseRead = () => !read || !document.documentElement?.hidden && options.canEnterRead?.() !== false;
-  const canSend = scope => scope.visible() && canUseRead() && hc.enabled && canWriteNonclinical() &&
-    (!hc.resident || hc.staff.some(person => person.staff_id === hc.actor && person.active));
+  const canWriteEntry = () => hc.enabled && canWriteNonclinical() &&
+    (!hc.resident || hc.actor && hc.staff.some(person => person.staff_id === hc.actor && person.active));
+  const canSend = scope => scope.visible() && canUseRead() && canWriteEntry();
   const canConfirmNew = () => hc.resident && canConfirmClinical() && rxProfession();
   const canSendChoice = (periods, dispensing) =>
     (!periods || canConfirmNew()) && (!dispensing || rxCanConfirmDispensing());
@@ -1493,8 +1494,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId);
     const {receipt_id, version: receiptVersion} = options.receipt || {};
     const patient = ledgerPatient(patientId), patientVersion = patient?.version;
-    return () => scope.visible() && canUseRead() && hc.enabled &&
-      (!hc.resident || hc.actor) && canWriteNonclinical() && hc.meta?.write_level &&
+    return () => canSend(scope) && hc.meta?.write_level &&
       hc.patient === patientId && patient && ledgerPatient(patientId)?.patient_id === patientId &&
       (!read || patient === ledgerPatient(patientId) && patient.version === patientVersion) &&
       options.receipt?.receipt_id === receipt_id && options.receipt?.version === receiptVersion;
@@ -2088,11 +2088,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
   };
   const doFrom = async (source, requireOnly = false, receive = null, listCurrent = null) => {
-    if (!canCopy()) return;
+    const scope = rxWriteScope(form, patientId);
+    const active = () => scope.current() && canWriteEntry() && (!listCurrent || listCurrent());
+    if (!canCopy() || !active()) return;
     const canRead = resume.choosePrevious();
     receive ??= beginEdition(canRead);
-    const scope = rxWriteScope(form, patientId);
-    const active = () => scope.current() && (!listCurrent || listCurrent());
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
     // the screen filled is not the staff's own).
     const entered = grid.rows().filter(row => row.inputs.drug_name.value.trim()).length;
