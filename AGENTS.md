@@ -1,4 +1,4 @@
-# AGENTS.md — hermes-mcs
+# AGENTS.md — machisoi
 
 MCS の医療・介護チャットを収集・解析するローカルシステム。概要は `README.md`・`SECURITY.md`、構成と責務は `docs/development/REPOSITORY_STRUCTURE.md`、
 文書の一覧は `docs/README.md`。このMacへの導入・更新・復旧の依頼は開発作業ではない。`docs/guides/AGENT_START.md` の分岐から
@@ -12,17 +12,16 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 ## UI/UX デザインと継続的自己改善
 
 - UI/UXに影響する設計・実装・レビューに着手する前に、リポジトリ直下の [DESIGN.md](DESIGN.md) と [UX設計契約](docs/specs/ux-contract.md) を読み、[既存の操作設計](docs/specs/interaction-model.md)、該当仕様・状態語・現行コードを照合する。現行デザインを基盤として維持し、不要なボタン・階層・入力・承認を減らす。必要な安全ゲートと専門職の判断は維持する。
-- デザインを考えるときは [Impeccable](https://github.com/pbakaus/impeccable) の手法を必ず用いる（所有者 2026-12-25）。対象に応じて critique・audit・layout・distill・clarify 等を選び、コード・画面・合成データによる検証と分けて記録する。ツール未導入の場合は公開のガイドに沿った手動レビューを行い、コマンドを実行したとは報告しない。導入・更新・外部通信・フック・依存やrepo_layoutの変更はこの指示で承認されない。
-- 所有者 2026-12-25：デザイン規則を自律的に改善してよい。関連する承認済みの実装・レビューにおいて、実際の学び（利用者の迷い、回帰、共通部品、表示・操作の検証）から仮説を立て、最小の可逆変更を試し、根拠と機能・患者安全・アクセシビリティの検証を経て、有効な規則を DESIGN.md／UX設計契約または既存の対応する仕様へ反映する。単なる好み、未検証の仮説、既存の不具合を正当化する変更は正式規則にしない。改善効果がない場合は撤回する。
-- 許可済みの関連PR内で行う文書の整合・小さな改善に追加承認は不要。PRには変更した設計規範と理由、比較・検証済み／未検証、復旧方法を簡潔に記録し、必要に応じ改訂番号を更新する。設計診断・自動回帰・実機評価は区別する。関係のない全面刷新、承認・権限・データ意味・患者安全・通信・費用・本番・リポジトリ操作の範囲の拡大は行わず、既存の運用規則に従う。合成データのみを使用する。
-
-- フロントエンドのページ新規作成・変更は [フロントエンド設計Skill](docs/development/frontend-design/SKILL.md) の事前確認、共通トークン、変更前後の実ブラウザー・スクリーンショット検証、修正・再検証を必須とする。合成データ以外を使わない。任意の固定寸法の追加はしない。`python3 scripts/development/check_design_tokens.py --base <変更前SHA>` を検証に含める。実画面検証不能は未完了として記録する。この手順は外部公開・本番変更・安全ゲート変更・PR/マージ権限を追加しない。
+- デザインを考えるときは [Impeccable](https://github.com/pbakaus/impeccable) の手法を必ず用いる（所有者 2026-12-25）。観点の選び方・記録・ツール未導入時の扱いは UX設計契約 §13 に従う。導入・更新・外部通信・フック・依存やrepo_layoutの変更はこの指示で承認されない。
+- 所有者 2026-12-25：デザイン規則を自律的に改善してよい。関連する承認済みの実装・レビューの中で、UX設計契約 §12.1 の手順（観察・仮説・検証・採用または撤回・追跡）に従い、機能・患者安全・アクセシビリティの検証を経た規則だけを反映する。単なる好み、未検証の仮説、既存の不具合を正当化する変更は正式規則にしない。
+- 許可済みの関連PR内で行う文書の整合・小さな改善に追加承認は不要。関係のない全面刷新、承認・権限・データ意味・患者安全・通信・費用・本番・リポジトリ操作の範囲の拡大は行わず、既存の運用規則に従う。合成データのみを使用する。
+- フロントエンドのページ新規作成・変更は [フロントエンド設計Skill](docs/development/frontend-design/SKILL.md) の事前確認、共通トークン、変更前後の実ブラウザー・スクリーンショット検証、修正・再検証を必須とする。合成データ以外を使わない。任意の固定寸法の追加はしない。`check_design_tokens.py` の実行は同Skillに従い、実画面検証不能は未完了として記録する。この手順は外部公開・本番変更・安全ゲート変更・PR/マージ権限を追加しない。
 
 ## 絶対ルール
 
-- push・PR・merge・tag・Release 公開・配備・常駐サービスの再起動・本番DBや実データの変更は、ユーザーが明示した範囲だけ行う。
-  worktree の作成、読取り、ローカルの検証は確認なしで進めてよい。
-  実装を依頼された版では、`release/<版>` の作成、1 Issue（または小単位）ごとの `release/<版>` 向け Draft PR 作成、静的検査と独立レビューを通した変更の積み上げ、最後の `main` 向けリリース PR 1本の作成まで進めてよい（所有者 2026-12-26・2026-12-29改定）。`release/<版>` および `main` への merge・tag・公開・配備・本番変更・force push は別に明示承認が必要。
+- 外部操作はユーザーが明示した範囲に限る。この文書だけでは承認にならない。worktree の作成・読取り・ローカルの検証は確認なしで進めてよい。
+  版の実装を依頼されたら、その `release/<版>` の作成、独立レビューと静的検査を通した変更の合流、静的検査後の push、最後の main 向け通常 PR 1本の作成まで進めてよい（所有者 2026-12-26）。ローカル限定や commit・push・PR の禁止を優先する。
+  main へのマージ・自動マージの予約・tag・Release 公開・配備・常駐サービスの再起動・本番や実データの変更・force push は別に承認を得る。
 - 収集・解析コアは標準ライブラリのみ。新しい外部依存を足さない。例外の正確な許可リストは `ci/gates.py` が正本として
   持ち機械的に強制する（stdlib_only）。許可を通常の adapter へ広げない。Hermes モードでは Slack/Discord の独自 Bot・認証情報・REST 接続を作らない（no_direct_platform_api・plugin_sandbox）。
   standalone のトークンは root 配下の私有JSON（優先）か `.env`（0600）だけから読み、SDK は関数内で import し、proxy 環境変数は起動時に除去する。
@@ -48,49 +47,39 @@ python3 ci/mine_gates.py --check
 bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と pytest のスモークテストをまとめて実行する
 ```
 
-- 単発の合成ベンチマークは `scripts/run_tests.sh --synthetic-benchmark /絶対パス/bench.py` で実行する。
-  一時DBや中間ファイルは実行ごとに削除される作業ディレクトリか `TMPDIR` に置き、必要な測定結果だけを外に保存する。
-  このモードでは pytest の通信・プロセス制限は働かない。外部接続をスタブ化したスクリプトだけに使い、pytest は通常の経路で実行する。
+- 単発の合成ベンチマークは `scripts/run_tests.sh --synthetic-benchmark /絶対パス/bench.py` で実行する。通信制限が働かないので、外部接続をスタブ化したものだけに使う。
 - worktree には `.venv` が無いので、pytest の入った Python を `MCS_TEST_PYTHON` に指定する。
-- テストの tmpdir（`MCS_TEST_TMPDIR`）にはナノ秒精度の mtime と atomic rename を持つファイルシステムが必要。HFS+ の RAM ディスクでは mtime が秒精度に丸まり、provider_settings・update 系のテストが 100 件規模で偽の失敗を出す（2026-12-18に実測）。高速化の tmpdir を使うなら APFS かデフォルトの tmpdir のままにする。
-- ユーザー指示（2026-10-31）により、失敗項目を修正して再検証が通れば、既存結果と合わせて全体を合格扱いとし、全体 suite・同一SHAの全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（記録方法は `docs/development/RELEASE_NOTES.md`）。
+- テストの tmpdir（`MCS_TEST_TMPDIR`）は APFS か既定の場所にする（HFS+ の RAM ディスクは不可。`docs/development/DEVELOPMENT.md`）。
+- ユーザー指示（2026-10-31）により、失敗項目を直して再検証が通れば合格扱いとし、全体 suite・全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（条件と記録方法は `docs/development/RELEASE_NOTES.md`「失敗項目の再検証と受入」）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
-  版に向けた実装は、バージョン別のリリースブランチ `release/<版>` をベースに 1 Issue ≒ 1 PR（Draft PR）で積み上げ、最後に `release/<版>` から `main` へリリース PR を1本開く（`docs/development/GITHUB_WORKFLOW.md`「バージョン別ブランチと事前 PR の運用」）。
-  対象 Issue は **実装予定バージョンが数値順で最も若い版**（`即時適用` → `v1.5.3` → `v1.5.4` → `v1.7.0` → … → `版未定`）から順に着手し、同一版内では依存順（先行差分なし優先）→ Issue 番号昇順で選ぶ。PR タイトル先頭に `[vX.Y.Z]`、版ラベル（例: `v1.5.4`）、本文に実装予定バージョンを必ず記載する。`release/<版>` 向け個別 PR は手元で静的検査を通してから Draft PR で作成し、取り込む順に所有者が Ready 化して CI を実行・マージする。
-  置き場所は Mac では `~/.mcs-wt/<名前>`。Codex・Herdr などが自動で作る worktree はその既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
+- 版の実装は `docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」に従う。
+  版の push で CI が動くなら完成まで push を控え、配備が動くなら push せず確認する。
+- worktree は Mac では `~/.mcs-wt/<名前>` に置く。自動作成の場合は既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
-  `main` は worktree に取り出さず、版ブランチは公開済みの直前版なら `origin/main`、未マージの先行版に依存するなら直前の `origin/release/<前版>` から作る。個別 PR の作業ブランチは `origin/release/<版>` から作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
-
-  ```bash
-  # version は対象版、base_ref は origin/main または直前の origin/release/<前版>。既存のブランチや worktree は再利用する。
-  git fetch origin
-  git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" "${base_ref:-origin/main}"
-  git worktree add --no-track -b "fix/v${version//./}-${issue:?}-${slug:?}" "$HOME/.mcs-wt/v${version//./}-${issue}-${slug}" "origin/release/$version"
-  git worktree remove "$HOME/.mcs-wt/v${version//./}-${issue}-${slug}"  # merge 後。未commit変更があれば止まるので確かめてから
-  git worktree prune  # 手で消したフォルダの登録を掃除
-  ```
+  `main` は worktree に取り出さない。版の対象外の修正は `origin/main`、既存の補助PRはその base を基点にする。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
+  作成・削除のコマンドは `docs/development/GITHUB_WORKFLOW.md`「worktree の作成と片付け」。
 
 - 導入先 `~/.mcs`（`MCS_ROOT`）は稼働中の checkout で、原本DB・設定を持つ。開発・検証は worktree で行い、そこの未commit変更を巻き込まない。
   稼働中の Mac ではローカルで pytest を回さず、GitHub Actions で確かめる（所有者 2026-12-08。原本DBのある checkout では `run_tests.sh` が止まる）。稼働環境と切り離されたクラウドの実行環境では回してよく、並列にも走らせてよい（所有者 2026-11-16）。
 - macOS の BSD `sed` は `\b` を扱わない。単語境界の置換は `perl -pi` を使う。改名後の呼出元確認は `git grep` の結果を切り詰めずに全件見る。
 - Hermes 実SDKとの統合は CI の pinned Hermes 環境で別に検証される。ローカル pytest の成功と区別する。
-- `main` 向けの PR は下書きにしない。`release/<版>` 向けの事前 PR は、CI と CodeRabbit Autofix の過剰発火を防ぐため、手元で静的検査を通したうえで Draft PR として作成し、取り込む順に Ready 化する（所有者 2026-12-29）。「全6ジョブ」は `ci.yml` の6つの必須 lane を指す（構成の正本は ci.yml と `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」）。
+- PR は下書きにしない（所有者 2026-11-17）。「全6ジョブ」は `ci.yml` の6つの必須 lane を指す（構成の正本は ci.yml と `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」）。
 - `python3 mcs/ops/mcs_setup.py check` / `make setup-check` は実機診断。合成 fixture のテストの代わりに実行しない。
-- 版の実装を始める前の整備（リファクタリング・デッドコードの削除・不要なテストの削除）は `docs/development/VERSION_MAINTENANCE.md` の標準手順に従い、基準の数字は `python3 scripts/development/maintenance_baseline.py` で取る。
+- 版の実装を始める前の整備は `docs/development/VERSION_MAINTENANCE.md` の標準手順に従う。
 
 ## 構成
 
 - ディレクトリと責務は `docs/development/REPOSITORY_STRUCTURE.md`。LLM 枠・定期ジョブ・収集間隔・抽出世代・QC・公開条件・モデルの既定は要約から固定せず、
   仕様とコード（`mcs/llm/admission/llm_slot_schedule.py`・`mcs/core/scheduled_jobs.py`・`mcs/extract/`・`mcs/semantic/`）で確かめる。
 - flat import を維持する。`mcs/` 直下の import モジュールは `_mcs_path.py` だけ。同名モジュールの重複は `_mcs_path` が起動時に止めるが、直下の旧ファイルはこの検査の対象外なので配備時に残さない。
-- `ci/gates.py` の docstring_summary・no_eval_import・repo_layout が docstring・eval の import・ディレクトリ構成を検査する。第一層ディレクトリを足すときは `deployment/` のパス表記も更新する。
-- 標準の画面はまちそい。推奨の構成は、このMacで動くまちそいを使う MCS 単独（standalone）で、Hermes 連携は新規導入では推奨しない（導入済みの利用者が続ける選択肢として残す）。README はまちそいの実画面を先頭にし、外部通知の画面例はサービスごとに折りたたむ。外部通知を使う場合は Slack を推奨し、Discord・LINE WORKS は非推奨とする（既存利用は対応する選択肢として残す）。
+- docstring・eval の import・ディレクトリ構成は `ci/gates.py` が検査する。第一層ディレクトリを足すときは `deployment/` のパス表記も更新する。
+- 標準の画面はまちそい。推奨の構成は、このMacで動くまちそいを使う MCS 単独（standalone）で、Hermes 連携は新規導入では推奨しない（導入済みの利用者が続ける選択肢として残す）。README の画面例の並べ方は `docs/development/README_MAINTENANCE.md`「見せ方のルール」に従う。外部通知を使う場合は Slack を推奨し、Discord・LINE WORKS は非推奨とする（既存利用は対応する選択肢として残す）。
 
 ## 生成物・変更記録・リリース
 
 - 生成部分は手編集しない。`README.md` の `GENERATED:release` は `update_readme.py` で作り直して PR に含め、`DEVELOPMENT.md` の生成表は PR に含めない。
 - Slack 画面例は完全合成の説明図。画面を変えたら SVG・PNG を一緒に再生成する（`docs/screenshots/slack-gallery/README.md`）。
-- 実行時の挙動を追加・変更・修正・削除したら、同じ作業内で `changes/<識別子>.json` を日本語で作る（形式 `changes/README.md`）。summary は利用者への影響を先に、
+- 実行時の挙動を追加・変更・修正・削除したら、作業ごとに日本語の `changes/<識別子>.json` を作り、実装と同じ commit に含める（形式 `changes/README.md`）。summary は利用者への影響を先に、
   モデル・取得範囲・通知・既読化・承認条件・既定値の変更を省略せずに書き、根拠のない性能数値・実患者情報・実投稿の匿名化例は書かない。
 - リリースは `release-mcs` skill（`~/.agents/skills/release-mcs/SKILL.md`）と `docs/development/RELEASE_NOTES.md`・`docs/development/README_MAINTENANCE.md` に従う。
   `resources/drug-master/` は公式 master の原本で、実患者データでも fixture でもない。同梱の更新確認・検証と私有辞書への変換・承認・有効化を分け、本番辞書を自動で承認・有効化しない。
@@ -118,7 +107,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 
 - agmsg team `devflow-mcs` と devflow の運用は廃止済み（2026-10-02）。その座席・受信コマンド・フックを使わず、中央設定を推測で再作成しない。
 - レビューの受入は技術的な受入で、merge・配備の許可ではない。
-- 修正済みの issue は削除（delete）せず、履歴を残して close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」）。`release/<版>` に実装済みで `main` 未マージの issue には `実装済み:リリース待ち` ラベルを付け、`main` 向け最終リリース PR の `Closes #番号` で自動 close する。
-- GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。`main` 向け PR は下書きにしない（所有者 2026-11-17）。`release/<版>` 向け事前 PR は Draft で作成する（所有者 2026-12-29）。merge・tag・Release・配備の許可は含まない。
+- 修正済みの issue は必ず close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」）。
+- GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。merge・tag・Release・配備の許可は含まない。
 
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること

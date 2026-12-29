@@ -107,8 +107,8 @@ def test_summary_button_reads_newest_summary_over_rollup(tmp_path):
         db.karte_summary_store(1, 1, {"comment": "SYNTH-OLD", "updated_at": "2026-09-29T00:00:00+09:00"})
         rollup.rebuild(db, 1)
         db.karte_summary_store(1, 1, {"comment": "SYNTH-NEW", "updated_at": "2026-09-30T00:00:00+09:00"})
-        text = notify_patient_summary.patient_summary_text(db.db, 1)[1]
-        assert "SYNTH-NEW" in text and "SYNTH-OLD" not in text
+        status = notify_patient_summary.karte_summary_status(db.db, 1)
+        assert status["state"] == "present" and "SYNTH-NEW" in status["line"] and "SYNTH-OLD" not in status["line"]
     finally:
         db.close()
 

@@ -247,7 +247,7 @@ def test_a_thread_hold_without_a_newer_wait_still_reports_the_hold(led, progress
         "thread_hold:source_thread_not_ready": 1}
 
 
-def test_an_unknown_part_outranks_a_hold_but_pending_parts_do_not(led):
+def test_an_unknown_part_outranks_a_hold_but_pending_parts_do_not():
     assert notify_delivery_health._pending_reason(
         json.dumps({"hold_reason": "delivery_held"}), NOW, False, 2) == "card_parts_unknown"
     assert notify_delivery_health._pending_reason(

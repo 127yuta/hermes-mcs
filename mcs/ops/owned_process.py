@@ -4,7 +4,7 @@ import math
 import time
 import signal
 import subprocess
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -54,7 +54,7 @@ def _inherited_fds(extra=()):
 
 
 def run_owned(argv: list[str], timeout: float, environment: dict,
-               stdin=None, *, deadline=None, input_text=None, cwd=None) -> subprocess.CompletedProcess:
+               stdin=None, *, deadline=None, input_text=None, cwd=None, spawn_guard=None) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output, text) for one command in its own
     session. On timeout or interruption that session is stopped by
     stop_owned and the exception re-raised. Without deadline the bound is
@@ -72,19 +72,22 @@ def run_owned(argv: list[str], timeout: float, environment: dict,
         return min(timeout, left)
     if deadline is not None:
         remaining()
-    with _inherited_fds() as inherited:
-        if deadline is not None:
-            remaining()
-        child = subprocess.Popen(argv, stdin=subprocess.PIPE if input_text is not None else stdin, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, env=environment,
-                                 start_new_session=True, **({'cwd': cwd} if cwd is not None else {}),
-                                 **({'pass_fds': tuple(inherited.values())} if inherited else {}))
+    child = None
     try:
+        with _inherited_fds() as inherited, (spawn_guard if spawn_guard is not None else nullcontext()):
+            if deadline is not None:
+                remaining()
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE if input_text is not None else stdin, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, env=environment,
+                                     start_new_session=True, **({'cwd': cwd} if cwd is not None else {}),
+                                     **({'pass_fds': tuple(inherited.values())} if inherited else {}))
         out, err = child.communicate(timeout=timeout if deadline is None else remaining(),
             **({'input': input_text} if input_text is not None else {}))
         if deadline is not None:
             remaining()
     except BaseException:
+        if child is None:
+            raise
         if deadline is not None:
             try:
                 _wait_retired(child, timeout=0)

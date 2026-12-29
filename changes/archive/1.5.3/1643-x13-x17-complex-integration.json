@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "薬局QR 複雑処方の版別差分照合・詳細欄投影・変更要約・紙処方せん抽出を追加",
+  "summary": "配合・加工・服用時点・注射・麻薬PCAなどの複雑な追加指示について、暗黙換算や未確認項目の同一視を行わずに処方と調剤の差を照合し、必要な詳細欄の抽出、調剤ボード・訪問票・報告・薬歴向けの変更要約、および紙の院外処方せんからの安全な抽出と比較を行えるようにしました。",
+  "upgrade": "追加操作は不要です。既存のDBスキーマと通常処方の入力・照合動作は変わりません。",
+  "details": [
+    "X13 (#1643): pharmacy_instruction_diff.compare_instructions() を追加し、pharmacy_dispensing_comparison.compare() に複雑指示の版別差分照合結果を接続。",
+    "X14 (#1644): required_detail_sections() により、通常処方の入力欄を増やさず、複雑な処方や前回Do・手帳との差分・再確認必須項目がある欄だけを抽出。",
+    "X15 (#1645): summarize_instruction_changes() により、調剤ボード・訪問票・報告・薬歴向けに複雑指示の変更と薬剤師未確認の加工・麻薬PCAを明示して要約。",
+    "X17 (#1647): extract_from_paper_rx() と compare_paper_and_book_instructions() により、紙の院外処方せんの81/181/281/221/241等から原指示を抽出し、自由文の自動確定を行わず手帳側と比較。",
+    "X16 (#1646): 6系統と複合症例を通しで検証するテストスイート tests/homecare/test_pharmacy_instructions_x13_x17.py を追加。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py",
+    "tests/homecare/test_pharmacy_instructions_x13_x17.py"
+  ]
+}

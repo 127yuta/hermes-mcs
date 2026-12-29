@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者情報の複数選択や追加した病名を下書きに保持",
+  "summary": "複数選んだプロフィールの項目と、入力途中に追加した病名を復元できます。病名の記録が変わっているときは復元を止めます。",
+  "details": ["復元した内容は入力欄で確認できます。病名の登録や終了には、これまでどおり保存の操作が必要です。"],
+  "upgrade": "追加設定は不要です。",
+  "refs": ["mcs/views/local_chat/patient_profile.js", "mcs/views/local_chat/clinical.js"]
+}

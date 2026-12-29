@@ -2,19 +2,22 @@
 
 spec 02: 別のupdate/restore hold・Human/restore/update holdを新更新の
 成功で消さない。個別送信unknown/課金保留は更新を妨げない(spec明示)。
-列挙源はv1更新journalの未解決applying/破損と、restore系のcanonical
+列挙源は未確定の更新完了、v1更新journalの未解決applying/破損、restore系のcanonical
 writer hold(`notify_spool.restore_writer_hold`)のみ — backup restoreの
 adopted delivery hold等、writerを止めないholdは対象外。
 """
 import os
 
 import notify_spool
+import settings_migration_receipt
 import update_journal
 
 
 def unresolved_holds(data_dir):
     """未解決hold名の一覧。空=hold無し。読取不能はhold扱い(fail-closed)。"""
     holds = []
+    if settings_migration_receipt.completion_pending(data_dir):
+        holds.append("update_completion_pending")
     state = update_journal.load_state(os.path.join(data_dir, 'update_state.json'))
     if state.get('_corrupt'):
         holds.append('update_state_unreadable')

@@ -1410,6 +1410,20 @@ def test_runtime_config_retry_is_bounded_and_never_defaults_open(
     assert len(calls) == expected_calls
 
 
+def _replace_runtime_file_for_retry(data, fd):
+    before = os.fstat(fd)
+    assert os.path.samestat(before, data.stat())
+    temp = data / 'synthetic-runtime.tmp'
+    temp.write_text('synthetic')
+    target = data / 'synthetic-runtime.json'
+    os.replace(temp, target)
+    # A real rename can leave both directory timestamps in the same clock tick.
+    after = os.fstat(fd)
+    os.utime(fd, ns=(after.st_atime_ns, before.st_mtime_ns - 1_000_000_000))
+    assert os.fstat(fd).st_mtime_ns != before.st_mtime_ns
+    assert not temp.exists() and target.is_file()
+
+
 @pytest.mark.parametrize('scan_number', [1, 2])
 @pytest.mark.parametrize('allow_unavailable', [False, True])
 def test_legacy_config_retries_unrelated_atomic_data_update(
@@ -1418,13 +1432,11 @@ def test_legacy_config_retries_unrelated_atomic_data_update(
     original = mcs_util._provider_artifact_present
     scans = []
 
-    def scan_then_update(fd):
-        present = original(fd)
+    def scan_then_update(fd, *names):
+        present = original(fd, *names)
         scans.append(True)
         if len(scans) == scan_number:
-            temp = data / 'synthetic-runtime.tmp'
-            temp.write_text('synthetic')
-            os.replace(temp, data / 'synthetic-runtime.json')
+            _replace_runtime_file_for_retry(data, fd)
         return present
 
     monkeypatch.setattr(mcs_util, '_provider_artifact_present', scan_then_update)
@@ -1440,7 +1452,7 @@ def test_legacy_config_tolerates_repeated_unrelated_data_changes(tmp_path, monke
     common, data, _ = tree(tmp_path)
     scans = []
 
-    def scan_then_update(fd):
+    def scan_then_update(fd, *names):
         scans.append(True)
         temp = data / 'synthetic-runtime.tmp'
         temp.write_text('synthetic')
@@ -1463,8 +1475,8 @@ def test_legacy_config_never_ignores_provider_state_created_during_scan(
     original = mcs_util._provider_artifact_present
     scans = []
 
-    def scan_then_create(fd):
-        present = original(fd)
+    def scan_then_create(fd, *names):
+        present = original(fd, *names)
         scans.append(True)
         if len(scans) == scan_number:
             if marker == 'provider_settings':
@@ -1538,9 +1550,7 @@ def test_legacy_config_preserves_directory_identity_between_retry_attempts(tmp_p
         present = scan(fd)
         scans.append(True)
         if len(scans) == 1:
-            temp = data / 'synthetic-runtime.tmp'
-            temp.write_text('synthetic')
-            os.replace(temp, data / 'synthetic-runtime.json')
+            _replace_runtime_file_for_retry(data, fd)
         return present
 
     def close_then_change(fd):

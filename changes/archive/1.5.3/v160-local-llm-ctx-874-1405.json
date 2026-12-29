@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "判定先を切り替えたときの患者概要の再利用と、意味解析の再試行を修正",
+  "summary": "クラウドの設定や提供元を変えても、入力と処理条件が同じなら、確認済みの患者概要を再利用します。処理の途中で同じ入力をクラウドへ送信した可能性がある場合は、切り替え後の再処理を保留します。意味解析では、モデルを呼んでも処理が進まず時間切れになった場合に、同じ依頼を繰り返す問題を修正しました。",
+  "upgrade": "追加の操作は不要です。確認済みの患者概要と品質確認の記録は維持します。",
+  "details": [
+    "患者概要の確認が済み（summary_checked=true）、入力と読み取り条件が一致したときは、切り替え前の結果を使います。作成途中の記録には、生成した提供元を引き続き使います。",
+    "ローカルで処理をやり直すときは、実行中の処理と重ならないようにして、続きから使えない古い断片と未完成の断片を無効にします。同じ入力をクラウドに送信した可能性がある切り替え分は保留します。古い確認記録からの再開時には、前の品質判定を引き継がず、一時的に判定できなかった結果も保存しません。",
+    "意味解析のモデルを呼んだ後に進捗を保存できなかった場合、保留が原因と確認できる場合を除いて試行回数に数えます。送信前に拒否された依頼（LLMNotSent）は送信回数に含めません。"
+  ],
+  "refs": [
+    "#874",
+    "#1405",
+    "mcs/core/patient_context_artifacts.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_job_processor.py"
+  ],
+  "meaning_contract": "unchanged"
+}

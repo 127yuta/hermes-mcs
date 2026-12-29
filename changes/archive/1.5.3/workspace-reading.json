@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者情報、調剤、訪問予定で対象と操作を確認しやすく",
+  "summary": "患者情報では連絡先や訪問へ移動するボタンと読み直しをまとめました。調剤ボードの操作欄でも患者名、患者ID、工程、処方ID、指図番号を確認できます。スマホの訪問予定では、時刻の下を広く使って訪問先と注意事項を表示します。",
+  "upgrade": "追加操作は不要です。確認や保存に必要な権限は変わりません。",
+  "details": [
+    "共通の表見出し、入力欄のラベル、タブの選択表示を見直しました。チャットの本文と操作、通知の件名と説明、検索結果の項目の間隔を広げました。",
+    "調剤の工程別の見出しと一覧を分け、訪問予定の管理では患者ごとの会議と職員の予定を区切りました。"
+  ],
+  "refs": ["mcs/views/local_chat/style.css", "mcs/views/local_chat/homecare.css", "mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/pharmacy_dispensing.js", "mcs/views/local_chat/schedule.js"]
+}

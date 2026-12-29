@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者の状態を原文の版に合わせて表示",
+  "summary": "投稿の訂正や削除があった場合、状態をまとめられないときも古い本文を表示しません。新しい根拠が失効した項目は、以前の報告をそのまま最新とは扱いません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["根拠の投稿と版を照合し、解析が一部にとどまる項目は未確認とします。新しい推論や通知は行いません。"],
+  "refs": ["mcs/views/patient_context_view.py", "mcs/patients/patient_state_items.py"]
+}

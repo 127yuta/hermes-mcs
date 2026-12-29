@@ -7,6 +7,7 @@ Actions OIDC (`Authorization: Bearer <JWT>`)。redirectは追わない。
 """
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 from adapters.sdc import release_auto_contract as contract
+from adapters.sdc.protocol import strict_json
 
 API_BASE_ENV = 'MCS_PUBLISH_API_BASE'
 OIDC_AUDIENCE_ENV = 'MCS_PUBLISH_OIDC_AUDIENCE'
@@ -162,10 +164,9 @@ def _post(base, path, token, body, definition, *, opener=None, timeout_s=30):
     raw = api_request('POST', base + path, token=token, body=body,
                       opener=opener, timeout_s=timeout_s)
     try:
-        doc = json.loads(raw)
-    except Exception:
+        return contract.parse_document(raw, definition, max_bytes=MAX_RESPONSE_BYTES)
+    except contract.ContractError:
         raise PublishApiError('RESPONSE_INVALID') from None
-    return _parse(definition, doc)
 
 
 def sha256_bytes(data):
@@ -327,7 +328,11 @@ def register(base, token, register_request, *, opener=None):
 GITHUB_API = 'https://api.github.com'
 GITHUB_UPLOAD = 'https://uploads.github.com'
 _GITHUB_HOSTS = frozenset({'api.github.com', 'uploads.github.com'})
-MAX_GITHUB_PAGES = 20
+MAX_TAG_DEPTH = 8
+MAX_ASSET_PAGES = 20
+# Release一覧は本文と添付の詳細を含む。100件では2MiBの応答上限を超える。
+RELEASES_PER_PAGE = 10
+MAX_RELEASE_PAGES = 500
 
 
 def _github_url_ok(url):
@@ -335,6 +340,86 @@ def _github_url_ok(url):
     p = urlparse(url)
     return (p.scheme == 'https' and p.hostname in _GITHUB_HOSTS
             and not p.username and not p.password and not p.fragment)
+
+
+def _github_payload(response):
+    """Retain the bytes already read when a chunk, its terminator or the next read is lost."""
+    length = getattr(response, 'length', None)
+    if isinstance(response, http.client.HTTPResponse):
+        # read(amt) buffers several chunks internally. A reset can hide *all* of them,
+        # and IncompleteRead.partial may omit the last, partially received chunk.
+        payload = bytearray()
+        while len(payload) <= MAX_RESPONSE_BYTES:
+            try:
+                part = response.read1(MAX_RESPONSE_BYTES + 1 - len(payload))
+            except (OSError, http.client.HTTPException):
+                return bytes(payload), True
+            if not part:
+                return bytes(payload), isinstance(length, int) and len(payload) < length
+            payload.extend(part)
+        raise PublishApiError('RESPONSE_TOO_LARGE')
+    try:
+        payload = _read_bounded(response)
+    except http.client.IncompleteRead as error:
+        if len(error.partial) > MAX_RESPONSE_BYTES:
+            raise PublishApiError('RESPONSE_TOO_LARGE') from None
+        return error.partial, True
+    return payload, isinstance(length, int) and len(payload) < length
+
+
+def _before_first_value(payload):
+    """A short object containing only its opening brace or the first key has made no claims."""
+    prefix = payload.lstrip(b' \t\r\n')
+    # Whitespace at the end may still be inside an unfinished JSON string.
+    return not prefix or re.fullmatch(
+        rb'\{[ \t\r\n]*(?:"[a-zA-Z0-9_]*(?:"[ \t\r\n]*(?::[ \t\r\n]*)?)?)?', prefix
+    ) is not None
+
+
+def _upload_prefix(payload):
+    """An unfinished optional label must not discard the rest of the response.
+
+    Validate the entire received object, including duplicates and nesting. Never
+    invent or complete a digit, attachment field or claim about its contents.
+    """
+    try:
+        payload.decode('utf-8')
+    except UnicodeDecodeError as error:
+        if error.reason != 'unexpected end of data' or error.end != len(payload):
+            raise
+        # Closing a partial string is only for validation. Its value is discarded.
+        candidate = payload[:error.start] + b'"}'
+    else:
+        match = re.search(rb'"label"[ \r\n\t]*:[ \r\n\t]*(n|nu|nul)\Z', payload)
+        candidate = payload + (b'null'[len(match[1]):] + b'}' if match else b'"}')
+    obj = strict_json(candidate)
+    if not isinstance(obj, dict) or not obj or next(reversed(obj)) != 'label':
+        raise ValueError
+    del obj['label']
+    return obj or None
+
+
+def _github_body(payload, status, interrupted, *, upload, publish):
+    """Use HTTP framing, not a JSON error alone, to identify an interrupted reply."""
+    if not payload:
+        return None
+    try:
+        doc = strict_json(payload)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        if interrupted and (upload or publish) and _before_first_value(payload):
+            return None
+        if interrupted and upload:
+            try:
+                return _upload_prefix(payload)
+            except (ValueError, RecursionError):
+                pass
+    except (ValueError, RecursionError):
+        # Duplicate keys, invalid encodings and excessive nesting are not evidence of a lost response.
+        pass
+    else:
+        if doc is not None:
+            return doc
+    raise PublishApiError('GITHUB_RESPONSE_INVALID', status)
 
 
 def github_request(method, url, *, token, body=None, raw=None,
@@ -359,10 +444,12 @@ def github_request(method, url, *, token, body=None, raw=None,
     req = urllib.request.Request(url, data=data, headers=hdrs,
                                  method=method)
     open_fn = opener or _opener().open
+    status = payload = None
+    interrupted = False
     try:
         with open_fn(req, timeout=30) as response:
             status = getattr(response, 'status', 200)
-            payload = _read_bounded(response)
+            payload, interrupted = _github_payload(response)
     except urllib.error.HTTPError as error:
         try:
             detail = _read_bounded(error, 65536)
@@ -378,13 +465,15 @@ def github_request(method, url, *, token, body=None, raw=None,
         raise PublishApiError(code, error.code) from None
     except PublishApiError:
         raise
+    except (OSError, http.client.HTTPException):
+        # Preserve a status already received. _github_call checks it before accepting a missing body.
+        if status is None:
+            raise PublishApiError('TRANSPORT_ERROR') from None
     except Exception:
-        raise PublishApiError('TRANSPORT_ERROR') from None
-    try:
-        doc = json.loads(payload) if payload else None
-    except Exception:
-        doc = None
-    return status, doc
+        raise PublishApiError('TRANSPORT_ERROR', status) from None
+    upload = status == 201 and method == 'POST' and url.startswith(GITHUB_UPLOAD + '/')
+    publish = status == 200 and method == 'PATCH' and url.startswith(GITHUB_API + '/')
+    return status, _github_body(payload, status, interrupted, upload=upload, publish=publish)
 
 
 def github_repo_slug(env=None):
@@ -397,46 +486,66 @@ def github_repo_slug(env=None):
 
 
 def github_get_tag_ref(repo, tag, token, *, opener=None):
-    """GET /git/ref/tags/{tag} → object{sha,type}。404はNone。"""
+    """GET /git/ref/tags/{tag} → refとobjectのsha/type。404はNone。"""
     status, doc = _github_call(
         'GET', GITHUB_API + '/repos/' + repo + '/git/ref/tags/' + tag,
-        token, opener=opener, not_found_none=True)
+        token, opener=opener, not_found_none=True, expect=(200,))
     if doc is None:
         return None
     obj = doc.get('object') if isinstance(doc, dict) else None
     if not isinstance(obj, dict) or not isinstance(obj.get('sha'), str):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
-    return {'sha': obj['sha'], 'type': obj.get('type')}
+    return {'ref': doc.get('ref'), 'sha': obj['sha'], 'type': obj.get('type')}
 
 
-def github_get_tag(repo, sha, token, *, opener=None):
-    """annotated tag objectのpeeled commitを返す。"""
-    status, doc = _github_call(
-        'GET', GITHUB_API + '/repos/' + repo + '/git/tags/' + sha,
-        token, opener=opener)
-    obj = doc.get('object') if isinstance(doc, dict) else None
-    if not isinstance(obj, dict) or obj.get('type') != 'commit' \
-            or not isinstance(obj.get('sha'), str):
-        raise PublishApiError('GITHUB_RESPONSE_INVALID')
-    return obj['sha']
+def github_get_tag(repo, sha, token, *, expected_tag=None, opener=None):
+    """AT004: 各段のOIDを照合する。別の注釈タグを指す場合、内側の名前は異なり得る。"""
+    if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha):
+        raise PublishApiError('TAG_PEEL_INVALID')
+    seen = set()
+    for depth in range(MAX_TAG_DEPTH):
+        seen.add(sha)
+        _, doc = _github_call(
+            'GET', GITHUB_API + '/repos/' + repo + '/git/tags/' + sha,
+            token, opener=opener, expect=(200,))
+        obj = doc.get('object') if isinstance(doc, dict) else None
+        if (not isinstance(obj, dict) or doc.get('sha') != sha
+                or (depth == 0 and expected_tag is not None and doc.get('tag') != expected_tag)
+                or obj.get('type') not in ('commit', 'tag')):
+            raise PublishApiError('GITHUB_RESPONSE_INVALID')
+        sha = obj.get('sha')
+        if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha) or sha in seen:
+            raise PublishApiError('TAG_PEEL_INVALID')
+        if obj['type'] == 'commit':
+            return sha
+    raise PublishApiError('TAG_PEEL_TOO_DEEP')
 
 
 def github_find_release_by_tag(repo, tag, token, *, opener=None):
-    """GET /releases 全pageからtag一致を返す。
+    """GET /releases 全pageでtag一致が一意と確認できた場合だけ返す。
 
     `/releases/tags/{tag}` はpublished release専用でdraftを返さないため、
     中断後のdraft復旧にはpush権限で見えるlist endpointを使う。"""
-    for page in range(1, MAX_GITHUB_PAGES + 1):
+    found = None
+    # 上限ちょうどでも最後の空ページを確認する。超過時は途中の一致を採用しない。
+    for page in range(1, MAX_RELEASE_PAGES + 2):
         status, doc = _github_call(
-            'GET', GITHUB_API + '/repos/' + repo + '/releases?per_page=100&page='
-            + str(page), token, opener=opener)
-        if not isinstance(doc, list):
+            'GET', GITHUB_API + '/repos/' + repo
+            + f'/releases?per_page={RELEASES_PER_PAGE}&page={page}',
+            token, opener=opener, expect=(200,))
+        if not isinstance(doc, list) or len(doc) > RELEASES_PER_PAGE:
             raise PublishApiError('GITHUB_RESPONSE_INVALID')
+        if page > MAX_RELEASE_PAGES and doc:
+            break
         for release in doc:
-            if isinstance(release, dict) and release.get('tag_name') == tag:
-                return release
-        if len(doc) < 100:
-            return None
+            if not isinstance(release, dict) or not isinstance(release.get('tag_name'), str):
+                raise PublishApiError('GITHUB_RESPONSE_INVALID')
+            if release['tag_name'] == tag:
+                if found is not None:
+                    raise PublishApiError('RELEASE_CONFLICT')
+                found = release
+        if len(doc) < RELEASES_PER_PAGE:
+            return found
     raise PublishApiError('GITHUB_PAGINATION_LIMIT')
 
 
@@ -446,9 +555,9 @@ def github_create_draft(repo, *, tag_name, target_commitish, token,
     status, doc = _github_call(
         'POST', GITHUB_API + '/repos/' + repo + '/releases', token,
         body={'tag_name': tag_name, 'target_commitish': target_commitish,
-              'draft': True, 'prerelease': False, 'make_latest': False},
-        opener=opener)
-    if not isinstance(doc, dict) or not isinstance(doc.get('id'), int):
+              'draft': True, 'prerelease': False, 'make_latest': 'false'},
+        opener=opener, expect=(201,))
+    if not isinstance(doc, dict) or type(doc.get('id')) is not int:
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
     return doc
 
@@ -456,12 +565,12 @@ def github_create_draft(repo, *, tag_name, target_commitish, token,
 def github_list_assets(repo, release_id, token, *, opener=None):
     """GET /releases/{id}/assets 全page(最大20page・100/page)。"""
     out = []
-    for page in range(1, MAX_GITHUB_PAGES + 1):
+    for page in range(1, MAX_ASSET_PAGES + 1):
         status, doc = _github_call(
             'GET', GITHUB_API + '/repos/' + repo + '/releases/'
             + str(release_id) + '/assets?per_page=100&page=' + str(page),
-            token, opener=opener)
-        if not isinstance(doc, list):
+            token, opener=opener, expect=(200,))
+        if not isinstance(doc, list) or len(doc) > 100:
             raise PublishApiError('GITHUB_RESPONSE_INVALID')
         out.extend(doc)
         if len(doc) < 100:
@@ -492,6 +601,8 @@ def github_upload_asset(release, name, data, token, *, opener=None):
         headers={'content-type': 'application/octet-stream',
                  'content-length': str(len(data))},
         opener=opener, expect=(201,))
+    if doc is None:
+        raise PublishApiError('GITHUB_UPLOAD_RESPONSE_MISSING')
     if not isinstance(doc, dict) or doc.get('state') != 'uploaded' \
             or doc.get('name') != name:
         raise PublishApiError('GITHUB_UPLOAD_INVALID')
@@ -503,9 +614,12 @@ def github_publish_release(repo, release_id, token, *, opener=None):
     status, doc = _github_call(
         'PATCH', GITHUB_API + '/repos/' + repo + '/releases/'
         + str(release_id), token,
-        body={'draft': False, 'prerelease': False, 'make_latest': False},
-        opener=opener)
-    if not isinstance(doc, dict) or doc.get('id') != release_id:
+        body={'draft': False, 'prerelease': False, 'make_latest': 'false'},
+        opener=opener, expect=(200,))
+    if doc is None:
+        raise PublishApiError('GITHUB_PUBLISH_RESPONSE_MISSING')
+    if (not isinstance(doc, dict) or type(doc.get('id')) is not int or doc['id'] != release_id
+            or doc.get('draft', False) is not False or doc.get('prerelease', False) is not False):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
     return doc
 
@@ -513,7 +627,7 @@ def github_publish_release(repo, release_id, token, *, opener=None):
 def github_get_release(repo, release_id, token, *, opener=None):
     status, doc = _github_call(
         'GET', GITHUB_API + '/repos/' + repo + '/releases/' + str(release_id),
-        token, opener=opener)
+        token, opener=opener, expect=(200,))
     if not isinstance(doc, dict):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
     return doc
@@ -532,6 +646,9 @@ def _github_call(method, url, token, *, body=None, raw=None, headers=None,
         raise
     if expect is not None and status not in expect:
         raise PublishApiError('GITHUB_STATUS_%d' % status, status)
+    if method == 'GET' and doc is None:
+        # Absent optional refs must be proved by the 404 branch above.
+        raise PublishApiError('GITHUB_RESPONSE_INVALID', status)
     return status, doc
 
 

@@ -690,6 +690,12 @@ def test_install_run_then_rerun_converges(tmp_path):
     assert "Hermes の固定版" in r1.stdout
     assert "ソフトの準備が完了しました。まだ利用開始前の初期設定が必要です。" in r1.stdout
     assert "専用 Chrome の起動・MCS へのログイン" in r1.stdout
+    stages = ["【1/6】", "【2/6】", "【3/6】", "実行ログの配置", "【4/6】", "【5/6】",
+              "【6/6】", "導入設定の記録", "ソフトの準備が完了しました", "setup browser", "setup postinstall"]
+    positions = [r1.stdout.index(label) for label in stages]
+    assert positions == sorted(positions)
+    progress = json.loads((home / ".mcs/data/install_progress.json").read_text())
+    assert (progress["version"], progress["stage"], progress["status"]) == (1, "done", "complete")
 
     r2 = _run(env, hermes_home)
     assert r2.returncode == 0, r2.stderr
@@ -819,9 +825,10 @@ def test_backslash_home_and_final_instructions_survive(tmp_path):
     assert (home / ".mcs-recovery" / "repo_path").read_text() \
         == f"{ROOT}\n"
     venv_py = hermes_home / "hermes-agent" / "venv" / "bin" / "python"
-    assert f"'{venv_py}' '{ROOT}/mcs/ops/mcs_setup.py' init\n" in r.stdout
-    assert "後で続ける場合のコマンド:" in r.stdout
-    assert f"'{home}/.local/bin/mcs' doctor" in r.stdout
+    for command in ("setup", "setup browser", "setup postinstall", "doctor"):
+        assert f"'{home}/.local/bin/mcs' {command}" in r.stdout
+    assert f"'{home}/.local/bin/mcs' setup\n" in r.stdout
+    assert f"'{venv_py}' '{ROOT}/mcs/ops/mcs_setup.py' init" not in r.stdout
     shim = (home / ".local" / "bin" / "hermes").read_text()
     assert f"exec '{venv_py.parent / 'hermes'}' \"$@\"" in shim
 
@@ -1019,12 +1026,18 @@ def test_dry_run_prints_plan_and_writes_nothing(tmp_path, with_ocr):
     r = _run(env, None, "--mode", "hermes", "--dry-run", "--no-llm", *(["--with-yomitoku"] if with_ocr else []))
     assert r.returncode == 0, r.stdout
     assert "導入予定（--dry-run" in r.stdout
+    assert "1台のMacに登録できるのは1テナント" in r.stdout and "テナント種別は「薬局」のみ" in r.stdout and "共有MCSアカウントを切り替えられません" in r.stdout
+    assert r.stdout.index("1/6 基本ソフト") < r.stdout.index("MCSログイン用 Google Chrome") < r.stdout.index("2/6 Hermes")
+    assert r.stdout.index("6/6 復旧") < r.stdout.index("導入設定の記録") < r.stdout.index("setup postinstall")
+    assert "外部通知と外部AIはそれぞれ任意" in r.stdout
     assert "4/6 ローカルAI 省略" in " ".join(r.stdout.split())
     assert "mcs_setup.py services" in r.stdout
     assert "uv pip install -e hermes-agent[messaging]（Hermes ディレクトリで実行）" in r.stdout
     if with_ocr:
         from ocr_model_contract import ENGINE_VERSION
         assert f'Python 3.13・Yomitoku {ENGINE_VERSION}・CPUモデル' in r.stdout
+        assert r.stdout.index("2/6 Hermes") < r.stdout.index("追加OCR ", r.stdout.index("2/6 Hermes")) < r.stdout.index("3/6 プラグイン")
+        assert "非商用向け" in r.stdout and "attachment_ocr" in r.stdout
         assert '0.16.0' not in r.stdout
     else:
         assert '追加OCR' not in r.stdout
@@ -1102,6 +1115,11 @@ def test_japanese_help_is_read_only(tmp_path):
     result = _run(env, None, '--help')
     assert result.returncode == 0
     assert '使い方:' in result.stdout
+    assert 'sh scripts/mcs install --mode standalone --preflight' in result.stdout
+    assert 'テナント種別・事業所・共有MCSアカウントを切り替えられません' in result.stdout
+    assert '在宅管理台帳' in result.stdout and '閲覧専用' in result.stdout
+    assert '非商用OCR' in result.stdout and 'attachment_ocr' in result.stdout
+    assert result.stdout.index('setup browser') < result.stdout.index('setup accounts') < result.stdout.index('setup postinstall')
     assert '次の6段階' in result.stdout
     assert 'まちそいを使う（新規導入の標準）' in result.stdout
     assert '固定URLとテナント管理者' in result.stdout

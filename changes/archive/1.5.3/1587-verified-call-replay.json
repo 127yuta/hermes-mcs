@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "まとめて記録した通話の結果を再確認するときも職員を照合します",
+  "summary": "通話の保存結果が分からないときは、もう一度、本人のログインと現在の職種を確かめてから保存済みの結果を表示します。",
+  "upgrade": "複数の用件をまとめて扱うには職員本人でログインしてください。",
+  "details": [
+    "職員を選択しただけの画面や、本人としてログインできない体験版には、相手や用件の一覧を返しません。",
+    "個別の連絡記録の手順は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_contact_topics.py",
+    "tests/meta/test_careboard_gateway.py"
+  ]
+}

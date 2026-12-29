@@ -153,7 +153,10 @@ function renderMeasurementsTable(title, rows) {
   });
   return registeredTable(title || "測定値", headers, cells, "measurements", headers[0]);
 }
-function renderPanel(view, onPage) {
+// Which rows of a card are on screen, in the same words for every heading of the visit check.
+const shownCount = (total, shown, end = shown) => shown ? `${end - shown + 1}〜${end}件目 / ${total}件` : `${total}件`;
+// ``openRow`` opens a row's post where no room is selected, as on the patient sheet; the chat opens it in its own room.
+function renderPanel(view, onPage, openRow = null, onHistory = null) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
   // earlier replacement, before construction begins.
   disconnectRegisteredObservers(true);
@@ -174,43 +177,65 @@ function renderPanel(view, onPage) {
   if (measurementRows) {
     box.append(renderMeasurementsTable(view.title || "測定値", measurementRows));
   } else {
-    let group;
-    for (const item of view.items || []) {
-      if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
-      box.append(panelItem(item));
+    let group, comparison;
+    for (const item of view.states?.length ? view.states : view.items || []) {
+      if (item.group && item.group !== group) {
+        group = item.group;
+        box.append(el("h3", group, "panel-group-head"));
+        if (onHistory && item.history_count > 1)
+          box.append(el("button", `${group}の経過を見る`, "text-button", {type: "button", "data-history": item.item,
+            onclick: () => onHistory(item.item)}));
+      }
+      if (view.states && item.state === "conflicting") {
+        if (!comparison || comparison.dataset.group !== group) {
+          comparison = el("div", null, "state-comparison", {"data-group": group});
+          box.append(comparison);
+        }
+        comparison.append(panelItem(item, openRow));
+      } else {
+        comparison = null;
+        box.append(panelItem(item, openRow));
+      }
     }
   }
   if (!view.items?.length && !measurementRows?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
-  if (view.more) box.append(el("p", `他${view.more}件`, "panel-head"));
+  if (view.more) box.append(el("p", `${view.key === "signals" ? "残り" : "他"}${view.more}件`, "panel-head"));
   if (view.notes?.length) box.append(panelNotes(view.notes));
   if (onPage && view.pages > 1) {
     const pager = el("nav", null, "panel-pager");
     pager.setAttribute("aria-label", `${view.title || "記録"}のページ`);
-    if (view.page > 0) {const back = el("button", "前のページ", "text-button"); back.onclick = () => onPage(view.page - 1); pager.append(back);}
+    const turn = (label, page) => el("button", label, "text-button", {type: "button", onclick: () => onPage(page)});
+    if (view.page > 0) pager.append(turn("前のページ", view.page - 1));
     pager.append(el("span", `${view.page + 1} / ${view.pages}`));
-    if (view.page + 1 < view.pages) {const next = el("button", "次のページ", "text-button"); next.onclick = () => onPage(view.page + 1); pager.append(next);}
+    if (view.page + 1 < view.pages) pager.append(turn("次のページ", view.page + 1));
     box.append(pager);
   }
   return box;
 }
-function panelItem(item) {
+// Tones of 患者の状態 (docs/specs/local-chat-vocabulary.md); the word itself always comes from the server.
+const itemStateTones = {conflicting: "warn", unconfirmed: "warn", time_unknown: "muted", plan: "planned", history: "muted"};
+function panelItem(item, openRow = null) {
   const row = el("div", null, "panel-item");
+  if (item.state_label) row.append(chip(item.state_label, itemStateTones[item.state]));
   if (item.quotes?.length) for (const quote of item.quotes) row.append(el("blockquote", quote));
   else row.append(el("p", item.text || ""));
+  if (item.attributes?.length) row.append(el("p", item.attributes.join(" · "), "hc-quiet"));
   if (!item.source && !item.message_id) return row;
   const meta = el("div", null, "panel-item-meta");
   if (item.source) meta.append(el("small", item.source));
-  if (item.message_id) meta.append(openPostButton(item.message_id, item));
+  if (item.message_id) meta.append(openPostButton(item.message_id, item, "", openRow));
+  else if (item.item) meta.append(el("small", "投稿との対応がないため、ここから原文は開けません。"));
   row.append(meta);
   return row;
 }
 // The current detail remains usable until a requested post is verified.
 // Cancelling this lookup must not disable an already open thread.
+const postLookupReads = panelReads();
 function stopPostLookup(problem = "") {
   const pending = state.postLookup;
   if (!pending) return;
   state.postLookup = null;
-  pending.controller?.abort();
+  postLookupReads.cancel();
   const {opener, label} = pending;
   if (opener) {
     opener.textContent = label;
@@ -219,38 +244,59 @@ function stopPostLookup(problem = "") {
   }
   if (pending.step) syncSearchSteps(problem);
 }
-async function openPost(project, message, hit = null, opener = null, step = false) {
+async function openPost(project, message, hit = null, opener = null, step = false, expandOriginal = false) {
   const sourceId = hit?.project_id ?? project;
   if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
   if (opener && state.postLookup?.opener === opener) return;
   stopPostLookup();
-  const controller = globalThis.AbortController ? new AbortController() : null;
-  const lookup = state.postLookup = {controller, opener, label: opener?.textContent, step};
+  const lookup = postLookupReads.begin();
+  state.postLookup = {opener, label: opener?.textContent, step};
   if (step) syncSearchSteps();
-  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!opener || opener.isConnected);
+  const stateRow = hit && typeof hit === "object" &&
+    ("source_revision" in hit || (hit.item && (state.panel === "states" || "observed_day" in hit)));
+  const sameReader = patientReadGuard(state.project);
+  const current = () => lookup.current() && inCurrentChannel(sourceId) && sameReader() &&
+    (!opener || opener.isConnected);
   if (opener) {
     opener.setAttribute("aria-busy", "true");
     opener.setAttribute("aria-disabled", "true");
     opener.textContent = "読込中…";
   }
   try {
-    const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
+    const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, lookup.signal));
     if (!current()) return;
+    if (stateRow && (!Number.isSafeInteger(hit.source_revision) || hit.source_revision < 1 ||
+        hit.source_revision !== source.source_revision || !hit.content_hash ||
+        source.source_hash !== hit.content_hash || source.body_state !== "full")) {
+      const message = "投稿が変わりました。画面を更新してください。";
+      if (state.panel === "states") {
+        $("panel-view").replaceChildren(readProblem(message, null, () => loadPanel(true)));
+        return;
+      }
+      throw new Error(message);
+    }
     if (step && !$("detail").getAttribute("aria-modal")) opener.scrollIntoView({block: "nearest", inline: "nearest"});
-    return openDetail(source, {fromEvidence: true, hit, opener});
+    return openDetail(source, {fromEvidence: true, hit, opener, expandOriginal});
   } catch (error) {
     if (!current()) return;
     if (step) stopPostLookup(error.code === "item_not_found" ? "患者・投稿を照合できません" : "読み込めませんでした");
     else fail(error);
   }
-  finally {if (state.postLookup === lookup) stopPostLookup();}
+  finally {if (lookup.current()) stopPostLookup();}
 }
-function openPostButton(message, hit = null, room = "") {
+// Only a row of a paired channel names its room.
+const rowPost = row => [row.project_id, row.message_id].filter(Boolean).join("-");
+function openPostButton(message, hit = null, room = "", openRow = null) {
   const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
   const open = el("button", room || label, "text-button"), project = state.project;
   const page = isOcrHit(hit) && hit.page ? `、${hit.page}ページ` : "";
   open.type = "button";
   open.setAttribute("aria-label", `${room ? room + "の" : ""}${label}（投稿 ${message}${page}）`);
+  if (openRow) {
+    open.dataset.post = rowPost(hit);
+    open.onclick = () => openRow(hit);
+    return open;
+  }
   open.setAttribute("aria-controls", "detail");
   open.setAttribute("aria-expanded", "false");
   open.onclick = () => {
@@ -301,7 +347,7 @@ function sideCard(key, title, project, {signal, current}, previews = null) {
     if (!items.length) body.append(el("p", view.empty || "表示できる記録はありません。", "side-note"));
     if (items.length > sideLimit || view.more || view.pages > 1) body.append(el("p", "続きは「すべて見る」で表示します。", "side-note"));
     if (view.notes?.length) body.append(panelNotes(view.notes));
-  }).catch(() => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」で読み直してください。", "state-note"));});
+  }).catch(() => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」を押してください。", "state-note"));});
   return [card(title, [body], {actions: [all]}), loaded];
 }
 wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.project && state.sideProject !== state.project) loadSideStatus();});
@@ -333,18 +379,25 @@ function startRecordPage(target, label, follow) {
     entry.scrollIntoView({block: match ? "center" : heading ? "start" : "nearest", inline: "nearest"});
   };
 }
-async function loadPanel(follow = false, registeredAt = null) {
+async function loadPanel(follow = false, registeredAt = null, history = null, returnItem = null) {
   if (!state.project) return;
   const project = state.project, section = state.panel;
   const registered = section === "registered";
-  const {signal, current} = sectionReads.main.begin(() => project === state.project);
+  state.observationReader = section === "states" ? patientReadGuard(project) : null;
+  const {signal, current} = sectionReads.main.begin(state.observationReader || (() => project === state.project));
   clearPageError();
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
     const params = {project};
     if (registered && registeredAt) params.registered_at = registeredAt.index + "." + registeredAt.row;
+    const stateItem = section === "states" ? history?.item || "overview" : null;
+    const query = {project, section, page: state.panelPage || null};
+    if (stateItem) query.state_item = stateItem;
     const data = registered ? await patientApi("registered", params, signal)
-      : await patientApi("panel", {project, section, page: state.panelPage || null}, signal);
+      : await patientApi("panel", query, signal, stateItem ? answer => {
+        if (!current() || answer.state_item !== stateItem || answer.project_id !== project) throw new Error();
+        checkPatientRead(project, answer);
+      } : null);
     if (!current()) return;
     if (registered) {
       if (registeredAt && !sameRegisteredRow(registeredAt, data, project)) {
@@ -359,14 +412,29 @@ async function loadPanel(follow = false, registeredAt = null) {
     // What a partial count in the heading covers, for readers who cannot hover over the chip.
     const covers = state.countNotes?.project === project ? state.countNotes[section] : null;
     const view = covers ? {...data.panel, head: [covers, ...(data.panel.head || [])]} : data.panel;
-    show(renderPanel(view, page => {
+    const openHistory = item => {
+      if (!current()) return;
+      const page = state.panelPage;
+      state.panelPage = 0;
+      return loadPanel(true, null, {item, page});
+    };
+    const panel = renderPanel(view, page => {
+      if (!current()) return;
       state.panelPage = page;
-      return loadPanel(true);
-    }));
+      return loadPanel(true, null, history);
+    }, null, stateItem === "overview" ? openHistory : null);
+    if (history) panel.prepend(el("button", "患者の状態に戻る", "text-button", {type: "button", onclick: () => {
+      if (!current()) return;
+      state.panelPage = history.page;
+      return loadPanel(true, null, null, history.item);
+    }}));
+    show(panel);
+    if (returnItem && document.activeElement === panel.querySelector("h2"))
+      panel.querySelector(`[data-history="${returnItem}"]`)?.focus();
   } catch (error) {
     const label = registered ? "MCS登録データを取得できませんでした。" : "記録を表示できませんでした。";
     if (current()) show(readProblem(label, error, () => loadPanel(true,
-      error?.code === "cursor_scope_or_generation_changed" ? null : registeredAt)));
+      error?.code === "cursor_scope_or_generation_changed" ? null : registeredAt, history, returnItem)));
   }
 }
 function searchResults(query) {
@@ -867,16 +935,18 @@ function registeredCard(dataset, showRemainder = true) {
 }
 async function showMeds(target, message, request, page = 0, access = null) {
   // Only the latest press for this panel may draw, whichever response arrives last.
-  const token = target.medsToken = (target.medsToken || 0) + 1;
-  const current = () => request === state.detailRequest && token === target.medsToken && (!access || access.current());
-  if (!current()) return;
+  const linked = () => request === state.detailRequest && (!access || access.current());
+  if (!linked()) return;
+  const reads = target.medsReads ||= panelReads(access?.signal);
+  const {current, signal} = reads.begin(linked);
   const show = startRecordPage(target, "薬剤を読込中…", true);
   try {
     const read = access?.read || api, project = access?.project ?? state.project;
-    const data = await read("panel", {project, section: "meds", message, page});
+    const data = await read("panel", {project, section: "meds", message, page}, {signal});
     if (current()) show(renderPanel(data.panel, next => showMeds(target, message, request, next, access)));
   } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page, access)));}
 }
 $("more-patients").onclick = () => loadPatients(true);
 $("patients-toggle").onclick = () => shell.openList(!document.body.classList.contains("list-open"), $("patients-toggle"));
 $("close-list").onclick = () => shell.openList(false);
+state.onStopPatientReads = () => clearPostSearch();

@@ -1,6 +1,7 @@
 """既存台帳を版ごとの順序で失わずに移行する手順を所有する。"""
 
 import re
+import sqlite3
 import time
 
 from ledger_table_ddl import (MESSAGE_ACQUISITION_SCHEMA, MESSAGE_ACQUISITION_TRIGGER,
@@ -19,12 +20,17 @@ class MigrationError(RuntimeError):
 def _script(db, s: str):
     """Run a ;-separated DDL/DML script inside the caller's transaction
     (executescript commits implicitly — do NOT use it mid-migration)."""
-    for st in s.split(";"):
-        if st.strip():
-            db.execute(st)
+    start = 0
+    for delimiter in re.finditer(";", s):
+        statement = s[start:delimiter.end()]
+        if sqlite3.complete_statement(statement):  # A trigger may contain several semicolons.
+            db.execute(statement)
+            start = delimiter.end()
+    if s[start:].strip():
+        db.execute(s[start:])
 
 
-def _migrate(db, *, schema_version: int, fts: bool, fts_created: bool = False):
+def _migrate(db, *, schema_version: int, fts: bool, fts_created: bool = False, commit: bool = True):
     """Normalize a supported pre-existing db without lossy recovery.
     The v3 backfill runs only on an upgrade (old user_version) or
     when this open created messages_fts — e.g. a DB written by a
@@ -52,7 +58,8 @@ def _migrate(db, *, schema_version: int, fts: bool, fts_created: bool = False):
                     if db.execute(f'PRAGMA foreign_key_check("{name}")').fetchone() is not None:
                         raise MigrationError("notification card foreign key violation during migration")
         db.execute(f"PRAGMA user_version={schema_version}")
-        db.commit()
+        if commit:
+            db.commit()
     except Exception:
         db.rollback()
         raise
@@ -378,6 +385,8 @@ def _migrate_body(db, cols, old_version: int):
                 "ADD COLUMN withdrawn_at REAL")
     _install_stats_triggers(db)
     _install_message_acquisition(db)
+    from member_observations import install_tx
+    install_tx(db)
 
     return rebuilt_cards
 

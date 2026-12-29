@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "スタンプ送信者の登録と解除を権限の反映後に表示",
+  "summary": "送信者の登録や解除を受け付けた後、該当する職員の権限が依頼どおりになるまで完了と表示しません。反映待ちや通信断のときは、同じ変更を再送せず「送信権限を確認」で照合できます。",
+  "upgrade": "追加の操作は不要です。管理者の権限、変更理由の入力、送信の既定値は変わりません。",
+  "details": [
+    "最初の送信者を登録したときや最後の送信者を解除したときは、「導入・運用」に戻ると送信のオン・オフを選べるかどうかも更新します。別の分類で編集中の入力は残ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/settings.js",
+    "mcs/views/local_chat/install_settings.js",
+    "mcs/ops/local_chat/local_chat_stamp_operators.py"
+  ]
+}

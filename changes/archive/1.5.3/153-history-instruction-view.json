@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方履歴と調剤で追加指示を表示し、注射の内容量と交付総量を確認できるように修正",
+  "summary": "処方履歴の「内容」と調剤画面で、対象の薬や剤とともに持続注射の流量などの追加指示を確認できます。注射の保存前確認でも、交付数と投与量に加えて、入力した製品1本などの内容量と交付総量を表示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["訂正後はその処方に記録された指示を表示し、未確認の指示や取消し済みの処方はその状態を明記します。入力のない数量は計算して補いません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_lines.js", "tests/views/local_chat_dom/suites/rx_issue_history.js"]
+}

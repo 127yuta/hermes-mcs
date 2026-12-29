@@ -1,7 +1,11 @@
 """Synthetic: self_probe and backfill visit at most WALK_TICK_CAP patients per
 tick, rotate on their walk cursors, and backfill follows the probe's window."""
+from contextlib import closing
+import json
+import sqlite3
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -13,6 +17,7 @@ import session_recovery
 import mcs_contract
 import run_check
 from ingest_testkit import _ledger, _message, _unread_patient
+from ledger import LedgerReader
 
 ROTATION = [[1, 2, 3], [4, 5, 6], [7, 1, 2]]
 
@@ -216,6 +221,53 @@ def test_long_pause_between_observations_keeps_missing_streak(missing_walk, gap)
         assert missing_walk()[0] == ["probe", "backfill"]
     assert missing_walk(advance=gap)[0] == ["probe", "backfill"]
     assert not missing_walk()[0]
+
+
+def _finish_and_count_room_reads(db, retry):
+    result = {"incomplete": []}
+    with patch.object(db, "frontier_patients", wraps=db.frontier_patients) as read:
+        retry.finish(result)
+    return result, read.call_count
+
+
+@pytest.mark.parametrize("content", [None, "{}", " { } ", '{"1":[0,1]}', '{"2":[3,1]}'])
+def test_finish_skips_room_read_and_normalizes_empty_or_returned_records(db, content):
+    if content is not None:
+        db.artifact_add(frontier_retry.KIND, content)
+    snapshot = mcs_contract.UnreadSnapshot(1800005000, [], [_unread_patient(2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    result, reads = _finish_and_count_room_reads(db, retry)
+    assert reads == 0 and result == {"incomplete": []}
+    saved = [row["content"] for row in db.artifacts(frontier_retry.KIND)]
+    assert saved == ([] if content is None else ["{}"])
+
+
+@pytest.mark.parametrize("failure,kind", [(404, "http_error"), ("forbidden", "forbidden")])
+def test_finish_records_first_paired_failure_without_rereading_rooms(db, failure, kind):
+    snapshot = mcs_contract.UnreadSnapshot(1800005000, [], [_unread_patient(2)])
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    retry.window([{"project_id": 1}])
+    retry.probe_failed(1, _failure(failure))
+    retry.begin_history()
+    retry.history_failed(1, _failure(failure))
+    result, reads = _finish_and_count_room_reads(db, retry)
+    assert reads == 0 and result == {"incomplete": []}
+    row, = db.artifacts(frontier_retry.KIND)
+    assert json.loads(row["content"]) == {"1": [1, snapshot.timestamp, kind]}
+
+
+def test_finish_rechecks_archives_for_waiting_rooms_outside_the_window(db):
+    snapshot = mcs_contract.UnreadSnapshot(1800005000, [], [_unread_patient(2)])
+    entry = [frontier_retry.STRIKES, snapshot.timestamp - 1, "http_error"]
+    db.artifact_add(frontier_retry.KIND, json.dumps({"1": entry, "3": entry}))
+    retry = frontier_retry.for_snapshot(db, snapshot)
+    retry.window([{"project_id": 2}])
+    assert db.archive_project(1)
+    result, reads = _finish_and_count_room_reads(db, retry)
+    assert reads == 1
+    assert result == {"incomplete": [3], "frontier_waiting": 1, "frontier_rechecking": [3]}
+    row, = db.artifacts(frontier_retry.KIND)
+    assert json.loads(row["content"]) == {"3": entry}
 
 
 def test_due_room_the_walk_did_not_reach_keeps_its_streak(db, missing_walk):
@@ -565,7 +617,6 @@ def _archive_events(db):
     rows = db.db.execute(
         "SELECT project_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id",
         (frontier_retry.ARCHIVE_KIND,)).fetchall()
-    import json
     return [(row["project_id"], json.loads(row["content"])) for row in rows]
 
 
@@ -578,7 +629,6 @@ def test_a_withdrawn_rooms_review_hold_records_the_forbidden_kind(db, missing_wa
     verdict = health_report.collection(result)
     assert verdict["frontier_review_reasons"] == {1: "forbidden"}
     # the persisted entry carries the kind as its third element
-    import json
     row = db.db.execute(
         "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
         (frontier_retry.KIND,)).fetchone()
@@ -605,6 +655,16 @@ def test_the_archive_event_records_the_paired_failure_kind(db, missing_walk):
     assert pid == 1 and event["project_id"] == 1
     assert event["reason"] == "forbidden" and event["at"] > 1800000000
     # a second archive cycle of the same room is a second event, announced separately
+    job_ops.seed_discovery(db)
+    adapter = SimpleNamespace(list_projects=lambda: [_unread_patient(1)])
+    job_ops.run_discovery(adapter, db, {"errors": []}, time.monotonic() + 600)
+    assert not db.is_archived(1) and _archive_events(db) == events
+    _reach_review(missing_walk)
+    missing_walk(advance=frontier_retry.ARCHIVE_GRACE_S, self_posts=False)
+    again = _archive_events(db)
+    assert db.is_archived(1) and len(again) == 2 and again[0] == events[0]
+    assert again[1][0] == 1 and again[1][1]["reason"] == "http_error" and again[1][1]["at"] > event["at"]
+
 
 def test_the_tick_that_archives_drops_the_room_from_the_review_report(db, missing_walk):
     _reach_review(missing_walk)
@@ -619,7 +679,6 @@ def test_the_tick_that_archives_drops_the_room_from_the_review_report(db, missin
 
 def test_a_record_without_a_kind_stays_valid_and_archives_without_a_reason(db, missing_walk):
     """Records written before the kind was kept (count and date only) still reach the archive."""
-    import json
     _reach_review(missing_walk)
     row = db.db.execute(
         "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
@@ -635,3 +694,164 @@ def test_a_record_without_a_kind_stays_valid_and_archives_without_a_reason(db, m
     assert result["frontier_auto_archived"] == [1]
     events = _archive_events(db)
     assert len(events) == 1 and events[0][1]["reason"] is None
+
+
+def test_invalid_kinds_neither_archive_rooms_nor_hide_other_review_holds(db):
+    count = frontier_retry.REVIEW_STRIKES
+    now = 1_800_000_000
+    expired = now - frontier_retry.ARCHIVE_GRACE_S
+    db.artifact_add(frontier_retry.KIND, json.dumps({
+        "1": [count, expired, "forbidden"],
+        "2": [count, expired, ["forbidden"]],
+        "3": [count, now, None],
+        "4": [count, expired, {"kind": "http_error"}],
+        "5": [count, now],
+        "6": [count, expired, "unknown"],
+        "7": [count, expired, "http_error"],
+    }))
+
+    assert frontier_retry.held_rooms(db) == {1, 3, 5, 7}
+    assert frontier_retry.archive_expired(db, now) == [1, 7]
+    assert [pid for pid in range(1, 8) if db.is_archived(pid)] == [1, 7]
+    assert [(pid, event["reason"]) for pid, event in _archive_events(db)] == [(1, "forbidden"), (7, "http_error")]
+
+    # Rebuilding the holds drops the invalid counts and preserves missing or null kinds.
+    result = {}
+    frontier_retry.for_snapshot(db, mcs_contract.UnreadSnapshot(now, [], []), enabled=False, result=result)
+    assert result["frontier_review"] == [3, 5] and "frontier_review_reasons" not in result
+    assert json.loads(db.artifacts(frontier_retry.KIND)[0]["content"]) == {
+        "3": [count, now, None], "5": [count, now, None]}
+
+
+_DUE = 1_800_000_000
+_HOLDS = {str(pid): [frontier_retry.REVIEW_STRIKES, _DUE - frontier_retry.ARCHIVE_GRACE_S, reason]
+          for pid, reason in ((1, "forbidden"), (2, "http_error"), (3, None))}
+
+
+def _due_rooms(db):
+    db.job_add("semantic_sched", 0, payload={"source_epoch": 0})
+    db.artifact_add(frontier_retry.KIND, json.dumps(_HOLDS, separators=(",", ":")))
+    snapshot = mcs_contract.UnreadSnapshot(_DUE, [], [_unread_patient(7)])
+    result = {"errors": [], "incomplete": []}
+    frontier_retry.for_snapshot(db, snapshot).finish(result)
+    return result
+
+
+def _check_committed(tmp_path, order):
+    """Read from another connection so uncommitted state cannot satisfy the assertions."""
+    with closing(LedgerReader(str(tmp_path / "ledger.db"))) as reader:
+        assert [pid for pid in (1, 2, 3) if reader.is_archived(pid)] == sorted(order)
+        assert [pid for pid in (1, 2, 3) if reader.job_state("history_head", pid) == "pending"] == sorted(order)
+        payload = reader.job_payload("semantic_sched", 0)
+        assert payload is not None and payload["source_epoch"] == len(order)
+        assert [(pid, event["reason"]) for pid, event in _archive_events(reader)] == [
+            (pid, _HOLDS[str(pid)][2]) for pid in order]
+        assert json.loads(reader.artifacts(frontier_retry.KIND)[-1]["content"]) == {
+            key: entry for key, entry in _HOLDS.items() if int(key) not in order}
+
+
+@pytest.mark.parametrize("failure", ["reservation", "event"])
+def test_archive_room_failure_preserves_its_hold_and_commits_both_neighbors(db, tmp_path, failure):
+    result = _due_rooms(db)
+    if failure == "reservation":
+        # An SQLite operation can fail for just one room and leave the transaction usable.
+        db.db.execute("""CREATE TEMP TRIGGER fault AFTER INSERT ON fetch_jobs
+            WHEN NEW.kind='history_head' AND NEW.project_id=2 BEGIN SELECT abs(-9223372036854775808); END""")
+        assert frontier_retry.archive_expired(db, _DUE, result) == [1, 3]
+        assert result["errors"] == ["archive 2: OperationalError"]
+    else:
+        db.db.execute(f"""CREATE TEMP TRIGGER fault AFTER INSERT ON artifacts
+            WHEN NEW.kind='{frontier_retry.ARCHIVE_KIND}' AND NEW.project_id=2
+            BEGIN SELECT RAISE(FAIL, 'event failed'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="event failed") as raised:
+            run_check._run_stage(result, "fetch", time.monotonic() + 60,
+                                 frontier_retry.archive_expired, db, _DUE, result)
+        assert getattr(raised.value, "_mcs_stage", None) == "fetch"
+    assert result["frontier_auto_archived"] == [1, 3]
+    assert result["frontier_review"] == [2] and result["frontier_review_reasons"] == {2: "http_error"}
+    _check_committed(tmp_path, [1, 3])
+    db.db.execute("DROP TRIGGER fault")
+    assert frontier_retry.archive_expired(db, _DUE + 1) == [2]
+    assert frontier_retry.archive_expired(db, _DUE + 1) == []
+    _check_committed(tmp_path, [1, 3, 2])
+
+
+@pytest.mark.parametrize("failure", ["hold", "rollback", "commit"])
+def test_archive_shared_failure_publishes_nothing_and_all_rooms_can_retry(db, tmp_path, failure):
+    result = _due_rooms(db)
+    if failure == "hold":
+        db.db.execute(f"""CREATE TEMP TRIGGER fault BEFORE UPDATE OF content ON artifacts
+            WHEN OLD.kind='{frontier_retry.KIND}' BEGIN SELECT RAISE(IGNORE); END""")
+    elif failure == "rollback":
+        db.db.execute(f"""CREATE TEMP TRIGGER fault BEFORE INSERT ON artifacts
+            WHEN NEW.kind='{frontier_retry.ARCHIVE_KIND}' AND NEW.project_id=2
+            BEGIN SELECT RAISE(ROLLBACK, 'transaction lost'); END""")
+    else:
+        db.db.set_authorizer(lambda op, command, *_: sqlite3.SQLITE_DENY
+                             if op == sqlite3.SQLITE_TRANSACTION and command == "COMMIT" else sqlite3.SQLITE_OK)
+    try:
+        with pytest.raises(RuntimeError if failure == "hold" else sqlite3.DatabaseError):
+            frontier_retry.archive_expired(db, _DUE, result)
+    finally:
+        db.db.set_authorizer(None)
+        db.db.execute("DROP TRIGGER IF EXISTS fault")
+    assert not db.db.in_transaction and "frontier_auto_archived" not in result
+    assert result["frontier_review"] == [1, 2, 3]
+    assert result["frontier_review_reasons"] == {1: "forbidden", 2: "http_error"}
+    _check_committed(tmp_path, [])
+    assert frontier_retry.archive_expired(db, _DUE + 1) == [1, 2, 3]
+    _check_committed(tmp_path, [1, 2, 3])
+
+
+def test_archive_does_not_commit_or_roll_back_the_callers_transaction(db):
+    result = _due_rooms(db)
+    before = db.coverage_ts(7)
+    db.db.execute("UPDATE patients SET coverage_ts=123 WHERE project_id=7")
+    assert frontier_retry.archive_expired(db, _DUE - 1) == []
+    with pytest.raises(RuntimeError, match="transaction_open"):
+        frontier_retry.archive_expired(db, _DUE, result)
+    assert db.db.in_transaction and db.coverage_ts(7) == 123
+    db.db.rollback()
+    assert db.coverage_ts(7) == before and not _archive_events(db)
+
+
+def test_archive_clears_stale_holds_but_only_reports_real_transitions(db):
+    assert db.archive_project(1)
+    db.job_add("semantic_sched", 0, payload={"source_epoch": 0})
+    db.artifact_add(frontier_retry.KIND, json.dumps({**_HOLDS, "99": _HOLDS["1"]}))
+    result = {"errors": [], "frontier_review": [1, 2, 3, 99],
+              "frontier_review_reasons": {1: "forbidden", 2: "http_error", 99: "forbidden"}}
+    assert frontier_retry.archive_expired(db, _DUE, result) == [2, 3]
+    assert result["frontier_auto_archived"] == [2, 3] and result["frontier_review"] == []
+    assert result["frontier_review_reasons"] == {} and not frontier_retry.held_rooms(db)
+    assert [pid for pid, _ in _archive_events(db)] == [2, 3]
+    assert db.job_payload("semantic_sched", 0)["source_epoch"] == 2
+
+
+@pytest.mark.parametrize("change", ["content", "id", "missing"])
+def test_archive_rechecks_the_latest_hold_under_the_writer_lock(db, tmp_path, change):
+    result = _due_rooms(db)
+    with closing(sqlite3.connect(tmp_path / "ledger.db", timeout=0)) as other:
+        def concurrent_change(sql):
+            if sql.startswith("BEGIN"):
+                with other:
+                    if change == "content":
+                        other.execute("UPDATE artifacts SET content=? WHERE kind=?",
+                                      (json.dumps({"2": _HOLDS["2"]}), frontier_retry.KIND))
+                    elif change == "id":
+                        other.execute("INSERT INTO artifacts(kind,content) SELECT kind,content FROM artifacts "
+                                      "WHERE kind=?", (frontier_retry.KIND,))
+                    else:
+                        other.execute("DELETE FROM artifacts WHERE kind=?", (frontier_retry.KIND,))
+
+        db.db.set_trace_callback(concurrent_change)
+        try:
+            with pytest.raises(RuntimeError, match="frontier_retry_changed"):
+                frontier_retry.archive_expired(db, _DUE, result)
+        finally:
+            db.db.set_trace_callback(None)
+    review = {"content": [2], "id": [1, 2, 3], "missing": []}[change]
+    assert sorted(frontier_retry.held_rooms(db)) == result["frontier_review"] == review
+    assert result["frontier_review_reasons"] == {pid: _HOLDS[str(pid)][2] for pid in review if pid != 3}
+    assert "frontier_auto_archived" not in result and not _archive_events(db)
+    assert not any(db.is_archived(pid) for pid in (1, 2, 3))

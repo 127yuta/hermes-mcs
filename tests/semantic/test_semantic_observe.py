@@ -245,8 +245,9 @@ def test_observation_skips_invalid_job_json(tmp_path):
                 "INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state) "
                 "VALUES('semantic',1,1,'{broken','pending')")
 
-        assert semantic_observe.observe(str(tmp_path / "ledger.db"))[
-            "eligible_pending"] == 0
+        snapshot = semantic_observe.observe(str(tmp_path / "ledger.db"))
+        assert snapshot["eligible_pending"] == 0
+        assert snapshot["cohorts"] == {"arrival": 0, "backfill": 1}
     finally:
         db.close()
 
@@ -269,6 +270,55 @@ def test_observation_marks_semantic_jobs_unread_without_result_consumer(tmp_path
     assert snapshot["runnable_semantic_pending"] == 0
     assert snapshot["eligible_pending"] == 1
     assert snapshot["runnable_eligible_pending"] == 0
+    assert snapshot["cohorts"] == {"arrival": 1, "backfill": 0}
+
+
+def test_pending_cohorts_use_one_snapshot_during_writes(tmp_path, monkeypatch):
+    path = str(tmp_path / "ledger.db")
+    writer = Ledger(path)
+    try:
+        with writer.db:
+            writer.db.executemany(
+                "INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state) "
+                "VALUES(?,1,?,?,?)",
+                [("semantic", 1, '{"eligible":1}', "pending"),
+                 ("semantic", 2, '{"eligible":"1"}', "pending"),
+                 ("semantic", 3, "{broken", "pending"),
+                 ("semantic", 4, '{"eligible":1}', "done"),
+                 ("extract_qc", 5, '{"eligible":1}', "pending")])
+        original = semantic_observe.runtime_config
+
+        def add_arrival(cfg):
+            # Commit between the state count and the eligibility count.
+            writer.job_add("semantic", 1, 6, payload={"eligible": True})
+            return original(cfg)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(semantic_observe, "runtime_config", add_arrival)
+            snapshot = semantic_observe.observe(path)
+        assert sum(snapshot["cohorts"].values()) == snapshot["jobs"]["pending"] == 3
+        assert snapshot["eligible_pending"] == 1
+        assert snapshot["cohorts"] == {"arrival": 1, "backfill": 2}
+        assert semantic_observe.observe(path)["cohorts"] == {"arrival": 2, "backfill": 2}
+    finally:
+        writer.close()
+
+
+def test_observation_withholds_cohorts_when_scheduler_exceeds_the_cell_limit(tmp_path):
+    path = str(tmp_path / "ledger.db")
+    db = Ledger(path)
+    try:
+        db.job_add("semantic", 1, 1, payload={"eligible": True})
+        db.job_add(semantic_observe.SCHED_KIND, 0,
+                   payload={"padding": "x" * semantic_observe.OBSERVE_MAX_CELL})
+    finally:
+        db.close()
+
+    snapshot = semantic_observe.observe(path)
+    assert snapshot["eligible_pending"] == 1
+    assert snapshot["cohorts"] == snapshot["scheduler"] == {}
+    assert snapshot["queue_ages_s"] == {"status": "unavailable", "reason": "observation_size_exceeded"}
+    assert "queue_stats" in snapshot["observation"]["unavailable_components"]
 
 
 def test_recent_drain_window_and_llm_p90(tmp_path):

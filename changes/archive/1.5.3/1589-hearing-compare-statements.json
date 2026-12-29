@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "訪問メモから複数の発言を選び、原文と使い道を照合",
+  "summary": "広い画面では発言ごとに原文と入力欄を並べ、選んだ部分を強調します。次の発言を選ぶと、前の入力は話者や使い道が分かる見出しにまとまります。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "引用済みの部分をまたいで原文を表示しません。日付や訂正理由を確認する必要があるときは、該当する発言を開いて入力欄へ移動できます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_hearings.js",
+    "mcs/views/local_chat/pharmacy_hearings.css",
+    "tests/views/local_chat_dom/suites/rx_hearings.js"
+  ]
+}

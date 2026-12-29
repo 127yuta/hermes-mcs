@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "個別連絡の訂正時に同名の後任へ宛先が移るのを防止",
+  "summary": "以前の連絡に書かれた氏名が別の職員を指すときは、本文を訂正してもその人に連絡を引き継ぎません。",
+  "details": [
+    "宛先を確認できないときは「最新の職員を確認」を押し、本文の @氏名 を範囲選択して職員ID付きの宛先に置き換えられます。置き換えだけでは送信しません。",
+    "宛先のない本文や引用だけの連絡は、保存直前に無関係の職員が増えても、名簿の照合だけを理由に送信を止めません。"
+  ],
+  "upgrade": "追加設定は不要です。",
+  "refs": ["mcs/homecare/core/homecare_messages.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/collab.js"]
+}

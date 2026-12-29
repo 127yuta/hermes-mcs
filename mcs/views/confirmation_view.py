@@ -68,19 +68,12 @@ def _card_sources(db, cards, as_of, out):
     if not cards or not table_exists(db, "notification_acknowledgements"):
         return
     import notify_render
-    candidates = {card_id: row for card_id, row in cards.items()
-                  if row["delivery_state"] != "revoked" and row["manifest_generation"] == row["source_generation"]}
-    valid_cards = {}
-    for card_id, card in _by_card(db, "notification_cards", "*", candidates).items():
-        card = dict(card)
-        if card.get("source_fp") == notify_render.source_fingerprint(db, card):
-            valid_cards[card_id] = candidates[card_id]["manifest_id"]
-    if not valid_cards:
-        return
+    candidates = [card_id for card_id, row in cards.items()
+                  if row["delivery_state"] != "revoked" and row["manifest_generation"] == row["source_generation"]]
     acks = []
-    for chunk, card_marks in _chunks(sorted(valid_cards)):
+    for chunk, card_marks in _chunks(sorted(candidates)):
         acks.extend(db.execute(
-            f"""SELECT a.card_id,a.actor,a.created_at,a.receipt_ref,m.shown
+            f"""SELECT a.card_id,a.actor,a.created_at,a.receipt_ref,m.shown,m.source_generation
                 FROM notification_acknowledgements a
                 JOIN notification_view_manifests m ON m.manifest_id=a.manifest_id
                 JOIN notification_cards c ON c.card_id=a.card_id
@@ -88,6 +81,16 @@ def _card_sources(db, cards, as_of, out):
                   AND m.card_id=a.card_id AND m.created_at<=a.created_at AND a.card_id IN ({card_marks}) AND a.created_at<=?
                   AND (a.withdrawn_at IS NULL OR a.withdrawn_at>?)""",
             [*chunk, as_of, as_of]).fetchall())
+    # A card may have several readers. Verify its sources once, only if an acknowledgement is in force.
+    acked = {ack["card_id"]: ack["source_generation"] for ack in acks}
+    valid_cards = set()
+    for card_id, row in _by_card(db, "notification_cards", "*", acked).items():
+        # A live card can change between the acknowledgement and source reads.
+        if row["source_generation"] != acked[card_id] or row["delivery_state"] == "revoked":
+            continue
+        card = dict(row)
+        if card.get("source_fp") == notify_render.source_fingerprint(db, card):
+            valid_cards.add(card_id)
     for ack in acks:
         if ack["card_id"] not in valid_cards:
             continue

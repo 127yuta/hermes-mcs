@@ -1144,18 +1144,75 @@ def test_prune_history_keeps_references_and_audit_rows(tmp_path):
 
 
 def test_held_sends_pinning_old_attachments_are_counted(tmp_path):
-    db = _ledger(tmp_path)
-    now = time.time()
-    db.db.execute("INSERT INTO messages(message_id,project_id) VALUES(7,1)")
-    db.db.execute("INSERT INTO attachments(message_id,file_id,local_path,bytes,state,"
-                  "downloaded_at) VALUES(7,'f','/x',10,'downloaded',?)", (now - 60 * DAY,))
-    db.db.execute("INSERT INTO notify_outbox(kind,payload,state,next_try,created_at) "
-                  "VALUES('new_messages',?,'failed',NULL,?)",
-                  (json.dumps({"message_ids": [7]}), now - 40 * DAY))
-    db.db.commit()
-    assert maintenance.held_pinned_attachments(db.db, now) == {"count": 1, "bytes": 10}
-    assert maintenance.held_pinned_attachments(db.db, now - 20 * DAY)["count"] == 0
-    db.close()
+    import notify_flush
+
+    now = 1_800_000_000
+    with closing(_ledger(tmp_path)) as db:
+        con = db.db
+        with con:
+            con.execute("INSERT INTO messages(message_id,project_id) VALUES(7,1)")
+            con.executemany(
+                "INSERT INTO attachments(message_id,file_id,local_path,bytes,state,downloaded_at) "
+                "VALUES(7,?,?,?,?,?)",
+                [("a", "/a", 11, "downloaded", now - 60 * DAY),
+                 ("b", "/b", 11, "withdrawn", now - 60 * DAY),
+                 ("c", "/c", None, "pruned", now - 60 * DAY)])
+        original = db.outbox_add("new_messages", 1, {"message_ids": [7]})
+        notify_flush.hold_event(db, {"event_id": original}, {})
+        rescue = con.execute("SELECT * FROM notify_outbox WHERE event_id!=?", (original,)).fetchone()
+        assert json.loads(rescue["payload"])["rescue_of"] == original
+        with con:
+            con.execute("UPDATE notify_outbox SET created_at=?", (now - 40 * DAY,))
+        assert maintenance.held_pinned_attachments(con, now - 20 * DAY) == {"count": 0, "bytes": 0}
+        assert maintenance.held_pinned_attachments(con, now) == {"count": 3, "bytes": 22}
+
+        notify_flush.hold_event(db, rescue, {})
+        held = con.execute("SELECT progress FROM notify_outbox WHERE state='failed' "
+                           "AND next_try IS NULL").fetchall()
+        assert [json.loads(row[0])["hold_reason"] for row in held] == ["delivery_held"] * 2
+        changes = con.total_changes
+        assert maintenance.held_pinned_attachments(con, now) == {"count": 3, "bytes": 22}
+        assert con.total_changes == changes
+
+
+def test_held_pins_filter_old_rows_and_count_repeated_post_ids_once():
+    now = 1_800_000_000
+    sent_cutoff, file_cutoff = now - 30 * DAY, now - 14 * DAY
+    old = sent_cutoff - 1
+    with closing(sqlite3.connect(":memory:")) as con:
+        # Older ledgers need only the original reporting columns.
+        con.execute("CREATE TABLE attachments(attachment_id INTEGER PRIMARY KEY, "
+                    "message_id INTEGER, local_path TEXT, bytes INTEGER, state TEXT, downloaded_at REAL)")
+        con.execute("CREATE TABLE notify_outbox(kind TEXT, payload TEXT, state TEXT, "
+                    "next_try REAL, created_at REAL)")
+        con.executemany(
+            "INSERT INTO attachments(message_id,local_path,bytes,state,downloaded_at) VALUES(?,?,?,?,?)",
+            [(7, "/unknown", None, "downloaded", file_cutoff - 1),
+             (7, "/boundary", 1, "downloaded", file_cutoff),
+             (7, "/new", 2, "downloaded", file_cutoff + 1),
+             (7, None, 3, "downloaded", old),
+             (7, "/pending", 4, "pending", old),
+             (7, "/undated", 5, "downloaded", None),
+             (8, "/kept", 13, "downloaded", old),
+             (9, "/excluded", 17, "downloaded", old)])
+        excluded = json.dumps({"message_ids": [9]})
+        con.executemany(
+            "INSERT INTO notify_outbox VALUES(?,?,?,?,?)",
+            [("new_messages", '{"message_ids":[7]}', "failed", None, old),
+             ("new_messages", excluded, "failed", None, sent_cutoff),
+             ("new_messages", excluded, "failed", None, None),
+             ("new_messages", excluded, "failed", now, old),
+             ("new_messages", excluded, "pending", None, old),
+             ("attachment_followup", excluded, "failed", None, old),
+             ("new_messages", "{", "failed", None, old),
+             ("new_messages", None, "failed", None, old)])
+        assert maintenance.held_pinned_attachments(con, now) == {"count": 1, "bytes": 0}
+        con.execute("INSERT INTO notify_outbox VALUES('new_messages',?,'failed',NULL,?)",
+                    (json.dumps({"message_ids": [7, 8, 8]}), old))
+        assert maintenance.held_pinned_attachments(con, now) == {"count": 2, "bytes": 13}
+        con.set_progress_handler(lambda: 1, 1)
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            maintenance.held_pinned_attachments(con, now)
 
 
 # ---------- M3: daily upkeep ----------

@@ -5,6 +5,7 @@ import ledger
 import patient_board
 import patient_day_marks
 import mcs_view
+from views_testkit import board_mark_reads
 
 JST_DAY = 1793631600  # 2026-11-03 00:00 JST
 
@@ -35,7 +36,11 @@ def test_board_reads_ingestion_marks_and_distinguishes_incomplete_patients(tmp_p
         snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
         view = mcs_view.View(snap)
         try:
-            found = patient_board.board(view, None, now=JST_DAY + 7200)
+            # The ledger keeps post histories, but this board does not need their source references.
+            assert view.db.execute("SELECT count FROM patient_day_marks WHERE kind='post'").fetchone()[0] == 1
+            with board_mark_reads(view.db) as fetched:
+                found = patient_board.board(view, None, now=JST_DAY + 7200)
+            assert fetched == [(1, "urgent")]
             assert found["computed"] is True and len(found["days"]) == 7
             first, second = found["items"]
             marks = first["days"][-1]["marks"]
@@ -293,7 +298,8 @@ def test_sync_rebuilds_only_the_day_of_a_reextracted_post(tmp_path, monkeypatch)
         rebuilt = []
         real = patient_day_marks._rebuild_day
 
-        def watched(db, day, *, now):
+        def watched(db, day, *, now, urgency_refresh=False):
+            assert not urgency_refresh
             rebuilt.append(day)
             return real(db, day, now=now)
 

@@ -10,9 +10,10 @@ function countLink(value, unit, place, open) {
 const statsMonday = day => shiftDay(day, -(dayOf(day).getUTCDay() + 6) % 7);
 
 function visitsOverview(visits) {
-  const {table, body} = rowTable(["期間", "実施", "予定", "中止"], {label: "期間別の訪問件数", className: "overview-table"});
+  const states = ["done", "planned", "cancelled"];
+  const {table, body} = rowTable(["期間", ...states.map(key => VISIT_STATUS[key])], {label: "期間別の訪問件数", className: "overview-table"});
   for (const [period, row] of [["今日", visits.today], ["今週（月〜日）", visits.week], ["今月", visits.month]]) {
-    const cells = ["done", "planned", "cancelled"].map(key => el("td", observedCount(row?.[key], "")));
+    const cells = states.map(key => el("td", observedCount(row?.[key], "")));
     body.append(el("tr", null, "", el("th", period, "", {scope: "row"}), ...cells));
   }
   const day = visits.today || {}, month = visits.month || {};
@@ -21,7 +22,7 @@ function visitsOverview(visits) {
     if (day[key] !== 0) guide.append(el("p", `${label}　${observedCount(day[key])}`, day[key] > 0 ? "hc-caution" : "hc-quiet"));
   }
   const kinds = Object.entries(month.by_kind || {}).map(([kind, n]) =>
-    [hc.meta?.visit_kinds?.[kind] || "訪問の種類を確認できません", observedCount(n)]);
+    [visitKindName(kind) || "訪問の種類を確認できません", observedCount(n)]);
   const sample = Number.isInteger(month.done) && Number.isInteger(month.cancelled) ? month.done + month.cancelled : null;
   const rate = sample === 0 ? "対象なし" : sample > 0 && Number.isFinite(month.cancel_share)
     ? Math.round(month.cancel_share * 1000) / 10 + "%" : acquisitionLabel("not_fetched");
@@ -48,11 +49,11 @@ function staffOverview(load, date) {
   const period = monday ? `${dayLabel(monday)}〜${dayLabel(shiftDay(monday, 6))}` : "今週（月曜〜日曜）";
   const parts = [el("p", `${period}の実施と予定を訪問日で数えます。過ぎた日の予定も含みます。`, "hc-quiet"),
     load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
-    el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数えます。", "hc-quiet")];
+    el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数え、同行した訪問も含みます。", "hc-quiet")];
   const over = load.over_weekly_guide;
   const guide = el("div", null, "stats-staff-guide", el("h4", "週40件の確認"));
   if (Array.isArray(over)) {
-    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(kind => hc.meta?.visit_kinds?.[kind]);
+    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(visitKindName);
     const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
     // The fee rules set the week of this check, so its days can differ from the table's.
     const periods = load.weekly_guide_periods;
@@ -150,10 +151,19 @@ function overviewCards(data) {
   const count = [["未確認", countLink(notices.open, "件", "今日の画面でお知らせを確認する", () => setScreen("today", {focusNotices: true}))],
     ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
   if (notices.unavailable) count.push(["取得できなかったモジュール", observedCount(notices.unavailable)]);
+  // 「今日」 names a visit in its list of open contacts only there, so its own count of notices can be smaller.
+  const contacts = notices.open > 0 && contactsEnabled() ?
+    [el("p", "「未確認」には、「今日」の「連絡が未確定の訪問」に出る分も含みます。", "hc-quiet")] : [];
   return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), noNext, noTeam, stale]),
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
-      el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {}, data.date),
-    collabOverview(data.collaboration)];
+      el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count), ...contacts]), staffOverview(data.staff_load || {}, data.date),
+    collabOverview(data.collaboration),
+    ...(hc.officeWide && data.date
+      ? hc.enabledModules().flatMap(mod => {
+        if (mod.statisticsGuard && !mod.statisticsGuard(data)) return [];
+        const extra = mod.statisticsCards?.(data) ?? mod.statisticsCard?.(data);
+        return Array.isArray(extra) ? extra : extra ? [extra] : [];
+      }) : [])];
 }
 
 function statsLookup(title, sections) {
@@ -313,7 +323,7 @@ function mcsStatsCards(data) {
     section(data.coop_labels.enrollment, "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : data.coop_labels.unavailable, [
       ["登録患者", "coop_total", "人"], ["利用中", "coop_active", "人"], ["準備中", "coop_preparing", "人"],
       ["休止中", "coop_suspended", "人"], ["終了", "coop_ended", "人"], ["契約の記録なし", "coop_contract", "人"],
-      ["患者への説明記録なし", "coop_patient", "人"], ["関係職種への説明記録なし", "coop_team", "人"], ["初回文書の交付記録なし", "coop_doc", "人"]]),
+      ["患者への説明記録なし", "coop_patient", "人"], ["関係職種への説明記録なし", "coop_team", "人"], [data.coop_labels.doc_missing || "初回文書の交付記録なし", "coop_doc", "人"]]),
     section(data.coop_labels.settlement, "全期間の案件を現在の状態で集計。精算の内訳は報告済み・精算済みの案件が対象です。", [
       ["案件合計", "cases_total"], ["対象患者（実人数）", "cases_people", "人"], ["依頼中", "cases_requested"], ["受諾済み", "cases_accepted"],
       ["依頼中・受諾済みのうち緊急度が高い案件", "cases_urgent"], ["辞退", "cases_declined"], ["報告済み", "cases_reported"],
@@ -635,20 +645,19 @@ function renderPeriod(output, data, filter, detail = "") {
   const staffRows = selected.tables?.staff_load || [];
   if (staffRows.length) {
     const staffNames = new Map((hc.staff || []).map(person => [person.staff_id, person.name]));
-    const {table, body} = rowTable(["職員", "訪問件数", "緊急対応", "記録確定", "タスク完了"],
-      {label: "期間内の職員別負荷", className: "period-table"});
+    const columns = ["訪問件数", "緊急対応", "記録確定", "タスク完了"];
+    const {table, body} = rowTable(["職員", ...columns], {label: "期間内の職員別負荷", className: "period-table"});
     for (const row of staffRows) {
       const label = row.staff_id == null ? "担当未定"
         : (staffNames.get(row.staff_id) || `職員ID ${row.staff_id}`);
-      const th = el("th", label, "", {scope: "row"});
+      const th = el("th", label, "", {scope: "row", role: "rowheader"});
       if (row.staff_id != null && staffNames.has(row.staff_id)) th.append(el("small", `職員ID ${row.staff_id}`));
       // A blank here has nothing to count: no visit-record or task ledger in use, or tasks under a facility filter.
       const fmt = v => Number.isFinite(v) ? String(v) : "対象なし";
-      body.append(el("tr", null, "", th,
-        el("td", fmt(row.visits), "", {"data-label": "訪問件数"}),
-        el("td", fmt(row.emergency), "", {"data-label": "緊急対応"}),
-        el("td", fmt(row.records_confirmed), "", {"data-label": "記録確定"}),
-        el("td", fmt(row.tasks_done), "", {"data-label": "タスク完了"})));
+      const tr = el("tr", null, "", {role: "row"}, th);
+      const values = [row.visits, row.emergency, row.records_confirmed, row.tasks_done];
+      values.forEach((value, i) => tr.append(el("td", fmt(value), "", {role: "cell", "data-label": columns[i]})));
+      body.append(tr);
     }
     const staffBox = card("職員別の負荷（期間内）", [
       el("p", "同一の施設巡回は1件にまとめて数えています。印刷とCSVには含めません。", "hc-quiet"),

@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "追加指示に服用スケジュール・包化範囲・加工確認の詳細検証を追加",
+  "summary": "処方の追加指示（schedule / packing / processing）で、隔日・曜日・指定日・休薬周期・交互・漸増減・条件付き頓用の暦日数と投与日数の区別、時点・日付別の一包化・別包・包外と理由、加工対象と薬剤師の実行可否確認の分離を検証・保存できるようになりました。",
+  "upgrade": "追加操作は不要です。既存のDB構造（pharmacy_instructions / details JSON）のまま利用でき、既存の追加指示データへの影響はありません。",
+  "details": [
+    "X03 (#1633): kind='schedule' に 8 パターン（daily / every_other_day / weekdays / specific_dates / cycle / alternating / titration / prn_conditional）と起算日基準・暦日数・投与日数の整合検証、段階重複や頓用間隔矛盾の検出を追加した。",
+    "X04 (#1634): kind='packing' に包外理由（吸湿・遮光・粉砕後別包・その他等）と別包理由を追加し、同一薬・同時点・同期間での一包化と包外の矛盾や二重包含を拒否する一方、朝夕別の扱いおよび粉砕＋一包化の併用を許可した。",
+    "X05 (#1635): kind='processing' に製品識別子・投与経路・薬剤師による実行可否確認（confirmation: unconfirmed / confirmed / contraindicated / unknown、根拠版・日、薬剤師資格の確認者）を分離して検証する仕組みを追加し、自動可判定や事務転記のみでの確認成立を禁止した。"
+  ],
+  "refs": [
+    "#1633",
+    "#1634",
+    "#1635",
+    "mcs/homecare/pharmacy/pharmacy_instructions.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_fields.py"
+  ]
+}

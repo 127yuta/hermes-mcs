@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "地図・設定の文言を「事業所」に統一し、共通画面の職種分離と読み込み世代管理を整理",
+  "summary": "訪問地図・ルート設定・設定画面で固定されていた「薬局」表記を「事業所」に一般化しました。薬局向けの既存機能と画面動作はそのまま維持しつつ、共通フロントエンド基盤から薬局固有の直書きを分離し、読込み世代管理を sectionRuntime へ統一しました。",
+  "upgrade": "追加操作は不要です。画面を更新してください。",
+  "details": [
+    "共通基盤の登録窓口（homecare_registry.js）と実行時状態（app_runtime.js）を分離し、職種モジュールをフック登録で組み込める構成に整理した。",
+    "app.js の患者一覧・詳細読込みおよび office_status.js のモデル状態パネルの世代管理を sectionRuntime へ統一した。",
+    "訪問地図・ルート・設定画面の拠点表記を既定「事業所」（モジュール指定時はその名称）に一般化した。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare_registry.js",
+    "mcs/views/local_chat/app_runtime.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/ops/local_chat/local_chat_assets.py"
+  ]
+}

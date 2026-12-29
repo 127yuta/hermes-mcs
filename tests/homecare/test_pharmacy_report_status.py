@@ -10,7 +10,7 @@ import homecare_store
 import homecare_visits
 import pharmacy_records_reports as reports
 import pharmacy_visit_report
-from test_pharmacy_visit_report import REGISTRY, TODAY, VISIT_DAY, drafted, world as world
+from test_pharmacy_visit_report import RECORD, REGISTRY, TODAY, VISIT_DAY, drafted, world as world
 
 
 def read(w, start=VISIT_DAY, end=VISIT_DAY, allowed=None):
@@ -63,6 +63,7 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
         held = delivery.provide_tx(world.db, REGISTRY, did, 1, {"method": "hand", "provided_on": TODAY},
                                    expected_version=doc["version"], actor=world.clerk)
     assert item()["state"] == "provided" and item()["output_version"] is None
+    assert item()["message"] == "出力の記録が見つかりません"
     with homecare_store.transaction(world.db):
         delivery.reverse_provision_tx(world.db, REGISTRY, held["provision_id"], actor=world.clerk)
     assert item()["state"] == "unrecorded"
@@ -74,9 +75,14 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
     assert item()["state"] == "draft"
     doc = world.confirm(correction)
     assert item()["state"] == "previous_output"
-    assert item()["message"] == "訂正後の版の出力の記録が見つかりません"
+    assert item()["message"] == "訂正後の版の出力の記録と提供の記録が見つかりません"
     output(2)
-    assert item()["output_version"] == 2 and read(world)["missing_visit_count"] == 0
+    assert item()["output_version"] == 2 and read(world)["missing_visit_count"] == 1
+    assert item()["message"] == "提供の記録が見つかりません"
+    with homecare_store.transaction(world.db):
+        delivery.provide_tx(world.db, REGISTRY, did, 2, {"method": "hand", "provided_on": TODAY},
+                            expected_version=doc["version"], actor=world.clerk)
+    assert not item()["message"] and read(world)["missing_visit_count"] == 0
 
 
 def test_visit_set_includes_legacy_before_completion_without_changing_daily_output(world):
@@ -99,10 +105,13 @@ def test_visit_set_includes_legacy_before_completion_without_changing_daily_outp
 
     row, = selected({11})
     assert (row["report_id"], row["document_id"], row["organization_id"]) == (old["report_id"], None, None)
+    assert row["visit_created_at"] == visit["created_at"]
     with pytest.raises(ValueError, match="project_not_allowed"):
         selected({12})
     assert selected(patient_id=world.pid + 1) == []
-    assert [r["visit_id"] for r in read(world)["items"]] == [other["visit_id"]]
+    daily = read(world)["items"]
+    assert [r["visit_id"] for r in daily] == [other["visit_id"]]
+    assert "visit_created_at" not in daily[0]
     for key in ("patient_id", "visit_id"):
         broken = {k: v for k, v in params.items() if k != key}
         with pytest.raises(ValueError, match="bad_request"):
@@ -156,6 +165,10 @@ def test_copy_status_applies_to_the_record_and_respects_the_selected_scope(world
     day = datetime.fromtimestamp(mark["created_at"], homecare_visits.SITE_TIME).date().isoformat()
     items = read(world)["items"]
     assert len(items) == 2 and all(row["chart_copied"] and row["chart_copied_on"] == day for row in items)
+    with homecare_store.transaction(world.db):
+        reports.correct_tx(world.db, rid, {**RECORD, "points": "合成の訂正"}, reason="合成の理由",
+                           expected_version=record["version"], actor=world.pharmacist)
+    assert all(not row["chart_copied"] and row["chart_copied_on"] is None for row in read(world)["items"])
     result = homecare_api.read(world.db, "pharmacy/report-status",
                                {"from": VISIT_DAY, "to": VISIT_DAY, "scope": "mine", "actor": world.clerk},
                                registry=REGISTRY)
@@ -165,3 +178,68 @@ def test_copy_status_applies_to_the_record_and_respects_the_selected_scope(world
     assert all(row["chart_copied"] is False and row["chart_copied_on"] is None for row in read(world)["items"])
     world.db.execute("DROP TABLE pharmacy_chart_copies")
     assert all(row["chart_copied"] is None for row in read(world)["items"])
+
+
+def test_worklist_preserves_both_recipients_of_one_changed_prescription(world, monkeypatch):
+    import pharmacy_prescriptions
+    from rx_testkit import line
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    rx = world.rx(VISIT_DAY)
+    visit = world.visit()
+    world.record(visit)
+    physician = world.confirm(world.generate(world.open(visit)))
+    manager = world.confirm(world.generate(world.open(visit, "caremanager")))
+    with homecare_store.transaction(world.db):
+        delivery.provide_tx(world.db, REGISTRY, physician["document_id"], 1, {"method": "hand", "provided_on": TODAY},
+                            expected_version=physician["version"], actor=world.clerk)
+    before = read(world)
+    pharmacy_prescriptions.update(world.db, rx["prescription_id"], {
+        "lines": [line("合成薬A錠5mg", days=3)], "mixes": [], "prep_groups": []}, actor=world.pharmacist,
+        expected_version=1)
+    rows = homecare_api.read(world.db, "pharmacy/change-worklist", {"date": TODAY, "actor": world.pharmacist},
+                             registry=REGISTRY, actor_context={
+                                 "auth_method": "session", "staff_id": world.pharmacist, "resident": True})["items"]
+    assert [(row["id"], row["organization"], row["label"]) for row in rows] == [
+        (physician["document_id"], world.physician, "提供先の再確認"),
+        (manager["document_id"], world.manager, "文書の処方を再確認")]
+    assert read(world) == before
+
+
+def test_provided_physician_report_does_not_hide_the_missing_care_manager(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    world.coverage()
+    visit, _, draft = drafted(world)
+    doc = world.confirm(draft)
+    did = doc["document_id"]
+    scope = {"document_id": did, "patient_id": world.pid, "confirmed_version": 1,
+             "kind": pharmacy_visit_report.KIND, "digest": doc["digest"]}
+    with homecare_store.transaction(world.db):
+        homecare_outputs.record_output(world.db, world.clerk, "document", scope, "print", "document", 1)
+        delivery.provide_tx(world.db, REGISTRY, did, 1, {"method": "hand", "provided_on": TODAY},
+                            expected_version=doc["version"], actor=world.clerk)
+    month = read(world, "2026-12-01", "2026-12-31")
+    physician, = month["items"]
+    assert not physician["message"] and physician["provided_on"] == TODAY and physician["output_version"] == 1
+    assert physician["recipient_check"] == {"reason": "care_insurance", "missing": ["caremanager"]}
+    assert month["missing_visit_count"] == 1
+    world.open(visit, "caremanager")
+    day = read(world)
+    assert day["missing_visit_count"] == 1  # the new draft still needs attention
+    assert all("recipient_check" not in row for row in day["items"])
+
+
+@pytest.mark.parametrize("kind, insurance, reason, missing", [
+    ("pharmacy.home_visit", "medical", "medical_insurance", ["physician"]),
+    ("pharmacy.home_visit", None, "no_coverage", []),
+    ("pharmacy.emergency_visit", "care", "emergency_visit", []),
+    ("pharmacy.transition_initial", None, "transition_initial", ["physician", "caremanager"]),
+])
+def test_missing_roles_follow_the_visit_date_and_never_guess_an_emergency_recipient(
+        world, kind, insurance, reason, missing):
+    if insurance:
+        world.coverage(insurance, "")
+    world.record(world.visit(kind=kind))
+    row, = read(world)["items"]
+    assert row["recipient_check"] == {"reason": reason, "missing": missing}
+    assert not row["document_id"] and not row["report_id"]

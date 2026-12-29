@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import clinical_values
 import extract_validation
@@ -208,6 +208,20 @@ class ChatRecordsTest(unittest.TestCase):
             self.assertEqual(mcs_queries.current_summary_inputs(db, 1), (None,) * 4)
         self.assertTrue(db.in_transaction)
         self.assertEqual(mcs_queries.current_summary_inputs(db, 1)[3], 13)
+
+    def test_summary_reuses_the_selection_statement_and_binds_only_message_ids(self):
+        statements = []
+        for mid, version in ((2, 12), (3, 13)):
+            db = Mock(wraps=self.view.db)
+            self.assertEqual(mcs_queries.current_summary_inputs(db, mid)[3], version)
+            # Trace callbacks expand the parameters and cannot detect a bound
+            # kind that makes SQLite recompile the statement for every post.
+            reads = [call.args for call in db.execute.call_args_list if call.args[0].startswith("SELECT")]
+            self.assertTrue(reads)
+            sql, params = reads[0]
+            self.assertEqual(params, (mid, mid, mid))
+            statements.append(sql)
+        self.assertEqual(statements[0], statements[1])
 
     def test_private_multiline_ambiguous_or_unconfirmed_text_never_becomes_a_headline(self):
         for mid in (4, 5, 8, 9):

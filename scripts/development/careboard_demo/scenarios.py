@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
+import secrets
 import sqlite3
 
 import drug_map
@@ -13,6 +14,7 @@ import homecare_availability
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_mcs_import
+import homecare_messages
 import homecare_organizations
 import homecare_settings
 import homecare_visit_map
@@ -22,6 +24,7 @@ import homecare_store
 import homecare_tasks
 import homecare_team
 import homecare_visits
+from mcs_util import positive, strict_json
 import pharmacy_prescriptions
 import pharmacy_usage_master
 from site_time import JST
@@ -145,10 +148,18 @@ def _appointment(db, registry, actor, staff, clerk, patient, day, index):
                                                   "kind": "pharmacy.home_visit", "visit_date": day,
                                                   "start_time": time, "planned_minutes": 30,
                                                   "time_confirmed": index % 10 != 2, "note": action}, actor=actor)
-    if index % 10 < 3:
-        homecare_tasks.create(db, {"patient_id": patient, "assignee_staff_id": staff, "visit_id": visit["visit_id"],
-                                   "due_date": day, "due_time": time, "detail": NOTES[index % 10], "title": action},
-                              actor=clerk)
+    if index % 10 >= 3:
+        return None
+    values = {"patient_id": patient, "assignee_staff_id": staff, "visit_id": visit["visit_id"],
+              "due_date": day, "due_time": time, "detail": NOTES[index % 10], "title": action}
+    if index == 0:
+        # The fixed post in the approved chat fixture asks about the remaining tablets.
+        message = homecare_messages.create(db, {
+            "channel": "patient", "patient_id": patient, "project_id": 101, "mcs_message_id": 7,
+            "title": "訪問での残薬確認", "body": "朝の薬が何錠残っているか、訪問後にここへ返信してください。",
+        }, actor=clerk)
+        values.update(source_message_id=message["message_id"])
+    return homecare_tasks.create(db, values, actor=clerk)
 
 
 def _visit_points(db, registry, actor, points, dates):
@@ -162,6 +173,29 @@ def _visit_points(db, registry, actor, points, dates):
                 "confirmed": True, "purpose": "parking" if parking else "entrance", "position": _stop(site),
                 "walk_minutes": int(parking),
             }, registry=registry, allowed=None)
+
+
+def _admission_example(db, snapshot, today, actor, patient):
+    """Supply just the handwritten observation for the reviewed edition of post 9."""
+    stays = getattr(homecare_api, "absence_suggestions", None)
+    if stays is None:
+        return False
+    reader = local_chat_homecare.care_event_reader(db, snapshot, None)
+    options = {"upto_day": today.isoformat(), "patient_ids": {patient}}
+    observed = stays.observe(db, reader, **options)
+    posts = observed.get(patient, {}).get("posts", [])
+    if len(posts) != 1:
+        return False
+    post = posts[0]
+    if (post["project_id"] != 103 or post["id"] != 9
+            or post["content_hash"] != "623916e487d087507e776ea5e7a09e1e60d2ef159ce40e31ad05819ae33bcbe8"
+            or post["text"] != "テストさくらさんは入院中です。入院日は確認中です。"):
+        return False
+    # No model runs. The application still chooses the candidate and checks the source
+    # at adoption. The date of the post must never fill in the unknown start date.
+    post["events"] = [{"kind": "admission", "subject": "patient", "status": "current", "negated": False,
+                       "unverified": False, "event_day": None, "quote": post["text"]}]
+    return stays.generate(db, observed, actor=actor, **options)["made"] == 1
 
 
 def _records(db, registry, today, snapshot):
@@ -184,7 +218,7 @@ def _records(db, registry, today, snapshot):
     if result["created"] != 3 or result["deferred"]:
         raise ValueError("the three fictional rooms must identify three patients")
     linked = dict(db.execute("SELECT project_id,registered_patient_id FROM mcs_patient_channels"))
-    points, dates = {}, set()
+    points, dates, example = {}, set(), None
     for i, (site, stay) in enumerate(_destinations(db, actor, sites)):
         staff = actor if i % 2 == 0 else other
         group, number = divmod(i, 10)
@@ -205,11 +239,19 @@ def _records(db, registry, today, snapshot):
                              expected_assignments=[], actor=actor)
         _history(db, actor, patient, today, i)
         day = (today + timedelta(days=group)).isoformat()
-        _appointment(db, registry, actor, staff, clerk, patient, day, i)
+        task = _appointment(db, registry, actor, staff, clerk, patient, day, i)
+        if i == 0:
+            example = {"patient": task["patient_id"], "project": task["project_id"], "message": task["mcs_message_id"],
+                       "visit": task["visit_id"], "date": day, "task": task["task_id"],
+                       "handover": task["source_message_id"]}
         points[site["address"]] = site
         dates.add(day)
     _visit_points(db, registry, actor, points, dates)
-    return actor, linked[101], _stop(office)
+    if not example:
+        raise ValueError("missing practice appointment")
+    if _admission_example(db, snapshot, today, actor, linked[103]):
+        example["admission"] = linked[103]
+    return actor, example, _stop(office)
 
 
 def populate(root: Path, snapshot: Path):
@@ -238,3 +280,240 @@ def populate(root: Path, snapshot: Path):
     settings.write_text(json.dumps({"mode": "local", "origin": origin}))
     settings.chmod(0o600)
     return path, actor, example
+
+
+QR_SAMPLE = {"sample": "rx-qr-review", "version": 1}
+QR_DOC_WATERMARK = "体験版（架空データ・提出不可）"
+QR_NOT_EXECUTED = (
+    "カメラ撮影",
+    "端末ファイル読取",
+    "実QRデコード・外部API",
+    "実配送・実送信",
+)
+_QR_TEXT_LIMIT = 400
+_QR_CANDIDATES = (
+    {
+        "id": "rx_primary",
+        "kind": "prescription_qr",
+        "kind_label": "処方箋QR（事前解析の見本）",
+        "label": "定期処方: 見本錠Ａ ５ｍｇ",
+        "source_quote": "JAHIS-DEMO-RX,1,見本錠Ａ ５ｍｇ,1錠,1日1回 朝食後,14日分,みほん在宅クリニック",
+        "proposed_text": "見本錠Ａ ５ｍｇ 1回1錠 1日1回 朝食後 14日分（処方箋QR解析の見本）",
+        "unverified": True,
+    },
+    {
+        "id": "notebook_dispensing",
+        "kind": "notebook_qr",
+        "kind_label": "お薬手帳QR（事前解析の見本）",
+        "label": "調剤・保管情報: 一包化とカレンダー保管",
+        "source_quote": "JAHIS-DEMO-NOTEBOOK,デモ薬局,見本錠Ａ ５ｍｇ,一包化・食卓横お薬カレンダー保管",
+        "proposed_text": "デモ薬局調剤：見本錠Ａ ５ｍｇ 一包化、食卓横のお薬カレンダーで保管（お薬手帳QR解析の見本）",
+        "unverified": True,
+    },
+    {
+        "id": "rx_caution",
+        "kind": "prescription_qr",
+        "kind_label": "処方箋QR（事前解析の見本）",
+        "label": "変更確認候補: 見本錠Ｂ １０ｍｇ",
+        "source_quote": "JAHIS-DEMO-RX,2,見本錠Ｂ １０ｍｇ,1錠,1日1回 夕食後,14日分（要確認）",
+        "proposed_text": "見本錠Ｂ １０ｍｇ 1回1錠 1日1回 夕食後 14日分（処方箋QR解析の見本・要確認）",
+        "unverified": True,
+    },
+)
+_DOC_KINDS = {
+    "pharmacy.report": ("報告書ドラフト", "【体験版】薬学的管理指導 報告書ドラフト"),
+    "pharmacy.plan": ("計画書ドラフト", "【体験版】薬学的管理指導 計画書ドラフト"),
+}
+_DECISION_LABELS = {"accepted": "採用", "edited": "訂正して採用", "rejected": "見送り"}
+
+
+def _qr_columns(db, table):
+    return {row[1] for row in db.execute("SELECT * FROM pragma_table_info(?)", (table,))}
+
+
+def _qr_scope(db, patient, actor):
+    """Bind the synthetic QR review to the exact fictional patient, pharmacist, and prescriptions."""
+    row = db.execute(
+        "SELECT p.version, p.name, s.version, s.name FROM patients p JOIN staff s "
+        "WHERE p.patient_id=? AND s.staff_id=? AND p.status='active' AND s.active=1",
+        (patient, actor),
+    ).fetchone()
+    if not row:
+        return None
+    rx = db.execute(
+        "SELECT prescription_id, version FROM pharmacy_prescriptions WHERE patient_id=? ORDER BY prescription_id",
+        (patient,),
+    ).fetchall()
+    return tuple(row), tuple(map(tuple, rx))
+
+
+def prepare_qr_practice(db, registry, actor, example):
+    """Only offer the paired example on boards that can read both papers and notebooks."""
+    if (not {"prescription_id", "patient_id", "version"} <= _qr_columns(db, "pharmacy_prescriptions")
+            or not {"patient_id", "version", "name", "status"} <= _qr_columns(db, "patients")
+            or not {"staff_id", "version", "name", "active"} <= _qr_columns(db, "staff")):
+        return None, "qr_schema_unavailable"
+    try:
+        api = registry.module("pharmacy").api
+    except (AttributeError, KeyError, LookupError):
+        return None, "pharmacy_module_unavailable"
+    reader = getattr(api, "read_session", None)
+    if ("prescription.scan" not in getattr(api, "WRITES", {})
+            or not callable(getattr(reader, "scan", None))
+            or not callable(getattr(getattr(reader, "paper", None), "parse_rx", None))
+            or not callable(getattr(getattr(reader, "techo", None), "parse", None))):
+        return None, "qr_reader_unavailable"
+    if (actor, example.get("patient")) != (1, 1):
+        return None, "qr_sample_mismatch"
+    key = dict(QR_SAMPLE, actor=actor, patient=example["patient"])
+    scope = _qr_scope(db, key["patient"], actor)
+    if not scope:
+        return None, "qr_scope_unavailable"
+    return SyntheticQrPractice(key, scope), None
+
+
+class SyntheticQrPractice:
+    """Pre-parsed synthetic QR review + demo-only document draft handoff (no camera, network, or real delivery)."""
+
+    def __init__(self, key, scope):
+        self.key = key
+        self.scope = scope
+        self.request = None
+        self.saved = None
+        self.draft = None
+
+    def _validate_decisions(self, fields, values):
+        if type(fields) is not dict or not fields or type(values) is not dict:
+            raise ValueError("bad_request")
+        by_id = {item["id"]: item for item in _QR_CANDIDATES}
+        if not fields.keys() <= by_id.keys():
+            raise ValueError("bad_request")
+        for state in fields.values():
+            if state not in _DECISION_LABELS:
+                raise ValueError("bad_request")
+        expected_values = {k for k, v in fields.items() if v != "rejected"}
+        if values.keys() != expected_values:
+            raise ValueError("bad_request")
+        adopted_facts = []
+        for item_id, text in values.items():
+            if (type(text) is not str or not text.strip() or "\x00" in text
+                    or len(text) > _QR_TEXT_LIMIT):
+                raise ValueError("bad_request")
+            text.encode("utf-8")
+            candidate = by_id[item_id]
+            expected_state = "accepted" if text == candidate["proposed_text"] else "edited"
+            if fields[item_id] != expected_state:
+                raise ValueError("bad_request")
+            adopted_facts.append({
+                "id": item_id,
+                "label": candidate["label"],
+                "kind": candidate["kind"],
+                "decision": expected_state,
+                "decision_label": _DECISION_LABELS[expected_state],
+                "text": text,
+                "source_quote": candidate["source_quote"],
+            })
+        return {"fields": dict(fields), "values": dict(values), "adopted_facts": adopted_facts}
+
+    def _build_draft(self, doc_kind):
+        if doc_kind not in _DOC_KINDS:
+            raise ValueError("bad_request")
+        if not self.saved or not self.saved["adopted_facts"]:
+            return None
+        doc_label, title = _DOC_KINDS[doc_kind]
+        patient_name, staff_name = self.scope[0][1], self.scope[0][3]
+        adopted = self.saved["adopted_facts"]
+        excluded = len(_QR_CANDIDATES) - len(adopted)
+        lines = [
+            f"=== {QR_DOC_WATERMARK} ===",
+            title,
+            f"対象患者（架空）: {patient_name} / 作成担当（架空）: {staff_name}",
+            "状態: 下書き（未確定・未承認・実配送不可）",
+            "",
+            "【記録に採用した事実のみ転記】",
+        ]
+        for fact in adopted:
+            lines.append(f"- {fact['label']}（{fact['decision_label']}）: {fact['text']}")
+            lines.append(f"  出典: {fact['source_quote']}")
+        lines.extend([
+            "",
+            f"※ 見送り・未確認の候補 {excluded} 件は転記対象外です。",
+            f"=== {QR_DOC_WATERMARK} / 実配送・実送信・公的提出不可 ===",
+        ])
+        return {
+            "doc_kind": doc_kind,
+            "doc_label": doc_label,
+            "title": title,
+            "watermark": QR_DOC_WATERMARK,
+            "is_demo": True,
+            "confirmed": False,
+            "finalized": False,
+            "delivery_allowed": False,
+            "unapproved_checks_enabled": False,
+            "disclaimer": "この文書は体験版の合成ドラフトです。実配送・実送信・正式確定はできません。",
+            "adopted_facts": adopted,
+            "excluded_count": excluded,
+            "preview_text": "\n".join(lines),
+        }
+
+    def respond(self, db, body):
+        data = strict_json(body)
+        if type(data) is not dict:
+            raise ValueError("bad_request")
+        action = data.pop("action", None)
+        if action not in ("open", "save", "draft", "discard", "deliver", "send", "finalize"):
+            raise ValueError("bad_request")
+        if action == "open":
+            self.request = None
+        if not positive(data.get("actor")) or data["actor"] != self.key["actor"]:
+            return 403, {"error": "demo_unavailable"}
+        if any(type(data.get(k)) is not type(v) or data[k] != v for k, v in self.key.items()):
+            self.request = None
+            return 409, {"error": "stale"}
+        expected = set(self.key)
+        if action != "open":
+            expected.add("request")
+        if action == "save":
+            expected.update(("fields", "values"))
+        elif action == "draft":
+            expected.add("doc_kind")
+        if data.keys() != expected:
+            raise ValueError("bad_request")
+        if self.scope != _qr_scope(db, data["patient"], data["actor"]):
+            self.request = None
+            return 409, {"error": "stale"}
+        if action != "open" and (not positive(data["request"]) or data["request"] != self.request):
+            return 409, {"error": "stale"}
+        if action == "discard":
+            self.request = None
+            return 200, {"discarded": True}
+        if action in ("deliver", "send", "finalize"):
+            return 403, {
+                "error": "demo_delivery_refused",
+                "delivery_allowed": False,
+                "watermark": QR_DOC_WATERMARK,
+                "message": "体験版では実配送・実送信・正式確定はできません。",
+            }
+        if action == "save":
+            self.saved = self._validate_decisions(data["fields"], data["values"])
+            self.draft = None
+        elif action == "draft":
+            draft = self._build_draft(data["doc_kind"])
+            if draft is None:
+                return 409, {"error": "no_adopted_facts"}
+            self.draft = draft
+        self.request = secrets.randbits(52) + 1
+        return 200, {
+            "sample": self.key["sample"],
+            "version": self.key["version"],
+            "patient_id": self.key["patient"],
+            "request": self.request,
+            "synthetic_notice": "事前に用意した合成QR解析例です。実カメラ・端末ファイル・外部通信・AI推論は使いません。",
+            "not_executed": list(QR_NOT_EXECUTED),
+            "watermark": QR_DOC_WATERMARK,
+            "delivery_allowed": False,
+            "text_limit": _QR_TEXT_LIMIT,
+            "candidates": [dict(item) for item in _QR_CANDIDATES],
+            "saved": self.saved,
+            "draft": self.draft,
+        }

@@ -76,7 +76,7 @@ is_authenticated, specialist_categories[0].name, stations[0].name`。時刻の�
 
 | 経路 | 取れるもの | 出典 | 活用先 | 確認事項 |
 |---|---|---|---|---|
-| `GET /projects/{id}/members` | `users[]{type, is_director, is_deletable, is_self, station, specialist_categories}`, `count` | 3X6DIYSL@7734, HB7B2UZS@208 | #24 ケアチーム | 1患者1GET。退出者は`/members/all` |
+| `GET /projects/{id}/members` | `users[]{type, is_director, is_deletable, is_self, station, specialist_categories}`, `count` | 3X6DIYSL@7734, HB7B2UZS@208 | #24 ケアチーム | 部屋ごとにページ単位で取得。他職種一覧の日次取得は1回につき各部屋で最大5ページ。退出者は`/members/all` |
 | `GET /kartes/{kid}/medication_periods` | `medication_periods[]{begin_date, end_date, medicine_informations[]{id, name}}`。1期間最大20剤。用法・用量・処方元は無い | UHQUQDWW@626, @1812 | #26 構造化薬歴 | 登録のある患者数 |
 | `GET /kartes/{kid}/observation_items`・`/lab_test_items`・`/{item}/values` | 項目（`analyte_tag`, 基準値, 型 scalar/max_min/left_right）と値（`observation_issued_at`, `unit`） | M2MZSSUK@10778, @17899 | #26 観測値・#15 | 項目名はサーバのマスタ依存 |
 | `GET /projects/{id}/consultations`・`/{cid}`・`/{cid}/responses` | group相談（`purpose, status, is_unread, last_response`）と回答 | 4WFEVJDT@951, @1147, @6035、IGJY24TN@213342 | #27 | group単位の利用有無と患者データへの関連付け。患者向け経路とは未確認。回答にも別のリアクションあり |

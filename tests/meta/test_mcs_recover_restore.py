@@ -67,13 +67,27 @@ def test_restore_db_reports_copy_failure(rec, tmp_path, monkeypatch):
     _mk_db(live, 8)
     _mk_db(back, 7)
     monkeypatch.setattr(rec.mcs_recovery_core, "LEDGER", str(live))
-    _consent(rec, live, back)
-    def fail_copy(*args):
+    approved = _consent(rec, live, back)
+    _rollback_journal(rec, back)
+    before = live.read_bytes()
+    copies = []
+
+    def fail_copy(src, dst):
+        copies.append(src.name)
+        dst.write(src.read(1))  # Leave a partial staging copy to clean up.
         raise OSError("synthetic copy failure")
+
     monkeypatch.setattr(rec.shutil, "copyfileobj", fail_copy)
     err = rec.mcs_recovery_database._restore_db(str(back))
-    assert err and err.startswith("restore_failed:")
-    assert rec.mcs_recovery_database._db_version(str(live)) == 8    # live DB untouched
+    assert err == "restore_failed: synthetic copy failure"
+    assert copies == [str(back)]
+    assert rec.mcs_recovery_database._db_version(str(live)) == 8
+    assert live.read_bytes() == before
+    _journal_kept(rec)
+    assert not list(live.parent.glob(".restore.*"))
+    marker = json.loads((live.parent / "restore_pending.json").read_text())
+    assert marker["phase"] == "awaiting_consent"
+    assert marker["report_id"] == approved["report_id"]
 
 
 def test_restore_db_holds_without_consent(rec, tmp_path, monkeypatch):
@@ -319,7 +333,7 @@ def test_incomplete_restore_never_finishes_without_restoring_target(
         rec, tmp_path, monkeypatch, shape):
     state = _applying("b" * 40, sha="a" * 40, stage="rollback")
     applying = state["applying"]
-    applying.update(rollback=True, backup_path=str(tmp_path / "synthetic-backup.db"),
+    applying.update(tag="rollback:v1.1.0", rollback=True, backup_path=str(tmp_path / "synthetic-backup.db"),
                     restore_incomplete=True, command_id="synthetic-held")
     if shape == "missing_backup":
         applying.pop("backup_path")
@@ -379,7 +393,7 @@ def test_runtime_migration_is_left_to_the_target_updater(rec, tmp_path, monkeypa
                                                     if migration else migration),
                               "reinstall": True, "reinstall_done": reinstall_done})
     if held:
-        state["applying"].update({"rollback": True, "backup_path": str(db) + ".bak"})
+        state["applying"].update({"tag": "rollback:v1.1.0", "rollback": True, "backup_path": str(db) + ".bak"})
         state["restore_consent"] = {"report_id": "r1", "backup_path": str(db) + ".bak", "at": 1}
     with open(rec.mcs_recovery_core.STATE_PATH, "w") as f:
         json.dump(state, f)

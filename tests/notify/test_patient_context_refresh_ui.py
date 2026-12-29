@@ -22,10 +22,18 @@ def click(led, token, *, actor="discord:1001", now=NOW, cfg=ENABLED):
 
 
 def open_section(led, spec, *, now=NOW, cfg=ENABLED, entry=0):
-    """The card's 🧾 shows the existing summary; its entry buttons open the private views."""
-    summary = click(led, _token_for(spec, "summary"), now=now, cfg=cfg)
-    assert summary["action"] == "summary" and summary["body"]
-    return click(led, summary["navigation"][entry]["token"], now=now, cfg=cfg)
+    """The card's 🧾 opens the patient context directly (background first) and arrows reach other sections."""
+    targets = {0: "background", 1: "changes", 2: "previsit", 3: "replies", 4: "discrepancies"}
+    wanted = notify_views.CONTEXT_SECTIONS[targets[entry]]
+    result = click(led, _token_for(spec, "summary"), now=now, cfg=cfg)
+    assert result["action"] == "list" and result["list"]
+    step = 0
+    while wanted not in result["list"]["title"]:
+        step += 1
+        assert step <= len(notify_views.CONTEXT_SECTIONS)
+        arrow = next(button for button in result["navigation"] if button["label"].startswith("→ "))
+        result = click(led, arrow["token"], now=now + step, cfg=cfg)
+    return result
 
 
 def test_explicitly_disabled_summary_unchanged(led):
@@ -33,16 +41,22 @@ def test_explicitly_disabled_summary_unchanged(led):
     cfg = {**CFG, "extract": {"patient_context": {"enabled": False}}}
     result = click(led, _token_for(spec, "summary"), cfg=cfg)
     assert result["action"] == "summary"
+    assert "無効" in result["body"]
     assert "navigation" not in result
     assert not led.db.execute("SELECT 1 FROM artifacts WHERE kind='patient_context_view_checkpoint_v1'").fetchone()
 
 
 def test_all_sections_reachable_and_actor_bound(led):
     spec = _delivered_card(led)
-    token = click(led, _token_for(spec, "summary"))["navigation"][0]["token"]
     sections = [section for section in notify_views.CONTEXT_SECTIONS if section != "measurements"]
     assert len(sections) == 10
-    for index, section in enumerate(sections):
+    result = click(led, _token_for(spec, "summary"), now=NOW)
+    assert result["action"] == "list"
+    assert notify_views.CONTEXT_SECTIONS[sections[0]] in result["list"]["title"]
+    assert len(result["navigation"]) <= 5
+    token = result["navigation"][1]["token"]
+    assert click(led, token, actor="discord:2002", now=NOW)["error"] == "actor_mismatch"
+    for index, section in enumerate(sections[1:], 1):
         result = click(led, token, now=NOW + index)
         assert result["action"] == "list"
         assert notify_views.CONTEXT_SECTIONS[section] in result["list"]["title"]
@@ -331,31 +345,36 @@ def test_context_refresh_summary_uses_fact_id_not_same_text_source(led, monkeypa
 def test_omitted_options_enable_private_summary_navigation(led):
     spec = _delivered_card(led)
     result = click(led, _token_for(spec, "summary"), cfg=CFG)
-    assert result["action"] == "summary" and result["body"]
+    assert result["action"] == "list" and result["list"]
     assert result["navigation"]
 
 
-def test_first_click_keeps_existing_summary_text(led):
+def test_first_click_opens_patient_context_directly(led):
     spec = _delivered_card(led)
     result = click(led, _token_for(spec, "summary"))
-    pid = led.db.execute("SELECT project_id FROM notification_cards").fetchone()[0]
-    title, body = notify_patient_summary.patient_summary_text(led.db, pid, cfg=ENABLED)
-    assert (result["title"], result["body"]) == (title, body)
-    assert [b["label"] for b in result["navigation"]] == [
-        notify_views.CONTEXT_SECTIONS[k] for k in (
-            "background", "changes", "previsit", "replies", "discrepancies")]
+    assert result["action"] == "list"
+    assert notify_views.CONTEXT_SECTIONS["background"] in result["list"]["title"]
+    assert not hasattr(notify_patient_summary, "patient_summary_text")
+    assert any(b["label"] == "→ " + notify_views.CONTEXT_SECTIONS["changes"] for b in result["navigation"])
 
 
-def test_broken_context_refresh_view_falls_back_to_existing_summary(led, monkeypatch):
+def _background_return_token(led, spec):
+    first = click(led, _token_for(spec, "summary"))
+    changes = click(led, first["navigation"][1]["token"], now=NOW + 1)
+    return changes["navigation"][0]["token"]
+
+
+def test_broken_context_refresh_view_returns_safe_notice_without_legacy_summary(led, monkeypatch):
     import patient_context_view
     spec = _delivered_card(led)
-    entry = click(led, _token_for(spec, "summary"))["navigation"][0]["token"]
+    entry = _background_return_token(led, spec)
     def broken(*a, **k):
         raise RuntimeError("synthetic context refresh failure")
     monkeypatch.setattr(patient_context_view, "evidence", broken)
-    result = click(led, entry, now=NOW + 1)
+    result = click(led, entry, now=NOW + 2)
     assert result["action"] == "summary" and result["body"]
-    assert result["body"].startswith("患者の記録まとめを読み込めなかったため")
+    assert result["body"].startswith("患者の記録まとめを読み込めませんでした。")
+    assert "基本のまとめ" not in result["body"]
     assert "synthetic context refresh failure" not in result["body"]
 
 
@@ -374,19 +393,19 @@ def _fallback_events(capsys):
 def test_context_fallback_logs_only_the_exception_class(led, monkeypatch, capsys):
     import patient_context_view
     spec = _delivered_card(led)
-    entry = click(led, _token_for(spec, "summary"))["navigation"][0]["token"]
+    entry = _background_return_token(led, spec)
     def broken(*a, **k):
         raise RuntimeError("合成患者 架空太郎 本文")
     monkeypatch.setattr(patient_context_view, "evidence", broken)
     capsys.readouterr()
-    result = click(led, entry, now=NOW + 1)
-    assert result["body"].startswith("患者の記録まとめを読み込めなかったため")
+    result = click(led, entry, now=NOW + 2)
+    assert result["body"].startswith("患者の記録まとめを読み込めませんでした。")
     events = _fallback_events(capsys)
     assert len(events) == 1
     assert events[0] == {"event": "patient_context_view_fallback",
                          "error": "RuntimeError", "section": "background"}
     # the message text must not appear anywhere (stderr was drained above; re-run to check)
-    click(led, entry, now=NOW + 2)
+    click(led, entry, now=NOW + 3)
     assert "架空太郎" not in capsys.readouterr().err
 
 
@@ -396,13 +415,13 @@ def test_context_fallback_logs_registered_value_error_code(led, monkeypatch, cap
     from error_codes import KNOWN_ERROR_CODES
     from mcs_util import safe_error_code
     spec = _delivered_card(led)
-    entry = click(led, _token_for(spec, "summary"))["navigation"][0]["token"]
+    entry = _background_return_token(led, spec)
     raised = ValueError(sorted(KNOWN_ERROR_CODES)[0] if known else "合成の本文")
     def broken(*a, **k):
         raise raised
     monkeypatch.setattr(patient_context_view, "evidence", broken)
     capsys.readouterr()
-    click(led, entry, now=NOW + 1)
+    click(led, entry, now=NOW + 2)
     events = _fallback_events(capsys)
     assert len(events) == 1 and events[0]["error"] == safe_error_code(raised)
     assert (events[0]["error"] == "ValueError") is (not known)
@@ -411,7 +430,7 @@ def test_context_fallback_logs_registered_value_error_code(led, monkeypatch, cap
 def test_context_fallback_survives_a_broken_stderr(led, monkeypatch):
     import patient_context_view
     spec = _delivered_card(led)
-    entry = click(led, _token_for(spec, "summary"))["navigation"][0]["token"]
+    entry = _background_return_token(led, spec)
     def broken(*a, **k):
         raise RuntimeError("synthetic")
     class DeadStderr:
@@ -421,8 +440,8 @@ def test_context_fallback_survives_a_broken_stderr(led, monkeypatch):
             raise BrokenPipeError("synthetic")
     monkeypatch.setattr(patient_context_view, "evidence", broken)
     monkeypatch.setattr("sys.stderr", DeadStderr())
-    result = click(led, entry, now=NOW + 1)
-    assert result["body"].startswith("患者の記録まとめを読み込めなかったため")
+    result = click(led, entry, now=NOW + 2)
+    assert result["body"].startswith("患者の記録まとめを読み込めませんでした。")
 
 
 def test_later_click_by_same_user_on_same_card_advances_checkpoint(led):
@@ -460,8 +479,7 @@ def _token_params(led, token):
 
 def test_first_view_survives_in_section_arrows(led):
     spec = _delivered_card(led)
-    page = click(led, _token_for(spec, "summary"), now=NOW)["navigation"][0]  # background
-    result = click(led, page["token"], now=NOW + 1)
+    result = click(led, _token_for(spec, "summary"), now=NOW)
     for step in range(12):
         assert result["context_first_view"] is True and result["context_since"] == NOW - FIRST
         assert all(_token_params(led, b["token"]).get("first_view") is True

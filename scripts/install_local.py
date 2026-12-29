@@ -122,10 +122,12 @@ def _roots(path):
 def _origin(path):
     """Compare shallow clones across the project's GitHub rename and HTTPS/SSH forms."""
     url = _git(path, "remote", "get-url", "origin", check=False).rstrip("/")
-    url = url[:-4] if url.endswith(".git") else url
-    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-                         r"(?:yusuketakuma|127yuta)/([A-Za-z0-9_.-]+)", url)
-    return f"https://github.com/127yuta/{match[1]}" if match else url
+    # Do not equate similar names, forks, or other projects under the old account.
+    if re.fullmatch(r"(?:https://github\.com(?::443)?/|git@github\.com:|ssh://git@github\.com(?::22)?/)"
+                    r"(?:127yuta/machisoi|(?:yusuketakuma|127yuta)/hermes-mcs)(?:\.git)?",
+                    url, re.ASCII | re.IGNORECASE):
+        return "https://github.com/127yuta/machisoi"
+    return url.removesuffix(".git")
 
 
 def _same_project(source, dest):

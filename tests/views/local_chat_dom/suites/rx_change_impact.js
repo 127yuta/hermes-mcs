@@ -1,0 +1,245 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {document, sandbox, content, button, settle} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+const {rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
+
+const route = "hc/pharmacy/change-impact";
+const ref = {patient_id: 1, prescription_id: 2, version: 3, issued_on: "2026-10-03", institution: "合成医院"};
+const item = {id: 8, version: 2, kind: "order", saved_version: 1, reasons: ["changed", "remand"],
+  step: "audit", group: "review"};
+const page = {...ref, items: [item], revision: "a", origin: {kind: "update", at: 1797000000}};
+async function open(panel) {panel.open = true; await panel.ontoggle();}
+
+async function orderEvidence() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item, detail: {
+      saved: {...ref, version: 1, name: "合成薬5mg"}, current: {...ref, name: "合成薬10mg"},
+      order: {...ref, order_id: 8, version: 2, events: []}}} : page;
+    assert.deepEqual(h.reads, []);
+    await open(panel);
+    assert.match(content(panel), /見直す箇所.*調剤指図.*差し戻し.*第1版/s);
+    assert.doesNotMatch(content(panel), /合成薬/);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /当時の処方.*合成薬5mg.*現在の処方.*合成薬10mg/s);
+    const pair = panel.querySelector(".rx-change-pair");
+    assert.deepEqual(Array.from(pair.querySelectorAll("section"), node => node.getAttribute("aria-label")),
+      ["当時の処方　第1版", "現在の処方　第3版"]);
+    assert.deepEqual(h.reads[1], [route, {patient: 1, prescription: 2, version: 3, revision: "a", detail: "order", id: 8}]);
+    assert.deepEqual(h.posts, []);
+    panel.refreshActorRead();
+    assert.doesNotMatch(content(panel), /合成薬|調剤指図/);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function oldPatient() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxChangeImpact(1, 2, 3);
+  document.body.append(panel);
+  try {
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    const waiting = open(panel);
+    h.model.patient = 4;
+    finish(page);
+    await waiting;
+    assert.doesNotMatch(content(panel), /合成医院|調剤指図/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function deliveredVersion() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  const row = {id: 7, kind: "document", patient_id: 1, document_id: 4, version: 6, confirmed_version: 1, latest: 2,
+    fields: {prescription_changes: "処方の変更"}, hearing_fields: {prescription_changes: ["発言が撤回されました"]},
+    recipient_organization_id: 9, recipient_contact_id: null, recipient_relation: "physician", recipient: "合成医院",
+    provided_on: "2026-10-04", output_at: 1796000000, group: "review", reasons: ["changed"]};
+  const doc = {patient_id: 1, document_id: 4, version: 6, confirmed_version: 1, current: false,
+    kind: "pharmacy.visit_report", recipient: {organization_id: 9, contact_id: null, relation: "physician"},
+    confirmed_at: 1796000000, header: {recipient: {organization: "合成医院"}}, values: {prescription_changes: ["合成薬5mg"]},
+    form: [{item: "prescription_changes", label: "処方の変更", type: "lines"}]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {
+      document: doc, current: {...ref, name: "合成薬10mg"}, charts: [], provisions: []}} :
+      {...page, items: [row], unavailable: ["home"]};
+    await open(panel);
+    assert.match(content(panel), /第1版（旧版）.*提供の記録.*患者宅の現物の根拠を照合できません/s);
+    assert.doesNotMatch(content(panel), /合成薬5mg/);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /処方の内容が変わりました・発言が撤回されました.*合成薬5mg.*合成薬10mg/s);
+    assert.equal(h.reads.length, 2);
+    assert.deepEqual(h.posts, []);
+    const returned = sandbox.rxImpactPanel(1, 2, 3, () => {}, {
+      patient: 1, prescription: 2, version: 3, id: 7, kind: "document", current: () => true});
+    panel.append(returned);
+    assert.equal(returned.open, true);
+    await returned.ontoggle();
+    assert.equal(returned.querySelector("details").open, true);
+    returned.refreshActor();
+    await open(returned);
+    assert.ok(!returned.querySelector("details").open);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function correctedVisit() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, () => sandbox.el("p", "処方"));
+  const row = {...item, kind: "cause", visit_id: 4, target_version: 1, live_version: 3, reasons: ["same", "target_cancelled"]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {current: ref, saved: {...ref, version: 1}, target_unavailable: true}} :
+      {...page, items: [row]};
+    await open(panel);
+    assert.match(content(panel), /見直す箇所.*訪問4.*関連付け時は第1版.*現在は第3版.*取消済み/s);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /本文は表示していません/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function twoInquiryEditions() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  const row = {...item, kind: "inquiry", roles: ["original", "reflected"], status: "partial",
+    sent_prescription_version: 1, saved_version: 2, reasons: ["sent_edition", "same"]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {
+      inquiry: {sent_prescription: {...ref, version: 1, name: "伝達薬"}},
+      saved: {...ref, version: 2, name: "反映薬"}, current: {...ref, name: "現在薬"}}} : {...page, items: [row]};
+    await open(panel);
+    assert.match(content(panel), /照会元・一部反映先.*反映時の処方内容と一致.*伝達時は第1版.*反映時は第2版/s);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /伝達時の処方.*伝達薬.*反映時の処方.*反映薬.*現在の処方.*現在薬/s);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function originalInquiry() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  const row = {...item, kind: "inquiry", roles: ["original"], status: "partial", reasons: ["sent_edition"]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {
+      current: {...ref, name: "現在の薬"}, saved: {...ref, version: 1, name: "伝達時の薬"}}} : {...page, items: [row]};
+    await open(panel);
+    assert.match(content(panel), /照会元.*伝達時は第1版/s);
+    assert.doesNotMatch(content(panel), /一部反映/);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /当時の処方.*伝達時の薬.*現在の処方.*現在の薬/s);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function deniedSibling() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  document.body.append(panel);
+  try {
+    let finish;
+    const items = [item, {...item, id: 9}, {...item, id: 10}];
+    h.answers[route] = params => {
+      if (!params.detail) return {...page, items};
+      const entry = items.find(r => r.id === params.id);
+      const result = {...ref, item: entry, detail: {saved: {...ref, version: 1, name: "合成薬5mg"},
+        current: {...ref, name: "合成薬10mg"}, order: {...ref, order_id: entry.id, version: 2, events: []}}};
+      if (entry.id === 9) return new Promise(resolve => {finish = () => resolve(result);});
+      if (entry.id === 10) throw Object.assign(new Error(), {code: "pharmacist_required"});
+      return result;
+    };
+    await open(panel);
+    const [first, delayed, last] = panel.querySelectorAll("details");
+    await open(first);
+    assert.match(content(panel), /合成薬5mg/);
+    const waiting = open(delayed);
+    await open(last);
+    assert.equal(panel.open, false);
+    assert.doesNotMatch(content(panel), /合成薬|合成医院|調剤指図/);
+    finish();
+    await waiting;
+    assert.doesNotMatch(content(panel), /合成薬|合成医院|調剤指図/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function deniedParent(kind, code, switchTo = "", embedded = false) {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const rx = rxPreviousRecord(ref);
+  const original = sandbox.invalidatePatient, oldPage = h.model.page;
+  const host = sandbox.el("div");
+  let finish, invalidated = 0;
+  document.body.append(host);
+  const clock = h.run("Date"), now = clock.now;
+  clock.now = () => Date.UTC(2026, 11, 24, 3);
+  h.model.page = embedded ? sandbox.el("div") : host;
+  sandbox.invalidatePatient = () => {invalidated++; host.replaceChildren();};
+  try {
+    const residual = {kind: "residual", id: 3, version: 1, group: "unknown", reasons: ["unrecorded"]};
+    h.answers[route] = params => params.detail ? new Promise((_, reject) => {
+      finish = () => reject(Object.assign(new Error("合成の失敗"), {code}));
+    }) : {...page, prescription_id: params.prescription, version: params.version, items: [residual]};
+    const current = () => true;
+    let parent;
+    if (kind === "history") {
+      parent = sandbox.rxEntry(rx, () => {}, "read", null, current);
+      host.append(parent);
+      await open(parent);
+      assert.match(content(parent), /この処方で調剤/);
+    } else {
+      const sample = require("../../../fixtures/drug_timeline_reply.json").reply;
+      const timeline = JSON.parse(JSON.stringify(sample));
+      timeline.prescriptions = timeline.prescriptions.map(row => ({...row, patient_id: 1, institution: ref.institution}));
+      h.answers["hc/pharmacy/change-reasons"] = params => ({...ref, prescription_id: params.prescription,
+        version: params.version, current_version: params.version, items: [], observations: [], sources: []});
+      parent = sandbox.drugTimeline(1, current, async () => ({timeline}));
+      host.append(parent);
+      await button(parent, "年表を開く").onclick();
+      await settle();
+      if (kind === "timeline") parent.querySelectorAll(".dt-hit").find(hit => hit.fill.className.includes("dt-bar")).onclick();
+      parent = parent.querySelector(kind === "timeline" ? ".dt-detail" : ".dt-changes");
+      await open(parent.querySelector("details"));
+    }
+    const panel = parent.querySelectorAll("details").find(node =>
+      node.querySelector("summary")?.textContent === "処方の変更で見直す箇所");
+    await open(panel);
+    assert.match(content(host), /合成医院/);
+    const pending = open(panel.querySelector("details"));
+    if (switchTo) h.model[switchTo] = 2;
+    finish();
+    await pending;
+    if (!switchTo && ["project_not_allowed", "bad_scope"].includes(code)) {
+      assert.equal(invalidated, embedded ? 0 : 1);
+      assert.doesNotMatch(content(host), /合成医院|見本錠|合成薬|調剤|印刷/);
+    } else {
+      assert.equal(invalidated, 0);
+      assert.match(content(host), /合成医院/);
+      if (code === "offline") assert.match(content(panel), /参照先を確認できませんでした/);
+      if (code === "pharmacist_required") assert.doesNotMatch(content(panel), /残薬の活用/);
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {
+    clock.now = now;
+    sandbox.invalidatePatient = original;
+    h.model.page = oldPage;
+    host.remove();
+    h.restore();
+  }
+}
+
+module.exports = [
+  ...["history", "timeline", "changes"].map(kind => whenPharmacy(collected("1586 patient scope denial in " + kind,
+    () => deniedParent(kind, kind === "changes" ? "bad_scope" : "project_not_allowed")))),
+  whenPharmacy(collected("1586 distinguish connection loss, operator and patient changes", async () => {
+    for (const kind of ["history", "timeline"]) await deniedParent(kind, "bad_scope", "", true);
+    await deniedParent("history", "offline");
+    await deniedParent("history", "pharmacist_required");
+    for (const key of ["actor", "patient"]) await deniedParent("history", "project_not_allowed", key);
+  })),
+  whenPharmacy(collected("1586 qualification loss clears sibling and delayed comparisons", deniedSibling)),
+  whenPharmacy(collected("1586 compare both editions of one inquiry", twoInquiryEditions)),
+  whenPharmacy(collected("1586 transmitted edition belongs to the original prescription", originalInquiry)),
+  whenPharmacy(collected("1586 linked visit changed independently", correctedVisit)),
+  whenPharmacy(collected("1586 delivery history and independent source failures", deliveredVersion)),
+  whenPharmacy(collected("1586 two steps to the original order and prescription", orderEvidence)),
+  whenPharmacy(collected("1586 no delayed impact after switching charts", oldPatient)),
+];

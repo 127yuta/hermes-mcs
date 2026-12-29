@@ -1,8 +1,8 @@
 "use strict";
 // The chat screen in use: change kinds, brief, filters, arrangement, visit flow, reviewed marks and reconnects.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, listeners, document, sandbox, content, tick} = require("../runtime");
-const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2bPanel, a2bVisitApi} = require("../chat_support");
+const {Element, listeners, document, sandbox, realApi, content, tick, chatBreakpoint, originalMobileColumns} = require("../runtime");
+const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2Columns, a2Hash, a2bPanel, a2bVisitApi} = require("../chat_support");
 const {direct} = require("../registry");
 
 async function checkChatPreviousWindow() {
@@ -165,6 +165,70 @@ async function checkPublishedChatVisitChanges() {
     await a1Close(saved);
     Object.assign(a1Run("state"), previous);
     document.activeElement = active;
+  }
+}
+
+async function checkFailedChatPollOnReturn() {
+  const saved = a1Saved(), hidden = document.hidden, navigator = sandbox.navigator;
+  const previous = a1Run("({generation: state.generation, resident: hc.resident})");
+  let reads = 0, probes = 0, pause, recover = false;
+  try {
+    document.hidden = false;
+    sandbox.navigator = {onLine: true};
+    a1Run('pendingSnapshot(null); state.generation = "failed-first"');
+    await a1Open(async kind => {
+      if (kind === "generation") {
+        probes++;
+        await pause;
+        return {generation_id: "failed-first"};
+      }
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      reads++;
+      if (!recover) throw Object.assign(new Error("合成の取得失敗"), {code: reads === 1 ? "connection_failed" : "read_timeout"});
+      return {items: [a1Post(7)], replies: [], next_cursor: null};
+    });
+    a1Run("hc.resident = true");
+    const poll = async () => {await a1Run("pollSnapshotGeneration()"); await a1Flush();};
+    const counts = [reads], before = probes;
+    document.hidden = true;
+    await poll();
+    counts.push(reads);
+    document.hidden = false;
+    sandbox.navigator.onLine = false;
+    await poll();
+    counts.push(reads);
+    assert.equal(probes, before);
+    // The tab can go away while the generation check is still in flight.
+    sandbox.navigator.onLine = true;
+    let release;
+    pause = new Promise(resolve => {release = resolve;});
+    const pending = poll();
+    await a1Flush();
+    assert.equal(probes, before + 1);
+    document.hidden = true;
+    release();
+    await pending;
+    counts.push(reads);
+    document.hidden = false;
+    await poll();
+    counts.push(reads);
+    sandbox.navigator.onLine = false;
+    await poll();
+    counts.push(reads);
+    sandbox.navigator.onLine = true;
+    recover = true;
+    await Promise.all([poll(), poll()]);
+    counts.push(reads);
+    await poll();
+    counts.push(reads);
+    assert.deepEqual(counts, [1, 1, 1, 1, 2, 2, 3, 3], "initial, hidden, offline, hidden during probe, visible, offline, online twice, loaded");
+    assert.match(content(a1Col("feed")), /合成の本文 7/);
+  } finally {
+    if (hidden === undefined) delete document.hidden; else document.hidden = hidden;
+    if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator;
+    a1Run("hc").resident = previous.resident;
+    a1Run("state").generation = previous.generation;
+    await a1Close(saved);
   }
 }
 
@@ -590,6 +654,9 @@ async function checkChatFilters() {
     const tally = () => bar().querySelector(".chat-filter-tally").textContent;
     const toggle = feedEl().querySelector(".chat-filter-toggle");
     assert.equal(bar().hidden, true, "the bar starts folded");
+    const missing = posts().querySelectorAll(".chat-body-retry");
+    assert.equal(missing.length, 1, "only an unfetched body offers the refresh check");
+    assert.match(content(missing[0]), /「更新」か「更新あり」を押して、本文を取得できたか確かめてください/);
     const quick = feedEl().querySelector(".chat-quick-filters");
     assert.ok(!quick.hidden);
     const drug = quick.querySelector('[data-filter="medication"]');
@@ -816,6 +883,14 @@ async function checkChatArrangement() {
     assert.equal(col("feed").classList.contains("chat-col-collapsed"), true);
     assert.equal(feedFold().getAttribute("aria-expanded"), "false", "the fold keeps a way back");
     assert.equal(run('chatColumnShown(chatColumn("feed"))'), false, "a folded feed is not read");
+    const prior = order();
+    run('chatMaximize("p102")');
+    await run('setScreen("chats", {showFeed: true})');
+    assert.equal(run("chatWorkspace.activeKey"), "feed");
+    assert.equal(run("chatWorkspace.maximized"), null);
+    assert.equal(run("chatWorkspace.feedCollapsed"), false);
+    assert.equal(order(), prior, "the inbox opens the feed without removing patient columns");
+    feedFold().onclick();
     for (const project of [101, 103, 104]) await run(`closeChatColumn(${project})`);
     assert.equal(run("chatWorkspace.feedCollapsed"), true);
     await run("closeChatColumn(102)");
@@ -830,6 +905,86 @@ async function checkChatArrangement() {
   }
 }
 
+// F3 (#1072): one pass over ten open columns — pin, move, maximize, read a detail, restore, cross to the
+// phone width and back. The order, the selection, each reading place and the reads already made all hold.
+async function checkChatTenColumnFlow() {
+  const saved = a1Saved(), mobileColumns = sandbox.mobileColumns;
+  const projects = Array.from({length: 10}, (_, at) => 101 + at), keys = ["feed", ...projects.map(project => `p${project}`)];
+  const asked = [];
+  const tool = (key, cls) => a1Col(key).querySelector(`.${cls}`);
+  const posts = key => a1Col(key).querySelector(".chat-col-posts");
+  const scroll = (key, top) => {posts(key).scrollTop = top; posts(key).listeners.scroll({});};
+  const shown = () => keys.filter(key => !a1Col(key).classList.contains("chat-col-hidden"));
+  const domOrder = () => document.getElementById("timeline").querySelectorAll(".chat-col").map(node => node.dataset.chatKey).join(",");
+  const detailOpen = () => document.getElementById("detail").classList.contains("open");
+  const escape = () => listeners.keydown.forEach(handler => handler({key: "Escape", target: document.body}));
+  const settled = () => a1Run('chatWorkspace.columns.every(key => {const cs = chatColumnState.get(key); return cs.loaded && !cs.loading && !cs.queued;})');
+  const arranged = "feed,p107,p103,p101,p102,p104,p105,p106,p108,p110,p109";
+  const holds = when => {
+    assert.equal(a2Columns(), arranged, `${when}: the order holds`);
+    assert.equal(domOrder(), arranged, `${when}: the columns stand in that order`);
+    assert.equal(a2Hash(), arranged.replace("feed,", "").replaceAll("p", ""), `${when}: the link keeps the order`);
+    assert.equal(a1Run("chatWorkspace.activeKey"), "p110", `${when}: the selected patient stays selected`);
+    assert.equal(posts("p110").scrollTop, 20, `${when}: the selected column keeps its reading place`);
+  };
+  sandbox.mobileColumns = originalMobileColumns;
+  chatBreakpoint.matches = false;
+  try {
+    await a1Open(async (kind, values) => {
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      asked.push(values?.project ?? "feed");
+      const project = values?.project ?? 101;
+      return {items: [3, 2, 1].map(id => a1Post(id, {project_id: project, patient_name: `合成 ${project}`})), replies: [], next_cursor: null};
+    }, {cols: projects});
+    for (let round = 0; round < 10 && !settled(); round++) await a1Flush();
+    assert.equal(settled(), true, "the feed and the ten columns finished reading");
+    const reads = asked.length;
+
+    tool("p107", "chat-col-pin").onclick();
+    tool("p103", "chat-col-pin").onclick();
+    a1Col("p110").querySelectorAll(".chat-col-move")[0].onclick();
+    assert.equal(a2Columns(), arranged, "pinned columns lead in the order they were pinned, and the last column moved left");
+    scroll("p105", 45);
+    scroll("p110", 20);
+
+    tool("p110", "chat-col-maximize").onclick();
+    assert.deepEqual(shown(), ["p110"], "only the maximized column shows");
+    scroll("p105", 0);  // a hidden scroll box drops to 0, as a browser reports it
+    sandbox.tenColumnOpener = tool("p110", "chat-col-title-button");
+    await a1Run('openDetail(chatColumnState.get("p110").items[0], {opener: tenColumnOpener})');
+    await a1Flush();
+    assert.equal(detailOpen(), true, "a post of the maximized column opens in the detail");
+    escape();
+    assert.equal(detailOpen(), false, "Esc closes the detail first");
+    assert.deepEqual(shown(), ["p110"], "and the column stays maximized");
+    escape();
+    await a1Flush();
+    assert.deepEqual(shown(), keys, "the next Esc shows every column again");
+    holds("restored");
+    assert.equal(posts("p105").scrollTop, 45, "a column hidden by the maximized one returns to its reading place");
+
+    chatBreakpoint.change(true);
+    await a1Flush();
+    assert.deepEqual(shown(), ["p110"], "the phone shows the selected column alone");
+    scroll("p105", 0);
+    holds("on the phone");
+    chatBreakpoint.change(false);
+    await a1Flush();
+    assert.deepEqual(shown(), keys, "the PC width shows every column again");
+    holds("back on the PC");
+    assert.equal(posts("p105").scrollTop, 45, "a column the phone hid returns to its reading place");
+    assert.deepEqual(["p107", "p103", "p110"].map(key => tool(key, "chat-col-pin").getAttribute("aria-pressed")),
+      ["true", "true", "false"], "the pins hold");
+    assert.equal(asked.length, reads, "the whole pass reads no column again");
+  } finally {
+    chatBreakpoint.matches = false;
+    sandbox.mobileColumns = mobileColumns;
+    delete sandbox.tenColumnOpener;
+    document.body.classList.remove("chat-mobile");
+    await a1Close(saved);
+  }
+}
+
 async function checkChatVisitFlow() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
@@ -841,7 +996,7 @@ async function checkChatVisitFlow() {
   const visit = (id, patient, name, time, staff, extra = {}) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: time,
     staff_id: staff, staff_name: `合成 職員${staff}`, status: "planned", kind: null, visit_date: date, ...extra});
   let visits = [visit(11, 1, "合成 一郎", "09:00", 7), visit(12, 2, "合成 次郎", "10:00", 8), visit(13, 3, "合成 三郎", "11:00", 7),
-    visit(14, 1, "合成 一郎", "15:00", 7), visit(15, 2, "合成 次郎", "16:00", 8, {status: "cancelled"})];
+    visit(14, 1, "合成 一郎", "15:00", 7, {created_at: 124, version: 3}), visit(15, 2, "合成 次郎", "16:00", 8, {status: "cancelled"})];
   const people = [{patient_id: 1, project_id: 201, mcs_state: "in_scope"}, {patient_id: 2, project_id: 202, mcs_state: "in_scope"},
     {patient_id: 3, project_id: null, mcs_state: "on_hold"}, {patient_id: 4, project_id: null, mcs_state: "missing"}];
   const asked = [];
@@ -850,11 +1005,25 @@ async function checkChatVisitFlow() {
   let hold = null;
   const holdRead = kind => {let release; hold = {kind, wait: new Promise(resolve => {release = resolve;})}; return () => {hold = null; release();};};
   sandbox.hcPost = async () => {writes += 1; return {};};
-  sandbox.api = async (kind, values) => {
+  const signals = new Map(), originalAbort = sandbox.AbortController, steps = [];
+  let fault = null;
+  sandbox.AbortController = AbortController;
+  sandbox.api = async (kind, values, {signal} = {}) => {
     asked.push(kind);
+    signals.set(kind, signal);
+    if (kind === "hc/schedule" && values.view) steps.push(structuredClone(values));
+    if (fault?.kind === kind) {
+      const error = fault;
+      fault = null;
+      throw error;
+    }
     if (hold?.kind === kind) {const wait = hold.wait; hold.kind = null; await wait;}  // only the first such read waits
     if (kind === "people") return {items: people};
-    if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
+    if (kind === "hc/schedule") {
+      if (values.view === "chat-step") return {visits: visits.filter(row => row.patient_id === values.patient &&
+        row.visit_id === values.visit && row.visit_date === values.date).map(row => ({...row}))};
+      return {visits: visits.map(row => ({...row})), events: []};
+    }
     if (kind === "hc/rounds") return {items: [{facility_name: "合成 施設", unit_name: "1階", round_date: date,
       visits: [visit(21, 4, "合成 四郎", null, 7, {room_label: "101号"})]}]};
     if (kind === "chats") return {items: [], next_cursor: null, replies: []};
@@ -875,8 +1044,28 @@ async function checkChatVisitFlow() {
     await flush();
     const opener = byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open");
     assert.ok(opener, "the feed offers the visit flow");
+    const finishRead = holdRead("hc/schedule");
     opener.onclick();
     await flush();
+    sheet().querySelector(".chat-switcher-close").onclick();
+    assert.ok(signals.get("hc/schedule")?.aborted && signals.get("people")?.aborted);
+    finishRead();
+    await flush();
+    assert.equal(sheet(), null);
+    opener.onclick();
+    await flush();
+    const finishRounds = holdRead("hc/rounds");
+    kindButton("facility").onclick();
+    kindButton("today").onclick();
+    kindButton("facility").onclick();
+    assert.equal(asked.filter(k => k === "hc/rounds").length, 1, "one in-flight read across picker tabs");
+    sheet().querySelector(".chat-switcher-close").onclick();
+    assert.equal(signals.get("hc/rounds").aborted, true);
+    fault = {kind: "hc/rounds", code: "connection_failed"};
+    opener.onclick();
+    finishRounds();
+    await flush();
+    assert.equal(asked.filter(k => k === "hc/rounds").length, 1, "opening the picker does not request the rounds");
     // Today's visits in schedule order; unopenable ones stay listed with the reason and next step.
     assert.deepEqual(picks().map(node => node.dataset.visit), ["11", "12", "14"], "only openable visits can be chosen");
     const invalid = sheet().querySelectorAll(".chat-flow-row").filter(row => row.className.includes("invalid"));
@@ -886,20 +1075,38 @@ async function checkChatVisitFlow() {
     assert.doesNotMatch(content(sheet().querySelector(".chat-flow-list")), /訪問番号/, "the picker shows no visit ID");
     kindButton("mine").onclick();
     assert.deepEqual(picks().map(node => node.dataset.visit), ["11", "14"], "自分の担当 keeps the operator's visits");
+    pick(14).onclick();
     kindButton("facility").onclick();
+    await flush();
+    const error = sheet().querySelector(".read-problem");
+    assert.match(content(error), /巡回/);
+    kindButton("today").onclick();
+    assert.equal(pick(14).querySelector(".chat-flow-order").textContent, "1");
+    kindButton("facility").onclick();
+    await sheet().querySelector(".read-problem").querySelector("button").onclick();
+    await flush();
     assert.match(content(sheet().querySelector(".chat-flow-list")), /合成 施設 \/ 1階[\s\S]*合成 四郎[\s\S]*101号[\s\S]*連携していません/,
       "rounds list by facility, with the room and the reason");
     kindButton("today").onclick();
-    // The order is the order chosen.
-    pick(14).onclick();
+    // The order is the order chosen, including the pick before the failed read.
     pick(12).onclick();
     assert.equal(pick(14).querySelector(".chat-flow-order").textContent, "1");
     assert.equal(pick(12).querySelector(".chat-flow-order").textContent, "2");
     const start = sheet().querySelector(".chat-flow-start");
     assert.equal(start.textContent, "選んだ2人を順に開く");
+    fault = {kind: "hc/schedule", code: "connection_failed"};
     start.onclick();
     await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "feed");
+    const retry = bar()[0].querySelector(".chat-flow-retry");
+    assert.equal(document.activeElement, retry);
+    const requests = asked.length;
+    retry.onclick();
+    retry.onclick();
+    await flush();
+    assert.equal(asked.slice(requests).filter(k => k === "hc/schedule").length, 1);
     assert.equal(sheet(), null);
+    assert.deepEqual(steps.at(-1), {view: "chat-step", date, patient: 1, visit: 14});
     assert.equal(run("chatWorkspace.activeKey"), "p201", "the first chosen patient opens");
     assert.equal(bar().length, 1, "one flow bar, in the current column");
     assert.ok(col("p201").querySelector(".chat-flow-bar"));
@@ -938,17 +1145,48 @@ async function checkChatVisitFlow() {
     assert.equal(document.activeElement, bar()[0].querySelector(".chat-flow-memo"), "focus returns to the lead that left");
     // 訪問の予定へ goes back to the day the flow was built from.
     const screens = [];
-    sandbox.setScreen = (mode, options) => {screens.push([mode, options?.date]);};
+    let target;
+    sandbox.setScreen = (mode, options) => {screens.push([mode, options?.date]); target = options.chatVisitTarget;};
     bar()[0].querySelector(".chat-flow-schedule").onclick();
     sandbox.setScreen = saved.setScreen;
     assert.deepEqual(screens, [["visits", date]], "the schedule lead opens the flow's day");
+    assert.equal(target.source, "chat");
+    assert.equal(target.current(), true);
+    assert.equal(sandbox.matchDayVisit(visits, date, target.next).visit_id, 14);
+    assert.equal(sandbox.matchDayVisit(visits.map(v => ({...v, version: 4})), date, target.next), null);
     run("chatFlow.back = null");
+    await run('openOrFocusChatColumn(208); setActiveChatColumn("p201")');
+    await flush();
     const one = bar()[0].querySelector(".chat-flow-next");
     const beforeCount = asked.filter(k => k === "hc/schedule").length;
+    fault = {kind: "people", name: "TimeoutError"};
     one.onclick();
     one.onclick();
     assert.equal(asked.filter(k => k === "hc/schedule").length, beforeCount + 1);
     await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p201");
+    assert.equal(run("chatFlow.at"), 0);
+    // Closing another column redraws the controls. Neither the old nor the new
+    // button may issue a second read or cancel this visit.
+    const unblock = holdRead("hc/schedule");
+    const original = bar()[0].querySelector(".chat-flow-retry");
+    const stepCount = steps.length;
+    const proceeding = original.onclick();
+    await flush();
+    await run("closeChatColumn(208)");
+    const redrawn = bar()[0].querySelector(".chat-flow-retry");
+    assert.equal(run("chatWorkspace.activeKey"), "p201");
+    // The fake DOM only marks the detached bar itself disconnected.
+    original.isConnected = bar()[0].contains(original);
+    const busy = redrawn.getAttribute("aria-busy");
+    original.onclick();
+    redrawn.onclick();
+    unblock();
+    await proceeding;
+    await flush();
+    assert.equal(steps.length, stepCount + 1, "one retry across the column redraw");
+    assert.equal(busy, "true");
+    assert.deepEqual(steps.at(-1), {view: "chat-step", date, patient: 2, visit: 12});
     assert.equal(run("chatWorkspace.activeKey"), "p202");
     assert.ok(col("p202").querySelector(".chat-flow-bar"), "the bar moves with the flow");
     assert.equal(col("p201").querySelector(".chat-flow-bar"), null);
@@ -957,6 +1195,95 @@ async function checkChatVisitFlow() {
     assert.equal(run("chatFlow"), null);
     assert.equal(bar().length, 0);
 
+    for (const change of [{project_id: 205}, {link_kind: "facility_group"}]) {
+      opener.onclick();
+      await flush();
+      pick(11).onclick();
+      fault = {kind: "hc/schedule", code: "connection_failed"};
+      sheet().querySelector(".chat-flow-start").onclick();
+      await flush();
+      const previous = people[0];
+      people[0] = {...previous, ...change};
+      await bar()[0].querySelector(".chat-flow-retry").onclick();
+      assert.equal(run("chatFlow"), null);
+      assert.equal(run("chatWorkspace.activeKey"), "p202");
+      assert.equal(bar()[0].querySelector(".chat-flow-retry"), null);
+      people[0] = previous;
+      run("chatPeopleCache = null");
+    }
+    // Send both HTML and JSON proxy failures through workspaceFetch, reachServer and api.
+    // The common band and the flow must agree on what is a lost connection.
+    const stub = sandbox.api, fetch = sandbox.fetch;
+    try {
+      for (const status of [503, 502, 504]) {
+        const failed = status === 504 ? "people" : "hc/schedule";
+        let path;
+        sandbox.api = (kind, values, options) => kind === failed ? realApi(kind, values, options) : stub(kind, values, options);
+        sandbox.fetch = async url => {
+          path = url;
+          return {ok: false, status, json: async () => {
+            if (status === 502) throw new SyntaxError("non-JSON proxy failure");
+            return {error: "unavailable"};
+          }};
+        };
+        await run(`startChatFlow([{visitId: 11, patientId: 1}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+        assert.ok(path.startsWith("api/" + failed + "?"));
+        const query = new URLSearchParams(path.split("?")[1]);
+        assert.equal(query.get("view"), failed === "people" ? "chat_links" : "chat-step");
+        if (failed === "hc/schedule") {
+          assert.deepEqual(["date", "patient", "visit"].map(key => query.get(key)), [date, "1", "11"]);
+        }
+        assert.equal(run("connection.lost"), status !== 503);
+        assert.equal(Boolean(bar()[0].querySelector(".chat-flow-retry")), status !== 503, "HTTP " + status);
+        bar()[0].querySelector(".chat-flow-dismiss").onclick();
+        run("connectionRestored(); screenReadSucceeded(connection.recovery)");
+      }
+    } finally {
+      sandbox.fetch = fetch;
+      sandbox.api = stub;
+    }
+    for (const error of [{status: 403, code: "connection_failed"}, {name: "AbortError"}, {status: 500}]) {
+      fault = {kind: "hc/schedule", ...error};
+      await run(`startChatFlow([{visitId: 11, patientId: 1}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+      assert.equal(run("chatFlow"), null);
+      assert.equal(bar()[0].querySelector(".chat-flow-retry"), null);
+    }
+    for (const leave of ["actor", "staff", "patient", "date", "column", "dismiss", "scope", "screen"]) {
+      opener.onclick();
+      await flush();
+      kindButton("mine").onclick();
+      pick(11).onclick();
+      fault = {kind: "hc/schedule", code: "connection_failed"};
+      sheet().querySelector(".chat-flow-start").onclick();
+      await flush();
+      const button = bar()[0].querySelector(".chat-flow-retry");
+      assert.ok(button);
+      const before = visits[0];
+      if (leave === "actor") run("hc.actor = 8");
+      if (leave === "staff") visits[0] = {...before, staff_id: 8};
+      if (leave === "patient") visits[0] = {...before, patient_id: 2};
+      if (leave === "date") visits[0] = {...before, visit_date: run("shiftDay(siteToday(), 1)")};
+      if (leave === "column") run('setActiveChatColumn("feed"); setActiveChatColumn("p202")');
+      if (leave === "dismiss") bar()[0].querySelector(".chat-flow-dismiss").onclick();
+      if (leave === "scope" || leave === "screen") {
+        const release = holdRead("hc/schedule");
+        const reading = button.onclick();
+        await flush();
+        if (leave === "scope") run('chatForgetState("scope")');
+        else await run('setScreen("patients", {view: "mcs"})');
+        release();
+        await reading;
+        if (leave === "screen") {
+          assert.equal(run("hc.mode"), "patients");
+          await run('setScreen("chats")');
+          await flush();
+        }
+      } else await button.onclick();
+      assert.equal(run("chatFlow"), null, leave);
+      assert.equal(run("chatWorkspace.activeKey"), "p202", leave);
+      visits[0] = before;
+      run("hc.actor = 7");
+    }
     // One patient visited twice: one column, each step keeps its own visit ID.
     await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 14, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
     await flush();
@@ -1143,6 +1470,8 @@ async function checkChatVisitFlow() {
     assert.equal(writes, 0, "the flow writes nothing");
     assert.ok(asked.every(kind => ["people", "hc/schedule", "hc/rounds", "chats", "hc/sheet-brief", "patients", "hc/days", "hc/meetings-on"].includes(kind) || !/post|write/.test(kind)));
   } finally {
+    if (originalAbort) sandbox.AbortController = originalAbort;
+    else delete sandbox.AbortController;
     sandbox.api = saved.api;
     sandbox.hcPost = saved.hcPost;
     sandbox.setScreen = saved.setScreen;
@@ -1418,12 +1747,14 @@ module.exports = [
   direct(checkChatPatientBrief),
   direct(checkChatFilters),
   direct(checkChatArrangement),
+  direct(checkChatTenColumnFlow),
   direct(checkChatVisitFlow),
   direct(checkChatReviewFixes),
   direct(checkChatReviewedMarker),
   direct(checkChatRefreshPatientList),
   direct(checkPublishedChat),
   direct(checkPublishedChatVisitChanges),
+  direct(checkFailedChatPollOnReturn),
   direct(checkFoldedChatReconnect),
   direct(checkChatPreviousWindow),
 ];

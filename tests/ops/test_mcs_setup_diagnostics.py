@@ -52,7 +52,10 @@ def test_check_explicit_jev_mode_without_private_key_is_a_warning(monkeypatch):
 
 
 @pytest.mark.parametrize("semantic, key, held, expected, absent", [
-    ({}, None, False, "TYPESAFE_API_KEYを登録してください", None),                    # omitted mode, no key
+    ({}, None, False, None, None),  # Local QC needs no external key.
+    ({"judge": "jev"}, None, False, "TYPESAFE_API_KEYを登録してください", None),
+    ({"mode": "assist", "project_ids": [1]}, None, False, "TYPESAFE_API_KEYを登録してください", None),
+    ({"judge": "local", "mode": "off"}, None, False, "semantic.mode を off 以外に変更", "TYPESAFE_API_KEY"),
     ({}, "synthetic-jev-key", False, None, None),                                     # semantic on: no warning
     ({}, "synthetic-jev-key", True, "施設の確認で Jev を含めて", "TYPESAFE_API_KEYを登録"),  # review holds Jev
     ({"mode": "off"}, None, False, "TYPESAFE_API_KEYを登録し、semantic.mode を off 以外に変更", None),
@@ -70,6 +73,7 @@ def test_check_warns_when_requested_qc_annotations_cannot_run(monkeypatch, seman
     found = [w for w in warnings if "extract_qc_inactive" in w]
     if expected is None:
         assert not found
+        assert not any("no_api_key" in w or "TYPESAFE_API_KEYを登録" in w for w in warnings)
     else:
         assert len(found) == 1 and expected in found[0]
         assert absent is None or absent not in found[0]
@@ -437,7 +441,8 @@ def test_check_environment_warns_when_disk_encryption_is_off_or_unknown(monkeypa
     monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is Off.\n"))
     errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
     assert ["/usr/bin/fdesetup", "status"] in probes
-    assert [w for w in warnings if "FileVault" in w] and not any("FileVault" in e for e in errors)
+    assert ["BCP.md の代わりの対策" in w for w in warnings if "FileVault" in w] == [True]
+    assert not any("FileVault" in e for e in errors)
     monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is On.\n"))
     errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
     assert not any("FileVault" in line for line in errors + warnings)

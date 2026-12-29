@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "ローカルAIの障害中に別の処理が失敗しても再試行までの待ち時間を維持",
+  "summary": "抽出や意味解析の失敗が重なっても、先に決まった時刻まで再試行を待ちます。待機中にAIから応答があれば、その時点で処理を再開できます。",
+  "upgrade": "追加操作は不要です。障害時の待ち時間と上限は変わりません。",
+  "details": ["待機中に届いた失敗で再試行時刻を消したり延ばしたりしません。"],
+  "refs": ["mcs/llm/admission/llm_availability.py"],
+  "meaning_contract": "unchanged"
+}

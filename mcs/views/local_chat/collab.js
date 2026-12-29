@@ -6,7 +6,7 @@
 // - Skeleton loading on first fetch, top progress bar on revalidation, and keyset cursor pagination.
 const COLLAB_TABS = [
   ["notifications", "通知"],
-  ["messages", "メッセージ"],
+  ["messages", "事業所内連絡"],
   ["tasks", "タスク"],
   ["handover", "シフト申し送り"],
 ];
@@ -288,6 +288,7 @@ function showCollab(options = {}) {
   const strip = tabs(COLLAB_TABS, validTab, key => {
     if (key !== collabState.tab) leaveEditors(hc.page, () => showCollab({section: key, focusTab: true}));
   }, {label: "連絡・タスクの表示", controls: "panel-view"});
+  strip.classList.add("collab-tabs");
   const symbols = {notifications: "bell", messages: "chat", tasks: "task", handover: "handover"};
   COLLAB_TABS.forEach(([key], i) => strip.children[i].prepend(icon(symbols[key])));
   shell.heading("連絡・タスク", "", [], [strip]);
@@ -305,7 +306,10 @@ function showCollab(options = {}) {
   hcMain(body);
   if (!body.isConnected) return;
   let initial;
-  if (validTab === "notifications") mountNotificationsTab(body, current.signal);
+  if (validTab === "notifications") {
+    if (options.openPreferences === true) collabState.notifShowPrefs = true;
+    mountNotificationsTab(body, current.signal);
+  }
   else if (validTab === "handover") mountHandoverTab(body, current.signal);
   else initial = mountCollabFeed(body, validTab, options.patientFilter, current.signal);
   if (options.onOpened) return Promise.resolve(initial).then(id => current() && options.onOpened(id));
@@ -401,7 +405,11 @@ function mountNotificationsTab(container, screenSignal) {
   const tools = boardTools("絞込み", modeWrap,
     el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
     el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
-    el("label", null, "collab-inline-select", sortSelect), filters.hint);
+    el("label", null, "collab-inline-select", sortSelect), filters.hint,
+    el("div", null, "hc-quiet", el("span", "設定に応じてMCSの新着が届きます。"),
+      el("button", "MCSチャットで投稿を見る", "text-button", {
+        type: "button", onclick: () => openMenuScreen("chats", {showFeed: true}),
+      })));
   filterBar.append(search.form, tools, readAllBtn, prefsToggle);
   syncToolbarState();
 
@@ -425,7 +433,7 @@ function mountNotificationsTab(container, screenSignal) {
     if (fetched) labels.push(collabState.notifItems.length + "件" + (collabState.notifNextBefore ? "以上" : ""));
     condition.textContent = labels.filter(Boolean).join(" ・ ");
   }
-  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認を伝える」は送信者に確認済みと伝えます。「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」から一覧に戻せます。"));
+  filterBar.append(actionHelp("通知の操作", "MCSの投稿一覧は「絞込み」から開けます。件名を押すと詳細が開きます。「確認を伝える」は送信者に確認済みと伝えます。「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」から一覧に戻せます。"));
   const listBox = el("div", null, "inbox-list");
   const urgent = urgentPin(() => {
     sortSelect.value = "severity";
@@ -718,18 +726,108 @@ function collabRecordLinks(item) {
       scopeAllowsPatient(item.patient_id), () => openPatient(item.patient_id));
   }
   if (item.project_id) {
-    add("MCS" + (item.mcs_message_id ? " #" + item.mcs_message_id : ""), "link", "planned",
-      scopeAllowsProject(item.project_id), () => item.mcs_message_id
-        ? openLinkedMessage(item.project_id, item.mcs_message_id) : openLinkedPatient(item.project_id));
+    const source = item.patient_id == null ? null : {patient: item.patient_id, sourceProject: item.project_id};
+    add(item.mcs_message_id ? "元のMCS投稿 #" + item.mcs_message_id : "MCSの部屋", "link", "planned",
+      scopeAllowsProject(item.project_id) && (!source || scopeAllowsPatient(source.patient)), () => item.mcs_message_id
+        ? openLinkedMessage(item.project_id, item.mcs_message_id, source) : openLinkedPatient(item.project_id, source));
   }
   return controls;
 }
 
+// The server resolves @names against active staff. A replacement with the same name is a different audience.
+// The directory is part of the local key digest only. It never travels with the draft or the post.
+// An old bare name is not authority to redirect a message. Let the author
+// select the exact replacement without discarding the text or changing other forms.
+function offerMentionDirectory(error, form, input) {
+  if (!error.fields?.includes("mention_target") || !form.isConnected || form.querySelector(".mention-recheck")) return;
+  const allowed = careScopeGuard(), patient = hc.patient;
+  const current = () => allowed() && hc.patient === patient && form.isConnected && form.contains(input);
+  const box = el("div", null, "mention-recheck", {"data-no-draft": "true"});
+  const load = el("button", "最新の職員を確認", "text-button", {type: "button"});
+  const result = el("div", null, "state-note", {role: "status"});
+  box.append(load, result);
+  input.closest(".mention-autocomplete-wrap")?.after(box);
+  if (!box.isConnected) form.append(box);
+  load.onclick = async () => {
+    if (!current() || load.disabled) return;
+    load.disabled = true;
+    result.textContent = "職員を確認しています…";
+    try {
+      const {items} = await api("hc/staff");
+      if (!current()) return;
+      const people = items.filter(row => row.active && Number.isSafeInteger(row.staff_id) && row.staff_id > 0 && row.name?.trim());
+      if (!people.length) {result.textContent = "在籍中の職員を確認できません。"; return;}
+      const select = el("select", null, "", {"aria-label": "職員IDを確認して選択"});
+      select.append(new Option("職員を選択", ""));
+      for (const row of people) {
+        const name = row.name.trim() + "（職員ID " + row.staff_id + "）";
+        select.append(new Option(name, "@" + name));
+      }
+      const insert = el("button", "選択した宛先に置き換える", "button", {type: "button", disabled: true});
+      select.onchange = () => {insert.disabled = !select.value;};
+      const info = el("span", "本文の @氏名 を範囲選択してから、職員を選んでください。");
+      insert.onclick = () => {
+        if (!current() || !select.value || input.disabled || input.readOnly) return;
+        const part = input.value.slice(input.selectionStart, input.selectionEnd);
+        if (!/^[@＠][^@＠\r\n]+$/.test(part) || input.value.length - part.length + select.value.length > input.maxLength) {
+          info.textContent = "置き換える @氏名 だけを選び、本文の長さを確認してください。";
+          return;
+        }
+        input.setRangeText(select.value, input.selectionStart, input.selectionEnd, "end");
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        input.focus();
+        box.remove();
+      };
+      result.replaceChildren(info, select, insert);
+    } catch {
+      if (current()) result.textContent = "職員の確認に失敗しました。入力を残しています。";
+    } finally {load.disabled = false;}
+  };
+}
+
+function collabDraftAudience() {
+  const directory = new Map(activeStaffOptions().map(row => [row.staff_id, row.name.trim()]));
+  const seen = [...directory].sort(([a], [b]) => a - b);
+  function current() {
+    let count = 0;
+    for (const row of hc.staff || []) {
+      if (!row.active) continue;
+      if (directory.get(row.staff_id) !== row.name.trim()) return false;
+      count++;
+    }
+    return count === directory.size;
+  }
+  function bind(form, identity) {
+    bindEditorDraft(form, [...identity, seen], current);
+  }
+  function checkTarget(unchanged, action = "送信") {
+    const allowed = careScopeGuard(), patient = hc.patient;
+    return retired => {
+      if (!retired) {
+        return "一時保存の終了を確認できないため、" + action + "していません。入力を残したまま、下書きの状態を確認してください。";
+      }
+      if (!allowed() || patient !== hc.patient || !current() || !unchanged()) {
+        return "入力内容または宛先が変わったため、" + action + "していません。内容と宛先を確認してください。";
+      }
+      return "";
+    };
+  }
+  const stamp = () => draftDigest(JSON.stringify(seen)).catch(() => null);
+  return {bind, checkTarget, stamp};
+}
+
+function collabDraftTarget(row) {
+  return [row.patient_id, row.project_id, row.mcs_message_id, row.visit_id, row.source_message_id];
+}
+
 // Replies and task notes can outlive their card. Only retry the original request,
 // with its original key and deadline, even when the operator edits the next draft.
-function bindCollabReply({form, input, submit, retry, kind, id, onSaved}) {
+function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
+  const id = kind === "task" ? parent.task_id : parent.message_id;
   const task = kind === "task", op = task ? "task.comment" : "message.create";
   const reset = guardForm(form, task ? "タスクの経過メモ" : "メッセージの返信");
+  const audience = collabDraftAudience();
+  let bound = false;
   const actor = hc.actor, pending = collabState.pendingReplies, slot = actor + "/" + kind + "/" + id;
   const current = () => hc.actor === actor && !closingSession && form.isConnected;
   const review = el("button", "記録を再読み込み", "button", {type: "button", onclick: () => {
@@ -751,6 +849,10 @@ function bindCollabReply({form, input, submit, retry, kind, id, onSaved}) {
     if (sent && input.value.trim() === sent) {
       input.value = "";
       reset();
+    }
+    if (!bound && !pending.has(slot)) {
+      audience.bind(form, [task ? "taskCommentNew" : "messageReplyNew", id, parent.version, ...collabDraftTarget(parent)]);
+      bound = true;
     }
     status.textContent = notice || "";
     sync();
@@ -774,17 +876,33 @@ function bindCollabReply({form, input, submit, retry, kind, id, onSaved}) {
     status.textContent = "";
     setButtonBusy(submit, true, task ? "追加中…" : "送信中…");
     sync();
+    if (retrying?.directory) body.draft_directory = retrying.directory;
+    if (!retrying && form.dataset.draftBound) {
+      const check = audience.checkTarget(() => current() && input.value.trim() === text);
+      const [retired, stamp] = await Promise.all([retireEditorDraft(form).catch(() => false), audience.stamp()]);
+      body.draft_directory = stamp;
+      if (retired) bound = false;
+      if (pending.get(slot) !== attempt) return;
+      const problem = check(retired && stamp);
+      if (problem) {
+        pending.delete(slot);
+        setButtonBusy(submit, false);
+        attempt.finish(null, problem);
+        return;
+      }
+    }
     try {
       await hcPost(op, body, {quiet: true});
     } catch (err) {
       if (pending.get(slot) !== attempt) return;
       pending.delete(slot);
+      offerMentionDirectory(err, form, input);
       let notice = err.message || (task ? "追記できませんでした。" : "返信できませんでした。");
       if (err.code === "outcome_unknown" || (retrying && !err.requestKeyUnused)) {
         const retryKey = key && !err.requestKeyUnused ? key : null;
         notice = (task ? "メモの保存結果" : "返信の送信結果") + "が不明です。" +
           (retryKey ? "最初の内容で再送できます。" : "");
-        pending.set(slot, retryKey ? {text, key: retryKey, at, notice} : {notice});
+        pending.set(slot, retryKey ? {text, key: retryKey, at, notice, directory: body.draft_directory} : {notice});
       }
       setButtonBusy(submit, false);
       attempt.finish(null, notice);
@@ -1057,34 +1175,52 @@ function buildMessageCard(msg, handlers) {
   });
   actionRow.append(quoteBtn, taskFromMsgBtn, more);
 
-  // The write returns the saved message or reply, including the authoritative version.
-  // Apply it before another editor can open, even when a subsequent read would be offline.
-  const saveEdit = async (item, values, form, button, reset, box) => {
-    if (button.disabled) return;
-    const reply = item !== msg;
-    const unlock = lockCollabEdit(form, button);
-    let saved;
-    try {
-      const res = await hcPost("message.update", {
-        message_id: item.message_id, values: {...values, version: item.version},
-      }, {quiet: true, verify: data => {
-        const record = data?.record;
-        return record?.message_id === item.message_id && Number.isSafeInteger(record.version) &&
-          record.version > item.version && typeof record.body === "string" &&
-          (reply ? record.parent_id === msg.message_id : Array.isArray(record.replies));
-      }});
-      saved = res.record;
-    } catch (err) {
-      status.textContent = err.message || (reply ? "返信を保存できませんでした" : "保存できませんでした");
-      unlock();
-      return;
-    }
-    reset();
-    box.replaceChildren(renderRichMessageBody(saved.body, {compact: reply}));
-    collabChanged();
-    if (onRecordPatched) return onRecordPatched(msg.message_id, saved, {editedReply: reply, forceThreadOpen: reply});
-    return reloadCard({forceThreadOpen: reply});
-  };
+  function bindEdit(item, form, button, box, input, read) {
+    const reply = item !== msg, audience = collabDraftAudience();
+    const identity = reply ? ["messageReplyEdit", msg.message_id, msg.version, item.message_id, item.version]
+      : ["messageEdit", msg.message_id, msg.version];
+    const bind = () => audience.bind(form, [...identity, ...collabDraftTarget(msg)]);
+    const reset = guardForm(form, reply ? "返信の編集" : "メッセージの編集");
+    bind();
+    bindCtrlEnterSubmit(input, form);
+    const actor = hc.actor, version = item.version, parentVersion = msg.version;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (button.disabled || actor !== hc.actor) return;
+      const values = read();
+      const check = audience.checkTarget(() => form.isConnected && item.version === version &&
+        msg.version === parentVersion && JSON.stringify(read()) === JSON.stringify(values), "保存");
+      const unlock = lockCollabEdit(form, button);
+      let saved, stamp, retired = false;
+      try {
+        if (form.dataset.draftBound) {
+          [retired, stamp] = await Promise.all([retireEditorDraft(form).catch(() => false), audience.stamp()]);
+          const problem = check(retired && stamp);
+          if (problem) throw new Error(problem);
+        }
+        const res = await hcPost("message.update", {
+          ...(stamp && {draft_directory: stamp}), message_id: item.message_id, values: {...values, version: item.version},
+        }, {quiet: true, verify: data => {
+          const record = data?.record;
+          return record?.message_id === item.message_id && Number.isSafeInteger(record.version) &&
+            record.version > item.version && typeof record.body === "string" &&
+            (reply ? record.parent_id === msg.message_id : Array.isArray(record.replies));
+        }});
+        saved = res.record;
+      } catch (err) {
+        offerMentionDirectory(err, form, input);
+        status.textContent = err.message || (reply ? "返信を保存できませんでした" : "保存できませんでした");
+        unlock();
+        if (retired && form.isConnected) bind();
+        return;
+      }
+      reset();
+      box.replaceChildren(renderRichMessageBody(saved.body, {compact: reply}));
+      collabChanged();
+      if (onRecordPatched) return onRecordPatched(msg.message_id, saved, {editedReply: reply, forceThreadOpen: reply});
+      return reloadCard({forceThreadOpen: reply});
+    };
+  }
 
   if (msg.author_staff_id === hc.actor) {
     const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
@@ -1100,12 +1236,7 @@ function buildMessageCard(msg, handlers) {
           onclick: () => cancelCollabEdit(editForm, () => bodyBox.replaceChildren(renderRichMessageBody(msg.body))),
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
-        const resetEdit = guardForm(editForm, "メッセージの編集");
-        bindCtrlEnterSubmit(bIn, editForm);
-        editForm.onsubmit = ev => {
-          ev.preventDefault();
-          return saveEdit(msg, {title: tIn.value.trim(), body: bIn.value.trim()}, editForm, saveBtn, resetEdit, bodyBox);
-        };
+        bindEdit(msg, editForm, saveBtn, bodyBox, bIn, () => ({title: tIn.value.trim(), body: bIn.value.trim()}));
         bodyBox.replaceChildren(editForm);
         bIn.focus();
       },
@@ -1155,12 +1286,7 @@ function buildMessageCard(msg, handlers) {
             onclick: () => cancelCollabEdit(rf, () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true}))),
           });
           rf.append(attachMentionAutocomplete(rb, participants), el("div", null, "card-actions", rs, rc));
-          const resetRepEdit = guardForm(rf, "返信の編集");
-          bindCtrlEnterSubmit(rb, rf);
-          rf.onsubmit = ev => {
-            ev.preventDefault();
-            return saveEdit(rep, {body: rb.value.trim()}, rf, rs, resetRepEdit, repBodyWrap);
-          };
+          bindEdit(rep, rf, rs, repBodyWrap, rb, () => ({body: rb.value.trim()}));
           repBodyWrap.replaceChildren(rf);
           rb.focus();
         },
@@ -1187,7 +1313,7 @@ function buildMessageCard(msg, handlers) {
   replyForm.append(attachMentionAutocomplete(replyInput, participants), mentionQuickBar(replyInput, participants),
     el("div", null, "card-actions", replySubmit, replyResend));
   bindCollabReply({form: replyForm, input: replyInput, submit: replySubmit, retry: replyResend,
-    kind: "message", id: msg.message_id, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
+    kind: "message", parent: msg, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
   thread.append(replyList, replyForm);
 
   card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, extras, status, thread].filter(Boolean));
@@ -1226,7 +1352,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
   };
   const drain = () => {
     const waiters = idleWaiters.splice(0);
-    if (blocked || changed) onRecordPatched(blocked ? null : currentTask, sentStepText ? {sentStepText} : {});
+    if (blocked || changed) onRecordPatched(blocked ? null : currentTask, {savedChecklist: !blocked, sentStepText});
     changed = false;
     sentStepText = null;
     for (const wake of waiters) wake();
@@ -1309,6 +1435,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     inputs.push(addInput, addBtn);
     addForm.append(addInput, addBtn);
     const resetAdd = guardForm(addForm, "手順の追加");
+    bindEditorDraft(addForm, ["taskStepNew", task.task_id, task.version, ...collabDraftTarget(task)]);
     addForm.onsubmit = ev => {
       ev.preventDefault();
       if (addBtn.disabled || interactiveLocked) return;
@@ -1410,7 +1537,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
   const dueTimeIn = el("input", null, "", {type: "time", name: "due_time", value: task.due_time || "", "aria-label": "期限時刻"});
 
   const itemsState = (task.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
-  const checkListBox = el("div", null, "collab-edit-checklist", {role: "group", "aria-label": "チェックリスト項目の編集"});
+  const checkListBox = el("div", null, "collab-edit-checklist", {role: "group", "aria-label": "チェックリスト項目の編集", "data-no-draft": "true"});
   const checkRevision = el("input", null, "", {type: "hidden", name: "checklist_rev", value: "0"});
   let revCounter = 0;
   let resetEdit = null;
@@ -1497,6 +1624,8 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     el("div", null, "card-actions", saveBtn, cancelBtn),
   );
   resetEdit = guardForm(editForm, "タスクの編集");
+  const audience = collabDraftAudience();
+  audience.bind(editForm, ["taskEdit", task.task_id, task.version, ...collabDraftTarget(task)]);
   bindCtrlEnterSubmit(detailIn, editForm);
 
   editForm.onsubmit = async ev => {
@@ -1517,6 +1646,13 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     errNote.textContent = "";
     const unlock = lockCollabEdit(editForm, saveBtn);
     try {
+      let stamp;
+      if (editForm.dataset.draftBound) {
+        const check = audience.checkTarget(() => editForm.isConnected, "保存");
+        stamp = await audience.stamp();
+        const problem = check(stamp);
+        if (problem) throw new Error(problem);
+      }
       const res = await updateCollabTask(task, {
         title: nextTitle,
         detail: detailIn.value.trim(),
@@ -1524,13 +1660,14 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         due_date: dueDateIn.value || null,
         due_time: dueTimeIn.value || "",
         ...(stepsReadable ? {checklist: cleanedChecklist} : {}),
-      });
+      }, undefined, stamp);
       resetEdit();
       collabChanged();
       await onSaved(res?.record || null);
     } catch (err) {
       errNote.textContent = err.message || "保存できませんでした。";
       statusLine.textContent = err.message || "保存できませんでした。";
+      offerMentionDirectory(err, editForm, detailIn);
       unlock();
       if (err.code === "outcome_unknown") saveBtn.disabled = true;
     }
@@ -1792,7 +1929,7 @@ function buildTaskCard(task, handlers) {
   commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput),
     el("div", null, "card-actions", commentBtn, commentResend));
   bindCollabReply({form: commentForm, input: commentInput, submit: commentBtn, retry: commentResend,
-    kind: "task", id: task.task_id,
+    kind: "task", parent: task,
     onSaved: text => patchCard(null, {forceCommentsOpen: true, sentCommentText: text})});
   commentBox.append(commentList, commentForm);
 
@@ -1831,8 +1968,9 @@ function acknowledgeCollab(messageId, notificationId) {
       && Number.isFinite(data.record.acked_at) && data.record.acked_at > 0});
 }
 
-function updateCollabTask(task, changes, notificationId) {
+function updateCollabTask(task, changes, notificationId, stamp) {
   const body = {task_id: task.task_id, values: {...changes, version: task.version}, notification_id: notificationId};
+  if (stamp) body.draft_directory = stamp;
   return hcPost("task.update", body, {quiet: true,
     verify: data => data?.record?.task_id === task.task_id && data.record.version === task.version + 1
       && (!changes.status || data.record.status === changes.status)
@@ -1901,7 +2039,7 @@ function briefSection(section, data, context) {
   const total = data.counts?.[task ? "open_tasks" : "messages"];
   const count = total > items.length ? items.length + "/" + total :
     String(items.length) + (data["more_" + section] ? "+" : "");
-  const title = task ? "未完了タスク" : "メッセージ";
+  const title = task ? "未完了タスク" : "事業所内連絡";
   const head = el("div", null, "brief-head", el("h3", null, "", icon(task ? "task" : "chat"),
     el("span", title), el("span", String(count), "feed-count")));
   if (data.counts) {
@@ -1965,7 +2103,7 @@ function mountHandoverTab(container, screenSignal) {
   }, icon("chat"), el("span", "申し送りを書く"));
   const duty = el("span", null, "brief-duty");
   const toolbar = el("div", null, "brief-toolbar", hours,
-    actionHelp("シフト申し送りの対象", "期間内のメッセージとMCSの受信通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
+    actionHelp("シフト申し送りの対象", "期間内の事業所内連絡とMCSの新着通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
     duty, compose);
   const content = el("div", null, "shift-board");
   container.replaceChildren(toolbar, content);
@@ -2005,7 +2143,7 @@ function mountHandoverTab(container, screenSignal) {
         choose.append(button);
       }
       const mcs = el("section", null, "brief-section",
-        el("div", null, "brief-head", el("h3", null, "", icon("bell"), el("span", "MCS受信"),
+        el("div", null, "brief-head", el("h3", null, "", icon("bell"), el("span", "MCS新着通知"),
           el("span", String(c.mcs_recent), "feed-count")), c.mcs_unread ? chip("未読 " + c.mcs_unread, "info") : null));
       mcs.dataset.section = "mcs";
       if (!data.mcs_recent.length) mcs.append(el("p", "期間内の受信通知なし", "hc-quiet"));
@@ -2071,7 +2209,7 @@ function patientCollabCard(patient, current, initialRead = null) {
       const context = {patient, actor, staffName: collabStaffNames(), refresh: () => load(true)};
       const sections = ["messages", "tasks"].filter(key => data[key].length);
       if (sections.length) replaceBrief(body, ...sections.map(key => briefSection(key, data, context)));
-      else replaceBrief(body, el("p", "メッセージ・未完了タスクなし", "hc-quiet"));
+      else replaceBrief(body, el("p", "事業所内連絡・未完了タスクなし", "hc-quiet"));
     } catch (err) {
       if (active()) replaceBrief(body, readProblem("連絡とタスクを読み込めませんでした。", err, () => load(true)));
     }
@@ -2187,3 +2325,9 @@ hcScreens.register("collab", {
   available: () => Boolean(hc.enabled && !hc.readOnly),
   listKind: "none",
 });
+hcNav.collabHash = params => {
+  params.set("section", collabState.tab || "notifications");
+  if (collabState.focusId != null) params.set("id", String(collabState.focusId));
+};
+hcNav.reloadCollab = () => showCollab({section: collabState.tab});
+hcNav.patientComposeAction = (...args) => patientComposeAction(...args);

@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "紙の院外処方箋QR（JAHIS11）の期限・リフィル・分割・単位換算・不均等・1回量・調剤方法範囲を構造化し画面とサーバー再検証へ接続",
+  "summary": "紙の院外処方箋QR読み取りで、使用期限の実日付・リフィル総使用回数・分割調剤の今回回数と総回数を原指示と注意表示に保持し、同じ撮影内に期限やリフィル回数だけ異なる紙が複数あっても全体拒否せず別候補・要選択競合として扱えます。剤形不明（区分9）・211単位換算・221不均等用量（補足コード含む）・241の1回量・81/181/281の調剤方法範囲と変更制限を画面の理由表示とサーバー側の元行再検証へ接続し、未解決項目が欄の消去だけで解除されないようにしました。",
+  "upgrade": "追加操作は不要です。既定の動作・Q01旧キー互換に変更はありません。",
+  "details": [
+    "R01 (#1621): 52使用期限の実日付・62残薬指示区分・63分割回数・64リフィル総使用回数を build() の checks と画面理由表示へ出力し、同一撮影内の52/64違いを mixed 全体拒否にせず両方を有効な別候補・要選択競合として返す。",
+    "R02 (#1622): 101/102/201/231の所属と揃いを検査し、剤形9の未解決を SourceLine に保持して verify() でサーバー側再検証する。",
+    "R03 (#1623): 211の単位変換係数の未解決を SourceLine に保持し、UI で換算欄を消しただけでは verify() を通過できないようにした。画面に conversion の理由表示を追加。",
+    "R04 (#1624): 221の portion_codes を record と checks へ脱落なく引き渡し、不均等内訳の未解決を SourceLine と verify() で再検証する。画面に portions・single の理由表示を追加。",
+    "R05 (#1625): 81曖昧範囲の prep 注意に人間が読める理由テキストと画面ハンドラを追加し、複数内服RPへの自動拡大防止の注意が画面から消えないようにした。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_jahis_rx.py",
+    "mcs/homecare/pharmacy/pharmacy_read_context.py",
+    "mcs/homecare/pharmacy/pharmacy_read_session.py",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/homecare/test_pharmacy_jahis_rx_extended.py",
+    "tests/views/local_chat_dom/suites/rx_read_review.js"
+  ]
+}

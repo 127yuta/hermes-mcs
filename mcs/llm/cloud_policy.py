@@ -15,7 +15,6 @@ from anthropic_client import AnthropicError, MODEL
 from anthropic_client import MAX_TOKENS as MAX_TOKENS, validate_usage as validate_usage
 import openai_client  # noqa: F401  existing callers read cloud_policy.openai_client
 import provider_registry
-from provider_settings import local_judge_selected
 
 from cloud_usage_accounting import (
     PRICE_VERSION as PRICE_VERSION,
@@ -577,6 +576,27 @@ def set_failover_judge(judge):
     _failover_judge = judge
 
 
+def _pricing_records_unverified(ledger, model, settings):
+    """Whether a stop, circuit or usage record behind ``model``'s sends cannot be verified.
+
+    Reads the latest stop of the model's provider, the provider-neutral and the provider's own
+    circuit, the month's tally and any active period budget's history. An unreadable circuit
+    counts even after the cooldown that reopens sends. A failed read raises."""
+    from cloud_circuit import _circuit_state, provider_stop_reason
+    provider = model_provider(model)
+    if provider is not None and provider_stop_reason(ledger, provider) == "pricing_unverified":
+        return True
+    if any(_circuit_state(ledger, kind="cloud_circuit", provider=name)["failure_class"] == "pricing_unverified"
+           for name in dict.fromkeys((None, provider))) or cloud_usage_tally._tally(ledger).invalid:
+        return True
+    if settings.get("window_budget_usd") is not None and setting_block_reason(settings) is None:
+        # A period can include charges from before this month. A broken tally raises.
+        if window_history_pruned(ledger, settings):
+            return True
+        window_spend(ledger, settings)
+    return False
+
+
 def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None, ledger=None):
     """Name a send-block code the way the stop-reason classifier tells definitive from transient.
 
@@ -585,6 +605,8 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     An expired price table, an aged period, an explicit mode off and a provider the facility
     review has not approved are definitive. An unverifiable price or period history, a
     computed off (the key problem, else ``unknown``) and an unreadable review record are not.
+    With ``ledger``, an expired price table is named only while the stop, circuit and usage records
+    can be verified; otherwise the stop stays ``pricing_unverified``, as damage is not an expiry.
     With ``route`` and ``project_id``, a scope stop that a second reading finds open and in
     scope was a key or review read that has since recovered: ``env_file_unreadable``.
     With ``route`` and ``ledger``, an account stop or provider spending cap of ``model``'s provider
@@ -603,7 +625,12 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
                 cfg, model_provider(model), route=route, purpose=purpose, root=root, ledger=ledger)
             return PROVIDER_FAILOVER if moved else code
         if code == "pricing_unverified":
-            return "price_expired" if not pricing_valid(model=model) else code
+            if pricing_valid(model=model):
+                return code
+            if ledger is not None and _pricing_records_unverified(
+                    ledger, model, _cfg(cfg) if settings is None else settings):
+                return code
+            return "price_expired"
         if code == "window_history_unverified":
             aged = setting_block_reason(_cfg(cfg) if settings is None else settings) == code
             return "window_history_aged" if aged else "window_history_pruned"
@@ -669,12 +696,19 @@ def _backlog_window(cfg, key, now):
     return until is not None and (time.time() if now is None else now) < until_epoch(until)
 
 
-def semantic_kept_local(cfg):
-    """Whether ``semantic.judge=local`` keeps every semantic phase off the cloud.
+def semantic_kept_local(cfg, *, root=None):
+    """Whether this installation's effective judge keeps every phase off the cloud.
 
-    Send, worker and display decisions share it; the semantic contract
-    (semantic_planned) does not, so a judge change never renames past answers."""
-    return local_judge_selected(cfg.get("semantic") if isinstance(cfg, dict) else None)
+    Send, worker and estimate decisions share this check. The cloud contract
+    (semantic_planned) is independent of the judge. A judge change can still
+    change the processing generation used to match stored answers."""
+    import semantic_policy
+    block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
+    if not isinstance(block, dict):
+        return False
+    # Only an implicit judge and mode depend on the installation's Jev key.
+    present = "judge" not in block and "mode" not in block and semantic_policy.runtime_key_present(cfg, root)
+    return semantic_policy.local_judge(block, key_present=present)
 
 
 def semantic_planned(cfg):

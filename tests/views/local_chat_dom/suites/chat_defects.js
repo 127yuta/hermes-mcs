@@ -47,7 +47,7 @@ async function checkChatA1PageAfterNewGeneration() {
     await a1Flush();
     assert.equal(a1Run('chatColumnState.get("feed").items.length'), 3, "the loaded posts stay when the next page cannot be read");
     assert.deepEqual(asked, ["c1"], "nothing else is read on its own");
-    assert.match(content(feed.querySelector(".chat-col-posts")), /「更新」で読み直してください/, "the column says how to read again");
+    assert.match(content(feed.querySelector(".chat-col-posts")), /「更新」を押してください/, "the column says how to read again");
     assert.ok(feed.querySelector(".chat-more").hidden, "the void cursor is not offered again");
     // 「更新」: the column restarts from its first page and looks for the post the reader was on.
     moved = false;
@@ -58,7 +58,7 @@ async function checkChatA1PageAfterNewGeneration() {
     await a1Flush();
     assert.deepEqual(asked, [null, "c2"], "the refresh reads the first page, then searches for the reader's post");
     assert.ok(a1Run('chatColumnState.get("feed").items.some(row => row.message_id === 1)'), "the reader's post is found again");
-    assert.doesNotMatch(content(feed.querySelector(".chat-col-posts")), /「更新」で読み直してください/, "the note leaves after the refresh");
+    assert.doesNotMatch(content(feed.querySelector(".chat-col-posts")), /「更新」を押してください/, "the note leaves after the refresh");
   } finally {await a1Close(saved);}
 }
 

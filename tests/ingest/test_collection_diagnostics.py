@@ -227,7 +227,7 @@ PRODUCER_CODES = [
     ("probe 7: self_profile_unavailable", "auxiliary"), ("probe 7: station_staffs_unavailable", "auxiliary"),
     ("mark 7: reaction_request_failed", "auxiliary"), ("project 7: capacity_limit", "incomplete"),
     ("project 7: scope_changed", "incomplete"), ("mark 7: disk_full", "storage"),
-    ("account_mismatch", "login"),
+    ("account_mismatch", "login"), ("account_unverified", "login"),
     ({"message_id": 7, "kind": "deadline_exceeded"}, "deadline"),
     # run_check producer prefixes without an id (CodeRabbit round 2)
     ("self_profile: OSError", "auxiliary"), ("cmd_int: OSError", "command"),
@@ -244,6 +244,15 @@ PRODUCER_CODES = [
 @pytest.mark.parametrize("error,category", PRODUCER_CODES)
 def test_every_producer_code_has_a_fixed_category(error, category):
     assert diagnostics.classify(error) == category
+
+
+def test_account_check_points_an_unregistered_pharmacy_to_browser_setup():
+    stage, _, _, todo = diagnostics.stop_explanation({"stage": "account", "category": "login"})
+    assert "共有アカウント" in stage
+    assert "未登録" in todo and "~/.local/bin/mcs setup browser" in todo and "薬局の共有アカウント" in todo
+    for category in ("network", "server", "browser", "rate_limit", "deadline", "permission"):
+        _, _, _, action = diagnostics.stop_explanation({"stage": "account", "category": category})
+        assert "setup browser" not in action and "ログインし直" not in action
 
 
 @pytest.mark.parametrize("error", ["brand_new_code", "", None, 7, {"kind": 7}, "project 7: ???"])

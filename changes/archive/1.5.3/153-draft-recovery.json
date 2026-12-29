@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "通信が戻った後に下書きの破棄をやり直せるように変更",
+  "summary": "通信が途切れて下書きを破棄できなかったときは、同じ画面でやり直せます。別の画面で下書きが変わっていたら、入力を残して移動を止めます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "連絡の宛先を元に戻すと、切り替えている間に届いた下書きを復元できます。",
+    "職員の切り替えを確認する間に処方のコピーが開いたら、その入力も確認するまで元の職員のままにします。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/editor_drafts.js",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/views/local_chat/collab_composer.js"
+  ]
+}

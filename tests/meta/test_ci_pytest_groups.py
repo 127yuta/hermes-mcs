@@ -437,11 +437,24 @@ def test_conftest_rejects_invalid_shard_options(tmp_path, args, message):
 STUB = '''import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
 
+def publish(path, text):
+    # Readers use the final name as the signal that the contents are ready.
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    temporary.replace(path)
+
 args = sys.argv[1:]
+if args[0] == "--child":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    publish(Path(sys.argv[2]), str(os.getpid()))
+    time.sleep(60)
+    raise SystemExit(0)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import pytest_shards as shards
 value = lambda prefix: next(arg.split("=", 1)[1] for arg in args if arg.startswith(prefix))
@@ -451,8 +464,8 @@ index, count = map(int, value("--mcs-shard=").split("/"))
 name = xml.stem
 root = xml.parent
 (root / (name + ".args.json")).write_text(json.dumps(args))
-(root / (name + ".started")).write_text(json.dumps({"pid": os.getpid(), "pgid": os.getpgrp(),
-                                                    "parallel": os.environ.get("MCS_TEST_PARALLEL")}))
+publish(root / (name + ".started"), json.dumps({"pid": os.getpid(), "pgid": os.getpgrp(),
+                                              "parallel": os.environ.get("MCS_TEST_PARALLEL")}))
 deadline = time.monotonic() + 10
 # every shard this runner starts together (a slice runs only its own shards)
 while len(list(root.glob("*.started"))) < int(os.environ.get("MCS_TEST_PARALLEL") or count):
@@ -460,10 +473,10 @@ while len(list(root.glob("*.started"))) < int(os.environ.get("MCS_TEST_PARALLEL"
         raise SystemExit("the other shards never started")
     time.sleep(0.01)
 if os.environ.get("SYNTHETIC_GROUP_CANCEL") or os.environ.get("SYNTHETIC_GROUP_ORPHAN"):
-    child = "import os,signal,sys,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)"
-    subprocess.Popen([sys.executable, "-c", child, str(root / (name + ".child"))])
+    subprocess.Popen([sys.executable, __file__, "--child", str(root / (name + ".child"))])
     while not (root / (name + ".child")).exists():
         if time.monotonic() > deadline:
+            (root / (name + ".child-timeout")).touch()
             raise SystemExit("the synthetic child never started")
         time.sleep(0.01)
     print("synthetic child started", flush=True)
@@ -682,12 +695,19 @@ def test_exited_worker_cannot_hang_the_run_with_an_orphaned_output_pipe(tmp_path
     result = _runner(script, output, "--shards", "2", timeout=20,
                      SYNTHETIC_GROUP_ORPHAN="1", SYNTHETIC_GROUP_FAIL="shard-1")
     assert result.returncode == 1, result.stdout + result.stderr
+    for index, code in ((1, 7), (2, 0)):
+        assert (output / f"shard-{index}.finished").read_text() == str(code)
+        report = json.loads((output / f"shard-{index}.report.json").read_text())
+        assert report["finished"] and report["exitstatus"] == code
+        assert any(line.startswith(f"shard-{index}: exit={code}; tests=1;")
+                   for line in result.stdout.splitlines()), result.stdout
     pids = [int(path.read_text()) for path in output.glob("*.child")]
     assert len(pids) == 2
     deadline = time.monotonic() + 5
     while any(_running(pid) for pid in pids) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not any(_running(pid) for pid in pids)
+    assert "a worker output stream did not close" not in result.stderr.splitlines()
 
 
 @pytest.mark.parametrize("signum,expected", [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
@@ -711,6 +731,8 @@ def test_interruption_reaps_every_process_group_and_their_children(tmp_path, sig
         while any(_running(pid) for pid in pids) and time.monotonic() < deadline:
             time.sleep(0.02)
         assert not any(_running(pid) for pid in pids)
+        assert not list(output.glob("*.child-timeout")), stdout
+        assert "a worker output stream did not close" not in stdout.splitlines()
     finally:
         if process.poll() is None:
             process.kill()
@@ -1052,3 +1074,46 @@ def test_durations_resolve_a_file_from_the_classname_without_a_file_attribute(tm
                    '<testcase classname="elsewhere.test_gone" name="test_b" time="9"/></testsuite>')
     files = durations_tool.collect([xml], root=tmp_path)
     assert files == {"tests/pkg/test_mod.py": {"seconds": 1.5, "cases": 1, "skipped": 0, "failed": 0}}
+
+
+@pytest.mark.parametrize("failed_run,case", [
+    (0, "<testcase><error/></testcase><testcase/>"),
+    (1, '<testcase classname="retired.test_gone" time="9"><failure/></testcase>'),
+    (2, '<testcase file="../outside.py"><error/></testcase>'),
+])
+def test_durations_refuse_failures_without_a_usable_file_in_any_run(tmp_path, capsys, failed_run, case):
+    output = tmp_path / "durations.json"
+    original = b'{"files":{"old.py":9},"split":["z.py","a.py"]}\n'
+    output.write_bytes(original)
+    args = ["--output", str(output)]
+    for index, seconds in enumerate((3, 7, 8)):
+        xml = tmp_path / f"run-{index}.xml"
+        xml.write_text(f'<testsuite><testcase file="a.py" name="x" time="{seconds}"/>'
+                       f'{case if index == failed_run else ""}</testsuite>')
+        if index:
+            args.append("--also-run")
+        args.append(str(xml))
+    assert durations_tool.main(args) == 2
+    assert "without a usable file" in capsys.readouterr().err
+    assert output.read_bytes() == original
+    assert durations_tool.main(["--allow-failures", *args]) == 0
+    assert json.loads(output.read_text()) == {"files": {"a.py": 6.0}, "split": ["a.py", "z.py"]}
+
+
+def test_durations_ignore_unresolved_passes_and_skips_but_require_a_file_per_run(tmp_path, capsys):
+    current = _junit(tmp_path / "current.xml", [("a.py", "x", "3.0", None)])
+    other = tmp_path / "other.xml"
+    other.write_text('<testsuite><testcase classname="retired.test_gone" time="9"/>'
+                     '<testcase><skipped/></testcase></testsuite>')
+    output = tmp_path / "durations.json"
+    args = ["--output", str(output), str(current)]
+    assert durations_tool.main([*args, str(other)]) == 0
+    original = output.read_bytes()
+    assert json.loads(original)["files"] == {"a.py": 3.0}
+
+    other.write_text("<testsuite><testcase><failure/></testcase></testsuite>")
+    assert durations_tool.collect([other], root=tmp_path) == {}
+    with pytest.raises(SystemExit) as exc:
+        durations_tool.main(["--allow-failures", *args, "--also-run", str(other)])
+    assert exc.value.code == 2 and "no testcases with a file" in capsys.readouterr().err
+    assert output.read_bytes() == original

@@ -64,6 +64,30 @@ def test_backup_evidence_rejects_status_failure(tmp_path, monkeypatch):
     assert e.value.code == 'BACKUP_STATUS'
 
 
+def test_backup_evidence_rejects_corrupt_outcome_in_fresh_record(tmp_path, monkeypatch):
+    from test_mcs_backup import NOW, _backup_policy
+
+    monkeypatch.setattr(backup_evidence.time, 'time', lambda: NOW)
+    policy = _backup_policy(tmp_path)
+    state_dir = tmp_path / 'state'
+    state_dir.mkdir(mode=0o700)
+    records = backup_evidence.open_records(str(state_dir), policy)
+    state = {'v': 1, 'policy_id': policy.policy_id, 'source_last_successful_run': NOW - 60,
+             'last_action_status': 'ok', 'last_offsite_status': False,
+             'last_cloud_upload_status': 'ok', 'last_cloud_error': {}}
+    records.write('backup_state.json', state)
+    evidence_dir = tmp_path / 'evidence'
+    ev = BackupEvidence(state_dir=str(state_dir), policy=policy,
+                        evidence_dir=evidence_dir, now_ms=lambda: int(NOW * 1000))
+    with pytest.raises(BackupEvidenceError) as error:
+        ev()
+    assert error.value.code == 'BACKUP_STATUS'
+    assert isinstance(error.value.__cause__, backup_evidence.BackupError)
+    assert str(error.value.__cause__) == 'backup_record_invalid'
+    assert not evidence_dir.exists()
+    assert backup_evidence.read_state(records, policy) == state
+
+
 def test_backup_evidence_unique_ids_and_capacity(tmp_path, monkeypatch):
     ev = make_evidence(tmp_path, monkeypatch)
     first, second = ev(), ev()

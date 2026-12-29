@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "お薬手帳の調剤元と作成者を区切りごとに確認",
+  "summary": "自局で調剤したと確認できる処方だけを入力候補にします。他の薬局や院内の調剤、患者が追記した内容は処方に写しません。",
+  "upgrade": "自局の医療機関コードを設定してから読み取ってください。読み取り機能の初期設定や患者ごとの権限は変わりません。",
+  "details": [
+    "複数の処方があるときは、医師と剤の区切りを保ち、対象外の処方を薬品の検索に使いません。",
+    "作成者欄のない旧形式では補足の本文を転記せず、種類と件数だけを扱います。薬の一般名が一致しないときも、薬品を自動で決めません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_techo.py",
+    "mcs/homecare/pharmacy/pharmacy_read_draft.py",
+    "mcs/homecare/pharmacy/pharmacy_read_session.py"
+  ]
+}

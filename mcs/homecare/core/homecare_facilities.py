@@ -1,4 +1,6 @@
 """施設・ユニット・入居期間と施設の連絡先の台帳操作を監査つきで提供する。"""
+from datetime import datetime
+import json
 import re
 import string
 import time
@@ -14,14 +16,16 @@ from mcs_util import positive, search_fold
 # Imported stays can share a boundary day. Resolve the stay before filtering by facility or
 # unit, so neither a schedule nor a route can include the departing facility as well.
 _RESIDENCY = """r.residency_id=(SELECT stay.residency_id FROM patient_residencies stay
-    WHERE stay.patient_id=r.patient_id AND stay.started_on<={day}
+    WHERE stay.patient_id={patient_id} AND stay.started_on<={day}
       AND (stay.ended_on IS NULL OR stay.ended_on>={day})
     ORDER BY stay.started_on DESC, stay.residency_id DESC LIMIT 1)"""
-RESIDENT_ON = _RESIDENCY.format(day="?")
-RESIDENT_ON_VISIT = _RESIDENCY.format(day="v.visit_date")
+RESIDENT_ON = _RESIDENCY.format(patient_id="r.patient_id", day="?")
+RESIDENT_ON_VISIT = _RESIDENCY.format(patient_id="r.patient_id", day="v.visit_date")
+_RESIDENT_ON_WANTED_DAY = _RESIDENCY.format(patient_id="v.patient_id", day="v.visit_date")
 # The list and the checks before closing a facility or unit include every scheduled stay.
 _CURRENT_OR_FUTURE = f"(r.started_on>? OR {RESIDENT_ON})"
-FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note")
+FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note",
+                   "night_nursing", "mcs_organization")
 CONTACT_FIELDS = ("facility_id", "name", "role", "phone", "time_band", "note", "active")
 _POSTAL = re.compile(r"[0-9]{7}")
 _ROOM_DIGITS = string.digits + "０１２３４５６７８９"
@@ -38,6 +42,7 @@ FACILITY_KINDS = {"group_home": "認知症対応型グループホーム", "paid
                   "disability_facility": "障害者の施設", "other": "その他"}
 # Only these two kinds carry the designated-facility answer; '' means not answered yet.
 SPECIFIED_KINDS = ("paid_home", "serviced_housing")
+NIGHT_NURSING_LABELS = {"onsite": "施設内に配置", "on_call": "オンコール", "absent": "配置なし", "unknown": "不明"}
 SPECIFIED_LABELS = {"yes": "あり", "no": "なし", "unknown": "不明"}
 
 
@@ -53,7 +58,12 @@ def _clean_facility(values):
     bad = records.unknown_fields(values, FACILITY_FIELDS)
     row = {field: records.text_field(values, bad, field, limit)
            for field, limit in (("name", 100), ("kind", 30), ("kind_code", 30), ("specified", 10),
-                                ("postal_code", 8), ("address", 200), ("visit_cycle", 100), ("note", 500))}
+                                ("postal_code", 8), ("address", 200), ("visit_cycle", 100), ("note", 500),
+                                ("night_nursing", 10), ("mcs_organization", 100))}
+    if row["night_nursing"] not in ("", *NIGHT_NURSING_LABELS):
+        bad.append("night_nursing")
+    if any(ord(char) < 32 for char in row["mcs_organization"]):
+        bad.append("mcs_organization")
     if not row["name"]:
         bad.append("name")
     if row["postal_code"] and not _POSTAL.fullmatch(row["postal_code"]):
@@ -77,8 +87,8 @@ def create_facility_tx(db, values, *, actor):
     records.require_actor(db, actor)
     row, now = _clean_facility(values), time.time()
     cursor = db.execute(
-        "INSERT INTO facilities(name,kind,kind_code,specified,postal_code,address,visit_cycle,note,active,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
+        "INSERT INTO facilities(name,kind,kind_code,specified,postal_code,address,visit_cycle,note,"
+        "night_nursing,mcs_organization,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
     created = {"facility_id": cursor.lastrowid, **row, "active": 1, "version": 1}
     homecare_store.audit(db, actor, "facility.create", cursor.lastrowid, None, created)
     return created
@@ -119,8 +129,8 @@ def update_facility(db, facility_id, values, *, expected_version, actor):
         row = _clean_facility({field: before[field] for field in FACILITY_FIELDS} | values)
         if before["active"] and not active and _lives_there(db, "facility_id", facility_id):
             raise homecare_store.Conflict("facility_in_use")
-        db.execute("UPDATE facilities SET name=?,kind=?,kind_code=?,specified=?,postal_code=?,address=?,visit_cycle=?,note=?,active=?,"
-                   "version=version+1,updated_at=? WHERE facility_id=? AND version=?",
+        db.execute("UPDATE facilities SET name=?,kind=?,kind_code=?,specified=?,postal_code=?,address=?,visit_cycle=?,note=?,"
+                   "night_nursing=?,mcs_organization=?,active=?,version=version+1,updated_at=? WHERE facility_id=? AND version=?",
                    (*row.values(), active, time.time(), facility_id, expected_version))
         after = require_facility(db, facility_id)
         homecare_store.audit(db, actor, "facility.update", facility_id, before, after)
@@ -493,6 +503,17 @@ def resident_rows(db, *, today, facility_id=None, unit_id=None):
     return [dict(row) for row in db.execute(sql, args)]
 
 
+def shared_surnames(rows):
+    """Ids of the listed residents whose family name another listed resident also has.
+
+    A name written without a space has no known family name, so it is compared whole."""
+    groups = {}
+    for row in rows:
+        parts = (row["name"] or "").split(maxsplit=1)
+        groups.setdefault(parts[0] if len(parts) == 2 else row["name"], []).append(row["patient_id"])
+    return {patient_id for group in groups.values() if len(group) > 1 for patient_id in group}
+
+
 def _clean_contact(db, values):
     bad = records.unknown_fields(values, CONTACT_FIELDS)
     row = {field: records.text_field(values, bad, field, limit)
@@ -552,6 +573,18 @@ def update_contact(db, contact_id, values, *, expected_version, actor):
     return after
 
 
+_RESIDENCY_COLUMNS = """r.patient_id,r.residency_id,r.facility_id,r.unit_id,r.started_on,r.ended_on,r.room_label,
+                   f.name AS facility_name,u.name AS unit_name"""
+_RESIDENCY_JOINS = """JOIN facilities f ON f.facility_id=r.facility_id
+            LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id"""
+
+
+def _labeled_residency(row):
+    found = dict(row)
+    found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)
+    return found
+
+
 def residencies_on(db, patient_ids, on_date):
     """The residency visible on ``on_date`` for each requested patient, as ``{patient_id: row}``.
 
@@ -563,18 +596,77 @@ def residencies_on(db, patient_ids, on_date):
         return {}
     marks = ",".join("?" for _ in ids)
     rows = db.execute(
-        f"""SELECT r.patient_id,r.residency_id,r.facility_id,r.unit_id,r.started_on,r.ended_on,r.room_label,
-                   f.name AS facility_name,u.name AS unit_name
-            FROM patient_residencies r JOIN facilities f ON f.facility_id=r.facility_id
-            LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id
+        f"""SELECT {_RESIDENCY_COLUMNS}
+            FROM patient_residencies r {_RESIDENCY_JOINS}
             WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}""",
         [*ids, on_date, on_date])
-    out = {}
+    return {row["patient_id"]: _labeled_residency(row) for row in rows}
+
+
+def post_affiliation(db, patient_id, today):
+    """The exact present-day label and start of this stay, never an assertion of employment."""
+    match = db.execute(
+        "SELECT f.facility_id,f.mcs_organization,r.started_on FROM patient_residencies r "
+        "JOIN facilities f ON f.facility_id=r.facility_id "
+        f"WHERE r.patient_id=? AND {RESIDENT_ON} AND f.active=1 AND f.mcs_organization<>'' "
+        "AND NOT EXISTS (SELECT 1 FROM facilities other WHERE other.facility_id<>f.facility_id "
+        "AND other.mcs_organization=f.mcs_organization)", (patient_id, today, today)).fetchone()
+    if not match or not match["mcs_organization"].strip() or not records.calendar_date(match["started_on"]):
+        return None
+    start = datetime.fromisoformat(match["started_on"]).replace(tzinfo=visits.SITE_TIME)
+    return match["facility_id"], match["mcs_organization"], start.timestamp()
+
+
+def shared_window(db, facility_id):
+    """Show only anonymous shifts explicitly using this facility's registered main line."""
+    office = db.execute(
+        "SELECT o.organization_id,o.phone FROM organizations o JOIN facilities f USING(facility_id) "
+        "WHERE o.facility_id=? AND o.active=1 AND f.active=1", (facility_id,)).fetchone()
+    if not office or not records.reachable_phone(office["phone"]):
+        return None
+    phone = office["phone"]
+    digits = re.sub(r"\D", "", search_fold(phone))
+    shifts = {}
+    for name, role, hours, number in db.execute(
+            "SELECT name,role,time_band,phone FROM facility_contacts WHERE facility_id=? AND active=1 "
+            "UNION ALL SELECT name,role,hours,phone FROM organization_contacts WHERE organization_id=?",
+            (facility_id, office["organization_id"])):
+        if not all(isinstance(field, str) for field in (name, role, hours, number)):
+            return None
+        if name:
+            # A shared number that also appears as someone's direct line is ambiguous.
+            if re.sub(r"\D", "", search_fold(number)) == digits:
+                return None
+            continue
+        if number != phone or not role.strip() or not hours.strip():
+            continue
+        shifts[role, hours] = {"role": role, "hours": hours}
+    return {"phone": phone, "shifts": list(shifts.values())} if shifts else None
+
+
+def residencies_by_date(db, patient_id, days):
+    """One patient's visit days mapped to the stay on each day, or None for gaps and invalid dates."""
+    by_day: dict[str | None, dict | None] = dict.fromkeys(days)
+    valid = sorted(day for day in by_day if day is not None and records.calendar_date(day))
+    if not valid or not positive(patient_id):
+        return by_day
+    if len(valid) == 1:
+        day, = valid
+        by_day[day] = residencies_on(db, [patient_id], day).get(patient_id)
+        return by_day
+
+    # Drive the lookup from the requested days. Correlating on v lets SQLite find the winning
+    # stay once per day instead of repeating the search for each of the patient's stays.
+    rows = db.execute(
+        f"""WITH wanted(patient_id,visit_date) AS (SELECT ?,value FROM json_each(?))
+            SELECT v.visit_date,{_RESIDENCY_COLUMNS}
+            FROM wanted v CROSS JOIN patient_residencies r ON r.patient_id=v.patient_id AND {_RESIDENT_ON_WANTED_DAY}
+            {_RESIDENCY_JOINS}""",
+        (patient_id, json.dumps(valid)))
     for row in rows:
-        found = dict(row)
-        found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)
-        out[found["patient_id"]] = found
-    return out
+        found = _labeled_residency(row)
+        by_day[found.pop("visit_date")] = found
+    return by_day
 
 
 def list_facilities(db, *, today=None, patients=None):

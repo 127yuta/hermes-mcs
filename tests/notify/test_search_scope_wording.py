@@ -89,12 +89,11 @@ def test_summary_card_and_read_model_agree_on_an_unlinked_karte(led):
     status = notify_patient_summary.karte_summary_status(led.db, 1)
     assert status["state"] == read_model._project_metadata(led.db, "detail", 1, None)["records"][0]["state"] == "unknown"
     assert status["line"] == "連携サマリー（MCS）: 未確認" and status["comment"] is None
-    assert "■ 連携サマリー（MCS）: 未確認" in notify_patient_summary.patient_summary_text(led.db, 1)[1]
     # a failed latest fetch on top: still nothing shown and no claim that the previous content is shown
     led.db.execute("UPDATE patients SET karte_summary_failed_at=1793491200 WHERE project_id=1")
     failed = notify_patient_summary.karte_summary_status(led.db, 1)
     assert (failed["state"], failed["comment"], failed["line"]) == ("unknown", None, "連携サマリー（MCS）: 未確認")
-    assert "前回" not in notify_patient_summary.patient_summary_text(led.db, 1)[1]
+    assert "前回" not in failed["line"]
     led.db.execute("UPDATE patients SET karte_summary_failed_at=NULL WHERE project_id=1")
     led.db.execute("UPDATE patients SET karte_id=7 WHERE project_id=1")
     assert notify_patient_summary.karte_summary_status(led.db, 1)["state"] == "present"

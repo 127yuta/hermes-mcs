@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "頓用の使用時刻が分からない記録と、要確認の記載を分けて表示する",
+  "summary": "日付だけを確認した使用と、時刻まで確認した使用の内訳を表示します。どの使用回の引用か分からない記載は「要確認」に分け、回数には含めません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["日付を選ぶと、その日の回数と明細を確認できます。前日の使用への再評価は元の使用日と版を示し、当日の使用回数には含めません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_symptoms.py", "mcs/views/local_chat/pharmacy_symptoms.js"]
+}

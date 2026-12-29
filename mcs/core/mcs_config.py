@@ -187,6 +187,9 @@ def remote_access_problem(v):
     return None
 
 
+# The installation owns this choice. Registered modules can also be present for
+# historical reads and must not by themselves make another profession selectable.
+INSTALLATION_MODULE = "pharmacy"
 _homecare_module_validator = None
 
 
@@ -200,15 +203,17 @@ def homecare_module_list(v):
     """Read the list and report malformed outer blocks. Only an omitted list gets the historical default."""
     if not isinstance(v, dict) or set(v) - {"modules"}:
         return None, "modulesだけを持つJSONオブジェクトを指定してください"
-    return v.get("modules", ["pharmacy"]), None
+    return v.get("modules", [INSTALLATION_MODULE]), None
 
 
 def homecare_module_list_problem(names):
-    """Validate the list shape even without a catalog of installed modules."""
+    """Enforce the installation's profession even before the catalog is imported."""
     if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
         return "modules: 有効にするモジュール名の文字列の並びを指定してください"
     if len(set(names)) != len(names):
         return "modules: 同じモジュールを重ねて指定しないでください"
+    if names != [INSTALLATION_MODULE]:
+        return "modules: この版で使えるのは薬局（pharmacy）だけです。別の職種に切り替えることはできません"
     return None
 
 
@@ -264,6 +269,7 @@ CONFIG_RULES = {
     "optional_features":     (False, _optional_features),
     "sdc":                   (False, _dict),
     "clinical_metadata":     (False, _bool),
+    "care_team_metadata":    (False, _bool),  # Optional. member_epoch.enabled resolves the default.
     "drug_info_watch":       (False, _bool),
     "notify":                (False, _dict),
     "signals":               (False, _dict),
@@ -662,8 +668,15 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     if not isinstance(cfg, dict):
         return ["config.jsonはJSONオブジェクト（キーと値の組）で保存してください"], []
-    warnings.extend(f"未対応の設定項目: {key}（この版では使いません）"
-                    for key in sorted(set(cfg) - set(CONFIG_RULES)))
+    for key in sorted(set(cfg) - set(CONFIG_RULES)):
+        if key == "vital_urgency":
+            # Extraction reads this policy. CONFIG_RULES also controls which
+            # installations count as fresh, so keep this check advisory only.
+            policy = cfg[key]
+            if not isinstance(policy, dict) or policy.get("mode", "off") not in ("off", "flag", "high"):
+                warnings.append("vital_urgency の設定を確認できないため、バイタル値による緊急度判定は無効です。")
+            continue
+        warnings.append(f"未対応の設定項目: {key}（この版では使いません）")
     for key, (required, check) in CONFIG_RULES.items():
         if key not in cfg:
             if required:
@@ -704,15 +717,20 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
     problem = mcs_account.config_problem(cfg)
     if problem == "mcs_account_user_id_conflict":
         errors.append("mcs_account_user_id: stamps.account_user_idと異なる値です。"
-                      "正本のmcs_account_user_idに一本化してください（不一致では収集とスタンプ送信を止めます）")
+                      "不一致のため収集とスタンプ送信を止めます。管理者が共有アカウントの本人IDを確認してください。"
+                      "端末をまだ固定しておらず、mcs_account_user_idが正しい場合だけ、"
+                      "mcs settings plan --set stamps.account_user_id=null で旧設定を外す内容を確認できます。"
+                      "固定済みの場合は設定を変更せず、復旧手順を確認してください。")
     warning = mcs_account.binding_warning(cfg)
     if warning == "mcs_account_user_id_legacy_alias":
         warnings.append("stamps.account_user_id: 後方互換の設定です。正本のmcs_account_user_idへ移してください")
     elif warning == "mcs_account_user_id_duplicate":
         warnings.append("stamps.account_user_id: mcs_account_user_idと重複しています。stamps側を消してください")
     elif warning == "mcs_account_user_id_unbound":
-        warnings.append("mcs_account_user_id: 未設定です。薬局共有のMCSアカウントでログインし、"
-                        "ユーザーIDを設定してください（現行の移行期間中は収集を止めませんが、スタンプ送信には必要です）")
+        warnings.append("mcs_account_user_id: 未設定です。事業所を固定した端末では登録が済むまで収集できません。"
+                        "固定前の端末ではログインIDを設定していれば本人IDの登録前でも収集できます。"
+                        "スタンプ送信にはどちらも登録が必要です。"
+                        "`~/.local/bin/mcs setup browser` で薬局の共有MCSアカウントにログインし、登録してください。")
     stamps_cfg = cfg.get("stamps")
     if isinstance(stamps_cfg, dict) and stamps_cfg.get("enabled") is True \
             and mcs_account.account_user_id(cfg) is None and problem is None:

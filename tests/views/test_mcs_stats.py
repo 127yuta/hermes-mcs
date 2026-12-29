@@ -744,6 +744,94 @@ def test_inflow_card_confirmation_is_bounded_at_the_period_end(db):
     assert confirmation["first_confirmation_seconds"]["observed"] == 0
 
 
+def test_inflow_first_ack_counts_each_card_but_times_each_post_once(db):
+    from types import SimpleNamespace
+
+    import office_report
+
+    _inflow_schema(db)
+    day = office_report.day_at(SNAP_TS - 2 * 86400)
+    start = office_report.midnight(day)
+    previous, end = start - 86400, start + 86400
+    for mid in (1, 2, 3, 4):
+        _msg(db, mid, pid=1, sender=9, ts=start)
+    db.execute("INSERT INTO message_metadata(message_id,source,content) VALUES (3,'capture',?)",
+               (json.dumps({"reactions": {"value": [], "observed_at": start + 60}}),))
+    db.executemany(
+        "INSERT INTO notification_cards(card_id,kind,project_id,root_message_id,created_at) VALUES (?,?,?,?,?)",
+        [(1, "thread", 1, 1, start + 600), (2, "signal", 1, 1, start),
+         (3, "thread", 1, 2, start), (4, "thread", 1, 3, start), (5, "thread", 1, 4, start),
+         (6, "thread", 2, 6, start), (7, "thread", 1, 1, start - 1), (8, "thread", 1, 1, end),
+         (9, "thread", 1, 9, previous)])
+    db.executemany(
+        "INSERT INTO notification_acknowledgements(card_id,actor,created_at,withdrawn_at) VALUES (?,?,?,?)",
+        [(1, "a", start + 5400, None), (1, "b", start + 900, end + 1),
+         (1, "a", start + 2400, None), (1, "c", start + 2400, None),
+         (2, "a", start + 7200, None), (4, "a", start + 60, start + 90),
+         (4, "b", end, None), (6, "a", start - 3600, None),
+         (7, "a", start, None), (9, "a", previous + 5400, None)])
+    db.executemany("INSERT INTO notification_triage(card_id,state,updated_at) VALUES (?,?,?)",
+                   [(3, "assigned", start + 120), (4, "deferred", end)])
+
+    period = {"since": str(day), "until": str(office_report.day_at(end))}
+    result = run(db, stat="inflow", project=1, **period)["inflow"]["confirmation"]
+    assert result["card_by_kind"] == {"thread": 4, "signal": 1}
+    assert result["card_confirmed"] == {
+        "numerator": 3, "denominator": 5, "unit": "cards", "value": 0.6, "reason": None}
+    assert result["posts_with_any_confirmation"] == 2
+    assert result["posts_without_confirmation"] == 1
+    assert result["uncountable_confirmation_posts"] == 1
+    assert result["first_confirmation_seconds"] == {"observed": 1, "median": 2400, "p90": 2400}
+    assert run(db, stat="inflow", project="1", **period)["inflow"]["confirmation"]["cards"] == 0
+
+    # The report times cards across rooms. The pre-period ack contributes to
+    # the median (-1, 0.5, 2 hours), but only nonnegative waits meet a deadline.
+    view = SimpleNamespace(db=db, meta={"generated_at": SNAP_TS})
+    report = office_report.build(view, None, office_report.options(f"start={day}&end={day}"))
+    section = "通知・期間内の確認操作"
+    assert report["selected"]["sections"][section] == (
+        ("カード", 6), ("確認までの中央値", 0.5, "時間"), ("1時間以内", 16.7, "%"),
+        ("3時間以内", 33.3, "%"), ("6時間以内", 33.3, "%"), ("24時間以内", 33.3, "%"))
+    # The acknowledgement at the start of the selected day is too late for card 7.
+    assert report["previous"]["sections"][section] == (
+        ("カード", 2), ("確認までの中央値", 1.5, "時間"), ("1時間以内", 0.0, "%"),
+        ("3時間以内", 50.0, "%"), ("6時間以内", 50.0, "%"), ("24時間以内", 50.0, "%"))
+
+
+def test_inflow_text_ack_ids_share_one_card_and_one_minimum(db):
+    _inflow_schema(db)
+    # Only the acknowledgement side uses TEXT. Both spellings match integer card 1.
+    db.execute("ALTER TABLE notification_acknowledgements DROP COLUMN card_id")
+    db.execute("ALTER TABLE notification_acknowledgements ADD COLUMN card_id TEXT")
+    posted = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, sender=9, ts=posted)
+    db.execute("INSERT INTO message_metadata(message_id,source,content) VALUES (1,'capture',?)",
+               (json.dumps({"reactions": {"value": [], "observed_at": posted + 60}}),))
+    db.execute("INSERT INTO notification_cards(card_id,kind,project_id,root_message_id,created_at) "
+               "VALUES (1,'thread',1,1,?)", (posted,))
+    db.executemany("INSERT INTO notification_acknowledgements(card_id,created_at) VALUES (?,?)",
+                   [("1", posted + 60), ("01", posted - 1)])
+
+    result = run(db, stat="inflow")["inflow"]["confirmation"]
+    assert result["cards"] == result["card_confirmed"]["numerator"] == 1
+    # The earliest acknowledgement predates the post. The later one cannot replace it.
+    assert result["first_confirmation_seconds"] == {"observed": 0, "median": None, "p90": None}
+    assert result["posts_with_any_confirmation"] == 0
+    assert result["unconfirmed_over_24h"] == 1
+
+
+@pytest.mark.parametrize("column", ["card_id", "created_at", "withdrawn_at"])
+def test_inflow_missing_ack_column_keeps_card_counts_unavailable(db, column):
+    _inflow_schema(db)
+    db.execute("INSERT INTO notification_cards(card_id,kind,project_id,created_at) "
+               "VALUES (1,'thread',1,?)", (SNAP_TS - 60,))
+    db.execute(f"ALTER TABLE notification_acknowledgements DROP COLUMN {column}")
+    single = run(db, stat="inflow")["inflow"]["confirmation"]
+    batch = run(db, stats=["inflow"])["inflow"]["confirmation"]
+    assert single["cards"] == 0 and "cards_available" not in single
+    assert batch["cards_available"] is False
+
+
 def test_inflow_stamp_metadata_observed_after_period_end_is_uncounted(db):
     _inflow_schema(db)
     base = int(SNAP_TS) - 2 * 86400

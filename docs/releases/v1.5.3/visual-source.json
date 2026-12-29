@@ -1,0 +1,10 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.5.3/manual-start.png",
+      "sha256": "69f7505bd96cba9632e6747f8df58342c0082b66ecb1aad542f11ca34c4cc19c"
+    }
+  ],
+  "kind": "synthetic manual screenshots",
+  "source": "画面幅390pxのChromeでマニュアルの冒頭を比較。左はv1.5.2と同じ表紙（597f4752a）、右は906217a17。画像の上に版と操作を追記。"
+}

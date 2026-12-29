@@ -32,8 +32,9 @@ _HTTP_STATUS = re.compile(r"^(?:http_error\(status=([0-9]{3})\)|http_([0-9]{3})\
 # Fixed text only: producer details, ids and exception messages are never shown.
 CATEGORIES = {
     "login": ("ログイン・認証", "authentication", False,
-              "MCSへのログインが切れたか、認証に失敗したか、設定と違うMCSアカウントでログインしています",
-              "設定したMCSアカウント（mcs_account_user_id）でMCSに手動でログインし直す"
+              "MCSのログイン期限が切れたか、設定した共有アカウントでのログインを確認できませんでした",
+              "未登録の場合は ~/.local/bin/mcs setup browser を実行し、薬局の共有アカウントでログインして登録してください。"
+              "登録済みの場合は同じアカウントでMCSにログインし直してください"
               "（docs/guides/INSTALLATION.md の session_expired）"),
     "permission": ("閲覧権限", "authentication", False,
                    "MCSが閲覧を拒否しました（権限がない投稿・患者があります）",
@@ -98,7 +99,7 @@ CATEGORIES = {
 # Every code the current producers emit after the prefix (see test_collection_diagnostics).
 _CODES = {
     **dict.fromkeys(("session_expired", "auth_required", "login_failed", "unauthorized",
-                     "no_token", "auto_login", "account_mismatch"), "login"),
+                     "no_token", "auto_login", "account_mismatch", "account_unverified"), "login"),
     "forbidden": "permission",
     "bootstrap_error": "browser",
     **dict.fromkeys(("rate_limited", "rate_limit"), "rate_limit"),
@@ -155,6 +156,7 @@ _SETTLING_CODES = frozenset({
     "reaction_request_failed", "self_profile", "rollup_source_changed"})
 # Where a failed run stopped: run_check stage names and with_relogin steps, in plain words.
 STAGES = {
+    "account": "MCSの共有アカウントの確認",
     "fetch": "MCSからの取得", "unread": "未読投稿の取得", "self_probe": "自分の投稿の確認",
     "backfill": "過去の投稿の補完", "jobs": "取得待ちの処理", "discovery": "新しい患者の確認",
     "reply_jobs": "返信の取得", "history_jobs": "履歴の取得", "thread_read": "既読化",

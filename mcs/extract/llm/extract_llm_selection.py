@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 import inference_version as inference
 import cloud_policy
+import cloud_history_scope
 import cloud_profile_contract
 import cloud_inference
 import extract_llm_local_rebuild as local_rebuild
@@ -73,8 +74,8 @@ def _next_retry(ledger, *, after: float | None = None) -> float | None:
     finite = f"{timestamp} BETWEEN -{sys.float_info.max!r} AND {sys.float_info.max!r}"
     sql = (f"SELECT MIN(retry_at) FROM (SELECT MAX({timestamp}) AS retry_at "
            "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-           "WHERE a.kind=? AND " + inference.current_meta_pred("a.meta", target=_INFERENCE_VERSION) + " AND json_valid(a.meta) "
-           f"AND json_extract({safe_meta},'$.error')=1 "
+           f"WHERE a.kind=? AND json_extract({safe_meta},'$.error')=1 "
+           "AND " + inference.current_meta_pred("a.meta", target=_INFERENCE_VERSION) + " AND json_valid(a.meta) "
            f"AND COALESCE(json_extract({safe_meta},'$.invalidated'),0)=0 "
            f"AND COALESCE(json_extract({safe_meta},'$.extract_version'),0)={EXTRACT_VERSION} "
            "AND (a.project_id IS NULL OR a.project_id=m.project_id) "
@@ -236,6 +237,11 @@ def upgrade_status(db, *, model: str | None) -> dict:
     return {"target_version": EXTRACT_VERSION, **out, "total": sum(out.values())}
 
 
+def _retry_due_sql():
+    """Use the latest delay on this body both at revival and at worker selection."""
+    return f"COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?"
+
+
 def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    archived: bool | None = None, rehold: bool | None = None,
                    prioritize_patients: bool = False, bounded: bool = True,
@@ -319,8 +325,7 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                               ELSE 1 END)
         AND ({_retry_budget_sql()})
         AND ({pending})
-        AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try'))
-                      {_ERROR_ROWS_SQL}), 0) <= ?
+        AND {_retry_due_sql()}
       {ordering}{'LIMIT ?' if bounded else ''}
     """
 
@@ -445,43 +450,55 @@ def _stale_gc_scan_candidate(row) -> bool:
     return _sqlite_is_not(meta.get('hash'), row['source_hash'])
 
 
-def _stale_gc_write_cursor(db, state_exists: bool, old_payload, next_payload: str) -> None:
+def _cursor_bytes_sql():
+    """Read or compare one bounded checkpoint without decoding damaged SQLite TEXT."""
+    return "CASE WHEN typeof(payload)='text' AND octet_length(payload)<=1024 THEN CAST(payload AS BLOB) END"
+
+
+def _write_artifact_cursor(db, kind, state_exists: bool, old_payload, next_payload: str) -> None:
     """Write the durable scan cursor in the caller's transaction."""
     now = time.time()
     if not state_exists:
         cur = db.execute(
             "INSERT OR IGNORE INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
-            "VALUES(?,0,0,?,'done',0,?,?)", (_STALE_GC_KIND, next_payload, now, now))
+            "VALUES(?,0,0,?,'done',0,?,?)", (kind, next_payload, now, now))
     else:
+        # A corrupted retry checkpoint is replaceable only while the same bounded
+        # bytes (or an unreadable value) remain. Never overwrite a valid successor.
+        match = 'payload=?' if isinstance(old_payload, str) else f'{_cursor_bytes_sql()} IS ?'
         cur = db.execute('UPDATE fetch_jobs SET payload=?,updated_at=? '
-                         'WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
-                         (next_payload, now, _STALE_GC_KIND, old_payload))
+                         f'WHERE kind=? AND project_id=0 AND message_id=0 AND {match}',
+                         (next_payload, now, kind, old_payload))
     if cur.rowcount != 1 or db.execute(
             'SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
-            (_STALE_GC_KIND, next_payload)).fetchone() is None:
+            (kind, next_payload)).fetchone() is None:
         raise RuntimeError('extract_gc_cursor_unverified')
 
 
-def _stale_gc_read_cursor(db):
-    """(row exists, stored payload, cursor, highwater) of the durable scan cursor; a malformed one raises."""
-    state_row = db.execute(
-        "SELECT CASE WHEN typeof(payload)='text' AND length(payload)<=1024 "
-        "AND instr(payload,char(0))=0 THEN payload END FROM fetch_jobs "
-        "WHERE kind=? AND project_id=0 AND message_id=0", (_STALE_GC_KIND,)).fetchone()
-    state_exists = state_row is not None
-    old_payload = state_row[0] if state_exists else None
-    if not state_exists:
-        return state_exists, old_payload, 0, 0
+def _read_artifact_cursor(db, kind, *, restart_invalid=False):
+    """GC refuses malformed checkpoints. Retry scans may restart without changing retry budgets."""
+    value = (_cursor_bytes_sql() if restart_invalid else
+             "CASE WHEN typeof(payload)='text' AND length(payload)<=1024 AND instr(payload,char(0))=0 THEN payload END")
+    row = db.execute(f"SELECT {value} FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0",
+                     (kind,)).fetchone()
+    if row is None:
+        return False, None, 0, 0
+    old_payload = row[0]
     try:
-        state = strict_json(old_payload)
-    except (TypeError, ValueError, RecursionError) as exc:
-        raise ValueError('extract_gc_cursor_invalid') from exc
+        raw = old_payload
+        if isinstance(raw, bytes):
+            raw = raw.decode(db.execute("PRAGMA encoding").fetchone()[0])
+        state = strict_json(raw)
+    except (TypeError, ValueError, RecursionError):
+        state = None
     if (not isinstance(state, dict) or set(state) != {'version', 'cursor', 'highwater'}
             or type(state['version']) is not int or state['version'] != 1
             or type(state['cursor']) is not int or type(state['highwater']) is not int
             or not 0 <= state['cursor'] <= state['highwater'] < 2**63):
+        if restart_invalid:
+            return True, old_payload, 0, 0
         raise ValueError('extract_gc_cursor_invalid')
-    return state_exists, old_payload, state['cursor'], state['highwater']
+    return True, old_payload, state['cursor'], state['highwater']
 
 
 def _stale_gc_reconcile(ledger, row, work_deadline) -> bool:
@@ -566,13 +583,13 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
             with _stale_gc_transaction(ledger.db, deadline):
                 if not _writer_current() or time.monotonic() >= deadline:
                     raise _StaleGCDeadline()
-                state_exists, old_payload, after, highwater = _stale_gc_read_cursor(ledger.db)
+                state_exists, old_payload, after, highwater = _read_artifact_cursor(ledger.db, _STALE_GC_KIND)
                 if highwater == 0:
                     highwater = ledger.db.execute("SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind=?",
                                                   (KIND,)).fetchone()[0]
                 if highwater == 0 or after >= highwater:
                     next_payload = json.dumps({'version': 1, 'cursor': 0, 'highwater': 0}, separators=(',', ':'))
-                    _stale_gc_write_cursor(ledger.db, state_exists, old_payload, next_payload)
+                    _write_artifact_cursor(ledger.db, _STALE_GC_KIND, state_exists, old_payload, next_payload)
                     return
 
                 span_end = min(after + _STALE_GC_PAGE, highwater)
@@ -607,7 +624,7 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                                            'highwater': 0 if completed else highwater}, separators=(',', ':'))
                 if time.monotonic() >= deadline or not _writer_current():
                     raise _StaleGCDeadline()
-                _stale_gc_write_cursor(ledger.db, state_exists, old_payload, next_payload)
+                _write_artifact_cursor(ledger.db, _STALE_GC_KIND, state_exists, old_payload, next_payload)
                 if time.monotonic() >= deadline or not _writer_current():
                     raise _StaleGCDeadline()
     except _StaleGCDeadline:
@@ -636,7 +653,7 @@ def _focus_patients(ledger, scope_sql: str = "") -> list:
             " AND NOT EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
             " AND COALESCE(p.is_archived,0)!=0)"
             f" AND {pending_pred(ledger.db)} AND ({_retry_budget_sql()}){scope_sql}"
-            f" AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?"
+            f" AND {_retry_due_sql()}"
             # focus selects re-extraction only, and never an update-released
             # hold, so a patient whose rest is all new arrivals or released
             # holds would hold a place it cannot use
@@ -662,7 +679,7 @@ def patient_progress_counts(db) -> dict:
     remaining, focus = db.execute(
         f"SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id "
         f"AND {pending} AND NOT {_FRESH_SQL} AND NOT {_rehold_sql()} AND ({_retry_budget_sql()}) "
-        f"AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?)), 0) "
+        f"AND {_retry_due_sql()})), 0) "
         "FROM patients p WHERE COALESCE(p.is_archived,0)=0 "
         f"AND EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id AND {pending})",
         (time.time(),)).fetchone()
@@ -674,10 +691,10 @@ class _CloudSelectionIncomplete(Exception):
     """A cloud selection could not finish safely within the current pass."""
 
 
-def _cloud_priority_identity(db, cfg, admitted_ids, shard, oldest_first, archived_first, fair_oldest):
+def _cloud_priority_identity(db, cfg, admitted_ids, shard, oldest_first, archived_first, fair_oldest,
+                             *, owner=None, raw_cfg=None):
     """Identify one non-authoritative ordering walk without retaining receipt contents."""
-    scope = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='cloud_history_scope' "
-                       "ORDER BY artifact_id DESC LIMIT 1").fetchone()
+    scope = cloud_history_scope.selection_row(db, owner=owner, cfg=raw_cfg, settings=cfg)
     control = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='cloud_control' "
                          "ORDER BY artifact_id DESC LIMIT 1").fetchone()
     receipt = scoped_control = None
@@ -1027,7 +1044,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         owner = ledger._cloud_state_owner
         identity = (ledger._cloud_db_identity,
                     _cloud_priority_identity(ledger.db, cfg, admitted_ids, shard,
-                                             oldest_first, archived_first, fair_oldest))
+                                             oldest_first, archived_first, fair_oldest,
+                                             owner=owner, raw_cfg=raw_cfg))
         state = getattr(owner, '_cloud_priority_progress', None)
         if not isinstance(state, dict) or state.get('identity') != identity:
             upper = ledger.db.execute('SELECT message_id FROM messages ORDER BY message_id DESC LIMIT 1').fetchone()
@@ -1264,8 +1282,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                        " AND COALESCE(p.is_archived,0)!=0)")
         return [r[0] for r in ledger.db.execute(
             "SELECT m.project_id FROM messages m "
-            f"WHERE m.project_id IS NOT NULL AND {arch_clause} "
-            "GROUP BY m.project_id HAVING MAX(m.posted_at_ts) >= ? "
+            "WHERE m.project_id IS NOT NULL AND m.posted_at_ts >= ? "
+            f"GROUP BY m.project_id HAVING {arch_clause} "
             "ORDER BY MAX(m.posted_at_ts) DESC, m.project_id ASC",
             (recent_since,)).fetchall()]
 

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "予定チェックで医療保険と介護保険の目安を比較",
+  "summary": "保険の別が未登録で訪問間隔を判定できないときに、医療保険と介護保険の目安を並べて表示します。対象の訪問の途中で目安が変わるときは、訪問日も示します。",
+  "upgrade": "追加操作は不要です。判定方法や確認済みの記録は変わりません。",
+  "details": [
+    "回数の例外や事業所の設定で保険の別によらず判定できる訪問は、比較の対象外です。",
+    "例外の目安が週の回数でも訪問の間隔でも、見出しと絞り込みには「例外対象者の訪問を確認」と表示します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_checks.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "docs/specs/facility-home-care-primary-sources.md"
+  ]
+}

@@ -14,11 +14,14 @@ function el(tag, text, cls, attrs, ...children) {
     append(...nodes) {this.children.push(...nodes);},
     prepend(node) {this.children.unshift(node);},
     replaceChildren(...nodes) {this.children = nodes;},
+    contains(node) {return node === this || this.children.some(child => child.contains?.(node));},
     querySelector() {return null;}, isConnected: true};
 }
 const content = node => [node.text, ...node.children.map(content)].join(" ");
 const form = saved => Object.assign(el("form"), {saved});
+const body = el("body");
 const ctx = vm.createContext({
+  document: {body, activeElement: body},
   el, card: (title, children, opts) => ({children, button: opts.actions[0]}),
   hasEditors: node => node.dirty || node.children.some(ctx.hasEditors),
   leaveEditors: (_, proceed) => proceed(), readProblem: msg => el("p", msg),
@@ -26,10 +29,11 @@ const ctx = vm.createContext({
   chip: text => el("span", text), kv: () => el("dl"), longDay: day => day,
   allergyCheck: () => el("button"), allergyEntry: (_, row) => el("article", row.cause),
   newAllergy: (_, markers, saved) => form(saved), renderConditions: () => [],
-  canOpenPatientFiles: () => true, sharedPdfNotice: () => "", fileForm: (_, rules, saved) => form(saved),
+  canOpenPatientFiles: () => true, canUploadPatientFiles: () => true,
+  sharedPdfNotice: () => "", fileForm: (_, rules, saved) => form(saved),
 });
 for (const [file, names] of Object.entries({
-  homecare: ["adder", "sectionAdder"], record_forms: ["preserveEditors", "patientRecordSection"],
+  record_forms: ["adder", "sectionAdder", "preserveEditors", "patientRecordSection"],
   clinical: ["renderAllergies", "refreshAllergyGroups", "clinicalSections"], patient_files: ["filesCard"],
 })) for (const name of names) vm.runInContext(extract(file, name), ctx);
 

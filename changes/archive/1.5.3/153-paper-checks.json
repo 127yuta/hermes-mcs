@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "紙の処方箋の訂正とお薬手帳の再照合を修正",
+  "summary": "旧版で分割回などを訂正した処方は、調剤資料の履歴からお薬手帳と再照合できます。メモや使用期限だけを直すときは、確認画面でも保存後も薬の対応が残ります。訂正の確認後に手帳の関連付けが変わった場合は、保存前にもう一度確認を求めます。",
+  "upgrade": "移行操作は不要です。過去の照合履歴はそのまま残ります。再照合が必要な資料は、薬剤師が処方と手帳を確認して関連付け直してください。",
+  "details": [
+    "照合した時点の紙の指示と現在の指示を比べ、分割回などが変わっている場合は、以前の行の対応を引き継ぎません。",
+    "同じ手帳をいったん解除して再び関連付けた場合も、訂正前の確認を使って保存できません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing_api.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py"
+  ]
+}

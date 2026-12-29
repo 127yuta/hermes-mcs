@@ -1,0 +1,31 @@
+{
+  "category": "changed",
+  "title": "処方入力の剤見出し要約・編集中QR開始・狭幅入力有効化・複雑処方詳細欄と下流表示を実装",
+  "summary": "処方入力の各剤見出しに調剤の指示や要入力件数を表示し、「変わった所を直す」から検索移動ダイアログを開けるようにしました。編集中でも未保存入力を保ったままQR撮影を始められ、狭幅画面（699px以下）でも手入力・前回Do・履歴複製を行えます。また、必要時だけ開く複雑処方の詳細欄（スケジュール・加工確認・混合・外用・散液・注射・混注・先頭0保持の持続注射流量・麻薬PCA）と差分比較・調剤ボード・訪問票・報告・薬歴での変更/確認待ち表示を追加し、登録/保存ボタンのアクセシブル名が可視テキストと一致するよう修正しました。",
+  "upgrade": "画面を更新してください。通常の処方に入力欄は増えません。粉砕は対象の薬と時点すべてについて確認が済むまで包装以降の工程を完了できません。麻薬持続注射の薬剤師確認には適用日時、機器の種類、基礎流量、濃度の記載も必要です。",
+  "details": [
+    "登録・保存ボタンの aria-label による可視テキスト上書きを廃止し、title と aria-describedby へ改めることで、支援技術と体験版自動点検の双方で「登録」「保存」のアクセシブル名を維持。",
+    "U02・U07・U08・U09・U10・U11・U12（#1649, #1654〜#1659）: 剤見出し（.rx-rp-head）への調剤の指示・要入力件数の表示、「変わった所を直す」の検索ダイアログ接続、編集中からのQR開始と未保存一覧への分離・復帰、60薬でも肥大化しない構造化確認ジャンプ、dispensing_link 受け口、実DOMでの狭幅入力有効化（data-rx-mobile=\"enabled\"）、語彙・操作マニュアル同期、および全症例A〜J・60行応答の合成DOM比較計測スクリプト（compare_rx_entry_ui.mjs）を整備。",
+    "X03〜X15（#1633〜#1645）: pharmacy_prep.js に10種類の複雑処方追加指示詳細欄・対象薬一括指定・先頭0保持流量入力・薬剤師確認チェック・instruction_comparison 差分表示を実装し、前回Doでの要再確認保護と values.instructions 送信を配線。調剤ボード・訪問票・報告出力・薬歴で instruction_changes と blocked_reasons を表示。"
+  ],
+  "refs": [
+    "#1633",
+    "#1645",
+    "#1649",
+    "#1654",
+    "#1655",
+    "#1656",
+    "#1657",
+    "#1658",
+    "#1659",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/pharmacy_visit_run.js",
+    "mcs/views/local_chat/pharmacy_report_outputs.js",
+    "mcs/views/local_chat/homecare.css",
+    "scripts/development/compare_rx_entry_ui.mjs"
+  ]
+}

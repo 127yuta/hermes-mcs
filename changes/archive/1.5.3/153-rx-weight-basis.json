@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "持続注射の流量を比較できない理由を処方確認と履歴に表示",
+  "summary": "体重あたりの流量を指定した持続注射で、指示に体重の記載がないときは、処方の保存前の確認画面と履歴に流量を比較できない理由を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "入力した流量、単位、適用日時、出典はそのまま表示します。体重の推定や単位の自動換算は行いません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "tests/views/local_chat_dom/suites/rx_prep.js"
+  ]
+}

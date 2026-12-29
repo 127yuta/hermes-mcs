@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "頓用の指示、実際の使用、再評価を区別して読み取る",
+  "summary": "薬剤師が直接確認した頓用の使用だけを日別に数えます。処方の指示や引用、伝聞は回数に含めず、再評価はどの使用に対するものかが明示されたときだけ結びます。",
+  "upgrade": "追加の操作は不要です。新たな推論、通知、外部送信は行いません。",
+  "details": ["選んだ患者の訪問記録、処方、使用確認、再評価、閲覧できる個人の部屋の記載を指定期間で読みます。未取得と未解析の範囲を分けて返します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_symptoms.py", "mcs/views/patient_symptom_sources.py", "mcs/patients/patient_state_items.py", "mcs/views/patient_context_view.py"]
+}

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "延期した初期設定を保存しても旧版の実行方法を維持",
+  "summary": "旧版の導入記録だけが残るMacで質問票から初期設定を再開しても、Hermes連携を引き継ぎます。保存後に別の実行環境を導入するよう案内しません。",
+  "upgrade": "v1.5.2からの更新前は、ガイドにある16問の表で設定を確認してください。",
+  "details": [
+    "保存前に導入時の選択が変わった場合は、設定の書き込みを止めます。",
+    "新規導入の既定は引き続きMCS単独です。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/setup/setup_config_snapshot.py",
+    "mcs/ops/setup/setup_survey.py"
+  ]
+}

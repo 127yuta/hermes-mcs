@@ -4,6 +4,7 @@ Synthetic only — a real ledger and its published snapshot, never any live data
 from datetime import date, datetime
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,7 +42,7 @@ def test_options_parser():
             office_report.options(query)
 
 
-def build_scene(root):
+def build_scene(root, *, modules=None):
     import homecare_catalog
     import homecare_store
     import self_identity
@@ -83,7 +84,7 @@ def build_scene(root):
 
     homecare = root / "homecare.db"
     registry = homecare_catalog.registry(("pharmacy",))
-    db = homecare_store.connect(homecare, registry.modules)
+    db = homecare_store.connect(homecare, registry.modules if modules is None else modules)
     db.execute("BEGIN")
     db.execute("INSERT INTO staff(staff_id,name,created_at,updated_at) VALUES(1,'合成 薬剤師',1,1),(2,'合成 助手',1,1)")
     db.execute("INSERT INTO staff_availability(staff_id,weekdays,daily_target) VALUES(1,'0,1,2,3,4',1)")
@@ -93,7 +94,8 @@ def build_scene(root):
                    [(p, "合成 患者" + str(p), s, c) for p, s, c in patients])
     db.execute("INSERT INTO facilities(facility_id,name,created_at,updated_at) VALUES(1,'合成施設',1,1)")
     db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(2,1,'2026-01-01')")
-    db.execute("INSERT INTO pharmacy_patient_coverages(patient_id,kind,started_on,confirmed_on,confirmed_method)"
+    coverage_table = "patient_coverages" if modules is None else "pharmacy_patient_coverages"
+    db.execute(f"INSERT INTO {coverage_table}(patient_id,kind,started_on,confirmed_on,confirmed_method)"
                " VALUES(1,'medical','2026-01-01','2026-01-01','card')")
     db.execute("INSERT INTO patient_absences(patient_id,kind,started_on,created_at,updated_at) VALUES(1,'hospital','2026-12-10',1,1)")
     db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) VALUES(1,1,'link','patient_room',1,1)")
@@ -319,12 +321,12 @@ def test_cooperation_reads_stubbed_tables():
     db.close()
 
 
-def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=None, today="2026-12-14"):
+def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=None, today="2026-12-14", *, modules=None):
     """Rebuild the synthetic scene, mutate stores before the first read, and build the report."""
     import homecare_visits
 
     monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime.fromisoformat(today + "T12:00:00").replace(tzinfo=homecare_visits.SITE_TIME))
-    snapshot, homecare = build_scene(tmp_path)
+    snapshot, homecare = build_scene(tmp_path, modules=modules)
     if mutate_snapshot is not None:
         db = sqlite3.connect(str(snapshot))
         try:
@@ -624,8 +626,172 @@ def test_old_and_new_reports_count_one_record_and_two_letters(tmp_path, monkeypa
 
 
 def test_old_ledger_without_documents_keeps_legacy_counts(tmp_path, monkeypatch):
-    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=lambda db: db.execute("DROP TABLE documents"))
+    import homecare_testkit as kit
+
+    result = build_mutated(tmp_path, monkeypatch, modules=kit.before_documents(tmp_path))
     reports = rows_of(result["selected"], "報告書・訪問日基準")
     assert reports["報告書合計（通数）"] == (1, "通")
     assert reports["医師へ提供"] == (1,)
     assert reports["提供までの平均日数"] == (2.0, "日")
+
+
+def test_missing_documents_on_an_upgraded_ledger_does_not_publish_partial_totals(tmp_path, monkeypatch):
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=lambda db: db.execute("DROP TABLE documents"))
+    assert "記録・報告書" in result["selected"]["missing"]
+    assert "報告書・訪問日基準" not in result["selected"]["sections"]
+
+
+def test_cooperation_reopened_cases_keep_the_first_eligible_acceptance(scene):
+    """The request date selects the period. Audit order selects one measurement per case."""
+    from contextlib import closing
+    from unittest.mock import patch
+
+    import homecare_api
+    import homecare_catalog
+    import homecare_store
+
+    registry = homecare_catalog.registry(("pharmacy",))
+
+    def write(op, hour, values, prior=None):
+        body = {"actor": 1, "values": values}
+        if prior is not None:
+            body.update(id=prior["case_id"], expected_version=prior["version"])
+        with patch("time.time", return_value=ts("2026-12-08", hour)):
+            return homecare_api.write(db, "pharmacy/cooperation/" + op, body, registry=registry, allowed=None)["record"]
+
+    def record(day, *updates, **values):
+        row = write("case.create", 0, {"patient_id": 1, "requested_at": day, **values})
+        for hour, status in updates:
+            row = write("case.update", hour, {"status": status}, row)
+
+    with closing(homecare_store.connect(scene[1], registry.modules)) as db:
+        # A repeated answer stays accepted. The next acceptance after reopening has an earlier clock.
+        record("2026-12-01 00:00", (4, "accepted"), (5, "accepted"), (6, "requested"), (1, "reported"))
+        record("2026-12-07 23:59", (2, "settled"), reported_at="2026-12-07", base_amount=800, transport_amount=30)
+        record("2026-12-03", (9, "accepted"), status="accepted")
+        record("2026-11-30 23:59", (-1, "accepted"), (0, "requested"), (0, "reported"),
+               (2, "requested"), (3, "accepted"), (4, "declined"))
+        write("incident.create", 1, {"occurred_at": "2026-12-07", "incident_kind": "near_miss", "summary": "合成事案"})
+
+    result = build(scene)
+    selected, previous = result["selected"], result["previous"]
+    assert all("協力薬局" not in part["missing"] for part in (selected, previous))
+    assert rows_of(selected, "協力薬局・依頼日基準")["受諾以降"] == (3,)
+    assert rows_of(selected, "協力薬局・受諾までの時間") == {
+        "登録から受諾の記録まで・中央値": (3, "時間"), "同・90パーセンタイル": (2, "時間"), "時間を計測できた受諾": (2, "件")}
+    assert rows_of(selected, "協力薬局・依頼分の精算")["支払済み"] == (1230, "円")
+    assert rows_of(selected, "協力薬局・インシデント")["ヒヤリハット"] == (1,)
+    assert rows_of(previous, "協力薬局・依頼日基準")["受諾以降"] == (0,)
+    earlier = rows_of(previous, "協力薬局・受諾までの時間")
+    assert earlier["時間を計測できた受諾"] == (1, "件")
+    assert earlier["登録から受諾の記録まで・中央値"] == (0, "時間")
+
+
+_REQUESTED = '{"status":"requested"}'
+_ACCEPTED = '{"status":"accepted"}'
+
+
+def _case_history(db, day, created, *events):
+    """Inject synthetic audit values the regular clock and serializer cannot produce."""
+    case_id = db.execute("INSERT INTO pharmacy_cooperation_cases(patient_id,requested_at,created_at,updated_at)"
+                         " VALUES(1,?,?,?)", (day, created, created)).lastrowid
+    db.executemany("INSERT INTO audit_events(kind,entity_id,at,before_json,after_json)"
+                   " VALUES('pharmacy.cooperation.case.update',?,?,?,?)",
+                   [(case_id, *event) for event in events])
+
+
+def test_cooperation_checks_the_time_difference_only_for_eligible_updates(tmp_path, monkeypatch):
+    def mutate(db):
+        # Both subtractions would overflow. Only the second belongs to a usable transition.
+        _case_history(db, "2026-12-01", 1e308, (-1e308, _REQUESTED, _ACCEPTED), (0, _ACCEPTED, _REQUESTED),
+                      (1e308, _REQUESTED, _ACCEPTED))
+        _case_history(db, "2026-11-30", -1e308, (1e308, _REQUESTED, _ACCEPTED))
+
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=mutate)
+    selected, previous = result["selected"], result["previous"]
+    assert "協力薬局" not in selected["missing"]
+    measured = rows_of(selected, "協力薬局・受諾までの時間")
+    assert measured["時間を計測できた受諾"] == (1, "件")
+    assert measured["登録から受諾の記録まで・中央値"] == (0, "時間")
+    assert "協力薬局" in previous["missing"]
+    assert "協力薬局・受諾までの時間" not in previous["sections"]
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("at,before,after", [
+    (5, "[]", _ACCEPTED), (5, _REQUESTED, "null"), (5, _ACCEPTED, "{"),
+    ("bad", _REQUESTED, _ACCEPTED), (float("inf"), _REQUESTED, _ACCEPTED),
+])
+def test_cooperation_still_checks_later_audits_of_measured_cases(tmp_path, monkeypatch, at, before, after):
+    def mutate(db):
+        _case_history(db, "2026-11-30", 1, (2, _REQUESTED, _ACCEPTED), (3, _ACCEPTED, _REQUESTED),
+                      (4, _REQUESTED, _ACCEPTED), (at, before, after))
+        # No eligible update. Unused states and clocks do not make this period unreadable.
+        _case_history(db, "2026-12-01", 1, ("bad", _ACCEPTED, "null"), ("bad", _REQUESTED, "{}"),
+                      ("bad", _REQUESTED, '{"status":"other"}'))
+
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=mutate)
+    selected, previous = result["selected"], result["previous"]
+    assert "協力薬局" in previous["missing"]
+    assert "協力薬局・受諾までの時間" not in previous["sections"]
+    assert "協力薬局" not in selected["missing"]
+    observed = rows_of(selected, "協力薬局・受諾までの時間")
+    assert observed["時間を計測できた受諾"] == (0, "件")
+    assert observed["登録から受諾の記録まで・中央値"] == (None, "時間")
+
+
+def test_a_ledger_missing_some_pharmacy_tables_is_unread_not_empty(tmp_path, monkeypatch):
+    """薬局の表が1つもない台帳だけが「該当なし」。一部だけが無いときは、読めなかった節として名前を出す（#1011）。"""
+    result = build_mutated(tmp_path, monkeypatch,
+                           mutate_homecare=lambda db: db.execute("DROP TABLE pharmacy_visit_record_revisions"))
+    assert result["selected"]["missing"] == ["記録・報告書"]
+
+
+def test_the_supply_forecast_checks_the_pharmacy_tables_once_for_all_patients(monkeypatch):
+    """服用終了の見込みは、薬局の表の有無を患者ごとではなく1回だけ確かめる（#1011）。"""
+    import pharmacy_expected
+    import pharmacy_statistics
+
+    monkeypatch.setattr(pharmacy_expected, "expected_next", lambda db, patient: None if patient == 2 else "2026-12-20")
+    db = sqlite3.connect(":memory:")
+    hook = pharmacy_statistics.office_report["expected_next"]
+    assert hook(db, {1, 2, 3}) is None
+    db.execute("CREATE TABLE pharmacy_prescriptions(prescription_id INTEGER)")
+    statements = []
+    db.set_trace_callback(statements.append)
+    assert hook(db, {1, 2, 3}) == {1: "2026-12-20", 3: "2026-12-20"}
+    assert sum("sqlite_master" in statement for statement in statements) == 1
+
+
+def test_a_second_modules_visits_are_sorted_by_its_declaration(tmp_path, monkeypatch):
+    import homecare_catalog
+    import homecare_modules
+
+    for name in ("before", "after"):
+        (tmp_path / name).mkdir()
+    before = build_mutated(tmp_path / "before", monkeypatch)
+    received = []
+    nursing = homecare_modules.Module(
+        "nursing", "合成職種",
+        visit_kinds={"nursing.routine": "合成の定期", "nursing.sudden_call": "合成の急な訪問", "nursing.errand": "合成の届け物"},
+        regular_kinds=("nursing.routine",), urgent_kinds=("nursing.sudden_call",),
+        record_kinds=("nursing.routine", "nursing.sudden_call"),
+        statistics=SimpleNamespace(office_report={"documents": lambda r, db, done, *_: received.append(done)}))
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", nursing)
+
+    def add(db):
+        db.executemany("INSERT INTO visits(visit_id,patient_id,staff_id,kind,visit_date,status,created_at,updated_at)"
+                       " VALUES(?,1,1,?,'2026-12-04','done',1,1)",
+                       [(21, "nursing.routine"), (22, "nursing.sudden_call"), (23, "nursing.errand")])
+
+    after = build_mutated(tmp_path / "after", monkeypatch, mutate_homecare=add)
+    was, now = (rows_of(result["selected"], "訪問日別の実績") for result in (before, after))
+    assert now["実施"][0] == was["実施"][0] + 3
+    assert now["定期訪問"][0] == was["定期訪問"][0] + 1
+    assert now["緊急訪問・緊急共同指導"][0] == was["緊急訪問・緊急共同指導"][0] + 1
+    title = "薬局の訪問記録・配薬のみを除く"
+    assert rows_of(after["selected"], title) == rows_of(before["selected"], title)
+    assert {21: "2026-12-04", 22: "2026-12-04"} in received
+    assert all(set(done) <= {21, 22} for done in received)
+    load, = (row for row in after["selected"]["tables"]["staff_load"] if row["staff_id"] == 1)
+    assert load["emergency"] == 1

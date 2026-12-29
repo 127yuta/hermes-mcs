@@ -8,7 +8,10 @@ import homecare_store as store
 import homecare_visit_map as visit_map
 import homecare_visits as visits
 import pharmacy_care_reviews as insurance
+from pharmacy_preparation import attach_preparation as attach_preparation
 
+# The original ledger also records payments and pickups against "その他の訪問".
+INCLUDE_CORE_OTHER = True
 COLLECTION_ONLY = ("pharmacy.task.collection", "pharmacy.task.bereavement")
 COLLECTIONS = ("none", "pending", "waiting", "collected", "waived")
 OPEN_COLLECTIONS = ("pending", "waiting")
@@ -17,9 +20,20 @@ TASKS = ("none", "pending", "done")
 CLAIMS = ("none", "pending", "submitted")
 FIELDS = ("collection", "method", "amount_yen", "service_on", "prescription", "paperwork", "claim")
 _PAYMENT = ("collection", "method", "amount_yen", "service_on")
+_MARKS = ("collection", "prescription", "paperwork", "claim")
 
 
-def _default(visit):
+def _task_kinds():
+    from pharmacy_module import MODULE  # the declaration imports this module through its api
+    return visits.task_kinds(MODULE)
+
+
+def _current(visit, latest, kinds):
+    """Keep an earlier pharmacy task available to settle through the pharmacy's own routes."""
+    if visit["visit_id"] in latest:
+        return latest[visit["visit_id"]]
+    if visit["kind"] not in kinds:
+        raise ValueError("invalid_visit_kind")
     return {"collection": "pending" if visit["kind"] in COLLECTION_ONLY else "none", "method": "",
             "amount_yen": None, "service_on": "", "prescription": "none", "paperwork": "none", "claim": "none"}
 
@@ -41,9 +55,10 @@ def _status(visit, tasks, rows):
 def attach(db, items):
     """Enrich only the visits the caller has already authorized. No certificate or bank details on cards."""
     latest = _latest(db, [v["visit_id"] for v in items])
+    kinds = _task_kinds()
     reviews = insurance.histories(db, {v["patient_id"] for v in items})
     for visit in items:
-        tasks = latest.get(visit["visit_id"]) or _default(visit)
+        tasks = _current(visit, latest, kinds)
         visit["visit_tasks"] = _status(visit, tasks, reviews[visit["patient_id"]])
 
 
@@ -141,8 +156,11 @@ def _checked(visit, old, values):
 
 def _save_tx(db, visit, values, *, actor, creating=False, expected_review=None):
     vid = visit["visit_id"]
-    previous = _latest(db, [vid]).get(vid) or _default(visit)
+    kinds = _task_kinds()
+    previous = _current(visit, _latest(db, [vid]), kinds)
     tasks = _checked(visit, previous, values)
+    if visit["kind"] not in kinds and any(previous[k] == "none" and tasks[k] != "none" for k in _MARKS):
+        raise ValueError("invalid_visit_kind")
     reviews = insurance.histories(db, [visit["patient_id"]])[visit["patient_id"]]
     current = _status(visit, tasks, reviews)
     gate = current["billing"]
@@ -164,8 +182,13 @@ def _save_tx(db, visit, values, *, actor, creating=False, expected_review=None):
         f"INSERT INTO pharmacy_visit_tasks(visit_id,{','.join(FIELDS)},actor_staff_id,at) "
         f"VALUES(?,{','.join('?' * len(FIELDS))},?,?)",
         (vid, *(tasks[k] for k in FIELDS), actor, now)).lastrowid
-    store.audit(db, actor, "pharmacy.visit-tasks.save", vid, {"revision": previous.get("task_revision")},
-                {"revision": revision, "patient_id": visit["patient_id"]})
+    # Only a real touch can bridge two visit versions. Initial tasks at creation never advance the visit.
+    before = {"revision": previous.get("task_revision")}
+    after = {"revision": revision, "patient_id": visit["patient_id"]}
+    if not creating:
+        before["version"] = visit["version"]
+        after["version"] = visit["version"] + 1
+    store.audit(db, actor, "pharmacy.visit-tasks.save", vid, before, after)
     return current
 
 
@@ -198,5 +221,8 @@ def before_change(db, before, after, *, enabled=True):
             before["kind"] != after["kind"] or before["visit_date"] != after["visit_date"]
             or after["status"] == "cancelled" or saved["claim"] == "submitted" and after["status"] != "done"):
         raise ValueError("visit_settled")
+    if before["kind"] != after["kind"] and after["kind"] not in _task_kinds() and any(
+            saved[k] == "pending" for k in _MARKS):
+        raise records.InvalidFields(["kind"])
     if after["status"] != "cancelled":
         _checked(after, saved, {})

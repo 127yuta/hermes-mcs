@@ -4,6 +4,7 @@ import lifecycle_io
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -229,6 +230,8 @@ def test_wizard_pins_the_bundled_dictionary_on_enter(tmp_path, monkeypatch, caps
     assert str(tmp_path.resolve() / "data" / "drug-map") in pin["path"]
     dictionary = drug_map.load(pin["path"], expected_sha256=pin["sha256"])
     assert dictionary.approved and dictionary.source.approved_by == "fictional-user"
+    source = json.loads(Path(pin["path"]).read_text())["source"]
+    assert "厚生労働省" in source["name"] and "加工" in source["processing"]
     assert dictionary.source.terms_checked_on == date.today().isoformat()
     out = capsys.readouterr().out
     assert "辞書を作成しました" in out and "照合は設定を保存した後の定期処理で有効になります" in out
@@ -238,6 +241,24 @@ def test_wizard_pins_the_bundled_dictionary_on_enter(tmp_path, monkeypatch, caps
     # the login id offered as the confirming person stays masked, also where the approver is named
     assert any("drug_map.approve" in p and "非表示" in p for p in prompts)
     assert not any("fictional-user" in p for p in prompts)
+
+
+def test_wizard_rejects_replaced_terms_between_display_and_conversion(tmp_path, monkeypatch, capsys):
+    bundle = _bundle(tmp_path)
+    _, answers = _wizard_env(monkeypatch, tmp_path, bundle=bundle)
+
+    def replace_terms():
+        path = next(bundle.glob("*/manifest.json"))
+        data = json.loads(path.read_text())
+        data["terms"]["url"] = "https://example.invalid/changed-terms"
+        path.write_text(json.dumps(data))
+        return ""
+
+    monkeypatch.setattr("builtins.input", answers({"drug_map.approve": replace_terms}))
+    assert mcs_setup.main() == 0
+    assert "確認中に同梱" in capsys.readouterr().out
+    assert "drug_map" not in _saved(tmp_path)
+    assert not (tmp_path / "data" / "drug-map").exists()
 
 
 def test_wizard_declines_the_dictionary_without_writing(tmp_path, monkeypatch):

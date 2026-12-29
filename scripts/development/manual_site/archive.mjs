@@ -106,8 +106,9 @@ class Reader extends GuideRenderer {
 
 function outline(path, body) {
   const key = posix.basename(path, ".md").toLowerCase().replaceAll("_", "-");
-  // Never repoint an old installation command at a new distribution.
-  const safe = body.replace(/https:\/\/github\.com\/[\w.-]+\/hermes-mcs(?:\.git)?(?:\/[\w./-]+)?/g, "〈当時の配布先は省略〉");
+  // Compare both editions without repointing an old command or exposing a partial URL.
+  const source = /https:\/\/github\.com\/(?:yusuketakuma\/hermes-mcs|127yuta\/(?:hermes-mcs|machisoi))(?:\.git)?(?:\/[\w./-]+)?(?![\w./:%?#@=+~-])/g;
+  const safe = body.replace(source, "〈当時の配布先は省略〉");
   const tokens = Lexer.lex(safe).filter(t => t.type !== "space");
   const anchors = new Map([["", key]]);
   if (tokens[0]?.type !== "heading" || tokens[0].depth !== 1) throw new Error("Missing archived title");

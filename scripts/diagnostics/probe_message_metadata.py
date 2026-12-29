@@ -2,6 +2,7 @@
 """明示指定した投稿のキー・型と既読非変更を確認し、本文や秘密値を出力しない。"""
 
 import argparse
+from collections import Counter
 import json
 import sys
 import time
@@ -9,6 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: F401
+import mcs_account
+import mcs_util
 from mcs_adapter import MCSAdapter
 from mcs_reaction_actors import walk_reaction_actors
 from mcs_read_api import UNREAD_SCREEN_CAP
@@ -293,7 +296,8 @@ def usage_counts(adapter, *, max_pages=5):
     if type(max_pages) is not int or not 1 <= max_pages <= 5:
         raise ValueError("invalid usage page limit")
     patients, groups, seen_projects = set(), set(), set()
-    unknown_project_types, unknown_medical_kartes = 0, 0
+    # Only count fixed categories. No project or patient values enter these counters.
+    inventory_gaps = Counter()
     total_entries, total_pages = None, None
     complete = False
     for page in range(1, max_pages + 1):
@@ -335,11 +339,11 @@ def usage_counts(adapter, *, max_pages=5):
             if isinstance(karte, dict) and _valid_id(karte.get("id")):
                 patients.add(karte["id"])
             elif project.get("type") == "medical":
-                unknown_medical_kartes += 1
+                inventory_gaps["missing_karte"] += 1
             if project.get("type") == "group":
                 groups.add(project["id"])
             elif project.get("type") != "medical":
-                unknown_project_types += 1
+                inventory_gaps["unknown_type"] += 1
         if total_entries is not None and (
                 len(seen_projects) > total_entries
                 or (has_next and len(seen_projects) >= total_entries)
@@ -388,19 +392,18 @@ def usage_counts(adapter, *, max_pages=5):
             errors.setdefault(key, {})[reason] = errors.get(key, {}).get(reason, 0) + 1
     datasets = {key: {"unit": "patients", "patients_with_records": len(registered[key]),
                       "patients_unknown": len(unknown[key]),
-                      "complete": (complete and not unknown_project_types
-                                   and not unknown_medical_kartes and not unknown[key])}
+                      "complete": complete and not inventory_gaps and not unknown[key]}
                 for key in ("medication_periods", "observation_items")}
     datasets["consultations"] = {
         "unit": "groups", "groups_with_records": len(registered["consultations"]),
         "groups_unknown": len(unknown["consultations"]),
-        "complete": complete and not unknown_project_types and not unknown["consultations"],
+        "complete": complete and not inventory_gaps["unknown_type"] and not unknown["consultations"],
         "patient_count_known": False,
     }
     return {"contract": "metadata-usage-counts/2", "inventory_complete": complete,
             "patients_in_inventory": len(patients), "groups_in_inventory": len(groups),
-            "projects_with_unknown_type": unknown_project_types,
-            "medical_projects_with_unknown_karte": unknown_medical_kartes,
+            "projects_with_unknown_type": inventory_gaps["unknown_type"],
+            "medical_projects_with_unknown_karte": inventory_gaps["missing_karte"],
             "datasets": datasets, "errors": errors, "post_or_mark_read_called": False}
 
 
@@ -442,6 +445,10 @@ def main():
     adapter._token = adapter._read_cache()
     if not adapter._token:
         print(json.dumps({"error": "cached_session_required"}))
+        return 1
+    proof = mcs_account.tenant_session_check(adapter, root=mcs_util.HOME, cached_only=True)
+    if proof not in ("legacy", "matched"):
+        print(json.dumps({"error": "account_" + proof}))
         return 1
     try:
         report = (usage_counts(adapter) if args.usage_counts else

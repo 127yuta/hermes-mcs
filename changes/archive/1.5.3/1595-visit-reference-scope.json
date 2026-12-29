@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "訪問前と訪問中の原文を、閲覧範囲や記録の変更に合わせて非表示に",
+  "summary": "支援状況の原文を読み込む途中で確認欄を閉じても、閲覧を拒否された場合は、同じ訪問の患者名、引用、投稿へのリンクも画面から消えます。訪問中に閲覧できなくなった場合も、訪問前の情報は再表示されません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "支援予定の取り消しなどで記録が変わると、同じ一覧にある古い原文と抜粋を閉じます。後から届いた古い抜粋は表示しません。",
+    "引き続き閲覧できる場合は、入力中の確認内容を残したまま、原文を開き直せます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_state.js",
+    "mcs/views/local_chat/pharmacy_onsite_checks.js",
+    "mcs/views/local_chat/patient_sheet.js",
+    "tests/views/local_chat_dom/suites/pharmacy_state.js",
+    "tests/views/local_chat_dom/suites/rx_onsite_checks.js"
+  ]
+}

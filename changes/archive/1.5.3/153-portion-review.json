@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "処方を写す前に各回の用量と時点コードを確認できます",
+  "summary": "処方の履歴や「写す」の確認画面で、各回の量に対応する時点コードを表示します。処方全体を写すときも、1行だけ写すときも、同じ組み合わせを確認できます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "一部にコードがなければ、その回に「空欄」と表示します。登録した処方で全回ともコードがなければ、従来どおり量と単位だけを表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_read_review.js"
+  ]
+}

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -159,10 +160,11 @@ def test_retention_and_deletion_require_explicit_owner_values(tmp_path):
         backup_setup.collect_backup_plan(prompt=prompt_deletion, printout=lambda *_args: None)
 
 
-def test_cmd_backup_saves_policy_and_existing_config_without_keygen(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def backup_cli(tmp_path, monkeypatch):
     import builtins
-    from types import SimpleNamespace
 
+    import cloud_policy
     import mcs_setup
     import setup_config_snapshot
 
@@ -174,10 +176,17 @@ def test_cmd_backup_saves_policy_and_existing_config_without_keygen(tmp_path, mo
     monkeypatch.setattr(mcs_setup, "CONF_PATH", str(config_path))
     monkeypatch.setattr(setup_config_snapshot, "CONF_PATH", str(config_path))
     monkeypatch.setattr(mcs_setup.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
     values, policy_path, *_ = _answers(tmp_path)
     values = iter(list(values) + ["no"])
     monkeypatch.setattr(builtins, "input", lambda _label: next(values))
+    return config_path, policy_path
 
+
+def test_cmd_backup_saves_policy_and_existing_config_without_keygen(backup_cli, capsys):
+    import mcs_setup
+
+    config_path, policy_path = backup_cli
     assert mcs_setup.cmd_backup(SimpleNamespace()) == 0
     saved = json.loads(config_path.read_text())
     assert saved["backup"]["enabled"] is True
@@ -186,6 +195,122 @@ def test_cmd_backup_saves_policy_and_existing_config_without_keygen(tmp_path, mo
     assert saved["mcs_login_id"] == "synthetic"
     assert policy_path.exists()
     assert "暗号化外部バックアップのpolicyとconfig.json.backupを保存しました" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("single", [False, True], ids=["v2", "v3"])
+def test_cmd_backup_records_settings_and_preserves_provider_limits(backup_cli, single):
+    import config_edit
+    import mcs_setup
+    import provider_settings
+
+    config_path, policy_path = backup_cli
+    root = config_path.parent
+    (root / "data").mkdir(mode=0o700)
+    common = {**json.loads(config_path.read_text()), "cloud_llm": {"mode": "off", "provider": "openai"},
+              "semantic": {"mode": "off"}}
+    providers = {
+        "openai": {"budget": {"daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 3}},
+        "anthropic": {"budget": {"daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 2}},
+        "jev": {"daily_request_budget": 0, "until": None},
+    }
+    with config_edit._edit_lock(config_path) as fd:
+        initial = provider_settings.read(root)
+        state = provider_settings.commit_locked(
+            root, initial["snapshot"], common, providers, selected_provider="openai",
+            model_owners={}, lock_fd=fd, origin="cloud_llm_budget")
+        if single:
+            provider_settings.consolidate_locked(root, state["snapshot"], selected_provider="openai",
+                                                 model_owners={}, lock_fd=fd)
+    before = provider_settings.change_records(root, 10)
+    assert len(before["records"]) == (2 if single else 1)
+
+    assert mcs_setup.cmd_backup(SimpleNamespace()) == 0
+    saved = provider_settings.read(root)
+    assert (saved.get("layout") == "single") is single
+    assert saved["providers"] == providers
+    assert saved["common"]["backup"]["policy"] == str(policy_path) and policy_path.exists()
+    assert saved["common"] == {**common, "backup": saved["common"]["backup"]}
+    history = provider_settings.change_records(root, 10)
+    record, *previous = history["records"]
+    assert previous == before["records"] and history["rejected_records"] == 0
+    assert record["version"] == 1 and str(policy_path) not in json.dumps(record)
+    assert record["origin"] == "settings" and record["command_id"] is None
+    assert record["changed"] == [] and record["limits"]["before"] == record["limits"]["after"]
+    assert record["authority"] == {"before": before["current"], "after": history["current"]}
+
+
+@pytest.mark.parametrize("failure,started,expected", [
+    ("conflict", False, "競合したため、今回の設定変更は保存していません"),
+    ("conflict", True, "競合したため、今回の設定変更は保存していません"),
+    ("io", False, "設定の書き込み前に処理が止まりました"),
+    ("io", True, "設定の保存結果を確認できません"),
+])
+def test_cmd_backup_config_failure_reports_both_files(backup_cli, monkeypatch, capsys, failure, started, expected):
+    import config_edit
+    import mcs_setup
+
+    config_path, policy_path = backup_cli
+    original = config_path.read_bytes()
+    save = mcs_setup._init_save_config
+
+    def fail_save(candidate, initial, args, *, origin):
+        assert policy_path.exists()
+        if failure == "conflict":
+            args._config_publication_started = started
+            raise config_edit.ConfigConflict("synthetic-conflict")
+        if started:
+            save(candidate, initial, args, origin=origin)
+        raise OSError("synthetic-io")
+
+    monkeypatch.setattr(mcs_setup, "_init_save_config", fail_save)
+    monkeypatch.setattr(backup_setup, "offer_keygen", lambda _: pytest.fail("unexpected follow-up"))
+    assert mcs_setup.cmd_backup(SimpleNamespace()) == 1
+    out = capsys.readouterr().out
+    assert "policy JSONを作成しました" in out and expected in out
+    assert "再実行前に、config.json の backup 欄と作成した policy JSON を確認してください" in out
+    assert "保存しました" not in out and "synthetic-" not in out and str(policy_path) not in out
+    assert policy_path.exists()
+    if failure == "io" and started:
+        assert json.loads(config_path.read_text())["backup"]["policy"] == str(policy_path)
+        assert "保存していません" not in out
+    else:
+        assert config_path.read_bytes() == original
+
+
+@pytest.mark.parametrize("readback", [False, True], ids=["input", "policy-readback"])
+def test_cmd_backup_does_not_claim_an_unconfirmed_policy(backup_cli, monkeypatch, capsys, readback):
+    import mcs_setup
+
+    config_path, policy_path = backup_cli
+    original = config_path.read_bytes()
+
+    def fail_io(*args, **kwargs):
+        raise OSError("synthetic-io")
+
+    if readback:
+        monkeypatch.setattr(backup_evidence, "load_policy", fail_io)
+    else:
+        monkeypatch.setattr(backup_setup, "collect_backup_plan", fail_io)
+    assert mcs_setup.cmd_backup(SimpleNamespace()) == 1
+    out = capsys.readouterr().out
+    assert ("保存・再検証できませんでした" if readback else "保存に失敗しました") in out
+    assert "policy JSONを作成しました" not in out and "backup 欄" not in out
+    assert config_path.read_bytes() == original and policy_path.exists() is readback
+
+
+def test_cmd_backup_followup_failure_preserves_save_result(backup_cli, monkeypatch, capsys):
+    import mcs_setup
+
+    config_path, policy_path = backup_cli
+
+    def fail_followup(policy):
+        raise backup_setup.BackupSetupAbort("合成の中止")
+
+    monkeypatch.setattr(backup_setup, "offer_keygen", fail_followup)
+    assert mcs_setup.cmd_backup(SimpleNamespace()) == 1
+    out = capsys.readouterr().out
+    assert "保存しました" in out and "合成の中止" in out and "backup 欄" not in out
+    assert json.loads(config_path.read_text())["backup"]["policy"] == str(policy_path)
 
 
 def test_keygen_offer_uses_existing_keygen_only_after_private_state_check(tmp_path):

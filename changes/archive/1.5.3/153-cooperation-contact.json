@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "在宅協力薬局の初回文書と緊急時の連絡先文書を別々に確認",
+  "summary": "在宅協力薬局の初回文書を渡したら、制度利用の登録・編集で交付を記録します。緊急時の連絡先文書は「連絡先文書の交付を記録」から記録します。一方を記録しても、もう一方の確認欄は消えません。",
+  "upgrade": "追加操作は不要です。計画書と在宅協力薬局の従来の交付記録はそのまま残ります。制度利用の登録、患者・家族の同意や関係職種への説明、共有用の文面は自動で変更されません。",
+  "details": [
+    "緊急時の連絡先文書は、共通の交付台帳に有効な記録がなければ計画書の日付を参照します。在宅協力薬局の初回文書の記録は使いません。",
+    "利用患者一覧、訪問シート、事業所の統計では、協力薬局の制度利用に記録した交付の印か交付日で初回文書の記録を確認します。",
+    "交付の記録が見つからない場合も、訪問の確定や記録の保存を妨げません。"
+  ],
+  "refs": [
+    "#1344",
+    "mcs/homecare/core/homecare_delivered_documents.py",
+    "mcs/homecare/pharmacy/pharmacy_requirements.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_statistics.py",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/statistics.js"
+  ]
+}

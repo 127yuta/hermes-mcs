@@ -38,6 +38,28 @@ def read_version(db, params, ctx):
 
 
 def read_review(db, params, ctx):
+    if "bundle" in params:
+        # A preview is already recorded. Recheck the exact editions in one read snapshot,
+        # without returning any document text or creating another output event.
+        raw = params["bundle"]
+        # The signed-in GET handler adds the session's operator, even to a read-only check.
+        # A client-supplied actor is never an independent grant to read another patient's paper.
+        if params.keys() - {"bundle", "actor"} or not isinstance(raw, str) or len(raw) > 40 * delivery.BUNDLE_LIMIT:
+            raise ValueError("bad_request")
+        if "actor" in params and _id(params["actor"]) != (ctx.actor_context or {}).get("staff_id"):
+            raise ValueError("bad_request")
+        editions = {}
+        for item in raw.split(","):
+            key, _, number = item.partition(".")
+            document_id, version = _id(key), _id(number)
+            if (item != f"{document_id}.{version}" or document_id in editions
+                    or len(editions) >= delivery.BUNDLE_LIMIT):
+                raise ValueError("bad_request")
+            editions[document_id] = version
+        for key in editions:
+            links.require_row_patient_scope(db, "documents", "document_id", key, ctx.allowed)
+        return {"digests": [review.read(db, ctx.registry, key, version, allowed=ctx.allowed)["digest"]
+                            for key, version in editions.items()]}
     document_id = _document_id(db, params, ctx)
     number = _id(params["confirmed_version"]) if "confirmed_version" in params else None
     if number is None and "expected_version" in params:
@@ -64,7 +86,7 @@ def write_save(db, body, op, ctx):
     with transaction(db):
         return {"record": documents.save_draft_tx(
             db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-            actor=body.get("actor"), allowed=ctx.allowed)}
+            actor=body.get("actor"), allowed=ctx.allowed, removed_hearing_uses=body.get("removed_hearing_uses", ()))}
 
 
 def write_generate(db, body, op, ctx):
@@ -87,7 +109,8 @@ def write_confirm(db, body, op, ctx):
     with transaction(db):
         return {"record": lifecycle.confirm_tx(
             db, ctx.registry, _id(body.get("id")), expected_version=body.get("expected_version"),
-            expected_digest=body.get("expected_digest"), actor=body.get("actor"), allowed=ctx.allowed)}
+            expected_digest=body.get("expected_digest"), expected_notice=body.get("expected_notice"),
+            actor=body.get("actor"), allowed=ctx.allowed)}
 
 
 def write_correct(db, body, op, ctx):

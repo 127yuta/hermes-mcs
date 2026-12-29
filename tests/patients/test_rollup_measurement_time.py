@@ -12,7 +12,6 @@ import extract_llm
 import inference_dependency_loss
 import inference_version as inference
 import history_walk
-import notify_patient_summary
 import mcs_queries
 import rollup
 import rollup_vitals
@@ -882,13 +881,22 @@ def test_cache_revalidation_other_operational_failure_propagates_without_changin
     assert store.db.total_changes == changes
 
 
+def _cached_rollup(db, cfg):
+    row = db.execute(
+        "SELECT content,meta FROM artifacts WHERE kind='patient_rollup' "
+        "AND project_id=1 ORDER BY artifact_id DESC LIMIT 1"
+    ).fetchone()
+    return rollup.current_cached_refs(db, 1, json.loads(row["content"]), row["meta"], cfg=cfg)
+
+
 def test_patient_summary_shows_selected_source_posting_time(store):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
-    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})
-    line = next(line for line in text.splitlines() if "36.4" in line)
-    assert "2026-10-03T09:00:00+09:00" in line
-    assert "2026-10-05T09:00:00+09:00" not in line and "37.2" not in line
+    cached = _cached_rollup(store.db, cfg={})
+    vit = cached.get("latest_vitals") or {}
+    assert vit.get("bt") == 36.4
+    assert vit.get("at") == "2026-10-03T09:00:00+09:00"
+    assert vit.get("at") != "2026-10-05T09:00:00+09:00"
 
 
 @pytest.mark.parametrize("state", ["pending", "downloaded", "withdrawn"])
@@ -904,8 +912,7 @@ def test_any_same_patient_attachment_holds_measurement_completeness(store, state
     assert not out.get("latest_vitals")
     store.db.commit()
     rollup.rebuild(store, 1, cfg={})
-    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})
-    assert "■ バイタル: 未確認" in text
+    assert not _cached_rollup(store.db, cfg={}).get("latest_vitals")
 
 
 def test_other_patient_attachment_does_not_hide_current_patient_measurements(store):
@@ -967,8 +974,7 @@ def test_null_body_is_incomplete_but_empty_body_is_not_missing(store):
     assert not out.get("latest_vitals")
     store.db.commit()
     rollup.rebuild(store, 1, cfg={})
-    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})
-    assert "■ バイタル: 未確認" in text
+    assert not _cached_rollup(store.db, cfg={}).get("latest_vitals")
 
 
 def test_signature_tracks_patient_attachment_presence_and_borrowed_rollback(store):
@@ -1086,15 +1092,14 @@ def test_patient_summary_model_provenance_boundary(store, cfg):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
     before = store.db.execute('SELECT body_text FROM messages WHERE message_id=1').fetchone()[0]
-    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg=cfg)
+    cached = _cached_rollup(store.db, cfg=cfg)
     if cfg is None:
-        assert '■ 薬・バイタル・予定: 集約現行性 不明' in text
-        assert '36.4' not in text and '37.2' not in text
+        assert cached.get('rollup_freshness') == 'unknown'
+        assert not cached.get('latest_vitals')
     else:
         # owner decision 2026-11-17: a stored extraction keeps the model it
         # was made with — a later local model change does not stale it
-        assert '■ バイタル: BT 36.4' in text
-    assert '■ 未完了タスク' in text and '■ 背景・療養情報' in text
+        assert (cached.get('latest_vitals') or {}).get('bt') == 36.4
     assert store.db.execute('SELECT body_text FROM messages WHERE message_id=1').fetchone()[0] == before
 
 
@@ -1107,10 +1112,9 @@ def test_patient_summary_with_inconsistent_model_provenance_hides_latest(store):
     with store.db:
         store.db.execute("UPDATE artifacts SET model='tampered-model' "
                          "WHERE kind='extract_llm'")
-    _, text = notify_patient_summary.patient_summary_text(
-        store.db, 1, cfg={'local_llm': {'model': 'synthetic-other-model'}})
-    assert '■ バイタル: 未確認' in text
-    assert '36.4' not in text and '37.2' not in text
+    cached = _cached_rollup(
+        store.db, cfg={'local_llm': {'model': 'synthetic-other-model'}})
+    assert not cached.get('latest_vitals')
 
 
 def test_irrelevant_accounting_write_does_not_make_clean_patients_unknown(store, monkeypatch):

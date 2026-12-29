@@ -266,10 +266,18 @@ def test_retry_below_limit_does_not_extend_attempts(world):
 
 
 @pytest.mark.parametrize('invalid', [None, {}, {'mcs_login_id': 123}])
-def test_cli_invalid_config_never_opens_reader(world, monkeypatch, invalid):
+def test_cli_invalid_config_never_opens_reader(tmp_path, monkeypatch, capsys, invalid):
+    from contextlib import closing
+
+    # Exercise readers gated on a SQLite header without running ledger migrations.
+    (tmp_path / 'data').mkdir()
+    with closing(sqlite3.connect(tmp_path / 'data/ledger.db')) as db, db:
+        db.execute('CREATE TABLE synthetic (id INTEGER)')
+    monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
     monkeypatch.setattr(mcs_util, 'load_config_checked', lambda: invalid)
     monkeypatch.setattr(cloud_cli, '_reader', lambda: pytest.fail('invalid config read'))
     assert job_cli.main(['failed']) == 1
+    assert 'mcs setup check' in capsys.readouterr().out
 
 
 def test_config_becomes_unreadable_under_writer_lock_changes_nothing(world, monkeypatch):

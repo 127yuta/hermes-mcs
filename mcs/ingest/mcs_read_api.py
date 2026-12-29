@@ -53,7 +53,7 @@ def thread_page_budget(reply_count: int) -> dict:
 class MCSReadMixin:
     """GET-only reads over the adapter's ``_get``; the adapter owns transport, session and writes."""
 
-    def self_profile(self) -> dict:
+    def self_profile(self, *, cached_only=False) -> dict:
         """The logged-in user's own profile — sender id, display name,
         specialist professions, and station names — the signal engine's
         default self identity (config signals.self_* overrides it).
@@ -61,7 +61,9 @@ class MCSReadMixin:
         Raises MCSError(kind='self_profile_unavailable') when the
         endpoint does not serve a usable profile."""
         try:
-            d = self._get("/users/self", extend_session=False)
+            # Manual imports have no login, retry or 403-probe authority.
+            options = {"cached_only": True, "retries": 0} if cached_only else {}
+            d = self._get("/users/self", extend_session=False, **options)
         except SessionExpired:
             raise          # an expired session is its own signal —
                            # never relabel it as a missing endpoint

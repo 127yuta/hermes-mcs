@@ -38,7 +38,7 @@ def test_entry_releases_the_ingestion_lock_before_ocr(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_ocr.os, "close", lambda fd: events.append("unlock"))
     monkeypatch.setattr(mcs_ocr, "Ledger", lambda path: SimpleNamespace(close=lambda: events.append("close")))
 
-    def engine(ledger, settings, *, deadline, limit):
+    def engine(ledger, settings, *, deadline, limit, scan):
         assert events == ["unlock"]
         assert settings is cfg and deadline > 0 and limit == 1
         events.append("ocr")
@@ -98,7 +98,7 @@ def test_configured_long_timeout_is_respected(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_ocr, "Ledger", lambda path: SimpleNamespace(close=lambda: None))
     now = mcs_ocr.time.monotonic()
 
-    def engine(ledger, settings, *, deadline, limit):
+    def engine(ledger, settings, *, deadline, limit, scan):
         assert deadline - now >= 600
         return {"complete": 0}
 
@@ -269,7 +269,7 @@ def test_large_raw_timeout_runs_original_ocr_before_local_inference(tmp_path, mo
         events.append("local")
         return {"done": 0, "deferred": 0}
 
-    def ocr(ledger, settings, *, deadline, limit):
+    def ocr(ledger, settings, *, deadline, limit, scan):
         events.append("ocr")
         return {"complete": 0}
 

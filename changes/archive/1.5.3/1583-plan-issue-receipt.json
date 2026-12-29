@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "計画書の再送で発行の記録が重ならないようにしました",
+  "summary": "同じ計画書の発行をやり直すときは、前の発行結果を照合します。確認した職員や発行を識別する番号が分からない場合は、記録を作らずに止めます。",
+  "upgrade": "古い画面を開いたままの場合は、画面を更新して計画書をもう一度確認してください。",
+  "details": [
+    "同じ発行要求が重なっても、発行の記録は一件だけ残ります。",
+    "内容を改めて確認して別に発行した場合は、新しい発行の記録が残ります。印刷や提供の記録とは別です。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_plan_document.py",
+    "mcs/views/local_chat/pharmacy_documents.js"
+  ]
+}

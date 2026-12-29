@@ -160,7 +160,7 @@ def test_card_page_indicator_shows_position(led, tmp_path):
         b.get("text") or "" for b in c2["containers"] + c2["footer"])
 
 
-def test_fit_item_field_shrinks_as_last_resort(led):
+def test_fit_item_field_shrinks_as_last_resort():
     """Pathological input (huge field value, no shrinkable text) still
     fits the page budget — an over-budget item must never make the
     whole spec fail validation and render no card at all."""

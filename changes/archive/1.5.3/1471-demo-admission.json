@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "体験版で入院の候補を採用するか判断できます",
+  "summary": "見本の投稿を読み、入院日を確認できたときは日付を入力して採用できます。不採用の理由を記録する練習もできます。",
+  "upgrade": "追加の設定は不要です。この操作はv1.5.3の体験版で選べます。初期化すると入力内容が消え、採用や不採用を決める前に戻ります。",
+  "details": [
+    "候補を見るだけでは入院期間も訪問予定も変わりません。入院日は空欄から始まり、採用しても訪問予定は変わりません。",
+    "架空の投稿と見本の解析結果を使います。実際のAIは動かさず、実際のMCSへの接続や外部への送信もありません。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/scenarios.py",
+    "scripts/development/local_chat_demo.py",
+    "scripts/development/careboard_demo/acceptance.py"
+  ]
+}

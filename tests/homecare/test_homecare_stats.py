@@ -7,6 +7,7 @@ import homecare_api
 import homecare_catalog
 import homecare_modules
 import homecare_stats
+import homecare_store
 import homecare_testkit
 import homecare_visits
 
@@ -63,6 +64,20 @@ def test_counts_follow_the_ledger(world):
     assert result["records"]["memo_missing"] == 1
 
 
+def test_urgent_visits_are_counted_by_declaration_not_by_spelling(world):
+    db, actor, pid = world
+    nursing = homecare_modules.Module(
+        "nursing", "合成職種", visit_kinds={"nursing.sudden_call": "合成の急な訪問", "nursing.non_emergency": "合成の訪問"},
+        urgent_kinds=("nursing.sudden_call",))
+    registry = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], nursing])
+    for kind in ("nursing.sudden_call", "nursing.non_emergency", "pharmacy.emergency_visit", "pharmacy.emergency_joint",
+                 "pharmacy.home_visit"):
+        homecare_visits.create(db, registry, {"patient_id": pid, "staff_id": actor, "kind": kind,
+                                              "visit_date": "2026-01-12", "status": "done"}, actor=actor)
+    month = homecare_stats.overview(db, registry, today="2026-01-12", now_hhmm="10:00")["visits"]["month"]
+    assert month["done"] == 5 and month["emergency_done"] == 3
+
+
 def test_task_overdue_counts_include_earlier_today_due_times(world):
     import homecare_stats
     import homecare_tasks
@@ -115,6 +130,48 @@ def test_memos_reduce_the_missing_count(world):
     assert after["records"]["memo_written"] == 1
 
 
+@pytest.mark.parametrize("staff_count", [0, 128])
+def test_staff_load_reads_availability_without_per_staff_queries(db, staff_count):
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO staff(name,created_at,updated_at) VALUES(?,1,1)",
+                       ((f"合成{i}",) for i in range(staff_count)))
+        db.execute("INSERT INTO staff_availability(staff_id,weekdays,daily_target) "
+                   "SELECT staff_id,'1,3',5 FROM staff WHERE staff_id%2=0")
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        load = homecare_stats._staff_load(db, REGISTRY, datetime.date(2026, 5, 31))
+    finally:
+        db.set_trace_callback(None)
+    assert len(load["items"]) == staff_count
+    assert all(row["week_target"] == (40 if row["staff_id"] % 2 else 10) for row in load["items"])
+    # 負荷の週、薬局の週、稼働設定を含む在籍職員の一覧。
+    assert sum(sql.lstrip().upper().startswith("SELECT") for sql in queries) == 3
+
+
+def test_staff_load_uses_defaults_only_for_missing_availability(db):
+    missing = homecare_testkit.old_row(db, "staff", name="合成B")
+    empty = homecare_testkit.old_row(db, "staff", name="合成A")
+    saved = homecare_testkit.old_row(db, "staff", name="合成A")
+    inactive = homecare_testkit.old_row(db, "staff", name="合成C", active=0)
+    db.executemany("INSERT INTO staff_availability(staff_id,weekdays,daily_target) VALUES(?,?,?)",
+                   [(empty, "", 8), (saved, "0,0,,bad", 3.5), (inactive, "1,2", 4)])
+    items = _read(db)["staff_load"]["items"]
+    assert [row["name"] for row in items] == ["合成A", "合成A", "合成B"]
+    # 保存済みの曜日は空要素だけを除き、重複もそのまま数える。
+    assert {row["staff_id"]: row["week_target"] for row in items} == {missing: 40, empty: 0, saved: 10.5}
+
+
+@pytest.mark.parametrize("weekdays,daily_target,error", [(None, 6, AttributeError), ("1,4", None, TypeError)])
+def test_staff_load_does_not_default_nulls_in_saved_availability(db, weekdays, daily_target, error):
+    staff_id = homecare_testkit.old_row(db, "staff", name="合成")
+    # 本表の NOT NULL 制約を保ち、破損した行の読取りだけを同名の一時表で模す。
+    db.execute("CREATE TEMP TABLE staff_availability AS SELECT ? AS staff_id, ? AS weekdays, ? AS daily_target",
+               (staff_id, weekdays, daily_target))
+    with pytest.raises(error):
+        homecare_stats._staff_load(db, REGISTRY, datetime.date(2026, 5, 31))
+
+
 def test_over_weekly_guide_flags_over_40(world):
     db, actor, pid = world
     for offset in range(6):
@@ -134,6 +191,7 @@ def test_staff_weekly_guide_identifies_its_kinds_and_counts_overnight_work_once(
     # Sunday closes the load table's week and opens the week of the 40-visit check (#1342).
     for _ in range(40):
         homecare_visits.create(db, REGISTRY, {**values, "visit_date": "2026-06-01", "status": "planned"}, actor=actor)
+    assert _read(db, "2026-05-31")["staff_load"]["over_weekly_guide"] == []
     homecare_visits.create(db, REGISTRY, {**values, "status": "done", "actual_start_time": "23:40",
                                           "actual_end_time": "00:25", "actual_end_next_day": 1}, actor=actor)
     homecare_visits.create(db, REGISTRY, {**values, "kind": "pharmacy.online", "status": "done"}, actor=actor)
@@ -147,6 +205,30 @@ def test_staff_weekly_guide_identifies_its_kinds_and_counts_overnight_work_once(
     assert following["items"][0]["week_count"] == 40 and following["over_weekly_guide"][0]["week_count"] == 41
     saturday = _read(db, "2026-05-30")["staff_load"]
     assert saturday["items"][0]["week_count"] == 2 and saturday["over_weekly_guide"] == []
+
+
+def test_staff_load_counts_a_round_once_and_orders_guides_by_week_start(world):
+    db, actor, pid = world
+    monday = homecare_modules.Module("synthetic", "合成", week_first_day=0,
+                                     visit_kinds={"synthetic.visit": "合成訪問"},
+                                     visit_counting={"synthetic.weekly": ("synthetic.visit",)})
+    registry = homecare_modules.Registry([REGISTRY.module("pharmacy"), monday])
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                       [(pid, actor, "synthetic.visit", "2026-05-25")] * 42
+                       + [(pid, actor, "pharmacy.home_visit", "2026-06-01")] * 40)
+        facility = homecare_testkit.old_row(db, "facilities", name="合成施設")
+        rid = homecare_testkit.old_row(db, "visit_rounds", facility_id=facility, staff_id=actor, round_date="2026-05-31")
+        for patient in (pid, homecare_testkit.old_row(db, "patients", name="合成患者")):
+            homecare_testkit.old_row(db, "visits", patient_id=patient, staff_id=actor, kind="pharmacy.home_visit",
+                                     visit_date="2026-05-31", round_id=rid)
+        homecare_testkit.old_row(db, "visits", patient_id=pid, staff_id=actor, kind="pharmacy.task.collection",
+                                 visit_date="2026-05-31")
+    load = homecare_stats._staff_load(db, registry, datetime.date(2026, 5, 31))
+    assert load["items"][0]["week_count"] == 43
+    assert load["weekly_guide_kinds"] == ["pharmacy.home_visit", "synthetic.visit"]
+    assert load["weekly_guide_periods"] == [["2026-05-25", "2026-05-31"], ["2026-05-31", "2026-06-06"]]
+    assert [row["week_count"] for row in load["over_weekly_guide"]] == [42, 41]
 
 
 def test_the_weekly_guide_without_a_module_covers_every_visit_of_the_monday_week(world):

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "共用PCで下書きの削除に失敗しても職員切替を可能に",
+  "summary": "共用PCでは、職員切替を承認すると同じブラウザの各タブをロックします。下書きの削除が競合した場合や、通信が途切れた場合にも画面を隠します。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "未保存の入力がある場合はロックする前に知らせます。「戻る」を選ぶと、入力を残したまま作業を続けられます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/resident_session.js",
+    "mcs/views/local_chat/record_forms.js"
+  ]
+}

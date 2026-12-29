@@ -63,3 +63,9 @@ function showOffice(options = {}) {
   hc.officeSection = officeSection(options.section);
   return officeScreens.items[hc.officeSection].show(options);
 }
+if (typeof hcScreens !== "undefined") {
+  hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: options => showOffice(options), available: () => hc.enabled});
+}
+if (typeof hcNav !== "undefined") {
+  hcNav.officeSection = (...args) => officeSection(...args);
+}

@@ -16,7 +16,7 @@ from c1_receiver import ReferenceReceiver
 import ext_contract as ext
 from test_c1_cli import world  # noqa: F401  (pytest fixture)
 from test_c1_envelopes import _records, _build
-from test_ext_contract import _auth, NOW
+from test_ext_contract import _auth, NOW, _records as _legacy_records
 from test_c1_delivery import authorization  # noqa: F401  (pytest fixture)
 
 EID = "0123456789abcdef01234567"
@@ -72,10 +72,13 @@ def test_withdrawal_rejects_one_defect(directive, code):
 
 
 def test_withdrawal_has_its_own_4kib_cap():
-    raw = json.dumps({"contract": "mcs-ext-withdraw/1", "envelope_id": EID,
-                      "auth_id": "a" * 5000, "reason": "operator_request"}).encode()
+    directive = {"contract": "mcs-ext-withdraw/1", "envelope_id": EID,
+                 "auth_id": "合成-c1", "reason": "operator_request"}
+    raw = json.dumps(directive, ensure_ascii=False).encode("utf-8")
+    for size in (4095, 4096):
+        assert envs.parse_withdrawal(raw.ljust(size, b" ")) == directive
     with pytest.raises(C1ContractError) as e:
-        envs.parse_withdrawal(raw)
+        envs.parse_withdrawal(raw.ljust(4097, b" "))
     assert e.value.code == "withdraw_too_large"
 
 
@@ -261,10 +264,26 @@ def test_snapshot_classification_is_opt_in(world, monkeypatch, capsys, orgs, kin
     assert kinds == {kind}
 
 
-def test_classification_requires_snapshot_and_c1(tmp_path, capsys):
-    code, out = _cli(capsys, ["handoff", "--classify-senders", "--auth", "a", "--records", "r",
-                              "--state", str(tmp_path), "--sink", str(tmp_path)])
-    assert code == 1 and out["reason"] == "c1_option_required"
+def _check_classification_refusal(capsys, auth, rows, *options, reason):
+    source = auth.parent / "records.jsonl"
+    source.write_text("\n".join(json.dumps(row) for row in rows))
+    args = ["handoff", "--dry-run", *options, "--auth", str(auth), "--records", str(source),
+            "--state", str(auth.parent / "state"), "--sink", str(auth.parent / "sink")]
+    code, out = _cli(capsys, args)
+    assert code == 0 and out["status"] == "dry_run"
+    code, out = _cli(capsys, [*args, "--classify-senders"])
+    assert code == 1 and out["reason"] == reason
+
+
+def test_classification_requires_c1(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(export_delivery.time, "time", lambda: NOW)
+    _check_classification_refusal(capsys, _auth(tmp_path), _legacy_records(),
+                                  reason="c1_option_required")
+
+
+def test_c1_classification_requires_snapshot(authorization, capsys):  # noqa: F811
+    _check_classification_refusal(capsys, authorization, _records((5,)), "--c1",
+                                  reason="classify_senders_snapshot_required")
 
 
 def test_rerun_over_outbox_skips_receipts_and_keeps_acked(staged, tmp_path, capsys):

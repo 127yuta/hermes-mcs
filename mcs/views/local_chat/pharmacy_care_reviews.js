@@ -91,6 +91,7 @@ function careReviewForm(patient, data, reload, proof) {
     };
     input("coverage_id").closest(".hc-field").append(summary);
     input("coverage_id").addEventListener("change", details);
+    input("coverage_id").dataset.draftChange = "true";
     details();
     for (const [name] of spec) if (name !== "confirmed") {
       input(name).oninput = input(name).onchange = () => {checked.checked = false;};
@@ -100,6 +101,9 @@ function careReviewForm(patient, data, reload, proof) {
     el("button", "内容を確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const reset = guardForm(form, title);
+  if (proof) for (const [key] of CARE_PROOFS) input(key).dataset.noDraft = "true";
+  bindEditorDraft(form, ["careReview", patient.patient_id, proof ? "proof" : "application", data.billing?.revision ?? null,
+    periods.map(row => [row.coverage_id, row.version])]);
   form.onsubmit = event => {
     event.preventDefault();
     const values = formValues(fields, spec), invalid = [];
@@ -154,7 +158,7 @@ function careReviewPanel(patientId, data, reload) {
     controls.append(open);
   }
   add("申請・区分変更", () => careReviewForm(patient, data, reload, false));
-  if (canOpenPatientFiles()) add("証の写しを保存", () => {
+  if (canUploadPatientFiles()) add("証の写しを保存", () => {
     const names = Object.fromEntries(CARE_PROOFS), kind = field(["proof", "保存する証", "select", names], "certificate_id", "care");
     const upload = fileForm(patient, data.file_rules, reload, "介護保険証");
     kind.querySelector("select").onchange = event => {
@@ -164,8 +168,8 @@ function careReviewPanel(patientId, data, reload) {
   });
   add("証を確認・履歴に追加", () => careReviewForm(patient, data, reload, true));
   box.append(controls, editor);
-  if (!canOpenPatientFiles()) box.append(el("p", "写しの登録・閲覧には職員認証付きのまちそいを使います。", "hc-quiet"));
-  else {
+  if (!fileSession()) box.append(el("p", "写しの登録・閲覧には職員認証付きのまちそいを使います。", "hc-quiet"));
+  else if (canOpenPatientFiles()) {
     const notice = sharedPdfNotice(data.documents);
     if (notice) box.append(el("p", notice, "hc-quiet"));
   }

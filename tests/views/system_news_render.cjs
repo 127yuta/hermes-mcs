@@ -33,6 +33,7 @@ const show = async data => {
   await context.loadSystemNews(box, () => true);
   return box;
 };
+process.exitCode = 1;
 (async () => {
   const markup = "<img src=x onerror=alert(1)>";
   const box = await show({offer: "available", readable: true, items: [
@@ -148,4 +149,4 @@ const show = async data => {
   assert.equal(await opening({offer: "available", readable: false, items: [item({})]}), false);
   assert.equal(await opening(new Error()), false);
   assert.equal(await opening({offer: "available", readable: true, items: [item({})]}, {left: true}), false);
-})().catch(error => { console.error(error); process.exitCode = 1; });
+})().then(() => { process.exitCode = 0; }, error => { console.error(error); });

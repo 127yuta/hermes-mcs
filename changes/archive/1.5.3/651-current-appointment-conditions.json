@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問予定の参考実績と同席の指定を、集計時点と最新の申し送りに合わせて表示",
+  "summary": "集計当日の予定で、締切より前と確認できないものは過去の除外件数に含めません。申し送り元の訪問日を訂正すると、訂正前の同席指定は予定表に残りません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["担当や権限の条件により同席の指定を確認できないときは、予定表と詳細に「同席の指定は未取得」と表示します。"],
+  "refs": ["#651", "mcs/homecare/pharmacy/pharmacy_visit_effort.py", "tests/homecare/test_pharmacy_visit_effort.py"]
+}

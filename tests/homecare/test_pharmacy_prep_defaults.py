@@ -156,3 +156,70 @@ def test_preparation_history_skips_pairs_without_prep_and_resolves_generics_once
     assert prep.changes(db, pid, start="2020-01-01", end="2020-01-03") == {
         "items": [], "unreadable": 0, "more": False}
     assert resolved == [] and compared == []
+
+
+def test_plain_courses_share_validation_only_within_one_read(ledger, monkeypatch):
+    db, actor, pid = ledger
+    save(ledger)
+    keys = []
+    for day in range(1, 26):
+        fields = {"patient_id": pid, "issued_on": f"2020-01-{day:02}", "institution": "合成甲",
+                  "lines": [line(days=7), line("合成薬B", rp_no=2, days=14)]}
+        keys.append(rx.create(db, fields, actor=actor)["prescription_id"])
+    # No preparation anywhere. A single corrupt line (including the out-of-window predecessor)
+    # or an entirely missing course still has to be counted, once per prescription.
+    db.execute("UPDATE pharmacy_prescription_lines SET dosage=? WHERE prescription_id IN (?, ?) AND position=2",
+               ('{"amount":"1"}', keys[0], keys[2]))
+    db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=?", (keys[3],))
+    decoded, sql = [], []
+    original = rx._line
+
+    def decode(row, *, for_review):
+        assert for_review
+        decoded.append(1)
+        return original(row, for_review=for_review)
+
+    monkeypatch.setattr(rx, "_line", decode)
+    db.set_trace_callback(sql.append)
+    try:
+        found = prep.changes(db, pid, start="2020-01-02")
+    finally:
+        db.set_trace_callback(None)
+    assert found["unreadable"] == 3 and not found["more"]
+    assert [item["kind"] for item in found["items"]] == ["default"]
+    assert len(decoded) == 3
+    assert sum("FROM pharmacy_prescription_lines " in query for query in sql) == 1
+    assert not any("SELECT * FROM pharmacy_prescriptions " in query or "pharmacy_prep_reasons" in query for query in sql)
+    db.execute("UPDATE pharmacy_prescription_lines SET dosage=(SELECT dosage FROM pharmacy_prescription_lines "
+               "WHERE prescription_id=? AND position=2) WHERE prescription_id=? AND position=2", (keys[1], keys[2]))
+    assert prep.changes(db, pid, start="2020-01-03")["unreadable"] == 1
+
+
+def test_preparation_review_matches_full_timeline_with_old_and_sparse_instructions(ledger):
+    db, actor, pid = ledger
+    keys = []
+    for day in range(1, 30):
+        fields = {"patient_id": pid, "issued_on": f"2020-01-{day:02}", "institution": "合成甲",
+                  "lines": [line(days=7)], "prep_groups": [], "mixes": []}
+        keys.append(rx.create(db, fields, actor=actor)["prescription_id"])
+    # Old instructions well before the last 20, a note by itself, the last published reason,
+    # and an unreadable course outside every marked pair.
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=NULL,dosage=NULL WHERE prescription_id=?", (keys[0],))
+    db.execute("UPDATE pharmacy_prescription_lines SET pack_exclusion_note='合成' WHERE prescription_id=?", (keys[1],))
+    db.execute("INSERT INTO pharmacy_prescription_mixes(prescription_id,mix_no,rp_no,ratio_text) VALUES (?,1,1,'1:1')",
+               (keys[4],))
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?", ('{"form":"1"}', keys[9]))
+    db.executemany("INSERT INTO pharmacy_prep_reasons(prescription_id,version,reason) VALUES (?,?,?)",
+                   [(keys[4], 1, "合成の前版"), (keys[4], 2, "合成の現行")])
+    headers = rx.history_headers(db, pid)
+    for start, end, limit in [(None, None, 20), ("2020-01-03", None, 1), ("2020-01-05", "2020-01-05", 2),
+                              ("2020-01-11", None, 20), ("2020-01-12", None, 20)]:
+        _, pairs = prep.change_pairs(headers, start, end)
+        full = rx.courses_by_id(db, {key for pair in pairs for key in pair}, positions=True)
+        expected = prep.changes_for_pairs(db, pid, pairs, full, limit, start=start, end=end)
+        assert prep.changes(db, pid, limit, start=start, end=end) == expected
+    found = prep.changes(db, pid)
+    reasons = {row["prescription_id"]: row["reason"] for row in found["items"]}
+    assert reasons[keys[4]] == "合成の現行" and keys[5] in reasons
+    assert keys[1] in reasons and keys[2] in reasons
+    assert found["unreadable"] == 1

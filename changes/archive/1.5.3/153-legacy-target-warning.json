@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "追加指示の対象薬が分からない処方に原本確認の案内を表示",
+  "summary": "以前の処方で追加指示の対象となる薬の行が欠けていても、ほかの処方を引き続き閲覧できます。該当する処方は、履歴と調剤ボードで原本の確認を案内します。権限のある職員は処方や調剤指図を取り消せます。",
+  "upgrade": "追加の設定は不要です。対象薬が分からないと表示されたときは、処方の原本を確認してください。",
+  "details": [
+    "対象の薬を推測して表示しません。該当する処方は訂正、服用期間の確定、複製、書き写し、調剤指図の作成ができず、取り消した後は元に戻せません。",
+    "前回Doの候補から対象薬が分からない処方を除いたときは、候補が1件でも処方元を選んでから写します。",
+    "直近の処方で対象薬が分からないときは、いつもの調剤方法を古い処方から写せないようにしました。直近の処方が履歴の最初のページにない場合も、原本の確認を案内します。",
+    "該当する指図では入力を含む工程の進行、再開、確認表の出力を止めます。差し戻し、予定変更、取消し、抜薬の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/pharmacy_defaults.js",
+    "tests/views/local_chat_dom/suites/rx_copy_usage.js",
+    "tests/views/local_chat_dom/suites/dispensing.js",
+    "tests/views/local_chat_dom/suites/rx_defaults.js"
+  ]
+}

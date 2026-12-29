@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "QR読み取り後の確認で、追加指示とグループの不足を辿れるように変更",
+  "summary": "読み取った処方で追加指示の訂正を求められたときは、該当する指示に移動できます。調剤グループが未入力なら、グループを作る行の操作を案内します。",
+  "upgrade": "画面を更新してから使えます。",
+  "details": [
+    "確認中に削除した指示や、同じ位置に新しく入れた別の指示には、前の指摘を表示しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "mcs/views/local_chat/pharmacy_prep.js"
+  ]
+}

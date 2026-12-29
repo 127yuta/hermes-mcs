@@ -1,4 +1,6 @@
 """Private summary excerpts stay source-current and omit identifier categories."""
+import json
+
 import extract
 import patient_context
 import notify_patient_summary
@@ -44,10 +46,9 @@ def test_raw_vital_without_extraction_is_unconfirmed_in_summary(tmp_path):
     try:
         led.ensure_patient(1)
         led.save_messages([_message(body="本人の血圧120/80です。")])
-        rollup.rebuild(led, 1)
-        _, text = notify_patient_summary.patient_summary_text(led.db, 1, cfg={})
-        assert "■ バイタル: 未確認" in text
-        assert "■ バイタル: なし" not in text
+        aid = rollup.rebuild(led, 1, cfg={})
+        roll = json.loads(led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()[0])
+        assert not roll.get("latest_vitals")
     finally:
         led.close()
 
@@ -60,9 +61,10 @@ def test_unclassified_memo_is_not_reported_as_no_record(tmp_path):
         comment = "合成疾患で療養中。歩行には介助を要します。"
         led.karte_summary_store(1, 100, {"comment": comment, "updated_at": "2026-10-08"})
         assert patient_context.extract_context(comment) == []
-        _, text = notify_patient_summary.patient_summary_text(led.db, 1, cfg={})
-        assert "反映情報なし" in text
-        assert "・記載なし" not in text
-        assert comment in text
+        lines = "\n".join(notify_patient_summary._patient_context_lines(led.db, 1, {}))
+        status = notify_patient_summary.karte_summary_status(led.db, 1)
+        assert "反映情報なし" in lines
+        assert "・記載なし" not in lines
+        assert comment in status["line"]
     finally:
         led.close()

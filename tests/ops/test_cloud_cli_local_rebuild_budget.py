@@ -24,6 +24,38 @@ MONTH_END_PAIRS = 15                # ~84k rows: the month-end estimate (~80k, A
 MONTH_END_META = 925                # chars: ~3.7KB observed per row (strings x4), production density
 
 
+def _cloned_rows(seed, pairs, pad):
+    templates = {kind: json.loads(row['meta']) for kind, row in seed.items()}
+
+    def clone_row(kind, mid, rid, *, pad_to=0, created_at=None):
+        row = seed[kind]
+        meta = templates[kind].copy()  # Only top-level fields change; nested values are shared.
+        meta.update(reservation_id=rid, message_id=mid, unit_key=str(mid))
+        text = json.dumps(meta)
+        if pad_to > len(text):
+            meta['synthetic_pad'] = 'x' * (pad_to - len(text) - 20)
+            text = json.dumps(meta)
+        return (kind, 1, mid, row['model'], text, row['content'],
+                row['created_at'] if created_at is None else created_at)
+
+    for mid in range(3, MESSAGES + 3):
+        for _ in range(pairs):
+            rid = uuid.uuid4().hex
+            for kind in seed:
+                yield clone_row(kind, mid, rid, pad_to=pad)
+    if pad:
+        # the month edges the tally must still cover: a prior-month reservation whose result came
+        # this month (late), and reservations with no result yet (unsettled), on the oldest
+        # messages so the newest-first bundle never reaches them
+        month = cloud_policy._periods(time.time())[1]
+        for mid in range(3, 13):
+            rid = uuid.uuid4().hex
+            yield clone_row('cloud_usage_reserve', mid, rid, created_at=month - 86400)
+            yield clone_row('cloud_usage_result', mid, rid)
+        for mid in range(13, 23):
+            yield clone_row('cloud_usage_reserve', mid, uuid.uuid4().hex)
+
+
 def _clone(legacy, tmp_path, pairs, pad=0):
     """The legacy unit's real reservation/result pair cloned to 2800 messages x ``pairs``, each meta
     padded with a synthetic filler to ``pad`` chars, then published as the CLI's ledger
@@ -34,39 +66,9 @@ def _clone(legacy, tmp_path, pairs, pad=0):
     seed = {kind: dict(db.execute("SELECT * FROM artifacts WHERE kind=? AND message_id=1", (kind,)).fetchone())
             for kind in ('cloud_usage_reserve', 'cloud_usage_result')}
     ledger.save_messages([_message(mid) for mid in range(3, MESSAGES + 3)])
-    rows = []
-    for mid in range(3, MESSAGES + 3):
-        for _ in range(pairs):
-            rid = uuid.uuid4().hex
-            for kind, row in seed.items():
-                meta = json.loads(row['meta'])
-                meta.update(reservation_id=rid, message_id=mid, unit_key=str(mid))
-                text = json.dumps(meta)
-                if pad > len(text):
-                    meta['synthetic_pad'] = 'x' * (pad - len(text) - 20)
-                    text = json.dumps(meta)
-                rows.append((kind, 1, mid, row['model'], text, row['content'], row['created_at']))
-    if pad:
-        # the month edges the tally must still cover: a prior-month reservation whose result came
-        # this month (late), and reservations with no result yet (unsettled), on the oldest
-        # messages so the newest-first bundle never reaches them
-        month = cloud_policy._periods(time.time())[1]
-        for mid in range(3, 13):
-            rid = uuid.uuid4().hex
-            for kind, row in seed.items():
-                meta = json.loads(row['meta'])
-                meta.update(reservation_id=rid, message_id=mid, unit_key=str(mid))
-                rows.append((kind, 1, mid, row['model'], json.dumps(meta), row['content'],
-                             month - 86400 if kind == 'cloud_usage_reserve' else row['created_at']))
-        for mid in range(13, 23):
-            meta = json.loads(seed['cloud_usage_reserve']['meta'])
-            meta.update(reservation_id=uuid.uuid4().hex, message_id=mid, unit_key=str(mid))
-            row = seed['cloud_usage_reserve']
-            rows.append(('cloud_usage_reserve', 1, mid, row['model'], json.dumps(meta), row['content'],
-                         row['created_at']))
     with db:
         db.executemany("INSERT INTO artifacts(kind,project_id,message_id,model,meta,content,created_at) "
-                       "VALUES(?,?,?,?,?,?,?)", rows)
+                       "VALUES(?,?,?,?,?,?,?)", _cloned_rows(seed, pairs, pad))
     root = tmp_path / 'synthetic-root'
     (root / 'data').mkdir(parents=True)
     path = root / 'data' / 'ledger.db'

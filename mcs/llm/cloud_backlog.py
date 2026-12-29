@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import random
+import sqlite3
 import sys
 import threading
 import time
@@ -302,6 +303,7 @@ def worker(parent, *, index=None, context_only=False):
     global _parent
     _parent = parent
     import cloud_inference
+    import cloud_history_scope
     import extract_llm
     import patient_context_refresh
     import semantic_drain
@@ -342,20 +344,24 @@ def worker(parent, *, index=None, context_only=False):
         carry_failures = 0
         semantic_lock_failures = 0
         idle_s = _IDLE_FIRST_S
+        idle_until = 0.0
+        idle_policy = None
         last_held_route = None  # last completed selection, only if it saw held work alone
         capacity_checked = float("-inf")
 
         def wait(code):
             _defer(waiting, code)
 
-        def idle_wait(seconds):
-            # A long wait still notices a parent exit or an update every ordinary cap.
-            while seconds > 0:
-                step = min(_IDLE_MAX_S, seconds)
-                time.sleep(step)
-                seconds -= step
-                if seconds > 0 and (os.getppid() != parent or writer_lock.updater_state() != initial):
-                    return
+        def policy(row, config, resolved):
+            # Timing only. The real selectors still verify control, receipts and admission.
+            try:
+                return routes, payload_hash((tuple(row) if row else None, resolved, config.get("semantic")))
+            except (TypeError, ValueError, RecursionError):
+                return None
+
+        def observe_selection(row, config, resolved):
+            nonlocal selected_policy
+            selected_policy = policy(row, config, resolved)
 
         def settle_carry(trigger):
             deadline = time.monotonic() + 3.0
@@ -405,7 +411,7 @@ def worker(parent, *, index=None, context_only=False):
                     continue
                 settings = cloud_inference.resolve_cloud_settings(cfg)
                 _note_provider(provider_seen, settings)
-                routes = cloud_backlog_pool.backlog_routes(cfg, settings, worker=True)
+                routes = cloud_backlog_pool.backlog_routes(cfg, settings, worker=True, root=HOME)
                 if last_held_route not in routes:
                     last_held_route = None
                 if index is not None:
@@ -434,6 +440,21 @@ def worker(parent, *, index=None, context_only=False):
                 if not routes:
                     wait("cloud_route_closed")
                     continue
+                if idle_policy is not None and time.monotonic() < idle_until:
+                    # An expired wait goes straight to admission. Only the selector reads
+                    # history then, and its own observation is compared below.
+                    try:
+                        current = policy(cloud_history_scope.selection_row(ledger.db), cfg, settings)
+                    except sqlite3.Error:
+                        current = None
+                    if current != idle_policy:
+                        idle_policy = last_held_route = None
+                        idle_s = _IDLE_MAX_S
+                    else:
+                        remaining = idle_until - time.monotonic()
+                        if remaining > 0:
+                            time.sleep(min(_IDLE_MAX_S, remaining))
+                    continue  # repeat the parent and update guards after a potentially slow read
                 route, resume_ids, blocked = cloud_backlog_pool.backlog_turn(
                     HOME, cfg, settings, ledger, routes, semantic_first=semantic_first)
                 if blocked:
@@ -444,6 +465,9 @@ def worker(parent, *, index=None, context_only=False):
                     continue
                 extract = route == "reextract"
                 phase = "extract" if extract else "semantic"
+                # Include the last short pass (16 s) so its hold can cross to the other route.
+                selected_policy = None
+                ledger._observe_backlog_scope = observe_selection if idle_s * 2 > _IDLE_MAX_S else None
                 started = time.monotonic()
                 try:
                     if extract:
@@ -537,6 +561,10 @@ def worker(parent, *, index=None, context_only=False):
                         return
                     # Admission and lock contention can skip turns. Only the last completed
                     # selection on the other active route can carry its longer wait forward.
+                    if idle_s > _IDLE_MAX_S and (idle_policy is None or selected_policy != idle_policy):
+                        idle_s = _IDLE_MAX_S
+                        last_held_route = None
+                    idle_policy = None
                     held_elsewhere = last_held_route is not None and last_held_route != route
                     last_held_route = route if _only_held_left(result) else None
                     if result.get("done"):
@@ -547,7 +575,14 @@ def worker(parent, *, index=None, context_only=False):
                         time.sleep(idle_s)
                     else:
                         pause, idle_s = _idle_step(idle_s, result, held_elsewhere)
-                        idle_wait(pause)
+                        if idle_s > _IDLE_MAX_S:
+                            if selected_policy is None:
+                                idle_s = _IDLE_MAX_S
+                                last_held_route = None
+                            else:
+                                idle_policy = selected_policy
+                                idle_until = time.monotonic() + pause
+                        time.sleep(min(_IDLE_MAX_S, pause))
                 except writer_lock.RunLockLost:
                     return
                 except semantic_runtime.RuntimeGuardError:

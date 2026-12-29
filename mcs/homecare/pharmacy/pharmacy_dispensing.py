@@ -1,5 +1,8 @@
 """処方ごとの調剤指図。現在の工程は一覧用に保持し、実施者と確認内容は追記した履歴から読む。"""
+from collections import defaultdict
+from fractions import Fraction
 import hashlib
+from itertools import zip_longest
 import json
 import time
 
@@ -8,10 +11,15 @@ import homecare_outputs
 import homecare_settings
 from homecare_records import (InvalidFields, calendar_date, clock_time, page, record_id, require_actor,
                               require_same_version, text_field)
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
+import pharmacy_expected
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
+import pharmacy_instructions as instruction_rules
 import pharmacy_prescriptions
 from pharmacy_settings import SETTINGS
 from pharmacy_staff import require_pharmacist
+from snapshot_access import table_exists
 
 STEPS = ("input", "packaging", "audit", "stapling", "set")
 CHECKS = ("prescription", "drug", "packaging", "label", "patient")
@@ -31,35 +39,291 @@ def content_digest(rx):
     # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
     content = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
                                       "prescriber", "lines", "prep_groups", "mixes")]
+    if rx.get("instructions"):
+        content.append(rx["instructions"])
+    # Prescriptions without a sealed paper keep their original byte sequence.
+    if work_digest := (rx.get("paper_origin") or {}).get("work_digest"):
+        content.append(work_digest)
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def compare_work(db, prescriptions, references):
+    """Return the current digests and changed (prescription, working version, saved digest) references.
+
+    A pre-paper digest proves only the registered content. For such a match, independently require the
+    sealed paper in force at the working version to agree with the prescription being compared.
+    """
+    digests = {key: content_digest(rx) for key, rx in prescriptions.items()}
+    changed, legacy, wanted = set(), {}, set()
+    for key, version, saved in references:
+        if not saved or saved == digests.get(key):
+            continue
+        changed.add((key, version, saved))
+        rx = prescriptions.get(key)
+        if (not rx or not (rx.get("paper_origin") or {}).get("work_digest")
+                or type(version) is not int or not 0 < version <= rx["version"]):
+            continue
+        if key not in legacy:
+            legacy[key] = content_digest({**rx, "paper_origin": None})
+        if saved == legacy[key]:
+            wanted.add((key, rx["patient_id"], version))
+    if wanted and table_exists(db, "pharmacy_paper_prescriptions"):
+        for key, version, prior in db.execute("""
+                WITH wanted AS (
+                    SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS patient,
+                           json_extract(value,'$[2]') AS edition FROM json_each(?))
+                SELECT id, edition, (SELECT p.work_digest FROM pharmacy_paper_prescriptions p
+                    WHERE p.prescription_id=wanted.id AND p.patient_id=wanted.patient AND p.version<=wanted.edition
+                    ORDER BY p.version DESC LIMIT 1) FROM wanted""", (json.dumps(list(wanted)),)):
+            if prior and prior == prescriptions[key]["paper_origin"]["work_digest"]:
+                changed.discard((key, version, legacy[key]))
+    return digests, changed
 
 
 def attach_content_changes(db, rows, id_field, version_field):
     """Compare dispensing instructions in bulk only where the prescription version advanced."""
     pending = [row for row in rows if row["prescription_digest"] and row[version_field] != row["current_version"]]
     current = pharmacy_prescriptions.for_ids(db, list({row[id_field] for row in pending}))
-    digests = {key: content_digest(rx) for key, rx in current.items()}
+    _, changed = compare_work(db, current, ((r[id_field], r[version_field], r["prescription_digest"]) for r in pending))
     for row in rows:
         saved = row.pop("prescription_digest")
-        row["content_changed"] = bool(saved and saved != digests.get(row[id_field], saved))
+        row["content_changed"] = bool(saved and (row[id_field], row[version_field], saved) in changed)
 
 
-def _state(row, rx):
+def _whole_crush_quantity(line, quantity):
+    """Only an exact product or potency match covers the whole recorded amount. Never convert units."""
+    dosage = line.get("dosage") or {}
+    form = (line.get("direction") or {}).get("form")
+    basis = {"1": "product", "2": "potency"}.get(dosage.get("potency"))
+    active_schedule = any(inst.get("status") not in ("none", "not_applicable")
+                          for inst in line.get("schedule_instructions") or ())
+    if (not basis or quantity.get("basis") != basis or quantity.get("unit") != dosage.get("unit")
+            or active_schedule or line.get("unreadable_direction")):
+        return False
+    meaning = quantity.get("meaning")
+    try:
+        amount = Fraction(dosage["amount"])
+        checked = Fraction(quantity["amount"])
+        if checked <= 0 or amount <= 0:
+            return False
+        if meaning == "single" and form == "1":
+            if dosage.get("portions"):
+                parts = [Fraction(part) for part in dosage["portions"]]
+                return sum(parts) == amount and all(part == checked for part in parts)
+            # A daily total alone does not establish equal portions at multiple times.
+            if line.get("per_day") != 1 and not dosage.get("single"):
+                return False
+            return checked * (line.get("per_day") or 0) == amount and (
+                not dosage.get("single") or Fraction(dosage["single"]) == checked)
+        if meaning == "total":
+            if form == "1":
+                return checked == amount * (line.get("days") or 0)
+            if form == "2":
+                return checked == amount * (line.get("times") or 0)
+            return form in ("3", "4", "5", "6", "9") and checked == amount
+        return (form, meaning) in (("1", "day"), ("2", "single")) and checked == amount
+    except (TypeError, ValueError, KeyError, ZeroDivisionError):
+        return False
+
+
+def _crush_line_timings(line):
+    """Use line timings only when readable and matched to an explicit daily count."""
+    if line.get("unreadable_direction"):
+        return ()
+    slots = pharmacy_expected.line_timings(line)
+    if not slots or type(line.get("per_day")) is not int or line["per_day"] != len(slots):
+        return ()
+    dosage = line.get("dosage") or {}
+    portions = dosage.get("portions")
+    if portions and len(portions) != len(slots):
+        return ()
+    if dosage.get("single") and dosage.get("amount") and (line.get("direction") or {}).get("form") in (None, "1"):
+        try:
+            if Fraction(dosage["single"]) * len(slots) != Fraction(dosage["amount"]):
+                return ()
+        except (TypeError, ValueError, ZeroDivisionError):
+            return ()
+    return slots
+
+
+def _whole_crush_scope(rx, position, item):
+    """Resolve explicit limits against this line, never against another member of the group."""
+    start, end = item.get("starts_on"), item.get("ends_on")
+    quantity = item["value"].get("quantity")
+    if not (start or end or quantity):
+        return True
+    line = pharmacy_expected.scheduled_line(rx["lines"][position - 1], rx["instructions"], position=position)
+    if start or end:
+        if not rx.get("issued_on") or "line_kind" not in line:
+            return False
+        period = pharmacy_expected.line_period(line, rx["issued_on"])
+        if (period["mark"] != "period" or not period.get("start")
+                or period["end"].isoformat() < period["start"]
+                or (start and start != period["start"])
+                or (end and end != period["end"].isoformat())):
+            return False
+    return not quantity or _whole_crush_quantity(line, quantity)
+
+
+def _uncovered_crush_lines(rx):
+    """Older registrations can carry a crush group without an additional processing instruction."""
+    groups = rx.get("prep_groups") or ()
+    pending = {(group["group_no"], pos, timing) for group in groups if group["kind"] == "crush"
+               for pos in group["positions"]
+               for timing in group.get("timings") or _crush_line_timings(rx["lines"][pos - 1]) or (None,)}
+    if not pending:
+        return []
+    for item in rx.get("instructions") or ():
+        if (not isinstance(item, dict) or item.get("kind") != "processing"
+                or (item.get("value") or {}).get("method") != "crush" or not item.get("targets")):
+            continue
+        targets = item["targets"]
+        positions = instruction_rules.positions(targets, rx["lines"], groups)
+        selected = {t["number"] for t in targets} if targets[0]["scope"] == "group" else None
+        # An unchecked instruction already blocks its own targets below. A limited check
+        # cannot authorize another group, time of day or an unrestricted course.
+        timings = item.get("timings")
+        if instruction_rules.is_processing_confirmed(item):
+            positions = {pos for pos in positions if _whole_crush_scope(rx, pos, item)}
+        pending = {(group, pos, timing) for group, pos, timing in pending
+                   if pos not in positions or (selected and group not in selected) or (timings and timing not in timings)}
+    return sorted({pos for _, pos, _ in pending})
+
+
+def _instruction_blockers(rx):
+    """Return unconfirmed or conflicting complex instructions that must block dispensing progress."""
+    if rx.get("unreadable_targets"):
+        return [{"kind": "instruction", "reason": "missing_target", "targets": []}]
+    blockers = []
+    for item in rx.get("instructions") or ():
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        status = item.get("status")
+        targets = list(item.get("targets") or ())
+        if reason := instruction_rules.confirmation_blocker(item):
+            blockers.append({"kind": kind, "reason": reason, "targets": targets})
+        elif kind in ("continuous_infusion", "injection_mix") and status != "confirmed":
+            blockers.append({"kind": kind, "reason": f"status_{status}", "targets": targets})
+        elif status == "conflict" or instruction_rules.mixture_conflicts(item, rx):
+            blockers.append({"kind": kind, "reason": "status_conflict", "targets": targets})
+    if missing := _uncovered_crush_lines(rx):
+        blockers.append({"kind": "processing", "reason": "processing_unconfirmed",
+                         "targets": [{"scope": "line", "number": pos} for pos in missing]})
+    return blockers
+
+
+def _working_course(db, row, instructions):
+    """Bind the sealed instructions to the unique audited rows used for this order, never to today's rows."""
+    missing = {"patient_id": row["patient_id"], "instructions": instructions, "lines": []}
+    if not instructions or not row["snapshot"] or not row["content_digest"]:
+        return missing
+    saved = json.loads(row["snapshot"])
+    if (saved.get("voided_at") is not None or saved.get("void_kind") == "wrong_patient"
+            or not isinstance(saved.get("paper_origin") or {}, dict)
+            or not isinstance(saved.get("lines"), list) or not saved["lines"]
+            or not all(isinstance(line, dict) and line.get("drug_name") for line in saved["lines"])):
+        return missing
+    # A confirmation or a receipt may keep a sparse set of stored row numbers. Match the seal
+    # against that edition's audited order only. Never recover the mapping from today's rows.
+    if "instruction_positions" in saved:
+        positions = saved.pop("instruction_positions")
+        if (not isinstance(positions, list) or len(positions) != len(saved["lines"])
+                or not all(type(n) is int and n > 0 for n in positions) or sorted(set(positions)) != positions):
+            return missing
+        try:
+            instructions = instruction_rules.ordered_targets(instructions, {n: i for i, n in enumerate(positions, 1)})
+        except InvalidFields:
+            return missing
+    if saved.get("instructions") != instructions:
+        return missing
+    key = row["prescription_id"]
+    try:
+        _, changed = compare_work(db, {key: saved}, [(key, row["version"], row["content_digest"])])
+    except KeyError:  # A partial legacy snapshot cannot establish the original drug correspondence.
+        return missing
+    return missing if changed else saved
+
+
+def _prior_instructions(db, rows):
+    """Read each working version and attach each distinct instruction edition once, including removals."""
+    if not rows or not table_exists(db, "pharmacy_instruction_versions"):
+        return {}
+    marks, args = in_values([row["order_id"] for row in rows])
+    editions, working = defaultdict(dict), {}
+    for row in db.execute(f"""
+            WITH working AS (
+              SELECT DISTINCT o.prescription_id,o.patient_id,o.content_version AS version,o.content_digest,r.void_kind,
+                   (SELECT max(v.version) FROM pharmacy_instruction_versions v
+                    WHERE v.owner_kind='prescription' AND v.owner_id=o.prescription_id
+                    AND v.patient_id=o.patient_id AND v.version<=o.content_version) AS instruction_version
+              FROM pharmacy_dispensing_orders o JOIN pharmacy_prescriptions r
+                ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
+              WHERE o.order_id IN ({marks}) AND r.instruction_version>o.content_version)
+            SELECT w.*, CASE WHEN w.instruction_version IS NOT NULL AND w.void_kind IS NOT 'wrong_patient' THEN
+                (SELECT CASE WHEN count(*)=1 THEN max(a.after_json) END FROM audit_events a
+                 WHERE a.entity_id=w.prescription_id AND a.kind IN ('pharmacy.prescription.create',
+                       'pharmacy.prescription.update','pharmacy.prescription.restore','pharmacy.prescription.confirm-periods')
+                 AND CASE WHEN json_valid(a.after_json) THEN json_extract(a.after_json,'$.patient_id')=w.patient_id
+                     AND json_extract(a.after_json,'$.prescription_id')=w.prescription_id
+                     AND json_extract(a.after_json,'$.version')=w.version END)
+                END AS snapshot FROM working w""", args):
+        # The current edition is already attached. Multiple earlier working versions can share one seal.
+        key, edition = row["prescription_id"], row["instruction_version"]
+        sealed = editions[key].setdefault(edition, dict(row)) if edition else {}
+        working[key, row["version"], row["content_digest"]] = row, sealed
+    # attach accepts one edition per prescription. Batch unrelated prescriptions even when their versions differ.
+    for batch in zip_longest(*(versions.values() for versions in editions.values())):
+        instruction_store.attach(db, "prescription", (row for row in batch if row is not None))
+    return {ref: _working_course(db, row, sealed.get("instructions", [])) for ref, (row, sealed) in working.items()}
+
+
+def _state(row, rx, prior, digests, changed):
     order = dict(row)
-    digest = content_digest(rx)
+    rx_instructions = rx.get("instructions") or []
+    blocked_reasons = _instruction_blockers(rx)
+    ref = row["prescription_id"], row["content_version"], row["content_digest"]
+    before = prior.get(ref) if ref in changed else None
+    board_summary = instruction_diff.summarize_prior_instructions(
+        None if rx.get("unreadable_targets") else before, rx)["dispensing_board"]
+    detail_sections = instruction_diff.required_detail_sections(rx.get("lines") or [], rx_instructions)
     order["current_version"] = rx["version"]
-    order["current_digest"] = digest
-    order["changed"] = order["content_digest"] not in (None, digest)
-    order["stale"] = bool(order["voided"] or order["changed"])
-    order["ready"] = order["status"] == "ready" and not order["stale"]
+    order["current_digest"] = digests[row["prescription_id"]]
+    order["changed"] = ref in changed
+    order["stale"] = bool(order["voided"] or order["changed"] or rx.get("unreadable_targets"))
+    order["blocked_reasons"] = blocked_reasons
+    order["instruction_summary"] = board_summary
+    order["required_detail_sections"] = detail_sections
+    order["ready"] = order["status"] == "ready" and not order["stale"] and not blocked_reasons
     order["started"] = order["assignee"] is not None
     return order
 
 
-def _summaries(db, rows):
+def _summaries(db, rows, prescriptions=None):
     rows = list(rows)
-    prescriptions = pharmacy_prescriptions.for_ids(db, list({r["prescription_id"] for r in rows}))
-    return [_state(row, prescriptions[row["prescription_id"]]) for row in rows]
+    if prescriptions is None:
+        prescriptions = pharmacy_prescriptions.for_ids(db, list({r["prescription_id"] for r in rows}))
+    prior = _prior_instructions(db, [row for row in rows if row["content_version"] and
+                                     row["content_version"] < prescriptions[row["prescription_id"]]["version"]])
+    digests, changed = compare_work(db, prescriptions, (
+        (row["prescription_id"], row["content_version"], row["content_digest"]) for row in rows))
+    return [_state(row, prescriptions[row["prescription_id"]], prior, digests, changed) for row in rows]
+
+
+def for_prescription(db, rx):
+    """Return the board's own states, including cancelled orders, for one scoped prescription."""
+    rows = db.execute(_SELECT + " WHERE o.patient_id=? AND o.prescription_id=? ORDER BY o.order_id",
+                      (rx["patient_id"], rx["prescription_id"]))
+    return _summaries(db, rows, {rx["prescription_id"]: rx})
+
+
+def stale_orders(db, patients):
+    """Limit by allowed patient IDs before looking at orders, then verify actual content in bulk."""
+    scope = "" if patients is None else " AND o.patient_id IN (SELECT value FROM json_each(?))"
+    values = () if patients is None else (json.dumps(list(patients)),)
+    rows = db.execute(_SELECT + " WHERE o.status<>'cancelled' AND "
+                      "(r.voided_at IS NOT NULL OR r.version>o.content_version)" + scope + " ORDER BY o.order_id", values)
+    return [row for row in _summaries(db, rows) if row["stale"]]
 
 
 def board(db, params, ctx):
@@ -136,7 +400,7 @@ def _order(db, key):
     if not row:
         raise ValueError("not_found")
     rx = pharmacy_prescriptions.prescription(db, row["prescription_id"], for_review=True)
-    order = _state(row, rx)
+    order, = _summaries(db, [row], {rx["prescription_id"]: rx})
     events = []
     for event in db.execute("SELECT * FROM pharmacy_dispensing_events WHERE order_id=? ORDER BY order_version", (key,)):
         item = dict(event)
@@ -338,6 +602,8 @@ def _advance(db, order, body, ctx):
         raise Conflict("audit_incomplete")
     if order["status"] != "open" or step != current:
         raise ValueError("bad_transition")
+    if order.get("blocked_reasons") and step in ("packaging", "audit", "stapling", "set"):
+        raise Conflict("unconfirmed_instruction")
     if action == "start" and not order["started"]:
         return _append(db, order, actor, step, action, current, "open")
     if action == "not_applicable" and step == "packaging":
@@ -384,6 +650,9 @@ def write(db, body, op, ctx):
                                       reason=_text(body, "reason"))}
         if op == "dispensing.schedule":
             return {"record": _reschedule(db, body, order, ctx.actor)}
+        if action not in ("remand", "removal") and any(
+                item["reason"] == "missing_target" for item in order["blocked_reasons"]):
+            raise Conflict("unconfirmed_instruction")
         if order["changed"] and action not in ("restart", "remand", "removal"):
             raise Conflict("version_conflict")
         if op == "dispensing.issue":

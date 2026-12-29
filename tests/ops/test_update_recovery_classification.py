@@ -161,7 +161,7 @@ def _trace_world(updater, monkeypatch, *, applying=None, markers=(None,),
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', updater._enqueue_notice)
     patch_updater(monkeypatch, "_finish_recovery", lambda state, result, removed: trace.append(("finish", result)) or 0)
-    patch_updater(monkeypatch, "_complete_done_bookkeeping", lambda state: trace.append("done") or 0)
+    patch_updater(monkeypatch, "_complete_done_bookkeeping", lambda state, *, locks: trace.append("done") or 0)
     patch_updater(monkeypatch, "_undo_interrupted_migration", lambda *a: trace.append("undo_migration") or 0)
     patch_updater(monkeypatch, "_restore_db", forbidden)
     monkeypatch.setattr(updater, "quiesce", lambda: trace.append("quiesce"))

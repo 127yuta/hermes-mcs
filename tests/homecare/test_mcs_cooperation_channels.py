@@ -12,6 +12,8 @@ import homecare_api
 import homecare_catalog
 import homecare_links
 import homecare_mcs_import
+import homecare_modules
+import homecare_post_imports
 import homecare_records
 import homecare_store
 from homecare_testkit import old_row
@@ -120,6 +122,18 @@ class CooperationChannelsTest(unittest.TestCase):
         case, = cooperation.list_cases(self.hc, patient_id=patient)
         self.assertEqual(case["status"], "accepted")
 
+    def test_only_a_module_that_declares_it_asks_to_confirm_the_rooms(self):
+        patient = self.register()
+
+        def asked(**declared):
+            registry = homecare_modules.Registry([homecare_modules.Module("nursing", "合成職種", **declared)])
+            details = homecare_api.read(self.hc, "patient", {"patient": str(patient)},
+                                        registry=registry, mcs_patients=self.sources)
+            return details["mcs"].get("confirm_revision")
+
+        self.assertIsNone(asked())
+        self.assertEqual(asked(room_confirmation=True), self.review(patient)["expected_room"])
+
     def test_later_medical_room_is_visible_but_only_reviewed_rooms_can_update_cases(self):
         with self.ledger:
             self.ledger.execute("DELETE FROM patients WHERE project_id=11")
@@ -174,6 +188,45 @@ class CooperationChannelsTest(unittest.TestCase):
         self.assertEqual(cooperation.list_unlinked_events(self.hc, visible_projects={11}), [])
         with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
             self.hc.execute("UPDATE pharmacy_cooperation_events SET source_karte_id=71 WHERE message_id=1")
+
+    def test_late_replies_do_not_complete_the_next_case(self):
+        self._check_late_replies(relink=False)
+
+    def test_late_replies_stay_unlinked_after_room_confirmation(self):
+        self._check_late_replies(relink=True)
+
+    def _check_late_replies(self, *, relink):
+        report = "訪問日時: 1月4日 10時\n薬剤服用歴への記載は完了しています\n■ 実施した内容\n合成の報告"
+        if not relink:
+            patient = self.confirmed_patient()
+        self.post(1)
+        self.post(2)  # a repost of the same request
+        self.post(3, body=REPLY, parent=2)
+        self.post(4, body=report, parent=1)
+        self.post(5, body=REQUEST.replace("1月4日", "1月5日"))
+        for mid, parent in enumerate((1, 2, 3, 4), 6):
+            self.post(mid, body=report, parent=parent)
+        self.post(10, body=REPLY, parent=1)
+        self.post(11, body="急変・異常のご連絡", parent=1)
+        self.post(12, body=report, parent=6)  # a reply to a held report must not bypass review
+        if relink:
+            self.assertEqual(self.scan()["unlinked"], 12)
+            patient = self.confirmed_patient()
+        self.scan()
+        self.assertEqual(self.scan()["relinked"], 0)
+        rows = self.hc.execute("SELECT request_message_id,status,report_message_id,version "
+                               "FROM pharmacy_cooperation_cases ORDER BY case_id")
+        self.assertEqual([tuple(row) for row in rows], [(1, "reported", 4, 3), (5, "requested", None, 1)])
+        held = self.hc.execute("SELECT patient_id,case_id,match_state FROM pharmacy_cooperation_events "
+                               "WHERE message_id BETWEEN 6 AND 12")
+        self.assertEqual([tuple(row) for row in held], [(patient, None, "unlinked")] * 7)
+        failures = self.hc.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed' "
+                                   "AND json_extract(after_json,'$.error')='AmbiguousOpenCase'")
+        self.assertEqual(failures.fetchone()[0], 7)
+        self.post(13, body=report.replace("1月4日", "1月5日"), parent=5)
+        self.assertEqual(self.scan()["unlinked"], 0)
+        self.assertEqual(self.hc.execute("SELECT report_message_id FROM pharmacy_cooperation_cases "
+                                         "WHERE request_message_id=5").fetchone()[0], 13)
 
     def test_a_snippet_keeps_its_chart_and_cannot_block_the_next_charts_complete_request(self):
         patient = self.confirmed_patient()
@@ -232,7 +285,7 @@ class CooperationChannelsTest(unittest.TestCase):
                 self.assertEqual(homecare_links.projects_of(db, patient), [22] if attempt == 1 else [11, 22])
                 self.assertEqual(homecare_links.confirmed_sources(db), {(patient, 22)})
                 if attempt == 1:
-                    self.assertFalse(importing._patient_rooms(db, self.sources()))
+                    self.assertFalse(homecare_post_imports.patient_rooms(db, self.sources()))
                     held = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
                     self.assertEqual(held["relinked"], 0)
                     details = homecare_api.read(db, "patient", {"patient": str(patient)},
@@ -242,7 +295,7 @@ class CooperationChannelsTest(unittest.TestCase):
                             "expected_history": details["history"][0]["link_id"],
                             "expected_patient_version": details["patient"]["version"]}
                     homecare_api.write(db, "link", body, registry=REGISTRY, allowed=None, mcs_patients=self.sources)
-                self.assertEqual(importing._patient_rooms(db, self.sources()), {22: patient})
+                self.assertEqual(homecare_post_imports.patient_rooms(db, self.sources()), {22: patient})
                 outcome = importing.scan_messages(self.ledger, db, REGISTRY, now=1700000000)
                 self.assertEqual(outcome["relinked"], int(attempt == 1))
                 self.assertEqual([tuple(row) for row in db.execute(
@@ -269,7 +322,7 @@ class CooperationChannelsTest(unittest.TestCase):
         patient = homecare_records.create(self.hc, "patient", {"name": "合成 検証", "phone": "000"},
                                           actor=self.staff, registry=REGISTRY)["patient_id"]
         homecare_links.link(self.hc, patient, 22, actor=self.staff)
-        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        self.assertEqual(homecare_post_imports.patient_rooms(self.hc, self.sources()), {22: patient})
         with self.ledger:
             self.ledger.execute("UPDATE patients SET project_type='group' WHERE project_id=22")
         return patient
@@ -287,9 +340,9 @@ class CooperationChannelsTest(unittest.TestCase):
         self.chart(71)
         self.confirm(review)
         self.assertEqual(self.scan()["relinked"], 0)
-        self.assertEqual(importing._patient_rooms(self.hc, self.sources()), {22: patient})
+        self.assertEqual(homecare_post_imports.patient_rooms(self.hc, self.sources()), {22: patient})
         self.chart(72)
-        self.assertFalse(importing._patient_rooms(self.hc, self.sources()))
+        self.assertFalse(homecare_post_imports.patient_rooms(self.hc, self.sources()))
         self.assertEqual(self.scan()["relinked"], 0)
         self.assertEqual(self.events(), [(1, None, "unlinked", 72)])
 

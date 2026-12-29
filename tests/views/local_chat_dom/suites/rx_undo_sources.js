@@ -109,7 +109,7 @@ async function checkPrescriptionTotalBadInput() {
     assert.equal(total.value, "", "a day count cannot replace the recorded total");
     const found = h.run("rxProblems")(form).find(item => item.input === total);
     assert.ok(found);
-    assert.match(found.text, /総量/);
+    assert.match(found.text, /全量/);
     h.type(form, "3.", total);
     h.writes["pharmacy/prescription.preview"] = () => ({ok: false, data: {error: "invalid_fields", fields: ["lines.1.dosage.amount"]}});
     await form.onsubmit({preventDefault() {}});
@@ -164,7 +164,7 @@ async function checkPrescriptionDoAfterSave() {
       if (pending === "review") accept(true);
       await registration; await settle();
       assert.equal(h.created().length, 1);
-      assert.match(content(form), /保存しました。画面を読み直せませんでした/);
+      assert.match(content(form), /保存しました。画面を更新できませんでした/);
       assert.equal(drug().value, "入力薬A");
       h.review(() => true);
       h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));

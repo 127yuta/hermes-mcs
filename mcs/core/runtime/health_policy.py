@@ -1,4 +1,4 @@
-"""Share pure health freshness and collection-stall observation policy."""
+"""Share health freshness, collection-stall and automatic recovery policy."""
 import os
 
 from stats_math import finite_number as _finite_number
@@ -9,6 +9,9 @@ STATUS_MAX_BYTES = 1024 * 1024
 
 DEFAULT_TICK_S = 600        # deployed cron cadence: */10 * * * *
 DEFAULT_MAX_MISSED = 2      # miss two whole ticks before 'stale'
+# These limits also appear in the settings reader, without the service host.
+DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_WINDOW_S = 24 * 3600
 RUN_GRACE_S = 480           # run_check's whole-run deadline
 # A pinned timeline certifies only on a full rescan; lag alone is normal.
 COVERAGE_STALL_S = 24 * 3600

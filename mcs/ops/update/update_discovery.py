@@ -1,6 +1,7 @@
 """Observe checkout, origin tags and published releases through bounded, owned reads."""
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -15,18 +16,12 @@ _GIT_ENV_DENIED = {
     "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
 }
 
-# The project's GitHub account was renamed on 2026-12-24. A checkout cloned earlier still names
-# the old account, which anyone may now register, and the release check refuses GitHub's redirect.
-# These rules, the only config passed to git, address its tags and releases to the current account.
+# Refuse even the initial HTTP redirect. Only _github_origin maps the two historical repositories.
 # scripts/mcs_upgrade.py keeps a self-contained copy (a test pins equality).
-RENAMED_ORIGIN_ENV = {
-    "GIT_CONFIG_COUNT": "3",
-    "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_0": "https://github.com/yusuketakuma/",
-    "GIT_CONFIG_KEY_1": "url.git@github.com:127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_1": "git@github.com:yusuketakuma/",
-    "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
+GIT_NO_REDIRECT_ENV = {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "http.followRedirects",
+    "GIT_CONFIG_VALUE_0": "false",
 }
 
 GIT_ENV = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000",
@@ -35,13 +30,14 @@ GIT_ENV = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000",
            "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_SYSTEM": "/dev/null",
            "GIT_CONFIG_GLOBAL": "/dev/null",
-           **RENAMED_ORIGIN_ENV}
+           **GIT_NO_REDIRECT_ENV}
 REMOTE_TIMEOUT_S = 15
 LOCAL_TIMEOUT_S = 30
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # scripts/mcs_upgrade.py keeps a self-contained copy of the release check (a test pins equality).
 GITHUB_REMOTE_RE = re.compile(
-    r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+    r"^(?:https://(?:[^/@?#\\\s]+@)?github\.com(?::443)?/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.ASCII | re.IGNORECASE)
 RELEASE_TIMEOUT_S = 15
 RELEASE_LIMIT = 1024 * 1024
 RELEASE_CHECKS = 10    # newest tags asked about before giving up for the day
@@ -57,16 +53,83 @@ def drop_git_variables(environment) -> None:
         del environment[key]
 
 
+def _github_origin(remote: str) -> tuple[str | None, str]:
+    """Return the Release repository and the Git target for this effective origin."""
+    match = GITHUB_REMOTE_RE.fullmatch(remote.removesuffix("\n"))
+    if not match:
+        return None, "origin"
+    repository = "/".join(match.groups())
+    if repository.lower() not in {"127yuta/hermes-mcs", "yusuketakuma/hermes-mcs"}:
+        return repository, "origin"
+    # insteadOf matches prefixes, including unrelated repositories such as hermes-mcs-tools.
+    # Rebuild only the exact old URLs, preserving the transport but never copying credentials.
+    prefix = {"https": "https://github.com/", "ssh": "ssh://git@github.com/",
+              "git@github.com": "git@github.com:"}[remote.partition(":")[0].lower()]
+    current = "127yuta/machisoi"
+    return current, prefix + current + ".git"
+
+
+class UnverifiedOrigin(Exception):
+    """The selected Git destination cannot be verified safely."""
+
+
+def _run_git(args, timeout, run, env):
+    """Resolve origin locally within the same budget as the network command."""
+    if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
+        return run(args, timeout, env)
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return budget
+
+    lookup = ["remote", "get-url", "origin"]
+    origin = run(lookup, min(timeout, LOCAL_TIMEOUT_S), env)
+    if origin.returncode:
+        # A failed lookup is never a partial fetch, even when moved tags are tolerated.
+        raise subprocess.CalledProcessError(origin.returncode, lookup)
+    _, target = _github_origin(origin.stdout)
+    url = origin.stdout.removesuffix("\n") if target == "origin" else target
+    if url.lower().startswith(("https://", "http://")):
+        # A matching http.<url> setting outranks the general ban. A user-specific
+        # setting could still win if we stripped credentials from an unmapped URL.
+        if not re.fullmatch(r"https?://[^/@?#\\\s]+(?:/[^@?#\\\s]*)?", url, re.IGNORECASE):
+            raise UnverifiedOrigin
+        env = {**env, "GIT_CONFIG_COUNT": "2",
+               "GIT_CONFIG_KEY_1": f"http.{url}.followRedirects", "GIT_CONFIG_VALUE_1": "false"}
+    if target != "origin":
+        # A literal URL goes through Git's insteadOf rules again. Expand it locally
+        # and refuse any change to the generated destination before contacting it.
+        resolved = run(["ls-remote", "--get-url", target], min(remaining(), LOCAL_TIMEOUT_S), env)
+        if resolved.returncode or resolved.stdout.removesuffix("\n") != target:
+            raise UnverifiedOrigin
+    command = list(args)
+    command[command.index("origin")] = target
+    return run(command, remaining(), env)
+
+
 def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
         checkout, environment) -> subprocess.CompletedProcess:
     env = {key: value for key, value in environment.items() if key not in _GIT_ENV_DENIED}
     drop_git_variables(env)
     env.update(GIT_ENV)
+
+    def run(command, budget, environment):
+        return owned_process.run_owned(["/usr/bin/git", "-C", checkout, *command], budget, environment)
+
     try:
-        result = owned_process.run_owned(["/usr/bin/git", "-C", checkout, *args], timeout, env)
+        result = _run_git(args, timeout, run, env)
         if result.returncode != 0:
             result.stderr = f"exit={result.returncode}"
         return result
+    except UnverifiedOrigin:
+        raise DiscoveryError(f"git_failed: {args[0]} (origin_unverified)") from None
+    except subprocess.CalledProcessError as e:
+        if e.cmd == ["remote", "get-url", "origin"]:
+            raise DiscoveryError(f"git_failed: {args[0]} (origin_unverified)") from None
+        raise DiscoveryError(f"git_failed: {args[0]} (exit={e.returncode})") from None
     except subprocess.TimeoutExpired as e:
         raise DiscoveryError("git_timeout: " + " ".join(args[:1])) from e
     except OSError as e:
@@ -107,10 +170,10 @@ def remote_tag_sha(tag: str, *, checkout, environment) -> str | None:
 def github_repository(*, checkout, environment) -> str:
     """The origin's ``owner/name`` on github.com; any other origin cannot confirm a release."""
     remote = git_output(["remote", "get-url", "origin"], checkout=checkout, environment=environment)
-    match = GITHUB_REMOTE_RE.fullmatch(remote.strip())
-    if match is None:
+    repository, _ = _github_origin(remote)
+    if repository is None:
         raise DiscoveryError("release_unconfirmed: origin")
-    return "/".join(match.groups())
+    return repository
 
 
 def release_published(repository: str, tag: str, include_prerelease: bool = False) -> bool:

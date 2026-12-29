@@ -17,6 +17,7 @@ from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
 import pharmacy_api
 import pharmacy_module
 import pharmacy_prescriptions as rx
+from rx_separate_testkit import separate_decision
 from rx_testkit import historical, line as drug
 
 OLD_COLUMNS = ("prescription_id", "position", "drug_name", "code_system", "drug_code", "dose", "usage", "days",
@@ -579,11 +580,13 @@ def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
     tables = ("pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_rx_sources", "audit_events")
     body = {"values": _new(pid, [_rp_line("合成錠A", 1)]), "confirm_periods": True}
     rx.create(db, _new(pid, [_rp_line("合成錠B", 1)]), actor=actor)
+    body.update(separate_decision(rx.draft(db, body["values"])))
     before = _counts(db, *tables)
     with pytest.raises(ValueError, match="pharmacist_required"):
         pharmacy_api.write(db, "prescription.create", body, actor=clerk, registry=REGISTRY)
     assert _counts(db, *tables) == before
     no_start = {"values": _new(pid, [_rp_line("合成錠A", 1, started_on=None, ended_on=None)]), "confirm_periods": True}
+    no_start.update(separate_decision(rx.draft(db, no_start["values"])))
     with pytest.raises(records.InvalidFields) as error:
         pharmacy_api.write(db, "prescription.create", no_start, actor=actor, registry=REGISTRY)
     assert error.value.fields == ["lines.1.started_on"]
@@ -601,10 +604,13 @@ def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
         return [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE entity_id=? AND kind LIKE ? "
                                              "ORDER BY event_id", (entity, prefix + ".%"))]
 
-    assert kinds(rid, "pharmacy.prescription") == ["pharmacy.prescription.create", "pharmacy.prescription.confirm-periods"]
+    assert kinds(rid, "pharmacy.prescription") == [
+        "pharmacy.prescription.create", "pharmacy.prescription.separate", "pharmacy.prescription.confirm-periods"]
     assert kinds(order_id, "pharmacy.dispensing") == ["pharmacy.dispensing.create", "pharmacy.dispensing.done"]
     # The office clerk's registration stays a registration; the pharmacist confirms it later.
-    plain = pharmacy_api.write(db, "prescription.create", {"values": body["values"]}, actor=clerk, registry=REGISTRY)
+    decision = separate_decision(rx.draft(db, body["values"]))
+    plain = pharmacy_api.write(db, "prescription.create", {"values": body["values"], **decision},
+                               actor=clerk, registry=REGISTRY)
     assert plain["record"]["period_confirmed_at"] is None and plain["record"]["version"] == 1
 
 
@@ -826,12 +832,12 @@ def test_the_preview_pairs_a_brand_change_as_the_saved_comparison_does(ledger, m
 # ---- 4.2: 監査の呼び名 ----
 
 def test_the_audit_names_of_the_prescription_series():
-    assert homecare_history.kind_label("pharmacy.prescription.create") == "処方の登録"
-    assert homecare_history.kind_label("pharmacy.prescription.void") == "処方の取消し"
-    assert homecare_history.kind_label("pharmacy.prescription.confirm-periods") == "服用期間の確定"
-    assert homecare_history.kind_label("pharmacy.adopted-drug.add") == "採用薬の追加"
-    assert homecare_history.kind_label("pharmacy.usage-preset.reorder") == "用法の候補の並べ替え"
-    assert homecare_history.kind_label("pharmacy.source.merge") == "薬局の記録の統合"
+    assert homecare_history.kind_label("pharmacy.prescription.create", REGISTRY) == "処方の登録"
+    assert homecare_history.kind_label("pharmacy.prescription.void", REGISTRY) == "処方の取消し"
+    assert homecare_history.kind_label("pharmacy.prescription.confirm-periods", REGISTRY) == "服用期間の確定"
+    assert homecare_history.kind_label("pharmacy.adopted-drug.add", REGISTRY) == "採用薬の追加"
+    assert homecare_history.kind_label("pharmacy.usage-preset.reorder", REGISTRY) == "用法の候補の並べ替え"
+    assert homecare_history.kind_label("pharmacy.source.merge", REGISTRY) == "薬局の記録の統合"
 
 
 @pytest.mark.parametrize("section,field,value", [

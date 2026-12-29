@@ -22,6 +22,7 @@ async function checkRxDefaults() {
       await history.ontoggle();
       assert.match(content(history), /粉砕.*合成理由/);
       assert.equal(content(history).includes("読み取れない処方"), unreadable > 0);
+      assert.match(content(history), /取得範囲を確認できません/, "keep the row even when more is missing");
     }
     h.answers["hc/pharmacy/prep-changes"] = {items: [
       {kind: "prescription", date: "2020-01-03", text: "粉砕", reason: "合成理由"}], unreadable: 1};
@@ -125,11 +126,150 @@ async function withPrepRegister(test) {
   }
 }
 
+const changesRoute = "hc/pharmacy/prep-changes";
+const prepHistory = section => find(section, node => node.tagName === "details" && node.firstChild?.textContent === "調剤方法の変更履歴");
+const toggleHistory = (history, open) => {history.open = open; return history.ontoggle();};
+const changesPage = (count, more = false, unreadable = 0) => ({more, unreadable,
+  items: Array.from({length: count}, (_, i) => ({kind: "default", date: "2026-11-19", revision: count - i,
+    text: "合成変更" + (count - i), reason: "合成理由"}))});
+
+async function checkPrepHistoryCoverage() {
+  await withPrepRegister(async ({h, open, reads}) => {
+    h.model.readOnly = true;
+    const section = await open(), history = prepHistory(section);
+    assert.deepEqual(reads(changesRoute), []);
+    const show = async data => {
+      const before = reads(changesRoute).length;
+      if (history.open) await toggleHistory(history, false);
+      h.answers[changesRoute] = data;
+      await toggleHistory(history, true);
+      assert.equal(reads(changesRoute).length, before + 1);
+      assert.deepEqual(reads(changesRoute).at(-1), {patient_id: 1});
+      return content(history);
+    };
+    const empty = changesPage(0);
+    assert.match(await show(empty), /全期間で変更の記録はありません/);
+    const unreadable = await show(changesPage(0, false, 1));
+    assert.match(unreadable, /読み取れない処方が1件/);
+    assert.doesNotMatch(unreadable, /変更の記録はありません/);
+    const exact = await show(changesPage(20));
+    assert.match(exact, /全期間.*新しい順に20件まで/);
+    assert.doesNotMatch(exact, /ほかにも/);
+    const extra = await show(changesPage(20, true, 1));
+    assert.match(extra, /読み取れない処方が1件/);
+    assert.match(extra, /全期間の新しい20件.*ほかにも記録があります/);
+    assert.equal((extra.match(/合成変更/g) || []).length, 20);
+    assert.match(extra, /2026-11-19　いつもの調剤方法　合成変更20　合成理由[\s\S]*合成変更1　合成理由/);
+    for (const page of [{items: [], more: false}, {items: [], unreadable: 0}, {...empty, more: true}, {...empty, unreadable: -1}]) {
+      const text = await show(page);
+      assert.match(text, /取得範囲を確認できません/);
+      assert.doesNotMatch(text, /変更の記録はありません|ほかにも/);
+    }
+    for (const page of [undefined, null, {}, {items: {}}, {items: [null]}]) {
+      const text = await show(page);
+      assert.match(text, /変更の履歴を読めませんでした/);
+      assert.doesNotMatch(text, /変更の記録はありません/);
+      assert.ok(button(history, "もう一度読み込む"));
+    }
+    const before = reads(changesRoute).length;
+    h.answers[changesRoute] = changesPage(1);
+    await button(history, "もう一度読み込む").onclick();
+    assert.equal(reads(changesRoute).length, before + 1);
+    assert.match(content(history), /合成変更1/);
+    assert.equal(history.querySelector(".read-problem"), null);
+    assert.equal(button(section, "新しく作る"), null);
+    assert.equal(button(section, copyTitle), null);
+    assert.deepEqual(h.posts, []);
+  });
+}
+
+// Each toggle is delivered explicitly. The fake DOM does not dispatch it on assignment to open.
+async function checkPrepHistoryResponses() {
+  const h = rxWorkspaceHarness(), root = document.createElement("div");
+  document.body.append(root);
+  const delayed = [];
+  h.answers[prepRoute] = {items: []};
+  h.answers[changesRoute] = () => new Promise((resolve, reject) => delayed.push({resolve, reject}));
+  const mount = async (current = () => true) => {
+    const section = h.run("rxDefaultsSection")(1, current, h.run("registerReader")({}), {...h.patient, profile: {support: []}});
+    root.append(section);
+    await section.registerReady;
+    return prepHistory(section);
+  };
+  const start = (history, retry = false) => {
+    const done = retry ? button(history, "もう一度読み込む").onclick() : toggleHistory(history, true);
+    assert.equal(delayed.length, 1, "one read on open or retry, none on close");
+    const {resolve, reject} = delayed.shift();
+    return async page => {
+      if (page) resolve(page); else reject(new Error("合成の読取失敗"));
+      await done;
+    };
+  };
+  const rows = history => findAll(history, node => node.tagName === "p" && node.textContent.includes("合成変更"));
+  const old = changesPage(1), latest = changesPage(20, true);
+  try {
+    const history = await mount(), other = await mount();
+    for (const newer of [latest, null]) for (const older of [old, null]) {
+      const first = start(history);
+      await toggleHistory(history, false);
+      await start(history)(newer);
+      const result = () => newer ? rows(history)[0] : history.querySelector(".read-problem");
+      const shown = result();
+      assert.ok(shown);
+      if (newer) assert.match(shown.textContent, /合成変更20/);
+      else assert.ok(button(shown, "もう一度読み込む"));
+      await first(older);
+      assert.equal(rows(history).length, newer ? 20 : 0);
+      assert.equal(Boolean(button(history, "もう一度読み込む")), !newer);
+      assert.ok(result() === shown, "even identical errors must keep the current retry control");
+      await toggleHistory(history, false);
+    }
+    const reads = () => h.reads.filter(([path]) => path === changesRoute).length;
+    assert.equal(reads(), 4 * 2, "only the two openings in each race read the history");
+    const before = reads();
+    await start(history)(null);
+    const retry = start(history, true), independent = start(other);
+    await toggleHistory(history, false);
+    await start(history)(latest);
+    await independent(old);
+    await retry(null);
+    assert.equal(rows(history).length, 20);
+    assert.equal(history.querySelector(".read-problem"), null);
+    assert.equal(rows(other).length, 1);
+    assert.equal(reads() - before, 4, "open, retry, reopen and one independent read");
+
+    // Check both sides of a toggle event and a new scope that still contains the same patient.
+    let current = true;
+    const invalidate = {
+      closed: d => toggleHistory(d, false),
+      closing: d => {d.open = false;},
+      reopening: async d => {await toggleHistory(d, false); d.open = true;},
+      screen: () => {current = false;},
+      removed: d => d.remove(),
+      actor: () => {h.model.actor = 2;},
+      patient: () => {h.model.patient = 2;},
+      scope: () => Object.assign(h.model, {scope: "assigned", scopeResolved: {patients: [1], projects: []}}),
+      readOnly: () => {h.model.readOnly = true;},
+    };
+    for (const [change, move] of Object.entries(invalidate)) {
+      current = true;
+      const d = await mount(() => current), finish = start(d);
+      await move(d);
+      await finish(old);
+      assert.equal(rows(d).length, 0, change);
+      assert.equal(d.querySelector(".read-problem"), null, change);
+      Object.assign(h.model, {actor: 1, patient: 1, scope: "all", scopeResolved: null, readOnly: false});
+    }
+    assert.deepEqual(delayed, []);
+    assert.deepEqual(h.posts, []);
+  } finally {root.remove(); h.restore();}
+}
+
 async function checkPrepRegisterReferences() {
   await withPrepRegister(async ({open, reads, state}) => {
     const first = await open();
     assert.match(content(first), /プロフィールの服薬支援（参考）　一包化・カレンダー/);
-    assert.deepEqual(reads("hc/patient"), [{patient: 1, register: "1", profile: "1"}]);
+    assert.deepEqual(reads("hc/patient"), [{patient: 1, register: "1", profile: "1", actor: 1}]);
     assert.deepEqual(reads(historyRoute), []);
     assert.deepEqual(reads(prepRoute), [{patient_id: 1}]);
     button(first, copyTitle).click();
@@ -180,10 +320,81 @@ async function checkPrepRegisterHistoryUpdates() {
     h.answers[historyRoute] = {items: [], previous: [], more: false};
     await reload["処方"]();
     assert.equal(section.querySelector('[name="pack_label"]').value, "合成の書きかけ");
-    assert.ok(button(section, "直近の処方を読み直す"));
-    await button(section, "直近の処方を読み直す").onclick();
+    assert.ok(button(section, "直近の処方の表示を更新する"));
+    await button(section, "直近の処方の表示を更新する").onclick();
     assert.equal(button(section, copyTitle), null);
     assert.equal(reads(historyRoute).length, 3);
+  });
+}
+
+async function checkPrepRegisterMissingTarget() {
+  await withPrepRegister(async ({h, open, state, reload, reads}) => {
+    const page = prepPage("合成の対象不明");
+    const source = page.items[1];
+    source.unreadable_targets = ["instructions.1.targets"];
+    page.items.push(rxPreviousRecord({prescription_id: 6}));
+    page.previous = [];
+    const blocked = section => {
+      assert.equal(button(section, copyTitle), null);
+      assert.match(content(section), /直近の処方からは写せません。指示の対象の薬を特定できません。原本を確認してください/);
+      assert.ok(button(section, "新しく作る"));
+    };
+    h.answers[historyRoute] = page;
+    for (const refresh of [true, false]) {
+      const section = await open();
+      const copy = button(section, copyTitle);
+      copy.click();
+      const label = section.querySelector('[name="pack_label"]');
+      h.type(label.closest("form"), "合成の書きかけ", label);
+      copy.click();
+      await reload["処方"]();
+      copy.click();
+      assert.equal(section.querySelector('[name="pack_label"]').value, "合成の書きかけ");
+      if (refresh) await button(section, "直近の処方の表示を更新する").onclick();
+      else {
+        await button(label.closest(".hc-adder"), "取り消す").onclick();
+        copy.click();
+      }
+      blocked(section);
+    }
+    assert.equal(reads(historyRoute).length, 2, "never fall through to an older, readable prescription");
+    state.page.previous[0].unreadable_targets = true;
+    blocked(await open());
+    delete state.page.previous[0].unreadable_targets;
+    state.page.items.pop();
+    state.page.more = true;
+    h.answers[historyRoute] = {items: [source], more: false, history_revision: state.page.history_revision};
+    blocked(await open());
+    assert.deepEqual(reads(historyRoute).at(-1), {patient: 1, id: 7, revision: "1"});
+    assert.deepEqual(h.posts, []);
+  });
+}
+
+async function checkPrepRegisterOmittedSource() {
+  await withPrepRegister(async ({h, state, open, reads}) => {
+    const {items, previous, history_revision} = state.page;
+    const prior = items[1];
+    const omitted = rxPreviousRecord({prescription_id: 8, institution: "合成別院", unreadable_targets: ["instructions.1.targets"]});
+    const voided = Array.from({length: 20}, (_, i) => ({...items[0], prescription_id: 40 - i}));
+    h.answers[historyRoute] = {items: [prior], more: false, history_revision};
+    for (const page of [{items: voided, previous, more: true}, {items: voided, previous: [], more: true},
+      {items: [omitted, prior], previous, more: false}]) {
+      state.page = {...page, history_revision, previous_omitted: "latest"};
+      const section = await open();
+      assert.equal(reads(historyRoute).length, 0, "never look up an older hospital in place of the omitted latest prescription");
+      assert.ok(!button(section, copyTitle) && button(section, "新しく作る"));
+      assert.match(content(section), /直近の処方からは写せません。指示の対象の薬を特定できません。原本を確認してください/);
+      assert.doesNotMatch(content(section), /直近の処方を確認できません/);
+    }
+    // A different source was omitted. The latest prescription is still available, even off page one.
+    for (const first of [[prior, omitted], voided]) {
+      state.page = {items: first, previous, more: first === voided, history_revision, previous_omitted: "other"};
+      const section = await open();
+      button(section, copyTitle).click();
+      assert.equal(section.querySelector('[name="pack_label"]').value, "合成の初回");
+    }
+    assert.deepEqual(reads(historyRoute), [{patient: 1, id: 7, revision: "1"}]);
+    assert.deepEqual(h.posts, []);
   });
 }
 
@@ -227,12 +438,12 @@ async function checkPrepRegisterOlderSourceRevision() {
       };
       const section = await open();
       assert.equal(button(section, copyTitle), null);
-      const warning = find(section, node => node.matches(".read-problem") && /先頭から読み直し/.test(content(node)));
+      const warning = find(section, node => node.matches(".read-problem") && /先頭から表示を更新し/.test(content(node)));
       assert.ok(warning, "the visible prescription alone cannot establish whether a newer one arrived");
       await button(warning, "もう一度読み込む").onclick();
       await settle();
       assert.equal(button(section, copyTitle), null);
-      const retry = find(section, node => node.matches(".read-problem") && /先頭から読み直し/.test(content(node)));
+      const retry = find(section, node => node.matches(".read-problem") && /先頭から表示を更新し/.test(content(node)));
       assert.ok(retry, "a failed first-page refresh must keep a local retry");
       await button(retry, "もう一度読み込む").onclick();
       await settle();
@@ -279,7 +490,7 @@ async function checkPrepRegisterScope() {
     assert.doesNotMatch(content(pending), /プロフィールの服薬支援/);
     h.model.meta.modules = [];
     await open();
-    assert.deepEqual(reads("hc/patient").at(-1), {patient: 1, register: "1"});
+    assert.deepEqual(reads("hc/patient").at(-1), {patient: 1, register: "1", actor: 2});
   });
 }
 
@@ -312,7 +523,7 @@ async function changePrepActor(h, section, actor) {
 }
 
 async function checkPrepRegisterChangesActor() {
-  await withPrepRegister(async ({h, open, state}) => {
+  await withPrepRegister(async ({h, open, state, reads}) => {
     h.model.staff.push({staff_id: 2, name: "合成 二郎", active: true, qualifications: ["core.clerk"]});
     h.writes["pharmacy/prep-default.save"] = body => {
       const record = {patient_id: 1, revision: body.expected_revision + 1, effective_on: body.effective_on, values: body.values};
@@ -346,12 +557,21 @@ async function checkPrepRegisterChangesActor() {
     button(unselected, "新しく作る").click();
     const note = unselected.querySelector(".rx-prep-editor").querySelector('[name="note"]');
     h.type(note.closest("form"), "選択前の合成入力", note);
+    const history = prepHistory(unselected);
+    let oldChanges;
+    h.answers[changesRoute] = () => new Promise(resolve => {oldChanges = resolve;});
+    const reading = toggleHistory(history, true);
+    h.answers[changesRoute] = changesPage(20);
     h.answers[historyRoute] = {items: [latest], more: false, history_revision: "4"};
     await changePrepActor(h, unselected, 2);
+    oldChanges(changesPage(1));
+    await reading;
+    assert.equal(reads(changesRoute).length, 2);
+    assert.match(content(history), /合成変更20/);
     finish({items: [latest], more: false, history_revision: state.page.history_revision});
     await settle();
     assert.equal(button(unselected, copyTitle), null, "the old lookup cannot replace the new operator's result");
-    assert.match(content(unselected), /先頭から読み直し/);
+    assert.match(content(unselected), /先頭から表示を更新し/);
     assert.ok(unselected.contains(note));
     await save(unselected, 2, "合成の新規");
     assert.equal(h.posts.at(-1)[1].values.note, "選択前の合成入力");
@@ -384,8 +604,10 @@ async function checkPrepRegisterPendingActorChange() {
   });
 }
 
-module.exports = [checkRxDefaults, checkPrepRegisterReferences, checkPrepRegisterMissingPage,
-  checkPrepRegisterHistoryUpdates, checkPrepRegisterOlderSource, checkPrepRegisterOlderSourceRevision,
+module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryResponses,
+  checkPrepRegisterReferences, checkPrepRegisterMissingPage,
+  checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOmittedSource,
+  checkPrepRegisterOlderSource, checkPrepRegisterOlderSourceRevision,
   checkPrepRegisterPaginationDuringRefresh, checkPrepRegisterScope, checkPrepRegisterProfileFallback,
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));

@@ -65,7 +65,10 @@ class ReadmeReleaseTest(unittest.TestCase):
         self.assertTrue(new.endswith("Footer\n"))
         self.assertIn("v1.0.8", new)
         self.assertIn("(CHANGELOG.md)", new)
-        self.assertIn("github.com/127yuta/hermes-mcs/releases", new)
+        for version, repo in (("1.5.1", "yusuketakuma/hermes-mcs"), ("1.5.2", "127yuta/hermes-mcs"),
+                              ("1.5.3", "127yuta/machisoi"), ("1.6.0", "127yuta/machisoi")):
+            rendered = readme.render(self.template(), self.changelog(version))
+            self.assertIn(f"[GitHub Releases](https://github.com/{repo}/releases)", rendered)
         self.assertNotIn("合成の修正", new)
         self.assertNotIn("別の確認手順です。", new)
         self.assertEqual(readme.render(new, changelog), new)

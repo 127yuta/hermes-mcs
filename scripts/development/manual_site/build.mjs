@@ -4,7 +4,7 @@ import {lstatSync, mkdirSync, readFileSync, writeFileSync} from "node:fs";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
-import {chapters, pages, screens, shortcuts} from "./book.mjs";
+import {chapters, guideLink, guides, pages, repository, screens, shortcuts} from "./book.mjs";
 import {readChapter} from "./article.mjs";
 import {artwork} from "./archive.mjs";
 import {history} from "./revisions.mjs";
@@ -70,17 +70,19 @@ function loadChapter(source, id, sizes) {
   }
 }
 
-// The public installation origin is part of the instructions. Repository
-// documents belong in the local references list, including in search results.
-export function checkReferences(text, page) {
-  const origin = "https://github.com/127yuta/hermes-mcs";
+// Only the generated references page can link to the approved guides for this edition.
+export function checkReferences(text, page, commit = null) {
+  const allowed = new Set([repository, `${repository}.git`]);
+  if (page === "references/index.html") {
+    for (const id of Object.keys(guides)) allowed.add(guideLink(id, commit));
+  }
   // A printed host may lack a scheme. Match whole hostnames, including subdomains.
   const links = /(?<![\w./-])(?:(?:https?:)?\/\/)?(?:[\w-]+\.)*github(?:usercontent)?\.com(?![\w-]|\.[\w-])[\w./:%?#@=+~-]*/gi;
   for (const [raw] of text.matchAll(links)) {
     if (!raw.includes("/")) continue; // A hostname on its own can describe an origin setting.
     // Brackets and Japanese prose end the address. A final period can end a sentence.
     const link = raw.replace(/\.$/, "");
-    if (link !== origin && link !== `${origin}.git`) {
+    if (!allowed.has(link)) {
       throw new Error(`Unexpected repository URL in ${page}`);
     }
   }
@@ -101,7 +103,7 @@ export function render({source = project, tag = null, commit = null} = {}) {
   const supplement = {
     screens: gallery(sizes, articles),
     archive, updates,
-    references: references(articles),
+    references: references(articles, commit),
   };
   const all = pages.map(page => articles.find(article => article.id === page.id)
     ?? {...page, ...supplement[page.id]});
@@ -128,7 +130,7 @@ export function render({source = project, tag = null, commit = null} = {}) {
   files.set("mark.svg", read("../careboard_demo/demo.svg"));
   for (const asset of ["styles.css", "main.js", "_headers"]) files.set(asset, read(asset));
   for (const [name, content] of files) {
-    if (typeof content === "string" && /\.(?:html|js)$/.test(name)) checkReferences(content, name);
+    if (typeof content === "string" && /\.(?:html|js)$/.test(name)) checkReferences(content, name, commit);
   }
   return files;
 }

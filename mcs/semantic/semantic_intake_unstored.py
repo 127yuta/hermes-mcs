@@ -62,13 +62,18 @@ def record_unstored(ledger, project_id, *, roots=None, observed_ids=None):
         raise ValueError('semantic_intake_project_unverified')
     if ledger.db.in_transaction:
         raise sqlite3.DatabaseError('semantic_intake_transaction_unverified')
+    from member_observations import MEMBER_TRIGGER_SQL
     with ledger.db:
+        ledger.db.execute('BEGIN IMMEDIATE')
         unstored_unique_index(ledger.db)
         for schema in ('main', 'temp'):
-            if ledger.db.execute(
-                    f"SELECT 1 FROM {schema}.sqlite_schema WHERE type='trigger' "
-                    "AND lower(tbl_name) IN ('fetch_jobs','patients') LIMIT 1").fetchone():
-                raise sqlite3.DatabaseError('semantic_intake_diagnostic_unverified')
+            for name, table, sql in ledger.db.execute(
+                    f"SELECT name,lower(tbl_name),sql FROM {schema}.sqlite_schema WHERE type='trigger' "
+                    "AND lower(tbl_name) IN ('fetch_jobs','patients')"):
+                if (schema != 'main' or table != 'patients' or name not in
+                        ('member_room', 'member_insert', 'member_remove', 'member_census')
+                        or sql != MEMBER_TRIGGER_SQL[name]):
+                    raise sqlite3.DatabaseError('semantic_intake_diagnostic_unverified')
         now = time.time()
         ledger.db.execute(
             "INSERT OR IGNORE INTO main.fetch_jobs(kind,project_id,message_id,payload,state,"

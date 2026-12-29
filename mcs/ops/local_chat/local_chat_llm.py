@@ -9,6 +9,7 @@ import local_chat_models
 import mcs_util
 import operational_status
 import provider_registry
+import semantic_policy
 from llm_activity import read_metric
 
 
@@ -19,6 +20,12 @@ def key_states(root):
         states[name] = ("saved" if problem is None else
                         "missing" if problem in ("env_file_missing", "key_missing") else "invalid")
     return states
+
+
+def destinations(root, cfg, present, review, now):
+    """Only cloud keys can change in a preview. Resolve Jev on the same installation each time."""
+    jev_key_present = cfg is not None and semantic_policy.runtime_key_present(cfg, root)
+    return cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
 
 
 def status(handler, query):
@@ -35,7 +42,7 @@ def status(handler, query):
     present = {name for name, state in keys.items() if state == "saved"}
     cfg = mcs_util.load_config_checked(root / "config.json")
     try:
-        policy = cloud_llm_status.destinations(cfg, present, external_transfer.status(root), now)
+        policy = destinations(root, cfg, present, external_transfer.status(root), now)
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         policy = None
     endpoint = llm_availability.recorded_health(llm_availability.health_path(root / "data"))

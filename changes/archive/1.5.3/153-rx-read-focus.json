@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "QRから入力した処方の未入力欄と原本との差へ移動",
+  "summary": "「次の未入力へ」を押すと、修正が必要な薬の欄が開きます。お薬手帳などの原本と入力内容の違いは、未入力の件数とは別に確認できます。",
+  "upgrade": "QRの利用設定や登録に必要な確認は変わりません。",
+  "details": [
+    "F8で次の欄、ShiftとF8で前の欄に移動できます。",
+    "剤を移動した場合も、薬の位置を確かめてから該当する欄を開きます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_read_focus.js"
+  ]
+}

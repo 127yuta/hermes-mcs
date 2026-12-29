@@ -101,9 +101,10 @@ def _item_receipt(ledger, cohort, mid, action, **detail):
 def hold_unbounded_job(ledger, job) -> bool:
     """Fail closed before model work when total token use cannot be bounded.
 
-    The current Jev request contract has no pre-dispatch token cap. Stored
-    numbers alone cannot enforce a lifetime token budget. Preserve the item
-    and explicit reason until a bounded adapter can satisfy that contract.
+    The current Jev request contract has no pre-dispatch token cap, and stored
+    numbers alone cannot enforce a lifetime token budget. This is a permanent
+    safety stop, not a wait for a later adapter (owner decision 2026-12-20, #907):
+    the item is kept with the explicit reason and never reaches a model.
     Ordinary semantic jobs are outside this migration-only gate.
     """
     from semantic_runtime import parse_payload

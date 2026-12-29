@@ -5,9 +5,12 @@ from dataclasses import dataclass, replace
 from datetime import date
 
 import clinical_medication_text as medication
-from homecare_document_checks import MAX_SOURCE_CHARS, figure_spans
+from homecare_document_checks import figure_spans
 from mcs_util import fold_map
 from referral_document import written_dates
+
+# 照合する書面の1項目の上限（文字）。
+MAX_SOURCE_CHARS = 200_000
 
 
 @dataclass(frozen=True)
@@ -60,11 +63,50 @@ class Result:
     notices: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class OutputDeclaration:
+    """出力種別ごとの照合契約。計画・報告・予定表は種別別の宣言で接続する。"""
+    output_kind: str
+    label: str
+    kinds: tuple[str, ...]
+    tracks_source_change: bool = False
+
+
+OUTPUT_DECLARATIONS = {
+    "document": OutputDeclaration("document", "書面", ("drug", "amount", "date", "party"), tracks_source_change=True),
+    "care-plan-document": OutputDeclaration("care-plan-document", "計画書", ("drug", "amount", "date", "party"),
+                                            tracks_source_change=True),
+    "daily-visits": OutputDeclaration("daily-visits", "その日の訪問の一覧", ("date", "party", "amount")),
+    "schedule-patient": OutputDeclaration("schedule-patient", "患者・家族向け予定表", ("date", "party"),
+                                          tracks_source_change=True),
+    "schedule-facility": OutputDeclaration("schedule-facility", "施設向け予定表", ("date", "party"),
+                                           tracks_source_change=True),
+    "schedule-organization": OutputDeclaration("schedule-organization", "関係事業所向け予定表", ("date", "party"),
+                                               tracks_source_change=True),
+}
+
+
+def declaration(output_kind: str) -> OutputDeclaration:
+    """登録済みの出力種別宣言を返す。未登録の種別は拒否する。"""
+    spec = OUTPUT_DECLARATIONS.get(output_kind)
+    if spec is None:
+        raise ValueError("unknown_output_kind")
+    return spec
+
+
+def compare_output(output_kind: str, texts, material: Material) -> Result:
+    """出力種別宣言に定められた照合群だけを適用して照合する。"""
+    spec = declaration(output_kind)
+    allowed = frozenset(spec.kinds)
+    scoped = tuple(replace(text, kinds=tuple(kind for kind in text.kinds if kind in allowed)) for text in texts)
+    return compare(scoped, material)
+
+
 _SENTENCE = re.compile(r"[^。！？!?\r\n]+")
-_DOSE_UNIT = r"ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル"
-_AMOUNT_UNIT = rf"{_DOSE_UNIT}|回|日分|日間|日"
+DOSE_UNIT = r"ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル"
+_AMOUNT_UNIT = rf"{DOSE_UNIT}|回|日分|日間|日"
 _UNIT = re.compile(rf"\s*({_AMOUNT_UNIT})")
-_CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_DOSE_UNIT}|回|日分)から")
+_CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{DOSE_UNIT}|回|日分)から")
 _RATIO = re.compile(r"\s*/\s*(?:dl|ml|l|kg|g)(?![a-z])")
 _DAILY = re.compile(r"\s*/\s*日")
 _REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?(?:あと)?(?:約|およそ)?$")
@@ -80,10 +122,10 @@ _BEFORE = re.compile(
 _AFTER = re.compile(rf"\s*(?:に|から)?({_ROLE.pattern})")
 _DATE = re.compile(
     r"(?<![\d./])((?:(?:(?:明治|大正|昭和|平成|令和)(?:元|\d{1,3})|\d{4})年)?\d{1,2}月\d{1,2}日"
-    rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{_DOSE_UNIT}))"
+    rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{DOSE_UNIT}))"
     r"|\d{4}-\d{1,2}-\d{1,2}(?!\d))"
     r"\s*(?:\(([月火水木金土日])(?:曜(?:日)?)?\)|([月火水木金土日])曜(?:日)?)?", re.I)
-_FRACTION_AFTER_UNIT = re.compile(rf"(?:{_DOSE_UNIT})\s*\(\s*$", re.I)
+_FRACTION_AFTER_UNIT = re.compile(rf"(?:{DOSE_UNIT})\s*\(\s*$", re.I)
 _WEEK = "月火水木金土日"
 
 _NAME = re.compile(r"[一-龠々ァ-ヶーa-z][一-龠々ァ-ヶーa-z0-9]{0,38}?(?:"
@@ -106,13 +148,15 @@ def _quantity(value):
     return None
 
 
-def _amounts(value, offset, drugs, emit, *, totals=False, totals_only=False):
+def _amounts(value, offset, drugs, emit, notices, *, totals=False, totals_only=False):
     for start, end, number in figure_spans(value):
         match = _UNIT.match(value, end)
+        prefix = _fold(value[max(0, start - 12):start])
         if not match:
+            if not totals_only and (_DOSE_SUM.search(prefix) or prefix.endswith(("1回", "1回量", "1日", "1日量"))):
+                notices.add("単位を読み取れない用量は照合していません。")
             continue
         unit = _unit(_fold(match[1]))
-        prefix = _fold(value[max(0, start - 12):start])
         if (_REMAINDER.search(prefix) or prefix.endswith("/") or
                 _RATIO.match(value, match.end())):
             continue
@@ -149,7 +193,16 @@ def _amounts(value, offset, drugs, emit, *, totals=False, totals_only=False):
         expected = [v for drug in drugs for v in getattr(drug, field)]
         # 1回量を錠数から重量へ換算するには、ここで扱わない薬学的な判断が要る。
         if field in ("per_dose", "daily_dose", "total"):
-            expected = [v for v in expected if (q := _quantity(v)) and q[1] in (unit, "")]
+            known = [(v, _quantity(v)) for v in expected]
+            expected = [v for v, q in known if q and q[1] == unit]
+            if not expected:
+                different = [v for v, q in known if q and _UNIT.fullmatch(q[1])]
+                if different:
+                    emit("amount", offset + start, offset + (daily or match).end(),
+                         "、".join(different) + "（単位が異なるため換算していません）")
+                elif known:
+                    notices.add("記録の単位を読み取れない用量は照合していません。")
+                continue
         if expected and not any(_quantity(v) in ((number, unit), (number, "")) for v in expected):
             emit("amount", offset + start, offset + (daily or match).end(), "、".join(expected))
 
@@ -169,7 +222,7 @@ def _drug_names(drugs):
     return names, pattern
 
 
-def _medicines(raw, material, drug_index, emit, previous):
+def _medicines(raw, material, drug_index, emit, previous, notices):
     folded, starts, ends = fold_map(raw, casefold=True)
     names, pattern = drug_index
     spans = [m.span() for m in pattern.finditer(folded)] if pattern else []
@@ -184,7 +237,7 @@ def _medicines(raw, material, drug_index, emit, previous):
         if not mentions or mentions[-1][1] <= start:
             mentions.append((start, end))
     if not mentions and previous:
-        _amounts(raw.translate(_WIDTH).lower(), 0, previous, emit, totals=True, totals_only=True)
+        _amounts(raw.translate(_WIDTH).lower(), 0, previous, emit, notices, totals=True, totals_only=True)
     carry = ()
     change = _CHANGE.search(folded)
     for index, (start, end) in enumerate(mentions):
@@ -197,7 +250,7 @@ def _medicines(raw, material, drug_index, emit, previous):
         right = starts[mentions[index + 1][0]] if index + 1 < len(mentions) else len(raw)
         if len(mentions) == 1 and "残薬" not in folded[:start] and "残り" not in folded[:start]:
             carry = drugs
-        _amounts(raw[left:right].translate(_WIDTH).lower(), left, drugs, emit, totals=bool(carry))
+        _amounts(raw[left:right].translate(_WIDTH).lower(), left, drugs, emit, notices, totals=bool(carry))
     return carry
 
 
@@ -267,6 +320,7 @@ def compare(texts, material):
     issues = []
     unread = 0
     limited = False
+    skipped = set()
     index = _drug_names(material.drugs)
     for text in texts:
         if len(text.value) > MAX_SOURCE_CHARS:
@@ -291,7 +345,7 @@ def compare(texts, material):
                 gap = text.value[last:sentence.start()]
                 if gap not in ("\n", "\r", "\r\n"):
                     previous = ()
-                previous = _medicines(sentence[0], material, index, report, previous)
+                previous = _medicines(sentence[0], material, index, report, previous, skipped)
                 last = sentence.end()
     notices = ("医薬品マスターが使えないため、文中の薬の名前は一部だけ照合しています。",) if limited else ()
-    return Result(tuple(issues), unread, notices)
+    return Result(tuple(issues), unread, notices + tuple(sorted(skipped)))

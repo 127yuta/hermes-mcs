@@ -13,7 +13,7 @@ markers of a judgement (``quality_state``, ``quality_refused_sig``) stay, so a r
 still stands until a new audit verifies it. It promises no time; the patient waits for its turn.
 
 The preview names counts by kind only, never identifiers or text; its hash binds the patient and
-each target row's id, content and metadata, so any change of a target in between is refused. Every refusal
+each target row, its current inputs and publication, so a later edit or relink requires a new approval. Every refusal
 changes nothing, and no other patient's row is ever written.
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ import patient_context_quota
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import patient_context_status
+import patient_context_room_links
 from inference_version import CURRENT_VERSION, current_meta_pred
 from llm_switch import Refused
 from mcs_util import canonical, load_config_checked, payload_hash, strict_json, valid_hash, valid_text
@@ -42,7 +43,7 @@ HOLD_KEY = "quality_hold_key"
 CATEGORIES = ("held", "failed", "quality_held")
 REFUSALS = frozenset({
     "config_unreadable", "patient_context_disabled", "patient_not_active", "patient_out_of_scope",
-    "generation_active", "model_unreadable",
+    "generation_active", "model_unreadable", "patient_paused", "input_unverified",
     "quality_claim_active", "nothing_to_release", "preview_changed", "patient_busy"})
 
 
@@ -170,8 +171,11 @@ def _refusal(db, pid, cfg, now, targets):
     if db.execute("SELECT 1 FROM patients WHERE project_id=? AND COALESCE(is_archived,0)=0", (pid,)).fetchone() is None:
         return "patient_not_active"
     # MCS refused this patient: the worker never selects it (``_out_of_scope``), so a release would wait forever.
-    if state._out_of_scope({"scope": mcs_queries.patient_context_scope(db, pid)}):
+    scope = mcs_queries.patient_context_scope(db, pid)
+    if state._out_of_scope({"scope": scope}):
         return "patient_out_of_scope"
+    if mcs_queries.paused(db, pid):
+        return "patient_paused"
     if patient_context_quota.next_generation(db, pid, now=now)["state"] == "active":
         return "generation_active"
     if db.execute("SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=? AND next_try>? LIMIT 1",
@@ -191,7 +195,7 @@ def preview(db, pid, *, cfg, now):
 
 
 def _plan(db, pid, cfg, now):
-    """The preview and the target rows it was computed from, with at most one model read for both.
+    """The preview, its target rows and the corresponding link revision, with at most one model read.
 
     The marker is only read when a failure row whose other retry signals are current needs the
     comparison. An empty or unreadable marker raises out of ``selected_model``; catching it here
@@ -211,7 +215,7 @@ def _plan(db, pid, cfg, now):
             refusal = "model_unreadable"
         return {"project_id": pid, "refusal": refusal, "released": released, "rows": 0, "codes": {},
                 "unreadable_rows": 0, "kept": kept, "other_patients": 0,
-                "preview_hash": payload_hash([pid, []])}, []
+                "preview_hash": payload_hash([pid, []])}, [], None
     codes = {}
     for kind, _, _, doc, _, _ in targets:
         released[kind][_category(doc, resolve)] += 1
@@ -221,10 +225,23 @@ def _plan(db, pid, cfg, now):
     # Bind the source in meta, and the message ID used by legacy rows without a source key.
     binding = [pid, [[kind, artifact_id, hashlib.sha256(content.encode()).hexdigest(), payload_hash(meta), mid]
                      for kind, artifact_id, content, _, meta, mid in targets]]
-    return {"project_id": pid, "refusal": _refusal(db, pid, cfg, now, targets), "released": released,
+    refusal = _refusal(db, pid, cfg, now, targets)
+    revision = None
+    if refusal is None:
+        import patient_context_refresh_sources as sources
+        # A progress row can survive an edit or a chart reassignment. Bind the worker's
+        # provider-independent input generation, without resolving the active model a second time.
+        try:
+            snapshot = sources._snapshot(db, pid, cfg, hydrate=False,
+                                         route={"contract": state._contract(), "provider": None})
+            revision = snapshot["room_link_revision"]
+            binding.extend((snapshot["input_sig"], state._published_version(db, pid)))
+        except (TypeError, ValueError, KeyError, OverflowError, RecursionError):
+            refusal = "input_unverified"
+    return {"project_id": pid, "refusal": refusal, "released": released,
             "rows": len(targets), "codes": {code: codes[code] for code in sorted(codes)},
             "unreadable_rows": unreadable, "kept": kept, "other_patients": 0,
-            "preview_hash": payload_hash(binding)}, targets
+            "preview_hash": payload_hash(binding)}, targets, revision
 
 
 def validate_operation(req, base):
@@ -270,7 +287,7 @@ def apply_tx(ledger, req, now, *, cfg=None, filesystem_changes=None):
         filesystem_changes.callback(os.close, fd)
     try:
         # one plan: the rows the hash approves are the rows written and the counts the receipt keeps
-        found, targets = _plan(db, pid, cfg, now)
+        found, targets, revision = _plan(db, pid, cfg, now)
         if found["refusal"] is not None:
             return found["refusal"], {}
         if found["preview_hash"] != req["preview_hash"]:
@@ -287,7 +304,15 @@ def apply_tx(ledger, req, now, *, cfg=None, filesystem_changes=None):
                 db.execute("ROLLBACK TO patient_context_recheck")
                 db.execute("RELEASE patient_context_recheck")
                 return "preview_changed", {}
+        try:
+            error = "preview_changed" if patient_context_room_links.revision(pid) != revision else None
+        except ValueError:
+            error = "input_unverified"
+        if error:
+            db.execute("ROLLBACK TO patient_context_recheck")
         db.execute("RELEASE patient_context_recheck")
+        if error:
+            return error, {}
     finally:
         if filesystem_changes is None:
             os.close(fd)

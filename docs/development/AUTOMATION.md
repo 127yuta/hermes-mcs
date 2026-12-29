@@ -62,7 +62,7 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 向け先を main に変えただけでは判定は始まりません。その PR への push・レビュー・ラベルなどで `gate` が次に動いたときに、`merge-gate` が付きます。
 どの job も main 側の定義と `ci/` だけを使い、PR のコードは checkout も実行もしません。
 
-- `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues`・`schedule` では動きません。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
+- `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues` では動きません。15分おきの定期実行（`schedule`）では main 向けの開いた PR をすべて見直し、取りこぼした判定や整理を補います。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
   同じ head へのレビューが続いたときは、先の判定が終わるのを待っている判定を最新の1件に置き換えます。CI の完了による判定は自動再実行も受け持つため、置き換えの対象にしません。
 - `full-ci`: 開いた PR に `full-ci` ラベルが付いたとき、そのブランチで full mode の CI を `workflow_dispatch` で起動します（`ci.yml` はラベルのイベントでは起動しないため）。fork のブランチは起動できないので、ラベルを付けてから PR を開き直すか push し直します。
 - `lock`: `担当:` ラベルが付いたとき、担当が1件だけであることと、付けたのが所有者か Dots（`DOTS_ACTOR`）であることを確かめ、条件を外れたラベルを外して理由をコメントします。
@@ -72,8 +72,8 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 ## マージ判定ゲート（`merge-gate`）
 
 `agent-control.yml` の `gate` job が CI 完了のたびに、PR の現在の head に `merge-gate` の commit status を出します。
-CI・レビュー通知の完了と `workflow_dispatch` では、その head の PR だけを判定します。PR の作成・push・ラベルなどのイベントでは、main 向けの開いた PR をすべて判定し直し、取りこぼした判定もここで補います。
-`gate` が API エラーなどで失敗した head の `merge-gate` は、次に PR のイベントが起きるまで前の結果のままです。急ぐときは `workflow_dispatch` にその head を指定して判定し直します。
+CI・レビュー通知の完了と `workflow_dispatch` では、その head の PR だけを対象に古い CI の整理・`merge-gate` の判定・自動マージ／再実行の照合を行います。PR の作成・push・ラベルなどのイベントと15分おきの定期実行（`schedule`）では、main 向けの開いた PR をすべて見直し、取りこぼした判定もここで補います。
+`gate` が API エラーなどで失敗した head の `merge-gate` は、次の定期実行か PR のイベントが起きるまで前の結果のままです。急ぐときは `workflow_dispatch` にその head を指定して判定し直します。
 古い CI の整理に失敗しても判定と自動再実行は続け、失敗は最後の手順で job の失敗として残します。
 判定は `ci/agent_control.py` が行い、main 側の定義だけを使います。
 
@@ -325,7 +325,7 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
 PR が足したワークフローからは鍵を読めません。main-protect はこの deploy key だけを迂回させます。
 鍵が未設定の間、`dev-doc` は何もせず成功し、生成表は更新されません（`update-prs` は動きます）。
 
-止めるときは `gh workflow disable main-sync.yml --repo 127yuta/hermes-mcs` を実行します。
+止めるときは `gh workflow disable main-sync.yml --repo 127yuta/machisoi` を実行します。
 
 ## 統合後の main の検査（`main-check`）
 
@@ -342,7 +342,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 - 実行の途中で次の push が来ても、始まった検査は最後まで続けます。待っている検査は新しい push の検査に置き換わるので、続けてマージしたときも最後の main は検査されます。
 - コントローラーの自動マージ（既定で無効）は `GITHUB_TOKEN` で main を更新するため、push ではこの検査が始まりません。代わりに、コントローラーがマージの後に起動します（下の「自動マージ」）。
 
-止めるときは `gh workflow disable main-check.yml --repo 127yuta/hermes-mcs` を実行します。
+止めるときは `gh workflow disable main-check.yml --repo 127yuta/machisoi` を実行します。
 
 ## Issue の進み具合（`issue-status`）
 
@@ -361,7 +361,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 - Issue・CI・AI の実行・`Agent control` の完了（レビュー後は `PR review signal` → `Agent control` の完了経由）で起動し、そのイベントに関わる Issue だけを作り直します。`skipped` で終わった実行や `Agent control` の開始（`requested`）は空振りのため実行せず、待機列にも入りません。GITHUB_TOKEN が起こしたイベントでは起動しないため、
   10分おきの定期実行がすべての対象を作り直し、取りこぼしを補います。表示が最大10分ほど遅れることがあります。
 - 権限は Issue のコメントの書き込みだけです。PR のコードは取り出さず、既定ブランチ側の定義と `ci/` だけを使います。
-  表示だけの機能なので、停止スイッチ `AUTOMATION_ENABLED` とは関係なく動きます。止めるときは `gh workflow disable issue-status.yml --repo 127yuta/hermes-mcs` を実行します。
+  表示だけの機能なので、停止スイッチ `AUTOMATION_ENABLED` とは関係なく動きます。止めるときは `gh workflow disable issue-status.yml --repo 127yuta/machisoi` を実行します。
 
 ## 停止スイッチ
 
@@ -371,7 +371,7 @@ PR の CI は、最後に実行した時点の main と合わせて検査しま�
 全体を止める手順です。上から順に行います。
 
 ```bash
-R=127yuta/hermes-mcs
+R=127yuta/machisoi
 gh variable set AUTOMATION_ENABLED --body false --repo $R
 gh variable set AUTO_MERGE_ENABLED --body false --repo $R
 gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.[].number' |
@@ -454,7 +454,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 このリポジトリの Claude のセッションからは GitHub の設定を変えられません。設定は所有者が行います。
 
 ```bash
-R=127yuta/hermes-mcs
+R=127yuta/machisoi
 # 停止スイッチ（作るだけ。false のまま）
 gh variable set AUTOMATION_ENABLED --body false --repo $R
 gh variable set AUTO_MERGE_ENABLED --body false --repo $R
@@ -467,7 +467,7 @@ gh secret set OPENAI_API_KEY --repo $R
 - Claude GitHub App をこのリポジトリにインストールします（https://github.com/apps/claude）。
 - `merge-gate` を main-protect の必須チェックに足すのは、合成の試験 PR でゲートの不合格を確かめてからにします。
 - Settings → General の Allow auto-merge は、所有者が GitHub の画面で自動マージの予約を付けるときだけオンにします。コントローラーの直接マージには要りません。
-- Actions event policy（14520）で起動イベントを絞っている場合は、`schedule`（`agent-review-fix.yml` と `agent-control.yml` の `merge-ready`）と
+- Actions event policy（14520）で起動イベントを絞っている場合は、`schedule`（`agent-review-fix.yml` と `agent-control.yml` の `gate`・`merge-ready`）と
   `issue_comment`（`agent-review.yml` の `/claude-review`）を許可します（`workflow_dispatch` は許可済み）。許可が無いと、これらは起動しません。
   `agent-review.yml` の自動の起動には `workflow_run` も要ります（`agent-control.yml` がすでに使っています）。
 - GitHub は 2026-12-02 から、公開リポジトリの `pull_request_target` で起動するワークフローを既定で止めます。
@@ -505,7 +505,7 @@ Issue #121 には、Settings → Actions → Policies で `allow-pull-request-ta
 対象はこのリポジトリだけ、権限は Contents・Pull requests・Workflows の Read and write にします。期限が切れると GITHUB_TOKEN の経路に戻るので、期限前に作り直します。
 
 ```bash
-R=127yuta/hermes-mcs
+R=127yuta/machisoi
 # environment main-sync: main からの実行だけがトークンを読める
 gh api -X PUT repos/$R/environments/main-sync --input - <<'JSON'
 {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
@@ -517,7 +517,7 @@ gh secret set SYNC_PUSH_TOKEN --env main-sync --repo $R   # 入力を求めら�
 `main-sync` の生成表 commit に使う deploy key は次の手順で設定します（鍵は手元で作り、秘密鍵は secret に入れたあと消します）。
 
 ```bash
-R=127yuta/hermes-mcs
+R=127yuta/machisoi
 gh repo deploy-key list --repo $R   # 既存の書込み可能な deploy key があれば、下の迂回の対象になる
 ssh-keygen -t ed25519 -N "" -C "hermes-mcs main-sync" -f ./main-sync-key
 gh repo deploy-key add ./main-sync-key.pub --repo $R --allow-write --title "main-sync (DEVELOPMENT.md)"
@@ -540,7 +540,7 @@ gh api repos/$R/rulesets/$id |
 AI のトークン（`contents: write`）ではタグを push できなくなります。
 
 ```bash
-R=127yuta/hermes-mcs
+R=127yuta/machisoi
 gh api -X POST repos/$R/rulesets --input - <<'JSON'
 {"name": "release-tags", "target": "tag", "enforcement": "active",
  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},

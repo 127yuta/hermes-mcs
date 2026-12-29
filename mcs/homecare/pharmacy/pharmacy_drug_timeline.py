@@ -6,6 +6,7 @@
 （同じ処方元・統合をたどる・臨時は比べない）で決める。決まった計算だけで行い、推論は使わない。
 同じ行にまとめるのはコード体系とコードが同じ薬と、薬剤師が「同じ薬の続き」として結んだ薬だけ
 （pharmacy_drug_links）。コードの無い古い行は名前ごとに別の行にし、銘柄の違う薬を推定でまとめない。"""
+from collections import Counter
 import datetime
 import hashlib
 import json
@@ -17,10 +18,10 @@ from homecare_store import Conflict, transaction
 import homecare_visits
 import pharmacy_change_causes as change_causes
 import pharmacy_copy
-import pharmacy_directions
 import pharmacy_drug_links as drug_links
 import pharmacy_expected
 import pharmacy_inquiries as inquiries
+import pharmacy_instruction_diff as instruction_diff
 import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
 
@@ -32,7 +33,7 @@ DEFAULT_MONTHS = 6
 PREP_CHANGES = 100
 # Days and totals are read from the bar's length and the line itself; only how the drug is taken is marked.
 # The comparison skips these fields; the lines it describes keep every value they record.
-IGNORED = ("days", "times", "total")
+IGNORED = pharmacy_copy.COURSE_LENGTH_FIELDS
 
 
 def _shift(day, days):
@@ -74,37 +75,191 @@ def _light_lines(db, patient_id):
     """Read the period columns in one query. A recorded end cannot repair an unreadable direction."""
     rows = []
     for row in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name,l.code_system,l.drug_code,l.started_on,l.days,"
-            "l.ended_on,l.line_kind,l.interval_days,l.direction "
+            "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name,l.code_system,l.drug_code,l.started_on,l.days,"
+            "l.ended_on,l.line_kind,l.interval_days,l.direction,l.timings,l.usage,l.usage_read,l.per_day "
             "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} ORDER BY l.prescription_id,l.position",
             (patient_id,)):
-        item = dict(row)
-        pharmacy_directions.read_line(item, allow_unreadable=True)
-        rows.append(item)
+        rows.append(pharmacy_expected.read_period_line(row))
     return rows
 
 
-def _item(line, header):
+def _display_dose(value, *, narrowed):
+    """An explicit single dose still describes one dose. Never apportion a count, daily amount or total."""
+    if not narrowed:
+        return value
+    result = dict(value)
+    if "per_day" in result:
+        del result["per_day"]
+        result["per_day_unknown"] = True
+    if "quantity" in result and result["quantity"].get("meaning") != "single":
+        del result["quantity"]
+        result["quantity_unknown"] = True
+    return result
+
+
+def _line_schedule(inst, slots, *, shared):
+    """Project a shared instruction onto the line without changing its source or renumbering steps."""
+    timings = inst.get("timings") or []
+    selected = [t for t in timings if t in slots] if slots else timings
+    if timings and not selected:
+        return None
+    if selected != timings:
+        inst = {**inst, "timings": selected}
+    if inst.get("status") != "confirmed" or not isinstance(inst.get("value"), dict):
+        return inst
+    # With no timing on an instruction shared by several lines, there is no recorded
+    # allocation of its daily amount, total or frequency to any one of those lines.
+    narrowed = selected != timings or (shared and not timings)
+    value = _display_dose(inst["value"], narrowed=narrowed)
+    allowed = selected or slots
+    if value.get("steps") and (allowed or narrowed):
+        steps = []
+        for step in value["steps"]:
+            own = step.get("timings")
+            if not own or not allowed:
+                steps.append(_display_dose(step, narrowed=narrowed))
+                continue
+            kept = [t for t in own if t in allowed]
+            if not kept:
+                # Only the position belongs in this line's display, never another timing's dates or dose.
+                steps.append({"not_applicable": True})
+                continue
+            steps.append({**_display_dose(step, narrowed=kept != own), "timings": kept})
+        value = {**value, "steps": steps}
+    return {**inst, "value": value}
+
+
+def _display_bounds(line, original, value):
+    """Intersect the instruction's own period with this line's applicable stages."""
+    # Calendar days run from the original start, possibly supplied by a hidden step.
+    # Neither the first visible step nor a longer sibling instruction can move that end.
+    start, detail = pharmacy_expected._schedule_dates(line, original)
+    if not start or not detail:
+        return None
+    end = detail["end"].isoformat()
+    bounds = {"start": start, "end": end}
+    if value["pattern"] != "titration":
+        return bounds
+    steps = [step for step in value.get("steps", ()) if not step.get("not_applicable")]
+    if not steps:
+        return None
+    if all(step.get("starts_on") for step in steps):
+        start = max(start, min(step["starts_on"] for step in steps))
+    if all(step.get("ends_on") for step in steps):
+        end = min(end, max(step["ends_on"] for step in steps))
+    # Keep the parent limit even for inconsistent dates. A disjoint step has no days
+    # inside it and must not fall back to the wider period of the entire line.
+    return {"start": start, "end": end} if start <= end else bounds
+
+
+def _schedule_display(schedules, *, bounded_line):
+    """Keep the instruction's own dates, quantities and timing order. Never assign dates to undated steps."""
+    entries = []
+    for original, inst in schedules:
+        entry = {key: inst[key] for key in ("status", "starts_on", "ends_on", "timings") if key in inst}
+        val = inst.get("value")
+        if inst.get("status") == "confirmed" and isinstance(val, dict):
+            for key in ("pattern", "start_basis", "weekdays", "dates", "on_days", "off_days", "cycles", "phase",
+                        "direction", "calendar_days", "dose_days", "quantity", "per_day", "steps",
+                        "quantity_unknown", "per_day_unknown",
+                        "condition", "max_times", "max_per_day", "min_interval_hours"):
+                if key in val:
+                    entry[key] = val[key]
+            # A timing may have a shorter application window than its siblings. Keep derived
+            # bounds apart from the dates entered on the instruction or on its individual steps.
+            if (bounded_line and val["pattern"] not in ("daily", "specific_dates")
+                    and (val["pattern"] == "titration" or not (inst.get("starts_on") and inst.get("ends_on")))):
+                if bounds := _display_bounds(bounded_line, original, val):
+                    entry["bounds"] = bounds
+        entries.append(entry)
+    return entries
+
+
+def _daily_periods(line, schedules, slots):
+    """Daily timings alongside a non-daily instruction keep their own bounds, never the whole line's union."""
+    import pharmacy_directions
+
+    periods = []
+    uncovered = set(slots)
+    for original, inst in schedules:
+        if inst.get("status") != "confirmed":
+            continue
+        uncovered.difference_update(inst.get("timings") or slots)
+        if inst["value"]["pattern"] == "daily":
+            start, detail = pharmacy_expected._schedule_dates(line, original)
+            if start and detail:
+                dose = {key: inst["value"][key] for key in ("quantity", "per_day", "quantity_unknown", "per_day_unknown")
+                        if key in inst["value"]}
+                periods.append({"start": start, "end": detail["end"].isoformat(), "timings": inst.get("timings", []), **dose})
+    # A line with an interval and an entered end has bounds but does not establish daily dosing.
+    if uncovered and line.get("started_on") and not any(pharmacy_directions.spacing(line)):
+        if ordinary := pharmacy_expected._line_end(line, line["started_on"]):
+            periods.append({"start": line["started_on"], "end": ordinary["end"].isoformat(),
+                            "timings": [slot for slot in slots if slot in uncovered]})
+    return periods
+
+
+def _display_start(item):
+    """First applicable instruction on this line, solely for placing the issue-day mark."""
+    starts = [period["start"] for period in item.get("daily_periods", ())]
+    for entry in item.get("schedules", ()):
+        if entry["status"] != "confirmed" or entry["pattern"] == "daily":
+            continue
+        if entry.get("steps") and all(step.get("not_applicable") for step in entry["steps"]):
+            continue
+        if entry.get("dates"):
+            starts.append(min(entry["dates"]))
+        else:
+            starts.append(entry.get("bounds", {}).get("start") or entry.get("starts_on") or item["start"])
+    return min(starts, default=item["start"])
+
+
+def _item(line, header, target_counts):
     """One line placed on the time axis by the rule the expectation uses."""
-    found = pharmacy_expected.line_period(line, header["issued_on"])
+    found, boundary = pharmacy_expected.course_bounds(line, header["issued_on"])
     item = {"prescription_id": header["prescription_id"], "position": line["position"],
             "drug_key": drug_key(line), "drug_name": line["drug_name"],
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
             "derivation": None, "reason": found.get("reason"), "start_substituted": False, "switched_from": None}
+    if schedules := line.get("schedule_instructions"):
+        timed = any(s.get("timings") or (isinstance(s.get("value"), dict) and s["value"].get("steps"))
+                    for s in schedules)
+        slots = pharmacy_expected.line_timings(line) if timed else []
+        applicable = [(inst, projected) for inst in schedules
+                      if (projected := _line_schedule(inst, slots, shared=target_counts[id(inst)] > 1)) is not None]
+        if applicable:
+            item["schedules"] = _schedule_display(applicable, bounded_line=line if found.get("non_daily") else None)
+        if found.get("non_daily") and (daily := _daily_periods(line, applicable, slots)):
+            item["daily_periods"] = daily
     if found["mark"] == "period":
         end = found["end"].isoformat()
         if end < found["start"]:
             # An end entered before the issue day standing in for a start: never draw a reversed bar.
             item.update(mark="unknown", reason="end_before_start", start=found["start"])
         else:
-            # The start stands in from the issue day whenever none was entered, whichever way the end was found.
             item.update(start=found["start"], end=end, derivation=found["derivation"],
-                        start_substituted=not line["started_on"])
+                        start_substituted=found.get("start_substituted", False))
+            if found.get("non_daily") and item["start"] < (first := _display_start(item)) <= end:
+                item["display_start"] = first
     else:
-        item["start"] = found.get("start") or line["started_on"] or header["issued_on"]
+        uncertain = found.get("reason") in ("schedule_uncertain", "schedule_unconfirmed")
+        start = found.get("start") or (None if uncertain else line["started_on"])
+        item["start"] = start or header["issued_on"]
+        if not start and uncertain:
+            # The issue date anchors this mark on the axis. It is not a dosing date.
+            item["start_unknown"] = True
+            if found.get("recorded_end"):
+                item["recorded_end"] = found["recorded_end"].isoformat()
+            elif boundary:
+                item["_calculated_end"] = boundary.isoformat()
     return item
+
+
+def _unknown_end(item):
+    """A limit for inclusion in a date range, never a date to draw a bar to."""
+    return item.get("recorded_end") or item.get("_calculated_end")
 
 
 def _shown_end(item):
@@ -118,14 +273,19 @@ def gaps(items):
     covered = None
     estimated = False
     blocked = False
+    uncertain_until = datetime.date.min
     for item in sorted((i for i in items if i["mark"] in ("period", "unknown")), key=lambda i: (i["start"], i["mark"])):
         if item["mark"] == "unknown":
             blocked = True
+            # A shorter course from another prescriber cannot erase a later recorded end.
+            # Nor can the end alone establish a course from which to start drawing a gap.
+            if boundary := _unknown_end(item):
+                uncertain_until = max(uncertain_until, datetime.date.fromisoformat(boundary))
             continue
         start = datetime.date.fromisoformat(item["start"])
         end = datetime.date.fromisoformat(item["end"])
         substituted = item["start_substituted"]
-        if covered is not None and not blocked and start > covered + datetime.timedelta(days=1):
+        if covered is not None and not blocked and covered >= uncertain_until and (start - covered).days > 1:
             first, last = covered + datetime.timedelta(days=1), start - datetime.timedelta(days=1)
             out.append({"from": first.isoformat(), "to": last.isoformat(), "days": (last - first).days + 1,
                         "estimated": estimated or substituted})
@@ -139,7 +299,7 @@ def gaps(items):
 
 def _drawn(item, start, end):
     """The days a mark covers on screen: clamped to the window, and a future course sits on its issue day."""
-    if item["start"] > end:
+    if item["start"] > end or (item.get("display_start", "") > end and start <= item["issued_on"] <= end):
         return item["issued_on"], item["issued_on"]
     first = max(item["start"], start)
     return first, max(_shown_end(item), first)
@@ -181,18 +341,25 @@ def _course_changes(previous, current, renames):
     current lines, where ``added`` holds positions left unmatched as new lines (never ``changed`` or
     ``uncertain``). Compare whole prescriptions once so groups keep their original numbers and members.
     A joined switch compares as the same drug, with the switch named first. None means unreadable."""
+    if previous.get("unreadable_targets") or current.get("unreadable_targets"):
+        return None
     if any(line.get("unreadable_direction") for line in previous["lines"] + current["lines"]):
         return None
     before = []
-    for line in previous["lines"]:
+    # Resolve legacy 221 slots against each edition's own product before applying a display-only switch.
+    for line in pharmacy_copy.registered_lines(previous):
         after = renames.get(drug_key(line))
         before.append(line if after is None else
                       {**line, **{field: after.get(field) for field in ("drug_name", "code_system", "drug_code")}})
-    found = pharmacy_copy.compare_details(before, current["lines"], previous_mixes=previous["mixes"],
+    compare_instructions = bool(previous.get("instructions") or current.get("instructions"))
+    found = pharmacy_copy.compare_details(before, pharmacy_copy.registered_lines(current), previous_mixes=previous["mixes"],
                                           current_mixes=current["mixes"], previous_groups=previous["prep_groups"],
-                                          current_groups=current["prep_groups"], ignored=IGNORED)
+                                          current_groups=current["prep_groups"], ignored=IGNORED,
+                                          include_line_pairs=compare_instructions)
     texts, marks = iter(found["differences"]), found["marks"]
-    by_position = {line["position"]: [] for line in current["lines"]}
+    # Comparison marks use row numbers. The timeline links to the stored keys, which can have gaps.
+    keys = {i: line["position"] for i, line in enumerate(current["lines"], 1)}
+    by_position = {key: [] for key in keys.values()}
     for key, after in renames.items():
         old = next(line for line in previous["lines"] if drug_key(line) == key)
         after_key = drug_key(after)
@@ -206,10 +373,10 @@ def _course_changes(previous, current, renames):
         text = next(texts)
         position = mark["position"]
         if mark["state"] == "added":
-            added.add(position)
+            added.add(keys[position])
         # A newly seen drug already has its own label. Keep additions of another usage and uncertain matches.
         if mark["state"] != "added" or drug_key(current["lines"][position - 1]) in prior_keys:
-            by_position[position].append(text)
+            by_position[keys[position]].append(text)
     for mark in marks["missing"]:
         text = next(texts)
         index = mark["position"] - 1
@@ -223,7 +390,19 @@ def _course_changes(previous, current, renames):
         if not mark["positions"]:
             current["course_changes"].append(_restore_previous_names(text, mark, before, previous["lines"]))
         for position in mark["positions"]:
-            by_position[position].append(text)
+            by_position[keys[position]].append(text)
+    if compare_instructions:
+        # A manual join allows the bars to share a row, not the prescriptions to inherit each other's orders.
+        pairs = {old: new for old, new in found["line_pairs"].items()
+                 if drug_key(previous["lines"][old - 1]) not in renames}
+        notices = list(instruction_diff.prior_timeline_changes(previous, current, pairs))
+        if notices:
+            current["instruction_changes"] = notices
+        for notice in notices:
+            if not notice["current_positions"]:
+                current["course_changes"].append(notice["summary"])
+            for position in notice["current_positions"]:
+                by_position[keys[position]].append(notice["summary"])
     return by_position, added
 
 
@@ -267,19 +446,29 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     joined = drug_links.groups(links)
     per_drug = {}
     present = set()
-    for line in _light_lines(db, patient_id):
+    inst_by_rx = pharmacy_expected.instructions_by_prescription(db, patient_id)
+    lines = [pharmacy_expected.scheduled_line(line, inst_by_rx.get(line["prescription_id"]))
+             for line in _light_lines(db, patient_id)]
+    # scheduled_line binds the original instruction objects. Count actual targets before
+    # clipping to the window, including multiple drugs in a single RP.
+    target_counts = Counter(id(inst) for line in lines for inst in line.get("schedule_instructions", ()))
+    for line in lines:
         header = by_id[line["prescription_id"]]
         present.add(drug_key(line))
         key = joined.get(drug_key(line), drug_key(line))
-        per_drug.setdefault(key, []).append(_item(line, header))
+        per_drug.setdefault(key, []).append(_item(line, header, target_counts))
     shown = {}
     for key, items in per_drug.items():
         # A course issued in the window belongs to it even when it starts after it (issued in December,
         # taken from January): its prescription is a column of the compare view and its row is listed.
-        inside = [i for i in items if (i["start"] <= end and _shown_end(i) >= start) or start <= i["issued_on"] <= end]
+        # A known limit keeps its own mark in range even when a newer course of the same drug
+        # ended earlier. It cannot extend the mark into a bar or establish a start.
+        inside = [i for i in items if start <= i["issued_on"] <= end
+                  or (i["start"] <= end and (_unknown_end(i) or _shown_end(i)) >= start)]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
-        if latest is not None and latest["mark"] == "unknown" and latest not in inside:
+        if (latest is not None and latest["mark"] == "unknown" and latest not in inside
+                and (not _unknown_end(latest) or _unknown_end(latest) >= start)):
             # The latest course may still be active. Its issue date can already have included it.
             inside.append(latest)
         # Two courses outside the window can bracket it. Only gaps() decides whether the interval is known.
@@ -307,6 +496,8 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         for item in items:
             _attach_changes(item, courses, partners, joined, compared)
         visible_gaps = [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start]
+        for item in items:
+            item.pop("_calculated_end", None)
         # Use the newest spelling drawn. For a gap alone use the course that ran up to the gap,
         # without including either outside prescription in the comparison or drawing an extra bar.
         labels = items

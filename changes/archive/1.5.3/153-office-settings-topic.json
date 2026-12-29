@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "事業所の設定を業務ごとに分類",
+  "summary": "事業所の設定で、訪問予定や報告書などの業務ごとに項目を探せます。共通の設定と薬局の設定をそれぞれ7つに分類しました。",
+  "upgrade": "追加の操作は不要です。保存済みの値、既定値、変更に必要な権限は変わりません。",
+  "details": ["共通の26項目と薬局の30項目に分類名を付けました。分類名がない職種の設定も従来どおり利用できます。"],
+  "refs": ["mcs/homecare/core/homecare_settings.py", "mcs/homecare/pharmacy/pharmacy_settings.py"]
+}

@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "MCS単独の更新で復旧用Pythonの修復が必要なときの案内を修正",
+  "summary": "このMacに導入済みの更新ツールで再導入が必要なとき、復旧監視に使うPythonと設定の一致を確認できなければ、更新計画と実行時の両方で修復方法を案内します。",
+  "upgrade": "この案内が出たら、管理担当者に復旧用Pythonの修復を依頼し、修復後に mcs update plan で計画を確認してください。",
+  "details": [
+    "復旧監視の設定が一致しない場合は再導入を始めません。移行先から取り出した更新ツールで復旧監視を修復するときの指定は従来どおりです。"
+  ],
+  "refs": ["mcs/ops/update/update_planning.py", "scripts/mcs_upgrade.py"]
+}

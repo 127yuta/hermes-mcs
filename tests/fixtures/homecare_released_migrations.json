@@ -1,5 +1,5 @@
 {
- "release": "v1.5.1",
+ "release": "v1.5.2",
  "modules": {
   "core": {
    "0001_foundation.sql": "44f0f6e8d655f6d3413490b16e7fbcd900a2af3e17965cd137b1988adf5fff2a",
@@ -56,7 +56,18 @@
    "0052_planned_visit_minutes.sql": "647ef89b722523cc9a83fcf645f55a682b8f6d35c95ed2e33d1d48ed8778fa94",
    "0053_visit_map_updates.sql": "f0fca5c10d5db3f2001db129d3290acedb497ddac3a16713c0ff29ef00bbc6ee",
    "0054_visit_time_confirmed.sql": "04e4fc91dc11084c7d709c5bc65179c594c9c9facbc9bb5378796f5ea2f6903c",
-   "0055_meeting_travel.sql": "eee9429a589c83f919b56f27a2a3c80d5ee727254363f30d6dd33300ec196deb"
+   "0055_meeting_travel.sql": "eee9429a589c83f919b56f27a2a3c80d5ee727254363f30d6dd33300ec196deb",
+   "0056_output_event_chain.sql": "b04c0755b630dbcc7ca772bdd3ef689bc4c41fab56a94f5569957b76937561d5",
+   "0057_developer_sessions.sql": "cd259e9ba007663efe8b670a415981eae2c74f72c057b3783adb4b61498a46dd",
+   "0058_notification_system_notice.sql": "183ac0def4a91632ea3d20c7f7635cd0a8d4bbd8392b738923febfa9b1a9c2db",
+   "0059_documents.sql": "c5c5e96da495bd3d86c7f3ee8be316f897694cb657d58ae02f61857d084668ce",
+   "0060_document_versions.sql": "9900c8196729469351201d3410d3eec1ccb8b5857f4a5fc9ea80b0a1bc820763",
+   "0061_visit_purpose.sql": "ceb04b787de6539ebc9f190a5c9313f45270933db56953d19d5d7174f121793f",
+   "0062_visit_carryovers.sql": "00472e6702343d251b0900753467afe838b39792890f3604e60012d9116cd3e0",
+   "0063_patient_sex.sql": "43f78b86c2d6c82287cfba793d6a0927570e01fe4ccb0036f8668e1cfe59c949",
+   "0064_audio_consent.sql": "1625fd4bc867d065475dc4decf09abce2c665e8e489dfd8f7a31910cf9bf1ae5",
+   "0065_visit_audio.sql": "6dc44f7313783bca5f45a8b355a880c36a446a542a5d40cb44971bd190872cbd",
+   "0066_visit_transcripts.sql": "1e0d1e99e7f024109888c44cc8155174efe42f0d4cd41b6d69e1164e3488d150"
   },
   "pharmacy": {
    "0001_prescriptions.sql": "5c6baa75b06a808053abfed09ab14ee0cc2607b34ad6867caea79c453e8668e9",
@@ -88,7 +99,25 @@
    "0027_rx_directions.sql": "9603b0f7e405c061981dfa0588b51457beedd4236ac05ea9a5d2ad30e5a271e2",
    "0028_care_reviews.sql": "5687722b9dbf9298f35de95ecbceda5da46be54c02e43cca144adb87dcb65d07",
    "0029_visit_tasks.sql": "fadcb297f5b8601730aa409f85360d3443a365afaa29599fcdaf68d3a1242fbd",
-   "0030_usage_presets_more.sql": "d285977e66a600aab1c8b3f524efcc3ba64fff2cd9d03b8c7798dbdf533c78cf"
+   "0030_usage_presets_more.sql": "d285977e66a600aab1c8b3f524efcc3ba64fff2cd9d03b8c7798dbdf533c78cf",
+   "0031_rx_receipts.sql": "6a81d6c3ddaeb0acfcaa60fcc2913571199634da3465a757256104bf04bcf385",
+   "0032_inquiries.sql": "a6e4fadd8277b7ca171ab96a914e6d86bfa7829f3395c9a1b6828a502b3b8752",
+   "0033_inquiry_version.sql": "352bb7052a1c502e3ee466fcd3a65f6b484b08d9707b0240683efae184029181",
+   "0034_residuals.sql": "8c37c12cd7a64656ee13e7900fe12c08bef4f024922c86fd4a19dcec8a2bf2bd",
+   "0035_visit_record_choices.sql": "3e9eaea34b107b86ece294515bca4d2c47c721be5ed6578f20847a84015b571e",
+   "0036_dispensing.sql": "0bc5b570e0cf7f8e85b6ea0a706c3275c3a8e802c65bf177ef89c09b14c0aa31",
+   "0037_residual_uses.sql": "362143dc939e8388336f3a2b8bdf11bedcff4c2deb60834ed53a979aa256f876",
+   "0038_checklist_decisions.sql": "60e97d9aa8edc747e8d804b07ba8ae48fb85ffdf40049cb9e93cc8ae9830bd9f",
+   "0039_drug_links.sql": "90d90afb2e01351ae63c1f786fef156f507a95043023d7fab90c3745cdab017e",
+   "0040_prep_defaults.sql": "58430b5bc5a3c948458e2ae968aeac4c72f34805ce038230baadf0d15f90ddf2",
+   "0041_prep_reasons.sql": "35cf5ad9f7a2b3ee92ba0aadd19f7b5d4ac507085c5dd6f504051db2244e4e4c",
+   "0042_read_usage_mappings.sql": "3fedae90c790550667a3baed801af6e687b7859bf0fa003954a347144b3518f5",
+   "0043_rx_entry_stats.sql": "42f9e3382120e1aec0c1f64cb749922be54e2a8fb5e1936b37f7c987bcf4a2b1",
+   "0044_visit_record_contacts.sql": "0c2924614dacf627a11795ad436a0ee2f52ce1d96ef8acf8d5ba5dc6d8e32416",
+   "0045_chart_copies.sql": "23ffa1f1591e1042e74f62e2c54e293ead24c3c1a9aed62cefc697436f027cc6",
+   "0046_change_causes.sql": "f76f1c42ade9be6fb0ee213d1280c35352aad948051c0b36f86c8e6adfb42ebb",
+   "0047_read_prescriptions.sql": "e8374012154be5b3f7612ece589df5332822c897f2825171885a14f45dc969f8",
+   "0048_visit_run.sql": "4716a0bb4e088eb576da1f365e510f23ec5be9a7486eb9da6271517054a6fa34"
   }
  }
 }

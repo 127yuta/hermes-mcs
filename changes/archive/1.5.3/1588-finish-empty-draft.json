@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "再評価の追記を消し直したときも下書きの削除結果を表示に反映",
+  "summary": "「今日」と予定表で、下書きの削除を待つ間に追記を書き直して再び空にした場合も、削除に成功すると削除待ちの表示と離脱時の確認が消えます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "新しく書いた内容が残っている場合や、削除の結果が分からない場合は離脱時に確認します。削除の成功で再評価を登録することはありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/editor_drafts.js",
+    "tests/views/local_chat_dom/suites/change_worklist.js"
+  ]
+}

@@ -6,6 +6,7 @@ import homecare_profiles
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, record_id,
                               require_actor, require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
+import pharmacy_episodes as episodes
 import pharmacy_prescriptions as prescriptions
 
 CHANNELS = ("fax", "original", "visit_physician", "visit_family", "office", "other")
@@ -91,6 +92,7 @@ def record_tx(db, values, *, actor):
         "prescriber,issued_on,file_id,note,residual_instruction,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (patient, channel, values["received_at"], visit, receiver, institution, prescriber, issued,
          file_id, note, instruction, actor, now, now)).lastrowid
+    episodes.settle_entry_work(db, visit, actor=actor)
     after = _get(db, ident)
     audit(db, actor, "pharmacy.receipt.record", ident, None, after)
     return after
@@ -107,7 +109,7 @@ def _set_reception(db, rx, received, actor, now):
     ident = rx["prescription_id"]
     db.execute("UPDATE pharmacy_prescriptions SET received_at=?,version=version+1,updated_at=? "
                "WHERE prescription_id=?", (received, now, ident))
-    audit(db, actor, "pharmacy.prescription.update", ident, rx, prescriptions.prescription(db, ident, for_review=True))
+    prescriptions.audit_retained_course(db, actor, "pharmacy.prescription.update", rx, for_review=True)
 
 
 def change_tx(db, op, body, *, actor):
@@ -164,15 +166,26 @@ def change_tx(db, op, body, *, actor):
                 db.execute("UPDATE pharmacy_rx_receipts SET reception_source=1 WHERE receipt_id=?", (earliest[0],))
                 extra["next_source_id"] = earliest[0]
             _set_reception(db, old, earliest[1] if earliest else None, actor, now)
+    if op != "receipt.instruction":
+        episodes.settle_entry_work(db, before["visit_id"], actor=actor)
     after = _get(db, ident)
     audit(db, actor, "pharmacy." + op, ident, before, {**after, **extra})
     return after
 
 
+def entry_candidate(db, patient, receipt, version):
+    """Only the selected unlinked receipt at its reviewed version, without files, notes or instructions."""
+    rows = db.execute(
+        "SELECT receipt_id,patient_id,version,institution,prescriber,received_at,issued_on,channel "
+        "FROM pharmacy_rx_receipts WHERE receipt_id=? AND patient_id=? AND version=? "
+        "AND prescription_id IS NULL AND cancelled_at IS NULL", (receipt, patient, version))
+    return {"items": [dict(row) for row in rows]}
+
+
 def listing(db, params, *, allowed, pending, prescription=None):
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
     if pending:
-        where = "r.prescription_id IS NULL AND r.cancelled_at IS NULL"
+        where = "(x.prescription_id IS NULL OR x.voided_at IS NOT NULL) AND r.cancelled_at IS NULL"
         order = "r.received_at,r.receipt_id"
     else:
         where = "r.patient_id=?"
@@ -190,7 +203,7 @@ def listing(db, params, *, allowed, pending, prescription=None):
             "r.residual_instruction,r.prescriber,r.issued_on,r.file_id,r.note,r.prescription_id,r.cancelled_at,r.cancelled_by,r.version,"
             "p.name,s.name AS receiver,x.voided_at,x.issued_on AS prescription_date,v.visit_date "
             "FROM pharmacy_rx_receipts r JOIN patients p USING(patient_id) JOIN staff s ON s.staff_id=r.received_by "
-            "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id "
+            "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id AND x.patient_id=r.patient_id "
             "LEFT JOIN visits v ON v.visit_id=r.visit_id "
             f"WHERE {where} {clause} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))
         return [dict(row) for row in rows]

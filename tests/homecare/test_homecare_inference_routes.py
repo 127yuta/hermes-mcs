@@ -7,6 +7,7 @@ import pytest
 import homecare_api as api
 import homecare_inference_runs as runs
 import homecare_links
+import homecare_suggestions as suggestions
 import homecare_testkit as kit
 from homecare_modules import Registry
 
@@ -70,6 +71,132 @@ def test_owner_stale_and_audit(world):
     assert w.read(token)["state"] == "stale" and "value" not in w.read(token)
     w.manager.jobs[token].expires = 1e-10
     assert w.read(token) == {"state": "gone"}
+
+
+@pytest.mark.parametrize("change,expected", [("cancel", "gone"), ("during_read", "gone"),
+                                              ("revision", "stale"), ("none", "done")])
+def test_single_rechecks_before_worker_launch(world, monkeypatch, change, expected):
+    from dataclasses import replace
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(True)
+        return SimpleNamespace(returncode=0, stdout='{"state":"answered","answer":{"ok":true}}')
+
+    def cancel():
+        api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+
+    monkeypatch.setattr(runs.inference, "run_owned", run)
+    purpose = w.registry.inferences["sample.sort"]
+
+    def collect(db, ids):
+        if change == "during_read" and db is not w.db:
+            cancel()
+        return purpose.collect(db, ids)
+
+    w.registry.inferences["sample.sort"] = replace(purpose, collect=collect, accept=lambda data, answer: answer)
+    token = w.post()["run"]
+    if change == "cancel":
+        cancel()
+    if change == "revision":
+        w.versions[0] += 1
+    w.queue.pop()()
+    result = w.read(token)
+    assert result["state"] == expected and "total" not in result
+    assert len(calls) == int(change == "none")
+    audit = w.db.execute("SELECT after_json FROM audit_events WHERE kind='inference.result'").fetchall()
+    assert [json.loads(row[0])["state"] for row in audit] == ["cancelled" if expected == "gone" else expected]
+
+
+@pytest.mark.parametrize("change,state", [("cancel", "gone"), ("revision", "stale"),
+                                          ("ok", "done"), ("exit_error", "unavailable")])
+def test_single_serializes_launch_but_not_wait(world, monkeypatch, change, state):
+    from contextlib import contextmanager
+    from dataclasses import replace
+    import owned_process
+
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    purpose = w.registry.inferences["sample.sort"]
+    events = []
+    connections = []
+
+    def collect(db, ids):
+        connections.append(db)
+        return purpose.collect(db, ids)
+
+    @contextmanager
+    def fds():
+        # After the preliminary check, immediately before entering the launch guard.
+        if change == "cancel":
+            api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+        elif change == "revision":
+            w.versions[0] += 1
+        yield {}
+        if change == "exit_error":
+            raise OSError("synthetic")
+
+    def record(action):
+        events.append((action, w.manager.lock.locked(), connections[-1].in_transaction))
+
+    def communicate(**kwargs):
+        record("communicate")
+        return '{"state":"answered","answer":{"ok":true}}', ""
+
+    def launch(*args, **kwargs):
+        record("spawn")
+        return SimpleNamespace(communicate=communicate, returncode=0)
+
+    w.registry.inferences["sample.sort"] = replace(purpose, collect=collect, accept=lambda data, answer: answer)
+    token = w.post()["run"]
+    with monkeypatch.context() as stub:
+        stub.setattr(owned_process, "_inherited_fds", fds)
+        stub.setattr(owned_process.subprocess, "Popen", launch)
+        stub.setattr(owned_process, "_wait_retired", lambda *args, **kwargs: None)
+        stub.setattr(owned_process, "stop_owned", lambda child: record("stop"))
+        w.queue.pop()()
+    assert w.read(token)["state"] == state
+    if change in ("cancel", "revision"):
+        assert events == []
+    else:
+        assert events == [("spawn", True, True), ("stop" if change == "exit_error" else "communicate", False, False)]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_writer_contention_yields_to_cancellation_before_spawn(world, monkeypatch, cancel):
+    from dataclasses import replace
+    import owned_process
+
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    purpose = w.registry.inferences["sample.sort"]
+    w.registry.inferences["sample.sort"] = replace(purpose, accept=lambda data, answer: answer)
+    token = w.post()["run"]
+    steps = []
+
+    def yield_to_cancel(delay):
+        steps.append(("retry", w.manager.lock.locked()))
+        w.db.execute("ROLLBACK")
+        if cancel and not w.manager.lock.locked():
+            api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+
+    def launch(*args, **kwargs):
+        steps.append(("start", w.manager.lock.locked()))
+        return SimpleNamespace(returncode=0, communicate=lambda **kw: ('{"state":"answered","answer":{}}', ""))
+
+    w.db.execute("BEGIN IMMEDIATE")
+    try:
+        with monkeypatch.context() as stub:
+            stub.setattr(runs, "time", SimpleNamespace(monotonic=runs.time.monotonic, sleep=yield_to_cancel))
+            stub.setattr(owned_process.subprocess, "Popen", launch)
+            w.queue.pop()()
+    finally:
+        if w.db.in_transaction:
+            w.db.execute("ROLLBACK")
+    assert steps == ([("retry", False)] if cancel else [("retry", False), ("start", True)])
+    assert w.read(token)["state"] == ("gone" if cancel else "done")
 
 
 def test_cancel_keeps_capacity_and_daily_count(world, monkeypatch):
@@ -158,6 +285,39 @@ def test_decisions_are_counts_for_an_unrestricted_admin_only(world):
     assert details(w.actor, None)["decisions"] == {"accepted": 1, "edited": 2, "rejected": 1}
     assert "decisions" not in details(w.other, None)
     assert "decisions" not in details(w.actor, {11})
+
+
+@pytest.mark.parametrize("registered", (True, False))
+def test_suggestion_counts_have_no_staff_or_patient_and_need_an_unrestricted_admin(world, registered):
+    w = world
+    if not registered:
+        w.registry.inferences.clear()
+    decisions = [(w.actor, "adopted", ""), (w.other, "adopted", ""), (w.actor, "rejected", "incorrect"),
+                 (w.other, "rejected", "incorrect"), (w.other, "rejected", "duplicate"), (None, None, None)]
+    with runs.store.transaction(w.db):
+        for number, (who, status, reason) in enumerate(decisions):
+            row = suggestions.propose_tx(w.db, "sample.visit", w.pid, {"op": "合成本文"}, {}, f"synthetic-{number}",
+                                         actor=w.actor)["record"]
+            if status:
+                suggestions.decide_tx(w.db, row["suggestion_id"], status, expected_version=1, actor=who,
+                                      reason=reason, note="合成メモ")
+
+        for number, name in enumerate(("合成患者名", "別の合成患者名")):
+            suggestions.propose_tx(w.db, name, w.pid, {"op": "合成本文"}, {}, f"synthetic-manual-{number}",
+                                   mechanism=suggestions.MANUAL, actor=w.actor)
+
+    def read(actor, allowed=None, details="1", signed_in=None):
+        return api.read(w.db, "inference-purposes", dict(details=details, actor=str(actor)), registry=w.registry,
+                        inference_runs=w.manager, allowed=allowed,
+                        actor_context={"staff_id": signed_in} if signed_in else None)
+
+    # Exact equality: a breakdown by staff or patient, or any text of a candidate, would be an extra key.
+    assert read(w.actor)["suggestions"] == {"sample.visit": {
+        "pending": 1, "adopted": 2, "rejected": 3, "reasons": {"incorrect": 2, "duplicate": 1}},
+        "manual": {"pending": 2}}
+    for refused in (read(w.other), read(w.actor, allowed={11}), read(w.actor, details="0"),
+                    read(w.actor, signed_in=w.other)):
+        assert "suggestions" not in refused
 
 
 def test_conversation_requires_the_signed_in_owner_for_start_and_result(world):

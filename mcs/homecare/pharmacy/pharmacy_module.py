@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from homecare_modules import Module, Role, SystemActor
+from homecare_contact_texts import ContactPurpose
+import homecare_inference_contract as inference_contract
+from homecare_modules import DeliveredKind, Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
 import pharmacy_episodes
@@ -14,10 +16,64 @@ import pharmacy_records_reports
 import pharmacy_settings
 import pharmacy_statistics
 import pharmacy_tables
+import pharmacy_visit_limits
 import pharmacy_visit_report
 
 TASKS = {"pharmacy.task.collection": "集金のみ", "pharmacy.task.contract": "契約",
          "pharmacy.task.correction": "過誤対応", "pharmacy.task.shortage": "不足薬対応"}
+
+
+def _validate_visit_conversation_report(report):
+    return (type(report["retention"]) in (int, float) and 0 <= report["retention"] <= 1
+            and type(report["review"]) is int and report["review"] >= 0)
+
+
+def _check_visit_conversation_level(report, level):
+    minimum = level.get("minimum_retention")
+    return (type(minimum) in (int, float) and 0 <= minimum <= 1
+            and report["retention"] >= minimum and not report["review"])
+
+
+# Pinned synthetic corpora and report checks owned by the pharmacy module (registered with core contract).
+INFERENCE_CONTRACTS = {
+    "pharmacy.brief_digest": inference_contract.InferenceContract(
+        corpus=("homecare_brief_digest_cases.json",
+                "f785e03c6f2e2a25ed4df17aea4697baf1a7965e2ad3011e267614abae566fbd")),
+    "pharmacy.hearing_organize": inference_contract.InferenceContract(
+        corpus=("homecare_hearing_organize_cases.json",
+                "2168f4d55cb4f1b2c03f96e3b2f83f5a938afe3a0b301d3c07ea6418e8442cd5")),
+    "pharmacy.report_shorten": inference_contract.InferenceContract(
+        corpus=("homecare_report_shorten_cases.json",
+                "750c30560e844b98ad45ca344f791a85a103136f7d3e93b05e449b63ad712497")),
+    "pharmacy.visit_memo": inference_contract.InferenceContract(
+        corpus=("homecare_visit_memo_cases.json",
+                "df44830728e79aba006cab1b99b071a1cac2c7d91f778b73740f237f39397395")),
+    "pharmacy.visit_conversation": inference_contract.InferenceContract(
+        visit_script=True,
+        extra_fields=frozenset({"retention", "review"}),
+        validate_report=_validate_visit_conversation_report,
+        check_level=_check_visit_conversation_level),
+}
+
+AUDIT_FIELD_LABELS = {
+    "episode_id": "訪問エピソード", "due_on": "配達予定日",
+    "receipt_id": "受取番号", "received_at": "受付日時", "received_by": "受領者", "channel": "経路",
+    "residual_instruction": "残薬確認時の指示", "reception_source": "受付日時の転記元", "next_source_id": "次の転記元",
+    "institution": "医療機関", "prescriber": "処方医", "issued_on": "交付日",
+    "prescription_id": "処方", "target_drug": "対象薬剤",
+    "rationale": "根拠", "to_whom": "相手", "sent_at": "実施日時",
+    "sent_by": "実施者", "answered_at": "回答日時", "answer": "回答", "answer_source": "回答元",
+    "reflected_scope": "反映範囲", "reflected_prescription_id": "反映先の処方", "reflected_version": "反映時の版",
+    "residual_item_key": "関連する残薬", "item_key": "残薬番号", "drug_name": "薬剤名", "drug_code": "薬剤コード",
+    "code_system": "コード体系", "storage": "保管状態",
+    "appearance": "外観", "reuse": "活用する", "taken_at": "持ち帰り・返納日時",
+    "taken_by": "持ち帰り・返納担当", "taken_quantity": "持ち帰り・返納数量", "disposition": "処分区分",
+    "disposition_to": "処分・返納・保管先", "removed": "取消済み", "removal_reason": "取消理由",
+    "use_id": "活用番号", "used_quantity": "活用数量", "suggested_days": "日数案", "suggested_end": "終了日案",
+    "drug_system": "薬剤コード体系", "drug_key": "薬剤識別子", "line_no": "処方の行",
+    "rp_no": "剤番号", "prescription_version": "処方の版", "prescription_digest": "調剤内容の照合値",
+    "declared": "申告結果", "conflict": "食い違い",
+}
 
 MODULE = Module(
     "pharmacy", "薬局",
@@ -32,6 +88,25 @@ MODULE = Module(
                  "pharmacy.delivery": "配薬のみ", **TASKS,
                  "pharmacy.task.bereavement": "集金のみ（ご逝去後）"},
     urgent_kinds=("pharmacy.emergency_visit", "pharmacy.emergency_joint"),
+    regular_kinds=("pharmacy.home_visit",),
+    # Every care visit but a bare delivery is expected to leave a visit record; errands (TASKS) never are.
+    record_kinds=("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.physician_joint",
+                  "pharmacy.emergency_joint", "pharmacy.multi_staff", "pharmacy.transition_initial",
+                  "pharmacy.online", "pharmacy.leftover_check"),
+    # What the rules of pharmacy_notices (#627) and the dates of pharmacy_outlook (#625) are called.
+    notices={"pharmacy.rx_overdue": {"label": "見込み日を過ぎて処方の記録がない", "priority": "high"},
+             "pharmacy.runout_before_visit": {"label": "次の訪問より前に薬が切れる見込み", "priority": "high"},
+             "pharmacy.rx_without_visit": {"label": "処方のあとの訪問の予定がない", "priority": "high"}},
+    outlook_kinds={"pharmacy.rx_expected": "次回処方の見込み", "pharmacy.runout": "薬が切れる見込み",
+                   "pharmacy.rx_last": "直近の処方"},
+    contact_purposes={
+        "pharmacy.rx_missing": ContactPurpose("処方箋の確認", (
+            "{addressee}\n\n{office}です。\n{patient}様の次の処方箋を確認できていません。\n\n"
+            "見込み日　{expected_on}\n必要な日　{needed_by}\n\n発行の状況をお知らせください。\n電話　{phone}")),
+        "pharmacy.proposal": ContactPurpose("残薬・処方の提案", (
+            "{addressee}\n\n{office}です。\n{patient}様の処方についてご相談します。\n\n"
+            "薬　{drug}\n{proposal}\n\nご検討のうえ、お返事をお願いします。\n電話　{phone}")),
+    },
     visit_purposes={
         "pharmacy.purpose.routine": "定期の確認（服薬・残薬・保管・体調）",
         "pharmacy.purpose.rx_change": "処方変更後の確認",
@@ -55,7 +130,9 @@ MODULE = Module(
     unavailable_events=("pharmacy.counter_shift", *TASKS),
     importers={"pharmacy.cooperation_import": "在宅協力薬局のMCS取込"},
     system_actors={"pharmacy.cooperation_import": SystemActor(
-        "在宅協力薬局のMCS取込", ("pharmacy.cooperation.",))},
+        "在宅協力薬局のMCS取込", ("pharmacy.cooperation.",)),
+        "pharmacy.brief_digest": SystemActor("訪問前の引用照合", ("inference.request", "inference.result")),
+        "pharmacy.hearing_organize": SystemActor("聞き取りの整理", ("inference.request", "inference.result"))},
     # 訪問薬剤管理 done is a pharmacist's clinical record; clerks plan it, enter prescriptions and deliver.
     # Staff may handle collection, contract and delivery. Clinical follow-up requires a pharmacist.
     done_requires={kind: ("pharmacy.pharmacist",) for kind in
@@ -71,23 +148,78 @@ MODULE = Module(
                  "pharmacy.care_plan": pharmacy_care_plans.TRANSITIONS,
                  "pharmacy.episode": pharmacy_episodes.EPISODE_TRANSITIONS,
                  "pharmacy.work_item": pharmacy_episodes.WORK_ITEM_TRANSITIONS},
+    code_labels={"pharmacy.prescription.void_kind": pharmacy_prescriptions.VOID_KINDS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
-    errors=frozenset({"residual_duplicate", "residual_recounted", "order_exists", "same_person_audit", "audit_incomplete",
+    errors=frozenset({"residual_duplicate", "residual_recounted", "residual_conflict", "order_exists", "same_person_audit", "audit_incomplete",
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
-                      "coverage_overlap", "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
+                      "source_merged", "episode_exists", "invalid_visit_kind",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                       "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                       "cause_already_linked", "office_profile_missing", "report_form_disabled",
-                      "report_form_replaced", *pharmacy_read_session.ERRORS}),
+                      "report_form_replaced", "unconfirmed_instruction", *pharmacy_read_session.ERRORS}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
     check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
                  "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
                  "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
                  "pharmacy_spacing_six_days": "訪問の間隔を確認",
-                 "pharmacy_spacing_exception": "例外対象者の週の回数を確認"},
+                 "pharmacy_spacing_exception": "例外対象者の訪問を確認"},
+    audit_kinds={
+        "pharmacy.discharge.save": "退院時の薬の照合",
+        "pharmacy.outcome.record": "提案後の実施確認・再評価",
+        "pharmacy.matching.review": "薬の言及と処方の照合",
+        "pharmacy.problem.create": "薬学的課題の登録", "pharmacy.problem.update": "薬学的課題の更新",
+        "pharmacy.problem.close": "薬学的課題の終了", "pharmacy.problem.reopen": "薬学的課題の再開",
+        "pharmacy.problem.link": "薬学的課題への根拠の追加", "pharmacy.problem.unlink": "薬学的課題の根拠の解除",
+        "pharmacy.residual.use": "残薬の活用", "pharmacy.residual.cancel-use": "残薬の活用の取消し",
+        "pharmacy.residual.balance": "残薬の残数更新",
+        "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",
+        "pharmacy.residual.take-back": "残薬の持ち帰り・返納", "pharmacy.residual.remove": "残薬記録の取消し",
+        "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",
+        "pharmacy.receipt.record": "処方箋の受取の記録", "pharmacy.receipt.link": "受取と処方の紐付け",
+        "pharmacy.receipt.unlink": "受取と処方の紐付け解除", "pharmacy.receipt.cancel": "処方箋の受取の取消し",
+        "pharmacy.inquiry.save": "提案・照会の下書き保存", "pharmacy.inquiry.send": "提案・照会の実施記録",
+        "pharmacy.inquiry.answer": "提案・照会の回答記録", "pharmacy.inquiry.resolve": "提案・照会の結果確定",
+        "pharmacy.inquiry.withdraw": "提案・照会の取消し",
+        "pharmacy.dispensing.create": "調剤指図の作成",
+        "pharmacy.dispensing.schedule": "調剤指図の関連訪問・配達予定の変更",
+        "pharmacy.dispensing.start": "調剤工程の開始",
+        "pharmacy.dispensing.done": "調剤工程の完了",
+        "pharmacy.dispensing.not_applicable": "一包化の対象外",
+        "pharmacy.dispensing.remand": "調剤の差し戻し",
+        "pharmacy.dispensing.removal": "抜薬の確認",
+        "pharmacy.dispensing.restart": "訂正した処方での調剤再開",
+        "pharmacy.dispensing.cancel": "調剤指図の取消し",
+        "pharmacy.prescription.confirm-periods": "服用期間の確定",
+        "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
+        "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
+        "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
+        "pharmacy.report-copy.mark": "報告書を薬歴へ写した印の記録",
+        "pharmacy.report-copy.reverse": "報告書を薬歴へ写した印の打ち消し",
+        "pharmacy.joint_multi.confirm": "同時訪問・複数名訪問の確認記録",
+    },
+    audit_nouns={
+        "pharmacy": "薬局の記録",
+        # The prescription series of #1084 (the adopted drugs and usage presets come with later groups).
+        "pharmacy.prescription": "処方", "pharmacy.adopted-drug": "採用薬", "pharmacy.usage-preset": "用法の候補",
+        "pharmacy.drug-link": "同じ薬の結び", "pharmacy.change-cause": "処方の変化のきっかけ",
+        "pharmacy.read-mapping": "読み取りの用法の対応",
+    },
+    room_confirmation=True,
+    delivered_kinds={
+        pharmacy_settings.CONTACT_DOC_KIND: DeliveredKind(
+            "連絡先と緊急時の注意事項の文書",
+            version_setting=pharmacy_settings.CONTACT_DOC_VERSION_KEY,
+            version_triggers=pharmacy_settings.CONTACT_DOC_TRIGGERS,
+        ),
+    },
     documents=(pharmacy_visit_report.SCHEMA,),
     document_open_settings={pharmacy_visit_report.KIND: pharmacy_settings.DOCUMENT_FORM},
     drafters={pharmacy_visit_report.KIND: "訪問の報告書"},
     api=pharmacy_api,
-    statistics=pharmacy_statistics)
+    statistics=pharmacy_statistics,
+    inference_contracts=INFERENCE_CONTRACTS,
+    audit_field_labels=AUDIT_FIELD_LABELS,
+    visit_limit_rules=pharmacy_visit_limits.RULES)
+
+inference_contract.register_contracts(INFERENCE_CONTRACTS)

@@ -1,12 +1,15 @@
 """MCS の部屋の投稿からの訪問の候補（#706） — 完全合成。MCS の側の読取りはスタブを注入する。"""
 import json
+from unittest.mock import patch
 
 import pytest
 
 import homecare_catalog
+import homecare_modules
 import homecare_post_suggestions as post_suggestions
 import homecare_records
 import homecare_store
+import homecare_suggestions as suggestions
 import homecare_testkit
 import homecare_visits as visits
 
@@ -95,27 +98,95 @@ def test_candidates_respect_scope_use_current_patient_and_refuse_a_changed_link(
     assert write("suggestion.reject", **params, reason="incorrect")["record"]["status"] == "rejected"
 
 
-def test_pending_cursor_does_not_skip_items_after_deciding_a_row(world):
+def _page(db, *, link_reads, allowed=None, **params):
     import homecare_api
-    import homecare_suggestions as suggestions
+    import homecare_links
+    # 限定起動の患者を絞る読取りと、表示する投稿の個人部屋を確かめる読取りを数える。
+    with patch.object(homecare_links, "current_rows", wraps=homecare_links.current_rows) as current:
+        page = homecare_api.read(db, "suggestions", params, registry=REGISTRY, allowed=allowed)
+    assert current.call_count == link_reads
+    return page
+
+
+def test_suggestion_page_checks_scope_even_when_empty(world):
+    import homecare_api
     db, actor, pid = world
+    _link(db, pid, actor)
+    assert _page(db, link_reads=0)["items"] == []
+    assert _page(db, link_reads=1, allowed={101})["items"] == []
+    with pytest.raises(ValueError, match="^bad_scope$"):
+        homecare_api.read(db, "suggestions", {"scope": "unknown"}, registry=REGISTRY, allowed={101})
+    with pytest.raises(ValueError, match="^project_not_allowed$"):
+        homecare_api.read(db, "suggestions", {"patient": "99999", "scope": "unknown"}, registry=REGISTRY, allowed={101})
+
+
+def test_pending_cursor_does_not_skip_items_after_deciding_a_row(world, monkeypatch):
+    from types import SimpleNamespace
+
+    db, actor, pid = world
+    _link(db, pid, actor)
+    other = homecare_testkit.patient(db, actor)["patient_id"]
+    _link(db, other, actor, 102)
+    visit = _visit(db, actor, pid, "2026-01-08")
+    evidence = {"project_id": 101, "visit_id": visit["visit_id"], "post_id": 55}
+    payload = {"op": "visit.update", "body": {"id": visit["visit_id"], "expected_version": visit["version"]}}
+    monkeypatch.setattr(suggestions, "time", SimpleNamespace(time=lambda: 1_800_000_000))
     with homecare_store.transaction(db):
-        for i in range(101):
-            suggestions.propose_tx(db, "house_call_visit", pid, {"op": "visit.create", "body": {}}, {},
-                                   f"synthetic-{i}", actor=actor)
-
-    def page(**params):
-        return homecare_api.read(db, "suggestions", params, registry=REGISTRY, mcs_patients=list)
-
-    first = page()
-    assert len(first["items"]) == 100
+        post = suggestions.propose_tx(db, post_suggestions.KIND_DONE, pid, payload, evidence,
+                                      "synthetic-post", actor=actor)["record"]
+        ids = []
+        for i in range(100):
+            made = suggestions.propose_tx(db, "house_call_visit", pid, {"op": "visit.create", "body": {}}, {},
+                                          f"synthetic-{i}", actor=actor)
+            ids.append(made["record"]["suggestion_id"])
+    first = _page(db, link_reads=0)
+    assert [row["suggestion_id"] for row in first["items"]] == ids[::-1]
+    assert first["next_before"] == ids[0]
+    assert all("source_current" not in row for row in first["items"])
+    # 先頭105件は患者か根拠の部屋が範囲外。絞った後の101件目だけが投稿に基づく。
+    allowed = {101} | set(range(1000, 1501))
+    with homecare_store.transaction(db):
+        for i in range(105):
+            patient, project = (other, 101) if i % 2 else (pid, 102)
+            suggestions.propose_tx(db, post_suggestions.KIND_CANCEL, patient, payload, {**evidence, "project_id": project},
+                                   f"outside-{i}", actor=actor)
+    assert _page(db, link_reads=1, allowed=allowed) == first
     last = first["items"][-1]
     with homecare_store.transaction(db):
         suggestions.decide_tx(db, last["suggestion_id"], "rejected", expected_version=last["version"],
                               actor=actor, reason="duplicate")
-    second = page(before=first["next_before"])
-    assert len(second["items"]) == 1 and second["next_before"] is None
-    assert len({item["suggestion_id"] for item in first["items"] + second["items"]}) == 101
+    second = _page(db, link_reads=2, allowed=allowed, before=first["next_before"])
+    assert _page(db, link_reads=1, before=first["next_before"]) == second
+    item, = second["items"]
+    assert second["next_before"] is None and item["suggestion_id"] == post["suggestion_id"]
+    assert item["source_current"] is True and item["visit"]["visit_id"] == visit["visit_id"]
+    remaining = _page(db, link_reads=2, allowed=allowed)
+    assert len(remaining["items"]) == 100 and remaining["next_before"] is None
+    assert remaining["items"][-1] == item
+
+
+@pytest.mark.parametrize("room", ["personal", "facility", "held", "review"])
+def test_suggestion_page_checks_both_post_kinds_once_even_without_personal_rooms(world, room):
+    import homecare_links
+    db, actor, pid = world
+    if room == "facility":
+        homecare_links.link(db, pid, 101, actor=actor, kind="facility_group")
+    else:
+        db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,registered_patient_id,"
+                   "created_at,hold_reason) VALUES(101,201,'medical',?,1,?)", (pid, "inactive" if room == "held" else None))
+        if room == "review":
+            db.execute("INSERT INTO mcs_chart_reviews(karte_id,project_id) VALUES(201,101)")
+    evidence = {"project_id": 101, "visit_id": 1, "post_id": 55}
+    sources = [(post_suggestions.KIND_DONE, evidence), ("house_call_visit", evidence),
+               (post_suggestions.KIND_CANCEL, evidence), (post_suggestions.KIND_DONE, {**evidence, "post_id": 0})]
+    with homecare_store.transaction(db):
+        for i, (kind, source) in enumerate(sources):
+            suggestions.propose_tx(db, kind, pid, {}, source, f"synthetic-{i}", actor=actor)
+    invalid, cancelled, plain, done = _page(db, link_reads=1)["items"]
+    assert invalid["source_current"] is False and "source_current" not in plain
+    expected = room == "personal"
+    assert cancelled["source_current"] is expected and done["source_current"] is expected
+    assert _page(db, link_reads=0, kind="house_call_visit")["items"] == [plain]
 
 
 def test_other_occupation_and_wrong_date_produce_nothing(world):
@@ -249,3 +320,61 @@ def test_a_visit_report_never_proposes_an_errand_as_done(world):
     assert (result["overdue"], result["examined"], result["made"]) == (1, 1, 1)
     row, = db.execute("SELECT evidence_json FROM suggestions").fetchall()
     assert json.loads(row["evidence_json"])["visit_id"] == visit["visit_id"]
+
+
+# --- the words of the visit's own occupation (#1176) --------------------------------------------------------------
+
+def _nursing(words=("看護",)):
+    return homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.home_visit": "合成の訪問"},
+                                   report_words=words)
+
+
+def _generate_for(world, registry, kind, room_posts):
+    """The counts for one overdue visit of ``kind`` in a linked room, generated under ``registry``."""
+    db, actor, pid = world
+    every = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], _nursing()])
+    with homecare_store.transaction(db):
+        visits.create_tx(db, every, {"patient_id": pid, "visit_date": "2026-01-08", "kind": kind, "staff_id": actor},
+                         actor=actor)
+    _link(db, pid, actor)
+    return post_suggestions.generate(db, registry, upto_day="2026-01-10", room_posts=room_posts, actor=actor)
+
+
+def _made_from(world, registry, kind, text):
+    posts = {"state": "ok", "posts": [{"id": 1, "date": "2026-01-08", "text": text}]}
+    result = _generate_for(world, registry, kind, lambda *a: posts)
+    assert result["overdue"] == result["examined"] == 1
+    return result["made"]
+
+
+def _assert_not_a_target(world, registry, kind):
+    result = _generate_for(world, registry, kind, lambda *a: pytest.fail("the room was read"))
+    assert set(result.values()) == {0}, result
+
+
+@pytest.mark.parametrize("kind, text, made", [
+    ("nursing.home_visit", "薬剤師が服薬の確認を実施しました", 0),
+    ("nursing.home_visit", "訪問看護を実施しました", 1),
+    ("pharmacy.home_visit", "訪問看護を実施しました", 0),
+    ("pharmacy.home_visit", "薬剤師が実施しました", 1),
+    ("core.other", "訪問看護を実施しました", 1),
+    ("core.other", "合成の訪問を実施しました", 0),
+])
+def test_a_post_reports_only_the_visits_of_the_occupation_it_names(world, kind, text, made):
+    registry = homecare_modules.Registry([homecare_catalog.AVAILABLE["pharmacy"], _nursing()])
+    assert _made_from(world, registry, kind, text) == made
+
+
+def test_an_occupation_without_words_gets_no_suggestion(world):
+    _assert_not_a_target(world, homecare_modules.Registry([_nursing(words=())]), "nursing.home_visit")
+
+
+def test_a_core_visit_still_takes_any_post_when_no_module_declares_words(world):
+    assert _made_from(world, homecare_modules.Registry([_nursing(words=())]), "core.other",
+                      "合成の訪問を実施しました") == 1
+
+
+def test_a_disabled_modules_visit_gets_no_suggestion(world):
+    pharmacy = homecare_catalog.AVAILABLE["pharmacy"]
+    registry = homecare_modules.Registry([_nursing()], bundled=[pharmacy, _nursing()])
+    _assert_not_a_target(world, registry, "pharmacy.home_visit")

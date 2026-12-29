@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "体験版で連絡の用件や服薬の分担を確認できるように",
+  "summary": "体験版の操作一覧に、連絡の用件、訪問前の確認、服薬の分担、希望や課題などの読み取りと記録を追加しました。職員本人の認証が必要な操作には、引き続き同じ制限がかかります。",
+  "upgrade": "利用者の設定変更は不要です。変更は体験版のタブ内だけに残ります。推論の開始や外部への送信はできません。",
+  "details": ["体験版では合成した患者の記録だけを使います。", "聞き取りの整理結果は表示できます。画面を開いても新しい推論を始めません。"],
+  "refs": ["scripts/development/careboard_demo/operations.json", "tests/meta/test_careboard_operations.py", "tests/meta/test_careboard_gateway.py"]
+}

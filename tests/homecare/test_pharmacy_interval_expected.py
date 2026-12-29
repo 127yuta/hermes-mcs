@@ -15,6 +15,7 @@ import pharmacy_holiday_prep as prep
 import pharmacy_prescriptions as rx
 import pharmacy_previsit as previsit
 import pharmacy_supply as supply
+from rx_separate_testkit import create_separate
 from rx_testkit import historical, line
 
 
@@ -71,8 +72,8 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
         db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?", (stored, rid))
     finally:
         db.execute("PRAGMA ignore_check_constraints=OFF")
-    page = pharmacy_api._read_prescriptions(db, {"patient": str(pid), "previous": "1"}, None)
-    detail = pharmacy_api._read_prescriptions(db, {"patient": str(pid), "id": str(rid)}, None)
+    page = pharmacy_api.read(db, "prescriptions", {"patient": str(pid), "previous": "1"})
+    detail = pharmacy_api.read(db, "prescriptions", {"patient": str(pid), "id": str(rid)})
     for item in (page["items"][0], detail["items"][0], rx.effective_for_patient(db, pid)[0]):
         unreadable = item["lines"][0]
         assert unreadable["direction"] is None and unreadable["unreadable_direction"] is True
@@ -86,10 +87,12 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
     assert days[pid] is None and days[other]["expected"] == "2026-12-04"
     sheet = previsit.sheet(db, pid)
     assert sheet["prescription_diff"]["state"] == "unreadable_direction" and sheet["expected_next"] is None
+    assert sheet["prescription_diff"]["comparison_basis"] == {"prescription_id": rid, "version": 1}
+    assert expected.forecast_details(db, pid)["comparison_basis"] == sheet["prescription_diff"]["comparison_basis"]
     listing = prep.overdue(db, "2026-12-05")
     assert [item["patient_id"] for item in listing["patients"]] == [other]
     assert [item["patient_id"] for item in listing["uncomputable"]] == [pid]
-    rx.create(db, _values(pid, line("合成短期", days=1)), actor=actor)
+    create_separate(db, _values(pid, line("合成短期", days=1)), actor=actor)
     assert expected.expected_next(db, pid) is None  # Do not fall back to a shorter course on that day.
     db.execute("UPDATE pharmacy_prescription_lines SET ended_on='2026-12-05' WHERE prescription_id=?", (rid,))
     assert previsit.sheet(db, pid)["expected_next"] == "2026-12-06"

@@ -30,9 +30,9 @@ Exit codes:
   1 = run failed (bootstrap/network/schema-level failure)
   2 = session expired mid-run — stages attempt one auto_login at the
       failure point and retry; exit 2 means the run still aborted
-      (relogin failed or the session re-died). The notice carries the
-      outcome: 'session_recovered' on success, 'session_expired' with
-      auto_login=<state> on failure -> human re-login
+      (relogin failed or the session re-died). A fixed installation
+      withholds notices until the shared account is proven. A transport
+      failure during that proof is reported as a failed run (exit 1).
   3 = run entry refused (writer contention, source/update fence,
       or entry deadline)
 
@@ -76,7 +76,7 @@ import semantic_policy
 from mcs_adapter import MCSAdapter
 from mcs_contract import MCSError, SessionExpired, describe_error
 from ledger import Ledger, message_write_failure_diagnostic
-from mcs_util import CACHE, CONF_PATH, DB, HOME, load_config
+from mcs_util import CACHE, CONF_PATH, DB, HOME, UnreadableConfig, load_config_marked
 from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME, RunLockLost, acquire_run_lock
 import job_ops
 import chat_destination
@@ -87,6 +87,7 @@ import health_heartbeat
 import health_report
 import local_backup
 import maintenance
+import member_epoch
 import notify_flush
 import run_interrupt
 import command_drain
@@ -95,6 +96,7 @@ import run_derive
 import run_check_housekeeping
 import run_snapshot_gate
 import session_recovery
+import tenant_database
 from run_stage_budget import (
     RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _final_hold, _lock_window,
     _note_snapshot_window, _require_closed_transaction, _run_stage, _stage_timer)
@@ -113,7 +115,7 @@ HEALTH_PUBLISH_RESERVE_S = 5.0
 
 
 def _config() -> dict:
-    return load_config(CONF_PATH)
+    return load_config_marked(CONF_PATH)
 
 
 # ---------- health contract (F20) ----------
@@ -130,14 +132,26 @@ def _unread_collection_succeeded(result: dict, status: str) -> bool:
             and math.isfinite(snapshot_ts))
 
 
+def _session_allows_delivery(result: dict) -> bool:
+    """An early settings or startup failure can precede the first account check."""
+    if "tenant_session_verified" in result:
+        return result["tenant_session_verified"] is True
+    import mcs_tenant
+    try:
+        return not mcs_tenant.binding_required(HOME)
+    except (OSError, ValueError):
+        return False
+
+
 def _write_health(ledger, result: dict, status: str,
                   run_id: int | None = None, *, cfg: dict | None = None) -> None:
     """Atomic health.json — monitoring consumes this file. A write
     failure must never turn committed ingest work into a crash, but it
     must not be silent either: a durable 'health_write_failed' incident
     is queued so the gap is itself visible (GAP-1)."""
+    can_notify = _session_allows_delivery(result)
     try:
-        if "heartbeat" not in result and _unread_collection_succeeded(result, status):
+        if can_notify and "heartbeat" not in result and _unread_collection_succeeded(result, status):
             heartbeat = health_heartbeat.send_configured_heartbeat(
                 cfg, deadline=_hard_deadline())
             if heartbeat is not None:
@@ -151,7 +165,7 @@ def _write_health(ledger, result: dict, status: str,
         result["health"] = health
         safe_io.atomic_publish_text(
             health_report.HEALTH_FILE, json.dumps(health, ensure_ascii=False))
-        if health["health_watch"]["stalled"]:
+        if can_notify and health["health_watch"]["stalled"]:
             # the watcher is the alert path for everything else, so only the
             # producer's own outbox can say that it stopped
             with suppress(Exception):
@@ -160,7 +174,7 @@ def _write_health(ledger, result: dict, status: str,
     except Exception as e:
         result["errors"].append(
             f"health_write_failed: {type(e).__name__}")
-        if not ledger.db.in_transaction:
+        if can_notify and not ledger.db.in_transaction:
             with suppress(Exception):
                 session_recovery.queue_run_alert(
                     ledger, "health_write_failed", run_id, type(e).__name__)
@@ -319,15 +333,12 @@ def _semantic_seeding(cfg) -> bool:
 
 
 def _collection_account_ok(adapter, cfg, result) -> bool:
-    """Verify the session against the configured execution account before
-    any patient data is collected. A proven mismatch stops collection
-    and read-marking for the tick (queued stamps still meet their own
-    pre-send proof and are rejected); an unprovable account (no direct
-    id from /users/self, or the endpoint failing) never blocks collection —
-    writes stay off because their own pre-send proof cannot pass. Unbound
-    legacy installs keep collecting during the v1.3.3 migration period and
-    are surfaced through setup check / health instead."""
+    """Require direct proof on a fixed tenant. Older installations retain
+    the migration behavior that only a proven mismatch blocks collection."""
     import mcs_account
+    proof = session_recovery.check_tenant_session(adapter, cfg, result, root=HOME)
+    if proof != "legacy":
+        return proof == "matched"
     _user_id, status = mcs_account.resolve_account(cfg)
     if status == "alias_conflict":
         result["errors"].append("config: mcs_account_user_id_conflict")
@@ -426,6 +437,10 @@ def _drain_tick_commands(ledger, cfg, result, deadline):
     _require_closed_transaction(ledger, result)
     command_drain.drain_commands(ledger, result)
     _require_closed_transaction(ledger, result)
+    _drain_interactions(ledger, cfg, result, root, deadline)
+
+
+def _drain_interactions(ledger, cfg, result, root, deadline):
     try:
         # interactive-notification command channel: plugin receipts
         # and card actions apply mid-tick, not just via the watcher
@@ -438,6 +453,38 @@ def _drain_tick_commands(ledger, cfg, result, deadline):
     except Exception as e:
         result["errors"].append(f"cmd_int: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
+
+
+def _drain_after_jobs(ledger, cfg, result, deadline):
+    """Pick up interactions queued during slow history/attachment jobs, before derive.
+
+    The collector still owns the writer. Leave regular work (including operator
+    resolutions) and dependent interactions together for the normal ordered pass.
+    Never apply an interaction with a configuration superseded since tick entry.
+    """
+    import mcs_requests
+    import notify_spool
+    from mcs_util import canonical, load_config_checked
+
+    if time.monotonic() >= deadline:
+        return
+    root = notify_spool.data_root(ledger)
+    try:
+        if not any(name.endswith(".json") for name in os.listdir(notify_spool.notify_dirs(root)["cmd_int"])):
+            return
+        if (_entry_update_pending() or not _entry_code_current()
+                or notify_spool.restore_pending(root) is not None
+                or notify_spool.restore_writer_hold(root) is not None
+                or canonical(load_config_checked(CONF_PATH, missing_ok=True, wait=False)) != canonical(cfg)):
+            return
+        regular = os.path.join(root, "cmd")
+        with mcs_requests.queue_lock(regular, wait=False) as locked:
+            if not locked or any(name.endswith(".json") for name in os.listdir(regular)):
+                return
+    except (OSError, ValueError, TypeError, RecursionError):
+        return  # An unreadable queue or marker cannot justify an extra pass.
+    _run_stage(result, "jobs_interactions", deadline, _drain_interactions,
+               ledger, cfg, result, root, deadline)
 
 
 def _drain_human_commands(adapter, ledger, cfg, result, deadline):
@@ -979,15 +1026,19 @@ def _fail_run(ledger, args, result, run_id, status, error, detail,
     the detail, then best-effort alert + pending flush. A failed alert
     must never mask the original failure; the caller still writes
     health and prints the result."""
+    # Only the ledger needs to distinguish a pristine setup from a failed account check.
+    waiting = result.pop("_initial_account_wait", False)
+    run_error = (tenant_database.INITIAL_ACCOUNT_WAIT
+                 if waiting and detail == "account_unverified" and not result["errors"] else detail)
     result["errors"].append(detail)
     result["stop"] = collection_diagnostics.stop_point(error, detail)
     try:
-        ledger.finish_run(run_id, status, detail)
+        ledger.finish_run(run_id, status, run_error)
     except Exception as e:  # health + exit code must still report the failure
         result["errors"].append(f"run_record_failed: {type(e).__name__}")
         if ledger.db.in_transaction:
             return
-    if ledger.db.in_transaction:
+    if ledger.db.in_transaction or not _session_allows_delivery(result):
         return
     try:  # operational alert — silent death is worse than noise
         if alert == "session":
@@ -1205,16 +1256,43 @@ def _open_run(args, deadline, lock_fd):
     return adapter, evidence, watchdog_armed, ledger, db_baseline
 
 
+def _check_collection_session(adapter, ledger, cfg, result):
+    """Check once, including the single replacement session if the first one expired."""
+    try:
+        verified = _collection_account_ok(adapter, cfg, result)
+    except SessionExpired as exc:
+        # The recovery path checks the replacement session before returning ok.
+        state = session_recovery.attempt_relogin(adapter, ledger, result, "account", exc)
+        if state != "ok":
+            raise SessionExpired(f"auto_login={state}") from exc
+        verified = True
+    if not verified and result.get("tenant_session_verified") is False:
+        raise MCSError("account_mismatch" if result.get("account_mismatch") else "account_unverified")
+    return verified
+
+
 def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                       seed_on, notify_max_age_s):
-    """Collect and run jobs on the configured account; on a proven mismatch
-    skip collection but still drain human commands, so queued stamp
-    operations reach their own pre-send proof and are rejected with a
-    receipt instead of staying accepted-but-silent."""
-    if not _collection_account_ok(adapter, cfg, result):
+    """Hold a fixed tenant's entire tick until its account is proven.
+
+    Legacy mismatches still drain commands under the separate stamp proof.
+    """
+    try:
+        verified = _check_collection_session(adapter, ledger, cfg, result)
+    except MCSError as error:
+        collection_diagnostics.mark_stage(error, "account")
+        result["collection_skipped"] = error.kind
+        raise
+    if not verified:
         result["collection_skipped"] = "account_mismatch"
         _drain_human_commands(adapter, ledger, cfg, result, deadline)
         return
+    # A later job may reauthenticate. Keep the proven session local to this
+    # tick, never in the result or a persisted account diagnostic.
+    cache_bound = (member_epoch.enabled(cfg) or
+                   (cfg.get("clinical_metadata") is True and result.get("tenant_session_verified") is True))
+    checked_session = (adapter._token if cache_bound
+                       and result.get("collection_account_check") == "matched" else None)
     ack_exclusions = set()
     # Human commands are local writes and validate against the live ledger. Apply them
     # before the network collection so a queued confirmation does not wait for the tick.
@@ -1233,6 +1311,35 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                adapter, ledger, args, cfg, result, deadline, seed_on,
                notify_max_age_s, ack_exclusions)
     _require_closed_transaction(ledger, result)
+    _drain_after_jobs(ledger, cfg, result, deadline)
+    return checked_session
+
+
+def _directory_enabled(db, cfg, result):
+    """Isolate a failed directory marker from ordinary collection and independent clinical work."""
+    if isinstance(cfg, UnreadableConfig):
+        return False
+    enabled = member_epoch.enabled(cfg)
+    try:
+        member_epoch.synchronize(db, enabled=enabled)
+    except (OSError, sqlite3.Error):
+        result["errors"].append("care_team_metadata: epoch_unavailable")
+        return False
+    return enabled
+
+
+def _legacy_login_only(cfg, result):
+    """Only an older installation with no account id can keep its independent clinical reads."""
+    import mcs_account
+    import mcs_tenant
+    if ("tenant_session_verified" in result or "collection_account_check" in result
+            or not mcs_account.has_login_identity(cfg)):
+        return False
+    try:
+        # Reject malformed ids and a registration started since the first account check.
+        return mcs_tenant.configured_account(cfg) is None and not mcs_tenant.binding_required(HOME)
+    except (OSError, ValueError):
+        return False
 
 
 def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
@@ -1240,6 +1347,7 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     """Stage ORDER of one tick after its run row exists: fetch, periodic-summary
     issue, jobs, a cheap same-slot summary check, derive, delivery, summaries,
     semantic, metadata, housekeeping, finish, post-finish backup validation and the health write."""
+    members = _directory_enabled(ledger.db, cfg, result)
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
@@ -1249,8 +1357,8 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
         import derive_inputs
         jobs_input_fingerprint = derive_inputs.fingerprint(ledger.db)
         with derive_inputs.input_write_probe(ledger.db) as probe:
-            _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
-                              seed_on, notify_max_age_s)
+            checked_session = _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                                                 seed_on, notify_max_age_s)
             jobs_input_written = probe.wrote_input()
     else:
         _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
@@ -1265,11 +1373,9 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     # resident backlog workers own background extraction. They spend no
     # scan time at all when their jobs wrote no derive input.
     if not _code_changed(result):
-        jobs_data_unchanged = False
-        if args.jobs_only:
-            import derive_inputs
-            jobs_data_unchanged = (jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db)
-                                   or not jobs_input_written)
+        jobs_data_unchanged = args.jobs_only and (
+            not jobs_input_written
+            or jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db))
         if jobs_data_unchanged:
             result["derive"] = {"skipped": "jobs_data_unchanged"}
             _run_stage(result, "derive", deadline, lambda: result["derive"])
@@ -1302,11 +1408,15 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                    adapter, ledger, result, deadline, cfg,
                    manual=args.metadata_shadow, no_notify=args.no_notify, stop_sql=ledger.db)
         _require_closed_transaction(ledger, result)
-    if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
-            and not result.get("account_mismatch"):
+    clinical = cfg.get("clinical_metadata") is True
+    if args.jobs_only and (clinical or members) and not _code_changed(result) and not result.get("account_mismatch"):
+        import mcs_account
         import project_metadata
-        result["clinical_metadata"] = project_metadata.sync_clinical_metadata(
-            ledger, adapter, enabled=True, deadline=deadline)
+        result.update(project_metadata.sync_scheduled_metadata(
+            ledger, adapter, clinical=clinical, members=members, deadline=deadline,
+            account_id=mcs_account.resolve_account(cfg)[0] if checked_session else None,
+            legacy_login_only=clinical and members and checked_session is None and _legacy_login_only(cfg, result),
+            checked_session=checked_session, current=lambda: not _code_changed(result)))
     _require_closed_transaction(ledger, result)
     # optional, but a slow MCS can spend every tick's budget on unread
     # — once the daily backup is overdue it runs past the deadline
@@ -1337,6 +1447,31 @@ def _record_failure(ledger, result, status, run_id, cfg, code, *, crash=None):
         return 1
     _print_result(result)
     return code
+
+
+def _acquisition_failure(adapter, ledger, args, result, run_id, cfg, deadline, error):
+    """Recovery at the run boundary can itself fail while proving the new account."""
+    if isinstance(error, SessionExpired):
+        detail = describe_error(error)
+        recovered = False
+        try:
+            # Wrapped stages already spent their attempt. The same run-wide cap
+            # also applies to a session that expired outside those stages.
+            if "auto_login=" not in detail:
+                state = session_recovery.attempt_relogin(adapter, ledger, result, "run", error)
+                detail = f"{detail} auto_login={state}"
+                recovered = state == "ok"
+                if state in ("account_mismatch", "account_unverified"):
+                    collection_diagnostics.mark_stage(error, "account")
+        except MCSError as check_error:
+            error = check_error
+        else:
+            _fail_run(ledger, args, result, run_id, "session_expired", error, detail, deadline,
+                      alert=None if recovered else "session")
+            return _record_failure(ledger, result, "session_expired", run_id, cfg, 2)
+    _fail_run(ledger, args, result, run_id, "failed", error, describe_error(error), deadline,
+              alert="run_failed")
+    return _record_failure(ledger, result, "failed", run_id, cfg, 1)
 
 
 def _main() -> int:
@@ -1464,31 +1599,10 @@ def _main() -> int:
         result["ok"] = False
         _print_result(result)
         return 1
-    except SessionExpired as e:
-        if _report_open_transaction(ledger, result):
-            return 1
-        detail = describe_error(e)
-        recovered = False
-        if "auto_login=" not in detail:
-            # an expiry escaping an unwrapped path still earns one
-            # recovery attempt before a manual-login alert goes out;
-            # the wrapped stages already tried (their detail carries
-            # 'auto_login=<state>'), so don't double-attempt them.
-            # session_recovery.attempt_relogin enforces the run budget, so a capped run
-            # gets 'auto_login=budget_exhausted' with no adapter call.
-            state = session_recovery.attempt_relogin(adapter, ledger, result, "run", e)
-            detail = f"{detail} auto_login={state}"
-            recovered = state == "ok"
-        _fail_run(ledger, args, result, run_id, "session_expired",
-                  e, detail, deadline,
-                  alert=None if recovered else "session")
-        return _record_failure(ledger, result, "session_expired", run_id, cfg, 2)
     except MCSError as e:
         if _report_open_transaction(ledger, result):
             return 1
-        _fail_run(ledger, args, result, run_id, "failed", e, describe_error(e),
-                  deadline, alert="run_failed")
-        return _record_failure(ledger, result, "failed", run_id, cfg, 1)
+        return _acquisition_failure(adapter, ledger, args, result, run_id, cfg, deadline, e)
     except Exception as e:
         if _report_open_transaction(ledger, result):
             return 1
@@ -1514,6 +1628,16 @@ def _main() -> int:
         finally:
             os.close(lock_fd)
 
+    # The MCS writer lock and ledger are closed. Only use spare time on a successful background tick.
+    if (args.jobs_only and result.get("ok") and result.get("snapshot") and not result.get("account_mismatch")
+            and not result["incomplete"] and time.monotonic() < deadline
+            and all(collection_diagnostics.classify(error) == "deferred" for error in result["errors"])):
+        try:
+            if writer_lock.code_stamp() == _CODE_STAMP:
+                from homecare_inference_runs import prepare_background_inferences
+                prepare_background_inferences(cfg, HOME, deadline)
+        except (OSError, RuntimeError, sqlite3.Error, ValueError):
+            result["brief_digest"] = "unavailable"
     result["elapsed_s"] = round(time.time() - started, 1)
     _print_result(result)
     return 0

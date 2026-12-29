@@ -1,0 +1,10 @@
+{
+  "category": "added",
+  "title": "導入と更新のコマンドから事前の質問票を開けるようにしました",
+  "summary": "新規導入前は sh scripts/mcs install --survey、更新前は mcs update survey で、使う機能を1問ずつ選べます。質問票は回答を保存せず、導入・更新や設定の変更も行いません。",
+  "upgrade": "追加操作は不要です。導入前に Python 3.14 以上を使えない場合は、同梱の docs/guides/SETUP_QUESTIONNAIRE.md で同じ項目を確認できます。既定値と承認条件は変わりません。",
+  "details": [
+    "mcs install --survey と mcs update survey は、従来の mcs setup survey と同じ質問票を開きます。CodexやClaude Codeで使う --json と --answer にも対応しています。"
+  ],
+  "refs": ["scripts/mcs", "install.sh", "mcs/ops/mcs_cli.py", "tests/ops/test_survey_entry.py"]
+}

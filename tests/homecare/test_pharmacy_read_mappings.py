@@ -173,3 +173,24 @@ def test_the_review_lists_only_what_the_registration_adds(db, people):
     assert shown(THRICE, 1) == []  # 有効な対応は自動で上書きしない
     mappings.remove(db, mapping_id, expected_version=1, actor=people["clerk"])
     assert shown(THRICE, 2) == [{"read": TEXT, "usage": master.get(THRICE)["name"]}]
+
+
+def test_preview_and_registration_group_identical_choices_and_skip_ambiguous_ones(db, people):
+    chosen = [(TEXT, TWICE, None), (TEXT, THRICE, None), ("合成別用法", TWICE, None), ("合成別用法", TWICE, None)]
+    assert mappings.upcoming(db, chosen) == [{"read": "合成別用法", "usage": master.get(TWICE)["name"]}]
+    assert not audits(db)
+    with transaction(db):
+        [(outcome, mapping_id)] = mappings.remember_many_tx(db, chosen, actor=people["clerk"])
+    assert outcome == "added" and len(audits(db)) == 1
+    assert mappings.get(db, mapping_id)["source_text"] == "合成別用法"
+    assert mappings.upcoming(db, chosen) == [] and not mappings.applicable(db, [TEXT])
+
+
+@pytest.mark.parametrize("code", [master.DUMMY_CODE, "", "0000000000000000", None])
+def test_unlisted_choices_cannot_be_promised_by_the_review(db, people, code):
+    with pytest.raises(InvalidFields) as reviewed:
+        mappings.upcoming(db, [(TEXT, code, None)])
+    with pytest.raises(InvalidFields) as saved:
+        remember(db, TEXT, code, people["clerk"])
+    assert reviewed.value.fields == saved.value.fields == ["usage_code"]
+    assert not audits(db)

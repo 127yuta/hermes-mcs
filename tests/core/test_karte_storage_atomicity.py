@@ -33,6 +33,9 @@ def _summary(comment="合成サマリー", updated="2026-09-30T10:00:00+09:00"):
 def test_karte_id_migration_is_additive_and_idempotent(tmp_path):
     path = str(tmp_path / "ledger.db")
     db = ledger.Ledger(path)
+    # The old schema also predates the directory triggers that reference karte_id.
+    for trigger in ("member_room", "member_insert", "member_census"):
+        db.db.execute(f"DROP TRIGGER {trigger}")
     db.db.execute("ALTER TABLE patients DROP COLUMN karte_id")  # pre-#21 shape
     db.db.execute("ALTER TABLE patients DROP COLUMN karte_summary_due")
     db.db.execute("ALTER TABLE patients DROP COLUMN karte_summary_failed_at")
@@ -42,6 +45,9 @@ def test_karte_id_migration_is_additive_and_idempotent(tmp_path):
         db = ledger.Ledger(path)
         cols = {r[1] for r in db.db.execute("PRAGMA table_info(patients)")}
         assert {"karte_id", "karte_summary_due", "karte_summary_failed_at"} <= cols
+        from member_observations import MEMBER_TRIGGER_SQL
+        installed = dict(db.db.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger'"))
+        assert MEMBER_TRIGGER_SQL.items() <= installed.items()
         assert db.db.execute("PRAGMA user_version").fetchone()[0] == ledger.SCHEMA_VERSION
         db.close()
 

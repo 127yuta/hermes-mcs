@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "体験版のPRプレビューで承認した版と最新の変更を再確認",
+  "summary": "PRの先頭コミットやマージ候補が確認中に変わると、プレビューの計画を記録せずに停止します。現在は事前確認だけで、プレビューの公開や自動削除は行いません。",
+  "upgrade": "通常の利用や正式版の配信に追加操作は不要です。手動でpreviewを選ぶ場合だけ、PR番号と現在の先頭コミット（head_sha）、マージ候補（merge_sha）、検証対象として承認された先頭コミット（approved_sha）を指定してください。",
+  "details": [
+    "Cloudflare Accessの保護を調べる前後に、リポジトリとPR番号、現在の先頭とマージ候補のSHAをGitHubの応答と照合します。",
+    "承認したSHAが先頭と異なる場合や、マージできるか判定できない場合は停止します。"
+  ],
+  "refs": [
+    "#1470",
+    ".github/workflows/careboard-demo.yml",
+    "scripts/development/careboard_demo/cloudflare/preview.py"
+  ]
+}

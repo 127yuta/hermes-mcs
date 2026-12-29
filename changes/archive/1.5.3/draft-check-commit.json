@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "下書きから送る直前にも職員の名簿を照合",
+  "summary": "連絡やタスクの下書きを使うときは、保存直前に同名の職員が交代しても、後任へ誤って通知しないように保存を止めます。",
+  "details": [
+    "患者情報では、主な病名に終了日を入力した途中でも、ほかの項目と一緒に下書きを復元できます。正式に保存する前に病名の指定を修正してください。"
+  ],
+  "upgrade": "追加設定は不要です。",
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/clinical.js", "mcs/views/local_chat/collab.js"]
+}

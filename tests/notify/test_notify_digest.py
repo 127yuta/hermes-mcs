@@ -11,7 +11,7 @@ import notify_digest
 import notify_homecare
 import notify_flush
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from notify_testkit import _at, _msg, _patient, _signal_row, led
+from notify_testkit import CFG, _at, _msg, _patient, _signal_row, led
 from semantic_send_gate import StaleSend
 import clinical_urgency
 
@@ -95,6 +95,37 @@ def test_once_per_day_after_the_hour(led):
     first, second = (json.loads(e["payload"]) for e in _digests(led))
     assert (first["date"], second["date"]) == ("2026-10-01", "2026-10-02")
     assert first["since"] == T - 86400 and second["since"] == first["until"]
+
+
+@pytest.mark.parametrize("delivery,route", [
+    ({"notify": {"interactive": "off"}}, None),
+    ({"notify_target": "off"}, None),
+    ({"notify_target": "slack:new"}, None),
+    ({"notify_target": None}, None),
+    ({"notify": {"interactive": "discord", "discord": {"channel_id": "1"}}}, None),
+    ({"notify": CFG["notify"]}, "interactive"),
+    ({"notify": CFG["notify"], "notify_target": "off"}, "interactive"),
+    ({"notify_target": "discord:123"}, "text"),
+    ({"notify_target": "lineworks:synthetic"}, "text"),
+    ({"runtime_mode": "hermes"}, "text"),
+])
+def test_digest_only_queues_the_configured_patient_route(led, delivery, route):
+    cfg = {**ON, "runtime_mode": "standalone", "notify_target": "local",
+           "notify_system_target": "discord:456", **delivery}
+    assert notify_digest.digest_destination_configured(cfg) is (route is not None)
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == int(route is not None)
+    assert [(row["route"], row["state"]) for row in _digests(led)] == (
+        [] if route is None else [(route, "pending")])
+
+
+def test_missing_digest_destination_preserves_pending_and_leaves_today_available(led):
+    assert notify_digest.maybe_enqueue(led, ON, now=T - 86400) == 1
+    previous = [dict(row) for row in _digests(led)]
+    local_only = {**ON, "runtime_mode": "standalone", "notify_target": "local"}
+    assert notify_digest.maybe_enqueue(led, local_only, now=T) == 0
+    assert [dict(row) for row in _digests(led)] == previous
+    assert notify_digest.maybe_enqueue(led, ON, now=T + 600) == 1
+    assert json.loads(_digests(led)[-1]["payload"])["since"] == T - 86400
 
 
 @pytest.mark.parametrize("scope,days", [
@@ -830,6 +861,46 @@ def test_staff_scope_uses_care_team_and_latest_confirmation_as_shift_baseline(le
     # the window starts at the staff member's last confirmation (T - 3600)
     assert "10-01 07:05〜10-01 08:05" in text
     assert "前回の確認時刻を読み取れなかった" not in text
+
+
+@pytest.mark.parametrize("lookup,count,warning", [
+    ("ok", 1, False),          # the linked actor confirmed one hour ago
+    ("missing", 4, False),     # the internal actor confirmed two days ago
+    ("unreadable", 3, True),
+    ("old_schema", 3, True),
+])
+def test_staff_shift_distinguishes_missing_and_unreadable_identities(
+        led, tmp_path, monkeypatch, lookup, count, warning):
+    from contextlib import closing
+
+    staff_id = _staff_world(led, tmp_path, monkeypatch)
+    _seen(led, 103, T - 86400, pid=2)
+    _seen(led, 104, T - 86401, pid=2)
+    with closing(sqlite3.connect(tmp_path / "homecare.db")) as hc, hc:
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) "
+                   "VALUES(?,'discord_user','U100',?,?)", (staff_id, staff_id, T - 3 * 86400))
+    with led.db:
+        led.db.executemany(
+            "INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at) "
+            "VALUES(100,2,?,'confirmed',?,?)",
+            [(f"homecare:{staff_id}", "internal", T - 2 * 86400), ("discord:U100", "linked", T - 3600)])
+
+    open_ledger = notify_homecare.open_readonly
+
+    def first_read():
+        # Only the identity lookup fails. The subsequent caseload check must still succeed.
+        monkeypatch.setattr(notify_homecare, "open_readonly", open_ledger)
+        if lookup == "old_schema":
+            return sqlite3.connect(":memory:"), "ok"  # no staff_identities table
+        return None, lookup
+
+    if lookup != "ok":
+        monkeypatch.setattr(notify_homecare, "open_readonly", first_read)
+    got = notify_digest.view(led.db, {}, f"職員:{staff_id}", allowed=[2, 3], now=T)
+    text = notify_digest.parts_text(got["parts"], "plain")
+    assert got["project_ids"] == [2]
+    assert f"新着 {count}件" in text
+    assert ("前回の確認時刻を読み取れなかったため、直近24時間を表示" in text) is warning
 
 
 def test_staff_shift_baseline_is_bounded_to_max_days(led, tmp_path, monkeypatch):

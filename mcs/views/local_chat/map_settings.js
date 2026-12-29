@@ -5,10 +5,10 @@ const MAP_RESULTS = {running: "取得中", cancelling: "中止処理中", ready:
 const MAP_PROBLEMS = {
   interrupted: "処理が中断されました。もう一度ダウンロードしてください。",
   permission: "管理者の権限を確認できず、取得を停止しました。",
-  moved: "薬局の位置が変わりました。設定を読み直してください。",
+  moved: "事業所の位置が変わりました。設定の表示を更新してください。",
   outside: "配布地域に含まれていません。事業所の緯度と経度を確認してください。",
   space: "保存先の空き容量が足りません。配信元のMacで空きを増やしてください。",
-  empty: "指定範囲に表示できる道がありません。薬局の位置と半径を確認してください。",
+  empty: "指定範囲に表示できる道がありません。事業所の位置と半径を確認してください。",
   size: "データが処理上限を超えました。半径を小さくしてお試しください。",
   timeout: "処理時間が上限に達しました。半径を小さくするか、時間をおいてお試しください。",
   network: "配布元に接続できません。通信環境を確認して再試行してください。",
@@ -30,7 +30,7 @@ function mapDownloadSettings(current, controls) {
     min: "0", required: true, value: "25", autocomplete: "off", name: "radius", disabled: true});
   const download = el("button", "地図をダウンロード", "button button-primary", {type: "submit", disabled: true});
   const reset = mapAction("25 kmに戻す", () => {radius.value = String(data.default_radius); radius.oninput(); radius.focus();}, "text-button");
-  const location = mapAction("薬局の位置を設定", () => {
+  const location = mapAction(hc.officeLabel() + "の位置を設定", () => {
     const target = controls.get("core.office.lat").control;
     target.focus(); target.scrollIntoView?.({block: "center"});
   }, "text-button");
@@ -39,7 +39,7 @@ function mapDownloadSettings(current, controls) {
   const restore = mapAction("前の地図に戻す", () => submit("map.restore"), "text-button");
   const preview = mapAction("地図を確認", () => togglePreview());
   const intro = el("div", null, "map-installed");
-  const form = el("form", null, "map-download-form", mapField("薬局からの半径（km）", radius), download, reset);
+  const form = el("form", null, "map-download-form", mapField(hc.officeLabel() + "からの半径（km）", radius), download, reset);
   const centerHint = el("p", "", "hc-quiet");
   const meter = el("progress", null, "map-progress", {"aria-label": "地図の取得状況"});
   // The share and the size change with every poll. Only the stage is announced.
@@ -74,8 +74,8 @@ function mapDownloadSettings(current, controls) {
     restore.hidden = !data?.previous || !!job; restore.disabled = busy || changed;
     location.hidden = !data || (!!data.center && !changed);
     centerHint.textContent = !data ? "" : !data.center ? "先に事業所の緯度と経度を登録し、設定を保存してください。"
-      : changed ? "画面の位置と保存済みの位置が異なります。設定を保存するか、読み直してください。"
-      : "薬局の位置と患者情報は外部に送信しません。道路の情報は配信元のMacに保存します。";
+      : changed ? "画面の位置と保存済みの位置が異なります。設定を保存するか、画面を更新して保存済みの設定に戻してください。"
+      : hc.officeLabel() + "の位置と患者情報は外部に送信しません。道路の情報は配信元のMacに保存します。";
   }
   for (const key of ["core.office.lon", "core.office.lat"]) controls.get(key).control.addEventListener("input", sync);
   radius.oninput = () => {custom = true; radius.setCustomValidity(""); sync();};
@@ -149,7 +149,7 @@ function mapDownloadSettings(current, controls) {
     data = page;
     if (!custom) radius.value = String(job?.radius ?? entry?.radius ?? page.default_radius);
     if (entry) {
-      const installed = entry.moved ? "薬局の位置が変わりました。もう一度取得してください。"
+      const installed = entry.moved ? hc.officeLabel() + "の位置が変わりました。もう一度取得してください。"
         : !entry.available ? "保存した地図を読み込めません。再取得するか、前の地図に戻してください。"
         : !entry.arcs ? "地図のみ。範囲内に車で通れる道がありません。"
         : hc.routeState === "legacy" ? "旧設定のためルート計算は停止中です。"
@@ -160,7 +160,7 @@ function mapDownloadSettings(current, controls) {
         ...(usableMap(entry) && entry.outdated ? [el("p", "地図の作り方が新しくなりました。もう一度ダウンロードすると、訪問先と道路のつながりが改善します。", "state-note")] : []),
         restore);
     } else {
-      intro.replaceChildren(el("p", "薬局周辺の道路・鉄道・水路を保存すると、訪問先の確認やルートの試算に使えます。"));
+      intro.replaceChildren(el("p", hc.officeLabel() + "周辺の道路・鉄道・水路を保存すると、訪問先の確認やルートの試算に使えます。"));
     }
     meter.hidden = amount.hidden = !job;
     if (job) {
@@ -222,9 +222,9 @@ function mapDownloadSettings(current, controls) {
           title: "前の地図に戻す", fields: [["復元する地図", mapEdition(prior.edition) + " 配布・半径 " + prior.radius + " km"]],
           description: "この事業所で使う地図を切り替えます。患者の位置や訪問予定は変わりません。", accept: "この地図に戻す",
         } : {
-          title: "地図をダウンロード", fields: [["範囲", "薬局から半径 " + value + " km"],
+          title: "地図をダウンロード", fields: [["範囲", hc.officeLabel() + "から半径 " + value + " km"],
             ["緯度・経度", coordinateText([...data.center].reverse())], ["配布元", "Geofabrik（OpenStreetMap）"]],
-          description: "該当する地方の公開データを取得し、Macで範囲を切り出します。地方ごとに数百MBの通信が発生することがあります。薬局の座標・半径や患者情報は送りません。完了すると事業所全体の地図が切り替わります。",
+          description: "該当する地方の公開データを取得し、Macで範囲を切り出します。地方ごとに数百MBの通信が発生することがあります。" + hc.officeLabel() + "の座標・半径や患者情報は送りません。完了すると事業所全体の地図が切り替わります。",
           accept: "ダウンロードを開始",
         });
         if (!valid() || choice !== true || !matchesOffice()) return;

@@ -678,3 +678,4 @@ if (typeof registerProcessor === "function") {
     }
   });
 }
+if (typeof hcNav !== "undefined") hcNav.audioRecheck = (...args) => audioRecheck(...args);

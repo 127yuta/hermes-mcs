@@ -186,8 +186,8 @@ def status(db, visit_id):
         "WHERE a.visit_id=? ORDER BY t.audio_id", (visit_id,))]
 
 
-def segments(db, visit_id, audio_id, version):
-    """呼出元が患者範囲を確認した訪問について、指定した録音と文字版の発言を返す。"""
+def segments(db, visit_id, audio_id, version, *, after=-1, limit=None):
+    """呼出元が患者範囲を確認した訪問の録音と文字版から全発言を返す。limit 指定時は after より後の最大 limit 件。"""
     row = db.execute(
         "SELECT t.segment_count FROM visit_transcripts t JOIN visit_audio a USING(audio_id) "
         "JOIN visits v ON v.visit_id=a.visit_id AND v.patient_id=a.patient_id "
@@ -195,8 +195,30 @@ def segments(db, visit_id, audio_id, version):
         (visit_id, audio_id, version)).fetchone()
     if not row:
         raise ValueError("not_found")
-    items = [dict(r) for r in db.execute("SELECT n,start_sample,end_sample,text FROM visit_transcript_segments "
-                                        "WHERE audio_id=? ORDER BY n", (audio_id,))]
-    if len(items) != row["segment_count"]:
+    with closing(db.execute("SELECT n,start_sample,end_sample,text FROM visit_transcript_segments "
+                            "WHERE audio_id=? ORDER BY n", (audio_id,))) as rows:
+        error = None
+        if limit is None:
+            items = [dict(r) for r in rows]
+            count = len(items)
+        else:
+            # ページ外も読み切る。従来どおり、読取り失敗、総数不一致、最初の番号比較失敗の順に返す。
+            items, count = [], 0
+            for count, r in enumerate(rows, 1):
+                if error is not None:
+                    continue
+                try:
+                    later = r["n"] > after
+                except TypeError as exc:
+                    error = exc.with_traceback(None)
+                    continue
+                if later and len(items) < limit:
+                    items.append(dict(r))
+    if count != row["segment_count"]:
         raise ValueError("invalid_fields")
+    if error is not None:
+        try:
+            raise error
+        finally:
+            del error  # 再送出で付く traceback とこのフレームの循環を切る。
     return items

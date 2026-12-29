@@ -174,6 +174,75 @@ def test_assign_toggle_takeover_and_release(led):
     assert tri["state"] == "open" and tri["owner"] is None
 
 
+def _mark_revoked_at(led, value):
+    with led.db:
+        led.db.execute("UPDATE notification_cards SET delivery_state='delivery_unknown',revoked_at=? WHERE card_id=1",
+                       (value,))
+
+
+def _triage(led):
+    row = led.db.execute("SELECT * FROM notification_triage WHERE card_id=1").fetchone()
+    return tuple(row) if row else None
+
+
+def _assign_request(spec, actor):
+    """One click whose command_id stays the same, so it can be sent again."""
+    token = _token_for(spec, "assign")
+    return {"version": 1, "op": "notification", "command_id": f"{token}:{'ef' * 8}", "actor": actor,
+            "token": token, "origin": dict(ORIGIN, message_id="m-9")}
+
+
+@pytest.mark.parametrize("takeover", [False, True])
+def test_assign_refuses_a_new_owner_on_a_card_with_a_revocation_time(led, takeover):
+    spec = _delivered_card(led)
+    if takeover:
+        _click(led, spec, "assign", now=NOW + 1)
+        spec = _spec(led)
+        _deliver(led)
+    _mark_revoked_at(led, 0.0)
+    before, render = _triage(led), _latest_render(led)["delivery_id"]
+    req = _assign_request(spec, B)
+    out = notify_actions.apply_notification(led, req, CFG, now=NOW + 2)
+    assert (out["outcome"], out["error"]) == ("rejected", "card_revoked")
+    assert _triage(led) == before and _latest_render(led)["delivery_id"] == render
+
+    # the stored refusal answers a resend; with no revocation time a new click still registers
+    _mark_revoked_at(led, None)
+    again = notify_actions.apply_notification(led, req, CFG, now=NOW + 3)
+    assert (again["outcome"], again["error"]) == ("rejected", "card_revoked")
+    assert _triage(led) == before
+    out = _click(led, spec, "assign", actor=B, now=NOW + 4)
+    assert (out["outcome"], out["owner"]) == ("applied", B)
+
+
+def test_assign_resend_keeps_its_result_after_the_card_gains_a_revocation_time(led):
+    spec = _delivered_card(led)
+    req = _assign_request(spec, A)
+    first = notify_actions.apply_notification(led, req, CFG, now=NOW + 1)
+    before = _triage(led)
+    _mark_revoked_at(led, NOW + 2)
+    again = notify_actions.apply_notification(led, req, CFG, now=NOW + 3)
+    assert (again["outcome"], again["owner"]) == (first["outcome"], first["owner"]) == ("applied", A)
+    assert _triage(led) == before
+
+
+def test_assign_release_stale_face_and_double_tap_come_before_the_revocation_check(led):
+    spec1 = _delivered_card(led)
+    _click(led, spec1, "assign", now=NOW + 1)
+    spec2 = _spec(led)
+    _deliver(led)
+    _mark_revoked_at(led, NOW + 1)
+    before = _triage(led)
+    assert _click(led, spec1, "assign", now=NOW + 2)["absorbed"] is True
+    stale = _click(led, spec1, "assign", actor=B, now=NOW + 2)
+    assert (stale["outcome"], stale["error"], stale["hint"]) == ("rejected", "stale_ui", "refresh")
+    assert _triage(led) == before
+    out = _click(led, spec2, "assign", now=NOW + 3)
+    assert out["released"] is True and out["owner"] is None
+    row = led.db.execute("SELECT state,owner,revision FROM notification_triage WHERE card_id=1").fetchone()
+    assert tuple(row) == ("open", None, 2)
+
+
 @pytest.mark.parametrize("actor,label", [
     ("discord:3922000000000001", "<@3922000000000001>"),
     ("slack:T123:U0AB12CD", "<@U0AB12CD>"),
@@ -528,19 +597,19 @@ def test_roster_falls_back_to_own_station_senders(led):
 # ---------- 🧾 summary -----------------------------------------------------
 
 def test_summary_without_rollup_says_so(led, monkeypatch):
-    monkeypatch.setitem(CFG, "extract", {"patient_context": {"enabled": False}})
     spec = _delivered_card(led)
     r = _click(led, spec, "summary")
-    assert r["outcome"] == "applied" and r["action"] == "summary"
-    assert "暫定集約" not in r["title"]
-    assert "※" not in r["body"].split("\n")[0]
-    assert "集約なし" in r["body"]
-    assert "履歴取得: 未完了（完了記録なし）" in r["body"]
-    assert "欠落なしの保証ではありません" not in r["body"]
-    assert "■ 未完了タスク: なし" in r["body"]
+    assert r["outcome"] == "applied" and r["action"] == "list"
+    assert "患者さんの全体像" in r["list"]["title"]
+    assert any("履歴取得: 未完了（完了記録なし）" in note for note in r["list"]["notes"])
+    assert not any("欠落なしの保証ではありません" in note for note in r["list"]["notes"])
     stored = led.db.execute(
         "SELECT receipt_json FROM command_receipts").fetchall()[-1][0]
-    assert "集約資料" not in stored and "body" not in json.loads(stored)
+    assert "集約資料" not in stored and "list" not in json.loads(stored)
+    monkeypatch.setitem(CFG, "extract", {"patient_context": {"enabled": False}})
+    disabled = _click(led, spec, "summary")
+    assert disabled["outcome"] == "applied" and disabled["action"] == "summary"
+    assert "無効" in disabled["body"] and "navigation" not in disabled
 
 
 def test_summary_with_rollup_and_coverage(led, monkeypatch):
@@ -548,7 +617,6 @@ def test_summary_with_rollup_and_coverage(led, monkeypatch):
     import extract
     import rollup
 
-    monkeypatch.setitem(CFG, "extract", {"patient_context": {"enabled": False}})
     spec = _delivered_card(led)
     led.db.execute("UPDATE patients SET history_floor=-1,"
                    "fetch_state='incomplete',fetch_reason='network_error'")
@@ -565,16 +633,15 @@ def test_summary_with_rollup_and_coverage(led, monkeypatch):
         "created_at) VALUES('patient_rollup',1,?,'rules-v1','{}',?)",
         (legacy_json, NOW)).lastrowid
     _add_request(led, title="血圧記録の確認", assignee="山田", due="2026-10-01")
-    body = _click(led, spec, "summary")["body"]
-    assert ("履歴取得: 完了記録あり · 直近の取得は未完了（通信エラー）"
-            " · 返信未取得 1件") in body
+    row = led.db.execute(
+        "SELECT content,meta FROM artifacts WHERE artifact_id=?", (old_id,)).fetchone()
+    cached = rollup.current_cached_refs(led.db, 1, json.loads(row["content"]), row["meta"], cfg=CFG)
+    coverage = notify_patient_summary._coverage_line(led.db, 1)
+    tasks = "\n".join(notify_patient_summary._open_task_lines(led.db, 1))
+    assert coverage == "履歴取得: 完了記録あり · 直近の取得は未完了（通信エラー） · 返信未取得 1件"
     # Legacy cache alone is no evidence of any of these observations.
-    assert "処方期間の候補: 2026-09-01〜2026-09-28" not in body
-    assert "アムロジピン" not in body
-    assert "BP 128/70" not in body and "BT 36.5" not in body
-    assert "■ 次回予定: 10/3 訪問" not in body
-    assert "■ バイタル: 未確認" in body
-    assert "血圧記録の確認 — 担当 山田 — 期限 2026-10-01" in body
+    assert not cached.get("medications") and not cached.get("latest_vitals") and not cached.get("next_planned")
+    assert "血圧記録の確認 — 担当 山田 — 期限 2026-10-01" in tasks
     assert led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (old_id,)).fetchone()[0] == legacy_json
 
     # A real rule writer and rollup rebuild can recover source-bound dates;
@@ -595,14 +662,15 @@ def test_summary_with_rollup_and_coverage(led, monkeypatch):
     assert parsed["med_periods"][0]["end"] == "2026-09-28"
     assert parsed["next_planned"] == "2026-10-03"
     assert json.loads(rule["meta"])["source_binding"]
-    rollup.rebuild(led, 1, cfg=CFG)
-    body = _click(led, spec, "summary")["body"]
-    assert "処方期間の候補: 2026-09-01〜2026-09-28" in body
-    assert "アムロジピン 5mg" in body
-    assert "■ 次回予定: 2026-10-03" in body
-    assert "血圧記録の確認 — 担当 山田 — 期限 2026-10-01" in body
-    assert "直近の取得は未完了（通信エラー）" in body
-    assert "■ バイタル: 未確認" in body and "記録なし" not in body
+    rebuilt_id = rollup.rebuild(led, 1, cfg=CFG)
+    rebuilt = json.loads(led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (rebuilt_id,)).fetchone()[0])
+    assert rebuilt["med_period_candidate"]["start"] == "2026-09-01"
+    assert rebuilt["med_period_candidate"]["end"] == "2026-09-28"
+    assert any(m.get("name") == "アムロジピン" and m.get("dose") == "5mg"
+               for m in rebuilt.get("unverified_medications") or [])
+    assert rebuilt.get("next_planned") == "2026-10-03"
+    assert not rebuilt.get("latest_vitals")
+    assert "直近の取得は未完了（通信エラー）" in notify_patient_summary._coverage_line(led.db, 1)
     assert led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (old_id,)).fetchone()[0] == legacy_json
 
     # Complete acquisition and real source-bound LLM artifacts allow a
@@ -630,12 +698,12 @@ def test_summary_with_rollup_and_coverage(led, monkeypatch):
         row["_target"] = ("", extract_llm.resolved_model(CFG))
         content = {"vitals": {"sbp": 128, "dbp": 70, "bt": 36.5}} if mid == 103 else {}
         assert extract_llm._replace_current(led, row, json.dumps(content), integrity=integrity)
-    rollup.rebuild(led, 1, cfg=CFG)
-    body = _click(led, spec, "summary")["body"]
-    assert "履歴取得: 完了記録あり" in body
-    assert "バイタル: BP 128/70  BT 36.5（2026-09-21T23:15:00+09:00）" in body
-    assert "血圧記録の確認 — 担当 山田 — 期限 2026-10-01" in body
+    rebuilt_id = rollup.rebuild(led, 1, cfg=CFG)
+    rebuilt = json.loads(led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (rebuilt_id,)).fetchone()[0])
+    assert notify_patient_summary._coverage_line(led.db, 1) == "履歴取得: 完了記録あり"
+    assert rebuilt["latest_vitals"] == {"at": "2026-09-21T23:15:00+09:00", "sbp": 128, "dbp": 70, "bt": 36.5}
     assert led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (old_id,)).fetchone()[0] == legacy_json
+    assert _click(led, spec, "summary")["action"] == "list"
 
 
 @pytest.mark.parametrize("ks, line", [
@@ -661,12 +729,11 @@ def test_summary_karte_summary_line(led, ks, line):
     if ks != "never":
         led.karte_summary_store(1, 1, ks)
     led.db.commit()
-    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
-    assert "古い要約" not in body
-    assert f"{line}\n" in body or body.endswith(line)   # nothing after it
-    assert body.count("\n■ 連携サマリー（MCS") == 1
+    status = notify_patient_summary.karte_summary_status(led.db, 1)
+    assert "古い要約" not in status["line"]
+    assert status["line"] == line
     if isinstance(ks, dict):
-        assert ks["comment"][:80] not in body      # cut, not the raw text
+        assert ks["comment"][:80] not in status["line"]      # cut, not the raw text
 
 
 # ---------- ⚠ extraction report --------------------------------------------
@@ -984,15 +1051,15 @@ def test_summary_karte_summary_line_without_rollup_reads_artifact(led):
     連携サマリー line still reflects the stored artifact."""
     _patient(led, 1)
     led.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
-    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
-    assert "連携サマリー（MCS）: 未取得" in body
+    status = notify_patient_summary.karte_summary_status(led.db, 1)
+    assert status["state"] == "not_fetched" and status["line"] == "連携サマリー（MCS）: 未取得"
     led.karte_summary_store(1, 10, {
         "comment": "合成のサマリー本文", "updated_at": "2026-09-30T10:00:00+09:00",
         "user": {"profession": "薬剤師", "name": "SYNTH"},
         "is_editable": True})
-    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
-    assert "連携サマリー（MCS・更新 09/30・薬剤師）: 合成のサマリー本文" in body
-    assert body.count("連携サマリー") == 1
+    status = notify_patient_summary.karte_summary_status(led.db, 1)
+    assert status["state"] == "present"
+    assert status["line"] == "連携サマリー（MCS・更新 09/30・薬剤師）: 合成のサマリー本文"
 
 
 # Regression: a 確定 human command is refused once interactivity is off,

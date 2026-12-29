@@ -5,6 +5,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+from rx_separate_testkit import create_separate
 from rx_testkit import line as rx_line
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
@@ -22,12 +23,12 @@ def _patient(db, actor, name="合成 花子"):
     return records.create(db, "patient", {"name": name, "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
 
 
-def _rx(db, patient, actor, issued_on="2026-11-20", lines=None, institution="合成病院", kind=""):
-    return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
-                                     "prescription_kind": kind,
-                                     "lines": lines or [rx_line("合成錠A", amount="3", single="1", per_day=3,
-                                                               usage="1日3回 朝昼夕食後", days=14)]},
-                                actor=actor)
+def _rx(db, patient, actor, issued_on="2026-11-20", lines=None, institution="合成病院", kind="",
+        *, create=prescriptions.create):
+    return create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
+                       "prescription_kind": kind,
+                       "lines": lines or [rx_line("合成錠A", amount="3", single="1", per_day=3,
+                                                 usage="1日3回 朝昼夕食後", days=14)]}, actor=actor)
 
 
 def test_copy_review_checks_patient_selected_line_and_comparison_before_recording(db):
@@ -191,7 +192,7 @@ def test_same_day_reissue_compares_the_earlier_same_day_prescription(db):
     morning = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
                   lines=[rx_line("合成薬A", amount="1", single="1", days=14)])
     reissue = _rx(db, patient, actor, "2026-09-01", institution="合成A院", kind="regular",
-                  lines=[rx_line("合成薬A", amount="2", single="2", days=14)])
+                  lines=[rx_line("合成薬A", amount="2", single="2", days=14)], create=create_separate)
     info = copying.review(db, reissue["prescription_id"], "diff")
     assert info["previous"]["prescription_id"] == morning["prescription_id"]
     assert info["comparison_state"] == "ok"

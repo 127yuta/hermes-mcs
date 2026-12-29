@@ -132,7 +132,11 @@ def test_reservation_covers_the_costliest_accepted_usage_for_the_request():
     worst = [{"input_tokens": 0, "cache_creation_input_tokens": bound, "output_tokens": 100,
               "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": bound}},
              {"input_tokens": 0, "cache_creation_input_tokens": bound, "output_tokens": 100}]  # unknown TTL
-    assert all(c.usage_cost(u) <= c.max_cost(100, input_bound=bound) for u in worst)
+    now = datetime(2026, 10, 26, 12, tzinfo=c.JST).timestamp()
+    version = cloud_usage_accounting.current_price_version(MODEL, now)
+    maximum = c.max_cost(body["max_tokens"], input_bound=bound, model=MODEL, now=now)
+    for usage in worst:
+        assert c.usage_cost(usage, model=MODEL, price_version=version) == maximum
 
 
 def test_null_cloud_block_is_a_config_error_not_an_omission():

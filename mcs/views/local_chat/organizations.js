@@ -19,13 +19,24 @@ function orgContactName(contact) {
 function orgContactChoice(contact) {
   return [orgContactName(contact), contact.hours, contact.phone, `担当者ID ${contact.contact_id}`].filter(Boolean).join(" ／ ");
 }
-function relatedOrganization(patient, row, today, reload) {
+function relatedOrganization(patient, row, today, reload, phones) {
   const state = relationState(row, today), contact = row.contact;
   const box = el("article", null, "contact-entry organization-entry");
   const title = el("h4", null, "", el("span", row.relation_label), chip(state, state === "現在" ? "done" : ""));
   const identity = `${row.organization_name}（事業所ID ${row.organization_id}）`;
-  box.append(title, withPhone(identity, row.organization_phone));
-  if (contact) box.append(withPhone([orgContactName(contact), contact.hours].filter(Boolean).join(" ／ "), contact.phone));
+  function phoneLine(label, number, contactId) {
+    const line = withPhone(label, number);
+    if (phones && number && state === "現在") {
+      const warning = el("strong", null, "state-note");
+      const link = line.querySelector("a");
+      line.insertBefore(warning, line.lastElementChild);
+      const version = (contactId == null ? row : contact).phone_version;
+      phones.push({linkId: row.link_id, contactId, version, warning, link});
+    }
+    return line;
+  }
+  box.append(title, phoneLine(identity, row.organization_phone, null));
+  if (contact) box.append(phoneLine([orgContactName(contact), contact.hours].filter(Boolean).join(" ／ "), contact.phone, contact.contact_id));
   if (row.note) box.append(el("p", row.note, "organization-note"));
   const period = el("span", relationPeriod(row), "hc-quiet");
   if (row.ended_on) {box.append(period); return box;}
@@ -65,24 +76,27 @@ function professionalEntry(patient, row, reload) {
   const info = el("div", null, "professional-person",
     el("div", null, "professional-name", title, chip(role)), detail,
     el("span", [identity, seen].filter(Boolean).join(" ・ "), "hc-quiet"));
-  const label = candidate ? "紐付ける" : "紐付けを解除";
+  const replace = candidate && row.replace_previous === true;
+  const label = replace ? "登録し直す" : candidate ? "紐付ける" : "紐付けを解除";
   const actions = recordActions(row.name + "の紐付け", reload);
   const button = el("button", label, candidate ? "button" : "text-button",
     {type: "button", "aria-label": row.name + "（" + row.organization + "、" + identity + "）" + (candidate ? "を" : "の") + label});
   const fields = [patientRef(patient), ["氏名", row.name], ["職種", role], ["所属", row.organization],
     ["MCS送信者ID", row.sender_id]];
   button.onclick = () => actions.submit(candidate ? {
-    op: "patient-professional.link", body: {patient: patient.patient_id, revision: row.revision},
+    op: "patient-professional.link", body: {patient: patient.patient_id, revision: row.revision, ...(replace ? {replace_previous: true} : {})},
     verify: ({record}) => record?.patient_id === patient.patient_id && Number.isSafeInteger(record.professional_id) && record.professional_id > 0,
     review: {title: "連携する他職種を確認", fields: [...fields, ["所属の記録", postTime(row.observed_at)]],
-      description: "投稿時の所属です。現在もこの患者に関わる方か確認してください。", accept: "この患者に紐付ける"},
-    staleNotice: "患者情報、所属、または紐付けが変わりました。候補を読み直してください。",
+      description: replace ? "前の登録と追加出典を終了します。投稿時の所属を見て、現在もこの患者に関わる方か確認してください。" :
+        "投稿時の所属です。現在もこの患者に関わる方か確認してください。",
+      accept: replace ? "前の登録と追加出典を終了して登録し直す" : "この患者に紐付ける"},
+    staleNotice: "患者情報、所属、または紐付けが変わりました。候補を更新してください。",
     saved: row.name + "をこの患者に紐付けました。",
   } : {
-    op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id},
+    op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id, source_revision: row.source_revision},
     verify: data => data.done === true,
     review: {title: "他職種の紐付けを解除", fields,
-      description: "この患者との紐付けを解除します。ほかの患者との関係やMCSの投稿は残ります。", accept: "紐付けを解除"},
+      description: "この患者との紐付けと追加した出典を解除します。関係機関や直通番号、MCSの投稿は残ります。", accept: "紐付けを解除"},
     saved: row.name + "の紐付けを解除しました。",
   });
   actions.controls.append(info, button);
@@ -114,8 +128,9 @@ function professionalContacts(patient, mcs, current, reload) {
       panel.replaceChildren(readProblem("MCSの所属を取得できませんでした。", null, choose));
       return;
     }
-    if (result.items.length && (result.patient_version !== patient.version ||
-        result.projects.some(id => !channelIds(mcs).includes(id)))) {
+    // Empty choices from an older patient revision are not a current "no new contacts".
+    if ((result.projects.length || result.items.length) && (result.patient_version !== patient.version ||
+        !result.projects.length || result.projects.some(id => !channelIds(mcs).includes(id)))) {
       panel.replaceChildren(readProblem("患者情報かMCSの部屋が変わりました。患者情報を更新してください。",
         null, () => showHcPatient(patient.patient_id, "edit", "organizations")));
       return;
@@ -158,23 +173,32 @@ function professionalContacts(patient, mcs, current, reload) {
     if (panel.hidden) {turn++; search.value = ""; panel.replaceChildren();}
     else choose();
   };
-  return {box, show(contacts) {
+  return {box, refresh, show(contacts) {
     box.hidden = !contacts.length && !canChoose;
-    list.replaceChildren(...contacts.map(row => professionalEntry(patient, row, refresh)));
+    const entries = new Map(contacts.map(row => [row.professional_id, professionalEntry(patient, row, refresh)]));
+    list.replaceChildren(...entries.values());
+    return entries;
   }};
 }
 
-function organizationSection(patient, current, mcs, readPart = api) {
+function organizationSection(patient, current, mcs, readPart = api, history = []) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
-  const professionals = professionalContacts(patient, mcs, current, reload);
-  let turn = 0, links = null;
+  let turn = 0, links = null, professionals, review, patientRoom;
+  function bindRoom() {
+    professionals = professionalContacts(patient, mcs, current, reload);
+    patientRoom = hc.enabled && mcs?.kind === "patient_room";
+    review = patientRoom && mcs.project_id
+      ? professionalReview(patient, mcs, current, professionals.refresh) : null;
+  }
+  bindRoom();
   const add = adder("＋ 関係機関を紐付け", () => organizationEditor(patient,
     {links: () => links, close: add.close, reload, current}));
   async function reload(fromProfessional = false) {
     const read = ++turn;
+    review?.clear();
     add.button.disabled = true;
     const data = await readPart("hc/patient-organizations", {patient: patient.patient_id, professionals: 1}).catch(() => null);
-    if (read !== turn || !current()) return;
+    if (read !== turn || !current() || !professionals) return;
     links = data?.items || null;
     if (!links) {
       professionals.box.hidden = true;
@@ -182,12 +206,14 @@ function organizationSection(patient, current, mcs, readPart = api) {
       return;
     }
     add.button.disabled = false;
-    professionals.show(data.professionals || []);
+    const entries = professionals.show(data.professionals || []);
+    const previousRoom = Array.isArray(history) && history.some(row => row.kind === "patient_room");
+    const phones = hc.enabled && (patientRoom || previousRoom) ? [] : null;
     const today = siteToday(), sections = [];
     for (const state of ["現在", "開始予定", "終了"]) {
       const entries = links.filter(row => relationState(row, today) === state);
       if (state === "現在" && !entries.length) sections.push(el("p", "現在、紐付けられた関係機関はありません。", "hc-quiet"));
-      if (state !== "終了") sections.push(...entries.map(row => relatedOrganization(patient, row, today, reload)));
+      if (state !== "終了") sections.push(...entries.map(row => relatedOrganization(patient, row, today, reload, phones)));
       else if (entries.length) {
         const history = el("details", null, "clinical-history", el("summary", `終了した関係（${entries.length}件）`));
         entries.sort((a, b) => b.ended_on.localeCompare(a.ended_on));
@@ -196,12 +222,31 @@ function organizationSection(patient, current, mcs, readPart = api) {
       }
     }
     body.replaceChildren(...sections);
+    if (review) review.show(entries, phones);
+    else if (phones) professionalPhoneWarnings(phones);
     if (!fromProfessional && read > 1 && add.area.hidden) add.button.focus();
     else add.area.querySelector('[name="relation"]')?.dispatchEvent(new Event("change"));
     return links;
   }
   reload();
-  return card("関係機関", [add.area, body, professionals.box], {wide: true, actions: [add.button]});
+  const section = card("関係機関", [add.area, ...(review ? [review.box] : []), body, professionals.box],
+    {wide: true, actions: [add.button]});
+  // Keep the manual editor and index target mounted across room changes.
+  section.updateRoom = fresh => {
+    turn++;
+    review?.clear();
+    review?.box.remove();
+    professionals?.box.remove();
+    review = professionals = null;
+    if (!fresh) return;
+    mcs = fresh.mcs;
+    history = fresh.history;
+    bindRoom();
+    if (review) section.insertBefore(review.box, body);
+    section.append(professionals.box);
+    reload(true);
+  };
+  return section;
 }
 
 // The picker and the directory must not show contacts from another organization.
@@ -407,10 +452,13 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     org.value = kept ? id : "";
     if (!kept) choose();
   }
+  for (const field of [relation, org, contact]) field.setAttribute("data-draft-change", "");
   org.onchange = choose; contact.onchange = contactHint;
   search.oninput = () => filter(org.value);
   filter("");
   const reset = guardForm(form, "関係機関の紐付け");
+  bindEditorDraft(form, ["organizationLink", patient.patient_id, patient.version, "new",
+    (links() || []).map(row => [row.link_id, row.version]), directory.items.map(row => [row.organization_id, row.version])]);
   function create(target) {
     const back = el("button", "紐付けに戻る", "text-button", {type: "button"});
     const close = () => {
@@ -472,6 +520,7 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
 function organizationEditForm(directory, org, saved) {
   const form = el("form", null, "hc-form organization-edit-form");
   const clearDraft = guardForm(form, "関係機関の編集");
+  bindEditorDraft(form, ["organizationEdit", org.organization_id, org.version]);
   const problems = formProblems(form);
   const actions = recordActions("関係機関の変更", () => leaveEditors(form, saved));
   const spec = [
@@ -534,6 +583,7 @@ function organizationEditForm(directory, org, saved) {
 function organizationContactEditForm(org, contact, saved) {
   const form = el("form", null, "hc-form organization-contact-edit");
   const clearDraft = guardForm(form, "担当者の編集");
+  bindEditorDraft(form, ["organizationContactEdit", org.organization_id, org.version, contact.contact_id, contact.version]);
   const actions = recordActions("担当者の変更", () => leaveEditors(form, saved));
   const spec = [
     ["name", "担当者名"], ["role", "職種・窓口"], ["phone", "電話", "tel"],
@@ -654,17 +704,64 @@ function organizationDirectoryEntry(org, directory, reload) {
   return entry;
 }
 
-async function renderOrganizationDirectory(root, current, state = {}, revealId = null, linked = false) {
-  const origin = document.activeElement;
-  const restore = () => revealId && (linked ? document.activeElement === origin :
-    (origin === document.body || !origin?.isConnected) && document.activeElement === document.body);
-  root.replaceChildren(el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"}));
-  const data = await api("hc/organizations", {picker: 1, inactive: 1}).catch(() => null);
-  if (!current() || !root.isConnected) return;
-  if (!Array.isArray(data?.items) || !data.kinds || !Array.isArray(data.facilities)) {
-    const problem = readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current, state, revealId, linked));
+async function renderOrganizationDirectory(root, current, state = {}, revealId = null, linked = false, retry = false) {
+  const origin = document.activeElement, scope = careScopeGuard(), recovery = connection.recovery;
+  // Headers can report the first outage long before its error body arrives.
+  const firstOutage = connection.outages + (connection.lost || retry ? 0 : 1);
+  const request = globalThis.AbortController ? new AbortController() : null;
+  const watch = () => watchActionFocus(document.activeElement, {reading: true, owner: root});
+  let follow = (linked || retry) && watch();
+  const loading = el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"});
+  if (follow) loading.dataset.keepSnapshot = "1";
+  root.replaceChildren(loading);
+  // The URL names only the staff section. Both retry buttons belong to this mounted panel.
+  let selected = revealId, failedDuring = null, confirming = false;
+  const live = () => root.isConnected && current() && root.retryDirectory === retryDirectory;
+  const here = () => hc.mode === "office" && hc.officeSection === "staff" &&
+    hashParams().toString() === currentScreenHash().toString();
+  async function retryDirectory(connected = () => true) {
+    if (confirming || !live() || !connected() || !here()) return;
+    if (root.firstChild === loading && retry) {
+      // A second retry is the same intent. Keep its focus without starting a second read.
+      follow(); follow = watch();
+      return;
+    }
+    if (connection.outages > firstOutage || (failedDuring && failedDuring !== connection.recovery)) selected = null;
+    const id = selected, valid = careScopeGuard();
+    const stillHere = () => connected() && live() && here() && valid() && selected === id;
+    confirming = true;
+    try {
+      await leaveEditors(root, () => {
+        if (!scope()) return setScreen("office", {section: "staff"});
+        // The band may already offer a retry while the initial response body is pending.
+        if (root.firstChild === loading) {
+          if (follow) follow();
+          request?.abort();
+        }
+        return renderOrganizationDirectory(root, current, state, id, linked, true);
+      }, {current: stillHere, reloading: true});
+    } finally {confirming = false;}
+  }
+  root.retryDirectory = retryDirectory;
+  const data = await api("hc/organizations", {picker: 1, inactive: 1}, {signal: request?.signal}).catch(() => null);
+  const followLink = follow && follow();
+  if (!live() || root.firstChild !== loading) return;
+  const loaded = Array.isArray(data?.items) && data.kinds && Array.isArray(data.facilities);
+  // Keep the target on another failed read in the same outage, never across a later outage.
+  if (connection.outages > firstOutage) selected = revealId = null;
+  const restore = follow ? followLink && !connection.newer && connection.outages <= firstOutage && (!retry ||
+    (here() && recovery === connection.recovery && (!loaded || !connection.lost))) :
+    revealId && (origin === document.body || !origin?.isConnected) && document.activeElement === document.body;
+  if (retry && !restore) selected = revealId = null;
+  if (!scope() || !loaded) {
+    failedDuring = connection.recovery;
+    const problem = readProblem(scope() ? "関係機関の一覧を読み込めませんでした。" :
+      "操作者か表示範囲が変わりました。職員画面で関係機関を選び直してください。");
+    const button = el("button", scope() ? "関係機関を更新する" : "職員画面を開く", "text-button");
+    bindReadButton(button, () => retryDirectory(), live);
+    problem.append(button);
     root.replaceChildren(problem);
-    if (restore()) problem.querySelector("button")?.focus();
+    if (scope() && restore) button.focus();
     return;
   }
   const reload = id => {
@@ -695,11 +792,21 @@ async function renderOrganizationDirectory(root, current, state = {}, revealId =
   const results = directoryResults(search, [[kindFilter, "all"], [statusFilter, "active"]], rows, {
     label: "関係機関", unit: "件", reveal, sync() {
       state.query = search.value; state.kind = kindFilter.value; state.status = statusFilter.value;
+      selected = null;
     },
   });
   root.replaceChildren(tools, add.area, results, list);
-  if (linked && reveal) reveal.open = true;
-  if (restore()) {
+  if (linked && reveal) {
+    reveal.open = true;
+    selected = revealId;
+    list.addEventListener("toggle", event => {
+      const card = event.target;
+      if (card.parentNode === list && (card === reveal ? !card.open : card.open)) selected = null;
+    }, true);
+  } else if (linked && revealId && !reveal) {
+    results.prepend(el("p", "選んだ関係機関が一覧に見つかりません。検索条件を確認してください。", "hc-quiet", {role: "status"}));
+  }
+  if (restore) {
     const target = reveal?.querySelector("summary") || search;
     target.focus({preventScroll: true}); target.scrollIntoView({block: linked ? "center" : "nearest"});
   }

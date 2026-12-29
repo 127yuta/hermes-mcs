@@ -1,4 +1,7 @@
-"""The fixed list of home-care modules this code ships; the only place the core meets the modules' code."""
+"""The fixed list of home-care modules this code ships.
+
+The core meets the modules' code only here and in ``homecare_backup_tables`` (their table declarations alone).
+"""
 from __future__ import annotations
 
 from homecare_modules import Registry
@@ -15,11 +18,12 @@ def listed(cfg):
 
 def _check(names):
     """(error code, Japanese message) when ``names`` cannot be the enabled module list, or None."""
+    if isinstance(names, list) and all(isinstance(name, str) and name for name in names):
+        unknown = [name for name in names if name not in AVAILABLE]
+        if unknown:
+            return "unknown_module", f"modules: この版にないモジュールです: {'、'.join(unknown)}"
     if error := mcs_config.homecare_module_list_problem(names):
         return "homecare_modules_invalid", error
-    unknown = [name for name in names if name not in AVAILABLE]
-    if unknown:
-        return "unknown_module", f"modules: この版にないモジュールです: {'、'.join(unknown)}（使えるもの: {'、'.join(AVAILABLE)}）"
     return None
 
 

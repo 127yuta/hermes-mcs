@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "提案後の未評価の記録を訪問前に確認",
+  "summary": "「提案・照会」で、薬ごとに回答、処方への反映、実施状況と再評価を見比べられます。",
+  "details": ["関連付けた薬学的課題と提案は、同じ版の記録から相互に開けます。", "次回の申し送りに結んだ提案は訪問前にも開けます。", "閲覧だけでは実施や改善を記録せず、報告書への転記や外部通知も行いません。"],
+  "upgrade": "追加操作は不要です。提案の一覧では未評価のものを先に表示します。",
+  "refs": ["mcs/views/local_chat/pharmacy_outcomes.js", "mcs/homecare/pharmacy/pharmacy_outcomes.py"]
+}

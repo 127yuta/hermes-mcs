@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "再評価の対象薬を明記し、更新の前後で異なる評価や確認日の表示を保留",
+  "summary": "提案に複数の薬があり、特定の使用回に対する評価を見出しに示す場合は、対象薬を併記します。使用や評価、介入回の記録に違いが見つかったときは、画面を読み直すよう案内します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "保存結果が分からず再照会したときに「生活と服薬」と「症状と頓用」で評価の版が異なれば、両方の表示を保留します。別の欄に入力が残っている場合は、閉じていてもその内容を残して再表示を案内します。",
+    "再評価や介入回の保存中に欄を閉じても、閲覧権限がないと分かれば、関連する表示と入力欄を画面から取り除きます。担当者や患者を切り替えた後の画面に、以前の操作の結果は反映しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_outcomes.js",
+    "mcs/views/local_chat/pharmacy_rounds.js",
+    "tests/views/local_chat_dom/suites/pharmacy_clinical.js",
+    "tests/views/local_chat_dom/suites/rx_rounds.js"
+  ]
+}

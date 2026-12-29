@@ -1,15 +1,19 @@
 """在宅文書の生成の流れ。根拠の固定、値の作成、下書きへの反映の3段に分ける（documents B02, #1104）。
 
 begin が台帳を読んで根拠を固定し、transaction の外で職種の作り手が値を作り、finish が束縛を点検して下書きへ
-入れる。台帳の書込みロックを持ったまま、職種の計算や推論や検査を待たない。推論の候補は応答で返すだけで保存しない。
+入れる。台帳の書込みロックを持ったまま、職種の計算や推論や検査を待たない。推論の候補は応答で返すだけで保存せず、
+終わった束縛に digest だけを残す（homecare_document_feedback）。
 規則の正本は docs/specs/homecare-document-pipeline.md（候補の検査は homecare-document-checks.md）。
 """
 import sqlite3
 import time
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
+import homecare_adaptation_rules as adaptation_rules
 import homecare_document_checks as checks
 import homecare_document_context as context
+import homecare_document_feedback as feedback
 import homecare_documents as documents
 import homecare_links as links
 import homecare_store
@@ -32,20 +36,26 @@ class Drafter:
 
     sources は固定してよい根拠の読み手。collect(db, reading) は読取りの中で根拠を固定して材料を返す。
     compose(materials, items) は rule の項目の値を、candidates(materials, items) は llm_candidate の項目の候補を返し、
-    どちらも transaction の外で呼ばれる。header(db, request) は種別だけが見出しに足す表示名（JSON にできる値）を
-    返し、確定のとき見出しと一緒に固定される。同じ台帳からは同じ値を返す（今日の日付や操作者に依らない）。"""
+    保存を伴う生成ではどちらも transaction の外で呼ぶ。作成前の表示は同じ読取りの中で compose だけを呼ぶ。
+    header(db, request) は種別だけが見出しに足す表示名（JSON にできる値）を返し、確定のとき見出しと一緒に
+    固定される。同じ台帳からは同じ値を返す（今日の日付や操作者に依らない）。"""
     sources: tuple
     collect: object
     compose: object
     candidates: object = None
     header: object = None
     candidate_purpose: str = None
+    can_share: object = None  # 元の版を変えずに後から共有の範囲を制限できる文書。
 
 
 class Reading:
-    """collect に渡す窓。用途と持てる項目を示し、使った行を pin で固定し、人の選択を choice で読む。"""
+    """collect に渡す窓。用途と持てる項目を示し、使った行を pin で固定し、人の選択を choice で読む。
 
-    def __init__(self, db, session, request, items, sources, *, allowed, now, values=None):
+    style は承認して適用した表し方（許可リストの key → 型付きの値。書込み不可）で、標準のままの key は無い。
+    作り手が変えてよいのは rule の値の言い回しと書式だけで、必須・検査・提供先・資格・確定の条件はここから変えられない。"""
+
+    def __init__(self, db, session, request, items, sources, *, allowed, now, values=None, binding=None,
+                 style=None):
         self.request = request
         self.patient_id, self.kind, self.version = request.patient_id, request.kind, request.version
         self.visit_id, self.period, self.recipient = request.visit_id, request.period, request.recipient
@@ -54,7 +64,9 @@ class Reading:
         self.evidence = {}
         self.texts = {}
         self.choices = {}
-        self._values = values or {}
+        self.unused = set()
+        self.style = MappingProxyType(dict(style or {}))
+        self._values, self._binding = values or {}, binding
         self._db, self._sources, self._allowed, self._now = db, sources, allowed, now
 
     def choice(self, item):
@@ -65,6 +77,19 @@ class Reading:
         value = documents.chosen_value(self._values.get(item))
         self.choices[item] = documents.choice_digest(value)
         return value
+
+    def chosen_against(self, item, source, row_id, *, applied_to):
+        """人が item を選んだときに見ていた行の版が、今も同じか。choice と pin の後に呼ぶ。
+
+        前の生成が固定した版と比べる（documents.compared）。前の生成の後に人が item を保存していなければ、その選択が applied_to の値に
+        使われていたことも要る。行の訂正で使わなくした選択を、次の生成が人の操作なしに使い始めないためである。
+        偽を返した項目は「使わなかった選択」として束縛に残り、人が同じ値を保存し直しても採り直しと分かる。"""
+        if documents.compared(self._binding, self.session, item, [(source.code, row_id)]) and (
+                documents.binding_choices(self._binding).get(item) != self.choices[item]
+                or self._values.get(applied_to) == self._values[item]):
+            return True
+        self.unused.add(item)
+        return False
 
     def pin(self, source, row_id, *, items=(), text=None):
         """読んだ行を根拠として固定し、items の項目の根拠として残す。
@@ -117,6 +142,17 @@ def _require_unchanged(db, row):
         raise Conflict("version_conflict")
 
 
+def _collect(db, registry, drafter, schema, request, *, actor, allowed, now, today, timeout=JOB_TIMEOUT,
+             values=None, binding=None):
+    session = context.open_session(db, registry.document_contract, request, actor=actor, allowed=allowed, now=now,
+                                   ttl=timeout, today=today)
+    items = documents.allowed_items(schema, request.recipient)
+    style = adaptation_rules.resolve(db, registry, request.kind, actor, now=now)
+    reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
+                      values=values, binding=binding, style=style.values)
+    return reading, drafter.collect(db, reading), style
+
+
 def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT,
           on_start=None, check=None):
     """生成を始める。根拠を固定し、束縛を running として保存する。読取りの後に文書が変わっていれば拒む。"""
@@ -133,13 +169,9 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
             raise ContextError("drafter_unavailable")
         schema = registry.document_schema(row["kind"], row["schema_version"])
         _require_idle(db, document_id, now)
-        request = documents.request_of(row)
-        session = context.open_session(db, registry.document_contract, request, actor=actor, allowed=allowed, now=now,
-                                       ttl=timeout, today=today)
-        items = documents.allowed_items(schema, request.recipient)
-        reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
-                          values=documents.draft_values(row))
-        materials = drafter.collect(db, reading)
+        reading, materials, style = _collect(
+            db, registry, drafter, schema, documents.request_of(row), actor=actor, allowed=allowed, now=now, today=today,
+            timeout=timeout, values=documents.draft_values(row), binding=row["binding_json"])
         if check is not None:
             check(materials)
     session = reading.session
@@ -156,11 +188,12 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
         db.execute("INSERT INTO document_sessions(session_id,document_id,actor_staff_id,state,binding_json,opened_at,"
                    "expires_at) VALUES(?,?,?,'running',?,?,?)",
                    (session.session_id, document_id, actor,
-                    documents.dump_binding(session, reading.evidence, reading.choices),
+                    documents.dump_binding(session, reading.evidence, reading.choices, reading.unused,
+                                           style=style.stored()),
                     session.opened_at, session.expires_at))
         if on_start is not None:
             on_start(session.session_id)
-    return Job(session.session_id, document_id, row["kind"], items, materials,
+    return Job(session.session_id, document_id, row["kind"], reading.items, materials,
                {item: tuple(held) for item, held in reading.texts.items()}, row["version"])
 
 
@@ -196,6 +229,30 @@ def _rule_values(registry, row, schema, items, values):
         raise ContextError("invalid_generation") from None
 
 
+def _close_checked(db, session, drafter, values, *, now, allowed, today):
+    closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
+    if (check := getattr(drafter, "can_share", None)) and not check(db, session, values, generating=True):
+        raise ContextError("evidence_missing")
+    return closed
+
+
+def preview(db, registry, request, *, actor, allowed, today):
+    """同じ読取りの中で新規の初稿を点検する。保存済みの選択、手書きの引用、推論の候補は使わない。"""
+    if not db.in_transaction:
+        raise RuntimeError("document preview outside read snapshot")
+    drafter = registry.document_drafters.get(request.kind)
+    if drafter is None:
+        raise ContextError("drafter_unavailable")
+    schema = documents.draft_schema(registry, request)
+    now = time.time()
+    reading, materials, _ = _collect(db, registry, drafter, schema, request, actor=actor, allowed=allowed,
+                                     now=now, today=today)
+    identity = {"kind": request.kind, "schema_version": request.version}
+    values = _rule_values(registry, identity, schema, reading.items, drafter.compose(materials, reading.items))
+    _close_checked(db, reading.session, drafter, values, now=time.time(), allowed=allowed, today=today)
+    return documents.preview_paper(db, registry, request, schema, reading.items, values)
+
+
 def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_version):
     """終了の点検と反映。(文書の行, 項目ごとの根拠, 拒否の例外, 束縛の状態) を返し、拒んだときは下書きに触れない。
 
@@ -214,9 +271,10 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_
         values = _rule_values(registry, row, schema, items, values)
         session, evidence = documents.load_binding(held["binding_json"])
         choices = documents.binding_choices(held["binding_json"])
-        closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
+        closed = _close_checked(db, session, drafter, values, now=now, allowed=allowed, today=today)
         binding = documents.apply_generation_tx(db, registry, row, values, closed, evidence, actor=actor, now=now,
-                                                choices=choices)
+                                                choices=choices, unused=documents.binding_unused(held["binding_json"]),
+                                                style=documents.binding_style(held["binding_json"]))
     except ContractError as problem:  # B01 の符号と、書く前に分かる document_too_large
         failed = problem.code in ("invalid_generation", "session_expired", "document_too_large")
         return row, {}, type(problem)(problem.code), "failed" if failed else "stale"
@@ -316,8 +374,18 @@ def finish(db, registry, session_id, values, *, candidates=None, candidate_state
             document = documents.get(db, registry, row["document_id"], allowed=allowed, today=today)
     if refusal is not None:
         raise refusal
-    return {"document": document,
-            **_screen_candidates(registry.document_checks, kept, dropped, candidate_state, texts)}
+    screened = _screen_candidates(registry.document_checks, kept, dropped, candidate_state, texts)
+    schema = registry.document_schema(row["kind"], row["schema_version"])
+    feedback.bind_candidates(db, registry, schema, session_id, screened["candidates"], screened["held"])
+    # 選択欄の原文は、採用済みの抜粋や手編集した下書きと異なり得る。照合に使った1件だけを
+    # 保留の応答に添える。応答には版・担当・患者の再検査があり、原文は保存しない。
+    if screened["held"]:
+        originals = {f.item: texts[f.item][0] for f in schema.fields
+                     if f.item in screened["held"] and f.paper == "none" and "core.excerpt" in f.checks
+                     and len(texts.get(f.item, ())) == 1 and len(texts[f.item][0]) <= checks.MAX_SOURCE_CHARS}
+        if originals:
+            screened["held_sources"] = originals
+    return {"document": document, **screened}
 
 
 def cancel(db, session_id, *, actor, now=None):

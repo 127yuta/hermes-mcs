@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "施設の申し送りとチャットで、処方の指示の対象薬が不明なときに原本の確認を案内",
+  "summary": "今回か前回の処方で、追加指示や調剤グループの対象の薬を特定できない場合、施設の申し送り項目に「変わりはありません」と表示せず、原本の確認を案内します。チャットの「処方・経過」では、ほかの処方を引き続き読めます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "同じ処方元の直前の処方を読み取れなくても、さらに古い処方に置き換えません。チャットでは読めない行を含む処方も前回との比較から外します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_facility_sheet.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/views/local_chat/pharmacy_history.js"
+  ]
+}

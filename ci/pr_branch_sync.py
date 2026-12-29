@@ -43,7 +43,28 @@ import sys
 import time
 from urllib.parse import quote
 
-from agent_control import same_repository  # ci/ is this script's import root
+if __package__:
+    from .agent_control import same_repository
+    from .rate_limit import (
+        RateLimitDeferred,
+        check_api_quota,
+        check_remaining_quota,
+        deferred_result,
+        is_rate_limit_error,
+        log_deferred,
+        parse_rate_limit_payload,
+    )
+else:
+    from agent_control import same_repository  # ci/ is this script's import root
+    from rate_limit import (
+        RateLimitDeferred,
+        check_api_quota,
+        check_remaining_quota,
+        deferred_result,
+        is_rate_limit_error,
+        log_deferred,
+        parse_rate_limit_payload,
+    )
 
 MARKER = "<!-- main-sync:update-branch -->"
 SYNC_PRIORITY_LABEL = "main-sync:priority"
@@ -64,27 +85,49 @@ class GitHubError(Exception):
     """A `gh api` call that GitHub refused; the message is GitHub's."""
 
 
+class GitHubRateLimitError(GitHubError, RateLimitDeferred):
+    """A `gh api` call failed due to GitHub rate limiting or low quota."""
+
+    def __init__(self, message: str, *, remaining: int | None = None,
+                 reset_at: int | None = None, retry_after: int | None = None,
+                 status: int | None = None):
+        RateLimitDeferred.__init__(
+            self, message, remaining=remaining, reset_at=reset_at,
+            retry_after=retry_after, status=status,
+        )
+
+
 def gh_api(*args: str, token: str | None = None, allow_missing: bool = False) -> object:
     env = {**os.environ, "GH_TOKEN": token} if token else None
     flags = ["--include"] if allow_missing else []
     result = subprocess.run(["gh", "api", *flags, *args], capture_output=True, text=True, env=env)
     body = result.stdout
+    status_code = None
     if allow_missing:
         # Only an explicit 404 can be skipped when testing for a published tag.
         head, separator, body = body.partition("\n\n")
         status = head.partition("\n")[0].split()
         if not separator or len(status) < 2 or not status[0].startswith("HTTP/"):
             raise GitHubError("unconfirmed HTTP status")
+        if status[1].isdigit():
+            status_code = int(status[1])
         if status[1] == "404" and result.returncode == 1:
             return None
         if status[1] != "200" or result.returncode or not body.strip():
+            combined = f"{body} {result.stderr}".strip()
+            if is_rate_limit_error(combined, status=status_code):
+                raise GitHubRateLimitError(combined or "API rate limit exceeded", status=status_code)
             raise GitHubError("unconfirmed resource")
     if result.returncode:
         try:
             message = json.loads(body).get("message") or ""
         except (ValueError, AttributeError):
             message = ""
-        raise GitHubError(message or result.stderr.strip() or "gh api failed")
+        text = message or result.stderr.strip() or "gh api failed"
+        combined = f"{text} {result.stderr}".strip()
+        if is_rate_limit_error(combined, status=status_code):
+            raise GitHubRateLimitError(text, status=status_code)
+        raise GitHubError(text)
     data = json.loads(body) if body.strip() else None
     if allow_missing and data is None:
         raise GitHubError("empty response")
@@ -269,6 +312,8 @@ class Sync:
             (self.push_api or self.api)("-X", "PUT", f"repos/{self.repo}/pulls/{number}/update-branch",
                                         "-f", f"expected_head_sha={head['sha']}")
         except GitHubError as e:
+            if is_rate_limit_error(e):
+                raise
             self.comment(number, failure_body(self.base, base_sha, str(e)))
             return f"failed: {e}"
         updated = self.wait_for_new_head(number, head["sha"])
@@ -282,10 +327,52 @@ class Sync:
         self.comment(number, success_body(self.base, base_sha), only_if_exists=True)
         return f"merged {base_sha[:7]} -> {updated['head']['sha'][:7]}, CI dispatched"
 
-    def run(self, *, cancel_only: bool = False) -> int:
-        base_sha = None if cancel_only else self.api(f"repos/{self.repo}/branches/{self.base}")["commit"]["sha"]
+    def _check_quota(self, *, probe_live: bool = False) -> None:
+        check_api_quota(self.api)
+        if not probe_live:
+            return
+        try:
+            payload = self.api("rate_limit")
+        except GitHubError as exc:
+            if is_rate_limit_error(exc):
+                raise
+            return
+        remaining, reset_at = parse_rate_limit_payload(payload)
+        deferred = check_remaining_quota(remaining, reset_at=reset_at)
+        if deferred is not None:
+            raise GitHubRateLimitError(
+                deferred.reason, remaining=deferred.remaining, reset_at=deferred.reset_at,
+            )
+
+    def _emit_deferred(self, exc: Exception, *, cancel_only: bool) -> int:
+        source = "pr_branch_sync:cancel_only" if cancel_only else "pr_branch_sync"
+        payload = deferred_result(
+            source, str(exc),
+            remaining=getattr(exc, "remaining", None),
+            reset_at=getattr(exc, "reset_at", None),
+            retry_after=getattr(exc, "retry_after", None),
+        )
+        log_deferred(
+            source, str(exc),
+            remaining=getattr(exc, "remaining", None),
+            reset_at=getattr(exc, "reset_at", None),
+            retry_after=getattr(exc, "retry_after", None),
+        )
+        print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        return 0
+
+    def run(self, *, cancel_only: bool = False, head: str = "") -> int:
+        try:
+            self._check_quota(probe_live=self.api is gh_api)
+            base_sha = None if cancel_only else self.api(f"repos/{self.repo}/branches/{self.base}")["commit"]["sha"]
+            candidates = self.open_prs()
+        except (GitHubError, RateLimitDeferred) as exc:
+            if is_rate_limit_error(exc):
+                return self._emit_deferred(exc, cancel_only=cancel_only)
+            raise
         errors = 0
-        candidates = self.open_prs()
+        if cancel_only and head:
+            candidates = [pr for pr in candidates if (pr.get("head") or {}).get("sha") == head]
         if not cancel_only:
             candidates, needs_label = _priority_selection(candidates)
             if needs_label:
@@ -298,19 +385,24 @@ class Sync:
                         self.api("-X", "POST", f"repos/{self.repo}/issues/{number}/labels",
                                  "-f", f"labels[]={SYNC_PRIORITY_LABEL}")
                         print(f"main-sync: auto-prioritized PR #{number}")
-                except GitHubError as exc:
+                except (GitHubError, RateLimitDeferred) as exc:
+                    if is_rate_limit_error(exc):
+                        return self._emit_deferred(exc, cancel_only=cancel_only)
                     print(f"main-sync: priority label not applied: {exc}", file=sys.stderr)
                     return 1
             print(f"main-sync: selected {len(candidates)} priority PR(s)")
         for pr in candidates:
             try:
+                self._check_quota(probe_live=False)
                 if cancel_only:
                     if same_repository(pr):
                         self.cancel_obsolete_dispatched_ci(pr["head"]["ref"], pr["head"]["sha"], pr["number"])
                     outcome = "obsolete dispatched CI reconciled"
                 else:
                     outcome = self.sync_one(pr, base_sha)
-            except GitHubError as e:  # one PR's trouble must not stop the others
+            except (GitHubError, RateLimitDeferred) as e:  # one PR's trouble must not stop the others
+                if is_rate_limit_error(e):
+                    return self._emit_deferred(e, cancel_only=cancel_only)
                 outcome, errors = f"error: {e}", errors + 1
             print(f"#{pr['number']} {pr['head']['ref']}: {outcome}")
         return 1 if errors else 0
@@ -321,9 +413,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", required=True)
     ap.add_argument("--base", required=True)
     ap.add_argument("--cancel-obsolete-ci-only", action="store_true")
+    ap.add_argument("--head", default="")
     args = ap.parse_args(argv)
     return Sync(args.repo, args.base, push_api=token_api(os.environ.get("SYNC_PUSH_TOKEN"))
-                ).run(cancel_only=args.cancel_obsolete_ci_only)
+                ).run(cancel_only=args.cancel_obsolete_ci_only, head=args.head)
 
 
 def token_api(token: str | None):

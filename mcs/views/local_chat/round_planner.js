@@ -22,7 +22,9 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     choices, el("div", null, "facility-tools", status, submit));
   form.append(save.box);
   const clearDraft = guardForm(form, "巡回の登録");
+  bindEditorDraft(form, ["roundCreate", facility.facility_id, facility.version]);
   let turn = 0, seen = null, picks = [];
+  let restored = false;
   const selected = () => picks.filter(pick => pick.check.checked);
   const counted = () => {
     const count = selected().length;
@@ -44,7 +46,7 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     if (request !== turn || !form.isConnected || hc.scope !== scope) return;
     if (!data) {choices.replaceChildren(readProblem("この日の入居者を読み込めませんでした。", null, residents)); return;}
     if (!matches(data)) {
-      choices.replaceChildren(readProblem("施設・ユニット・巡回日の組み合わせを確認できませんでした。施設を読み直してください。", null,
+      choices.replaceChildren(readProblem("施設・ユニット・巡回日の組み合わせを確認できませんでした。施設の一覧を更新してください。", null,
         () => leaveEditors(form, reload)));
       return;
     }
@@ -58,7 +60,8 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
       const flags = [];
       if (row.absence_kind) flags.push(absentLabel(row.absence_kind));
       if (row.patient_status && row.patient_status !== "active") flags.push(`利用${PATIENT_STATUS[row.patient_status] || row.patient_status}`);
-      const check = el("input", null, "", {type: "checkbox", value: String(row.patient_id), checked: !flags.length});
+      const check = el("input", null, "", {type: "checkbox", value: String(row.patient_id), checked: !restored && !flags.length});
+      check.setAttribute("data-no-draft", "");
       const label = [name(row), row.room_label || "居室未登録"].join("・");
       const main = el("span", null, "resident-heading", el("strong", label));
       for (const flag of flags) main.append(chip(flag, "warn"));
@@ -72,13 +75,28 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     counted();
   };
   unit.addEventListener("change", residents); date.addEventListener("change", residents);
+  // A restored round must never include residents selected by default in place of the user's choices.
+  let refreshing = false;
+  form.addEventListener("input", event => {
+    if (!event.draftRestored || refreshing) return;
+    restored = refreshing = true;
+    Promise.resolve().then(() => {
+      refreshing = false;
+      if (!form.isConnected) return;
+      if (!matches(seen)) residents();
+      else {
+        for (const {check} of picks) check.checked = false;
+        counted();
+      }
+    });
+  });
   form.onsubmit = event => {
     event.preventDefault();
     counted();
     if (submit.disabled || !matches(seen)) return;
     const chosen = selected();
     if (chosen.some(pick => !scopeAllowsPatient(pick.row.patient_id))) {
-      save.message.textContent = "表示範囲が変わりました。入居者を読み直してください。"; return;
+      save.message.textContent = "表示範囲が変わりました。入居者の一覧を更新してください。"; return;
     }
     const values = {...formValues(form, spec), facility_id: facility.facility_id, unit_id: seen.unit_id, round_date: date.value,
       patient_ids: chosen.map(pick => pick.row.patient_id)};

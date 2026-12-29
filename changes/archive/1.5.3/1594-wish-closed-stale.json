@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "希望の読込みを途中で閉じた後も、原記録の失効を表示に反映",
+  "summary": "本人と家族の希望で変更や撤回の読込みを途中で閉じた場合でも、原記録が変わった応答が届いたら「要再確認」へ切り替えます。別の入力がある場合は入力を残したまま更新を案内します。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "閉じていた行の開閉状態は保ちます。入力中のフォームがある場合は内容を保護して再表示を保留します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_wishes.js",
+    "tests/views/local_chat_dom/suites/rx_wishes.js"
+  ]
+}

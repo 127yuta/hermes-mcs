@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "訪問準備で普段との違いと現地で確かめることを表示",
+  "summary": "訪問の準備画面に普段との違いと、現地でしか確かめられない用件を分けて表示します。代わりに訪問する職員は、出発前に担当者からの申し送りも確認できます。",
+  "upgrade": "画面を更新してください。",
+  "details": ["画面を開くだけで推論を実行したり、確認済みと記録したりすることはありません。"],
+  "refs": ["mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/visit_run.js"]
+}

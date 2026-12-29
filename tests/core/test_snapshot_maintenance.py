@@ -27,6 +27,44 @@ def test_published_snapshot_is_non_wal_and_readable(tmp_path):
     check.close()
 
 
+@pytest.mark.parametrize("other_reader", [False, True])
+def test_snapshot_postprocessing_releases_only_its_source_read(tmp_path, other_reader):
+    source = tmp_path / "source.db"
+    candidate = tmp_path / "candidate.db"
+    checkpoints = []
+    with (closing(sqlite3.connect(source, isolation_level=None)) as writer,
+          closing(sqlite3.connect(source)) as reader):
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.executescript("""
+            CREATE TABLE snapshot_meta(singleton INTEGER PRIMARY KEY, generation_id TEXT, generated_at REAL);
+            CREATE TABLE messages(project_id INTEGER, posted_at_ts INTEGER);
+            INSERT INTO messages VALUES(1, 10);
+        """)
+        assert writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+        if other_reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT * FROM messages").fetchall() == [(1, 10)]
+
+        def checkpoint(_dst, _deadline):
+            writer.execute("INSERT INTO messages VALUES(1, 20)")
+            checkpoints.append(writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone())
+
+        snapshots._prepare_snapshot(str(source), str(candidate), None, [checkpoint])
+        # Optional materializer exceptions are suppressed, so check the observation here.
+        assert len(checkpoints) == 1
+        busy, log, done = checkpoints[0]
+        assert busy == 0 and log > 0
+        if other_reader:
+            assert done < log
+        else:
+            assert done == log
+        assert writer.execute("SELECT count(*) FROM messages").fetchone() == (2,)
+    with closing(sqlite3.connect(candidate)) as copy:
+        assert copy.execute("SELECT * FROM messages").fetchall() == [(1, 10)]
+        assert copy.execute("SELECT * FROM patient_message_stats").fetchall() == [(1, 1, 10)]
+
+
 @pytest.mark.parametrize("valid", [False, True])
 def test_snapshot_uses_private_independent_temporary_file(tmp_path, monkeypatch, valid):
     source = tmp_path / "source.db"

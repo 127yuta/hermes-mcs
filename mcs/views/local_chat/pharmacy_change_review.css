@@ -1,0 +1,48 @@
+/* Keep the drug and edition in view while reading either side of a change. */
+.rx-change-view, .rx-change-pair {
+  display: grid;
+  gap: var(--space-12);
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+}
+.rx-change-view > *, .rx-change-pair > *, .rx-change-reasons select { min-width: 0; max-width: 100%; }
+.rx-change-view .dt-detail { margin: 0; }
+.rx-change-view .dt-detail > h4 {
+  position: sticky; top: 0; z-index: 1; background: var(--bg);
+  padding-block: var(--space-6); margin: 0;
+}
+.rx-impact, .rx-change-reasons { overflow-wrap: anywhere; }
+.rx-impact h5, .rx-change-reasons h5 { margin-block: var(--space-12) var(--space-6); font-size: inherit; }
+.rx-change-entry + .rx-change-entry { border-top: 1px solid var(--line); margin-top: var(--space-10); }
+.rx-impact-source .rx-summary { overflow: auto; }
+
+/* Compare within the available pane, including the narrower timeline detail. */
+.rx-impact-source .rx-change-pair, .rx-change-directions {
+  display: grid;
+  gap: var(--space-12);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+}
+.rx-change-entry p { margin-block: var(--space-4); }
+.rx-change-basis { display: flex; flex-wrap: wrap; column-gap: var(--space-12); }
+.rx-change-quote { font-size: var(--fs-lg); font-weight: 600; white-space: pre-wrap; }
+.rx-change-directions { margin-top: var(--space-8); gap: var(--space-6); }
+.rx-change-directions > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-8);
+  background: var(--bg-soft);
+}
+.rx-change-directions strong { margin-inline-end: var(--space-8); }
+.rx-change-directions span { display: inline-block; max-width: 100%; }
+.rx-change-directions b, .rx-change-directions .hc-quiet { font-size: var(--fs-sm); }
+.rx-change-directions b { color: var(--ink-2); align-self: baseline; }
+.rx-change-original > summary, .rx-change-original button {
+  min-height: var(--control);
+  align-content: center;
+  font-size: var(--fs);
+}
+.rx-change-original > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.rx-change-view :is(.rx-change-reasons, .rx-change-original > summary, .rx-impact-source) { scroll-margin-top: var(--size-44); }
+.rx-impact-source .rx-change-pair h5 { background: var(--bg-soft); padding: var(--space-6) var(--space-8); }
+.rx-impact-source .rx-summary { container-type: inline-size; }

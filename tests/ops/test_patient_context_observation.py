@@ -242,6 +242,15 @@ def test_health_patient_context_records_invalid_rows_and_recomputes_old_cache(tm
     ledger.close()
 
 
+def _assert_scan_fixture_size(db, *, messages, scans):
+    # Count after measuring so these checks cannot warm the lookup.
+    assert db.execute("SELECT COUNT(*) FROM patients").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == messages
+    assert dict(db.execute("SELECT kind, COUNT(*) FROM artifacts GROUP BY kind")) == {
+        context.SCAN: scans, 'synthetic_unrelated': 1500,
+    }
+
+
 def test_latest_scan_lookup_skips_other_kind_rows(tmp_path):
     """A latest-row check reads only the patient's same-kind artifacts.
 
@@ -252,13 +261,15 @@ def test_latest_scan_lookup_skips_other_kind_rows(tmp_path):
     import patient_context_status
     ledger = _ledger(tmp_path)
     db = ledger.db
-    db.execute("INSERT INTO patients(project_id,patient_name) VALUES (1,'synthetic')")
-    meta = {VERSION_KEY: CURRENT_VERSION}
-    ledger.artifact_add(context.SCAN, json.dumps({'complete': True, 'quality_state': 'deferred'}),
-                        project_id=1, meta={**meta, 'source_key': 's1'})
-    # Newer artifacts of other kinds must not be visited by the latest check.
-    for _ in range(1500):
-        ledger.artifact_add('synthetic_unrelated', '{}', project_id=1)
+    with db:
+        db.execute("INSERT INTO patients(project_id,patient_name) VALUES (1,'synthetic')")
+        meta = {VERSION_KEY: CURRENT_VERSION}
+        ledger.artifact_add_tx(context.SCAN, json.dumps({'complete': True, 'quality_state': 'deferred'}),
+                               project_id=1, meta={**meta, 'source_key': 's1'})
+        # Newer artifacts of other kinds must not be visited by the latest check.
+        for _ in range(1500):
+            ledger.artifact_add_tx('synthetic_unrelated', '{}', project_id=1)
+    assert not db.in_transaction
     explain = ("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM artifacts a WHERE a.kind=? AND "
                + patient_context_status.latest_current_pred())
     plan = db.execute(explain, (context.SCAN,) * explain.count('?')).fetchall()
@@ -271,6 +282,7 @@ def test_latest_scan_lookup_skips_other_kind_rows(tmp_path):
                                     'split': 0, 'repair': 0}
     assert result['quality']['deferred'] == 1
     assert steps < 800, steps   # one grouped pass; the rescan plan visited every newer artifact
+    _assert_scan_fixture_size(db, messages=0, scans=1)
     ledger.close()
 
 
@@ -286,28 +298,30 @@ def test_latest_scan_lookup_stays_linear_with_same_kind_history(tmp_path):
     import patient_context_status
     ledger = _ledger(tmp_path)
     db = ledger.db
-    db.execute("INSERT INTO patients(project_id,patient_name) VALUES (1,'synthetic')")
-    db.executemany(
-        "INSERT INTO messages(message_id,project_id,body_text,body_state,content_hash) "
-        "VALUES (?,1,'合成','full','h')", [(mid,) for mid in range(1, 602)])
-    meta = {VERSION_KEY: CURRENT_VERSION}
-    # Same-kind history cycling five source keys: only the newest of each counts.
-    for i in range(600):
-        state = 'deferred' if i % 5 == 4 else 'held'
-        ledger.artifact_add(context.SCAN, json.dumps({'complete': True, 'quality_state': state}),
-                            project_id=1, message_id=i + 1,
-                            meta={**meta, 'source_key': 'k%d' % (i % 5)})
-    # A different message can still share a source key and supersede its group.
-    ledger.artifact_add(context.SCAN, json.dumps({'complete': True, 'quality_state': 'failed'}),
-                        project_id=1, message_id=601, meta={**meta, 'source_key': 'k0'})
-    # Rows without a source key form one group; its newest row wins.
-    ledger.artifact_add(context.SCAN, json.dumps({'complete': True, 'quality_state': 'unavailable'}),
-                        project_id=1, meta=dict(meta))
-    ledger.artifact_add(context.SCAN, json.dumps({'complete': True, 'quality_state': 'pending'}),
-                        project_id=1, meta=dict(meta))
-    # Newer artifacts of other kinds must not be visited at all.
-    for _ in range(1500):
-        ledger.artifact_add('synthetic_unrelated', '{}', project_id=1)
+    with db:
+        db.execute("INSERT INTO patients(project_id,patient_name) VALUES (1,'synthetic')")
+        db.executemany(
+            "INSERT INTO messages(message_id,project_id,body_text,body_state,content_hash) "
+            "VALUES (?,1,'合成','full','h')", [(mid,) for mid in range(1, 602)])
+        meta = {VERSION_KEY: CURRENT_VERSION}
+        # Same-kind history cycling five source keys: only the newest of each counts.
+        for i in range(600):
+            state = 'deferred' if i % 5 == 4 else 'held'
+            ledger.artifact_add_tx(context.SCAN, json.dumps({'complete': True, 'quality_state': state}),
+                                   project_id=1, message_id=i + 1,
+                                   meta={**meta, 'source_key': 'k%d' % (i % 5)})
+        # A different message can still share a source key and supersede its group.
+        ledger.artifact_add_tx(context.SCAN, json.dumps({'complete': True, 'quality_state': 'failed'}),
+                               project_id=1, message_id=601, meta={**meta, 'source_key': 'k0'})
+        # Rows without a source key form one group; its newest row wins.
+        ledger.artifact_add_tx(context.SCAN, json.dumps({'complete': True, 'quality_state': 'unavailable'}),
+                               project_id=1, meta=dict(meta))
+        ledger.artifact_add_tx(context.SCAN, json.dumps({'complete': True, 'quality_state': 'pending'}),
+                               project_id=1, meta=dict(meta))
+        # Newer artifacts of other kinds must not be visited at all.
+        for _ in range(1500):
+            ledger.artifact_add_tx('synthetic_unrelated', '{}', project_id=1)
+    assert not db.in_transaction
     explain = ("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM artifacts a WHERE a.kind=? AND "
                + patient_context_status.latest_current_pred())
     plan = db.execute(explain, (context.SCAN,) * explain.count('?')).fetchall()
@@ -320,6 +334,7 @@ def test_latest_scan_lookup_stays_linear_with_same_kind_history(tmp_path):
     # ~97k for one grouped pass; the correlated rescan was 205k on this corpus
     # and ~3.49M under the same-kind index hint codex1 measured.
     assert steps < 150000, steps
+    _assert_scan_fixture_size(db, messages=601, scans=603)
     ledger.close()
 
 

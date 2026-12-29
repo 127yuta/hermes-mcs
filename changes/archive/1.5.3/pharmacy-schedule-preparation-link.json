@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "訪問予定に薬の準備状況と次に開く画面を表示します",
+  "summary": "処方箋の受取が未確認のときと、受取なしと記録したときの表示を分け、処方登録・調剤・訪問業務のうち、どの画面で確認できるかを示します。",
+  "upgrade": "画面を更新してください。",
+  "details": ["予定を見ただけで受取や配達の記録が変わることはありません。"],
+  "refs": ["#651", "mcs/views/local_chat/pharmacy_parts.js", "tests/views/local_chat_dom/suites/dispensing.js"]
+}

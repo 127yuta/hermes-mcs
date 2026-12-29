@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問予定を確認できた部屋だけを通知変更の候補にする",
+  "summary": "投稿の記録が一定期間ない部屋のうち、患者との対応付けや訪問予定を確認できない部屋は、件数だけを示し、通知変更の候補から外します。確認後に訪問予定が入ったり対応付けが変わったりした場合は、選んだすべての部屋の変更を止めます。",
+  "upgrade": "更新前に承認した一括変更は、終了候補からの依頼と通常の変更を区別できません。更新前に処理待ちの依頼と処理結果を確認してください。まちそいと収集の常駐処理を更新した後は、古い確認画面を閉じて一覧を開き直してください。",
+  "details": [
+    "対象期間の既定は60日です。患者登録時の通知設定と通常の一括変更、人による確認、理由の入力、緊急時の通知は従来どおりです。",
+    "変更を適用するときにも、訪問予定、患者との対応付け、投稿と取得状況、通知設定を確認します。収集台帳と同じ場所の homecare.db を確認できない場合や、画面で別の台帳を使っている場合も変更を止めます。"
+  ],
+  "refs": ["#548", "mcs/homecare/core/homecare_quiet_rooms.py", "mcs/ops/commands/mcs_operations.py", "mcs/ops/commands/operation_contract.py", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/ops/local_chat/local_chat_requests.py", "mcs/views/local_chat/link_intake.js"]
+}

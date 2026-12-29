@@ -1,7 +1,7 @@
 "use strict";
 // MCS data, the patient list and search, opening a patient, and the screen registry with its hash.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, realApi, content, find, findAll, button} = require("../runtime");
+const {Element, document, sandbox, realApi, content, find, findAll, button, pharmacyLoaded} = require("../runtime");
 const {direct} = require("../registry");
 
 async function checkMcsData() {
@@ -517,6 +517,17 @@ async function checkMcsData() {
   ]});
   assert.match(content(singleRoom).replace(/\s+/g, " "), /条件.*36\.4 ℃.*朝.*投稿を開く/);
 
+  // 患者の状態: each row shows its state word, its fields and the way to the original post.
+  const stateRow = (id, state, label, quote) => ({group: "食事・水分", state, state_label: label, quotes: [quote],
+    attributes: id === 9 ? ["食形態 合成軟菜"] : [], source: `観察 ${id}`, message_id: id, project_id: 101});
+  const statePanel = run("renderPanel")({title: "患者の状態", items: [{group: "食事・水分 · 最終報告", text: "旧形式の行"}], states: [
+    stateRow(9, "latest", "最終報告", "本日、全量"), stateRow(8, "time_unknown", "時点不明", "先週、半量")]});
+  assert.match(content(statePanel).replace(/\s+/g, " "), /食事・水分.*最終報告.*本日、全量.*食形態 合成軟菜.*観察 9.*時点不明.*先週、半量.*観察 8/);
+  assert.doesNotMatch(content(statePanel), /旧形式の行/);
+  assert.equal(statePanel.querySelectorAll("h3").length, 1);
+  assert.deepEqual(statePanel.querySelectorAll("button").map(b => b.getAttribute("aria-label")),
+    ["投稿を開く（投稿 9）", "投稿を開く（投稿 8）"]);
+
   // 8. MCS登録データ: separate record, states, compact rows and 他N件.
   const registered = data => content(run("renderRegistered")(data));
   assert.match(registered({state: "unavailable", collection_enabled: true}), /チャットの投稿とは別の記録[\s\S]*読み取れません/);
@@ -836,7 +847,7 @@ async function checkOpenMcsPatientSelection() {
     if (params.q === "22") return new Promise(resolve => {resolveRoom = resolve;});
     return {items: [p33]};
   };
-  await run('setMode("pharmacy")');
+  await run(pharmacyLoaded ? 'setMode("pharmacy")' : 'setMode("patients")');
   assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.equal(document.body.dataset.listKind, "unified");
   const sort = byId("patient-sort"), previousSort = sort.value;
@@ -1162,7 +1173,7 @@ async function checkPatientSearchSelection() {
   search.value = "切替前"; submit();
   run("hc.enabled = true");
   sandbox.api = async kind => kind === "people" ? {items: []} : {};
-  await run('setMode("pharmacy")');
+  await run(pharmacyLoaded ? 'setMode("pharmacy")' : 'setMode("patients")');
   answer({items: [patient(66)], next_cursor: "abandoned-page"}); await new Promise(setImmediate);
   assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.doesNotMatch(content(rows), /合成 患者66/);
@@ -1382,9 +1393,12 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = ["チャット", "今日", "患者", "連絡・タスク", "訪問"];
+  const expectedModes = ["MCSチャット", "今日", "患者", "連絡・タスク", "訪問"];
   const navButtons = byId("hc-modes").children.filter(node => node.tagName === "button");
-  assert.deepEqual(navButtons.map(button => button.querySelector(".nav-label").textContent.replace(/\u200b/g, "")), expectedModes);
+  assert.deepEqual(navButtons.map(button => content(button.querySelector(".nav-label")).replace(/[\n\u200b]/g, "")), expectedModes);
+  const mcs = navButtons[0].querySelector(".nav-label");
+  assert.equal(mcs.textContent, "MCS");
+  assert.equal(mcs.querySelector(".nav-label-suffix").textContent, "チャット");
   assert.equal(byId("hc-scope-bar").parentElement, byId("hc-tools"), "the reading scope is one of the global controls");
   const globalControls = byId("hc-tools").children;
   assert.ok(globalControls.indexOf(byId("hc-modes")) < globalControls.indexOf(byId("hc-scope-bar")), "scope follows navigation");
@@ -1548,11 +1562,13 @@ async function checkScreenRegistryAndHash() {
   assert.equal(document.activeElement, byId("refresh"), "a delayed screen never takes back focus");
   assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
   assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
-  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "navigation also works without a staff session");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 10, "navigation also works without a staff session");
+  assert.equal(run('officeChoices().find(([key]) => key === "professionals")[1]'), "他職種一覧");
   run("hc.officeWide = false");
   await run('setScreen("office", {section: "staff"})');
   assert.equal(params().get("section"), "staff");
-  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 8, "restricted launches omit statistics");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "restricted launches omit statistics");
+  assert.equal(run('officeChoices().some(([key]) => key === "stats")'), false);
   run("hc").officeWide = initialWide;
   assert.equal(document.body.dataset.listKind, "none", "the staff directory does not need a patient list");
   await run("loadHcPatients()");
@@ -1606,7 +1622,7 @@ async function checkScreenRegistryAndHash() {
   sandbox.api = async kind => {
     startupReads.push(kind);
     if (kind === "session") return {homecare: true, resident: false, user: null};
-    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}, code_labels: {"core.visit.status": {done: "合成の語"}}};
     if (kind === "hc/facilities") return new Promise(resolve => {finishPlaces = resolve;});
     return {items: [], next_cursor: null, replies: []};
   };
@@ -1617,6 +1633,8 @@ async function checkScreenRegistryAndHash() {
   assert.ok(startupReads.includes("chats") && startupReads.indexOf("chats") < startupReads.indexOf("hc/facilities"));
   finishPlaces({items: [{name: "合成施設", facility_id: 401}]});
   await openingDeck;
+  assert.equal(run("Object.values(VISIT_STATUS).join()"), "予定,合成の語,中止", "the server's visit words replace the page's");
+  run('VISIT_STATUS.done = "実施"');
   assert.ok([...byId("hc-scope").options].some(option => option.value === "facility:401"));
   assert.equal(run("hc.scope"), "all");
 

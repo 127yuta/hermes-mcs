@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "患者や職員を切り替えた後の接続案内と、曜日別の分担の再表示を修正",
+  "summary": "「手元を確認」「訪問で確かめること」「曜日別の分担」で、切替前に中止した読み込みの結果が、現在の接続案内やログイン状態に影響しないようにしました。「曜日別の分担」と「生活と服薬」は、開き直すたびに閲覧権限と変更を確かめ、表示日に関係する分担と例外を読み込みます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "分担の追加や訂正履歴の表示では、ほかの期間も読み込みます。表示後に分担や根拠が変わった場合は、最新の記録を確認できます。",
+    "前日から続く変更と、期間を短くする前に登録した例外を引き続き表示します。保存時には患者ごとに全期間の版を照合します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_home_observations.js",
+    "mcs/views/local_chat/pharmacy_onsite_checks.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/pharmacy_life.js",
+    "mcs/homecare/pharmacy/pharmacy_life.py"
+  ]
+}

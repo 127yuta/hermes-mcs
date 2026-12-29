@@ -10,6 +10,7 @@ from dataclasses import replace
 
 import homecare_auth
 import homecare_document_context as context
+import homecare_document_feedback as feedback
 import homecare_document_pipeline as pipeline
 import homecare_documents as documents
 import homecare_records as records
@@ -83,8 +84,9 @@ def _require_complete(registry, schema, row, values):
         raise ContractError("document_incomplete", "、".join(missing))
 
 
-def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, actor, allowed=None, today=None):
-    """下書きを確定し、確定版を1行足す。同じ確定の再送は、何も書かずに今の文書を返す。"""
+def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, actor, allowed=None, today=None,
+               expected_notice=None):
+    """下書きを確定し、確定版と候補の扱いの記録を足す。同じ確定の再送は、何も書かずに今の文書を返す。"""
     row, schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     _require_confirmer(db, schema, row, actor)
     if _is_resent(documents.latest_row(db, row), expected_version, expected_digest, actor):
@@ -102,11 +104,16 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
                              today=today)
     _require_binding(db, registry, schema, row, values, actor=actor, allowed=allowed, today=today)
     _require_complete(registry, schema, row, values)
+    # 作り手が明示確認を求めたときだけ、この文書の宛先・内容・根拠を見た回答を受け取る。
+    if (header.get("drafter") or {}).get("confirmation_notice") and expected_notice != digest:
+        raise ContractError("check_required")
     now = time.time()
     db.execute("INSERT INTO document_versions(document_id,confirmed_version,schema_version,values_json,header_json,"
                "binding_json,digest,draft_version,reason,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                (document_id, number, row["schema_version"], row["draft_json"], canonical(header).decode("utf-8"),
                 row["binding_json"], digest, row["version"], row["correction_reason"], actor, now))
+    feedback.record_tx(db, registry, schema, row, number, values, actor=actor, now=now,
+                       retention=pipeline.SESSION_RETENTION)
     _update(db, row, now, status="confirmed", draft_json=None, binding_json=None, correction_reason="",
             confirmed_version=number)
     audit(db, actor, "document.confirm", document_id,
@@ -147,6 +154,8 @@ def retarget_draft_tx(db, registry, document_id, contact_id, *, expected_version
     records.require_same_version(row, expected_version)
     if row["status"] != "draft":
         raise Conflict("document_not_editable")
+    if documents.manual_references(row["binding_json"]):
+        raise Conflict("version_conflict")
     request = documents.request_of(row)
     if request.recipient is None:
         raise ContextError("invalid_context", "recipient")

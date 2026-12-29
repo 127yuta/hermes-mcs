@@ -11,7 +11,6 @@ import homecare_modules
 import homecare_records as records
 import homecare_store
 import homecare_testkit as kit
-import pharmacy_module
 
 
 @pytest.fixture
@@ -62,6 +61,47 @@ def test_registration_keeps_reported_information_separate_from_clinical_records(
     assert {item["code"] for section in sections for item in section["items"] if item["key"] in {"allergy", "reaction"}} == {
         "none", "unknown"}
     assert glance["procedures"] == "CVポート・透析"
+
+
+def test_request_date_initial_visit_and_end_without_start_remain_separate(db):
+    actor = kit.first_staff(db)["staff_id"]
+    row = kit.patient(db, actor, profile={"received_date": "2026-11-01"})
+    pid = row["patient_id"]
+
+    def change(**values):
+        return _write(db, "patient.update", actor, id=pid, expected_version=_patient(db, pid)["version"], values=values)
+
+    change(care_ended_on="2026-11-05", status="ended")
+    change(care_ended_on="", status="active")
+    kit.visits.create(db, kit.REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        "visit_date": "2026-11-08", "start_time": "12:00", "status": "done"}, actor=actor)
+    with pytest.raises(records.InvalidFields):
+        change(care_ended_on="2026-11-07")
+    change(care_ended_on="2026-11-08")
+    now = _patient(db, pid)
+    assert now["first_visit_on"] == "2026-11-08" and now["care_started_on"] is None
+    assert now["sex"] is None and now["profile"]["received_date"] == "2026-11-01"
+
+
+@pytest.mark.parametrize("cancel_earlier", [False, True])
+def test_end_entered_before_first_visit_does_not_hide_or_block_actual_care(db, cancel_earlier):
+    actor = kit.first_staff(db)["staff_id"]
+    pid = kit.patient(db, actor, care_ended_on="2026-11-05")["patient_id"]
+
+    def done(day):
+        return kit.visits.create(db, kit.REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                 "visit_date": day, "start_time": "12:00", "status": "done"}, actor=actor)
+
+    earlier = done("2026-11-04") if cancel_earlier else None
+    done("2026-11-08")
+    if earlier:
+        assert _patient(db, pid)["first_visit_on"] == "2026-11-04"
+        kit.visits.update(db, kit.REGISTRY, earlier["visit_id"], {"status": "cancelled"},
+                          expected_version=earlier["version"], actor=actor)
+    # Never rewrite the registered period or the first actual visit to make the dates look consistent.
+    for patient in (_patient(db, pid), _read(db, "sheet", patient=pid, part="overview")["patient"]):
+        assert patient["care_started_on"] is None and patient["first_visit_on"] == "2026-11-08"
+        assert patient["care_ended_on"] == "2026-11-05"
 
 
 def test_refused_initial_answers_roll_back_the_whole_registration(db):
@@ -151,7 +191,7 @@ def test_profile_choices_and_schema_migrate_without_replacing_existing_records(t
         shutil.copy(migration, folder / migration.name)
     path = tmp_path / "homecare.db"
     old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
-    db = homecare_store.connect(path, [old, pharmacy_module.MODULE])
+    db = homecare_store.connect(path, [old, kit.pharmacy_before_core_coverages(tmp_path)])
     actor = kit.first_staff(db)["staff_id"]
     pid = kit.old_row(db, "patients", name="合成 花子", phone="000-0000-0000")
     db.close()

@@ -341,12 +341,64 @@ def _approval_receipt(raw, command_id):
 
 
 _read_developers = None
+_read_tenant = None
+_strict_json = None
 
 
-def configure(read_developers):
-    """Bind the entry point's verified settings reader to this pinned generation."""
-    global _read_developers
+def configure(read_developers, read_tenant, strict_json):
+    """Bind the entry point's verified readers to this pinned generation."""
+    global _read_developers, _read_tenant, _strict_json
     _read_developers = read_developers
+    _read_tenant = read_tenant
+    _strict_json = strict_json
+
+
+def _database_tenant(db, kind):
+    """Mirror tenant_database.read while the checkout and its migrations may be unavailable."""
+    if kind == "ledger":
+        table, column, key = "artifacts", "kind", "tenant_binding_v1"
+        projection = "content, project_id IS NULL AND message_id IS NULL AND model IS NULL AND meta IS NULL"
+    elif kind == "homecare":
+        table, column, key = "homecare_settings", "key", "internal.tenant_binding_v1"
+        projection = "value_json, module='internal' AND version=1 AND updated_by IS NULL AND updated_at=created_at"
+    else:
+        raise ValueError("restore_tenant_unverified")
+    stores = db.execute("SELECT name,type FROM main.sqlite_master "
+                        "WHERE name COLLATE NOCASE IN ('artifacts','homecare_settings')").fetchall()
+    if not stores:
+        return None
+    if len(stores) != 1 or tuple(stores[0]) != (table, "table"):
+        raise ValueError("restore_tenant_unverified")
+    source = f"FROM main.{table} WHERE {column}=?"
+    try:
+        rows = db.execute(f"SELECT {projection} AND typeof(created_at) IN ('integer','real') "
+                          f"AND created_at>0 {source} LIMIT 2", (key,)).fetchall()
+    except sqlite3.OperationalError as error:
+        # On an earlier schema, absence of the mark still needs proof.
+        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR:
+            raise
+        if db.execute(f"SELECT 1 {source} LIMIT 1", (key,)).fetchone() is None:
+            return None
+        raise ValueError("restore_tenant_unverified") from None
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0][1] != 1 or not isinstance(rows[0][0], str):
+        raise ValueError("restore_tenant_unverified")
+    mark = _strict_json(rows[0][0].encode("utf-8"))
+    if (not isinstance(mark, dict) or mark.keys() != {"industry", "tenant_id"} or mark["industry"] != "pharmacy"
+            or not isinstance(mark["tenant_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", mark["tenant_id"])):
+        raise ValueError("restore_tenant_unverified")
+    return mark["tenant_id"]
+
+
+def _verify_restore_tenant(db, kind):
+    """Only an unmarked legacy installation can accept an unmarked database."""
+    try:
+        if _read_tenant() == _database_tenant(db, kind):
+            return
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    raise OSError("restore_tenant_unverified")
 
 
 # = update_developers.problems. A single invalid entry invalidates the list.
@@ -505,6 +557,7 @@ def _replace_database(backup_path, expected_sha, before_replace, database=None):
     The staging copy is journaled (applying.restore_staging) before any byte
     of the backup is copied; there is no unjournaled fallback. ``database``
     is the file to replace: the home-care ledger, or LEDGER when None."""
+    kind = "ledger" if database is None else "homecare"
     database = mcs_recovery_core.LEDGER if database is None else database
     directory = os.path.dirname(database)
     _settle_staging(directory)
@@ -535,6 +588,7 @@ def _replace_database(backup_path, expected_sha, before_replace, database=None):
         try:
             if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise OSError("backup_integrity_failed")
+            _verify_restore_tenant(candidate, kind)
         finally:
             candidate.close()
         # Preserve committed WAL contents even if the subsequent replace fails.
@@ -542,6 +596,7 @@ def _replace_database(backup_path, expected_sha, before_replace, database=None):
         live = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=rw",
                                uri=True, timeout=5)
         try:
+            _verify_restore_tenant(live, kind)
             if live.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
                 raise OSError("live_checkpoint_busy")
             if live.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
@@ -580,8 +635,10 @@ def _put_back_homecare(applying):
         raise OSError("homecare_set_aside_invalid")
     try:
         with closing(sqlite3.connect(Path(record["path"]).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            _verify_restore_tenant(db, "homecare")
             last = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
         with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            _verify_restore_tenant(db, "homecare")
             held = last is None or db.execute(
                 "SELECT 1 FROM audit_events WHERE event_id=? AND at=? AND kind=?", last).fetchone() is not None
             newest = db.execute("SELECT event_id,at,kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()
@@ -653,6 +710,14 @@ def _restore_db(backup_path, on_hold=None):
         return "backup_unreadable: " + str(backup_path)
     if live is None:
         return "live_db_unreadable"
+    try:
+        for path, mode in ((mcs_recovery_core.LEDGER, "?mode=ro"), (backup_path, "?mode=ro&immutable=1")):
+            with closing(sqlite3.connect(Path(path).resolve().as_uri() + mode, uri=True, timeout=1)) as db:
+                _verify_restore_tenant(db, "ledger")
+    except sqlite3.Error:
+        return "restore_database_unverifiable"
+    except OSError:
+        return "restore_tenant_unverified"
     if live == back:
         # already at backup schema — but a crash between the marker's
         # 'restored' rewrite and the swap can leave an awaiting_consent

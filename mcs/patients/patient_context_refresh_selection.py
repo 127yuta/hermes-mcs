@@ -11,6 +11,7 @@ import patient_context_schedule as context_schedule
 import patient_context_scan_limits
 import patient_context_quota as context_quota
 import patient_context_refresh_state
+import patient_context_room_links
 import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
@@ -323,7 +324,8 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
                      patient_lock_out=patient_lock_out, prefer=prefer, passed_over=passed_over,
                      history_waits=history_waits)
     try:
-        _scan_candidates(sel)
+        with patient_context_room_links.reading():
+            _scan_candidates(sel)
         _raise_if_systemic(sel.unreadable, sel.scanned)
     # scan_interrupts counts every early abort (contention, deadline or
     # read failure) — finite-slice completion keeps it at 0.

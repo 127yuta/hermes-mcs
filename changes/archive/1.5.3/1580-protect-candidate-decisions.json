@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "薬学的課題の画面で入力中の判断を保護",
+  "summary": "候補への判断や本人の目標を入力したまま課題の一覧や評価履歴に移ろうとすると、入力を破棄してよいか確認します。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "根拠の選択や関連付けの解除、課題の訂正、追跡の終了、経過の絞り込みやページの切り替えも対象です。",
+    "「戻る」を選ぶと、入力や選択を残して編集していた欄に戻ります。原文をその場で開閉する操作に確認は増えません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_problems.js",
+    "tests/views/local_chat_dom/suites/rx_problem_candidates.js"
+  ]
+}

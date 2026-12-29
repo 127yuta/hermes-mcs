@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "Macでの更新準備にかかる時間を短縮",
+  "summary": "更新先のファイルを大きさに応じてまとめて読み込みます。小さなファイルが多い場合にGitの起動回数を減らします。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "一度に読み込む量は合計2MiB、件数は256件までです。2MiBを超えるファイルは1件ずつ読み込みます。",
+    "更新の計画時、適用時、適用後にそれぞれファイルを検証します。"
+  ],
+  "refs": ["mcs/ops/update/update_preflight.py", "scripts/mcs_upgrade.py"]
+}

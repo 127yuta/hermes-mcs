@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "薬の変更理由で用法の補足を表示し、閲覧を拒否されたときは関連する表示を閉じる",
+  "summary": "薬の変更理由を記録するときに、塗布部位や投与経路などを変更前後の処方で見比べられます。影響を受けた記録を開いて閲覧権限がないと分かった場合は、開いていた変更理由や引用、処方の明細も閉じます。",
+  "upgrade": "追加の設定は不要です。職員の権限、処方の保存内容、変更理由の確認手順は変わりません。",
+  "details": [
+    "処方の選択肢、保存前の確認、記録した理由の表示に、処方履歴と同じ用法の補足を使います。用法を読み取れない場合は、そのことを明示します。",
+    "閲覧を拒否された後に別の明細の読み込みが終わっても、閉じた画面に原文や処方を表示しません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_change_reasons.js", "mcs/views/local_chat/pharmacy_change_impact.js", "mcs/homecare/pharmacy/pharmacy_change_reasons.py"]
+}

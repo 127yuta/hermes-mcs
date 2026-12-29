@@ -91,17 +91,20 @@ def world(tmp_path, monkeypatch):
                         lambda _: type(usage)(usage.total, usage.used, 16 * 1024**3))
     assert local_backup.daily_backup(str(source)) is None
     snapshot = source_dir / "backups" / "ledger-20261003.db"
+    return snapshot, source, attachment, _backup_policy(tmp_path)
+
+
+def _backup_policy(tmp_path):
     destination, scratch = tmp_path / "medium", tmp_path / "local"
     destination.mkdir(mode=0o700)
     scratch.mkdir(mode=0o700)
     st = destination.stat()
-    policy = backup_evidence.BackupPolicy(
+    return backup_evidence.BackupPolicy(
         destination=str(destination), destination_device=st.st_dev,
         destination_inode=st.st_ino, scratch_dir=str(scratch),
         policy_id="synthetic-policy", key_custody_confirmed=True,
         allow_os_openssl=True, max_snapshots=4, deletion="manual",
         max_rpo_seconds=86400, max_snapshot_bytes=8 * 1024 * 1024)
-    return snapshot, source, attachment, policy
 
 
 def test_periodic_drill_fingerprint_keeps_the_legacy_policy_shape():
@@ -1685,42 +1688,92 @@ def test_unknown_failure_text_is_never_recorded_as_a_code(world, tmp_path, monke
     assert "PRIVATE_PATH_CANARY" not in json.dumps(state)
 
 
-def test_tampered_recorded_code_is_not_published(world, tmp_path):
+def _status_from_record(tmp_path, **fields):
+    policy = _backup_policy(tmp_path)
     records = tmp_path / "records"
     records.mkdir(mode=0o700)
     state = records / "backup_state.json"
-    state.write_text(json.dumps({"v": 1, "policy_id": world[3].policy_id,
-                                 "last_action": "offsite", "last_action_status": "failed",
-                                 "last_offsite_status": "failed",
-                                 "last_offsite_error": "PRIVATE_PATH_CANARY",
-                                 "last_error": "backup_not_a_known_code"}))
+    saved = json.dumps({"v": 1, "policy_id": policy.policy_id, **fields}).encode()
+    state.write_bytes(saved)
     state.chmod(0o600)
-    status = backup_evidence.status(str(records), world[3])
+    mtime = state.stat().st_mtime_ns
+    try:
+        return backup_evidence.status(str(records), policy)
+    finally:
+        assert state.read_bytes() == saved
+        assert state.stat().st_mtime_ns == mtime
+
+
+@pytest.mark.parametrize(("fields", "cloud_result"), [
+    ({}, None),
+    ({"last_action_status": None, "last_offsite_status": None, "last_cloud_upload_status": None}, None),
+    ({"last_action_status": "ok", "last_offsite_status": "ok", "last_cloud_upload_status": "ok"}, "ok"),
+])
+def test_status_preserves_success_and_accepts_missing_or_null_outcomes(tmp_path, fields, cloud_result):
+    status = _status_from_record(tmp_path, **fields)
+    assert status["last_attempt_failed"] is False
+    assert status["last_cloud_upload_status"] == cloud_result
+
+
+@pytest.mark.parametrize("field", ["last_action_status", "last_offsite_status", "last_cloud_upload_status"])
+@pytest.mark.parametrize("value", [["failed"], {"status": "failed"}, False, 0, "unknown"])
+def test_status_rejects_invalid_recorded_outcome(tmp_path, field, value):
+    with pytest.raises(backup_evidence.BackupError, match="^backup_record_invalid$"):
+        _status_from_record(tmp_path, **{field: value})
+
+
+def test_status_rejects_invalid_outcome_before_reading_escrow_proof(tmp_path):
+    with pytest.raises(backup_evidence.BackupError, match="^backup_record_invalid$"):
+        _status_from_record(
+            tmp_path, last_offsite_status="failed", last_cloud_upload_status=[],
+            last_cloud_error={}, last_escrow_drill_record="drills/" + "a" * 32 + ".json")
+
+
+def test_tampered_recorded_code_is_not_published(tmp_path):
+    status = _status_from_record(
+        tmp_path, last_action="offsite", last_action_status="failed",
+        last_offsite_status="failed", last_offsite_error="PRIVATE_PATH_CANARY",
+        last_error="backup_not_a_known_code")
     assert status["last_attempt_failed"] is True and status["last_failure_code"] is None
 
 
+def _cause_cases(code):
+    return [
+        (code, code), ("backup_unknown_code", None), (None, None),
+        ([code], None), ({"code": code}, None), (True, None), (7, None), (1.5, None),
+    ]
+
+
 @pytest.mark.parametrize("field", ["last_error", "last_offsite_error"])
-@pytest.mark.parametrize("value,expected", [
-    ("backup_retention_capacity", "backup_retention_capacity"),
-    ("backup_unknown_code", None), (None, None), (["backup_retention_capacity"], None),
-    ({"code": "backup_retention_capacity"}, None), (True, None), (7, None), (1.5, None),
-])
-def test_recorded_cause_of_any_shape_never_crashes_status(world, tmp_path, field,
-                                                          value, expected):
-    records = tmp_path / "records"
-    records.mkdir(mode=0o700)
-    state = {"v": 1, "policy_id": world[3].policy_id, "last_action": "verify"}
+@pytest.mark.parametrize("value,expected", _cause_cases("backup_retention_capacity"))
+def test_recorded_cause_of_any_shape_never_crashes_status(tmp_path, field, value, expected):
+    state = {"last_action": "verify", "last_action_status": "failed", field: value}
     if field == "last_offsite_error":
-        state.update(last_offsite_status="failed", last_action_status="failed",
-                     last_error="backup_cipher_failed")   # offsite cause wins
-    else:
-        state.update(last_action_status="failed")
-    state[field] = value
-    (records / "backup_state.json").write_text(json.dumps(state))
-    (records / "backup_state.json").chmod(0o600)
-    status = backup_evidence.status(str(records), world[3])
+        state.update(last_offsite_status="failed", last_error="backup_cipher_failed")  # offsite wins
+    status = _status_from_record(tmp_path, **state)
     assert status["last_attempt_failed"] is True
     assert status["last_failure_code"] == expected
+
+
+@pytest.mark.parametrize("offsite_status,offsite_code", [
+    ("ok", None), ("failed", "backup_retention_capacity"),
+])
+@pytest.mark.parametrize("value,expected", _cause_cases("backup_cloud_object_lock_missing"))
+def test_cloud_failure_survives_invalid_cause_independently_of_offsite(
+        tmp_path, offsite_status, offsite_code, value, expected):
+    status = _status_from_record(
+        tmp_path, last_action="verify", last_action_status="ok",
+        last_offsite_status=offsite_status, last_offsite_error=offsite_code,
+        last_offsite_at=NOW - 60, last_cloud_upload_at=NOW - 120,
+        last_cloud_upload_attempt_at=NOW - 30, last_cloud_upload_status="failed",
+        last_cloud_error=value)
+    assert status["last_cloud_upload_status"] == "failed"
+    assert status["last_cloud_error"] == expected
+    assert status["last_cloud_upload_at"] == NOW - 120
+    assert status["last_cloud_upload_attempt_at"] == NOW - 30
+    assert status["last_offsite_at"] == NOW - 60
+    assert status["last_attempt_failed"] is (offsite_status == "failed")
+    assert status["last_failure_code"] == offsite_code
 
 
 def test_every_raised_backup_code_is_in_the_known_set():

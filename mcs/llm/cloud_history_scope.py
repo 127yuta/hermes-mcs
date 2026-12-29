@@ -10,6 +10,16 @@ from types import MappingProxyType
 from anthropic_client import MODEL
 from mcs_util import payload_hash, strict_json
 
+def selection_row(db, *, owner=None, cfg=None, settings=None):
+    """Read the selector's history row. Only the backlog worker observes it for idle timing."""
+    row = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='cloud_history_scope' "
+                     "ORDER BY artifact_id DESC LIMIT 1").fetchone()
+    observe = getattr(owner, "_observe_backlog_scope", None)
+    if observe is not None:
+        observe(row, cfg, settings)
+    return row
+
+
 def capture_history_tx(db, command_id, now, *, continuous=False):
     """Record the history scope within the human resume receipt transaction."""
     from inference_dependency_loss import SOURCE_BINDING_COLUMNS, source_binding_from_columns

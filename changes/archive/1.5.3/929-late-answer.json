@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "退院予定を延期・取消した後も、元の照会先と薬の差異を残す",
+  "summary": "退院予定の取消日を記録できます。次の退院後に前回の照会への回答が届いても、前回の照会先と差異は残り、同じ薬の今回の差異は未解決のままです。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["照会に結び付けた時点の宛先を退院の記録に残します。回答の版が変わったときは、照合した薬を再確認の対象に戻します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_discharge.py", "mcs/views/local_chat/pharmacy_discharge.js"]
+}

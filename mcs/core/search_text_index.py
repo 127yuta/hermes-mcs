@@ -60,13 +60,15 @@ def _fold_id():
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
-def _build_deadline(dst, deadline):
-    """Leave the verification and publication of the snapshot their whole time."""
-    from snapshots import snapshot_work_deadline
-    limit = monotonic() + BUILD_LIMIT_S
+def _build_stop(dst, deadline, limit):
+    """Latest time the build may still run: its own limit, or earlier so that the copy at its present
+    size keeps the whole verification and publication time. The verification budget grows with the
+    index, and the file on disk does not show pages still in the WAL or the open transaction."""
     if deadline is None:
         return limit
-    return min(limit, snapshot_work_deadline(deadline, dst.execute("PRAGMA database_list").fetchone()[2]))
+    from snapshots import SNAPSHOT_WORK_TAIL_S, verify_timeout_for_size
+    size = dst.execute("PRAGMA page_count").fetchone()[0] * dst.execute("PRAGMA page_size").fetchone()[0]
+    return min(limit, deadline - verify_timeout_for_size(size) - SNAPSHOT_WORK_TAIL_S)
 
 
 def _insert_state(dst, state, generation_id, started, *, marker_format=0, fold=""):
@@ -110,7 +112,7 @@ def build(dst: sqlite3.Connection, deadline: float | None) -> bool:
     An error or the time limit leaves the copy without a usable index. The marker row is written
     last and names the generation it belongs to. Non-built markers use format 0 and only record why."""
     started = monotonic()
-    stop = _build_deadline(dst, deadline)
+    limit = started + BUILD_LIMIT_S
     try:
         generation_id = snapshot_meta(dst)["generation_id"]
     except BaseException:
@@ -119,12 +121,12 @@ def build(dst: sqlite3.Connection, deadline: float | None) -> bool:
     if not isinstance(generation_id, str) or not generation_id:
         _record_state(dst, "failed", "", started)
         raise sqlite3.DatabaseError("snapshot_generation")
-    if monotonic() >= stop:
+    if monotonic() >= _build_stop(dst, deadline, limit):
         _record_state(dst, "skipped_window", generation_id, started)
         return False
 
     def check_time():
-        if monotonic() >= stop:
+        if monotonic() >= _build_stop(dst, deadline, limit):
             raise _BuildStopped
 
     outcome = None

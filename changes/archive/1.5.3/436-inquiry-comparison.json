@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "提案・照会と処方を見比べ、回答と結果の確定を区別",
+  "summary": "回答の記録がない件数から、回答済みと取消済みの記録を除きます。",
+  "details": ["提案・照会、回答、結果の確定を日時とともに表示し、確定時の版を監査記録で確かめられない場合は時刻未確認と示します。", "広い画面では処方を横に並べ、狭い画面でも処方のすぐ上に対象薬を示します。"],
+  "upgrade": "追加操作は不要です。処方を開いたときに台帳から照会と処方を読み直します。推論、外部送信、通知、既読化、承認条件は変わりません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_inquiries.py", "mcs/views/local_chat/pharmacy_inquiries.js", "mcs/views/local_chat/pharmacy_receipts.js", "docs/specs/pharmacy-visit-run.md"]
+}

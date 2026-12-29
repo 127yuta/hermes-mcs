@@ -8,6 +8,44 @@ import {fileURLToPath} from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const deadline = 60000;
+const ALLOWED_WORKER_KEYS = new Set(["name", "compatibilityDate", "workersDev", "previewUrls", "observability", "assets"]);
+const ALLOWED_ASSET_KEYS = new Set(["htmlHandling", "notFoundHandling"]);
+
+/** Refuse any dynamic Worker entry, binding, preview URL, observability, or SPA fallback. */
+export function validateWorkerConfig(config) {
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("Invalid Worker config");
+  }
+  const keys = Object.keys(config);
+  if (keys.length !== ALLOWED_WORKER_KEYS.size || keys.some(key => !ALLOWED_WORKER_KEYS.has(key))) {
+    throw new Error("Unexpected Worker config keys");
+  }
+  if (typeof config.name !== "string" || !/^[a-z0-9-]{1,63}$/.test(config.name)) {
+    throw new Error("Invalid Worker name");
+  }
+  if (typeof config.compatibilityDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(config.compatibilityDate)) {
+    throw new Error("Invalid compatibilityDate");
+  }
+  if (config.workersDev !== true || config.previewUrls !== false) {
+    throw new Error("Unexpected Worker URL exposure");
+  }
+  const obs = config.observability;
+  if (!obs || typeof obs !== "object" || Array.isArray(obs) || Object.keys(obs).length !== 1 || obs.enabled !== false) {
+    throw new Error("Observability must remain disabled");
+  }
+  const assets = config.assets;
+  if (!assets || typeof assets !== "object" || Array.isArray(assets)) {
+    throw new Error("Missing assets config");
+  }
+  const assetKeys = Object.keys(assets);
+  if (assetKeys.length !== ALLOWED_ASSET_KEYS.size || assetKeys.some(key => !ALLOWED_ASSET_KEYS.has(key))) {
+    throw new Error("Unexpected assets config keys");
+  }
+  if (assets.htmlHandling !== "auto-trailing-slash" || assets.notFoundHandling !== "none") {
+    throw new Error("Unexpected static assets handling");
+  }
+  return config;
+}
 
 async function local(site, config) {
   const {Miniflare, Log, LogLevel} = await import("miniflare");
@@ -15,7 +53,8 @@ async function local(site, config) {
   execFileSync(process.execPath, [join(here, "node_modules/cf/bin/cf"), "deploy", site, "--dry-run", "--no-provision"],
     {stdio: ["ignore", "pipe", "pipe"], timeout: deadline});
   const output = resolve(".cloudflare/output/v1/workers/default");
-  const {name, compatibilityDate, assets} = JSON.parse(readFileSync(join(output, "worker.config.json"), "utf8"));
+  const {name, compatibilityDate, assets} = validateWorkerConfig(
+    JSON.parse(readFileSync(join(output, "worker.config.json"), "utf8")));
   // Miniflare 5 requires a module even for assets-only projects. It has no handler or route.
   const manifest = {mainModule: "empty.mjs", modules: {"empty.mjs": {type: "esm", contents: "export default {};"}}};
   const server = new Miniflare({host: "127.0.0.1", port: 0, cf: false, log: new Log(LogLevel.WARN),

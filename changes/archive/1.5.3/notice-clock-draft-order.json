@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "お知らせの期限判定と下書きを破棄した後の再入力を修正",
+  "summary": "お知らせの一覧と確認の記録で、まちそいを動かすMacの日付を使います。連絡やタスクの下書きを破棄した後は、破棄の結果を待って次の入力欄を準備します。",
+  "details": ["破棄を待つ間に入力が変わった場合は、入力欄を初期化しません。"],
+  "upgrade": "追加操作は不要です。",
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/collab_composer.js"]
+}

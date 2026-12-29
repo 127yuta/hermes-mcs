@@ -338,6 +338,7 @@ def convert(path: Path, pin: dict[str, JSON]) -> Conversion:
         report["held"] = "dictionary_entry_or_alias_bound"
     else:
         source = {"name": "厚生労働省 医薬品マスター " + EDITION, "url": SOURCE_URL,
+                  "processing": "まちそいが厚生労働省の医薬品マスターを加工して作成した薬剤名の照合用辞書",
                   "terms_checked_on": terms, "terms_record": terms_record,
                   "master_sha256": source_hash, "csv_sha256": report["csv_sha256"],
                   "spec_url": SPEC_URL, "layout": LAYOUT, "status_policy": policy,

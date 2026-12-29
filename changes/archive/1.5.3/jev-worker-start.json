@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "Jev への送信件数から通信処理の起動に失敗した分を除外",
+  "summary": "通信処理を起動できず、Jev に要求を送らなかった場合は、意味解析の送信件数に含めません。直前に受け取った利用制限（HTTP 429）は同じジョブの診断に残ります。",
+  "upgrade": "追加操作は不要です。更新後の実行記録に適用し、過去の記録は変更しません。",
+  "details": ["日次予算の予約や再送の条件は変わりません。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/bounded_http.py", "mcs/semantic/semantic_jev.py"]
+}

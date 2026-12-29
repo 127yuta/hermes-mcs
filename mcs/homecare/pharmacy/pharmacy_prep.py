@@ -6,8 +6,9 @@ import json
 import time
 
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 import pharmacy_copy as copying
+import pharmacy_instruction_store as instruction_store
 import pharmacy_prescriptions as prescriptions
 import pharmacy_usage
 import pharmacy_rp as rp
@@ -155,15 +156,73 @@ def change_pairs(headers, start, end, *, also_compare=()):
     return partners, pairs
 
 
+def _pair_instructions(db, patient_id, keys):
+    """Read only the instruction editions of the selected pairs, including a prior outside the window."""
+    if not keys:
+        return {}
+    marks, args = in_values(keys)
+    rows = [dict(row) for row in db.execute(
+        "SELECT prescription_id,patient_id,version,instruction_version FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND prescription_id IN ({marks}) AND instruction_version IS NOT NULL",
+        (patient_id, *args))]
+    instruction_store.attach(db, "prescription", rows)
+    return {row["prescription_id"]: row["instructions"] for row in rows if "instructions" in row}
+
+
 def changes(db, patient_id, limit=20, *, start=None, end=None):
     """期間内の変更を新しい順に返す。比較相手は期間外でも、読めない処方でも飛び越さない。"""
     if (type(limit) is not int or not 1 <= limit <= 100
             or any(day is not None and not calendar_date(day) for day in (start, end))
             or start and end and start > end):
         raise ValueError("bad_request")
-    _, pairs = change_pairs(prescriptions.history_headers(db, patient_id), start, end)
-    courses = prescriptions.courses_by_id(db, {key for pair in pairs for key in pair})
-    return changes_for_pairs(db, patient_id, pairs, courses, limit, start=start, end=end)
+    headers = prescriptions.history_headers(db, patient_id)
+    _, pairs = change_pairs(headers, start, end)
+    keys = {key for pair in pairs for key in pair}
+    stored, groups, mixes = prescriptions.stored_course_parts(db, tuple(keys), positions=True)
+    lines = {key: [] for key in keys}
+    marked = {key for key in keys if groups[key] or mixes[key]}
+    for row in stored:
+        key = row["prescription_id"]
+        lines[key].append(row)
+        if row["pack_exclusion"] or row["pack_exclusion_note"]:
+            marked.add(key)
+    relevant = [(key, prior) for key, prior in pairs if key in marked or prior in marked]
+    # A missing target counts even if neither neighbour has a preparation change to display.
+    orders = _pair_instructions(db, patient_id, keys)
+    detailed = {key for pair in relevant for key in pair}.union(orders)
+    courses = {}
+    for header in headers:
+        key = header["prescription_id"]
+        if key in detailed:
+            course = {"patient_id": patient_id, "issued_on": header["issued_on"],
+                      "prep_groups": groups[key], "mixes": mixes[key],
+                      "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
+            if key in orders:
+                course["instructions"] = orders[key]
+            prescriptions.bind_course_members(course, course["lines"], groups[key], for_review=True)
+            courses[key] = course
+    # A plain course still contributes to the warning, even when both neighbours are plain.
+    unreadable = _plain_unreadable(lines.values())
+    result = changes_for_pairs(db, patient_id, relevant, courses, limit, start=start, end=end)
+    result["unreadable"] += unreadable
+    return result
+
+
+def _plain_unreadable(courses):
+    """Check every course, decoding identical stored lines only once within this read."""
+    checked = {}
+    unreadable = 0
+    for lines in courses:
+        readable = bool(lines)
+        for row in lines:
+            signature = row[2:]  # Exclude prescription_id and the stored position.
+            if signature not in checked:
+                checked[signature] = copying.comparable(prescriptions._line(row, for_review=True))
+            if not checked[signature]:
+                readable = False
+        if not readable:
+            unreadable += 1
+    return unreadable
 
 
 def changes_for_pairs(db, patient_id, pairs, courses, limit, *, start, end):
@@ -172,11 +231,8 @@ def changes_for_pairs(db, patient_id, pairs, courses, limit, *, start, end):
     items = [{"kind": "default", "date": row["effective_on"], "revision": row["revision"],
               "text": _default_text(row["values"]), "reason": row["reason"] or missing}
              for row in defaults(db, patient_id, limit + 1, start=start, end=end)]
-    reasons = dict(db.execute(
-        "SELECT r.prescription_id, r.reason FROM pharmacy_prep_reasons r JOIN pharmacy_prescriptions p "
-        "ON p.prescription_id=r.prescription_id WHERE p.patient_id=? ORDER BY r.version", (patient_id,)))
     unreadable = {key for key, rx in courses.items()
-                  if not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
+                  if rx.get("unreadable_targets") or not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
     generics = None
     resolved = False
     count = 0
@@ -193,9 +249,18 @@ def changes_for_pairs(db, patient_id, pairs, courses, limit, *, start, end):
         if not texts:
             continue
         items.append({"kind": "prescription", "date": rx["issued_on"], "prescription_id": key,
-                      "text": "　".join(texts), "reason": reasons.get(key) or missing})
+                      "text": "　".join(texts), "reason": missing})
         count += 1
         if count > limit:
             break
-    return {"items": sorted(items, key=lambda item: item["date"], reverse=True)[:limit],
-            "unreadable": len(unreadable), "more": len(items) > limit}
+    shown = sorted(items, key=lambda item: item["date"], reverse=True)[:limit]
+    changed = {item["prescription_id"]: item for item in shown if item["kind"] == "prescription"}
+    if changed:
+        marks, args = in_values(tuple(changed))
+        for key, reason in db.execute(
+                "SELECT r.prescription_id, r.reason FROM pharmacy_prep_reasons r JOIN pharmacy_prescriptions p "
+                f"ON p.prescription_id=r.prescription_id WHERE p.patient_id=? AND p.prescription_id IN ({marks}) "
+                "AND r.version=(SELECT max(version) FROM pharmacy_prep_reasons WHERE prescription_id=p.prescription_id)",
+                (patient_id, *args)):
+            changed[key]["reason"] = reason or missing
+    return {"items": shown, "unreadable": len(unreadable), "more": len(items) > limit}

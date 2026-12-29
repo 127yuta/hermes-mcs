@@ -25,8 +25,9 @@ M8 は在宅移行の初期に医師と介護支援専門員の両方を対象�
 `pharmacy/checklist.decide` の values に code、edition、row_digest、expected_decision_id
 （一覧の decision_id、初回は0）、state、任意の note を渡します。approved には
 effective_from と、必要なら effective_until を指定します。日付は YYYY-MM-DD です。
-根拠の欄は source_title、source_section、source_quotation、source_origin（一次資料・転載）、
-source_checked_on です。stopped は直前の根拠と期間を引き継ぎ、過去の訪問にも適用しなくなります。
+根拠の欄は source_title、source_section、source_quotation、source_origin、source_checked_on です。
+承認には一次資料が必要です。主な根拠が転載の行は、過去に承認していても使いません。補足資料には転載を含められます。
+stopped は直前の根拠と期間を引き継ぎ、過去の訪問にも適用しなくなります。
 
 同じ行の版ごとに最後の決定を使い、訪問日は開始日と終了日を含めて比べます。
 承認時に終了日を指定する場合は開始日以降の日付を選びます。空欄なら期限はありません。
@@ -41,6 +42,10 @@ source_checked_on です。stopped は直前の根拠と期間を引き継ぎ、
 在宅移行の初期は台帳の `pharmacy.transition_initial` を使い、保険の登録を問いません。
 同じ患者・訪問の旧様式の確定報告と、新様式の最新の確定版を宛先の種類ごとに数えます。
 訂正中も直前の確定版は残ります。個別の担当者への提供の有無は判定しません。
+
+出力前に使うのは、承認済みで出力時に適用する行だけです。未適用、保険などが不明で判定できない場合、適用した行の指摘が0件の場合を区別します。
+薬剤師が確認する行（`manual`）は、自動で見つけた不足と区別できます。緊急訪問の依頼を点検する行（`emergency_request`）を承認した場合は、依頼の日と内容の空欄を示します。同梱の5行にこの2種類の行はありません。
+出力時には適用した行のコードと版、薬剤師が回答した行と回答を記録します。規則を改訂した後は改めて点検が必要です。
 
 ## 訪問報告書の照合（#719）
 

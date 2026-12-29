@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方に結んだ訪問や照会と計画の根拠を再確認",
+  "summary": "処方が同じ版でも、関連付けた訪問や照会が変わると「見直す箇所」に表示します。当時の版を照合できないときは、変更後の本文を表示しません。計画の目標に使った服用記録が訂正されても、その処方から計画をたどれます。",
+  "upgrade": "追加操作は不要です。記録や計画の内容は変わりません。",
+  "details": ["課題と処方を直接結んでいない場合も、計画の目標に使った記録をもとに見直し先を探します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_change_impact.py", "mcs/views/local_chat/pharmacy_change_impact.js"]
+}

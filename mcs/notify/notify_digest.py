@@ -810,23 +810,21 @@ def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None
 
 
 def _actor_refs_for_staff(staff_id):
-    """Canonical actor strings that a home-care staff member may have written confirmations as."""
-    refs = {f"homecare:{staff_id}"}
-    hc, state = notify_homecare.open_readonly()
-    if hc is not None:
-        try:
-            for row in hc.execute(
-                    "SELECT kind,external_id FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
-                    (staff_id,)):
-                prefix = {"slack_user": "slack", "discord_user": "discord",
-                          "lineworks_user": "lineworks"}.get(row["kind"])
-                if prefix:
-                    refs.add(f"{prefix}:{row['external_id']}")
-        except notify_homecare.READ_ERRORS:
-            pass
-        finally:
-            hc.close()
-    return sorted(refs)
+    """Return the staff member's confirmation actors and the identity lookup state."""
+    internal = f"homecare:{staff_id}"
+
+    def query(hc):
+        refs = {internal}
+        for row in hc.execute(
+                "SELECT kind,external_id FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
+                (staff_id,)):
+            prefix = {"slack_user": "slack", "discord_user": "discord",
+                      "lineworks_user": "lineworks"}.get(row["kind"])
+            if prefix:
+                refs.add(f"{prefix}:{row['external_id']}")
+        return sorted(refs)
+
+    return notify_homecare.read_with_state(query, default=[internal])
 
 
 def _shift_since(db, staff_id, now):
@@ -834,7 +832,9 @@ def _shift_since(db, staff_id, now):
 
     Absent records use one day; an unreadable source also uses one day but reports ``readable=False``.
     """
-    refs = _actor_refs_for_staff(staff_id)
+    refs, state = _actor_refs_for_staff(staff_id)
+    if state == "unreadable":
+        return now - DAY_S, False
     marks = ",".join("?" for _ in refs)
     latest = 0.0
     readable = True
@@ -879,15 +879,31 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     return {"parts": parts, "project_ids": sorted(shown)}
 
 
+def _digest_route(cfg) -> str | None:
+    """Resolve the existing patient route without provisioning or contacting a destination."""
+    import notify_scope
+    import notify_sender
+    if notify_scope.interactive_enabled(cfg) and notify_scope.delivery_scope(cfg) is not None:
+        return "interactive"
+    target = notify_sender.target(cfg, KIND)
+    if target in (None, "slack:new") or (target == "local" and notify_sender.hermes_free(cfg, target)):
+        return None
+    return "text"
+
+
+def digest_destination_configured(cfg) -> bool:
+    """Whether the digest has a usable card or text destination."""
+    return _digest_route(cfg) is not None
+
+
 def maybe_enqueue(ledger, cfg, now=None) -> int:
     """Queue today's digest once, at or after hour_jst. The window
     starts where the previous digest ended (24h back the first time)."""
-    import notify_scope
     s = settings(cfg)
-    import notify_sender
-    cards_on = notify_scope.interactive_enabled(cfg or {}) \
-        and notify_scope.delivery_scope(cfg or {}) is not None
-    if s is None or not (cards_on or notify_sender.target(cfg or {}, "daily_digest") is not None):
+    if s is None:
+        return 0
+    route = _digest_route(cfg)
+    if route is None:
         return 0
     now = time.time() if now is None else now
     local = datetime.fromtimestamp(now, JST)
@@ -954,10 +970,7 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
         payload = {"text": parts_text(fit_parts(parts, NOTICE_BUDGET), "plain"),
                    "parts": parts, "date": day, "since": since, "until": now,
                    "metrics": metrics}
-        event_id = ledger.outbox_add_tx(KIND, None, payload,
-            # a card notice only while cards are on — off, the text route
-            # never waits on (or rolls back into) the card pipeline
-            route="interactive" if cards_on else "text")
+        event_id = ledger.outbox_add_tx(KIND, None, payload, route=route)
         if suppress:
             db.execute("UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=? "
                        "WHERE event_id=?", (now, event_id))

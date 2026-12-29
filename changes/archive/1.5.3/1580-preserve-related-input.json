@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "課題の経過を閉じても別の判断や目標の入力を維持",
+  "summary": "原文の確認中に記録が変わった場合は古い経過を閉じ、他の候補の判断や本人の目標の入力を残します。閲覧権限を失った場合は内容を表示しません。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "入力欄を折りたたんだ後でも、破棄して移動する操作ができます。下書きを削除できたと確認するまで、一覧に移動しません。",
+    "下書きの破棄は同じ職員が編集中の患者と記録に限ります。登録する場合は入力欄を開いて内容を確認してください。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_problems.js",
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_wishes.js",
+    "tests/views/local_chat_dom/suites/rx_problem_candidates.js"
+  ]
+}

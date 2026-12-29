@@ -166,3 +166,21 @@ def test_a_missing_kind_time_index_is_an_error_not_a_silent_none(db):
     db.db.commit()
     with pytest.raises(sqlite3.OperationalError, match="no such index"):
         backlog_health.jev_block_reason(db.db)
+
+
+@pytest.mark.parametrize("created_at", [100, 200, 300])
+def test_local_and_unasked_judgments_do_not_clear_an_external_block(db, created_at):
+    _add(db, "semantic_assess", BLOCKED, 200)
+    for meta in (
+        '{"technical_status":"complete","judge":"local","jev_requests":1}',
+        '{"technical_status":"complete","model":"local-jev/example","jev_requests":1}',
+        '{"technical_status":"complete","jev_requests":0}',
+        '{"technical_status":"skipped","jev_skip_reason":"daily_budget"}',
+        '{"technical_status":"pending","error_kind":"jev_unavailable","jev_requests":0}',
+    ):
+        _add(db, "semantic_assess", meta, created_at)
+        assert backlog_health.jev_block_reason(db.db) == "payment_required"
+    _add(db, "semantic_assess", '{"error_kind":"auth_error","jev_requests":0}', 50)
+    assert backlog_health.jev_block_reason(db.db) == "auth_error"
+    _add(db, "semantic_assess", '{"technical_status":"complete","jev_requests":1}', 40)
+    assert backlog_health.jev_block_reason(db.db) is None

@@ -6,14 +6,14 @@ diagram-design skill（`~/.agents/skills/diagram-design`）で作成し、配色
 
 | 原本 | 掲載SVG | 掲載先 |
 |---|---|---|
-| `flow-overview.html` | `docs/assets/diagrams/flow-overview.svg` | README「仕組みと情報の行き先」 |
-| `notification-flow.html` | `docs/assets/diagrams/notification-flow.svg` | README「画面イメージ — Slack」 |
+| `flow-overview.html` | `docs/assets/diagrams/flow-overview.svg` | 利用者ガイド「仕組み」 |
+| `notification-flow.html` | `docs/assets/diagrams/notification-flow.svg` | 現行のREADMEと利用者ガイドには未掲載 |
 | `runtime-topology.html` | `docs/assets/diagrams/runtime-topology.svg` | 利用者ガイド「実際に稼働している構成」 |
-| `flow-pipeline.html` | `docs/assets/diagrams/flow-pipeline.svg` | 利用者ガイド「パイプライン」 |
-| `flow-journey.html` | `docs/assets/diagrams/flow-journey.svg` | 利用者ガイド「症例経過」 |
-| `flow-network.html` | `docs/assets/diagrams/flow-network.svg` | 利用者ガイド「多職種連携」 |
-| `flow-timeline.html` | `docs/assets/diagrams/flow-timeline.svg` | 利用者ガイド「症例タイムライン」 |
-| `flow-signals.html` | `docs/assets/diagrams/flow-signals.svg` | 利用者ガイド「アラートの流れ」 |
+| `flow-pipeline.html` | `docs/assets/diagrams/flow-pipeline.svg` | 利用者ガイド「メディカルチャットから縦断データへ」 |
+| `flow-journey.html` | `docs/assets/diagrams/flow-journey.svg` | 利用者ガイド「メッセージではなく症例経過」 |
+| `flow-network.html` | `docs/assets/diagrams/flow-network.svg` | 利用者ガイド「多職種連携の解析」 |
+| `flow-timeline.html` | `docs/assets/diagrams/flow-timeline.svg` | 利用者ガイド「縦断症例解析」 |
+| `flow-signals.html` | `docs/assets/diagrams/flow-signals.svg` | 利用者ガイド『予見シグナル — 進行中の記録から「要確認」を自動で拾う』 |
 | `analytics-overview.html` | `docs/assets/diagrams/analytics-overview.svg` | 利用者ガイド「出力イメージ」 |
 
 更新手順:

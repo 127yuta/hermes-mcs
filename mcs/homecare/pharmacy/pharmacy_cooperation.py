@@ -13,6 +13,7 @@ import homecare_records as records
 import homecare_settings
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
+import pharmacy_requirements as requirements
 import pharmacy_settings
 
 JST = timezone(timedelta(hours=9))
@@ -153,6 +154,15 @@ def _clean_enrollment(db, values):
 
 def enrollment_of(db, patient_id):
     row = db.execute("SELECT * FROM pharmacy_cooperation_enrollments WHERE patient_id=?", (patient_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def enrollment_for_sheet(db, patient_id):
+    """Keep derived progress out of the stored enrollment, audit trail and copy-ready templates."""
+    recorded, args = requirements.cooperation_contact_sql(db)
+    row = db.execute(
+        f"SELECT e.*,{recorded} AS contact_document_recorded FROM pharmacy_cooperation_enrollments e "
+        "WHERE e.patient_id=?", (*args, patient_id)).fetchone()
     return None if row is None else dict(row)
 
 
@@ -796,10 +806,12 @@ def list_enrollments(db, *, status=None):
     rows = []
     profiles = {row["patient_id"]: dict(row) for row in db.execute(
         "SELECT * FROM pharmacy_cooperation_patient_profiles")}
+    recorded, args = requirements.cooperation_contact_sql(db)
     for row in db.execute(
-            "SELECT e.*,p.name AS patient_name,p.kana AS patient_kana,p.status AS patient_status "
+            f"SELECT e.*,{recorded} AS contact_document_recorded,"
+            "p.name AS patient_name,p.kana AS patient_kana,p.status AS patient_status "
             "FROM pharmacy_cooperation_enrollments e JOIN patients p ON p.patient_id=e.patient_id" + where +
-            " ORDER BY e.status='ended',p.kana,p.name,e.patient_id", values):
+            " ORDER BY e.status='ended',p.kana,p.name,e.patient_id", (*args, *values)):
         item = dict(row)
         shared = profiles.get(item["patient_id"])
         item["management_no"] = (shared or {}).get("management_no", "")

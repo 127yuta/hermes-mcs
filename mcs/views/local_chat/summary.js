@@ -118,7 +118,7 @@ function summaryPane(record, view, latest, redraw) {
     counts.append(summaryCount(section.short, section.entries.length, {icon: section.icon, key: section.key, tone: SUMMARY_TONES[section.key], title: section.title,
       pressed: view.filter === section.key, onPick: () => narrow(view.filter === section.key ? null : section.key, section.key)}));
   }
-  if (record.other) counts.append(summaryCount("その他", record.other, {tone: "muted", title: "薬局に関係しない投稿（一覧には載せていません）"}));
+  if (record.other) counts.append(summaryCount("その他", record.other, {tone: "muted", title: "対象外の投稿（一覧には載せていません）"}));
   if (record.unfetched) counts.append(summaryCount("本文未取得", record.unfetched, {tone: "warn", title: "本文をまだ取得できていない投稿（内容は確認できていません）"}));
   nodes.push(counts);
   if (shown.length) {

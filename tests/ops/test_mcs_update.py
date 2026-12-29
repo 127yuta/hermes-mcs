@@ -1030,8 +1030,8 @@ def test_precheck_tag_stages_exact_candidate_runtime_assets(tmp_path, monkeypatc
 
     def candidate_run(argv, **kwargs):
         if os.path.basename(argv[0]) == 'git':
-            assert argv[3:] == ['cat-file', '--batch']
-            return subprocess.CompletedProcess(argv, 0, _batch_response(blobs, kwargs['input']), b'')
+            assert argv[3:] in (['cat-file', '--batch-check'], ['cat-file', '--batch'])
+            return subprocess.CompletedProcess(argv, 0, _batch_response(blobs, kwargs['input'], argv[4]), b'')
         staged = Path(argv[-1]).parent
         for name in update_policy.CANDIDATE_RUNTIME_ASSETS:
             assert (staged / name).read_bytes() == files[name]

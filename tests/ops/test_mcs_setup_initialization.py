@@ -99,10 +99,10 @@ def test_interactive_slack_init_uses_the_wizard_profile_without_asking(monkeypat
     monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("profile must not be asked again"))
     seen = []
     monkeypatch.setattr(setup_wizard, "confirm_save",
-                        lambda cfg, *, plugin_profile, key_presence=None, new_installation=False:
-                        seen.append((plugin_profile, new_installation)) or False)
+                        lambda cfg, *, plugin_profile, key_presence=None, new_installation=False, tenant_bound=True:
+                        seen.append((plugin_profile, new_installation, tenant_bound)) or False)
     assert mcs_setup.main(["init"]) == 130
-    assert seen == [("ops", False)]
+    assert seen == [("ops", False, False)]
 
 
 def test_init_profile_mismatch_stops_before_any_secret_write(monkeypatch, tmp_path, capsys):
@@ -209,6 +209,7 @@ def test_init_rejects_stale_canonical_on_unrelated_set(monkeypatch, tmp_path):
 def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     """Enter keeps defaults; saving alone needs yes, and gated blocks stay out."""
     import json
+    import member_epoch
     _init_env(monkeypatch, tmp_path,
               {"mcs_login_id": "u1", "notify_target": "slack"})
     monkeypatch.setattr("builtins.input", lambda prompt="": "はい" if "setup.save" in prompt else "")
@@ -218,6 +219,7 @@ def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     cfg = json.loads((tmp_path / "c.json").read_text())
     assert cfg["self_posts"] is False
     assert "metadata_shadow" not in cfg
+    assert "care_team_metadata" not in cfg and member_epoch.enabled(cfg)
     assert cfg["deep_history"] is True
     assert "trickle_pages" not in cfg
     # interactive defaults to off -> discord/card keys never asked
@@ -234,12 +236,15 @@ def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     assert effective["daily_request_budget"] == 10000
 
 
-def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(monkeypatch):
+@pytest.mark.parametrize("care_team", [None, False, True], ids=["unset", "off", "on"])
+def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(monkeypatch, care_team):
+    import member_epoch
     import setup_wizard
 
     cfg = {
         "mcs_login_id": "synthetic", "notify_target": "slack:C12345678",
         "metadata_shadow": True, "trickle_pages": 7,
+        **({} if care_team is None else {"care_team_metadata": care_team}),
         "signals": {"notify": True, "self_organizations": ["synthetic"]},
         "notify": {"interactive": "slack", "slack": {
             "profile": "synthetic", "application_id": "A1", "team_id": "T1",
@@ -255,6 +260,12 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
 
     monkeypatch.setattr(setup_wizard, "ask", answer)
     setup_wizard.wizard(cfg)
+    assert "care_team_metadata" not in asked
+    assert member_epoch.enabled(cfg) is (care_team is not False)
+    if care_team is None:
+        assert "care_team_metadata" not in cfg
+    else:
+        assert cfg["care_team_metadata"] is care_team
     assert cfg["metadata_shadow"] is True and cfg["trickle_pages"] == 7
     assert cfg["signals"]["self_organizations"] == ["synthetic"]
     assert cfg["notify"]["card_thread"] is True and cfg["signals"]["digest"] is False
@@ -485,7 +496,10 @@ def test_init_stops_on_invalid_config(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(mcs_setup.sys, "argv", ["mcs_setup", "init"])
     assert mcs_setup.main() == 1
     assert (tmp_path / "c.json").read_text() == '{"mcs_login_id": "u1",'
-    assert "init --yes" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "init --yes" in output and "元と同じ共有MCSログインID" in output
+    assert "--login-id" in output and "--notify-target" in output and "off" in output
+    assert "mcs setup init --help" in output and "u1" not in output
     assert not list(tmp_path.glob("c.json.corrupt-*"))
 
 

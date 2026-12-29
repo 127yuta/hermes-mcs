@@ -5,6 +5,7 @@ import homecare_catalog
 import homecare_records
 import pharmacy_expected as expected
 import pharmacy_prescriptions as prescriptions
+from rx_separate_testkit import create_separate
 from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -26,10 +27,10 @@ def homecare_store_connect(tmp_path):
     return homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
 
 
-def _prescription(db, actor, pid, issued_on, days):
-    return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
-                                     "department": "", "prescriber": "合成医", "note": "",
-                                     "lines": [line("合成薬", days=days, started_on=issued_on)]}, actor=actor)
+def _prescription(db, actor, pid, issued_on, days, *, create=prescriptions.create):
+    return create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
+                       "department": "", "prescriber": "合成医", "note": "",
+                       "lines": [line("合成薬", days=days, started_on=issued_on)]}, actor=actor)
 
 
 def test_expected_is_day_after_period_end(world):
@@ -52,8 +53,8 @@ def test_variance_from_history(world):
 @pytest.mark.parametrize("durations", [(7, 14), (14, 7)])
 def test_variance_pairs_distinct_days_using_the_longest_daily_line(world, durations):
     db, actor, pid = world
-    for days in durations:
-        _prescription(db, actor, pid, "2026-01-01", days)
+    _prescription(db, actor, pid, "2026-01-01", durations[0])
+    _prescription(db, actor, pid, "2026-01-01", durations[1], create=create_separate)
     _prescription(db, actor, pid, "2026-01-15", 14)
     reading = expected.expected_with_width(db, pid)
     assert reading["expected"] == "2026-01-29" and not WIDTH_KEYS & reading.keys()  # two issue days only

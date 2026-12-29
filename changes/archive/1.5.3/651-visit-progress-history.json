@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "予定表で当日の進み具合と過去の訪問時間をまとめて読み取る",
+  "summary": "予定表を開くとき、当日の進み具合と過去の訪問時間を一度に読み取ります。過去の実績を取得できないときも、出発や到着の記録を確認できます。",
+  "upgrade": "追加の設定や操作は不要です。予定時間や実績の集計条件は変わりません。",
+  "details": [
+    "同じ日に配達や完了した訪問が並んでも、進み具合は訪問ごとに表示します。過去の出発時刻や到着時刻が当日の欄に混ざることはありません。",
+    "過去の実績を取得できない場合は、当日の進み具合を別に読み取ります。薬の準備状況も引き続き確認できます。"
+  ],
+  "refs": ["#651", "mcs/homecare/pharmacy/pharmacy_preparation.py", "mcs/homecare/pharmacy/pharmacy_visit_effort.py", "mcs/homecare/pharmacy/pharmacy_episodes.py", "tests/homecare/test_pharmacy_visit_effort.py"]
+}

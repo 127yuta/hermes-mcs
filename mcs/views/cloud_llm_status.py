@@ -70,7 +70,7 @@ def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=
             "semantic_count": semantic_count if "semantic_backlog" in backlog else None}
 
 
-def destinations(cfg, present, review, now):
+def destinations(cfg, present, review, now, *, jev_key_present: bool):
     """Describe configuration for new MCS work. This never overrides send-time admission."""
     if cfg is None:
         return None
@@ -78,7 +78,7 @@ def destinations(cfg, present, review, now):
     settings, errors, held = cloud_policy.select_settings(cfg, keyed, lambda: review)
     if cloud_policy.blocking_errors(errors) or cfg.get("provider_unavailable"):
         return None
-    semantic, _ = semantic_policy.semantic_config(cfg, transfer_status=lambda: review)
+    semantic, _ = semantic_policy.semantic_config(cfg, key_present=jev_key_present, transfer_status=lambda: review)
     plan = transfer_plan(cfg, settings, keyed, lambda: review, semantic=semantic, now=now)
     mode = settings["mode"]
     excluded = set(settings["exclude_project_ids"])

@@ -126,7 +126,12 @@ def _audited(row):
     return {key: row[key] for key in ("facility_id", "unit_id", "staff_id", "round_date", "start_time", "status", "note")}
 
 
-def create(db, registry, values, *, actor, expected_candidates=None, allowed=None):
+def _write_result(db, registry, record, reply):
+    """Build API warnings before committing the round and its visits. Direct callers get the record alone."""
+    return record if reply is None else reply(db, registry, record)
+
+
+def create(db, registry, values, *, actor, expected_candidates=None, allowed=None, reply=None):
     """Create one unit-level round and its checked per-patient visit rows in one transaction.
 
     Without ``patient_ids`` absent residents and residents whose service is not active (suspended or ended) are
@@ -154,7 +159,8 @@ def create(db, registry, values, *, actor, expected_candidates=None, allowed=Non
             "round_id": round_id}, actor=actor) for patient_id in patient_ids]
         created = round_row(db, round_id)
         homecare_store.audit(db, actor, "visit_round.create", round_id, None, _audited(created))
-    return {**created, "visits": created_visits, "skipped": skipped, "absent": absent}
+        record = {**created, "visits": created_visits, "skipped": skipped, "absent": absent}
+        return _write_result(db, registry, record, reply)
 
 
 def _planned(db, round_id, expected_version):
@@ -250,8 +256,12 @@ def _refuse_duplicate(db, place, start_time, *, own=None):
         raise homecare_store.Conflict("round_already_planned")
 
 
-def update(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, allowed=None):
-    """Change a planned round's staff, start time or note; its planned visits follow the new staff and time."""
+def update(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, allowed=None, reply=None):
+    """Change a planned round's staff, start time or note; its planned visits follow the new staff and time.
+
+    A visit under way is not moved, and one left behind would no longer match its round, so a new staff member or time
+    is refused while a visit it would change is under way. ``under_way`` names visits that did not match before and stay.
+    """
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     bad = records.unknown_fields(values, EDIT_FIELDS)
@@ -268,14 +278,24 @@ def update(db, registry, round_id, values, *, expected_version, actor, expected_
             _refuse_duplicate(db, before, row["start_time"], own=round_id)
         patients = links.in_scope_patient_ids(db, allowed)
         children = _children(db, before, expected_digest, patients)
+        companions = visits.companions_of(db, [child["visit_id"] for child in children])
+        joined = [child["patient_id"] for child in children if child["status"] == "planned" and any(
+            entry["staff_id"] == row["staff_id"] for entry in companions.get(child["visit_id"], ()))]
+        if joined:
+            raise records.InvalidFields(["staff_companion", *_named(joined)])
+        following = [child for child in children if child["status"] == "planned"
+                     and (child["staff_id"], child["start_time"]) != (row["staff_id"], row["start_time"])]
+        held = visits.under_way_ids(db, registry, [child["visit_id"] for child in following])
+        if held and (row["staff_id"], row["start_time"]) != (before["staff_id"], before["start_time"]):
+            raise homecare_store.Conflict("round_under_way")
         _bump(db, round_id, expected_version, "staff_id=?,start_time=?,note=?,", tuple(row.values()))
-        for child in children:
-            if child["status"] == "planned" and (child["staff_id"], child["start_time"]) != (row["staff_id"], row["start_time"]):
+        for child in following:
+            if child["visit_id"] not in held:
                 visits.update_tx(db, registry, child["visit_id"], {"staff_id": row["staff_id"], "start_time": row["start_time"]},
                                  expected_version=child["version"], actor=actor, in_round=True)
         after = round_row(db, round_id)
         homecare_store.audit(db, actor, "visit_round.update", round_id, _audited(before), _audited(after))
-    return after
+        return _write_result(db, registry, {**after, "under_way": sorted(held)}, reply)
 
 
 def _additional_kind(children, *, legacy=False):
@@ -287,7 +307,8 @@ def _additional_kind(children, *, legacy=False):
     return next(iter(kinds)) if len(kinds) == 1 else None
 
 
-def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, expected_candidates=None, allowed=None):
+def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, expected_candidates=None,
+        allowed=None, reply=None):
     """Add one more resident of the round's place to a planned round as a visit of its own."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -320,8 +341,9 @@ def add(db, registry, round_id, values, *, expected_version, actor, expected_dig
                                                                             "patient_id": patient_id})
         absence = homecare_absences.active_on(db, before["round_date"], [patient_id]).get(patient_id)
         name = records.get(db, "patient", patient_id)["name"]
-    return {**after, "added": added, "absent": [] if absence is None else [
-        {"patient_id": patient_id, "name": name, "absence_kind": absence["kind"]}]}
+        record = {**after, "added": added, "absent": [] if absence is None else [
+            {"patient_id": patient_id, "name": name, "absence_kind": absence["kind"]}]}
+        return _write_result(db, registry, record, reply)
 
 
 def candidates(db, round_date, *, facility_id, unit_id=None):
@@ -439,8 +461,9 @@ def set_status(db, registry, round_id, status, *, expected_version, actor, expec
     """Complete or cancel a planned round and its unchecked child visits in one transaction.
 
     Completion needs the round's staff and at least one visit that is not cancelled; when any visit cannot be
-    made done by the actor, nothing is written and ``fields`` names those residents. ``actuals`` optionally gives
-    the actual times of some of those visits (None gives none); a wrong time is refused for the whole round too.
+    made done by the actor, nothing is written and ``fields`` names those residents. A round with a visit under way
+    is not cancelled. ``actuals`` optionally gives the actual times of some of those visits (None gives none); a wrong
+    time is refused for the whole round too.
     """
     if status not in ("done", "cancelled"):
         raise ValueError("bad_request")
@@ -494,6 +517,8 @@ def set_status(db, registry, round_id, status, *, expected_version, actor, expec
         else:
             if any(child["status"] == "done" for child in children):
                 raise homecare_store.Conflict("round_has_done_visits")
+            if visits.under_way_ids(db, registry, [child["visit_id"] for child in children if child["status"] == "planned"]):
+                raise homecare_store.Conflict("round_under_way")
             for child in children:
                 if child["status"] == "planned":
                     visits.update_tx(db, registry, child["visit_id"], {"status": "cancelled"},

@@ -206,7 +206,8 @@ def test_closing_carryover_audits_only_returned_patients(env, recorded_closing, 
     answer = json.loads(raw)
     # Each post carries the patient name and post time the list shows (unknown stays null), never the body.
     shown = {100: (1, "合成 花子", 1000), 101: (1, "合成 花子", None), 200: (2, None, None)}
-    items = [dict(zip(("message_id", "project_id", "patient_name", "posted_at_ts"), (mid, *shown[mid])))
+    items = [dict(zip(("message_id", "project_id", "patient_name", "posted_at_ts"), (mid, *shown[mid])),
+                  organization=None, profession=None, patient_id=None, member_review=None)
              for mid in message_ids]
     assert status == 200 and answer["items"] == items and answer["count"] == len(items)
     entry, = _closing_access(env, "carryover")

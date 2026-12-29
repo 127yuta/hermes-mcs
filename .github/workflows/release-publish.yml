@@ -29,14 +29,72 @@ concurrency:
   queue: max
 
 jobs:
-  identify:
-    # upstream ci runとtag/acceptanceを照合し固定BuildRequestを出力(PUB10)。
-    # 受入票はこのdefault branch workflow内のcollectorが生成・中央登録し、
-    # 手動復旧では中央の署名済み登録票を読む。candidate tagのcodeは実行しない。
+  route:
+    # 上流のブランチ名はタグ名とは限らない。中央のenvironmentや
+    # OIDCを使う前に、タグCIの未信頼hintで専用版だけを除外する。
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      hint: ${{ steps.target.outputs.hint }}
+    steps:
+      - name: select central publication target
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 手動復旧は署名済み受入票からbuild_request.pyでタグを判定する。
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            exit 0
+          fi
+          attempt=1
+          while ! gh run download "$UPSTREAM_RUN_ID" -n publication-request -D hint --repo "$REPO"; do
+            if [ "$attempt" -ge 6 ]; then
+              echo "::error::タグCIの publication-request を6回試行しても取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
+              exit 1
+            fi
+            echo "タグCIの publication-request をまだ取得できません。10秒待って再確認します（${attempt}/6）。"
+            sleep 10
+            attempt=$((attempt + 1))
+          done
+          if [ ! -s hint/publication-request.json ]; then
+            echo "::error::publication-request に必要な hint/publication-request.json がないか、空です。"
+            exit 1
+          fi
+          # checkoutせず、信頼するworkflow内の値をrelease_install_only.TAGとテストで照合する。
+          python3 -I - <<'PY'
+          import json
+          import os
+          with open("hint/publication-request.json", "rb") as source:
+              raw = source.read(4097)
+          if len(raw) > 4096:
+              raise SystemExit("publication-request exceeds 4 KiB")
+          hint = json.loads(raw)
+          tag = hint.get("tag") if isinstance(hint, dict) else None
+          if not isinstance(tag, str) or not tag:
+              raise SystemExit("publication-request tag missing")
+          if tag == "v1.5.3":
+              print(f"::notice::{tag} は新規導入・Mac再導入専用のため中央登録と自動更新の発行を省きます。")
+          else:
+              # JSONを必ず1行に戻す。hintの値はシェルや式として展開しない。
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("hint=" + json.dumps(hint, separators=(",", ":")), file=output)
+          PY
+
+  identify:
+    # upstream ci runとtag/acceptanceを照合し固定BuildRequestを出力(PUB10)。
+    # 受入票はこのdefault branch workflow内のcollectorが生成・中央登録し、
+    # 手動復旧では中央の署名済み登録票を読む。candidate tagのcodeは実行しない。
+    needs: route
+    if: github.event_name == 'workflow_dispatch' || needs.route.outputs.hint != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: mcs-release-publish
@@ -60,7 +118,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
-          REPO: ${{ github.repository }}
+          PUBLICATION_HINT: ${{ needs.route.outputs.hint }}
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
           INPUT_REQUEST_ID: ${{ inputs.request_id }}
           INPUT_ACCEPTANCE_ID: ${{ inputs.acceptance_id }}
@@ -82,23 +140,8 @@ jobs:
               --pins deployment/release-publisher/pins.json \
               --output acceptance/acceptance.json
           else
-            download_artifact() {
-              local name="$1" file="$2" attempt=1
-              while ! gh run download "$UPSTREAM_RUN_ID" -n "$name" -D "${file%/*}" --repo "$REPO"; do
-                if [ "$attempt" -ge 6 ]; then
-                  echo "::error::タグCIの $name を6回試行しても取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
-                  exit 1
-                fi
-                echo "タグCIの $name をまだ取得できません。10秒待って再確認します（${attempt}/6）。"
-                sleep 10
-                attempt=$((attempt + 1))
-              done
-              if [ ! -s "$file" ]; then
-                echo "::error::$name に必要な $file がないか、空です。"
-                exit 1
-              fi
-            }
-            download_artifact publication-request hint/publication-request.json
+            mkdir -p hint
+            printf '%s\n' "$PUBLICATION_HINT" > hint/publication-request.json
             TAG=$(python3 -c 'import json; print(json.load(open("hint/publication-request.json"))["tag"])')
             python3 scripts/development/collect_release_acceptance.py \
               --tag "$TAG" \
@@ -124,13 +167,13 @@ jobs:
           ACCEPTANCE_ID: ${{ inputs.acceptance_id }}
         run: |
           set -euo pipefail
-          # hintは未信頼 — build_request.pyがrun APIで再照合する。
-          HINT_ARGS=()
-          if [ -f hint/publication-request.json ]; then
-            HINT_ARGS=(--hint hint/publication-request.json)
+          # 自動経路のhintはbuild_request.pyがrun APIで再照合する。
+          # 手動復旧では作業領域にhintがあっても署名済み受入票だけを使う。
+          BUILD_ARGS=(--from-env)
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            BUILD_ARGS+=(--hint hint/publication-request.json)
           fi
-          python3 scripts/development/build_request.py --from-env \
-            "${HINT_ARGS[@]}" \
+          python3 scripts/development/build_request.py "${BUILD_ARGS[@]}" \
             --expect-request-id "${REQUEST_ID:-}" \
             --expect-acceptance-id "${ACCEPTANCE_ID:-}" \
             --policy deployment/release-publisher/policy.json \
@@ -343,8 +386,17 @@ jobs:
           set -euo pipefail
           gh run download "$GITHUB_RUN_ID" -n authorize-result \
             -D work --repo "$REPO"
-      - name: github release draft/upload/publish
+      - name: restore previous publish binding
+        id: restore
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I -B "$GITHUB_WORKSPACE/scripts/development/release_publish_artifacts.py"
+      - name: github release draft/upload/publish
+        id: release
+        env:
+          MCS_PUBLISH_PROVEN_UNSTARTED: ${{ steps.restore.outputs.proven_unstarted }}
           MCS_PUBLISH_EXECUTE: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
@@ -354,11 +406,25 @@ jobs:
             --authorize work/authorize-result.json \
             --assets-dir work/rel/assets \
             --pins deployment/release-publisher/pins.json \
-            --output publish-observation.json
+            --output obs/publish-observation.json
+          test -s obs/publish-observation.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        id: observation
         with:
           name: publish-observation
-          path: publish-observation.json
+          path: |
+            obs/publish-observation.json
+            obs/publish-observation.binding.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: save failed publish binding
+        if: >-
+          failure() && (steps.release.outcome == 'failure' || steps.observation.outcome == 'failure') &&
+          hashFiles('obs/publish-observation.binding.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: publish-binding-${{ github.run_id }}-${{ github.run_attempt }}
+          path: obs/publish-observation.binding.json
           retention-days: 7
           if-no-files-found: error
 
@@ -389,6 +455,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          umask 077
+          mkdir obs
           gh run download "$GITHUB_RUN_ID" -n authorize-result -D work --repo "$REPO"
           gh run download "$GITHUB_RUN_ID" -n publish-observation -D obs --repo "$REPO"
       - name: gh release verify + verify-asset
@@ -398,25 +466,25 @@ jobs:
           set -euo pipefail
           TAG=$(python3 -c "import json;print(json.load(open('work/authorize-result.json'))['publish_plan']['request']['source']['tag'])")
           gh release verify "$TAG" -R "$GITHUB_REPOSITORY"
-          # assetごとの整合検証: GitHubから再downloadしてsha256/sizeを
-          # plan値と照合する(verify-asset相当を自前でfail-closed実施)。
+          # 再取得した各添付を計画のサイズ・ハッシュとGitHubの証明の両方に照合する。
           python3 - <<'PY'
           import hashlib, json, os, subprocess, sys
           plan = json.load(open('work/authorize-result.json'))
           tag = plan['publish_plan']['request']['source']['tag']
           repo = os.environ['GITHUB_REPOSITORY']
-          os.makedirs('redownload', exist_ok=True)
+          os.mkdir('redownload', 0o700)
           for asset in plan['publish_plan']['assets']:
               name = asset['name']
               path = os.path.join('redownload', name)
               subprocess.run(
                   ['gh', 'release', 'download', tag, '-p', name,
-                   '-D', 'redownload', '--clobber', '-R', repo],
+                   '-D', 'redownload', '-R', repo],
                   check=True)
               data = open(path, 'rb').read()
               if len(data) != asset['size'] \
                       or hashlib.sha256(data).hexdigest() != asset['sha256']:
                   sys.exit('asset digest mismatch: ' + name)
+              subprocess.run(['gh', 'release', 'verify-asset', tag, path, '-R', repo], check=True)
           PY
       - name: central register
         env:

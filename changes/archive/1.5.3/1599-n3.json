@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "自動整理を待たずに訪問前の確認と手入力を開始",
+  "summary": "訪問前は確認事項の全件を先に表示します。聞き取りでは原文と使い道を先に確認でき、必要なときに見出しから原文へ戻れます。自動整理が無効な場合、処理中、一部失敗、候補なしを区別して表示します。",
+  "upgrade": "画面を更新してください。自動整理の設定は変わりません。",
+  "details": ["通信が途切れたときは、見出しを取得できなかったことを示します。入力した内容はそのまま残ります。"],
+  "refs": ["mcs/views/local_chat/pharmacy_brief_digest.js", "mcs/views/local_chat/pharmacy_hearing_organize.js"]
+}

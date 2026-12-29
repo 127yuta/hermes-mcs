@@ -45,6 +45,20 @@ def test_deep_prioritizes_missing_within_ten_background_targets(world):
     assert adapter.calls == [150, 160, *range(10, 81, 10)]
 
 
+def test_refresh_orders_by_fetch_time_of_latest_summary_per_project(world):
+    db, clock = world
+    cutoff = clock[0] - ledger_karte_summary.KARTE_SUMMARY_REFRESH_S
+    with db.db:
+        db.db.execute("UPDATE patients SET last_seen=0 WHERE project_id IN (3,4)")
+        # The newest summary can have an earlier fetch time than the original.
+        for pid, offset in ((1, 0), (2, -1), (3, -1), (4, -1), (5, 1)):
+            db.artifact_add_tx("karte_summary", '{"empty":true}', project_id=pid,
+                               meta={"karte_id": pid * 10, "fetched_at": cutoff + offset})
+            db.artifact_add_tx("other", "{}", project_id=pid, meta={"fetched_at": clock[0]})
+    assert db.karte_summary_stale(10) == [3, 4, 2, 1]
+    assert db.karte_summary_stale(2) == [3, 4]
+
+
 def test_due_fresh_chats_keep_priority_and_total_cap(world):
     db, clock = world
     clock[0] += ledger_karte_summary.KARTE_SUMMARY_REFRESH_S
@@ -85,7 +99,9 @@ def test_failed_refresh_keeps_success_and_backoff_before_retry(world, permanent)
     assert result["errors"] == [{"project": 1, "kind": "http_error"}]
     assert result["fetched"] == 0 and db.karte_summary_current(1) == before
     assert db.karte_summary_stale(10) == []
-    clock[0] += ledger_karte_summary.KARTE_SUMMARY_BACKOFF_S + 1
+    clock[0] += ledger_karte_summary.KARTE_SUMMARY_BACKOFF_S
+    assert db.karte_summary_stale(10) == []
+    clock[0] += 1
     assert db.karte_summary_stale(10) == [1]
     fixed = _MemoAdapter()
     assert _run_stage(fixed, db, jobs_only=True)["karte_summary"]["fetched"] == 1

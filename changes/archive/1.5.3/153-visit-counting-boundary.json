@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "訪問回数の集計対象を職種ごとの宣言と照合",
+  "summary": "訪問回数の集計に、別の職種の集計区分や自分の職種で定義していない訪問の種類が含まれている場合は、登録時に検出します。薬局で集計する訪問の種類と回数は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "週と月の集計区分、その対象となる訪問の種類を職種モジュールの登録時に確認します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_modules.py",
+    "tests/homecare/test_homecare_modules.py"
+  ]
+}

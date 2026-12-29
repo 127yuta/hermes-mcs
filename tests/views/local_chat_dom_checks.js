@@ -8,22 +8,27 @@
 // A check belongs to the suite of its feature under local_chat_dom/suites/, listed in that file's exports.
 const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
 
-// The run order. All suites share one page, so a later suite sees what the earlier ones left.
+// Suites share one page in this order. Between suites only the body and implicit page roots
+// keep their subtrees indexed by ID. Reinserting a detached subtree restores its IDs.
 const SUITES = [
   "staff_enrollment", "timeline_detail", "patient_selection", "chat_screen", "chat_workflow", "chat_channels",
   "chat_defects", "chat_units", "chat_periods", "chat_focus", "visits", "facilities", "resident_session",
-  "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination",
+  "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination", "professional_review",
   "patient_board", "patient_records", "operations_ux", "rx_paper", "rx_reception", "rx_copy_usage", "rx_periods_rows",
-  "rx_prep", "rx_read_review", "rx_scan", "rx_defaults", "rx_entry_stats", "rx_marks", "rx_upcoming", "rx_starts", "rx_dose_table",
-  "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "rx_drug_timeline", "report_checklist", "collab", "model_runs",
-  "sheet_pipeline", "visit_task_reviews", "day_overview", "route_planning", "visit_run", "visit_audio", "visit_transcript", "documents", "document_review", "report_outputs",
+  "rx_prep", "rx_preparation_routes", "rx_read_review", "rx_scan", "rx_defaults", "rx_entry_stats", "rx_marks",
+  "rx_upcoming", "rx_starts", "rx_dose_table",
+  "rx_pagination", "rx_confirmation_pages", "rx_stages", "rx_drug_picker", "rx_usage_flow", "rx_keyboard",
+  "rx_visit_comparison", "rx_issue_history", "rx_read_matches", "rx_registration", "rx_read_focus",
+  "rx_batches", "rx_previous_do", "rx_u09_u12",
+  "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "rx_drug_timeline", "rx_change_impact", "rx_change_reasons", "rx_outcomes", "rx_onsite_checks", "rx_visit_handoff", "rx_visit_effort", "rx_matching", "rx_problems", "rx_problem_candidates", "rx_wishes", "rx_goals", "rx_rounds", "rx_interventions", "rx_hearings", "rx_reuse", "hearing_organization", "patient_evidence", "pharmacy_clinical", "report_checklist", "plan_recheck", "collab", "model_runs",
+  "sheet_pipeline", "pharmacy_state", "pharmacy_life", "pharmacy_life_timeline", "pharmacy_home_observations", "contacts", "contact_topics", "visit_task_reviews", "day_overview", "today_board", "change_worklist", "month_calendar", "visit_companions", "patient_tags", "patient_coverages", "route_planning", "visit_run", "record_checklist", "previsit_sheet", "visit_audio", "visit_transcript", "documents", "document_review", "report_outputs", "meetings", "multi_profession",
 ];
 // What a suite needs from an earlier one when --suite runs it without the rest (page state its checks start from).
 // Chat checks restore the screen's stubbed patient list when they leave the deck.
 // Without it their cleanup waits for the low-level fetch stub indefinitely.
 const chatPrerequisites = ["patient_selection", "chat_screen"];
 const NEEDS = {
-  visits: ["patient_selection"],
+  visits: ["patient_selection"], visit_companions: ["patient_selection"],
   chat_workflow: chatPrerequisites, chat_channels: chatPrerequisites, chat_defects: chatPrerequisites,
   chat_units: chatPrerequisites, chat_periods: chatPrerequisites, chat_focus: chatPrerequisites,
   stamps_requests: ["patient_selection", "facilities"], patient_board: ["patient_selection"],
@@ -54,21 +59,27 @@ function takeOptions() {
 }
 
 const {list, partial, selected} = takeOptions();
-const {pharmacyLoaded, storageUses} = require("./local_chat_dom/runtime");
-const {collectCheck, collectedFailures} = require("./local_chat_dom/registry");
+const {pharmacyLoaded, releaseDetachedIds, storageUses} = require("./local_chat_dom/runtime");
+const {collectCheck, collectedFailures, reportFailure} = require("./local_chat_dom/registry");
 const suites = selected.map(name => ({name, checks: require(`./local_chat_dom/suites/${name}`)}));
 
 async function main() {
-  for (const {checks} of suites) {
+  for (const {name, checks} of suites) {
     for (const {id, run, collect, pharmacy} of checks) {
       if (pharmacy && !pharmacyLoaded) continue;
       if (collect) await collectCheck(id, run);
       else {
         // A synchronous check is not awaited, so it adds no turn between its neighbours.
-        const pending = run();
-        if (pending) await pending;
+        try {
+          const pending = run();
+          if (pending) await pending;
+        } catch (error) {
+          reportFailure(`${name}/${id}`, error);
+          break;
+        }
       }
     }
+    releaseDetachedIds();
   }
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");

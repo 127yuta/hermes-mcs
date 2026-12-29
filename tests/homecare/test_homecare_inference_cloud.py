@@ -1,4 +1,5 @@
 """合成台帳でクラウドの送信境界を検査する。提供者や原本には接続しない。"""
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import sqlite3
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import homecare_inference_cloud as cloud
 import homecare_inference_contract as contract
 import homecare_links
 import homecare_memos
+import homecare_store
 import homecare_testkit as kit
 import homecare_visits
 import pharmacy_cloud_sources as sources
@@ -17,9 +19,7 @@ import pharmacy_memo_draft as memo
 from mcs_util import payload_hash
 
 
-@pytest.fixture
-def world(tmp_path):
-    db = kit.connect(tmp_path / "homecare.db")
+def _cloud_source(db):
     actor = kit.first_staff(db)["staff_id"]
     patient = kit.patient(db, actor)["patient_id"]
     visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
@@ -32,8 +32,14 @@ def world(tmp_path):
     assert cloud.reference(*args, {12}) is None
     source = cloud.reference(*args, {11})
     assert source["room"] == 11
-    yield db, source, data, actor, visit
-    db.close()
+    return source, data, actor, visit
+
+
+@pytest.fixture
+def world(tmp_path):
+    with closing(kit.connect(tmp_path / "homecare.db")) as db:
+        source, data, actor, visit = _cloud_source(db)
+        yield db, source, data, actor, visit
 
 
 def test_local_by_default_and_no_cloud_conversation(world):
@@ -141,6 +147,61 @@ def test_cloud_ask_passes_only_a_bound_reference_to_the_child(world, tmp_path, m
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("source", ["legacy", "enrolled", "foreign", "homecare", "outdated"])
+def test_cloud_accounting_checks_the_main_ledger_before_opening_the_writer(tmp_path, monkeypatch, source):
+    import ledger
+    import mcs_tenant
+    import tenant_enrollment
+    import mcs_util
+    import tenant_database
+
+    root = tmp_path / "office"
+    root.mkdir(mode=0o700)
+    path = root / "data" / "ledger.db"
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    monkeypatch.setattr(cloud, "HOME", str(root))
+    monkeypatch.setattr(cloud, "DB", str(path))
+    monkeypatch.setattr(cloud.writer_lock, "HOME", str(root))
+    monkeypatch.setattr(cloud.writer_lock, "code_stamp", lambda: 1)
+    account = {"mcs_login_id": "synthetic", "mcs_account_user_id": 123}
+    if source != "legacy":
+        tenant_enrollment.enroll(root, account)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if source == "homecare":
+        homecare_store.connect(path, kit.REGISTRY.modules).close()
+    elif source == "foreign":
+        other = tmp_path / "other"
+        other.mkdir(mode=0o700)
+        with monkeypatch.context() as patch:
+            patch.setattr(mcs_util, "HOME", str(other))
+            tenant_enrollment.enroll(other, {**account, "mcs_login_id": "synthetic-other"})
+            ledger.Ledger(str(other / "copy.db")).close()
+        (other / "copy.db").rename(path)
+    else:
+        with closing(ledger.Ledger(str(path))) as original:
+            if source == "outdated":
+                original.db.execute(f"PRAGMA user_version={ledger.SCHEMA_VERSION - 1}")
+
+    calls = []
+
+    def work(writer, *, transport):
+        calls.append(tenant_database.read(writer.db, "ledger"))
+        return {"state": "checked"}
+
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [11], "routes": ["homecare"]}}
+    assert cloud.with_accounting(cfg, root, 12, 123, work) == {"state": "unavailable"}
+    if source in ("legacy", "enrolled"):
+        assert cloud.with_accounting(cfg, root, 11, 123, work) == {"state": "checked"}
+        assert calls == [mcs_tenant.tenant_id(root)]
+    else:
+        before = path.read_bytes()
+        monkeypatch.setattr(ledger, "Ledger", lambda path: pytest.fail("opened writer before checking ledger"))
+        error = ValueError if source == "outdated" else mcs_tenant.TenantError
+        with pytest.raises(error):
+            cloud.with_accounting(cfg, root, 11, 123, work)
+        assert not calls and path.read_bytes() == before
+
+
 def test_locked_work_releases_only_for_transport(tmp_path, monkeypatch):
     from contextlib import contextmanager
     import ledger
@@ -215,7 +276,66 @@ def test_cloud_requires_its_own_approval():
     assert check(model) == "corpus_changed"
 
 
-@pytest.mark.parametrize("column", ["body", "guidance", "consultation", "points"])
+# Only the two immutable patient profiles are shared. Each sample owns its TEMP table and connection.
+@pytest.fixture(scope="module")
+def private_profile(tmp_path_factory):
+    path = tmp_path_factory.mktemp("cloud-private") / "homecare.db"
+    with closing(kit.connect(path)) as db:
+        source, *_ = _cloud_source(db)
+        patient = source["patient"]
+        db.execute("UPDATE patients SET address='合成都合成区桜丘町1-2-3',contact_note='合成の目印',access_note='合成の経路',"
+                   "contact_phone='内線123' WHERE patient_id=?", (patient,))
+        db.execute("INSERT INTO pharmacy_cooperation_patient_profiles(patient_id,shared_address,shared_contact,"
+                   "emergency_contact,visit_caution,created_at,updated_at) VALUES(?,?,?,?,?,0,0)",
+                   (patient, "合成通り", "連携の連絡手順", "連携の緊急手順", "連携の入室注意"))
+    return path, patient
+
+
+@pytest.fixture(scope="module")
+def generic_profile(tmp_path_factory):
+    path = tmp_path_factory.mktemp("cloud-generic") / "homecare.db"
+    with closing(kit.connect(path)) as db:
+        source, *_ = _cloud_source(db)
+        patient = source["patient"]
+        db.execute("UPDATE patients SET phone='0',address='なし',contact_note='特になし',access_note='不明' "
+                   "WHERE patient_id=?", (patient,))
+        db.execute("INSERT INTO patient_keypersons(patient_id,name,phone,contact_order,note,created_at,updated_at) "
+                   "VALUES(?,?,?,?,?,0,0)", (patient, "合成 家族", "－", 1, "未確認"))
+    return path, patient
+
+
+_TEXT_COLUMNS = ("body", "guidance", "consultation", "points")
+
+
+@contextmanager
+def _text_source(profile, column, value):
+    path, patient = profile
+    with closing(homecare_store.connect_readonly(path)) as db:
+        # Shadow just the requested source. Reading the other table must not reject the same text.
+        if column == "body":
+            db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
+            db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, value))
+        else:
+            assert column in _TEXT_COLUMNS
+            db.execute("CREATE TEMP TABLE pharmacy_visit_records(record_id,patient_id,status,guidance,consultation,points)")
+            db.execute(f"INSERT INTO pharmacy_visit_records(record_id,patient_id,status,{column}) "
+                       "VALUES(1,?,'confirmed',?)", (patient, value))
+        yield db, patient, 1
+
+
+@pytest.mark.parametrize("column", _TEXT_COLUMNS)
+def test_benign_text_passes_with_registered_private_details(private_profile, column):
+    text = "合成の文。服用良好。"
+    with _text_source(private_profile, column, text) as args:
+        if column == "body":
+            assert sources.memo(*args) == {"memo": text}
+        else:
+            expected = {"guidance": "", "consultation": "", "points": ""}
+            expected[column] = text
+            assert sources.report(*args) == expected
+
+
+@pytest.mark.parametrize("column", _TEXT_COLUMNS)
 @pytest.mark.parametrize("private", [
     "０９０ ー ００００－００００", "０３（００００）００００", "090、1234、5678", "090：1234：5678",
     "〇九〇一二三四五六七八", "合成町 三 丁目", "〇丁目", "２ ― ３−４", "桜台一ノ二ノ三", "桜台一の二の三",
@@ -234,23 +354,10 @@ def test_cloud_requires_its_own_approval():
     "合成マンション。\n12/24", "合成区 分別 12/24",
     "連携の連絡手順", "連携の緊急手順", "連携の入室注意",
 ])
-def test_refuse_the_entire_cloud_request_for_private_text(world, column, private):
-    db, source, *_ = world
-    patient = source["patient"]
-    db.execute("UPDATE patients SET address='合成都合成区桜丘町1-2-3',contact_note='合成の目印',access_note='合成の経路',"
-               "contact_phone='内線123' WHERE patient_id=?", (patient,))
-    db.execute("INSERT INTO pharmacy_cooperation_patient_profiles(patient_id,shared_address,shared_contact,"
-               "emergency_contact,visit_caution,created_at,updated_at) VALUES(?,?,?,?,?,0,0)",
-               (patient, "合成通り", "連携の連絡手順", "連携の緊急手順", "連携の入室注意"))
-    # Shadow only the two collectors' source tables. No writes to confirmed records.
-    db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
-    db.execute("CREATE TEMP TABLE pharmacy_visit_records(record_id,patient_id,status,guidance,consultation,points)")
-    value = "合成の文。" + private
-    db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, value))
-    db.execute(f"INSERT INTO pharmacy_visit_records(record_id,patient_id,status,{column if column != 'body' else 'points'}) "
-               "VALUES(1,?,'confirmed',?)", (patient, value))
-    with pytest.raises(ValueError, match="invalid_fields"):
-        (sources.memo if column == "body" else sources.report)(db, patient, 1)
+def test_refuse_the_entire_cloud_request_for_private_text(private_profile, column, private):
+    with _text_source(private_profile, column, "合成の文。" + private) as args:
+        with pytest.raises(ValueError, match="invalid_fields"):
+            (sources.memo if column == "body" else sources.report)(*args)
 
 
 @pytest.mark.parametrize("text", [
@@ -287,16 +394,9 @@ def test_refuse_the_entire_cloud_request_for_private_text(world, column, private
     "逆流性食道炎の薬を1日1回。", "尿道炎で3日分。", "三食後に飲む薬が一部残っていた。",
     "市民病院を受診した。\n薬は1日3回。", "スマホのアラームで1日2回飲んでいる。", "水分は1日1500ml。", "二十八日分のうち十二錠残り。",
 ])
-def test_ordinary_clinical_notes_and_generic_registered_values_pass_cloud_check(world, text):
-    db, source, *_ = world
-    patient = source["patient"]
-    db.execute("UPDATE patients SET phone='0',address='なし',contact_note='特になし',access_note='不明' "
-               "WHERE patient_id=?", (patient,))
-    db.execute("INSERT INTO patient_keypersons(patient_id,name,phone,contact_order,note,created_at,updated_at) "
-               "VALUES(?,?,?,?,?,0,0)", (patient, "合成 家族", "－", 1, "未確認"))
-    db.execute("CREATE TEMP TABLE visit_memos(memo_id,patient_id,body)")
-    db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, text))
-    assert sources.memo(db, patient, 1) == {"memo": text}
+def test_ordinary_clinical_notes_and_generic_registered_values_pass_cloud_check(generic_profile, text):
+    with _text_source(generic_profile, "body", text) as args:
+        assert sources.memo(*args) == {"memo": text}
 
 
 def test_cloud_check_works_without_cooperation_profiles_table(world):

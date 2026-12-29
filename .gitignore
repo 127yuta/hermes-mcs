@@ -4,9 +4,12 @@ chrome-profile/
 token_cache.json
 config.json
 config.json.*
+.machisoi-tenant.json
+.machisoi-tenant.pending
 external_transfer.json
 external_transfer.required
 .install-options-migration.pending
+.update-completion.pending
 .install-options-migration.reconcile.*
 .install-claim.json
 .install-claim.json.tmp

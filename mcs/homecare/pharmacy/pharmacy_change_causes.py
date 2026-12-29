@@ -68,8 +68,10 @@ def create_tx(db, values, *, actor, registry):
         raise Conflict("cause_already_linked")
     now = time.time()
     cause_id = db.execute(
-        f"INSERT INTO pharmacy_change_causes(patient_id,prescription_id,{key},created_by,created_at,updated_at) "
-        "VALUES (?,?,?,?,?,?)", (rx["patient_id"], rx["prescription_id"], target, actor, now, now)).lastrowid
+        f"INSERT INTO pharmacy_change_causes(patient_id,prescription_id,{key},created_by,created_at,updated_at,"
+        "prescription_version,target_version) VALUES (?,?,?,?,?,?,?,?)",
+        (rx["patient_id"], rx["prescription_id"], target, actor, now, now,
+         rx["version"], values["expected_target_version"])).lastrowid
     created = get_cause(db, cause_id)
     audit(db, actor, "pharmacy.change-cause.create", cause_id, None, created)
     return created
@@ -103,7 +105,8 @@ def live(db, patient_id):
     """The patient's joins that are not removed, with who joined them and the visit as it stands now (moved,
     cancelled or done), so a joined cause is named even when it left the timeline's window."""
     return [dict(row) for row in db.execute(
-        "SELECT c.cause_id,c.version,c.prescription_id,c.visit_id,c.inquiry_id,c.created_at,s.name AS created_by_name,"
+        "SELECT c.cause_id,c.version,c.prescription_id,c.prescription_version,c.target_version,c.visit_id,c.inquiry_id,"
+        "c.created_at,s.name AS created_by_name,"
         "v.visit_date,v.status AS visit_status,v.kind AS visit_kind,v.purposes AS visit_purposes,"
         "v.purpose_note AS visit_purpose_note "
         "FROM pharmacy_change_causes c LEFT JOIN staff s ON s.staff_id=c.created_by "

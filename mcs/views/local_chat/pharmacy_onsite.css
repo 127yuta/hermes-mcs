@@ -1,0 +1,34 @@
+/* The enclosing visit keeps its identity and safety band above the scrolling handoff. */
+@media screen {
+  .visit-run .handoff-header-visible .handoff-in-header { display: none; }
+}
+.onsite-checks, .onsite-checks > .previsit-parts {
+  gap: var(--space-8);
+  overflow-wrap: anywhere;
+}
+.onsite-checks > :is(h4, p), .visit-run-stage .onsite-checks > h4, .onsite-checks .onsite-line > details > p { margin: 0; }
+.onsite-checks > h4, .visit-handoff .previsit-parts :is(h4, .handoff-change strong) { color: var(--accent-ink); }
+.onsite-checks > h4, .visit-handoff .previsit-parts h4 { font-size: var(--fs); }
+.onsite-checks > h4, .handoff-change + .handoff-change {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-10);
+}
+.onsite-checks .handoff-change { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-8); }
+.handoff-date { display: inline-block; max-width: 100%; }
+p > .handoff-date { margin-inline-start: var(--space-8); }
+.onsite-checks .onsite-heading { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-12); align-items: baseline; }
+.onsite-heading > span { color: var(--ink); font-size: var(--fs-sm); }
+.handoff-change > p { flex-basis: 100%; }
+.onsite-checks .onsite-line, .onsite-line > .hc-details { padding: 0; }
+.onsite-line > details > summary > span { min-width: 0; }
+.onsite-reason { display: block; }
+.onsite-checks .text-button, .onsite-return, .onsite-checks .hc-details > summary,
+.visit-handoff > summary {
+  min-height: var(--size-44);
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.onsite-checks .onsite-line > details > summary { padding-block: var(--space-6); }
+.onsite-checks .onsite-line > details[open] { padding-bottom: var(--space-8); }
+.onsite-checks .onsite-line > details[open] > summary { color: var(--accent-ink); }
+.onsite-checks .onsite-line > details > .post-body:empty { display: none; }

@@ -19,12 +19,14 @@ import service_management
 import update_discovery
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 import pytest
 import mcs_update
 import mcs_util
 from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db
+from mcs_update_testkit import PollClock
 from mcs_update_testkit import _apply_env as _apply_env, _rec as _rec, prepared_run_log as prepared_run_log, updater as updater
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 
@@ -127,6 +129,70 @@ def test_apply_unreachable_origin_keeps_receipt_and_attempts(updater, tmp_path, 
     assert "cid-offline" not in after.get("executed", {})
     assert "v1.1.0" not in after.get("attempts", {})
     assert after["stages"] == []
+
+
+@pytest.mark.parametrize("failure,reserved,detail", [
+    ("lookup", False, None),
+    ("lookup", True, "git_failed: fetch (origin_unverified)"),
+    ("probe", False, None),
+    ("probe", True, "git_failed: fetch (origin_unverified)"),
+    ("fetch_raised", False, "git_failed: fetch (exit=128)"),
+    ("partial", False, "git_failed: rev-parse (exit=128)"),
+])
+def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypatch, capsys, failure, reserved, detail):
+    """A refused destination precedes fetch. A one-time reservation still ends on this attempt."""
+    verify = update_discovery.remote_tag_sha
+    _apply_env(updater, monkeypatch)
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", verify)
+    tag, sha = "v1.1.0", "a" * 40
+    origin = "https://github.com/127yuta/hermes-mcs.git"
+    target = "https://github.com/127yuta/machisoi.git"
+    lookup = ["remote", "get-url", "origin"]
+    probe = ["ls-remote", "--get-url", target]
+    remote = ["ls-remote", target, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
+    fetch = ["fetch", "--tags", target]
+    calls = []
+    notices = []
+    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **_kw: notices.append(text) or True)
+
+    def run(argv, timeout, environment):
+        command = argv[3:]
+        calls.append(command)
+        if command == lookup and (failure != "lookup" or remote not in calls):
+            return subprocess.CompletedProcess(argv, 0, origin + "\n", "")
+        if command == remote:
+            return subprocess.CompletedProcess(argv, 0, f"{sha}\trefs/tags/{tag}\n", "")
+        if command == probe and (failure != "probe" or remote not in calls):
+            return subprocess.CompletedProcess(argv, 0, target + "\n", "")
+        # Keep an exceptional runner failure distinct from the normal nonzero
+        # CompletedProcess below (partial fetch, followed by rev-parse).
+        if command == fetch and failure == "fetch_raised":
+            raise subprocess.CalledProcessError(128, argv, stderr="CANARY")
+        return subprocess.CompletedProcess(argv, 128, "", "CANARY")
+
+    monkeypatch.setattr(update_discovery.owned_process, "run_owned", run)
+    rc = updater.apply(tag, sha, "cid-fetch", not_after=int(time.time()) + 600 if reserved else None)
+    after = updater.journal_store.load_state(updater.STATE_PATH)
+    out = capsys.readouterr().out
+    expected = [lookup, probe, remote, lookup]
+    if failure != "lookup":
+        expected.append(probe)
+    if failure in ("fetch_raised", "partial"):
+        expected.append(fetch)
+    if failure == "partial":
+        # Fetch can partially succeed. The selected tag is unavailable locally in this case.
+        expected.append(["rev-parse", f"refs/tags/{tag}^{{commit}}"])
+    assert calls == expected
+    assert after["stages"] == [] and not after.get("applying")
+    assert "CANARY" not in out + str(after) + str(notices)
+    if detail is None:
+        assert rc == 2 and "cid-fetch" not in after.get("executed", {}) and tag not in after.get("attempts", {})
+        assert not notices and "承認は保留" in out and "origin に接続できない" not in out
+        assert "取得元URL" in out and "URL置換設定" in out
+    else:
+        assert len(notices) == 1 and "承認は保留" not in out
+        assert rc == 1 and after["executed"]["cid-fetch"]["result"] == after["attempts"][tag]["result"] == "failed"
+        assert after["executed"]["cid-fetch"]["detail"] == after["attempts"][tag]["detail"] == detail
 
 
 @pytest.mark.parametrize("head", ["target", "other"])
@@ -788,27 +854,82 @@ def test_post_merge_bail_refuses_sdk_rollback_only_after_install_started(updater
     target = _git(repo, "rev-parse", "v1.1.0^{commit}").stdout.strip()
     monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
     monkeypatch.setattr(update_apply, "_plan_runtime_migration", lambda *_args: None)
-    checked, reports = [], []
+    # An unknown cron listing would leave even the pre-install rollback unfinished.
+    monkeypatch.setattr(service_management, "inspect_cron", lambda _hermes: [])
+    failure = "post_merge_failed: synthetic"
+    clock = PollClock()
+    checked, waits, commands = [], [], []
+    stopped = None
+    wait_stopped, run = update_services._wait_stopped, update_services._run
 
     def child_failed(_sha, *, run_lock_fd):
         if installed:
             state = updater.journal_store.load_state(updater.STATE_PATH)
             state["applying"]["reinstall_started"] = True
             updater.journal_store.save_state(updater.STATE_PATH, state)
-        raise updater.UpdateError("post_merge_failed: synthetic")
+        raise updater.UpdateError(failure)
+
+    def refuse_sdk(entry, cfg):
+        checked.append((entry.get("prev_sha"), entry.get("sha"), entry.get("reinstall_started")))
+        return "standalone_sdk_rollback_unsupported"
+
+    def observe_wait(label, until):
+        nonlocal stopped
+        waits.append((label, until - clock.monotonic()))
+        stopped = wait_stopped(label, until)
+        return stopped
+
+    def observe_run(argv, *args, **kwargs):
+        if len(commands) >= 192:
+            pytest.fail("stop query limit exceeded")
+        result = run(argv, *args, **kwargs)
+        commands.append((tuple(argv), result.returncode, clock.elapsed_ns))
+        return result
 
     monkeypatch.setattr(update_apply, "_run_post_merge", child_failed)
-    monkeypatch.setattr(update_apply, "_standalone_sdk_rollback_error",
-                        lambda entry, cfg: checked.append(True) or "standalone_sdk_rollback_unsupported")
-    monkeypatch.setattr(update_apply, "_report", lambda *a, **k: reports.append(a))
-    assert updater.apply("v1.1.0", target, "cid-sdk") == 1
-    assert bool(checked) is installed
+    monkeypatch.setattr(update_apply, "_standalone_sdk_rollback_error", refuse_sdk)
+    # Keep the real stop check and conftest's launchctl guard. Only this module skips real sleeps.
+    with monkeypatch.context() as poll:
+        poll.setattr(update_services, "time", clock)
+        poll.setattr(update_services, "_wait_stopped", observe_wait)
+        poll.setattr(update_services, "_run", observe_run)
+        assert updater.apply("v1.1.0", target, "cid-sdk") == 1
+
+    assert clock.error is None
+    assert Path(updater.MARKER_PATH).exists() is installed
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    attempt = state["attempts"]["v1.1.0"]
+    assert attempt["result"] == "failed"
     if installed:
+        assert attempt["detail"] == failure
+        assert checked == [(previous, target, True)]
         assert updater._head_sha() == target
-        assert reports[-1][0] == "runtime_restore_blocked"
-        assert "standalone_sdk_rollback_unsupported" in reports[-1][1]
+        label = service_contract.RESIDENT_LABELS[0]
+        service = f"gui/{os.getuid()}/{label}"
+        assert waits == [(label, 15.0)]
+        assert stopped is False
+        assert clock.sleeps == [0.5] * 30
+        assert commands == [(("launchctl", "bootout", service), 97, 0)] + [
+            (("launchctl", "print", service), 97, i * 500_000_000) for i in range(31)
+        ]
+        report = json.loads(Path(updater.REPORT_PATH).read_text())
+        assert report["result"] == "runtime_restore_blocked"
+        assert "standalone_sdk_rollback_unsupported" in report["detail"]
+        assert report["detail"].endswith("stop_unverified: UpdateError")
+        assert report["writers_stopped"] is False
+        assert report["apply_failure"] == failure
+        pending = state["applying"]
+        assert (pending["prev_sha"], pending["sha"]) == (previous, target)
+        assert pending["reinstall_started"] is True
+        assert pending["command_id"] == "cid-sdk" and "cid-sdk" not in state["executed"]
+        assert state["stages"][-1]["stage"] == "post_merge"
     else:
+        assert attempt["detail"].startswith(failure + " (rolled back)")
+        assert not checked and not waits and not commands and not clock.sleeps
         assert updater._head_sha() == previous
+        assert not Path(updater.REPORT_PATH).exists()
+        assert state["applying"] is None and not state["stages"]
+        assert state["executed"]["cid-sdk"]["result"] == "failed"
 
 
 def test_apply_says_when_it_ran_recovery_or_did_not_start(updater, monkeypatch, capsys):
@@ -1066,6 +1187,8 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         updater, monkeypatch, completed, migration_stage):
     """A completed reinstall may resume forward; an interrupted one gets exact completion steps."""
     repo = _apply_env(updater, monkeypatch, cfg={"runtime_mode": "standalone"})
+    Path(mcs_util.CONF_PATH).write_text(json.dumps({"runtime_mode": "standalone",
+                                                   "install_args": ["--no-llm", "--no-plugin"]}))
     _git(repo, "reset", "-q", "--hard", "v1.0.0")
     target = _git(repo, "rev-parse", "v1.1.0^{commit}").stdout.strip()
     monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
@@ -1153,17 +1276,58 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         steps = report["recovery_steps"]
         assert steps[0].endswith("mcs/ops/mcs_update.py status")
         assert "失敗原因" in steps[1]
-        assert "./install.sh --no-llm --no-services" in steps[2]
+        assert "./install.sh --no-llm --no-plugin --no-services" in steps[2]
         assert steps[3].endswith("mcs/ops/mcs_setup.py services")
         assert steps[4].endswith("mcs/ops/mcs_update.py reinstall-done")
         assert steps[5].endswith("mcs/ops/mcs_setup.py check")
         assert Path(updater.MARKER_PATH).exists()
 
 
-def test_reinstall_manual_steps_include_the_verified_saved_install_args(updater):
-    Path(mcs_util.CONF_PATH).write_text(json.dumps({"install_args": ["--no-brew"]}))
-    steps = update_apply._reinstall_manual_completion_steps({"install_args": ["--no-llm"]})
-    assert "./install.sh --no-brew --no-llm --no-services" in steps[2]
+@pytest.mark.parametrize("requested", [[], ["--no-llm"], ["--no-llm", "--no-brew"]])
+def test_reinstall_manual_steps_include_the_verified_saved_install_args(updater, requested):
+    Path(mcs_util.CONF_PATH).write_text(json.dumps({"install_args": ["--no-brew", "--no-llm"]}))
+    base, _ = updater._install_options_snapshot()
+    steps = update_apply._reinstall_manual_completion_steps({"install_args": requested, "install_options_base": base})
+    assert steps[2].endswith("./install.sh --no-brew --no-llm --no-services")
+
+
+@pytest.mark.parametrize("mode, saved, allowed", [
+    ("hermes", [], True), ("standalone", [], False), ("standalone", ["--no-llm"], False),
+    ("standalone", ["--no-plugin"], True), ("unknown", ["--no-plugin"], False),
+    ("hermes", ["--no-llm", "--no-brew"], False),
+])
+def test_manual_reinstall_accounts_for_implicit_flags_and_option_order(updater, mode, saved, allowed):
+    config = Path(mcs_util.CONF_PATH)
+    config.write_text(json.dumps({"runtime_mode": mode, "install_args": saved}))
+    before = config.read_bytes()
+    base, _ = updater._install_options_snapshot()
+    steps = update_apply._reinstall_manual_completion_steps({"install_args": [], "install_options_base": base})
+    assert ("./install.sh" in steps[2]) is allowed
+    assert ("reinstall-done" in " ".join(steps)) is allowed
+    assert config.read_bytes() == before
+
+
+@pytest.mark.parametrize("case", ["--no-llm", "--no-recovery", "changed", "missing", "invalid", "legacy", "no_base"])
+def test_reinstall_manual_steps_hold_when_direct_install_could_change_settings(updater, case):
+    config = Path(mcs_util.CONF_PATH)
+    saved = json.dumps({"install_args": ["--no-brew"]})
+    config.write_text("{}" if case in ("missing", "legacy") else saved)
+    if case == "legacy":
+        (Path(updater.DATA) / "install_options.json").write_text(saved)
+    base, _ = updater._install_options_snapshot()
+    entry = {"install_args": [case] if case.startswith("--") else []}
+    if case != "no_base":
+        entry["install_options_base"] = base
+    if case == "changed":
+        config.write_text('{"install_args": []}')
+    if case == "invalid":
+        config.write_text("{")
+    before = config.read_bytes()
+    steps = update_apply._reinstall_manual_completion_steps(entry)
+    assert steps[0].endswith("mcs/ops/mcs_update.py status")
+    assert "変更せず保持" in steps[1] and "担当者" in steps[2] and "照合" in steps[2]
+    assert not any(command in " ".join(steps) for command in ("install.sh", "mcs_setup.py", "reinstall-done"))
+    assert config.read_bytes() == before
 
 
 def test_reinstall_incomplete_escalation_preserves_manual_recovery_steps(updater):

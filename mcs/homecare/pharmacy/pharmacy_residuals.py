@@ -32,14 +32,30 @@ def _visit(db, patient, visit):
     return patient_reference(db, patient, "visits", "visit_id", visit)
 
 
+def _declarations(db, patient, visit):
+    return db.execute(
+        "SELECT c.state,coalesce(c.version,0) AS version,r.leftover_none FROM visits v "
+        "LEFT JOIN pharmacy_residual_checks c ON c.visit_id=v.visit_id AND c.patient_id=v.patient_id "
+        "LEFT JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
+        "WHERE v.visit_id=? AND v.patient_id=?", (visit, patient)).fetchone()
+
+
+def _present(db, patient, visit):
+    return db.execute("SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND patient_id=? AND removed=0 "
+                      "AND (quantity IS NULL OR quantity>0) LIMIT 1", (visit, patient)).fetchone() is not None
+
+
+def require_empty(db, patient, visit):
+    """Do not sign or save 'none' alongside a positive or uncounted physical item."""
+    if _present(db, patient, visit):
+        raise Conflict("residual_conflict")
+
+
 def check(db, patient, visit):
-    row = db.execute("SELECT * FROM pharmacy_residual_checks WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
-    legacy = db.execute("SELECT leftover_none FROM pharmacy_visit_records WHERE visit_id=? AND patient_id=?",
-                        (visit, patient)).fetchone()
-    none = bool(legacy and legacy[0])
-    present = db.execute("SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND patient_id=? AND removed=0 "
-                         "AND (quantity IS NULL OR quantity>0) LIMIT 1", (visit, patient)).fetchone()
-    state = row["state"] if row else "none" if none else "unchecked"
+    row = _declarations(db, patient, visit)
+    none = bool(row and row["leftover_none"])
+    present = _present(db, patient, visit)
+    state = row["state"] if row and row["state"] else "none" if none else "unchecked"
     return {"visit_id": visit, "patient_id": patient, "version": row["version"] if row else 0,
             "state": "present" if present else state, "declared": state,
             "conflict": bool(present and (none or state == "none") or none and state != "none")}
@@ -83,6 +99,10 @@ def _clean(db, values, before, patient, visit):
         bad.append("reuse")
     if bad:
         raise InvalidFields(bad)
+    if visit and amount != 0:
+        declaration = _declarations(db, patient, visit)
+        if declaration and (declaration["state"] == "none" or declaration["leftover_none"]):
+            raise Conflict("residual_conflict")
     data.update(patient_id=patient, visit_id=visit, quantity=amount, reuse=int(reuse))
     if visit and db.execute(
             "SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND removed=0 AND code_system=? AND "
@@ -118,7 +138,10 @@ def write_tx(db, op, body, *, actor):
         raise RuntimeError("residual outside transaction")
     require_actor(db, actor)
     values = body.get("values", {})
-    if not isinstance(values, dict) or unknown_fields(body, ("actor", "values", "item_key", "expected_version", "reason")):
+    allowed = ("actor", "values", "item_key", "expected_version", "reason")
+    if op == "residual.save":
+        allowed += ("expected_visit_version",)
+    if not isinstance(values, dict) or unknown_fields(body, allowed):
         raise InvalidFields(["values"])
     if op == "residual.check":
         if unknown_fields(values, ("patient_id", "visit_id", "state")) or "item_key" in body:
@@ -145,6 +168,11 @@ def write_tx(db, op, body, *, actor):
         visit = _visit(db, patient, values.get("visit_id", before and before["visit_id"]))
         if before and (patient != before["patient_id"] or visit != before["visit_id"]):
             raise InvalidFields(["patient_id", "visit_id"])
+        if "expected_visit_version" in body:
+            if visit is None:
+                raise InvalidFields(["visit_id"])
+            target = db.execute("SELECT version FROM visits WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
+            require_same_version(target, body["expected_visit_version"])
         if before is None:
             active_visit(db, patient, visit)
         fields = _clean(db, values, before, patient, visit)
@@ -187,7 +215,63 @@ WHERE n.patient_id=i.patient_id AND n.removed=0
 """
 
 
+# Same replacement rule as _RECOUNT, ranked once for the whole patient. A coded item is superseded
+# by the same code or by an uncoded item of the same name. An uncoded item matches either by name.
+# Keep taken items and cancelled visits with active uses in the ranking, never in the displayed list.
+_ON_HAND = """
+WITH counted AS (
+    SELECT i.item_key,i.drug_name,i.drug_code,i.code_system,v.visit_date,
+           i.taken_at IS NULL AND v.status IS NOT 'cancelled' AS available,
+           row_number() OVER (ORDER BY coalesce(v.visit_date,date(i.created_at,'unixepoch','+9 hours')),i.item_key) AS seq
+    FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id
+    WHERE i.patient_id=:patient AND i.removed=0 AND (v.status IS NOT 'cancelled' OR EXISTS (
+        SELECT 1 FROM pharmacy_residual_uses u WHERE u.item_key=i.item_key AND u.cancelled_at IS NULL))
+), ranked AS (
+    SELECT item_key,visit_date,drug_code,available,seq,
+           max(seq) OVER (PARTITION BY code_system,drug_code) AS last_code,
+           max(seq) OVER (PARTITION BY drug_name) AS last_name,
+           max(seq) FILTER (WHERE drug_code='') OVER (PARTITION BY drug_name) AS last_uncoded
+    FROM counted
+), on_hand AS (
+    SELECT item_key,visit_date FROM ranked WHERE available AND
+        CASE WHEN drug_code='' THEN seq=last_name
+             ELSE seq=last_code AND seq>coalesce(last_uncoded,0) END
+), edition AS (
+    -- Both versions only increase. Include removed rows so cancellation also invalidates earlier pages.
+    SELECT coalesce(sum(i.version+coalesce(v.version,0)),0) AS revision
+    FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id WHERE i.patient_id=:patient
+)
+"""
+
+
+def _previsit(db, patient, params):
+    """First five, an independent exact count, or one continuation. Never expand the full history in Python."""
+    args = {"patient": patient}
+    if params["part"] == "previsit-count":
+        if "before" in params:
+            raise ValueError("bad_request")
+        row = db.execute(_ON_HAND + "SELECT revision,(SELECT count(*) FROM on_hand) AS total FROM edition", args).fetchone()
+        return {"patient_id": patient, **dict(row)}
+    if params["part"] != "previsit":
+        raise ValueError("bad_request")
+    limit = 50 if "before" in params else 5
+    args.update(before=record_id(params["before"]) if "before" in params else None, limit=limit + 1)
+    rows = [dict(row) for row in db.execute(_ON_HAND + """
+        SELECT e.revision,i.patient_id,i.item_key,i.version,i.visit_id,h.visit_date,i.drug_name,i.quantity,i.unit,
+               i.reason,i.storage,i.appearance,i.action,i.reuse,i.note
+        FROM on_hand h JOIN pharmacy_residual_items i USING(item_key) CROSS JOIN edition e
+        WHERE :before IS NULL OR h.item_key<:before ORDER BY h.item_key DESC LIMIT :limit""", args)]
+    revision = rows[0]["revision"] if rows else None
+    for row in rows:
+        del row["revision"]
+    return {"patient_id": patient, "revision": revision, "items": rows[:limit], "more": len(rows) > limit}
+
+
 def listing(db, patient, visit, params):
+    if "part" in params:
+        if visit is not None or {"supply", "id", "offset"}.intersection(params):
+            raise ValueError("bad_request")
+        return _previsit(db, patient, params)
     where, args = "i.patient_id=? AND i.removed=0", (patient,)
     if "id" in params:
         where += " AND i.item_key=?"

@@ -8,6 +8,8 @@ import mcs_contract
 import json
 import time
 
+import pytest
+
 import job_ops
 from ingest_testkit import _ledger, _message
 
@@ -18,23 +20,53 @@ def _cut():
     return mcs_contract.MCSError("deadline_exceeded", retryable=True)
 
 
+class _JobClock:
+    """Only the run budget is simulated. Job eligibility still uses wall time."""
+    time = staticmethod(time.time)
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, delay):
+        # Even a stray thread fetch must reach the call-count assertion.
+        self.now += delay
+
+    def start(self, budget):
+        self.deadline = self.now + budget
+        return self.deadline
+
+    def expire(self):
+        self.now = self.deadline + 1
+
+
+@pytest.fixture
+def job_clock(monkeypatch):
+    clock = _JobClock()
+    monkeypatch.setattr(job_ops, "time", clock)
+    return clock
+
+
 class _HistoryAdapter:
     """Like the real adapter, reports deadline_exceeded only once the run
     deadline has passed, with the pages it completed before the cut."""
 
-    def __init__(self, pages, cut=True):
+    def __init__(self, clock, pages, cut=True):
+        self.clock = clock
         self.pages = pages
         self.cut = cut
-        self.deadline = None
+        self.calls = 0
 
     def fetch_history(self, pid, since, max_pages=10, start_page=1):
+        self.calls += 1
         msgs = [_message(mid=1000 + start_page, project_id=pid)] \
             if self.pages else []
         if not self.cut:
             return mcs_contract.MessageBatch(msgs, pages=self.pages,
                                             reached=False)
-        while time.monotonic() < self.deadline:
-            time.sleep(0.005)
+        self.clock.expire()
         return mcs_contract.MessageBatch(msgs, pages=self.pages,
                                         reached=False, error=_cut())
 
@@ -42,8 +74,7 @@ class _HistoryAdapter:
 def _tick(db, adapter, budget=0.02):
     db.db.execute("UPDATE fetch_jobs SET next_try=0")
     db.db.commit()
-    adapter.deadline = time.monotonic() + budget
-    job_ops.run_history_jobs(adapter, db, {"errors": []}, adapter.deadline,
+    job_ops.run_history_jobs(adapter, db, {"errors": []}, adapter.clock.start(budget),
                              min_margin=0)
 
 
@@ -52,14 +83,16 @@ def _history(db):
         "SELECT * FROM fetch_jobs WHERE kind='history'").fetchone()
 
 
-def test_history_deadline_cuts_between_progress_keep_attempts(tmp_path):
+def test_history_deadline_cuts_between_progress_keep_attempts(tmp_path, job_clock):
     db = _ledger(tmp_path)
     db.ensure_patient(81)
     db.job_add("history", 81, payload={"since": 0, "page": 1, "pages": 2})
-    cut, ok = _HistoryAdapter(pages=1), _HistoryAdapter(pages=2, cut=False)
+    cut = _HistoryAdapter(job_clock, pages=1)
+    ok = _HistoryAdapter(job_clock, pages=2, cut=False)
     for _ in range(_RUNS):
         _tick(db, cut)
         _tick(db, ok, budget=60)
+    assert cut.calls == ok.calls == _RUNS
     job = _history(db)
     assert job["state"] == "pending"
     assert job["attempts"] == 0
@@ -67,15 +100,16 @@ def test_history_deadline_cuts_between_progress_keep_attempts(tmp_path):
     db.close()
 
 
-def test_history_deadline_cut_every_tick_stays_bounded(tmp_path):
+def test_history_deadline_cut_every_tick_stays_bounded(tmp_path, job_clock):
     db = _ledger(tmp_path)
     db.ensure_patient(82)
     db.job_add("history", 82, payload={"since": 0, "page": 1, "pages": 2})
-    adapter = _HistoryAdapter(pages=1)
+    adapter = _HistoryAdapter(job_clock, pages=1)
     for _ in range(job_ops.HISTORY_STALL_LIMIT - 1):
         _tick(db, adapter)
     assert _history(db)["state"] == "pending"
     _tick(db, adapter)
+    assert adapter.calls == job_ops.HISTORY_STALL_LIMIT
     job = _history(db)
     assert job["state"] == "failed"
     assert job["attempts"] == 0
@@ -84,15 +118,17 @@ def test_history_deadline_cut_every_tick_stays_bounded(tmp_path):
     db.close()
 
 
-def test_history_deadline_cut_without_pages_stays_bounded(tmp_path):
+def test_history_deadline_cut_without_pages_stays_bounded(tmp_path, job_clock):
     db = _ledger(tmp_path)
     db.ensure_patient(83)
     db.job_add("history", 83, payload={"since": 0, "page": 1, "pages": 2})
-    adapter = _HistoryAdapter(pages=0)
+    adapter = _HistoryAdapter(job_clock, pages=0)
     for _ in range(job_ops.HISTORY_STALL_LIMIT):
         _tick(db, adapter)
+    assert adapter.calls == job_ops.HISTORY_STALL_LIMIT
     job = _history(db)
     assert job["state"] == "failed"
+    assert job["attempts"] == 0
     assert job["reason_code"] == "deadline_exceeded"
     db.close()
 
@@ -203,57 +239,60 @@ def test_waiting_replies_defer_backs_off(tmp_path):
 # not skip the unverified window.
 class _SlowAdapter:
     """Window fetch eats the run budget so merge stops at the deadline."""
-    threads = 0
+    def __init__(self, clock):
+        self.clock = clock
+        self.calls = 0
+        self.threads = 0
 
     def fetch_history(self, pid, since, max_pages=10, start_page=1):
-        time.sleep(0.05)
+        self.calls += 1
+        self.clock.expire()
         m = _message(mid=5, project_id=pid)
         m.reply_count = 3
         return mcs_contract.MessageBatch([m], pages=1, reached=False)
 
     def fetch_thread(self, *a, **k):
-        _SlowAdapter.threads += 1
+        self.threads += 1
         return []
 
 
-def test_history_deadline_cut_is_not_a_stall(tmp_path):
+def test_history_deadline_cut_is_not_a_stall(tmp_path, job_clock):
     db = _ledger(tmp_path)
     db.ensure_patient(72)
     db.job_add("history", 72, payload={"since": 0, "page": 1, "pages": 2})
     result = {"errors": []}
+    adapter = _SlowAdapter(job_clock)
     for _ in range(job_ops.HISTORY_STALL_LIMIT + 1):
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='history'")
         db.db.commit()
-        job_ops.run_history_jobs(_SlowAdapter(), db, result,
-                                 time.monotonic() + 0.01, min_margin=0)
+        job_ops.run_history_jobs(adapter, db, result, job_clock.start(0.01), min_margin=0)
+    assert adapter.calls == job_ops.HISTORY_STALL_LIMIT + 1
+    assert adapter.threads == 0
     job = db.job_pending("history", 72)
     assert job["state"] == "pending"
-    assert json.loads(job["payload"]).get("stalls", 0) == 0
-    assert "import 72: window_stalled" not in result["errors"]
+    assert job["attempts"] == 0
+    payload = json.loads(job["payload"])
+    assert payload["page"] == 1 and payload.get("stalls", 0) == 0
+    assert result["errors"] == []
     db.close()
 
 
-def test_reconcile_deadline_cut_does_not_skip_window(tmp_path, monkeypatch):
-    # reconcile keeps a fixed 30 s margin: jump the clock 60 s per fetch
-    real = time.monotonic
-    skew = [0.0]
-    monkeypatch.setattr(time, "monotonic", lambda: real() + skew[0])
-
-    class Adapter(_SlowAdapter):
-        def fetch_history(self, pid, since, max_pages=10, start_page=1):
-            skew[0] += 60
-            return super().fetch_history(pid, since, max_pages, start_page)
-
+def test_reconcile_deadline_cut_does_not_skip_window(tmp_path, job_clock):
     db = _ledger(tmp_path)
     db.ensure_patient(72)
     db.job_add("reconcile", 72, payload={"page": 1})
     result = {"errors": []}
+    adapter = _SlowAdapter(job_clock)
     for _ in range(job_ops.HISTORY_STALL_LIMIT + 1):
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='reconcile'")
         db.db.commit()
-        job_ops.run_reconcile_jobs(Adapter(), db, result,
-                                   time.monotonic() + 31)
-    payload = json.loads(db.job_pending("reconcile", 72)["payload"])
+        # Leave more than the fixed 30 s margin until the fetch starts.
+        job_ops.run_reconcile_jobs(adapter, db, result, job_clock.start(31))
+    assert adapter.calls == job_ops.HISTORY_STALL_LIMIT + 1
+    assert adapter.threads == 0
+    job = db.job_pending("reconcile", 72)
+    assert job["attempts"] == 0
+    payload = json.loads(job["payload"])
     assert payload["page"] == 1 and payload.get("stalls", 0) == 0
-    assert "reconcile 72: window_stalled" not in result["errors"]
+    assert result["errors"] == []
     db.close()

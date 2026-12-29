@@ -103,6 +103,28 @@ class SyntheticSeed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected_seed_content"):
             seed.verify_public_seed(self.freeze())
 
+    def test_the_admission_example_is_bound_to_its_post_and_room(self):
+        self.db.deserialize(fixture.approved_seed())
+        self.assertEqual(self.db.execute("SELECT project_id, body_text FROM messages WHERE message_id=9").fetchall(),
+                         [(103, "テストさくらさんは入院中です。入院日は確認中です。")])
+        with self.db:
+            self.db.execute("UPDATE messages SET body_text='入院の予定はありません。' WHERE message_id=9")
+        with self.assertRaisesRegex(ValueError, "unexpected_seed_content"):
+            seed.verify_public_seed(self.freeze())
+
+    def test_demo_omits_its_file_identity_and_rejects_any_roster_state(self):
+        original = fixture.published_fixture()
+        for project in (-1, -2, 101):
+            with self.subTest(project=project):
+                self.db.deserialize(original)
+                self.assertIsNone(self.db.execute("SELECT 1 FROM member_directory_state").fetchone())
+                with self.db:
+                    self.db.execute("INSERT INTO member_directory_state(project_id,digest) VALUES(?,?)",
+                                    (project, "a" * 64))
+                self.path.write_bytes(self.db.serialize())
+                with self.assertRaisesRegex(ValueError, "^unexpected_seed_table$"):
+                    seed.seed_bytes(self.path)
+
     def test_reject_other_sources_without_revealing_contents(self):
         for statement in ("UPDATE patients SET patient_name='synthetic-other' WHERE project_id=101",
                           "UPDATE messages SET organization='synthetic-other' WHERE message_id=9",

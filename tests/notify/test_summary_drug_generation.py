@@ -12,10 +12,24 @@ import extract_llm
 import inference_dependency_loss
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from extract_testkit import _hash, _message
-import notify_patient_summary
 import rollup
 import rollup_builder
 from medications_testkit import DOCUMENT, _dictionary, store as store
+
+
+def _cached_summary(db, cfg):
+    row = db.execute(
+        "SELECT content,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+        (rollup_builder.KIND,),
+    ).fetchone()
+    roll = rollup.current_cached_refs(db, 1, json.loads(row["content"]), row["meta"], cfg=cfg)
+    meds = " ".join(
+        f"{m.get('name', '')} {drug_map.candidate_note(m.get('ref')) or ''}"
+        for m in roll.get("medications") or []
+    )
+    vit = roll.get("latest_vitals") or {}
+    vital_text = f"{vit.get('sbp')}/{vit.get('dbp')}" if vit else ""
+    return f"{meds}\n{vital_text}\n{roll.get('next_planned') or ''}"
 
 
 def _summary_cache(store, tmp_path, monkeypatch):
@@ -53,7 +67,7 @@ def _summary_cache(store, tmp_path, monkeypatch):
 def test_cached_summary_hides_candidate_before_budgeted_rebuild(store, tmp_path, monkeypatch, mode):
     _summary_cache(store, tmp_path, monkeypatch)
     before = store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()[0]
-    assert '架空成分甲' in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' in _cached_summary(store.db, {})
     if mode == 'switch':
         document = deepcopy(DOCUMENT)
         document['dict_id'] = 'fictional-replacement'
@@ -65,7 +79,7 @@ def test_cached_summary_hides_candidate_before_budgeted_rebuild(store, tmp_path,
         store.db.commit()
     monkeypatch.setattr(drug_map, 'load', lambda *a, **k: pytest.fail('dictionary file access'))
     store.db.execute('PRAGMA query_only=ON')
-    body = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
+    body = _cached_summary(store.db, {})
     assert '架空成分甲' not in body and 'キラナ' in body
     assert '130/80' in body and '架空の次回予定' in body
     assert store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()[0] == before
@@ -77,15 +91,15 @@ def test_legacy_unstamped_cache_requires_current_source_only_with_marker(store, 
     store.db.execute("UPDATE artifacts SET meta='{}' WHERE kind=?", (rollup_builder.KIND,))
     store.db.commit()
     historical = store.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()
-    assert '架空成分甲' in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' in _cached_summary(store.db, {})
     # An old cache cannot authorize a candidate after its raw source changes,
     # even when the dictionary-generation marker is later absent.
     store.db.execute("UPDATE messages SET content_hash=?", ('b' * 64,))
     store.db.commit()
-    assert '架空成分甲' not in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' not in _cached_summary(store.db, {})
     store.db.execute("DELETE FROM artifacts WHERE kind=?", (drug_map.PROGRESS_KIND,))
     store.db.commit()
-    assert '架空成分甲' not in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' not in _cached_summary(store.db, {})
     assert tuple(store.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()) == tuple(historical)
 
 
@@ -96,5 +110,5 @@ def test_corrupt_cached_ref_cannot_hide_raw_medication(store, tmp_path, monkeypa
     data['medications'][0]['ref']['cands'][0]['display'] = '破損候補'
     store.db.execute("UPDATE artifacts SET content=? WHERE kind=?", (json.dumps(data), rollup_builder.KIND))
     store.db.commit()
-    body = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
+    body = _cached_summary(store.db, {})
     assert '破損候補' not in body and 'キラナ' in body and '130/80' in body

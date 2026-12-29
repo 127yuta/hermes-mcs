@@ -24,12 +24,14 @@ HEAD^1..HEAD would cover only the last commit of the branch.
 Standard library only.
 """
 import ast
+from functools import cache
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -237,35 +239,50 @@ def classify_macos(changes, mode, labels):
     return "skip", "no macOS-owned files changed"
 
 
-def _test_files(root, targets):
-    return sorted(path for target in targets for path in (root / target).rglob("*.py")
-                  if path.name.startswith("test_") or path.name.endswith("_test.py"))
-
-
-def _imports(path):
-    """Top-level and last component of every module this file imports."""
+def _doc_imports(path, candidates=None):
+    """Return imported names, or None if this file needs checking regardless of imports."""
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-        return set()
+        source = path.read_text(encoding="utf-8")
+        if DOC_REFERENCE.search(source):
+            return None
+        if candidates is not None:
+            # Python normalizes identifiers, but parsing normalized literals or comments can change the code.
+            normalized = unicodedata.normalize("NFKC", source)
+            if not any(name in normalized for name in candidates):
+                return set()
+        tree = ast.parse(source)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
     names = set()
     for node in ast.walk(tree):
-        modules = []
-        if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            modules = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        modules = [alias.name for alias in node.names]  # includes 'from . import helper'
+        if isinstance(node, ast.ImportFrom) and node.module:
+            modules.append(node.module)
         for module in modules:
             parts = module.split(".")
             names.update((parts[0], parts[-1]))
     return names
 
 
-def _mentions(path):
-    try:
-        return DOC_REFERENCE.search(path.read_text(encoding="utf-8", errors="replace")) is not None
-    except OSError:
-        return False
+def _doc_helpers(helpers):
+    """Propagate document references back to all importers, including cycles and shared stems."""
+    affected, importers = set(), {}
+    for path in helpers:
+        name = unicodedata.normalize("NFKC", path.stem)
+        imports = _doc_imports(path)
+        if imports is None:
+            affected.add(name)
+        else:
+            for module in imports:
+                importers.setdefault(module, set()).add(name)
+    pending = list(affected)
+    while pending:
+        new = importers.get(pending.pop(), set()) - affected
+        affected.update(new)
+        pending.extend(new)
+    return affected
 
 
 def doc_test_files(root, targets):
@@ -275,31 +292,36 @@ def doc_test_files(root, targets):
     installer tests follow the same reference rules as other suites:
     keep direct references, conftests and transitively imported helpers."""
     root = Path(root)
-    helpers = {}
+    tests, helpers = [], []
     for target in targets:
         for path in (root / target).rglob("*.py"):
-            if not (path.name.startswith("test_") or path.name.endswith("_test.py")
-                    or path.name == "conftest.py"):
-                helpers.setdefault(path.stem, []).append(path)
-    affected = {}
+            if path.name.startswith("test_") or path.name.endswith("_test.py"):
+                tests.append(path)
+            elif path.name != "conftest.py":
+                helpers.append(path)
+    affected = _doc_helpers(helpers)
 
-    def helper_mentions(name):
-        if name not in affected:
-            affected[name] = False   # an import cycle adds nothing new
-            affected[name] = any(_mentions(path) or any(helper_mentions(other) for other in _imports(path)
-                                                         if other in helpers)
-                                 for path in helpers[name])
-        return affected[name]
+    def uses_docs(path):
+        imports = _doc_imports(path, affected)
+        return imports is None or not affected.isdisjoint(imports)
+
+    @cache
+    def conftest_uses_docs(directory):
+        path = root / directory / "conftest.py"
+        try:
+            path.lstat()  # Only an absent file is optional. A broken link is unreadable.
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return uses_docs(path)
 
     selected = []
-    for path in _test_files(root, targets):
-        name = path.relative_to(root).as_posix()
-        top = root / name.split("/", 1)[0]
-        conftests = [parent / "conftest.py" for parent in path.parents if parent == top or top in parent.parents]
+    for path in sorted(tests):
+        relative = path.relative_to(root)
+        name = relative.as_posix()
         repository_check = name.startswith("tests/meta/") and not name.startswith("tests/meta/test_install_")
-        if (repository_check or _mentions(path)
-                or any(conftest.is_file() and _mentions(conftest) for conftest in conftests)
-                or any(helper_mentions(module) for module in _imports(path) if module in helpers)):
+        if repository_check or any(conftest_uses_docs(parent) for parent in relative.parents) or uses_docs(path):
             selected.append(name)
     return selected
 

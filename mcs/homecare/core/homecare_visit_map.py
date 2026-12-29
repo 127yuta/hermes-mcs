@@ -82,15 +82,23 @@ def patient_ids(db, actor, day, patient_scope, allowed):
     return links.compose_scope(links.in_scope_patient_ids(db, allowed), selected)
 
 
-def planned(db, registry, day, staff_id, patients, *, manual=False):
-    """The day's planned appointments in scope. ``manual`` selects those whose place is agreed each time instead."""
-    return [row for row in visits.for_day(db, day)
-            if row["status"] == "planned" and (row["kind"] in registry.manual_destinations) == manual
-            and (patients is None or row["patient_id"] in patients)
-            and (staff_id is None or row["staff_id"] == (None if staff_id == "none" else staff_id))]
+def planned(db, registry, day, staff_id, patients, *, manual=False, joined=False):
+    """The day's planned appointments in scope. ``manual`` selects those whose place is agreed each time instead.
+    ``joined`` adds, with that mark, the visits ``staff_id`` only goes along on: a route keeps their time but not their place."""
+    found = []
+    for row in visits.for_day(db, day):
+        if (row["status"] != "planned" or (row["kind"] in registry.manual_destinations) != manual
+                or patients is not None and row["patient_id"] not in patients):
+            continue
+        if staff_id is None or row["staff_id"] == (None if staff_id == "none" else staff_id):
+            found.append(row)
+        elif joined and any(entry["staff_id"] == staff_id for entry in row.get("companions", ())):
+            found.append({**row, "joined": True})
+    return found
 
 
-def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=None, population="visits", additions=()):
+def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=None, population="visits", additions=(),
+            joined=False):
     """Read within the caller's snapshot. Only a visible resident can introduce a facility."""
     require_access(db, registry, actor)
     if (not records.calendar_date(day) or population not in ("visits", "patients")
@@ -98,7 +106,7 @@ def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=
         raise ValueError("bad_request")
     patients = patient_ids(db, actor, day, patient_scope, allowed)
     by_patient = defaultdict(list)
-    for row in planned(db, registry, day, staff_id, patients):
+    for row in planned(db, registry, day, staff_id, patients, joined=joined):
         by_patient[row["patient_id"]].append(row)
     for row in additions:
         if row["kind"] in registry.manual_destinations:
@@ -141,7 +149,9 @@ def targets(db, registry, actor, day, *, allowed, patient_scope="all", staff_id=
 
 
 def _summary(item):
-    return {"key": item["key"], "facility": item["facility_id"] is not None, "position": item["position"],
+    joined = sum(row.get("joined", False) for row in item["visits"])
+    return {**({"joined": joined} if joined else {}),
+            "key": item["key"], "facility": item["facility_id"] is not None, "position": item["position"],
             "purpose": item["purpose"], "status": item["status"], "people": len(item["members"]),
             "absent": sum(p["absent"] for p in item["members"]), "visits": len(item["visits"]),
             "next_time": min((r["start_time"] for r in item["visits"] if r["start_time"]), default=None)}
@@ -154,13 +164,14 @@ def map_version(items, base, region):
     return version((visible, base, region.digest if region else None))
 
 
-def overview(db, registry, settings, items):
-    """Everything the map shows except its road lines, which ``draw`` adds once the ledger is released."""
+def overview(db, registry, settings, items, routed=None):
+    """Everything the map shows except its road lines, which ``draw`` adds once the ledger is released.
+    ``routed`` are the places a route reads, when the map shows more: the version is checked against the route."""
     base = origin(db, registry, settings)
     region = getattr(settings, "region", None)
     return {"items": [_summary(item) for item in items.values()], "origin": base,
             "lunch_fallback": homecare_settings.lunch_fallback(db, registry),
-            "map_version": map_version(items, base, region), "state": getattr(settings, "state", "unconfigured"),
+            "map_version": map_version(items if routed is None else routed, base, region), "state": getattr(settings, "state", "unconfigured"),
             "departure": getattr(settings, "depart", 32400),
             "attribution": region.attribution if region else None, "edition": region.edition if region else None}
 
@@ -267,10 +278,10 @@ def background(db, body, op, ctx):
         return result
 
 
-def _requested(db, body, ctx):
+def _requested(db, body, ctx, joined=True):
     return targets(db, ctx.registry, body.get("actor"), body.get("date"), allowed=ctx.allowed,
                    patient_scope=body.get("patient_scope", "all"), staff_id=body.get("staff"),
-                   population=body.get("population", "visits"))
+                   population=body.get("population", "visits"), joined=joined)
 
 
 def _map(db, body, op, ctx):
@@ -281,7 +292,8 @@ def _map(db, body, op, ctx):
             if getattr(settings, "recheck", None):
                 settings.recheck()
             items = _requested(db, body, ctx)
-            result = overview(db, ctx.registry, settings, items)
+            along = any(row.get("joined") for item in items.values() for row in item["visits"])
+            result = overview(db, ctx.registry, settings, items, _requested(db, body, ctx, joined=False) if along else None)
             store.audit(db, actor, op, actor, None, {"places": len(items)})
         if display:
             result["background"] = display

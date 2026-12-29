@@ -1010,3 +1010,64 @@ def test_search_treats_like_wildcards_as_literal_characters(db):
     # A plain substring search still matches anywhere in the title.
     hits = homecare_notifications.listing(db, actor=s2, query="xb")
     assert len(hits["items"]) == 1 and hits["items"][0]["title"] == "axb の件"
+
+
+@pytest.mark.parametrize("reply", [False, True])
+def test_edit_from_draft_rechecks_namesake_inside_write_transaction(db, reply):
+    from mcs_util import payload_hash
+
+    admin, author, original, _ = _setup_tenant(db)
+    top = homecare_messages.create(db, {"body": "合成の連絡"}, actor=author)
+    msg = homecare_messages.create(db, {"parent_id": top["message_id"], "body": "合成返信"}, actor=author) if reply else top
+
+    def directory():
+        return payload_hash([tuple(row) for row in db.execute(
+            "SELECT staff_id,name FROM staff WHERE active=1 ORDER BY staff_id")])
+
+    name = db.execute("SELECT name FROM staff WHERE staff_id=?", (original,)).fetchone()[0]
+    request = {"message_id": msg["message_id"], "actor": author, "draft_directory": directory(),
+               "values": {"body": f"@{name} 合成編集", "version": msg["version"]}}
+    with homecare_store.transaction(db):
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (original,))
+    replacement = staff(db, admin, name=name)["staff_id"]
+    with pytest.raises(homecare_records.InvalidFields) as rejected:
+        homecare_api.write(db, "message.update", request, registry=REGISTRY, allowed=None)
+    assert rejected.value.fields == ["mention_target"]
+    assert db.execute("SELECT version FROM tenant_messages WHERE message_id=?", (msg["message_id"],)).fetchone()[0] == msg["version"]
+    assert not db.execute("SELECT 1 FROM tenant_message_mentions WHERE staff_id=?", (replacement,)).fetchone()
+    request["draft_directory"] = directory()
+    result = homecare_api.write(db, "message.update", request, registry=REGISTRY, allowed=None)
+    assert result["record"]["version"] == msg["version"] + 1
+    assert db.execute("SELECT 1 FROM tenant_message_mentions WHERE staff_id=?", (replacement,)).fetchone()
+
+
+@pytest.mark.parametrize("citation", [False, True])
+def test_edit_old_direct_message_cannot_transfer_a_bare_name_to_a_namesake(db, citation):
+    actor, old, colleague, _ = _setup_tenant(db)
+    body = "@合成職員B 連絡"
+    if citation:
+        body += f"。合成職員C（職員ID {colleague}）"
+    msg = homecare_messages.create(db, {"channel": "direct", "body": body}, actor=actor)
+    with homecare_store.transaction(db):
+        db.execute("UPDATE staff SET active=0 WHERE staff_id IN (?,?)", (old, colleague if citation else old))
+    new = staff(db, actor, name="合成職員B")["staff_id"]
+    mid = msg["message_id"]
+    with pytest.raises(homecare_records.InvalidFields) as rejected:
+        homecare_messages.update(db, mid, {"body": "@合成職員B 連絡の訂正", "version": msg["version"]}, actor=actor)
+    assert rejected.value.fields == ["mention_target"]
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.detail(db, mid, actor=new)
+    assert [m["staff_id"] for m in homecare_messages.detail(db, mid, actor=actor)["mentions"]] == [old]
+    result = homecare_messages.update(db, mid, {
+        "body": f"@合成職員B（職員ID {new}） 宛先の変更", "version": msg["version"]}, actor=actor)
+    assert [m["staff_id"] for m in result["mentions"]] == [new]
+
+
+@pytest.mark.parametrize("op", ["message.create", "task.create"])
+def test_unrelated_directory_change_allows_plain_or_qualified_text(db, op):
+    actor, recipient, _, _ = _setup_tenant(db)
+    for text in ("合成のメモ", "> @合成職員B 引用のみ", f"@合成職員B（職員ID {recipient}） 選び直し"):
+        values = {"body": text} if op == "message.create" else {"title": "合成作業", "detail": text}
+        result = homecare_api.write(db, op, {"actor": actor, "values": values, "draft_directory": "0" * 64},
+                                    registry=REGISTRY, allowed=None)
+        assert result["record"]["version"] == 1

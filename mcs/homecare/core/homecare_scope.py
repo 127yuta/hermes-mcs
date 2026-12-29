@@ -1,6 +1,10 @@
 """在宅台帳の範囲指定を患者とMCS部屋の集合へ解く。"""
+from calendar import monthrange
+from datetime import date
+
 import homecare_facilities as facilities
 import homecare_links
+import homecare_records
 import homecare_visits as visits
 from mcs_util import positive
 
@@ -46,9 +50,62 @@ def scope_patients(db, scope, *, actor=None, today=None):
     return facilities.residents(db, today=today, unit_id=value)
 
 
-def visit_filter(db, scope, *, actor):
-    """The current patient filter for visit counts, output and route planning. None means no filter."""
-    return None if scope == "all" else scope_patients(db, scope, actor=actor)
+def visit_filter(db, scope, *, actor, day=None):
+    """The patient filter for visits, with residency as of ``day`` (today by default). None means no filter.
+
+    Anything about one visit day passes that day, so its list, counts, output, map and route agree on who is in."""
+    return None if scope == "all" else scope_patients(db, scope, actor=actor, today=day)
+
+
+def visit_counts(db, first_day, *, view, scope, actor, allowed, kind=None):
+    """Count the same visits as each day's list, resolving the launch and patient scopes once per period."""
+    if not homecare_records.calendar_date(first_day):
+        raise ValueError("bad_request")
+    start = date.fromisoformat(first_day)
+    days = 1 if view == "badge" else 7
+    if view == "month":
+        if start.day != 1:
+            raise ValueError("bad_request")
+        days = monthrange(start.year, start.month)[1]
+    selected = homecare_links.in_scope_patient_ids(db, allowed)
+    group, value = _parse(scope)
+    join, condition, args = "", "", ()
+    if group in ("facility", "unit", "home"):
+        # Choose the stay at the date of each visit before counting. Joining on the resolved stay
+        # keeps a transfer on a shared boundary day from counting in both places.
+        join = (" JOIN patients p USING(patient_id) LEFT JOIN patient_residencies r "
+                "ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT)
+        if group == "home":
+            condition = " AND r.residency_id IS NULL AND p.status!='ended'"
+        else:
+            condition = " AND r.unit_id=?" if group == "unit" else " AND r.facility_id=?"
+            args = (value,)
+    else:
+        selected = homecare_links.compose_scope(selected, visit_filter(db, scope, actor=actor, day=first_day))
+    clause, ids = homecare_links.patients_clause(selected, "v.patient_id")
+    return visits.week(db, first_day, days=days, by_staff=view in ("staff", "month"), kind=kind,
+                       scope_sql=(join, condition + clause, (*args, *ids)))
+
+
+def rounds_in_scope(rounds, scope, patients):
+    """The rounds holding a visit of the scope, each with those visits only.
+
+    A round's operations act on every visit, so one that is not entirely the scope's is ``split``: it carries
+    no digest to operate with, and the day list shows its visits one by one."""
+    kind, value = _parse(scope)
+    if kind == "all":
+        return rounds
+    place = {"facility": "facility_id", "unit": "unit_id"}.get(kind)
+    shown = []
+    for row in rounds:
+        here = place is not None and row[place] == value
+        kept = [visit for visit in row["visits"] if visit["patient_id"] in patients]
+        if len(kept) == len(row["visits"]) and (here if place else kept):
+            shown.append(row)
+        elif kept:
+            shown.append({**row, "visits": kept, "suggested_kind": None, "visits_digest": None,
+                          "partial": True, "split": True})
+    return shown
 
 
 def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_db=None, rooms=None, allowed=None):

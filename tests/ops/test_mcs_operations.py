@@ -1866,6 +1866,7 @@ def test_round_confirmation_command_is_receipted_idempotent_and_visible_to_the_r
 
         first = mcs_requests.apply_command(db, req)
         assert first["outcome"] == "applied" and first["record"] == "round_confirmations"
+        assert "triage_revision" not in first and first["revision"] is None
         assert mcs_requests.apply_command(db, req) == first
         row = db.db.execute("SELECT * FROM round_confirmations WHERE message_id=100").fetchone()
         assert row["actor"] == "synthetic-cco" and row["command_id"] == req["command_id"]
@@ -1904,6 +1905,7 @@ def test_round_assignment_uses_an_existing_card_instead_of_a_second_assignment_t
         assert receipt["outcome"] == "applied" and receipt["record"] == "notification_triage"
         triage = db.db.execute("SELECT * FROM notification_triage WHERE card_id=?", (card_id,)).fetchone()
         assert triage["owner"] == "synthetic-cco" and triage["state"] == "assigned"
+        assert type(receipt["triage_revision"]) is int and receipt["triage_revision"] == triage["revision"] == 1
         assert db.db.execute("SELECT count(*) FROM round_confirmations").fetchone()[0] == 0
     finally:
         db.close()
@@ -1921,15 +1923,16 @@ def test_round_confirmation_withdraw_marks_the_same_actor_record_without_deletin
         req = _command("ops.round_confirmation", message_id=100, state="confirmed",
                        source_hash="a" * 64, reason="巡回で確認")
         assert mcs_requests.apply_command(db, req)["outcome"] == "applied"
-        undo = _command("ops.round_confirmation_withdraw", confirmation_command_id=req["command_id"], message_id=100,
-                        reason="押し間違い")
+        other = _undo_round(req, actor="synthetic-other")
+        assert mcs_requests.apply_command(db, other)["error"] == "confirmation_changed"
+        undo = _undo_round(req)
         receipt = mcs_requests.apply_command(db, undo)
         assert receipt["outcome"] == "applied" and receipt["withdrawn"] is True
         row = db.db.execute("SELECT * FROM round_confirmations WHERE command_id=?", (req["command_id"],)).fetchone()
         assert row["withdrawn_at"] is not None
         assert confirmation_view.confirmations(db.db, [100], as_of=time.time() + 1)[100] == []
-        other = _command("ops.round_confirmation_withdraw", confirmation_command_id=req["command_id"], message_id=100, reason="他人")
-        assert mcs_requests.apply_command(db, other)["outcome"] == "rejected"
+        repeat = mcs_requests.apply_command(db, _undo_round(req))
+        assert repeat["outcome"] == "rejected" and repeat["error"] == "confirmation_not_found"
     finally:
         db.close()
 
@@ -1946,14 +1949,19 @@ def _round_batch_posts(db, mids, kind="mention"):
     db.db.commit()
 
 
+def _round_batch(*mids, **fields):
+    entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
+               for mid in mids]
+    return _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認", **fields)
+
+
 def test_round_confirmation_batch_writes_one_receipted_row_per_post(tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     try:
         db.ensure_patient(1)
         _round_batch_posts(db, (100, 101))
-        entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
-                   for mid in (100, 101)]
-        req = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+        req = _round_batch(100, 101)
+        entries = req["entries"]
         receipt = mcs_requests.apply_command(db, req)
         assert receipt["outcome"] == "applied" and receipt["count"] == 2
         rows = db.db.execute("SELECT message_id,command_id,receipt_ref FROM round_confirmations ORDER BY message_id").fetchall()
@@ -1978,9 +1986,7 @@ def test_round_confirmation_batch_rejects_a_crafted_entry_the_preview_would_refu
                VALUES('u' || printf('%031d', 102),'urgent:102','urgent',1,102,1,1,1)""")
         db.db.commit()
         for forbidden in (101, 102):
-            entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
-                       for mid in (100, forbidden)]
-            req = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+            req = _round_batch(100, forbidden)
             receipt = mcs_requests.apply_command(db, req)
             assert receipt["outcome"] == "rejected" and receipt["error"] == "batch_forbidden_kind"
         assert db.db.execute("SELECT count(*) FROM round_confirmations").fetchone()[0] == 0
@@ -1988,18 +1994,19 @@ def test_round_confirmation_batch_rejects_a_crafted_entry_the_preview_would_refu
         db.close()
 
 
-def test_round_confirmation_withdraw_undoes_one_batch_entry_and_checks_the_target(tmp_path):
+@pytest.mark.parametrize("parent_is_entry", [False, True])
+def test_round_confirmation_withdraw_undoes_one_batch_entry_and_checks_the_target(tmp_path, parent_is_entry):
     import confirmation_view
     db = Ledger(str(tmp_path / "ledger.db"))
     try:
         db.ensure_patient(1)
         db.ensure_patient(2)
         _round_batch_posts(db, (100, 101))
-        entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
-                   for mid in (100, 101)]
-        batch = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+        batch = _round_batch(100, 101)
+        entry_id = batch["entries"][0]["entry_command_id"]
+        if parent_is_entry:
+            batch["command_id"] = entry_id
         assert mcs_requests.apply_command(db, batch)["outcome"] == "applied"
-        entry_id = entries[0]["entry_command_id"]
         for wrong in ({"message_id": 101}, {"project_id": 2, "message_id": 100}):
             fields = {"message_id": 100, "project_id": 1, **wrong}
             mismatch = _command("ops.round_confirmation_withdraw", confirmation_command_id=entry_id,
@@ -2015,6 +2022,404 @@ def test_round_confirmation_withdraw_undoes_one_batch_entry_and_checks_the_targe
         assert found[100] == [] and [row["state"] for row in found[101]] == ["confirmed"]
     finally:
         db.close()
+
+
+@pytest.fixture
+def round_db(tmp_path, monkeypatch):
+    # Equal timestamps must not make a second claim indistinguishable from the first.
+    monkeypatch.setattr(mcs_requests, "time", SimpleNamespace(time=lambda: 2000.125))
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        _round_batch_posts(db, (100, 101))
+        with db.db:
+            db.db.execute("UPDATE messages SET parent_id=100 WHERE message_id=101")
+            db.db.execute(
+                """INSERT INTO notification_cards(card_id,card_key,kind,project_id,root_message_id,anchor_key,
+                                                  created_at,updated_at) VALUES(1,'round','thread',1,100,'{}',1,1)""")
+            db.db.execute(
+                """INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,
+                        presentation_generation,shown,created_at) VALUES(1,1,1,1,'[100,101]',1)""")
+        yield db
+    finally:
+        db.close()
+
+
+def _round_claim(mid=100, **fields):
+    return _command("ops.round_confirmation", message_id=mid, state="assigned",
+                    source_hash=f"{mid:064x}", reason="自分が担当", **fields)
+
+
+def _undo_round(source, **fields):
+    return _command("ops.round_confirmation_withdraw", confirmation_command_id=source["command_id"],
+                    reason="押し間違い", **{"message_id": source["message_id"], "actor": source["actor"], **fields})
+
+
+def _undo_entry(receipt, index=0):
+    return _undo_round({**receipt["entries"][index], "actor": receipt["actor"]})
+
+
+def _round_owner(db):
+    return tuple(db.db.execute("SELECT revision,state,owner FROM notification_triage WHERE card_id=1").fetchone())
+
+
+@pytest.mark.parametrize("later_post", [100, 101])
+def test_round_assignment_only_the_current_claim_can_release_the_card(round_db, later_post):
+    first = mcs_requests.apply_command(round_db, _round_claim())
+    latest = mcs_requests.apply_command(round_db, _round_claim(later_post))
+    assert first["at"] == latest["at"] and first["revision"] is latest["revision"] is None
+    assert (first["triage_revision"], latest["triage_revision"]) == (1, 2)
+    stale = _undo_round(first)
+    rejected = mcs_requests.apply_command(round_db, stale)
+    assert rejected["error"] == "confirmation_changed"
+    for wrong in ({"project_id": 2}, {"message_id": 999}):
+        assert mcs_requests.apply_command(round_db, _undo_round(latest, **wrong))["error"] == "confirmation_not_found"
+    for wrong in ({"actor": "synthetic-other"}, {"card_id": 2}, {"confirmation_record": "round_confirmations"}):
+        assert mcs_requests.apply_command(round_db, _undo_round(latest, **wrong))["error"] == "confirmation_changed"
+    assert _round_owner(round_db) == (2, "assigned", latest["actor"])
+    undo = _undo_round(latest, confirmation_record="notification_triage", card_id=1)
+    released = mcs_requests.apply_command(round_db, undo)
+    assert released["withdrawn"] and "triage_revision" not in released
+    assert mcs_requests.apply_command(round_db, stale) == rejected
+    assert mcs_requests.apply_command(round_db, _undo_round(latest))["error"] == "confirmation_changed"
+    assert _round_owner(round_db) == (3, "open", None)
+
+
+def test_round_handoff_never_restores_a_predecessor_or_reuses_a_withdrawal(round_db):
+    first = mcs_requests.apply_command(round_db, _round_claim())
+    second = mcs_requests.apply_command(round_db, _round_claim(actor="synthetic-other"))
+    for actor in (first["actor"], second["actor"]):
+        assert mcs_requests.apply_command(round_db, _undo_round(first, actor=actor))["error"] == "confirmation_changed"
+    undo = _undo_round(second)
+    released = mcs_requests.apply_command(round_db, undo)
+    assert released["withdrawn"] and _round_owner(round_db) == (3, "open", None)
+    current = mcs_requests.apply_command(round_db, _round_claim(actor=second["actor"]))
+    assert mcs_requests.apply_command(round_db, undo) == released
+    assert mcs_requests.apply_command(round_db, _undo_round(released))["error"] == "confirmation_changed"
+    for state, revoked_at in (("revoked", None), ("delivery_unknown", 2000.125)):
+        with round_db.db:
+            round_db.db.execute("UPDATE notification_cards SET delivery_state=?,revoked_at=? WHERE card_id=1",
+                                (state, revoked_at))
+        assert mcs_requests.apply_command(round_db, _undo_round(current))["error"] == "confirmation_changed"
+        assert _round_owner(round_db) == (4, "assigned", second["actor"])
+
+
+def _add_round_card(db, card_id, *, root=100, state="delivered", revoked_at=None, shown=None, owner=None):
+    with db.db:
+        db.db.execute(
+            """INSERT INTO notification_cards(card_id,card_key,kind,project_id,root_message_id,anchor_key,
+                                              delivery_state,revoked_at,created_at,updated_at)
+               VALUES(?,?,'thread',1,?,'{}',?,?,1,1)""", (card_id, f"round-{card_id}", root, state, revoked_at))
+        if shown is not None:
+            db.db.execute(
+                """INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,
+                        presentation_generation,shown,created_at) VALUES(?,1,1,1,?,1)""", (card_id, json.dumps(shown)))
+        if owner is not None:
+            db.db.execute("INSERT INTO notification_triage VALUES(?,?,NULL,'assigned',4,?,50)", (card_id, owner, owner))
+
+
+def _round_records(db):
+    """Every triage row and per-post round row, so a refusal can be shown to change neither."""
+    return ([tuple(row) for row in db.db.execute("SELECT * FROM notification_triage ORDER BY card_id")],
+            [tuple(row) for row in db.db.execute("SELECT * FROM round_confirmations ORDER BY confirmation_id")])
+
+
+@pytest.fixture
+def bare_round_db(round_db):
+    """The round_db posts (101 replies to 100) with no notification card yet."""
+    with round_db.db:
+        round_db.db.execute("DELETE FROM notification_view_manifests")
+        round_db.db.execute("DELETE FROM notification_cards")
+    return round_db
+
+
+# (post, root of the cards, posts their manifests show): None reaches the parent/reply fallback
+_ROUND_CARD_ROUTES = [(100, 100, [100]), (101, 100, None), (101, 101, None)]
+
+
+@pytest.mark.parametrize("post,root,shown", _ROUND_CARD_ROUTES)
+@pytest.mark.parametrize("holder", [None, "synthetic-other"])
+def test_round_assignment_refuses_the_picked_card_with_a_revocation_time(bare_round_db, post, root, shown, holder):
+    db = bare_round_db
+    _add_round_card(db, 1, root=root, shown=shown, owner="synthetic-older")
+    _add_round_card(db, 2, root=root, shown=shown, state="delivery_unknown", revoked_at=0.0, owner=holder)
+    before = _round_records(db)
+    req = _round_claim(post)
+    rejected = mcs_requests.apply_command(db, req)
+    assert (rejected["outcome"], rejected["error"]) == ("rejected", "confirmation_changed")
+    assert "record" not in rejected and _round_records(db) == before
+
+    # the stored refusal answers a resend even after the card changes; only a new command looks again
+    with db.db:
+        db.db.execute("UPDATE notification_cards SET revoked_at=NULL WHERE card_id=2")
+    assert mcs_requests.apply_command(db, req) == rejected and _round_records(db) == before
+    applied = mcs_requests.apply_command(db, _round_claim(post))
+    assert (applied["record"], applied["card_id"]) == ("notification_triage", 2)
+
+
+@pytest.mark.parametrize("post,root,shown", _ROUND_CARD_ROUTES)
+@pytest.mark.parametrize("state", ["delivered", "delivery_unknown"])
+def test_round_assignment_keeps_using_the_newest_card_without_a_revocation_time(
+        bare_round_db, post, root, shown, state):
+    db = bare_round_db
+    _add_round_card(db, 1, root=root, shown=shown, state="delivery_unknown", revoked_at=2000.125)
+    _add_round_card(db, 2, root=root, shown=shown, state=state)
+    req = _round_claim(post)
+    applied = mcs_requests.apply_command(db, req)
+    assert (applied["record"], applied["card_id"], applied["triage_revision"]) == ("notification_triage", 2, 1)
+    before = _round_records(db)
+    assert [row[0] for row in before[0]] == [2] and before[1] == []
+    with db.db:
+        db.db.execute("UPDATE notification_cards SET delivery_state='delivery_unknown',revoked_at=2000.125 WHERE card_id=2")
+    assert mcs_requests.apply_command(db, req) == applied and _round_records(db) == before
+
+
+@pytest.mark.parametrize("post,root,shown", _ROUND_CARD_ROUTES)
+@pytest.mark.parametrize("revoked_card", [False, True])
+def test_round_assignment_without_an_eligible_card_is_recorded_per_post(bare_round_db, post, root, shown, revoked_card):
+    db = bare_round_db
+    if revoked_card:
+        _add_round_card(db, 1, root=root, shown=shown, state="revoked", revoked_at=2000.125)
+    applied = mcs_requests.apply_command(db, _round_claim(post))
+    assert applied["outcome"] == "applied" and applied["record"] == "round_confirmations"
+    triage, rounds = _round_records(db)
+    assert triage == [] and len(rounds) == 1
+
+
+def _store_round_result(db, req, result, row_outcome="applied"):
+    """Construct an independent synthetic history without rewriting any stored receipt."""
+    digest = mcs_requests.payload_hash(req)
+    receipt = {"command_id": req["command_id"], "project_id": req["project_id"], "actor": req["actor"],
+               "processed_at": 2000.125, "revision": None, "payload_hash": digest,
+               "outcome": "applied", "error": None, **result}
+    with db.db:
+        db.db.execute("INSERT INTO command_receipts VALUES(?,?,?,NULL,?,?,2000.125)",
+                      (req["command_id"], digest, req["project_id"], row_outcome, json.dumps(receipt)))
+    return receipt
+
+
+def _seed_round_receipt(db, req, **overrides):
+    return _store_round_result(db, req, {
+        "message_id": req["message_id"], "card_id": 1, "record": "notification_triage",
+        "state": "assigned", "at": 2000.125, **overrides})
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_round_assignment_rejects_uncertain_history_and_counts_only_valid_peers(round_db, duplicate):
+    original = _round_claim()
+    with round_db.db:
+        round_db.db.execute("INSERT INTO notification_triage VALUES(1,?,NULL,'assigned',1,?,2000.125)",
+                            (original["actor"], original["actor"]))
+    legacy = _seed_round_receipt(round_db, original)
+    assert mcs_requests.apply_command(round_db, original) == legacy and "triage_revision" not in legacy
+    wrong_post = _undo_round(legacy, message_id=101)
+    assert mcs_requests.apply_command(round_db, wrong_post)["error"] == "confirmation_not_found"
+    assert mcs_requests.apply_command(round_db, _undo_round(legacy))["error"] == "confirmation_changed"
+    for changed in ({"triage_revision": True}, {"triage_revision": 1.0}, {"triage_revision": 2**63},
+                    {"card_id": True}, {"payload_hash": "0" * 64}, {"at": 2001}, {"withdrawn": True}):
+        broken = _seed_round_receipt(round_db, _round_claim(), **{"triage_revision": 1, **changed})
+        assert mcs_requests.apply_command(round_db, _undo_round(broken))["error"] == "confirmation_changed"
+    current = _seed_round_receipt(round_db, _round_claim(), triage_revision=1)
+    if duplicate:
+        _seed_round_receipt(round_db, _round_claim(102, project_id=2, actor="synthetic-other"), triage_revision=1)
+    result = mcs_requests.apply_command(round_db, _undo_round(current))
+    if duplicate:
+        assert result["error"] == "confirmation_changed" and _round_owner(round_db) == (1, "assigned", current["actor"])
+    else:
+        assert result["withdrawn"] and _round_owner(round_db) == (2, "open", None)
+
+
+@pytest.mark.parametrize("order", ["claim_first", "batch_first", "already_withdrawn"])
+def test_round_batch_entry_and_card_sharing_an_id_cannot_cancel_each_other(round_db, order):
+    claim = _round_claim()
+    batch = _round_batch(100)
+    batch["entries"][0]["entry_command_id"] = claim["command_id"]
+    if order == "claim_first":
+        assert mcs_requests.apply_command(round_db, claim)["record"] == "notification_triage"
+    assert mcs_requests.apply_command(round_db, batch)["outcome"] == "applied"
+    if order == "already_withdrawn":
+        assert mcs_requests.apply_command(round_db, _undo_round(claim))["withdrawn"]
+    if order != "claim_first":
+        assert mcs_requests.apply_command(round_db, claim)["record"] == "notification_triage"
+    expected = "confirmation_not_found" if order == "already_withdrawn" else "confirmation_changed"
+    for hint in ({}, {"confirmation_record": "round_confirmations"}, {"confirmation_record": "notification_triage"}):
+        assert mcs_requests.apply_command(round_db, _undo_round(claim, **hint))["error"] == expected
+    withdrawn_at = round_db.db.execute("SELECT withdrawn_at FROM round_confirmations").fetchone()[0]
+    assert (withdrawn_at is not None) == (order == "already_withdrawn")
+    assert _round_owner(round_db) == (1, "assigned", claim["actor"])
+
+
+def test_round_entry_can_share_an_id_with_another_parent_in_either_order(round_db):
+    first = _round_batch(100, 101)
+    second = _round_batch(100, 101, actor="synthetic-other")
+    first["entries"][0]["entry_command_id"] = second["command_id"]
+    second["entries"][0]["entry_command_id"] = first["command_id"]
+    batches = [mcs_requests.apply_command(round_db, req) for req in (first, second)]
+    for batch in batches:
+        undo = _undo_entry(batch)
+        result = mcs_requests.apply_command(round_db, undo)
+        assert result["withdrawn"] and result["confirmation_id"] == batch["entries"][0]["confirmation_id"]
+        assert mcs_requests.apply_command(round_db, undo) == result
+    rows = round_db.db.execute(
+        "SELECT message_id,withdrawn_at IS NOT NULL FROM round_confirmations ORDER BY confirmation_id")
+    assert [tuple(row) for row in rows] == [(100, 1), (101, 0), (100, 1), (101, 0)]
+
+
+def test_round_entry_withdrawal_leaves_a_separate_task_and_later_assignment_intact(round_db):
+    batch = mcs_requests.apply_command(round_db, _round_batch(100, 101))
+    task = _command("request.create", source_message_id=100, source_hash=f"{100:064x}", title="合成作業", reason="依頼")
+    rid = mcs_requests.apply_command(round_db, task)["request_id"]
+    handle = _command("ops.handled_outside", target_kind="task", request_id=rid, expected_revision=1,
+                      command_id=batch["entries"][0]["command_id"], channel="phone", reason="電話で回答")
+    handled = mcs_requests.apply_command(round_db, handle)
+    assert handled["request_id"] == rid and handled["status"] == "done"
+    first = mcs_requests.apply_command(round_db, _round_claim())
+    release = _undo_round(first, command_id=batch["entries"][1]["command_id"])
+    assert mcs_requests.apply_command(round_db, release)["withdrawn"]
+    current = mcs_requests.apply_command(round_db, _round_claim(101))
+    for index, entry in enumerate(batch["entries"]):
+        result = mcs_requests.apply_command(round_db, _undo_entry(batch, index))
+        assert result["withdrawn"] and result["confirmation_id"] == entry["confirmation_id"]
+    assert mcs_requests.apply_command(round_db, handle) == handled
+    assert tuple(round_db.db.execute("SELECT status,revision FROM requests").fetchone()) == ("done", 2)
+    assert _round_owner(round_db) == (3, "assigned", current["actor"])
+
+
+@pytest.fixture
+def round_refresh(round_db, monkeypatch):
+    import notify_actions
+    import notify_cmds
+    monkeypatch.setattr(notify_actions.cards, "issue_render", lambda *args, **kwargs: None)
+    monkeypatch.setattr(notify_actions.notify_spool, "publish_committed", lambda *args: None)
+    origin = dict(profile="synthetic", application_id="app", channel_id="room", guild_id="team", message_id="post")
+    with round_db.db:
+        round_db.db.execute("UPDATE notification_cards SET profile=:profile,application_id=:application_id,"
+                            "channel_id=:channel_id,guild_id=:guild_id,message_id=:message_id,"
+                            "delivery_state='delivered' WHERE card_id=1", origin)
+
+    def apply(command_id, post="post"):
+        refresh = dict(version=1, op="refresh", command_id=command_id, actor="discord:synthetic",
+                       origin={**origin, "message_id": post})
+        assert notify_cmds.validate_int(refresh) is None
+        return notify_actions.apply_refresh(round_db, refresh, {}, now=2000.125)
+
+    return apply
+
+
+def test_round_withdraw_distinguishes_unrelated_receipts_from_a_same_post_release(round_db, round_refresh):
+    batch = mcs_requests.apply_command(round_db, _round_batch(100))
+    withdrawn = mcs_requests.apply_command(round_db, _undo_entry(batch))
+    task = _command("request.create", source_message_id=100, source_hash=f"{100:064x}", title="合成作業", reason="依頼")
+    created = mcs_requests.apply_command(round_db, task)
+    refreshed = round_refresh(str(uuid.uuid4()))
+    first = mcs_requests.apply_command(round_db, _round_claim())
+    released = mcs_requests.apply_command(round_db, _undo_round(first))
+    current = mcs_requests.apply_command(round_db, _round_claim())
+
+    lookup = "SELECT * FROM command_receipts WHERE command_id=?"
+    for source, mid, expected in ((created, 100, "confirmation_not_found"),
+                                  (refreshed, 100, "confirmation_not_found"),
+                                  (withdrawn, 100, "confirmation_not_found"),
+                                  (released, 101, "confirmation_not_found"),
+                                  (released, 100, "confirmation_changed")):
+        target = source["command_id"]
+        original = round_db.db.execute(lookup, (target,)).fetchone()
+        assert original["outcome"] == "applied" and original["project_id"] == 1
+        undo = _command("ops.round_confirmation_withdraw", message_id=mid, confirmation_command_id=target,
+                        reason="対象違い")
+        result = mcs_requests.apply_command(round_db, undo)
+        assert result["outcome"] == "rejected" and result["error"] == expected
+        assert round_db.db.execute(lookup, (target,)).fetchone() == original
+        assert _round_owner(round_db) == (3, "assigned", current["actor"])
+
+
+def test_round_entries_can_share_ids_with_applied_and_rejected_refreshes(round_db, round_refresh):
+    batch = _round_batch(100, 101)
+    for entry, post, outcome in zip(batch["entries"], ("post", "missing"), ("applied", "rejected")):
+        result = round_refresh(entry["entry_command_id"], post)
+        assert result["outcome"] == outcome and "payload_hash" not in result
+    saved = mcs_requests.apply_command(round_db, batch)
+    for index, entry in enumerate(saved["entries"]):
+        result = mcs_requests.apply_command(round_db, _undo_entry(saved, index))
+        assert result["withdrawn"] and result["confirmation_id"] == entry["confirmation_id"]
+
+
+def _round_without_receipt(db, req):
+    """Build a synthetic partial history with the actual registration and no receipt yet."""
+    import mcs_operations
+    assert mcs_requests.validate(req) is None
+    with db.db:
+        db.db.execute("BEGIN IMMEDIATE")
+        error, result = mcs_operations.apply_tx(db, req, now=2000.125)
+    assert error is None
+    return result
+
+
+def test_round_missing_receipts_allow_only_a_matching_detail_and_never_a_card(round_db):
+    first = mcs_requests.apply_command(round_db, _round_claim())
+    current = _round_claim(101)
+    _round_without_receipt(round_db, current)
+    detail = _command("ops.round_confirmation", message_id=100, state="confirmed", source_hash=f"{100:064x}",
+                      reason="巡回で確認")
+    saved = _round_without_receipt(round_db, detail)
+    assert mcs_requests.apply_command(round_db, _undo_round(first))["error"] == "confirmation_changed"
+    assert mcs_requests.apply_command(round_db, _undo_round(current))["error"] == "confirmation_not_found"
+    assert mcs_requests.apply_command(round_db, _undo_round(detail))["confirmation_id"] == saved["confirmation_id"]
+    assert _round_owner(round_db) == (2, "assigned", first["actor"])
+
+
+@pytest.mark.parametrize("damage", ["outcome", "legacy_missing_record"])
+def test_round_entry_cannot_hide_a_damaged_assignment_receipt(round_db, damage):
+    claim = _round_claim()
+    result = _round_without_receipt(round_db, claim)
+    if damage == "legacy_missing_record":
+        result.pop("triage_revision")
+        result.pop("record")
+    _store_round_result(round_db, claim, result, row_outcome="rejected" if damage == "outcome" else "applied")
+    batch = _round_batch(100, 101)
+    batch["entries"][0]["entry_command_id"] = claim["command_id"]
+    saved = mcs_requests.apply_command(round_db, batch)
+    assert mcs_requests.apply_command(round_db, _undo_entry(saved))["error"] == "confirmation_changed"
+    assert mcs_requests.apply_command(round_db, _undo_entry(saved, 1))["withdrawn"]
+    assert _round_owner(round_db) == (1, "assigned", claim["actor"])
+    assert round_db.db.execute("SELECT withdrawn_at FROM round_confirmations WHERE message_id=100").fetchone()[0] is None
+
+
+def test_round_entry_requires_a_reason_for_a_rejected_receipt(round_db):
+    saved = mcs_requests.apply_command(round_db, _round_batch(100, 101))
+    bad, good = saved["entries"]
+    broken = _round_claim(command_id=bad["command_id"])
+    _store_round_result(round_db, broken, {"outcome": "rejected", "message_id": 100}, row_outcome="rejected")
+    stale = _round_claim(101, command_id=good["command_id"])
+    stale["source_hash"] = "0" * 64
+    assert mcs_requests.apply_command(round_db, stale)["error"] == "message_changed"
+    assert mcs_requests.apply_command(round_db, _undo_entry(saved))["error"] == "confirmation_changed"
+    assert mcs_requests.apply_command(round_db, _undo_entry(saved, 1))["withdrawn"]
+
+
+@pytest.mark.parametrize("field", ["command_id", "confirmation_id"])
+def test_round_entry_rejects_a_second_parent_that_also_identifies_it(round_db, field):
+    other = _round_batch(101)
+    batch = _round_batch(100)
+    batch["entries"][0]["entry_command_id"] = other["command_id"]
+    saved = mcs_requests.apply_command(round_db, batch)
+    result = _round_without_receipt(round_db, other)
+    result["entries"][0][field] = saved["entries"][0][field]
+    _store_round_result(round_db, other, result)
+    assert mcs_requests.apply_command(round_db, _undo_entry(saved))["error"] == "confirmation_changed"
+    assert round_db.db.execute("SELECT 1 FROM round_confirmations WHERE withdrawn_at IS NOT NULL").fetchone() is None
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "wrong_type"])
+def test_round_batch_rejects_an_invalid_sibling_when_the_parent_id_matches(round_db, damage):
+    batch = _round_batch(100, 101)
+    batch["command_id"] = batch["entries"][0]["entry_command_id"]
+    result = _round_without_receipt(round_db, batch)
+    target, sibling = result["entries"]
+    sibling["confirmation_id"] = target["confirmation_id"] if damage == "duplicate" else float(sibling["confirmation_id"])
+    saved = _store_round_result(round_db, batch, result)
+    assert mcs_requests.apply_command(round_db, _undo_entry(saved))["error"] == "confirmation_changed"
+    assert round_db.db.execute("SELECT 1 FROM round_confirmations WHERE withdrawn_at IS NOT NULL").fetchone() is None
 
 
 def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_path):
@@ -2050,7 +2455,8 @@ def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_pat
         # The next day's list names the patient and the post time, never the post body.
         db.db.execute("UPDATE patients SET patient_name='合成 花子' WHERE project_id=1")
         assert closing_view.carryover_rows(db.db, [101]) == [
-            {"message_id": 101, "project_id": 1, "patient_name": "合成 花子", "posted_at_ts": day_start + 3600}]
+            {"message_id": 101, "project_id": 1, "patient_name": "合成 花子", "posted_at_ts": day_start + 3600,
+             "organization": None, "profession": None}]
         assert closing_view.carryover_rows(db.db, [101], allowed={2}) == []
         assert closing_view.carryover_rows(db.db, []) == []
         # A later confirmation does not rewrite the fixed closing record.

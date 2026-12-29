@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import sqlite3
 
 import sys
 import functools
@@ -691,12 +692,22 @@ def _main() -> int:
     if args.revive_failed:
         # Keep the constructor and its bookkeeping in the same writer lifetime.
         with writer_lock.capture_writer_refusal() as diagnostic, _write_lock(True, wait_s=_REVIVE_LOCK_WAIT_S) as locked:
+            started = time.monotonic()
             if not locked or not _writer_current_diagnostic(full=True):
                 print(json.dumps({"ok": False, "error": "writer_unavailable", **diagnostic}))
                 return 1
-            led = Ledger(DB)
+            # Ledger initializes the schema under BEGIN IMMEDIATE. Do not
+            # spend its normal 30-second busy wait inside the shared lock.
             try:
-                print(json.dumps(revive_failed(led), ensure_ascii=False))
+                led = Ledger(DB, busy_timeout_ms=200)
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                writer_lock.record_writer_refusal("startup_deadline_reached", "ledger_startup")
+                print(json.dumps({"ok": False, "error": "writer_unavailable", **diagnostic}))
+                return 1
+            try:
+                print(json.dumps(revive_failed(led, started=started), ensure_ascii=False))
             finally:
                 led.close()
         return 0

@@ -30,12 +30,16 @@ def test_bcp_warns_for_off_unknown_and_power_off_without_changing_settings():
     warnings = environment_diagnostics.bcp_power_warnings(
         _runner("FileVault is Off.\n", power, calls), platform="darwin")
     assert any("FileVault" in line and "オフ" in line and "自動ログインは両立しない" in line for line in warnings)
+    disk = [line for line in warnings if "FileVault" in line]
+    assert len(disk) == 1 and "FileVaultをオンにしてください" in disk[0]
+    assert "オンにしない場合は、docs/guides/BCP.md の代わりの対策を確認してください" in disk[0]
     assert any("スリープ防止" in line for line in warnings)
     assert any("停電後の自動再起動" in line for line in warnings)
 
     warnings = environment_diagnostics.bcp_power_warnings(
         _runner("unrecognized\n", "Currently in use:\n", calls), platform="darwin")
     assert any("状態が不明" in line and "自動ログインは両立しない" in line for line in warnings)
+    assert not any("代わりの対策" in line for line in warnings)
     assert any("スリープ防止" in line and "不明" in line for line in warnings)
     assert any("停電後の自動再起動" in line and "不明" in line for line in warnings)
 

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "行番号が飛んだ処方でも調剤開始時の指示と比較",
+  "summary": "旧形式の処方で服用期間の確認、取消の撤回、受付日時の変更をした後に調剤を始めても、開始時点の薬と対応させて追加指示の変更を表示します。",
+  "upgrade": "追加操作は不要です。過去の記録から薬の対応を特定できないときは、比較できないことを示します。",
+  "details": [
+    "保存された行番号が飛んでいる場合に、表示順との対応をその時点の監査記録に残します。過去の記録や調剤の進行状況は書き換えません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_receipts.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing.py",
+    "tests/homecare/test_pharmacy_legacy_portion_codes.py"
+  ]
+}

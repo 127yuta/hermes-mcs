@@ -66,6 +66,8 @@ def test_what_the_updater_says_about_the_care_board_reaches_the_reader_in_fixed_
     assert _render({'notice_code': 'rolled_back', 'text': 'ケアボードを起動できませんでした'}) == text
     alone = _render({'notice_code': 'care_board_down', 'text': CARE_BOARD_DOWN})
     assert alone.count('まちそいを起動できませんでした') == 1 and '補足: ' not in alone
+    assert '影響: まちそいを開けません。' in alone and 'mcs setup services' in alone
+    assert '処理は終わりました' not in alone and 'MCS-UPD-CARE-BOARD-DOWN' in alone
     lost = _render({'notice_code': 'aborted', 'text': f'在宅の記録は更新前の状態に戻せませんでした（{_PRIVATE}）'})
     assert '補足: 在宅の記録は更新前の状態に戻せませんでした。' in lost and _PRIVATE not in lost
 
@@ -130,6 +132,7 @@ def test_applied_is_actionable_without_status_command_or_service_health_claim():
     _assert_code(text, 'applied')
     assert '更新を適用しました' in text.splitlines()[0]
     assert '対応は不要' in text
+    assert '常駐処理の再起動はこの通知では確認できません。' in text
     assert 'mcs_update.py status' not in text and 'mcs update status' not in text
     assert '全サービス正常' not in text and 'すべて正常' not in text
     assert '全サービスが正常' not in text

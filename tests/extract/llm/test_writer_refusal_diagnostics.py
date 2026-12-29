@@ -121,11 +121,13 @@ def test_maintenance_waits_for_release_then_revives(tmp_path, monkeypatch, capsy
         events.append("acquire")
         return None if events.count("acquire") == 1 else descriptor
 
-    def construct(_):
+    def construct(_, *, busy_timeout_ms):
+        assert busy_timeout_ms == 200
         events.append("construct")
         return SimpleNamespace(close=lambda: events.append("close"))
 
-    def revive(_):
+    def revive(_, *, started):
+        assert isinstance(started, float)
         events.append("revive")
         return {"revived": 1, "skipped_cap": 0}
 

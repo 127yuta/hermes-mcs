@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問前の持ち越しを、選んだ訪問より前の確定記録に限る",
+  "summary": "午前の訪問を開き直したとき、同じ日の午後の記録が前回の持ち越しとして表示される問題を直しました。患者情報の「訪問前の1枚」では、先に読み込んだ確定記録と処方の違いを使い、次回処方の見込みは別に読み込みます。",
+  "upgrade": "設定変更はありません。",
+  "details": [
+    "選んだ訪問の患者、版と日時を照合し、実開始時刻を優先します。予定時刻もなければ、その日の開始より前の記録を探します。",
+    "未解決の申し送りと報告書の対象期間は従来どおりです。訪問前の確認では、引用の自動整理に先立って元の一覧を読み込みます。"
+  ],
+  "refs": ["#927", "#1599", "mcs/homecare/pharmacy/pharmacy_previsit.py", "mcs/homecare/pharmacy/pharmacy_records_reports.py", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/pharmacy_previsit.js", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/patient_sheet.js"]
+}

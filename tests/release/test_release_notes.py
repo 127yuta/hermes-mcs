@@ -58,6 +58,20 @@ class ReleaseNotesTest(unittest.TestCase):
             with self.subTest(target=target), self.assertRaises(ValueError):
                 notes.repository_image_path(target)
 
+    def test_renamed_repository_images_use_the_same_validation(self):
+        for name in ("hermes-mcs", "machisoi"):
+            base = f"https://github.com/127yuta/{name}"
+            asset = base + "/releases/download/v1.5.3/demo.png"
+            raw = base + "/raw/refs/tags/v1.5.3/docs/demo.png"
+            self.assertEqual(notes.repository_image_path(asset), "docs/releases/v1.5.3/demo.png")
+            self.assertEqual(notes.repository_image_path(raw), "docs/demo.png")
+            notes.check_release_images(f"![図]({asset})")
+            for target in (asset + "?query", raw, raw.replace("github.com", "raw.githubusercontent.com"),
+                           asset.replace("127yuta", "%3127yuta"), asset.replace("v1.5.3", "main")):
+                with self.subTest(target=target), self.assertRaises(ValueError):
+                    notes.check_release_images(f"![図]({target})")
+            self.assertIsNone(notes.repository_image_path(asset.replace(name, name + "-copy")))
+
     def test_latest_image_gate_preserves_historical_notes_and_checks_export(self):
         old = notes.render([self.item()], "旧版", "旧版の説明です。")
         raw = "https://raw.githubusercontent.com/127yuta/hermes-mcs/v1.0.7/docs/example.png"

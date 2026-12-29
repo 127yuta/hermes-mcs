@@ -68,6 +68,20 @@ def test_ready_and_revoke(queued):
         "SELECT after_json FROM audit_events WHERE kind='transcription.state'"))
 
 
+def test_draft_and_prescription_marks_include_statements_beyond_the_first_page(queued, monkeypatch):
+    db, actor, patient, root, visit, key = queued
+    segments = [dict(n=n, start_sample=n * 100, end_sample=n * 100 + 50, text=f"合成の発言{n}") for n in range(102)]
+    monkeypatch.setattr(engine, "transcribe", lambda *a, **kw: segments)
+    jobs.run_one(db, root=root)
+    version = jobs.status(db, visit)[0]["version"]
+    material, _ = conversation.collect(db, {"id": visit})
+    assert [row["segment"] for row in json.loads(material["turns"])] == list(range(102))
+    params = dict(patient=str(patient), visit=str(visit), audio=str(key), version=str(version))
+    marks = homecare_api.read(db, "pharmacy/conversation-marks", params, registry=REGISTRY, allowed={11},
+                              actor_context={"staff_id": actor, "auth_method": "session"})
+    assert isinstance(marks, dict) and list(marks["marks"]) == [str(n) for n in range(102)]
+
+
 def confirm_record(db, visit):
     """What confirming the visit's record does to its sound: the keeping period starts again (not a new version)."""
     import homecare_audio_retention as retention

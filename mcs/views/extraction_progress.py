@@ -102,7 +102,12 @@ def message_progresses(db, rows, *, cfg=None, extraction_candidates=None):
                 # One row keeps the exact single-row call (and invalid models keep their attention decision).
                 found = [extract_llm.progress_for_message(db, row, model=model) for row in members]
             else:
-                found = extract_llm.progress_for_messages(db, members, model=model)
+                # The reader accepts at most 64 rows. Apply results only after the whole model group succeeds.
+                batch_size = 64
+                found = []
+                for offset in range(0, len(members), batch_size):
+                    batch = members[offset:offset + batch_size]
+                    found.extend(extract_llm.progress_for_messages(db, batch, model=model))
         except (ImportError, sqlite3.DatabaseError, ValueError, TypeError, KeyError, AttributeError,
                 RecursionError):
             continue

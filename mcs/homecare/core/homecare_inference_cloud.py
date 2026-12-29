@@ -8,8 +8,7 @@ import cloud_policy
 import cloud_profile_contract
 import homecare_inference_contract as contract
 import homecare_links as links
-import homecare_store
-from ledger import SCHEMA_VERSION
+from ledger import LedgerReader, SCHEMA_VERSION
 import locked_command
 from mcs_util import DB, HOME, load_config_checked, payload_hash, positive, strict_json
 import writer_lock
@@ -125,8 +124,8 @@ def with_accounting(cfg, root, room, deadline, work):
         return {"state": "unavailable"}
 
     def check_version():
-        with closing(homecare_store.connect_readonly(DB)) as reader:
-            if reader.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        with closing(LedgerReader(DB, pinned=True)) as reader:
+            if reader.db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
                 raise ValueError("invalid_fields")
         return {}
 

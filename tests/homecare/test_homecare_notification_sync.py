@@ -1,6 +1,7 @@
 """Synthetic-only tests for turning MCS posts, urgent alerts and system alerts into care-board notifications."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -90,6 +91,100 @@ def test_mcs_sync_pagination_and_late_urgent_promotion(db):
     s2_urgents = homecare_notifications.listing(db, actor=s2, category="mcs_urgent")["items"]
     assert len(s2_urgents) == 1
     assert "あとから緊急と判明" in s2_urgents[0]["title"]
+
+
+def test_mcs_delivery_checks_only_new_recipients_across_posts_and_late_urgents(db):
+    sender, normal, urgent, _ = _setup_tenant(db)
+    homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": False}, actor=normal)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_posts": False}, actor=urgent)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=10, now=100)
+    events = [
+        {"project_id": 101, "message_id": 11, "sender_id": "77"},
+        {"project_id": 101, "message_id": 12, "sender_id": "77"},
+        {"project_id": 101, "message_id": 13},
+        {"project_id": 101, "message_id": 14, "urgent": True},
+    ]
+    late = {"project_id": 101, "message_id": 8, "first_seen_at": 150, "item_id": "late"}
+    reads = []
+
+    def trace(sql):
+        if db.in_transaction and sql.startswith("SELECT"):
+            reads.append(sql)
+
+    db.set_trace_callback(trace)
+    try:
+        count = homecare_notifications.sync_mcs_posts(
+            db, events, generation_id="page", max_message_id=14, urgent_followups=[late], now=200)
+    finally:
+        db.set_trace_callback(None)
+
+    # The sender first becomes eligible on post 13. Only that ID needs another lookup.
+    for table in ("staff_notification_prefs", "staff"):
+        checks = [sql for sql in reads if f"FROM {table} " in sql]
+        assert len(checks) == 2
+        assert f"IN ({sender})" in checks[1]
+    assert count == 8
+    rows = db.execute("SELECT mcs_message_id, recipient_staff_id FROM staff_notifications ORDER BY notification_id")
+    assert [tuple(row) for row in rows] == [
+        (11, normal), (12, normal), (13, sender), (13, normal),
+        (14, sender), (14, urgent), (8, sender), (8, urgent),
+    ]
+    # Urgent markers track candidates, even when that category is muted.
+    markers = dict(db.execute("SELECT key, value FROM notification_sync_state WHERE key LIKE 'mcs_urgent_sent:%'"))
+    assert markers == {f"mcs_urgent_sent:101:{mid}:{sid}": "1" for mid in (14, 8) for sid in (sender, normal, urgent)}
+
+
+def test_mcs_delivery_rechecks_after_selection_without_changing_later_candidates(db, tmp_path):
+    enabled, muted, retired, _ = _setup_tenant(db)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_posts": False}, actor=enabled)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=100)
+
+    def edit_before_lock(sql):
+        if sql == "BEGIN IMMEDIATE":
+            with homecare_store.transaction(writer):
+                homecare_notifications.update_prefs_tx(writer, {"mcs_posts": True, "mcs_mine_only": True}, actor=enabled)
+                homecare_notifications.update_prefs_tx(writer, {"mcs_posts": False}, actor=muted)
+                writer.execute("UPDATE staff SET active=0 WHERE staff_id=?", (retired,))
+
+    with closing(homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)) as writer:
+        db.set_trace_callback(edit_before_lock)
+        try:
+            count = homecare_notifications.sync_mcs_posts(
+                db, [{"project_id": 101, "message_id": mid} for mid in (1, 2)],
+                generation_id="page", max_message_id=2, now=200)
+        finally:
+            db.set_trace_callback(None)
+    assert count == 2
+    rows = db.execute("SELECT mcs_message_id, recipient_staff_id FROM staff_notifications ORDER BY notification_id")
+    assert [tuple(row) for row in rows] == [(1, enabled), (2, enabled)]
+    # The changed mine-only filter applies at the next selection, not halfway through this page.
+    assert homecare_notifications.sync_mcs_posts(
+        db, [{"project_id": 101, "message_id": 3}], generation_id="next", max_message_id=3, now=300) == 0
+
+
+def test_mcs_delivery_checks_expire_between_syncs_in_one_outer_transaction(db):
+    first, second, third, _ = _setup_tenant(db)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=100)
+
+    def page(mid):
+        emitted = homecare_notifications.sync_mcs_posts(
+            db, [{"project_id": 101, "message_id": mid}], generation_id=str(mid), max_message_id=mid, now=100 + mid)
+        rows = db.execute("SELECT recipient_staff_id FROM staff_notifications WHERE mcs_message_id=? "
+                          "ORDER BY notification_id", (mid,))
+        recipients = [row[0] for row in rows]
+        assert len(recipients) == emitted
+        return recipients
+
+    with homecare_store.transaction(db):
+        assert page(1) == [first, second, third]
+        db.execute("SAVEPOINT settings")
+        homecare_notifications.update_prefs_tx(db, {"mcs_posts": False}, actor=second)
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (third,))
+        assert page(2) == [first]
+        db.execute("ROLLBACK TO settings")
+        db.execute("RELEASE settings")
+        assert page(2) == [first, second, third]
 
 
 @pytest.mark.parametrize("count", [100, 101, 201])
@@ -390,6 +485,75 @@ def test_initial_import_history_never_floods_the_care_board_inbox(db, tmp_path):
     assert homecare_notifications.project_sync_cursors(db)[202] == (boundary + 3000.0, 700)
 
 
+def test_quiet_history_only_reads_sync_state_and_writes_each_room_once(db):
+    _setup_tenant(db)
+    homecare_notifications.sync_mcs_posts(
+        db, [], generation_id="baseline", max_message_id=100, project_baselines={101: (10, 90)}, now=100)
+    history = [
+        {"project_id": 101, "message_id": 98, "first_seen": 11, "quiet": True},
+        {"project_id": 202, "message_id": 101, "first_seen": 20, "quiet": True},
+        {"project_id": 202, "message_id": 102, "first_seen": 20, "quiet": True},
+    ]
+    reads = set()
+
+    def record_reads(action, table, *_):
+        if action == sqlite3.SQLITE_READ:
+            reads.add(table)
+        return sqlite3.SQLITE_OK
+
+    before = db.total_changes
+    db.set_authorizer(record_reads)
+    try:
+        emitted = homecare_notifications.sync_mcs_posts(
+            db, history, generation_id="import", max_message_id=102, more_pending=True,
+            project_baselines={202: (0, 100), 303: (0, 100)}, now=200)
+    finally:
+        db.set_authorizer(None)
+    assert emitted == 0
+    assert reads == {"notification_sync_state"}
+    assert db.total_changes - before == 3  # One tracked room, one new room, one not yet reached.
+    assert homecare_notifications.project_sync_cursors(db) == {101: (11, 98), 202: (20, 102), 303: (0, 100)}
+    state = dict(db.execute("SELECT key, value FROM notification_sync_state"))
+    assert state["mcs_last_message_id"] == "100" and state["mcs_last_generation"] == "baseline"
+
+
+def test_quiet_history_and_late_urgent_retry_together_after_failed_commit(db):
+    sender, reader, muted, _ = _setup_tenant(db)
+    homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
+    _saved(homecare_notifications.update_prefs_tx, db, {"mcs_urgent": False}, actor=muted)
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=100, now=100)
+    initial = list(db.execute("SELECT * FROM notification_sync_state ORDER BY key"))
+
+    def sync():
+        return homecare_notifications.sync_mcs_posts(
+            db, [{"project_id": 202, "message_id": 103, "first_seen": 122, "quiet": True}],
+            generation_id="import", max_message_id=103, project_baselines={202: (0, 100)},
+            urgent_followups=[{"project_id": 101, "message_id": 55, "sender_id": "77",
+                               "first_seen_at": 190, "item_id": "urgent"}], now=200)
+
+    def deny_commit(action, arg, *_):
+        if action == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    db.set_authorizer(deny_commit)
+    try:
+        with pytest.raises(sqlite3.DatabaseError) as exc:
+            sync()
+        assert exc.value.sqlite_errorcode == sqlite3.SQLITE_AUTH
+    finally:
+        db.set_authorizer(None)
+    assert not db.in_transaction
+    assert list(db.execute("SELECT * FROM notification_sync_state ORDER BY key")) == initial
+    assert db.execute("SELECT count(*) FROM staff_notifications").fetchone()[0] == 0
+    assert sync() == 1
+    assert sync() == 0
+    assert homecare_notifications.project_sync_cursors(db) == {202: (122, 103)}
+    assert homecare_notifications.urgent_sync_cursor(db) == (190, "urgent")
+    rows = db.execute("SELECT recipient_staff_id, category, mcs_message_id FROM staff_notifications")
+    assert [tuple(row) for row in rows] == [(reader, "mcs_urgent", 55)]
+
+
 def test_urgent_repeat_late_sent_marker_catchup_and_dismiss_not_confirmed(db):
     _s1, s2, s3, _p1 = _setup_tenant(db)
     now = 1_800_500_000.0
@@ -460,7 +624,8 @@ def test_urgent_repeat_late_sent_marker_catchup_and_dismiss_not_confirmed(db):
     assert row["read_at"] is None
 
 
-def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
+@pytest.mark.parametrize("reason", ["http_402", "semantic_jev_payment_required", "semantic_jev_budget_exceeded"])
+def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path, reason):
     import local_chat_notifications
 
     s1, s2, _s3, _p1 = _setup_tenant(db)
@@ -468,7 +633,7 @@ def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
     data_dir.mkdir()
     (data_dir / "health.json").write_text(json.dumps({
         "run_status": "session_expired",
-        "state_reasons": ["session_expired", "run_failed", "http_402"],
+        "state_reasons": ["session_expired", "run_failed", reason],
         "stall_marks": {"llm_down_since": 1_800_000_000.0},
     }), encoding="utf-8")
     (data_dir / "local_chat_status.json").write_text(json.dumps({
@@ -488,6 +653,24 @@ def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
     non_admin_items = homecare_notifications.listing(db, actor=s2, category="system_alert")["items"]
     assert len(admin_items) == 5
     assert non_admin_items == []
+
+
+@pytest.mark.parametrize(("health", "expected"), [
+    ({"state_reasons": ["cloud_llm_payment_required", "cloud_llm_provider_payment_required"]}, False),
+    ({"state_reasons": ["semantic_jev_auth_error", "other_4021", "jev_budget_available", {}, None]}, False),
+    ({"state_reasons": "semantic_jev_payment_required"}, False),
+    ({"state_reasons": ["jev_budget_exceeded"]}, True),
+    ({"jev": {"state": "budget_exhausted"}}, True),
+    ({"cloud": {"http_402": True}}, True),
+    ({"cloud_circuit": {"last_error": "http_402"}}, True),
+    ({"jev": {"status": "HTTP 402"}}, True),
+    ({"jev": {"budget_exhausted": True}}, True),
+    ({"cloud": {"status": "budget_available", "code": "other_4021", "http_402": 1}}, False),
+])
+def test_jev_system_alert_uses_fixed_reasons_and_legacy_records(health, expected):
+    import local_chat_notifications
+
+    assert local_chat_notifications._has_jev_budget_or_402(health) is expected
 
 
 def test_system_alerts_detect_the_current_llm_down_reason_code(db, tmp_path):
@@ -660,6 +843,138 @@ def test_request_repeat_emit_rechecks_recipients(db):
     reached = db.execute(
         "SELECT recipient_staff_id FROM staff_notifications WHERE notification_id=?", (created[0],)).fetchone()
     assert reached["recipient_staff_id"] == s3
+
+
+@pytest.mark.parametrize("wait,second_hour,expected", [(4, 5, 1), (25, 48, 1), (25, 50, 0)])
+def test_request_repeats_keep_the_original_clock_after_hiding_the_first_notice(
+        db, monkeypatch, wait, second_hour, expected):
+    import local_chat_notifications
+    import mcs_view
+    import notify_urgent
+
+    _, sid, _, _ = _setup_tenant(db)
+    start = 1_800_000_000
+    _saved(homecare_notifications.emit_tx, db, recipients=[sid], category="mcs_post", severity="normal",
+           title="合成の依頼", entity_type="mcs_message", entity_id=77, project_id=101, mcs_message_id=77,
+           dedupe_key="mcs:101:77", created_at=start)
+    policy = {"mode": "on", "room_cooldown_min": 1}
+    if wait != 4:
+        policy["request_after_min"] = wait * 60
+    # Stub only snapshot evidence. The board, timing, quota and delivery writes are real.
+    current = {"kind": "extract_llm", "urgency": "routine", "ours": True}
+    monkeypatch.setattr(mcs_view, "View", lambda snapshot: SimpleNamespace(db=None, close=lambda: None))
+    monkeypatch.setattr(notify_urgent, "_current", lambda db, mid: current)
+    monkeypatch.setattr(notify_urgent, "_own_office_request", lambda db, cfg, row: row["ours"])
+    monkeypatch.setattr(notify_urgent, "_engagement", lambda *args: None)
+
+    def tick(now):
+        return local_chat_notifications.renotify_urgent(db, None, {"urgency_escalation": policy}, now=now)
+
+    first = start + wait * 3600
+    assert tick(first - 1) == 0
+    assert tick(first) == 1
+    original = db.execute(
+        "SELECT dismissed_at, read_at FROM staff_notifications WHERE dedupe_key='mcs:101:77'").fetchone()
+    assert tuple(original) == (first, None)
+    assert tick(first + 3599) == 0
+    second = start + second_hour * 3600
+    state = homecare_notifications.request_repeat_state(db, now=second)
+    assert state["rounds"] == [{"post": (101, 77), "round": 1, "at": first}]
+    if expected:
+        assert state["posts"][101, 77]["first_at"] == start
+        current["ours"] = False  # A revised post no longer asking us must not be repeated.
+        assert tick(second) == 0
+        current["ours"] = True
+    else:
+        assert not state["posts"]
+    assert tick(second) == expected
+    assert tick(second + 3600) == 0
+
+
+def test_request_repeat_cannot_borrow_another_recipients_recent_original(db):
+    old, recent, read, _ = _setup_tenant(db)
+    now = 1_800_000_000
+    since = now - 48 * 3600
+    notice = dict(category="mcs_post", severity="normal", title="合成の依頼", entity_type="mcs_message",
+                  entity_id=77, project_id=101, mcs_message_id=77)
+    with homecare_store.transaction(db):
+        homecare_notifications.emit_tx(db, **notice, recipients=[old], dedupe_key="mcs:101:77", created_at=since - 1)
+        homecare_notifications.emit_tx(db, **notice, recipients=[recent, read], dedupe_key="mcs:101:77", created_at=since)
+        db.execute("UPDATE staff_notifications SET dismissed_at=? WHERE dedupe_key='mcs:101:77'", (now - 90,))
+        db.execute("UPDATE staff_notifications SET read_at=? WHERE recipient_staff_id=?", (now - 100, read))
+        homecare_notifications.emit_tx(db, **notice, recipients=[old, recent, read],
+                                       dedupe_key="mcs_request_repeat:101:77:1", created_at=now - 90)
+    state = homecare_notifications.request_repeat_state(db, now=now)
+    assert state["posts"][101, 77]["recipients"] == {recent}
+    assert state["posts"][101, 77]["first_at"] == since
+    assert homecare_notifications.request_repeat_state(db, now=now + 1)["posts"] == {}
+
+
+@pytest.mark.parametrize("category,repeat_prefix,scan", [
+    ("mcs_urgent", "mcs_urgent_repeat", homecare_notifications.urgent_repeat_state),
+    ("mcs_post", "mcs_request_repeat", homecare_notifications.request_repeat_state),
+])
+def test_repeat_scan_matches_reads_by_room_message_and_recipient(db, category, repeat_prefix, scan):
+    s1, s2, s3, patient = _setup_tenant(db)
+    now = 1_800_000_000.0
+    since = now - 48 * 3600
+
+    def add(room, mid, sid, *, at=now - 60, repeat=None, read=None, hidden=None, snoozed=None):
+        key = f"mcs:{room}:{mid}" if repeat is None else f"{repeat_prefix}:{room}:{mid}:{repeat}"
+        title = "合成の原題" if repeat is None else "合成の再通知"
+        db.execute(
+            "INSERT INTO staff_notifications(recipient_staff_id,category,title,summary,os_title,entity_type,"
+            "entity_id,patient_id,project_id,mcs_message_id,dedupe_key,created_at,read_at,dismissed_at,snoozed_until) "
+            "VALUES(?,?,?,?,'合成','mcs_message',?,?,?,?,?,?,?,?,?)",
+            (sid, category, title, title + "の要約", mid, patient, room, mid, key, at, read, hidden, snoozed))
+
+    with homecare_store.transaction(db):
+        add(102, 55, s1, at=since)
+        add(102, 55, s2, at=since - 1)
+        # s1 reads after the original, s2 before the listed repeat. Neither should be re-alerted.
+        add(101, 55, s1, at=now - 120)
+        add(101, 55, s2, read=0, hidden=now, snoozed=now + 1)
+        add(101, 55, s3, repeat="invalid", read=now)
+        add(101, 55, s3, snoozed=now)
+        add(101, 55, s2, repeat=2, at=now - 20)
+        add(101, 55, s1, repeat=2, at=now - 35, read=now)
+        add(101, 56, s1)
+        add(101, 56, s2, hidden=now)
+        add(101, 56, s3, snoozed=now + 1)
+        add(101, 57, s1)
+        add(101, 57, s1, repeat=1, read=now)
+        # Only an urgent alert delivered recently in this room can recover an older post.
+        add(101, 58, s1, at=since - 1)
+        add(102, 58, s1, at=since - 1)
+        db.execute("INSERT INTO notification_sync_state(key,value,updated_at) VALUES(?,'1',?)",
+                   (f"mcs_urgent_sent:101:58:{s1}", now - 90))
+
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        state = scan(db, now=now)
+    finally:
+        db.set_trace_callback(None)
+    urgent = category == "mcs_urgent"
+    assert len(queries) == (2 if urgent else 1)
+    assert all(query.startswith("SELECT") for query in queries)
+    posts = state["posts"]
+    expected = [(102, 55), (101, 55), (101, 56)]
+    if urgent:
+        expected.append((101, 58))
+        assert posts[101, 58]["first_at"] == now - 90
+    assert list(posts) == expected
+    assert posts[102, 55]["recipients"] == {s1}
+    assert posts[101, 56]["recipients"] == {s1}
+    assert posts[101, 55] == {
+        "project_id": 101, "message_id": 55, "patient_id": patient, "recipients": {s3},
+        "title": "合成の原題", "summary": "合成の原題の要約", "first_at": now - 120,
+    }
+    assert state["rounds"] == [
+        {"post": (101, 55), "round": 2, "at": now - 35},
+        {"post": (101, 57), "round": 1, "at": now - 60},
+    ]
+    assert scan(db, now=now + 48 * 3600) == {"posts": {}, "rounds": []}
 
 
 def _archive_event_ledger(tmp_path, events):

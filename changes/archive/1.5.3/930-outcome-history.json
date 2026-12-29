@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "処方を訂正した後も以前の使用記録を保持",
+  "summary": "処方医名の訂正などで提案と処方の対応が変わっても、訂正前の処方に結び付いていた使用記録を確認できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "「生活と服薬」では対応が未確認の欄に、「症状と頓用」では要確認の欄に残します。記録時の薬名や日時を確認してください。同じ処方行が別の薬に変わっても、その薬の使用回数には加えません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_life_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_symptoms.py",
+    "mcs/homecare/pharmacy/pharmacy_outcomes.py"
+  ]
+}

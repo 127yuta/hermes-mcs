@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "ローカル判定が既定になるときも、意味解析と要約の新たなクラウド送信を止めます",
+  "summary": "Jevのキーがなく、判定器と意味解析モードを両方省略している場合は、意味解析の未処理分と要約をこのMacで扱います。まちそいの送信先とキー保存前の確認にも同じ条件を使います。",
+  "upgrade": "追加操作は不要です。判定器とモードを省略している場合は、Jevキーの有無で既定の判定器が決まります。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "判定器とモードを省略した場合、予算の表示にはJevキーがないときの送信条件を添えます。",
+    "処理の予約前と送信直前にも設定を確認します。条件を満たす保存済みの回答は引き続き復旧できます。",
+    "判定器を明示した場合はその指定を使います。判定器を省略してJevキーがある場合やモードを明示した場合は、外部Jevの設定と送信条件を使います。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_policy.py",
+    "mcs/ops/diagnostics/cloud_budget_cli.py",
+    "mcs/views/cloud_llm_status.py",
+    "tests/semantic/test_semantic_cloud.py",
+    "tests/llm/test_local_chat_llm.py"
+  ]
+}

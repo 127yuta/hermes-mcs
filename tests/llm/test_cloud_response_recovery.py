@@ -1,5 +1,6 @@
 """Paid answers survive restart; exact receipts never authorize another HTTP attempt."""
 from contextlib import closing, contextmanager, nullcontext
+from datetime import datetime, timedelta
 import json
 import time
 from types import SimpleNamespace
@@ -8,29 +9,50 @@ import pytest
 
 import anthropic_client
 import cloud_backlog
+import cloud_circuit
 import cloud_client
 import cloud_inference
 import cloud_policy
 import cloud_profile_contract
 import cloud_request_guard
+import cloud_usage_accounting
 import cloud_usage_record
 import cloud_usage_tally
+import ledger as ledger_module
+import ledger_capture
+import semantic_testkit
 from ledger import Ledger
 from mcs_util import payload_hash
 from semantic_testkit import _message, _patient
 
 
 @pytest.fixture
-def paid(tmp_path, monkeypatch):
+def paid(tmp_path, monkeypatch, request):
+    from anthropic_context_testkit import price_window
+
+    # Start before capture so the post, reservation and receipt all use the same JST day.
+    today = datetime.fromisoformat(price_window()[0]).replace(hour=12, tzinfo=cloud_policy.JST)
+    prior_month = getattr(request, 'param', None) == 'prior_month'
+    start = today.replace(day=1) - timedelta(days=1) if prior_month else today
+    state = {'current': True, 'generation': 1, 'crash': False, 'now': start.timestamp(),
+             'resume_at': today.timestamp() if prior_month else None}
+    clock = SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic)
+    for module in (ledger_module, ledger_capture, cloud_policy, cloud_usage_accounting,
+                   cloud_usage_tally, cloud_request_guard, cloud_circuit):
+        monkeypatch.setattr(module, 'time', clock)
+    # Some callers age a missing receipt relative to their own imported clock.
+    if getattr(request.module, 'time', None) is time:
+        monkeypatch.setattr(request.module, 'time', clock)
+    posted_at = (start - timedelta(hours=1)).isoformat(timespec='seconds')
+    monkeypatch.setattr(semantic_testkit, 'recent_posted_at', lambda: posted_at)
     path = str(tmp_path / 'synthetic.db')
     with closing(Ledger(path)) as ledger:
         _patient(ledger)
         ledger.save_messages([_message()])
     cfg = {'cloud_llm': {'mode': 'on', 'provider': 'anthropic', 'project_ids': [1]}}
-    calls, locks, state = [], [], {'current': True, 'generation': 1, 'crash': False}
+    calls, locks = [], []
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
-    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(cloud_inference.writer_lock, 'updater_state', lambda: (False, state['generation']))
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
     monkeypatch.setattr(cloud_backlog, 'request_slot', lambda *_args: locks.append(True) or nullcontext(True))
@@ -235,18 +257,28 @@ def test_explicit_scope_withdrawal_remains_final_even_if_profile_cannot_be_read(
         assert len(calls) == 1
 
 
-def test_restart_reuses_atomic_paid_answer_without_capacity_reservation_or_new_bill(paid):
+@pytest.mark.parametrize('expired', [False, True])
+def test_restart_reuses_atomic_paid_answer_without_capacity_reservation_or_new_bill(paid, expired):
     path, cfg, calls, locks, state, unit, restart = paid
     state['crash'] = True
     with closing(Ledger(path)) as ledger:
         with pytest.raises(restart), legacy_cloud_routes():
             _ask(unit(ledger))
-        assert len(ledger.artifacts('cloud_usage_reserve')) == len(ledger.artifacts('cloud_usage_result')) == 1
-        result = ledger.artifacts('cloud_usage_result')[0]
+        reservation, = ledger.artifacts('cloud_usage_reserve')
+        result, = ledger.artifacts('cloud_usage_result')
         assert json.loads(result['content'])['text'] == '{"synthetic":"answer"}'
         assert json.loads(result['content'])['text'] not in result['meta']
         before = cloud_usage_tally.usage_report(ledger)
+        assert not before['pricing_unverified'] and before['daily_requests'] == 1 and before['unresolved_requests'] == 0
     state['crash'] = False
+    if expired:
+        model = reservation['model']
+        last = cloud_policy.price_info(model)['price_valid_until']
+        state['now'] = (datetime.fromisoformat(last).replace(tzinfo=cloud_policy.JST) + timedelta(days=1)).timestamp()
+        assert not cloud_policy.pricing_valid(model=model)
+        with pytest.raises(cloud_policy.AnthropicError) as denied:
+            cloud_policy.max_cost(100, model=model)
+        assert (denied.value.kind, denied.value.detail) == ('pricing_unverified', 'price_or_limit_invalid')
     cfg['cloud_llm']['daily_cost_limit_usd'] = 0
     with closing(Ledger(path)) as ledger:
         provider = unit(ledger, owner='second', hook=lambda *_a: pytest.fail('a spent slot cannot reserve again'))
@@ -254,7 +286,10 @@ def test_restart_reuses_atomic_paid_answer_without_capacity_reservation_or_new_b
         assert answer['text'] == '{"synthetic":"answer"}'
         assert answer['reused_response'] is True
         assert provider.completed_reservations[0]['owner'] == {'lease': 'first'}
-        assert cloud_usage_tally.usage_report(ledger) == before
+        assert ledger.artifacts('cloud_usage_reserve') == [reservation]
+        assert ledger.artifacts('cloud_usage_result') == [result]
+        billed_at = reservation['created_at'] if expired else None
+        assert cloud_usage_tally.usage_report(ledger, now=billed_at) == before
         assert len(calls) == len(locks) == 1
 
 

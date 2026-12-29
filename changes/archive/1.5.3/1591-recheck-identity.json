@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "担当の変更と薬ごとの確認を「普段と今回」に反映",
+  "summary": "「自分の担当」で開いた患者が担当から外れると、原文や履歴の取得と確認の保存を止めます。同じ投稿の薬を一つ確認しても、別の薬にはその確認をもとにした見直しを求めません。",
+  "upgrade": "更新前から開いている画面は更新してください。",
+  "details": [
+    "照合した投稿が削除され、手元の薬の記録だけが残った場合は、訪問前の概要にも再確認が必要な記録を残します。削除された投稿の本文や整理理由は表示しません。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_review.py", "mcs/homecare/pharmacy/pharmacy_state_rechecks.py"]
+}

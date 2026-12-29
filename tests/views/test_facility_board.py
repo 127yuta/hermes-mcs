@@ -6,13 +6,14 @@ import ledger
 import mcs_view
 import facility_board
 import followup_items
+from views_testkit import board_mark_reads
 
 JST_DAY = 1793631600  # 2026-11-03 00:00 JST
 NOW = JST_DAY + 7200
 TODAY = "2026-11-03"
 
 
-def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, archived=(), marks=()):
+def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, drop_marks=False, archived=(), marks=()):
     """``items``: {project_id: number of open follow-up items}."""
     store = ledger.Ledger(str(tmp_path / "ledger.db"))
     with store.db:
@@ -34,17 +35,18 @@ def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, archived=()
                        VALUES(?,?,'urgent',?,?,3,?,?,?)""",
                     (f"{serial:032x}", f"urgent:{serial}", pid, serial, JST_DAY + 60, JST_DAY + 60, JST_DAY + 60))
         for pid, mid in marks:
-            store.db.execute(
+            store.db.executemany(
                 "INSERT INTO patient_day_marks(project_id,day,kind,count,source_refs,updated_at) "
-                "VALUES(?,?,'urgent',1,?,?)", (pid, TODAY, f'[{{"message_id":{mid}}}]', NOW))
+                "VALUES(?,?,?,1,?,?)", [(pid, TODAY, kind, f'[{{"message_id":{mid}}}]', NOW)
+                                       for kind in ("urgent", "post")])
         if drop_items:
             store.db.execute("DROP TABLE followup_items")
+        if drop_marks:
+            store.db.execute("DROP TABLE patient_day_marks")
     store.db.commit()
     snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
     store.close()
-    view = mcs_view.View(snap)
-    view.snapshot_path = snap
-    return view
+    return mcs_view.View(snap)
 
 
 def _ledger(tmp_path):
@@ -140,15 +142,28 @@ def test_facility_summaries_share_the_board_counts_and_name_only_visible_rooms(t
 
     view, db, facility, _ = _scenario(tmp_path)
     try:
+        queries = []
+        view.db.set_trace_callback(queries.append)
+        db.set_trace_callback(queries.append)
         summary = facility_board.facility_summaries(view, db, {1, 2, 3, 9}, now=NOW)
+        # The trace includes the sqlite_master lookup as well as reads of the marks themselves.
+        assert any("followup_items" in sql for sql in queries)
+        assert any("patient_absences" in sql for sql in queries)
+        assert not any("patient_day_marks" in sql or "from visits" in sql.lower() for sql in queries)
+        assert set(summary) == {"snapshot", "today", "items", "open_computed"}
         [item] = summary["items"]
         assert item["facility_id"] == facility
         assert (item["waiting"], item["waiting_people"], item["uncounted"], item["outside"]) == (1, 1, 2, 1)
         assert sorted(item["project_ids"]) == [1, 2, 3]
-        # The access record names every room the answer was built from.
+        # The audit subject includes every visible source room. The directory logs their count.
         _, projects, _ = mcs_local_chat.read_subject("facility-board", "", summary)
         assert sorted(projects) == [1, 2, 3]
+        queries.clear()
         board = facility_board.facility_board(view, db, facility, {1, 2, 3, 9}, now=NOW)
+        assert any("from patient_day_marks" in sql.lower() for sql in queries)
+        assert any("from visits" in sql.lower() for sql in queries)
+        assert summary["today"] == board["today"] == TODAY
+        assert all(item[key] == value for key, value in board["totals"].items())
         _, projects, _ = mcs_local_chat.read_subject("facility-board", f"facility={facility}", board)
         assert sorted(projects) == [1, 2, 3]
     finally:
@@ -164,9 +179,48 @@ def test_facility_board_without_the_item_table_never_reports_zero(tmp_path):
         assert all(row["waiting"] is None for row in found["items"])
         assert found["totals"]["uncounted"] == found["totals"]["residents"] == 5
         assert found["totals"]["waiting_people"] == 0
+        summary = facility_board.facility_summaries(view, db, None, now=NOW)
+        assert summary["open_computed"] is False
+        assert summary["items"][0]["uncounted"] == 5
     finally:
         view.close()
         db.close()
+
+
+def test_facility_summary_requires_count_reads_and_audit_but_not_detail_reads(tmp_path):
+    import sqlite3
+    from types import SimpleNamespace
+    from unittest.mock import ANY, patch
+
+    import homecare_visits
+    import mcs_local_chat
+    import patient_board
+
+    view, db, facility, _ = _scenario(tmp_path)
+    server = SimpleNamespace(snapshot=view.path, homecare=tmp_path / "homecare.db",
+                             allowed={1, 2, 3, 9}, tailnet_host="synthetic.invalid")
+    view.close()
+    db.close()
+
+    def read(query="", *, logged=True):
+        handler = mcs_local_chat.ChatHandler.__new__(mcs_local_chat.ChatHandler)
+        with (patch.object(handler, "server", server, create=True),
+              patch.object(handler, "_audit", return_value=logged),
+              patch.object(handler, "_json") as sent):
+            handler._mcs("facility-board", query)
+            sent.assert_called_once()
+            return sent.call_args.args
+
+    with patch.object(patient_board, "time", SimpleNamespace(time=lambda: NOW)):
+        healthy = read()
+        assert healthy[0] == 200 and healthy[1]["items"][0]["waiting"] == 1
+        with patch.object(homecare_visits, "next_planned", side_effect=sqlite3.OperationalError):
+            assert read() == healthy
+            assert read(f"facility={facility}") == (503, {"error": "snapshot_unavailable"})
+            assert read(logged=False) == (503, {"error": "access_log_unavailable"})
+        with patch.object(patient_board, "table_exists", side_effect=sqlite3.OperationalError) as lookup:
+            assert read() == (503, {"error": "snapshot_unavailable"})
+            lookup.assert_called_once_with(ANY, "followup_items")
 
 
 def test_facility_board_route_validates_its_arguments(tmp_path):
@@ -175,7 +229,7 @@ def test_facility_board_route_validates_its_arguments(tmp_path):
     import mcs_local_chat
 
     view, db, facility, _ = _scenario(tmp_path)
-    snapshot = view.snapshot_path
+    snapshot = view.path
     view.close()
     db.close()
     for query in ("facility=abc", "facility=0", "project=1"):
@@ -330,6 +384,8 @@ def test_a_resident_with_one_room_unread_is_never_a_known_zero(tmp_path):
         assert row["state"] == "ok" and row["waiting"] == 0
         assert row["complete"] is False and not facility_board._known(row)
         assert found["totals"]["uncounted"] == 1
+        [summary] = facility_board.facility_summaries(view, db, None, now=NOW)["items"]
+        assert summary["uncounted"] == 1 and summary["project_ids"] == [1]
     finally:
         view.close()
         db.close()
@@ -376,8 +432,15 @@ def test_separate_personal_rooms_keep_jump_sources_and_share_one_visit(tmp_path)
                 _link(db, admin, patient, pid)
             db.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
                        "VALUES(?, 'core.visit', ?, 'planned', '', 1, 1)", (patient, TODAY))
+        stored = view.db.execute("SELECT project_id FROM patient_day_marks WHERE kind='post'")
+        assert {mark[0] for mark in stored} == set(rooms)
         for allowed in (set(rooms), {75, 89}, {75}):
-            [row] = facility_board.facility_board(view, db, facility, allowed, now=NOW)["items"]
+            with board_mark_reads(view.db) as fetched:
+                [row] = facility_board.facility_board(view, db, facility, allowed, now=NOW)["items"]
+            assert sorted(fetched) == [(pid, "urgent") for pid in sorted(allowed)]
+            [summary] = facility_board.facility_summaries(view, db, allowed, now=NOW)["items"]
+            assert set(summary["project_ids"]) == allowed and summary["waiting"] == row["waiting"]
+            assert summary["incomplete"] == int(len(allowed) < len(rooms)) and summary["uncounted"] == 0
             assert row["status"].count("次回訪問") == 1
             marks = row["days"][-1]["marks"]
             [visit] = [mark for mark in marks if mark["kind"] == "visit"]
@@ -387,6 +450,24 @@ def test_separate_personal_rooms_keep_jump_sources_and_share_one_visit(tmp_path)
             assert row.get("multiple_channels", False) == (len(allowed) > 1)
             assert {(ref.get("project_id", row["project_id"]), ref["message_id"])
                     for ref in urgent["refs"]} == {(pid, pid + 100) for pid in allowed}
+    finally:
+        view.close()
+        db.close()
+
+
+def test_facility_detail_keeps_visits_without_the_daily_marks_table(tmp_path):
+    view, db, facility, people = _scenario(tmp_path, drop_marks=True)
+    try:
+        with db:
+            db.executemany("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                           "VALUES(?, 'core.visit', ?, 'planned', '', 1, 1)",
+                           [(people[name], TODAY) for name in ("合成 太郎", "未連携 さくら")])
+        board = facility_board.facility_board(view, db, facility, None, now=NOW)
+        rows = {row["name"]: row for row in board["items"]}
+        assert board["computed"] is False
+        assert rows["未連携 さくら"]["next_visit"] == rows["合成 太郎"]["next_visit"] == TODAY
+        assert len(rows["合成 太郎"]["days"]) == 7
+        assert [mark["kind"] for mark in rows["合成 太郎"]["days"][-1]["marks"]] == ["visit"]
     finally:
         view.close()
         db.close()

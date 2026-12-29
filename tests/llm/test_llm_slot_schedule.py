@@ -65,6 +65,108 @@ def test_day_has_two_background_slots_and_active_rt_allows_both(tmp_path, monkey
         assert {rt, bg1, bg2} == {0, 1, 2}
 
 
+@pytest.mark.parametrize("night,reserve,occupied", [
+    (False, False, (0, 1, 2)), (True, False, (0, 1, 2)), (True, True, (0, 1)),
+])
+def test_full_slots_skip_broker_then_recheck_when_capacity_returns(
+        tmp_path, monkeypatch, night, reserve, occupied):
+    monkeypatch.setattr(schedule, "night", lambda: night)
+    events = []
+    clock = [1000.0]
+    with ExitStack() as holders:
+        for slot in occupied:
+            assert holders.enter_context(turn(tmp_path, realtime=slot == 0, preferred=slot)) == slot
+
+        def release(seconds):
+            events.append("wait")
+            clock[0] += seconds
+            holders.close()
+
+        def held():
+            events.append("broker")
+            return {1}  # An unconfirmed request still holds the preferred slot.
+
+        monkeypatch.setattr(schedule, "time", SimpleNamespace(
+            monotonic=lambda: clock[0], sleep=release, time=lambda: 1000.0))
+        with schedule.turn(tmp_path, realtime=False, preferred=1, reserve_realtime=reserve,
+                           held_slots=held, deadline=1001.0) as selected:
+            assert selected == 2
+            assert events == ["wait", "broker"]
+
+
+@pytest.mark.parametrize("change,expected", [("cooldown", 2), ("nightfall", 0), ("restored_clock", None), ("rollback", 2)])
+def test_broker_wait_rechecks_time_dependent_slots(tmp_path, monkeypatch, change, expected):
+    clock = [1000.0]
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(schedule, "time", SimpleNamespace(
+        time=lambda: 2000 - clock[0] if change == "rollback" else clock[0],
+        monotonic=lambda: clock[0], sleep=advance))
+    monkeypatch.setattr(schedule, "night", lambda: change == "nightfall" and clock[0] >= 1000.01)
+    if change != "nightfall":
+        until = 1000.01 + (schedule.COOL_S if change == "restored_clock" else 0)
+        if change == "rollback":
+            until = 1000 + schedule.COOL_S
+        monkeypatch.setattr(schedule, "_health", lambda path: (schedule.STUCK_TRIP, until))
+
+    def held():
+        advance(0.020)
+        return {1, 2} if change == "nightfall" else {1}
+
+    with ExitStack() as locks:
+        if change == "nightfall":
+            for slot in (1, 2):
+                locks.enter_context(schedule.turn(tmp_path, realtime=False, preferred=slot, deadline=1000.021))
+        with schedule.turn(tmp_path, realtime=False, preferred=1, held_slots=held, deadline=1000.021) as chosen:
+            assert chosen == expected
+
+
+@pytest.mark.parametrize("evening", [True, False])
+def test_day_boundary_during_realtime_lock_check(tmp_path, monkeypatch, evening):
+    clock = [1000.0]
+    broker_checked = False
+    real_try = schedule._try
+
+    def held():
+        nonlocal broker_checked
+        broker_checked = True
+        return {1, 2}
+
+    def try_lock(fd):
+        if broker_checked:
+            clock[0] = max(clock[0], 1000.020)
+        return real_try(fd)
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(schedule, "_try", try_lock)
+    monkeypatch.setattr(schedule, "night", lambda: (clock[0] >= 1000.01) == evening)
+    monkeypatch.setattr(schedule, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=sleep, time=lambda: 1000.0))
+    with schedule.turn(tmp_path, realtime=False, preferred=0, held_slots=held, deadline=1000.021) as chosen:
+        assert chosen == (0 if evening else None)
+
+
+def test_broker_wait_cannot_borrow_slot_zero_after_daybreak(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    clock = [1000.0]
+
+    def held():
+        monkeypatch.setattr(schedule, "night", lambda: False)
+        return {1, 2}
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(schedule, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=sleep, time=lambda: 1000.0))
+    with schedule.turn(tmp_path, realtime=False, preferred=0, held_slots=held, deadline=1001.0) as slot:
+        assert slot is None
+
+
 def test_night_borrows_three_slots_and_waiting_rt_gets_next_free(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "night", lambda: True)
     rt_started, release_rt, bg_started = threading.Event(), threading.Event(), threading.Event()

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "読取りが中断したときにクラウドの未処理分を多く見積もる問題を修正",
+  "summary": "`mcs cloud-llm plan`・`estimate` で、原典の照合中に読取りの上限を超えると、処理済みの投稿を未処理分に重ねて数えることがありました。集計を返す前に中断と期限を確認し、未処理分は理由付きで未確認とします。日別の履歴を確認できた場合は、継続分の試算を表示します。実際の送信可否や料金、予算の判定は変わりません。",
+  "upgrade": "追加操作は不要です。読取りの上限と既定値は変わりません。`plan`・`estimate`・`log` では `--full` で上限を広げて再確認できます。",
+  "details": [
+    "未処理分を確認できないときは `plan`・`estimate` で `state` が `partial`、`send_decision` が `observation_incomplete` になる。`section_reasons.routes` に理由を示し、`routes`、一度限りの再抽出分、推奨する1日の要求件数は `null` とする。",
+    "部分報告では料金の確認日、日次・月次の上限、切替先、比較集計などを省く。使用実績による補正値の項目名は `usage_calibration.tokens_per_character` から `usage_calibration.tokens_per_char` に変わる。未精算の記録も確認するため、読取りに時間がかかる場合がある。",
+    "`log`・`compare` は確認できた履歴・比較結果を保ち、`observation` に中断を示す。4操作とも部分報告を表示できれば終了コードは0。",
+    "比較件数にも矛盾がある場合、通常の報告で終了コード1だった `plan`・`estimate`・`log` が、比較を再集計しない部分報告では0になることがある。`compare` は読み取れた履歴を再集計し、同じ矛盾があれば1で終了する。"
+  ],
+  "refs": ["mcs/ops/cloud_cli.py", "tests/ops/test_cloud_cli.py"]
+}

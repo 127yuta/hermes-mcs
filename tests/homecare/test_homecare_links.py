@@ -61,7 +61,14 @@ def test_individual_review_keeps_room_and_latest_link_history(db):
     write("unlink", {"expected_history": old}, rooms=[])
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         write("link", pins)
-    write("link", {**pins, "expected_history": links.history(db, pid)[0]["link_id"]})
+    latest = links.history(db, pid)[0]["link_id"]
+    renewed = _read(db, "linked", project=11, preview="1")
+    assert not renewed["in_use"] and renewed["revision"] != preview["revision"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("link", {**pins, "expected_history": latest})
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("link", {**pins, "expected_room": renewed["revision"]})
+    write("link", {**pins, "expected_history": latest, "expected_room": renewed["revision"]})
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         write("unlink", {"expected_history": old})
     assert links.patient_of(db, 11) == pid and len(links.history(db, pid)) == 3

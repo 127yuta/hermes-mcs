@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "職種の利用を停止した後も訪問の実施に必要な資格を画面に反映",
+  "summary": "利用を停止した職種の訪問予定でも、必要な資格がない職員には「実施」を選択肢として表示しません。訪問の履歴は引き続き閲覧できます。",
+  "upgrade": "追加操作は不要です。実施を記録できる職員の条件に変更はありません。",
+  "details": [
+    "巡回を一括で実施済みにする操作では、予定のままの訪問について記録者と担当者の資格を確認します。",
+    "資格が不要な訪問や、予定の取消は従来どおり扱えます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/views/local_chat/visit_run.js",
+    "mcs/views/local_chat/schedule.js"
+  ]
+}

@@ -205,6 +205,69 @@ def test_update_readme_base_allows_a_new_block():
     assert ur.touched_dev_blocks(pr.replace("old rows", "pr rows"), base) == ["signals"]
 
 
+def _generated_block(name, body):
+    return f"<!-- BEGIN GENERATED:{name} -->\n\n{body}\n\n<!-- END GENERATED:{name} -->"
+
+
+def test_update_readme_checks_original_markers_before_any_generator(monkeypatch):
+    ur = _load("update_readme_overlap", "scripts/development/update_readme.py")
+    calls = []
+    for name in ("modules", "cli"):
+        monkeypatch.setitem(ur.GENERATORS, name, lambda key=name: calls.append(key) or "fresh")
+    begin, end = "<!-- BEGIN GENERATED:cli -->", "<!-- END GENERATED:cli -->"
+    nested = _generated_block("modules", _generated_block("cli", "old"))
+    reverse = _generated_block("cli", _generated_block("modules", "old"))
+    left, right = "<!-- BEGIN GENERATED:modules -->", "<!-- END GENERATED:modules -->"
+    # No whitespace between crossing markers, so two body offsets coincide.
+    for damaged in (nested, reverse, left + begin + right + end, begin + left + end + right):
+        assert ur.render(damaged) == (damaged, ["modules", "cli"])
+    # A modules replacement used to erase the evidence that cli was malformed.
+    for hidden in (begin, end, end + begin, begin + begin + end, begin + end + end):
+        damaged = _generated_block("modules", "manual" + hidden)
+        assert ur.render(damaged) == (damaged, ["cli"])
+    assert calls == []
+
+
+def test_update_readme_adjacent_blocks_keep_document_and_generator_order(monkeypatch):
+    ur = _load("update_readme_adjacent", "scripts/development/update_readme.py")
+    calls = []
+    plain = "GENERATED:cli <!-- BEGIN GENERATED:cli  -->" + _generated_block("unknown", "text")
+    monkeypatch.setitem(ur.GENERATORS, "modules", lambda: calls.append("modules") or plain)
+    monkeypatch.setitem(ur.GENERATORS, "cli", lambda: calls.append("cli") or "new")
+    old = plain + _generated_block("cli", "old") + _generated_block("modules", "old") + "tail"
+    new = plain + _generated_block("cli", "new") + _generated_block("modules", plain) + "tail"
+    assert ur.render(old) == (new, [])
+    assert calls == ["modules", "cli"]
+    # A broken third pair in the base does not hide changes to its valid pairs.
+    assert ur.touched_dev_blocks(new, "<!-- END GENERATED:stats -->" + old) == ["modules", "cli"]
+
+
+@pytest.mark.parametrize("args", [("--check", "--base", "BASE"), ("--dev-doc",)])
+@pytest.mark.parametrize("emitted", [
+    None, "<!-- BEGIN GENERATED:signals -->", "<!-- END GENERATED:modules -->",
+    _generated_block("cli", "unexpected"),
+], ids=["nested-in-source", "own-marker", "earlier-marker", "later-pair"])
+def test_update_readme_marker_failures_stop_both_documents(
+        monkeypatch, tmp_path, capsys, args, emitted):
+    ur = _load("update_readme_block_failure", "scripts/development/update_readme.py")
+    dev = _dev_doc_only(ur, monkeypatch, tmp_path)
+    base = dev.read_text()
+    monkeypatch.setattr(ur, "_text_at", lambda *_: base)
+    monkeypatch.setitem(ur.GENERATORS, "release", lambda: "FRESH")
+    # A fresh README isolates the PR check. A stale one would be written first.
+    readme = _generated_block("release", "FRESH" if "--check" in args else "STALE")
+    ur.README.write_bytes((readme + "\r\n").encode())
+    if emitted is None:
+        dev.write_text(_generated_block("release", base))  # original signals body unchanged
+    else:
+        monkeypatch.setitem(ur.GENERATORS, "signals", lambda: emitted)
+    original = ur.README.read_bytes(), dev.read_bytes()
+    monkeypatch.setattr(sys, "argv", ["update_readme.py", *args])
+    assert ur.main() == 1
+    assert "DEVELOPMENT.md:signals" in capsys.readouterr().err
+    assert (ur.README.read_bytes(), dev.read_bytes()) == original
+
+
 # ---------- FIX-G1: sqlite connect must carry mode=ro on ITS line ------
 
 
@@ -667,3 +730,40 @@ def test_update_readme_mod_docline_fast_path_matches_ast(tmp_path, source, expec
     path = tmp_path / "sample.py"
     path.write_text(source, encoding="utf-8")
     assert ur._mod_docline(path) == expected
+
+
+def test_agents_size_gate_counts_bytes_and_fails_closed(monkeypatch, tmp_path):
+    gates = _load("ci_gates_agents_size", "ci/gates.py")
+    monkeypatch.setattr(gates, "ROOT", tmp_path)
+    assert len(gates.gate_agents_size()) == 1   # missing file
+    text = "あ" * 5461 + "x"   # 16,384 bytes but far fewer characters
+    (tmp_path / "AGENTS.md").write_text(text, encoding="utf-8")
+    assert gates.gate_agents_size() == []
+    (tmp_path / "AGENTS.md").write_text(text + "x", encoding="utf-8")
+    assert "16385 bytes" in gates.gate_agents_size()[0]
+    assert gates.GATES["agents_size"] is gates.gate_agents_size
+
+
+def test_homecare_core_neutral_gate_refuses_an_occupation_import(monkeypatch, tmp_path):
+    gates = _load("ci_gates_homecare_core", "ci/gates.py")
+    assert gates.GATES["homecare_core_neutral"] is gates.gate_homecare_core_neutral
+    monkeypatch.setattr(gates, "MCS", tmp_path)
+    for name, text in {"core/homecare_store.py": "import homecare_backup_tables\nimport homecare_catalog\nimport homecare_modules\n",
+                       "nursing/nursing_module.py": "import homecare_store\n",
+                       "eval/homecare_bench.py": "import nursing_module\n",
+                       "nursing/reports/nursing_monthly.py": "import homecare_store\n",
+                       "homecare_backup_tables.py": "import nursing_module\n",
+                       "homecare_catalog.py": "import nursing_module\n",
+                       "homecare_shortcut.py": "import nursing_module\n"}.items():
+        path = tmp_path / "homecare" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    assert gates.gate_homecare_core_neutral() == []
+    (tmp_path / "homecare/core/homecare_visits.py").write_text(
+        "import homecare_store, nursing_module\n\n\ndef late():\n    from nursing_module import MODULE\n"
+        "    import homecare_shortcut\n    import nursing_monthly\n", encoding="utf-8")
+    assert gates.gate_homecare_core_neutral() == [
+        "homecare/core/homecare_visits.py:1 imports occupation module nursing_module",
+        "homecare/core/homecare_visits.py:5 imports occupation module nursing_module",
+        "homecare/core/homecare_visits.py:6 imports occupation module homecare_shortcut",
+        "homecare/core/homecare_visits.py:7 imports occupation module nursing_monthly"]

@@ -21,11 +21,19 @@ def _latest(db):
 
 
 def _state(row, decision):
-    return decision["state"] if decision and decision["row_digest"] == digest(row) else "draft"
+    if not decision or decision["row_digest"] != digest(row):
+        return "draft"
+    # 以前の版で「転載」だけを使って承認した決定は原本確認の代わりにならない。
+    if decision["state"] == "approved" and decision["source_origin"] != "一次資料":
+        return "draft"
+    return decision["state"]
 
 
 def _ready(row):
-    return bool(row.visit_kinds and row.relations and calendar_date(row.effective_from))
+    supported = (row.method == "manual" or
+                 row.method == "rule" and row.rule in ("confirmed_recipient", "emergency_request"))
+    return bool(supported and row.visit_kinds and row.relations and row.choices
+                and row.source.origin != "転載" and calendar_date(row.effective_from))
 
 
 def listing(db):
@@ -97,7 +105,7 @@ def _approval(row, values, latest):
                 or (original not in ("未確認", "") and original != value)):
             raise InvalidFields([field])
         source[field] = value
-    if source["source_origin"] not in ("一次資料", "転載"):
+    if source["source_origin"] != "一次資料":
         raise InvalidFields(["source_origin"])
     if not calendar_date(source["source_checked_on"]):
         raise InvalidFields(["source_checked_on"])

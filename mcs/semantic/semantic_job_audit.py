@@ -16,8 +16,7 @@ import semantic_runtime as runtime
 import semantic_transport
 from semantic_audit_rules import audit_code, audit_status_for
 import semantic_audit_rules
-from semantic_policy import (KIND_ASSESS, KIND_AUDIT, KIND_FACTS, KIND_FACTS_V2,
-                             KIND_REPAIR, KIND_SUMMARY)
+from semantic_policy import (KIND_ASSESS, KIND_AUDIT, KIND_REPAIR, KIND_SUMMARY)
 from semantic_summary_stages import (
     _claim_input_binding,
     _current_pair_newest,
@@ -248,7 +247,7 @@ def _claim_audit(run, t, attempt):
         run.incomplete = True
         if attempt and not t.empty_repair:
             summary["audit_status"] = "PENDING"
-            if run.fact_source == 'canonical' and t.producer.get('repair_evidence'):
+            if v4.is_canonical(run.fact_source) and t.producer.get('repair_evidence'):
                 t.producer = {**t.producer, 'repair_render_phase': 'pending'}
             run.results[mid] = {
                 "summary": summary, "status": "PENDING",
@@ -482,7 +481,7 @@ def _cloud_repair_producer(run, t, summary2, repair_producer, repair_id, repair_
     import semantic_summary_chunks
 
     ledger, pid, mid, fp, policy = run.ledger, run.pid, t.mid, run.fp, run.policy
-    fact_kind = KIND_FACTS_V2 if run.fact_source == 'canonical' else KIND_FACTS
+    fact_kind = v4.fact_artifact_kind(run.fact_source)
     refs = {}
     for key, kind in (('facts_id', fact_kind), ('assessment_id', KIND_ASSESS),
                       ('original_summary_id', KIND_SUMMARY), ('audit_id', KIND_AUDIT)):
@@ -540,7 +539,7 @@ def _finish_target(run, t):
     """Apply the mandatory render and keep this target's result for the commit."""
     mid, summary = t.mid, t.summary
     v2_doc = run.v2_docs_by_target.get(mid)
-    if run.fact_source == "canonical" and v2_doc is not None:
+    if v4.is_canonical(run.fact_source) and v2_doc is not None:
         # T11: the adjudicated contract drives a mandatory render
         # layer — verified facts stay visible and non-terminal
         # obligations are disclosed as limitations even if the
@@ -552,8 +551,7 @@ def _finish_target(run, t):
         if t.producer.get('repair_evidence'):
             t.producer = {**t.producer, 'repair_render_phase': 'rendered'}
     summary["audit_status"] = t.status
-    if run.fact_source == "canonical":
-        v4.record_stage(run.ledger, run.pid, mid, run.fp, run.policy,
+    v4.record_stage_for(run.fact_source, run.ledger, run.pid, mid, run.fp, run.policy,
                         "s7_summary_audit", t.status)
     run.results[mid] = {"summary": summary, "status": t.status,
                         "findings": t.findings, "repaired": t.repaired,

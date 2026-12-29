@@ -48,6 +48,42 @@ def test_the_meaning_contract_version_moves_the_fingerprint(monkeypatch):
     assert candidate.candidate_fingerprint({}) != before
 
 
+@pytest.mark.parametrize("fingerprint", [candidate.evaluation_fingerprint, candidate.runtime_meaning_fingerprint])
+def test_only_the_judge_selection_rule_matters_for_omitted_judges(fingerprint):
+    explicit = {"mode": "assist", "project_ids": [1]}
+    automatic = fingerprint({})
+    local = fingerprint({"semantic": {"judge": "local"}})
+    jev = fingerprint({"semantic": {"judge": "jev"}})
+    assert len({automatic, local, jev}) == 3
+    assert fingerprint({"semantic": explicit}) == jev
+    assert fingerprint({"semantic": {**explicit, "judge": "local"}}) == local
+    assert fingerprint({"semantic": {"mode": "off", "daily_request_budget": 8}}) == jev
+
+
+@pytest.mark.parametrize("old_version", [4, 5])
+def test_a_promotion_made_before_judge_separation_stays_closed(old_version, monkeypatch):
+    with monkeypatch.context() as old:
+        old.setattr(candidate, "MEANING_CONTRACT_VERSION", old_version)
+        cfg = approved_config({"semantic": {"mode": "assist", "project_ids": [1], "fact_source": "canonical"}})
+        assert not semantic_config(cfg)[1]
+    policy, errors = semantic_config(cfg)
+    assert errors == [MISMATCH] and policy["mode"] == "off" and policy["fact_source"] == "legacy"
+
+
+@pytest.mark.parametrize("initial, same, changed", [
+    ({"mode": "assist", "project_ids": [1]}, {"judge": "jev"}, {"judge": "local"}),
+    ({"judge": "local"}, {"mode": "assist", "judge": "local", "project_ids": [1]}, {}),
+    ({}, {"daily_request_budget": 2}, {"judge": "jev"}),
+])
+def test_only_matching_judge_rules_keep_the_same_promotion(initial, same, changed):
+    cfg = approved_config({"semantic": {"fact_source": "canonical", **initial}})
+    evidence = {key: value for key, value in cfg["semantic"].items() if key.startswith("fact_source")}
+    scfg, errors = semantic_config({"semantic": {**evidence, **same}})
+    assert not errors and scfg["fact_source"] == "canonical"
+    scfg, errors = semantic_config({"semantic": {**evidence, **changed}})
+    assert errors == [MISMATCH] and scfg["mode"] == "off" and scfg["fact_source"] == "legacy"
+
+
 def test_v151_approval_survives_update_and_reporting_changes(tmp_path, monkeypatch):
     """Recreate the previous utility-module witness, then validate its receipt with a fresh worker."""
     import mcs_util

@@ -1,0 +1,62 @@
+.contact-topics {
+  container: contact-topics / inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.contact-topics > strong { display: block; margin-block: var(--space-8); }
+.contact-topics p { margin-block: var(--space-6); }
+.topic-columns { display: grid; gap: var(--space-12); }
+.topic-columns > * { min-width: 0; }
+.topic-line { padding-block: var(--space-10); border-top: 1px solid var(--line); }
+.topic-choice {
+  display: inline-flex;
+  gap: var(--space-8);
+  align-items: center;
+  min-height: var(--control);
+  cursor: pointer;
+}
+.topic-line:has(input:checked) .topic-heading > strong { color: var(--accent); }
+.topic-source:empty { display: none; }
+@container contact-topics (min-width: 42rem) {
+  .topic-columns:has(.topic-source:not(:empty)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .topic-source { border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-12); }
+}
+.contact-topics .contact-form { margin-block-start: var(--space-12); }
+.contact-topics .topic-outcome {
+  margin: 0;
+  padding-inline: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.contact-topics .topic-outcome legend {
+  font-weight: 700;
+  color: var(--ink);
+  padding: var(--space-8) 0 0;
+  border-top: 1px solid var(--line);
+  width: 100%;
+}
+.topic-source > h4 { margin-block-start: var(--space-12); }
+.topic-heading, .topic-timing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-10);
+}
+.topic-heading > *, .topic-timing > * { min-width: 0; word-break: keep-all; }
+.contact-topics .topic-heading > p { margin: 0; color: var(--ink-2); }
+.topic-timing {
+  margin-block-start: var(--space-4);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.topic-due { font-weight: 600; color: var(--ink); }
+.contact-topics .topic-controls { margin-block: var(--space-8); }
+.topic-controls > .topic-count { flex-basis: 100%; }
+.topic-conflict {
+  background: var(--warn-bg);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-sm);
+  margin-block: var(--space-8);
+}
+.topic-conflict > button { min-height: var(--size-44); }

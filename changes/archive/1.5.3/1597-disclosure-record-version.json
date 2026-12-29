@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "報告書に使った発言を当時の訪問記録で照合します",
+  "summary": "報告書を確定した後に聞き取りを登録した場合も、宛先ごとの共有範囲と、作成時の訪問記録の版を照合します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "同じ欄の別の文や、撤回の操作自体を、報告書に使った発言として数えないようにしました。",
+    "訪問記録を後から訂正しても、確定した報告書の本文と発行記録は書き換えません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_hearing_evidence.py",
+    "mcs/homecare/pharmacy/pharmacy_visit_report.py"
+  ]
+}

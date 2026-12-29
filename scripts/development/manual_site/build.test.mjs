@@ -15,7 +15,9 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const demo = "scripts/development/careboard_demo/cloudflare/site.json";
 const index = "index.html";
 const demoUrl = "https://machisoi-demo.phcs.workers.dev/";
-const chapters = "practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help".split(" ");
+const origin = "https://github.com/127yuta/machisoi";
+const oldOrigins = ["https://github.com/127yuta/hermes-mcs", "https://github.com/yusuketakuma/hermes-mcs"];
+const chapters = "digest practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help errors".split(" ");
 const files = render();
 const log = readFileSync(join(root, "CHANGELOG.md"), "utf8");
 const [current, ...older] = [...log.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map(m => "v" + m[1]);
@@ -67,6 +69,41 @@ test("the local handbook has no release identity and exposes only the selected p
   assert.match(files.get("404.html"), /href="\/"/);
 });
 
+test("digest leads the handbook and troubleshooting codes work without a client script", () => {
+  const home = files.get(index);
+  assert.ok(home.indexOf('href="./digest/index.html"') < home.indexOf('class="search-trigger large"'));
+  assert.equal(search(files)[0].id, "digest");
+  assert.match(files.get("digest/index.html"), /class="prose"[\s\S]*href="..\/errors\/index.html"/);
+  const errors = search(files).find(page => page.id === "errors");
+  for (const code of ["window_stalled", "run_lock_not_acquired", "restore_beyond_journal_horizon"]) {
+    assert.ok(errors.sections.some(section => section.text.includes(code)));
+    assert.ok(files.get("errors/index.html").includes(`<code>${code}</code>`));
+  }
+  const link = origin + "/blob/main/docs/guides/UPGRADE_AGENT.md";
+  assert.ok(files.get("references/index.html").includes(`href="${link}"`));
+  for (const path of [link + "?extra", link.replace("UPGRADE_AGENT", "OTHER"), link.replace("main", "other")]) {
+    assert.throws(() => checkReferences(path, "references/index.html"), /Unexpected repository/);
+  }
+  assert.throws(() => checkReferences(link, "index-data.js"), /Unexpected repository/);
+});
+
+test("cloud failures and sign-in errors lead to the corresponding troubleshooting steps", () => {
+  const {sections} = search(files).find(page => page.id === "errors");
+  const cloud = sections.find(section => section.text.includes("payment_required"));
+  assert.ok(cloud);
+  for (const term of ["402", "429", "支払いの確認が必要", "認証で停止", "料金の確認が必要",
+    "一時停止", "手動送信停止", "継続先あり", "Jev"]) {
+    assert.ok(cloud.text.includes(term), term);
+  }
+  const login = sections.find(section => section.text.includes("auth_required"));
+  assert.ok(login.text.includes("収集") && login.text.includes("在宅台帳"));
+  const html = files.get("errors/index.html").split(`<section aria-labelledby="${cloud.id}">`)[1].split("</section>")[0];
+  const payment = html.split("<li>").find(item => item.includes("<code>402</code>")).split("</li>")[0];
+  assert.ok(payment.includes("Jev") && payment.includes('href="../references/index.html#CLOUD_LLM"'));
+  assert.match(cloud.text, /復元後.*再開前.*利用明細/);
+  assert.match(cloud.text, /Jevが止まっても.*Anthropic.*OpenAI.*続く/);
+});
+
 test("every chapter, section and screenshot is reachable offline", () => {
   const pages = new Map();
   for (const [file, html] of files) {
@@ -83,6 +120,11 @@ test("every chapter, section and screenshot is reachable offline", () => {
     const base = new URL(file, "https://offline.invalid/manual/");
     for (const [, kind, link] of page.matchAll(/\s(href|src)="([^"]+)"/g)) {
       if (kind === "href" && link === demoUrl && file === "practice/index.html") continue;
+      if (file === "references/index.html" && kind === "href" && link.startsWith("https://github.com/")) {
+        assert.match(link, /^https:\/\/github\.com\/127yuta\/machisoi\/blob\/main\/docs\/guides\/[A-Z_]+\.md$/);
+        assert.ok(readFileSync(join(root, link.split("/main/")[1]), "utf8").length);
+        continue;
+      }
       const target = new URL(link, base);
       assert.equal(target.origin, base.origin, link);
       if (file !== "404.html") assert.ok(target.pathname.startsWith("/manual/"), link);
@@ -192,6 +234,7 @@ test("the four revised operations have links in both directions, including the o
   assert.ok(page.includes("v1.5.1 → v1.5.2"));
   if (archived) {
     const book = files.get("archive/v1.5.2/index.html");
+    assert.match(book, /git clone --branch v1\.5\.2 〈当時の配布先は省略〉 ~\/hermes-mcs/);
     assert.equal((book.match(/class="diagram /g) ?? []).length, 19);
     assert.equal(new Set([...book.matchAll(/<img src="(\.\.\/\.\.\/archive\/images\/[^"]+)"/g)].map(m => m[1])).size, 50);
     assert.doesNotMatch(page, /class="examples-link"/);
@@ -238,6 +281,18 @@ test("archive volumes switch at a validated tag and retain the Git checks in the
   }
 });
 
+test("the comparison hides both distribution names without changing the installation steps", () => {
+  const sample = url => readGuide({"docs/guides/manual/install.md":
+    "# 導入\n\n    git clone --branch v1.5.2 " + url + ".git ~/hermes-mcs"})[0];
+  const current = sample(origin);
+  assert.match(current.text, /git clone --branch v1\.5\.2 〈当時の配布先は省略〉 ~\/hermes-mcs/);
+  for (const previous of oldOrigins) assert.deepEqual(sample(previous), current);
+  for (const other of [origin + "-other", "https://github.com/example/hermes-mcs"]) {
+    assert.ok(sample(other).text.includes(other + ".git"));
+  }
+  assert.ok(files.get("install/index.html").includes(origin + ".git ~/hermes-mcs"));
+});
+
 test("archive sources are immutable data and an edition cannot run markup or use another edition's links", () => {
   const words = "# 昔の操作\n\n## 確認\n\n[同じ章](#確認) と [資料](https://example.invalid/only-there) ![例](https://example.invalid/art.png)";
   const id = createHash("sha1").update(`blob ${Buffer.byteLength(words)}\0`).update(words).digest("hex");
@@ -262,6 +317,10 @@ test("every example and diagram links back to the section that explains it", () 
   for (const id of chapters) {
     const html = files.get(id + "/index.html");
     const group = gallery.split('<section aria-labelledby="' + id + '">')[1]?.split("</section>")[0];
+    if (["digest", "errors"].includes(id)) {
+      assert.equal(group, undefined);
+      continue;
+    }
     assert.ok(group, id);
     const examples = [...group.matchAll(/<figure class="example[^"]*">([\s\S]*?)<\/figure>/g)];
     const links = [...group.matchAll(/<a href="([^"]+)"><span>図解<\/span>([^<]+)<svg/g)];
@@ -482,6 +541,10 @@ test("a release uses that edition's chapters and changelog while its programs st
   writeFileSync(join(source, "scripts/development/build.mjs"), "throw new Error('not a document')");
   const bundle = render({source, tag, commit});
   assert.deepEqual(JSON.parse(bundle.get("version.json")), {tag, commit});
+  const reference = bundle.get("references/index.html");
+  assert.ok(reference.includes(`${origin}/blob/${commit}/docs/guides/NOTIFICATION_RECOVERY.md`));
+  assert.ok(reference.includes(`${origin}/blob/${commit}/docs/guides/CLOUD_LLM.md`));
+  assert.ok(!reference.includes("/blob/main/"));
   const setup = bundle.get("setup/index.html");
   assert.ok(setup.includes("マニュアルの対象版（" + tag + "）のタグ"));
   assert.ok(bundle.get("prompt.js").includes(JSON.stringify(tag)));
@@ -738,7 +801,7 @@ test("section links survive reordering and reject duplicate names, including Uni
   assert.throws(() => named(["準備", "ガ", "カ\u3099"]), /Duplicate section/);
   const quick = [...files.get(index).matchAll(/<a href="\.\/([a-z]+)\/index\.html">([^<]+)<\/a>/g)];
   const menu = Object.fromEntries(search(files).filter(p => p.shortcut).map(p => [p.id, p.shortcut]));
-  assert.deepEqual(menu, {access: "端末の登録", today: "今日の確認", visits: "訪問メモ", help: "困ったとき"});
+  assert.deepEqual(menu, {errors: "エラーコード集", access: "端末の登録", today: "今日の確認", visits: "訪問メモ", help: "困ったとき"});
   for (const [id, name] of Object.entries(menu)) {
     assert.ok(quick.some(([, target, label]) => id === target && name === label), name);
   }
@@ -758,17 +821,20 @@ test("repository addresses stay out of public summaries, code, image labels and 
   const address = "https://github.com/example/only-for-editors";
   for (const line of [address, "`" + address + "`", "https://raw.githubusercontent.com/example/page",
     "資料は www.github.com/example/manual です。", "`www.github.com/example/manual`", "github.com/example/manual",
-    "https://github.com/127yuta/hermes-mcs/blob/main/file.md"]) {
+    origin + "/blob/main/file.md", ...oldOrigins]) {
     writeFileSync(log, releaseWithBooks.replace("確認が済むまで待つ", line));
     assert.throws(() => render({source}), /Unexpected repository URL/, line);
   }
-  const origin = "https://github.com/127yuta/hermes-mcs";
   const note = `入手先 (${origin}) と「${origin}.git」を確認。`;
-  writeFileSync(log, releaseWithBooks.replace("example.invalid/hidden", "github.com/example/page")
-    .replace("技術メモは対象外", address).replace("確認が済むまで待つ", note));
+  const publicNote = releaseWithBooks.replace("確認が済むまで待つ", note);
+  writeFileSync(log, publicNote);
+  const baseline = render({source});
+  writeFileSync(log, publicNote.replace("example.invalid/hidden", "github.com/example/page")
+    .replace("技術メモは対象外", address));
   const clean = render({source});
   for (const page of ["updates/index.html", "index-data.js"]) {
-    assert.ok(!clean.get(page).includes(address));
+    assert.equal(clean.get(page), baseline.get(page), page);
+    assert.doesNotMatch(clean.get(page), /only-for-editors/);
     assert.ok(clean.get(page).includes(note));
   }
   const article = join(source, "docs/guides/manual/help.md");
@@ -780,11 +846,15 @@ test("repository addresses stay out of public summaries, code, image labels and 
 });
 
 test("only the exact installation origin is allowed on repository hosts", () => {
-  const origin = "https://github.com/127yuta/hermes-mcs";
-  for (const link of ["//github.com/127yuta/hermes-mcs", "github.com/127yuta/hermes-mcs",
+  for (const link of ["//github.com/127yuta/machisoi", "github.com/127yuta/machisoi",
+    ...oldOrigins, ...oldOrigins.map(url => url + ".git"),
     "raw.githubusercontent.com/example/file", origin + ".git/doc", origin + "-other",
     origin + ".gitx", origin + "?tab=readme", origin + "#notes"]) {
     assert.throws(() => checkReferences(link, "index-data.js"), /Unexpected repository URL/, link);
+  }
+  for (const previous of oldOrigins) {
+    assert.throws(() => checkReferences(previous + "/blob/main/docs/guides/UPGRADE_AGENT.md",
+      "references/index.html"), /Unexpected repository URL/);
   }
   checkReferences(`(${origin}.git), ${origin}. 取得元は${origin}です。`, "index-data.js");
   checkReferences("originがgithub.com以外の導入先", "updates/index.html");
