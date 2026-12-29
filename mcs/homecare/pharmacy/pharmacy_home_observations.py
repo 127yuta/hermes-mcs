@@ -4,12 +4,14 @@ from datetime import date
 import hashlib
 import json
 import time
+import uuid
 
 import homecare_auth
 import homecare_links
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 import homecare_write_requests
+from mcs_util import positive
 from pharmacy_episodes import EPISODE_KINDS
 import pharmacy_prescriptions
 from pharmacy_receipts import local_minute
@@ -20,7 +22,9 @@ _CHOICES = {"source": ("direct", "self", "family", "facility", "unknown"),
             "place_kind": ("calendar", "bag", "box", "other"),
             "timing": (*TIMING_WORDS, "prn", "unknown"),
             "result": ("set", "empty", "unclear")}
-_IDS = ("prescription_id", "prescription_version", "position", "item_key", "item_version")
+_LINE = ("prescription_id", "prescription_version", "position")
+_IDS = (*_LINE, "item_key", "item_version")
+_MEMBER = (*_LINE, "instruction_version")
 _LIVE = "NOT EXISTS(SELECT 1 FROM pharmacy_home_observations n WHERE n.supersedes=o.observation_id)"
 
 
@@ -33,9 +37,13 @@ def _catalog(db, patients, refs=None):
     scope = json.dumps(list(patients))
     catalog = {}
     for key, query in (
-            ("prescription_id", """SELECT p.patient_id,p.version AS prescription_version,p.institution,p.issued_on,l.*
+            ("prescription_id", """SELECT p.patient_id,p.version AS prescription_version,p.institution,p.issued_on,
+                   p.instruction_version,l.*
                FROM pharmacy_prescriptions p JOIN pharmacy_prescription_lines l USING(prescription_id)
-               WHERE p.patient_id IN (SELECT value FROM json_each(?)) AND p.voided_at IS NULL"""),
+               WHERE p.patient_id IN (SELECT value FROM json_each(?)) AND p.voided_at IS NULL
+                 AND (p.instruction_version IS NULL OR EXISTS (
+                     SELECT 1 FROM pharmacy_instruction_versions v WHERE v.owner_kind='prescription'
+                       AND v.owner_id=p.prescription_id AND v.patient_id=p.patient_id AND v.version=p.instruction_version))"""),
             ("item_key", """SELECT patient_id,item_key,version AS item_version,drug_name,code_system,drug_code,
                storage,quantity,unit FROM pharmacy_residual_items
                WHERE patient_id IN (SELECT value FROM json_each(?)) AND removed=0""")):
@@ -48,18 +56,22 @@ def _catalog(db, patients, refs=None):
             args.append(json.dumps(sorted(ids)))
         for result in db.execute(query, args):
             row = dict(result)
+            # Keep the exact digest of pre-packet observations and open forms.
+            edition = row.pop("instruction_version", None)
             digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
             target = {k: row.get(k) for k in (*_IDS, "drug_name", "dose", "usage", "institution", "issued_on", "storage")}
             target.update(drug_code=row["drug_code"], code_system=row["code_system"])
-            if key == "prescription_id" and row["dosage"]:
-                line = pharmacy_prescriptions._line(row, for_review=True)
-                if line["direction"]:
-                    target.update(dosage=line["dosage"], direction={"form": line["direction"]["form"]})
+            if key == "prescription_id":
+                target["instruction_version"] = edition
+                if row["dosage"]:
+                    line = pharmacy_prescriptions._line(row, for_review=True)
+                    if line["direction"]:
+                        target.update(dosage=line["dosage"], direction={"form": line["direction"]["form"]})
             catalog[(row["patient_id"], _identity(target))] = {**target, "digest": digest}
     return catalog
 
 
-def _rows(db, where, args, *, include_old=False):
+def _rows(db, where, args, *, include_old=False, include_packet=False):
     condition = "" if include_old else f" AND o.cancelled=0 AND {_LIVE}"
     rows = [dict(r) for r in db.execute(f"""
         SELECT o.*,s.name AS actor_name,v.visit_date,v.version AS current_visit_version,v.status='cancelled' AS visit_cancelled,
@@ -69,12 +81,19 @@ def _rows(db, where, args, *, include_old=False):
         WHERE {where}{condition} ORDER BY o.observation_id DESC""", args)]
     for row in rows:
         row["targets"] = json.loads(row["targets"])
+        # Other views reuse whole observation rows, sometimes for just one drug or day.
+        packet = row.pop("packet", None)
+        if include_packet:
+            row["packet"] = json.loads(packet) if packet is not None else None
     catalog = _catalog(db, {r["patient_id"] for r in rows}, [t for r in rows for t in r["targets"]])
     for row in rows:
         row["current"] = bool(row["current"])
         for target in row["targets"]:
             actual = catalog.get((row["patient_id"], _identity(target)))
-            target["stale"] = not actual or actual["digest"] != target["digest"]
+            target["stale"] = (not actual or actual["digest"] != target["digest"] or
+                               ("instruction_version" in target and actual.get("instruction_version") != target["instruction_version"]))
+            if not include_packet:
+                target.pop("instruction_version", None)
         row["stale"] = bool(row["visit_cancelled"] or row["recorded_visit_date"] != row["visit_date"]
                             or any(t["stale"] for t in row["targets"]))
         row["witnessed"] = bool(row["current"] and not row["stale"] and row["targets"] and row["starts_on"]
@@ -143,7 +162,8 @@ def groups(rows):
     for row in rows:
         key = tuple(row[k] for k in ("patient_id", "visit_id", "actor_staff_id", "place_kind", "place", "timing",
                                      "result", "source"))
-        if not row["current"] or row["stale"] or not row["starts_on"] or not row["targets"] or row["timing"] not in TIMING_WORDS:
+        if (row.get("packet") or not row["current"] or row["stale"] or not row["starts_on"]
+                or not row["targets"] or row["timing"] not in TIMING_WORDS):
             key += (row["observation_id"],)
         key += (tuple(sorted(t["digest"] for t in row["targets"])),)
         buckets.setdefault(key, []).append(row)
@@ -163,7 +183,7 @@ def groups(rows):
 def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
     records.get(db, "patient", patient)
-    rows = history(db, patient, include_old=True)
+    rows = _rows(db, "o.patient_id=?", (patient,), include_old=True, include_packet=True)
     visits = [dict(v) for v in db.execute("""SELECT visit_id,version,staff_id,visit_date,start_time,kind FROM visits
               WHERE patient_id=? AND status!='cancelled' ORDER BY visit_date DESC,start_time DESC,visit_id DESC""",
                                          (patient,)) if v["kind"] in EPISODE_KINDS]
@@ -191,12 +211,43 @@ def _targets(db, patient, selected):
         if not exact or exact["digest"] != target.get("digest"):
             raise Conflict("version_conflict")
         saved.append(exact)
-    return json.dumps(saved, ensure_ascii=False)
+    return saved
+
+
+def _packet(value, observation, targets):
+    """One explicitly observed composition. Neither the selection nor the prescription defines a packet."""
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or records.unknown_fields(value, ("members", "packets_per_dose", "starts_on", "ends_on"))
+            or observation["source"] != "direct" or observation["result"] != "set"
+            or observation["precision"] == "unknown" or observation["timing"] not in TIMING_WORDS
+            or observation["place"].casefold() in ("不明", "未確認", "不詳", "場所不明", "確認できず", "unknown", "unclear", "?", "？")):
+        raise records.InvalidFields(["packet"])
+    start, end = value.get("starts_on"), value.get("ends_on")
+    count = value.get("packets_per_dose")
+    members = value.get("members")
+    if (not records.calendar_date(start) or not records.calendar_date(end)
+            or not observation["starts_on"] <= start <= end <= observation["ends_on"]
+            or count is not None and (type(count) is not int or not 1 <= count <= 20)
+            or not isinstance(members, list) or not 1 <= len(members) <= len(targets)):
+        raise records.InvalidFields(["packet"])
+    # The already checked patient, version, stored position and digest bind each member to one selected line.
+    available = {tuple(t[k] for k in _MEMBER) for t in targets if t["prescription_id"] is not None}
+    for member in members:
+        if (not isinstance(member, dict) or member.keys() != set(_MEMBER)
+                or not all(positive(member[k]) for k in _LINE)
+                or member["instruction_version"] is not None and not positive(member["instruction_version"])):
+            raise records.InvalidFields(["packet"])
+        key = tuple(member[k] for k in _MEMBER)
+        if key not in available:
+            raise Conflict("version_conflict")
+        available.remove(key)
+    return dict(packet_id=uuid.uuid4().hex, members=members, packets_per_dose=count, starts_on=start, ends_on=end)
 
 
 def _fields(db, patient, values):
     bad = records.unknown_fields(values, ("patient_id", "visit_id", "visit_version", "targets", "place", "note",
-                                          "observed_at", "precision", "starts_on", "ends_on", *_CHOICES))
+                                          "observed_at", "precision", "starts_on", "ends_on", "packet", *_CHOICES))
     data = {k: values.get(k) for k in _CHOICES}
     bad += [k for k in _CHOICES if data[k] not in _CHOICES[k]]
     if data["source"] == "unknown" and data["result"] != "unclear":
@@ -212,8 +263,9 @@ def _fields(db, patient, values):
         bad.append("starts_on")
     if bad:
         raise records.InvalidFields(bad)
-    return dict(data, starts_on=start, ends_on=end, observed_at=observed, precision=precision,
-                targets=_targets(db, patient, values.get("targets")))
+    data.update(starts_on=start, ends_on=end, observed_at=observed, precision=precision)
+    targets = _targets(db, patient, values.get("targets"))
+    return dict(data, targets=targets, packet=_packet(values.get("packet"), data, targets))
 
 
 def _append(db, body, ctx, patient, visit, visit_date):
@@ -228,7 +280,7 @@ def _append(db, body, ctx, patient, visit, visit_date):
     old = None
     if previous is not None:
         rows = _rows(db, "o.patient_id=? AND o.visit_id=? AND o.observation_id=?",
-                     (patient, visit, records.record_id(previous)))
+                     (patient, visit, records.record_id(previous)), include_packet=True)
         if not rows:
             raise Conflict("version_conflict")
         old = rows[0]
@@ -238,9 +290,15 @@ def _append(db, body, ctx, patient, visit, visit_date):
         if records.unknown_fields(values, ("patient_id", "visit_id", "visit_version")):
             raise records.InvalidFields(["values"])
         fields = {k: old[k] for k in (*_CHOICES, "starts_on", "ends_on", "observed_at", "precision", "place", "note")}
-        fields["targets"] = json.dumps([{k: v for k, v in t.items() if k != "stale"} for t in old["targets"]], ensure_ascii=False)
+        fields["targets"] = [{k: v for k, v in t.items() if k != "stale"} for t in old["targets"]]
+        fields["packet"] = old["packet"]
     else:
+        if old and old["packet"] is not None and "packet" not in values:
+            raise ValueError("stale_client")
         fields = _fields(db, patient, values)
+    fields["targets"] = json.dumps(fields["targets"], ensure_ascii=False)
+    if fields["packet"] is not None:
+        fields["packet"] = json.dumps(fields["packet"], ensure_ascii=False)
     row = dict(patient_id=patient, visit_id=visit, visit_version=values["visit_version"], actor_staff_id=ctx.actor,
                recorded_visit_date=visit_date, supersedes=previous, version=body["expected_version"] + 1,
                cancelled=int(cancelled), reason=reason, created_at=time.time(), **fields)
