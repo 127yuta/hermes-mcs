@@ -508,8 +508,8 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
         """A transport-specific pre-HTTP refusal, or None to send."""
         return None
 
-    def _resumable_result(self, row: dict) -> bool:
-        """Whether one journaled result is a resumable hold, not a spent send."""
+    def _resumable_attempt(self, rows: list) -> bool:
+        """Whether this attempt proves a resumable refusal of the primary send."""
         return False
 
     def _terminal_dead(self, claim: dict) -> bool:
@@ -925,15 +925,15 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
         await self.maintain_journal()
 
     def _spent_deliveries(self) -> set:
-        """delivery_ids whose card attempt the journal shows started or
-        resulted — dependent-part rows excluded. A resumable pre-HTTP hold
-        result alone does not spend the delivery."""
-        rows = {}
+        """One unresolved start or spent attempt fences the entire delivery.
+        A refusal can only settle the start of its own primary attempt."""
+        attempts = {}
         for row in journal.all_rows(self._jview.refresh()):
-            if row.get("phase") in ("started", "result") and not row.get("part_id"):
-                rows.setdefault(str(row.get("delivery_id")), []).append(row)
-        return {delivery_id for delivery_id, items in rows.items()
-                if any(not self._resumable_result(row) for row in items)}
+            if not row.get("part_id"):
+                attempts.setdefault(row.get("attempt_id"), []).append(row)
+        return {str(row.get("delivery_id")) for rows in attempts.values()
+                if not self._resumable_attempt(rows) for row in rows
+                if row.get("phase") in ("started", "result")}
 
     def _started(self, claim: dict) -> bool:
         """Conservative check — 'granted' phase means journal 'started'

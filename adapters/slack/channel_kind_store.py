@@ -93,19 +93,21 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
         return set()
     with _locked(root, ".lock") as path:
         original = _read(path)
-        channels = {cid: item for cid, item in original.items()
-                    if configured is None or cid in configured}
         now = time.time()
+        channels = {cid: item for cid, item in original.items()
+                    if configured is None or cid in configured
+                    or (started is not None and started < item["observed_at"] <= now)}
         held = set()
         for cid, kind in (kinds or {}).items():
             if not is_channel_id(cid) or kind not in KINDS:
                 continue
             previous = channels.get(cid)
             if previous:
-                if only_missing and previous["kind"] != "unverified":
-                    continue
-                if (started is not None and started < previous["observed_at"] <= now
-                        and kind != "external_shared"):
+                # A background probe has no authority to lift a hold, even
+                # if a different sender observed it just before this lookup.
+                if kind != "external_shared" and (
+                        (only_missing and previous["kind"] != "unverified")
+                        or (started is not None and started < previous["observed_at"] <= now)):
                     if previous["kind"] == "external_shared":
                         held.add(cid)
                     continue

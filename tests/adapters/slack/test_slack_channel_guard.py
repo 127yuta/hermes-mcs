@@ -1,0 +1,309 @@
+"""Synthetic races between Slack delivery and channel classification."""
+import asyncio
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from adapters.common import journal, registry
+from adapters.slack import channel_kind_store, delivery, delivery_files, paths, standalone, wire
+from adapters.slack.channel_kind import classify_channels
+from adapters.slack.channel_kind_store import known_holds, write_channel_kinds
+from slack_card_testkit import _spec
+
+
+MAIN = "C_SYNTHETIC"
+OTHER = "C_ZZZ"
+HELD = {"result": "not_sent", "error_code": "channel_external_shared"}
+STAMP = "1790000000.000001"
+
+
+class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        logger = patch.object(delivery, "_log", lambda *_args, **_kwargs: None)
+        logger.start()
+        self.addCleanup(logger.stop)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = directory.name
+        self.spec = _spec()
+        scope = self.spec["delivery"]
+        settings = {**scope, "runtime_mode": "standalone", "data_root": self.root,
+                    "diagnostic_channel_ids": {MAIN, OTHER}}
+        self.client = SimpleNamespace(
+            retry_handlers=[],
+            auth_test=AsyncMock(return_value={"ok": True, "team_id": scope["team_id"]}),
+            conversations_info=AsyncMock(side_effect=TimeoutError),
+            chat_postMessage=AsyncMock(return_value={"ok": True, "channel": MAIN, "ts": STAMP}),
+            chat_delete=AsyncMock(return_value={"ok": True}),
+            files_upload_v2=AsyncMock(return_value={"ok": True, "files": [{"id": "F_SYN"}]}))
+        self.adapter = delivery.SlackCardAdapter(
+            SimpleNamespace(client=self.client), root=self.root, settings=settings,
+            team_id=scope["team_id"], application_id=scope["application_id"],
+            channel_id=MAIN, profile=scope["profile"])
+        self.assertTrue(await self.adapter.bind())
+        self.dirs = paths.notify_dirs(self.root)
+        for path in self.dirs.values():
+            Path(path).mkdir(exist_ok=True)
+        self.worker = self.new_worker()
+
+    def new_worker(self):
+        settings = self.adapter._settings
+        return delivery.DeliveryWorker(
+            sender=self.adapter, settings=settings, root=self.root,
+            reg=registry.Registry(self.dirs["state"], scope=settings),
+            worker_id=registry.new_worker_id(), log=lambda *_args, **_kwargs: None)
+
+    def hold(self):
+        write_channel_kinds(self.root, {MAIN: "external_shared"})
+
+    async def test_first_hold_survives_cancellation_of_slow_second_probe(self):
+        # The first lookup is eligible for recovery after losing its record.
+        (Path(self.root) / "slack_state" / "channel_kinds.json").unlink()
+        waiting = asyncio.Event()
+
+        async def info(channel):
+            if channel == MAIN:
+                return {"ok": True, "channel": {"is_shared": True}}
+            waiting.set()
+            await asyncio.Event().wait()
+
+        self.client.conversations_info.side_effect = info
+        recovery = asyncio.create_task(self.adapter.recover_channel_kinds(lambda: True))
+        try:
+            await asyncio.wait_for(waiting.wait(), 2)
+            self.assertTrue(self.adapter.channel_hold(MAIN))
+            self.assertEqual(known_holds(self.root, [MAIN]), {MAIN})
+            self.assertEqual(await self.adapter.perform(self.spec), HELD)
+        finally:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
+        self.assertEqual(known_holds(self.root, [MAIN]), {MAIN})
+        self.client.chat_postMessage.assert_not_awaited()
+
+    async def test_save_failure_does_not_lose_hold_before_next_probe_or_on_failed_rebind(self):
+        (Path(self.root) / "slack_state" / "channel_kinds.json").unlink()
+        self.client.conversations_info.side_effect = [
+            {"ok": True, "channel": {"is_shared": True}},
+            {"ok": True, "channel": {"is_private": True}},
+            TimeoutError()]
+        with patch.object(channel_kind_store, "atomic_write", side_effect=OSError):
+            await asyncio.wait_for(self.adapter.recover_channel_kinds(lambda: True), 2)
+        self.assertFalse(known_holds(self.root, [MAIN]))
+        self.assertTrue(self.adapter.channel_hold(MAIN))
+        self.assertTrue(await self.adapter.bind())
+        self.assertEqual(await self.adapter.perform(self.spec), HELD)
+        self.client.chat_postMessage.assert_not_awaited()
+
+    async def test_background_probe_cannot_relax_an_intervening_hold(self):
+        self.hold()
+        self.client.conversations_info.side_effect = None
+        self.client.conversations_info.return_value = {"ok": True, "channel": {"is_private": True}}
+        observed = await classify_channels(self.client, self.root, [MAIN], recovering=True)
+        self.assertEqual(observed, {MAIN: "external_shared"})
+        self.assertEqual(known_holds(self.root, [MAIN]), {MAIN})
+
+    async def test_text_observation_during_preparation_sticks_until_safe_rebind(self):
+        self.spec["parts"]["footer"] = [{"type": "text", "text": "<@U0OP>"}]
+        self.spec["parts"]["mentions"] = "silent"
+
+        async def name(user):
+            text = SimpleNamespace(conversations_info=AsyncMock(
+                return_value={"ok": True, "channel": {"is_ext_shared": True}}))
+            await classify_channels(text, self.root, [MAIN])
+            return {}
+
+        self.client.users_info = name
+        self.assertEqual(await self.adapter.perform(self.spec), HELD)
+        self.client.chat_postMessage.assert_not_awaited()
+        write_channel_kinds(self.root, {MAIN: "private"})
+        self.assertTrue(self.adapter.channel_hold(MAIN))
+        self.assertFalse(self.adapter.channel_hold(OTHER))
+        revoke = {**self.spec, "op": "revoke",
+                  "delivery": {**self.spec["delivery"], "message_id": STAMP}}
+        self.assertEqual((await self.adapter.perform(revoke))["result"], "delivered")
+        self.client.conversations_info.side_effect = None
+        self.client.conversations_info.return_value = {"ok": True, "channel": {"is_private": True}}
+        self.assertTrue(await self.adapter.bind())
+        self.assertEqual((await self.adapter.perform(self.spec))["result"], "delivered")
+        self.client.chat_postMessage.assert_awaited_once()
+
+    async def test_hold_during_rate_wait_blocks_retry(self):
+        limited = RuntimeError()
+        limited.response = SimpleNamespace(status_code=429, data={"ok": False, "error": "ratelimited"})
+        self.client.chat_postMessage.side_effect = limited
+
+        async def wait(_seconds):
+            self.hold()
+
+        with patch.object(wire.asyncio, "sleep", wait):
+            self.assertEqual(await self.adapter.perform(self.spec), HELD)
+        self.client.chat_postMessage.assert_awaited_once()
+
+    async def test_hold_while_reading_file_prevents_first_upload(self):
+        def read(*_args):
+            self.hold()
+            return b"synthetic"
+
+        part = {"kind": "attachment_part", "name": "sample.txt"}
+        with patch.object(delivery_files, "read_verified_attachment", read):
+            result = await self.worker._perform_part({"spec": self.spec}, part, {"thread_id": STAMP})
+        self.assertEqual(result, HELD)
+        self.client.files_upload_v2.assert_not_awaited()
+
+    async def test_hold_after_first_upload_request_keeps_ambiguous_outcome(self):
+        calls = []
+        hold = self.hold
+
+        class Upload:
+            retry_handlers = []
+
+            async def api_call(self, method):
+                calls.append(method)
+                hold()
+
+            async def _upload_file(self, file):
+                calls.append("binary")
+
+            async def files_upload_v2(self, file, **kwargs):
+                await self.api_call("files.getUploadURLExternal")
+                await self._upload_file(file)
+                await self.api_call("files.completeUploadExternal")
+
+        self.adapter._client = Upload()
+        part = {"kind": "attachment_part", "name": "sample.txt"}
+        with patch.object(delivery_files, "read_verified_attachment", return_value=b"synthetic"):
+            result = await self.worker._perform_part({"spec": self.spec}, part, {"thread_id": STAMP})
+        self.assertEqual(calls, ["files.getUploadURLExternal"])
+        self.assertEqual(result["result"], "unknown")
+        self.assertNotEqual(result.get("error_code"), "channel_external_shared")
+        self.assertFalse(self.worker._part_result_resumable(self.spec, part, result))
+
+    async def test_text_already_posted_is_not_retried_when_attachment_is_blocked(self):
+        from mcs_standalone import config
+
+        async def posted(**kwargs):
+            self.hold()
+            return {"ok": True, "channel": MAIN, "ts": STAMP}
+
+        self.client.chat_postMessage.side_effect = posted
+        self.client.conversations_info.side_effect = None
+        self.client.conversations_info.return_value = {"ok": True, "channel": {"is_private": True}}
+        session = SimpleNamespace(close=AsyncMock())
+        with (patch.object(config, "connector_settings", return_value=self.adapter._settings),
+              patch.object(config, "load_credentials", return_value={}),
+              patch.object(standalone, "_files", return_value=[("sample.txt", b"synthetic")]),
+              patch.object(standalone, "_client", return_value=(self.client, session)),
+              patch.object(standalone, "_identity", AsyncMock(return_value=None))):
+            result = await standalone.send(self.root, "slack:" + MAIN, {"text": "synthetic"})
+        self.assertEqual(result, {"result": "unknown", "message_id": STAMP,
+                                  "error_code": "slack_attachment_incomplete"})
+        self.client.chat_postMessage.assert_awaited_once()
+        self.client.files_upload_v2.assert_not_awaited()
+        session.close.assert_awaited_once()
+
+    async def test_retry_checks_hold_after_async_authority_but_permits_deletion(self):
+        async def check(_spec):
+            self.hold()
+            return True
+
+        path = Path(self.dirs["render"]) / (self.spec["delivery_id"] + ".json")
+        with patch.object(self.worker, "_send_allowed", check):
+            for op in ("create", "update", "revoke"):
+                spec = {**self.spec, "op": op}
+                path.write_text(json.dumps(spec))
+                self.assertEqual(await self.worker._retry_gate(spec)(), op == "revoke")
+
+    async def test_only_the_deletion_is_exempt_from_a_hold(self):
+        self.hold()
+        revoke = {**self.spec, "op": "revoke",
+                  "delivery": {**self.spec["delivery"], "message_id": STAMP}}
+        self.assertIsNone(await self.worker._pre_send({"spec": revoke}))
+        self.assertEqual((await self.adapter.perform(revoke))["result"], "delivered")
+        part = {"kind": "attachment_part", "name": "sample.txt"}
+        with patch.object(delivery_files, "read_verified_attachment", return_value=b"synthetic"):
+            outcome = await self.worker._perform_part({"spec": revoke}, part, {"thread_id": STAMP})
+        self.assertEqual(outcome, HELD)
+        self.client.files_upload_v2.assert_not_awaited()
+
+    async def grant(self, worker):
+        did = self.spec["delivery_id"]
+        path = Path(self.dirs["render"]) / (did + ".json")
+        path.write_text(json.dumps(self.spec))
+        claim = await worker._fresh_claim(str(path), self.spec, 1)
+        self.assertIsNotNone(claim)
+        grant = {**claim["begin_env"], "granted": True}
+        with (patch.object(worker, "_read_begin_result", return_value=grant),
+              patch.object(worker, "_send_allowed", AsyncMock(return_value=True))):
+            await worker._step_claim(claim)
+        return claim
+
+    async def held_attempt(self):
+        async def name(user):
+            self.hold()
+            return {}
+
+        self.spec["parts"]["footer"] = [{"type": "text", "text": "<@U0OP>"}]
+        self.spec["parts"]["mentions"] = "silent"
+        self.client.users_info = name
+        claim = await self.grant(self.worker)
+        self.assertEqual(claim["outcome"], HELD)
+        self.client.chat_postMessage.assert_not_awaited()
+        return journal.scan(self.dirs["state"])[claim["attempt_id"]]
+
+    async def test_held_after_start_resumes_only_after_safe_rebind(self):
+        rows = await self.held_attempt()
+        self.assertEqual([r["phase"] for r in rows][-3:], ["started", "result", "receipt"])
+        did = self.spec["delivery_id"]
+        self.assertNotIn(did, self.worker._spent_deliveries())
+        self.worker._scan_specs()
+        self.assertIsNone(await self.worker._fresh_claim("unused", self.spec, 1))
+        replacement = self.new_worker()
+        await replacement.reload_reconcile()
+        self.assertFalse(replacement._reg.is_dead(did))
+        self.client.conversations_info.side_effect = None
+        self.client.conversations_info.return_value = {"ok": True, "channel": {"is_private": True}}
+        self.assertTrue(await self.adapter.bind())
+        self.assertEqual((await self.grant(replacement))["outcome"]["result"], "delivered")
+        self.assertIn(did, replacement._spent_deliveries())
+        self.client.chat_postMessage.assert_awaited_once()
+
+    async def test_only_an_unambiguous_matching_slack_attempt_can_resume(self):
+        from adapters.discord.delivery import DeliveryWorker as Discord
+        from adapters.lineworks.delivery import DeliveryWorker as LineWorks
+
+        rows = await self.held_attempt()
+        claimed, begin, granted, started, result, receipt = rows
+        did = self.spec["delivery_id"]
+        self.assertTrue(self.worker._resumable_attempt(rows[:-1]))  # receipt publication pending
+        repeated = {**begin, "receipt_envelope": {**begin["receipt_envelope"], "command_id": "fresh"}}
+        self.assertTrue(self.worker._resumable_attempt([claimed, begin, repeated, granted, started, result]))
+        self.assertTrue(self.worker._resumable_attempt([claimed, begin, granted, result, receipt]))
+        for cls in (Discord, LineWorks):
+            other = object.__new__(cls)
+            other._jview = self.worker._jview
+            self.assertIn(did, other._spent_deliveries())
+        foreign = {**begin, "begin_envelope": {**begin["begin_envelope"], "transport": "lineworks"}}
+        for name, bad in {
+            "no_begin": rows[2:],
+            "no_grant": [begin, started, result],
+            "no_result": rows[:-2],
+            "foreign": [foreign, granted, started, result],
+            "later_start": [*rows, started],
+            "ambiguous": [*rows[:-2], {**result, "result": "unknown"}],
+            "conflict": [*rows, {**result, "result": "delivered"}],
+            "unknown_receipt": [*rows[:-1], {**receipt, "result": "unknown"}],
+            "other_worker": [*rows[:-2], {**result, "worker_id": "other"}],
+            "other_delivery": [*rows[:-2], {**result, "delivery_id": "other"}],
+            "other_attempt": [*rows[:-2], {**result, "attempt_id": "other"}],
+            "bad_order": [*rows[:-2], {**result, "ts": started["ts"] - 1}],
+            "invalid_time": [*rows[:-2], {**result, "ts": float("nan")}],
+            "other_part": [*rows[:-2], {**result, "part_id": "thread"}],
+            "message_id": [*rows[:-2], {**result, "message_id": STAMP}],
+        }.items():
+            with self.subTest(name=name):
+                self.assertFalse(self.worker._resumable_attempt(bad))
+                with patch.object(self.worker._jview, "refresh", return_value={"attempt": bad}):
+                    self.assertIn(did, self.worker._spent_deliveries())
