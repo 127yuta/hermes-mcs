@@ -454,6 +454,45 @@ async function bookCautionWhileLoading(result) {
   });
 }
 
+async function bookCautionAfterRetry(result) {
+  await withScannedMatch("techo", async ({h, panel, shown}) => {
+    Object.assign(h.model.patientIdentity, h.patient, {caution_note: result === "added" ? "" : "合成の既知の注意"});
+    h.answers["hc/patient"] = null;
+    button(panel, "新しい処方として入力する").click();
+    await settle();
+    const form = panel.querySelector(".rx-workspace");
+    const inspect = async owner => {
+      owner.querySelector(".rx-match-button").click();
+      row(shown()).click();
+      await settle();
+      return shown().querySelector(".rx-read");
+    };
+    const caution = owner => owner.querySelector(".rx-patient-caution")?.textContent || "";
+    const before = caution(form);
+    let finish;
+    h.answers["hc/patient"] = () => new Promise(resolve => {finish = resolve;});
+    const retry = result === "retry" || result === "failed";
+    if (retry) await form.onsubmit({preventDefault() {}});
+    const loading = (retry ? form.querySelector(".rx-reload-person") : button(form.querySelector(".rx-allergies"), "更新する")).onclick();
+    const detail = await inspect(form);
+    assert.equal(caution(form), before);
+    assert.equal(caution(detail), before);
+    assert.equal(form.reviewPatient(), null);
+    const cleared = result === "cleared", failed = result === "failed";
+    finish(failed ? null : {patient: {...h.patient, version: 5, caution_note: cleared ? "" : "合成の更新後の注意"}});
+    await loading;
+    const expected = failed ? before : cleared ? "" : "患者の注意事項　合成の更新後の注意";
+    assert.equal(caution(form), expected);
+    assert.equal(caution(detail), expected);
+    assert.equal(form.reviewPatient()?.expected_patient_version, failed ? undefined : 5);
+    shown().close();
+    button(form, "お薬手帳に戻る").click();
+    const returned = await inspect(panel.querySelector(".rx-read-queue"));
+    assert.equal(caution(returned), expected);
+    assert.equal(h.created().length, 0);
+  });
+}
+
 async function interruptedQueueMatch(order) {
   await withScannedMatch("techo", async ({h, panel, shown}) => {
     const trigger = panel.querySelector(".rx-match-button"), list = panel.querySelector(".rx-read-queue");
@@ -1041,5 +1080,7 @@ module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previ
   .map(test => whenPharmacy(collected("1609 " + test.name, test))).concat(
     ["pending", "cleared", "failed"].map(result =>
       whenPharmacy(collected("1720 book caution " + result, () => bookCautionWhileLoading(result)))),
+    ["retry", "failed", "changed", "cleared", "added"].map(result =>
+      whenPharmacy(collected("1720 book retry " + result, () => bookCautionAfterRetry(result)))),
     ["late", "shown", "park"].map(order =>
       whenPharmacy(collected("1720 queue match " + order, () => interruptedQueueMatch(order)))));

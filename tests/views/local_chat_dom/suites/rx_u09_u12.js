@@ -1334,6 +1334,45 @@ async function checkHistoryPatientRecovery(order) {
   }
 }
 
+async function checkHistoryPeriodEdition(result) {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const op = "pharmacy/prescription.confirm-periods", same = result === "same";
+  const item = h.run("rxEntry")(record, () => {});
+  document.body.append(item);
+  try {
+    item.open = true;
+    item.ontoggle();
+    await settle();
+    const confirm = () => button(item, "服用期間を確定する（薬剤師）").onclick();
+    const latest = same ? record : {...record, version: 4, voided_at: result === "voided" ? 123 : null};
+    h.answers["hc/pharmacy/prescriptions"] = result === "unavailable" ? null : {items: [latest]};
+    h.writes[op] = () => ({ok: false, status: 409, data: {error: result === "voided" ? "prescription_voided" : "version_conflict"}});
+    h.review(options => options.accept === "服用期間を確定");
+    h.answers["hc/patient"] = {patient: updatedPatient(h)};
+    await confirm();
+    if (!same) await button(item, "患者情報の表示を更新する").onclick();
+    if (result === "panel" || result === "edit") {
+      await button(item, "直す").onclick();
+      if (result === "panel") await button(item, "内容").onclick();
+      await settle();
+    }
+    const form = item.querySelector(".rx-workspace") || item.querySelector(".rx-read");
+    assert.equal(form.reviewPatient().expected_patient_version, 5);
+    assert.equal(button(form, "服用期間を確定する（薬剤師）").getAttribute("aria-disabled") === "true", !same);
+    assert.equal(h.posts.filter(([path]) => path.endsWith(op)).length, 1);
+    await confirm();
+    const attempts = h.posts.filter(([path]) => path.endsWith(op));
+    assert.equal(attempts.length, same ? 2 : 1);
+    assert.equal(h.reviews.filter(options => options.accept === "服用期間を確定").length, attempts.length);
+    if (same) assert.equal(attempts[1][1].expected_patient_version, 5);
+    else assert.match(content(form.querySelector(".rx-period-status")), /履歴を更新/);
+  } finally {
+    item.remove();
+    h.restore();
+  }
+}
+
 async function checkInterruptedRefusal(mode, timing) {
   const period = mode === "confirm-periods", create = mode === "unused" || mode === "unknown";
   const h = rxWorkspaceHarness({pharmacist: period}), hidden = document.hidden, crypto = sandbox.crypto;
@@ -1968,6 +2007,8 @@ module.exports = [
     whenPharmacy(collected("u09_history_recovery_" + order, () => checkHistoryPatientRecovery(order)))),
   ...[false, true].flatMap(copy => ["basic", "remote", "allergy", "failed", "again"].map(change =>
     whenPharmacy(collected("u09_patient_" + (copy ? "copy_" : "edit_") + change, () => checkPatientOnReturn(copy, change))))),
+  ...["newer", "voided", "unavailable", "panel", "edit", "same"].map(result =>
+    whenPharmacy(collected("u09_history_edition_" + result, () => checkHistoryPeriodEdition(result)))),
   ...["unused", "unknown", "update", "confirm-periods"].flatMap(mode =>
     [...(mode === "unknown" ? [] : ["checking"]), ...(mode === "confirm-periods" ? ["refreshing"] : []),
       "hidden", "returned"].map(timing =>

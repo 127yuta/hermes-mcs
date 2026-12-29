@@ -41,13 +41,14 @@ function rxSafetyBand(form, patientId, initial, area = form) {
   // One candidate detail can be open over this form. Keep its note in sync
   // even if the clinical read finishes after the prescription detail.
   let detailNote = null;
+  const sameHeading = () => range() && hc.patient === patientId && seen[0] === heading()[0] &&
+    ledgerPatient(patientId)?.name === opened?.name;
   const updateNote = note => {
-    const known = range() && hc.patient === patientId && seen[0] === heading()[0] &&
-      ledgerPatient(patientId)?.name === opened?.name && caution;
+    const known = sameHeading() && caution;
     note.hidden = !known;
     note.textContent = known ? `患者の注意事項　${known}` : "";
   };
-  const patientCaution = signal => {
+  form.patientCaution = signal => {
     const note = detailNote = el("p", "", "rx-patient-caution", {role: "status"});
     signal?.addEventListener("abort", () => {if (detailNote === note) detailNote = null;}, {once: true});
     updateNote(note);
@@ -72,6 +73,9 @@ function rxSafetyBand(form, patientId, initial, area = form) {
     reviewed = patient;
     seen = [version, digest];
     showCaution(patient);
+  }, () => {
+    // Both retry buttons suspend approval. Keep a note only on its own heading.
+    if (caution && !sameHeading()) showCaution(null);
   });
   area.prepend(allergies);
   showCaution(initial || opened);
@@ -87,11 +91,8 @@ function rxSafetyBand(form, patientId, initial, area = form) {
     allergies.clear(offerReload);
     showCaution(null);
   };
-  form.reloadPatient = (current, signal = globalThis.AbortSignal?.timeout?.(15000)) => {
-    showCaution(null);
-    return allergies.reload(current, signal);
-  };
-  return {allergies, opened, patientReady, patientCaution};
+  form.reloadPatient = (current, signal = globalThis.AbortSignal?.timeout?.(15000)) => allergies.reload(current, signal);
+  return {allergies, opened, patientReady};
 }
 function rxSourceLabel(source) {return [source.name, source.department].filter(Boolean).join(" ・ ");}
 function rxSourcePicker(form, patientId) {
@@ -399,7 +400,7 @@ function rxEntryDecisions(ready = () => !rxEntryCovered(), checking = () => null
   };
   return {ready, wait, approval, interrupt, invalidate};
 }
-async function rxResolveConflict(decisions, record, active, label, open, sameVersion, editing = false) {
+async function rxResolveConflict(decisions, record, active, label, open, sameVersion, period, editing = false) {
   // The write has already been refused. Its follow-up read and decision can
   // expire independently, even when the same editor is visible again.
   const approval = decisions.approval({expireOnHide: true});
@@ -418,7 +419,10 @@ async function rxResolveConflict(decisions, record, active, label, open, sameVer
     return;
   }
   if (!latest.voided_at && latest.version === version) return approval.prepare(() => sameVersion(current));
-  label.textContent = (latest.voided_at ? "処方が取り消されました。" : "処方が変更されました。") +
+  // This edition stays retired even if the dialog is closed or the history panel is rebuilt.
+  period.expiredVersion = version;
+  period.reason = latest.voided_at ? "処方が取り消されました。" : "処方が変更されました。";
+  label.textContent = period.reason +
     (editing ? "入力は保存していません。" : "今回の確定操作は反映されていません。");
   const fields = [...rxIdentity(latest), ["版", `第${version}版 → 第${latest.version}版`]];
   if (latest.note) fields.push(["最新のメモ", latest.note]);
@@ -437,7 +441,7 @@ async function rxWrite(form, button, write) {
     button.removeAttribute("aria-busy");
   }
 }
-function rxConfirmation(patientId, record, onSaved, form, lock = null, open = onSaved) {
+function rxConfirmation(patientId, record, onSaved, form, lock = null, open = onSaved, period = {}) {
   const area = el("div", null, "rx-period-status");
   if (record.period_confirmed_at) {
     area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔の変更後は再確定が必要です。", "hc-quiet"));
@@ -465,9 +469,21 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     // The panel survives folding. A retired refresh must leave a way to retry.
     if (history.allergies.readVersion() === null) form.invalidatePatient(true);
   };
-  const ready = () => rxShown(confirm) && canConfirmClinical() && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
+  const refused = "服用期間を確定できませんでした。履歴を更新して最新の処方を確認してください。";
+  const expired = () => period.expiredVersion === record.version;
+  const showExpired = () => {
+    confirm.setAttribute("aria-disabled", "true");
+    label.textContent = (period.reason || "") + refused;
+  };
+  if (expired()) showExpired();
+  const ready = () => !expired() && rxShown(confirm) && canConfirmClinical() && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
   confirm.onclick = async () => {
     if (confirm.disabled) return;
+    if (expired()) {
+      showExpired();
+      form.querySelector(".rx-reload-person")?.focus();
+      return;
+    }
     if (!decisions.ready()) {
       label.textContent = "処方の最新版を確認してから、服用期間を確定してください。";
       return;
@@ -505,14 +521,18 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       // Keep the result on its own record even when the screen is covered.
       if (!scope.current() || turn !== form.actorTurn) {confirm.disabled = error.code === "outcome_unknown"; return;}
       const conflict = ["version_conflict", "prescription_voided"].includes(error.code);
-      label.textContent = conflict ? "服用期間を確定できませんでした。履歴を更新して最新の処方を確認してください。" : error.message;
+      label.textContent = conflict ? refused : error.message;
       if (conflict) {
         // A history panel has no editor to recheck a refused edition on return.
         if (history) form.invalidatePatient(true);
+        if (history || error.code === "prescription_voided") period.expiredVersion = record.version;
         await rxResolveConflict(decisions, record, active, label, open, current => {
+          if (error.code === "prescription_voided") return;
+          period.expiredVersion = null;
           label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
           return form.reloadPatient(current);
-        });
+        }, period);
+        if (expired()) showExpired();
         form.entryResume?.deferConflict(error, active, label);
       }
       confirm.disabled = error.code === "outcome_unknown";
@@ -957,7 +977,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const identity = () => rxPatient(patientId);
   const context = el("div", null, "rx-context");
-  const {opened, allergies, patientReady, patientCaution} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
+  const {opened, allergies, patientReady} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
+  const period = options.period || {};
   let current = record?.prescription_id && !copiedFrom ? record : null;
   let copySource = copiedFrom ? record : null;
   const usedSources = new Set(options.used || []);
@@ -1205,7 +1226,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (matchButton) matchButton.updateMatches(data);
     else if (data?.matches?.length) {
       matchButton = rxMatchButton(patientId, data, () =>
-        !blocked && !busy && !pending && !current && canUseRead() && rxShown(form), patientCaution);
+        !blocked && !busy && !pending && !current && canUseRead() && rxShown(form), form.patientCaution);
       if (matchButton) context.append(matchButton);
     }
   };
@@ -1272,6 +1293,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
   let previewTimer = null, previewTurn = 0, previewPaused = false;
   let checking = null, interruptions = 0, doReading = null, returningPatient = null;
+  // A previous prescription can start loading before this form is first visible.
+  let openingPrevious = Boolean(options.doFrom);
   let refusal = null;
   let sources = [], selectedSource = null, retrySources = false, sourceOmitted = false;
   const entryOwner = () => {
@@ -1299,8 +1322,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     interruptions++;
     // A pending copy cannot bring a clinical response across an interruption,
     // even if the patient was read before the source finished loading.
-    const checkPatient = Boolean(source || copy || replacement || reviewing || doReading || returningPatient);
-    if (!previousOwner && (doReading || returningPatient)) {
+    const pendingCopy = openingPrevious || doReading || returningPatient;
+    const checkPatient = Boolean(source || copy || replacement || reviewing || pendingCopy);
+    if (!previousOwner && pendingCopy) {
       allergies.clear();
       returningPatient = null;
     }
@@ -1793,6 +1817,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       doButton.disabled = false;
       doButton.lastChild.textContent = "読み込めませんでした。もう一度読み込む";
       doButton.removeAttribute("aria-label");
+    } finally {
+      if (startFrom) openingPrevious = false;
     }
   };
   // The sources not yet used in this sitting; once all are used, none is offered again.
@@ -1912,7 +1938,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // Only an uninterrupted, visible read can clear the patient check.
       const turn = interruptions, visible = !rxEntryCovered() && rxShown(form);
       const [found] = await Promise.all([readSources(source.prescription_id),
-        resume.approval().prepare(() => allergies.reload(() => visible && active() && turn === interruptions))]);
+        resume.approval().prepare(() => returningPatient || form.reloadPatient(() => visible && active() && turn === interruptions))]);
       // The saved state may still be unknown. Keep the exact inputs and the retry notice together.
       if (!active() || blocked) return;
       if (current) {
@@ -2098,6 +2124,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    openingPrevious = false;
     finishPreviousRead(doReading);
     starts.querySelector(".rx-start-suggestion")?.remove();
     menu.close(false);
@@ -2276,7 +2303,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     bindPrescription();
     views.refresh();
     return onSaved(current, {remaining});
-  }, form, lock, openLatest);
+  }, form, lock, openLatest, period);
   if (current) {
     const status = confirmation([]);
     if (status.querySelector("button")) context.insertBefore(after, next);
@@ -2447,7 +2474,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
       const decision = current ? null : rxRegistrationReview(patientId, checked, () =>
         stillReviewing() && before === snapshot() && (!box?.checked || (hc.resident && canConfirmClinical() && rxProfession())),
-      patientCaution);
+      form.patientCaution);
       const accept = () => {
         if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
@@ -2666,7 +2693,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       message.textContent = reason;
     } else if (conflict) {
       const visible = () => resume.ready() && active();
-      if (current) await rxResolveConflict(resume, current, active, message, openLatest, () => patientConflict(), true);
+      if (current) await rxResolveConflict(resume, current, active, message, openLatest, () => patientConflict(), period, true);
       else {
         if (selectedSource && visible()) await loadSources(null, resume.approval());
         if (visible()) patientConflict();

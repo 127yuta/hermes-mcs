@@ -282,11 +282,12 @@ function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
 }
 
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
-function prescriptionAllergies(patientId, initial, onPatient) {
+function prescriptionAllergies(patientId, initial, onPatient, onReload) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
   const state = {turn: 0}, reads = sectionRuntime(state, "turn");
   let reading = null;
   const load = async (current = () => true, deadline = null) => {
+    onReload?.();
     const read = reads.begin();
     reading = state.turn;
     notice.ready = false;
@@ -294,7 +295,11 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     const signal = deadline && read.signal && AbortSignal.any ?
       AbortSignal.any([read.signal, deadline]) : deadline || read.signal;
     const data = await api("hc/patient", {patient: patientId}, {signal}).catch(() => null);
-    if (read.current() && current()) notice.updatePatient(data?.patient);
+    if (!read.current()) return;
+    // A cancelled copy may still own the last read. Retire its loading state
+    // without replacing a newer return check or accepting the discarded reply.
+    if (!current()) return notice.clear(true);
+    notice.updatePatient(data?.patient);
   };
   notice.reload = load;
   notice.readVersion = () => reading === state.turn ? null : state.turn;

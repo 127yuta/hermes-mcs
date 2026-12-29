@@ -410,7 +410,11 @@ async function copyWhileParked(last, result = "changed") {
     };
     card.openPrevious(page.previous[0]);
     const form = card.querySelector(".rx-workspace");
-    if (last === "patient") h.answers["hc/patient"] = () => new Promise(resolve => {patient = resolve;});
+    // Keep the parked response distinct from the read that starts as soon as we return.
+    if (last === "patient") h.answers["hc/patient"] = () => {
+      if (patient) return {patient: {...h.patient, version: 5}};
+      return new Promise(resolve => {patient = resolve;});
+    };
     button(card, "別の処方をQRで撮る").click();
     const back = card.querySelector(".rx-parked-resume");
     back.focus();
@@ -435,7 +439,7 @@ async function copyWhileParked(last, result = "changed") {
     if (last === "list") list(page);
     if (last === "source") detail(page);
     if (last === "patient") {
-      h.answers["hc/patient"] = {patient: {...h.patient, version: 5}};
+      assert.equal(form.reviewPatient()?.expected_patient_version, 5, "the old response cannot hold up the return");
       patient({patient: h.patient});
     }
     await settle();
@@ -863,6 +867,88 @@ async function checkPendingCopy(result) {
   }
 }
 
+async function checkInterruptedList(outcome, timing) {
+  const h = rxWorkspaceHarness(), hidden = document.hidden;
+  const record = rxPreviousRecord({effective_source_id: 17}), source = sourceOf(record);
+  const page = {items: [record], previous: [source], more: false};
+  const fresh = {...h.patient, version: timing === "after" ? 5 : 2, allergies_digest: "e".repeat(64),
+    caution_note: "合成の更新後の注意", allergies: {items: [{kind: "allergy", cause: "合成の新しい原因"}], none: {}}};
+  h.answers[route] = page;
+  const card = h.run("rxHistory")(1, () => true, () => {});
+  document.body.append(card);
+  try {
+    await settle();
+    let list, detail, late, refresh;
+    h.answers[route] = ({id}) => new Promise((resolve, reject) => {
+      if (id) detail = () => {
+        if (outcome === "unavailable") reject(new Error("synthetic"));
+        else resolve(outcome === "edition" ? {...page, items: [{...record, version: 4}]} : page);
+      };
+      else list = () => {
+        if (["failed", "late", "retry"].includes(outcome)) reject(new Error("synthetic"));
+        else if (outcome === "newer") resolve({...page, previous: [{...source, version: 4}]});
+        else if (outcome === "multiple") resolve({...page, previous: [source, {...source, prescription_id: 8}]});
+        else resolve(page);
+      };
+    });
+    if (outcome === "late") h.answers["hc/patient"] = () => new Promise(resolve => {late = resolve;});
+    card.querySelector(".rx-open-do").click();
+    await settle();
+    const form = card.querySelector(".rx-workspace"), day = form.querySelector('[name="issued_on"]');
+    const manual = () => {
+      form.grid.load([rxElectronicLine("合成の手入力錠")], [], [], [1]);
+      h.type(form, "2026-12-24", day);
+    };
+    document.hidden = true;
+    form.entryVisibility(true);
+    if (timing === "during") {list(); await settle();}
+    const reads = h.reads.length;
+    h.answers["hc/patient"] = outcome === "retry" ? null : {patient: fresh};
+    if (timing === "overlap") h.answers["hc/patient"] = () => new Promise(resolve => {refresh = resolve;});
+    document.hidden = false;
+    const returning = form.entryVisibility(false);
+    if (timing !== "overlap") await returning;
+    if (outcome === "manual") manual();
+    if (timing !== "during") {list(); await settle();}
+    if (outcome === "edited") manual();
+    if (detail) {detail(); await settle();}
+    if (timing === "overlap") {
+      assert.equal(form.reviewPatient(), null);
+      assert.equal(h.reads.slice(reads).filter(([name]) => name === "hc/patient").length, 1);
+      refresh({patient: fresh});
+      await returning;
+      await settle();
+    }
+    if (late) {late({patient: h.patient}); await settle();}
+    if (!["manual", "edited"].includes(outcome)) manual();
+    if (outcome === "retry") {
+      assert.equal(form.reviewPatient(), null);
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.created().length, 0);
+      h.answers["hc/patient"] = {patient: fresh};
+      await button(form.querySelector(".rx-entry-return"), "もう一度確認").onclick();
+    }
+    assert.ok(h.reads.slice(reads).some(([name]) => name === "hc/patient"), "return must refresh even an abandoned copy");
+    assert.ok(form.entryResume.ready());
+    assert.doesNotMatch(content(form.querySelector(".rx-allergies")), /確認しています/);
+    assert.match(content(form), /合成の更新後の注意/);
+    assert.equal(h.created().length, 0);
+    h.answers[route] = page;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.equal(body.expected_patient_version, fresh.version);
+    assert.equal(body.expected_allergies_digest, fresh.allergies_digest);
+    assert.equal(body.values.lines[0].drug_name, "合成の手入力錠");
+    assert.equal(body.values.copied_from, undefined);
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /合成の新しい原因.*合成の更新後の注意/);
+  } finally {
+    card.remove();
+    document.hidden = hidden;
+    h.restore();
+  }
+}
+
 async function checkInterruptedPatient(order, change) {
   const h = rxWorkspaceHarness(), hidden = document.hidden;
   const record = rxPreviousRecord({effective_source_id: 17});
@@ -1025,6 +1111,10 @@ async function checkRecheckAfterInterruption() {
   }
 }
 
+const interruptedLists = ["after", "during", "overlap"].flatMap(timing => [
+  "failed", "newer", "multiple", ...(timing === "after" ? ["manual", "late", "retry"] : ["edition", "unavailable", "edited"]),
+].map(outcome => whenPharmacy(collected("1720 interrupted list " + timing + " " + outcome,
+  () => checkInterruptedList(outcome, timing)))));
 const interruptedPatients = [
   "patient hide source return", "patient hide return source", "source hide patient return",
   "source hide return patient", "hide patient source return", "hide patient return source",
@@ -1045,4 +1135,5 @@ const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
-  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, newerChoices, pendingTargets, interruptedPatients);
+  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, newerChoices, pendingTargets,
+    interruptedPatients, interruptedLists);

@@ -689,6 +689,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     return row;
   };
   const details = rxHistoryDetails(rx, current, item);
+  // A patient refresh or a change of panel cannot revive a refused prescription edition.
+  const period = {};
   item.ontoggle = showContent;
   function showContent() {
     if (!item.open) {details.interruptEdit(); content.querySelector(".rx-copy")?.clearCopy(); return;}
@@ -718,11 +720,11 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
-      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
+      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
       return view;
     })]]);
     if (correctable && !rx.voided_at) panels.set("edit", ["直す", (_, deselect) =>
-      details.forEdit(source => rxForm(rx.patient_id, source, reload, {openLatest}), deselect)]);
+      details.forEdit(source => rxForm(rx.patient_id, source, reload, {openLatest, period}), deselect)]);
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);

@@ -636,7 +636,8 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       const actions = el("div", null, "rx-scan-actions");
       if (available(entry)) {
         const matches = rxMatchButton(patientId, entry.draft, () =>
-          live(entry) && !list.closest("[hidden]") && !current && !deciding && available(entry) && !entry.uncertain);
+          live(entry) && !list.closest("[hidden]") && !current && !deciding && available(entry) && !entry.uncertain,
+        form?.patientCaution);
         if (matches) {
           matches.setAttribute("aria-label", matches.textContent + "　" + title);
           actions.append(matches);
