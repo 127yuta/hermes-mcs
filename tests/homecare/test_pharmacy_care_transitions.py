@@ -610,6 +610,69 @@ class CareTransitions(TestCase):
         return {ref["position"]: ref["current_starts"] for row in rows
                 if "current_starts" in (ref := row["reference"])}
 
+    def test_daily_counts_must_cover_the_resolved_period(self):
+        start, end = "2027-01-16", "2027-01-22"
+        drugs = [_drug(n, start=start, end=end if n <= 4 else None, days=7) for n in range(1, 7)]
+        rules = [_daily(16, 22), _daily(16, 22, position=2),
+                 *(_daily(None, None, position=n) for n in range(3, 7))]
+        rules[0]["value"].update(calendar_days=7, dose_days=1)
+        rules[1]["value"].update(calendar_days=7, dose_days=7)
+        rules[2]["value"].update(calendar_days=6, dose_days=6)
+        rules[3]["value"].update(dose_days=1)
+        rules[4]["value"].update(dose_days=1)
+        rules[5]["value"].update(dose_days=7)
+        morning = [{"starts_on": start, "timings": ["morning"]}]
+        self.assertEqual(self._first_doses(drugs, rules), {2: morning, 6: morning})
+
+    def test_daily_counts_belong_to_each_instruction_on_its_own_slot(self):
+        start = "2027-01-16"
+        drugs = [_drug(n, start=start, end="2027-01-22", days=7, timings=["morning", "evening"],
+                       per_day=2, amount="2") for n in (1, 2)]
+        rules = []
+        for n, later_days in ((1, 4), (2, 3)):
+            early, late = _daily(None, 18, position=n), _daily(19, None, position=n)
+            early["value"].update(calendar_days=3, dose_days=3)
+            late["value"].update(dose_days=later_days)
+            rules.extend([late, early])
+        starts = self._first_doses(drugs, rules)
+        evening = {"starts_on": start, "timings": ["evening"]}
+        self.assertCountEqual(starts[1], [evening, {"starts_on": start, "timings": ["morning"]}])
+        self.assertEqual(starts[2], [evening])
+
+    def test_all_specified_dates_must_fit_each_target_even_beyond_the_review(self):
+        prior = self.issue(_drug())
+        rule = dict(_schedule(16, None, [18, 25]), targets=[{"scope": "prescription"}])
+        rule["value"]["dose_days"] = 2
+        new = self.issue(_drug(start="2027-01-16", end="2027-01-22", days=7),
+                         _drug(2, start="2027-01-16", end="2027-01-25", days=10),
+                         issued_on="2027-01-15", instructions=[rule])
+        header = self.header(discharged_on="2027-01-15")
+        for n in (1, 2):
+            self.confirmed(header, new, n)
+        seen = self.observe(new, starts_on="2027-01-18", ends_on="2027-01-18")
+        self.confirmed(header, None, seen=seen)
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        early = self.read(prior, through="2027-01-18", **params)
+        rows = _with(early, "discharged")
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(row["hold"] for row in rows))
+        self.assertEqual(_started_positions(early), [2])
+        self.assertFalse(_with(early, "schedule_mismatch"))
+        self.observe(new, positions=(1, 2), starts_on="2027-01-25", ends_on="2027-01-25")
+        result = self.read(prior, **params)
+        conflict, = _with(result, "schedule_mismatch")
+        self.assertEqual((conflict["hold"], conflict["reference"]["position"]), (True, 1))
+        self.assertEqual(_started_positions(result), [2])
+
+    def test_calendar_days_bound_specific_dates_without_equating_them_to_daily_doses(self):
+        ends = [None, None, "2027-01-21", "2027-01-22"]
+        drugs = [_drug(n, start="2027-01-16", end=end, days=2) for n, end in enumerate(ends, 1)]
+        rules = [_schedule(16, None, [18, 25]), *(_schedule(16, None, [18, 21], position=n) for n in (2, 3, 4))]
+        for rule in rules:
+            rule["value"].update(calendar_days=7, dose_days=2)
+        morning = [{"starts_on": "2027-01-18", "timings": ["morning"]}]
+        self.assertEqual(self._first_doses(drugs, rules), {2: morning, 4: morning})
+
     def test_schedule_and_continuation_must_match_the_confirmed_slots_and_days(self):
         period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "1", "single": "1", "per_day": 1}
         notes = ["", "毎日1回", "月曜日のみ服用", "月曜日のみ服用", "毎日1回", "月曜日のみ服用", "退院後の指示を参照", ""]

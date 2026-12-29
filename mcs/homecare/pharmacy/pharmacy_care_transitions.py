@@ -2,7 +2,6 @@
 from collections import Counter, defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import date
 
 import homecare_absences
 import homecare_links
@@ -14,6 +13,7 @@ import pharmacy_discharge as discharge
 import pharmacy_dosage
 import pharmacy_expected as expected
 import pharmacy_home_observations as observations
+from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -72,18 +72,40 @@ class _Course:
             last = min(end, rule.get("ends_on", end))
             if first <= last:
                 count = sum(first <= day <= last for day in rule["value"]["dates"])
-                if count < _days(first, last):
+                if count < calendar_span(first, last):
                     return True
                 # Confirmed instructions on a slot cannot overlap.
                 covered += count
-        return only_dates and covered < _days(start, end)
+        return only_dates and covered < calendar_span(start, end)
 
 
-def _days(start, end):
-    return (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+def _instruction_first_day(line, rule):
+    """Check the days of one instruction before combining consecutive periods on this slot."""
+    value = rule["value"]
+    if value.get("start_basis") == "unknown":
+        return None
+    start, detail = expected._schedule_dates(line, rule)
+    if not start or not detail:
+        return None
+    end = detail["end"].isoformat()
+    span = calendar_span(start, end)
+    calendar_days = value.get("calendar_days", span)
+    if value["pattern"] == "daily":
+        return start if calendar_days == span and value.get("dose_days", span) == span else None
+    if value["pattern"] != "specific_dates" or not (dates := value.get("dates")):
+        return None
+    # The first or last specified dose can bound the known days without
+    # occupying the first or last day of the full calendar period.
+    entered_start = rule.get("starts_on") or line.get("started_on")
+    entered_end = detail["derivation"] != "schedule_specific_dates"
+    if span > calendar_days or (entered_start and entered_end and span != calendar_days):
+        return None
+    if value.get("dose_days", len(dates)) != len(dates) or not all(start <= day <= end for day in dates):
+        return None
+    return min(dates)
 
 
-def _first_dose(line, slots, rules, start, end, *, lines):
+def _first_dose(line, slots, rules, start, *, lines):
     """Require a dosing day for this course before a discharge observation can narrow its slots."""
     if any(pharmacy_directions.spacing(line)):
         return None
@@ -93,10 +115,15 @@ def _first_dose(line, slots, rules, start, end, *, lines):
         supplements = (line.get("direction") or {}).get("supplements", ())
         return None if any(item["kind"] in ("1", "5") for item in supplements) else start
 
+    first_days = []
     for rule in rules:
         value = rule["value"]
-        if value.get("start_basis") == "unknown":
+        if len(rules) > 1 and value["pattern"] != "daily":
             return None
+        day = _instruction_first_day(line, rule)
+        if not day:
+            return None
+        first_days.append(day)
         # Count the original scope, not the one slot being examined or the pack's slot.
         scope = set(rule.get("timings") or slots)
         if not scope.issubset(slots) or value.get("per_day") not in (None, len(scope)):
@@ -107,13 +134,7 @@ def _first_dose(line, slots, rules, start, end, *, lines):
                 return None
             if not pharmacy_dosage.quantity_matches(line, value["quantity"], len(slots), whole=scope == set(slots)):
                 return None
-    if all(r["value"]["pattern"] == "daily" for r in rules):
-        return start
-    if len(rules) == 1 and rules[0]["value"]["pattern"] == "specific_dates" and (dates := rules[0]["value"].get("dates")):
-        first = min(dates)
-        if start <= first <= end:
-            return first
-    return None
+    return min(first_days)
 
 
 def _courses(rx):
@@ -155,7 +176,7 @@ def _courses(rx):
             first = None
             if confirmed and slots and not pending and pharmacy_directions.first_dose_matches(
                     line, len(slots), shared=shared, rules=known):
-                first = _first_dose(line, slots, known, start, end, lines=rx["lines"])
+                first = _first_dose(line, slots, known, start, lines=rx["lines"])
             yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
 
 
