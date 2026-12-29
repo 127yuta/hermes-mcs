@@ -159,7 +159,7 @@ def test_unmarked_copies_are_filtered_for_every_deny_destination(tmp_path):
             assert result["excluded_count"] == 4
             assert result["has_transcript_provenance"]
             assert not ts.filter_for_cloud_or_share(db, record, {"points": quote}, destination=destination)["allowed"]
-            for quoted in ("「はい。」", "｢はい｡｣", "【はい】", "“はい”"):
+            for quoted in ("「はい。」", "｢はい｡｣", "【はい】", "“はい”", f"「{quote}はい。」", f"｢{quote}\nはい｡｣"):
                 assert not ts.filter_for_cloud_or_share(
                     db, record, {"guidance": f"返答は{quoted}でした。"}, destination=destination,
                 )["allowed"]

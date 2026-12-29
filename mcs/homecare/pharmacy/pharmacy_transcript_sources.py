@@ -1530,11 +1530,14 @@ def _quoted_fields(db, visit_id, source, excerpts):
         parts = {origins._quote_text(part["text"]) for part in sentences(text)}
         # 引用符の種類や幅にかかわらず、囲まれた短い返答も拾う。保存用の照合値は変えない。
         start = None
-        for i, char in enumerate(whole):
+        for i, char in enumerate(text):
             category = unicodedata.category(char)
             if char in "\"'" or category in ("Ps", "Pe", "Pi", "Pf"):
                 if start is not None and category not in ("Ps", "Pi"):
-                    parts.add(whole[start:i].strip("。、,.!?"))
+                    # sentences() は欄全体の括弧内では区切らない。引用内の改行・句点でも分ける。
+                    quote = text[start:i]
+                    parts.add(origins._quote_text(quote))
+                    parts.update(origins._quote_text(part["text"]) for part in sentences(quote))
                     start = None
                 elif category not in ("Pe", "Pf"):
                     start = i + 1
