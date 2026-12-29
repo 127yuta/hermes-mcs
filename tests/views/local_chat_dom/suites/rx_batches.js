@@ -470,7 +470,23 @@ async function checkInstructionRules() {
     h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
     h.type(form3, "14", u1.inputs.days); h.type(form3, "14", u2.inputs.days);
-    setDays(h, form3, "7");
+    // Explicitly reselect both manually edited RPs. Neither may start checked, even at the same number.
+    const editedDays = (from, to) => {
+      button(form3, "日数だけ違う").click();
+      assert.ok(dialog.open);
+      const radios = dialog.querySelectorAll('[name="day_group"]');
+      assert.deepEqual(radios.map(r => r.value), [from]);
+      radios[0].checked = true;
+      radios[0].listeners.change();
+      const boxes = dialog.querySelector(".rx-day-rows").querySelectorAll("input");
+      assert.deepEqual(boxes.map(b => b.checked), [false, false]);
+      for (const box of boxes) {box.checked = true; box.listeners.change();}
+      h.type(dialog, to, g3.bulkDays);
+      const apply = button(dialog, "日数を反映");
+      assert.ok(!apply.disabled);
+      return apply;
+    };
+    editedDays("14", "7").click();
     h.type(form3, "2", row2.inputs.amount);
     button(form3, "日数を戻す").click();
     assert.equal(u1.inputs.days.value, "14");
@@ -480,25 +496,35 @@ async function checkInstructionRules() {
     h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     h.type(form3, "1", row2.inputs.amount);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    setDays(h, form3, "14");
+    editedDays("7", "14").click();
     g3.loadInstructions([pk([{scope: "prescription"}], {timings: ["morning"], value: {method: "one_pack"}})]);
     button(form3, "日数を戻す").click();
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
     h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    button(form3, "日数だけ違う").click();
+    const applyEdited = editedDays("7", "14");
     h.type(form3, "2", row2.inputs.amount);
-    h.type(form3, "14", g3.bulkDays);
-    button(form3, "日数を反映").click();
-    assert.ok(u1.inputs.days.value === "7" && /対象の薬や指示が変わりました/.test(content(form3)));
-    button(form3, "一括入力をやめる").click();
+    applyEdited.click();
+    assert.deepEqual([u1.inputs.days.value, u2.inputs.days.value], ["7", "7"]);
+    assert.ok(!dialog.open && !g3.bulkDays && /対象不明の追加指示/.test(content(form3)));
     // Re-confirming (re-saving) the same instruction after bulk days also updates _binding and blocks undo on RP1.
     h.type(form3, "1", row2.inputs.amount);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    setDays(h, form3, "14");
+    editedDays("7", "14").click();
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
     button(form3, "日数を戻す").click();
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
+    // The unchanged source still uses the direct input. A dose change invalidates its proposal too.
+    const direct = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await direct.querySelector(".rx-do").onclick();
+    button(direct, "日数だけ違う").click();
+    h.type(direct, "2", direct.grid.rows()[1].inputs.amount);
+    h.type(direct, "14", direct.grid.bulkDays);
+    button(direct, "日数を反映").click();
+    assert.equal(direct.grid.rps()[0].inputs.days.value, "7");
+    assert.match(content(direct), /対象の薬や指示が変わりました/);
+    button(direct, "一括入力をやめる").click();
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {
     if (dialog?.open) dialog.close();
