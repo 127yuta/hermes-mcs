@@ -985,7 +985,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId);
     return () => !busy && !blocked && !pending && canUseRead() && scope.visible();
   };
-  grid.medication = rxMedicationEditor(grid, patientId, current);
+  grid.medication = rxMedicationEditor(grid, patientId, current, kind);
   instructions.append(grid.medication.panel);
   let matchButton = null, matched = null;
   const showMatches = data => {

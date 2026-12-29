@@ -247,14 +247,18 @@ const rxMedicationSameDrug = (a, b) => !!a?.drug_code && !!a.code_system &&
 
 // The ledger sorts the checked times by key. Portions and their codes stay paired in recorded order.
 const rxMedicationTimings = timings => [...(timings || [])].sort();
-function rxMedicationDoseKey({line, rx, displayPosition, position, slots}) {
+function rxMedicationDoseKey({line, rx, displayPosition, position, slots}, temporary) {
   const dosage = rxReviewedDosage(line.dosage);
   const codes = dosage?.portions?.length ? rxViewPortionCodes(line, rx, displayPosition || position) : null;
   // Match pharmacy_directions.spacing without guessing an interval from free text.
   const spacing = (line.direction?.supplements || []).filter(item => item.kind === "3").map(item => item.text);
+  // A temporary course can overlap the regular one even at the same dose and meal
+  // (e.g. before vs after breakfast). A regular renewal normally moves the dates.
+  const course = temporary ? [line.direction?.code ?? null, line.started_on ?? null, line.ended_on ?? null,
+    line.days ?? null, line.times ?? null] : null;
   // Compare the same resolved times used to check overlap, including a verified master entry.
   return [dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null,
-    line.interval_days || 1, spacing, line.route || "", line.administration || ""];
+    line.interval_days || 1, spacing, line.route || "", line.administration || "", course];
 }
 function rxMedicationSameDirections(left, right) {
   const reviewed = line => line && {...line, dosage: rxReviewedDosage(line.dosage)};
@@ -405,7 +409,7 @@ function rxMedicationInput({before, after, oldOnly, clinical, reasons, first, ro
   return next;
 }
 
-function rxMedicationEditor(grid, patient, current) {
+function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   const panel = el("div", null, "rx-medication");
   panel.dataset.noDraft = "true";
   const button = (label, onclick, cls = "text-button") => el("button", label, cls, {type: "button", onclick});
@@ -510,7 +514,9 @@ function rxMedicationEditor(grid, patient, current) {
   function render(rows, compared = previous) {
     if (compared && (compared.patient_id !== patient || compared.voided_at || !compared.version)) compared = null;
     const changes = entries.map(entry => rxMedicationValue(entry, rows));
-    const doses = rows.map(rxMedicationDoseKey);
+    const temporary = prescriptionKind.value === "temporary";
+    const doseKey = row => rxMedicationDoseKey(row, temporary);
+    const doses = rows.map(doseKey);
     const next = JSON.stringify([changes, [...removed], doses, rows.map(r =>
       [r.key, r.line.drug_name, r.line.code_system, r.line.drug_code, r.line.started_on, r.line.ended_on])]);
     if (signature === next && previous === compared) return;
@@ -521,7 +527,7 @@ function rxMedicationEditor(grid, patient, current) {
     hints.replaceChildren();
     // A shared code can call attention to a possible overlap. It never sets the relation.
     const prior = compared ? rxMedicationStored(compared).map(row =>
-      ({...row, reviewedDose: rxMedicationDoseKey(row)})) : [];
+      ({...row, reviewedDose: doseKey(row)})) : [];
     for (const row of rows) {
       const a = row.line;
       const possible = other => {
