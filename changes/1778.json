@@ -11,7 +11,8 @@
     "1件の観察を開いて訂正すると、訂正後の記録と以前の版を見比べられます。取り消した記録は履歴に残ります。",
     "保存後に履歴を読み込めなかった場合は、保存できた観察の番号と版、送信した薬と包の内訳を表示します。別の観察を入力中でも、その入力を残して履歴だけを読み直せます。",
     "薬を絞り込んでいるときに訂正で対象の薬を変えると、絞り込みを保ったまま、訂正後の版と対象の薬、包の内訳を確認できます。",
-    "確認方法を「家族の申告」に変えて登録結果が分からないまま「手元を確認」を閉じても、開き直すと送信時の内容で一時保存を続けます。訂正前の申告に戻したときは、入力を取り消した現認の下書きを削除します。"
+    "確認方法を「家族の申告」に変えて登録結果が分からないまま「手元を確認」や「患者宅の現物」を閉じても、開き直すと送信時の内容で一時保存を続けます。訂正前の申告に戻したときは、入力を取り消した現認の下書きを削除します。",
+    "観察を訂正して「生活と服薬」を閉じた後に保存や履歴の取得が終わった場合、開き直すと別の観察の入力を残して訂正後の履歴を読み直します。登録は繰り返しません。"
   ],
-  "refs": ["#1778", "mcs/views/local_chat/pharmacy_home_observations.js", "mcs/views/local_chat/editor_drafts.js", "mcs/views/local_chat/pharmacy_parts.js"]
+  "refs": ["#1778", "mcs/views/local_chat/pharmacy_home_observations.js", "mcs/views/local_chat/editor_drafts.js", "mcs/views/local_chat/pharmacy_parts.js", "mcs/views/local_chat/pharmacy_change_impact.js"]
 }

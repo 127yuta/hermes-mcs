@@ -468,7 +468,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       status.hidden = !notices.length;
       status.replaceChildren(...notices);
     }
-    let turn = 0, deferred = false;
+    let turn = 0;
     // Both a fresh panel and a retained editor verify the same receipts. A
     // retry only reads history; it must never run the submitted action again.
     async function read(retry, now) {
@@ -479,7 +479,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
         return data;
       } catch (error) {
         if (now !== turn) return;
-        if (!valid()) {deferred = true; return;}
+        if (!valid()) {reload.deferRead(retry); return;}
         if (!receipts.size && !list.parentNode) throw error;
         const reason = receipts.size ? "保存後の記録を確認できません。" : "観察履歴を読み込めませんでした。";
         showReceipts(null, readProblem(reason, error, retry));
@@ -492,12 +492,11 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       if (!valid.ownsWrite()) return;
       if (receipt) receipts.set(receipt.record.observation_id, {...receipt, same: patientWriteGuard(patient)});
       const now = ++turn;
+      if (!valid()) {reload.deferRead(() => refresh()); return;}
       if (!hasEditors(result)) {
-        if (valid()) summary.focus();
+        if (result.contains(document.activeElement) || document.activeElement === document.body) summary.focus();
         return reload();
       }
-      deferred = !valid();
-      if (deferred) return;
       // Keep feedback by the history, below a long new-entry form. Leave
       // focus alone if the operator has already moved on to another editor.
       list.before(status);
@@ -507,7 +506,6 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       if (updated && valid() && now === turn) render(updated);
       if (valid() && now === turn && !status.hidden && document.activeElement === document.body) status.focus();
     };
-    result.onReopen = () => {if (deferred && valid()) return refresh();};
     const shown = target ? data.targets.filter(t => homeMatches(t, target)) : [];
     if (target) result.append(el("p", shown.length ? "絞り込み　" + shown.map(homeTargetText).join(" ／ ") :
       "表示後に対象の版が変わりました。画面を更新してください。", "state-note"));

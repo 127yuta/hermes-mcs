@@ -492,7 +492,7 @@ async function focusDraft(form) {
   return form;
 }
 
-async function draftCase(check, prepare) {
+async function draftCase(check, prepare, openPanel) {
   const crypto = sandbox.crypto;
   try {
     sandbox.crypto = {subtle: {digest: async (_, bytes) => require("node:crypto").createHash("sha256").update(bytes).digest()}};
@@ -515,7 +515,7 @@ async function draftCase(check, prepare) {
       };
       const options = prepare?.(data, record);
       const fresh = async () => {
-        const panel = await open(options);
+        const panel = openPanel ? await openPanel(h, data) : await open(options);
         const form = await focusDraft(await edit(panel, options?.observation ? "この観察を訂正" : undefined));
         return {panel, form};
       };
@@ -981,6 +981,125 @@ function familyCorrection(data, record) {
   return {visit, observation: 1};
 }
 
+async function togglePanel(panel, open) {
+  panel.open = open;
+  await panel.ontoggle();
+}
+
+async function impactObservation(h, data) {
+  const rx = {patient_id: 1, prescription_id: 7, version: 4, institution: "合成医院", issued_on: "2026-06-18"};
+  const home = data.items[0];
+  const item = {...home, kind: "home", id: home.observation_id, group: "review", reasons: ["changed"], saved_version: 4};
+  h.answers["hc/pharmacy/change-impact"] = params => params.detail ?
+    {...rx, item, detail: {home, saved: rx, current: rx}} :
+    {...rx, items: [item], revision: "synthetic", origin: {kind: "update", at: 1781942400}};
+  const impact = sandbox.rxImpactPanel(1, 7, 4, () => sandbox.el("p", "合成処方"));
+  await togglePanel(impact, true);
+  const evidence = impact.querySelector("details");
+  assert.match(content(evidence), /患者宅の現物/);
+  await togglePanel(evidence, true);
+  const panel = evidence.querySelector("details");
+  await togglePanel(panel, true);
+  return panel;
+}
+
+async function foldedImpact(scenario) {
+  await draftCase(async ({h, panel, form, draft, flush, ops, writes, restore, fresh}) => {
+    const evidence = panel.parentElement.closest("details"), impact = evidence.parentElement.closest("details");
+    const answer = delayFirstDraft(h);
+    fill(form, {source: "direct"});
+    selectPair(form);
+    await flush(form);
+    assert.match(draft.value, /direct/);
+    fill(form, {source: "family"});
+    if (scenario !== "revert") {
+      fill(form, {reason: "合成の申告に訂正"});
+      await flush(form);
+      h.writes[save] = () => ({unknown: true});
+      await submit(form);
+      assert.equal(writes()[0].values.source, "family");
+      assert.ok(byName(form, "source")[0].matches(":disabled"));
+    }
+    const parent = scenario === "outer" ? impact : evidence;
+    await togglePanel(parent, false);
+    if (scenario === "qualification") h.model.staff[0].qualifications = [];
+    if (scenario === "actor" || scenario === "patient") h.model[scenario]++;
+    answer();
+    await settle();
+    assert.deepEqual(ops(), ["read", "save"]);
+    await togglePanel(parent, true);
+    h.flush();
+    await settle();
+    if (["qualification", "actor", "patient"].includes(scenario)) return assert.deepEqual(ops(), ["read", "save"]);
+    if (scenario === "revert") {
+      assert.deepEqual(ops(), ["read", "save", "drop"]);
+      assert.equal(draft.value, null);
+      assert.ok(!sandbox.hasEditors(impact));
+      assert.equal(button((await fresh()).form, "下書きを復元"), null);
+      return;
+    }
+    assert.deepEqual(ops(), ["read", "save", "save"]);
+    assert.equal(JSON.parse(draft.value).request_key, writes()[0].request_key);
+    await submit(form);
+    assert.equal(writes().length, 1);
+    const recovered = await restore();
+    assert.equal(byName(recovered, "source")[0].value, "family");
+    assert.equal(byName(recovered, "packets_per_dose")[0].value, "");
+    assert.ok(byName(recovered, "packet_member").every(box => !box.checked));
+  }, familyCorrection, impactObservation);
+}
+
+async function foldedTimeline(waitFor, separateRow = false) {
+  await packetCase(async ({h, data, visit, pair, record, edit}) => {
+    record({values: {...observation, patient_id: 1, visit_id: visit.visit_id, visit_version: visit.version,
+      observed_at: observation.day, targets: data.targets, packet: pair}, expected_version: 0});
+    const day = visit.visit_date;
+    const row = {...data.targets[0], day, scene: "dinner", timing: "evening", events: [], observations: [], uses: [], rules: [], reports: []};
+    const items = separateRow ? [row, {...row, ...data.targets[1]}] : [row];
+    h.answers["hc/pharmacy/life-timeline"] = {patient_id: 1, day, unmatched: [], rules: [], exceptions: [], items};
+    const timeline = sandbox.pharmacyLifeTimeline(1, () => true);
+    await togglePanel(timeline, true);
+    const [panel, sibling] = timeline.querySelectorAll(".life-order-actions").map(actions => actions.querySelector("details"));
+    await togglePanel(panel, true);
+    if (sibling) await togglePanel(sibling, true);
+    const other = await edit(sibling || panel);
+    fill(other, {note: "合成の別の観察"});
+    const correction = await edit(panel, "この観察を訂正");
+    fill(correction, {reason: "合成の数え直し", packets_per_dose: "2"});
+    let finish;
+    const delay = value => new Promise(resolve => {finish = () => resolve(value);});
+    if (waitFor === "save") h.writes[save] = body => delay(record(body));
+    else h.answers[route] = () => delay(data);
+    const saving = submit(correction);
+    await settle();
+    const reads = h.reads.length;
+    assert.equal(data.items[0].version, 2);
+    if (waitFor === "both-closed") await togglePanel(panel, false);
+    await togglePanel(timeline, false);
+    finish();
+    await saving;
+    assert.doesNotMatch(content(panel), /訂正後・第2版|保存しました/);
+    assert.equal(h.reads.length, reads);
+    h.answers[route] = data;
+    timeline.firstChild.focus();
+    await togglePanel(timeline, true);
+    if (waitFor === "both-closed") {
+      assert.equal(h.reads.length, reads);
+      await togglePanel(panel, true);
+    }
+    assert.equal(h.reads.length, reads + 1);
+    assert.equal(h.reads.at(-1)[0], route);
+    assert.match(content(panel), /保存しました.*訂正後・第2版.*2包／回.*訂正前.*1包／回/s);
+    assert.equal((sibling || panel).querySelector("form"), other);
+    assert.equal(byName(other, "note")[0].value, "合成の別の観察");
+    assert.equal(document.activeElement, timeline.firstChild);
+    await togglePanel(timeline, false);
+    await togglePanel(timeline, true);
+    assert.equal(h.reads.length, reads + 1);
+    assert.equal(h.posts.length, 1);
+  });
+}
+
 async function revertedCorrection() {
   for (const scenario of ["reopen", "before-toggle", "other-edit", "other-drop", "new-edit", "actor", "patient"]) {
     await draftCase(async ({h, form, panel, draft, fresh, restore, flush, ops}) => {
@@ -1171,6 +1290,15 @@ module.exports = [whenPharmacy(collected("1585 separate observation editions, vi
   whenPharmacy(collected("1778 a submission lock must not turn a queued draft save into a deletion", lockedSubmissionDraft)),
   whenPharmacy(collected("1778 repeated restores preserve each earlier submission without retaining its text", repeatedReceipt)),
   whenPharmacy(collected("1778 keep a reverted correction until its own draft removal settles", revertedCorrection)),
+  ...["evidence", "outer", "revert", "qualification", "actor", "patient"].map(scenario =>
+    whenPharmacy(collected("1778 retain only the original draft through a folded prescription reference: " + scenario,
+      () => foldedImpact(scenario)))),
+  ...["save", "read", "both-closed"].map(waitFor =>
+    whenPharmacy(collected("1778 resume only visible observation history after reopening the timeline: " + waitFor,
+      () => foldedTimeline(waitFor)))),
+  ...["save", "read"].map(waitFor =>
+    whenPharmacy(collected("1778 retain another medicine's observation and focus while rereading a correction: " + waitFor,
+      () => foldedTimeline(waitFor, true)))),
   whenPharmacy(collected("1778 identify the saved observation when reading back fails", failedReadAfterSave)),
   whenPharmacy(collected("1778 display a corrected packet outside the active medicine filter", correctedOutsideFilter)),
   whenPharmacy(collected("1778 residual and legacy observations restore only the selected targets", ordinaryTargetDraft)),
