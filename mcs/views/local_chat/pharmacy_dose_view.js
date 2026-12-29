@@ -141,12 +141,18 @@ function rxViewTargets(item, rx, rows, groups, mixes) {
     if (target?.scope !== scope || (scope !== "prescription" && !(Number.isInteger(target?.number) && target.number > 0))) return null;
     if (scope === "group" && !groups.some(group => group.group_no === target.number)) return null;
     if (scope === "mix" && !mixes.some(mix => mix.mix_no === target.number)) return null;
-    const found = rxTargetLines([target], rx).positions;
-    if (!found.size) return null;
-    for (const n of found) {
-      if (!rows[n - 1]?.line.drug_name?.trim()) return null;
+    // The editor has already checked the original binding. Spare rows keep
+    // their display positions but do not join a prescription or RP instruction.
+    let matched = false;
+    for (const n of rxTargetLines([target], rx).positions) {
+      if (!rows[n - 1]?.line.drug_name?.trim()) {
+        if (rx.rows && (scope === "prescription" || scope === "rp")) continue;
+        return null;
+      }
       positions.add(n);
+      matched = true;
     }
+    if (!matched) return null;
   }
   const parts = item.value?.components || [], diluent = item.value?.diluent?.line_no;
   if (!Array.isArray(parts) || parts.some(part => !positions.has(part?.line_no)) ||
@@ -223,7 +229,7 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
 
 // Each reference belongs to exactly one revision or one live editor. A missing
 // target never becomes an instruction for whichever row now has that number.
-function rxDoseProjection(rx) {
+function rxDoseProjection(rx, paper = null) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
@@ -273,7 +279,24 @@ function rxDoseProjection(rx) {
     mixes.some(mix => !mix.change && !mixed.includes(mix)) ||
     rows.some(r => r.line.mix_no && !mixes.some(mix => mix.mix_no === r.line.mix_no));
   const index = rxDisplayIndex(rx, rows, usable, mixed, instructions);
-  return {rx, rows, groups, mixes, instructions, missing, index};
+  // Paper drafts are evidence only. Resolve the paper's ordinals on the original
+  // edition, then follow its row nodes through moves, splits and renumbering.
+  const paperSchedules = [];
+  if (paper) {
+    const {record, checks} = paper.draft;
+    for (const [i, item] of (record.instruction_drafts || []).entries()) {
+      if (item.kind !== "schedule") continue;
+      const targets = item.targets || [];
+      const original = rxTargetLines(targets, record).positions;
+      const positions = new Set(rows.filter(row => row.line.drug_name?.trim() && original.has(paper.ids.get(row.source)))
+        .map(row => row.position));
+      const taper = item.status === "unknown" && checks.some(check => check.kind === "instruction_unresolved" &&
+        check.reason === "titration_steps_missing" && targets.some(t => t.scope === "rp" && t.number === check.rp));
+      const stale = !positions.size || positions.size !== original.size ? "target" : "";
+      paperSchedules.push({item, number: i + 1, positions, taper, stale});
+    }
+  }
+  return {rx, rows, groups, mixes, instructions, missing, index, paperSchedules};
 }
 
 function rxScopeText(rule) {

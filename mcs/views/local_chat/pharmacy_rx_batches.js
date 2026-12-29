@@ -14,7 +14,7 @@ function rxBatchInstructionFacts(grid) {
   const rpByRowKey = new Map(named.map(row => [row.dataset.key, grid.rpOf(row)]));
   const liveKeys = new Set(rpByRowKey.keys()), liveRps = new Set(rpByRowKey.values());
   const rx = grid.displayRx({groupKeys: liveKeys});
-  const model = rxDoseProjection(rx);
+  const model = rxDoseProjection(rx, grid.paperSource?.());
   const rpByNumber = new Map(rps.map(rp => [rp.number, rp]));
   const rawRowKeys = raw => {
     if (!raw || raw._missingTarget) return [];
@@ -69,7 +69,7 @@ function rxBatchInstructionFacts(grid) {
       if (dateRelated || item.status === "unknown" || !item.stale) daysReason = continueReason = "用法・期間を再確認";
     } else if (isSched) {
       if (!inactive || hasPeriod || item._needsReconfirm) {
-        if (item.status !== "confirmed") daysReason = continueReason = "日程要確認";
+        if (item.status !== "confirmed") daysReason = continueReason = entry.taper ? "漸減の段階を確認" : "日程要確認";
         else if (Object.hasOwn(RX_BATCH_SCHED_REASONS, pattern)) daysReason = continueReason = RX_BATCH_SCHED_REASONS[pattern];
         else if (pattern === "cycle") daysReason = continueReason = value?.phase === "unknown" ? "周期・起点不明" : "服用・休薬周期";
         else if (pattern === "daily") {
@@ -92,9 +92,10 @@ function rxBatchInstructionFacts(grid) {
     globalBlockers.push({reason: "対象不明の追加指示", source: "追加指示", fix: ixFix(1), fixLabel: "追加指示を確認"});
   }
   const rawList = grid.instructions || [], methodsByKey = new Map();
-  model.instructions.forEach((entry, index) => {
-    const raw = rawList[index], info = classify(entry.item, raw, entry);
-    const source = "追加指示" + entry.number, fix = ixFix(entry.number), fixLabel = "追加指示を確認";
+  const assess = (entry, raw, paper) => {
+    const info = classify(entry.item, raw, entry);
+    const source = paper ? "紙の原本" : "追加指示" + entry.number;
+    const fix = paper ? null : ixFix(entry.number), fixLabel = paper ? "用法を確認" : "追加指示を確認";
     const resolved = [...new Set([...entry.positions].map(pos => rpByNumber.get(model.rows[pos - 1]?.rp)).filter(Boolean))];
     const targets = resolved.length ? resolved : candidateRps(raw);
     if (entry.item.status === "confirmed" && ["packing", "processing"].includes(info.kind)) {
@@ -112,12 +113,18 @@ function rxBatchInstructionFacts(grid) {
       }
     }
     if (!info.daysReason && !info.continueReason) return;
-    if (!targets.length) {globalBlockers.push({reason: info.daysReason || info.continueReason, source, fix, fixLabel}); return;}
-    for (const rp of targets) {
-      if (info.daysReason) record(rp, {reason: info.daysReason, source, fix, fixLabel}, "daysBlocker");
-      if (info.continueReason) record(rp, {reason: info.continueReason, source, fix, fixLabel}, "continueBlocker");
+    if (!targets.length) {
+      globalBlockers.push({reason: info.daysReason || info.continueReason, source, fix, fixLabel, paper});
+      return;
     }
-  });
+    for (const rp of targets) {
+      const link = {source, fix: paper ? () => rp.inputs.usage : fix, fixLabel};
+      if (info.daysReason) record(rp, {reason: info.daysReason, ...link}, "daysBlocker");
+      if (info.continueReason) record(rp, {reason: info.continueReason, ...link}, "continueBlocker");
+    }
+  };
+  model.instructions.forEach((entry, index) => assess(entry, rawList[index], false));
+  for (const entry of model.paperSchedules) assess(entry, null, true);
   for (const group of model.groups) {
     if (!group.starts_on && !group.ends_on) continue;
     const reason = group.starts_on && group.ends_on && group.starts_on > group.ends_on ? "範囲衝突" : "期間限定包装";
@@ -130,7 +137,7 @@ function rxBatchInstructionFacts(grid) {
   }
   for (const row of model.rows) {
     const rp = rpByNumber.get(row.rp);
-    if (!rp) continue;
+    if (!rp || !liveKeys.has(row.key)) continue;
     const active = row.instructions.filter(({item, stale}) => !stale && !["not_applicable", "omitted", "none"].includes(item.status));
     const scheds = active.filter(({item}) => item.kind === "schedule");
     const {packing = [], processing = []} = methodsByKey.get(row.key) || {};
@@ -145,9 +152,13 @@ function rxBatchInstructionFacts(grid) {
         }
       }
     }
-    // Registration rejects the same processing method on overlapping scopes.
-    for (const [i, a] of processing.entries()) {
-      if (processing.some((b, j) => j > i && a.method === b.method && overlap(a.rule, b.rule))) {
+    const groups = row.groups.map(g => ({
+      kind: "group", method: g.kind, rule: g, source: rxGroupName(g), fix: grpFix(g), fixLabel: "調剤欄を確認"}));
+    // An instruction can describe a crush group. Compare groups with groups
+    // and instructions with instructions, never count that pair twice.
+    const methods = [...processing, ...groups.filter(g => g.method === "crush")];
+    for (const [i, a] of methods.entries()) {
+      if (methods.some((b, j) => j > i && a.kind === b.kind && a.method === b.method && overlap(a.rule, b.rule))) {
         conflict(a.source, a.fix, a.fixLabel);
         break;
       }
@@ -155,8 +166,7 @@ function rxBatchInstructionFacts(grid) {
     const packs = [
       ...(row.line.pack_exclusion ? [{kind: "exclusion", method: "excluded", rule: {}, source: "包外", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
       ...(row.standalonePack ? [{kind: "standalone", method: "one_pack", rule: {}, source: "一包化", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
-      ...row.groups.filter(g => g.kind === "one_pack" || g.kind === "separate").map(g => ({
-        kind: "group", method: g.kind, rule: g, source: rxGroupName(g), fix: grpFix(g), fixLabel: "調剤欄を確認"})),
+      ...groups.filter(g => g.method === "one_pack" || g.method === "separate"),
       ...packing,
     ];
     for (let i = 0; i < packs.length; i++) {
@@ -166,10 +176,11 @@ function rxBatchInstructionFacts(grid) {
         const exclConflict = (a.kind === "exclusion" && b.kind === "instruction" && b.method === "one_pack") ||
           ((a.kind === "standalone" || (a.kind === "group" && a.method === "one_pack")) &&
             b.kind === "instruction" && b.method === "excluded");
-        // As in rxDoseMarks, two packs at the same time conflict even without dates.
-        // A group instruction describes its own group, not a second, wider pack.
+        // A copied instruction with an explicit timing still names that slot.
+        // Do not extend an untimed, unconfirmed copy to a different group's slots.
+        const untimedCopy = b.rule._needsReconfirm && !b.rule.timings?.length;
         const distinct = a.kind === "group" && b.kind === "group" ||
-          a.method !== b.method && !b.rule._needsReconfirm && b.rule.targets?.[0]?.scope !== "group";
+          a.method !== b.method && !untimedCopy && b.rule.targets?.[0]?.scope !== "group";
         if ((bothIx || exclConflict || distinct) && overlap(a.rule, b.rule)) {
           const target = exclConflict && a.kind === "standalone" ? b : a;
           conflict(target.source, target.fix, target.fixLabel);
@@ -197,6 +208,9 @@ function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
     const rowKeys = new Set(grid.rowsOf(rp).map(row => row.dataset.key));
     const rawList = grid.instructions || [];
     const items = [];
+    for (const {item, positions, taper} of model.paperSchedules) {
+      if (!positions.size || [...positions].some(pos => model.rows[pos - 1].rp === rp.number)) items.push(["paper", item, taper]);
+    }
     model.instructions.forEach((entry, index) => {
       const raw = rawList[index];
       if (forUndo) {
@@ -331,7 +345,9 @@ function rxInvalidateAutoStart(grid, options = {}) {
 function rxBatchPlan(grid, field, scope = null) {
   const facts = field === "days" ? rxBatchInstructionFacts(grid) : null;
   const plan = grid.rps().map(rp => {
-    const rows = grid.rowsOf(rp), input = rp.inputs[field];
+    const all = grid.rowsOf(rp), input = rp.inputs[field];
+    const named = facts?.rpByRowKey && all.filter(row => facts.rpByRowKey.has(row.dataset.key));
+    const rows = named?.length ? named : all;
     let reason = "", source = "", fix = null, fixLabel = "";
     if (scope && !rows.some(row => scope.has(row))) reason = "絞り込み外";
     else if (scope && !rows.every(row => scope.has(row))) reason = "同じ剤に非表示の薬あり";
@@ -639,7 +655,9 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
     if (guidePending(false)) return;
     const plan = rxBatchPlan(grid, "days", scope);
     if (plan.blocked) {
-      message.textContent = "対象を特定できない追加指示があるため、日数の一括変更を見送りました。追加指示を確認してください。";
+      message.textContent = plan.blocked.paper
+        ? "原本の日程がどの薬に当たるか特定できないため、日数の一括変更を見送りました。原本と各剤の用法を確認してください。"
+        : "対象を特定できない追加指示があるため、日数の一括変更を見送りました。追加指示を確認してください。";
       const target = plan.blocked.fix?.();
       if (target) {revealEditorField(target); focusField(target);}
       return;

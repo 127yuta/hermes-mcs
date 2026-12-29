@@ -719,6 +719,153 @@ async function checkProcessingTargets() {
   } finally {h.restore();}
 }
 
+async function checkPaperSchedules() {
+  const h = rxWorkspaceHarness(), show = Element.prototype.showModal, close = Element.prototype.close;
+  let dialog;
+  try {
+    Element.prototype.showModal = function() {dialog = this; this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    const paper = {read_id: "synthetic", source_kind: "rx", source_version: "11", date_basis: "issued",
+      checks: [{kind: "instruction", rp: 1, read: "隔日"},
+        {kind: "instruction_unresolved", instruction_kind: "schedule", scope: "rp", rp: 2, reason: "titration_steps_missing"}],
+      record: {issued_on: "2026-12-20", institution: "合成医院", lines: three().lines, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM},
+        instruction_drafts: [
+          {kind: "schedule", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "rp", number: 1}], value: {pattern: "every_other_day"}},
+          {kind: "schedule", status: "unknown", origin: {kind: "manual"}, targets: [{scope: "rp", number: 2}]},
+        ]}};
+    const original = JSON.stringify(paper);
+    const form = h.run("rxForm")(1, paper.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read: paper});
+    await settle();
+    const grid = form.grid, plan = () => h.run("rxBatchPlan")(grid, "days");
+    const begin = () => {
+      form.querySelector(".rx-page-find").click();
+      button(dialog, "該当する剤の日数を変更").click();
+      h.type(form, "14", grid.bulkDays);
+    };
+    const before = values(grid);
+    begin();
+    button(form, "日数を反映").click();
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7, 14]);
+    assert.equal(grid.collectInstructions().length, 0);
+    assert.equal(JSON.stringify(paper), original);
+    button(form, "日数を戻す").click();
+    assert.equal(values(grid), before);
+    const [first, second] = plan();
+    assert.equal(first.reason, "隔日");
+    assert.match(second.reason, /漸減/);
+    assert.ok(first.fix() === first.rp.inputs.usage && second.fix() === second.rp.inputs.usage);
+    assert.ok(h.run("rxBatchPlan")(grid, "started_on").every(item => !item.reason));
+    const assessment = h.run("rxBatchCourseAssessment")(grid, {previousMatch: () => true});
+    assert.deepEqual(Array.from(assessment.items, item => item.continueStart.eligible), [false, false, true]);
+    begin();
+    button(form, "1剤1薬の内訳").click();
+    assert.match(content(dialog), /隔日.*原本/);
+    button(dialog, "用法を確認").click();
+    assert.ok(document.activeElement === first.rp.inputs.usage);
+    // A different timing with unchanged target and reason must invalidate the open plan.
+    paper.record.instruction_drafts[0].timings = ["morning"];
+    button(form, "日数を反映").click();
+    assert.match(content(form), /対象の薬や指示が変わりました/);
+    assert.equal(values(grid), before);
+    button(form, "一括入力をやめる").click();
+    const [a, b] = grid.rows();
+    grid.moveRow(a, null);
+    assert.deepEqual(Array.from(plan(), p => p.reason), [second.reason, "", "隔日"]);
+    grid.removeRow(b);
+    assert.ok(plan().blocked, "a lost paper target must not move to the renumbered RP");
+    form.querySelector(".rx-page-find").click();
+    button(dialog, "該当する剤の日数を変更").click();
+    assert.ok(!grid.bulkDays && /原本の日程.*一括変更を見送り/.test(content(form)));
+    grid.undo();
+    assert.equal(plan().blocked, null);
+    const book = {...paper, source_kind: "techo", date_basis: "dispensed"};
+    const other = h.run("rxForm")(1, book.record, () => {}, {read: book});
+    assert.ok(h.run("rxBatchPlan")(other.grid, "days").every(p => !p.reason));
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    if (dialog?.open) dialog.close();
+    if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
+    if (close) Element.prototype.close = close; else delete Element.prototype.close;
+    h.restore();
+  }
+}
+
+async function checkSpareRowScopes() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, three()), grid = form.grid, [rp] = grid.rps();
+    const target = {scope: "rp", number: 1};
+    const plan = scope => h.run("rxBatchPlan")(grid, "days", scope);
+    grid.loadInstructions([pk([{scope: "prescription"}])]);
+    const rows = new Set(grid.rows()), submitted = () => JSON.stringify([grid.collect(), grid.collectInstructions()]);
+    const before = submitted();
+    grid.appendDrug(rp);
+    assert.equal(submitted(), before);
+    assert.doesNotMatch(content(grid.instructionTarget(1)), /対象を再確認/);
+    assert.deepEqual([...plan().facts.model.instructions[0].positions], [1, 3, 4]);
+    assert.deepEqual(Array.from(plan(), p => p.reason), ["", "", ""]);
+    assert.equal(h.run("rxBatchSummary")(plan(rows)).count, "3剤3薬");
+    grid.loadInstructions([pk([target])]);
+    assert.deepEqual(Array.from(plan(), p => p.reason), ["", "", ""]);
+    const spare = grid.rowsOf(rp)[1], rowsBefore = grid.rows();
+    assert.ok(grid.displayRx().rows.includes(spare));
+    assert.deepEqual([...plan().facts.model.instructions[0].positions], [1]);
+    assert.doesNotMatch(content(grid.instructionTarget(1)), /対象を再確認/);
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [14, 14, 14]);
+    button(form, "日数を戻す").click();
+    assert.ok(grid.rows().every((row, i) => row === rowsBefore[i]));
+    grid.loadInstructions([{kind: "schedule", status: "confirmed", targets: [target], value: {pattern: "weekdays", weekdays: ["mon"]}}]);
+    assert.deepEqual(Array.from(plan(), p => p.reason), ["曜日指定", "", ""]);
+    h.type(grid.table, "", grid.rows()[0].inputs.drug_name);
+    assert.ok(plan().blocked, "a spare row cannot stand in for the last named target");
+    assert.match(content(grid.instructionTarget(1)), /対象を再確認/);
+  } finally {h.restore();}
+}
+
+function addTimedGroup(grid, kind, members, time = "morning") {
+  const panel = grid.prepPanel;
+  grid.openPrep("group", grid.rows()[members[0] - 1]);
+  panel.querySelector('[name="prep_kind"]').value = kind;
+  panel.querySelectorAll('[name="prep_member"]').forEach((box, i) => {box.checked = members.includes(i + 1);});
+  panel.querySelectorAll('[name="prep_timing"]').find(box => box.value === time).checked = true;
+  button(panel, "入力に反映").click();
+  assert.ok(panel.hidden);
+}
+
+async function checkCopiedPackingConflict() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = three();
+    old.instructions = [1, 2].map(number => pk([{scope: "line", number}],
+      {timings: [number === 1 ? "morning" : "evening"], value: {method: "separate"}}));
+    const form = await copy(h, old), grid = form.grid;
+    assert.ok(grid.instructions.every(item => item._needsReconfirm));
+    addTimedGroup(grid, "one_pack", [1, 2, 3]);
+    const plan = h.run("rxBatchPlan")(grid, "days");
+    assert.deepEqual(Array.from(plan, p => p.reason), ["範囲衝突", "", ""]);
+    assert.ok(plan[0].fix().prepItem === grid.prep.groups[0]);
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
+    assert.ok(grid.instructions.every(item => item._needsReconfirm));
+  } finally {h.restore();}
+}
+
+async function checkCrushGroupConflict() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, three()), grid = form.grid;
+    addTimedGroup(grid, "crush", [1, 2]);
+    addTimedGroup(grid, "crush", [1, 3]);
+    addTimedGroup(grid, "crush", [2, 3], "evening");
+    const plan = h.run("rxBatchPlan")(grid, "days");
+    assert.deepEqual(Array.from(plan, p => p.reason), ["範囲衝突", "", ""]);
+    assert.ok(plan[0].fix().prepItem === grid.prep.groups[0]);
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
+  } finally {h.restore();}
+}
+
 async function checkChangedPrepDetails() {
   const h = rxWorkspaceHarness();
   try {
@@ -749,4 +896,5 @@ async function checkChangedPrepDetails() {
 module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
   checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
   checkProcessingConflicts, checkRowUndoAfterDelete, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
-  checkProcessingTargets, checkChangedPrepDetails].map(check => whenPharmacy(collected("1654 " + check.name, check)));
+  checkProcessingTargets, checkChangedPrepDetails, checkPaperSchedules, checkSpareRowScopes, checkCopiedPackingConflict,
+  checkCrushGroupConflict].map(check => whenPharmacy(collected("1654 " + check.name, check)));
