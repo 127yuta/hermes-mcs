@@ -3,7 +3,7 @@
 // The quantity contract is shared by schedules and preparation instructions.
 // Keep numbers as exact strings. A fixed dimension is shown in the label and
 // is emitted only with an explicitly entered amount.
-function rxPreparationFields({area, kind, value, scope, selected, originalTargets, isOriginal,
+function rxPreparationFields({area, kind, value, scope, selected, canOmitComponent, isOriginal,
   startsOn, endsOn, warn, patterns, weekdays, confirm}) {
   const units = "錠 カプセル 包 枚 個 本 袋 mg g μg mL 単位";
   const basis = {product: "製剤量", ingredient: "原薬量", potency: "力価"};
@@ -361,7 +361,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
           if (!missing) out.components.push({line_no: row.number, ...current});
           continue;
         }
-        if (missing && value.components?.length && scope.value !== "line" && originalTargets.includes(row.number)) {
+        if (missing && value.components?.length && canOmitComponent(row.number)) {
           omitted ||= group;
           continue;
         }

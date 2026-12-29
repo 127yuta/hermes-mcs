@@ -142,10 +142,10 @@ function rxInjectionMix(body, entry, targets, drug) {
 }
 
 function rxInjectionNotice(related, state, unresolved) {
+  if (related.length) return related.map(e => "追加指示" + e.number + "で投与方法を確認").join("　");
   if (["unreadable", "unavailable"].includes(state) || unresolved) return "追加指示を確認できません。原本を確認してください。";
   if (state === "cleared") return "この版では追加指示を解除済みです。";
-  return related.length ? related.map(e => "追加指示" + e.number + "で投与方法を確認").join("　") :
-    "注射の追加指示に投与量の記載なし";
+  return "注射の追加指示に投与量の記載なし";
 }
 
 // Each group belongs to one projection entry, never to a drug name, a prep mode
@@ -155,9 +155,18 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
     el("p", "受領数、使用済み・未開封の本数、手持ちの量は、処方だけでは確認できません。", "hc-quiet"));
   const shown = new Set(), keys = new Set(rows.map(row => row.key));
   const orders = model.instructions.filter(({item}) => item.kind === "injection" || item.kind === "injection_mix");
-  // Stale instructions have no row links, including PCA and infusions shown in the common list.
   const isRelated = ({item}) => ["injection", "injection_mix", "continuous_infusion", "narcotic_pca"].includes(item.kind);
-  const unresolved = model.instructions.some(entry => entry.stale && isRelated(entry));
+  // A course or PCA change keeps the affected RP known, but grants no link to the
+  // old dose. A lost target cannot safely narrow the warning for unlinked drugs.
+  const pendingRps = new Set();
+  let lostTarget = false;
+  for (const entry of model.instructions) {
+    if (!entry.stale || !isRelated(entry)) continue;
+    if (entry.stale === "target") {lostTarget = true; break;}
+    const {positions} = rxTargetLines(entry.item.targets || [], model.rx);
+    for (const n of positions) pendingRps.add(model.rows[n - 1]?.rp);
+    if (!positions.size || pendingRps.has(undefined)) {lostTarget = true; break;}
+  }
   // An unknown or omitted instruction can cover the entire prescription. Keep
   // it in the common list if narrowing it to the injected drugs would lose rows.
   const dedicated = new Set(orders.filter(entry => !entry.stale && [...entry.keys].every(key => keys.has(key))));
@@ -167,6 +176,7 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   for (const row of rows) {
     const entries = row.instructions.filter(entry => dedicated.has(entry));
     if (!entries.length) {
+      const unresolved = lostTarget || pendingRps.has(row.rp);
       section.append(el("div", null, "rx-pack-member", source(row),
         el("span", rxInjectionNotice(row.instructions.filter(isRelated), model.index.state, unresolved))));
     }

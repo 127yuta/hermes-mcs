@@ -431,6 +431,15 @@ function rxPrepEditor(grid, unmark) {
     move(out.diluent);
     return out;
   };
+  // An empty preview omits instructions, even when this edit removes the last one.
+  // Keep that display state out of the values sent for preview and registration.
+  grid.instructionState = (source = grid.viewSource?.()) => {
+    if (grid.instructions.length) return "present";
+    if (hadSavedInstructions) return "cleared";
+    const state = source?.instruction_state ??
+      (source?.prescription_id && !Array.isArray(source.instructions) ? "unavailable" : "empty");
+    return state === "present" ? "unavailable" : state;
+  };
   // Display positions include unfinished rows. Resolve the live keys first, independently
   // of collect() which intentionally drops unnamed rows and renumbers groups for the wire.
   grid.displayRx = () => {
@@ -456,12 +465,8 @@ function rxPrepEditor(grid, unmark) {
         value: stale ? undefined : currentValue(item, rows)};
     });
     const viewSource = grid.viewSource?.();
-    const state = viewSource?.instruction_state ??
-      (viewSource?.prescription_id && !Array.isArray(viewSource.instructions) ? "unavailable" : undefined);
     return {lines, prep_groups, mixes, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
-      unreadable_targets: viewSource?.unreadable_targets,
-      instruction_state: instructions.length ? "present" : hadSavedInstructions ? "cleared" :
-        state === "present" ? "unavailable" : state,
+      unreadable_targets: viewSource?.unreadable_targets, instruction_state: grid.instructionState(viewSource),
       pending: grid.prepInput || grid.instructionInput};
   };
   const rowLabel = row => {
@@ -1057,14 +1062,19 @@ function rxPrepEditor(grid, unmark) {
     const fieldsFor = kind => {
       if (!details.has(kind)) {
         const area = el("div", null, "rx-ix-confirm");
-        const value = existing?.kind === kind && existing.value ? currentValue(existing, rows) : {};
+        const original = existing?.kind === kind ? existing : null;
+        const value = original?.value ? currentValue(original, rows) : {};
+        const originalRows = original ? targetRows(original, rows) : [];
         const source = existing?.origin;
         area.append(el("p", source?.kind === "prescription" || source?.kind === "dispensing" ?
           `根拠　${source.kind === "prescription" ? "前の処方" : "調剤記録"}（第${source.version}版）。今回の原本と照合してください。` :
           "原本に記載された量・単位だけを入力してください。処方行の分量からは換算しません。", "hc-quiet"));
         const controls = rxPreparationFields({area, kind, value, scope: scopeSelect, selected, startsOn, endsOn, warn,
           isOriginal: candidate => matchesExisting(candidate, selectedTargets(), selectedTimings()),
-          originalTargets: existing?.kind === kind && !existing._needsReconfirm ? targetRows(existing, rows).map(r => rows.indexOf(r) + 1) : [],
+          // An RP may include drugs outside the preparation, including a replaced diluent.
+          // Changing the selection must never make a newly selected row optional.
+          canOmitComponent: number => originalRows.includes(rows[number - 1]) && (kind === "injection_mix" ?
+            original._scope === "rp" && scopeSelect.value === "rp" : !original._needsReconfirm && scopeSelect.value !== "line"),
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
         details.set(kind, {area, ...controls});
       }
