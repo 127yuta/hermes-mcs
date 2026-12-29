@@ -1,0 +1,317 @@
+"""前回期間未確定時の適格定期剤抽出・除外理由分離・手動一括開始日適用案を純粋計算で算出する（#1868）。
+
+DB・現在時刻・タイムゾーン変換を使わず、前回未確定処方の適格定期剤候補と剤別除外理由、
+手動一括開始日の適用案、1剤手修正・元に戻す・参考版不一致失効・復旧無効化を副作用なしで返す。"""
+from __future__ import annotations
+
+from collections import Counter
+
+from homecare_records import InvalidFields, calendar_date
+import pharmacy_regular_continuation as cont
+
+ORIGIN_MANUAL_BATCH_START = "manual_batch_start"
+ORIGIN_MANUAL, ORIGIN_CLEARED, ORIGIN_ORIGINAL, ORIGIN_AUTO = "manual", "cleared", "original", "auto"
+MAX_DAYS = cont.MAX_DAYS
+_MANUAL_ORIGINS = frozenset({ORIGIN_MANUAL, "manual_retype_auto"})
+_PRESERVED_ORIGINS = _MANUAL_ORIGINS | {ORIGIN_CLEARED, ORIGIN_ORIGINAL}
+_DUP_MATCHES, _NEW_MATCHES = frozenset({"duplicate", "ambiguous", "conflict"}), frozenset({"none", "new", "added"})
+_PERIOD_ERR_KEYS = ("period_eligibility_error", "period_check_failed", "period_check_error", "period_eligibility_blocked")
+_UNCONFIRMED = {"confirm_periods": False, "initial_confirm_periods": False,
+                "period_confirmed_history": False, "next_continuation_basis": None}
+
+
+def _clean_str(v):
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _require_lines(obj, field):
+    if not isinstance(obj, dict) or not isinstance(obj.get("lines"), list):
+        raise InvalidFields([field])
+
+
+def _is_prev_confirmed(prev_rx):
+    if not isinstance(prev_rx, dict):
+        return False
+    c = prev_rx.get("period_confirmed")
+    return c if type(c) is bool else (cont._present(prev_rx.get("period_confirmed_by")) and cont._present(prev_rx.get("period_confirmed_at")))
+
+
+def _norm_reason(text):
+    low = text.lower()
+    return ("residual_conflict" if "residual_conflict" in low or "carryover_conflict" in low
+            else "residual_unknown" if "residual_unknown" in low or "ambiguous_dispense_breakdown" in low
+            else "mid_course_change" if any(k in low for k in ("mid_course", "evening", "partial_start")) else text)
+
+
+def _prev_end_check(prev_rx, prev_line):
+    if (any(s.get(k) not in (None, "", "recorded") for s in (prev_rx, prev_line) for k in ("date_source", "start_source", "end_source"))
+            or (end := cont._parse_date(prev_line.get("ended_on"))) is None):
+        return None, ["schedule_unknown"]
+    raw_s, p_days = prev_line.get("started_on"), prev_line.get("days")
+    if (p_days is not None and not cont._valid_days(p_days)) or (
+            raw_s not in (None, "") and ((start := cont._parse_date(raw_s)) is None or end < start
+                                         or (p_days is not None and (end - start).days + 1 != p_days))):
+        return None, ["schedule_unknown"]
+    return (None, ["period_eligibility_error"]) if cont._add_days(end, 1) is None else (end.isoformat(), [])
+
+
+def _residual_reasons(sources, prev_line):
+    rs = [code for cond, code in (
+        (any(s.get("residual_conflict") or s.get("carryover_conflict") or s.get("residual_status") == "conflict" for s in sources), "residual_conflict"),
+        (any(s.get("residual_unknown") or s.get("residual_status") == "unknown" for s in sources), "residual_unknown"),
+    ) if cond]
+    if isinstance(prev_line, dict):
+        d, h, cov, eff = prev_line.get("dispensed_days"), prev_line.get("on_hand_days"), prev_line.get("coverage_confirmed"), prev_line.get("days")
+        if (prev_line.get("breakdown_ambiguous") or (cov is not None and cov is not True)
+                or ((d is not None or h is not None) and (cov is not True or type(d) is not int or type(h) is not int or d < 0 or h < 0
+                                                          or (eff is not None and (not cont._valid_days(eff) or d + h != eff))))):
+            rs.append("residual_unknown")
+    return rs
+
+
+def _line_snapshot(cur_line, prev_rx, prev_end_str):
+    raw_o = cur_line.get("origin")
+    cleared = raw_o == ORIGIN_CLEARED or bool(cur_line.get("explicitly_cleared") or cur_line.get("cleared"))
+    manual = not cleared and (raw_o in _MANUAL_ORIGINS or bool(cur_line.get("manual_edited") or cur_line.get("manual_override") or cur_line.get("individually_edited")))
+    raw_s, raw_e = _clean_str(cur_line.get("started_on")), _clean_str(cur_line.get("ended_on"))
+    orig_s, orig_e = _clean_str(cur_line.get("original_started_on")), _clean_str(cur_line.get("original_ended_on"))
+    original = not cleared and not manual and (
+        bool(cur_line.get("original_start_specified")) or orig_s is not None or (raw_s is not None and raw_o in (None, "", ORIGIN_ORIGINAL, "paper_origin")))
+    start, end, origin = ((None, None, ORIGIN_CLEARED) if cleared
+                          else (raw_s, raw_e, raw_o if raw_o in _MANUAL_ORIGINS else ORIGIN_MANUAL) if manual
+                          else (raw_s or orig_s, raw_e or orig_e, ORIGIN_ORIGINAL) if original else (None, None, None))
+    days = cur_line.get("days")
+    return {"position": cur_line["position"], "rp_no": cur_line.get("rp_no"), "line_kind": cur_line.get("line_kind"),
+            "days": days if cont._valid_days(days) else None, "started_on": start, "ended_on": end,
+            "original_started_on": orig_s or (start if original else None), "original_ended_on": orig_e or (end if original else None),
+            "origin": origin, "manual_edited": manual, "explicitly_cleared": cleared, "original_start_specified": original,
+            "batch_applied": False, "reference_prescription_id": prev_rx.get("prescription_id") if isinstance(prev_rx, dict) else None,
+            "reference_previous_version": prev_rx.get("version") if isinstance(prev_rx, dict) and cont._pos_int(prev_rx.get("version")) else None,
+            "reference_previous_ended_on": prev_end_str, "period_confirmed": False, "next_continuation_basis": None}
+
+
+def _evaluate_entry(current, entry, dup_keys, ver_conflict):
+    cur_line, prev_rx, prev_line = entry["current_line"], entry.get("previous_prescription"), entry.get("previous_line")
+    has_prev = isinstance(prev_rx, dict) and isinstance(prev_line, dict)
+    match, role = entry.get("match_status", "unique" if has_prev else "none"), cur_line.get("role")
+    prev_role = prev_line.get("role") if isinstance(prev_line, dict) else None
+    sources = [s for s in (current, entry, cur_line, prev_rx, prev_line) if isinstance(s, dict)]
+    line_sources = [s for s in (entry, cur_line, prev_line) if isinstance(s, dict)]
+    prev_end_str, prev_end_rs = _prev_end_check(prev_rx, prev_line) if has_prev else (None, [])
+    snap = _line_snapshot(cur_line, prev_rx, prev_end_str)
+
+    rs = ["line_deleted"] if cur_line.get("deleted") or (isinstance(prev_line, dict) and prev_line.get("deleted")) else []
+    non_reg = cont._non_regular_oral_reason(cur_line)
+    if non_reg or (isinstance(prev_line, dict) and (p_nr := cont._non_regular_oral_reason(prev_line))):
+        rs.append(non_reg or p_nr)
+    if isinstance(prev_rx, dict) and prev_rx.get("prescription_kind") not in (None, "regular"):
+        rs.append("temporary_prescription" if prev_rx.get("prescription_kind") == "temporary" else "prescription_kind_not_regular")
+    bad_prev_rx = isinstance(prev_rx, dict) and (
+        prev_rx.get("voided_at") is not None or not cont._pos_int(prev_rx.get("version"))
+        or (prev_rx.get("current_version") is not None and (not cont._pos_int(prev_rx.get("current_version")) or prev_rx.get("current_version") != prev_rx.get("version")))
+        or (prev_rx.get("period_consistent") is not None and prev_rx.get("period_consistent") is not True))
+    is_new = role in ("new", "added") or match in _NEW_MATCHES or (not has_prev and match not in _DUP_MATCHES)
+    prev_key = (prev_rx.get("prescription_id"), prev_line.get("stored_position") or prev_line.get("position")) if has_prev else None
+    rs.extend(code for cond, code in (
+        (snap["rp_no"] is None or ver_conflict or bad_prev_rx or any(s.get(k) for s in sources for k in _PERIOD_ERR_KEYS), "period_eligibility_error"),
+        (snap["explicitly_cleared"], "explicitly_cleared"), (snap["manual_edited"], "manual_edited"),
+        (snap["original_start_specified"], "original_start_specified"), (not non_reg and is_new, "new_or_added_line"),
+        (role in ("temporary", "bridge") or prev_role in ("temporary", "bridge"), "non_continuable_role"),
+        (match in _DUP_MATCHES or any(s.get("duplicate") for s in line_sources) or prev_key in dup_keys, "duplicate"),
+        (any(s.get("mid_course_change") or s.get("partial_start_uncertain") or s.get("start_timing") not in (None, "", "full_day") for s in line_sources), "mid_course_change"),
+    ) if cond)
+    rs.extend(_residual_reasons(sources, prev_line))
+    rs.extend(_norm_reason(r) for r in cont._assessment_reasons(entry.get("assessment")))
+    if not non_reg:
+        if (any(s.get("schedule_unknown") for s in line_sources) or any(s.get("split_refill_unknown") or s.get("fill_review") for s in sources)
+                or cont._unreadable_direction(cur_line) or (isinstance(prev_line, dict) and cont._unreadable_direction(prev_line))
+                or cont._has_special_schedule(cur_line) or (isinstance(prev_line, dict) and cont._has_special_schedule(prev_line))
+                or not cont._valid_days(cur_line.get("days"))):
+            rs.append("schedule_unknown")
+        rs.extend(prev_end_rs)
+    return snap, sorted(set(rs)), prev_end_str, (has_prev and not is_new and not non_reg)
+
+
+def _excluded_rp(rp_no, items, rp_reasons):
+    keys = ("position", "rp_no", "started_on", "ended_on", "original_started_on", "original_ended_on", "origin")
+    return {"rp_no": rp_no, "positions": [s["position"] for s, _, _, _ in items], "reasons": sorted(set(rp_reasons)),
+            "preserved_lines": [{k: s[k] for k in keys} | {"reasons": sorted(set(rs or rp_reasons))} for s, rs, _, _ in items]}
+
+
+def _manual_rps(lines):
+    return sorted({r["rp_no"] for r in lines
+                   if (r.get("origin") in (_MANUAL_ORIGINS | {ORIGIN_CLEARED}) or r.get("manual_edited")) and cont._pos_int(r.get("rp_no"))})
+
+
+def plan_candidates(current, entries, *, reference_ended_on=None, disabled=False):
+    """前回期間未確定時の適格定期剤候補と剤別除外理由を副作用なしで算出する（初期入力0・事前選択0）。"""
+    if not isinstance(current, dict) or not isinstance(entries, (list, tuple)):
+        raise InvalidFields(["current" if not isinstance(current, dict) else "entries"])
+    if reference_ended_on is not None and not calendar_date(reference_ended_on):
+        raise InvalidFields(["reference_ended_on"])
+    seen_pos, validated = set(), []
+    for e in entries:
+        if not isinstance(e, dict) or not isinstance(e.get("current_line"), dict):
+            raise InvalidFields(["entries"])
+        pos, rp_no = e["current_line"].get("position"), e["current_line"].get("rp_no")
+        if not cont._pos_int(pos) or pos in seen_pos or (rp_no is not None and not cont._pos_int(rp_no)):
+            raise InvalidFields(["position" if not cont._pos_int(pos) or pos in seen_pos else "rp_no"])
+        seen_pos.add(pos)
+        validated.append(e)
+    validated.sort(key=lambda e: e["current_line"]["position"])
+
+    prev_rxs = [r for r in [current.get("previous_prescription"), *(e.get("previous_prescription") for e in validated)] if isinstance(r, dict)]
+    ref_pairs = {(r.get("prescription_id"), r.get("version")) for r in prev_rxs if cont._pos_int(r.get("version"))}
+    ref_rx_id, ref_ver = next(iter(ref_pairs)) if len(ref_pairs) == 1 else (None, None)
+    base = {"reference_prescription_id": ref_rx_id, "reference_previous_version": ref_ver,
+            "initial_filled_count": 0, "preselected_rp_nos": [], **_UNCONFIRMED}
+    early = ("disabled" if (disabled or current.get("disabled"))
+             else "previous_period_confirmed" if any(_is_prev_confirmed(r) for r in prev_rxs)
+             else ("temporary_prescription" if current.get("prescription_kind") == "temporary" else "prescription_kind_not_regular")
+             if current.get("prescription_kind") != "regular" else None)
+    if early is not None:
+        return {**base, "applicable": False, "disabled": early == "disabled", "ineligible_reason": early,
+                "reference_previous_ended_on": None, "eligible_rps": [], "excluded_rps": [],
+                "lines": [_line_snapshot(e["current_line"], e.get("previous_prescription"), None) for e in validated]}
+
+    prev_keys = Counter(
+        (e["previous_prescription"].get("prescription_id"), e["previous_line"].get("stored_position") or e["previous_line"].get("position"))
+        for e in validated if isinstance(e.get("previous_prescription"), dict) and isinstance(e.get("previous_line"), dict)
+        and cont._pos_int(e["previous_line"].get("stored_position") or e["previous_line"].get("position"))
+    )
+    evaluated = [_evaluate_entry(current, e, {k for k, c in prev_keys.items() if c > 1}, len(ref_pairs) > 1) for e in validated]
+    groups = {}
+    for item in evaluated:
+        groups.setdefault((0, item[0]["rp_no"], 0) if item[0]["rp_no"] is not None else (1, 0, item[0]["position"]), []).append(item)
+    candidates, excluded = [], []
+    for key in sorted(groups):
+        items = groups[key]
+        rp_no, rs = items[0][0]["rp_no"], [r for _, rl, _, _ in items for r in rl]
+        prev_ends, days_set = {pe for _, _, pe, _ in items if pe is not None}, {s["days"] for s, _, _, _ in items if s["days"] is not None}
+        rs.extend(c for cond, c in ((len(prev_ends) > 1, "different_previous_end"),
+                                    (len(items) > 1 and ((any(c for _, _, _, c in items) and any(rl for _, rl, _, _ in items)) or len(days_set) > 1), "mixed_rp")) if cond)
+        rs = sorted(set(rs))
+        (candidates.append((rp_no, next(iter(prev_ends)), items)) if not rs and len(prev_ends) == 1 else excluded.append(_excluded_rp(rp_no, items, rs)))
+    counts = Counter(pe for _, pe, _ in candidates)
+    winners = [d for d, c in counts.items() if c == max(counts.values())] if counts else []
+    common_end = reference_ended_on if reference_ended_on is not None else (winners[0] if len(winners) == 1 else None)
+    eligible = []
+    for rp_no, prev_end, items in candidates:
+        (eligible.append({"rp_no": rp_no, "positions": [s["position"] for s, _, _, _ in items], "days": items[0][0]["days"],
+                          "previous_ended_on": prev_end, "previous_prescription_id": ref_rx_id, "previous_version": ref_ver,
+                          "selected": False, "lines": [dict(s) for s, _, _, _ in items]})
+         if common_end is not None and prev_end == common_end else excluded.append(_excluded_rp(rp_no, items, ["different_previous_end"])))
+    excluded.sort(key=lambda g: (0, g["rp_no"], 0) if g["rp_no"] is not None else (1, 0, g["positions"][0]))
+    return {**base, "applicable": True, "disabled": False, "ineligible_reason": None, "reference_previous_ended_on": common_end,
+            "eligible_rps": eligible, "excluded_rps": excluded, "lines": [dict(s) for s, _, _, _ in evaluated]}
+
+
+def _clear_non_preserved(line):
+    row = dict(line)
+    if row.get("origin") in _PRESERVED_ORIGINS or row.get("manual_edited") or row.get("explicitly_cleared") or row.get("original_start_specified"):
+        return row, False
+    was_batch = row.get("origin") == ORIGIN_MANUAL_BATCH_START or bool(row.get("batch_applied"))
+    if was_batch or row.get("origin") == ORIGIN_AUTO:
+        row.update(started_on=None, ended_on=None, origin=None, batch_applied=False, period_confirmed=False, next_continuation_basis=None)
+    return row, was_batch
+
+
+def apply_batch_start(plan, selected_rp_nos, started_on, *, disabled=False):
+    """選択された適格定期剤だけに手動開始日を一括適用し、終了日を暦日算出する（期間確定フラグは初期オフ）。"""
+    _require_lines(plan, "plan")
+    if not isinstance(selected_rp_nos, (list, tuple, set, frozenset)):
+        raise InvalidFields(["selected_rp_nos"])
+    if (start_date := cont._parse_date(started_on)) is None:
+        raise InvalidFields(["started_on"])
+    is_dis = bool(disabled or plan.get("disabled"))
+    meta = {k: plan.get(k) for k in ("reference_prescription_id", "reference_previous_version", "reference_previous_ended_on")}
+    if is_dis or not plan.get("applicable") or plan.get("invalidated"):
+        reason = "disabled" if is_dis else (plan.get("invalidation_reason") or plan.get("ineligible_reason") or "not_applicable")
+        return {**meta, **_UNCONFIRMED, "applicable": False, "disabled": is_dis, "origin": None, "applied_started_on": None,
+                "applied_rp_nos": [], "rejected_rp_nos": [{"rp_no": r, "reasons": [reason]} for r in selected_rp_nos],
+                "invalidated": bool(plan.get("invalidated") or is_dis), "invalidation_reason": reason if is_dis else plan.get("invalidation_reason"),
+                "lines": [_clear_non_preserved(r)[0] for r in plan["lines"]]}
+
+    elig = {g["rp_no"]: g for g in plan.get("eligible_rps", []) if isinstance(g, dict)}
+    excl = {g["rp_no"]: g["reasons"] for g in plan.get("excluded_rps", []) if isinstance(g, dict) and g.get("rp_no") is not None}
+    targets, rejected, seen = {}, [], set()
+    for rp_no in selected_rp_nos:
+        if not cont._pos_int(rp_no):
+            rejected.append({"rp_no": rp_no, "reasons": ["invalid_rp_no"]})
+        elif rp_no not in seen:
+            seen.add(rp_no)
+            if rp_no not in elig:
+                rejected.append({"rp_no": rp_no, "reasons": list(excl.get(rp_no, ["not_eligible"]))})
+            elif (end_date := cont._add_days(start_date, elig[rp_no]["days"] - 1)) is None:
+                rejected.append({"rp_no": rp_no, "reasons": ["date_out_of_range"]})
+            else:
+                targets[rp_no] = (started_on, end_date.isoformat(), elig[rp_no]["previous_ended_on"])
+
+    new_lines = [(dict(r) | {"started_on": targets[r["rp_no"]][0], "ended_on": targets[r["rp_no"]][1], "origin": ORIGIN_MANUAL_BATCH_START,
+                             "batch_applied": True, "reference_prescription_id": meta["reference_prescription_id"],
+                             "reference_previous_version": meta["reference_previous_version"],
+                             "reference_previous_ended_on": targets[r["rp_no"]][2], "period_confirmed": False, "next_continuation_basis": None}
+                  if r.get("rp_no") in targets else dict(r)) for r in plan["lines"]]
+    applied_rps = sorted(targets)
+    return {**meta, **_UNCONFIRMED, "applicable": True, "disabled": False,
+            "origin": ORIGIN_MANUAL_BATCH_START if applied_rps else None, "applied_started_on": started_on if applied_rps else None,
+            "applied_rp_nos": applied_rps, "rejected_rp_nos": rejected, "invalidated": False, "invalidation_reason": None, "lines": new_lines}
+
+
+def edit_rp_start(state, rp_no, started_on=None, *, ended_on=None, clear=False):
+    """反映後に1剤だけ手修正または意図した消去を行い、他剤・未確定状態を保持する。"""
+    _require_lines(state, "state")
+    if not cont._pos_int(rp_no) or not any(r.get("rp_no") == rp_no for r in state["lines"]):
+        raise InvalidFields(["rp_no"])
+    clearing = clear or started_on is None
+    start_date = None if clearing else cont._parse_date(started_on)
+    if not clearing and start_date is None:
+        raise InvalidFields(["started_on"])
+    explicit_end = cont._parse_date(ended_on) if ended_on is not None else None
+    if ended_on is not None and (explicit_end is None or (start_date is not None and explicit_end < start_date)):
+        raise InvalidFields(["ended_on"])
+    new_lines = []
+    for row in state["lines"]:
+        c = dict(row)
+        if c.get("rp_no") == rp_no:
+            if clearing:
+                c.update(started_on=None, ended_on=None, origin=ORIGIN_CLEARED, manual_edited=True, explicitly_cleared=True, batch_applied=False, period_confirmed=False, next_continuation_basis=None)
+            else:
+                calc_end = (explicit_end.isoformat() if explicit_end else (end_d.isoformat() if (end_d := cont._add_days(start_date, c["days"] - 1)) is not None else None) if cont._valid_days(c.get("days")) else None)
+                if explicit_end is None and cont._valid_days(c.get("days")) and calc_end is None:
+                    raise InvalidFields(["started_on"])
+                c.update(started_on=started_on, ended_on=calc_end, origin=ORIGIN_MANUAL, manual_edited=True, explicitly_cleared=False, batch_applied=False, reference_previous_ended_on=None, period_confirmed=False, next_continuation_basis=None)
+        new_lines.append(c)
+    applied_rps = sorted({r["rp_no"] for r in new_lines if r.get("origin") == ORIGIN_MANUAL_BATCH_START and cont._pos_int(r.get("rp_no"))})
+    return {**state, **_UNCONFIRMED, "applied_rp_nos": applied_rps, "origin": ORIGIN_MANUAL_BATCH_START if applied_rps else None, "lines": new_lines}
+
+
+def _strip_batch_and_auto(state, *, invalidated=False, invalidation_reason=None, disabled=None):
+    _require_lines(state, "state")
+    pairs = [_clear_non_preserved(r) for r in state["lines"]]
+    new_lines = [c for c, _ in pairs]
+    cleared_rps = sorted({c["rp_no"] for c, was_b in pairs if was_b and cont._pos_int(c.get("rp_no"))})
+    return {**state, **_UNCONFIRMED, "disabled": state.get("disabled", False) if disabled is None else bool(disabled),
+            "origin": None, "applied_started_on": None, "applied_rp_nos": [], "invalidated": invalidated,
+            "invalidation_reason": invalidation_reason, "undone_rp_nos": cleared_rps,
+            "invalidated_rp_nos": cleared_rps if invalidated else [], "preserved_manual_rp_nos": _manual_rps(new_lines), "lines": new_lines}
+
+
+def undo_batch_start(state):
+    """一括適用分だけを取り消し、手修正・意図した消去・原本指定を保持しつつ旧自動分を復活させない。"""
+    return _strip_batch_and_auto(state)
+
+
+def reconcile_previous_version(state, current_previous_version, *, previous_prescription_id=None,
+                               previous_period_confirmed=False, disabled=False):
+    """前回処方版の訂正・確定・復旧無効化を照合し、不一致や無効化時は旧案のみ無効化して手修正を保持する。"""
+    _require_lines(state, "state")
+    inv_reason = ("disabled" if (disabled or state.get("disabled"))
+                  else "previous_period_confirmed" if previous_period_confirmed
+                  else "previous_prescription_mismatch" if previous_prescription_id is not None and previous_prescription_id != state.get("reference_prescription_id")
+                  else "previous_version_mismatch" if not cont._pos_int(current_previous_version) or current_previous_version != state.get("reference_previous_version")
+                  else None)
+    if inv_reason is not None:
+        return _strip_batch_and_auto(state, invalidated=True, invalidation_reason=inv_reason, disabled=True if inv_reason == "disabled" else None)
+    return {**state, **_UNCONFIRMED, "invalidated": False, "invalidation_reason": None, "invalidated_rp_nos": [],
+            "preserved_manual_rp_nos": _manual_rps(state["lines"]), "lines": [dict(r) for r in state["lines"]]}
