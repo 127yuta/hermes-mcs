@@ -1,0 +1,508 @@
+"""入退院・外泊・施設移動と旧包の照合。時系列 F01〜F06 と訂正例はすべて合成。"""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+import uuid
+
+import homecare_absences as absences
+from homecare_store import Conflict
+import homecare_testkit as kit
+import mcs_util
+import pharmacy_api as api
+import pharmacy_copy
+import pharmacy_home_observations as home
+import pharmacy_prescriptions as prescriptions
+import pharmacy_rx_products
+from rx_testkit import historical, line
+from rx_timeline_cases import replay
+
+
+def _drug(n=1, *, start="2027-01-01", end="2027-01-14", **values):
+    fields = {"drug_code": f"6900000{n:02}", "days": 14, "started_on": start, "ended_on": end,
+              "timings": ["morning"]}
+    return line(f"合成薬{n}", n, **(fields | values))
+
+
+def _with(result, reason):
+    return [item for item in result["items"] if reason in item["reasons"]]
+
+
+class CareTransitions(TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(mcs_util, "load_config", return_value={}))
+        self.enterContext(patch.object(pharmacy_rx_products, "_lookup", return_value={}))
+        self.enterContext(patch.object(pharmacy_copy, "generic_resolver", return_value=None))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor, self.patient = kit.staff_and_patient(self.db)
+
+    def issue(self, *drugs, **fields):
+        values = {"patient_id": self.patient, "institution": "合成診療所", "department": "合成内科",
+                  "issued_on": "2027-01-01", "prescription_kind": "regular", "lines": list(drugs), **fields}
+        preview = prescriptions.draft(self.db, values)
+        rx = prescriptions.create(self.db, values, actor=self.actor, expected_digest=preview["digest"])
+        return prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                              registry=kit.REGISTRY, actor=self.actor)
+
+    def scenario(self, ident, **fields):
+        case = replay(ident)
+        previous = case["previous"]
+        present = [row for key, row in case["lines"].items() if key not in previous.get("absent", ())]
+        drugs = [line(row["name"], n, drug_code=f"6900000{n:02}", amount=row["daily"], days=row["days"],
+                      timings=row["timings"], started_on=previous["started_on"], ended_on=previous["ended_on"])
+                 for n, row in enumerate(present, 1)]
+        rx = self.issue(*drugs, issued_on=previous["issued_on"], institution=previous["institution"],
+                        department=previous["department"], **fields)
+        return case, rx
+
+    def read(self, rx, *, allowed=None, care_events=None, **fields):
+        params = {"part": "care-transitions", "patient": self.patient, "prescription": rx["prescription_id"],
+                  "version": rx["version"], "through": "2027-01-28", **fields}
+        before = self.db.total_changes
+        try:
+            return kit.homecare_api.read(self.db, "pharmacy/discharge", params, registry=kit.REGISTRY,
+                                         allowed=allowed, care_events=care_events)
+        finally:
+            self.assertEqual(self.db.total_changes, before)
+
+    def save(self, previous=None, *, care_events=None, **values):
+        body = {"values": {"patient_id": self.patient, **values}, "root": previous and previous["root_id"],
+                "expected_version": previous["version"] if previous else 0}
+        return api.write(self.db, "discharge.save", body, actor=self.actor, registry=kit.REGISTRY,
+                         care_events=care_events)["record"]
+
+    def header(self, previous=None, **values):
+        return self.save(previous, hospital="合成病院（照合結果には出さない）", **values)
+
+    def medicine(self, header, rx=None, position=1, previous=None, state="unchecked", **values):
+        links = {} if rx is None else {"prescription_id": rx["prescription_id"], "prescription_version": rx["version"],
+                                       "position": position}
+        return self.save(previous, transition_id=header["root_id"], transition_version=header["version"],
+                         drug="合成薬（原記録のみ）", state=state, **links, **values)
+
+    def absence(self, start, end=None, kind="hospital"):
+        return absences.create(self.db, {"patient_id": self.patient, "kind": kind, "started_on": start,
+                                        "ended_on": end, "note": "合成非公開メモ"}, actor=self.actor)
+
+    def observe(self, rx, *, positions=(1,), previous=None, **fields):
+        if previous:
+            visit = previous["visit"]
+        else:
+            visit = kit.visits.create(self.db, kit.REGISTRY, {"patient_id": self.patient, "staff_id": self.actor,
+                                     "kind": "pharmacy.home_visit", "visit_date": "2027-01-04"}, actor=self.actor)
+        catalog = api.read(self.db, "home-observations", {"patient": self.patient}, registry=kit.REGISTRY)["targets"]
+        targets = [{k: t[k] for k in (*home._IDS, "digest")} for t in catalog
+                   if t["prescription_id"] == rx["prescription_id"] and t["position"] in positions]
+        self.assertEqual(len(targets), len(positions))
+        values = {"patient_id": self.patient, "visit_id": visit["visit_id"], "visit_version": visit["version"]}
+        body = {"values": values, "actor": self.actor, "expected_version": 0,
+                "request_key": f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"}
+        if previous:
+            body.update(expected_version=previous["version"], supersedes=previous["observation_id"], reason="合成訂正")
+        if fields.pop("cancelled", False):
+            body.update(cancelled=True)
+        else:
+            values.update({"source": "direct", "place": "合成施設の旧包", "place_kind": "bag", "result": "set",
+                           "timing": "morning", "precision": "day", "observed_at": "2027-01-04",
+                           "starts_on": "2027-01-04", "ends_on": "2027-01-04", "targets": targets, **fields})
+        saved = api.write(self.db, "home-observation.save", body, actor=self.actor, staff_id=self.actor,
+                          registry=kit.REGISTRY)["record"]
+        return dict(saved, visit=visit)
+
+    def test_f01_open_admission_does_not_consume_brought_medicine(self):
+        case, rx = self.scenario("F01")
+        event, = case["events"]
+        stay = self.absence(event["effective"][:10])
+        header = self.header()
+        self.medicine(header, rx, before=f"持参{event['detail']['brought']}錠")
+        result = self.read(rx, position="1")
+        self.assertEqual(result, self.read(rx, position=1, revision=result["revision"]))
+        hospital, = _with(result, "open_end")
+        self.assertEqual((hospital["ends_on"], hospital["reference"]["absence_id"]), (None, stay["absence_id"]))
+        self.assertEqual(_with(result, "use_unknown")[0]["positions"], [1])
+        self.assertTrue(all(item["hold"] and item["positions"] == [1] for item in result["items"]))
+        self.assertFalse(_with(self.read(rx, position=2), "use_unknown"))
+        self.assertFalse(self.db.execute("SELECT 1 FROM pharmacy_residual_uses").fetchone())
+        self.assertEqual(prescriptions.prescription(self.db, rx["prescription_id"])["lines"], rx["lines"])
+
+    def test_f02_cancel_revise_then_receive_actual(self):
+        case, rx = self.scenario("F02")
+        day = case["events"][0]["detail"]["planned"]
+        header = self.header(planned_on=day)
+        self.medicine(header, rx)
+        plan = self.read(rx)
+        pending, = _with(plan, "planned_only")
+        self.assertEqual((pending["hold"], pending["positions"]), (True, [1]))
+        self.assertFalse(_with(plan, "discharged"))
+        moved = self.header(header, planned_on="2027-01-07")
+        changed = self.read(rx)
+        self.assertEqual(_with(changed, "plan_replaced")[0]["starts_on"], day)
+        self.assertEqual(_with(changed, "evidence_changed")[0]["positions"], [1])
+        self.header(moved, planned_on="2027-01-07", cancelled_on="2027-01-05")
+        cancelled = self.read(rx)
+        self.assertTrue(_with(cancelled, "plan_cancelled"))
+        self.assertFalse(any(item["hold"] for item in cancelled["items"]))
+        actual = self.header(discharged_on="2027-01-09")
+        self.medicine(actual, rx)
+        late = self.read(rx)
+        self.assertEqual(_with(late, "discharged")[0]["starts_on"], "2027-01-09")
+        self.assertFalse(_with(late, "planned_only"))
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, revision=cancelled["revision"])
+
+    def test_f03_changed_instruction_and_facility_pack_are_separate(self):
+        case, rx = self.scenario("F03")
+        event, = case["events"]
+        lot, = case["stock"]
+        header = self.header(discharged_on=event["effective"][:10])
+        observed = self.observe(rx, source="facility")
+        saved = self.medicine(header, rx, state="different", difference="合成用量変更",
+                              before=str(event["detail"]["old_dose"]), instruction=str(event["detail"]["dose"]),
+                              remaining=str(lot["amount"]), unit=lot["unit"], observation_id=observed["observation_id"],
+                              observation_version=observed["version"])
+        result = self.read(rx)
+        changed, = _with(result, "instruction_difference")
+        pack, = _with(result, "pack_set")
+        self.assertEqual((changed["reference"]["root_id"], changed["destination"]), (saved["root_id"], "discharge"))
+        self.assertIn("check_remaining", changed["reasons"])
+        self.assertEqual((pack["destination"], pack["timing"]), ("home-observations", "morning"))
+        self.assertIn("not_witnessed", pack["reasons"])
+        self.assertTrue(all(i["hold"] and i["positions"] == [1] for i in result["items"]))
+        self.assertNotIn("合成", json.dumps(result, ensure_ascii=False))
+        self.observe(rx, previous=observed, cancelled=True)
+        revised = self.read(rx)
+        self.assertFalse(_with(revised, "pack_set"))
+        self.assertTrue(_with(revised, "evidence_changed"))
+        self.assertNotEqual(revised["revision"], result["revision"])
+
+    def test_f04_uncertain_preoperative_schedule_never_implies_restart(self):
+        day = replay("F04")["events"][0]["effective"][:10]
+        instruction = {"kind": "schedule", "status": "unknown", "origin": {"kind": "manual"},
+                       "targets": [{"scope": "line", "number": 1}], "starts_on": day, "timings": ["morning"]}
+        _, rx = self.scenario("F04", instructions=[instruction])
+        check, = self.read(rx)["items"]
+        self.assertEqual((check["positions"], check["hold"], check["destination"]), ([1], True, "prescriptions"))
+        self.assertEqual((check["starts_on"], check["ends_on"], check["timing"]), (day, None, "morning"))
+        self.assertEqual(check["reasons"], ["schedule_unconfirmed"])
+        self.assertFalse(self.read(rx, through="2026-12-31")["items"])
+        self.assertNotIn("restart_on", check)
+        self.assertFalse(self.read(rx, position=2)["items"])
+
+    def test_f05_leave_transfer_and_no_visits_cannot_prove_an_interruption(self):
+        case, rx = self.scenario("F05")
+        transfer, leave = case["events"]
+        self.assertEqual(self.read(rx)["items"], [])
+        facility = kit.facilities.create_facility(self.db, {"name": transfer["detail"]["destination"]}, actor=self.actor)
+        kit.facilities.start_residency(self.db, {"patient_id": self.patient, "facility_id": facility["facility_id"],
+                                               "started_on": transfer["effective"][:10]}, actor=self.actor)
+        self.absence(leave["effective"][:10], "2027-01-05", "overnight")
+        self.observe(rx, source="self", starts_on=leave["effective"][:10], ends_on=leave["effective"][:10],
+                     place="合成の持参分")
+        self.absence("2027-01-06", "2027-01-06", "short_stay")
+        self.absence("2027-01-08", kind="pause")
+        result = self.read(rx)
+        for reason in ("residency_start", "overnight", "short_stay", "visit_pause"):
+            self.assertTrue(_with(result, reason))
+        self.assertFalse(any(item["hold"] for item in result["items"]))
+        self.assertFalse(_with(result, "check_inpatient_use"))
+        self.assertEqual(_with(result, "pack_set")[0]["positions"], [1])
+        self.assertFalse(self.db.execute("SELECT 1 FROM pharmacy_residual_uses").fetchone())
+
+    def test_f06_same_day_same_code_different_sources_do_not_merge(self):
+        case, old = self.scenario("F06")
+        event = case["events"][0]
+        day = event["effective"][:10]
+        first = self.issue(_drug(), issued_on=day)
+        other = self.issue(_drug(), issued_on=day, department="合成外科")
+        header = self.header(discharged_on=day)
+        self.medicine(header, other)
+        self.assertFalse(self.read(first)["items"])
+        result = self.read(first, current=other["prescription_id"], current_version=other["version"])
+        self.assertTrue(_with(result, "other_source")[0]["hold"])
+        self.assertEqual(result["current"]["prescription_id"], other["prescription_id"])
+        self.assertTrue(_with(self.read(other), "discharged"))
+        self.assertFalse(self.read(old, current=first["prescription_id"], current_version=first["version"])["items"])
+
+    def test_three_affected_drugs_do_not_restart_or_hold_the_fourth(self):
+        rx = self.issue(*(_drug(n) for n in range(1, 5)))
+        self.absence("2027-01-08", "2027-01-15")
+        header = self.header(planned_on="2027-01-12", discharged_on="2027-01-15")
+        for n, instruction in enumerate(("変更", "中止", "変更なし"), 1):
+            self.medicine(header, rx, n, state="confirmed", instruction=instruction, observed="合成現物",
+                          observed_source="合成確認者", used="未使用", use_source="本人", evidence="合成の退院指示")
+        result = self.read(rx)
+        self.assertEqual(sorted(item["positions"] for item in _with(result, "check_restart")), [[1], [2], [3]])
+        self.assertTrue(all(item["hold"] for item in _with(result, "discharged")))
+        self.assertEqual(_with(result, "hospital")[0]["positions"], [1, 2, 3])
+        self.assertFalse(self.read(rx, position=4)["items"])
+        self.assertEqual([r["ended_on"] for r in prescriptions.prescription(self.db, rx["prescription_id"])["lines"]],
+                         ["2027-01-14"] * 4)
+
+    def test_both_edges_same_day_and_readmission_are_inclusive(self):
+        rx = self.issue(_drug(), _drug(2, start="2027-01-12", end="2027-01-25"))
+        self.absence("2026-12-15", "2026-12-31")
+        self.absence("2027-01-01", "2027-01-01")
+        self.absence("2027-01-28", "2027-01-29")
+        self.absence("2027-01-30")
+        self.header(discharged_on="2026-12-20", readmitted_on="2027-01-20")
+        result = self.read(rx)
+        self.assertEqual([r["starts_on"] for r in _with(result, "hospital")], ["2027-01-28", "2027-01-01"])
+        same, = _with(result, "same_day")
+        self.assertEqual((same["scope"], same["positions"], same["timing"]), ("unknown", [1], None))
+        self.assertIsNone(_with(result, "readmitted")[0]["ends_on"])
+        self.assertFalse(_with(result, "discharged"))
+
+    def test_readmission_does_not_inherit_the_previous_exclusion(self):
+        rx = self.issue(_drug(), _drug(2))
+        header = self.header(discharged_on="2027-01-01", readmitted_on="2027-01-08")
+        self.medicine(header, rx, state="excluded", reason="合成対象外")
+        stay, = self.read(rx)["items"]
+        self.assertIn("readmitted", stay["reasons"])
+        self.assertEqual((stay["scope"], stay["positions"], stay["hold"]), ("unknown", [1, 2], True))
+        self.assertIsNone(stay["ends_on"])
+        self.assertNotIn("root_id", stay["reference"])
+
+    def test_only_an_unambiguous_actual_boundary_can_limit_a_hospital_stay(self):
+        rx = self.issue(_drug(), _drug(2))
+        other = self.issue(_drug(), institution="合成転院先")
+        self.absence("2027-01-04", "2027-01-06")
+        header = self.header(planned_on="2027-01-06")
+        self.medicine(header, other)
+        self.assertEqual(_with(self.read(rx), "hospital")[0]["scope"], "unknown")
+        self.header(header, discharged_on="2027-01-06")
+        self.assertFalse(self.read(rx)["items"])
+        another = self.header(discharged_on="2027-01-06")
+        self.medicine(another, rx)
+        stay, = _with(self.read(rx), "hospital")
+        self.assertEqual((stay["scope"], stay["positions"]), ("unknown", [1, 2]))
+
+    def test_explicit_next_morning_does_not_reuse_a_previous_edition(self):
+        prior = self.issue(_drug())
+        header = self.header(planned_on="2027-01-12", discharged_on="2027-01-15")
+        self.medicine(header, prior)
+        new = self.issue(_drug(start="2027-01-16", end="2027-01-29"), issued_on="2027-01-15",
+                         institution="合成転院先")
+        saved = self.medicine(header, new, state="confirmed", instruction="翌朝", observed="合成現物",
+                              observed_source="職員", used="未使用", use_source="本人", evidence="合成指示")
+        self.assertFalse(self.read(new)["items"])
+        self.assertTrue(_with(self.read(prior), "check_restart"))
+        self.assertEqual((new["lines"][0]["started_on"], new["lines"][0]["timings"]), ("2027-01-16", ["morning"]))
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        result = self.read(prior, **params)
+        current, = [row for row in _with(result, "discharged") if "current_starts" in row["reference"]]
+        self.assertEqual(current["reference"]["current_starts"], [{"starts_on": "2027-01-16", "timings": ["morning"]}])
+        self.assertTrue(current["hold"] and current["scope"] == "unknown")
+        self.assertNotIn("current_starts", json.dumps(_with(result, "plan_replaced")))
+        self.assertNotIn("current_starts", json.dumps(self.read(prior, through="2027-01-15", **params)))
+        self.medicine(header, new, previous=saved, instruction="合成訂正")
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(prior, revision=result["revision"], **params)
+        self.assertNotIn("current_starts", json.dumps(self.read(prior, **params)))
+        prescriptions.update(self.db, new["prescription_id"], {"note": "合成新処方の訂正"},
+                             actor=self.actor, expected_version=new["version"])
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(prior, **params)
+
+    def test_time_and_target_unknown_do_not_borrow_a_visit_day_or_sibling(self):
+        rx = self.issue(_drug(timings=["morning", "evening"], per_day=2, amount="2"), _drug(2))
+        self.observe(rx, timing="evening")
+        self.observe(rx, positions=(2,), starts_on="", ends_on="", timing="unknown", precision="unknown", observed_at="")
+        self.observe(rx, positions=(), result="unclear")
+        self.observe(rx, positions=(2,), timing="evening")
+        self.observe(rx, starts_on="2027-01-29", ends_on="2027-01-30")
+        result = self.read(rx)
+        evening, = [row for row in result["items"] if row["timing"] == "evening"]
+        self.assertEqual(evening["positions"], [1])
+        unknown, = _with(result, "pack_time_unknown")
+        self.assertEqual((unknown["positions"], unknown["timing"], unknown["starts_on"]), ([2], None, None))
+        unlinked, = _with(result, "target_unknown")
+        self.assertEqual((unlinked["scope"], unlinked["positions"]), ("unknown", [1, 2]))
+        self.assertEqual(len(result["items"]), 3)
+
+    def test_observation_scopes_a_reconciliation_by_slot_and_corrections_invalidate_it(self):
+        rx = self.issue(_drug(timings=["morning", "evening"], per_day=2, amount="2"), _drug(2))
+        seen = self.observe(rx, timing="evening", result="empty")
+        header = self.header(discharged_on="2027-01-04")
+        self.medicine(header, observation_id=seen["observation_id"], observation_version=seen["version"])
+        self.absence("2027-01-02", "2027-01-04")
+        result = self.read(rx)
+        self.assertEqual([(item["positions"], item["timing"]) for item in result["items"] if item["hold"]],
+                         [([1], "evening"), ([1], "evening")])
+        self.assertTrue(_with(result, "use_unknown"))
+        self.assertFalse(_with(result, "pack_empty")[0]["hold"])
+        self.observe(rx, previous=seen, timing="morning")
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, revision=result["revision"])
+        self.assertEqual(_with(self.read(rx), "evidence_changed")[0]["scope"], "unknown")
+
+    def test_shared_pack_is_only_beyond_the_earlier_course_and_a_different_rx_is_not_a_match(self):
+        rx = self.issue(_drug(end="2027-01-03", days=3), _drug(2))
+        other = self.issue(_drug(), institution="合成転院先")
+        self.observe(rx, positions=(1, 2))
+        packed = _with(self.read(rx), "pack_set")
+        self.assertEqual([(item["positions"], item["hold"]) for item in packed], [([1], True), ([2], False)])
+        self.assertFalse(self.read(other)["items"])
+
+    def test_conflicting_pack_time_does_not_drop_the_linked_discharge_instruction(self):
+        rx = self.issue(_drug(), _drug(2))
+        seen = self.observe(rx, timing="evening")
+        header = self.header(discharged_on="2027-01-04")
+        self.medicine(header, rx, observation_id=seen["observation_id"], observation_version=seen["version"])
+        check, = self.read(rx)["items"]
+        self.assertIn("timing_mismatch", check["reasons"])
+        self.assertEqual((check["destination"], check["positions"], check["timing"], check["hold"]),
+                         ("discharge", [1], None, True))
+
+    def test_unrelated_timing_and_later_start_are_outside_the_review(self):
+        schedule = {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                    "targets": [{"scope": "line", "number": 1}], "starts_on": "2027-01-06",
+                    "ends_on": "2027-01-15", "timings": ["morning"],
+                    "value": {"pattern": "daily", "start_basis": "specified_date"}}
+        rx = self.issue(_drug(timings=["morning", "evening"], per_day=2, amount="2"), instructions=[schedule])
+        self.absence("2027-01-04", "2027-01-04")
+        self.observe(rx, timing="morning")
+        row, = self.read(rx)["items"]
+        self.assertEqual((row["timing"], row["positions"]), ("evening", [1]))
+
+    def test_new_instruction_new_target_and_moved_absence_expire_the_old_review(self):
+        rx = self.issue(_drug(), _drug(2))
+        stay = self.absence("2027-01-03")
+        header = self.header(discharged_on="2027-01-12")
+        first = self.medicine(header, rx, instruction="合成初版")
+        a = self.read(rx)
+        second = self.medicine(header, rx, previous=first, instruction="合成訂正")
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, revision=a["revision"])
+        b = self.read(rx)
+        self.assertEqual(_with(b, "discharged")[0]["reference"]["version"], 2)
+        self.medicine(header, rx, 2, previous=second)
+        c = self.read(rx)
+        self.assertNotEqual(c["revision"], b["revision"])
+        self.assertEqual(_with(c, "discharged")[0]["positions"], [2])
+        absences.update(self.db, stay["absence_id"], {"started_on": "2027-01-02"},
+                        expected_version=stay["version"], actor=self.actor)
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, revision=c["revision"])
+        key = rx["prescription_id"]
+        updated = prescriptions.update(self.db, key, {"note": "合成訂正"}, actor=self.actor, expected_version=rx["version"])
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx)
+        stale, = _with(self.read(updated), "evidence_changed")
+        self.assertEqual(stale["scope"], "unknown")
+        prescriptions.void(self.db, key, "entry_error", "", expected_version=updated["version"], actor=self.actor)
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(updated)
+
+    def test_legacy_unconfirmed_or_unlinked_never_infers_dates(self):
+        rx = historical(self.db, {"patient_id": self.patient, "issued_on": "2027-01-01",
+                                 "lines": [{"drug_name": "合成旧薬", "days": 5}]}, actor=self.actor)
+        self.header(received_on="2027-01-04", document="合成資料", document_version=1)
+        result = self.read(rx, through="")
+        self.assertTrue(_with(result, "previous_period_unknown"))
+        self.assertTrue(_with(result, "previous_start_unknown"))
+        self.assertTrue(_with(result, "previous_end_unknown"))
+        self.assertTrue(_with(result, "proposed_end_unknown"))
+        missing, = _with(result, "discharge_date_unknown")
+        self.assertEqual((missing["starts_on"], missing["ends_on"], missing["scope"]), (None, None, "unknown"))
+        self.assertNotIn(rx["issued_on"], json.dumps(result))
+
+    def test_legacy_known_boundary_is_kept_when_only_one_end_is_missing(self):
+        rx = historical(self.db, {"patient_id": self.patient, "issued_on": "2027-01-01", "lines": [
+            {"drug_name": "合成開始のみ", "started_on": "2027-01-08"},
+            {"drug_name": "合成終了のみ", "ended_on": "2027-01-11"},
+        ]}, actor=self.actor)
+        self.absence("2027-01-07", "2027-01-07")
+        result = self.read(rx)
+        self.assertEqual(_with(result, "previous_end_unknown")[0]["positions"], [1])
+        self.assertEqual(_with(result, "previous_start_unknown")[0]["positions"], [2])
+        self.assertEqual(_with(result, "hospital")[0]["positions"], [2])
+
+    def test_saved_position_with_a_gap_is_not_a_display_number(self):
+        rx = self.issue(_drug(), _drug(2))
+        self.db.execute("UPDATE pharmacy_prescription_lines SET position=7 WHERE prescription_id=? AND position=2",
+                        (rx["prescription_id"],))
+        header = self.header(discharged_on="2027-01-10")
+        self.medicine(header, rx, position=7)
+        item, = self.read(rx, position="7")["items"]
+        self.assertEqual(item["positions"], [7])
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            self.read(rx, position=2)
+
+    def test_http_query_with_both_editions_and_a_revision_and_existing_reads(self):
+        from local_chat_homecare import _read_params
+
+        route = "pharmacy/discharge"
+        rx = self.issue(_drug())
+        other = self.issue(_drug(), institution="合成転院先")
+        query = (f"patient={self.patient}&prescription={rx['prescription_id']}&version={rx['version']}"
+                 f"&part=care-transitions&position=1&current={other['prescription_id']}&current_version={other['version']}")
+        result = kit.homecare_api.read(self.db, route, _read_params(route, query), registry=kit.REGISTRY)
+        self.assertTrue(_with(result, "proposed_end_unknown"))
+        params = _read_params(route, query + "&revision=" + result["revision"])
+        self.assertEqual(kit.homecare_api.read(self.db, route, params, registry=kit.REGISTRY), result)
+        for fields in ("sources=1", "observations=1&version=1", "history=1", "post=1&version=1"):
+            self.assertIn("patient", _read_params(route, "patient=1&" + fields))
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            _read_params(route, query + "&version=8")
+
+    def test_patient_and_indirect_references_are_checked_before_disclosure(self):
+        rx = self.issue(_drug())
+        other = kit.patient(self.db, self.actor)["patient_id"]
+        foreign = self.issue(_drug(), patient_id=other)
+        kit.links.link(self.db, self.patient, 91, actor=self.actor)
+        kit.links.link(self.db, other, 92, actor=self.actor)
+        self.save(patient_id=other, hospital="別患者の合成資料", discharged_on="2027-01-07")
+        self.assertFalse(self.read(rx, allowed={91})["items"])
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read(rx, allowed={92})
+        for fields in ({"prescription": foreign["prescription_id"]},
+                       {"current": foreign["prescription_id"], "current_version": foreign["version"]}):
+            with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                self.read(rx, allowed={91}, **fields)
+            with self.assertRaisesRegex(ValueError, "not_found"):
+                self.read(rx, **fields)
+        for fields in ({"version": True}, {"through": "2027-02-29"}, {"through": "2026-12-31"},
+                       {"current": 1}, {"position": "0"}, {"history": "1"}, {"part": "unknown"}):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.read(rx, **fields)
+
+    def test_lost_post_invalidates_without_exposing_a_quote_or_an_invisible_room(self):
+        rx = self.issue(_drug())
+        calls = []
+
+        def posts(patient, pairs):
+            self.assertEqual((patient, pairs), (self.patient, [(23, 42)]))
+            calls.append(patient)
+            return {"state": "ok", "posts": [{"project_id": 23, "message_id": 42, "binding": "synthetic",
+                                               "content_hash": "hash", "posted_at_ts": 1798359000, "text": "合成抜粋"}]}
+
+        reader = SimpleNamespace(patient_posts=posts)
+        self.header(discharged_on="2027-01-04", care_events=reader,
+                    post={"kind": "post", "row_key": 23, "source_id": 42, "source_version": "synthetic:hash"})
+        result = self.read(rx, care_events=reader)
+        self.assertFalse(_with(result, "evidence_changed"))
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read(rx, allowed=set(), care_events=reader)
+        self.assertEqual(calls, [self.patient, self.patient])
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, revision=result["revision"])
+        self.assertTrue(_with(self.read(rx), "evidence_changed"))
+        for text in ("synthetic", "合成", "project_id", "row_key", "source_id"):
+            self.assertNotIn(text, json.dumps(result, ensure_ascii=False))
+
+    def test_ordinary_discharge_still_reads_history_and_counts(self):
+        rx = self.issue(_drug())
+        header = self.header(discharged_on="2027-01-04")
+        first = self.medicine(header, rx)
+        self.medicine(header, rx, previous=first, state="excluded", reason="対象外")
+        params = {"patient": self.patient}
+        regular = api.read(self.db, "discharge", params, registry=kit.REGISTRY)
+        self.assertEqual(regular["counts"], {"pending": 0, "unassigned": 0})
+        self.assertEqual(len(regular["handoff_counts"]), 1)
+        history = api.read(self.db, "discharge", dict(params, history=first["root_id"]), registry=kit.REGISTRY)
+        self.assertEqual([item["version"] for item in history["history"]], [2, 1])
+        self.assertEqual(self.read(rx)["items"], [])

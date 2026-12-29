@@ -405,6 +405,24 @@ def _verify_posts(db, patient, reader, rows):
             row["stale"] = True
 
 
+def verified_rows(db, patient, reader, *, history=None, home=None):
+    """Recheck the selected editions without deriving visit counts for a period review."""
+    rows = _rows(db, patient, history=history)
+    _verify_posts(db, patient, reader, rows)
+    linked = [r for r in rows if r["details"].get("observation_id")]
+    if linked:
+        if home is None:
+            home = observations.history(db, patient, include_old=True)
+        by_id = {o["observation_id"]: o for o in home}
+        for row in linked:
+            observation = by_id.get(row["details"]["observation_id"])
+            if observation and observation["version"] == row["details"]["observation_version"]:
+                row["observation"] = observation
+            if not observation or not observation["current"] or observation["stale"]:
+                row["stale"] = True
+    return rows
+
+
 def read(db, params, ctx):
     """Read the current transition rows or a single row's revision history for this patient."""
     patient = record_id(params.get("patient"))
@@ -441,19 +459,9 @@ def read(db, params, ctx):
         return {"patient_id": patient, "entry_id": header["entry_id"], "text": original["situation"]}
     history = record_id(params["history"]) if "history" in params else None
     with nullcontext() if db.in_transaction or history else read_snapshot(db):
-        rows = _rows(db, patient, history=history)
+        rows = verified_rows(db, patient, ctx.care_events, history=history)
         if not history:
             handoffs = _handoff_counts(db, patient, rows)
-    _verify_posts(db, patient, ctx.care_events, rows)
-    linked = [r for r in rows if r["details"].get("observation_id")]
-    if linked:
-        by_id = {o["observation_id"]: o for o in observations.history(db, patient, include_old=True)}
-        for row in linked:
-            observation = by_id.get(row["details"]["observation_id"])
-            if observation and observation["version"] == row["details"]["observation_version"]:
-                row["observation"] = observation
-            if not observation or not observation["current"] or observation["stale"]:
-                row["stale"] = True
     if history:
         return {"patient_id": patient, "history": rows}
     pending = [r for r in rows if r["transition_id"] and (r["state"] not in ("confirmed", "excluded") or r["stale"])]
