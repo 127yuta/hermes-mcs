@@ -10,12 +10,10 @@ from pharmacy_staff import PHARMACIST
 
 _CONTENT_KEYS = ("issued_on", "prescription_kind", "institution", "department", "prescriber", "lines", "prep_groups", "mixes")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
-_GENERAL_ORDER_FIELDS = ("order_id", "patient_id", "prescription_id", "episode_id", "kind", "priority", "due_on",
-                         "step", "status", "version", "created_by", "created_at", "updated_at", "content_version",
-                         "content_digest", "current_version", "current_digest", "changed", "stale", "blocked_reasons",
-                         "required_detail_sections", "ready", "started", "assignee", "voided")
-_FORBIDDEN = frozenset({"clerk_draft", "draft", "draft_text", "qr_body", "qr_raw", "qr_text", "memo",
-                        "staff_memo", "clerk_memo", "old_approval", "prior_approval", "previous_approval"})
+_GENERAL_ORDER_FIELDS = ("order_id", "patient_id", "prescription_id", "episode_id", "kind", "priority", "due_on", "step", "status",
+                         "version", "created_by", "created_at", "updated_at", "content_version", "content_digest", "current_version",
+                         "current_digest", "changed", "stale", "blocked_reasons", "required_detail_sections", "ready", "started", "assignee", "voided")
+_FORBIDDEN = frozenset({"clerk_draft", "draft", "draft_text", "qr_body", "qr_raw", "qr_text", "memo", "staff_memo", "clerk_memo", "old_approval", "prior_approval", "previous_approval"})
 _UNRESOLVED_INQUIRIES = frozenset({"unanswered", "answered_pending_decision", "partially_reflected"})
 _SEQ, _COLL = (list, tuple), (set, frozenset, list, tuple)
 BASIS_UNRECORDED = "basis_unrecorded"
@@ -36,8 +34,7 @@ def _text(v) -> str | None:
 def _validate_order(order) -> dict:
     if not isinstance(order, dict):
         raise InvalidFields(["order"])
-    if bad := ([k for k in ("order_id", "patient_id", "prescription_id", "version") if not _pos_int(order.get(k))]
-               + [k for k in ("step", "status") if not _text(order.get(k))]):
+    if bad := [k for k in ("order_id", "patient_id", "prescription_id", "version") if not _pos_int(order.get(k))] + [k for k in ("step", "status") if not _text(order.get(k))]:
         raise InvalidFields(bad)
     return order
 
@@ -90,14 +87,11 @@ def classify_inquiry_status(inquiry) -> str:
 
 
 def evaluate_version_state(
-    order, current_prescription, *, registered_prescription=None,
-    expected_order_version=None, expected_prescription_version=None,
+    order, current_prescription, *, registered_prescription=None, expected_order_version=None, expected_prescription_version=None,
 ) -> dict:
     """登録時・現在・作業開始時の 3 版状態と遷移区分を読取専用・副作用 0 で判定する。"""
     _validate_order(order)
-    if bad := [k for k, v in (("expected_order_version", expected_order_version),
-                              ("expected_prescription_version", expected_prescription_version))
-               if v is not None and not _pos_int(v)]:
+    if bad := [k for k, v in (("expected_order_version", expected_order_version), ("expected_prescription_version", expected_prescription_version)) if v is not None and not _pos_int(v)]:
         raise InvalidFields(bad)
     status = _text(order["status"])
     flags, unavail = ({"order_cancelled"} if status == "cancelled" else set()), set()
@@ -106,9 +100,7 @@ def evaluate_version_state(
     if isinstance((ev := order.get("events")), _SEQ) and ev and isinstance(ev[-1], dict) and ev[-1].get("action") == "remand":
         flags.add("remand")
     reg_ver, reg_digest = order.get("registered_prescription_version"), None
-    if (isinstance(registered_prescription, dict)
-            and _same_id(registered_prescription.get("patient_id"), order["patient_id"])
-            and _same_id(registered_prescription.get("prescription_id"), order["prescription_id"])):
+    if isinstance(registered_prescription, dict) and _same_id(registered_prescription.get("patient_id"), order["patient_id"]) and _same_id(registered_prescription.get("prescription_id"), order["prescription_id"]):
         reg_ver = registered_prescription["version"] if _pos_int(registered_prescription.get("version")) else reg_ver
         reg_digest, _ = _rx_digest(registered_prescription)
     work_ver, work_digest = order.get("content_version"), order.get("content_digest")
@@ -125,50 +117,43 @@ def evaluate_version_state(
         flags.add("unavailable")
         unavail.add("current_prescription")
     else:
-        if not _same_id(current_prescription.get("patient_id"), order["patient_id"]):
-            flags.add("patient_mismatch")
-        if not _same_id(current_prescription.get("prescription_id"), order["prescription_id"]):
-            flags.add("prescription_mismatch")
+        flags |= {f for k, f in (("patient_id", "patient_mismatch"), ("prescription_id", "prescription_mismatch")) if not _same_id(current_prescription.get(k), order[k])}
         if (cur_ver := current_prescription["version"] if _pos_int(current_prescription.get("version")) else None) is None:
-            flags.add("unavailable")
             unavail.add("current_prescription_version")
         cur_digest, digest_bad = _rx_digest(current_prescription)
         if digest_bad or cur_digest is None:
-            flags.add("unavailable")
             unavail.add("current_prescription_digest")
+        if unavail & {"current_prescription_version", "current_prescription_digest"}:
+            flags.add("unavailable")
         voided = voided or current_prescription.get("voided_at") is not None
         if (superseded_by := current_prescription.get("superseded_by")) is not None:
             flags.add("prescription_superseded")
         if current_prescription.get("unreadable_targets"):
             flags.add("unreadable_targets")
             unavail.add("prescription_targets")
-        if cur_ver is not None and ((expected_prescription_version is not None and not _same_id(expected_prescription_version, cur_ver))
-                                    or (lock_status == "locked" and cur_ver < work_ver)):
+        if cur_ver is not None and ((expected_prescription_version is not None and not _same_id(expected_prescription_version, cur_ver)) or (lock_status == "locked" and cur_ver < work_ver)):
             flags.add("stale_prescription_version")
     if voided:
         flags.add("prescription_voided")
     anomalies = bool(flags - {"remand"})
     changed, rework, follow, action = False, "remand" in flags and not anomalies, False, None
+    cur_matched = isinstance(order.get("current_digest"), str) and order["current_digest"] == cur_digest
+    is_changed = order["changed"] if cur_matched and type(order.get("changed")) is bool else (order.get("changed") is True or cur_digest != work_digest)
     if anomalies:
         mode = "anomalous"
     elif lock_status == "unfixed_at_registration":
         mode, follow = "pre_start_follow_current", True
-    elif order.get("changed") is True or cur_digest != work_digest:
+    elif is_changed:
         mode, changed, rework, action = "post_start_substantive_change", True, True, "remand_or_restart"
     else:
         mode = "content_unchanged_version_bump" if cur_ver > work_ver else "matched_locked"
     return {
-        "versions": {
-            "registered": {"prescription_version": reg_ver if _pos_int(reg_ver) else None, "digest": reg_digest},
-            "current": {"prescription_id": order["prescription_id"], "prescription_version": cur_ver, "digest": cur_digest, "voided": voided, "superseded_by": superseded_by},
-            "work_started": {"lock_status": lock_status, "locked": lock_status == "locked",
-                             "content_version": work_ver if lock_status == "locked" else None, "content_digest": work_digest if lock_status == "locked" else None},
-        },
+        "versions": {"registered": {"prescription_version": reg_ver if _pos_int(reg_ver) else None, "digest": reg_digest},
+                     "current": {"prescription_id": order["prescription_id"], "prescription_version": cur_ver, "digest": cur_digest, "voided": voided, "superseded_by": superseded_by},
+                     "work_started": {"lock_status": lock_status, "locked": lock_status == "locked", "content_version": work_ver if lock_status == "locked" else None, "content_digest": work_digest if lock_status == "locked" else None}},
         "transition_mode": mode, "changed": changed, "rework_required": rework, "action_required": action,
         "follow_current": follow, "synthesize_old_instructions": False, "status_flags": sorted(flags), "unavailable_reasons": sorted(unavail),
-        "current_reference": {"order_id": order["order_id"], "order_version": order["version"], "prescription_id": order["prescription_id"],
-                              "prescription_version": cur_ver, "digest": cur_digest, "follows_current_evidence": follow and not anomalies},
-    }
+        "current_reference": {"order_id": order["order_id"], "order_version": order["version"], "prescription_id": order["prescription_id"], "prescription_version": cur_ver, "digest": cur_digest, "follows_current_evidence": follow and not anomalies}}
 
 
 def _origin_allowed(rx, allowed_origins, fallback=None) -> bool:
@@ -182,8 +167,7 @@ def _origin_allowed(rx, allowed_origins, fallback=None) -> bool:
 
 
 def _in_general_scope(order, viewer, req_pid, req_oid) -> bool:
-    if (not isinstance(viewer, dict) or viewer.get("auth_method") != "session"
-            or viewer.get("active", True) is not True or not _pos_int(viewer.get("staff_id"))):
+    if not isinstance(viewer, dict) or viewer.get("auth_method") != "session" or viewer.get("active", True) is not True or not _pos_int(viewer.get("staff_id")):
         return False
     pid = order["patient_id"]
     if (req_pid is not None and not _same_id(req_pid, pid)) or (req_oid is not None and not _same_id(req_oid, order["order_id"])):
@@ -195,28 +179,23 @@ def _in_general_scope(order, viewer, req_pid, req_oid) -> bool:
 def _is_authorized_pharmacist(order, rx, viewer, req_pid, req_oid, req_rx_id, req_rx_ver, allowed_origins) -> bool:
     if not _in_general_scope(order, viewer, req_pid, req_oid):
         return False
-    quals = viewer.get("qualifications")
-    revoked = () if viewer.get("revoked_qualifications") is None else viewer.get("revoked_qualifications")
+    quals, revoked = viewer.get("qualifications"), () if viewer.get("revoked_qualifications") is None else viewer.get("revoked_qualifications")
     if (any(viewer.get(k) not in (None, False) or type(viewer.get(k)) not in (type(None), bool) for k in ("permission_changed", "role_changed"))
-            or not isinstance(quals, _COLL) or not isinstance(revoked, _COLL)
-            or not all(isinstance(x, str) for x in (*quals, *revoked)) or PHARMACIST not in (set(quals) - set(revoked))
-            or (req_rx_id is not None and not _same_id(req_rx_id, order["prescription_id"]))
-            or (isinstance(rx, dict) and (not _same_id(rx.get("patient_id"), order["patient_id"])
-                                          or not _same_id(rx.get("prescription_id"), order["prescription_id"])))):
+            or not isinstance(quals, _COLL) or not isinstance(revoked, _COLL) or not all(isinstance(x, str) for x in (*quals, *revoked))
+            or PHARMACIST not in (set(quals) - set(revoked)) or (req_rx_id is not None and not _same_id(req_rx_id, order["prescription_id"]))
+            or (isinstance(rx, dict) and (not _same_id(rx.get("patient_id"), order["patient_id"]) or not _same_id(rx.get("prescription_id"), order["prescription_id"])))):
         return False
     if req_rx_ver is not None:
-        linked = {v for v in (order.get("content_version"), order.get("current_version"), order.get("registered_prescription_version"),
-                              rx.get("version") if isinstance(rx, dict) else None) if _pos_int(v)}
+        linked = {v for v in (order.get("content_version"), order.get("current_version"), order.get("registered_prescription_version"), rx.get("version") if isinstance(rx, dict) else None) if _pos_int(v)}
         if not _pos_int(req_rx_ver) or req_rx_ver not in linked:
             return False
     return _origin_allowed(rx, viewer.get("allowed_origins"), fallback=order) and _origin_allowed(rx, allowed_origins, fallback=order)
 
 
 def _in_scope(item, order) -> bool:
-    if not isinstance(item, dict) or _text(item.get("source_kind")) in _FORBIDDEN:
+    if not isinstance(item, dict) or _text(item.get("source_kind")) in _FORBIDDEN or not _same_id(item.get("patient_id"), order["patient_id"]):
         return False
-    if (item.get("patient_id") is not None and not _same_id(item["patient_id"], order["patient_id"])
-            or item.get("order_id") is not None and not _same_id(item["order_id"], order["order_id"])):
+    if item.get("order_id") is not None and not _same_id(item["order_id"], order["order_id"]):
         return False
     rx_id = item.get("prescription_id")
     return rx_id is None or _same_id(rx_id, order["prescription_id"]) or _same_id(item.get("reflected_prescription_id"), order["prescription_id"])
@@ -250,11 +229,10 @@ def build_pharmacist_diff_view(
         raise InvalidFields(["evidence"])
     state = evaluate_version_state(order, current_prescription, registered_prescription=registered_prescription,
                                    expected_order_version=expected_order_version, expected_prescription_version=expected_prescription_version)
-    ev = evidence or {}
+    ev = {} if evidence is None else evidence
     flags = set(state["status_flags"]) | {k for k in ("late_evidence", "evidence_corrected") if ev.get(k)}
-    unavail = set(state["unavailable_reasons"]) | {t for s in _ev_seq(ev, "unavailable_sources") if (t := _text(s))}
-    v_origins = viewer.get("allowed_origins")
-    residuals, active_res_inqs = [], set()
+    unavail = set(state["unavailable_reasons"]) | ({"evidence"} if evidence is None else set()) | {t for s in _ev_seq(ev, "unavailable_sources") if (t := _text(s))}
+    v_origins, residuals, active_res = viewer.get("allowed_origins"), [], {}
     for row in _ev_seq(ev, "residual_uses"):
         if not _in_scope(row, order):
             continue
@@ -265,10 +243,11 @@ def build_pharmacist_diff_view(
         if cancelled:
             flags.add("residual_use_cancelled")
         inq_id = row.get("inquiry_id") if _pos_int(row.get("inquiry_id")) else None
+        rec = {"use_id": row.get("use_id"), "item_key": row.get("item_key"), "line_no": row.get("line_no"), "inquiry_id": inq_id,
+               "cancelled": cancelled, "status_kind": None, "unresolved": False, "needs_recheck": cancelled or row_unavail or not active_rem}
         if not cancelled and not row_unavail and active_rem and inq_id is not None:
-            active_res_inqs.add(inq_id)
-        residuals.append({"use_id": row.get("use_id"), "item_key": row.get("item_key"), "line_no": row.get("line_no"),
-                          "inquiry_id": inq_id, "cancelled": cancelled, "needs_recheck": cancelled or row_unavail or not active_rem})
+            active_res.setdefault(inq_id, []).append(rec)
+        residuals.append(rec)
     inquiries, seen_inqs, dedup_inqs = [], set(), set()
     for row in _ev_seq(ev, "inquiries"):
         if not _in_scope(row, order):
@@ -278,57 +257,48 @@ def build_pharmacist_diff_view(
             continue
         if kind == "draft":
             continue
-        inq_id = row.get("inquiry_id") if _pos_int(row.get("inquiry_id")) else None
+        inq_id, unresolved = (row.get("inquiry_id") if _pos_int(row.get("inquiry_id")) else None), kind in _UNRESOLVED_INQUIRIES
         if inq_id is not None:
-            if inq_id in active_res_inqs:
-                dedup_inqs.add(inq_id)
-                continue
             if inq_id in seen_inqs:
                 continue
             seen_inqs.add(inq_id)
-        inquiries.append({"inquiry_id": inq_id, "status_kind": kind,
-                          "target_key": row.get("target_key") or row.get("target_drug"), "unresolved": kind in _UNRESOLVED_INQUIRIES})
+            if inq_id in active_res:
+                dedup_inqs.add(inq_id)
+                for u in active_res[inq_id]:
+                    u["status_kind"], u["unresolved"], u["needs_recheck"] = kind, unresolved, u["needs_recheck"] or unresolved
+                continue
+        inquiries.append({"inquiry_id": inq_id, "status_kind": kind, "target_key": row.get("target_key") or row.get("target_drug"), "unresolved": unresolved})
     cur_ver = state["versions"]["current"]["prescription_version"]
-    allow_eff = not (set(state["status_flags"]) - {"remand"}) and cur_ver is not None
-    targets = []
+    allow_eff, targets = not (set(state["status_flags"]) - {"remand"}) and cur_ver is not None, []
     for row in _ev_seq(ev, "targets"):
-        if (not _in_scope(row, order) or row.get("confirmed") is False
-                or (row.get("prescription_version") is not None and cur_ver is not None and not _same_id(row["prescription_version"], cur_ver))):
+        row_ver = row.get("prescription_version")
+        if not _in_scope(row, order) or row.get("confirmed") is False or (row_ver is not None and (not _pos_int(row_ver) or (cur_ver is not None and not _same_id(row_ver, cur_ver)))):
             continue
         if (row_unavail := bool(row.get("unavailable"))):
             unavail.add(f"target:{row.get('target_key', 'unknown')}")
         pkg, dt = _clean_origin(row.get("packaging_origin")), _clean_origin(row.get("date_origin"))
-        unrec = row.get("basis_recorded") is False or pkg == BASIS_UNRECORDED or dt == BASIS_UNRECORDED
-        refs_raw = row.get("allowed_references")
+        unrec, refs_raw = row_ver is None or row.get("basis_recorded") is False or pkg == BASIS_UNRECORDED or dt == BASIS_UNRECORDED, row.get("allowed_references")
         if refs_raw is not None and not isinstance(refs_raw, _SEQ):
             unavail.add(f"target_refs:{row.get('target_key', 'unknown')}")
             refs = []
         else:
-            refs = [c for r in (refs_raw or ()) if _in_scope(r, order) and _origin_allowed(r, v_origins)
-                    and _origin_allowed(r, allowed_origins) and (c := _strip_forbidden(r)) is not None]
+            refs = [c for r in (refs_raw or ()) if _in_scope(r, order) and _origin_allowed(r, v_origins) and _origin_allowed(r, allowed_origins) and (c := _strip_forbidden(r)) is not None]
         tkey, lno = row.get("target_key"), row.get("line_no")
         targets.append({
-            "target_key": tkey, "effective_instruction": _strip_forbidden(row.get("effective_instruction")) if allow_eff else None,
+            "target_key": tkey, "effective_instruction": _strip_forbidden(row.get("effective_instruction")) if allow_eff and row_ver is not None else None,
             "original_diff": _strip_forbidden(row.get("original_diff")), "packaging_origin": pkg, "date_origin": dt, "non_dispensed": bool(row.get("non_dispensed")),
-            "residual_links": [u for u in residuals if (_pos_int(lno) and _same_id(u["line_no"], lno))
-                               or (tkey is not None and type(u["item_key"]) is type(tkey) and u["item_key"] == tkey)],
-            "unresolved_inquiries": [i for i in inquiries if i["unresolved"] and tkey is not None
-                                     and type(i["target_key"]) is type(tkey) and i["target_key"] == tkey],
+            "residual_links": [u for u in residuals if (_pos_int(lno) and _same_id(u["line_no"], lno)) or (tkey is not None and type(u["item_key"]) is type(tkey) and u["item_key"] == tkey)],
+            "unresolved_inquiries": [i for i in inquiries if i["unresolved"] and tkey is not None and type(i["target_key"]) is type(tkey) and i["target_key"] == tkey],
             "old_pack_scope": _strip_forbidden(row.get("old_pack_scope")), "recheck_points": _strip_forbidden(row.get("recheck_points") or []) or [],
-            "allowed_references": refs, "basis_state": "partial_unavailable" if row_unavail else (BASIS_UNRECORDED if unrec else "confirmed"),
-        })
+            "allowed_references": refs, "basis_state": "partial_unavailable" if row_unavail else (BASIS_UNRECORDED if unrec else "confirmed")})
     blocked = copy.deepcopy(order.get("blocked_reasons") or [])
-    needs_review = bool(
-        flags or state["changed"] or blocked or any(i["unresolved"] for i in inquiries) or any(u["needs_recheck"] for u in residuals)
-        or any(t["non_dispensed"] or t["old_pack_scope"] or t["recheck_points"] or t["basis_state"] == BASIS_UNRECORDED or t["original_diff"] for t in targets)
-    )
-    return {
-        "order_id": order["order_id"], "order_version": order["version"], "patient_id": order["patient_id"], "prescription_id": order["prescription_id"],
-        "step": _text(order["step"]), "status": _text(order["status"]), **state, "status_flags": sorted(flags), "unavailable_sources": sorted(unavail),
-        "review_status": "partial_unavailable" if unavail else ("review_required" if needs_review else "no_review_needed"),
-        "targets": targets, "residual_uses": residuals, "inquiries": inquiries, "deduplicated_inquiry_ids": sorted(dedup_inqs),
-        "blocked_reasons": blocked, "required_detail_sections": copy.deepcopy(order.get("required_detail_sections") or []),
-    }
+    needs_review = bool(flags or state["changed"] or blocked or any(i["unresolved"] for i in inquiries) or any(u["needs_recheck"] for u in residuals)
+                        or any(t["non_dispensed"] or t["old_pack_scope"] or t["recheck_points"] or t["basis_state"] == BASIS_UNRECORDED or t["original_diff"] for t in targets))
+    return {"order_id": order["order_id"], "order_version": order["version"], "patient_id": order["patient_id"], "prescription_id": order["prescription_id"],
+            "step": _text(order["step"]), "status": _text(order["status"]), **state, "status_flags": sorted(flags), "unavailable_sources": sorted(unavail),
+            "review_status": "partial_unavailable" if unavail else ("review_required" if needs_review else "no_review_needed"), "targets": targets,
+            "residual_uses": residuals, "inquiries": inquiries, "deduplicated_inquiry_ids": sorted(dedup_inqs),
+            "blocked_reasons": blocked, "required_detail_sections": copy.deepcopy(order.get("required_detail_sections") or [])}
 
 
 def project_order_response(order, current_prescription, *, viewer, **kwargs) -> dict | None:
