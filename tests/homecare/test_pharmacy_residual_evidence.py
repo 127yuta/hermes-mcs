@@ -128,14 +128,22 @@ def test_correction_scope_and_outdated_basis(db):
 @pytest.mark.parametrize("day,conflict", [(11, False), (19, True)])
 def test_source_correction_uses_the_first_explicit_end_across_same_day_papers(db, day, conflict):
     actor, patient = kit.staff_and_patient(db)
-    first = issue(db, actor, patient, drugs=[line(days=6, started_on="2026-01-05", ended_on="2026-01-10")])
+    first = issue(db, actor, patient, drugs=[line("合成薬B", drug_code="690000002", days=6,
+                                                 started_on="2026-01-05", ended_on="2026-01-10")])
     later = create_separate(db, {"patient_id": patient, "institution": "合成医院", "issued_on": "2026-01-05",
                                  "prescription_kind": "regular",
                                  "lines": [line(days=14, started_on="2026-01-05", ended_on="2026-01-18")]}, actor=actor)
     api.write(db, "supply.adjust", {"patient": patient, "kind": "runout", "date": f"2026-01-{day}",
                                      "reason": "合成の補正", "basis_prescription": later["prescription_id"],
                                      "expected_basis_version": later["version"]}, actor=actor, registry=kit.REGISTRY)
+    count(db, actor, first, 4)
+    observed = observation(db, actor, visit(db, actor, patient), later, "all", True)
+    early = read(db, first)
+    assert len(early["counts"]) == 1 and not read(db, later)["counts"]
     supply = read(db, later)["supply"]
+    assert supply == early["supply"]
+    assert supply["adjustments"][0]["basis_prescription_id"] == later["prescription_id"]
+    assert supply["forecast"]["observed"]["observation_id"] == observed["observation_id"]
     assert supply["forecast"]["runout_basis"]["prescription_id"] == first["prescription_id"]
     assert supply["forecast"]["dates"]["runout"]["calculated"] == "2026-01-11"
     assert supply["adjustments"][0]["period_conflict"] is conflict

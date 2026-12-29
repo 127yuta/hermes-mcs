@@ -374,8 +374,15 @@ function residualEvidenceText(data, item) {
   if (observed) {
     const scope = observed.covers === "all" ? "手元全部" : "前回分のみ";
     const day = observed.includes_visit_day ? "当日を含む" : "当日を除く";
-    lines.push("処方元全体　" + longDay(observed.visit_date) + "に残り" + observed.remaining_days + "日分（" + scope + "、" + day + "）" +
-      (observed.dates?.runout ? "。薬が切れる見込み " + longDay(observed.dates.runout) : "。薬が切れる日は算出できません。"));
+    lines.push("処方元全体　" + longDay(observed.visit_date) + "に残り" + observed.remaining_days + "日分（" + scope + "、" + day + "）");
+    const runout = observed.dates?.runout, calculated = forecast.dates?.runout?.calculated;
+    if (!runout) lines.push("残薬から薬が切れる日は算出できません。");
+    else if (adjustments.some(a => a.active && a.kind === "runout")) {
+      lines.push("残薬からの計算日　" + longDay(runout));
+    } else {
+      lines.push("薬が切れる見込み　" + longDay(runout) + "（残薬から・確定待ち）",
+        "いまの計算日　" + (calculated ? longDay(calculated) : "算出できません"));
+    }
   }
   for (const adj of adjustments.filter(a => a.active)) {
     const changed = forecast?.dates?.[adj.kind]?.correction?.observation_state;

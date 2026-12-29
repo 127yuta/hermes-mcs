@@ -404,9 +404,17 @@ async function residualEvidenceScope() {
     await settle();
     assert.match(content(form), /9錠.*別の処方元で活用 3錠.*残り 6錠/);
     assert.match(content(form), /本人の申告/);
-    assert.match(content(form), /処方元全体.*5日分.*前回分のみ.*当日を除く.*1月28日/);
+    assert.match(content(form), /処方元全体.*5日分.*前回分のみ.*当日を除く/);
+    assert.match(content(form), /残薬からの計算日.*1月28日/);
+    assert.doesNotMatch(content(form), /確定待ち/);
     assert.doesNotMatch(content(form), /2錠|家族の申告/);
     assert.match(content(form), /1月26日.*再確認.*服用期間と合いません/);
+    select("2:1");
+    pending.pop()({...data, supply: {adjustments: [], forecast: {...data.supply.forecast,
+      dates: {runout: {calculated: "2026-01-19", correction: null}}}}});
+    await settle();
+    assert.match(content(form), /1月28日.*残薬から・確定待ち/);
+    assert.match(content(form), /いまの計算日.*1月19日/);
     const places = ["morning", "evening", "unknown"].map((timing, index) => ({
       source: "direct", timing, result: ["set", "empty", "unclear"][index], current: true, witnessed: index < 2,
       visit_date: "2026-01-08", observed_at: "2026-01-07T09:30", targets: [{item_key: 11}],

@@ -123,19 +123,23 @@ def _places(db, patient, prescription, keys):
 
 def _supply(db, patient, rx, source):
     ident = rx["prescription_id"]
+    readings = expected.correctable_many(db, [patient], include_runout=True)[patient]
+    # A source's newest day may consist of several separate prescriptions. The newest ID carries the correction.
+    forecast = next((r for r in readings if r["key"] == source and [ident, rx["version"]] in r["issue_versions"]), None)
+    versions = dict(forecast["issue_versions"]) if forecast else {ident: rx["version"]}
+    ids = json.dumps(sorted(versions))
     observations = [dict(r) for r in db.execute("""
         SELECT o.*,v.visit_date,v.version AS visit_version,v.status AS visit_status
         FROM pharmacy_supply_observations o JOIN visits v USING(patient_id,visit_id)
-        WHERE o.patient_id=? AND o.basis_prescription_id=? ORDER BY o.observation_id""", (patient, ident))]
+        WHERE o.patient_id=? AND o.basis_prescription_id IN (SELECT value FROM json_each(?))
+        ORDER BY o.observation_id""", (patient, ids))]
     for row in observations:
-        row["old_version"] = row["basis_version"] != rx["version"]
+        row["old_version"] = row["basis_version"] != versions[row["basis_prescription_id"]]
     adjustments = [dict(r) for r in db.execute("""
         SELECT adjustment_id, version, kind, adjusted_on, observation_id, observation_version,
-               created_by, created_at, cancelled_by, cancelled_at
-        FROM pharmacy_supply_adjustments WHERE patient_id=? AND basis_prescription_id=?
-        ORDER BY adjustment_id""", (patient, ident))]
-    readings = expected.correctable_many(db, [patient], include_runout=True)[patient]
-    forecast = next((r for r in readings if r["key"] == source and r["prescription_id"] == ident), None)
+               basis_prescription_id, created_by, created_at, cancelled_by, cancelled_at
+        FROM pharmacy_supply_adjustments WHERE patient_id=? AND basis_prescription_id IN (SELECT value FROM json_each(?))
+        ORDER BY adjustment_id""", (patient, ids))]
     first = forecast and forecast.get("runout_basis")
     stale = {o["observation_id"] for o in observations if o["old_version"]}
     if forecast:
