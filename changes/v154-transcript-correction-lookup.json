@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "会話の訂正文を聞き取りと報告書で同じ手順で照合",
+  "summary": "訪問会話の訂正と取り消しは、聞き取りの出典と報告書に引用できる内容の確認に従来どおり反映されます。職員の認証と患者の閲覧範囲、外部への転記を制限する条件は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "薬局の処理から録音機能の内部関数を直接呼ばず、職員の認証状態の確認と発言の訂正にそれぞれ共通の関数を使います。"
+  ],
+  "refs": [
+    "#1713",
+    "mcs/homecare/core/homecare_transcript_curation.py",
+    "mcs/homecare/pharmacy/pharmacy_hearings.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_sources.py"
+  ]
+}
