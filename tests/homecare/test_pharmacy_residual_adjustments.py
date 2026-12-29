@@ -21,10 +21,7 @@ from techo_testkit import encode, example
 SENT = "2027-01-04T09:00"
 ANS = {"answered_at": "2027-01-04T10:00", "answer": "合成薬Aのみ21日分へ変更", "answer_source": "合成医に電話確認"}
 C02_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "rx_timeline_cases_a_d.json"
-QR62 = ("\r\n".join(["JAHIS11", "1,1,9100003,12,合成診療所", "2,,合成住所", "3,000-000-0022,,", "4,1,,合成科",
-                     "5,,,合成 医師", "11,,合成 太郎,", "12,2", "13,4100817", "22,99989898", "23,TESTPOLICY,TESTID,1,01",
-                     "27,99000004,9988991", "51,5081217", "62,2", "101,1,1,,28", "111,1,1,,１日１回朝食後,1",
-                     "201,1,1,1,2,690000001,,1,1,錠"]) + "\r\n\x1a").encode("shift_jis")
+QR62 = ("\r\n".join(["JAHIS11", "1,1,9100003,12,合成診療所", "2,,合成住所", "3,000-000-0022,,", "4,1,,合成科", "5,,,合成 医師", "11,,合成 太郎,", "12,2", "13,4100817", "22,99989898", "23,TESTPOLICY,TESTID,1,01", "27,99000004,9988991", "51,5081217", "62,2", "101,1,1,,28", "111,1,1,,１日１回朝食後,1", "201,1,1,1,2,690000001,,1,1,錠"]) + "\r\n\x1a").encode("shift_jis")
 
 
 @pytest.fixture
@@ -95,18 +92,21 @@ def test_positions_line_digest_trace_and_duplicate_drug_lines(world):
 def test_c02_effective_split_preserves_original_and_b_days(world):
     db, pharm, _, p1, _ = world
     assert {c["id"]: c for c in json.loads(C02_FIXTURE.read_text(encoding="utf-8"))["cases"]}["C02"]["expected"]["facts"] == {"days": {"A": 21, "B": 28}, "split": True, "original_rp": 1}
-    r1 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"),
-                             line("合成薬B", rp_no=1, drug_code="690000002", days=28, started_on="2027-01-04")])
-    r2 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=21, started_on="2027-01-04"),
-                             line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04")])
-    fin = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r1["prescription_id"]),
-               status="partial", reflected_prescription_id=r2["prescription_id"], reflected_scope="合成薬A、合成薬Aのみ")
+    r1 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"), line("合成薬B", rp_no=1, drug_code="690000002", days=28, started_on="2027-01-04")])
+    r2 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=21, started_on="2027-01-04"), line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04")])
+    fin = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r1["prescription_id"]), status="partial", reflected_prescription_id=r2["prescription_id"], reflected_scope="合成薬A、合成薬Aのみ")
     for qid in (r1["prescription_id"], r2["prescription_id"]):
         a, b = _ro(db, p1, qid, allowed={11})["effective_prescription"]["lines"]
         assert (a["rp_no"], a["original_rp_no"], a["split_from_original_rp"], a["days"], a["original_days"], a["ended_on"]) == (1, 1, 1, 21, 28, "2027-01-24")
         assert (b["rp_no"], b["original_rp_no"], b["split_from_original_rp"], b["days"], b["original_days"], b["ended_on"]) == (2, 1, 1, 28, 28, "2027-01-31")
         assert a["applied_inquiry_id"] == fin["inquiry_id"] and b["applied_inquiry_id"] is None and a["reason"] == "残薬7日分調整"
     assert [r["days"] for r in _ro(db, p1, r1["prescription_id"], allowed={11})["original_prescription"]["lines"]] == [28, 28]
+    r3 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"), line("合成薬B", rp_no=1, drug_code="690000002", days=28, started_on="2027-01-04")])
+    a3 = _answered(db, pharm, p1, r3["prescription_id"])
+    rx.update(db, r3["prescription_id"], {"lines": [line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04"), line("合成薬A", rp_no=1, drug_code="690000001", days=21, started_on="2027-01-04")], "prep_groups": [], "mixes": []}, expected_version=1, actor=pharm)
+    _inq(db, pharm, "resolve", a3, status="partial", reflected_prescription_id=r3["prescription_id"], prescription_version=2, reflected_scope="合成薬Aのみ")
+    b3, a3_eff = _ro(db, p1, r3["prescription_id"], allowed={11})["effective_prescription"]["lines"]
+    assert (b3["rp_no"], b3["split_from_original_rp"], a3_eff["rp_no"], a3_eff["days"]) == (2, 1, 1, 21)
 
 
 def test_original_instructions_62_receipts_styles_conflict_and_techo_421(world):

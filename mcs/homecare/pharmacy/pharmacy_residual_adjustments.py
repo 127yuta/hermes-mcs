@@ -153,9 +153,9 @@ def _pair_after(b, before_rows, after_rows):
         return None, "drug_mismatch" if not same_a else "ambiguous_target"
     if len(same_a) == 1:
         return same_a[0], None
-    if b["timings"] and len(hits := [a for a in same_a if a["timings"] == b["timings"]]) == 1:
+    if b["timings"] and len([x for x in same_b if x["timings"] == b["timings"]]) == 1 and len(hits := [a for a in same_a if a["timings"] == b["timings"]]) == 1:
         return hits[0], None
-    hits = [a for a in same_a if a["position"] == b["position"] and (not b["timings"] or a["timings"] == b["timings"])]
+    hits = [a for a in same_a if a["position"] == b["position"] and a["timings"] == b["timings"]]
     return (hits[0], None) if len(hits) == 1 else (None, "ambiguous_target")
 
 
@@ -213,7 +213,7 @@ def _split_rps(before_rows, after_rows, updates):
     by_rp, app = {}, {u["before"]["line_key"]: u["after"] for u in updates}
     for r in before_rows:
         by_rp.setdefault(r["rp_no"], []).append(r)
-    return {rp for rp, ms in by_rp.items() if len(ms) >= 2 and (
+    return {rp for rp, ms in by_rp.items() if len(ms) >= 2 and any(m["line_key"] in app for m in ms) and (
         len({p["rp_no"] for m in ms if (p := app.get(m["line_key"]) or _pair_after(m, before_rows, after_rows)[0])}) > 1
         or len({p["days"] for m in ms if (p := app.get(m["line_key"]) or _pair_after(m, before_rows, after_rows)[0])}) > 1)}
 
@@ -252,7 +252,7 @@ def _build_effective(original, evals, queried_id):
                 u0, splits = ev["updates"][0], _split_rps(ev["updates"][0]["before_rows"], ev["updates"][0]["after_rows"], ev["updates"])
                 if hit := next(((m, p) for m in u0["before_rows"] if m["rp_no"] in splits
                                 and (p := _pair_after(m, u0["before_rows"], u0["after_rows"])[0]) is not None
-                                and (m["line_key"] == orig["line_key"] or (u0["inquiry"]["reflected_prescription_id"] == queried_id and p["line_key"] == orig["line_key"]))), None):
+                                and (p["line_key"] == orig["line_key"] if u0["inquiry"]["reflected_prescription_id"] == queried_id else m["line_key"] == orig["line_key"])), None):
                     orig_rp, split_rp, rp_no = hit[0]["rp_no"], hit[0]["rp_no"], hit[1]["rp_no"]
                     break
         lines.append({"line_key": orig["line_key"], "position": orig["position"], "drug_name": orig["drug_name"],
