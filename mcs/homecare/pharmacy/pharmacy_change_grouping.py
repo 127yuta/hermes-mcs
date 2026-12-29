@@ -38,6 +38,22 @@ def _ident(v):
     return v if positive(v) else _text(v)
 
 
+def _flag(obj, key):
+    """打ち消し側の旗。False/None と明示されない値はすべて立っているとみなす。"""
+    value = obj.get(key)
+    return value is not None and value is not False
+
+
+def _unproven(obj, key):
+    """証明側の旗。指定があるのに True でなければ未証明とする。"""
+    return key in obj and obj[key] is not True
+
+
+def _require(*checks):
+    if bad := [name for name, ok in checks if not ok]:
+        raise InvalidFields(bad)
+
+
 def _src_key(obj, *, strict=False):
     vals = [_ident(obj[k]) for k in ("source_key", "source_id") if k in obj and (strict or obj[k] is not None)]
     return vals[0] if vals and all(v is not None and v == vals[0] for v in vals) else None
@@ -90,35 +106,32 @@ def _ref_mismatch(raw_ref, ref, ed):
 
 
 def _instruction_ref(record):
-    raw = record.get("instruction") or record.get("instruction_ref")
-    nested, src = isinstance(raw, dict), raw if isinstance(raw, dict) else record
-    inst_id = _ident(src.get("instruction_id") or src.get("id" if nested else "origin_instruction_id"))
-    inst_ver = _ident(src.get("instruction_version") if "instruction_version" in src else (src.get("version") if nested else None))
-    kind = _text(src.get("origin_kind") or src.get("instruction_kind") or (src.get("kind") if nested else None))
-    missing = [n for n, ok in (("missing_instruction_id", inst_id is not None and record.get("origin_proven") is not False),
+    inst_id, inst_ver, kind = _ident(record.get("instruction_id")), _ident(record.get("instruction_version")), _text(record.get("origin_kind"))
+    missing = [n for n, ok in (("missing_instruction_id", inst_id is not None and not _unproven(record, "origin_proven")),
                                ("missing_instruction_kind", kind is not None), ("missing_instruction_version", inst_ver is not None)) if not ok]
     return (None, missing) if missing else ({"origin_kind": kind, "instruction_id": inst_id, "instruction_version": inst_ver}, [])
 
 
 def _has_locator(*refs):
-    return any(r is not None and any(r[k] is not None for k in _LOCATOR_KEYS) for r in refs)
+    """処方IDと版を持つ行参照だけを行の特定に使う。"""
+    return any(r is not None and r["prescription_id"] is not None and r["version"] is not None
+               and any(r[k] is not None for k in _LOCATOR_KEYS) for r in refs)
 
 
 def _drug_info(record, before_ref, after_ref, *, rp_no, source_key, dept, base_ed, cur_ed, inst_ref, change_kind, period_info, slots, diffs, unkeyed_seen):
-    raw = record.get("drug") if isinstance(record.get("drug"), dict) else {}
-    vals = {k: _text(record.get(k) or raw.get(k)) for k in ("code_system", "drug_code", "drug_name", "strength")}
-    explicit, dkey = _text(record.get("drug_key") or raw.get("drug_key")), None
+    vals = {k: _text(record.get(k)) for k in ("code_system", "drug_code", "drug_name", "strength")}
+    explicit, dkey = _text(record.get("drug_key")), None
     if vals["drug_code"]:
         dkey = canonical_drug_key({"code_system": vals["code_system"] or "", "drug_code": vals["drug_code"]})
-    elif explicit:
-        sys_name, sep, code = (explicit[5:] if explicit.startswith("code:") else explicit).partition(":")
-        if sep and code.strip() and (explicit.startswith("code:") or (sys_name.strip() and sys_name.strip() not in ("name", "unkeyed"))):
+    elif explicit and explicit.startswith("code:"):
+        sys_name, sep, code = explicit[5:].partition(":")
+        if sep and code.strip():
             dkey = canonical_drug_key({"code_system": sys_name.strip(), "drug_code": code.strip()})
     if dkey is None:
         name = vals["drug_name"] or (explicit[5:].strip() if explicit and explicit.startswith("name:") else explicit)
         identity = [vals["strength"], name, rp_no, _ref_tag(before_ref), _ref_tag(after_ref),
                     [record.get(k) for k in _LOCATOR_KEYS], source_key, dept, base_ed, cur_ed]
-        if any(record.get(k) is not None for k in _LOCATOR_KEYS) or _has_locator(before_ref, after_ref):
+        if (base_ed or cur_ed) and any(record.get(k) is not None for k in _LOCATOR_KEYS) or _has_locator(before_ref, after_ref):
             dkey = f"unkeyed:{payload_hash(identity)[:16]}"  # 同じ行の複数の理由は1薬
         else:  # 行を特定できない明細は1件ずつ分ける（多く数えても、別の薬は統合しない）
             base_h = payload_hash([*identity, inst_ref, change_kind, period_info, slots, diffs])
@@ -133,22 +146,22 @@ def _differences(record):
     for axis, d_keys, b_key, a_key in (("dose", ("dose", "dose_diff"), "before_dose", "after_dose"),
                                        ("timing", ("timing", "timing_diff"), "before_timings", "after_timings"),
                                        ("date", ("date", "period", "date_diff", "period_diff"), "before_period", "after_period")):
-        val = next((src[k] for k in d_keys if k in src), next((record[k] for k in d_keys if record.get(k) is not None), None))
+        val = next((d[k] for d in (src, record) for k in d_keys if d.get(k) is not None), None)
         if val is None and (b_key in record or a_key in record) and record.get(b_key) != record.get(a_key):
             val = {"before": record.get(b_key), "after": record.get(a_key)}
         diffs[axis] = deepcopy(val)
-    raw_in = src.get("input_required") if "input_required" in src else record.get("input_required")
+    raw_in = src.get("input_required") or record.get("input_required")
     if isinstance(raw_in, (list, tuple, set, frozenset)):
         fields = sorted({f.strip() for f in raw_in if isinstance(f, str) and f.strip()})
         diffs["input_required"] = {"fields": fields, "reasons": []} if fields else None
     else:
-        diffs["input_required"] = deepcopy(raw_in) if isinstance(raw_in, dict) and raw_in else ({"fields": [], "reasons": ["input_required"]} if raw_in is True else None)
+        diffs["input_required"] = deepcopy(raw_in) if isinstance(raw_in, dict) and raw_in else ({"fields": [], "reasons": ["input_required"]} if raw_in else None)
     return diffs, sorted(k for k, v in diffs.items() if v is not None)
 
 
 def _continuity_ok(raw, change_kind, before_ref, after_ref):
     b_ok, a_ok = _has_locator(before_ref), _has_locator(after_ref)
-    if raw.get("continuity_proven") is False or (not b_ok and not a_ok):
+    if _unproven(raw, "continuity_proven") or (not b_ok and not a_ok):
         return False
     if change_kind in _ADD_KINDS or change_kind in _STOP_KINDS:
         return a_ok if change_kind in _ADD_KINDS else b_ok
@@ -175,27 +188,35 @@ def _seq_mismatch(seq, expected_seq):
     return ("delayed" if positive(seq) and seq < expected_seq else "evidence_mismatch", "sequence_mismatch")
 
 
-def _uncomparable_reason(record, source_key, base_ed, cur_ed, expected_seq, exp_source, exp_base, exp_cur, *, inherited_seq=None, ref_bad=False):
-    raw_status = _text(record.get("status"))
-    if raw_status in _REASON_MAP or (raw_status is not None and raw_status not in _COMPARABLE_STATUSES):
-        return _REASON_MAP.get(raw_status, "undecidable"), raw_status
-    if record.get("cancelled_at") is not None or record.get("voided_at") is not None or record.get("withdrawn") is True:
+def _status_reason(record):
+    status = _text(record.get("status"))
+    if status in _REASON_MAP or (status is not None and status not in _COMPARABLE_STATUSES):
+        return _REASON_MAP.get(status, "undecidable"), status
+    return None
+
+
+def _context_reason(record, source_key, base_ed, cur_ed, expected_seq, exp_source, exp_base, exp_cur, *, inherited_seq=None, mismatch=None):
+    """状態以外（取消・遅延・順序・版・根拠）から比較できない理由を返す。"""
+    if record.get("cancelled_at") is not None or record.get("voided_at") is not None or _flag(record, "withdrawn"):
         return "cancelled", "cancelled"
-    if record.get("delayed") is True or record.get("stale") is True:
-        return "delayed", "stale_response" if record.get("stale") is True else "delayed"
+    if _flag(record, "delayed") or _flag(record, "stale"):
+        return "delayed", "stale_response" if _flag(record, "stale") else "delayed"
     if bad := _seq_mismatch(record.get("response_seq") if "response_seq" in record else inherited_seq, expected_seq):
         return bad
     if exp_source is not None and source_key != exp_source:
         return "evidence_mismatch", "source_mismatch"
     if exp_cur is not None and cur_ed != exp_cur:
         return ("delayed", "stale_edition") if cur_ed is not None and cur_ed["prescription_id"] == exp_cur["prescription_id"] and cur_ed["version"] < exp_cur["version"] else ("evidence_mismatch", "edition_mismatch")
-    if record.get("evidence_matched") is False or (exp_base is not None and base_ed != exp_base):
-        return "evidence_mismatch", "evidence_mismatch" if record.get("evidence_matched") is False else "base_edition_mismatch"
-    if ref_bad:
-        return "evidence_mismatch", "ref_edition_mismatch"
-    if record.get("unreadable_direction") is True or record.get("confirmation") == "conflict" or record.get("comparable") is False:
-        return "undecidable", "unreadable_direction" if record.get("unreadable_direction") is True else ("conflict" if record.get("confirmation") == "conflict" else "uncomparable")
-    return None
+    unmatched = _unproven(record, "evidence_matched")
+    if unmatched or (exp_base is not None and base_ed != exp_base):
+        return "evidence_mismatch", "evidence_mismatch" if unmatched else "base_edition_mismatch"
+    if mismatch:
+        return "evidence_mismatch", mismatch
+    if _flag(record, "unreadable_direction"):
+        return "undecidable", "unreadable_direction"
+    if record.get("confirmation") == "conflict":
+        return "undecidable", "conflict"
+    return ("undecidable", "uncomparable") if _unproven(record, "comparable") else None
 
 
 def _u_entry(reason, detail, *, drug_key=None, rp_no=None, source_key=None, base_ed=None, cur_ed=None, inst_ref=None, before_ref=None, after_ref=None):
@@ -211,7 +232,8 @@ def _build_group(group_key, unit_kind, unproved, meta, items):
             "diff_axes": sorted({ax for x in ordered for ax in x["diff_axes"]}), "items": ordered}
 
 
-def _result(pid, groups, uncomparable, fetch_count=0, no_change_ok=True):
+def _result(pid, buckets=None, diffs_out=(), uncomparable=(), *, fetch_count=0, no_change_ok=True):
+    groups = [_build_group(k, UNIT_INSTRUCTION, (), m, it) for k, (m, it) in (buckets or {}).items()] + list(diffs_out)
     ordered_g = sorted(groups, key=lambda g: (0 if g["unit_kind"] == UNIT_INSTRUCTION else 1, g["effective_period"]["starts_on"] or "",
                                               g["effective_period"]["ends_on"] or "", g["timings"], g["change_kind"] or "", g["group_key"], g["items"][0]["stable_key"]))
     ordered_u = sorted(uncomparable, key=lambda u: (u["reason"], u["detail_reason"], u["drug_key"] or "", u["rp_no"] or 0,
@@ -236,36 +258,38 @@ def _ingest_records(pid, records, buckets, diffs_out, uncomparable, unkeyed_seen
         if not _is_visible(raw, pid, allowed_patients, allowed_sources):
             continue
         visible += 1
-        raw_b, raw_a = raw.get("before_ref") or raw.get("origin_ref"), raw.get("after_ref") or raw.get("current_ref")
+        raw_b, raw_a = raw.get("before_ref"), raw.get("after_ref")
         before_ref, after_ref = _line_ref(raw_b), _line_ref(raw_a)
         source_key, dept = _src_key(raw), _text(raw.get("department")) or ""
         base_ed = _extract_ed(raw, _BASE_ED_SPEC, _edition(before_ref))
         cur_ed = _extract_ed(raw, _CUR_ED_SPEC, _edition(after_ref))
         inst_ref, inst_missing = _instruction_ref(raw)
-        change_kind, (diffs, diff_axes), raw_status = _text(raw.get("change_kind") or raw.get("relation")), _differences(raw), _text(raw.get("status"))
-        p_src = raw.get("effective_period") or raw.get("period")
+        kinds = [_text(raw.get(k)) for k in ("change_kind", "relation")]
+        change_kind, (diffs, diff_axes), raw_status = kinds[0] or kinds[1], _differences(raw), _text(raw.get("status"))
+        p_src = raw.get("effective_period")
         p_src = p_src if isinstance(p_src, dict) else raw
         start, end, first, last = (_text(p_src.get(k)) for k in ("starts_on", "ends_on", "first_timing", "last_timing"))
         period_info = {"starts_on": start, "first_timing": first, "ends_on": end, "last_timing": last}
+        alias_bad = all(kinds) and kinds[0] != kinds[1] or any(raw.get(k) is not None and _text(raw[k]) != v for k, v in period_info.items())
         raw_t = raw.get("timings")
         valid_t = [t for t in raw_t if isinstance(t, str) and t in SLOTS] if isinstance(raw_t, (list, tuple)) and raw_t else []
-        slots, timings_ok = sorted(set(valid_t), key=SLOTS.index), bool(valid_t) and len(valid_t) == len(raw_t) and raw.get("timings_proven", True) is True
+        slots, timings_ok = sorted(set(valid_t), key=SLOTS.index), bool(valid_t) and len(valid_t) == len(raw_t) and not _unproven(raw, "timings_proven")
         rp_no = raw.get("rp_no") if positive(raw.get("rp_no")) else ((after_ref or {}).get("rp_no") or (before_ref or {}).get("rp_no"))
         drug_key, drug_info = _drug_info(raw, before_ref, after_ref, rp_no=rp_no, source_key=source_key, dept=dept, base_ed=base_ed, cur_ed=cur_ed,
                                          inst_ref=inst_ref, change_kind=change_kind, period_info=period_info, slots=slots, diffs=diffs, unkeyed_seen=unkeyed_seen)
         ctx = {"drug_key": drug_key, "rp_no": rp_no, "source_key": source_key, "base_ed": base_ed, "cur_ed": cur_ed, "inst_ref": inst_ref, "before_ref": before_ref, "after_ref": after_ref}
-        ref_bad = _ref_mismatch(raw_b, before_ref, base_ed) or _ref_mismatch(raw_a, after_ref, cur_ed)
-        if bad := _uncomparable_reason(raw, source_key, base_ed, cur_ed, expected_seq, exp_source, exp_base, exp_cur, inherited_seq=inherited_seq, ref_bad=ref_bad):
+        mismatch = "ref_edition_mismatch" if _ref_mismatch(raw_b, before_ref, base_ed) or _ref_mismatch(raw_a, after_ref, cur_ed) else ("alias_mismatch" if alias_bad else None)
+        if bad := _status_reason(raw) or _context_reason(raw, source_key, base_ed, cur_ed, expected_seq, exp_source, exp_base, exp_cur, inherited_seq=inherited_seq, mismatch=mismatch):
             uncomparable.append(_u_entry(bad[0], bad[1], **ctx))
             continue
         if not diff_axes and (change_kind is None or change_kind in _UNCHANGED_KINDS):
             if not (raw_status in _NO_CHANGE_STATUSES or (change_kind in ("none", "unchanged") and source_key is not None and base_ed is not None and cur_ed is not None and raw_status in (None, "ok", "ready", "comparable"))):
                 uncomparable.append(_u_entry("undecidable", "incomplete_record", **ctx))
             continue
-        period_ok = (raw.get("period_proven", True) is True and calendar_date(start) and (end is None or (calendar_date(end) and end >= start))
+        period_ok = (not _unproven(raw, "period_proven") and calendar_date(start) and (end is None or (calendar_date(end) and end >= start))
                      and (first is None or first in SLOTS) and (last is None or (end is not None and last in SLOTS))
                      and not (first and last and start == end and SLOTS.index(first) > SLOTS.index(last)) and not (change_kind == "replace" and end is None))
-        recreated, has_ref = raw.get("recreated") is True, _has_locator(before_ref, after_ref)
+        recreated, has_ref = _flag(raw, "recreated"), _has_locator(before_ref, after_ref)
         stable_key = f"{drug_key}|origin:{_ref_tag(before_ref)}|current:{_ref_tag(after_ref)}" + ("|recreated" if recreated else "")
         item = {"stable_key": stable_key, "drug_key": drug_key, "rp_no": rp_no, "drug": drug_info, "effective_period": period_info,
                 "timings": slots, "before_ref": before_ref, "after_ref": after_ref, "instruction_ref": inst_ref, "differences": diffs, "diff_axes": diff_axes, "recreated": recreated}
@@ -291,32 +315,28 @@ def group_change_records(patient_id, records, *, allowed_patients=None, allowed_
         _edition(expected_origin_edition) if expected_origin_edition is not None else None,
         _edition(expected_current_edition) if expected_current_edition is not None else None,
         _ident(expected_source_key) if expected_source_key is not None else None)
-    bad = [k for k, ok in (("patient_id", pid is not None), ("records", isinstance(records, (list, tuple))),
-                           ("expected_seq", expected_seq is None or positive(expected_seq)), ("expected_base_edition", expected_base_edition is None or exp_base is not None),
-                           ("expected_origin_edition", expected_origin_edition is None or exp_origin is not None),
-                           ("expected_current_edition", expected_current_edition is None or exp_cur is not None), ("expected_source_key", expected_source_key is None or exp_source is not None)) if not ok]
+    _require(("patient_id", pid is not None), ("records", isinstance(records, (list, tuple))), ("expected_seq", expected_seq is None or positive(expected_seq)),
+             ("expected_base_edition", expected_base_edition is None or exp_base is not None), ("expected_origin_edition", expected_origin_edition is None or exp_origin is not None),
+             ("expected_current_edition", expected_current_edition is None or exp_cur is not None), ("expected_source_key", expected_source_key is None or exp_source is not None))
     if exp_base is not None and exp_origin is not None and exp_base != exp_origin:
-        bad.extend(("expected_base_edition", "expected_origin_edition"))
-    if bad:
-        raise InvalidFields(bad)
+        raise InvalidFields(["expected_base_edition", "expected_origin_edition"])
     if allowed_patients is not None and pid not in allowed_patients:
-        return _result(pid, [], [], no_change_ok=False)
+        return _result(pid, no_change_ok=False)
     exp_base, uncomparable, buckets, diffs_out = exp_origin or exp_base, [], {}, []
     if (comparison_status == "changed" and not records) or comparison_status not in _COMPARABLE_STATUSES:
         uncomparable.append(_u_entry("undecidable" if comparison_status == "changed" else _REASON_MAP.get(comparison_status, "undecidable"),
                                      _text(comparison_reason) or ("missing_changed_records" if comparison_status == "changed" else str(comparison_status)), source_key=exp_source, base_ed=exp_base, cur_ed=exp_cur))
     vis = _ingest_records(pid, records, buckets, diffs_out, uncomparable, {}, allowed_patients=allowed_patients, allowed_sources=allowed_sources, expected_seq=expected_seq, exp_source=exp_source, exp_base=exp_base, exp_cur=exp_cur)
-    return _result(pid, [_build_group(k, UNIT_INSTRUCTION, (), m, it) for k, (m, it) in buckets.items()] + diffs_out, uncomparable, no_change_ok=not uncomparable and vis == len(records))
+    return _result(pid, buckets, diffs_out, uncomparable, no_change_ok=not uncomparable and vis == len(records))
 
 
 def collect_grouped_changes(patient_id, line_requests, fetch_comparison, *, allowed_patients=None, allowed_sources=None, expected_seq=None):
     """同一処方ペアの比較を1回だけ取得し、許可範囲内の変更指示と影響薬集合を集計する。"""
     pid = _ident(patient_id)
-    if bad := [k for k, ok in (("patient_id", pid is not None), ("line_requests", isinstance(line_requests, (list, tuple))),
-                               ("fetch_comparison", callable(fetch_comparison)), ("expected_seq", expected_seq is None or positive(expected_seq))) if not ok]:
-        raise InvalidFields(bad)
+    _require(("patient_id", pid is not None), ("line_requests", isinstance(line_requests, (list, tuple))),
+             ("fetch_comparison", callable(fetch_comparison)), ("expected_seq", expected_seq is None or positive(expected_seq)))
     if allowed_patients is not None and pid not in allowed_patients:
-        return _result(pid, [], [], fetch_count=0, no_change_ok=False)
+        return _result(pid, no_change_ok=False)
     specs, uncomparable, buckets, diffs_out, unkeyed_seen = {}, [], {}, [], {}
     hidden = False  # 権限外・別患者を除いた集計は「変更なし」を確定しない
     for req in line_requests:
@@ -352,18 +372,18 @@ def collect_grouped_changes(patient_id, line_requests, fetch_comparison, *, allo
             p_base, p_cur = _extract_ed(payload, _BASE_ED_SPEC, spec["base_edition"], strict=True), _extract_ed(payload, _CUR_ED_SPEC, spec["current_edition"], strict=True)
             if status is None:
                 err = ("unavailable", "missing_status")
-            elif bad := _uncomparable_reason(payload, p_src, p_base, p_cur, expected_seq, spec["source_key"], spec["base_edition"], spec["current_edition"]):
-                err = bad
-                if status == STATUS_PARTIAL and isinstance(recs, (list, tuple)) and recs and not _uncomparable_reason(
-                        {**payload, "status": STATUS_READY}, p_src, p_base, p_cur, expected_seq, spec["source_key"], spec["base_edition"], spec["current_edition"]):
-                    _ingest_records(pid, recs, buckets, diffs_out, uncomparable, unkeyed_seen, inherited_seq=payload.get("response_seq"), **ing_kw)
-            elif status in _NO_CHANGE_STATUSES and (recs is None or (isinstance(recs, (list, tuple)) and not recs)):
-                continue
-            elif not isinstance(recs, (list, tuple)) or (status == "changed" and not recs):
-                err = ("undecidable" if status in ("changed", *_NO_CHANGE_STATUSES) else "unavailable", "missing_changed_records" if status == "changed" and recs == [] else "missing_records")
-            elif recs and _ingest_records(pid, recs, buckets, diffs_out, uncomparable, unkeyed_seen, inherited_seq=payload.get("response_seq"), **ing_kw) != len(recs):
-                confirmed = False
+            else:
+                other = _context_reason(payload, p_src, p_base, p_cur, expected_seq, spec["source_key"], spec["base_edition"], spec["current_edition"])
+                if err := _status_reason(payload) or other:
+                    if not other and status == STATUS_PARTIAL and isinstance(recs, (list, tuple)) and recs:
+                        _ingest_records(pid, recs, buckets, diffs_out, uncomparable, unkeyed_seen, inherited_seq=payload.get("response_seq"), **ing_kw)
+                elif status in _NO_CHANGE_STATUSES and (recs is None or (isinstance(recs, (list, tuple)) and not recs)):
+                    continue
+                elif not isinstance(recs, (list, tuple)) or (status == "changed" and not recs):
+                    err = ("undecidable" if status in ("changed", *_NO_CHANGE_STATUSES) else "unavailable", "missing_changed_records" if status == "changed" and recs == [] else "missing_records")
+                elif recs and _ingest_records(pid, recs, buckets, diffs_out, uncomparable, unkeyed_seen, inherited_seq=payload.get("response_seq"), **ing_kw) != len(recs):
+                    confirmed = False
         if err is not None:
             uncomparable.append(_u_entry(err[0], err[1], **s_kw))
             confirmed = False
-    return _result(pid, [_build_group(k, UNIT_INSTRUCTION, (), m, it) for k, (m, it) in buckets.items()] + diffs_out, uncomparable, fetch_count=len(specs), no_change_ok=confirmed and not uncomparable)
+    return _result(pid, buckets, diffs_out, uncomparable, fetch_count=len(specs), no_change_ok=confirmed and not uncomparable)

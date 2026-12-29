@@ -196,6 +196,12 @@ class TestPharmacyChangeGrouping(unittest.TestCase):
         res = cg.collect_grouped_changes(10, [_req(), _req(source_key=2, base=(200, 1), current=(201, 1))], fetch)
         self.assertEqual((res["status"], res["summary"]["instruction_count"], res["summary"]["uncomparable_reasons"]), (cg.STATUS_PARTIAL, 1, ["delayed"]))
 
+    def test_partial_response_keeps_known_changes_only_when_context_matches(self):
+        for extra, count in (({}, 1), ({"stale": True}, 0)):
+            payload = {"status": "partial", "response_seq": 3, "records": [_rec(1)], **extra}
+            res = cg.collect_grouped_changes(10, [_req()], lambda _s, p=payload: p, expected_seq=3)
+            self.assertEqual((res["summary"]["instruction_count"], res["summary"]["uncomparable_count"], res["no_change_confirmed"]), (count, 1, False), extra)
+
     def test_uncoded_drugs_are_never_merged_by_name_alone(self):
         def uncoded(rp_no=1, **extra):
             return _rec(1, drug_code="", code_system="", drug_name="合成薬", rp_no=rp_no, **extra)
@@ -207,10 +213,24 @@ class TestPharmacyChangeGrouping(unittest.TestCase):
         for refs in ({"before_ref": None, "after_ref": None}, {"before_ref": None, "after_ref": rp_only}):
             self.assertEqual(count(uncoded(1, **refs), uncoded(2, **{**refs, "after_ref": refs["after_ref"] and {**rp_only, "rp_no": 2}})), 2)
             self.assertEqual(count(uncoded(**refs), uncoded(**refs)), 2)
-        for key in ("X", "code:X", "name:合成薬", "unkeyed:abc"):
+        for key in ("X", "code:X", "name:合成薬", "unkeyed:abc", "generic:合成薬", "合成薬:錠", "Name:合成薬", "hot:合成薬"):
             self.assertEqual(count(uncoded(drug_key=key), _rec(2, drug_code="", code_system="", drug_name="合成薬", drug_key=key)), 2, key)
         # 同じ行に理由が2つあっても1薬
         self.assertEqual(count(uncoded(), uncoded(instruction_id="inst-dose", change_kind="dose", dose_diff={"before": "1錠", "after": "2錠"})), 1)
+
+    def test_conflicting_aliases_and_unclear_flags_never_prove(self):
+        for extra in ({"relation": "dose"}, {"starts_on": "2027-02-01"}):
+            res = cg.group_change_records(10, [{**_rec(1), **extra}])
+            self.assertEqual((res["summary"]["instruction_count"], res["uncomparable"][0]["detail_reason"]), (0, "alias_mismatch"), extra)
+        for extra in ({"stale": 1}, {"withdrawn": 1}, {"delayed": "no"}, {"unreadable_direction": 1}, {"evidence_matched": 0}, {"comparable": 0}):
+            self.assertEqual(cg.group_change_records(10, [_rec(1, **extra)])["status"], cg.STATUS_UNCOMPARABLE, extra)
+        for extra in ({"recreated": 1}, {"continuity_proven": 0}, {"period_proven": 0}, {"timings_proven": 0}, {"origin_proven": 0},
+                      {"before_ref": {"line_id": "B-1"}, "after_ref": {"line_id": "B-1"}}):
+            res = cg.group_change_records(10, [_rec(1, **extra)])
+            self.assertEqual((res["summary"]["instruction_count"], res["summary"]["diff_count"]), (0, 1), extra)
+        for diffs, extra in (({"dose": None}, {"dose_diff": "増"}), ({"input_required": None}, {"input_required": True})):
+            res = cg.group_change_records(10, [_rec(1, status="unchanged", change_kind="none", timing_diff=None, differences=diffs, **extra)])
+            self.assertEqual((res["no_change_confirmed"], res["summary"]["total_change_units"]), (False, 1), diffs)
 
 
 if __name__ == "__main__":
