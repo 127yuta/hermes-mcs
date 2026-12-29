@@ -17,7 +17,7 @@ from ops_testkit import patch_updater
 from ops_testkit import patch_lifecycle_lookup
 
 
-@pytest.mark.parametrize("failure", [None, "backup_open", "live_read", "publish"])
+@pytest.mark.parametrize("failure", [None, "backup_open", "backup_interrupt", "live_read", "publish"])
 def test_report_closes_observers_before_backup_identity_and_publication(
         tmp_path, monkeypatch, failure):
     events, handles, published = [], [], []
@@ -54,6 +54,8 @@ def test_report_closes_observers_before_backup_identity_and_publication(
         events.append((kind, "open"))
         if failure == "backup_open" and kind == "backup":
             raise sqlite3.OperationalError("synthetic backup open failure")
+        if failure == "backup_interrupt" and kind == "backup":
+            raise KeyboardInterrupt("synthetic cancellation")
         con = Connection(kind)
         handles.append(con)
         return con
@@ -81,7 +83,11 @@ def test_report_closes_observers_before_backup_identity_and_publication(
     monkeypatch.setattr(restore_evidence.time, "time", lambda: 100)
     args = {"live_path": live_path, "backup_path": backup_path,
             "report_path": str(tmp_path / "report.json")}
-    if failure:
+    if failure == "backup_interrupt":
+        with pytest.raises(KeyboardInterrupt, match="synthetic cancellation"):
+            restore_evidence.create_loss_report(**args)
+        assert len(handles) == 1
+    elif failure:
         reasons = {"backup_open": "restore_report_backup_db",
                    "live_read": "restore_report_read_failed",
                    "publish": "restore_report_publish_failed"}

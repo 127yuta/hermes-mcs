@@ -1,6 +1,7 @@
 """Collect existing attachment payload files referenced by a static ledger copy."""
 from __future__ import annotations
 
+from contextlib import closing
 import os
 from pathlib import Path
 import re
@@ -56,8 +57,8 @@ def collect_attachment_payloads(ledger_copy: Path, work: Path, *,
     byte size/hash; otherwise the backup fails rather than silently dropping data.
     """
     try:
-        with sqlite3.connect(ledger_copy.resolve().as_uri() + "?mode=ro&immutable=1",
-                             uri=True) as db:
+        with closing(sqlite3.connect(ledger_copy.resolve().as_uri() + "?mode=ro&immutable=1",
+                                     uri=True)) as db:
             rows = db.execute(
                 "SELECT attachment_id,local_path,bytes,sha256 FROM attachments "
                 "WHERE state='downloaded' ORDER BY attachment_id").fetchall()

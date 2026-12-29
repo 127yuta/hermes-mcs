@@ -1,6 +1,7 @@
 """Apply card commands and private-view checkpoints atomically before publishing resulting renders."""
 from __future__ import annotations
 
+from contextlib import ExitStack, closing
 import json
 import math
 from pathlib import Path
@@ -32,7 +33,7 @@ LIVE_RESULT_KEYS = frozenset({"body", "form", "list", "parts", "text",
 TASK_VIEW_LIMIT = 12
 
 
-def _prepare_measurement(db, req, cfg, now):
+def _prepare_measurement(db, req, cfg, now, readers):
     """Read the requested measurement page without holding the notification writer."""
     row = db.execute("SELECT card_id,action,params,expires_at FROM notification_action_tokens WHERE token=?",
                      (req.get("token"),)).fetchone()
@@ -47,7 +48,6 @@ def _prepare_measurement(db, req, cfg, now):
         return None
     empty = {"project_id": card["project_id"], "outcome": "unknown", "reason": "measurement_unavailable",
              "items": [], "next_cursor": None, "source_complete": False, "relations": "not_assessed"}
-    reader = None
     try:
         source = db.execute("PRAGMA database_list").fetchone()[2]
         if not source:
@@ -55,7 +55,7 @@ def _prepare_measurement(db, req, cfg, now):
         path = Path(source).resolve()
         stat = path.stat()
         identity = (stat.st_dev, stat.st_ino)
-        reader = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
+        reader = readers.enter_context(closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)))
         reader.row_factory = sqlite3.Row
         deadline = time.monotonic() + 2.0
         sql_deadline.stop_at(reader, deadline, steps=1000, clock=time.monotonic)
@@ -80,8 +80,7 @@ def _prepare_measurement(db, req, cfg, now):
         return {"page": page, "reader": reader, "version": version,
                 "path": path, "identity": identity}
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, RecursionError):
-        if reader is not None:
-            reader.close()
+        readers.close()
         return {"page": empty, "reader": None, "version": None}
 
 
@@ -97,8 +96,10 @@ def apply_notification(ledger, req, cfg, now=None) -> dict:
     command_id = req["command_id"]
     digest = payload_hash({k: v for k, v in req.items() if k not in ("request_id", "clicked_at")})
     specs = []
-    prepared = _prepare_measurement(db, req, cfg, now)
-    try:
+    # Keep the reader until the writer has checked its data_version. Preparing
+    # the page itself can also be interrupted before a result is returned.
+    with ExitStack() as readers:
+        prepared = _prepare_measurement(db, req, cfg, now, readers)
         with db:
             db.execute("BEGIN IMMEDIATE")
             if prepared and prepared["reader"] is not None:
@@ -139,9 +140,6 @@ def apply_notification(ledger, req, cfg, now=None) -> dict:
                     (command_id, digest, receipt.get("project_id"),
                      None, receipt["outcome"], canonical(kept).decode(), now))
             cards.mark_snapshot_dirty(db)
-    finally:
-        if prepared and prepared["reader"] is not None:
-            prepared["reader"].close()
     notify_spool.publish_committed(ledger, db, specs, now)
     return receipt
 
