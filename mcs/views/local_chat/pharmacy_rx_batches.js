@@ -148,6 +148,10 @@ function rxBatchMatches(grid, issues, text, unresolved) {
     if (!unresolved) hits.forEach(row => add(row));
     else for (const issue of issues) {
       if (!rp.contains(issue.input)) continue;
+      if (issue.doseSources) {
+        for (const [row, text] of issue.doseSources) if (hits.includes(row)) add(row, {...issue, text});
+        continue;
+      }
       const row = rxDrugForField(issue.input);
       if (row && !hits.includes(row)) continue;
       if (!row) hits.forEach(hit => shown.add(hit));

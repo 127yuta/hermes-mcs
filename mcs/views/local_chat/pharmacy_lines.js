@@ -1073,12 +1073,14 @@ function rxAmountDetails(row, id, toggle, summary) {
   let status = "", announced = "";
   function showPortions(check) {
     const unit = unitInput.value.trim();
-    const {codes, original, changed, note} = rxPortionReference(row, check.parts);
     const text = rxPortionComparison(row, check, unit);
-    status = check.issue?.[1] || text;
-    if (total.textContent !== text) total.textContent = text;
+    // F8 reads the target's name before opening it. Keep the hidden panel silent.
     const name = row.drugLabel + "　不均等量の内訳全体　" + text;
     if (total.getAttribute("aria-label") !== name) total.setAttribute("aria-label", name);
+    if (panel.hidden) return;
+    const {codes, original, changed, note} = rxPortionReference(row, check.parts);
+    status = check.issue?.[1] || text;
+    if (total.textContent !== text) total.textContent = text;
     if (source.textContent !== (note || "")) source.textContent = note || "";
     captions.forEach(({unit: suffix, note}, n) => {
       const label = "（" + (unit || "単位未入力") + "）";
@@ -1090,15 +1092,17 @@ function rxAmountDetails(row, id, toggle, summary) {
       note.hidden = !detail;
     });
   }
-  // Shared directions and timing boxes can change without an input event on this drug.
   // Without a slot number, focus the breakdown as a whole. A populated single
   // dose cannot be switched away without an explicit edit.
-  row.portionTarget = () => split.hidden ? row.inputs.amount :
-    !uneven && (switcher.hidden || single.value.trim()) ? single : total;
+  row.portionTarget = key => {
+    if (split.hidden) return row.inputs.amount;
+    if (key === "single") return singleField.hidden ? total : single;
+    return !uneven && (switcher.hidden || single.value.trim()) ? single : total;
+  };
+  // Shared directions and timing boxes can change without an input event on this drug.
   row.doseProblems = () => {
-    const open = !panel.hidden && uneven;
-    const check = rxPortionCheck(row, open);
-    if (open && !row.closest("form")?.rxComposing) showPortions(check);
+    const check = rxPortionCheck(row, !panel.hidden && uneven);
+    if (uneven && !row.closest("form")?.rxComposing) showPortions(check);
     return rxDoseProblems(row, check);
   };
   const announce = () => {

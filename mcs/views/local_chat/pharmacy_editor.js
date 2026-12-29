@@ -103,13 +103,15 @@ function rxServerProblem(row, rp, name) {
   const target = group === "direction" && ["extra", "side", "site", "site_mismatch", "supplements", "single"].includes(part)
     ? rp.directions.supplements.at(name.slice("direction.".length))
     : key === "timings" ? rp.timingBoxes[0]
-    : key === "portions" ? row.portionTarget()
+    : key === "portions" || key === "single" ? row.portionTarget(key)
     : (key === "drug_code" || key === "code_system") && !row.manualEntry() ? row.inputs.drug_name
     : key === "line_kind" ? rp.inputs.form
     : row.inputs[key] || row.more[key] || rp.inputs[key] ||
       (group === "direction" ? rp.inputs.usage : group === "dosage" ? row.inputs.amount : row.inputs.drug_name);
   const text = name === "drug_code" && row.inputs.code_system.value === "general_name" ?
     "一般名コードは末尾がZZZの12桁です。原本の種別とコードを確認してください。" :
+    name === "dosage.single" && target === row.portionTotal ?
+    "原本の1回量を確認。各回が空欄なら「1回量に戻す」を選べます。" :
     RX_EP_ERRORS[name] || RX_EP_ERRORS[group + "." + part] || "入力を確認してください。";
   return {target, text};
 }
@@ -117,6 +119,7 @@ function rxProblems(form, serverFields = []) {
   const grid = form.grid, issues = new Map();
   const issue = (input, text, prefix = "", open = null, recheck = false) => {
     if (input && !issues.has(input)) issues.set(input, {input, text, prefix, open, recheck});
+    return issues.get(input);
   };
   const withPrefix = prefix => (input, text, {recheck} = {}) => issue(input, text, prefix + "　", null, recheck);
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
@@ -162,7 +165,12 @@ function rxProblems(form, serverFields = []) {
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
-      for (const [input, text] of row.doseProblems()) problem(input, text);
+      for (const [input, text] of row.doseProblems()) {
+        const item = problem(input, text);
+        // Several drugs can point to one shared direction. Count that field once,
+        // but keep each drug and its own reason for the finder.
+        if (item && !rxDrugForField(input)) (item.doseSources ??= new Map()).set(row, text);
+      }
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
     if (get("days").validity?.valid === false) mark(get("days"), "日数は1〜999の整数で入力してください。");

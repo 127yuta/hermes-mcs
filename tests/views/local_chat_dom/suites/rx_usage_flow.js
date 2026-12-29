@@ -362,6 +362,95 @@ async function openPaperPortions(h, options) {
   return form;
 }
 
+async function openReadDoses(h, doses) {
+  const lines = Object.entries(doses).map(([name, dose], i) => rxElectronicLine("合成薬" + name, {
+    entry: RX_TEST_MEALS, drug_code: String(690000001 + i), selection_digest: "a".repeat(64), amount: "2", ...dose,
+  }));
+  const record = {lines, issued_on: "2026-12-17", direction_masters: {[RX_TEST_MEALS.code]: RX_TEST_MEALS}};
+  const read = {read_id: "synthetic", source_kind: "rx", source_version: "11", date_basis: "issued", record, checks: []};
+  const form = h.run("rxForm")(1, record, () => {}, {read, origin: {kind: "read", label: "処方箋のコード"}});
+  await settle();
+  return form;
+}
+
+async function checkReadPortionSharedTarget() {
+  const h = rxWorkspaceHarness();
+  try {
+    const dose = {portions: ["1", "0.5", "0.5"]};
+    const form = await openReadDoses(h, {A: {}, B: dose});
+    const {grid} = form, [rp] = grid.rps(), [one, two] = grid.rows();
+    const find = text => h.run("rxBatchMatches")(grid, h.run("rxProblems")(form), text, true);
+    h.type(form, "", rp.inputs.days);
+    assert.equal(find("").shown.size, 2, "a missing shared day count concerns both drugs");
+    for (const row of [one, two]) assert.ok(find(row.inputs.drug_name.value).matches[0].issue.input === rp.inputs.days);
+    h.type(form, "7", rp.inputs.days);
+    await typed(h, form, rp.inputs.usage, RX_TEST_AM.code);
+    const {matches, shown} = find("");
+    assert.equal(matches.length, 1);
+    assert.match(matches[0].label, /薬剤2.*合成薬B.*読み取った内訳は3回分/);
+    assert.ok(matches[0].issue.input === rp.inputs.usage && matches[0].row === two);
+    assert.ok(shown.has(two) && !shown.has(one));
+    assert.equal(find("合成薬A").matches.length, 0);
+    assert.equal(find("合成薬B").matches.length, 1);
+    const both = await openReadDoses(h, {A: dose, B: dose});
+    await typed(h, both, both.grid.rps()[0].inputs.usage, RX_TEST_AM.code);
+    const issues = h.run("rxProblems")(both);
+    assert.equal(issues.length, 1, "F8 has one shared input to visit");
+    assert.equal(h.run("rxBatchMatches")(both.grid, issues, "", true).shown.size, 2);
+  } finally {h.restore();}
+}
+
+async function checkClosedPortionName() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await openPaperPortions(h, {count: 3});
+    const [row] = form.grid.rows(), next = form.querySelector(".rx-read-next");
+    const live = row.portionTotal.parentNode.querySelector(".sr-only");
+    row.openMore();
+    assert.match(content(row.portionTotal), /内訳合計 2錠（一致）/);
+    row.parts.detail.click();
+    const amount = h.type(form, "3", row.inputs.amount);
+    amount.listeners.change({target: amount});
+    amount.listeners.blur({target: amount});
+    assert.ok(row.amountRow.hidden);
+    for (const label of [next.getAttribute("aria-label"), next.title]) {
+      assert.match(label, /1日量 3錠.*内訳合計 2錠（不一致）/);
+      assert.doesNotMatch(label, /（一致）/);
+    }
+    assert.equal(content(live), "");
+    h.press(form, "F8");
+    assert.ok(document.activeElement === row.portionTotal && !row.amountRow.hidden);
+    assert.equal(content(live), "");
+  } finally {h.restore();}
+}
+
+async function checkReadSingleRejectedWithPortions() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const form = await openReadDoses(h, {A: {single: "2/3"}});
+    const [row] = form.grid.rows(), fields = ["lines.1.dosage.single"];
+    assert.ok(h.run("rxProblems")(form, fields)[0].input === row.more.single);
+    row.openMore();
+    h.type(form, "", row.more.single);
+    row.amountRow.querySelector(".rx-portion-toggle").click();
+    ["1", "0.5", "0.5"].forEach((value, i) => h.type(form, value, row.portions[i]));
+    row.parts.detail.click();
+    const snapshot = JSON.stringify(form.grid.collect());
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400, data: {error: "invalid_fields", fields}});
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(row.more.single.parentNode.hidden);
+    assert.ok(document.activeElement === row.portionTotal && h.run("rxShown")(row.portionTotal, form));
+    assert.equal(row.portionTotal.getAttribute("aria-invalid"), "true");
+    assert.equal(row.more.single.getAttribute("aria-invalid"), null);
+    assert.match(content(row.portionTotal.parentNode), /原本の1回量.*1回量に戻す/);
+    row.parts.detail.click();
+    h.press(form, "F8");
+    assert.ok(document.activeElement === row.portionTotal && h.run("rxShown")(row.portionTotal, form));
+    assert.equal(JSON.stringify(form.grid.collect()), snapshot);
+    assert.equal(h.created().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPortionSourceEditionAndRead() {
   const h = rxWorkspaceHarness();
   try {
@@ -602,5 +691,5 @@ async function checkManualAndReadUsageParity() {
 
 module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, checkOnlyConflictingDoseIsMarked,
   checkPortionSlotsAndComparisons, checkPortionOriginalOrderAndGaps, checkPortionSourceEditionAndRead,
-  checkReadPortionsWithoutFrequency,
+  checkReadPortionSharedTarget, checkClosedPortionName, checkReadSingleRejectedWithPortions, checkReadPortionsWithoutFrequency,
   checkDoseBasisAndPrecision, checkManualAndReadUsageParity].map(check => whenPharmacy(collected(check.name, check)));
