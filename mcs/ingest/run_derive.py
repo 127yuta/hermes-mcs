@@ -220,7 +220,9 @@ def _derive_homecare_cooperation(ledger, result, work_deadline, path, names):
 
 
 def _sync_derived_view(db, result, work_deadline, name, sync, *args):
-    """Check the deadline before commit and report the sync only after commit."""
+    """Report the sync only after commit. A successful sync must return a
+    non-None result because _run_stage reserves None for deferred work.
+    """
     stage = "derive_" + name
     with db:
         outcome = _run_stage(result, stage, work_deadline, sync, db, *args, stop_sql=db)

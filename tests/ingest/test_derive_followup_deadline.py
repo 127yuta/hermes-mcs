@@ -22,6 +22,8 @@ def _derive(store, clock):
         def stub(module, name, value):
             stack.enter_context(patch.object(module, name, return_value=value))
 
+        # The stage budget and its SQLite interrupt callback must share the
+        # same clock as run_derive. Limit this module-wide patch to this call.
         stack.enter_context(patch.object(run_derive.time, "monotonic", lambda: clock[0]))
         stub(run_derive, "_optional_work_deadline", 20)
         stub(upgrade_scope, "live", None)
