@@ -104,6 +104,8 @@ async function checkStructure() {
       assert.equal(values(grid), before);
       assert.ok(grid.rps()[0] === first && grid.rps()[1] === target);
       assert.ok(grid.rows().every((row, index) => row === rows[index]));
+      assert.deepEqual(Array.from(grid.displayRx().lines, line => line.rp_no), [1, 1, 1, 2, 2]);
+      assert.ok(rows.every(row => row.nextElementSibling === row.amountRow));
     };
     grid.split(rows[1]);
     assert.match(content(grid.history.bar), /元の混合1.*別の剤/);
@@ -261,6 +263,8 @@ async function checkNavigationAndOrigin() {
     assert.ok(!grid.rows().includes(rows[59]));
     button(form, "行の操作を戻す").click();
     assert.ok(!grid.rows().includes(extra));
+    assert.equal(grid.lineCount, 59);
+    assert.equal(grid.rps()[0].addDrug.disabled, false);
     grid.undo();
     assert.ok(grid.rows()[59] === rows[59]);
     assert.ok(document.activeElement === rows[59].inputs.drug_name);

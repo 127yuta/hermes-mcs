@@ -16,7 +16,7 @@ function rxBatchPendingInput(grid) {
   return grid.table.closest("form")?.rxComposing || grid.prepInput || grid.instructionInput || grid.bulkDays || grid.pendingChoice();
 }
 
-function rxBatchHistory(grid, edited, home = null) {
+function rxBatchHistory(grid, home = null) {
   const bar = el("div", null, "rx-undo-bar rx-change-undo", {role: "status", hidden: true});
   const hint = el("span");
   const clear = () => {bar.hidden = true; bar.replaceChildren();};
@@ -42,7 +42,8 @@ function rxBatchHistory(grid, edited, home = null) {
       if (note) warn(note);
       else clear();
       if (focus) {
-        edited();
+        // Rebuild row labels and preparation targets before comparing the restored prescription.
+        grid.edited();
         revealEditorField(focus);
         focus.focus({preventScroll: true});
       }
@@ -130,7 +131,6 @@ function rxRememberDates(grid, targets, summary, action, restoreBand) {
       rp.restorePeriod(original);
       restored.push(input);
     }
-    if (restored.length) grid.refreshInstructionReview?.();
     const band = restored.length && restoreBand?.();
     const note = kept.length ? kept.join("・") + "は個別の変更を残しました。用法の詳細で確認してください。" : "";
     return {focus: band || restored[0], note};

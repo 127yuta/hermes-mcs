@@ -7,7 +7,7 @@ const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, check
   checkPrepRenumbering} = require("../rx_prep_plan");
 const {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
   checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod, checkPrepOtherPeriod, checkPrepMixPeriod,
-  checkPrepMovePeriod, checkPrepBusyUndo, checkPrepUnchanged,
+  checkPrepMovePeriod, checkPrepUndoNumbering, checkPrepBusyUndo, checkPrepUnchanged,
   checkPrepBatchConfirmation, checkPrepBatchRegister} = require("../rx_prep_batch");
 const {checkInstructionTargets, checkInstructionDiluent, checkInstructionStaleTargets} = require("../rx_instruction_targets");
 
@@ -1194,6 +1194,7 @@ module.exports = [
   whenPharmacy(collected("1724 checkPrepPendingPeriod", checkPrepPendingPeriod)),
   whenPharmacy(collected("1724 checkPrepRestoredPeriod", checkPrepRestoredPeriod)),
   whenPharmacy(collected("1724 checkPrepMovePeriod", checkPrepMovePeriod)),
+  whenPharmacy(collected("1724 checkPrepUndoNumbering", checkPrepUndoNumbering)),
   whenPharmacy(collected("1724 checkPrepRowPeriod", checkPrepRowPeriod)),
   whenPharmacy(collected("1724 checkPrepOtherPeriod", checkPrepOtherPeriod)),
   whenPharmacy(collected("1724 checkPrepMixPeriod", checkPrepMixPeriod)),

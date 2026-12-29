@@ -519,6 +519,42 @@ async function checkPrepMovePeriod() {
   });
 }
 
+async function checkPrepUndoNumbering() {
+  const lines = [drug(1), drug(2, {rp_no: 2}), drug(3, {rp_no: 3, supplements: [{kind: "2", text: "一包化"}]})];
+  for (const action of ["join", "move"]) await withEditor(lines, {}, async ctx => {
+    const {grid, rows, bar, open, toggle, state, h} = ctx;
+    const before = state(), [first, second, third] = grid.rps();
+    if (action === "join") assert.ok(grid.joinPrevious(second));
+    else grid.moveRow(rows[1], first);
+    assert.equal(third.number, 2);
+    button(bar, "行の操作を戻す").click();
+    assert.equal(document.activeElement, rows[1].inputs.drug_name);
+    assert.deepEqual(state(), before);
+    assert.deepEqual(Array.from(grid.displayRx().lines, line => line.rp_no), before[0].lines.map(line => line.rp_no));
+    assert.match(content(third.head), /剤3・1薬/);
+    assert.equal(third.inputs.days.getAttribute("aria-label"), "剤3 日数");
+
+    // An unselected drug in the restored second Rp cannot satisfy the third Rp's supplement.
+    toggle(1);
+    toggle(2);
+    const edit = open("line.excluded", null);
+    edit.set("reason", "light");
+    assert.match(content(edit.panel), /変更候補1薬.*対象外1薬/);
+    const last = edit.panel.querySelectorAll('[name="batch_member"]')[1];
+    assert.match(content(last.closest("label")), /剤3 薬剤1.*同じ剤の一包化の補足/s);
+    assert.ok(edit.accept.disabled);
+    edit.accept.click();
+    assert.deepEqual(state(), before);
+    edit.dialog.close();
+
+    await pendingEnd(ctx, third)(null);
+    const failed = open("instruction.crush");
+    assert.match(content(failed.panel), /剤3の終了日を計算できません/);
+    assert.ok(failed.accept.disabled);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
 async function checkPrepRowPeriod() {
   const lines = [drug(1), drug(2), drug(3, {rp_no: 2})];
   for (const action of ["join", "split", "remove"]) await withEditor(lines, {}, async ctx => {
@@ -770,5 +806,5 @@ async function checkPrepBatchRegister() {
 
 module.exports = {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
   checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod, checkPrepOtherPeriod, checkPrepMixPeriod,
-  checkPrepMovePeriod, checkPrepBusyUndo, checkPrepUnchanged,
+  checkPrepMovePeriod, checkPrepUndoNumbering, checkPrepBusyUndo, checkPrepUnchanged,
   checkPrepBatchConfirmation, checkPrepBatchRegister};

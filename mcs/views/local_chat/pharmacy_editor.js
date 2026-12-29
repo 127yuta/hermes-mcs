@@ -818,7 +818,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     ...(grid.instructionPanel ? [grid.instructionPanel] : []));
   const lines = el("div", null, "rx-lines", shortcuts, instructions, original,
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
-  grid.history = rxBatchHistory(grid, () => {edits++; changed();}, lines);
+  grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh());
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
