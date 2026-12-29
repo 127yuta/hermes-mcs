@@ -296,8 +296,30 @@ def test_an_answer_is_checked_in_the_statement_around_its_quote(text, quote, tak
 ])
 @pytest.mark.parametrize("drugs", [[], ["合成薬AA", "合成薬BB"]])
 def test_a_promise_requires_completion_or_cancellation_of_that_specific_action(reply, resolved, drugs):
-    quote = "明日、合成薬AAの件で電話します。"
-    segments = [{"n": 0, "text": quote}, {"n": 1, "text": reply}]
+    _assert_promise_resolution("明日、合成薬AAの件で電話します。", [reply], resolved, drugs)
+
+
+@pytest.mark.parametrize("subject,replies,resolved", [
+    ("朝の薬", ["夜の薬の件で電話しました。"], False),
+    ("朝の薬", ["朝の薬の件で電話しました。"], True),
+    ("合成薬A", ["合成薬Bの電話は不要です。"], False),
+    ("合成薬AA", ["合成薬AAの件で電話しました。", "訂正します。合成薬BBの件でした。"], False),
+    ("合成薬AA", ["合成薬AAの件で電話しました。訂正します。合成薬BBの件でした。"], False),
+    ("合成薬AA", ["合成薬BBの件で電話しました。訂正します。合成薬AAの件で電話しました。"], True),
+    ("合成薬AA", ["合成薬AAの電話は不要です。", "訂正します。合成薬BBの件でした。"], False),
+    ("合成薬AA", ["合成薬AAの件で電話しました。", "訂正します。合成薬BBの件でした。",
+               "合成薬AAの件で電話しました。"], True),
+])
+def test_a_promise_keeps_short_subjects_and_disregards_retracted_updates(subject, replies, resolved):
+    _assert_promise_resolution(f"明日、{subject}の件で電話します。", replies, resolved)
+
+
+def test_a_promise_without_a_subject_is_not_closed_by_the_verb_alone():
+    _assert_promise_resolution("明日電話します。", ["電話しました。"], False)
+
+
+def _assert_promise_resolution(quote, replies, resolved, drugs=()):
+    segments = [{"n": n, "text": text} for n, text in enumerate([quote, *replies])]
     result = tc.extract_rule_candidates_from_segments(segments, drugs=drugs)
     assert [c["quote"] for c in result["candidates"] if c["segment_n"] == 0] == ([] if resolved else [quote])
     answer = {"candidates": [{

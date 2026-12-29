@@ -394,33 +394,42 @@ def _match_existing_target(quote: str, unresolved: list[dict], drugs=()) -> tupl
     return best["kind"], best["id"]
 
 
-def _promise_resolved(quote: str, later: list[dict], drugs) -> bool:
+def _promise_subject(prefix: str) -> str:
+    """行動の対象を比較する。「朝」「夜」や薬名の末尾など、1文字の違いも残す。"""
+    text = "".join(_norm(prefix).split())
+    text = re.sub(r"^(?:今日|明日|明後日|次回|今度|後日|後程)(?:[、,]|$)", "", text)
+    return re.sub(r"(?:の件で|の件について|について|の|を)$", "", text)
+
+
+def _promise_resolved(quote: str, later: list[dict]) -> bool:
     """約束と同じ対象・行為の完了か取消しが明示された場合だけ、候補から外す。"""
     promises = list(_PROMISE_RE.finditer(quote))
     if len(promises) != 1:
         return False
     promise = promises[0]
     action = promise[1] or promise[2]
+    subject = _promise_subject(quote[:promise.start()])
+    if not subject:
+        return False
     completed = re.compile(re.escape(action) + _PROMISE_END)
-    # 「電話」「明日」など行為や時期だけの一致で、別の薬の話を結び付けない。
-    timing = {"今日", "明日", "明後日", "次回", "今度", "後日", "後程"}
-    topics = _topic_keywords(quote[:promise.start()], drugs) - timing
-    for seg in later:
-        if action not in seg["text"]:
+    for index, seg in enumerate(later):
+        text = seg["text"]
+        if action not in text or _is_retracted_by_next_segment(index, later):
             continue
-        for sentence in re.split(r"(?<=[。！？!?])", seg["text"]):
-            match = completed.search(sentence)
-            if not match or _THIRD_PARTY_RE.search(sentence) or _INJECTION_RE.search(sentence):
-                continue
-            later_topics = _topic_keywords(sentence[:match.start()], drugs) - timing
-            if topics == later_topics:
-                return True
+        if _THIRD_PARTY_RE.search(text) or _INJECTION_RE.search(text):
+            continue
+        spans, _ = _correction_spans(text)
+        for start, end, _corrected in spans:
+            for sentence in re.split(r"(?<=[。！？!?])", text[start:end]):
+                match = completed.search(sentence)
+                if match and subject == _promise_subject(sentence[:match.start()]):
+                    return True
     return False
 
 
 def _is_resolved_by_later_segment(index: int, segments: list[dict], drugs, *, quote: str, kind: str) -> bool:
     if kind == "promise" or (_PROMISE_RE.search(quote) and not _QUESTION_RE.search(quote)):
-        return _promise_resolved(quote, segments[index + 1:], drugs)
+        return _promise_resolved(quote, segments[index + 1:])
     current_words = _topic_keywords(quote, drugs)
     for later in segments[index + 1:]:
         later_text = later["text"]
