@@ -741,10 +741,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const usedSources = new Set(options.used || []);
   const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
-  let ready = false;
+  let ready = false, temporaryWarning = null;
   const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
     leave: () => {memo.open = true; focusField(note);}, reviewTarget: () => save,
-    message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
+    message: (text, {untilChange = false} = {}) => {
+      message.dataset.tone = "warn";
+      message.textContent = text;
+      temporaryWarning = untilChange ? text : null;
+    }, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
   grid.viewSource = () => {
@@ -1295,7 +1299,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
     defaults?.refresh();
-    if (message.textContent === RX_EARLY_DISPENSING) message.textContent = "";
+    if (message.textContent === RX_EARLY_DISPENSING || message.textContent === temporaryWarning) message.textContent = "";
+    temporaryWarning = null;
     batchStarts.refresh();
     refreshNext();
     if (!form.rxComposing) refreshProblems();

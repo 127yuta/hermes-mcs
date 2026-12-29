@@ -49,12 +49,22 @@ function rxBatchHistory(grid, edited, home = null) {
     };
   };
   const order = (label, groups, focus, restore) => {
-    const after = groups.map(rp => [rp, rxBatchState(grid, rp)]);
+    // A read in progress can finish without invalidating undo. A later edit
+    // can start a different read even when the day count returns to its old value.
+    const after = groups.map(rp => ({rp, state: rxBatchState(grid, rp), read: rp.periodRead, end: rp.inputs.ended_on.value}));
     const reasons = [...grid.mixPlan().changes.values()].map(({mix, reason}) => "元の混合" + mix.mix_no + " " + reason);
     const summary = [label, ...reasons, reasons.length ? "調剤欄で確認してください。" : ""].filter(Boolean).join("　");
     remember(summary, "行の操作", () => {
-      if (after.some(([rp, state]) => !grid.table.contains(rp) || state !== rxBatchState(grid, rp))) {
+      if (after.some(({rp, state}) => !grid.table.contains(rp) || state !== rxBatchState(grid, rp))) {
         return {note: "対象の薬や用法が変わったため戻せません。剤の内容を確認し、行の操作から直してください。"};
+      }
+      const retry = after.find(({rp, read, end}) => rp.periodRead && rp.periodRead !== read &&
+        (!rp.inputs.ended_on.value || rp.inputs.ended_on.value !== end));
+      if (retry) {
+        const {rp} = retry;
+        revealEditorField(rp.inputs.days);
+        rp.inputs.days.focus();
+        return {note: `剤${rp.number}の終了日を計算し直したため、行の操作を戻せません。日数と開始日を確認してください。`};
       }
       restore();
       return {focus};

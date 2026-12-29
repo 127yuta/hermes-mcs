@@ -1033,6 +1033,13 @@ function rxGrid(record, options = {}) {
     if (!target) return true;
     const carry = from.checkInstructions();
     if (carry) {carry.focus(); return false;}
+    // A failed calculation and an untouched end both serialize as a blank date.
+    const state = from.carry(), destination = target.carry();
+    if (state.calculationFailed !== destination.calculationFailed) {
+      const failed = state.calculationFailed ? from : target;
+      options.message?.(`薬を移しませんでした。剤${failed.number}の${failed.periodWarning.textContent}`, {untilChange: true});
+      return false;
+    }
     const given = from.values(), to = target.values();
     if (!from.hasInstructions() && rows.every(row => !row.hasAmount())) return true;
     if (given.direction.form !== to.direction.form) {
@@ -1043,8 +1050,7 @@ function rxGrid(record, options = {}) {
       options.message?.("投与経路や投与方法が異なります。注射の指示を確認してください。");
       return false;
     }
-    const state = from.carry();
-    if (state.calculating !== target.carry().calculating) {
+    if (state.calculating !== destination.calculating) {
       options.message?.("終了日の計算が終わってから移してください。");
       return false;
     }

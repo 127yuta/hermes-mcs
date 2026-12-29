@@ -450,6 +450,75 @@ async function checkPrepRestoredPeriod() {
   });
 }
 
+async function checkPrepMovePeriod() {
+  const lines = [1, 2].map(n => drug(n, {started_on: "2026-12-01"}));
+  for (const failed of [1, 0]) await withEditor(lines, {}, async ctx => {
+    const {grid, rows, h, form, menu, bar, open, state} = ctx;
+    grid.split(rows[1]);
+    const rp = grid.rps()[failed];
+    h.type(form, "8", rp.inputs.days);
+    await rp.periodRead;
+    await pendingEnd(ctx, rp, rp.inputs.days, "7")(null);
+    const before = state(), undo = button(bar, "行の操作を戻す");
+    const warning = "剤" + rp.number + "の終了日を計算できません";
+    for (const key of ["j", "m"]) {
+      menu(1);
+      h.press(form, key);
+      if (key === "m") h.press(form, "1");
+      assert.deepEqual(state(), before, "a failed end and an untouched blank end cannot be merged");
+      assert.ok(content(form).includes(warning));
+      assert.equal(document.activeElement, rows[1].inputs.drug_name);
+      assert.equal(button(bar, "行の操作を戻す"), undo);
+    }
+    // Undoing the split would also merge the rows after a new, failed calculation.
+    undo.click();
+    assert.deepEqual(state(), before);
+    assert.match(content(bar), /戻せません/);
+    assert.equal(document.activeElement, rp.inputs.days);
+    const edit = open("instruction.crush");
+    edit.set("start", "2026-12-20");
+    edit.set("end", "2026-12-21");
+    edit.accept.click();
+    assert.ok(edit.accept.disabled && content(edit.panel).includes(warning));
+    assert.deepEqual(state(), before);
+    edit.dialog.close();
+    for (const group of grid.rps()) h.type(form, "2026-12-07", group.inputs.ended_on);
+    assert.ok(grid.joinPrevious(grid.rps()[1]));
+    assert.ok(!content(form).includes(warning));
+    assert.equal(h.posts.length, 0);
+  });
+  await withEditor(lines, {}, async ctx => {
+    const {grid, rows, bar, h, open} = ctx, [first] = grid.rps();
+    grid.split(rows[1]);
+    assert.ok(grid.joinPrevious(grid.rps()[1]), "two original blank ends still match");
+    grid.moveRow(rows[1], null);
+    const second = grid.rps()[1];
+    const end = pendingEnd(ctx, second, second.inputs.days, "7");
+    button(bar, "行の操作を戻す").click();
+    assert.equal(grid.rpOf(rows[1]), second, "preserve a new read even before its result arrives");
+    await end(null);
+    await pendingEnd(ctx, first, first.inputs.days, "7")(null);
+    assert.ok(grid.joinPrevious(second), "two failed calculations still match");
+    assert.ok(first.carry().calculationFailed);
+    assert.ok(open("instruction.crush").accept.disabled);
+    assert.equal(h.posts.length, 0);
+  });
+  await withEditor(lines, {}, async ctx => {
+    const {grid, rows, form, h, bar} = ctx, [first] = grid.rps();
+    h.type(form, "7", first.inputs.days);
+    await first.periodRead;
+    grid.split(rows[1]);
+    const second = grid.rps()[1];
+    for (const days of ["8", "7"]) {
+      h.type(form, days, second.inputs.days);
+      await second.periodRead;
+    }
+    button(bar, "行の操作を戻す").click();
+    assert.equal(grid.rpOf(rows[1]), first, "undo is safe after recalculating the same end");
+    assert.equal(first.inputs.ended_on.value, "2026-12-07");
+  });
+}
+
 async function checkPrepRowPeriod() {
   const lines = [drug(1), drug(2), drug(3, {rp_no: 2})];
   for (const action of ["join", "split", "remove"]) await withEditor(lines, {}, async ctx => {
@@ -701,5 +770,5 @@ async function checkPrepBatchRegister() {
 
 module.exports = {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
   checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod, checkPrepOtherPeriod, checkPrepMixPeriod,
-  checkPrepBusyUndo, checkPrepUnchanged,
+  checkPrepMovePeriod, checkPrepBusyUndo, checkPrepUnchanged,
   checkPrepBatchConfirmation, checkPrepBatchRegister};
