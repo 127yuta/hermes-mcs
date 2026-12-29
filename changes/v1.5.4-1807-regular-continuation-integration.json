@@ -5,7 +5,8 @@
   "upgrade": "追加の操作や設定変更は不要です。",
   "details": [
     "連日でない追加指示の対象行は継続案の対象外にし、前回の包装の判定は日付の保留に影響されません。",
-    "日数や開始日を変えた入力で呼び直すと、延びる期間にある中止や部分日を再検査できます。候補日は確定扱いにしません。",
+    "日数・開始日・終了日を変えた入力で呼び直すと、今回行に記載した期間にある中止や部分日を再検査できます。候補日は確定扱いにしません。",
+    "前回に同じ薬があるかは、同じ処方元・診療科の定期だけで判断します。",
     "継続案は無効化でき、その場合は従来の日付入力と日数からの終了日計算だけを使います。"
   ],
   "refs": ["#1807", "#1749", "mcs/homecare/pharmacy/pharmacy_regular_continuation.py", "tests/homecare/test_pharmacy_regular_continuation.py", "docs/specs/pharmacy-regular-continuation.md"]

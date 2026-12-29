@@ -18,6 +18,7 @@ import pharmacy_expected as expected
 from pharmacy_medication_changes import product
 import pharmacy_medication_review as review
 import pharmacy_prescriptions as prescriptions
+import pharmacy_regular_history as regular_history
 from pharmacy_residuals import day_reasons
 
 AUTO_INITIAL, REFERENCE_ONLY, EXCLUDED, MAX_DAYS = "auto_initial", "reference_only", "excluded", 999
@@ -369,24 +370,29 @@ def _match_status(match, source, history, line, previous_products):
     return "unconfirmed"
 
 
-def _extension(row, evidence, current_end):
-    """候補の期間に重なる中止・固定終了・部分日の根拠。#1782 が再検査に使い、確定には変えない。"""
-    start, end = row["reference_started_on"], row["reference_ended_on"]
+def _extension(row, evidence, current_line):
+    """今回の期間に重なる中止・固定終了・部分日の根拠。#1782 が再検査に使い、確定には変えない。
+
+    期間は #1764 の照合と同じで、今回行に記載された開始日・終了日を参考候補より優先する。"""
+    start = current_line.get("started_on") or row["reference_started_on"]
+    end = current_line.get("ended_on") or prescriptions.period_end(start, current_line.get("days"))
     findings = [{key: fact[key] for key in ("kind", "reference", "reasons", "timing", "starts_on", "ends_on")}
                 for fact in evidence
                 if start and fact["period"] and fact["reasons"]
                 and (not end or not fact["starts_on"] or fact["starts_on"] <= end)
                 and (not fact["ends_on"] or fact["ends_on"] >= start)]
-    return {"starts_on": start, "ends_on": end, "fixed_end": current_end or None, "findings": findings}
+    return {"starts_on": start, "ends_on": end, "fixed_end": current_line.get("ended_on") or None, "findings": findings}
 
 
 def _previous_products(db, current, history):
-    """未対応の行が前回の薬の変更かを、引継ぎ元になり得る直近の定期だけで確かめる。"""
+    """未対応の行が前回の薬の変更かを、同じ処方元・診療科の直近の定期だけで確かめる。"""
     if history == "failed" or not current.get("issued_on"):
         return frozenset()
     request = {"part": "previous-regular", "issued_on": current["issued_on"]}
     items = review.read(db, current["patient_id"], request)["items"]
-    return frozenset(product(row["line"]) for item in items if item["prescription_id"] != current.get("prescription_id")
+    series = regular_history._source(db, current)
+    return frozenset(product(row["line"]) for item in items
+                     if item["prescription_id"] != current.get("prescription_id") and regular_history._matches(item, series)
                      for row in item.get("rows", ())) - {None}
 
 
@@ -435,7 +441,7 @@ def read(db, current, ctx, *, revision=None, disabled=False):
         result = plan_continuation(current, entries)
         for line in result["lines"]:
             pos = line["position"]
-            line["extension"] = _extension(line, rows[pos]["evidence"], current["lines"][pos - 1].get("ended_on"))
+            line["extension"] = _extension(line, rows[pos]["evidence"], current["lines"][pos - 1])
             # 期間の保留と包装の可否は分ける。前回の包装は #1764 の結果のまま渡す。
             line["packing"] = rows[pos]["packing"]
         result.update(patient_id=patient, history=carried["history"], disabled=False, approval=False, actual=False)

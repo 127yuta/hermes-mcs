@@ -15,10 +15,12 @@ import pytest
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_testkit as kit
+import pharmacy_api as api
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_continuation as cont
+import pharmacy_residual_evidence as residual_evidence
 import pharmacy_supply as supply
-from test_pharmacy_care_transitions import _daily
+import test_pharmacy_care_transitions as care
 from test_pharmacy_medication_changes import _drug, _item, _world
 
 
@@ -251,7 +253,7 @@ class TestContinuationFromLedger(TestCase):
         self.correct(other, "runout", "2027-01-03")
         self.assertEqual(self.starts(self.read(self.draft())), ["2027-01-01", "2027-01-08"])
 
-    def test_temporary_bridge_of_the_same_drug_holds_it_and_rechecks_the_extended_range(self):
+    def test_a_temporary_stop_of_the_same_drug_is_rechecked_when_the_range_is_extended(self):
         old = self.confirmed()
         short, long = self.draft([_drug("A", 1, days=7), _drug("B", 2, days=14)]), self.draft()
         previous = {"prescription_id": old["prescription_id"], "version": old["version"], "position": 1}
@@ -270,9 +272,122 @@ class TestContinuationFromLedger(TestCase):
             self.read(long, revision=before["revision"])
         self.assertEqual(self.read(long, revision=stopped[14]["revision"]), stopped[14])
 
+    def test_entered_dates_set_the_range_that_is_rechecked_for_a_stop(self):
+        old = self.confirmed()
+        previous = {"prescription_id": old["prescription_id"], "version": old["version"], "position": 1}
+        self.w.create("2026-12-27", [_drug("C", 1, days=1)], kind="temporary",
+                      changes=[_item("stop", previous=previous, start="2027-01-16")])
+        for entered, expected_range, stopped in (
+                ({}, ("2027-01-01", "2027-01-14"), False),
+                ({"ended_on": "2027-01-20"}, ("2027-01-01", "2027-01-20"), True),
+                ({"started_on": "2027-01-05"}, ("2027-01-05", "2027-01-18"), True),
+                ({"ended_on": "2027-01-07"}, ("2027-01-01", "2027-01-07"), False)):
+            with self.subTest(entered=entered):
+                line = self.read(self.draft([_drug("A", 1, days=14, **entered), _drug("B", 2, days=14)]))["lines"][0]
+                extension = line["extension"]
+                self.assertEqual((extension["starts_on"], extension["ends_on"]), expected_range)
+                self.assertEqual(extension["fixed_end"], entered.get("ended_on"))
+                self.assertEqual([finding["starts_on"] for finding in extension["findings"]
+                                  if "stop" in finding["reasons"]], ["2027-01-16"] if stopped else [])
+
+    def twice_daily(self):
+        slots = {"slots": ("morning", "evening"), "amount": "2", "days": 14}
+        old = self.confirmed([_drug("A", 1, started_on="2026-12-18", **slots),
+                              _drug("B", 2, started_on="2026-12-25", **slots)])
+        previous = {"prescription_id": old["prescription_id"], "version": old["version"], "position": 1}
+        return previous, lambda: self.draft([_drug("A", 1, **slots), _drug("B", 2, **slots)])
+
+    def test_temporary_bridge_of_the_same_drug_holds_only_it(self):
+        previous, draft = self.twice_daily()
+        self.w.create("2026-12-27", [_drug("A", 1, days=3, slots=("morning", "evening"), amount="2")],
+                      kind="temporary", changes=[_item("add", role="bridge", previous=previous,
+                                                       start="2027-01-03", ends_on="2027-01-05")])
+        result = self.read(draft())
+        self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        self.assertIn("bridge_overlap", result["lines"][0]["reasons"])
+        self.assertEqual({(f["starts_on"], f["ends_on"]) for f in result["lines"][0]["extension"]["findings"]},
+                         {("2027-01-03", "2027-01-05")})
+
+    def test_a_switch_during_the_day_holds_only_that_line_from_its_slot(self):
+        previous, draft = self.twice_daily()
+        self.w.create("2026-12-27", [_drug("C", 1, days=3, slots=("morning", "evening"), amount="2")],
+                      kind="temporary", changes=[_item("switch", previous=previous, start="2027-01-05",
+                                                       first_timing="evening")])
+        result = self.read(draft())
+        self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        self.assertIn("switch", result["lines"][0]["reasons"])
+        self.assertEqual({f["timing"]: f["starts_on"] for f in result["lines"][0]["extension"]["findings"]},
+                         {"morning": "2027-01-06", "evening": "2027-01-05"})
+
+    def test_a_drug_from_another_department_is_not_a_previous_match(self):
+        self.confirmed()
+        self.confirmed([_drug("D", 1, days=14, started_on="2026-12-18")], department="合成別科")
+        result = self.read(self.draft([_drug("A", 1, days=14), _drug("B", 2, days=14), _drug("D", 3, days=14)]))
+        self.assertEqual(self.starts(result), ["2027-01-01", "2027-01-08", None])
+        self.assertEqual((result["lines"][2]["decision"], result["lines"][2]["reasons"]),
+                         (cont.EXCLUDED, ["no_previous_match"]))
+
+    def test_a_packet_left_from_before_discharge_holds_only_its_drug(self):
+        old = self.confirmed()
+        self.patient, self.actor = self.w.pid, self.w.actor
+        packet = care.CareTransitions.observe(self, old)
+        result = self.read(self.draft())
+        self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        self.assertEqual([f["kind"] for f in result["lines"][0]["extension"]["findings"]], ["home-observations"])
+        care.CareTransitions.observe(self, old, previous=packet, cancelled=True)
+        self.assertEqual(self.starts(self.read(self.draft())), ["2027-01-01", "2027-01-08"])
+
+    def test_residual_stock_and_its_use_hold_only_the_related_line(self):
+        def drugs(**extra):
+            return [_drug("A", 1, **extra), _drug("B", 2, **extra)]
+
+        def use(op, item, **fields):
+            return api.write(self.db, "residual." + op, {"item_key": item["item_key"], "expected_version": item["version"],
+                             "prescription": old["prescription_id"], **fields},
+                             actor=self.w.actor, registry=kit.REGISTRY)["record"]
+
+        def count(rx):
+            values = {key: rx["lines"][0][key] for key in ("drug_name", "code_system", "drug_code")}
+            values.update(patient_id=self.w.pid, quantity=7, unit="錠", reuse=True)
+            return api.write(self.db, "residual.save", {"values": values}, actor=self.w.actor)["record"]
+
+        def read():
+            return self.read(self.draft(drugs(), day="2027-01-01"))
+
+        old = self.confirmed(drugs(started_on="2026-12-04"), issued="2026-12-04")
+        count(self.confirmed([_drug("D", 1, days=7, started_on="2026-12-04")], issued="2026-12-04",
+                             department="合成別科"))
+        both = ["2027-01-01", "2027-01-01"]
+        self.assertEqual(self.starts(read()), both)
+        item = count(old)
+        unused = read()
+        self.assertEqual(self.starts(unused), [None, "2027-01-01"])
+        self.assertIn("residual_review", unused["lines"][0]["reasons"])
+        item = use("use", item, prescription_version=old["version"], days=7)
+        unreconciled = read()
+        self.assertEqual(self.starts(unreconciled), [None, "2027-01-01"])
+        self.assertIn("allocation_review", unreconciled["lines"][0]["reasons"])
+        # #1762 の照合結果だけを合成する。28日＝交付21日＋残薬7日が一致すれば、28日から残薬分を引き直さない。
+        data = residual_evidence.read(self.db, self.w.pid, old["prescription_id"])
+        saved, = data["counts"][0]["uses"]
+        adjustment = {"patient_id": self.w.pid, "prescription_id": old["prescription_id"], "version": old["version"],
+                      "lines": [{"line_no": 1, "schedule": {"planned_days": 28},
+                                 "residual_allocation": {"double_reduction_guard": {"status": "consistent"},
+                                                         "saved_uses": [dict(saved, active=True, stale=False,
+                                                                             use_version=saved["version"])]},
+                                 "dispensing": {"status": "dispensed", "read_source_id": 1, "version": 1,
+                                                "dispensed_days": 21}}]}
+        with patch.object(residual_evidence, "read", return_value=dict(data, adjustment=adjustment)):
+            line = read()["lines"][0]
+        self.assertEqual((line["auto_started_on"], line["auto_ended_on"]), ("2027-01-01", "2027-01-28"))
+        use("cancel-use", item, reason="合成の取消")
+        cancelled = read()
+        self.assertEqual(self.starts(cancelled), [None, "2027-01-01"])
+        self.assertIn("residual_review", cancelled["lines"][0]["reasons"])
+
     def test_weekday_instruction_excludes_only_its_target(self):
         self.confirmed()
-        rule = _daily(1, 14)
+        rule = care._daily(1, 14)
         rule["value"] = {"pattern": "weekdays", "weekdays": ["mon"], "start_basis": "specified_date"}
         result = self.read(self.draft(instructions=[rule]))
         self.assertEqual(self.starts(result), [None, "2027-01-08"])
@@ -297,25 +412,13 @@ class TestContinuationFromLedger(TestCase):
         self.assertIn("inquiry_pending", result["lines"][0]["reasons"])
 
     def test_a_schedule_that_disappears_holds_only_its_previous_target(self):
-        rule = _daily(1, 14)
+        rule = care._daily(1, 14)
         rule.pop("starts_on"), rule.pop("ends_on")
         rule["value"] = {"pattern": "weekdays", "weekdays": ["mon"]}
         self.confirmed(instructions=[rule])
         result = self.read(self.draft())
         self.assertEqual(self.starts(result), [None, "2027-01-08"])
         self.assertIn("previous_special_schedule", result["lines"][0]["reasons"])
-
-    def test_a_partial_day_switch_stays_at_its_slot_and_holds_only_that_line(self):
-        slots = {"slots": ("morning", "evening"), "amount": "2", "days": 14}
-        old = self.confirmed([_drug("A", 1, started_on="2026-12-18", **slots),
-                              _drug("B", 2, started_on="2026-12-25", **slots)])
-        previous = {"prescription_id": old["prescription_id"], "version": old["version"], "position": 1}
-        self.w.create("2026-12-27", [_drug("C", 1, days=1)], kind="temporary",
-                      changes=[_item("stop", previous=previous, start="2027-01-05", timings=["evening"])])
-        result = self.read(self.draft([_drug("A", 1, **slots), _drug("B", 2, **slots)]))
-        self.assertEqual(self.starts(result), [None, "2027-01-08"])
-        timings = {finding["timing"] for finding in result["lines"][0]["extension"]["findings"]}
-        self.assertEqual(timings, {"evening"})
 
     def test_disabled_reads_nothing_and_scope_is_checked(self):
         self.confirmed()
