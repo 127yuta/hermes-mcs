@@ -370,6 +370,14 @@ def _phase_source_occurrences(occurrences, message_id, phase):
     return [item for item in occurrences if item[0] == message_id] if phase == 'facts' else occurrences
 
 
+def _generation_with_local_judge(cfg):
+    """The one config change allowed for recovery from a Jev or omitted judge."""
+    semantic = cfg.get("semantic", {})
+    if not isinstance(semantic, dict) or semantic.get("judge", "jev") != "jev":
+        return None
+    return runtime.config_generation({**cfg, "semantic": {**semantic, "judge": "local"}})
+
+
 def facts_restarted_at(db, project_id, message_id):
     """Artifact id from which a member's facts are local work only, or None.
 
@@ -465,9 +473,26 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     unit_key = f"semantic:{job['job_id']}:{pl.get('generation', '')}"
     generation = runtime.config_generation(cfg)
+    local_generation = _generation_with_local_judge(cfg_dict) if owned else None
     providers = {}
     profile_errors = (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError)
     history_errors = (sqlite3.Error, cloud_client.CloudError, cloud_inference.CloudObservationIncomplete)
+
+    def member_config(binding):
+        # The initial automatic view may expose another provider's model and
+        # profiles. Select each new member from a single current view.
+        if _inference_target.get() is None:
+            return cfg, False
+        live = cloud_inference.live_config()
+        live_generation = runtime.config_generation(live)
+        if live_generation == generation:
+            return live, False
+        # Only a switch to or from local can admit a history lookup. The
+        # original input binding still includes the execution generation.
+        if (owned and binding is not None and
+                (live_generation == local_generation or _generation_with_local_judge(live) == generation)):
+            return live, True
+        raise cloud_inference.CloudObservationIncomplete("cloud_config_unverified")
 
     def get_provider(purpose, mid, identity=None):
         # Construction restores the paid provider and its original scope. Bind
@@ -484,21 +509,18 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         if key not in providers:
             import semantic_llm
             import semantic_summary_chunks
-            # The job's initial view may expose a different automatic provider's
-            # model and profiles. Select each new member from one current view,
-            # keeping the job's scope and the cached unit for subsequent parts.
-            unit_cfg = cfg
-            if _inference_target.get() is not None:
-                unit_cfg = cloud_inference.live_config()
-                if runtime.config_generation(unit_cfg) != generation:
-                    raise cloud_inference.CloudObservationIncomplete("cloud_config_unverified")
-            providers[key] = cloud_inference.CloudInferenceUnit(
+            unit_cfg, recovery_only = member_config(binding)
+            selected = cloud_inference.CloudInferenceUnit(
                 ledger, unit_cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
-                semantic_send_open=send_open, message_id=mid, owner=owner, input_binding=binding,
+                semantic_send_open=send_open and not recovery_only, message_id=mid, owner=owner, input_binding=binding,
                 unit_key=unit_key,
                 deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
                 cache_heads=(*semantic_llm._CLOUD_CACHE_HEADS,
                              semantic_summary_chunks.SUMMARY_SYSTEM))
+            # No caller pin here: only a matching reservation fixes the sender.
+            if recovery_only and not selected.provider_fixed:
+                raise cloud_inference.CloudObservationIncomplete("cloud_config_unverified")
+            providers[key] = selected
         return providers[key]
 
     try:

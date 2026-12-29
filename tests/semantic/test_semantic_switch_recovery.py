@@ -400,6 +400,44 @@ class SemanticSwitchRecovery(unittest.TestCase):
         self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_result")), 4)
         self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_disposition"))
 
+    def test_local_judge_switch_recovers_the_original_sender_without_authorizing_another_part(self):
+        paid = self.interrupt("summary")
+        self.cloud.switch()
+        semantic = self.cloud.cfg["semantic"]
+        for initial, live in (("jev", "local"), ("local", "jev")):
+            semantic["judge"] = initial
+            with self.subTest(initial=initial), self.session() as chat:
+                semantic["judge"] = live
+                self.stage(chat, "summary")
+                self.assertEqual(transport.inference_receipt(), paid)
+                # Reopening after selection cannot grant this unit a new send.
+                semantic["judge"] = "jev"
+                with self.assertRaisesRegex(runtime.LLMNotSent, "^cloud_unit_unresolved$"):
+                    chat("synthetic next part")
+        self.assertEqual(self.cloud.posts, ["openai"])
+        self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_reserve")), 1)
+        self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_result")), 1)
+        self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_disposition"))
+
+    def test_local_judge_switch_cannot_cover_another_setting_member_or_generation(self):
+        with self.session() as chat:
+            transport.set_inference_target(2, "summary")
+            self.assertEqual(chat("synthetic first"), self.cloud.reply)
+        for change in ("setting", "member", "generation"):
+            generation = "another-generation" if change == "generation" else "synthetic-generation"
+            with (self.subTest(change=change), self.session() as chat, transport.inference_targets(generation),
+                  patch.dict(self.cloud.cfg["semantic"], judge="local")):
+                if change == "setting":
+                    self.cloud.cfg["semantic"]["summary_mode"] = "off"
+                transport.set_inference_target(1 if change == "member" else 2, "summary")
+                with self.assertRaisesRegex(runtime.LLMNotSent, "^cloud_guard$") as held:
+                    chat("synthetic first")
+                self.assertTrue(held.exception.unsent)
+                self.assertFalse(transport.inference_requests())
+        self.assertEqual(self.cloud.posts, ["openai"])
+        self.assertEqual(len(self.cloud.ledger.artifacts("cloud_usage_reserve")), 1)
+        self.assertFalse(self.cloud.ledger.artifacts("cloud_usage_disposition"))
+
     def test_cached_first_chunk_still_requires_the_original_key_and_live_budget(self):
         first = self.interrupt("facts", split=True)
         self.cloud.switch()
