@@ -19,7 +19,16 @@ const data = await api("hc/pharmacy/prescriptions", {
 - `on` と `through` は服用開始日の候補範囲で両端を含む。`on` の既定は今回の処方日、`through` の既定は `on`。`issued_on` を省いて `on` を指定すると、[従来の定期照合](pharmacy-medication-changes.md)として当日発行分も含む。
 - `used` はカンマ区切りで、処方全体なら処方ID、元行なら `prescription_id:version:position` を指定する。行番号は処方ごとに先頭を1とする。臨時処方のIDだけで同じ処方元の定期を除かない。別患者のID、失効した処方版、存在しない行は使えない。
 
-現在のHTTP経路では引数を5個まで指定できる。上の例で `on` と `through` が両方とも既定値と異なる場合、`used` も含めると6個になる。この組み合わせはHTTP経路の対応まで保留し、使用済みの行を省いて照会しない。
+HTTPの引数は5個まで。上の例に `on` と `through` を加えると6個になるため、両方を指定するときは開始日の範囲を `regular_window` にまとめる。初日と最終日をこの順にカンマで区切る。
+
+```js
+const data = await api("hc/pharmacy/prescriptions", {
+  patient, part: "previous-regular", issued_on, used, regular_window: "2026-12-26,2026-12-29"
+});
+```
+
+`regular_window` は今回の処方日を入力した候補照会と、登録済みの処方を `current` と `current_version` で指定する照会だけで使える。`on` や `through` を別に送った場合、日付が片方しかない場合や最終日が初日より前の場合は受け付けない。
+保存時は候補の応答にある `on` と `through`、照会時の `used` を `regular_copy` に渡す。
 
 `items` の各候補には処方ID、版、処方元、診療科、発行日、剤数と薬数がある。`rows` は選んだ版の全行、`positions` はそのうち複製できる元行番号。
 処方内の臨時薬やつなぎ、使用済みの行も除外理由とともに残す。`excluded_count` は除外数、`review_count` は要確認の行数。`skipped` は間にある臨時処方などの行で、定期に混ぜない。
@@ -57,10 +66,22 @@ const body = {
 
 ## 薬ごとの引継ぎ元
 
-登録済みの今回分は同じ照会に `patient`、`part=previous-regular`、`current`（処方ID）、`current_version` を送る。今回の処方日と処方元は当該版から読み、同日分の検査ではその処方自身を除く。
+登録済みの今回分は同じ照会に `patient`、`part=previous-regular`、`current`（処方ID）、`current_version` を送る。開始日の範囲は5個目の引数 `regular_window` で指定できる。今回の処方日と処方元は当該版から読み、同日分の検査ではその処方自身を除く。この照会に `issued_on` や `used` は指定できない。
 `matches` は今回の各行の `position`、前回の参照 `source`、引き継げない理由 `reasons` を返す。`source` は処方ID `prescription_id`、処方版 `version`、表示順 `position` と保存行番号 `stored_position` を持つ。[入退院などの照合](pharmacy-care-transitions.md)には保存行番号を渡す。
 
 製品コードと体系、薬名・規格、剤形、用法、時点、用量、単位、各回の内訳、投与経路などが前後で一意に一致する行だけを対応させる。日数、開始日、終了日、Rp番号や表示順は対応の根拠にしない。
 対応が一意でなければ `source` は `null` になる。指定した複製元が最新定期と異なる場合は `other_copy_origin`、作成時に写した行と対応しない場合は `unlinked_copy_row` を返す。訂正後も手入力行に過去の元行を自動で割り当てない。
 
-編集中のQR・手入力を照合するサーバー内の呼び出し口は `pharmacy_medication_review.regular_references(db, patient, draft)`。閲覧範囲を検査した処方プレビューと同じ読取り内で、検証済みの `draft` を渡す。複製なら検査済みの `copied_from` も渡す。画面とプレビュー応答への接続は後続作業とする。
+### 入力中の処方の照合
+
+薬ごとの引継ぎ元が必要なときだけ、`POST /api/hc/pharmacy/prescription.preview` の本文に `regular_references` を加える。`values` と同じ階層に置き、保存時には送らない。
+
+```js
+const previewBody = {...body, regular_references: {}};
+```
+
+QR・手入力では `regular_references` に `on`、`through`、`used` を指定できる。空のオブジェクトなら今回の処方日だけを開始日の候補とし、使用済みの行はないものとして照合する。
+`values.regular_copy` があるときは空のオブジェクトでも複製時の開始日の範囲と使用済みの行を引き継ぐ。異なる条件を重ねて指定することはできない。複製元の処方版を確認できないときは、その処方と同じ薬でも自動で対応させない。
+
+応答の `regular_references` には `patient_id`、`current`、`current_version`、`matches`、`unresolved` が入る。新規入力では `current` と `current_version` はともに `null`、訂正では訂正元の処方IDと版になる。処方日を後ろに移しても、訂正前の処方自身を引継ぎ元にしない。
+サーバーは通常のプレビューと同じ読取り内で、患者、閲覧範囲、権限、読取資料や複製元を検査した後に `pharmacy_medication_review.regular_references` を呼び出す。この照合で前回比較、重複の確認、保存用の `digest` は変わらない。

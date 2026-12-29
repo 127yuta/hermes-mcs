@@ -1210,12 +1210,19 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         digest = _review_digest(prescription_id, None, row, lines, prep, selection,
                                 before=before, links=_correction_links(db, before))
         shown = {"source_id": source_id, "selection": selection, "digest": digest, "duplicate": None}
+        # 訂正元の版は、まだ登録していない入力自身の version と区別する。
+        shown["current_version"] = before["version"]
+        shown.update({key: before[key] for key in ("copied_from", "copy_origin") if key in before})
         origin = before
     else:
         row, lines, prep = _clean_new(db, values, read)
-        _, _, fields, shown = _registration(
+        copied_from, _, fields, shown = _registration(
             db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,
             expected_previous_key=expected_previous_key, documents=documents)
+        if copied_from is not None:
+            shown["copied_from"] = copied_from
+            if "copy_row_ids" in prep:
+                shown["copy_row_ids"] = prep["copy_row_ids"]
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
         origin = fields or {}
     if origin.get("read_source_kind"):

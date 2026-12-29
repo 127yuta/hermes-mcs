@@ -1,11 +1,20 @@
 """今回の処方日より前の定期と、登録・照会の元行を合成処方だけで照合する。"""
+from email.message import Message
+from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlencode
 
 from homecare_records import InvalidFields
-from homecare_store import Conflict
+import homecare_sessions
+from homecare_store import Conflict, transaction
 import homecare_testkit as kit
+import local_chat_homecare as hc
+import mcs_local_chat as chat
 import pharmacy_medication_review as review
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -16,7 +25,92 @@ import test_pharmacy_paper_trace as trace
 FIRST, MIDDLE, NOW = "2026-12-01", "2026-12-15", "2026-12-25"
 
 
+class _Routes:
+    """一時DBで職員のセッションを作り、ソケットを開かずに常駐画面の入出力を通す。"""
+    def __init__(self, db, actor, patient):
+        self.patient = patient
+        self.login = f"staff{actor}@example.invalid"
+        self.server = SimpleNamespace(server_port=8765, tailnet_host="synthetic.example.invalid",
+                                      homecare=Path(db.execute("PRAGMA database_list").fetchone()["file"]),
+                                      homecare_registry=kit.REGISTRY, snapshot=None, allowed=None, route_settings=None,
+                                      csrf="synthetic-csrf")
+        with transaction(db):
+            db.execute("UPDATE staff SET tailscale_login=? WHERE staff_id=?", (self.login, actor))
+            self.cookie = homecare_sessions.create_session(db, actor, self.login)
+        staff = homecare_sessions.resolve(db, self.cookie, self.login)
+        self.csrf = hc.browser_csrf(self.server.csrf, self.cookie, staff)
+
+    def request(self, path, body=None, *, status=200):
+        handler = chat.ChatHandler.__new__(chat.ChatHandler)
+        handler.server, handler.serve_peer = self.server, True
+        handler.path = "/api/hc/pharmacy/" + path
+        handler.headers = Message()
+        raw = json.dumps(body).encode() if body is not None else b""
+        handler.rfile = BytesIO(raw)
+        for key, value in (("Host", self.server.tailnet_host), ("Origin", "https://" + self.server.tailnet_host),
+                           ("Content-Type", "application/json"), ("Content-Length", str(len(raw))),
+                           (chat.IDENTITY, self.login), ("Cookie", f"{hc.SESSION_COOKIE}={self.cookie}"),
+                           ("X-MCS-CSRF", self.csrf)):
+            handler.headers[key] = value
+        replies = []
+        handler._send = lambda code, data=b"", *args, **kwargs: replies.append((code, data))
+        if body is None:
+            handler.do_GET()
+        else:
+            handler.do_POST()
+        (code, data), = replies
+        assert code == status, (code, status)
+        return json.loads(data) if data and data.startswith(b"{") else None
+
+    def read(self, *, status=200, **params):
+        query = urlencode({"patient": self.patient, "part": "previous-regular", **params}, doseq=True)
+        return self.request("prescriptions?" + query, status=status)
+
+    def preview(self, body, *, status=200):
+        return self.request("prescription.preview", body, status=status)
+
+
 class TestRegularPaper(TestCase):
+    def test_history_copy_keeps_the_checked_row_ids_of_timed_and_manual_lines(self):
+        case = trace.TestPaperTrace()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        screen = _Routes(case.db, case.actor, case.pid)
+        request = case.request("repeated_paper", timed=True, row_ids=(1, 2), excluded=(3,), prescription_kind="regular")
+        saved = case.save(request)
+        values = {key: saved[key] for key in ("patient_id", "institution", "department", "prescription_kind",
+                                               "lines", "prep_groups", "mixes")}
+        values.update(issued_on="2027-01-02", copied_from=saved["prescription_id"], copy_row_ids=[1, None])
+        body = {"values": values, "expected_source_version": saved["version"], "regular_references": {}}
+        copied, manual = screen.preview(body)["regular_references"]["matches"]
+        assert copied["source"] == {**_ref(saved), "stored_position": 1}
+        assert manual["source"] is None and manual["reasons"] == ["unlinked_copy_row"]
+        values["copy_row_ids"] = [1, 2]
+        assert screen.preview(body)["regular_references"]["matches"][1]["source"]["position"] == 2
+
+    def test_preview_requires_the_same_scan_and_keeps_the_read_available(self):
+        case = trace.TestPaperTrace()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        screen = _Routes(case.db, case.actor, case.pid)
+        request = case.request("paper", prescription_kind="regular")
+        old = prescriptions.create(case.db, dict(request["values"], issued_on=FIRST), actor=case.actor)
+        ordinary = screen.preview(request)
+        shown = screen.preview(dict(request, regular_references={}))
+        match, = shown.pop("regular_references")["matches"]
+        assert match["source"] == {**_ref(old), "stored_position": 1}
+        assert shown == ordinary
+        other = kit.patient(case.db, case.actor)["patient_id"]
+        wrong = dict(request, values=dict(request["values"], patient_id=other), regular_references={})
+        assert screen.preview(wrong, status=400)["error"] == "scan_expired"
+        saved = case.save(request, expected_digest=ordinary["digest"])
+        assert saved["entry_method"] == "read"
+        edit = {"id": saved["prescription_id"], "expected_version": saved["version"], "values": {"note": "合成訂正"}}
+        correction = screen.preview(dict(edit, regular_references={}))
+        assert correction.pop("regular_references")["current_version"] == saved["version"]
+        assert correction == screen.preview(edit)
+        assert correction["three_layer"]["layers"]["registered"]["header"]["version"] is None
+
     def test_paper_qr_references_registered_lines_and_holds_unverified_fill(self):
         for paper in ("paper", "divided", "refill"):
             with self.subTest(paper=paper):
@@ -60,6 +154,154 @@ class TestRegularHistory(TestCase):
     def matches(self, current, **params):
         return self.w.read(part="previous-regular", current=current["prescription_id"],
                            current_version=current["version"], **params)["matches"]
+
+    def test_five_query_fields_preserve_used_rows_range_and_checked_edition(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A"), _drug("B", 2)])
+        temp = w.create(MIDDLE, [_drug("C")], kind="temporary")
+        screen = _Routes(self.db, w.actor, w.pid)
+        used = f"{temp['prescription_id']},{old['prescription_id']}:1:1"
+        on, through = "2026-12-26", "2026-12-29"
+        window = f"{on},{through}"
+        result = screen.read(issued_on=NOW, used=used, regular_window=window)
+        assert result == self.choices(on=on, through=through, used=used)
+        source, = result["items"]
+        assert source["positions"] == [2] and source["used_positions"] == [1]
+        request = self.copy(source, [_drug("B", started_on=on), _drug("A", 2)], [2, None],
+                            on=on, through=through, used=used)
+        shown = screen.preview(dict(request, regular_references={}))
+        refs = shown.pop("regular_references")
+        assert shown == screen.preview(request)
+        copied, manual = refs["matches"]
+        assert copied["source"] == {**_ref(old, 2), "stored_position": 2}
+        assert manual["source"] is None and manual["reasons"] == ["unlinked_copy_row"]
+        for override in ({"used": ""}, {"on": NOW}, {"through": on}):
+            assert screen.preview(dict(request, regular_references=override), status=400)["fields"] == ["regular_references"]
+        save = w.request(**request)
+        assert save["expected_digest"] == shown["digest"]
+        current = screen.request("prescription.create", save)["record"]
+        assert current["copy_origin"] == {"kind": "previous_do", "source_version": old["version"]}
+        key = current["prescription_id"]
+        stored = screen.read(current=key, current_version=current["version"], regular_window=window)
+        assert stored == dict(refs, current=key, current_version=current["version"])
+        assert screen.read(current=key, current_version=2, regular_window=window, status=409)["error"] == "version_conflict"
+        update = {"id": key, "expected_version": current["version"], "values": {"issued_on": "2026-12-26"}}
+        corrected = screen.preview(dict(update, regular_references={}))
+        assert corrected["regular_references"] == stored
+        screen.preview(dict(update, expected_version=2, regular_references={}), status=409)
+
+    def test_moving_the_issue_date_cannot_pick_a_same_day_peer_by_id(self):
+        w = self.w
+        first = w.create(FIRST, [_drug("A")])
+        second = w.create(FIRST, [_drug("A")])
+        screen = _Routes(self.db, w.actor, w.pid)
+        for edited, other in ((first, second), (second, first)):
+            body = {"id": edited["prescription_id"], "expected_version": edited["version"],
+                    "values": {"issued_on": NOW}, "regular_references": {}}
+            refs = screen.preview(body)["regular_references"]
+            assert refs["matches"][0]["source"] is None
+            assert refs["unresolved"] == [{"reason": "multiple_papers", "prescription_id": other["prescription_id"],
+                                           "version": other["version"], "issued_on": FIRST}]
+
+    def test_preview_is_opt_in_and_preserves_the_selected_history_and_digest(self):
+        w = self.w
+        first = w.create(FIRST, [_drug("A")])
+        latest = w.create(MIDDLE, [_drug("A"), _drug("B", 2)])
+        self.db.execute("UPDATE pharmacy_prescription_lines SET position=8 WHERE position=2")
+        screen = _Routes(self.db, w.actor, w.pid)
+        before = self.db.execute("PRAGMA data_version").fetchone()[0]
+        body = {"values": w.values(NOW, [_drug("B"), _drug("A", 2)])}
+        with patch.object(review, "regular_references", side_effect=AssertionError("unexpected lookup")):
+            ordinary = screen.preview(body)
+        used = f"{latest['prescription_id']}:1:1"
+        shown = screen.preview(dict(body, regular_references={"used": used}))
+        refs = shown.pop("regular_references")
+        assert shown == ordinary and "regular_references" not in ordinary
+        assert refs["current"] is refs["current_version"] is None and refs["patient_id"] == w.pid
+        b, a = refs["matches"]
+        assert b["source"] == {**_ref(latest, 2), "stored_position": 8}
+        assert a["source"] is None and a["reasons"] == ["already_used"]
+        old = _copy(w, first, NOW, [_drug("A")])
+        chosen = _copy(w, latest, NOW, [_drug("A")])
+        for request in (old, {"values": chosen["values"]}):
+            answer = screen.preview(dict(request, regular_references={}))
+            match, = answer.pop("regular_references")["matches"]
+            assert answer == screen.preview(request)
+            assert match["source"] is None and match["reasons"] == ["other_copy_origin"]
+        match, = screen.preview(dict(chosen, regular_references={}))["regular_references"]["matches"]
+        assert match["source"] == {**_ref(latest), "stored_position": 1}
+        screen.preview(dict(chosen, expected_source_version=2, regular_references={}), status=409)
+        assert self.db.execute("PRAGMA data_version").fetchone()[0] == before
+
+    def test_preview_and_saved_references_check_the_entire_start_window(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A")])
+        change = "2026-12-28"
+        w.create(change, [_drug("C")], kind="temporary",
+                 changes=[_item("stop", previous=_ref(old), start=change)])
+        screen = _Routes(self.db, w.actor, w.pid)
+        body = {"values": w.values(NOW, [_drug("A")]), "regular_references": {}}
+        assert screen.preview(body)["regular_references"]["matches"][0]["source"]["prescription_id"] == old["prescription_id"]
+        body["regular_references"] = {"on": "2026-12-26", "through": change}
+        match, = screen.preview(body)["regular_references"]["matches"]
+        assert match["source"] is None and "intervening_change" in match["reasons"]
+        current = w.create(NOW, [_drug("A")])
+        result = screen.read(current=current["prescription_id"], current_version=current["version"],
+                             regular_window=f"2026-12-26,{change}")
+        assert result["matches"] == [match]
+
+    def test_regular_window_is_exclusive_and_does_not_change_legacy_on_or_the_query_limit(self):
+        w = self.w
+        old = w.create(NOW, [_drug("A")])
+        screen = _Routes(self.db, w.actor, w.pid)
+        key = old["prescription_id"]
+        assert screen.read(on=NOW)["items"] == w.regular(NOW)
+        assert screen.read(issued_on=NOW)["items"] == []
+        assert "revision" not in screen.read(issued_on="")["items"][0]
+        window = f"{FIRST},{NOW}"
+        for raw in ("", FIRST, f"{NOW},{FIRST}", f"{FIRST},2026-02-30", f"{window},", [window, window]):
+            screen.read(issued_on=NOW, regular_window=raw, status=400)
+        for params in ({}, {"issued_on": ""}, {"on": FIRST}, {"issued_on": NOW, "on": FIRST},
+                       {"issued_on": NOW, "through": NOW}, {"current": key}, {"current_version": 1},
+                       {"part": "medication-changes", "on": FIRST}, {"part": "other", "issued_on": NOW}):
+            screen.read(regular_window=window, status=400, **params)
+        screen.request("prescriptions?" + urlencode({"patient": w.pid, "previous": "1", "regular_window": window}),
+                       status=400)
+        screen.read(issued_on=NOW, on=FIRST, through=NOW, used=str(key), status=400)
+        screen.read(current=key, current_version=1, used=str(key), status=400)
+        screen.read(current=key, current_version=1, issued_on=NOW, status=400)
+
+    def test_preview_checks_patient_scope_session_and_clinical_permission_before_reference_lookup(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A")])
+        other = kit.patient(self.db, w.actor)["patient_id"]
+        screen = _Routes(self.db, w.actor, w.pid)
+        body = {"values": w.values(NOW, [_drug("A")]), "regular_references": {}}
+        key = old["prescription_id"]
+        for raw in (True, None, [], {"patient": other}, {"issued_on": FIRST}, {"current": key},
+                    {"used": [key]}, {"on": None}, {"through": "2026-02-29"}, {"through": FIRST}):
+            assert screen.preview(dict(body, regular_references=raw), status=400)["fields"] == ["regular_references"]
+        for token, status in ((f"{key}:2:1", 409), (f"{key}:1:2", 400), (f"{key}:1", 400)):
+            screen.preview(dict(body, regular_references={"used": token}), status=status)
+        wrong = dict(body, values=dict(body["values"], patient_id=other))
+        assert screen.preview(dict(wrong, regular_references={"used": str(key)}), status=400)["error"] == "not_found"
+        assert screen.read(patient=other, current=key, current_version=1, status=400)["error"] == "not_found"
+        clerk = kit.staff(self.db, w.actor)["staff_id"]
+        office = _Routes(self.db, clerk, w.pid)
+        kit.links.link(self.db, w.pid, 11, actor=w.actor)
+        screen.server.allowed = {11}
+        assert screen.preview(body)["regular_references"]["matches"][0]["source"]["prescription_id"] == key
+        with patch.object(review, "regular_references", side_effect=AssertionError("unscoped lookup")):
+            wrong["values"]["copied_from"] = key
+            assert screen.preview(wrong, status=400)["error"] == "project_not_allowed"
+            screen.server.allowed = set()
+            assert screen.preview(body, status=400)["error"] == "project_not_allowed"
+            assert screen.read(issued_on=NOW, status=400)["error"] == "project_not_allowed"
+            clinical = dict(body, values=dict(body["values"], medication_changes=[_item(start=NOW)]))
+            assert office.preview(clinical, status=400)["error"] == "pharmacist_required"
+            office.preview(dict(body, actor=w.actor), status=403)
+            office.server.read_only = True
+            office.preview(body, status=403)
 
     def test_last_temporary_remains_the_ordinary_do_and_regular_uses_one_edition(self):
         w = self.w

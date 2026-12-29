@@ -712,21 +712,53 @@ def check_regular_copy(db, patient, origin, values, expected_key, expected_versi
             raise InvalidFields(["regular_copy.positions"])
 
 
-def regular_references(db, patient, current, *, on=None, through=None):
+def regular_references(db, patient, current, *, on=None, through=None, used=""):
     """同じ患者の検証済みプレビューまたは有効版に対応する元行を読み取る。日付は適用しない。"""
     if current["patient_id"] != patient:
         raise ValueError("not_found")
     issued = current["issued_on"]
     first = issued if on is None else on
     result = _issued_regular(db, patient, issued, first, first if through is None else through,
-                             current=current.get("prescription_id"))
-    return {"patient_id": patient, "current": current.get("prescription_id"), "current_version": current.get("version"),
+                             used=used, current=current.get("prescription_id"))
+    return {"patient_id": patient, "current": current.get("prescription_id"),
+            "current_version": current.get("version", current.get("current_version")),
             "matches": history.references(db, result, current), "unresolved": result["unresolved"]}
+
+
+def preview_references(db, draft, request):
+    """患者・処方日・複製元は検査済みの入力に従う。照会条件で複製時の除外を取り消さない。"""
+    if (not isinstance(request, dict) or request.keys() - {"on", "through", "used"}
+            or any(not calendar_date(request[key]) for key in ("on", "through") if key in request)
+            or not isinstance(request.get("used", ""), str)):
+        raise InvalidFields(["regular_references"])
+    if "regular_copy" in draft:
+        copy = draft["regular_copy"]
+        checked = {"on": copy["on"], "through": copy["through"], "used": copy.get("used", "")}
+        if any(checked[key] != value for key, value in request.items()):
+            raise InvalidFields(["regular_references"])
+        request = checked
+    if "through" in request and request["through"] < request.get("on", draft["issued_on"]):
+        raise InvalidFields(["regular_references"])
+    return regular_references(db, draft["patient_id"], draft, **request)
+
+
+def _regular_window(params):
+    """HTTP の5項目に収めるため、今回の処方日か登録済みの版がある場合だけ両端をまとめて受け取る。"""
+    window = params["regular_window"]
+    if (not isinstance(window, str) or {"on", "through"} & params.keys()
+            or not (params.get("issued_on") or "current" in params)):
+        raise ValueError("bad_request")
+    on, _, through = window.partition(",")
+    if not calendar_date(on) or not calendar_date(through) or through < on:
+        raise ValueError("bad_request")
+    return {key: value for key, value in params.items() if key != "regular_window"} | {"on": on, "through": through}
 
 
 def read(db, patient, params):
     """Called from the scoped prescriptions read, in its existing snapshot."""
     if params["part"] == "previous-regular":
+        if "regular_window" in params:
+            params = _regular_window(params)
         if "current" in params or "current_version" in params:
             if set(params) - {"part", "patient", "current", "current_version", "on", "through"}:
                 raise ValueError("bad_request")

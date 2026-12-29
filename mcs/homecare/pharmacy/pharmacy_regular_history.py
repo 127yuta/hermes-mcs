@@ -91,8 +91,11 @@ def choices(db, patient, headers, issued_on, on, through, used, current):
     records, latest = defaultdict(list), {}
     unlinked = [(row["institution"], row["department"]) for row in headers if row["source_key"] is None]
     spellings = sources.find_many(db, unlinked)
+    edited = None
     for row in headers:
         if row["prescription_id"] == current:
+            if row["prescription_kind"] == "regular" and row["issued_on"] <= last:
+                edited = row
             continue
         key = sources.group_key(row["source_key"], row["institution"], row["department"])
         records[key].append(row)
@@ -104,6 +107,20 @@ def choices(db, patient, headers, issued_on, on, through, used, current):
     unresolved = [_reference(row, "same_day") for row in headers
                   if row["prescription_id"] != current and row["issued_on"] == issued_on
                   and sources.group_key(row["source_key"], row["institution"], row["department"]) not in latest]
+    # 処方日を後ろへ訂正する場合、訂正前の自分自身が直近に入ることがある。
+    # その系列だけ、見出しで特定した直前の処方を同じ検査に通す。
+    if edited:
+        key = sources.group_key(edited["source_key"], edited["institution"], edited["department"])
+        prior = latest.get(key)
+        exclude = {current}
+        if prior and prior["issued_on"] == edited["issued_on"]:
+            exclude.add(prior["prescription_id"])
+            unresolved.append(_reference(latest.pop(key), "multiple_papers"))
+        elif prior and prior["issued_on"] < edited["issued_on"]:
+            choices = sources.previous_choices(db, patient, regular_on=prior["issued_on"])
+            result["previous"].extend(item for item in choices["previous"]
+                                      if item["prescription_id"] == prior["prescription_id"])
+        result["previous"] = [item for item in result["previous"] if item["prescription_id"] not in exclude]
     for item in result["previous"]:
         key = sources.group_key(item["effective_source_id"], item["institution"], item["department"])
         latest.pop(key, None)
@@ -198,7 +215,7 @@ def _pairs(previous, current):
 def _copied_positions(db, previous, current, lines):
     """訂正後も作成時に写した行だけを追う。追加した手入力行に過去の元行を割り当てない。"""
     if not current.get("prescription_id"):
-        return current.get("regular_copy", {}).get("positions")
+        return current.get("regular_copy", {}).get("positions", current.get("copy_row_ids"))
     saved = db.execute("""
         SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' AND entity_id=?
         GROUP BY entity_id HAVING count(*)=1""", (current["prescription_id"],)).fetchone()
