@@ -429,3 +429,37 @@ def test_review_regressions_receipt_link_shared_rp_and_cross_rx_conflicts(world)
              reflected_prescription_id=r_u2["prescription_id"], reflected_scope=f"{drug}のみ")
     assert [(ln["drug_name"], ln["rp_no"], ln["split_from_original_rp"], ln["days"]) for ln in _ro(db, p1, r_u1["prescription_id"])["effective_prescription"]["lines"]] == [
         ("合成薬A", 1, 1, 21), ("合成薬B", 2, 1, 14), ("合成薬C", 3, 1, 28)]
+
+    # 10. 行単位X03指示を持つ無関係RPの非分裂・変更なし同剤での非偽分割・連日→隔日片薬適用時の原処方側分割
+    eod7 = {"pattern": "every_other_day", "start_basis": "first_dose", "dose_days": 7, "calendar_days": 13, "quantity": sch_qty}
+    r_iso1 = _rx(db, pharm, p1, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=7, started_on="2027-01-04"),
+        line("合成薬B", rp_no=1, drug_code="690000002", days=7, started_on="2027-01-04"),
+        line("合成薬C", rp_no=2, drug_code="690000003", days=28, started_on="2027-01-04"),
+        line("合成薬D", rp_no=2, drug_code="690000004", days=28, started_on="2027-01-04"),
+    ], instructions=[_sch(1, eod7)])
+    r_iso2 = _rx(db, pharm, p1, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=7, started_on="2027-01-04"),
+        line("合成薬B", rp_no=1, drug_code="690000002", days=7, started_on="2027-01-04"),
+        line("合成薬C", rp_no=2, drug_code="690000003", days=21, started_on="2027-01-04"),
+        line("合成薬D", rp_no=3, drug_code="690000004", days=28, started_on="2027-01-04"),
+    ], instructions=[_sch(1, eod7)])
+    _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_iso1["prescription_id"], target_drug="合成薬C"), status="partial",
+         reflected_prescription_id=r_iso2["prescription_id"], reflected_scope="合成薬Cのみ")
+    for qid in (r_iso1["prescription_id"], r_iso2["prescription_id"]):
+        assert [(ln["rp_no"], ln["split_from_original_rp"]) for ln in _ro(db, p1, qid)["effective_prescription"]["lines"]] == [(1, None), (1, None), (2, 2), (3, 2)]
+    _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_iso1["prescription_id"]), status="partial",
+         reflected_prescription_id=r_iso2["prescription_id"], reflected_scope="合成薬Aのみ")
+    for qid in (r_iso1["prescription_id"], r_iso2["prescription_id"]):
+        assert [(ln["rp_no"], ln["split_from_original_rp"]) for ln in _ro(db, p1, qid)["effective_prescription"]["lines"][:2]] == [(1, None), (1, None)]
+    r_sd1 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=7, started_on="2027-01-04"),
+                                line("合成薬B", rp_no=1, drug_code="690000002", days=7, started_on="2027-01-04")])
+    r_sd2 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=7, started_on="2027-01-04"),
+                                line("合成薬B", rp_no=1, drug_code="690000002", days=7, started_on="2027-01-04")],
+                instructions=[{"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"}, "targets": [{"scope": "rp", "number": 1}], "value": eod7}])
+    _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_sd1["prescription_id"]), status="partial",
+         reflected_prescription_id=r_sd2["prescription_id"], reflected_scope="合成薬Aのみ")
+    assert [(ln["rp_no"], ln["split_from_original_rp"], ln["ended_on"]) for ln in _ro(db, p1, r_sd1["prescription_id"])["effective_prescription"]["lines"]] == [
+        (1, 1, "2027-01-16"), (2, 1, "2027-01-10")]
+    assert [(ln["rp_no"], ln["split_from_original_rp"], ln["ended_on"]) for ln in _ro(db, p1, r_sd2["prescription_id"])["effective_prescription"]["lines"]] == [
+        (1, None, "2027-01-16"), (1, None, "2027-01-16")]
