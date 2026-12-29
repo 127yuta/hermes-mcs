@@ -526,14 +526,14 @@ def _evaluated_prescription(db, patient, pid, rows):
     return rx, original, evals, effective
 
 
-def inquiry_changes(db, rx):
-    """Recheck the already authorized prescription inside the preview or use transaction."""
+def inquiry_blocks(db, rx):
+    """Resolve applied and competing inquiries for a scoped candidate, preview or use."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
     rows = _inquiry_rows(db, patient, pid)
     if not any(row["status"] in ("reflected", "partial") for row in rows):
-        return set()
+        return {}
     _, original, _, effective = _evaluated_prescription(db, patient, pid, rows)
-    return regimen.changed_ordinals(original["lines"], effective["lines"])
+    return regimen.conversion_blocks(original["lines"], effective["lines"])
 
 
 def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, techo_parsed=None, techo_drafts=None):

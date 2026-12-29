@@ -9,6 +9,7 @@ from homecare_records import InvalidFields, require_same_version
 from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash, positive
 import pharmacy_dosage as dosage
+from pharmacy_medication_changes import load_courses
 import pharmacy_medication_review as medication
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_allocation as allocation
@@ -88,21 +89,38 @@ def _delivery(line, eff, active, draft, delivery, books, *, held, inquiry):
             "delivery_conflict": conflict}
 
 
+def _planned_period(courses, refs, eff):
+    """Keep the source's confirmed course through a reduction, then consider the reflected course."""
+    if eff["conflict"]:
+        return None, None, None
+    confirmed = None
+    for pid, ordinal in refs:
+        rx = courses[pid]
+        raw = rx["lines"][ordinal - 1]
+        if raw.get("unreadable_direction") or rx.get("unreadable_targets"):
+            return None, None, None
+        if (confirmed is None and rx.get("period_confirmed_at") is not None
+                and raw.get("started_on") and raw.get("ended_on")):
+            confirmed = raw["days"], raw["started_on"], raw["ended_on"]
+    return confirmed or (eff["days"], eff["started_on"], eff["ended_on"])
+
+
 def _periods(db, rx, effective):
     """Check both ends of the inquiry regardless of which prescription is selected."""
+    pairs = {eff["line_key"]: ((eff["source_prescription_id"], eff["source_ordinal"]),
+                               (eff["effective_prescription_id"], eff["effective_ordinal"]))
+             for eff in effective}
+    related = {pid for pair in pairs.values() for pid, _ in pair} - {rx["prescription_id"]}
+    courses = load_courses(db, rx["patient_id"], related)
+    courses[rx["prescription_id"]] = rx
     periods, targets, windows = {}, {}, {}
-    for raw, eff in zip(rx["lines"], effective, strict=True):
-        planned, start, end = eff["days"], eff["started_on"], eff["ended_on"]
-        if rx.get("period_confirmed_at") is not None and raw.get("started_on") and raw.get("ended_on"):
-            planned, start, end = raw["days"], raw["started_on"], raw["ended_on"]
-        if eff["conflict"] or raw.get("unreadable_direction") or rx.get("unreadable_targets"):
-            planned = start = end = None
+    for eff in effective:
         key = eff["line_key"]
-        periods[key] = planned, start, end
-        for ref in ((eff["source_prescription_id"], eff["source_ordinal"]),
-                    (eff["effective_prescription_id"], eff["effective_ordinal"])):
+        periods[key] = _planned_period(courses, pairs[key], eff)
+        _, start, end = periods[key]
+        for ref in pairs[key]:
             targets[ref] = key
-            windows[ref] = start or rx["issued_on"], end or date.max.isoformat()
+            windows[ref] = start or courses[ref[0]]["issued_on"], end or date.max.isoformat()
     held = {targets[ref] for ref in medication.blocked_courses(db, rx["patient_id"], windows)}
     return periods, held
 
@@ -125,9 +143,9 @@ def _reconcile(db, rx, items, basis, *, draft_uses=(), checks=(), non_deliveries
     effective = basis["effective_after_inquiry"]["lines"]
     entered = {r["line_key"]: r for r in basis["entered_values"]}
     confirmed = _bound(checks, original["lines"], "checks")
-    changed = regimen.changed_ordinals(original["lines"], effective, entered=entered, checks=confirmed)
+    blocked = regimen.conversion_blocks(original["lines"], effective, entered=entered, checks=confirmed)
     registered = allocation.registered(db, rx, original, items)
-    drafts = allocation.drafts(db, rx, original, items, draft_uses, changed_regimens=changed)
+    drafts = allocation.drafts(db, rx, original, items, draft_uses, blocked=blocked)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
     check_units = {u["line_key"] for u in (*registered, *drafts) if u["state"] == "recheck" and "check_unit" in u["reasons"]}
@@ -153,9 +171,8 @@ def _reconcile(db, rx, items, basis, *, draft_uses=(), checks=(), non_deliveries
             reasons.append("check_unit")
         if key in held:
             reasons.append("medication_change")
-        if line["ordinal"] in changed:
-            reasons.append("regimen_changed")
-        course = _course(raw, eff, use, not (reason or reasons or eff["conflict"]),
+        reasons.extend(blocked.get(line["ordinal"], ()))
+        course = _course(raw, eff, use, not (reason or reasons),
                          (None, None, None) if key in held else periods[key])
         item = by_item[(use or draft)["item_key"]] if use or draft else None
         inquiry = followup.matched_inquiry(refs, line, eff, item)

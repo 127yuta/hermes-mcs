@@ -106,7 +106,7 @@ def registered(db, rx, original, items):
     return result
 
 
-def drafts(db, rx, original, items, requests, *, changed_regimens):
+def drafts(db, rx, original, items, requests, *, blocked):
     """Validate against registered uses via #436 and check duplicates within this unsaved batch."""
     by_item = {row["item_key"]: row for row in items}
     seen, products = set(), []
@@ -118,7 +118,7 @@ def drafts(db, rx, original, items, requests, *, changed_regimens):
             raise InvalidFields(["draft_uses"])
         row = by_item[req["item_key"]]
         require_same_version(row, req.get("item_version"))
-        plan = residuals._plan(db, row, rx, req, row["uses"], changed_regimens=changed_regimens)
+        plan = residuals._plan(db, row, rx, req, row["uses"], blocked=blocked)
         balance = row["remaining"]
         if balance is None or _uncertain(plan["used_quantity"]):
             raise InvalidFields(["used_quantity"])

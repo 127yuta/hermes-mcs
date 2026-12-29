@@ -109,8 +109,6 @@ def review(refs, instruction, eff, *, inquiry, item, delivery, checked, books, c
                 reasons.append(field + "_unconfirmed")
         if "regimen_changed" not in reasons and not checked.get("regimen_unchanged"):
             reasons.append("regimen_unconfirmed")
-    if eff["conflict"]:
-        reasons.append("inquiry_conflict")
     if comparison["zero_delivery_check"] or instruction == "inquiry" or "regimen_changed" in reasons:
         route = "prior_inquiry"
     elif instruction == "reduce_inform" and not reasons:

@@ -68,7 +68,7 @@ def day_reason(line, schedules, *, proposed_days=None):
     return ""
 
 
-def day_reasons(rx, *, proposed_days=None):
+def day_reasons(rx, *, proposed_days=None, blocked=()):
     """One reason per ordered row. Only a completed read of this edition can establish an empty set."""
     lines, instructions = rx["lines"], rx.get("instructions")
     if not isinstance(instructions, list) or rx.get("unreadable_targets"):
@@ -82,6 +82,7 @@ def day_reasons(rx, *, proposed_days=None):
         if refs[0]["scope"] not in ("prescription", "line", "rp"):
             return ["unconfirmed"] * len(lines)
     return [day_reason(line, expected.line_schedules(schedules, pos, line.get("rp_no")), proposed_days=proposed_days)
+            or ("unconfirmed" if pos in blocked else "")
             for pos, line in enumerate(lines, 1)]
 
 
@@ -99,8 +100,17 @@ def _changed(line, eff, entered, checked):
             (not line["amount"] or Decimal(dosage._number(entered["amount"])) != Decimal(str(line["amount"]))))
 
 
-def changed_ordinals(lines, effective, *, entered=None, checks=None):
-    """Resolve changes before planning any use, in the selected prescription's line order."""
+def conversion_blocks(lines, effective, *, entered=None, checks=None):
+    """A disputed inquiry blocks conversion without establishing a change of dose."""
     entered, checks = entered or {}, checks or {}
-    return {line["ordinal"] for line, eff in zip(lines, effective, strict=True)
-            if _changed(line, eff, entered.get(line["line_key"], {}), checks.get(line["line_key"], {}))}
+    blocked = {}
+    for line, eff in zip(lines, effective, strict=True):
+        key = line["line_key"]
+        reasons = []
+        if _changed(line, eff, entered.get(key, {}), checks.get(key, {})):
+            reasons.append("regimen_changed")
+        if eff["conflict"]:
+            reasons.append("inquiry_conflict")
+        if reasons:
+            blocked[line["ordinal"]] = reasons
+    return blocked

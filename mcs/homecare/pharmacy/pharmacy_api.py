@@ -838,7 +838,7 @@ def _read_prescriptions(db, params, ctx):
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
     for record in result["items"]:
         if residual:
-            record["residual_day_reasons"] = residuals.day_reasons(record)
+            record["residual_day_reasons"] = residuals.candidate_day_reasons(db, record)
         masters = usage_master.direction_masters(record["lines"])
         if masters:
             record["direction_masters"] = masters

@@ -373,7 +373,13 @@ def matching_lines(row, rx):
     return {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
 
 
-def _plan(db, row, rx, body, uses, *, changed_regimens):
+def candidate_day_reasons(db, rx):
+    """The page's scoped inquiry count covers the source and the reflected prescription."""
+    blocked = adjustments.inquiry_blocks(db, rx) if rx["inquiry_count"] else {}
+    return day_reasons(rx, blocked=blocked)
+
+
+def _plan(db, row, rx, body, uses, *, blocked):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")
     if row["visit_id"] is not None and db.execute(
@@ -406,14 +412,14 @@ def _plan(db, row, rx, body, uses, *, changed_regimens):
         days = body["days"]
         if not daily or not unit or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
             raise InvalidFields(["days"])
-        if number in changed_regimens or day_reasons(rx, proposed_days=days)[number - 1]:
+        if day_reasons(rx, proposed_days=days, blocked=blocked)[number - 1]:
             raise Conflict("residual_days_unavailable")
         amount = float(Decimal(str(daily)) * days)
     if not quantity(amount) or not amount or Decimal(str(amount)) > _remaining(row, uses):
         raise InvalidFields(["used_quantity"])
     if "days" not in body:
         # An explicit quantity remains usable even when it cannot be expressed in whole days.
-        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and number not in changed_regimens else None
+        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and number not in blocked else None
         days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
         if days and day_reasons(rx, proposed_days=days)[number - 1]:
             days = None
@@ -454,7 +460,7 @@ def use_tx(db, op, body, *, actor, registry):
         rx = active_prescription(db, patient, ident, include_empty_instructions=True)
         require_same_version(rx, body.get("prescription_version"))
         uses = db.execute("SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL", (key,)).fetchall()
-        plan = _plan(db, row, rx, body, uses, changed_regimens=adjustments.inquiry_changes(db, rx))
+        plan = _plan(db, row, rx, body, uses, blocked=adjustments.inquiry_blocks(db, rx))
         if op == "residual.preview":
             return {"plan": plan}
         before = None
