@@ -2072,7 +2072,7 @@ class TestRegularHistory(TestCase):
         d_reg, d_tmp = _drug("D", 1, days=28), _drug("D", 2, days=3)
         dup_tmp = _item("none", role="temporary", position=2, start=FIRST, ends_on="2026-12-03")
         dup1 = w.create(FIRST, [d_reg, d_tmp], changes=[dup_tmp])
-        dup_whole = {"values": dict(w.values(MIDDLE, [d_tmp]), copied_from=dup1["prescription_id"]),
+        dup_whole = {"values": dict(w.values(MIDDLE, [dict(d_tmp, rp_no=1)]), copied_from=dup1["prescription_id"]),
                      "expected_source_version": dup1["version"]}
         dup2 = w.write("prescription.create", w.request(**dup_whole))["record"]
         dup_cand = self.source(NOW)
@@ -2092,10 +2092,16 @@ class TestRegularHistory(TestCase):
         # 途中版（v2）の監査記録が欠損した場合は未確認の全行を保留する。
         ch3_v2 = w.update(ch3, lines=[a_ch, c_ch2], prep_groups=[], mixes=[], note="v2")
         w.update(ch3_v2, lines=[a_ch, c_ch2], prep_groups=[], mixes=[], note="v3")
-        self.db.execute(
-            "DELETE FROM homecare_audit_events WHERE entity_type='pharmacy.prescription' AND entity_id=? "
-            "AND json_extract(detail_json, '$.version')=2", (ch3["prescription_id"],))
-        assert self.source("2027-01-20")["positions"] == []
+        orig_audited = regular_history.audited_prescriptions
+
+        def drop_v2(db, rx, upto, **kw):
+            ed = orig_audited(db, rx, upto, **kw)
+            if rx["prescription_id"] == ch3["prescription_id"]:
+                ed.pop(2, None)
+            return ed
+
+        with patch.object(regular_history, "audited_prescriptions", side_effect=drop_v2):
+            assert self.source("2027-01-20")["positions"] == []
         # 自処方の旧版（v1）を指す休止が v3 に登録されている場合も全行複製後に保留する。
         w.pid = kit.patient(self.db, w.actor)["patient_id"]
         o_a, o_c = _drug("A", 1, days=28), _drug("C", 2, days=28)

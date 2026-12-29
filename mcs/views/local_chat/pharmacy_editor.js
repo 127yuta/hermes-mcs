@@ -1699,6 +1699,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const signal = globalThis.AbortSignal?.timeout?.(15000);
       const prescription = id && (choice ? readSources(id, signal) :
         api("hc/pharmacy/prescriptions", {patient: patientId, id}, {signal})).catch(() => null);
+      const regularRead = replacement?.terms
+        ? rxReadRegular(patientId, replacement.terms.issued_on, replacement.terms.used,
+            replacement.terms.on, replacement.terms.through).catch(() => null)
+        : replacement?.checkHeadings ? regular?.sync().catch(() => null) : null;
       if (needsPatient() && !(previousOwner && !source && form.reviewPatient())) {
         // The return can start before the proposed source arrives. Its clinical
         // read covers both drafts of the same patient until another interruption.
@@ -1709,7 +1713,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           patientRead();
         }
       }
-      return prescription;
+      return regularRead ? {data: await prescription, regulars: await regularRead} : prescription;
     };
     // Only an edition already in the form can block saving. Check a proposed
     // replacement just as on first selection, using the newly read rows.
@@ -1725,10 +1729,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return "患者情報を確認できません。入力は残っています。";
       },
       blurred: () => {if (revision === edits) revision++;},
-      resume: data => {
+      resume: result => {
+        const useRegular = Boolean(replacement?.terms || replacement?.checkHeadings);
+        const data = useRegular ? result?.data : result;
+        const regulars = useRegular ? result?.regulars : null;
         resumeStaffDraft();
         if (replacement?.unchanged()) {
-          const selected = checkPrevious(data, choice, replacement.requireOnly);
+          const selected = checkPrevious(data, choice, replacement.requireOnly, {
+            terms: replacement.terms, regulars, checkHeadings: replacement.checkHeadings,
+            explicitWhole: replacement.explicitWhole, replacement: replacement.replacement,
+            scope: replacement.scope, active: replacement.active,
+          });
           showSources();
           if (selected) return applyPrevious(selected);
         }
@@ -2459,7 +2470,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         replacement: regularReplacement, scope, active});
       if (!candidate) return;
       message.textContent = "";
-      if (receive({...candidate, replacing, requireOnly, unchanged}) && !document.hidden && !document.documentElement?.hidden) {
+      if (receive({...candidate, replacing, requireOnly, checkHeadings, explicitWhole, active, unchanged}) &&
+          !document.hidden && !document.documentElement?.hidden) {
         focusReadingStart(terms ? starts.firstChild : issued, form);
       }
     } catch (error) {

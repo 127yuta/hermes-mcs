@@ -2037,6 +2037,56 @@ async function checkLatePreviousDuringRegularCopy() {
   }
 }
 
+async function checkInterruptedRegularReplacement() {
+  for (const latestKind of ["regular", "temporary"]) {
+    const h = rxWorkspaceHarness(), originalHidden = document.hidden;
+    let form;
+    try {
+      const {regular, read} = datedHistory(h, latestKind === "regular");
+      // Make regular have no medication_changes so needsChoice does not mask a fallback to whole-row copy.
+      regular.medication_changes = [];
+      let releaseDetail;
+      h.answers[route] = q => {
+        if (q.part === "previous-regular") return read(q);
+        if (q.id && !releaseDetail) return new Promise(resolve => {releaseDetail = () => resolve(read(q));});
+        return read(q);
+      };
+      form = h.run("rxForm")(1, null, () => {});
+      document.body.append(form);
+      await settle();
+      const issued = form.querySelector('[name="issued_on"]');
+      h.type(form, "2026-12-25", issued);
+      form.grid.load([rxElectronicLine("手入力の合成錠")], [], [], [1]);
+      await settle();
+      const copying = form.querySelector(".rx-regular-copy").onclick();
+      await settle();
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.reviews[0].accept, "置き換える");
+      document.hidden = true;
+      form.entryVisibility(true);
+      releaseDetail();
+      await copying;
+      // Still hidden: manual draft must remain untouched until return verification.
+      assert.equal(form.grid.collect().lines[0].drug_name, "手入力の合成錠");
+      document.hidden = false;
+      await form.entryVisibility(false);
+      await settle();
+      // Only eligible drug A from regular copy is applied; excluded C & review B must NOT leak, and issued_on stays 2026-12-25.
+      const lines = form.grid.collect().lines;
+      assert.equal(lines.length, 1, latestKind);
+      assert.equal(lines[0].drug_name, "合成薬A", latestKind);
+      assert.equal(issued.value, "2026-12-25", latestKind);
+      assert.match(content(form), /前回の定期/);
+      assert.doesNotMatch(content(form), /全行・第3版/);
+      assert.equal(h.posts.length, 0);
+    } finally {
+      form?.remove();
+      document.hidden = originalHidden;
+      h.restore();
+    }
+  }
+}
+
 async function checkRegularCorrection() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const record = (prescription_id, issued_on) => rxPreviousRecord({prescription_id, issued_on, rp_numbers: [1],
@@ -2470,7 +2520,7 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
     checkRegularReasonAtStart, checkRegularReselection, checkRegularBridgeEnd, checkRegularUnresolvedReview,
     checkRegularSpelling, checkMergedRegularSource, checkRegularOldName, checkRegularHoldsBySource,
     checkRegularCorrection, checkRegularMergedDepartments, checkRegularListDepartments, checkLatePreviousDuringRegularCopy,
-    checkTemporaryRegularContinuation].map(test =>
+    checkInterruptedRegularReplacement, checkTemporaryRegularContinuation].map(test =>
     whenPharmacy(collected("1748 " + test.name, test))),
   pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
   replacementStaff, recovery, staffSources, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
