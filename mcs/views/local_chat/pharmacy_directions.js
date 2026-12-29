@@ -397,6 +397,7 @@ const rxUsageHasSchedule = (() => {
   // A print verb governs a list of field *names* and formatting, never free
   // text. For example, 服用時刻 is a field but 朝食後 is a concrete instruction.
   const printDay = /^(?:曜日|平日|休日|祝日|[日月火水木金土]+(?:曜日?)?(?:[〜~][日月火水木金土](?:曜日?)?)?)$/;
+  const scheduleDay = /^(?:平日|休日|祝日|[日月火水木金土]+(?:曜日?)?(?:[〜~][日月火水木金土](?:曜日?)?)?)$/;
   const printField = /^(?:服用(?:量|時刻|時間|時点|日|日付|回数|方法)|用量|用法|日付|氏名|名前|患者名|薬品名|薬剤名)$/;
   const printStyle = /(?:文字の?)?色(?:を(?:変え|替え|変更し)て|分けして)|違う色で|大きく|太く|(?:大きな|大きめの|太い)?(?:[赤青黒緑]い?)?(?:文字|字|色)で/g;
   const printing = text => {
@@ -409,6 +410,10 @@ const rxUsageHasSchedule = (() => {
     const [before, after, extra] = labels.replace(printStyle, "").split(bag);
     const lead = before.replace(group, "");
     if (extra !== undefined || (lead && after) || (lead && after === "" && !lead.endsWith("を"))) return false;
+    if (after === undefined && lead.includes("、") &&
+        lead.split("、").some(part => part && part.replace(/を$/, "").split("・").every(item => scheduleDay.test(item)))) {
+      return false;
+    }
     const fields = (after ? after.replace(group, "") : lead).split(/[、・と]/).filter(Boolean);
     if (!fields.length) return !labels || bag.test(labels) || group.test(labels);
     return fields.every(field => {

@@ -2963,11 +2963,17 @@ async function checkSameUsageDevinFindings() {
     assert.equal(has("1日1回8時に服用", 1, morning, {original: true}), true);
     assert.equal(has("1日1回朝食後に服用", 1, at8, {original: true}), true);
     assert.equal(has("1日1回8時頃服用", 1, at8, {original: true}), true);
-    // Devin #3: comma after daily count followed by printing instruction still parses cleanly.
+    // Devin #3: comma after daily count followed by printing instruction still parses cleanly,
+    // while standalone weekday/holiday clauses before a print verb are excluded.
     assert.equal(has("1日2回、朝夕食後に服用、袋に曜日を印字", 2, twice), false);
     assert.equal(has("1日2回、朝夕食後に服用、袋に曜日と服用時刻を印字", 2, twice), false);
     assert.equal(has("1日2回、朝夕食後に服用、月曜日のみ服用、袋に曜日を印字", 2, twice), true);
     assert.equal(has("1日2回、朝昼食後に服用、袋に曜日を印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、月水金、曜日を印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、平日、日付を印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、月曜日、曜日を印字", 2, twice), true);
+    assert.equal(has("1日2回朝夕食後に服用、月水金、曜日を印字", 2, twice), true);
+    assert.equal(has("1日2回、朝夕食後に服用、月水金、袋に曜日を印字", 2, twice), true);
 
     // Devin #1: QR expires_on / 241 display checks do not block candidates, while mixed free_instructions still block.
     const makeLine = (rp_no, code, name, single) => ({

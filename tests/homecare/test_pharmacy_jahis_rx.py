@@ -9,6 +9,7 @@ import pytest
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
 import pharmacy_prescriptions as prescriptions
+import pharmacy_read_context as read_context
 import pharmacy_read_draft as draft
 import pharmacy_techo as techo
 from techo_testkit import encode, example, oral_rp
@@ -473,8 +474,12 @@ def test_free_instructions_separates_generated_display_notes_from_supplements():
         "101,2,1,,14", "111,2,1,,1日1回朝食後に服用,1", "201,2,1,1,2,690000002,,1,1,錠",
         "241,2,1,1,1", "281,2,1,1,05,隔日服用,",
     ]
-    item, = build(raw(rows))["drafts"]
+    parsed = paper.parse_rx(raw(rows))
+    item, = paper.build(parsed, PATIENT, KNOWN, {})["drafts"]
     assert any(c.get("kind") == "instruction" and "使用期限" in c.get("read", "") for c in item["checks"])
     assert any(c.get("kind") == "instruction" and c.get("line") == 1 and "1回服用量 1" in c.get("read", "")
                for c in item["checks"])
-    assert item["free_instructions"] == [{"line": 2, "text": "含量規格変更不可：隔日服用"}]
+    expected = [{"line": 2, "text": "含量規格変更不可：隔日服用"}]
+    assert item["free_instructions"] == expected
+    prepared = read_context.Draft.prepare("0", None, item, "rx", parsed["version"], "match", parsed["prescriptions"][0])
+    assert prepared.display({})["free_instructions"] == expected
