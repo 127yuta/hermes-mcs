@@ -271,6 +271,49 @@ class TestPaperTrace(TestCase):
                     prescriptions.create(self.db, copy, actor=self.actor, expected_digest=shown["digest"], **checks)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 2)
 
+    def test_unreadable_group_timing_blocks_the_whole_previous_do_but_keeps_history_and_forecast(self):
+        values = {"patient_id": self.pid, "institution": "合成医院", "issued_on": "2026-12-01",
+                  "lines": [line("合成薬A錠５ｍｇ", days=28, started_on="2026-12-01")]}
+        regular = prescriptions.create(self.db, values, actor=self.actor)
+        latest = prescriptions.create(self.db, {**values, "issued_on": "2026-12-12", "prescription_kind": "temporary",
+                                      "lines": [line("合成薬A錠５ｍｇ", days=2)], "prep_groups": [
+                                          {"group_no": 1, "kind": "crush", "positions": [1], "timings": []},
+                                          {"group_no": 2, "kind": "separate", "positions": [1], "timings": ["morning"]},
+                                      ]}, actor=self.actor)
+        key = latest["prescription_id"]
+        copy = {"values": {**values, "issued_on": "2026-12-31", "copied_from": key, "lines": latest["lines"],
+                           "prep_groups": latest["prep_groups"], "mixes": []},
+                "expected_source_version": latest["version"], "expected_previous_key": f"source:{latest['source_id']}"}
+        shown = self.write("preview", copy)
+        self.assertEqual(shown["prep_groups"], latest["prep_groups"])
+        for raw in ('["morning","BAD"]', '["morning",null]', '["morning",{}]', '["morning","morning"]', '['):
+            with self.subTest(raw=raw):
+                with transaction(self.db):
+                    self.db.execute("UPDATE pharmacy_prescription_prep_groups SET timings=? "
+                                    "WHERE prescription_id=? AND group_no=2", (raw, key))
+                with patch.object(pharmacy_api.visits, "site_today", return_value="2026-12-26"):
+                    row, = pharmacy_api.read(self.db, "expected-overdue", {}, registry=REGISTRY)["overdue"]["upcoming"]
+                self.assertEqual(row["source"]["prescription_id"], regular["prescription_id"])
+                self.assertNotIn("patient_id", row["source"])
+                self.assertNotIn("previous", row)
+                self.assertEqual(row["previous_omitted"], "latest")
+                result = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                           registry=REGISTRY)
+                self.assertEqual(result["previous"], [])
+                self.assertEqual(result["previous_omitted"], "latest")
+                damaged, prior = result["items"]
+                self.assertEqual(damaged["unreadable_targets"], ["prep_groups.2.timings"])
+                self.assertEqual(damaged["prep_groups"], [])
+                self.assertEqual(damaged["lines"], latest["lines"])
+                self.assertNotIn("unreadable_targets", prior)
+                with self.assertRaises(InvalidFields) as preview:
+                    self.write("preview", copy)
+                with self.assertRaises(InvalidFields) as save:
+                    self.save(copy, expected_digest=shown["digest"])
+                for error in (preview.exception, save.exception):
+                    self.assertEqual(error.fields, ["prep_groups.2.timings"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 2)
+
     def _split_case(self, *extra):
         case = self.cases["paper"]
         (data, _), = case.symbols
@@ -312,6 +355,51 @@ class TestPaperTrace(TestCase):
         self.assertEqual(layers["paper_origin"]["lines"][0]["split_current"], 14)
         registered, = layers["registered"]["lines"]
         self.assertEqual((registered["days"], registered["split_current"], registered["split_total"]), (14, None, None))
+        again = self.scan("split")
+        self.assertEqual(again["fill"]["kind"], "ordinary")
+        self.assertEqual(again["fill"]["portions"], [])
+        self.assertEqual(again["fill"]["original"]["portions"], again["scanned_fill"]["portions"])
+        self.assertEqual(again["fill"]["registered"], [{"position": 1, "days": 14, "times": None}])
+
+    def test_reordering_different_products_must_move_their_paper_rows_too(self):
+        self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,20", "102,2,10,20", f"111,2,1,,{origin.USAGE},2",
+                         "201,2,1,1,2,690000012,合成後発錠５ｍｇ,2,1,錠")
+        saved = self.save(self.request("split", row_ids=(1, 2)))
+        key = saved["prescription_id"]
+        moved = [{**row, "rp_no": i} for i, row in enumerate(reversed(saved["lines"]), 1)]
+        values = {"lines": moved, "prep_groups": [], "mixes": [], "paper_origin": saved["paper_origin"]}
+        stale = {"id": key, "expected_version": 1, "values": values}
+        corrected = deepcopy(stale)
+        corrected["values"]["paper_origin"]["trace"]["row_ids"] = [2, 1]
+        shown = self.write("preview", corrected)
+        for days in ((10, 14), (9, 12)):
+            with self.subTest(days=days):
+                stale["values"]["lines"] = [{**row, "days": n} for row, n in zip(moved, days, strict=True)]
+                with self.assertRaises(InvalidFields) as preview:
+                    self.write("preview", stale)
+                with self.assertRaises(InvalidFields) as save:
+                    self.save(stale, expected_digest=shown["digest"])
+                for error in (preview.exception, save.exception):
+                    self.assertEqual(error.fields, ["paper_origin"])
+        self.assertEqual(self.history(key)["version"], 1)
+        self.save(corrected, expected_digest=shown["digest"])
+        for record in (shown, self.history(key)):
+            rows = record["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual([(r["drug_code"], r["origin_position"], r["split_current"], r["change_restrictions"])
+                              for r in rows], [("690000012", 2, 10, []), ("690000011", 1, 14, ["generic_prohibited"])])
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        self.assertEqual([r["original"] for r in previous["fill_basis"]["doses"]], [2, 1])
+
+        # 別行の薬との入れ替えを伴わない製品の選び直しは許可する。
+        replacement = origin.lookup({"690000014"})["690000014"]
+        corrected["expected_version"] = 2
+        corrected["values"]["lines"][0].update(
+            drug_code="690000014", drug_name=replacement["name"],
+            selection_digest=products.selection_digest("mhlw_medicine", "690000014", replacement))
+        after = self.save(corrected)
+        self.assertEqual(after["lines"][0]["drug_code"], "690000014")
+        self.assertEqual(after["paper_origin"]["trace"]["row_ids"], [2, 1])
 
     def test_multiple_split_amounts_agree_on_do_match_and_rescan(self):
         self._split_case("101,2,1,,20", "102,2,10,20", f"111,2,1,,{origin.USAGE},2",

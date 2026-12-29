@@ -127,6 +127,22 @@ def clean_timings(timings, errors):
     return sorted(set(timings))
 
 
+def valid_stored_timings(timings):
+    """保存済みの時点は不明な値や重複を取り除いて転記しない。指定のない空配列は有効。"""
+    errors = []
+    slots = clean_timings(timings, errors)
+    return not errors and len(slots) == len(timings)
+
+
+def read_group_timings(raw):
+    """調剤グループの時点を順序どおりに返す。読めない場合は空配列と区別する。"""
+    try:
+        timings = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return timings if valid_stored_timings(timings) else None
+
+
 def _clean_groups(raw, count, bad):
     groups = []
     for index, group in enumerate(_numbered(raw, "prep_groups", MAX_GROUPS, bad), 1):

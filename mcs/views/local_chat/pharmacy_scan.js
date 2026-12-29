@@ -292,9 +292,12 @@ function openScan(patientId, onDraft, current, onClose) {
     // The just-scanned paper can already show the original quantities. Avoid repeating them in the saved label.
     const record = fill?.original && scanned_fill && scanned === rxFillLabel(fill.original) ? {...fill, original: null} : fill;
     const saved = rxFillLabel(record);
-    if (scanned_fill && scanned !== rxFillLabel({...record, registered: null})) {
-      const fromPaper = scanned || "分割・リフィルの記載なし";
-      const fromRecord = fill ? saved || "分割・リフィルの記載なし" : "指示を確認できません";
+    const instructions = rxFillLabel({...record, registered: null});
+    if (scanned_fill && scanned !== instructions) {
+      // 登録量だけが残る場合も、訂正後の指示の有無と読めない場合を区別する。
+      const absence = paper => paper?.kind === "ordinary" ? "分割・リフィルの記載なし" : "指示を確認できません";
+      const fromPaper = scanned || absence(scanned_fill);
+      const fromRecord = instructions ? saved : [absence(record), saved].filter(Boolean).join("　");
       registered.append(el("p", `今回読み取った紙　${fromPaper}　登録済みの指示　${fromRecord}`, "hc-caution"));
     } else if (saved) registered.append(el("p", saved, "hc-quiet"));
     registered.append(jump);

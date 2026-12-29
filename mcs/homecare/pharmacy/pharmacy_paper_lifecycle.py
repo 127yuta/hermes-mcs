@@ -1260,16 +1260,27 @@ def _same_registered_course(before, after):
         "usage", "direction", "line_kind", "route", "per_day", "timings", "interval_days", "days", "times", "dosage"))
 
 
-def _check_paper_recipient(source, line, saved, lines, *, traced):
+def _moved_products(saved, old, lines, trace):
+    """同じ原行に残る製品を差し引き、別の原行や追加行に移った製品を特定する。"""
+    before = Counter(zip(map(_line_product, saved), old["row_ids"], strict=True))
+    after = Counter(zip(map(_line_product, lines), trace["row_ids"], strict=True))
+    return {product for product, _ in before - after} & {product for product, _ in after - before}
+
+
+def _check_paper_recipient(source, line, saved, lines, *, moved_products=None):
     """同じ原行に結び付く薬が、訂正前後で別の明細にすり替わらないようにする。"""
-    product = _line_product(source)
-    if product != _line_product(line) or _same_registered_course(source, line):
+    product, replacement = _line_product(source), _line_product(line)
+    if product != replacement:
+        # 製品の選び直しは許可する。日数や用量も訂正したときに別行との入れ替えを見逃さない。
+        if moved_products and (product in moved_products or replacement in moved_products):
+            raise InvalidFields(["paper_origin"])
         return
-    # 対応表があれば用量の訂正はできるが、同薬の別の明細と入れ替わる場合は止める。
+    if _same_registered_course(source, line):
+        return
     # 対応表がなければ、どちらかの版に同薬が複数あるだけで、受け手を一意に追えない。
     for edition, other in ((saved, line), (lines, source)):
         courses = [row for row in edition if _line_product(row) == product]
-        if len(courses) > 1 and (not traced or any(_same_registered_course(row, other) for row in courses)):
+        if len(courses) > 1 and (moved_products is None or any(_same_registered_course(row, other) for row in courses)):
             raise InvalidFields(["paper_origin"])
 
 
@@ -1287,7 +1298,7 @@ def _bind_legacy_correction(before, lines, targets):
             raise InvalidFields(["paper_origin"])
         (_, source, _), = previous
         (_, line, _), = matches
-        _check_paper_recipient(source, line, saved, lines, traced=False)
+        _check_paper_recipient(source, line, saved, lines)
 
     retained = {product for product, _ in current}
     for (product, origin), sources in original.items():
@@ -1344,16 +1355,18 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
         _bind_legacy_correction(before, lines, targets)
         return
     previous = {}
+    moved = None
     if old:
         for line, target in zip(before["lines"], _paper_targets(prior, before["lines"]), strict=True):
             if target:
                 previous[target["origin_key"]] = line
+        moved = _moved_products(before["lines"], old, lines, trace)
     for index, (line, target) in enumerate(zip(lines, targets, strict=True), 1):
         if not target:
             continue
         source = previous.get(target["origin_key"])
         if source:
-            _check_paper_recipient(source, line, before["lines"], lines, traced=True)
+            _check_paper_recipient(source, line, before["lines"], lines, moved_products=moved)
         codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
         if not any(codes or ()):
             if source and source.get("portion_codes"):

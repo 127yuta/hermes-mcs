@@ -115,7 +115,8 @@ def test_same_name_with_incomparable_codes_and_legacy_prn_days(db):
     assert dose["times"] == 10 and dose["days"] is None
 
 
-def test_unreadable_legacy_course_is_removed_before_counting_other_sources(db):
+@pytest.mark.parametrize("damaged_part", ["line", "group"])
+def test_unreadable_legacy_course_is_removed_before_counting_other_sources(db, damaged_part):
     actor, patient = kit.staff_and_patient(db)
     values = {"patient_id": patient, "institution": "合成医院", "issued_on": "2026-12-01",
               "lines": [{"drug_name": "合成旧薬", "days": 7, "code_system": "mhlw_medicine", "drug_code": "690000001"}]}
@@ -123,8 +124,14 @@ def test_unreadable_legacy_course_is_removed_before_counting_other_sources(db):
     good = historical(db, {**values, "institution": "合成別院", "issued_on": "2026-12-12"}, actor=actor)["prescription_id"]
     damaged = historical(db, {**values, "issued_on": "2026-12-12"}, actor=actor)["prescription_id"]
     with transaction(db):
-        db.execute("UPDATE pharmacy_prescription_lines SET timings='[' WHERE prescription_id=? AND rp_no IS NULL",
-                   (damaged,))
+        if damaged_part == "line":
+            db.execute("UPDATE pharmacy_prescription_lines SET timings='[' WHERE prescription_id=? AND rp_no IS NULL",
+                       (damaged,))
+        else:
+            db.execute("INSERT INTO pharmacy_prescription_prep_groups(prescription_id,group_no,kind,timings) "
+                       "VALUES(?,1,'separate','[')", (damaged,))
+            db.execute("INSERT INTO pharmacy_prescription_prep_members(prescription_id,group_no,position) "
+                       "VALUES(?,1,1)", (damaged,))
 
     def read(expected):
         queries = []
@@ -133,6 +140,7 @@ def test_unreadable_legacy_course_is_removed_before_counting_other_sources(db):
             data = api.read(db, "prescriptions", {"patient": patient, "id": good, "previous": "1"}, registry=kit.REGISTRY)
         finally:
             db.set_trace_callback(None)
+        assert [item["prescription_id"] for item in data["items"]] == [good]
         assert data["previous_omitted"] == "latest"
         assert {row["prescription_id"] for row in data["previous"]} == expected
         assert all((row["rp_count"], row["drug_count"]) == (1, 1) for row in data["previous"])

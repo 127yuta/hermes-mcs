@@ -254,6 +254,8 @@ def index_course_members(lines, groups, orders=()):
         return
     numbers = {line["position"]: index for index, line in enumerate(lines, 1)}
     for group in groups:
+        if group["timings"] is None:
+            raise InvalidFields([f"prep_groups.{group['group_no']}.timings"])
         try:
             group["positions"] = [numbers[key] for key in group["positions"]]
         except KeyError:
@@ -322,7 +324,7 @@ def stored_course_parts(db, ids, *, positions=False):
     for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
                             f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
         shown = {"group_no": group["group_no"], "kind": group["kind"], "label": group["label"],
-                 "timings": json.loads(group["timings"]), "note": group["note"], "positions": []}
+                 "timings": rp.read_group_timings(group["timings"]), "note": group["note"], "positions": []}
         by_number[group["prescription_id"], group["group_no"]] = shown
         groups[group["prescription_id"]].append(shown)
     for member in db.execute("SELECT prescription_id,group_no,position FROM pharmacy_prescription_prep_members "

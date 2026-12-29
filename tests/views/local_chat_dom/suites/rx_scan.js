@@ -175,6 +175,18 @@ async function checkScan() {
     answer = {...answer, prescription_count: 1, drafts: [{...answer.drafts[0], duplicate: null}]};
     await send(done);
     assert.doesNotMatch(content(done), /登録済みの処方を開く|総使用3回|今回14日分/);
+    const scanned = {...fill.original, portions: fill.original.portions.slice(0, 1)};
+    const cancelledSplit = {kind: "ordinary", basis: "corrected", original: scanned, split: null, portions: [],
+      registered: [{position: 1, days: 14, times: null}]};
+    answer = {...fixture.already_registered, drafts: [{...registered, scanned_fill: scanned, fill: cancelledSplit}]};
+    await send(done);
+    assert.match(content(done), /今回読み取った紙.*今回14日分／全28日分.*登録済みの指示.*分割・リフィルの記載なし.*登録 14日分/);
+    assert.equal(content(done).match(/今回14日分/g).length, 1);
+    assert.ok(button(done, "処方入力へ").hidden);
+    answer = {...answer, drafts: [{...registered, scanned_fill: scanned, fill: null}]};
+    await send(done);
+    assert.match(content(done), /登録済みの指示.*指示を確認できません/);
+    assert.doesNotMatch(content(done), /分割・リフィルの記載なし|登録 14日分/);
     done.leave();
     let resolve;
     answer = new Promise(done => {resolve = done;});
