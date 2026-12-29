@@ -141,8 +141,18 @@ function rxInjectionMix(body, entry, targets, drug) {
   body.append(detail);
 }
 
+function rxInjectionStatus(item) {
+  if (item.status === "confirmed") return item.value ? "" : "指示の内容を確認できません。";
+  return RX_IX_STATES[item.status] || "状態不明（要確認）";
+}
+
 function rxInjectionNotice(related, state, lostTarget, pending) {
-  if (related.length) return related.map(e => "追加指示" + e.number + "で投与方法を確認").join("　");
+  if (related.length) return related.map(({number, item}) => {
+    const status = rxInjectionStatus(item);
+    if (!status && !item._needsReconfirm) return "追加指示" + number + "で投与方法を確認";
+    return rxInstructionLine(`追加指示${number}（${RX_IX_KINDS[item.kind].split("（")[0]}）`, status,
+      item._needsReconfirm && "原本で再確認してください。");
+  }).join("　");
   if (pending) return "追加指示を確認できません。";
   if (["unreadable", "unavailable"].includes(state) || lostTarget) return "追加指示を確認できません。原本を確認してください。";
   if (state === "cleared") return "追加指示を解除済みです。";
@@ -178,8 +188,6 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   // it in the common list if narrowing it to the injected drugs would lose rows.
   const dedicated = new Set(orders.filter(entry => !entry.stale && [...entry.keys].every(key => keys.has(key))));
   const notice = (row, related) => el("span", rxInjectionNotice(related, model.index.state, lostTarget, pendingRps.has(row.rp)));
-  const activeInfusion = ({item}) => item.kind === "continuous_infusion" && item.status === "confirmed" &&
-    item.value && !item._needsReconfirm;
   const source = (row, extra) => el("div", null, "rx-injection-source", drug(row), caption(row),
     pendingRps.has(row.rp) ? el("div", `この剤の${[...pendingRps.get(row.rp)].join("、")}を原本で再確認してください。`, "hc-caution") : null,
     extra ? el("div", "構成薬・希釈液の指定なし", "hc-quiet") : null,
@@ -198,8 +206,8 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
         el("span", rxInstructionLine(where, rxTimings(item.timings), item.starts_on && "適用開始 " + item.starts_on,
           item.ends_on && "適用終了 " + item.ends_on))));
       if (item._needsReconfirm) body.append(el("p", "前回Do再確認要", "hc-caution"));
-      if (item.status !== "confirmed" || !item.value) {
-        const state = item.status === "confirmed" ? "指示の内容を確認できません。" : RX_IX_STATES[item.status] || "状態不明（要確認）";
+      const state = rxInjectionStatus(item);
+      if (state) {
         body.append(el("span", rxInstructionLine(RX_IX_KINDS[item.kind].split("（")[0], state),
           ["none", "not_applicable", "omitted"].includes(item.status) ? "" : "hc-caution"));
       } else {
@@ -213,7 +221,7 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
       const sources = targets.map(target => {
         const extra = parts && item.value.diluent?.line_no !== target.position && !parts.some(c => c.line_no === target.position);
         const node = source(target, extra);
-        const infusions = target.instructions.filter(activeInfusion);
+        const infusions = target.instructions.filter(e => e.item.kind === "continuous_infusion");
         if (infusions.length) node.append(notice(target, infusions));
         return node;
       });

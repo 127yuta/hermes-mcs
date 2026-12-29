@@ -426,9 +426,10 @@ async function checkLinkedSettings() {
   });
 }
 
-async function withInfusionCopy(instructions, check) {
+async function withInfusionCopy(instructions, check, {repeatDrug = false} = {}) {
   await withEditor(async ({h, record}) => {
     const previous = {...record, effective_source_id: 21, instructions};
+    if (repeatDrug) previous.lines = [record.lines[0], structuredClone(record.lines[0])];
     const before = JSON.stringify(previous);
     const {lines, prescription_id: id, version, issued_on, ...header} = previous;
     const source = {...header, prescription_id: id, version, issued_on, drug_count: lines.length, rp_count: 1};
@@ -510,6 +511,11 @@ async function checkSameTargetCopy() {
         assert.equal(document.activeElement, field("status"));
         assert.match(content(editor), /追加指示1.*不明.*重複/);
         assert.equal(grid.collectInstructions().length, 2);
+        set("status", "none");
+        apply();
+        assert.equal(document.activeElement, field("status"));
+        assert.match(content(editor), /追加指示1.*指示なし.*重複/);
+        assert.ok(grid.instructions[1]._needsReconfirm);
         set("status", "confirmed");
         for (const [key, value] of Object.entries({cont_route: "continuous_sc", cont_applied_at: "2026-12-20T10:15",
           cont_change_kind: "initial", rate_amount: "0.4", rate_numerator_unit: "mL", rate_time_unit: "hour"})) set(key, value);
@@ -532,6 +538,52 @@ async function checkSameTargetCopy() {
     assert.ok(!written[0].value);
     assert.equal(written[1].value.applied_at, "2026-12-20T10:15");
     assert.equal(written[1].value.rate.amount, "0.4");
+  });
+}
+
+async function checkCopiedInfusionRows() {
+  const later = order(flow.kind, {...flow.value, applied_at: "2026-12-01T19:30:15+09:00"}, 2);
+  const dated = {kind: flow.kind, targets: flow.targets, status: "unknown", origin: {kind: "manual"},
+    starts_on: "2026-12-01", ends_on: "2026-12-04"};
+  for (const repeatDrug of [true, false]) {
+    await withInfusionCopy([repeatDrug ? flow : dated, later], async ({h, form, grid, editor, field, history, id, version}) => {
+      for (const number of [2, 1]) {
+        grid.instructionTarget(number).click();
+        assert.equal(field("status").value, "");
+        assert.equal(field("starts_on").value, "");
+        assert.equal(field("ends_on").value, "");
+        const prior = content(editor.querySelector(".rx-prior-infusion"));
+        assert.match(prior, number === 2 ? /19:30:15/ : repeatDrug ? /18:00:12/ : /適用開始 2026-12-01.*適用終了 2026-12-04/s);
+        field("status").value = "unknown";
+        field("status").onchange();
+        button(editor, "指示を反映").click();
+        assert.ok(editor.hidden);
+      }
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      const count = h.created().length;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.created().length, count + 1);
+      const payload = h.created().at(-1)[1];
+      assert.equal(payload.values.copied_from, id);
+      assert.equal(payload.expected_source_version, version);
+      assert.equal(Boolean(payload.expected_previous_key), !history);
+      assert.deepEqual(payload.values.instructions, [1, 2].map(number => ({
+        kind: flow.kind, status: "unknown", targets: [{scope: "line", number}],
+        origin: repeatDrug || number === 1 ? {kind: "corrected"} : {kind: "prescription", id, version},
+      })));
+    }, {repeatDrug});
+  }
+  await withEditor(async ({grid, h, form}) => {
+    const unknown = {kind: flow.kind, targets: flow.targets, status: "unknown", origin: {kind: "manual"}};
+    grid.loadInstructions([unknown, {...unknown, status: "none"}], {mode: "edit"});
+    const problem = h.run("rxProblems")(form).find(issue => issue.input === grid.instructionTarget(2));
+    assert.match(problem.text, /追加指示1.*指示なし.*重複/);
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.length, 0);
+    grid.loadInstructions([unknown, {...unknown, timings: ["evening"]}], {mode: "edit"});
+    assert.ok(!h.run("rxProblems")(form).some(issue => issue.text.includes("重複")));
   });
 }
 
@@ -585,6 +637,26 @@ async function checkInfusionEditions() {
     assert.match(content(revised), /0\.5mg\/日.*比較不可.*持続注射.*流量.*比較元1行目.*今回1行目/s);
     assert.doesNotMatch(content(revised), /変更あり/);
     assert.doesNotMatch(content(compare({...editions, saved: null})), /比較不可/);
+    const later = at("rate_change", "19:30:15+09:00");
+    const change = editions.instruction_comparison.items[0];
+    const reversed = compare({saved: {...saved, instructions: [flow, later]},
+      current: {...record, instructions: [at("rate_change", "19:30:15+09:00", {rate: {...flow.value.rate, amount: "0.4"}}),
+        editions.current.instructions[0]]},
+      instruction_comparison: {items: [
+        {...change, previous_number: 2, current_number: 1, status: "different", changed_axes: ["rate"], uncomparable_axes: []},
+        {...change, previous_number: 1, current_number: 2},
+      ]}});
+    const [changed, uncertain] = reversed.querySelector(".rx-ix-changes-list").children;
+    assert.match(content(changed), /変更あり.*比較元1行目.*追加指示2.*今回1行目.*追加指示1.*19:30:15\+09:00/s);
+    assert.doesNotMatch(content(changed), /18:00:12|比較不可/);
+    assert.match(content(uncertain), /比較不可.*比較元1行目.*追加指示1.*今回1行目.*追加指示2.*18:00:12\+09:00/s);
+    assert.doesNotMatch(content(uncertain), /19:30:15|変更あり/);
+    const removed = compare({saved: editions.saved, current: {...record, instructions: [], instruction_state: "cleared"},
+      instruction_comparison: {items: [{...change, uncomparable_axes: ["presence"], previous_number: 1,
+        current_number: null, current_positions: []}]}});
+    assert.match(content(removed), /追加指示は解除済み.*比較元1行目.*追加指示1.*18:00:12\+09:00/s);
+    assert.doesNotMatch(content(removed), /有無を確認できません|今回1行目/);
+    assert.match(content(compare({saved: {...saved, instructions: undefined}, current: record})), /追加指示の有無を確認できません/);
     const snapshots = JSON.stringify({saved, current});
     const pair = compare({saved, current}).querySelector(".rx-change-pair");
     const [older, newer] = pair.children;
@@ -625,5 +697,5 @@ async function checkInfusionEditions() {
 }
 
 module.exports = [checkPcaSubmission, checkPcaDraft, checkPcaContext, checkPcaDelivery, checkPcaLimitsAndCopy, checkIncompletePca, checkContinuousTargets,
-  checkPumpTargets, checkLinkedSettings, checkInfusionCopy, checkSameTargetCopy, checkUndatedCopy, checkInfusionEditions]
+  checkPumpTargets, checkLinkedSettings, checkInfusionCopy, checkSameTargetCopy, checkCopiedInfusionRows, checkUndatedCopy, checkInfusionEditions]
   .map(check => whenPharmacy(collected("x12 " + check.name, check)));

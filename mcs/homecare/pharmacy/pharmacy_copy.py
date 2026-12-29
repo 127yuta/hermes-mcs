@@ -739,7 +739,7 @@ def _instruction_pairs(before, after, same_fold, exact):
     return {i + 1: j + 1 for i, j in pairs.items() if comparable(before[i]) and comparable(after[j])}
 
 
-def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False):
+def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False, include_instruction_numbers=False):
     """Line-level difference: added / not written this time / changed (before → after).
 
     ``ignored`` names compared fields (keys of ``_COMPARED``) a caller reads elsewhere — the drug timeline draws
@@ -955,7 +955,8 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
         if include_line_pairs:
             result["line_pairs"] = pairs
         if with_instructions:
-            result["instruction_comparison"] = instruction_diff.compare_prior_instructions(previous, current, pairs)
+            result["instruction_comparison"] = instruction_diff.compare_prior_instructions(
+                previous, current, pairs, include_numbers=include_instruction_numbers)
 
     # Both marks include interchangeable members. Preserve the original wording for the review digest.
     left = {i + 1 for i in member_uncertain_before}
@@ -991,13 +992,13 @@ def display_differences(comparison):
 _UNSET = object()
 
 
-def course_details(previous, current, *, generics=_UNSET):
+def course_details(previous, current, *, generics=_UNSET, include_instruction_numbers=False):
     """Use the same matching and wording for review and display."""
     if not previous:
         return {"differences": [], "marks": {"lines": [], "missing": [], "groups": [], "mixes": []}}
     if generics is _UNSET:
         generics = generic_resolver()
-    return _course_details(previous, current, generics)
+    return _course_details(previous, current, generics, include_instruction_numbers=include_instruction_numbers)
 
 
 def _previous(db, rx, key, skip=()):

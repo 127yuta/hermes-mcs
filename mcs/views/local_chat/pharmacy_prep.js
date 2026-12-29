@@ -530,6 +530,12 @@ function rxPrepEditor(grid, unmark) {
   const infusionKey = (kind, targets = [], timings = []) => JSON.stringify([
     kind, targets.map(t => [t.scope, t.number]).sort(), [...timings].sort(),
   ]);
+  // Like _detail_key on the server, none, unknown and other non-confirmed
+  // states have no route or application time to distinguish a second order.
+  const unresolvedKey = item => rxIsInfusion(item) && item.status !== "confirmed" && !item._needsReconfirm
+    ? JSON.stringify([infusionKey(item.kind, resolveTargets(item), item.timings), item.starts_on || "", item.ends_on || ""]) : null;
+  const duplicateNotice = (number, status) =>
+    `追加指示${number}と対象・期間・服用時点が同じため、「${RX_IX_STATES[status]}」では指示が重複します。原本で確認し、今回登録しない場合は「この指示を外す」を選んでください。`;
   grid.loadInstructions = (items, {mode = "create", source = null, previous = null} = {}) => {
     grid.invalidateDisplay();
     grid.clearInstructionEditor();
@@ -544,6 +550,17 @@ function rxPrepEditor(grid, unmark) {
     // Paper crush groups refer to original row keys even before product selection.
     const rows = mode === "paperCrush" ? grid.rows() : namedRows();
     const rps = grid.rps().filter(rp => grid.rowsOf(rp).some(r => r.inputs.drug_name.value.trim()));
+    // A local row number alone cannot prove the source when a course repeats.
+    // Keep this decision even if the other row is removed during the edit.
+    const courses = new Map(), ambiguous = new Set();
+    if (copies.size) for (const row of rows) {
+      const {drug, course} = identity(row);
+      const key = JSON.stringify([{...drug, key: undefined}, course.usage, course.direction, course.days, course.times]);
+      if (courses.has(key)) {
+        ambiguous.add(courses.get(key));
+        ambiguous.add(drug.key);
+      } else courses.set(key, drug.key);
+    }
     grid.instructions = listItems.map(raw => {
       const cloned = JSON.parse(JSON.stringify(raw));
       const scope = cloned.targets?.[0]?.scope;
@@ -563,15 +580,17 @@ function rxPrepEditor(grid, unmark) {
         entry._needsReconfirm = entry.status === "confirmed" || infusion || entry.kind === "processing";
         // A dated instruction must never turn into an open-ended one when its old dates are removed.
         const limited = entry.starts_on || entry.ends_on || entry.value?.dates?.length || entry.value?.steps?.length;
-        if ((previous && limited) || (infusion && (entry.status === "confirmed" || entry.value))) {
+        if ((previous && limited) || infusion) {
           const original = grid.viewSource();
           const reference = rxInstructionSummary(raw, original), edition = rxInstructionEdition(original);
           // Decide against the original list, even if a sibling is removed later.
           if (infusion) entry._priorInfusion = {reference, edition,
-            corrected: !limited && !entry.value?.applied_at || copies.get(infusionKey(raw.kind, raw.targets, raw.timings)) > 1};
+            corrected: (entry.status === "confirmed" ? !limited && !entry.value?.applied_at : Boolean(limited)) ||
+              copies.get(infusionKey(raw.kind, raw.targets, raw.timings)) > 1 ||
+              entry._binding.drugs.some(drug => ambiguous.has(drug.key))};
           previous?.push(infusion ? rxInstructionLine("前回の指示（参考）", edition, reference) : reference);
           entry._needsReconfirm = true;
-          entry.status = "unknown";
+          if (limited || entry.status === "confirmed" || entry.value) entry.status = "unknown";
           delete entry.starts_on;
           delete entry.ends_on;
           delete entry.value;
@@ -703,6 +722,7 @@ function rxPrepEditor(grid, unmark) {
     if (grid.instructionInput) {
       issue(grid.instructionInput, "複雑な調製・投与指示を「指示を反映」するか、「やめる」を選んでください。");
     }
+    const unresolved = new Map();
     grid.instructions.forEach((item, index) => {
       const change = changedTarget(item, namedRows());
       if (change === "target" || unsupported(item)) {
@@ -714,6 +734,12 @@ function rxPrepEditor(grid, unmark) {
         const target = itemButtons.get(index + 1) || addButton;
         issue(target, change === "course" ? courseWarning : "前回Doから引き継いだ指示です。開いて今回の内容を確認し、「指示を反映」してください。",
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
+      } else {
+        const key = unresolvedKey(item);
+        if (!key) return;
+        if (unresolved.has(key)) issue(itemButtons.get(index + 1) || addButton, duplicateNotice(unresolved.get(key), item.status),
+          `追加指示${index + 1}　`, () => open(item.kind, null, item));
+        else unresolved.set(key, index + 1);
       }
     });
     for (const field of serverFields) {
@@ -1154,12 +1180,12 @@ function rxPrepEditor(grid, unmark) {
       const value = statusSelect.value === "confirmed" ? collectValue() : null;
       if (statusSelect.value === "confirmed" && !value) return;
       const nextTimings = selectedTimings();
-      if (statusSelect.value === "unknown" && rxIsInfusion({kind: kindSelect.value})) {
-        const key = infusionKey(kindSelect.value, resolveTargets(next), nextTimings);
-        const duplicate = grid.instructions.findIndex(other => other !== existing && !other._needsReconfirm &&
-          other.status === "unknown" && other.kind === kindSelect.value && (other.starts_on || "") === startsOn.value &&
-          (other.ends_on || "") === endsOn.value && infusionKey(other.kind, resolveTargets(other), other.timings) === key);
-        if (duplicate >= 0) return warn(`追加指示${duplicate + 1}と対象・期間・服用時点が同じ「不明」は重複します。原本で確認し、今回登録しない場合は「この指示を外す」を選んでください。`, statusSelect);
+      const candidate = {...next, kind: kindSelect.value, status: statusSelect.value, starts_on: startsOn.value,
+        ends_on: endsOn.value, timings: nextTimings, value};
+      const key = unresolvedKey(candidate);
+      if (key) {
+        const duplicate = grid.instructions.findIndex(other => other !== existing && unresolvedKey(other) === key);
+        if (duplicate >= 0) return warn(duplicateNotice(duplicate + 1, statusSelect.value), statusSelect);
       }
       if (value?.product_digest && !rxEqual(binding(next, rows), existing?._binding)) {
         return warn("製品の確認情報があるため、対象を変える場合は元の指示を外して新しく入力してください。", scopeSelect);
@@ -1173,8 +1199,6 @@ function rxPrepEditor(grid, unmark) {
       // to "unconfirmed" and back in this draft alone cannot renew that check.
       const proof = kindSelect.value === "narcotic_pca" && pcaEvidence(value?.confirmation);
       if (proof && savedPca.some(old => rxEqual(old.proof, proof))) {
-        const candidate = {...next, kind: kindSelect.value, status: statusSelect.value, starts_on: startsOn.value,
-          ends_on: endsOn.value, timings: nextTimings, value};
         remember(candidate, rows);
         const context = pcaContext(candidate, existing);
         if (!savedPca.some(old => (!old.proof || rxEqual(old.proof, proof)) && sameContext(old.context, context))) {

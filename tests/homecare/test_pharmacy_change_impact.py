@@ -155,8 +155,63 @@ def test_order_compares_infusion_units_only_with_its_verified_edition(case):
     assert result["saved"] == saved and result["current"] == current
     assert result["instruction_comparison"] == {"status": "uncomparable", "items": [{
         "kind": "continuous_infusion", "status": "uncomparable", "changed_axes": [], "uncomparable_axes": ["rate"],
-        "previous_positions": [1], "current_positions": [1],
+        "previous_positions": [1], "current_positions": [1], "previous_number": 1, "current_number": 1,
     }]}
+
+
+def test_edition_numbers_follow_current_order_and_only_sealed_removals_are_compared(case):
+    db, actor, patient, _, _, write, read = case
+
+    def flow(time, *, amount="0.5", unit="mL"):
+        return {"kind": "continuous_infusion", "status": "confirmed", "origin": {"kind": "manual"},
+                "targets": [{"scope": "line", "number": 1}], "value": {"route": "continuous_sc",
+                "change_kind": "rate_change", "applied_at": f"{DAY}T{time}+09:00",
+                "rate": {"amount": amount, "numerator_unit": unit, "time_unit": "hour"}}}
+
+    def correct(version, items):
+        values = {"instructions": items}
+        draft = rx.draft(db, values, prescription_id=key, expected_version=version)
+        return rx.update(db, key, values, actor=actor, expected_version=version, expected_digest=draft["digest"])
+
+    def detail(version, kind, target):
+        before = db.total_changes
+        revision = read(version, prescription=key)["revision"]
+        result = read(version, prescription=key, detail=kind, id=target, revision=revision)["detail"]
+        assert db.total_changes == before
+        return result
+
+    def sent():
+        inquiry = _proposal(write, patient, key)
+        write("inquiry.send", id=inquiry, expected_version=1, sent_at=DAY + "T10:00")
+        return inquiry
+
+    original = rx.create(db, {"patient_id": patient, "issued_on": DAY, "institution": "合成薬局",
+                         "lines": [line("合成注射薬", form="5", unit="管", route="continuous_sc")]}, actor=actor)
+    key = original["prescription_id"]
+    unsealed = sent()
+    first, later = "18:00:12", "19:30:15"
+    saved = correct(1, [flow(first), flow(later)])
+    order = _order(write, key, 2)["order_id"]
+    current = correct(2, [flow(later, amount="0.4"), flow(first, unit="mg")])
+    compared = detail(3, "order", order)
+    assert compared["saved"] == saved and compared["current"] == current
+    assert [(item["previous_number"], item["current_number"], item["status"], item["changed_axes"],
+             item["uncomparable_axes"]) for item in compared["instruction_comparison"]["items"]] == [
+        (2, 1, "different", ["rate"], []), (1, 2, "uncomparable", [], ["rate"])]
+
+    correct(3, [])
+    removed = detail(4, "order", order)
+    assert removed["current"]["instructions"] == [] and removed["current"]["instruction_state"] == "cleared"
+    assert [(item["previous_number"], item["current_number"], item["uncomparable_axes"])
+            for item in removed["instruction_comparison"]["items"]] == [(1, None, ["presence"]), (2, None, ["presence"])]
+    cleared = sent()
+    correct(4, [flow(first)])
+    restored = detail(5, "inquiry", cleared)
+    assert restored["saved"] == removed["current"]
+    added, = restored["instruction_comparison"]["items"]
+    assert added["previous_number"] is None and added["current_number"] == 1
+    unknown = detail(5, "inquiry", unsealed)
+    assert unknown["saved"] == original and "instruction_comparison" not in unknown
 
 
 def test_missing_digest_void_restore_and_explicit_replacement(case):

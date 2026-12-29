@@ -7035,6 +7035,7 @@
     "rxEnter",
     "rxEqual",
     "rxEquivalentQuantity",
+    "rxInfusionTime",
     "rxInjectionModeLabel",
     "rxInjectionParts",
     "rxInjectionUseFields",
@@ -7475,6 +7476,7 @@
     "rxInjectionMix",
     "rxInjectionNotice",
     "rxInjectionRouteProblem",
+    "rxInjectionStatus",
     "rxInjectionSupplyProblem",
     "rxInjectionView",
     "rxInjectionVolumeProblem"

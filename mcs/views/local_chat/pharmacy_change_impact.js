@@ -198,6 +198,7 @@ function rxImpactEvidence(result, reload, current, renderRx) {
     item.sent_prescription_version !== item.saved_version;
   const editions = [[detail.saved, separate ? "反映時の処方" : "当時の処方", item.saved_version],
     [detail.current, "現在の処方", result.version]];
+  const changes = detail.saved && item.saved_version !== result.version && detail.instruction_comparison;
   if (separate) editions.unshift([detail.inquiry?.sent_prescription, "伝達時の処方", item.sent_prescription_version]);
   for (const [rx, heading, version] of editions) {
     if (!rx) {
@@ -208,8 +209,8 @@ function rxImpactEvidence(result, reload, current, renderRx) {
     if (rx.patient_id !== patient || rx.prescription_id !== prescription ||
         rx.version !== version) throw new Error("処方を照合できません。");
     const title = heading + "　第" + rx.version + "版";
-    const comparison = detail.saved && rx === detail.current && item.saved_version !== version
-      ? detail.instruction_comparison : null;
+    const comparison = changes && (rx === detail.saved || rx === detail.current)
+      ? {previous: detail.saved.instructions, items: rx === detail.current ? changes.items : null} : null;
     const edition = el("section", null, "", el("h5", title), renderRx(rx, comparison));
     edition.setAttribute("aria-label", title);
     compare.append(edition);

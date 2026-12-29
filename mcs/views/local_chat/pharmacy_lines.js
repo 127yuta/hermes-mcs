@@ -62,14 +62,22 @@ const RX_IX_AXES = {
 function rxInstructionAxes(axes = []) {
   return [...new Set(axes.map(key => Object.hasOwn(RX_IX_AXES, key) ? RX_IX_AXES[key] : "内容"))].join("・");
 }
-function rxPriorInstructionLabel(entry, previous = "前回") {
+function rxPriorInstructionLabel(entry, previous = "前回", editions) {
   const kind = (RX_IX_KINDS[entry.kind] || "追加指示").split("（")[0];
   const changed = rxInstructionAxes(entry.changed_axes);
   const uncertain = rxInstructionAxes(entry.uncomparable_axes);
   const status = entry.status === "different" ? "変更あり" : entry.status === "same" ? "変更なし" : "照合できず・要確認";
   const fields = [changed, uncertain && "要確認 " + uncertain].filter(Boolean);
-  const positions = (values, prefix) => values?.length ? prefix + values.join("・") + "行目" : "";
-  const where = [positions(entry.previous_positions, previous), positions(entry.current_positions, "今回")].filter(Boolean).join(" → ");
+  const positions = (values, prefix, number, instructions) => {
+    if (!values?.length) return "";
+    const label = prefix + values.join("・") + "行目";
+    const item = Number.isSafeInteger(number) && instructions?.[number - 1];
+    if (!item || item.kind !== entry.kind || !rxIsInfusion(item)) return label;
+    return rxInstructionLine(label, "追加指示" + number, item.status === "confirmed"
+      ? rxInfusionTime(item.value) : RX_IX_STATES[item.status]);
+  };
+  const where = [positions(entry.previous_positions, previous, entry.previous_number, editions?.previous),
+    positions(entry.current_positions, "今回", entry.current_number, editions?.current)].filter(Boolean).join(" → ");
   return {kind, status, axes: fields.length ? "（" + fields.join("、") + "）" : "", where};
 }
 const RX_IX_STATES = {
@@ -260,6 +268,10 @@ function rxRateNeedsWeight(rate) {
   return rate?.per_kg === true && !rate.weight_kg;
 }
 
+function rxInfusionTime(value) {
+  return value?.applied_at ? "適用日時 " + value.applied_at.replace("T", " ") : "適用時点 未確定（日時の記載なし）";
+}
+
 function rxInstructionInfusion(v, pca) {
   const rate = v.rate || v.basal_rate;
   const {concentration: c, duration, hourly_limit: limit, delivery_form: form} = v;
@@ -267,7 +279,7 @@ function rxInstructionInfusion(v, pca) {
     pump_change: "機器変更", resume: "再開", hold: "一時中止"}[v.change_kind];
   const lines = [
     rxRateNeedsWeight(rate) && "指示に体重の記載がないため、流量を比較できません。",
-    rxInstructionLine(v.applied_at ? "適用日時 " + v.applied_at.replace("T", " ") : "適用時点 未確定（日時の記載なし）",
+    rxInstructionLine(rxInfusionTime(v),
       change, ({continuous: "持続", intermittent: "間欠"})[v.mode]),
     rxInstructionLine(v.target_ingredient && "対象成分 " + v.target_ingredient, pca && "機器 " + (v.device_kind || "未記載"),
       rate?.weight_kg && "体重 " + rate.weight_kg + "kg", rate?.per_kg === false && "体重あたりの指定なし",

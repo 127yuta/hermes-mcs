@@ -142,7 +142,11 @@ function rxAppendInstructions(box, rx, comparison) {
     if (rx.voided_at) ixBox.append(el("strong", "取消し済みの処方です。", "hc-caution"));
     if (ixItems.length) {
       const ul = el("ul", null, "rx-ix-summary-list",
-        ixItems.map(item => el("li", rxInstructionSummary(item, rx), rxIsInfusion(item) ? "hc-note rx-ix-infusion" : "hc-note")));
+        ixItems.map((item, i) => {
+          const summary = rxInstructionSummary(item, rx);
+          return rxIsInfusion(item) ? el("li", comparison ? rxInstructionLine("追加指示" + (i + 1), summary) : summary,
+            "hc-note rx-ix-infusion") : el("li", summary, "hc-note");
+        }));
       const edition = ixItems.some(rxIsInfusion) && (rxInstructionEdition(rx) || "処方の版は不明");
       ixBox.append(el("h4", rxInstructionLine("追加指示", edition)), ul);
     }
@@ -150,7 +154,8 @@ function rxAppendInstructions(box, rx, comparison) {
       const tag = (text, tone) => el("span", text, `chip chip-${tone}`);
       const ul = el("ul", null, "rx-ix-changes-list",
         ...changeItems.map(entry => {
-          const {kind, status, axes, where} = rxPriorInstructionLabel(entry, "比較元");
+          const {kind, status, axes, where} = rxPriorInstructionLabel(entry, "比較元",
+            {previous: comparison?.previous, current: ixItems});
           const state = entry.status === "uncomparable" ? "比較不可" : status;
           if (entry.previous_positions && entry.current_positions) {
             const unresolved = rxInstructionAxes(entry.uncomparable_axes);
