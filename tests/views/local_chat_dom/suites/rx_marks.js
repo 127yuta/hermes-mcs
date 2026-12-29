@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {content, settle, button, document} = require("../runtime");
+const {content, settle, button, document, StubEvent} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -182,8 +182,14 @@ async function checkCorrectionReturn() {
     const render = async () => {h.flush(); await settle();};
     const back = () => button(form, "前回との差に戻る").click();
     change("比較"); await render();
+    // A text field fires change on blur, even if the preview for its last input has already arrived.
+    second.more.comment.dispatchEvent(new StubEvent("change", {bubbles: true}));
     button(form, "差分・確認").click();
     assert.equal(jumps().filter(b => !b.parentNode.hidden).length, 3);
+    const filter = outlook.querySelector(".rx-compare-filter");
+    filter.click();
+    assert.ok(!jumps()[3].parentNode.hidden);
+    filter.click();
     jumps()[1].click();
     assert.ok(document.activeElement === second.inputs.drug_name);
     change("訂正");
@@ -209,6 +215,17 @@ async function checkCorrectionReturn() {
     back();
     assert.ok(document.activeElement === outlook.querySelector("h3"));
     assert.match(content(form.querySelector(".rx-next")), /版が変わり/);
+    // Reject stale links even without a fresh input event or a drug name change.
+    const key = second.dataset.key;
+    for (const changed of [() => {second.more.comment.value = "未比較";},
+      () => {second.dataset.key = key + "-new";}, () => {record.version++;}]) {
+      changed();
+      jumps()[2].click();
+      assert.equal(form.dataset.stage, "review");
+      assert.match(content(form.querySelector(".rx-next")), /もう一度比較/);
+      second.more.comment.value = "別の版";
+      second.dataset.key = key;
+    }
     assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
   } finally {form.remove(); h.restore();}
 }

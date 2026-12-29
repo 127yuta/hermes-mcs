@@ -226,6 +226,39 @@ async function checkDirectReviewEdits() {
   } finally {h.restore();}
 }
 
+async function checkReviewWriteLevel() {
+  for (const record of [null, rxPreviousRecord()]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const form = h.run("rxForm")(1, record, () => assert.fail("an expired review cannot save"));
+      await settle();
+      if (!record) {
+        h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+        await rxFillLine(h, form, rxElectronicLine());
+      }
+      const send = () => form.onsubmit({preventDefault() {}});
+      const note = form.querySelector('[name="note"]');
+      h.type(form, "合成の入力", note);
+      for (const level of ["nonclinical_write", "read_only"]) {
+        h.review(options => {
+          const answer = options.collect();
+          h.model.meta.write_level = level;
+          return answer;
+        });
+        await send();
+        assert.equal(h.created().length + h.updated().length, 0);
+        assert.equal(note.value, "合成の入力");
+        assert.match(content(form.querySelector(".rx-next")), /権限/);
+        assert.ok(document.activeElement === form.querySelector(".rx-next"));
+      }
+      assert.equal(h.reviews.length, 2);
+      const requests = h.posts.length;
+      await send();
+      assert.equal(h.posts.length, requests, "read-only cannot start another review");
+    } finally {h.restore();}
+  }
+}
+
 async function checkPrescriptionReviewConsistency() {
   const h = rxWorkspaceHarness();
   try {
@@ -986,6 +1019,7 @@ module.exports = [
   whenPharmacy(direct(checkReviewTargets)),
   whenPharmacy(collected("1731 確認した薬・日付に直接戻り、削除後や旧版では移動・保存しない", checkDirectReviewEdits)),
   whenPharmacy(collected("服用期間の確定に届く条件と理由", checkPrescriptionConfirmationAccess)),
+  whenPharmacy(collected("1731 確認中に書込権限が変わった処方は登録も訂正もしない", checkReviewWriteLevel)),
   whenPharmacy(collected("処方の入力・確認・保存の一致", checkPrescriptionReviewConsistency)),
   whenPharmacy(collected("同じ剤に薬品を追加・単位とキーボード操作", checkPrescriptionAddDrugKeys)),
   whenPharmacy(collected("処方の分量内訳", checkPrescriptionAmountDetails)),
