@@ -346,19 +346,33 @@ async function checkInstructionRules() {
     assert.match(content(form), /対象を特定できない追加指示/);
     assert.ok(document.activeElement === grid.instructionTarget(1));
     grid.undo();
-    // Partial _missingTarget, overlapping schedule/packing 範囲衝突, undated packing after started_on + undo chip sync.
+    // Partial _missingTarget, conflict/unsupported/scope mismatch across started_on, copy packing, pack_exclusion, group edit.
     grid.loadInstructions([mk({targets: [{scope: "line", number: 1}, {scope: "line", number: 99}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
     assert.ok(h.run("rxBatchPlan")(grid, "days").blocked);
+    const pack = {kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "rp", number: 5}], value: {method: "one_pack"}};
     grid.loadInstructions([
       mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-01", ends_on: "2026-12-10", value: {pattern: "weekdays", weekdays: ["mon"]}}),
       mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-05", ends_on: "2026-12-15", value: {pattern: "every_other_day"}}),
-      {kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "rp", number: 5}],
-        starts_on: "2026-12-01", ends_on: "2026-12-10", timings: ["morning"], value: {method: "separate"}},
+      {kind: "packing", status: "bad_status", origin: {kind: "manual"}, targets: [{scope: "rp", number: 2}], value: {method: "one_pack"}},
+      mk({targets: [{scope: "rp", number: 3}], value: {pattern: "daily", start_basis: "specified_date"}}),
+      {kind: "packing", status: "conflict", origin: {kind: "manual"}, targets: [{scope: "rp", number: 4}], value: {method: "one_pack"}},
+      {kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "group", number: 1}], timings: ["evening"], value: {method: "one_pack"}},
+      {kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "rp", number: 6}], starts_on: "2026-12-01", ends_on: "2026-12-10", value: {method: "one_pack"}},
     ]);
-    assert.ok(reasons(grid)[0] === "範囲衝突" && reasons(grid)[4] === "範囲衝突");
-    const pack = {kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "rp", number: 5}], value: {method: "one_pack"}};
-    grid.loadInstructions([pack]);
+    grid.rows()[7].line.pack_exclusion = "moisture";
+    assert.deepEqual(reasons(grid), ["範囲衝突", "追加指示を再確認", "起点不明", "範囲衝突", "用法・期間を再確認", "範囲衝突"]);
+    h.type(form, "2026-12-01", rps[1].inputs.started_on);
+    h.type(form, "2026-12-01", rps[3].inputs.started_on);
     h.type(form, "2026-12-01", rps[4].inputs.started_on);
+    assert.deepEqual(reasons(grid).slice(1, 5), ["追加指示を再確認", "起点不明", "範囲衝突", "用法・期間を再確認"]);
+    grid.rows()[7].line.pack_exclusion = "";
+    const g1 = grid.prep.groups[0], prevKeys = [...g1.keys];
+    g1.keys.push(grid.rows()[7].dataset.key);
+    grid.loadInstructions([mk({targets: [{scope: "group", number: 1}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    g1.keys.pop();
+    assert.ok(reasons(grid)[4] === "日程の対象を再確認" && reasons(grid)[5] === "日程の対象を再確認" && reasons(grid)[1] === "");
+    g1.keys = prevKeys;
+    grid.loadInstructions([pack], {mode: "copy"});
     assert.equal(reasons(grid)[4], "");
     grid.loadInstructions([pack]);
     setDays(h, form, "14");
@@ -366,13 +380,10 @@ async function checkInstructionRules() {
     assert.ok(!grid.instructionTarget(1).className.includes("chip-warn"));
     // Out-of-period schedule entered by extending days excludes RP1 and keeps independent RPs eligible.
     h.type(form, "2026-12-01", rps[0].inputs.started_on);
-    h.type(form, "2026-12-01", rps[1].inputs.started_on);
     grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-10", ends_on: "2026-12-20", value: {pattern: "daily"}})]);
-    assert.equal(reasons(grid)[0], "期間指定の日程");
-    assert.equal(reasons(grid)[1], "");
+    assert.ok(reasons(grid)[0] === "期間指定の日程" && reasons(grid)[1] === "");
     setDays(h, form, "14");
-    assert.equal(rps[0].inputs.days.value, "7");
-    assert.equal(rps[1].inputs.days.value, "14");
+    assert.ok(rps[0].inputs.days.value === "7" && rps[1].inputs.days.value === "14");
     button(form, "日数を戻す").click();
     // Dialog reason & jump, same-count replacement stale check, pending editor guidance, renumbering stale check.
     grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
@@ -384,14 +395,11 @@ async function checkInstructionRules() {
     grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], value: {pattern: "weekdays", weekdays: ["tue"]}})]);
     h.type(form, "14", grid.bulkDays);
     button(form, "日数を反映").click();
-    assert.equal(rps[1].inputs.days.value, "7");
-    assert.match(content(form), /対象の薬や指示が変わりました/);
+    assert.ok(rps[1].inputs.days.value === "7" && /対象の薬や指示が変わりました/.test(content(form)));
     button(form, "一括入力をやめる").click();
     button(form, "＋ 複雑な調製・投与指示を追加").click();
     button(form, "日数だけ違う").click();
-    assert.equal(grid.bulkDays, null);
-    assert.match(content(form), /未反映の追加指示/);
-    assert.ok(document.activeElement === grid.instructionInput);
+    assert.ok(grid.bulkDays === null && /未反映の追加指示/.test(content(form)) && document.activeElement === grid.instructionInput);
     grid.clearInstructionEditor();
     grid.loadInstructions([]);
     button(form, "日数だけ違う").click();
@@ -408,29 +416,21 @@ async function checkInstructionRules() {
     h.type(form, "14", grid.bulkDays);
     const applyBtn = button(form, "日数を反映");
     applyBtn.click(); applyBtn.click();
-    assert.equal(rps[0].inputs.days.value, "14");
-    assert.equal(rps[1].inputs.days.value, "14");
+    assert.ok(rps[0].inputs.days.value === "14" && rps[1].inputs.days.value === "14");
     h.type(form, "21", rps[1].inputs.days);
     button(form, "日数を戻す").click();
-    assert.equal(rps[0].inputs.days.value, "7");
-    assert.equal(rps[1].inputs.days.value, "21");
-    assert.match(content(grid.history.bar), /剤2は個別の変更を残しました/);
+    assert.ok(rps[0].inputs.days.value === "7" && rps[1].inputs.days.value === "21" && /剤2は個別の変更を残しました/.test(content(grid.history.bar)));
     // v1.5.4 #1749 connection: days vs continuation start eligibility + auto-start invalidation only.
     const matched = new Set(grid.rowsOf(rps[1]));
     rps[0].inputs.started_on.value = rps[1].inputs.started_on.value = "2026-12-25";
     rps[1].startOrigin = "continue";
     let assess = h.run("rxBatchCourseAssessment")(grid, {previousMatch: matched});
-    assert.equal(assess.items[0].days.eligible, true);
-    assert.equal(assess.items[0].continueStart.eligible, false);
-    assert.equal(assess.items[1].days.eligible, true);
-    assert.equal(assess.items[1].continueStart.eligible, true);
+    assert.ok(assess.items[0].days.eligible && !assess.items[0].continueStart.eligible && assess.items[1].days.eligible && assess.items[1].continueStart.eligible);
     grid.loadInstructions([mk({targets: [{scope: "rp", number: 2}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
     assess = h.run("rxBatchCourseAssessment")(grid, {previousMatch: matched});
-    assert.equal(assess.items[1].days.eligible, false);
-    assert.equal(assess.items[1].continueStart.eligible, false);
+    assert.ok(!assess.items[1].days.eligible && !assess.items[1].continueStart.eligible);
     const cleared = h.run("rxInvalidateAutoStart")(grid, {previousMatch: matched});
-    assert.equal(cleared.length, 1);
-    assert.ok(cleared[0] === rps[1] && rps[1].inputs.started_on.value === "" && rps[0].inputs.started_on.value === "2026-12-25");
+    assert.ok(cleared.length === 1 && cleared[0] === rps[1] && rps[1].inputs.started_on.value === "" && rps[0].inputs.started_on.value === "2026-12-25");
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {
     if (dialog?.open) dialog.close();

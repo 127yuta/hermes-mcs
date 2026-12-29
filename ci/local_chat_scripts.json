@@ -7349,6 +7349,7 @@
     "pharmacy_dose_view.js": [
      "rxDoseProjection",
      "rxGroupName",
+     "rxKnownTimings",
      "rxPeriodsOverlap"
     ]
    },

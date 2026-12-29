@@ -36,21 +36,21 @@ function rxBatchInstructionFacts(grid) {
     const hasDays = isSched && (value?.calendar_days != null || value?.dose_days != null);
     const inactive = ["not_applicable", "omitted", "none"].includes(item.status);
     const unsupported = !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status);
-    const dateRelated = isSched || hasPeriod;
-    const relevant = dateRelated || item.status === "conflict" || item.status === "unknown" || unsupported;
+    const dateRelated = isSched || hasPeriod, inverted = Boolean(item.starts_on && item.ends_on && item.starts_on > item.ends_on);
+    const scopeBad = !rxKnownTimings(item.timings ?? []) || inverted ||
+      (raw?._scope === "group" && item.timings?.length && (raw._preps || []).some(g => g?.timings?.length && !item.timings.some(t => g.timings.includes(t))));
+    const relevant = dateRelated || item.status === "conflict" || item.status === "unknown" || unsupported || scopeBad;
     let daysReason = "", continueReason = "";
     if (entry.stale === "target") {
       if (relevant) daysReason = continueReason = isSched ? "日程の対象を再確認" : "対象不明の追加指示";
-    } else if (entry.stale === "course") {
-      if (dateRelated || !item.stale) {
-        daysReason = continueReason = item.starts_on && item.ends_on && item.starts_on > item.ends_on ? "範囲衝突" : "用法・期間を再確認";
-      }
     } else if (unsupported) daysReason = continueReason = "追加指示を再確認";
     else if (item.status === "conflict") daysReason = continueReason = "範囲衝突";
-    else if (isSched) {
+    else if (scopeBad) daysReason = continueReason = inverted ? "範囲衝突" : "用法・期間を再確認";
+    else if (entry.stale === "course") {
+      if (dateRelated || !item.stale) daysReason = continueReason = "用法・期間を再確認";
+    } else if (isSched) {
       if (!inactive || hasPeriod || item._needsReconfirm) {
-        if (item.status === "unknown") daysReason = continueReason = "日程要確認";
-        else if (item.status !== "confirmed") daysReason = continueReason = "日程要確認";
+        if (item.status !== "confirmed") daysReason = continueReason = "日程要確認";
         else if (Object.hasOwn(RX_BATCH_SCHED_REASONS, pattern)) daysReason = continueReason = RX_BATCH_SCHED_REASONS[pattern];
         else if (pattern === "cycle") daysReason = continueReason = value?.phase === "unknown" ? "周期・起点不明" : "服用・休薬周期";
         else if (pattern === "daily") {
