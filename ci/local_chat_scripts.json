@@ -7337,6 +7337,7 @@
     "rxBatchDays",
     "rxBatchDialog",
     "rxBatchHistory",
+    "rxBatchInputs",
     "rxBatchInstructionFacts",
     "rxBatchMatches",
     "rxBatchNavigator",

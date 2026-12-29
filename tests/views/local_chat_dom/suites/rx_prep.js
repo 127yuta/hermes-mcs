@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxBindSecondPeriod} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
   checkPrepRenumbering} = require("../rx_prep_plan");
@@ -1187,12 +1187,16 @@ async function checkCalculatedEndDuringPrep() {
     const lines = [1, 2, 3].map(i => rxElectronicLine("合成薬" + i, {
       rp_no: i === 3 ? 2 : 1, drug_code: String(690000000 + i)}));
     const source = rxPreviousRecord({lines, rp_numbers: [1, 1, 2], mixes: [], prep_groups: [], instructions: []});
-    const open = async (key, duringMenu) => {
-      const controls = workspace(h, source), {form, grid} = controls;
+    const open = async (key, duringMenu, kind = "") => {
+      const extra = rxElectronicLine("合成薬4", {rp_no: 2, drug_code: "690000004"});
+      const controls = workspace(h, kind ? {...source, lines: [...lines, extra], rp_numbers: [1, 1, 2, 2]} : source);
+      const {form, grid} = controls;
       await settle();
       const [row, peer] = grid.rows(), second = grid.rps()[1];
+      const recalculate = kind && await rxBindSecondPeriod(h, form, kind);
       if (key === "c") grid.toggleSelection(peer);
-      h.type(form, "2026-12-23", second.inputs.started_on);
+      if (kind) recalculate();
+      else h.type(form, "2026-12-23", second.inputs.started_on);
       row.inputs.drug_name.focus();
       h.press(form, "ContextMenu");
       assert.equal(second.inputs.ended_on.value, "");
@@ -1216,17 +1220,24 @@ async function checkCalculatedEndDuringPrep() {
     const group = selected.prepOperation("group", origin), exclude = selected.prepOperation("exclude", origin);
     await selected.rps()[1].periodRead;
     assert.ok(!group.current() && exclude.current(), "the selected second Rp belongs to G but not X");
-    for (const key of ["g", "c", "i", "x"]) for (const duringMenu of [true, false]) {
-      const {grid, apply} = await open(key, duringMenu);
-      const [row, peer] = grid.rows();
-      if (key === "i") button(grid.instructionPanel, "指示を反映").click();
-      else apply();
-      assert.ok(!grid.prepInput && !grid.instructionInput, key);
-      if (key === "g") assert.deepEqual([...grid.prep.groups[0].keys], [row.dataset.key]);
-      if (key === "c") assert.deepEqual(Array.from(grid.prep.mixes[0].members, m => m.key), [row.dataset.key, peer.dataset.key]);
-      if (key === "i") assert.deepEqual([...grid.instructions[0]._keys], [row.dataset.key]);
-      if (key === "x") assert.equal(row.line.pack_exclusion, "moisture");
-      assert.equal(grid.rps()[1].inputs.ended_on.value, "2026-12-29");
+    for (const kind of ["", "mix", "instruction"]) {
+      if (kind) assert.equal((await open(" ", true, kind)).grid.rows()[0].getAttribute("aria-selected"), "true", kind);
+      for (const key of ["g", "c", "i", "x"]) for (const duringMenu of [true, false]) {
+        const {grid, apply} = await open(key, duringMenu, kind);
+        const [row, peer] = grid.rows();
+        if (key === "i") button(grid.instructionPanel, "指示を反映").click();
+        else apply();
+        assert.ok(!grid.prepInput && !grid.instructionInput, kind + key);
+        assert.equal(grid.prep.mixes.length, Number(kind === "mix") + Number(key === "c"));
+        assert.equal(grid.instructions.length, Number(kind === "instruction") + Number(key === "i"));
+        if (key === "g") assert.deepEqual([...grid.prep.groups[0].keys], [row.dataset.key]);
+        if (key === "c") assert.deepEqual(Array.from(grid.prep.mixes.at(-1).members, m => m.key), [row.dataset.key, peer.dataset.key]);
+        if (key === "i") assert.deepEqual([...grid.instructions.at(-1)._keys], [row.dataset.key]);
+        if (key === "x") assert.equal(row.line.pack_exclusion, "moisture");
+        assert.equal(grid.rps()[1].inputs.ended_on.value, "2026-12-29");
+        if (kind === "mix") assert.equal(grid.collect().mixes[0].ratio_text, "1:2");
+        if (kind === "instruction") assert.equal(grid.displayRx().instructions[0].value.weekdays[0], "mon");
+      }
     }
     for (const change of ["include", "manual", "without-event", "permission"]) {
       const {grid, form, members, apply, panel} = await open("g", false);

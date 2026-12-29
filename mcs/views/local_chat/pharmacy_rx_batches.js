@@ -174,13 +174,17 @@ function rxBatchInstructionFacts(grid) {
 
 // Only the current unsaved prescription owns this operation. A calculated end arriving
 // after the click is not an individual edit. An explicitly entered end is.
-function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
+function rxBatchInputs(grid, rp, extra = null) {
   const {endCleared, startFromBand} = rp.carry();
   const shared = rp.values();
   shared.ended_on = rp.enteredEnd();
   const rows = grid.rowsOf(rp).map(row => [row.dataset.key, rxDrugValues(row), !!rp.directions.chosenFor(row)]);
   const partial = [...Object.values(rp.inputs), ...grid.rowsOf(rp).flatMap(row => Object.values(row.inputs))]
     .filter(input => input.validity?.badInput).map(input => input.name);
+  return JSON.stringify([shared, rows, !!startFromBand, endCleared, partial, extra]);
+}
+
+function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
   const facts = cachedFacts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
   let extra = [Boolean(grid.instructionInput), Boolean(grid.prepInput)];
   if (facts?.model) {
@@ -218,7 +222,7 @@ function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
       .map(m => [m.mix_no, m.ratio_text || ""]);
     extra = [rp.number, Boolean(model.rx.unreadable_targets), items, groups, mixes, ...extra];
   }
-  return JSON.stringify([shared, rows, !!startFromBand, endCleared, partial, extra]);
+  return rxBatchInputs(grid, rp, extra);
 }
 
 function rxBatchHistory(grid, edited, home = null) {
@@ -335,16 +339,24 @@ function rxBatchPlan(grid, field, scope = null, range = "search") {
   return plan;
 }
 
-function rxBatchStale(grid, field, operation, plan) {
-  const initialFacts = plan.facts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
-  const basis = plan.map(({rp}) => rxBatchState(grid, rp, initialFacts));
+function rxBatchStale(grid, field, plan, scope = null, range = "search") {
+  // The finder checks the original instructions in selection.current(). A
+  // calculated end may change the warning on an excluded Rp, never the set
+  // of Rps the user agreed to change. Do has no selection to check its inputs.
+  const states = items => {
+    if (scope) return items.map(({rp}) => rxBatchInputs(grid, rp));
+    const facts = items.facts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
+    return items.map(({rp}) => rxBatchState(grid, rp, facts));
+  };
+  const exclusion = reason => scope ? Boolean(reason) : reason;
+  const basis = states(plan);
   const blocked = Boolean(plan.blocked);
   return () => {
-    if (operation && !operation.current()) return true;
-    const current = rxBatchPlan(grid, field, operation?.scope, operation?.range);
-    const currentFacts = current.facts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
-    return Boolean(current.blocked) !== blocked || current.length !== plan.length || current.some(({rp, reason}, i) =>
-      rp !== plan[i].rp || reason !== plan[i].reason || rxBatchState(grid, rp, currentFacts) !== basis[i]);
+    const current = rxBatchPlan(grid, field, scope, range);
+    if (Boolean(current.blocked) !== blocked || current.length !== plan.length) return true;
+    const inputs = states(current);
+    return current.some(({rp, reason}, i) =>
+      rp !== plan[i].rp || exclusion(reason) !== exclusion(plan[i].reason) || inputs[i] !== basis[i]);
   };
 }
 
@@ -360,7 +372,8 @@ function rxBatchOperation(grid, field, selection, range) {
   // Day counts already follow the entered end in rxBatchState. For a start
   // change keep the periods of the whole Rps that will actually be changed.
   const periodRows = field === "days" ? [] : targets.flatMap(item => item.rows);
-  const current = () => selection.current({checkPage: range === "page", periodRows});
+  const stale = rxBatchStale(grid, field, plan, scope, range);
+  const current = () => selection.current({checkPage: range === "page", periodRows}) && !stale();
   return {field, origin: null, range, scope, candidates, plan, current, allowed: !reason, reason,
     requiresReview: !!reason || range === "selected" && !!selection.hidden.length,
     targets: reason ? [] : targets, count, excluded};
@@ -601,7 +614,6 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   const choose = (trigger, operation) => {
     const valid = grid.operationScope();
     const plan = operation.plan;
-    const stale = rxBatchStale(grid, "started_on", operation, plan);
     const {targets, count, excluded} = rxBatchSummary(plan);
     rxBatchDialog(trigger, "開始日を変更", patientId, valid, (body, done) => {
       const date = el("input", null, "", {type: "date", "aria-label": "変更後の開始日"});
@@ -619,7 +631,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
       };
       accept.onclick = () => {
         if (accept.disabled || !valid()) return;
-        if (stale()) {
+        if (!operation.current()) {
           status.textContent = "対象の薬や指示が変わりました。閉じて対象を選び直してください。";
           return;
         }
@@ -709,7 +721,7 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
       focusField(first.input);
       return;
     }
-    const stale = rxBatchStale(grid, "days", operation, plan);
+    const stale = operation ? () => !operation.current() : rxBatchStale(grid, "days", plan);
     const input = el("input", null, "", {type: "number", name: "bulk_days", min: "1", max: "999", value: original});
     const cancel = el("button", "一括入力をやめる", "button", {type: "button"});
     const accept = el("button", "日数を反映", "button", {type: "button"});

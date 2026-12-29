@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, Element, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxOfficial, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxOfficial, RX_TEST_AM, rxBindSecondPeriod} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 const record = lines => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
@@ -631,6 +631,70 @@ async function checkCalculatedEndDuringStart() {
   } finally {restore(); h.restore();}
 }
 
+async function checkRecalculatedInstructions() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    for (const kind of ["mix", "instruction"]) {
+      const form = readForm(h, [line(1), line(2), line(3), line(4)]), {grid} = form;
+      const [first, second] = grid.rps();
+      await settle();
+      const recalculate = await rxBindSecondPeriod(h, form, kind);
+      for (const row of grid.rowsOf(first)) grid.toggleSelection(row);
+      for (const field of ["days", "started_on"]) for (const inFinder of [true, false]) {
+        recalculate();
+        form.querySelector(".rx-page-find").click();
+        const range = dialog.querySelector(".rx-batch-range");
+        range.value = "selected"; range.listeners.change();
+        if (inFinder) await second.periodRead;
+        const days = field === "days", label = days ? "日数" : "開始日", value = days ? "14" : "2026-12-25";
+        button(dialog, days ? "該当する剤の日数を変更" : "開始日を変更").click();
+        assert.ok(button(dialog, label + "を反映"), kind + label + "を開く");
+        h.type(dialog, value, days ? grid.bulkDays : dialog.querySelector("input"));
+        if (!inFinder) await second.periodRead;
+        button(dialog, label + "を反映").click();
+        assert.equal(first.inputs[field].value, value, kind + label);
+        assert.equal(second.inputs.ended_on.value, "2026-12-29");
+        await first.periodRead;
+        button(form, label + "を戻す").click();
+        assert.equal(first.inputs[field].value, days ? "7" : "");
+      }
+      if (kind === "instruction") {
+        // Both Rps match the search. The second remains excluded, first for
+        // review and then for its weekday schedule. Only the first may change.
+        const days = () => h.run("rxBatchOperation")(grid, "days", grid.readSelection(), "search");
+        recalculate();
+        const weekdays = days();
+        assert.equal(weekdays.plan[1].reason, "用法・期間を再確認");
+        await second.periodRead;
+        assert.equal(days().plan[1].reason, "曜日指定");
+        assert.ok(weekdays.current());
+        grid.instructions[0].value = {pattern: "daily"};
+        recalculate();
+        const daily = days();
+        assert.equal(daily.targets.length, 1);
+        await second.periodRead;
+        assert.equal(days().targets.length, 2);
+        assert.ok(!daily.current(), "do not add a newly eligible Rp to an open proposal");
+      }
+      recalculate();
+      const selection = grid.readSelection(), periodRows = grid.rowsOf(first);
+      assert.ok(selection.current({periodRows}));
+      if (kind === "mix") {
+        const row = grid.rows()[2], code = row.dataset.code;
+        row.dataset.code = "690000009";
+        assert.ok(!selection.current({periodRows}), "the product bound to the mixture changed");
+        row.dataset.code = code;
+        grid.prep.mixes[0].ratio_text = "2:1";
+      } else grid.instructions[0].value.pattern = "cycle";
+      assert.ok(!selection.current({periodRows}), "check the original value even while its warning hides it");
+      await second.periodRead;
+      assert.ok(!selection.current({periodRows}), "a calculated end cannot mask a changed ratio or instruction");
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
 async function checkCancelledDays() {
   let dialog;
   const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
@@ -807,7 +871,8 @@ async function checkSelectedBatches() {
 }
 
 module.exports = [
-  ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkCancelledDays, checkDoDaysPermission]
+  ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkRecalculatedInstructions,
+    checkCancelledDays, checkDoDaysPermission]
     .map(check => whenPharmacy(collected("1786 " + check.name, check))),
   ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
     checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)))];

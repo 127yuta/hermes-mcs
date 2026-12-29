@@ -309,7 +309,12 @@ function rxGrid(record, options = {}) {
       keys.some(key => !key) || new Set(keys).size !== keys.length ? "薬の行を特定できません。" : "";
     // References catch replacement under a reused number. Values catch a change without an input event.
     const sources = () => [...rps(), ...allRows(), ...prep.groups, ...prep.mixes, ...grid.instructions];
-    const values = data => JSON.stringify([data.lines, data.prep_groups, data.mixes, data.instructions,
+    // A calculated end can change a mixture warning and hide or reveal an
+    // instruction's value. Compare the inputs, including the original bindings.
+    // The display resolves DOM and preparation references to their live targets.
+    const values = data => JSON.stringify([data.lines, prep.groups, prep.mixes,
+      data.rows.filter(row => row.line.mix_no).map(grid.mixMember),
+      grid.instructions.map(({_rps, _preps, ...item}, i) => [item, data.instructions[i].targets]),
       data.instruction_state, data.unreadable_targets]);
     const refs = sources(), before = values(rx);
     const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
