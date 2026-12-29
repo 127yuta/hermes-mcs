@@ -82,8 +82,10 @@ issue の作成・編集やラベルの操作は、許可された範囲で行�
    - **`release/<版>` 向けの個別 PR は Draft PR として作成します。** `ci/ci_scope.py` が Draft PR のテストを省略し、`coderabbit-autofix.yml` も Draft 中は起動しないため、大量の事前 PR による CI 消費・API レート上限枯渇・Autofix 競合を防ぎます。
    - **必須記載**: PR タイトル先頭に `[vX.Y.Z]` を付け、同名の版ラベル（例: `v1.5.4`）と、本文の「実装予定バージョン: `vX.Y.Z`」「`Related: #番号`」を必ず記載します。作成後、対象 Issue に `PR作成済み` ラベルを付けます。
 4. **独立レビューと CI の通過後に `release/<版>` へマージします。**
-   - コンフリクト渋滞を防ぐため、**現在の head SHA で独立レビューの承認・手元の静的検査・GitHub Actions の CI 通過をすべて満たした PR は、AI が該当の `release/<版>` ブランチへ merge commit（`--match-head-commit`）でマージしてかまいません**（所有者 2026-12-29 承認。衝突・CI 失敗・未解決指摘がある場合はマージせず残し `PR作成済み` を付けます）。
-   - `agent-control.yml`（`merge-gate`・`merge-ready`）と `main-sync.yml` は `base == main` の PR のみ対象です。`release/<版>` 向け PR では `ci.yml` と `release-notes.yml` の現在 head の結果を直接確認します。`release/<版>` へのマージには `main` マージの承認を含めません。
+   - コンフリクト渋滞を防ぐため、**現在の head SHA で①独立レビューの承認・②手元の静的検査・③GitHub Actions の CI 通過をすべて満たした PR は、AI が該当の `release/<版>` ブランチへ merge commit（`--match-head-commit`）でマージしてかまいません**（所有者 2026-12-29 承認。衝突・CI 失敗・未解決指摘がある場合はマージせず残し `PR作成済み` を付けます）。
+   - **CI 合格の厳密定義**: `agent-control.yml`（`merge-gate`・`merge-ready`）と `main-sync.yml` は `base == main` の PR のみ対象です。`release/<版>` 向け PR では、`ci.yml`（`lint`・`hygiene`・`pytest-linux`・`standalone-sdk`・`incident-gates`・`hermes-integration`・必要時の `pytest-macos`）と `release-notes.yml` が現在の head SHA で `success` であり、`failure`・`cancelled`・未完了が 0 件であること（`skipped` 許容は `ci/ci_scope.py` の対象外のみ）を直接確認してからマージします。
+   - **head SHA 変更時の再レビュー必須**: 追加 push 等で head SHA が変わった場合は、旧 head のレビュー承認や CI 結果を流用せず、新 head で独立レビューと CI 通過を再確認してからマージします（`coderabbit-autofix.yml` の自動有効化は `base == main` のみに限定）。
+   - **保護対象・安全ゲートの人間確認維持**: `安全ゲート` ラベルが付いた PR、または `.github/`・`ci/`・`SECURITY.md`・`AGENTS.md`・`deployment/`・テスト削除/skip を含む PR は、CI 通過後であっても AI が `release/<版>` へマージせず所有者の確認待ちに残します。`release/<版>` へのマージには `main` マージの承認を含めません。
    - `release/<版>` にマージされた Issue は `PR作成済み` を外して `実装済み:リリース待ち` ラベルを付け、別作業での二重着手を防ぎます。
 5. **完成後に `release/<版>` から `main` へリリース PR を1本開きます。**
    - 最新の `main` を `git merge origin/main` で取り込み、静的検査と生成物（`README.md` 等）を揃え、取り込んだ全 Issue の `Closes #番号` を本文に列挙して **通常 PR（非 Draft）** を1本開きます。
@@ -91,22 +93,26 @@ issue の作成・編集やラベルの操作は、許可された範囲で行�
 
 ### 定期実行・継続 PR 作成の安全ルール
 
-スケジュールタスク等で Issue から Draft PR を継続作成するときは、コンフリクト渋滞・API 枯渇・ディスク圧迫・空回りを防ぐため、以下を必須とします（所有者 2026-12-29）。
+スケジュールタスク等で Issue から PR を継続作成・`release/<版>` へ統合するときは、コンフリクト渋滞・API 枯渇・ディスク圧迫・空回りを防ぐため、以下を必須とします（所有者 2026-12-29）。
 
 1. **実行前ガード（ディスク容量・API 残量・先行版追従）**
    - ローカルディスクの空き容量が **10GB 未満** なら新規 worktree を作らず警告のみ報告して停止します。
    - `gh api rate_limit` の core 残量が **500 未満** ならスキップします（`#1358` 対策）。
    - `git fetch origin` で直前版（`origin/release/<前版>` または公開済みの `origin/main`）に新規コミットが積まれていないか確認します。遅れている場合は、衝突のない単純 `git merge` で追従し静的検査を通せる場合のみ `release/<版>` を最新化して push し、衝突がある場合は無理に解消せず報告して停止します。
-2. **未マージ PR の滞留上限（安全弁）**
-   - 独立レビュー通過後は随時 `release/<版>` へマージしてコンフリクト渋滞を防ぎますが、衝突や未解決指摘でマージできない open PR が対象 `release/<版>` 向けに **6 本以上** 滞留した場合は新規作成を一時停止し、滞留 PR 一覧を報告して終了します。
-3. **二重着手防止とファイル衝突回避**
+2. **既存 PR の回収マージ・CI 失敗の修正優先（試行上限 3 回）**
+   - 新規 Issue へ進む前に、対象 `release/<版>` 向けの既存 open PR を確認します。
+   - 現在 head で独立レビュー承認・静的検査・CI 通過をすべて満たし、かつ保護対象（`安全ゲート`・`.github/`・`ci/`・`SECURITY.md`・`AGENTS.md`・`deployment/`・テスト削除/skip）に該当しない PR があれば、`--match-head-commit` で `release/<版>` へマージし、対象 Issue のラベルを `PR作成済み` → `実装済み:リリース待ち` へ付け替えます。
+   - 既存 open PR で CI が失敗している場合は、新規 PR を増やす前に失敗ログを確認して修正します。ただし **同一 PR での CI 修正は最大 3 回まで** とし、上限を超えたら `修正待ち`＋`保留` ラベルと原因コメントを付けて止まり、別 Issue へ移ります。
+3. **未マージ PR の滞留上限（安全弁）**
+   - 回収後も対象 `release/<版>` 向けの未マージ open PR が **6 本以上** 滞留している場合は新規作成を一時停止し、滞留 PR 一覧を報告して終了します。
+4. **二重着手防止とファイル衝突回避**
    - 着手前に全 open PR の本文から `Related: #<番号>` / `Closes #<番号>` を機械抽出し、該当 Issue および `PR作成済み`・`実装済み:リリース待ち` ラベル付き Issue を必ず除外します。
    - 同一 `release/<版>` 向け open PR の変更ファイル一覧（`gh pr view --json files`）を確認し、変更予定ファイルが重なる Issue は見送って独立した Issue を選びます（特に `pharmacy_instructions.py`・`pharmacy_prescriptions.py`・`pharmacy_lines.js`・`homecare.css`・`ci/local_chat_scripts.json`・SQL migration 連番）。
-   - Draft PR を作成したら、対象 Issue に `PR作成済み` ラベルを付けます。
-4. **失敗・仕様不明時の撤退ルール**
-   - 1 回の定期実行で作成する PR は最大 1 本です。仕様不明・前提矛盾・手元テスト 3 回失敗・独立レビューで解決できない設計判断に当たった場合は、無理に PR を作らず Issue にブロック理由をコメントして `保留` ラベルを付け、作業用 worktree を片付けて終了します。
-5. **作業用 worktree の即時片付け**
-   - ブランチを push して Draft PR を作成したあと（および撤退時）は、未コミット変更が無いことを確認して作業用 worktree（`~/.mcs-wt/<作業名>`）を `git worktree remove` で片付けます（リモートブランチに作業内容が保持されるため安全です。他作業の worktree は触りません）。
+   - PR を作成したら、対象 Issue に `PR作成済み` ラベルを付けます。
+5. **失敗・仕様不明時の撤退ルール**
+   - 1 回の定期実行で新規作成する PR は最大 1 本です。仕様不明・前提矛盾・手元テスト 3 回失敗・独立レビューで解決できない設計判断に当たった場合は、無理に PR を作らず Issue にブロック理由をコメントして `保留` ラベルを付け、作業用 worktree を片付けて終了します。
+6. **作業用 worktree の即時片付け**
+   - ブランチを push して PR を作成したあと（および修正 push・撤退時）は、未コミット変更が無いことを確認して作業用 worktree（`~/.mcs-wt/<作業名>`）を `git worktree remove` で片付けます（リモートブランチに作業内容が保持されるため安全です。他作業の worktree は触りません）。
 
 ### worktree の作成と片付け
 

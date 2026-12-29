@@ -243,10 +243,10 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 
 ### CodeRabbit の Autofix（自動修正の担当）
 
-修正の書き手は CodeRabbit です。`.github/workflows/coderabbit-autofix.yml` が、同じリポジトリの PR が開いたとき（Draft なら Ready にしたとき）に
+修正の書き手は CodeRabbit です。`.github/workflows/coderabbit-autofix.yml` が、同じリポジトリから既定ブランチ（`main`）向けに PR が開いたとき（Draft なら Ready にしたとき）に
 `@coderabbitai autofix` とコメントし、その PR の継続 Autofix を有効にします。
-`pull_request_target` は PR のマージ先にかかわらず既定ブランチの定義で動くので、`group/*` 向けの作業 PR でも起動します（GitHub 2025-11-07 の変更）。
-ただし、この workflow を取り込む前から開いている PR では `opened` が起きないので、遡って起動しません。その PR では所有者が `@coderabbitai autofix` と書きます（その時点で Draft だった PR は、Ready にしたときに起動します）。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
+`release/<版>` などの非既定ブランチ向け PR では自動では起動しません（AI による独立レビュー済みの head SHA が自動 push で書き換わるのを防ぐため。必要な場合は人が `@coderabbitai autofix` とコメントして手動で有効にします）。
+ただし、この workflow を取り込む前から開いている `main` 向け PR では `opened` が起きないので、遡って起動しません。その PR では所有者が `@coderabbitai autofix` と書きます（その時点で Draft だった PR は、Ready にしたときに起動します）。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
 Autofix は CodeRabbit の設定では常時オンにできないため、PR ごとにコメントします。
 
 - bot が作った PR は CodeRabbit が自動レビューしないので、先に `@coderabbitai review` を書きます。fork と Dependabot の PR は対象外です。
