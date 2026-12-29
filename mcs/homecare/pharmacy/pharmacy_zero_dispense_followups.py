@@ -3,8 +3,7 @@ from collections import defaultdict
 
 from homecare_records import calendar_date
 from mcs_util import payload_hash, positive, search_fold
-from pharmacy_drug_links import drug_key
-from pharmacy_rx_products import valid_product_code
+from pharmacy_rx_products import product_key
 from pharmacy_sources import group_key
 
 _SOURCE = ("source_prescription_id", "source_prescription_version", "source_position")
@@ -17,22 +16,19 @@ def _visible(row, patient):
 
 
 def _latest(rows, patient, field):
-    """取消や失効も含めて最新版を選ぶ。古い比較結果から有効な記録を復元しない。"""
-    found = {}
+    """経路だけが違う重複を許し、旧版も含めて矛盾を検査してから最新版を選ぶ。"""
+    editions = defaultdict(dict)
     for row in rows:
         if not _visible(row, patient):
             continue
-        ident = row.get(field)
-        if not positive(ident) or not positive(row.get("version")):
+        ident, version = row.get(field), row.get("version")
+        if not positive(ident) or not positive(version):
             return None
-        other = found.get(ident)
-        if not other or row["version"] > other["version"]:
-            found[ident] = row
-        elif row["version"] == other["version"] and row != other:
-            # 経路だけが違う同一の根拠を許す。同じ版で内容が違えば入力順で選ばない。
-            if {**row, "via": None} != {**other, "via": None}:
-                return None
-    return found
+        other = editions[ident].get(version)
+        if other and {**row, "via": None} != {**other, "via": None}:
+            return None
+        editions[ident][version] = row
+    return {ident: versions[max(versions)] for ident, versions in editions.items()}
 
 
 def _key(row):
@@ -99,8 +95,7 @@ def _basis(record, source, previous, current, inquiry):
 
 
 def _product(line):
-    if valid_product_code(line.get("code_system"), line.get("drug_code")):
-        return drug_key(line)
+    return product_key(line.get("code_system"), line.get("drug_code"))
 
 
 def _compare(source, position, papers, decisions, courses, origins):
@@ -180,13 +175,17 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
     answers = _latest(inquiries, patient_id, "inquiry_id")
     if courses is None or records is None or answers is None:
         return result
+    courses = {ident: rx for ident, rx in courses.items() if rx.get("void_kind") != "wrong_patient"}
     current = courses.get(current_id)
     if (not current or any("voided_at" not in rx or "issued_on" not in rx for rx in courses.values())
             or current["voided_at"] is not None):
         return result
-    papers = [rx for rx in courses.values() if rx["voided_at"] is None and rx["issued_on"] == current["issued_on"]]
-    versions = sorted([p["prescription_id"], p["version"]] for p in papers)
-    result.update(status="ok", current_id=current_id, issue_versions=versions)
+    # 取消版も確認の再評価に使う。記載の照合と返却には有効な処方だけを使う。
+    day_versions = sorted([ident, rx["version"]] for ident, rx in courses.items()
+                          if rx["issued_on"] == current["issued_on"])
+    active_versions = [[ident, version] for ident, version in day_versions if courses[ident]["voided_at"] is None]
+    papers = [courses[ident] for ident, _ in active_versions]
+    result.update(status="ok", current_id=current_id, issue_versions=active_versions)
     by_line, origins = _decisions(decisions, patient_id, courses)
     checked = {(_key(row), row["revision"]) for row in confirmations
                if _visible(row, patient_id) and row.get("revision") and row.get("cancelled_at") is None}
@@ -220,7 +219,7 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
         bucket, detail = _compare(source, key[2], papers, by_line[key], courses, origins)
         if bucket == "candidates":
             active.sort(key=lambda record: record["adjustment_id"])
-            revision = payload_hash((patient_id, key, active, current_id, versions))
+            revision = payload_hash((patient_id, key, active, current_id, day_versions))
             if (key, revision) in checked:
                 result["excluded"].append(dict(ref, reason="confirmed"))
             else:

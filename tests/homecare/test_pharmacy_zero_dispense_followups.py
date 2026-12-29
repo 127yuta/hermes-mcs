@@ -1,6 +1,7 @@
 """交付のなかった回の前後を、完全合成の処方と照会だけで照合する。"""
 from copy import deepcopy
 from unittest import TestCase
+from unittest.mock import patch
 
 from pharmacy_zero_dispense_followups import evaluate
 from rx_testkit import line
@@ -68,7 +69,9 @@ class ZeroDispenseTest(TestCase):
         assert not result["references"] and not result["candidates"]
 
     def test_same_day_late_arrival_and_void(self):
-        assert self.read()["candidates"]
+        first, = self.read()["candidates"]
+        checked = [dict(ACCESS, **first)]
+        assert self.read(confirmations=checked)["excluded"] == [dict(REF, reason="confirmed")]
         extra = paper(36, 25, A)
         for fields in (dict(original_read=False), dict(source_key=9), dict(department="別科")):
             result = self.read(prescriptions=self.history + [dict(extra, **fields)])
@@ -79,7 +82,10 @@ class ZeroDispenseTest(TestCase):
         assert not result["references"] and not result["candidates"] and result == self.read()
         assert result["issue_versions"] == [[35, 1], [36, 1]]
         self.history.append(dict(extra, version=2, voided_at=20))
-        assert self.read()["candidates"]
+        result = self.read()
+        assert result["issue_versions"] == [[35, 1]]
+        assert result["candidates"][0]["revision"] != first["revision"]
+        assert self.read(confirmations=checked) == result
 
     def test_exclusions_are_specific_to_a_confirmed_line(self):
         for relation in ("stop", "transfer", "replace", "switch"):
@@ -106,6 +112,14 @@ class ZeroDispenseTest(TestCase):
                 assert result["unresolved"] and not result["excluded"] and not result["candidates"]
         self.previous["issued_on"] = self.current["issued_on"]
         assert self.read()["unresolved"] == [dict(REF, reason="period_unknown")]
+
+    def test_excluded_product_code_never_establishes_identity(self):
+        self.current["lines"].append(A)
+        with patch("pharmacy_rx_exclusions.unavailable_codes", return_value=frozenset({A["drug_code"]})):
+            for links in ([], [decision("resume", position=2)]):
+                result = self.read(decisions=links)
+                assert result["unresolved"] == [dict(REF, reason="product_unknown")]
+                assert not any(result[k] for k in ("candidates", "references", "excluded"))
 
     def test_product_identity_and_explicit_packaging_reference_only(self):
         link = decision("none", role="continue", position=2)
@@ -169,6 +183,12 @@ class ZeroDispenseTest(TestCase):
         later.update(cancelled_at=23, version=3)
         assert self.read()["excluded"] == [dict(REF, reason="confirmed")]
 
+    def test_wrong_patient_void_hides_all_dependent_evidence(self):
+        for rx in (self.source, self.previous):
+            void = dict(rx, version=rx["version"] + 1, voided_at=10, void_kind="wrong_patient")
+            for history in (self.history + [void], [void] + self.history):
+                assert self.read(prescriptions=history) == self.read(adjustments=[])
+
     def test_patient_and_access_checks_precede_matching(self):
         base = self.read()
         for denied in (dict(patient_id=8), dict(authorized=False), dict(authorized=None)):
@@ -184,5 +204,9 @@ class ZeroDispenseTest(TestCase):
 
     def test_unavailable_is_distinct_from_no_evidence(self):
         assert self.read(adjustments=[self.adjustment, dict(self.adjustment, cancelled_at=12)])["status"] == "failed"
+        old = dict(self.adjustment, version=1)
+        conflict = dict(old, cancelled_at=12)
+        for records in ([old, conflict, self.adjustment], [self.adjustment, old, conflict]):
+            assert self.read(adjustments=records)["status"] == "failed"
         for field in (*self.data, "inquiries"):
             assert self.read(**{field: None}) == dict(status="failed", candidates=[], references=[], excluded=[], unresolved=[])

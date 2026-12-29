@@ -13,7 +13,7 @@
 行位置は[処方変更の指定](pharmacy-medication-changes.md)と同じく、処方の版ごとに表示順で先頭を1とする。保存行番号に欠番があっても数え方は変わらない。
 
 - `prescriptions` に元の処方、調整した回の処方、今回の処方と同日別紙を含める。各処方に統合後の処方元ID `source_key` と原本を読めたかを示す `original_read` を添える。
-  `prescription_id` ごとに最新の `version` を使う。最新の処方が無効（`voided_at` に日時がある）でも旧版に戻らない。
+  `prescription_id` ごとに最新の `version` を使う。最新版が無効（`voided_at` に日時がある）でも旧版に戻らない。患者の取り違え（`void_kind=wrong_patient`）で取り消した処方と、それに基づく記録は照合結果に含めない。
   元の処方、調整した回、今回の順に発行日 `issued_on` が進み、処方元と診療科が一致することを確かめる。処方元IDがなければ照合を保留する。
 - `adjustments` には薬ごとに調整のID `adjustment_id`、版 `version`、取消日時 `cancelled_at`、調整した回の `prescription_id` と `prescription_version` を渡す。
   残薬による調整（`category=residual`）で対象行が明確（`scope=linked`）かつ継続予定（`role=continue`）で、非交付（`outcome=not_dispensed`）か処方からの削除（`removed`）が明示された記録だけを使う。
@@ -23,13 +23,14 @@
   残薬の照会で、回答を反映済みか一部反映した場合に限り、照会の `version` と反映先の `reflected_prescription_id`、`reflected_version` を調整の記録と照合する。一部反映でも対象行の明示が必要になる。
 - `decisions` に今回の照合時点で有効な判断を渡す。判断のある処方の `prescription_id` と `prescription_version`、対象行の範囲 `scope=linked`、`confirmation=confirmed` を確かめる。
   中止 `stop`、切替 `switch`、置換 `replace`、振替 `transfer` は `relation` で区別する。今回の行との対応は明示再開 `resume` または継続（`none` と `role=continue`）と今回の `position` で示す。
-- `confirmations` に元行と確認時の `revision` を渡す。調整や照会を訂正した場合、今回選んだ処方を変えた場合、同日別紙を含む今回の処方群を更新した場合は以前の確認を引き継がない。
+- `confirmations` に元行と確認時の `revision` を渡す。調整や照会の訂正、今回選んだ処方の変更、同日別紙の追加・更新・取消があれば以前の確認を引き継がない。別紙を取り消した後も `prescriptions` に取消版を含める。
 
 ## 照合結果
 
 取得結果が0件なら空の配列を渡す。一部でも取得に失敗した一覧には `None` を渡す。
-取得に失敗した場合、同じID・版の記録に矛盾がある場合、今回の処方を参照できない場合は `status=failed` を返す。
-`status=ok` のときは `current_id` と今回の各処方のID・版の組 `issue_versions` を返す。別紙が後から届いたら処方群を読み直し、照合結果を更新する。
+取得に失敗した場合や今回の処方を参照できない場合は `status=failed` を返す。処方・調整・照会のいずれも、同じID・版の記録が食い違えば旧版でも `failed` とする。
+`status=ok` のときは `current_id` と今回の有効な処方のID・版の組 `issue_versions` を返す。別紙が後から届いたら処方群を読み直し、照合結果を更新する。
+製品の識別には[登録時と共通の判定](../../mcs/homecare/pharmacy/pharmacy_rx_products.py)を使う。除外対象のコード同士は、薬名が同じでも照合を保留する。
 
 | 一覧 | 返す内容 |
 | --- | --- |
