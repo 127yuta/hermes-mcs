@@ -136,6 +136,35 @@ class NextRegularOutlookTest(unittest.TestCase):
         for secret in ("10mg/mL", "0.5mL/h", "pca_pump", "confirmed_by"):
             self.assertNotIn(secret, repr(res))
 
+    def test_patient_scope_and_other_prescription_references_stay_safe(self):
+        unsaved = rx_course(None, "2026-03-01", self.second["lines"])
+        for kind in ("stop", "transfer"):
+            for draft in (self.marked, unsaved):
+                res = self.run_eval(draft, normal=self.normal, latest_events=[dict(ACCESS, kind=kind, scope="patient", prescription_id=1)])
+                self.assertEqual([(it["classification"], it["next_addition_allowed"]) for it in res["items"]], [(outlook.ENDS_THIS_TIME, False)] * 2)
+                self.assertNotEqual(res["summary"]["packaging_plan"]["action"], "restore")
+        code = dict(drug_code="690000002", code_system="mhlw_medicine")
+        for label, extra, hit in (("code", code, [1]), ("name", dict(drug_name="合成薬B錠1mg"), [1]), ("position", dict(position=2), [1]), ("unresolved", dict(position=9), [0, 1])):
+            with self.subTest(case=label):
+                res = self.run_eval(self.marked, normal=self.normal, latest_events=[dict(ACCESS, kind="stop", prescription_id=1, **extra)])
+                self.assertEqual([i for i, it in enumerate(res["items"]) if "latest_stop_other_prescription" in it["reasons"]], hit)
+                self.assertEqual(res["items"][1]["classification"], outlook.NEEDS_RECHECK)
+                self.assertEqual(res["summary"]["packaging_plan"]["action"], "unset")
+                self.assertTrue(all(it["axes"]["packaging"]["action"] != "restore" for it in res["items"]))
+        for relation in ("stop", "hold"):
+            change = shaped(dict(relation=relation, previous=dict(prescription_id=1, version=1, position=2), starts_on="2026-02-01", evidence="prescription", confirmation="confirmed"))
+            for history, expected in (([self.normal], [outlook.CANDIDATE, outlook.NEEDS_RECHECK]), ([], [outlook.NEEDS_RECHECK] * 2)):
+                res = self.run_eval(rx_course(None, "2026-02-01", self.second["lines"], medication_changes=[change]), history=history)
+                self.assertEqual([it["classification"] for it in res["items"]], expected)
+
+    def test_voided_normal_and_malformed_changes(self):
+        for flag in (dict(voided=True), dict(void_kind="wrong_patient")):
+            res = self.run_eval(self.marked, normal={**self.normal, **flag})
+            self.assertEqual(res["summary"]["packaging_plan"]["action"], "unset")
+        for bad in ([None], [dict(relation="stop", previous="x")]):
+            res = self.run_eval({**self.second, "medication_changes": bad})
+            self.assertEqual((res["status"], res["reason"]), ("failed", "invalid_medication_changes"))
+
     def test_latest_reconciliation_insufficient_basis_and_disabled_flag(self):
         res_stop = self.run_eval(self.second, latest_events=[dict(ACCESS, event_id=1, version=1, kind="stop", position=1)])
         self.assertEqual((res_stop["items"][0]["classification"], res_stop["items"][1]["axes"]["packaging"]["action"]), (outlook.ENDS_THIS_TIME, "unset"))
