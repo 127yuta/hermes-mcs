@@ -35,7 +35,7 @@ _FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings
                    "invalid_timings", "invalid_per_day", "invalid_interval_days", "direction_form_",
                    "unknown_direction_", "mixed_timing_", "end_before_start")
 _END_BLOCKERS = frozenset({"days_conflict", "invalid_days", "invalid_days_kind", "end_conflict", "invalid_ends_on"})
-_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_non_daily_", "free_text_non_daily", "mixed_timing_schedule",
+_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_titration_", "supplement_non_daily_", "free_text_non_daily", "mixed_timing_schedule",
                   "non_daily_schedule:", "schedule_unconfirmed", "schedule_uncertain", "unreadable_direction", "unknown_direction_code", "usage_direction_unresolved")
 
 
@@ -274,13 +274,13 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
             _add(reasons, "days_conflict")
         if (_END_BLOCKERS & set(reasons)) or (cal is None and any(r.startswith(_NON_DAILY_END) for r in reasons)):
             span = None
-        else:
-            derivation = "calendar_days" if cal is not None else "consecutive_days"
-            if start_dt is not None:
-                try:
-                    ends_on = (start_dt + datetime.timedelta(days=span - 1)).isoformat()
-                except OverflowError:
-                    _add(reasons, "period_limit_exceeded")
+        elif start_dt is not None:
+            try:
+                ends_on = (start_dt + datetime.timedelta(days=span - 1)).isoformat()
+            except OverflowError:
+                _add(reasons, "period_limit_exceeded")
+            else:
+                derivation = "calendar_days" if cal is not None else "consecutive_days"
     elif not explicit_end:
         if dose is not None:
             _add(reasons, "dose_days_without_end")
