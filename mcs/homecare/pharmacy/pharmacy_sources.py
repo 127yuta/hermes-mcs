@@ -241,12 +241,13 @@ def previous_choices(db, patient_id, *, used=()):
     # Keep the ordering before either filter. A sole surviving source is not necessarily
     # the latest prescription, nor was it necessarily the only source to choose from.
     choices = _usable_previous(db, [item for item in items if not item.pop("missing_member")])
+    # 旧形式の剤数は明細を復号して数える。読めない処方を先にまとめて除く。
+    fill_basis.attach_previous(db, patient_id, choices, group_key)
     counts = course_counts(db, [item["prescription_id"] for item in choices])
     for item in choices:
         rp_count, drug_count = counts.get(item["prescription_id"], (0, 0))
         item["rp_count"] = rp_count
         item["drug_count"] = drug_count
-    fill_basis.attach_previous(db, patient_id, choices, group_key)
     result = {"previous": choices}
     if len(choices) < len(items):
         latest_available = choices and choices[0]["prescription_id"] == items[0]["prescription_id"]

@@ -5,7 +5,7 @@ import json
 from homecare_records import InvalidFields
 from mcs_util import payload_hash, positive, search_fold
 import pharmacy_paper_lifecycle as paper
-from pharmacy_rp import prn_times
+from pharmacy_rp import clean_timings, prn_times
 from pharmacy_rx_products import product_key
 
 
@@ -114,6 +114,10 @@ def _papers(db, days):
             if papers[key]["lines"] is not None:
                 try:
                     line = prescriptions._line(row)
+                    errors = []
+                    timings = clean_timings(line["timings"], errors)
+                    if errors or len(timings) != len(line["timings"]):
+                        raise InvalidFields(["timings"])
                 except (ValueError, RecursionError):
                     # 読めない明細があれば処方の一部だけを写さない。同日交付の製品照合は残す。
                     papers[key]["lines"] = None

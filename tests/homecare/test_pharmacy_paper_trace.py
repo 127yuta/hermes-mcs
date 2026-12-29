@@ -238,6 +238,39 @@ class TestPaperTrace(TestCase):
             self.assertEqual([item["prescription_id"] for item in data["previous"]], [] if pid == self.pid else [key])
         self.assertEqual(self.db.total_changes, changes)
 
+    def test_unknown_timing_cannot_be_dropped_from_a_previous_do_even_after_preview(self):
+        values = {"patient_id": self.pid, "institution": "合成医院", "issued_on": "2026-12-01",
+                  "lines": [line("合成薬A錠５ｍｇ", days=28, started_on="2026-12-01")]}
+        regular = prescriptions.create(self.db, values, actor=self.actor)
+        latest = prescriptions.create(self.db, {**values, "issued_on": "2026-12-12", "prescription_kind": "temporary",
+                                      "lines": [line("合成薬A錠５ｍｇ", days=2, timings=["morning"])]}, actor=self.actor)
+        key = latest["prescription_id"]
+        copy = {**values, "issued_on": "2026-12-31", "copied_from": key, "lines": latest["lines"],
+                "prep_groups": [], "mixes": []}
+        checks = {"expected_source_version": latest["version"], "expected_previous_key": f"source:{latest['source_id']}"}
+        shown = prescriptions.draft(self.db, copy, **checks)
+        for timings in (["morning", "BAD"], ["morning", None], ["morning", {}], ["morning", "morning"]):
+            with self.subTest(timings=timings):
+                with transaction(self.db):
+                    self.db.execute("UPDATE pharmacy_prescription_lines SET timings=? WHERE prescription_id=?",
+                                    (json.dumps(timings), key))
+                with patch.object(pharmacy_api.visits, "site_today", return_value="2026-12-26"):
+                    row, = pharmacy_api.read(self.db, "expected-overdue", {}, registry=REGISTRY)["overdue"]["upcoming"]
+                self.assertEqual(row["expected"], "2026-12-29")
+                self.assertEqual(row["source"]["prescription_id"], regular["prescription_id"])
+                self.assertNotIn("patient_id", row["source"])
+                self.assertNotIn("previous", row)
+                self.assertEqual(row["previous_omitted"], "latest")
+                data = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "id": key, "previous": "1"},
+                                         registry=REGISTRY)
+                self.assertEqual(data["previous"], [])
+                self.assertEqual(data["previous_omitted"], "latest")
+                with self.assertRaisesRegex(Conflict, "^version_conflict$"):
+                    prescriptions.draft(self.db, copy, **checks)
+                with self.assertRaisesRegex(Conflict, "^version_conflict$"):
+                    prescriptions.create(self.db, copy, actor=self.actor, expected_digest=shown["digest"], **checks)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 2)
+
     def _split_case(self, *extra):
         case = self.cases["paper"]
         (data, _), = case.symbols
@@ -268,6 +301,17 @@ class TestPaperTrace(TestCase):
             assert again["fill"]["portions"][0]["current"] == current
             assert again["fill"]["registered"] == [{"position": 1, "days": 7, "times": None}]
             assert self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+
+    def test_cancelled_split_does_not_supply_a_current_amount_from_the_original_line(self):
+        self._split_case()
+        saved = self.save(self.request("split"))
+        key = saved["prescription_id"]
+        revised = {**saved["paper_origin"], "split": None}
+        self.save({"id": key, "expected_version": 1, "values": {"paper_origin": revised}})
+        layers = self.history(key)["three_layer"]["layers"]
+        self.assertEqual(layers["paper_origin"]["lines"][0]["split_current"], 14)
+        registered, = layers["registered"]["lines"]
+        self.assertEqual((registered["days"], registered["split_current"], registered["split_total"]), (14, None, None))
 
     def test_multiple_split_amounts_agree_on_do_match_and_rescan(self):
         self._split_case("101,2,1,,20", "102,2,10,20", f"111,2,1,,{origin.USAGE},2",

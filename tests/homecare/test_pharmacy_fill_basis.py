@@ -3,6 +3,7 @@ import pytest
 
 import homecare_links
 from homecare_records import InvalidFields
+from homecare_store import transaction
 import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api as api
@@ -112,6 +113,36 @@ def test_same_name_with_incomparable_codes_and_legacy_prn_days(db):
     previous, = _previous(db, patient)
     dose, = previous["fill_basis"]["doses"]
     assert dose["times"] == 10 and dose["days"] is None
+
+
+def test_unreadable_legacy_course_is_removed_before_counting_other_sources(db):
+    actor, patient = kit.staff_and_patient(db)
+    values = {"patient_id": patient, "institution": "合成医院", "issued_on": "2026-12-01",
+              "lines": [{"drug_name": "合成旧薬", "days": 7, "code_system": "mhlw_medicine", "drug_code": "690000001"}]}
+    historical(db, values, actor=actor)
+    good = historical(db, {**values, "institution": "合成別院", "issued_on": "2026-12-12"}, actor=actor)["prescription_id"]
+    damaged = historical(db, {**values, "issued_on": "2026-12-12"}, actor=actor)["prescription_id"]
+    with transaction(db):
+        db.execute("UPDATE pharmacy_prescription_lines SET timings='[' WHERE prescription_id=? AND rp_no IS NULL",
+                   (damaged,))
+
+    def read(expected):
+        queries = []
+        db.set_trace_callback(queries.append)
+        try:
+            data = api.read(db, "prescriptions", {"patient": patient, "id": good, "previous": "1"}, registry=kit.REGISTRY)
+        finally:
+            db.set_trace_callback(None)
+        assert data["previous_omitted"] == "latest"
+        assert {row["prescription_id"] for row in data["previous"]} == expected
+        assert all((row["rp_count"], row["drug_count"]) == (1, 1) for row in data["previous"])
+        peer, = data["previous"][0]["fill_basis"]["same_day"]
+        assert peer["prescription_id"] == damaged and peer["overlap"] == [1]
+        return len(queries)
+
+    single = read({good})
+    others = {historical(db, {**values, "institution": f"合成別院{i}"}, actor=actor)["prescription_id"] for i in range(5)}
+    assert read({good, *others}) == single
 
 
 def test_same_day_products_require_usable_codes_and_normalize_unconfirmed_names(db, monkeypatch):
