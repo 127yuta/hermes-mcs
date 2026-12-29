@@ -399,8 +399,8 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             lk = (p["line_key"] if p is not None else None) if ref_pid == queried_id else u0["source_target_keys"].get(m["line_key"])
             if lk is not None:
                 pr = None
-                if p is not None:
-                    p_st = p["started_on"] if (ref_pid == queried_id or p["started_on"] is not None) else m["started_on"]
+                if ref_pid != queried_id and p is not None:
+                    p_st = p["started_on"] if p["started_on"] is not None else m["started_on"]
                     pr = (ref_pid, p["rp_no"], _effective_end(u0["after_meta"][p["line_key"]]["raw_line"], p_st))
                 unapplied_orig.setdefault(lk, []).append(((src_pid, m["rp_no"]), m["rp_no"], pr))
     lines, memberships, orig_groups = [], [], {}
@@ -420,19 +420,21 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             eff_raw = u["after_meta"][a["line_key"]]["raw_line"]
             en, inq_id, reason = _effective_end(eff_raw, st), inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
             line_ogs = [(inq["prescription_id"], b["rp_no"])]
-            group_key = ("ref", inq["reflected_prescription_id"], a["rp_no"], _eff_shared_key(eff_raw, dy, st))
-            applied_gks.setdefault(line_ogs[0], set()).add(group_key)
-        elif orig["line_key"] in unapplied_orig:
-            hits = unapplied_orig[orig["line_key"]]
-            orig_rp = hits[0][1]
-            line_ogs = [og for og, _, _ in hits]
-            paired_refs = [pr for _, _, pr in hits if pr is not None]
+            if inq["reflected_prescription_id"] != queried_id:
+                group_key = ("ref", inq["reflected_prescription_id"], a["rp_no"], _eff_shared_key(eff_raw, dy, st))
+                applied_gks.setdefault(line_ogs[0], set()).add(group_key)
+        if hits := unapplied_orig.get(orig["line_key"]):
+            if inq_id is None:
+                orig_rp = hits[0][1]
+            line_ogs = list(dict.fromkeys([*line_ogs, *(og for og, _, _ in hits)]))
+            if group_key[0] == "orig":
+                paired_refs = [pr for _, _, pr in hits if pr is not None]
         lines.append({"line_key": orig["line_key"], "position": orig["position"], "drug_name": orig["drug_name"],
                       "rp_no": rp_no, "original_rp_no": orig_rp, "split_from_original_rp": None,
                       "days": dy, "original_days": orig_dy, "started_on": st, "ended_on": en,
                       "applied_inquiry_id": inq_id, "reason": reason, "conflict": bool(c_ids), "conflicting_inquiry_ids": list(c_ids)})
         memberships.append([group_key, (orig["rp_no"], idx), line_ogs, paired_refs,
-                            _eff_shared_key(eff_raw, dy, st) if inq_id is None and line_ogs else None, en])
+                            _eff_shared_key(eff_raw, dy, st) if group_key[0] == "orig" and paired_refs else None, en])
     for item in memberships:
         gk, _, ogs, prs, shared, line_en = item
         if shared is not None and len(set(prs)) == 1 and prs[0][2] == line_en:
@@ -445,8 +447,8 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
     if split_groups:
         group_orders = {}
         for ln, (gk, ok, ogs, *_) in zip(lines, memberships, strict=True):
-            if any(og in split_groups for og in ogs):
-                ln["split_from_original_rp"] = ln["original_rp_no"]
+            if split_og := next((og for og in ogs if og in split_groups), None):
+                ln["split_from_original_rp"] = split_og[1]
             if gk not in group_orders or ok < group_orders[gk]:
                 group_orders[gk] = ok
         rp_map = {gk: idx for idx, (gk, _) in enumerate(sorted(group_orders.items(), key=lambda it: it[1]), 1)}
