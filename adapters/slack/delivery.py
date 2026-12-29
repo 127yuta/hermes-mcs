@@ -16,7 +16,7 @@ from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
 from .cards import render, validate
-from .channel_kind import classify_channels, is_channel_id
+from .channel_kind import classify_channels, is_channel_id, recover_channels
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -170,24 +170,38 @@ class SlackCardAdapter:
             self._bot_id = bot if isinstance(bot, str) else ""
             user = identity.get("user_id")
             self._bot_user_id = user if self._bot_id and isinstance(user, str) else ""
-        await self._classify_channels()
+            await self._classify_channels()
         return self._bound
 
 
     async def _classify_channels(self):
-        """One conversations.info per route/diagnostic channel, cached until re-bind.
-
-        External/cross-workspace shared channels are the only kind that
-        holds sends; public and unverified are recorded for diagnostics
-        but never stop delivery. Failures of any single lookup — including
-        a client without conversations_info — leave that channel
-        unverified and never affect bind or the other channels."""
+        """Check every card route before delivery. Standalone checks other
+        destinations after bind so slow diagnostics cannot delay startup."""
         extra = self._settings.get("diagnostic_channel_ids") or ()
         diagnostic = {cid for cid in extra if is_channel_id(cid)}
+        standalone = self._settings.get("runtime_mode") == "standalone"
+        required = routes.channel_ids(self._settings, "slack")
         self._channel_kinds = await classify_channels(
-            self.single_attempt(), self._root,
-            routes.channel_ids(self._settings, "slack") | diagnostic,
-            log=_log)
+            self.single_attempt(), self._root, required if standalone else required | diagnostic,
+            log=_log, configured=diagnostic | required if standalone else None)
+
+    async def recover_channel_kinds(self, current):
+        """Retry transient bind failures without starting another delivery pass."""
+        for delay in (0, 60, 300, 900):
+            if delay:
+                await asyncio.sleep(delay)
+            if not self._bound:
+                return
+            try:
+                kinds = await recover_channels(self.single_attempt(), self._settings, current)
+            except (ValueError, OSError):
+                return  # the connector owns configuration changes
+            # Diagnostics may add a hold, never lift one ahead of a new bind.
+            for cid, kind in kinds.items():
+                if not self.channel_hold(cid):
+                    self._channel_kinds[cid] = kind
+            if kinds and "unverified" not in kinds.values():
+                return
 
     def channel_hold(self, channel_id) -> bool:
         """Whether sends to this channel are held as externally shared."""

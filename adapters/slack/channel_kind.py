@@ -1,16 +1,9 @@
 """Slack channel-kind classification shared by setup and delivery."""
 from __future__ import annotations
 
-import re
+import time
 
-from .channel_kind_store import write_channel_kinds
-
-_CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9_]+$")
-
-
-def is_channel_id(value) -> bool:
-    """Whether ``value`` is an opaque Slack channel ID (never a channel name)."""
-    return isinstance(value, str) and _CHANNEL_ID.fullmatch(value) is not None
+from .channel_kind_store import is_channel_id, known_holds, pending_channels, write_channel_kinds
 
 
 def _payload(value):
@@ -46,20 +39,48 @@ async def conversation_kind(client, channel_id) -> str:
     return "public"
 
 
-async def classify_channels(client, root, channel_ids, *, log=None) -> dict[str, str]:
+async def classify_channels(client, root, channel_ids, *, log=None, configured=None,
+                            current=None) -> dict[str, str]:
     """Read-only conversations.info classification for opaque Slack channel IDs."""
     ids = sorted({cid for cid in (channel_ids or ()) if is_channel_id(cid)})
     if not ids:
         return {}
+    started = time.time()
     kinds = {}
     for channel_id in ids:
+        if current is not None:
+            current()
         kind = "unverified" if client is None else await conversation_kind(client, channel_id)
         kinds[channel_id] = kind
         if log is not None and kind in ("public", "unverified"):
             log("slack_route_channel_" + kind,
                 channel_id=channel_id, channel_kind=kind)
+    if current is not None:
+        current()
     try:
-        write_channel_kinds(root, kinds)
+        held = write_channel_kinds(root, kinds, configured=configured, started=started)
     except OSError:
-        pass
+        held = known_holds(root, (cid for cid, kind in kinds.items() if kind == "unverified"))
+    for cid in held:
+        kinds[cid] = "external_shared"
     return kinds
+
+
+async def recover_channels(client, settings, current, *, exclude=()):
+    """Recheck only missing or failed observations through the verified client."""
+    root = settings.get("data_root")
+    ids = settings.get("diagnostic_channel_ids")
+    if not root or not ids:
+        return {}
+    try:
+        with pending_channels(root, set(ids).difference(exclude)) as (pending, kinds):
+            if exclude and pending:
+                # Claim one text-only probe. An interrupted send will not cause
+                # another probe until the same cooldown as a failed lookup.
+                current()
+                pending = pending[:1]
+                write_channel_kinds(root, {pending[0]: "unverified"}, only_missing=True)
+            kinds.update(await classify_channels(client, root, pending, configured=ids, current=current))
+            return kinds
+    except OSError:
+        return {}

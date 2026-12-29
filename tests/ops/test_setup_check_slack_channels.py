@@ -63,3 +63,16 @@ def test_setup_warning_missing_or_stale_record_never_means_ok(tmp_path):
     _write(tmp_path, {"C0OLD0000": "private"})
     stale = setup_check_warnings._slack_channel_warnings(_cfg(), home=tmp_path)
     assert stale and all("まだ記録されていません" in warning for warning in stale)
+
+
+def test_standalone_warnings_describe_the_active_connector_and_keep_unverified_visible(tmp_path):
+    cfg = {**_cfg(), "runtime_mode": "standalone"}
+    _write(tmp_path, {"C0SYSTEM00": "unverified", "C0CARDS00": "external_shared"})
+    warnings = setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path)
+    assert all("gateway" not in w for w in warnings)
+    assert any("種別はまだ記録されていません" in w and "接続時に自動" in w for w in warnings)
+    assert any("照会に失敗" in w and "接続時に自動" in w for w in warnings)
+    assert any("送信を保留中" in w and "常駐サービス" in w for w in warnings)
+    cfg["notify"]["interactive"] = "off"
+    text = setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path)
+    assert any("次のSlack通知時" in w for w in text)

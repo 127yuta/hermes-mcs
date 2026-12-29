@@ -214,6 +214,7 @@ def test_identity_mismatch_never_posts(config, tmp_path, monkeypatch, foreign):
 def test_runtime_registers_before_receive_and_closes_all_tasks(
         config, tmp_path, monkeypatch, change, close_failure):
     settings, _ = config
+    settings.update(runtime_mode="standalone", diagnostic_channel_ids={SCOPE["channel_id"], "C_SYSTEM"})
     for name in ("slack_render", "cmd_int", "cmd_results", "flags"):
         (tmp_path / "data" / name).mkdir(parents=True)
     (tmp_path / "data" / "flags" / "notify.json").write_text(json.dumps({
@@ -254,6 +255,19 @@ def test_runtime_registers_before_receive_and_closes_all_tasks(
         stopping = asyncio.Event()
         actions = []
         inflight_cancelled = asyncio.Event()
+        probe_started = asyncio.Event()
+        probe_cancelled = asyncio.Event()
+
+        async def info(channel):
+            if channel == "C_SYSTEM":
+                probe_started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    probe_cancelled.set()
+            return {"ok": True, "channel": {"is_private": True}}
+
+        client.conversations_info = info
 
         async def pending_listener():
             try:
@@ -271,6 +285,7 @@ def test_runtime_registers_before_receive_and_closes_all_tasks(
             async def connect():
                 assert len(actions) == 4
                 assert tasks and not tasks[0].done()
+                await asyncio.wait_for(probe_started.wait(), timeout=1)
                 if change:
                     settings["allowed_user_ids"] = frozenset({"U_CHANGED"})
                 else:
@@ -291,6 +306,7 @@ def test_runtime_registers_before_receive_and_closes_all_tasks(
         else:
             await standalone.run(tmp_path, stopping)
         assert inflight_cancelled.is_set()
+        assert probe_cancelled.is_set()
 
     asyncio.run(scenario())
     assert closed == ["socket", "host"] and session.closed
@@ -505,3 +521,85 @@ def test_a_summary_is_drawn_as_blocks_and_staff_text_stays_literal(config, tmp_p
     client.calls.clear()
     asyncio.run(standalone.send(tmp_path, "slack:C_SYNTHETIC", {"text": SUMMARY}))
     assert "blocks" not in next(kwargs for op, kwargs in client.calls if op == "create")
+
+
+def test_text_send_repairs_missing_kinds_without_granting_routes(tmp_path, monkeypatch):
+    primary, ops = "C0PRIMARY9", "C0SYSTEM99"
+    cfg = {"runtime_mode": "standalone", "notify_target": f"slack:{primary}",
+           "notify_system_target": f"slack:{ops}",
+           "periodic_summary": {"enabled": False, "target": "slack:C0DISABLED"},
+           "notify": {"interactive": "slack", "slack": {
+               **SCOPE, "channel_id": primary, "allowed_user_ids": ["U_SYNTHETIC"],
+               "project_ids": [1]}}}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg))
+    settings = cfgmod.connector_settings(tmp_path, "slack")
+    assert settings["diagnostic_channel_ids"] == {primary, ops}
+    assert ops not in settings["allowed_chat_ids"]
+    cfg["notify"]["interactive"] = "off"
+    path.write_text(json.dumps(cfg))
+    monkeypatch.setattr(cfgmod, "load_credentials", lambda *_args: {})
+    client = Client()
+    wire_client(monkeypatch, client)
+    lookups = []
+
+    async def info(channel):
+        lookups.append(channel)
+        if channel == ops:
+            await asyncio.sleep(0)
+        if channel == primary and lookups.count(primary) == 2:
+            raise TimeoutError
+        return {"ok": True, "channel": {"is_private": True, "is_ext_shared": channel == primary}}
+
+    client.conversations_info = info
+
+    def send(channel):
+        return asyncio.run(st.send(tmp_path, f"slack:{channel}", {"text": "合成通知"}))
+
+    assert send(ops)["result"] == "delivered"
+    assert send(ops)["result"] == "delivered"
+    assert lookups == [ops, primary, ops]
+    assert send(primary) == {"result": "not_sent", "error_code": "channel_external_shared"}
+    assert lookups[-1] == primary
+    assert sum(op == "create" for op, _ in client.calls) == 2
+    state = tmp_path / "data" / "slack_state" / "channel_kinds.json"
+    assert set(json.loads(state.read_bytes())["channels"]) == {primary, ops}
+
+    cfg["notify_system_target"] = "slack:C0REPLACED"
+    path.write_text(json.dumps(cfg))
+    assert send("C0REPLACED")["result"] == "delivered"
+    assert lookups.count(ops) == 2
+    assert set(json.loads(state.read_bytes())["channels"]) == {primary, "C0REPLACED"}
+
+
+def test_text_send_does_not_wait_for_slow_diagnostics_or_repeat_them(config, tmp_path, monkeypatch):
+    settings, _ = config
+    primary = settings["channel_id"]
+    settings.update(text_only=True, diagnostic_channel_ids={primary, "C_OTHER", "C_THIRD"})
+    client = Client()
+    wire_client(monkeypatch, client)
+    lookups = []
+    cancelled = []
+
+    async def info(channel):
+        lookups.append(channel)
+        if channel == "C_OTHER":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(channel)
+        if channel == primary:
+            await asyncio.sleep(0)
+        return {"ok": True, "channel": {"is_private": True}}
+
+    client.conversations_info = info
+
+    async def scenario():
+        for _ in range(3):
+            outcome = await standalone.send(tmp_path, f"slack:{primary}", {"text": "合成通知"})
+            assert outcome["result"] == "delivered"
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+    assert cancelled == ["C_OTHER"]
+    assert lookups == [primary, "C_OTHER", primary, "C_THIRD", primary]
+    assert sum(op == "create" for op, _ in client.calls) == 3

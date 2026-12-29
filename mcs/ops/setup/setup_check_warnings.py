@@ -171,6 +171,10 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
         channels = {}
     out = []
     name_target_warned = False
+    restart = "まちそいの常駐サービスを再起動してください" if standalone else "gateway を再起動してください"
+    recheck = ("まちそいがSlack接続時に自動で再確認します。改善しない場合は接続と権限を確認してください"
+               if notify.get("interactive") == "slack" else
+               "次のSlack通知時に自動で再確認します。改善しない場合は接続と権限を確認してください")
     for channel in sorted(expected):
         if not chat_destination.is_slack_channel_id(channel):
             if not name_target_warned:
@@ -189,13 +193,15 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
                 out.append(f"{target} は公開チャンネルです。非公開チャンネルへ移してください")
         elif kind == "external_shared":
             if channel in card_channels or (standalone and channel in patient_bearing):
-                out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除し、gateway を再起動してください")
+                out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除し、{restart}")
             else:
-                out.append(f"{target} は外部共有チャンネルです（テキスト通知は自動では保留されません）。Slack Connect / 外部共有を解除するか非公開チャンネルへ移し、gateway を再起動してください")
+                out.append(f"{target} は外部共有チャンネルです（テキスト通知は自動では保留されません）。Slack Connect / 外部共有を解除するか非公開チャンネルへ移し、{restart}")
         elif kind == "unverified":
-            out.append(f"{target} の種別を確認できていません（Slackへの照会に失敗）。問題なしとは判断できません。gateway の再起動後に再確認してください")
+            action = recheck if standalone else "gateway の再起動後に再確認してください"
+            out.append(f"{target} の種別を確認できていません（Slackへの照会に失敗）。問題なしとは判断できません。{action}")
         else:
-            out.append(f"{target} の種別はまだ記録されていません（gateway が未起動か旧版）。問題なしとは判断できません。gateway の起動後に再確認してください")
+            action = recheck if standalone else "gateway の起動後に再確認してください"
+            out.append(f"{target} の種別はまだ記録されていません。問題なしとは判断できません。{action}")
     return out
 
 

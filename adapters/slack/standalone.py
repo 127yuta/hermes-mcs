@@ -13,8 +13,7 @@ from urllib.parse import urlsplit
 from adapters.common import eventlog
 from adapters.common.paths import read_verified_attachment
 from adapters.common.worker import SendNotAdmitted, await_settled
-from .channel_kind import conversation_kind
-from .channel_kind_store import write_channel_kinds
+from .channel_kind import classify_channels, recover_channels
 from mcs_standalone.credential_gate import protected
 from .delivery_files import _upload_file_id
 from .presentation import escape_mrkdwn
@@ -312,6 +311,9 @@ async def run(root, stopping=None, *, native_admission=None,
                 await supervisor._task
                 raise ValueError("slack_worker_not_ready")
             await asyncio.sleep(0.05)
+        if settings.get("diagnostic_channel_ids"):
+            host.spawn_task(supervisor._sender.recover_channel_kinds(current),
+                            name="slack-channel-diagnostics")
         connecting = asyncio.create_task(handler.connect_async())
         while not stopping.is_set():
             current()
@@ -418,14 +420,22 @@ async def send(root, target, payload):
 
     client, session = _client(credentials, current)
     message_id = None
+    probe = None
     try:
         problem = await _identity(client, settings)
         if problem:
             return {"result": "not_sent", "error_code": problem}
-        kind = await conversation_kind(client, settings["channel_id"])
-        with suppress(OSError):
-            write_channel_kinds(settings.get("data_root"), {settings["channel_id"]: kind})
-        if settings.get("patient_bearing", True) and kind == "external_shared":
+        channel = settings["channel_id"]
+        try:
+            if settings.get("text_only"):
+                probe = asyncio.create_task(recover_channels(client, settings, current, exclude={channel}))
+            # Always check the actual recipient live, even on a warm diagnostics cache.
+            kinds = await classify_channels(client, settings.get("data_root"), [channel],
+                                            configured=settings.get("diagnostic_channel_ids"),
+                                            current=current)
+        except (ValueError, OSError):
+            return {"result": "not_sent", "error_code": "slack_configuration_changed_restart_required"}
+        if settings.get("patient_bearing", True) and kinds.get(channel) == "external_shared":
             return {"result": "not_sent", "error_code": "channel_external_shared"}
         try:
             # Slack parses explicit <!channel>/<@U…> even with parse=none.
@@ -469,7 +479,12 @@ async def send(root, target, payload):
                         "error_code": "slack_attachment_incomplete"}
         return {"result": "delivered", "message_id": message_id}
     finally:
-        await session.close()
+        try:
+            if probe is not None:
+                probe.cancel()
+                await asyncio.gather(probe, return_exceptions=True)
+        finally:
+            await session.close()
 
 
 def setup_channels(root, binding):
