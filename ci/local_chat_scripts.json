@@ -7609,6 +7609,7 @@
    "name": "pharmacy_prep_plan.js",
    "provides": [
     "rxPrepCellPlan",
+    "rxPrepChanges",
     "rxPrepPlan",
     "rxPrepPlanProblem",
     "rxPrepPlanState",
@@ -7634,6 +7635,7 @@
      "RX_MAX_LINES"
     ],
     "pharmacy_dose_view.js": [
+     "rxDoseDayCheck",
      "rxKnownTimings",
      "rxPeriodsOverlap"
     ],

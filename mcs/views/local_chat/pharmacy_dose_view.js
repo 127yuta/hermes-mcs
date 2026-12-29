@@ -521,6 +521,11 @@ function rxDoseRemaining(times, checks) {
 function rxDoseAllocation(entry, rule, timings, checks = []) {
   const shared = entry?.keys.size > 1;
   const specified = rule.timings?.length ? rule.timings : entry?.item.timings;
+  // Compare the original count before narrowing a course to this drug or
+  // removing a time that needs confirmation. A shared count is not per drug.
+  if (!shared && rule.per_day != null && rule.per_day !== (specified?.length || timings.length)) {
+    return {times: [], doseNote: "1日の回数と服用時点を確認してください"};
+  }
   const times = checks.length ? rxDoseRemaining(timings, checks) : timings;
   const limited = times.length !== timings.length || specified?.length && times.length !== specified.length;
   const perDay = shared || limited ? undefined : rule.per_day;
@@ -548,7 +553,11 @@ function rxDosePeriodState(periods, day) {
     const reason = p.check || rxDosePeriodCheck(p.starts_on, p.ends_on);
     return reason && reason + (p.entry ? "　追加指示" + p.entry.number : "");
   }).filter(Boolean);
-  return {active, check: checks.join("　")};
+  // With no date selected a pending course can invalidate a displayed
+  // dose only where the two periods overlap, including their endpoints.
+  const uncertain = day ? !!checks.length : active.some(p => p.check &&
+    (!p.pending || active.some(other => !other.check && rxPeriodsOverlap(p, other))));
+  return {active, check: checks.join("　"), uncertain};
 }
 
 function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, schedules}) {
@@ -620,7 +629,8 @@ function rxDoseCellQuantity(cell, row, periods, checks) {
   }
   cell.replaceChildren();
   if (single) cell.append(el("span", "処方行の1回量 " + single + (dosage.potency === "2" ? "（力価）" : "")));
-  for (const {entry, timings, starts_on, ends_on} of specified) {
+  for (const period of specified) {
+    const {entry, timings, starts_on, ends_on} = period;
     const {number, positions, item} = entry;
     const label = "追加指示" + number;
     if (positions.size > 1) {
@@ -628,7 +638,8 @@ function rxDoseCellQuantity(cell, row, periods, checks) {
       continue;
     }
     const range = periods.length > 1 && rxPeriodText(starts_on, ends_on);
-    const {quantity: q, doseNote} = rxDoseAllocation(entry, item.value, timings, checks);
+    const overlapping = checks.filter(check => rxPeriodsOverlap(period, check));
+    const {quantity: q, doseNote} = rxDoseAllocation(entry, item.value, timings, overlapping);
     const parts = [label, range, q && rxInstructionDose(q), doseNote];
     cell.append(el("span", parts.filter(Boolean).join("　"), doseNote ? "hc-caution" : ""));
     if (!single || q?.meaning !== "single") continue;
@@ -644,12 +655,12 @@ function rxDoseCellQuantity(cell, row, periods, checks) {
 
 function rxDoseCell(slot, row, context) {
   const {cell, key: timing, periods} = slot;
-  const {active, outside, check: periodCheck} = rxDosePeriodState(periods, context.day);
+  const {active, outside, check: periodCheck, uncertain} = rxDosePeriodState(periods, context.day);
   if (outside) {
     cell.replaceChildren(el("span", outside, "hc-quiet"));
     return {inPeriod: false, marked: false};
   }
-  if (periodCheck && (context.day || active.some(p => p.check && !p.pending))) {
+  if (uncertain) {
     cell.replaceChildren(el("span", "期間要確認", "hc-caution"), el("span", periodCheck));
     return {inPeriod: true, marked: false, uncertain: true};
   }
@@ -748,7 +759,7 @@ function rxViewTiming(body, model, jump, schedules) {
     let visible = 0, unknown = 0;
     const other = new Map();
     for (const {row, tr, only, cells} of timed) {
-      const checks = day ? schedules.get(row).filter(p => p.check && rxDoseOnDay(p, day)) : [];
+      const checks = schedules.get(row).filter(p => p.check && rxDoseOnDay(p, day));
       const context = {day, model, jump, known, schedules, checks};
       for (const slot of cells) {
         const {cell, key, periods} = slot;
@@ -768,7 +779,7 @@ function rxViewTiming(body, model, jump, schedules) {
     const exceptions = columns.filter(key => other.has(key)).map(key => RX_TIMINGS[key] + other.get(key) + "薬");
     const excluded = "表外" + outside.children.length + "薬" + (uncertain ? "（時点不明" + uncertain + "薬）" : "");
     status.textContent = [range, day || "全期間", visible + " / " + timed.length + "薬",
-      day && unknown && "期間要確認" + unknown + "薬を含む", excluded,
+      unknown && "期間要確認" + unknown + "薬を含む", excluded,
       !visible && "該当する薬はありません", exceptions.length && "他の時点の包装・加工　" + exceptions.join("、")].filter(Boolean).join("　");
     reset.hidden = !timing && !selected && !day;
   }

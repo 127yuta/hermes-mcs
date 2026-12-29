@@ -114,6 +114,10 @@ function rxPrepSnapshot(model, before = rxPrepPlanState(model), proposal = {}) {
 }
 
 function rxPrepPlan(model, intent, previous = null) {
+  return rxPrepChanges(model, intent, {previous});
+}
+
+function rxPrepChanges(model, intent, {previous, cell}) {
   const before = rxPrepPlanState(model), {index} = model;
   const {type, method, timings, starts_on, ends_on, reason, group, label = "", note = ""} = intent;
   const selected = new Set(Array.isArray(intent.keys) ? intent.keys : []);
@@ -181,7 +185,10 @@ function rxPrepPlan(model, intent, previous = null) {
     const relevant = own.filter(g => (g.kind === "crush") === processing && (!processing || g.kind === method));
     const conflicting = relevant.find((g, i) => relevant.some((other, j) => j < i && rxPrepTimingsOverlap(g, other)));
     if (conflicting) return exclude("duplicate", "同じ時点の調剤グループが重なっています。", {group: conflicting.group});
-    if ((target || timings) && (!row.slots?.length || groupScope.timings.some(t => !row.slots.includes(t)))) {
+    // Only the single cell has already checked the schedule at its own
+    // timing. A bulk selection still requires the whole row to be eligible.
+    const slots = row === cell ? row.recordedSlots : row.slots;
+    if ((target || timings) && (!slots?.length || groupScope.timings.some(t => !slots.includes(t)))) {
       return exclude("timing", "服用時点を照合できません。");
     }
     if (!rxPeriodsOverlap(intent, {starts_on: line.started_on, ends_on: line.ended_on})) {
@@ -263,8 +270,9 @@ function rxPrepCellPlan(model, source, {key, timing, starts_on, ends_on}, {kind,
     item.targets?.some(t => t.scope === "group" && t.number === group.group_no));
   if (bound) return {error: `この組は追加指示${bound.number}の対象です。組を分ける前に元の指示を確認してください。`};
   if (row.mix) return {error: "混合の一部だけを別の包に移せません。混合の対象を確認してください。"};
-  if (!row.slots?.includes(timing) || rxSchedulePeriods(row).some(p => p.check && p.timings.includes(timing)) ||
-      !group.timings?.length && members.some(r => !r.slots?.length)) {
+  if (!row.recordedSlots?.includes(timing) || rxDoseDayCheck(row, [timing]) ||
+      rxSchedulePeriods(row).some(p => p.check && p.timings.includes(timing)) ||
+      !group.timings?.length && members.some(r => !r.recordedSlots?.length || rxDoseDayCheck(r, r.recordedSlots))) {
     return {error: "服用時点や日程を特定できません。元の用法と追加指示を確認してください。"};
   }
   if (kind === group.kind && label === (group.label || "") && note === (group.note || "")) return {};
@@ -272,15 +280,15 @@ function rxPrepCellPlan(model, source, {key, timing, starts_on, ends_on}, {kind,
   // Check the proposed cell against every other group, mark and instruction
   // while the original group still accounts for the row's one_pack mark.
   const other = model.groups.filter(g => g !== group);
-  const result = rxPrepPlan({...model, groups: other}, {type: "group", method: kind, label, note,
-    keys: [key], visibleKeys: [key], timings: [timing], generation: 0, unresolvedPaper});
+  const result = rxPrepChanges({...model, groups: other}, {type: "group", method: kind, label, note,
+    keys: [key], visibleKeys: [key], timings: [timing], generation: 0, unresolvedPaper}, {cell: row});
   if (!result.ready) return {error: result.excluded[0]?.reason || "同じ時点の包装の組を確認してください。"};
 
   const remaining = [];
   const explicit = group.timings?.length;
-  const times = explicit ? group.timings : [...new Set(members.flatMap(r => r.slots))];
+  const times = explicit ? group.timings : [...new Set(members.flatMap(r => r.recordedSlots))];
   for (const time of [...times.filter(t => t !== timing), timing]) {
-    const keys = members.filter(r => (explicit || r.slots.includes(time)) && (time !== timing || r !== row)).map(r => r.key);
+    const keys = members.filter(r => (explicit || r.recordedSlots.includes(time)) && (time !== timing || r !== row)).map(r => r.key);
     if (!keys.length) continue;
     const match = remaining.find(part => rxEqual(part.keys, keys));
     if (match) match.timings.push(time);

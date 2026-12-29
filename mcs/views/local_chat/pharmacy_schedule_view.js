@@ -60,6 +60,10 @@ function rxSchedulePeriod(row, entry, timings) {
   if (pattern === "daily" && count && start && period.ends_on && rxScheduleSpan(start, period.ends_on) !== count) {
     return invalid("候補日数と実服用日数が一致しません");
   }
+  if (pattern === "daily" && timings.length && value.per_day != null) {
+    const {times, doseNote} = rxDoseAllocation(entry, value, timings);
+    if (!times.length) return invalid(doseNote);
+  }
   return period;
 }
 
@@ -108,10 +112,9 @@ function rxScheduleCourse(line, period, checks) {
   // A timing selects a dose or stage, never the recipient of a shared amount.
   // For one drug, an explicit single dose still applies to a subset of its times.
   function part(rule, step) {
-    let times = rxScheduleTimes(rule.timings, timings);
-    if (rule.timings?.length && !times.length) return {entry, step, kind: "excluded"};
-    const {quantity, perDay, doseNote} = rxDoseAllocation(entry, rule, times);
-    if (perDay != null && perDay !== times.length) times = [];
+    const applicable = rxScheduleTimes(rule.timings, timings);
+    if (rule.timings?.length && !applicable.length) return {entry, step, kind: "excluded"};
+    const {times, quantity, perDay, doseNote} = rxDoseAllocation(entry, rule, applicable);
     if (!times.length) warn("服用時点を特定できません");
     const q = rule.quantity;
     if ((step || q) && (!q?.amount || !q.unit || !Object.hasOwn(RX_IX_BASES, q.basis) ||
