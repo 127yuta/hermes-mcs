@@ -12,6 +12,7 @@ from pharmacy_expected import line_timings
 import pharmacy_fill_basis as fill_basis
 from pharmacy_instructions import course_line_keys
 import pharmacy_medication_changes as medication
+from pharmacy_paper_lifecycle import trace_positions
 import pharmacy_prescriptions as prescriptions
 from pharmacy_rx_products import valid_product_code
 import pharmacy_sources as sources
@@ -230,8 +231,10 @@ def _identities(lines):
 
 
 def correction_keys(rx):
-    """日数や期間の訂正をまたいで一意に照合できる行だけに、引継ぎと同じキーを返す。"""
-    return [key for key, _ in _identities(copying.registered_lines(rx))]
+    """同一処方の版を比べるときだけ、引継ぎのキーにその版の原本行を添える。"""
+    lines = copying.registered_lines(rx)
+    origins = trace_positions(rx.get("paper_origin"), lines)
+    return [(key, origins[i] if origins else None) for i, (key, _) in enumerate(_identities(lines))]
 
 
 def _needs_fill_review(rx):

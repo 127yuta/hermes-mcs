@@ -56,9 +56,9 @@ def _world(db):
 
 
 class _World:
-    def __init__(self, db):
+    def __init__(self, db, *, staff_and_patient=None):
         self.db = db
-        self.actor, self.pid = kit.staff_and_patient(db)
+        self.actor, self.pid = staff_and_patient or kit.staff_and_patient(db)
         self.serial = 0
 
     def write(self, op, body, *, actor=None, allowed=None, method="session"):
@@ -164,6 +164,54 @@ def test_existing_prescriptions_keep_the_same_public_shape_after_migration(tmp_p
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
+class TestPaperMedicationChanges(TestCase):
+    def test_removed_paper_row_with_the_same_directions_as_the_corrected_row(self):
+        import test_pharmacy_paper_trace as trace
+
+        for kept in (1, 2):
+            for bound in (True, False):
+                with self.subTest(kept=kept, bound=bound):
+                    case = trace.TestPaperTrace()
+                    try:
+                        case.setUp()
+                        self._check_paper_rows(case, kept, bound)
+                    finally:
+                        case.doCleanups()
+
+    def _check_paper_rows(self, case, kept, bound):
+        # どちらの原行も同じ用法・用量で、補足や分割指示にも違いがない。
+        def course(rp):
+            return [f"101,{rp},1,,14", f"102,{rp},7,14", f"111,{rp},1,,１日１回朝食後　服用,1",
+                    f"201,{rp},1,1,2,690000001,合成薬A錠５ｍｇ,1,1,錠"]
+
+        case._split_case(*course(2), first=course(1))
+        old = case.save(case.request("split", row_ids=(1, 2)))
+        w = _World(case.db, staff_and_patient=(case.actor, case.pid))
+        excluded = 3 - kept
+        origin = {**old["paper_origin"], "trace": {"row_ids": [kept], "excluded": [excluded]}}
+        edit = {"paper_origin": origin, "lines": [dict(old["lines"][kept - 1], rp_no=1)], "prep_groups": [], "mixes": []}
+        current = w.update(old, **edit, medication_changes=[_item(role="new")] if bound else [])
+        changes = current["medication_changes"] if bound else []
+        for field in ("drug_code", "usage", "days", "dosage"):
+            for original in old["lines"]:
+                self.assertEqual(current["lines"][0][field], original[field])
+        for previous in (_ref(current), _ref(old, kept)):
+            retained = _item("hold", previous=previous)
+            request = {"id": current["prescription_id"], "expected_version": current["version"],
+                       "values": dict(edit, medication_changes=[*changes, retained])}
+            for op in ("prescription.preview", "prescription.update"):
+                with self.assertRaises(InvalidFields) as rejected:
+                    w.write(op, request)
+                assert rejected.exception.fields == [f"medication_changes.{len(changes) + 1}.previous"]
+        for edition, ids in ((old, [1, 2]), (current, [kept])):
+            assert [row["line"]["origin_position"] for row in w.detail(edition)["lines"]] == ids
+        removed = _item("hold", previous=_ref(old, excluded))
+        saved = w.update(current, **edit, medication_changes=[*changes, removed])
+        assert saved["medication_changes"] == [*changes, dict(removed, timings=[])]
+        assert "origin_position" not in saved["lines"][0]
+        assert saved["paper_origin"]["trace"] == origin["trace"]
+
+
 class TestMedicationChanges(TestCase):
     def setUp(self):
         folder = self.enterContext(TemporaryDirectory())
@@ -251,6 +299,42 @@ class TestMedicationChanges(TestCase):
         assert source["positions"] == [1] and source["rows"][0]["references"] == []
         w.write("prescription.create", w.request(**_copy(w, source, "2027-01-06", [evening], positions=[1])))
 
+    def test_one_earlier_row_matches_one_course_but_not_two_after_reviewing_the_dose(self):
+        w = self.w
+        first = _drug("A", days=7, started_on="2027-01-01", ended_on="2027-01-07")
+        old = w.create("2027-01-01", [first])
+        current = w.update(old, lines=[first, first], prep_groups=[], mixes=[])
+        hold = _item("hold", previous=_ref(old))
+        for change in ({"dosage": dict(first["dosage"], amount="1.01")},
+                       {"rp_no": 2, "started_on": "2027-01-02"}, {"rp_no": 2, "ended_on": "2027-01-08"}):
+            values = {"lines": [first, {**first, **change}], "prep_groups": [], "mixes": [], "medication_changes": [hold]}
+            request = {"id": current["prescription_id"], "expected_version": current["version"], "values": values}
+            for op in ("prescription.preview", "prescription.update"):
+                with self.assertRaises(InvalidFields) as rejected:
+                    w.write(op, request)
+                assert rejected.exception.fields == ["medication_changes.1.previous"]
+        for amount in ("1.0", "０１．００", "1"):
+            second = dict(first, dosage=dict(first["dosage"], amount=amount))
+            current = w.update(current, lines=[first, second], prep_groups=[], mixes=[], medication_changes=[hold])
+            assert current["lines"][1]["dosage"]["amount"] == "1"
+            assert current["medication_changes"][0]["previous"] == _ref(old)
+
+    def test_repeated_courses_need_the_same_positions_and_mixes_to_be_retained(self):
+        w = self.w
+        mixed = [_drug("A", mix_no=1), _drug("A"), _drug("B", mix_no=1)]
+        old = w.create("2027-01-01", mixed, mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": "1:2"}])
+        current = w.update(old, note="合成メモ")
+        assert [row["line"]["mix_no"] for row in w.detail(old)["lines"]] == [1, None, 1]
+        hold = _item("hold", previous=_ref(old, 2))
+        with self.assertRaises(InvalidFields) as rejected:
+            w.update(current, medication_changes=[hold])
+        assert rejected.exception.fields == ["medication_changes.1.previous"]
+        for keys in ("AAB", "A"):
+            plain = [_drug(key, mixing=None, mix_no=None) for key in keys]
+            current = w.update(current, lines=plain, prep_groups=[], mixes=[], medication_changes=[hold])
+            event, = w.detail(current)["events"]
+            assert (event["before"]["version"], event["before"]["position"]) == (1, 2)
+
     def test_correction_can_reference_the_previous_edition_of_the_current_row_itself(self):
         w = self.w
         old = w.create("2027-01-01", [_drug("A")])
@@ -260,6 +344,37 @@ class TestMedicationChanges(TestCase):
         assert [event[side]["version"] for side in ("before", "after")] == [1, 2]
         assert event["timings"]["morning"] == {"state": "active", "applies": "after"}
         assert w.regular("2027-01-06")[0]["positions"] == [1]
+
+    def test_self_correction_reason_uses_the_archived_pair_and_rejects_a_future_edition(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", amount="2")])
+        edited = w.update(old, lines=[_drug("A", started_on="2027-01-01")], prep_groups=[], mixes=[])
+        reason = w.write("change-reason.create", {
+            "patient": w.pid, "prescription_id": edited["prescription_id"], "prescription_version": 2, "position": 1,
+            "previous_id": old["prescription_id"], "previous_version": 1, "previous_position": 1,
+            "change_kind": "decrease", "reason_kind": "assessment", "assessment": "合成の評価",
+            "confirmation": "confirmed", "expected_head": 0})["record"]
+        item = _item("total", previous=_ref(old), evidence="change_reason",
+                     reason_id=reason["reason_id"], reason_version=reason["version"])
+        with self.assertRaises(Conflict):
+            w.update(edited, medication_changes=[dict(item, previous={**_ref(old), "version": 3})])
+        rx = w.update(edited, medication_changes=[item])
+        event, = w.detail(rx)["events"]
+        assert event["before"]["version"] == 1 and event["item"]["reason_id"] == reason["reason_id"]
+        assert event["issues"] == []
+        confirmed = w.write("prescription.confirm-periods", {
+            "id": rx["prescription_id"], "expected_version": rx["version"]})["record"]
+        assert confirmed["period_confirmed_by"] == w.actor and confirmed["medication_changes"] == rx["medication_changes"]
+
+    def test_injection_directions_survive_the_selected_edition_and_the_registered_hold(self):
+        w = self.w
+        directions = {"route": "intravenous", "administration": "合成の投与方法"}
+        old = w.create("2027-01-01", [line("合成注射薬", form="5", unit="袋", **directions)])
+        rx = w.create("2027-01-06", [_drug("B")], changes=[_item("hold", previous=_ref(old))])
+        w.update(old, note="合成の訂正")
+        for row in (w.detail(old)["lines"][0], w.detail(rx)["events"][0]["before"]):
+            assert row["version"] == 1
+            assert directions.items() <= row["line"].items()
 
     def test_stale_external_reference_still_holds_only_the_referenced_slot(self):
         w = self.w
@@ -1518,6 +1633,33 @@ class TestMedicationChanges(TestCase):
         with self.assertRaisesRegex(ValueError, "not_found"):
             w.detail(old)
 
+    def test_period_confirmation_rechecks_a_hold_even_when_only_the_other_drug_remains(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", started_on="2027-01-01")])
+        reason = w.write("change-reason.create", {
+            "patient": w.pid, "prescription_id": old["prescription_id"], "prescription_version": 1,
+            "position": 1, "change_kind": "stop", "reason_kind": "assessment", "assessment": "合成の見立て",
+            "confirmation": "confirmed", "expected_head": 0})["record"]
+        hold = _item("hold", previous=_ref(old), start="2027-01-07", ends_on="2027-01-08", timings=["morning"],
+                     evidence="change_reason", reason_id=reason["reason_id"], reason_version=reason["version"])
+        rx = w.create("2027-01-06", [_drug("B", started_on="2027-01-06")], kind="temporary", changes=[hold])
+        request = {"id": rx["prescription_id"], "expected_version": rx["version"]}
+        assert not w.detail(rx, "2027-01-07")["events"][0]["issues"]
+        w.write("change-reason.remove", {"patient": w.pid, "id": reason["reason_id"], "expected_version": 1,
+                                         "withdrawal": "合成の訂正"})
+        event, = w.detail(rx, "2027-01-07")["events"]
+        assert event["issues"] == ["reason_unavailable"] and event["timings"]["morning"]["applies"] == "review"
+        assert event["item"] == hold and w.regular("2027-01-07")[0]["review_count"] == 1
+        with self.assertRaises(Conflict) as refused:
+            w.write("prescription.confirm-periods", request)
+        assert homecare_api.error_body(refused.exception)["fields"] == ["medication_changes.1.reason_id"]
+        saved = prescriptions.prescription(self.db, request["id"])
+        assert saved["version"] == rx["version"] and saved["period_confirmed_at"] is None
+        assert saved["medication_changes"] == [hold]
+        changed = w.update(rx, medication_changes=[], medication_withdrawals=[{"number": 1, "reason": "withdrawn"}])
+        confirmed = w.write("prescription.confirm-periods", dict(request, expected_version=changed["version"]))["record"]
+        assert confirmed["period_confirmed_by"] == w.actor and "medication_changes" not in confirmed
+
     def test_checked_reason_points_to_the_exact_existing_row_and_rechecks_withdrawal(self):
         w = self.w
         old = w.create("2026-12-07", [_drug("A"), _drug("B", 2)])
@@ -1535,6 +1677,9 @@ class TestMedicationChanges(TestCase):
         assert "合成の見立て" not in json.dumps(w.detail(rx), ensure_ascii=False)
         w.write("change-reason.remove", {"patient": w.pid, "id": reason["reason_id"], "expected_version": 1,
                                          "withdrawal": "合成の訂正"})
+        with self.assertRaises(Conflict) as refused:
+            w.write("prescription.preview", {"values": w.values("2027-01-03", [_drug("Z")], changes=[item])})
+        assert homecare_api.error_body(refused.exception)["fields"] == ["medication_changes.1.reason_id"]
         assert w.detail(rx)["events"][0]["issues"] == ["reason_unavailable"]
         assert w.regular("2027-01-06")[0]["review_count"] == 1
 
@@ -1665,13 +1810,17 @@ class TestMedicationChanges(TestCase):
         assert self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
         assert not self.db.execute("SELECT 1 FROM write_requests WHERE request_key=?", (request["request_key"],)).fetchone()
         revised = w.update(base, note="合成の再確認")
-        with self.assertRaises(Conflict):
-            w.write("prescription.create", request)
+        for op, body in (("prescription.preview", {"values": values}), ("prescription.create", request)):
+            with self.assertRaises(Conflict) as refused:
+                w.write(op, body)
+            error = homecare_api.error_body(refused.exception)
+            assert error["error"] == "version_conflict" and error["fields"] == ["medication_changes.1.previous"]
         values["medication_changes"][0]["previous"] = _ref(revised)
         with self.assertRaises(InvalidFields):
             w.write("prescription.create", request)
         fresh = w.request(values)
         w.write("prescription.create", fresh)
         w.update(revised, note="合成の追記")
-        with self.assertRaises(Conflict):
+        with self.assertRaises(Conflict) as replay:
             w.write("prescription.create", fresh)
+        assert "fields" not in homecare_api.error_body(replay.exception)

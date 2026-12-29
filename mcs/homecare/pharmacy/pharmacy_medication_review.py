@@ -12,9 +12,11 @@ from mcs_util import payload_hash, positive
 from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
-from pharmacy_expected import line_timings
+import pharmacy_directions as directions
+from pharmacy_expected import line_timings, resolve_line_timings
 from pharmacy_instructions import course_line_keys
-from pharmacy_medication_changes import SLOTS, load_courses, product, source_editions
+from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
+from pharmacy_paper_lifecycle import traced_lines
 import pharmacy_regular_history as history
 import pharmacy_sources as sources
 import pharmacy_prescriptions as prescriptions
@@ -22,18 +24,21 @@ import pharmacy_prescriptions as prescriptions
 _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "direction", "usage", "usage_read", "timings",
                 "per_day", "interval_days", "dose", "dosage", "portion_codes", "daily_quantity", "quantity_unit",
                 "total_quantity", "total_unit", "days", "times", "started_on", "ended_on", "unreadable_direction")
+_DETAIL_FIELDS = (*_LINE_FIELDS, "route", "administration")
+# Repeated courses in the selected edition also need the layout used by course_line_keys.
+_EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no", "origin_position")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
 _RowKey = tuple[int, int, int]
 
 
-def _line(rx, position):
+def _line(rx, position, fields=_LINE_FIELDS):
     if not rx or not position or position > len(rx["lines"]):
         return None
     line = rx["lines"][position - 1]
     return {"prescription_id": rx["prescription_id"], "version": rx["version"], "position": position,
-            "issued_on": rx["issued_on"], "line": {key: line[key] for key in _LINE_FIELDS if key in line}}
+            "issued_on": rx["issued_on"], "line": {key: line[key] for key in fields if key in line}}
 
 
 def _key(ref):
@@ -47,7 +52,21 @@ def _active(db, patient, wanted):
     return load_courses(db, patient, ids | wanted)
 
 
-def _events(db, patient, courses):
+def _previous_timings(line, lines):
+    """旧指示は用量も読める明細で照合する。時点欄の欠落は指定なしとは区別する。"""
+    direction = line.get("direction")
+    if "timings" not in line or not copying.comparable(line) or direction and not direction.get("code"):
+        return None
+    slots = resolve_line_timings(line)
+    if slots is not None and direction:
+        # 訂正で薬が減った場合も、補足を共有していたかは参照した版で確かめる。
+        shared = sum(other.get("rp_no") == line.get("rp_no") for other in lines) > 1
+        if not directions.timing_count_matches(line, slots, shared=shared):
+            return None
+    return slots
+
+
+def _events(db, patient, courses, fields=_LINE_FIELDS):
     """時点別の判断と、その旧行を取り出した処方版を同じ読取りから返す。"""
     rows = [(rx, n, item) for rx in courses.values()
             for n, item in enumerate(rx.get("medication_changes", ()), 1)]
@@ -69,17 +88,34 @@ def _events(db, patient, courses):
                 source = editions.get((old, version))
                 if not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
                     issues.append("previous_changed")
-            before = _line(source, previous["position"])
+            before = _line(source, previous["position"], fields)
             if not before:
                 issues.append("missing_row")
+        after = _line(rx, item.get("position"), fields)
+        resolved = {}
+        if before:
+            resolved["before"] = _previous_timings(before["line"], source["lines"])
+        if after:
+            resolved["after"] = resolve_line_timings(after["line"])
+        if before and (resolved["before"] is None or not timings_match(item, resolved.values())):
+            issues.append("unreadable_direction")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:
             issues.append("reason_unavailable")
-        after = _line(rx, item.get("position"))
-        slots = {side: sorted(line_timings(ref["line"]), key=SLOTS.index) if ref else []
-                 for side, ref in (("before", before), ("after", after))}
+        slots = {side: sorted(resolved.get(side) or (), key=SLOTS.index) for side in ("before", "after")}
         events.append({"prescription_id": key, "version": rx["version"], "number": number, "item": item,
                        "before": before, "after": after, "issues": issues, "slots": slots})
     return sorted(events, key=_start), editions
+
+
+def check_period_references(db, record):
+    """期間確定の取引内で、保存した版が参照する旧指示と根拠を履歴と同じ条件で再照合する。"""
+    events, _ = _events(db, record["patient_id"], {record["prescription_id"]: record})
+    for event in events:
+        issues = event["issues"]
+        if any(issue in issues for issue in ("previous_changed", "missing_row", "unreadable_direction")):
+            raise reference_conflict(f"medication_changes.{event['number']}.previous")
+        if "reason_unavailable" in issues:
+            raise reference_conflict(f"medication_changes.{event['number']}.reason_id")
 
 
 def _affected(event):
@@ -329,7 +365,7 @@ def _detail(db, patient, params, on):
         courses = {key: selected}
     else:
         selected = current
-    recorded, _ = _events(db, patient, courses)
+    recorded, _ = _events(db, patient, courses, _DETAIL_FIELDS)
     events, _ = _resolve(recorded, on, slots)
     visible = [event for event in events if event["prescription_id"] == key
                or (event["item"].get("previous") or {}).get("prescription_id") == key]
@@ -342,9 +378,10 @@ def _detail(db, patient, params, on):
                           (key, patient, key, version)):
         saved = json.loads(row[0])
         withdrawn.extend(dict(item, version=saved["version"] - 1) for item in saved["medication_withdrawals"])
+    selected = {**selected, "lines": traced_lines(selected["lines"], selected.get("paper_origin"))}
     return {"patient_id": patient, "prescription_id": key, "version": version, "current_version": current["version"],
             "historical": historical, "voided": selected.get("voided_at") is not None, "on": on,
-            "lines": [_line(selected, i) for i in range(1, len(selected["lines"]) + 1)],
+            "lines": [_line(selected, i, _EDITION_FIELDS) for i in range(1, len(selected["lines"]) + 1)],
             "events": visible, "withdrawals": withdrawn}
 
 
@@ -387,13 +424,16 @@ def _changed_references(courses, events, editions):
         before = event["before"]
         drug = product(before["line"]) if before else None
         # 自処方は日数・期間を除いて異なると分かる行を外す。参照切れや不明な行は重なる範囲を保留する。
-        old = identity(editions[_key(before)[:2]], before["position"]) if before and not stale else None
+        old, origin = identity(editions[_key(before)[:2]], before["position"]) if before and not stale else (None, None)
         for position, line in enumerate(rx["lines"], 1):
             key = rx["prescription_id"], rx["version"], position
             if key == _key(event["after"]) or drug and product(line) != drug:
                 continue
-            if old and (new := identity(rx, position)) and new != old:
-                continue
+            if old or origin:
+                new, target = identity(rx, position)
+                # 同じ指示が複数あっても、両版で別の原本行と分かる行には休止等を引き継がない。
+                if (origin and target and origin != target) or (old and new and new != old):
+                    continue
             for slot in line_timings(line) or SLOTS:
                 if not before or _at_slot(event, "before", slot):
                     yield index, key, slot

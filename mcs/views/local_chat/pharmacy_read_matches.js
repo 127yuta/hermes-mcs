@@ -84,20 +84,31 @@ function rxMatchScope(patientId, trigger, current) {
     hc.patient === patientId && scopeAllowsPatient(patientId) && hc.staff.some(row => row.staff_id === hc.actor && row.active);
 }
 
-function rxMatchButton(patientId, data, current) {
+function rxMatchButton(patientId, data, current, patientCaution) {
   if (!Array.isArray(data?.matches) || !data.matches.length) return null;
   const trigger = el("button", null, "text-button rx-match-button", {type: "button", "aria-haspopup": "dialog"});
+  // An interruption retires the viewer as well as its in-flight detail. A
+  // delayed close event must not restore focus into the resumed editor.
+  let viewer = null;
+  trigger.dismissMatches = () => {
+    const dialog = viewer;
+    viewer = null;
+    if (dialog?.open) dialog.close();
+  };
   // A preview may arrive while the operator is reading. Keep the owner and the open
   // comparison intact. Only the next click uses the new candidates and their scope.
   trigger.updateMatches = next => {
     const matches = Array.isArray(next?.matches) ? next.matches : [];
-    const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record),
+    const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record), patientCaution,
       issued: next?.record?.issued_on || next?.header?.issued_on};
     trigger.hidden = !matches.length;
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
     const valid = rxMatchScope(patientId, trigger, current);
     trigger.onclick = () => {
-      if (!trigger.hidden && valid()) rxMatchDialog(patientId, comparison, trigger, valid);
+      if (trigger.hidden || viewer?.open || !valid()) return;
+      const dialog = rxMatchDialog(patientId, comparison, trigger, () => viewer === dialog && valid());
+      viewer = dialog;
+      dialog.addEventListener("close", () => {if (viewer === dialog) viewer = null;}, {once: true});
     };
   };
   trigger.updateMatches(data);
@@ -125,7 +136,7 @@ function rxLinkedPrescriptionMatch(rx, source, reviewedVersion) {
   return {version: header.version, issued_on: header.issued_on, dispensed_on: dates.prescription};
 }
 
-function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source}, trigger, valid) {
+function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source, patientCaution}, trigger, valid) {
   // Registration review and dispensing history already list their targets.
   const title = target ? "既存の処方" : reading ? "読み取り時の内容と比較" : "入力内容と比較";
   const dialog = el("dialog", null, "action-review patient-lookup rx-match-dialog", {"aria-label": title});
@@ -177,7 +188,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
           if (rx.version !== match.version) heading.append(el("small",
             `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
         }
-        view.replaceChildren(rxReadView(rx));
+        view.replaceChildren(rxReadView(rx, {cautionNode: patientCaution?.(signal)}));
         if (match.read_source_kind === "techo") view.prepend(el("p",
           "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
       } catch {
