@@ -1126,18 +1126,35 @@ def _dedup_stamp(record: dict):
     return record.get("health_at")
 
 
+def _cloud_provider_reason(code: str) -> bool:
+    """Whether the alert needs a provider. A restore holds all external AI sends."""
+    base = code.partition(":")[0]
+    return base.startswith("cloud_llm_") and base != "cloud_llm_restore_paused"
+
+
 def _cloud_selection(cfg, root):
-    """Return only the currently selected provider and key-presence flag."""
+    """Describe current registration separately from whether the selected provider may send."""
     if not isinstance(cfg, dict) or not cfg:
         return None
     import cloud_policy
+    import mcs_util
     import provider_registry
     try:
-        settings, errors = cloud_policy.resolve_settings(cfg, root)
+        settings, errors, available, _ = cloud_policy.diagnostic_selection(cfg, root)
         provider = settings.get("provider")
         if errors or settings.get("mode") not in ("on", "shadow") or provider not in provider_registry.CLOUD_PROVIDERS:
             return None
-        return {"provider": provider, "key_present": bool(cloud_policy.provider_key(provider, root))}
+        if available:
+            return {"provider": provider, "key_present": True}
+        key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+        problem = mcs_util.private_env_problem(key, root, stored=True)
+        enabled = mcs_util.provider_enabled(key, root)
+        selection = {"provider": provider, "key_present": problem is None}
+        if enabled is not True:
+            selection["provider_enabled"] = enabled
+        if problem not in (None, "env_file_missing", "key_missing"):
+            selection["key_problem"] = problem
+        return selection
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
@@ -1230,7 +1247,7 @@ def _episode_news(obs: dict, state: dict, now: float, cfg: dict, home: str, *,
     # then also by collection) — a reason that drops and returns stays
     # silent until the episode ends, so flapping codes cannot spam
     reasons = _alert_reasons(obs)
-    if any(reason.split(":")[0].startswith("cloud_llm_") for reason in reasons):
+    if any(_cloud_provider_reason(reason) for reason in reasons):
         selection = _cloud_selection(cfg, home)
         if selection is not None:
             obs["cloud_selection"] = selection

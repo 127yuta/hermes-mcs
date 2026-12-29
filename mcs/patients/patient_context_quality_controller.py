@@ -1034,7 +1034,7 @@ class _QualityStep:
         # Read and decided before the claim.
         self.source_keys = None
         self.key = None
-        self.cloud_key = None
+        self.cloud_key_name = self.cloud_key = None
         self.scfg = None
         self.judge_local = False
         self.out_of_scope = None
@@ -1073,9 +1073,15 @@ class _QualityStep:
         import semantic_policy
         import semantic_runtime
         from mcs_queries import paused
+        from mcs_util import saved_provider_key_matches, stopped_provider_matches
         from semantic_store import jev_usage_today
 
+        # Only the receipt of a previously reserved call can outlive a send
+        # switch. Keep checking the very same keys, review, inputs and claim.
+        settling = receiving and self.reservation is not None and not self.judge_local
         live_key = semantic_jev.api_key()
+        if settling and not live_key and stopped_provider_matches("TYPESAFE_API_KEY", None, self.key):
+            live_key = self.key
         live_semantic, problems = semantic_policy.semantic_config(live, key_present=bool(live_key))
         if self.no_send is not None:
             # re-verified before every write, the skip record included
@@ -1133,10 +1139,18 @@ class _QualityStep:
                 return self.refused("jev_scope_excluded")
         if paused(reader.db, self.pid):
             return self.refused("patient_paused")
-        if cloud_policy.stopped(reader) and not self.judge_local:
+        # A standing stop blocks every new dispatch and the later pass, not
+        # settlement of the response already received for this reservation.
+        if not settling and not self.judge_local and cloud_policy.stopped(reader):
             return self.refused("cloud_stopped")
-        if cloud_policy.selected_key(extract_llm.HOME, live) != self.cloud_key:
-            return self.refused("cloud_key_changed")
+        name, key = cloud_policy.selected_credential(extract_llm.HOME, live)
+        if key != self.cloud_key or key and name != self.cloud_key_name:
+            # Settle the original Jev request even if a provider became
+            # available in the meantime. Local generation had no key to
+            # verify. A new send still needs the live selection.
+            if not settling or (self.cloud_key and not saved_provider_key_matches(
+                    self.cloud_key_name, extract_llm.HOME, self.cloud_key)):
+                return self.refused("cloud_key_changed")
         if patient_context_refresh_state._quality_assessment(live_semantic) != self.assessment:
             return self.refused("assessment_changed")
         return True
@@ -1305,7 +1319,7 @@ def _quality_scope(st):
     if cloud_policy.stopped(ledger) and not st.judge_local:
         _note("cloud_stopped")
         return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
-    st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
+    st.cloud_key_name, st.cloud_key = cloud_policy.selected_credential(extract_llm.HOME, cfg)
     route = st.quality_route or patient_context_refresh_state._route(cfg, pid)
     # A locally produced artifact (a local fallback or a local route) has optional quality checks.
     local_quality = bool(isinstance(base_meta, dict) and not base_meta.get('provider')
@@ -1501,6 +1515,7 @@ def _quality_bind_client(st):
             job_budget=scfg["job_budget_seconds"], max_attempts=1)
     else:
         client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
+            key_current=lambda key=st.key: bool(key) and semantic_jev.api_key() == key,
             attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
             max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):
