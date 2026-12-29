@@ -109,8 +109,11 @@ def test_calendar_exceptions_and_delivery_sources():
     assert observed["gap"]["kind"] == "reproduced" and observed["ui"] == "not_run"
     assert catalog.replay("G04")["expected"]["facts"] == {"on_days": 3, "off_days": 4}
     assert catalog.replay("G06")["entry"]["source_text"] == "missing"
-    for choice, code in (("inquire", "inquiry"), ("inform", "reduce_inform")):
-        assert catalog.replay("H01", choice)["expected"]["facts"]["procedure"] == code
+    for choice, record, code in (("inquire", "62,1", "inquiry"), ("inform", "62,2", "reduce_inform")):
+        paper = catalog.replay("H01", choice)
+        assert paper["entry"]["records"] == [record] and paper["entry"]["days"] == 28
+        assert paper["expected"]["facts"]["procedure"] == code
+        assert paper["expected"]["confirmation"] == "62で指定された手順を表示"
     assert catalog.replay("H02", "matched")["expected"]["facts"]["current_days"] == 14
     assert catalog.replay("H02", "conflict")["expected"]["facts"]["current_days"] is None
     assert catalog.replay("H03")["expected"]["facts"]["current_days"] is None

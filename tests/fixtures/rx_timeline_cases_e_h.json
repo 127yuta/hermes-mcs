@@ -206,7 +206,7 @@
       ],
       "expected": {"targets": ["A"], "untouched": ["Z"],
         "preparation": "維持", "period": "期間不変",
-        "regimen": "28日のまま", "confirmation": "事前照会の手順を表示",
+        "regimen": "28日のまま", "confirmation": "62で指定された手順を表示",
         "reason": "62は手順だけを示す", "destination": "残薬の指示", "forbidden": "照会済みや減数済みにしない"}
     },
     {
