@@ -8,38 +8,53 @@ from mcs_util import positive
 import pharmacy_directions
 import pharmacy_expected as expected
 from pharmacy_instructions import course_line_keys, positions
-from pharmacy_medication_changes import SLOTS
+from pharmacy_medication_changes import SLOTS, product
 from pharmacy_state_comparisons import unobserved
 
 _edition = itemgetter("prescription_id", "version")
+_SLOT_ORDER = (*SLOTS, "prn", "unknown")
+_CHANGE_RELS = ("stop", "hold", "replace", "switch", "total", "unknown", "resume")
+Reference = NamedTuple("Reference", [("change", tuple[int, int]), ("origin", tuple[int, int]),
+                                     ("observation", tuple[int, int]), ("moment", tuple[str | None, str]),
+                                     ("place", tuple[str, str])])
 
 
-class Reference(NamedTuple):
-    change: tuple[int, int]
-    origin: tuple[int, int]
-    observation: tuple[int, int]
-    moment: tuple[str | None, str]
-    place: tuple[str, str]
+def _same_product(a, b):
+    pa, pb = product(a), product(b)
+    return pa == pb if pa and pb else bool(a.get("drug_name") and a.get("drug_name") == b.get("drug_name"))
 
 
 def _changes(old, change):
-    retained = None
+    retained, active, resumes = None, [], []
     for item in change.get("medication_changes", ()):
-        prior = item.get("previous") or {}
+        rel, prior = item["relation"], item.get("previous") or {}
+        if rel not in _CHANGE_RELS:
+            continue
         number = prior.get("position")
-        if not positive(number) or item["relation"] not in ("stop", "hold", "replace", "switch", "total", "unknown"):
+        if not positive(number):
+            if rel == "unknown" and change["prescription_id"] == old["prescription_id"] and change["version"] >= old["version"]:
+                active.append((None, item))
             continue
         local = prior.keys() == {"position"}
         source = _edition(change) if local else (prior.get("prescription_id"), prior.get("version"))
-        if source == _edition(old):
-            yield number, item
-        elif local and source[0] == old["prescription_id"] and source[1] > old["version"]:
+        entry = (number, item) if source == _edition(old) else None
+        if entry is None and local and source[0] == old["prescription_id"] and source[1] > old["version"]:
             if retained is None:
                 original = {key: n for n, key in enumerate(course_line_keys(old["lines"]), 1)}
                 retained = {n: original.get(key) for n, key in enumerate(course_line_keys(change.get("lines", ())), 1)}
-            if number in retained and retained[number] is None and not item.get("timings"):
-                item = dict(item, timings=expected.line_timings(change["lines"][number - 1]))
-            yield retained.get(number), item
+            resolved = retained.get(number)
+            if number in retained and resolved is None and not item.get("timings"):
+                new_line = change["lines"][number - 1]
+                cands = [line for line in old["lines"] if _same_product(line, new_line)]
+                if (new_slots := expected.line_timings(new_line)) and cands and all(expected.line_timings(c) for c in cands):
+                    slots = set(new_slots).union(*(expected.line_timings(c) for c in cands))
+                    item = dict(item, timings=[s for s in SLOTS if s in slots])
+            entry = (resolved, item)
+        elif entry is None and not local and source[0] == old["prescription_id"] and positive(source[1]) and source[1] != old["version"]:
+            entry = (None, item)
+        if entry is not None:
+            (resumes if rel == "resume" else active).append(entry)
+    return active, resumes
 
 
 def _spans(old, number, slot, start, end):
@@ -68,21 +83,36 @@ def _spans(old, number, slot, start, end):
             yield lower, upper, daily
 
 
+def _emit_span(start, end, item, daily, rank=None):
+    if not all(map(calendar_date, (start, end, item.get("starts_on")))):
+        yield (), False, False
+        return
+    first, last = max(start, item["starts_on"]), min(end, item.get("ends_on", end))
+    skip_first = rank is not None and first == item["starts_on"] and rank < SLOTS.index(item.get("first_timing", SLOTS[0]))
+    skip_last = rank is not None and last == item.get("ends_on") and rank > SLOTS.index(item.get("last_timing", SLOTS[-1]))
+    if span := range(date.fromisoformat(first).toordinal() + skip_first, date.fromisoformat(last).toordinal() + 1 - skip_last):
+        yield span, daily, False
+    if item["relation"] in ("hold", "replace") and item.get("ends_on") and end >= item["ends_on"]:
+        after = max(start, item["ends_on"])
+        skip = after == item["ends_on"] and (rank is None or rank <= SLOTS.index(item.get("last_timing", SLOTS[-1])))
+        if tail := range(date.fromisoformat(after).toordinal() + skip, date.fromisoformat(end).toordinal() + 1):
+            yield tail, daily, True
+
+
 def _ranges(old, number, item, row):
+    if row["timing"] == "prn":
+        line = old["lines"][number - 1] if positive(number) and number <= len(old["lines"]) else None
+        if not (line and line.get("line_kind") != "prn" and expected.line_timings(line)):
+            yield from _emit_span(row["starts_on"], row["ends_on"], item, False)
+        return
     for slot in item.get("timings") or SLOTS:
         if row["timing"] not in (slot, "unknown"):
             continue
+        rank = SLOTS.index(slot)
         for start, end, daily in _spans(old, number, slot, row["starts_on"], row["ends_on"]):
+            yield from _emit_span(start, end, item, daily and slot == row["timing"], rank)
             if not all(map(calendar_date, (start, end, item.get("starts_on")))):
-                yield (), False
                 return
-            first, last = max(start, item["starts_on"]), min(end, item.get("ends_on", end))
-            rank = SLOTS.index(slot)
-            skip_first = first == item["starts_on"] and rank < SLOTS.index(item.get("first_timing", SLOTS[0]))
-            skip_last = last == item.get("ends_on") and rank > SLOTS.index(item.get("last_timing", SLOTS[-1]))
-            span = range(date.fromisoformat(first).toordinal() + skip_first, date.fromisoformat(last).toordinal() + 1 - skip_last)
-            if span:
-                yield span, daily and slot == row["timing"]
 
 
 def _companions(old, changed, affected, day, slot, reasons):
@@ -111,9 +141,10 @@ def _companions(old, changed, affected, day, slot, reasons):
 
 def _binding(old, row, number):
     """Group and change numbers are ordinals. Only the stored position identifies an observation target."""
+    unmapped = any(not t.get("prescription_id") for t in row["targets"])
     targets = [t for t in row["targets"] if t.get("prescription_id") == old["prescription_id"]]
     if not targets:
-        return False if any(t.get("prescription_id") for t in row["targets"]) else None
+        return False if row["targets"] and not unmapped else None
     keys = old.get("instruction_positions", [line.get("position") for line in old["lines"]])
     if (not isinstance(keys, list) or len(keys) != len(old["lines"]) or number is None or number > len(keys)
             or not all(map(positive, keys)) or keys != sorted(set(keys))):
@@ -123,33 +154,42 @@ def _binding(old, row, number):
         if target["position"] == keys[number - 1]:
             version = old.get("instruction_version")
             return True if "instruction_version" not in old or target.get("instruction_version", version) == version else None
-    return False if len(valid) == len(targets) else None
+    return False if len(valid) == len(targets) and not unmapped else None
 
 
-def _by_day(old, items, row):
+def _by_day(old, items, resumes, row):
     """観察内の全薬で対象日を共有し、どの日にも割り当てられない分だけ日付不明に残す。"""
     dates, periods = set(), []
     for number, item in items:
         bound = _binding(old, row, number)
-        for span, daily in _ranges(old, number, item, row):
-            periods.append((span, (number, item, bound, daily)))
+        for span, daily, tail in _ranges(old, number, item, row):
+            periods.append((span, (number, item, bound, daily, tail)))
             if bound is not False and (daily or len(span) == 1):
                 dates.update(span)
     result = {date.fromordinal(day).isoformat(): [entry for span, entry in periods if day in span] for day in dates}
     if rest := [entry for span, entry in periods if not span or not all(day in dates for day in span)]:
         result[None] = rest
+    if result:
+        for number, item in resumes:
+            if (bound := _binding(old, row, number)) is False:
+                continue
+            for span, daily, _ in _ranges(old, number, item, row):
+                entry = (number, item, bound, daily, True)
+                for key in [date.fromordinal(d).isoformat() for d in span] if span else [None]:
+                    if key is None or key in result:
+                        result.setdefault(key, []).append(entry)
     return result
 
 
 def _review(old, row, ref, by_day, handling, historical):
     day, slot = ref.moment
     changed, pending, reasons = set(), set(), set()
-    for number, item, bound, daily in by_day[day]:
+    for number, item, bound, daily, tail in by_day[day]:
         if bound is False:
             continue
         if not bound or not daily or not day:
             reasons.add("schedule_unknown" if bound else "target_unknown")
-        uncertain = item["confirmation"] != "confirmed" or item["relation"] == "unknown"
+        uncertain = tail or item["confirmation"] != "confirmed" or item["relation"] == "unknown"
         if uncertain:
             reasons.add("change_unknown")
         (changed if bound and daily and day and not uncertain else pending).add(number)
@@ -176,44 +216,38 @@ def _review(old, row, ref, by_day, handling, historical):
         reasons.add("schedule_unknown")
     companions = {n for n, daily in candidates.items() if daily and n not in undated}
     facts = {k: handling[k] for k in ("collection", "removed", "repacked", "reset", "taken") if k in handling}
-    collection = facts.get("collection")
-    if collection != "collected":
+    if (collection := facts.get("collection")) != "collected":
         reasons.add(collection if collection in ("partial", "uncollected") else "collection_unknown")
     if facts.get("repacked") and facts.get("reset") is not True:
         reasons.add("not_reset" if facts.get("reset") is False else "reset_unknown")
-
     def drugs(numbers):
         return [{"position": n, "drug_name": old["lines"][n - 1]["drug_name"]}
                 for n in sorted(filter(positive, numbers)) if n <= len(old["lines"])]
 
-    group = "history" if historical else "unknown" if reasons else "review"
-    return dict(reference=ref, group=group, reasons=sorted(reasons), changed=drugs(changed), pending=drugs(pending),
+    return dict(reference=ref, group="history" if historical else "unknown" if reasons else "review",
+                reasons=sorted(reasons), changed=drugs(changed), pending=drugs(pending),
                 planned_companions=drugs(companions), observed_set=observed, handling=facts,
                 **{k: row[k] for k in ("starts_on", "ends_on", "source", "result", "witnessed", "stale", "current")})
 
 
 def review_scope(old, changes, observations, *, handling=None):
     """指定された各版を独立に照合する。訂正・取消・後着の記録で過去の参照を書き換えない。"""
+    if old.get("void_kind") == "wrong_patient":
+        return []
     patient = old["patient_id"]
     rows = [row for row in observations if row["patient_id"] == patient]
     editions = {_edition(rx): rx for rx in changes if rx["patient_id"] == patient and rx.get("void_kind") != "wrong_patient"}
-    if old.get("void_kind") == "wrong_patient":
-        return []
     result = {}
     for (key, version), change in editions.items():
         historical = (change.get("voided_at") is not None or old.get("voided_at") is not None
                       or any(other == key and newer > version for other, newer in editions))
-        items = list(_changes(old, change))
+        items, resumes = _changes(old, change)
         for row in rows:
-            by_day = _by_day(old, items, row)
+            by_day = _by_day(old, items, resumes, row)
             for day in by_day:
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
                                 (day, row["timing"]), (row["place_kind"], row["place"]))
                 if ref not in result:
                     result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical)
-
-    def order(ref):
-        day, slot = ref.moment
-        return ref.change, ref.place, day or "", (*SLOTS, "unknown").index(slot), ref.observation
-
-    return [result[ref] for ref in sorted(result, key=order) if result[ref]]
+    return [result[ref] for ref in sorted(result, key=lambda r: (
+        r.change, r.place, r.moment[0] or "", _SLOT_ORDER.index(r.moment[1]) if r.moment[1] in _SLOT_ORDER else len(_SLOT_ORDER), r.observation)) if result[ref]]
