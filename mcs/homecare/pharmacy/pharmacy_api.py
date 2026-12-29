@@ -16,6 +16,7 @@ import pharmacy_transcript_clinical
 import pharmacy_transcript_followup
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_dispensing_api as dispensing_api
+import pharmacy_fill_basis as fill_basis
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
@@ -341,6 +342,7 @@ def _read_expected_overdue(db, params, ctx):
     overdue = pharmacy_holiday_prep.overdue(db, visits.site_today())
     homecare_links.drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"],
                                      overdue["upcoming"], overdue["past_by_source"])
+    fill_basis.attach_reception(db, [*overdue["upcoming"], *overdue["past_by_source"]], sources.group_key)
     return {"overdue": overdue}
 
 
@@ -1650,8 +1652,9 @@ def _write_prescription_preview(db, body, op, ctx):
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
     if "paper_origin" in draft:
         shown["paper_origin"] = draft["paper_origin"]
-        if prescription_id is not None:
-            dispensing_api.attach_correction_reviews(db, draft, ctx)
+    if prescription_id is not None:
+        dispensing_api.attach_correction_reviews(db, draft, ctx)
+    if "three_layer" in draft:
         shown["three_layer"] = draft["three_layer"]
     if combined is not None:
         review = shown["dispensing_link"] = combined["dispensing_link"]
@@ -1668,6 +1671,8 @@ def _write_prescription_preview(db, body, op, ctx):
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
                                                         "version")} if previous else None,
+            "previous_period_confirmed": (previous.get("period_confirmed_by") is not None) if previous else None,
+            "line_pairs": [[old, new] for old, new in sorted(selection["line_pairs"].items())] if "line_pairs" in selection else [],
             "differences": selection["differences"], "marks": selection["marks"]}
 
 

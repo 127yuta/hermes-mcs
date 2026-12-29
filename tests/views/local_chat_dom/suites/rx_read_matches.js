@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {sandbox, document, Element, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxSplitFill, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -83,8 +83,22 @@ async function matchSummaries() {
     button(dialog, "閉じる").click();
     assert.equal(document.activeElement, trigger);
     const checked = open({header: {issued_on: match.issued_on}, matches: [
-      {...match, conflict: true, reason: "same_source", dispensed_on: book.dispensed_on},
-      {...match, conflict: true, reason: "same_institution", id: 10}, {...match, reason: "same_drugs", id: 11}]});
+      {...match, conflict: true, reason: "same_source", dispensed_on: book.dispensed_on,
+        fill: {kind: "refill", refill_count: 3, current_fill: null}},
+      {...match, conflict: true, reason: "same_institution", id: 10, fill: {kind: "split", split: null}},
+      {...match, reason: "same_drugs", id: 11, fill: rxSplitFill()}]});
+    assert.match(content(checked.dialog), /リフィル 総使用3回.*何回目かは原本で確認/);
+    assert.match(content(checked.dialog), /分割の記載あり・今回量は原本で確認/);
+    assert.match(content(checked.dialog), /原本.*剤1 今回14日分.*訂正後の指示.*剤1 今回8日分.*剤2 今回10日分.*登録 1行目 7日分、2行目 10日分/);
+    const label = h.run("rxFillLabel");
+    const split = rxSplitFill();
+    assert.equal(label(split).split("分割 全2回の1回目").length, 2);
+    assert.match(label({...split, split: {current: 2, total: 2}}), /原本 分割 全2回の1回目.*訂正後の指示 分割 全2回の2回目/);
+    const uncertain = label({kind: "split", split: {current: 1, total: 2}, portions: [
+      {rp_no: 1, current: null, total: 28, unit: "日分"}, {rp_no: 3, current: 3, total: 9, unit: "回分"}],
+    registered: [{days: null, times: 3}, {days: null, times: null}]});
+    assert.match(uncertain, /剤1 今回量は原本で確認、剤3 今回3回分／全9回分.*登録 1行目 3回分、2行目 未確認/);
+    assert.doesNotMatch(uncertain, /28日分|今回null/);
     assert.equal(checked.trigger.textContent, "候補を確認");
     assert.match(content(checked.dialog), /入力内容と比較/);
     assert.match(content(checked.dialog), /要確認.*交付日と処方元が同じ/);
