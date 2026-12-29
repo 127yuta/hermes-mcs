@@ -21,6 +21,7 @@ import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import history_for_prescription
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+from rx_separate_testkit import separate_decision
 from test_pharmacy_medication_changes import _copy, _drug, _item, _ref, _world
 import test_pharmacy_paper_trace as trace
 
@@ -329,6 +330,18 @@ class TestRegularPaper(TestCase):
                 assert match["source"] == {**_ref(old), "stored_position": 1}
         assert len(history_for_prescription(case.db, key)) == 2
 
+    def _paper_copy(self, request, source, item, **window):
+        terms = {"on": NOW, "through": NOW, **window, "revision": item["revision"], "positions": [1]}
+        values = dict(request["values"], issued_on=NOW, lines=source["lines"], prep_groups=[], mixes=[],
+                      copied_from=source["prescription_id"], regular_copy=terms)
+        return {"values": values, "expected_source_version": item["version"], "expected_previous_key": item["source_key"]}
+
+    def _reject_paper_copy(self, case, screen, body, approved):
+        assert screen.preview(body, status=400)["fields"] == ["regular_copy.positions"]
+        with self.assertRaises(InvalidFields) as caught:
+            case.save(body, expected_digest=approved)
+        assert caught.exception.fields == ["regular_copy.positions"]
+
     def test_previous_regular_rechecks_paper_instructions_before_preview_and_save(self):
         for kind, legacy in product(("paper", "divided", "refill"), (False, True)):
             with self.subTest(kind=kind, legacy=legacy):
@@ -338,18 +351,11 @@ class TestRegularPaper(TestCase):
                 key = saved["prescription_id"]
                 params = {"on": NOW} if legacy else {"issued_on": NOW}
 
-                def copy(item):
-                    terms = {**params, "on": NOW, "through": NOW, "revision": item["revision"], "positions": [1]}
-                    values = dict(request["values"], issued_on=NOW, lines=saved["lines"], prep_groups=[], mixes=[],
-                                  copied_from=key, regular_copy=terms)
-                    return {"values": values, "expected_source_version": item["version"],
-                            "expected_previous_key": item["source_key"]}
-
                 if kind == "paper":
                     normal, = screen.read(**params)["items"]
                     assert normal["positions"] == [1] and not normal["fill_basis"]["review"]
                     assert normal.get("issues") == (None if legacy else [])
-                    approved = screen.preview(copy(normal))["digest"]
+                    approved = screen.preview(self._paper_copy(request, saved, normal, **params))["digest"]
                     amended = dict(saved["paper_origin"], expires_on=NOW)
                     saved = case.save({"id": key, "expected_version": 1, "values": {"paper_origin": amended}})
                     assert saved["paper_origin"]["basis"] == "corrected"
@@ -359,11 +365,7 @@ class TestRegularPaper(TestCase):
                                            "prescription_id": key, "version": saved["version"]}]
                 assert item["review_count"] == 1 and item["rows"][0]["status"] == "review"
                 assert all(check["reasons"] == ["fill_review"] for check in item["rows"][0]["checks"])
-                body = copy(item)
-                assert screen.preview(body, status=400)["fields"] == ["regular_copy.positions"]
-                with self.assertRaises(InvalidFields) as caught:
-                    case.save(body, expected_digest=approved)
-                assert caught.exception.fields == ["regular_copy.positions"]
+                self._reject_paper_copy(case, screen, self._paper_copy(request, saved, item, **params), approved)
                 assert case.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 2
 
     def test_regular_copy_checks_the_saved_basis_even_when_do_needs_no_choice(self):
@@ -378,6 +380,69 @@ class TestRegularPaper(TestCase):
             assert not item["fill_basis"]["review"] and not item["positions"]
             assert item["issues"] == [{"reason": "fill_review", "issued_on": saved["issued_on"],
                                        "prescription_id": saved["prescription_id"], "version": 1}]
+
+    def test_legacy_first_day_checks_every_fill_without_reselecting_the_last_paper(self):
+        for order in (("refill", "paper"), ("paper", "refill"), ("divided", "refill", "paper"), ("paper",)):
+            with self.subTest(order=order):
+                case, screen, old, request = self.paper_history(order[0])
+                day = request["values"]["issued_on"]
+                approved = screen.preview(request)["digest"]
+                papers = [case.save(request, expected_digest=approved)]
+                for kind in order[1:]:
+                    request = case.request(kind, prescription_kind="regular")
+                    papers.append(case.save(request, **separate_decision(screen.preview(request))))
+                last = papers[-1]
+                pending = [rx for kind, rx in zip(order, papers, strict=True) if kind != "paper"]
+
+                def source(on, through, expected, checks):
+                    item, = screen.read(on=on, through=through)["items"]
+                    assert item["prescription_id"] == expected["prescription_id"]
+                    assert item["positions"] == ([] if checks else [1])
+                    self.assertCountEqual(item.get("issues", []), [
+                        {"reason": "fill_review", "issued_on": day, "prescription_id": rx["prescription_id"],
+                         "version": rx["version"]} for rx in checks])
+                    return item
+
+                source(MIDDLE, "2026-12-16", old, [])
+                source(MIDDLE, day, old, pending)
+                source(day, day, last, pending)
+                source("2026-12-18", NOW, last, [] if order[-1] == "paper" else [last])
+                item = source(day, NOW, last, pending)
+                body = self._paper_copy(request, last, item, on=day)
+                if not pending:
+                    assert case.save(body)["copied_from"] == last["prescription_id"]
+                    continue
+                assert item["fill_basis"]["review"] and item["review_count"] == 1
+                assert all(check["reasons"] == ["fill_review"] for check in item["rows"][0]["checks"])
+                self._reject_paper_copy(case, screen, body, approved)
+                assert case.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1 + len(order)
+
+    def test_correcting_a_first_day_peer_invalidates_the_legacy_copy_and_holds_the_issued_reference(self):
+        case, screen, _, request = self.paper_history("paper")
+        day = request["values"]["issued_on"]
+        first = case.save(request)
+        # 先に登録した通常紙の14日分で、最後に登録した7日分の候補を置き換えない。
+        manual = {"values": dict(request["values"], lines=[dict(first["lines"][0], days=7)])}
+        last = case.save(manual, **separate_decision(screen.preview(manual)))
+        item, = screen.read(on=day, through=NOW)["items"]
+        assert item["positions"] == [1] and item["prescription_id"] == last["prescription_id"]
+        assert item["rows"][0]["line"]["days"] == 7
+        body = self._paper_copy(manual, last, item, on=day)
+        approved = screen.preview(body)["digest"]
+        corrected = case.save({"id": first["prescription_id"], "expected_version": first["version"],
+                               "values": {"paper_origin": dict(first["paper_origin"], expires_on=NOW)}})
+        issue = {"reason": "fill_review", "issued_on": day, "prescription_id": first["prescription_id"],
+                 "version": corrected["version"]}
+        held, = screen.read(on=day, through=NOW)["items"]
+        assert held["revision"] != item["revision"] and held["positions"] == [] and held["issues"] == [issue]
+        with self.assertRaises(Conflict):
+            case.save(body, expected_digest=approved)
+        self._reject_paper_copy(case, screen, self._paper_copy(manual, last, held, on=day), approved)
+        issued, = screen.read(issued_on=MIDDLE, regular_window=f"{day},{NOW}")["items"]
+        assert issued["positions"] == [] and issue in issued["issues"]
+        check = {"values": dict(request["values"], issued_on=MIDDLE), "regular_references": {"on": day, "through": NOW}}
+        match, = screen.preview(check)["regular_references"]["matches"]
+        assert match["source"] is None and "fill_review" in match["reasons"]
 
     def test_window_checks_the_fill_of_each_renewal_before_copying(self):
         for kind, legacy in product(("divided", "refill", "paper"), (False, True)):
@@ -413,10 +478,7 @@ class TestRegularPaper(TestCase):
                          "prescription_id": current["prescription_id"], "version": current["version"]}
                 assert renewed["positions"] == [] and renewed["issues"] == [issue]
                 assert source("2026-12-18")["issues"] == [issue]
-                assert screen.preview(body, status=400)["fields"] == ["regular_copy.positions"]
-                with self.assertRaises(InvalidFields) as caught:
-                    case.save(body, expected_digest=approved)
-                assert caught.exception.fields == ["regular_copy.positions"]
+                self._reject_paper_copy(case, screen, body, approved)
                 manual = dict(request["values"], issued_on=MIDDLE)
                 refs = screen.preview({"values": manual, "regular_references": {"through": day}})["regular_references"]
                 assert refs["matches"] == [{"position": 1, "source": None, "reasons": ["fill_review"]}]

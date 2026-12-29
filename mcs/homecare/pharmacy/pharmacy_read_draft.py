@@ -31,7 +31,7 @@ _QUANTITY = {"1": ("days", "日分"), "3": ("times", "回分")}
 _UNDECIDED = frozenset({"6", "7"})
 _FIXED_UNIT = "調剤"
 _KATAKANA = str.maketrans({i: i - 0x60 for i in range(0x30A1, 0x30F7)})
-# 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえる。「」で囲んだ屋号は分けて比べる（_same_drug）。
+# 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえる。「」で囲んだ屋号は分けて比べる。
 _DASHES = str.maketrans({char: "-" for char in "ー－‐‑‒–—―−ｰ"})
 _MAKER = re.compile(r"「[^「」]+」\Z")
 # 薬名全体を照合した上で、規格や配合順の違いと名前の違いを区別して知らせる。
@@ -61,10 +61,19 @@ def _drug_key(name):
             _name_key("".join(_MAKER.findall(folded))).casefold())
 
 
+def drug_name_conflict(name, listed):
+    """屋号を除いた薬名から規格を比べる。屋号は両方にあるときだけ照合し、薬名だけで品目は決めない。"""
+    (base, maker), (listed_base, listed_maker) = _drug_key(name), _drug_key(listed)
+    if base != listed_base:
+        return "strength" if _STRENGTH.findall(base) != _STRENGTH.findall(listed_base) else "name"
+    if maker and listed_maker and maker != listed_maker:
+        return "name"
+    return None
+
+
 def _same_drug(read, master):
-    """読んだ薬名とマスターの薬名が同じか。屋号は両方にあるときだけ比べ、片方だけに付くのは表示の違いとする。"""
-    (name, maker), (master_name, master_maker) = _drug_key(read), _drug_key(master)
-    return name == master_name and (not maker or not master_maker or maker == master_maker)
+    """読んだ薬名とマスターの薬名が同じか。"""
+    return drug_name_conflict(read, master) is None
 
 
 def _kana_only(text):
@@ -204,20 +213,6 @@ def _usage(text, form, per_day, code, mappings):
         return None, None, None
     reason = usage_conflict(found, form, per_day, code)
     return (None, None, reason) if reason else (found, source, None)
-
-
-def _strengths(name):
-    folded = "".join(preserve_number_gaps(name or "").casefold().split())
-    return _STRENGTH.findall(folded)
-
-
-def drug_name_conflict(name, listed):
-    """コードで特定した品目の規格と薬名を照合する。名前の一致だけで品目は決めない。"""
-    if _strengths(name) != _strengths(listed):
-        return "strength"
-    if not _same_drug(name, listed):
-        return "name"
-    return None
 
 
 def _conflict(drug, form, item, basis, unit):

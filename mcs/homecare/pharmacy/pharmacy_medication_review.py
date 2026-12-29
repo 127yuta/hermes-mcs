@@ -685,7 +685,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         if kind != "regular":
             later[source].append(key)
             ids.add(key)
-        elif issued > on:
+        elif issued >= on and key != anchors[source]["prescription_id"]:
             regulars[source].append(row)
             ids.add(key)
     courses = _active(db, patient, ids)
@@ -711,7 +711,9 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     items = result["items"]
     renewals = {}
     for source, header in anchors.items():
-        renewals[source] = history.renewals(regulars[source], header.get("issues"))
+        # 初日の複製元は選択済み。同日の別紙も今回分の確認には含めるが、途中の更新としては扱わない。
+        subsequent = (row for row in regulars[source] if row["issued_on"] > on)
+        renewals[source] = history.renewals(subsequent, header.get("issues"))
         key = header["prescription_id"]
         rx = courses[key]
         skipped = [{**_line(courses[other], i), "reason": "temporary_prescription"

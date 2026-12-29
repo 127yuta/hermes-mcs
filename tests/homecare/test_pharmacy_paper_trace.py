@@ -705,6 +705,9 @@ class TestPaperTrace(TestCase):
     def test_yj_with_maker_only_on_the_restricted_row_keeps_its_confirmed_product(self):
         self._check_yj_correction("4,9990000F1001,合成先発錠５ｍｇ「合成」")
 
+    def test_digits_in_a_maker_do_not_change_the_verified_yj_strength(self):
+        self._check_yj_correction("4,9990000F1001,合成先発錠５ｍｇ「合成１２」", kept=1, reorder=True)
+
     def test_original_receipt_and_direct_yj_use_the_read_product_even_after_reordering(self):
         self._check_yj_correction("2,690000011,合成先発錠５ｍｇ", kept=1, reorder=True)
 
@@ -1625,10 +1628,16 @@ class TestPaperTrace(TestCase):
         shown = self.write("preview", edit)
         yj = dict(second, code_system="yj", drug_code="9990000F1001")
         for lines in ([first, dict(second, days=9)], [dict(kept, days=9)], [first, dict(second, days=14)],
-                      [first, yj], [dict(yj, rp_no=1, drug_name="合成先発錠5mg「甲」")]):
-            with self.subTest(courses=[(row["code_system"], row["days"]) for row in lines]):
+                      [first, yj], [dict(yj, rp_no=1, drug_name="合成先発錠5mg「甲」")],
+                      [first, dict(yj, drug_name="合成先発錠５ｍｇ「甲１」")],
+                      [dict(yj, rp_no=1, drug_name="合成先発錠5mg「合成23」")]):
+            with self.subTest(courses=[(row["code_system"], row["drug_name"], row["days"]) for row in lines]):
                 self._reject_paper_assignment({**edit, "values": {**edit["values"], "lines": lines}}, shown["digest"])
-        self.assertEqual(self.history(key)["version"], 1)
+        unchanged = self.history(key)
+        self.assertEqual(unchanged["version"], 1)
+        rows = unchanged["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual([(r["origin_position"], r["split_current"], r["change_restrictions"]) for r in rows],
+                         [(1, 14, []), (2, 10, ["generic_prohibited"])])
         self.save(edit, expected_digest=shown["digest"])
         for view in (shown, self.history(key)):
             row, = view["three_layer"]["layers"]["registered"]["lines"]
@@ -1638,7 +1647,7 @@ class TestPaperTrace(TestCase):
                                       registry=REGISTRY)["previous"]
         self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], [2])
 
-    def _check_legacy_code_change(self, *, linked):
+    def _check_legacy_code_change(self, *, linked, replacement=None):
         body = self._second_restricted("690000011,合成先発錠５ｍｇ")
         snap = self.write("preview", body)["paper_origin"]
         snap.pop("trace")
@@ -1650,7 +1659,7 @@ class TestPaperTrace(TestCase):
         with transaction(self.db):
             paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, snap, price_links=links)
         yj = dict(second, code_system="yj", drug_code="9990000F1001")
-        other = dict(yj, drug_code="9990000F1002", drug_name=second["drug_name"] if linked else "合成先発錠１０ｍｇ")
+        other = dict(yj, drug_code="9990000F1002", drug_name=replacement or second["drug_name"])
         edit = {"id": key, "expected_version": 1, "values": {
             "lines": [first, other], "prep_groups": [], "mixes": [], "paper_origin": snap}}
         shown = self.write("preview", edit)
@@ -1667,7 +1676,10 @@ class TestPaperTrace(TestCase):
         self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], [1, None])
 
     def test_legacy_distinct_strength_does_not_inherit_the_removed_rows_instructions(self):
-        self._check_legacy_code_change(linked=False)
+        self._check_legacy_code_change(linked=False, replacement="合成先発錠１０ｍｇ")
+
+    def test_legacy_distinct_drug_with_numeric_maker_does_not_inherit_the_removed_rows_instructions(self):
+        self._check_legacy_code_change(linked=False, replacement="合成後発錠５ｍｇ「甲１」")
 
     def test_legacy_confirmed_yj_distinguishes_a_different_code_with_the_same_name(self):
         self._check_legacy_code_change(linked=True)
