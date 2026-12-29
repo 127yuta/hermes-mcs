@@ -92,26 +92,47 @@ function rxBatchSummary(plan) {
 }
 
 function rxBatchPeriod(rp) {
-  const {started_on, ended_on, days} = rp.inputs;
-  return {start: started_on.value, end: ended_on.value, days: days.value, state: rp.carry()};
+  const {started_on, days} = rp.inputs;
+  return {start: started_on.value, days: days.value, startFromBand: rp.startFromBand,
+    edits: {days: days.rxIndividualEdit, started_on: started_on.rxIndividualEdit}};
 }
 
-// The user may have made a later exception to one rp. Restore independent rps
-// only, leaving any new date, period or instruction and its calculation intact.
+// Only the field changed by this batch belongs to undo. Keep every row and
+// instruction in the comparison, including facts added by the schedule check.
+function rxDateBasis(state, field) {
+  const [course, rows, fromBand, , ...facts] = JSON.parse(state);
+  delete course.ended_on;
+  delete course[field === "days" ? "started_on" : "days"];
+  return JSON.stringify([course, rows, field === "started_on" && fromBand, ...facts]);
+}
+
 function rxRememberDates(grid, targets, summary, action, restoreBand) {
   const records = targets.map(({rp, original, input}) => ({rp, original, input, after: rxBatchState(grid, rp)}));
   grid.history.remember(summary, action, () => {
     const kept = [], restored = [];
+    const reasons = [];
     for (const {rp, original, input, after} of records) {
       if (!grid.table.contains(rp) || after !== rxBatchState(grid, rp)) {
         kept.push("剤" + rp.number);
+        if (!grid.table.contains(rp) || rxDateBasis(after, input.name) !== rxDateBasis(rxBatchState(grid, rp), input.name)) {
+          reasons.push("剤" + rp.number + "は" + action + "や薬、用法、日程に変更があるため戻していません。");
+          continue;
+        }
+      }
+      // A correction can return to the exact displayed number.
+      if (input.rxIndividualEdit !== original.edits[input.name]) {
+        if (!kept.includes("剤" + rp.number)) kept.push("剤" + rp.number);
+        reasons.push("剤" + rp.number + "は" + action + "の再入力を残しました。");
         continue;
       }
-      rp.restorePeriod(original);
+      if (kept.includes("剤" + rp.number)) reasons.push("剤" + rp.number + "は" + action + "だけを戻しました。");
+      input.value = input.name === "days" ? original.days : original.start;
+      rxNotify(input, {byStaff: true});
+      if (input.name === "started_on") rp.startFromBand = original.startFromBand;
       restored.push(input);
     }
     const band = restored.length && restoreBand?.();
-    const note = kept.length ? kept.join("・") + "は個別の変更を残しました。用法の詳細で確認してください。" : "";
+    const note = kept.length ? kept.join("・") + "は個別の変更を残しました。" + reasons.join("") : "";
     return {focus: band || restored[0], note};
   });
 }
@@ -161,13 +182,19 @@ function rxBatchMatches(grid, issues, text, unresolved) {
 
 // A bounded selection keeps every result reachable on a short screen. Only the
 // selected destination is expanded; Enter in search opens that same destination.
-function rxBatchDialog(trigger, title, patientId, valid, build) {
+function rxBatchDialog(trigger, title, patientId, valid, build, review = null) {
   if (!valid()) return;
   const dialog = el("dialog", null, "action-review rx-batch-dialog", {"aria-label": title});
-  const close = el("button", "閉じる", "text-button", {type: "button", onclick: () => dialog.close()});
-  const heading = el("div", null, "lookup-head", el("h2", title), el("p", rxPatient(patientId)[1]), close);
   const content = el("div", null, "rx-batch-body");
-  dialog.append(heading, content);
+  if (review) {
+    const header = el("div", null, "review-header", el("h2", title), el("p", rxPatient(patientId)[1], "review-subject"));
+    const details = el("div", null, "review-details", header, content);
+    const actions = el("div", null, "review-actions", review.cancel, review.accept);
+    dialog.append(el("form", null, "", {onsubmit: event => event.preventDefault()}, details, actions));
+  } else {
+    const close = el("button", "閉じる", "text-button", {type: "button", onclick: () => dialog.close()});
+    dialog.append(el("div", null, "lookup-head", el("h2", title), el("p", rxPatient(patientId)[1]), close), content);
+  }
   document.body.append(dialog);
   const finish = proceed => {
     if (!dialog.open) return;
@@ -181,9 +208,11 @@ function rxBatchDialog(trigger, title, patientId, valid, build) {
   dialog.onclose = () => {
     watch?.disconnect();
     dialog.remove();
+    review?.dismiss();
     if (valid() && (document.activeElement === document.body || dialog.contains(document.activeElement))) trigger.focus();
   };
   field.focus();
+  return dialog;
 }
 
 function rxBatchNavigator(form, patientId, issues, jump, days, starts) {
@@ -334,16 +363,201 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   return {refresh, apply, choose};
 }
 
+// Group the live prescription fields, keeping the plan (and its instruction facts)
+// intact for rxBatchStale. Loaded positions belong to one source version only.
+function rxDayCandidates(form, plan) {
+  const {grid} = form, source = grid.viewSource?.() || grid.record;
+  const kind = form.querySelector('[name="prescription_kind"]').value;
+  const edits = source?.medication_changes || [];
+  const groups = new Map();
+  const items = plan.map(item => {
+    const {rp, rows, input, before} = item;
+    const positions = rows.map(row => row.loadedPosition).filter(Boolean);
+    const changes = edits.filter(change => positions.includes(change.position) ||
+      (!change.previous?.prescription_id && positions.includes(change.previous?.position)));
+    const previous = [...new Set(positions.map(n => source?.lines?.[n - 1]?.days).filter(n => n != null))];
+    const numbers = [...new Set(positions.map(n => source?.rp_numbers?.[n - 1]).filter(Boolean))];
+    const adjusted = rows.map(row => grid.dayAdjustment?.(row)).filter(Boolean);
+    const {started_on: start, ended_on: end} = rp.inputs;
+    const [, endDerived, endCleared] = rp.draftDates();
+    let reason = item.reason;
+    if (!reason) {
+      if (kind === "temporary" || changes.some(c => c.role === "temporary")) reason = "臨時";
+      else if (changes.some(c => c.role === "bridge")) reason = "つなぎ";
+      else if (changes.some(c => c.evidence === "change_reason")) reason = "変更理由のある訂正";
+      else if (changes.some(c => c.relation !== "none" || c.confirmation !== "confirmed" ||
+          c.starts_on || c.ends_on || c.timings?.length)) reason = "薬ごとの変更あり";
+      else if (adjusted.length) {
+        const delivery = adjusted.every(a => a.kind === "dispensing");
+        const days = [...new Set(adjusted.map(a => a.days).filter(Number.isInteger))];
+        reason = delivery ? "交付量のみ調整" + (days.length ? "（交付" + days.join("・") + "日分）" : "") : "処方日数の調整あり";
+      } else if (!before) reason = "日数未入力";
+      else if (!/^[1-9][0-9]{0,2}$/.test(before) || input.validity?.valid === false) reason = "日数を確認";
+      else if (start.validity?.badInput || end.validity?.badInput) reason = "日付を入力途中";
+      else if (rows.some(row => !row.inputs.drug_name.value.trim())) reason = "薬剤名未入力";
+    }
+    const individual = Boolean(positions.length && input.rxIndividualEdit);
+    const origin = previous.some(n => String(n) !== before) ?
+      (source === grid.record ? "読込時" : "前回") + previous.join("・") + "日" : "";
+    const labels = [before && before + "日分", start.value ? start.value + "開始" : "開始日未入力",
+      endCleared ? "終了日を消去済み" : end.value && !endDerived ? end.value + "終了（個別入力）" : "",
+      origin, individual && "日数を個別に入力済み"];
+    const names = rows.map(row => row.inputs.drug_name.value || "薬名未入力").join("、");
+    const number = "剤" + rp.number + (numbers.some(n => n !== rp.number) ? "（元の剤" + numbers.join("・") + "）" : "");
+    const label = number + "　" + names, detail = labels.filter(Boolean).join("　");
+    const stamp = JSON.stringify([rp.number, positions, changes, adjusted, input.rxIndividualEdit, input.value, reason,
+      rxBatchState(grid, rp, plan.facts)]);
+    const entry = {...item, reason, label, detail, individual, stamp};
+    if (!reason) {
+      if (!groups.has(before)) groups.set(before, []);
+      groups.get(before).push(entry);
+    }
+    return entry;
+  });
+  const mixed = groups.size !== 1 || items.some((entry, i) =>
+    entry.reason !== plan[i].reason || !entry.reason && entry.individual);
+  return {items, groups, mixed, kind};
+}
+
+// A proposal remembers row identities as well as values. Reopening it can only
+// shrink the original set, even if a new drug has exactly the old name and dose.
+function rxDaySelection(candidates, prior, {input, accept, edit}) {
+  const {items, groups} = candidates;
+  let from = prior?.from || "";
+  const omitted = prior?.omitted || new Set(items.filter(item => item.individual).map(item => item.rp));
+  const checks = new Map(), radios = [];
+  const choices = el("div", null, "hc-inline", {role: "radiogroup", "aria-label": "現在の処方日数"});
+  const rows = el("div", null, "rx-day-rows");
+  const status = el("p", null, "state-note", {role: "status"});
+  const note = el("p", null, "hc-caution", {role: "alert"});
+  const matching = entry => {
+    const old = prior?.original.get(entry.rp);
+    return !prior || old && old.stamp === entry.stamp && old.rows.length === entry.rows.length &&
+      old.rows.every((row, i) => entry.rows[i] === row);
+  };
+  const draft = () => ({from, value: input.value, caret: input.selectionStart, omitted: new Set(omitted),
+    original: new Map([...checks.keys()].map(item => [item.rp, item]))});
+  const selected = () => [...checks].filter(([, box]) => box.checked).map(([entry]) => entry);
+  let preview, composing = false;
+  const update = () => {
+    const targets = selected(), {count} = rxBatchSummary(targets);
+    const value = input.value;
+    const error = !radios.length ? "元の対象がありません。いったん閉じて選び直してください。" :
+      !from ? "現在の日数を選んでください。" : !targets.length ? "変更する剤を選んでください。" :
+      composing || !/^[1-9][0-9]{0,2}$/.test(value) || input.validity?.badInput ? "変更後の日数を1〜999の整数で入力してください。" :
+      value === from ? "日数は同じです。" : "";
+    preview = {targets, count, from, value};
+    status.textContent = [from && count, from && from + "日" + (error ? "" : " → " + value + "日"), error].filter(Boolean).join("　");
+    accept.disabled = Boolean(error);
+    input.disabled = !from || !radios.length;
+  };
+  const choose = () => {
+    checks.clear();
+    rows.replaceChildren();
+    for (const entry of groups.get(from) || []) {
+      if (!matching(entry)) continue;
+      const {rp, label, detail} = entry;
+      const box = el("input", null, "", {type: "checkbox", checked: !omitted.has(rp)});
+      checks.set(entry, box);
+      box.addEventListener("change", () => {
+        if (box.checked) omitted.delete(rp); else omitted.add(rp);
+        update();
+      });
+      const fix = el("button", "個別に直す", "text-button", {type: "button", "aria-label": "剤" + rp.number + "を個別に直す"});
+      fix.onclick = () => {if (checks.get(entry) === box && !composing) edit(entry, draft());};
+      rows.append(el("div", null, "hc-inline", el("label", null, "rx-batch-check", box,
+        el("span", null, "rx-batch-caption", el("strong", label), el("br"), el("span", detail))), fix));
+    }
+    update();
+  };
+  for (const [days, entries] of [...groups].sort(([a], [b]) => Number(a) - Number(b))) {
+    const group = entries.filter(matching);
+    if (!group.length) continue;
+    const radio = el("input", null, "", {type: "radio", name: "day_group", value: days, checked: days === from});
+    radios.push(radio);
+    radio.addEventListener("change", () => {
+      if (radio.checked) {from = days; choose();}
+    });
+    const drugs = group.reduce((n, entry) => n + entry.rows.length, 0);
+    choices.append(el("label", null, "rx-batch-check", radio, el("span", days + "日分　" + group.length + "剤・" + drugs + "薬")));
+  }
+  const excluded = items.filter(item => item.reason || !matching(item));
+  const outside = el("div", null, "rx-batch-body");
+  if (excluded.length) {
+    outside.append(el("strong", "対象外 " + excluded.length + "剤"));
+    for (const item of excluded) {
+      const reason = item.reason || (prior.original.has(item.rp) ? "前の案から変更" : "元の対象外");
+      outside.append(el("p", [item.label, item.detail, reason, item.source].filter(Boolean).join("　"), "rx-batch-caption"));
+    }
+  }
+  input.value = prior?.value || "";
+  if (prior?.caret != null) input.setSelectionRange(prior.caret, prior.caret);
+  input.addEventListener("compositionstart", () => {composing = true; update();});
+  input.addEventListener("compositionend", () => {composing = false; update();});
+  input.addEventListener("input", event => {
+    if (event.isComposing) composing = true;
+    update();
+    status.scrollIntoView?.({block: "nearest"});
+  });
+  accept.className = "button button-primary";
+  choose();
+  if (prior) note.textContent = "対象を確認し直しました。変更した剤と新しい薬は選んでいません。";
+  return {
+    show(body) {
+      if (prior) body.append(note);
+      body.append(el("strong", "現在の処方日数"), choices, rows);
+      if (excluded.length) body.append(outside);
+      body.append(rxLabeled("変更後の日数（日分）", input), status);
+      return !radios.length ? body.closest("dialog").querySelector("button") : from ? input : radios[0];
+    },
+    read() {
+      const current = selected();
+      if (accept.disabled || !preview.targets.length || preview.value !== input.value || preview.from !== from ||
+          radios.some(radio => radio.checked !== (radio.value === from)) ||
+          current.length !== preview.targets.length || current.some((entry, i) => entry !== preview.targets[i])) return null;
+      return preview;
+    },
+    draft,
+  };
+}
+
 function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField, patientId}) {
   const grid = form.grid;
+  let draft = null, dialog = null, reception = 0;
+  const context = () => {
+    const {patient_id, prescription_id, version} = grid.viewSource?.() || {};
+    return JSON.stringify([patient_id, prescription_id, version, reception,
+      form.querySelector('[name="received_at"]').value, form.querySelector('[name="issued_on"]').value]);
+  };
+  form.addEventListener("input", event => {
+    const input = event.target;
+    if (input?.name === "received_at" || input?.name === "issued_on") reception++;
+    if (event.rxFilled || event.draftRestored || !["days", "started_on"].includes(input?.name)) return;
+    input.rxIndividualEdit = (input.rxIndividualEdit || 0) + 1;
+  });
   const close = () => {
+    const current = dialog;
+    dialog = draft = null;
     if (grid.bulkDays) unmark(grid.bulkDays);
     grid.bulkDays = null;
     bulk.replaceChildren();
     bulk.remove();
+    if (current?.open) current.close();
   };
   const begin = (back, scope = null) => {
+    if (draft) {
+      const saved = draft;
+      close();
+      if (!saved.valid() || saved.context !== context()) {
+        message.textContent = "受付か処方が変わりました。対象を選び直してください。";
+        return;
+      }
+      return open(saved.back, saved.scope, saved);
+    }
     if (grid.bulkDays) {focusField(grid.bulkDays); return;}
+    open(back, scope);
+  };
+  const open = (back, scope, prior = null) => {
     const valid = grid.changeScope();
     if (!valid()) return;
     const plan = rxBatchPlan(grid, "days", scope);
@@ -353,14 +567,40 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
       message.textContent = "一括入力できる内服がありません。" + excluded + "。剤ごとに確認してください。";
       return;
     }
-    const original = first.before;
-    if (!original || targets.some(item => item.before !== original)) {
+    const candidates = rxDayCandidates(form, plan);
+    if (!candidates.groups.size) {
+      message.textContent = "一括入力できる内服がありません。" + rxBatchSummary(candidates.items).excluded;
+      focusField(first.input);
+      return;
+    }
+    const grouped = candidates.mixed || Boolean(prior);
+    // Without instruction facts there is no safe way to group a scheduled course.
+    const pending = () => form.rxComposing || grid.pendingChoice() || form.draftRestoreBlock?.() ||
+      grouped && !plan.facts && (grid.instructions?.length || grid.prep?.groups?.length || grid.record?.unreadable_targets);
+    if (pending()) {
+      message.textContent = "入力中の候補や指示、調剤方法を確認してから日数を変更してください。";
+      return;
+    }
+    let original = first.before;
+    if (grouped && typeof el("dialog").showModal !== "function") {
       message.textContent = "日数がそろっていません。剤ごとに確認してください。";
       focusField(first.input);
       return;
     }
-    const stale = rxBatchStale(grid, "days", scope, plan);
-    const input = el("input", null, "", {type: "number", name: "bulk_days", min: "1", max: "999", value: original});
+    const changedPlan = rxBatchStale(grid, "days", scope, plan);
+    const owner = context();
+    const stale = () => {
+      if (owner !== context() || pending() || changedPlan()) return true;
+      const current = rxDayCandidates(form, plan);
+      return current.kind !== candidates.kind || candidates.items.some((item, i) => {
+        const rows = grid.rowsOf(item.rp);
+        return current.items[i].stamp !== item.stamp || item.rows.length !== rows.length ||
+          item.rows.some((row, j) => rows[j] !== row);
+      });
+    };
+    let selection;
+    const input = grouped ? el("input", null, "rx-batch-choices", {type: "text", inputmode: "numeric", name: "bulk_days", autocomplete: "off"}) :
+      el("input", null, "", {type: "number", name: "bulk_days", min: "1", max: "999", value: original});
     const cancel = el("button", "一括入力をやめる", "button", {type: "button"});
     const accept = el("button", "日数を反映", "button", {type: "button"});
     const list = el("button", count + "の内訳", "text-button", {type: "button", "aria-haspopup": "dialog"});
@@ -394,30 +634,71 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
     accept.onclick = () => {
       if (grid.bulkDays !== input || !valid()) return;
       if (stale()) {
+        if (owner !== context()) {
+          finish();
+          message.textContent = "受付か処方が変わりました。対象を選び直してください。";
+          return;
+        }
+        if (selection) {
+          const saved = selection.draft();
+          close();
+          open(back, scope, saved);
+          return;
+        }
         message.textContent = "対象の薬や指示が変わりました。一括入力をやめて、もう一度開いてください。";
         return;
       }
+      if (grid.applyingDays || selection && !dialog?.open) return;
+      const choice = selection?.read();
+      if (selection && !choice) return;
+      if (choice) original = choice.from;
       if (!/^[1-9][0-9]{0,2}$/.test(input.value)) {
         message.textContent = "日数は1〜999の整数で入力してください。";
         input.focus();
         return;
       }
       if (input.value !== original) {
+        const chosen = choice?.targets || targets;
         grid.applyingDays = true;
         try {
-          for (const item of targets) {
+          for (const item of chosen) {
             item.original = rxBatchPeriod(item.rp);
             item.input.value = input.value;
-            rxNotify(item.input, {byStaff: true});
           }
+          // Synchronous listeners must see the same complete set as the preview.
+          for (const item of chosen) rxNotify(item.input, {byStaff: true});
         } finally {grid.applyingDays = false;}
-        rxRememberDates(grid, targets, count + "　" + original + "日 → " + input.value + "日", "日数");
+        rxRememberDates(grid, chosen, (choice?.count || count) + "　" + original + "日 → " + input.value + "日", "日数");
       }
       message.textContent = input.value === original ? "日数は同じです。" : "服用期間を確認してください。";
       finish();
     };
     counter?.choose("days");
     grid.bulkDays = input;
+    if (grouped) {
+      const edit = (entry, saved) => {
+        if (grid.bulkDays !== input || !dialog?.open || !valid() || stale()) return;
+        close();
+        draft = {...saved, valid, context: owner, back, scope};
+        const resume = el("button", "日数の変更に戻る", "button", {type: "button"});
+        resume.onclick = () => {if (grid.bulkDays === resume) begin(back);};
+        cancel.onclick = () => {if (grid.bulkDays === resume) finish();};
+        grid.bulkDays = resume;
+        bulk.append(resume, cancel);
+        form.querySelector(".rx-starts").append(bulk);
+        revealEditorField(entry.input);
+        focusField(entry.input);
+        entry.input.select();
+      };
+      selection = rxDaySelection(candidates, prior, {input, accept, edit});
+      dialog = rxBatchDialog(back, "処方日数を変更", patientId, valid, selection.show,
+        {accept, cancel, dismiss: () => {
+          if (grid.bulkDays !== input) return;
+          close();
+          if (valid()) changed();
+        }});
+      return;
+    }
     if (!bulk.parentNode) form.querySelector(".rx-starts").append(bulk);
     bulk.append(list, rxLabeled("日数 " + original + "日 →", input), accept, cancel);
     if (excluded) bulk.append(el("span", excluded, "hc-quiet"));
