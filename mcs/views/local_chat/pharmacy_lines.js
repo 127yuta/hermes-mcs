@@ -462,13 +462,13 @@ const RX_EP_ERRORS = {
 function rxRecordedQuantity(value, unit = "") {
   return String(value === "" || value == null ? "—" : value) + (/^[\p{N}.．,，]/u.test(unit) ? " " : "") + (unit || "");
 }
+function rxPortionCode(code) {
+  return "時点コード" + (code === "空欄" ? "「空欄」" : " " + (code || "空欄"));
+}
 // The paper view preserves even wholly blank 221 slots. The prescription and its copy omit an empty series.
 function rxPortionText(amounts, codes) {
   if (!Array.isArray(codes) || codes.length !== amounts.length) return amounts.join("・");
-  return amounts.map((amount, i) => {
-    const label = codes[i] === "空欄" ? "「空欄」" : " " + (codes[i] || "空欄");
-    return amount + "（時点コード" + label + "）";
-  }).join("・");
+  return amounts.map((amount, i) => amount + "（" + rxPortionCode(codes[i]) + "）").join("・");
 }
 // The server validates the numbers. Allow only its spelling changes and the prescribed
 // rounding of 211. Compare as strings, including each of the doses and both sides of a fraction.
@@ -847,8 +847,42 @@ function rxDoseRatio(value) {
   }
   return [rxDoseUnits(text), 1n];
 }
-function rxDoseProblems(row) {
-  const parts = rxPortions(row), single = row.more.single;
+// Keep local validation and the open editor on the same fixed-precision calculation.
+// Optional trailing slots are not doses. A declared count makes every slot up to it required.
+function rxPortionCheck(row, open) {
+  const parts = rxPortions(row), daily = row.dailyCount;
+  const total = rxDoseUnits(row.inputs.amount.value.trim());
+  const state = {parts, total};
+  if (!parts.length && !open) return state;
+  const unit = row.inputs.unit.value.trim().normalize("NFKC");
+  if (row.more.single.value.trim()) state.pending = "1回量と不均等量のどちらかを入力してください。";
+  else if (row.epForm !== "1") state.pending = "内服の1日量を確認してください。";
+  else if (!total) state.pending = "1日量を確認してください。";
+  else if (!unit || /[\s,"'\p{C}]/u.test(unit) || /^[\d.]+$/.test(unit) || new TextEncoder().encode(unit).length > 18) {
+    state.pending = unit ? RX_EP_ERRORS["dosage.unit"] : "単位を入力してください。";
+    if (unit) state.issue = [row.inputs.unit, state.pending];
+  } else if (!row.inputs.potency.value || row.amountCheck || row.editingProduct) {
+    state.pending = "薬品と用量・単位・力価区分を確認してください。";
+  } else if (row.closest(".rx-rp")?.directions.countConflict()) state.pending = "1日の回数を確認してください。";
+  if (!parts.length) return state;
+  const at = (index, hint, message) => ({...state, hint, issue: [row.portions[index], (index + 1) + "回目" + message]});
+  if (daily && (!Number.isInteger(daily) || daily < 2 || daily > 5 || parts.length > daily)) {
+    const start = Number.isInteger(daily) && daily >= 2 && daily <= 5 ? daily : 0;
+    return at(parts.findIndex((part, i) => i >= start && part), "用法の回数を確認",
+      "の量が残っています。1日" + daily + "回の用法を確認してください。");
+  }
+  let sum = 0n;
+  for (let i = 0; i < (daily || Math.max(2, parts.length)); i++) {
+    if (!parts[i]) return at(i, "未入力", "の量を入力してください。");
+    const dose = rxDoseUnits(parts[i]);
+    if (dose === null) return at(i, "正の数で整数6桁・小数5桁まで", "の" + RX_EP_ERRORS["dosage.amount"]);
+    sum += dose;
+  }
+  if (!state.pending) state.sum = sum;
+  return state;
+}
+function rxDoseProblems(row, check = rxPortionCheck(row)) {
+  const {parts, total, sum, issue} = check, single = row.more.single;
   const value = single.value.trim();
   if (!parts.length && !value) return [];
   const issues = [];
@@ -856,20 +890,12 @@ function rxDoseProblems(row) {
   if (row.epForm !== "1") {
     issues.push([parts.length ? row.portions[0] : single, "1回量の併記・不均等量は内服のみです。"]);
   }
-  const daily = row.dailyCount, total = rxDoseUnits(row.inputs.amount.value.trim());
+  const daily = row.dailyCount;
   if (parts.length) {
-    const gap = parts.indexOf("");
-    if (gap >= 0 || parts.length === 1) {
-      issues.push([row.portions[gap >= 0 ? gap : 1], RX_EP_ERRORS["dosage.portions"]]);
-    } else if (daily && parts.length !== daily) {
-      const index = Number.isInteger(daily) && daily >= 2 && daily <= 5 ? Math.min(parts.length, daily) : 0;
-      issues.push([row.portions[index], "1日" + daily + "回の用法と不均等量の回数が合いません。"]);
-    } else {
-      const doses = parts.map(rxDoseUnits), invalid = doses.indexOf(null);
-      if (invalid >= 0) issues.push([row.portions[invalid], "各回の" + RX_EP_ERRORS["dosage.amount"]]);
-      else if (total && doses.reduce((sum, dose) => sum + dose, 0n) !== total) {
-        issues.push([row.portions[0], "不均等量の合計と1日量が合いません。"]);
-      }
+    if (issue) issues.push(issue);
+    else if (!total && row.inputs.amount.value.trim()) issues.push([row.inputs.amount, RX_EP_ERRORS["dosage.amount"]]);
+    else if (sum !== undefined && sum !== total) {
+      issues.push([row.portionTotal, "内訳合計と1日量が合いません。各回の量と1日量を確認してください。"]);
     }
   } else if (value) {
     const [dose, divisor] = rxDoseRatio(value);
@@ -882,6 +908,56 @@ function rxDoseProblems(row) {
   return issues;
 }
 
+// The stored dose belongs to the row loaded by rxStoredLines (or the current scan).
+// Never join by drug name, displayed row number, or a guessed order of meal times.
+function rxPortionReference(row, parts) {
+  const form = row.closest("form"), grid = form?.grid, position = row.loadedPosition;
+  if (!grid || !Number.isInteger(position) || position < 1) return {};
+  const read = form.readOriginal?.(row), source = read ? grid.record : grid.viewSource?.();
+  const saved = source?.lines?.[position - 1], dose = saved?.dosage;
+  if (!dose || row.line.dosage !== dose || saved.position != null && saved.position !== position ||
+      source.patient_id != null && source.patient_id !== hc.patient ||
+      !read && ![source.patient_id, source.prescription_id, source.version].every(n => Number.isSafeInteger(n) && n > 0) ||
+      grid.rows().filter(item => item.loadedPosition === position).length !== 1) return {};
+  const codes = rxViewPortionCodes(saved, source, position) ?? (read ? source.portion_codes?.[position] : null);
+  const original = dose.portions;
+  if (!Array.isArray(original) || !original.length) return {};
+  const recorded = Array.isArray(codes) && codes.length > 0;
+  if (recorded && (codes.length !== original.length || !codes.every(code => typeof code === "string"))) {
+    return {note: "元の時点コードと各回の対応を確認できません。原本を確認してください。" +
+      codes.filter(code => typeof code === "string").map(rxPortionCode).join("・")};
+  }
+  const current = {...rxDrugValues(row), ...grid.rpOf(row).values()};
+  const changed = original.flatMap((amount, n) => rxDoseUnits(amount) !== rxDoseUnits(parts[n] || "") ? [n] : []);
+  const aligned = !row.editingProduct && !row.amountCheck && row.epForm === "1" && !saved.unreadable_direction &&
+    current.direction.code && current.drug_code && !current.dosage.single &&
+    ["drug_name", "drug_code", "code_system", "usage", "direction", "per_day", "interval_days"]
+      .every(key => rxEqual(current[key], saved[key])) &&
+    rxEqual([...current.timings].sort(), [...(saved.timings || [])].sort()) &&
+    rxDoseUnits(current.dosage.amount) === rxDoseUnits(dose.amount) &&
+    current.dosage.unit === dose.unit && current.dosage.potency === dose.potency &&
+    (!row.dailyCount || row.dailyCount === original.length) && parts.length <= original.length;
+  if (!aligned || changed.length > 1) {
+    if (!recorded) return {};
+    const amounts = original.map(value => rxRecordedQuantity(value, dose.unit));
+    return {note: "各回との対応を確認できません。元の記録　" + rxPortionText(amounts, codes)};
+  }
+  return {codes: recorded ? codes : null, original, changed: changed[0]};
+}
+
+// The sum uses only the prescribed unit on this line. A conversion, a dispensed
+// quantity or an additional instruction never contributes to it.
+function rxPortionComparison(row, check, unit) {
+  const {sum, total, issue, pending} = check;
+  if (pending) return pending;
+  const daily = "1日量 " + rxRecordedQuantity(rxReviewedAmount(row.inputs.amount.value.trim()), unit);
+  if (issue) return daily;
+  if (sum === undefined) return daily + "　各回の量を入力してください。";
+  const digits = String(sum).padStart(6, "0");
+  const amount = rxReviewedAmount(digits.slice(0, -5) + "." + digits.slice(-5));
+  return daily + " ／ 内訳合計 " + rxRecordedQuantity(amount, unit) + (total === sum ? "（一致）" : "（不一致）");
+}
+
 // A drug's optional 241 single amount and 221 portions are mutually exclusive.
 // Never erase a filled one on a view change or hide an extra amount after the count falls.
 function rxAmountDetails(row, id, toggle, summary) {
@@ -889,7 +965,6 @@ function rxAmountDetails(row, id, toggle, summary) {
   const unitInput = row.inputs.unit;
   summary.id = id + "-summary";
   toggle.setAttribute("aria-describedby", summary.id);
-  row.doseProblems = () => rxDoseProblems(row);
   const unitText = el("span", "", "rx-master-unit");
   row.unitBox = el("div", null, "rx-unit-box", unitInput, unitText);
   row.unitBox.revealField = () => {if (unitInput.hidden) lockUnit(false);};
@@ -930,11 +1005,36 @@ function rxAmountDetails(row, id, toggle, summary) {
   };
   const portions = row.portions;
   const singleField = rxLabeled("1回量", single);
-  const divided = portions.map((input, n) => rxLabeled((n + 1) + "回目", input));
-  const group = el("div", null, "rx-portions", {id: id + "-portions"}, ...divided);
+  const captions = portions.map((input, n) => {
+    const suffix = id + "-slot-" + n;
+    const unit = el("span", "", "", {id: suffix + "-unit"});
+    const note = el("span", "", "rx-portion-note", {id: suffix + "-note"});
+    input.setAttribute("aria-describedby", unit.id + " " + note.id);
+    note.style.whiteSpace = "pre-line";
+    note.style.overflowWrap = "anywhere";
+    return {unit, note};
+  });
+  const divided = portions.map((input, n) => {
+    const label = rxLabeled((n + 1) + "回目", input);
+    label.firstChild.style.whiteSpace = "normal";
+    label.firstChild.append(captions[n].unit);
+    label.append(captions[n].note);
+    return label;
+  });
+  const group = el("div", null, "rx-portions rx-portion-fields", {id: id + "-portions", role: "group",
+    "aria-label": "不均等量"}, ...divided);
+  // Wrap whole fields, allowing for six digits, a decimal point and five decimal places.
+  group.style.display = "flex";
+  group.style.alignItems = "start";
+  for (const label of divided) label.style.flexBasis = "calc(12ch + var(--space-32))";
+  const total = row.portionTotal = el("div", "", "rx-portion-total rx-more-name", {tabIndex: -1, role: "group"});
+  const source = el("div", "", "rx-portion-source");
+  source.style.overflowWrap = "anywhere";
+  const live = el("span", "", "sr-only", {role: "status", "aria-atomic": "true"});
+  const comparison = el("div", null, "rx-portion-problem", total, source, live);
   const switcher = el("button", "不均等", "text-button rx-portion-toggle", {type: "button", "aria-controls": group.id});
   const problem = el("span", "", "hc-caution rx-portion-problem", {role: "status"});
-  const split = el("div", null, "rx-portion-fields", singleField, group, switcher, problem);
+  const split = el("div", null, "rx-portion-fields", singleField, comparison, group, switcher, problem);
   const units = el("details", null, "rx-units", el("summary", "単位換算"), changeUnit, useMaster,
     el("div", null, "rx-conversion", rxLabeled("標準単位", standard), rxLabeled("単位変換係数", conversion)));
   units.open = Boolean(standard.value || conversion.value);
@@ -945,6 +1045,41 @@ function rxAmountDetails(row, id, toggle, summary) {
   row.amountRow = panel;
   panel.drug = row;
   let uneven = portions.some(input => input.value);
+  let status = "", announced = "";
+  function showPortions(check) {
+    const unit = unitInput.value.trim();
+    const {codes, original, changed, note} = rxPortionReference(row, check.parts);
+    const text = rxPortionComparison(row, check, unit);
+    status = check.issue?.[1] || text;
+    if (total.textContent !== text) total.textContent = text;
+    const name = row.drugLabel + "　不均等量の内訳全体　" + text;
+    if (total.getAttribute("aria-label") !== name) total.setAttribute("aria-label", name);
+    if (source.textContent !== (note || "")) source.textContent = note || "";
+    captions.forEach(({unit: suffix, note}, n) => {
+      const label = "（" + (unit || "単位未入力") + "）";
+      const detail = [codes && n < codes.length && rxPortionCode(codes[n]),
+        n === changed && "元の量 " + rxRecordedQuantity(original[n], unit),
+        check.issue?.[0] === portions[n] && check.hint].filter(Boolean).join("\n");
+      if (suffix.textContent !== label) suffix.textContent = label;
+      if (note.textContent !== detail) note.textContent = detail;
+      note.hidden = !detail;
+    });
+  }
+  // Shared directions and timing boxes can change without an input event on this drug.
+  row.doseProblems = () => {
+    const open = !panel.hidden && uneven;
+    const check = rxPortionCheck(row, open);
+    if (open && !row.closest("form")?.rxComposing) showPortions(check);
+    return rxDoseProblems(row, check);
+  };
+  const announce = () => {
+    if (panel.hidden || !uneven || row.closest("form")?.rxComposing || announced === status) return;
+    live.textContent = announced = status;
+  };
+  for (const input of [row.inputs.amount, unitInput, row.inputs.potency, ...portions]) {
+    input.addEventListener("change", announce);
+    input.addEventListener("blur", announce);
+  }
   const refresh = () => {
     const parts = rxPortions(row);
     const unit = row.inputs.unit.value.trim();
@@ -954,7 +1089,7 @@ function rxAmountDetails(row, id, toggle, summary) {
     split.hidden = row.epForm !== "1" && !value && !parts.length;
     if (parts.length) uneven = true;
     else if (value || daily && (daily < 2 || daily > 5)) uneven = false;
-    group.hidden = !uneven;
+    group.hidden = comparison.hidden = !uneven;
     singleField.hidden = uneven && !value;
     divided.forEach((label, n) => {label.hidden = n >= Math.max(count, parts.length);});
     switcher.hidden = !uneven && Boolean(daily && (daily < 2 || daily > 5));
@@ -986,7 +1121,7 @@ function rxAmountDetails(row, id, toggle, summary) {
     ];
     if (invalid) details.push(RX_EP_ERRORS["dosage.amount"]);
     if (factor && !factorUnits) details.push("換算係数を確認してください。");
-    if (issue) details.push(issue);
+    if (issue && (panel.hidden || !uneven) && !details.includes(issue)) details.push(issue);
     summary.textContent = details.filter(Boolean).join(" ／ ");
     summary.classList.toggle("hc-caution", Boolean(invalid || issue || factor && !factorUnits));
     toggle.setAttribute("aria-label", row.drugLabel + "の用量内訳とコメント");
@@ -1000,13 +1135,19 @@ function rxAmountDetails(row, id, toggle, summary) {
       return;
     }
     uneven = !uneven;
+    live.textContent = "";
     refresh();
+    announced = status;
     (uneven ? portions[0] : single).focus();
   };
   const expand = show => {
+    if (toggle.getAttribute("aria-expanded") === String(show)) return;
     panel.hidden = !show;
+    live.textContent = "";
     toggle.setAttribute("aria-expanded", String(show));
     toggle.textContent = show ? "閉じる" : "内訳";
+    refresh();
+    announced = status;
   };
   panel.revealField = () => expand(true);
   toggle.setAttribute("aria-controls", panel.id);
