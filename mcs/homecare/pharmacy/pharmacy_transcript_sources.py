@@ -22,6 +22,7 @@ import pharmacy_conversation_summary as summary
 import pharmacy_conversation_terms as terms
 import pharmacy_hearing_origins as origins
 import pharmacy_hearing_spans as spans
+from pharmacy_memo_draft import sentences
 from pharmacy_record_fields import CONTACT_FIELDS, RECORD_CHOICES, TEXT_LIMITS
 import pharmacy_settings
 from snapshot_access import table_exists
@@ -138,14 +139,8 @@ _PEOPLE = ("patient", "family", "staff", "other", "unknown")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _TRANSCRIPT_FIELD = re.compile(r"^seg:(0|[1-9][0-9]*):c:(0|[1-9][0-9]*)$")
 _ANONYMOUS_SPEAKER = re.compile(
-    r"^(?:s0*[1-9][0-9]*|speaker[\s_\-]*0*[1-9][0-9]*|spk[\s_\-]*0*[1-9][0-9]*"
-    r"|話者[\s_\-]*(?:[0-9a-zA-Z]+|[①-⑳])|仮話者[\s_\-]*[0-9a-zA-Z]*|不明話者"
-    r"|overlap|unknown)$",
-    re.IGNORECASE,
-)
-_ANONYMOUS_SPEAKER_INLINE = re.compile(
-    r"(?:^|[\s\[\(（【:])(?:S0*[1-9][0-9]{0,2}|speaker[\s_\-]*0*[1-9][0-9]{0,2}|spk[\s_\-]*0*[1-9][0-9]{0,2}"
-    r"|話者[\s_\-]*(?:[0-9]+|[A-Z]|[①-⑳]))(?=$|[\s\]\)）】:：])",
+    r"(?<!\w)(?:(?:s|(?:speaker|spk)[\s_\-]*)0*[1-9][0-9]*"
+    r"|話者[\s_\-]*[0-9a-z]+|仮話者[\s_\-]*[0-9a-z]*|不明話者|話者不明|重複発話|overlap|unknown)(?!\w)",
     re.IGNORECASE,
 )
 _PHYSICIAN_TARGET = re.compile(r"医師|処方医|主治医|先生")
@@ -381,7 +376,7 @@ def validate_draft_payload(
         if _DISALLOWED_SOURCE.search(source):
             rejected.append({"index": idx, "field": field, "reason": "disallowed_source"})
             continue
-        if _ANONYMOUS_SPEAKER_INLINE.search(text):
+        if _is_anonymous_speaker_label(text):
             rejected.append({"index": idx, "field": field, "reason": "speaker_projection_forbidden"})
             continue
         review = conversation._review(source)
@@ -776,7 +771,7 @@ def _is_anonymous_speaker_label(value: str) -> bool:
     norm = unicodedata.normalize("NFKC", value).strip()
     if not norm:
         return False
-    return bool(_ANONYMOUS_SPEAKER.fullmatch(norm) or _ANONYMOUS_SPEAKER_INLINE.search(norm))
+    return bool(_ANONYMOUS_SPEAKER.search(norm))
 
 
 def validate_hearing_speaker_not_anonymous(
@@ -1528,22 +1523,49 @@ def _visit_transcript_texts(db, visit_id: int):
 
 def _quoted_fields(db, visit_id, source, excerpts):
     """原文や過去の訂正文をまとめて保持せず、照合対象の欄だけを残す。"""
-    def fold(text):
-        return fold_map(text)[0].strip("。、,.!?")
+    def passages(text):
+        # 職員の文と並べた発言も、複数の文を含む発言も、文単位と全体の両方で照合する。
+        text = unicodedata.normalize("NFKC", text)
+        whole = origins._quote_text(text)
+        parts = {origins._quote_text(part["text"]) for part in sentences(text)}
+        # 引用符の種類や幅にかかわらず、囲まれた短い返答も拾う。保存用の照合値は変えない。
+        start = None
+        for i, char in enumerate(text):
+            category = unicodedata.category(char)
+            if char in "\"'" or category in ("Ps", "Pe", "Pi", "Pf"):
+                if start is not None and category not in ("Ps", "Pi"):
+                    # sentences() は欄全体の括弧内では区切らない。引用内の改行・句点でも分ける。
+                    quote = text[start:i]
+                    parts.add(origins._quote_text(quote))
+                    parts.update(origins._quote_text(part["text"]) for part in sentences(quote))
+                    start = None
+                elif category not in ("Pe", "Pf"):
+                    start = i + 1
+        return whole, (parts | {whole}) - {""}
 
-    fields = {key: (fold(value), [fold(part) for part in excerpts if part in value])
-              for key, value in source.items() if isinstance(value, str)}
+    fields = {}
     quoted = set()
     for text in _visit_transcript_texts(db, visit_id):
-        segment = fold(text)
-        if not segment:
-            continue
-        for key, (value, parts) in fields.items():
-            # 職員の加筆前に選んだ範囲は短くても直接照合できる。
-            if any(part and (part in segment or len(segment) >= 4 and segment in part) for part in parts) or (
-                len(segment) >= 4 and (segment in value or len(value) >= 6 and value in segment)
-            ):
+        # 録音のない訪問では欄の正規化や文章分割を行わない。
+        if not fields:
+            for key, value in source.items():
+                if isinstance(value, str) and value.strip():
+                    whole, parts = passages(value)
+                    selected = {origins._quote_text(part) for part in excerpts if part in value}
+                    fields[key] = whole, parts, selected - {""}
+            if not fields:
+                break
+        segment, statements = passages(text)
+        for key, (whole, parts, selected) in fields.items():
+            if key in quoted:
+                continue
+            # 文に分けた後は完全一致で比較する。語尾の部分一致で別の注意事項を消さない。
+            # 区間全体と欄全体の従来の照合、および加筆前に選んだ短い範囲の照合は維持する。
+            if (parts & statements or any(part in segment for part in selected)
+                    or len(segment) >= 4 and (segment in whole or len(whole) >= 6 and whole in segment)):
                 quoted.add(key)
+        if len(quoted) == len(fields):
+            break
     return quoted
 
 
@@ -1566,10 +1588,12 @@ def _check_reselect_clean(
     if record_id is not None:
         if table_exists(db, "pharmacy_transcript_provenance"):
             for prow in db.execute(
-                "SELECT field FROM pharmacy_transcript_provenance "
-                "WHERE target_kind='record' AND target_id=? AND field<>''",
+                "SELECT field, origin_kind FROM pharmacy_transcript_provenance "
+                "WHERE target_kind='record' AND target_id=?",
                 (record_id,),
             ):
+                if not prow["field"] or prow["origin_kind"] == "unknown":
+                    return [{"field": key, "reason": "unknown_origin", "scope": "field"} for key in source]
                 tainted_fields.add(prow["field"])
         if table_exists(db, "pharmacy_hearing_uses") and table_exists(db, "pharmacy_hearing_facts"):
             for urow in db.execute(
@@ -1587,19 +1611,34 @@ def _check_reselect_clean(
             continue
         if not isinstance(value, str):
             continue
-        if _INTERNAL_MARKER.search(value):
+        if _INTERNAL_MARKER.search(unicodedata.normalize("NFKC", value)):
             violations.append({"field": key, "reason": "internal_marker_forbidden", "scope": "field"})
             continue
-        if _ANONYMOUS_SPEAKER_INLINE.search(value):
+        if _is_anonymous_speaker_label(value):
             violations.append({"field": key, "reason": "speaker_label_forbidden", "scope": "field"})
             continue
-        if key in tainted_fields:
+        if key.removesuffix("_excerpt") in tainted_fields:
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
         if key in quoted:
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
     return violations
+
+
+def unshareable_report_fields(db, record_id, values, *, patient=None):
+    """新旧の報告書と短縮候補で、引用操作を経ずに記録へ写した発言も照合する。"""
+    fields = {key: value for key, value in values.items()
+              if value and (key.removesuffix("_excerpt") in TEXT_LIMITS or key == "key_message")}
+    if not fields:
+        return set()
+    record = db.execute("SELECT patient_id, visit_id FROM pharmacy_visit_records WHERE record_id=?",
+                        (record_id,)).fetchone()
+    if not record or (patient is not None and record["patient_id"] != patient):
+        return set(fields)
+    if _record_audit_has_non_memo_inference(db, record_id)[0]:
+        return set(fields)
+    return {item["field"] for item in _check_reselect_clean(db, record["visit_id"], fields, record_id=record_id)}
 
 
 def report_excerpt_allowed(db, fact, start, end, *, inserted=None):
@@ -1816,6 +1855,15 @@ def filter_for_cloud_or_share(
                 reason = next(iter(sorted(reasons))) if reasons else policy["reason"]
                 excluded.append({"field": field, "reason": reason, "scope": "span"})
 
+    # 出典の印が付かない手入力も照合する。採用範囲を除いた後の文だけを調べる。
+    if policy["mode"] == "deny":
+        violations = _check_reselect_clean(db, visit_id, {k: v for k, v in filtered.items() if v}, excerpts=excerpts)
+        if violations:
+            blocked = {item["field"] for item in violations}
+            excluded = [item for item in excluded if item["field"] not in blocked] + violations
+            for field in blocked:
+                filtered[field] = "" if isinstance(filtered[field], str) else None
+            reasons.update(item["reason"] for item in violations)
     remaining_text = any(isinstance(v, str) and v.strip() for v in filtered.values())
     return {
         "allowed": remaining_text or not excluded,
