@@ -8,25 +8,21 @@ from homecare_records import InvalidFields
 import pharmacy_read_carryover_plan as plan
 
 def _line(pos, rp_no, code, name, *, timings=("morning",), amount="1", unit="錠", usage="1日1回朝食後", days=28, line_kind="regular", form="1", **extra):
-    return {"position": pos, "rp_no": rp_no, "line_kind": line_kind, "code_system": "mhlw_medicine", "drug_code": code, "drug_name": name,
-            "usage": usage, "timings": list(timings), "days": days, "direction": {"form": form, "code": f"U{rp_no}", "supplements": []},
-            "dosage": {"amount": amount, "unit": unit, "potency": "1"}, "pack_exclusion": "", **extra}
+    return {"position": pos, "rp_no": rp_no, "line_kind": line_kind, "code_system": "mhlw_medicine", "drug_code": code, "drug_name": name, "usage": usage,
+            "timings": list(timings), "days": days, "direction": {"form": form, "code": f"U{rp_no}", "supplements": []}, "dosage": {"amount": amount, "unit": unit, "potency": "1"}, "pack_exclusion": "", **extra}
 
 def _six_drug_base():
-    return {"patient_id": 10, "source_key": 20, "prescription_id": 100, "version": 2, "voided_at": None, "issued_on": "2026-12-01",
-            "prescription_kind": "regular", "mixes": [], "instructions": [], "lines": [
-                _line(1, 1, "111111111", "合成薬A錠5mg", timings=("morning", "evening"), usage="1日2回朝夕食後"),
-                _line(2, 1, "222222222", "合成薬B錠10mg", timings=("morning", "evening"), usage="1日2回朝夕食後"),
-                _line(3, 2, "333333333", "合成薬C錠5mg", timings=("morning",), usage="1日1回朝食後"),
-                _line(4, 3, "444444444", "合成薬D錠2mg", timings=("evening",), usage="1日1回夕食後"),
-                _line(5, 3, "555555555", "合成薬E錠10mg", timings=("evening",), usage="1日1回夕食後", pack_exclusion="moisture"),
-                _line(6, 4, "666666666", "合成薬F錠25mg", timings=("morning",), usage="1日1回朝食後"),
-            ], "prep_groups": [
-                {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning", "evening"]},
-                {"group_no": 2, "kind": "separate", "positions": [3], "timings": ["morning"]},
-                {"group_no": 3, "kind": "one_pack", "positions": [4], "timings": ["evening"]},
-                {"group_no": 4, "kind": "crush", "positions": [6], "timings": ["morning"]},
-            ]}
+    return {"patient_id": 10, "source_key": 20, "prescription_id": 100, "version": 2, "voided_at": None, "issued_on": "2026-12-01", "prescription_kind": "regular", "mixes": [], "instructions": [],
+            "lines": [_line(1, 1, "111111111", "合成薬A錠5mg「甲」", timings=("morning", "evening"), usage="1日2回朝夕食後"),
+                      _line(2, 1, "222222222", "合成薬B錠10mg", timings=("morning", "evening"), usage="1日2回朝夕食後"),
+                      _line(3, 2, "333333333", "合成薬C錠5mg", timings=("morning",), usage="1日1回朝食後"),
+                      _line(4, 3, "444444444", "合成薬D錠2mg", timings=("evening",), usage="1日1回夕食後"),
+                      _line(5, 3, "555555555", "合成薬E錠10mg", timings=("evening",), usage="1日1回夕食後", pack_exclusion="moisture"),
+                      _line(6, 4, "666666666", "合成薬F錠25mg", timings=("morning",), usage="1日1回朝食後")],
+            "prep_groups": [{"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning", "evening"]},
+                            {"group_no": 2, "kind": "separate", "positions": [3], "timings": ["morning"]},
+                            {"group_no": 3, "kind": "one_pack", "positions": [4], "timings": ["evening"]},
+                            {"group_no": 4, "kind": "crush", "positions": [6], "timings": ["morning"]}]}
 
 def _cur(lines, *, issued_on="2026-12-29", prescription_kind="regular", **extra):
     return {"patient_id": 10, "source_key": 20, "issued_on": issued_on, "prescription_kind": prescription_kind, "lines": lines, "mixes": [], **extra}
@@ -37,8 +33,7 @@ class TestPharmacyReadCarryoverPlan(unittest.TestCase):
         for route in ("previous_do", "manual", "paper_qr", "techo_qr"):
             rows = [deepcopy(r) for r in prev["lines"]]
             rows[4]["pack_exclusion"] = ""
-            cur = _cur(rows, issued_on="" if route == "techo_qr" else "2026-12-29", dispensed_on="2026-12-29" if route == "techo_qr" else None,
-                       prescription_kind="" if route == "techo_qr" else "regular")
+            cur = _cur(rows, issued_on="" if route == "techo_qr" else "2026-12-29", dispensed_on="2026-12-29" if route == "techo_qr" else None, prescription_kind="" if route == "techo_qr" else "regular")
             before = (deepcopy(cur), deepcopy(prev))
             res = plan.plan_read_carryover(cur, prev, entry_route=route)
             self.assertEqual((cur, prev), before)
@@ -48,12 +43,12 @@ class TestPharmacyReadCarryoverPlan(unittest.TestCase):
             if route == "techo_qr":
                 self.assertTrue(res["header"]["issued_on"] is None and res["header"]["dispensed_on_not_used_as_issued_on"] and res["header"]["prescription_kind"] == "")
                 self.assertTrue(all(not c["eligible"] and c["reason"] == "prescription_kind_unspecified" for c in res["continuation"]))
-        cur_qr = _cur([_line(1, 1, "111111111", "合成薬A錠5mg", timings=("morning",), days=None), _line(2, 1, "222222222", "合成薬B錠10mg", timings=("morning",)),
-                       _line(3, 2, "333333333", "合成薬C錠5mg", timings=("morning",))])
-        res_qr = plan.plan_read_carryover(cur_qr, prev, entry_route="paper_qr", protected={3: {"packing": {"morning": "cleared"}}})
+        cur_qr = _cur([_line(1, 1, "111111111", "合成薬A錠5mg「甲」", timings=("morning",), days=None), _line(2, 1, "222222222", "合成薬B錠10mg", timings=("morning",)),
+                       _line(3, 2, "333333333", "合成薬C錠5mg", timings=("morning",)), _line(4, 3, "555555555", "合成薬E錠10mg", timings=("evening",), usage="1日1回夕食後")])
+        res_qr = plan.plan_read_carryover(cur_qr, prev, entry_route="paper_qr", protected={3: {"packing": {"morning": "cleared"}}, 4: {"packing": {"evening": "original"}}})
         self.assertIsNone(cur_qr["lines"][0]["days"])
         self.assertTrue(any(h["position"] == 1 and h["reason"] == "unread_or_unknown" for h in res_qr["holds"]))
-        self.assertTrue(any(c["position"] == 3 and c["current_origin"] == "cleared" and c["resolution"] == "keep_current" for c in res_qr["conflicts"]))
+        self.assertTrue({(c["position"], c["category"], c["resolution"]) for c in res_qr["conflicts"]} >= {(3, "packing", "keep_current"), (4, "pack_exclusion", "keep_current")})
 
     def test_group_non_shrink_non_expand_independence_and_exclusions(self):
         prev = _six_drug_base()
@@ -62,63 +57,71 @@ class TestPharmacyReadCarryoverPlan(unittest.TestCase):
         r_shrink = plan.plan_read_carryover(_cur(shrink), prev, entry_route="paper_qr")
         self.assertTrue(any(c["reason"] == "group_member_missing" and c["missing_previous_positions"] == [2] for c in r_shrink["comparisons"]))
         self.assertEqual([(g["kind"], g["positions"], g["timings"]) for g in r_shrink["proposals"]["prep_groups"]], [("separate", [2], ["morning"]), ("one_pack", [3], ["evening"])])
-        r_expand = plan.plan_read_carryover(_cur([deepcopy(prev["lines"][0]), deepcopy(prev["lines"][1]),
-                                                  _line(3, 1, "777777777", "合成薬G錠5mg", timings=("morning",), usage="1日1回朝食後")]), prev, entry_route="manual")
+        r_expand = plan.plan_read_carryover(_cur([deepcopy(prev["lines"][0]), deepcopy(prev["lines"][1]), _line(3, 1, "777777777", "合成薬G錠5mg", timings=("morning",), usage="1日1回朝食後")]), prev, entry_route="manual")
         self.assertTrue(any(c["reason"] == "group_member_added" and c["timing"] == "morning" and c["added_positions"] == [3] for c in r_expand["comparisons"]))
         self.assertEqual([(g["kind"], g["positions"], g["timings"]) for g in r_expand["proposals"]["prep_groups"]], [("one_pack", [1, 2], ["evening"])])
         prev_ext = deepcopy(prev)
-        prev_ext["prep_groups"].append({"group_no": 5, "kind": "one_pack", "positions": [4], "timings": ["evening"], "onetime": True})
+        prev_ext["lines"].append(_line(7, 5, "333333333", "合成薬C錠5mg", timings=(), usage="発熱時", line_kind="prn", form="2", days=None, times=5))
+        prev_ext["instructions"].append({"kind": "packing", "starts_on": "2026-12-01", "ends_on": "2026-12-14", "targets": [{"scope": "line", "number": 4}]})
         r_ext = plan.plan_read_carryover(_cur([
-            _line(1, 1, "111111112", "合成薬A錠2.5mg", timings=("morning", "evening"), usage="1日2回朝夕食後"),
+            _line(1, 1, "111111112", "合成薬A錠2.5mg「乙」", timings=("morning", "evening"), usage="1日2回朝夕食後"),
             _line(2, 1, "222222222", "合成薬B錠10mg", timings=("morning", "evening"), usage="1日2回朝夕食後", amount="2"),
-            _line(3, 2, "333333333", "合成薬C錠5mg", timings=("morning",), role="temporary"),
+            _line(3, 2, "333333333", "合成薬C錠5mg", timings=("morning",)),
             _line(4, 3, "333333333", "合成薬C錠5mg", timings=(), usage="発熱時", line_kind="prn", form="2", days=None, times=5),
             _line(5, 4, "888888888", "合成注射液10mg", timings=(), usage="持続皮下", line_kind="injection", form="5", route="continuous_sc", narcotic_pca=True, days=None),
             _line(6, 5, "999999999", "合成散薬M", timings=("morning",), mix_no=1, mixing=True),
+            _line(7, 6, "444444444", "合成薬D錠2mg", timings=("evening",), usage="1日1回夕食後", role="temporary"),
         ], mixes=[{"mix_no": 1, "rp_no": 5}]), prev_ext, entry_route="paper_qr")
         self.assertEqual({(c["position"], c["reason"]) for c in r_ext["comparisons"] if c["scope"] == "line"}, {(1, "same_name_different_strength"), (2, "dosage_changed")})
         self.assertTrue({"onetime_or_period_limited_excluded", "injection_or_pca_excluded", "mixing_ratio_excluded"} <= {h["reason"] for h in r_ext["holds"]})
-        cont = {c["position"]: c["reason"] for c in r_ext["continuation"]}
-        self.assertEqual((cont[3], cont[4]), ("temporary_in_regular_excluded", "same_ingredient_prn_excluded"))
+        self.assertEqual([(g["kind"], g["positions"]) for g in r_ext["proposals"]["prep_groups"]], [("separate", [3])])
+        cont = {c["position"]: (c["eligible"], c["reason"]) for c in r_ext["continuation"]}
+        self.assertEqual((cont[3][0], cont[4][1], cont[7][1]), (True, "same_ingredient_prn_excluded", "temporary_in_regular_excluded"))
+        prev_ot = deepcopy(prev)
+        prev_ot["onetime"] = {"targets": [{"group_no": "bad"}]}
+        self.assertEqual(plan.plan_read_carryover(_cur([deepcopy(r) for r in prev["lines"]]), prev_ot, entry_route="previous_do")["proposals"]["prep_groups"], [])
 
     def test_unresolved_81_181_281_techo_split_and_1765_never_cleared(self):
         prev = _six_drug_base()
         cases = [
-            ("paper_qr", [{"source": "paper", "record": "81", "scope": "prescription", "kind": "one_pack", "resolved": False}], {}, {"paper_81_target_unknown"}),
-            ("paper_qr", [{"source": "paper", "record": "181", "rp_no": 3, "kind": "one_pack", "resolved": False}], {}, {"paper_181_pack_exclusion_conflict"}),
-            ("paper_qr", [{"source": "paper", "record": "281", "position": 1, "kind": "one_pack", "resolved": False}], {}, {"paper_281_drug_unresolved"}),
-            ("techo_qr", [{"source": "techo", "record": "281", "position": 3, "resolved": False}, {"source": "techo", "record": "311", "rp_no": 1, "resolved": False}], {}, {"techo_281_unresolved", "techo_311_unresolved"}),
-            ("paper_qr", [], {"split_dispensing_unknown": True}, {"split_dispensing_quantity_unknown"}),
-            ("paper_qr", [], {"split_trace": [{"line_no": 1, "original_line": None}]}, {"split_origin_ambiguous"}),
+            ("paper_qr", [{"source": "paper", "record": "81", "scope": "prescription", "kind": "one_pack", "resolved": False}], {}, {"paper_81_target_unknown"}, {1, 2, 3, 4}),
+            ("paper_qr", [{"source": "paper", "record": "181", "rp_no": 3, "kind": "one_pack", "resolved": False}], {}, {"paper_181_pack_exclusion_conflict"}, {4}),
+            ("paper_qr", [{"source": "paper", "record": "281", "position": 1, "kind": "one_pack", "resolved": False}], {}, {"paper_281_drug_unresolved"}, {1}),
+            ("techo_qr", [{"source": "techo", "record": "281", "position": 3, "resolved": False}, {"source": "techo", "record": "311", "rp_no": 1, "resolved": False}], {}, {"techo_281_unresolved", "techo_311_unresolved"}, {1, 2, 3}),
+            ("paper_qr", [], {"split_dispensing_unknown": True}, {"split_dispensing_quantity_unknown"}, {1, 2, 3, 4}),
+            ("paper_qr", [], {"split_trace": [{"line_no": 1, "original_line": ""}]}, {"split_origin_ambiguous"}, {1}),
         ]
-        for route, recs, extra, expected in cases:
+        for route, recs, extra, expected, blocked in cases:
             res = plan.plan_read_carryover(_cur([deepcopy(r) for r in prev["lines"]], unresolved_records=recs, **extra), prev, entry_route=route)
             self.assertTrue(expected <= {u["reason"] for u in res["unresolved_checks"] if u["cleared_by_carryover"] is False}, expected)
-            if expected & {"paper_81_target_unknown", "split_dispensing_quantity_unknown"}:
-                self.assertEqual(res["proposals"]["prep_groups"], [])
-            elif "paper_181_pack_exclusion_conflict" in expected:
-                self.assertFalse(any(4 in g["positions"] for g in res["proposals"]["prep_groups"]))
-            elif "paper_281_drug_unresolved" in expected:
-                self.assertFalse(any(1 in g["positions"] for g in res["proposals"]["prep_groups"]))
-                self.assertTrue(any(g["positions"] == [4] for g in res["proposals"]["prep_groups"]))
+            self.assertTrue({p for g in res["proposals"]["prep_groups"] for p in g["positions"]}.isdisjoint(blocked), expected)
         ok_row = deepcopy(prev["lines"][3])
         ok_row["position"] = 1
-        r_ok = plan.plan_read_carryover(_cur([ok_row], unresolved_records=[{"source": "paper", "record": "281", "position": 1, "resolved": True, "resolution_kind": "inquiry_confirmed", "resolved_by": "pharmacist_1"}]), prev, entry_route="paper_qr")
-        self.assertEqual((r_ok["unresolved_checks"], len(r_ok["resolved_records"]), len(r_ok["proposals"]["prep_groups"])), ([], 1, 1))
+        r_ok = plan.plan_read_carryover(_cur([ok_row], unresolved_records=[{"source": "paper", "record": "281", "position": 1, "resolved": True, "resolution_kind": "inquiry_confirmed", "resolved_by": "ph1"}]), prev, entry_route="paper_qr")
+        r_fake = plan.plan_read_carryover(_cur([ok_row], unresolved_records=[{"source": "paper", "record": "281", "position": 1, "resolved": True}]), prev, entry_route="paper_qr")
+        self.assertEqual((r_ok["unresolved_checks"], len(r_ok["resolved_records"]), len(r_ok["proposals"]["prep_groups"]), len(r_fake["unresolved_checks"]), r_fake["proposals"]["prep_groups"]), ([], 1, 1, 1, []))
 
-    def test_inquiry_vs_dispense_only_days_and_disabled_recovery_flag(self):
+    def test_inquiry_vs_dispense_only_days_disabled_and_fail_closed_inputs(self):
         prev = _six_drug_base()
-        cur_inq = _cur([_line(1, 1, "111111111", "合成薬A錠5mg", timings=("morning", "evening"), usage="1日2回朝夕食後", days=21, paper_days=28,
+        cur_inq = _cur([_line(1, 1, "111111111", "合成薬A錠5mg「甲」", timings=("morning", "evening"), usage="1日2回朝夕食後", days=21, paper_days=28,
                               inquiry_change={"status": "confirmed", "prescriber_confirmed": True, "effective_days": 21, "inquiry_id": 501}, techo_arrival={"dispensed_days": 21}),
                         _line(2, 1, "222222222", "合成薬B錠10mg", timings=("morning", "evening"), usage="1日2回朝夕食後", days=28, paper_days=28)])
-        cur_disp = _cur([_line(1, 1, "111111111", "合成薬A錠5mg", timings=("morning", "evening"), usage="1日2回朝夕食後", days=28, paper_days=28,
-                               dispense_event={"dispensed_days": 21, "on_hand_days": 7}, techo_arrival={"dispensed_days": 21})])
+        cur_disp = _cur([_line(1, 1, "111111111", "合成薬A錠5mg「甲」", timings=("morning", "evening"), usage="1日2回朝夕食後", days=28, paper_days=28, dispense_event={"dispensed_days": 21, "on_hand_days": 7}, techo_arrival={"dispensed_days": 21})])
         r_inq, r_disp = plan.plan_read_carryover(cur_inq, prev, entry_route="paper_qr"), plan.plan_read_carryover(cur_disp, prev, entry_route="paper_qr")
         self.assertEqual((r_inq["day_reconciliations"][0]["case_kind"], r_inq["day_reconciliations"][0]["prescribed_days"]), ("inquiry_adjusted_days", 21))
-        self.assertEqual((r_disp["day_reconciliations"][0]["case_kind"], r_disp["day_reconciliations"][0]["prescribed_days"], r_disp["day_reconciliations"][0]["days_rewrite_blocked"]), ("dispense_only_shortened", 28, True))
-        self.assertEqual(cur_disp["lines"][0]["days"], 28)
+        self.assertTrue(any(c["reason"] == "group_days_mismatch" for c in r_inq["comparisons"]) and r_inq["proposals"]["prep_groups"] == [])
+        self.assertEqual((r_disp["day_reconciliations"][0]["case_kind"], r_disp["day_reconciliations"][0]["prescribed_days"], r_disp["day_reconciliations"][0]["days_rewrite_blocked"], cur_disp["lines"][0]["days"]), ("dispense_only_shortened", 28, True, 28))
         before = deepcopy(cur_inq)
-        r_dis = plan.plan_read_carryover(cur_inq, prev, entry_route="manual", disabled=True)
+        r_dis = plan.plan_read_carryover(cur_inq, {"lines": 123}, entry_route="manual", disabled=True)
         self.assertTrue(r_dis["disabled"] and cur_inq == before and r_dis["proposals"] == {"prep_groups": [], "pack_exclusions": [], "processing_candidates": []})
+        other_prev = deepcopy(prev)
+        other_prev["patient_id"] = 99
+        r_iso = plan.plan_read_carryover(_cur([_line(1, 3, "555555555", "合成薬E錠10mg", timings=("evening",), usage="1日1回夕食後")], unresolved_records=[{"source": "paper", "record": "181", "rp_no": 3, "kind": "one_pack", "resolved": False}]), other_prev, entry_route="paper_qr")
+        self.assertEqual(r_iso["unresolved_checks"][0]["reason"], "paper_181_unresolved")
+        r_zero = plan.plan_read_carryover(_cur([_line(1, 1, "111111111", "合成薬A錠5mg「甲」", amount="1/0")]), prev, entry_route="manual")
+        self.assertTrue(any(h["reason"] == "unread_or_unknown" for h in r_zero["holds"]))
+        for kw in ({"entry_route": "invalid"}, {"entry_route": "manual", "protected": {"1": {"packing": "manual"}}}, {"entry_route": "manual", "line_matches": {"1": 1}}):
+            with self.assertRaises(InvalidFields):
+                plan.plan_read_carryover(cur_inq, prev, **kw)
         with self.assertRaises(InvalidFields):
-            plan.plan_read_carryover(cur_inq, prev, entry_route="invalid")
+            plan.plan_read_carryover(cur_inq, "bad", entry_route="manual")
