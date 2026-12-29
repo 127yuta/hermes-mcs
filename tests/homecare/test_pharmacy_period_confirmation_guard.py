@@ -17,8 +17,7 @@ CHANGES = [dict(actor=2, staff_id=2), CLERK, NORMAL, dict(active=False), dict(re
 
 
 def form(*origins):
-    lines = [line(f"合成薬{i}", i, days=7, started_on="2026-01-02", ended_on="2026-01-08")
-             for i in range(1, len(origins) + 1)]
+    lines = [line(f"合成薬{i}", i, days=7, started_on="2026-01-02", ended_on="2026-01-08") for i, _ in enumerate(origins, 1)]
     values = dict(patient_id=7, issued_on="2026-01-01", prescription_kind="regular",
                   lines=lines, prep_groups=[], mixes=[], instructions=[])
     return dict(values=values, expected_patient_version=3), [dict(origin=o) for o in origins]
@@ -26,11 +25,10 @@ def form(*origins):
 
 def instruction(scope="line", number=1, kind="schedule"):
     target = dict(scope=scope) if scope == "prescription" else dict(scope=scope, number=number)
-    value = dict(pattern="daily") if kind == "schedule" else {}
-    if scope == "group":
-        kind, value = "packing", dict(method="one_pack")
-    elif scope == "mix":
-        kind, value = "mixing", dict(method="compound")
+    kind = {"group": "packing", "mix": "mixing"}.get(scope, kind)
+    value = {"schedule": dict(pattern="daily"), "packing": dict(method="one_pack"), "mixing": dict(method="compound"),
+             "processing": dict(method="crush", confirmation=dict(PROOF)), "narcotic_pca": dict(confirmation=dict(PROOF)),
+             "continuous_infusion": dict(applied_at="2026-01-01T08:00")}[kind]
     return dict(kind=kind, status="confirmed", targets=[target], origin=dict(kind="manual"), value=value)
 
 
@@ -58,11 +56,9 @@ def test_origin_and_authority_matrix():
 
 
 def test_missing_dates_never_fill_or_partially_confirm():
-    for role, kind in product(({}, CLERK, NORMAL), ("prn", "injection", "topical")):
+    for role, code in product(({}, CLERK, NORMAL), ("2", "5", "3")):  # 頓服・注射・外用
         body, sources = form("manual", "cleared")
-        code = {"prn": "2", "injection": "5", "topical": "3"}[kind]
-        row = line("合成薬2", 2, form=code, started_on=None, ended_on=None, days=None)
-        body["values"]["lines"][1] = row
+        row = body["values"]["lines"][1] = line("合成薬2", 2, form=code, started_on=None, ended_on=None, days=None)
         before = deepcopy((body, sources))
         shown = review(body, sources, STAFF | role)
         assert shown.can_register and not shown.initial_checked and not shown.can_confirm
@@ -167,23 +163,38 @@ def test_resend_only_the_original_approved_request():
         assert not can_resend(approved, request, origins, retry, elapsed_ms=1)
 
 
-def test_previous_judgements_cannot_authorize_this_prescription():
+def copied_form():
     body, origins = form("auto")
+    previous = dict(deepcopy(body["values"]), prescription_id=8, version=1)
+    body["values"]["copied_from"] = 8
+    return dict(body, expected_source_version=1), origins, previous
+
+
+def test_copied_schedule_matches_normalized_lines_but_resends_only_original():
+    body, origins, previous = copied_form()
+    previous["instructions"] = [instruction()]
+    body["values"]["instructions"] = [dict(instruction(), origin=dict(kind="prescription", id=8, version=1))]
+    full = review(body, origins, STAFF, source=previous)
+    raw = deepcopy(body)
+    row = raw["values"]["lines"][0]
+    row["dosage"] = dict(amount="1.00", unit="錠", potency="1")
+    del row["direction"]["form_name"], row["direction"]["supplements"]
+    compact = review(raw, origins, STAFF, source=previous)
+    assert full.can_confirm and compact.can_confirm and full.bindings == compact.bindings
+    approved = decide(compact, compact, checked=False, request_key=KEY)
+    retry = dict(STAFF, operation="resend", state="outcome_unknown")
+    for sent, allowed in ((raw, True), (body, False)):
+        assert can_resend(approved, dict(sent, request_key=KEY), origins, retry, source=previous, elapsed_ms=25) is allowed
+
+
+def test_previous_judgements_cannot_authorize_this_prescription():
+    body, origins, previous = copied_form()
     values = body["values"]
-    previous = dict(deepcopy(values), prescription_id=8, version=1, period_confirmed_by=1, period_confirmed_at=1,
-                    preparation_confirmed=True)
-    values["copied_from"] = 8
-    body["expected_source_version"] = 1
+    previous.update(period_confirmed_by=1, period_confirmed_at=1, preparation_confirmed=True)
     for source in (None, dict(previous, patient_id=8), dict(previous, version=2), dict(previous, prescription_id=9)):
         assert not review(body, origins, STAFF, source=source).can_register
     for kind in ("processing", "narcotic_pca", "continuous_infusion"):
         item = instruction(kind=kind)
-        if kind == "processing":
-            item["value"]["method"] = "crush"
-        if kind == "continuous_infusion":
-            item["value"]["applied_at"] = "2026-01-01T08:00"
-        else:
-            item["value"]["confirmation"] = dict(PROOF)
         previous["instructions"] = [item]
         values["instructions"] = []
         clean = review(body, origins, STAFF, source=previous)
@@ -205,9 +216,7 @@ def test_previous_judgements_cannot_authorize_this_prescription():
 
 def test_fresh_processing_check_needs_its_own_author():
     body, origins = form("auto")
-    item = instruction(kind="processing")
-    item["value"] = dict(method="crush", confirmation=dict(PROOF))
-    body["values"]["instructions"] = [item]
+    body["values"]["instructions"] = [instruction(kind="processing")]
     current = review(body, origins, STAFF)
     assert current.can_register and not current.initial_checked
     for change in (CLERK, NORMAL, dict(actor=2, staff_id=2)):
@@ -223,8 +232,7 @@ def test_recheck_only_instructions_bound_to_changed_courses():
         for row in values["lines"][:2]:
             row.update(rp_no=1, mix_no=1)
         values["lines"][-1]["rp_no"] = 2
-        if scope:
-            values["instructions"] = [instruction(scope)]
+        values["instructions"] = [instruction(scope)] if scope else []
         omitted = review(body, origins, STAFF)
         values["prep_groups"][0]["timings"] = []
         values["mixes"][0]["ratio_text"] = ""

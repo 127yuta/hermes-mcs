@@ -8,7 +8,7 @@ from mcs_util import payload_hash, positive
 from pharmacy_instruction_fields import FieldValueError
 import pharmacy_instructions as instructions
 import pharmacy_medication_changes as medication
-from pharmacy_prescriptions import FIELDS, LINE_FIELDS, _check_targets
+from pharmacy_prescriptions import FIELDS, LINE_FIELDS, _check_targets, _clean_line
 import pharmacy_rp as rp
 
 
@@ -141,11 +141,13 @@ def review(request, origins, context, *, source=None):
                     zip(rp.rp_numbers(lines), lines, origins, strict=True))
     previous = {p.rp_no for p in periods if p.started_on and p.origin in ("auto", "batch_reference")}
     individual = {p.rp_no for p in periods if p.started_on and p.origin in ("manual", "manual_retype_auto")}
-    # clean_prep は所属する行に調剤印を付ける。照合に使う欄だけを複製し、送信原文を保つ。
-    refs = [{k: line.get(k) for k in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
+    # 追加指示の照合だけにプレビューと同じ明細を使う。時点コードと再送用の原文を保つ。
     bad = []
+    if values.get("instructions"):
+        lines = [line | _clean_line(line, bad, f"lines.{i}") for i, line in enumerate(lines, 1)]
+    refs = [{k: line.get(k) for k in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
     groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), refs, bad)
-    values = dict(values, prep_groups=groups, mixes=mixes)
+    values = dict(values, lines=lines, prep_groups=groups, mixes=mixes)
     bindings = None if bad else _bindings(values, periods)
     writable, pharmacist = _rights(context)
     register = (context.get("operation") == "create" and context.get("state") == "ready"
