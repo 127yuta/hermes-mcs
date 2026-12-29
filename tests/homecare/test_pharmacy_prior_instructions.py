@@ -26,6 +26,25 @@ def _schedule(number=1, amount="1.5", *, unit="錠", scope="line"):
                         quantity={"amount": amount, "unit": unit, "basis": "product", "meaning": "single"})
 
 
+def test_prior_infusion_only_returns_axes_and_positions_after_a_move():
+    def course(position, concentration, **details):
+        instruction = _instruction("continuous_infusion", "line", position,
+                                   total_volume={"amount": "12", "unit": "mL"},
+                                   concentration={"numerator_amount": concentration, "numerator_unit": "mg",
+                                                  "denominator_amount": "1", "denominator_unit": "mL"},
+                                   **details)
+        return {"lines": [{}, {}], "instructions": [instruction]}
+
+    previous = course(2, "10", duration={"amount": "24", "unit": "hour"}, note="合成の補足")
+    for duration, missing in (({"amount": "24", "unit": "hour"}, []), (None, ["duration"])):
+        current = course(1, "5", note="合成の補足", **({"duration": duration} if duration else {}))
+        result = instruction_diff.compare_prior_instructions(previous, current, {2: 1, 1: 2})
+        assert result == {"status": "different", "items": [{
+            "kind": "continuous_infusion", "status": "different", "changed_axes": ["concentration"],
+            "uncomparable_axes": missing, "previous_positions": [2], "current_positions": [1],
+        }]}
+
+
 class TestPriorInstructions(TestCase):
     def setUp(self):
         folder = TemporaryDirectory()

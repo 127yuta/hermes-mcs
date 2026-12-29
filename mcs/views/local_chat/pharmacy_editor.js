@@ -1198,20 +1198,27 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return result;
   };
   const comparisonParts = (data, reviewing = false) => {
-    if (reviewing && !data.previous && !["unreadable_direction", "unreadable_targets"].includes(data.comparison_state)) return [];
-    const parts = [];
-    if (data.previous) {
-      const source = [dayLabel(data.previous.issued_on), data.previous.institution, data.previous.department].filter(Boolean).join(" ");
-      const changes = data.differences || [];
-      parts.push(el("h3", "前回との違い", "", el("small", "　" + source, "hc-quiet")));
-      const list = items => el("ul", null, "rx-differences", ...items.map(text => el("li", text)));
-      const shown = reviewing ? changes.length : 5;
-      if (changes.length) parts.push(list(changes.slice(0, shown)));
-      else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
-      if (changes.length > shown) parts.push(el("details", null, "", el("summary", `ほか${changes.length - shown}件`), list(changes.slice(shown))));
-    } else parts.push(el("h3", "前回との違い"), el("p", rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
-    if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
-    return parts;
+    const source = grid.viewSource();
+    const copy = !current && copiedFrom && source ? {...source, issued_on: copiedFrom.issued_on,
+      dispensed_on: copiedFrom.dispensed_on, label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
+    const turn = previewTurn, allowed = grid.changeScope(), level = hc.meta?.write_level;
+    const {prescription_id: id, version} = source || {};
+    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+    const available = button => {
+      const edition = grid.viewSource();
+      return turn === previewTurn && allowed() && !document.hidden && !form.rxComposing && level === hc.meta?.write_level &&
+        rxCanEnter(patientId) && edition?.prescription_id === id && edition?.version === version &&
+        outlook.contains(button) && rxShown(button);
+    };
+    return rxPrescriptionComparison(data, {reviewing, copy, defaults: !current && defaults?.review,
+      current, positions: current && rows.map(row => current.lines[row.loadedPosition - 1]?.position),
+      available, jump: index => {
+        const input = rows[index]?.inputs.drug_name;
+        if (!input || input.disabled || !form.contains(input) || input.value.trim() !== data.lines[index].drug_name) return;
+        revealEditorField(input);
+        focusField(input, {preventScroll: true});
+        input.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      }});
   };
   const drawComparison = data => {
     rxDrawMarks(grid, data);

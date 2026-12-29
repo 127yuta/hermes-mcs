@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {content, settle, button} = require("../runtime");
+const {content, settle, button, document} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -72,4 +72,165 @@ async function checkRxMarks() {
     assert.equal(h.created().length, 0);
   } finally {h.restore();}
 }
-module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks))];
+
+async function checkComparedSourcesAndReturn() {
+  const h = rxWorkspaceHarness();
+  const form = h.run("rxForm")(1, rxPreviousRecord({issued_on: "2026-12-25"}), () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const [first, second, third] = form.grid.rows(), outlook = form.querySelector(".rx-outlook");
+    const lines = form.grid.collect().lines;
+    const previous = {prescription_id: 5, version: 4, issued_on: "2026-12-01", institution: "合成医院", department: "内科"};
+    const marks = {lines: [
+      {state: "changed", position: 1, previous_position: 2, fields: [{key: "daily", label: "1日量", before: "2錠", after: "1錠"}]},
+      {state: "uncertain", position: 2, fields: []}, {state: "added", position: 3, fields: []}],
+      missing: [{position: 1, state: "uncertain", text: "対応未確定　前回1行目 見本錠B 5mg"},
+        {position: 5, state: "missing", text: "今回の処方に記載なし　見本錠C"}], groups: [], mixes: []};
+    const instruction = {kind: "continuous_infusion", status: "different", previous_positions: [2], current_positions: [1],
+      changed_axes: ["concentration"], uncomparable_axes: ["duration"], value: {note: "非表示の注記", amount: "912.37"},
+      confirmation: "非表示の確認記録"};
+    const layer = (position, origin, amount, days) => ({position, origin_key: "pos:" + origin, origin_position: origin,
+      drug_name: lines[[1, 0, 2, 3][origin - 1]].drug_name, amount, unit: "錠", days});
+    const paper = {present: true, header: {issued_on: "2026-12-25", version: 2},
+      lines: [layer(1, 1, "1", 7), layer(2, 2, "3", 28), layer(3, 3), layer(4, 4)]};
+    const registered = {present: true, header: {prescription_id: 7, version: 3},
+      lines: [layer(1, 2, "1", 28), layer(2, 1, "1", 28), layer(3, 3), layer(4, 4)],
+      trace: {row_ids: [2, 1, 3, 4], excluded: []}};
+    const diff = {original_version: 2, revised_version: 3, header_changes: [
+      {field: "department", original: "内科", revised: "総合内科"}, {field: "note", original: "非表示の備考"}],
+      line_changes: [
+        {original_position: 1, revised_position: 2, status: "changed", origin_key: "pos:1",
+          fields: [{field: "days", original: 7, revised: 28}]},
+        {original_position: 2, revised_position: 1, status: "changed", origin_key: "pos:2",
+          fields: [{field: "amount", original: "3", revised: "1"}]}]};
+    const compared = {previous, comparison_state: "ok", marks, instruction_comparison: {status: "different", items: [instruction]},
+      three_layer: {layers: {paper_origin: paper, registered}, comparisons: {origin_vs_registered: diff}}};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, compared);
+    const edit = async text => {h.type(form, text, first.more.comment); h.flush(); await settle();};
+    await edit("比較");
+    button(form, "差分・確認").click();
+    const text = content(outlook);
+    assert.match(text, /交付日 .*12\/1.*合成医院 内科 処方ID 5 第4版.*変更1薬.*比較不能2薬.*今回だけ1薬.*前回だけ1薬/s);
+    assert.match(text, /紙の原指示と今回の入力.*交付日 .*12\/25.*第2版.*変更2薬.*受付1欄.*診療科 内科 → 総合内科/s);
+    assert.match(text, /前回5行目だけ.*見本錠C/s);
+    assert.doesNotMatch(text, /中止|実施済み|非表示|912\.37|指示なし|変更なし/);
+    const buttons = outlook.querySelectorAll(".rx-compare-jump");
+    assert.equal(buttons.length, 4);
+    assert.match(content(buttons[0].parentNode), /前回2行目.*2錠 → 1錠.*濃度に変更.*投与時間は比較不能.*紙2行目.*3錠 → 1錠/s);
+    assert.match(content(buttons[1].parentNode), /対応不明.*紙1行目.*7日分 → 28日分/s);
+    assert.match(content(buttons[2].parentNode), /今回だけ/);
+    assert.equal(buttons[3].parentNode.hidden, true);
+    const before = [h.reads.length, h.posts.length], snapshot = JSON.stringify(form.grid.collect());
+    const filter = outlook.querySelector(".rx-compare-filter");
+    assert.match(content(outlook), /表示対象外 1薬/);
+    filter.click();
+    assert.equal(buttons[3].parentNode.hidden, false);
+    buttons[1].click();
+    assert.equal(document.activeElement, second.inputs.drug_name);
+    assert.equal(form.dataset.stage, "lines");
+    button(form, "差分・確認").click();
+    filter.click();
+    assert.equal(buttons[1].parentNode.hidden, false);
+    assert.equal(buttons[1].getAttribute("aria-current"), "true");
+    filter.click();
+    assert.match(content(outlook), /選択中.*見本錠B 10mg/);
+    assert.deepEqual([h.reads.length, h.posts.length], before);
+    assert.equal(JSON.stringify(form.grid.collect()), snapshot);
+    const level = h.model.meta.write_level;
+    h.model.meta.write_level = "read";
+    buttons[2].click();
+    assert.notEqual(document.activeElement, third.inputs.drug_name);
+    h.model.meta.write_level = level;
+    diff.revised_version++;
+    await edit("版が異なる");
+    assert.match(content(outlook), /紙と比較不能/);
+    assert.doesNotMatch(content(outlook), /3錠 →|7日分 →/);
+    buttons[0].click();
+    assert.equal(form.dataset.stage, "review");
+    diff.revised_version--;
+    registered.trace.row_ids = [1, 1, 3, 4];
+    await edit("元行が重複");
+    assert.doesNotMatch(content(outlook), /3錠 →|7日分 →/);
+    registered.trace.row_ids = [2, null, 3, 4];
+    registered.trace.excluded = [1];
+    registered.lines[1].origin_key = "registered:2";
+    diff.line_changes = [diff.line_changes[1], {status: "removed", original_position: 1, origin_key: "pos:1"},
+      {status: "added", revised_position: 2, origin_key: "registered:2"}];
+    await edit("同名の別行に差し替え");
+    assert.match(content(outlook), /紙1行目だけ.*入力から外した薬.*紙になく今回の入力に追加/s);
+    assert.doesNotMatch(content(outlook), /7日分 →|中止/);
+    assert.equal(outlook.querySelectorAll(".rx-compare-jump").length, 4);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkPriorEditionAndScope() {
+  const h = rxWorkspaceHarness();
+  try {
+    const copy = rxPreviousRecord({issued_on: "2026-12-15", department: "外科", prescription_kind: "temporary",
+      effective_source_id: 10, dispensed_on: "2026-12-17"});
+    h.answers["hc/pharmacy/prescriptions"] = {items: [copy], previous: [copy], more: false};
+    const form = h.run("rxForm")(1, null, () => {}, {doFrom: copy});
+    await settle();
+    const outlook = form.querySelector(".rx-outlook"), pending = [];
+    const prior = {issued_on: "2026-12-01", prescription_id: 2, version: 4, institution: "合成医院", department: "内科"};
+    const base = {previous: prior, comparison_state: "ok", marks: {lines: [], groups: [], mixes: [], missing: []}};
+    h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => pending.push(fields => resolve(rxChecked(sent, fields))));
+    const issue = form.querySelector('[name="issued_on"]');
+    h.type(form, "regular", form.querySelector('[name="prescription_kind"]'));
+    for (const date of ["2026-12-25", "2026-12-26", "2026-12-25"]) {
+      h.type(form, date, issue);
+      h.flush();
+      await settle();
+    }
+    assert.equal(pending.length, 3);
+    pending[2](base);
+    await settle();
+    assert.match(content(outlook), /前回との違い.*12\/1.*内科.*第4版.*前回Doの写し元（臨時）.*12\/15.*外科.*第3版.*調剤日.*12\/17/s);
+    assert.doesNotMatch(content(outlook), /定期|中止|別紙|実施済み/);
+    for (const resolve of pending.slice(0, 2)) resolve({...base, previous: {...prior, version: 9}});
+    await settle();
+    assert.doesNotMatch(content(outlook), /第9版/);
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {...base, medication_changes: [
+      {relation: "stop", previous: {prescription_id: 2, version: 3, position: 5}, confirmation: "confirmed", evidence: "非表示"}]});
+    h.type(form, "指示", form.grid.rows()[0].more.comment);
+    h.flush(); await settle();
+    assert.match(content(outlook), /中止指示の参照先.*処方ID 2 第3版 5行目.*別の版/);
+    assert.doesNotMatch(content(outlook), /非表示|実施済み|今回5行目/);
+    assert.equal(form.grid.collect().lines.length, 4);
+    assert.equal(h.created().length, 0);
+  } finally {h.restore();}
+}
+
+function checkComparisonWithoutInventedLinks() {
+  const h = rxWorkspaceHarness();
+  try {
+    const compare = h.run("rxPrescriptionComparison");
+    const prior = {prescription_id: 2, version: 4, issued_on: "2026-12-01", department: "内科"};
+    const copy = {...prior, prescription_kind: "regular", label: "前回Doの写し元"};
+    const render = (values, source = copy) => {
+      const root = document.createElement("div");
+      root.append(...compare({lines: [{drug_name: "合成錠"}, {drug_name: "合成錠"}], ...values},
+        {copy: source, defaults: "いつもの調剤方法（2026-12-20の版）"}));
+      return root;
+    };
+    const marks = {lines: [1, 2].map(position => ({position, previous_position: 1, state: "changed",
+      fields: [{key: "daily", label: "1日量", before: "913錠", after: "2錠"}]})), missing: [], groups: [], mixes: []};
+    const section = render({marks, previous: prior, regular_copy: {positions: [1, 2]}});
+    assert.match(content(section), /比較不能2薬.*定期内服の写し元（定期）.*処方ID 2 第4版.*患者の初期値.*12-20/s);
+    assert.doesNotMatch(content(section), /913錠|変更なし/);
+    const other = render({comparison_state: "no_same_source", unchosen: prior}, {...copy, prescription_id: 8,
+      department: "外科", prescription_kind: ""});
+    assert.match(content(other), /処方元の違う処方とは比べていません.*比較対象外.*内科.*区分未確認.*外科/s);
+    assert.doesNotMatch(content(other), /定期|中止|記載なし/);
+    const none = render({comparison_state: "first", unchosen: null}, null);
+    assert.match(content(none), /比べる前回の処方はありません/);
+    assert.doesNotMatch(content(none), /処方ID 2|中止|交付済み|実施済み/);
+    assert.equal(none.querySelector(".rx-compare-jump"), null);
+  } finally {h.restore();}
+}
+
+module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
+  whenPharmacy(collected("1730 checkComparisonWithoutInventedLinks", checkComparisonWithoutInventedLinks)),
+  whenPharmacy(collected("1730 checkComparedSourcesAndReturn", checkComparedSourcesAndReturn)),
+  whenPharmacy(collected("1730 checkPriorEditionAndScope", checkPriorEditionAndScope))];
