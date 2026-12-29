@@ -1,5 +1,4 @@
 """旧版の予定と現物記録から、一包化後の変更で見直す範囲だけを返す。"""
-from collections import defaultdict
 from datetime import date
 from operator import itemgetter
 from typing import NamedTuple
@@ -67,30 +66,21 @@ def _spans(old, number, slot, start, end):
             yield lower, upper, daily
 
 
-def _days(old, number, item, row):
-    """服用時点ごとに対象日を絞り、日付不明にまとめる前に未確認の重なりを反映する。"""
-    dates, pending = set(), []
+def _ranges(old, number, item, row):
     for slot in item.get("timings") or SLOTS:
         if row["timing"] not in (slot, "unknown"):
             continue
         for start, end, daily in _spans(old, number, slot, row["starts_on"], row["ends_on"]):
             if not all(map(calendar_date, (start, end, item.get("starts_on")))):
-                yield None, False
+                yield (), False
                 return
             first, last = max(start, item["starts_on"]), min(end, item.get("ends_on", end))
             rank = SLOTS.index(slot)
             skip_first = first == item["starts_on"] and rank < SLOTS.index(item.get("first_timing", SLOTS[0]))
             skip_last = last == item.get("ends_on") and rank > SLOTS.index(item.get("last_timing", SLOTS[-1]))
             span = range(date.fromisoformat(first).toordinal() + skip_first, date.fromisoformat(last).toordinal() + 1 - skip_last)
-            if daily and slot == row["timing"]:
-                dates.update(span)
-            elif span:
-                pending.append(span)
-    for day in dates:
-        yield date.fromordinal(day).isoformat(), not any(day in span for span in pending)
-    for span in pending:
-        if not all(day in dates for day in span):
-            yield date.fromordinal(span.start).isoformat() if len(span) == 1 else None, False
+            if span:
+                yield span, daily and slot == row["timing"]
 
 
 def _companions(old, changed, affected, day, slot, reasons):
@@ -126,29 +116,37 @@ def _binding(old, row, number):
     if (not isinstance(keys, list) or len(keys) != len(old["lines"]) or number is None or number > len(keys)
             or not all(map(positive, keys)) or keys != sorted(set(keys))):
         return None
-    unknown = False
-    for target in targets:
-        if target.get("prescription_version") != old["version"] or target.get("position") not in keys:
-            unknown = True
-        elif target["position"] == keys[number - 1]:
-            if ("instruction_version" in target and "instruction_version" in old
-                    and target["instruction_version"] != old["instruction_version"]):
-                return None
-            return True
-    return None if unknown else False
+    valid = [t for t in targets if t.get("prescription_version") == old["version"] and t.get("position") in keys]
+    for target in valid:
+        if target["position"] == keys[number - 1]:
+            version = old.get("instruction_version")
+            return True if "instruction_version" not in old or target.get("instruction_version", version) == version else None
+    return False if len(valid) == len(targets) else None
 
 
-def _review(old, row, ref, by_moment, handling, historical):
+def _by_day(old, items, row):
+    """観察内の全薬で対象日を共有し、どの日にも割り当てられない分だけ日付不明に残す。"""
+    dates, periods = set(), []
+    for number, item in items:
+        bound = _binding(old, row, number)
+        for span, daily in _ranges(old, number, item, row):
+            periods.append((span, (number, item, bound, daily)))
+            if bound is not False and (daily or len(span) == 1):
+                dates.update(span)
+    result = {date.fromordinal(day).isoformat(): [entry for span, entry in periods if day in span] for day in dates}
+    if rest := [entry for span, entry in periods if not span or not all(day in dates for day in span)]:
+        result[None] = rest
+    return result
+
+
+def _review(old, row, ref, by_day, handling, historical):
     day, slot = ref.moment
     changed, pending, reasons = set(), set(), set()
-    for number, item, daily in by_moment[ref.moment]:
-        bound = _binding(old, row, number)
+    for number, item, bound, daily in by_day[day]:
         if bound is False:
             continue
-        if not bound:
-            reasons.add("target_unknown")
-        elif not daily or not day:
-            reasons.add("schedule_unknown")
+        if not bound or not daily or not day:
+            reasons.add("schedule_unknown" if bound else "target_unknown")
         uncertain = item["confirmation"] != "confirmed" or item["relation"] == "unknown"
         if uncertain:
             reasons.add("change_unknown")
@@ -164,8 +162,8 @@ def _review(old, row, ref, by_moment, handling, historical):
     reasons.update(reason for reason, applies in checks.items() if applies)
     historical = historical or not row["current"]
     observed = not historical and not reasons
-    affected = {n for n, _, _ in by_moment[ref.moment]}
-    undated = {n for n, item, _ in by_moment.get((None, slot), ()) if n is None or not item.get("starts_on")}
+    affected = {n for n, *_ in by_day[day]}
+    undated = {n for n, item, *_ in by_day.get(None, ()) if not item.get("starts_on")}
     candidates = _companions(old, changed, affected, day, slot, reasons) if changed else {}
     if day and undated & (changed | pending | candidates.keys()):
         reasons.add("change_unknown")
@@ -205,15 +203,12 @@ def review_scope(old, changes, observations, *, handling=None):
                       or any(other == key and newer > version for other, newer in editions))
         items = list(_changes(old, change))
         for row in rows:
-            by_moment = defaultdict(list)
-            for number, item in items:
-                for day, daily in _days(old, number, item, row):
-                    by_moment[day, row["timing"]].append((number, item, daily))
-            for moment in by_moment:
+            by_day = _by_day(old, items, row)
+            for day in by_day:
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
-                                moment, (row["place_kind"], row["place"]))
+                                (day, row["timing"]), (row["place_kind"], row["place"]))
                 if ref not in result:
-                    result[ref] = _review(old, row, ref, by_moment, (handling or {}).get(ref, {}), historical)
+                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical)
 
     def order(ref):
         day, slot = ref.moment

@@ -26,9 +26,8 @@ def _old(*instructions):
 
 
 def _stop(number=1, **fields):
-    prior = dict(prescription_id=11, version=3, position=number)
-    return dict(dict(previous=prior, relation="stop", starts_on=START, first_timing=PM, timings=[PM],
-                     evidence="prescription", confirmation="confirmed"), **fields)
+    return dict(previous=dict(prescription_id=11, version=3, position=number), relation="stop", starts_on=START,
+                first_timing=PM, timings=[PM], evidence="prescription", confirmation="confirmed") | fields
 
 
 def _change(*items, key=11, version=4):
@@ -102,18 +101,24 @@ class PackReviewScope(TestCase):
             old["instructions"] = [dict(EVENING, status=status)]
             self.assertFalse(review_scope(old, changes, [tenth]))
 
+    def _check_days(self, old, change):
+        facts = {r["reference"]: {"collection": "collected"} for r in review_scope(_old(), [_change(_stop())], [_seen()])}
+        rows = review_scope(old, [change], [_seen()], handling=facts)
+        self.assertEqual([r["group"] for r in rows], ["review", "review", "unknown", "unknown", "review"])
+        old["instructions"].reverse()
+        change["medication_changes"].reverse()
+        for day, row in zip(DAYS, rows, strict=True):
+            single, = review_scope(old, [change], [_seen(starts_on=day, ends_on=day)], handling=facts)
+            self.assertEqual(single, dict(row, starts_on=day, ends_on=day))
+        return rows
+
     def test_overlapping_schedule_is_pending_on_the_same_days_as_single_observations(self):
-        changes = [_change(_stop())]
-        facts = {r["reference"]: {"collection": "collected"} for r in review_scope(_old(), changes, [_seen()])}
+        target = [{"scope": "line", "number": 5}]
         for status in ("unknown", "conflict", "omitted"):
-            old = _old(DAILY, dict(EVENING, status=status, starts_on="2027-01-12", ends_on="2027-01-13"))
-            rows = review_scope(old, changes, [_seen()], handling=facts)
-            self.assertEqual([r["group"] for r in rows], ["review", "review", "unknown", "unknown", "review"])
-            old["instructions"].reverse()
-            for day, row in zip(DAYS, rows, strict=True):
-                self.assertEqual(_names(row)["pending"], ["A"] if day in DAYS[2:4] else [])
-                single, = review_scope(old, changes, [_seen(starts_on=day, ends_on=day)], handling=facts)
-                self.assertEqual(single, dict(row, starts_on=day, ends_on=day))
+            pending = dict(EVENING, status=status, starts_on=DAYS[2], ends_on=DAYS[3])
+            other = _old(dict(DAILY, targets=target, ends_on=DAYS[1]), dict(pending, targets=target))
+            for old, change, drug in ((_old(DAILY, pending), _change(_stop()), "A"), (other, _change(_stop(), _stop(5)), "E")):
+                self.assertEqual([_names(r)["pending"] for r in self._check_days(old, change)], [[], [], [drug], [drug], []])
 
     def test_uncertain_schedule_still_has_bounds(self):
         for fields in (dict(interval_days=2), dict(started_on=None)):
@@ -143,10 +148,8 @@ class PackReviewScope(TestCase):
                                (dict(targets=[], witnessed=False), "target_unknown")):
             with self.subTest(reason=reason):
                 result = review_scope(_old(), [_change(_stop())], [_seen(**fields)])
-                self.assertTrue(result)
+                self.assertEqual([r["reference"].moment[0] for r in result], DAYS if reason == "target_unknown" else [None])
                 self.assertTrue(all(reason in r["reasons"] and not r["changed"] and not r["observed_set"] for r in result))
-                if reason != "target_unknown":
-                    self.assertEqual([r["reference"].moment[0] for r in result], [None])
 
     def test_observation_is_not_receipt_use_or_completion(self):
         for fields in (dict(place="未確認"), dict(place="場所不明"), dict(result="empty"),
@@ -165,6 +168,11 @@ class PackReviewScope(TestCase):
         row, = review_scope(old, [change], rows)
         self.assertIn("target_unknown", row["reasons"])
         self.assertFalse(row["changed"])
+        hold = _stop(previous={"position": 2}, relation="hold", starts_on=DAYS[2], ends_on=DAYS[3])
+        change["medication_changes"] = [_stop(previous={"position": 1}), hold]
+        rows = self._check_days(old, change)
+        self.assertEqual([_names(r)["planned_companions"] for r in rows], [["A"], ["A"], [], [], ["A"]])
+        self.assertEqual([r["reasons"] for r in rows], [[], [], ["target_unknown"], ["target_unknown"], []])
 
     def test_explicit_old_edition_and_stored_position_only(self):
         old, seen = _old(), _seen(starts_on=END)
