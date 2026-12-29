@@ -243,16 +243,7 @@ def test_paid_response_is_settled_when_guard_cannot_read_settings(routed, monkey
             "content": [{"type": "text", "text": '{"symptoms":[]}'}],
             "usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
 
-    monkeypatch.setattr(worker, "load_config", load)
-    monkeypatch.setattr(extract_llm_context, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_prepare, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_provider, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_qc, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_resident, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_runner, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_selection, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
-    monkeypatch.setattr(cloud_inference, 'load_config', load)
+    _patch_load_config(monkeypatch, load)
     monkeypatch.setattr(AnthropicClient, "request", request)
     deadline = time.monotonic() + 180
     def provider():
@@ -274,6 +265,11 @@ def test_paid_response_is_settled_when_guard_cannot_read_settings(routed, monkey
     assert not first.discarded and first.final_disposition is None
     saved = [tuple(row) for row in led.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")]
     unavailable[0] = False
+    # A readable configuration alone does not prove who paid for the saved answer.
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud_policy, "api_key", lambda *_: "synthetic-replacement")
+        with pytest.raises(cloud_inference.CloudObservationIncomplete, match="cloud_key_unverified"):
+            provider()("synthetic", deadline=deadline, max_tokens=100)
     assert first("synthetic", deadline=deadline, max_tokens=100)['reused_response'] is True
     assert provider()("synthetic", deadline=deadline, max_tokens=100)['reused_response'] is True
     assert [tuple(row) for row in led.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")] == saved
@@ -295,16 +291,7 @@ def test_unreadable_guard_never_posts_and_settles_a_reserved_unsent_attempt(
         if (bool(reserved) if fails_on_read == 4 else reads[0] >= fails_on_read):
             raise error_type("synthetic")
         return cfg
-    monkeypatch.setattr(worker, "load_config", load)
-    monkeypatch.setattr(extract_llm_context, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_prepare, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_provider, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_qc, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_resident, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_runner, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_selection, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
-    monkeypatch.setattr(cloud_inference, 'load_config', load)
+    _patch_load_config(monkeypatch, load)
     monkeypatch.setattr(AnthropicClient, "request", lambda *args, **kwargs: pytest.fail("unexpected post"))
     deadline = time.monotonic() + 180
     provider = cloud_inference.CloudInferenceUnit(led, cfg, route="reextract", project_id=1, unit_key="synthetic",
@@ -333,16 +320,7 @@ def test_transient_read_error_after_reservation_stays_unsent_without_scope_disca
             failed[0] = True
             raise mcs_util.ProviderSettingsUnreadable("synthetic")
         return cfg
-    monkeypatch.setattr(worker, "load_config", load)
-    monkeypatch.setattr(extract_llm_context, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_prepare, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_provider, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_qc, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_resident, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_runner, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_selection, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
-    monkeypatch.setattr(cloud_inference, 'load_config', load)
+    _patch_load_config(monkeypatch, load)
     monkeypatch.setattr(AnthropicClient, "request", lambda *args, **kwargs: pytest.fail("unexpected post"))
     deadline = time.monotonic() + 180
     provider = cloud_inference.CloudInferenceUnit(led, cfg, route="reextract", project_id=1, unit_key="synthetic",
@@ -370,16 +348,7 @@ def test_config_read_failure_preserves_previously_settled_response(routed, monke
         return 200, {}, json.dumps({"model": worker.anthropic_client.MODEL, "stop_reason": "end_turn",
             "content": [{"type": "text", "text": '{"symptoms":[]}'}],
             "usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
-    monkeypatch.setattr(worker, "load_config", load)
-    monkeypatch.setattr(extract_llm_context, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_prepare, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_provider, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_qc, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_resident, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_runner, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_selection, 'load_config', worker.load_config)
-    monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
-    monkeypatch.setattr(cloud_inference, 'load_config', load)
+    _patch_load_config(monkeypatch, load)
     monkeypatch.setattr(AnthropicClient, "request", request)
     deadline = time.monotonic() + 180
     provider = cloud_inference.CloudInferenceUnit(led, cfg, route="reextract", project_id=1, unit_key="synthetic",

@@ -222,8 +222,8 @@ LLM_RUN_CODES = frozenset({
 # Read failures specific to the Local AI progress report.
 AI_PROGRESS_ERROR_CODES = frozenset({"chart_scope_unavailable", "empty_chart"})
 INGEST_ERROR_CODES = frozenset({"drain_schedule_invalid"})
-# A transaction rolled back before retrying locally. This is not a patient-summary quality verdict.
-CLOUD_ACCOUNTING_ERROR_CODES = frozenset({"cloud_local_restart_refused"})
+# Refusals during reservation or recovery do not describe patient-summary quality.
+CLOUD_ACCOUNTING_ERROR_CODES = frozenset({"cloud_key_unverified", "cloud_local_restart_refused"})
 # Refusals when reading patient context do not change the vocabulary of generated summaries.
 PATIENT_VIEW_ERROR_CODES = frozenset({
     "bad_role", "patient_context_link_unverified", "patient_context_read_changed", "patient_context_scope_changed",

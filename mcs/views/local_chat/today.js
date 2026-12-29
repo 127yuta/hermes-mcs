@@ -1226,7 +1226,7 @@ function visitsLeft(visits, now) {
   return {text: `${text}・次は ${next.start_time} ${patient}` + (others ? "・" + others : ""),
     total: text, patient, next: dayVisitRef(next), together, others};
 }
-// ``show`` receives the same rows for the board below: undefined while a new range is read, null when they are unknown.
+// The board and recording review share one schedule: undefined while reading, null on failure.
 function todayVisitLine(screenSignal, readHeader, show = () => {}) {
   const line = el("section", null, "today-collab-banner today-visit-line actor-restricted", {"aria-label": "今日の訪問", role: "status"});
   const reads = panelReads(screenSignal);
@@ -1235,8 +1235,9 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
     el("span", null, "today-visit-action", el("span", "予定を見る"), icon("chevron")));
   let date, visits, current, target;
   function problem(message) {
+    reads.cancel();
     visits = target = null;
-    show(null);
+    show(null, date, {problem: message});
     label.textContent = "";
     line.replaceChildren(el("span", message, "state-note"),
       el("button", "訪問予定を更新する", "text-button", {type: "button", onclick: () => read()}));
@@ -1269,7 +1270,7 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
     if (screenSignal?.aborted || !line.isConnected) return;
     const {signal, current: active} = reads.begin(() => line.isConnected);
     visits = target = null;
-    if (!keep) show(undefined);
+    show(undefined, date, {keep});
     button.removeAttribute("aria-label");
     label.textContent = "";
     line.replaceChildren(el("span", "今日の訪問予定を読み込んでいます…", "hc-quiet"));
@@ -1289,7 +1290,7 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
       visits = inside.map(({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}) =>
         ({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at}));
       line.updateVisit();
-      if (visits) show(inside, date);
+      if (visits) show(inside, date, {signal});
     } catch {
       if (active()) problem("今日の訪問予定を読み込めませんでした。");
     }
@@ -1298,6 +1299,48 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
   line.refreshActor = () => read();
   line.reread = () => read(api, true);
   return {line, read: () => read(readHeader), reread: line.reread};
+}
+
+// A schedule can arrive before or after the disclosure opens. Only a settled
+// schedule supplies ids, and its signal expires the card on the next read.
+function todayAudioResume(retry) {
+  const heading = el("summary", "録音の確認再開");
+  const body = el("div");
+  const panel = el("details", null, "hc-details today-audio-resume", heading,
+    el("div", null, "schedule-buttons", el("button", "録音管理を開く", "button", {
+      type: "button", onclick: () => setScreen("office", {section: "recordings"}),
+    })), body);
+  let schedule, allStaffScope;
+  function mount() {
+    if (!panel.open || !panel.isConnected || body.firstChild || !schedule?.current() || schedule.signal?.aborted) return;
+    body.append(visitAudioReviewResumeCard({
+      visitIds: schedule.ids, visitMeta: schedule.meta, staffId: hc.actor, screenSignal: schedule.signal,
+      refreshSchedule: retry, includeAllStaff: Boolean(allStaffScope),
+      onStaffChange: all => {allStaffScope = all ? careScopeGuard() : null;},
+      // 録音は済んだ訪問にも付くので、カルテの訪問を開く。
+      onOpenVisit: (item, target) => openPatient(item.patient_id, {back: {screen: "today"}, tab: "visits",
+        section: {visit: item.visit_id, date: item.visit_date, ...(target ? {audioResume: {
+          audio_id: target.audio_id, version: target.transcript_version, segment: target.last_segment_n}} : {})}}),
+    }));
+  }
+  panel.ontoggle = mount;
+  panel.show = (rows, {signal, problem}) => {
+    if (body.contains(document.activeElement)) heading.focus({preventScroll: true});
+    if (!allStaffScope?.()) allStaffScope = null;
+    schedule = null;
+    if (rows === undefined) {
+      body.replaceChildren(el("p", "今日の訪問予定を読み込んでいます…", "hc-quiet", {role: "status"}));
+    } else if (rows === null) {
+      const notice = readProblem(problem, null, retry, () => panel.open && body.firstChild === notice && panel.isConnected);
+      body.replaceChildren(notice);
+    } else {
+      schedule = {signal, current: careScopeGuard(), ids: rows.map(v => v.visit_id),
+        meta: Object.fromEntries(rows.map(v => [v.visit_id, {patient_id: v.patient_id, name: v.patient_name || ""}]))};
+      body.replaceChildren();
+      mount();
+    }
+  };
+  return panel;
 }
 
 // ---------- The board under that line: today's visits, the work left, and what is finished ----------
@@ -1590,41 +1633,13 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const contacts = contactsEnabled() ? contactFollowups(signal, header.read) : null;
   if (contacts) queue.before(contacts);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
-  let board = null, todayRows = [];
-  const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => {
-    todayRows = Array.isArray(rows) ? rows : [];
-    board?.show(rows, date);
+  let board = null;
+  const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date, read) => {
+    audioResume?.show(rows, read);
+    if (!read.keep) board?.show(rows, date);
   }) : null;
   const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read, contactTarget?.visitContact) : null;
-  const audioResume = visits && typeof visitAudioReviewResumeCard === "function" ? (() => {
-    const panel = el("details", null, "hc-details today-audio-resume", el("summary", "録音の確認再開"));
-    const body = el("div");
-    panel.append(body);
-    let mountedKey = "";
-    panel.ontoggle = () => {
-      if (!panel.open || !scope()) return;
-      const ids = todayRows.map(v => v.visit_id).filter(id => Number.isSafeInteger(id) && id > 0);
-      const key = `${hc.actor ?? ""}:${ids.join(",")}`;
-      if (mountedKey === key && body.childNodes.length) return;
-      mountedKey = key;
-      const meta = Object.fromEntries(todayRows.map(v => [v.visit_id, {patient_id: v.patient_id, name: v.patient_name || ""}]));
-      const openManager = el("div", null, "schedule-buttons",
-        el("button", "録音管理を開く", "button", {
-          type: "button",
-          onclick: () => setScreen("office", {section: "recordings"}),
-        }));
-      body.replaceChildren(openManager, visitAudioReviewResumeCard({
-        visitIds: ids,
-        staffId: hc.actor,
-        visitMeta: meta,
-        // 訪問予定は、これからの訪問しか選べない。録音は済んだ訪問にも付くので、カルテの訪問を開く。
-        onOpenVisit: (item, target) => openPatient(item.patient_id, {back: {screen: "today"}, tab: "visits",
-          section: {visit: item.visit_id, date: item.visit_date, ...(target ? {audioResume: {
-            audio_id: target.audio_id, version: target.transcript_version, segment: target.last_segment_n}} : {})}}),
-      }));
-    };
-    return panel;
-  })() : null;
+  const audioResume = visits && typeof visitAudioReviewResumeCard === "function" ? todayAudioResume(visits.read) : null;
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget, contacts);
     host.prepend(visits.line, board.box, ...(audioResume ? [audioResume] : []), ...(visitContacts ? [visitContacts] : []));
