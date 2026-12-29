@@ -1,6 +1,7 @@
 """処方編2.5の剤形・用法・用法補足。用量は薬品単位で照合し、日数と回数を混同しない。"""
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 import re
 import unicodedata
@@ -296,6 +297,34 @@ def spacing(line):
     days = line.get("interval_days") or 1
     supplemental = (line.get("direction") or {}).get("supplements", ())
     return days if days > 1 else None, tuple(item["text"] for item in supplemental if item["kind"] == "3")
+
+
+def first_dose_matches(row, count, *, shared, rules):
+    """Require structured doses and check the directions against this slot's confirmed dates."""
+    direction = row.get("direction")
+    if not direction or not row.get("dosage") or dosage.count_conflicts(row, count):
+        return False
+    for item in direction.get("supplements", ()):
+        kind, text = item["kind"], item["text"]
+        if kind in ("1", "5"):
+            # Compare complete statements only. Never schedule a dose from the note.
+            if match := re.fullmatch(r"([1１]\s*日|毎日)\s*([0-9０-９]{1,2})\s*回\s*[。.．]?", text):
+                if int(match[2]) != count or (match[1] == "毎日" and any(
+                        r["value"]["pattern"] != "daily" for r in rules)):
+                    return False
+                continue
+            if match := re.fullmatch(r"([月火水木金土日])曜日のみ服用[。.．]?", text):
+                weekday = "月火水木金土日".index(match[1])
+                if any(r["value"]["pattern"] != "specific_dates" or not r["value"].get("dates") or any(
+                        date.fromisoformat(day).weekday() != weekday for day in r["value"]["dates"]) for r in rules):
+                    return False
+                continue
+        elif kind != "7":
+            continue
+        # A shared 181 amount cannot be assigned to each drug in the group.
+        if shared or not dosage.supplement_matches(row, text, count, single=kind == "7"):
+            return False
+    return True
 
 
 def check_supplements(lines, errors):

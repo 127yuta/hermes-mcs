@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, findAll, settle} = require("../runtime");
+const {StubEvent, button, content, document, findAll, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -15,6 +15,8 @@ async function checkDoseTable() {
     };
     const master = {...RX_TEST_AM, timings: ["morning"]};
     const record = rxPreviousRecord({rp_numbers: [1, 2, 3, 3], direction_masters: {[master.code]: master}});
+    record.lines.forEach((line, index) => {line.rp_no = record.rp_numbers[index];});
+    record.mixes[0].rp_no = 3;
     record.lines[0].timings = [];
     record.lines[1].timings = ["waking"];
     record.prep_groups.push({...record.prep_groups[0], group_no: 2, label: "合成包乙", positions: [1]});
@@ -224,6 +226,9 @@ async function checkFullPrescriptionProjection() {
         for (const [k, entry] of row.instructions.entries()) {
           const index = i + 60 * k;
           assert.equal(entry, view.instructions[index]);
+          assert.equal(entry.keys.size, 1);
+          assert.equal(view.index.byKey.get(row.key), row);
+          assert.ok(entry.keys.has(row.key));
           assert.equal(entry.item.value.group_label, "合成包" + (index + 1));
           assert.deepEqual([...entry.positions], [i + 1]);
         }
@@ -253,6 +258,7 @@ function checkProjectionAfterRowEdits() {
     assert.equal(all.instructions[2].positions.size, 6);
     checkSources(all.instructions[1], b, c, f);
     grid.removeRow(b);
+    assert.equal(all.index.current(), false);
     const missing = view().instructions[1];
     assert.equal(missing.stale, "target");
     assert.equal(missing.positions.size, 0, "never attach a partial instruction to the rows left behind");
@@ -294,8 +300,271 @@ function checkProjectionAfterGroupMemberRemoval() {
     grid.undo();
     const restored = project(grid.displayRx());
     assert.equal(restored.rows[0].source, first);
+    const members = restored.index.byGroup.get(restored.groups[1]);
+    assert.equal(members.rows.length, 2);
+    assert.deepEqual([...members.rps], [1, 2]);
     assert.deepEqual([...restored.instructions[0].positions], [1]);
     assert.deepEqual([...restored.instructions[1].positions], [2, 4]);
+  } finally {h.restore();}
+}
+
+async function checkInstructionIndex() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(6), all = [{scope: "prescription"}], project = h.run("rxDoseProjection");
+    const record = rxPreviousRecord({lines, rp_numbers: [1, 1, 2, 2, 3, 3], prep_groups: [], mixes: [],
+      instructions: [{kind: "schedule", status: "confirmed", starts_on: "2027-02-01", ends_on: "2027-02-14",
+        targets: all, value: {pattern: "titration", steps: [
+          {starts_on: "2027-02-01", ends_on: "2027-02-07", quantity: {amount: "1/2", unit: "錠"}},
+          {starts_on: "2027-02-08", ends_on: "2027-02-14", quantity: {amount: "1.00", unit: "錠"}},
+        ]}},
+      {kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 2}],
+        value: {pattern: "specific_dates", dates: ["2027-02-01", "2027-02-08"]}},
+      ...["unknown", "not_applicable", "omitted", "none", "conflict"].map(status => ({kind: "packing", status, targets: all})),
+      {kind: "future_kind", status: "unknown", targets: []}]});
+    const view = project(record), {index, instructions} = view;
+    assert.equal(index.current(), true);
+    assert.equal(index.state, "present");
+    assert.equal(instructions.length, 8);
+    assert.equal(instructions[0].keys.size, 6);
+    assert.equal(instructions[1].keys.size, 2);
+    const changes = index.byDate.get("2027-02-08");
+    assert.equal(changes.length, 2);
+    assert.equal(changes[0].entry, instructions[0]);
+    assert.equal(changes[0].step.quantity.amount, "1.00");
+    assert.equal(changes[1].entry, instructions[1]);
+    assert.equal(index.byDate.has("2027-02-09"), false);
+    assert.equal(instructions.at(-1).stale, "target");
+    assert.equal(instructions.at(-1).keys.size, 0);
+    assert.deepEqual(Array.from(view.rows[0].instructions, entry => entry.item.status),
+      ["confirmed", "unknown", "not_applicable", "omitted", "none", "conflict"]);
+    const previous = project(structuredClone(record));
+    assert.equal(previous.rows[0].key, view.rows[0].key);
+    const later = project({...record, version: 4, lines: [...lines].reverse()});
+    assert.equal(later.index.byKey.has(view.rows[0].key), false);
+    assert.equal(project({...record, patient_id: 2}).index.current(), false);
+    record.version++;
+    assert.equal(index.current(), false);
+    assert.equal(project({lines}).index.state, "unavailable");
+    assert.equal(project({lines, instructions: []}).index.state, "empty");
+    assert.equal(project({lines, instruction_state: "cleared"}).index.state, "cleared");
+    const broken = project({...record, unreadable_targets: ["instructions"]});
+    assert.equal(broken.index.state, "unreadable");
+    assert.equal(broken.instructions.length, 0);
+    const form = h.run("rxForm")(1, {...record, instructions: [packingRule(all)]}, () => {});
+    await settle();
+    const {grid} = form, before = project(grid.displayRx());
+    assert.equal(before.index.current(), true);
+    assert.equal(before.rows[1].original.position, 2);
+    assert.equal(before.rows[1].original.version, 4);
+    const root = document.createElement("div");
+    let jumps = 0;
+    h.run("rxDrawDoseView")(root, grid.displayRx(), "prep", () => jumps++);
+    const link = root.querySelector(".rx-view-rule").querySelector("button");
+    link.click();
+    assert.equal(jumps, 1);
+    const level = h.model.meta.write_level;
+    h.model.meta.write_level = "read_only";
+    assert.equal(before.index.current(), false);
+    link.click();
+    assert.equal(jumps, 1);
+    h.model.meta.write_level = level;
+    h.type(grid.table, "7", grid.rows()[1].inputs.amount);
+    assert.equal(before.index.current(), false);
+    link.click();
+    assert.equal(jumps, 1);
+    const after = project(grid.displayRx());
+    assert.equal(after.index.current(), true);
+    assert.equal(after.rows[1].key, before.rows[1].key);
+    assert.equal(after.instructions[0].keys.size, 0);
+    h.model.patient = 2;
+    assert.equal(after.index.current(), false);
+  } finally {h.restore();}
+}
+
+async function checkRevisionAndHistory() {
+  const h = rxWorkspaceHarness();
+  try {
+    const legacy = rxPreviousRecord(), project = h.run("rxDoseProjection");
+    for (const [overrides, expected, note] of [
+      [{}, "unavailable", "追加指示の有無を確認できません"],
+      [{instruction_state: "empty"}, "empty", "追加指示なし"],
+      [{instruction_state: "cleared"}, "cleared", "追加指示は解除済みです"],
+      [{instructions: []}, "empty", "追加指示なし"],
+    ]) {
+      const record = {...legacy, ...overrides};
+      const form = h.run("rxForm")(1, record, () => {});
+      await settle();
+      assert.equal(project(record).index.state, expected);
+      assert.equal(project(form.grid.displayRx()).index.state, expected);
+      assert.ok(content(h.run("rxReadView")(record)).includes(note), expected);
+      form.remove();
+    }
+    const broken = {...legacy, unreadable_targets: ["prep_groups.1.positions"], prep_groups: [], mixes: []};
+    assert.doesNotMatch(content(h.run("rxReadView")(broken)), /指示　一包化|指示　混合|混合1/);
+    const form = h.run("rxForm")(1, {...legacy, instructions: []}, () => {});
+    document.body.append(form);
+    await settle();
+    const issued = form.querySelector('[name="issued_on"]'), body = form.querySelector(".rx-view-body");
+    for (const [mode, date] of [["dose", "2026-12-05"], ["prep", "2026-12-06"]]) {
+      form.querySelector('[data-rx-view="' + mode + '"]').click();
+      const old = body.querySelector(".rx-view-drug");
+      h.type(form, date, issued);
+      issued.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      old.click();
+      assert.equal(body.hidden, false);
+      const current = body.querySelector(".rx-view-drug");
+      current.click();
+      assert.equal(body.hidden, true);
+      assert.ok(document.activeElement === current.rxSource.inputs.drug_name);
+    }
+    form.remove();
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkLegacyRpNumbers() {
+  const h = rxWorkspaceHarness();
+  try {
+    const project = h.run("rxDoseProjection"), instruction = packingRule([{scope: "rp", number: 2}], "合成別包");
+    for (const [stored, shown] of [[[2, 3]], [[1, 3, 2]], [[1, 2, 1]], [[1, null], [1, 2]], [[1, 2], [1, 1]]]) {
+      const lines = pairedLines(stored.length).map((line, i) => ({...line, rp_no: stored[i]}));
+      const rx = rxPreviousRecord({lines, rp_numbers: shown || stored, instructions: [instruction], prep_groups: [], mixes: []});
+      const before = JSON.stringify(rx), view = project(rx);
+      assert.equal(view.index.state, "unreadable");
+      assert.ok(view.rows.every(row => !row.instructions.length));
+      assert.match(content(h.run("rxReadView")(rx)), /原本を確認/);
+      assert.doesNotMatch(content(h.run("rxReadView")(rx)), /合成別包/);
+      assert.equal(h.run("rxCanReusePrescription")(rx), false);
+      const form = h.run("rxForm")(1, rx, () => {});
+      assert.match(content(form), /原本を確認/);
+      assert.equal(form.querySelector(".rx-grid"), null);
+      assert.equal(JSON.stringify(rx), before);
+    }
+    const repeated = [1, 2, 1];
+    for (const scope of ["line", "group"]) {
+      const group = {group_no: 1, kind: "separate", label: "合成別包", note: "", timings: ["morning"], positions: [2]};
+      const rx = rxPreviousRecord({lines: pairedLines(3).map((line, i) => ({...line, rp_no: repeated[i]})),
+        rp_numbers: repeated, prep_groups: scope === "group" ? [group] : [], mixes: [],
+        instructions: [packingRule([{scope, number: scope === "group" ? 1 : 2}])]});
+      assert.equal(project(rx).index.state, "unreadable", scope);
+      assert.equal(h.run("rxCanReusePrescription")(rx), false);
+      assert.equal(h.run("rxForm")(1, rx, () => {}).querySelector(".rx-grid"), null);
+    }
+    const legacy = rxPreviousRecord({lines: pairedLines(2).map(line => ({...line, rp_no: null})),
+      rp_numbers: [1, 1], prep_groups: [], mixes: [], instructions: [packingRule([{scope: "line", number: 2}])]});
+    assert.deepEqual([...project(legacy).instructions[0].positions], [2]);
+    const sparse = {...legacy, lines: legacy.lines.map((line, i) => ({...line, rp_no: i + 2})), rp_numbers: [2, 3]};
+    assert.deepEqual([...project(sparse).instructions[0].positions], [2]);
+    assert.equal(h.run("rxCanReusePrescription")(sparse), true);
+    const valid = rxPreviousRecord({lines: pairedLines(4), instructions: [instruction], prep_groups: [], mixes: []});
+    assert.deepEqual([...project(valid).instructions[0].positions], [3, 4]);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkConfirmedProjection() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    for (const mode of ["dose", "prep"]) {
+      const rx = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+      const confirmed = {...rx, version: rx.version + 1, period_confirmed_at: 1797000000, period_confirmed_by: 1};
+      h.writes["pharmacy/prescription.confirm-periods"] = () => ({ok: true, data: {record: confirmed}});
+      let saved;
+      const form = h.run("rxForm")(1, rx, async value => {saved = value; throw new Error("history unavailable");});
+      document.body.append(form);
+      await settle();
+      form.querySelector('[data-rx-view="' + mode + '"]').click();
+      const body = form.querySelector(".rx-view-body"), stale = body.querySelector(".rx-view-drug");
+      await button(form, "服用期間を確定する（薬剤師）").onclick();
+      await settle();
+      assert.equal(saved?.version, confirmed.version, content(form).slice(-190));
+      stale.click();
+      assert.equal(body.hidden, false);
+      const fresh = [...body.querySelectorAll(".rx-view-drug")].find(b => b.rxSource === form.grid.rows()[0]);
+      assert.notEqual(fresh, stale);
+      fresh.click();
+      assert.equal(body.hidden, true);
+      assert.ok(document.activeElement === form.grid.rows()[0].inputs.drug_name);
+      form.remove();
+    }
+  } finally {h.restore();}
+}
+
+async function checkSavedProjection() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    for (const [mode, instructions] of [["dose", []], ["prep", [packingRule([{scope: "rp", number: 2}])]]]) {
+      const lines = [rxElectronicLine("合成錠B", {timings: ["morning"]}),
+        rxElectronicLine("合成錠C", {rp_no: 2, drug_code: "690000002", timings: ["morning"]})];
+      const rx = rxPreviousRecord({lines, rp_numbers: [1, 2], instructions, prep_groups: [], mixes: []});
+      const form = h.run("rxForm")(1, rx, async () => {throw new Error("history refresh failed");});
+      document.body.append(form);
+      await settle();
+      form.querySelector('[data-rx-view="' + mode + '"]').click();
+      const body = form.querySelector(".rx-view-body"), stale = body.querySelector(".rx-view-drug");
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(form.dataset.rxStatus, "saved_history_failed", content(form).slice(-180));
+      button(form, "処方内容").click();
+      stale.click();
+      assert.equal(body.hidden, false);
+      const fresh = [...body.querySelectorAll(".rx-view-drug")].find(b => b.rxSource === form.grid.rows()[0]);
+      assert.ok(fresh);
+      assert.notEqual(fresh, stale);
+      fresh.click();
+      assert.equal(body.hidden, true);
+      assert.ok(document.activeElement === form.grid.rows()[0].inputs.drug_name);
+      form.remove();
+    }
+    assert.equal(h.updated().length, 2);
+  } finally {h.restore();}
+}
+
+async function checkIndexAfterSplit() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(2);
+    const record = rxPreviousRecord({lines, rp_numbers: [1, 1], mixes: [],
+      prep_groups: [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"]}],
+      instructions: [packingRule([{scope: "group", number: 1}]), packingRule([{scope: "rp", number: 1}])]});
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    const {grid} = form, read = () => h.run("rxDoseProjection")(grid.displayRx());
+    const start = read(), key = start.rows[1].key;
+    h.type(form, "2026-11-22", form.querySelector('[name="issued_on"]'));
+    assert.equal(start.index.current(), false);
+    grid.split(grid.rows()[1]);
+    const split = read(), moved = split.index.byKey.get(key);
+    assert.equal(moved.rp, 2);
+    assert.equal(moved.original.rp, 1);
+    assert.equal(moved.original.position, 2);
+    assert.deepEqual([...split.index.byGroup.get(split.groups[0]).originalRps], [1]);
+    assert.equal(split.instructions[1].stale, "target");
+    assert.equal(split.instructions[1].keys.size, 0);
+    assert.ok(grid.joinPrevious(grid.rps()[1]));
+    const joined = read();
+    assert.equal(joined.index.byKey.get(key).rp, 1);
+    assert.equal(joined.instructions[1].keys.size, 2);
+    const replacements = grid.rows().map((row, i) => ({...grid.prep.groups[0], group_no: i + 1, keys: [row.dataset.key]}));
+    grid.relinkPrep("group", replacements);
+    grid.prep.groups = replacements;
+    grid.changed();
+    const detached = read().instructions[0];
+    assert.equal(detached.stale, "target");
+    assert.equal(detached.keys.size, 0);
+    assert.equal(joined.index.current(), false);
+    const mixed = rxPreviousRecord({instructions: [packingRule([{scope: "mix", number: 1}])]});
+    const edit = h.run("rxForm")(1, mixed, () => {});
+    await settle();
+    const projection = () => h.run("rxDoseProjection")(edit.grid.displayRx());
+    const before = projection();
+    assert.equal(before.index.byMix.get(before.mixes[0]).rows.length, 2);
+    h.type(edit, "12", edit.grid.rows().at(-1).inputs.amount);
+    const after = projection();
+    assert.ok(after.mixes[0].change);
+    assert.equal(after.index.byMix.size, 0);
+    assert.equal(after.instructions[0].keys.size, 0);
   } finally {h.restore();}
 }
 
@@ -596,6 +865,12 @@ module.exports = [
   whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),
   whenPharmacy(collected("行の削除・取消・挿入・移動後も同じ薬に指示を結び付ける", checkProjectionAfterRowEdits)),
   whenPharmacy(collected("先頭の組の薬を外しても表示と登録で残りの組を取り違えない", checkProjectionAfterGroupMemberRemoval)),
+  whenPharmacy(collected("指示の対象・明示日と編集世代を読み、版や患者をまたいで再利用しない", checkInstructionIndex)),
+  whenPharmacy(collected("処方日を直した後の移動と履歴の指示の取得状態を確認する", checkRevisionAndHistory)),
+  whenPharmacy(collected("保存剤番号の欠損を並び順や表示用の番号で補わない", checkLegacyRpNumbers)),
+  whenPharmacy(collected("保存後に履歴が更新できなくても新しい表から正しい薬へ戻る", checkSavedProjection)),
+  whenPharmacy(collected("服用期間を確定し履歴を更新できなくても表から入力に戻る", checkConfirmedProjection)),
+  whenPharmacy(collected("剤分離・再結合と包の分割、混合解除を同じ版の元行から区別する", checkIndexAfterSplit)),
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),
   whenPharmacy(collected("処方履歴を離れた後や職員交代後は古い詳細を使わない", checkHistoryDetailReturn)),

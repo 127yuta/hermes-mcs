@@ -92,7 +92,14 @@ async function checkUnreadableTimings() {
       assert.equal(entry.querySelector(".rx-dose-table"), null);
       for (const label of ["直す", "この処方から作る", "写す", "この処方で調剤"]) assert.equal(button(entry, label), null);
       assert.ok(button(entry, "取り消す"));
-      const [first, second] = rxRps(h.run("rxForm")(1, source, () => {}));
+      if (source.unreadable_targets) {
+        const blocked = h.run("rxForm")(1, source, () => {});
+        assert.match(content(blocked), /原本を確認/);
+        assert.ok(!blocked.grid);
+      }
+      // A legacy response without the server's warning must still suppress the broken RP's usage.
+      const legacy = {...source, unreadable_targets: undefined};
+      const [first, second] = rxRps(h.run("rxForm")(1, legacy, () => {}));
       assert.equal(first.inputs.usage.value, "");
       assert.deepEqual([...first.values().timings], []);
       assert.ok(second.inputs.usage.value);
@@ -735,7 +742,7 @@ async function checkPrescriptionCarryInstructions() {
     }
     for (const move of [false, true]) {
       const first = {...oral, started_on: null, ended_on: null};
-      const second = {...oral, drug_name: "合成錠B", drug_code: "690000002",
+      const second = {...oral, rp_no: 2, drug_name: "合成錠B", drug_code: "690000002",
         started_on: "2026-12-20", ended_on: "2026-12-26"};
       const edit = await open({...record([first, second]), rp_numbers: [1, 2]});
       const [target, source] = edit.grid.rps();
@@ -756,7 +763,7 @@ async function checkPrescriptionCarryInstructions() {
     for (const calculating of [0, 1]) {
       const first = {...oral, started_on: "2026-12-20", ended_on: null};
       const edit = await open({...record([first, {...first, drug_name: "合成錠B",
-        drug_code: "690000002"}]), rp_numbers: [1, 2]});
+        drug_code: "690000002", rp_no: 2}]), rp_numbers: [1, 2]});
       const [a, b] = edit.grid.rps();
       const active = [a, b][calculating];
       h.type(edit, "7", active.inputs.days);

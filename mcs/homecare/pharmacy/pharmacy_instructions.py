@@ -1,7 +1,7 @@
 """処方と調剤の版に結び付ける追加指示。既存の用量・用法・調製の欄を正本とする。"""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 
 from homecare_records import InvalidFields, calendar_date
@@ -82,8 +82,10 @@ __all__ = [
     "PROCESSING_ROUTES",
     "SCHEDULE_PATTERNS",
     "check_confirmations",
+    "check_copied_instructions",
     "clean",
     "confirmation_blocker",
+    "course_line_keys",
     "has_prn_interval_minutes",
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
@@ -128,7 +130,7 @@ def _line_identity(line):
         "days", "times", "started_on", "ended_on", "origin_position", "portion_codes")], sort_keys=True)
 
 
-def _line_keys(lines):
+def course_line_keys(lines):
     """A unique product course can move. Repeated courses need the same occurrence and layout."""
     identities = [_line_identity(line) for line in lines]
     locations = {}
@@ -139,24 +141,26 @@ def _line_keys(lines):
             for pos, identity in enumerate(identities, 1)]
 
 
+def _target_binding(target, lines, groups, mixes, line_keys):
+    scope = target["scope"]
+    details = ()
+    if scope == "group":
+        group = groups[target["number"] - 1]
+        details = (group["kind"], tuple(group["timings"]))
+    elif scope == "mix":
+        details = (mixes[target["number"] - 1]["ratio_text"],)
+    # A written ratio follows the order of the drugs within the mixture.
+    members = [line_keys[pos - 1] if line_keys is not None else _line_identity(lines[pos - 1])
+               for pos in sorted(positions([target], lines, groups))]
+    if scope != "mix":
+        members.sort()
+    return details, tuple(members)
+
+
 def _binding(item, lines, groups, mixes, line_keys=None):
     """Resolve numbers within their own edition, preserving membership and repeated products."""
-    scope = item["targets"][0]["scope"]
-    bound = []
-    for target in item["targets"]:
-        details = ()
-        if scope == "group":
-            group = groups[target["number"] - 1]
-            details = (group["kind"], tuple(group["timings"]))
-        elif scope == "mix":
-            details = (mixes[target["number"] - 1]["ratio_text"],)
-        # A written ratio follows the order of the drugs within the mixture.
-        members = [line_keys[pos - 1] if line_keys is not None else _line_identity(lines[pos - 1])
-                   for pos in sorted(positions([target], lines, groups))]
-        if scope != "mix":
-            members.sort()
-        bound.append((details, tuple(members)))
-    return scope, tuple(sorted(bound))
+    targets = item["targets"]
+    return targets[0]["scope"], tuple(sorted(_target_binding(t, lines, groups, mixes, line_keys) for t in targets))
 
 
 def _map_components(value, resolve):
@@ -241,25 +245,26 @@ def _take_recorded(recorded, signature):
     return True
 
 
+def _evidence(item):
+    check = item.get("value", {}).get("confirmation", {})
+    if "confirmed_by" in check:
+        return check["confirmed_by"], check["evidence_version"], check["evidence_date"]
+
+
 def check_confirmations(lines, prep, *, before, actor, copying=False):
     """Only the saving pharmacist can make a new judgement. Never move an old one to another drug."""
-    def evidence(item):
-        check = item.get("value", {}).get("confirmation", {})
-        if "confirmed_by" in check:
-            return check["confirmed_by"], check["evidence_version"], check["evidence_date"]
-
-    checks = [(i, item, key) for i, item in enumerate(prep.get("instructions", ()), 1) if (key := evidence(item))]
+    checks = [(i, item, key) for i, item in enumerate(prep.get("instructions", ()), 1) if (key := _evidence(item))]
     if not checks:
         return
     previous = (before or {}).get("instructions", ())
     prior, held, recorded = {}, set(), Counter()
-    old_keys = _line_keys(before["lines"]) if previous else ()
-    line_keys = _line_keys(lines)
+    old_keys = course_line_keys(before["lines"]) if previous else ()
+    line_keys = course_line_keys(lines)
     for old in previous:
         if old["kind"] not in ("processing", "narcotic_pca"):
             continue
         signature = _confirmation_signature(old, before["lines"], before, old_keys)
-        if key := evidence(old):
+        if key := _evidence(old):
             prior.setdefault(key, set()).add(signature[0])
             recorded[signature] += 1
         elif not copying:
@@ -275,6 +280,122 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
             raise InvalidFields([f"instructions.{index}.reconfirm"])
         if actor is not None and key[0] != actor:
             raise InvalidFields([f"instructions.{index}.confirmed_by"])
+
+
+def _limited(item):
+    value = item.get("value", {})
+    return item.get("starts_on") or item.get("ends_on") or value.get("dates") or value.get("steps")
+
+
+def _copy_restrictions(item):
+    """Compare the original decision itself, even if the caller changed the origin or notes."""
+    value = item.get("value", {})
+    if proof := _evidence(item):
+        yield "confirmation", proof
+    if applied := value.get("applied_at"):
+        yield "applied_at", applied
+    if item["status"] == "confirmed" and _limited(item):
+        schedule = json.dumps([value.get("dates"), value.get("steps")], sort_keys=True)
+        yield "period", item["kind"], _detail_key(item), item.get("starts_on"), item.get("ends_on"), schedule
+    delivery = value.get("delivery_form", {})
+    for key in delivery.keys() - {"recipient", "container"}:
+        yield "delivery", key, delivery[key], value.get("applied_at")
+
+
+def _copy_signature(item, lines, prep, row_ids):
+    """元の指示から引き継げる範囲を決める。内容を編集する場合も同じ確認状態を使う。"""
+    order = {k: v for k, v in item.items() if k != "origin"}
+    if item["status"] == "confirmed" and _limited(item):
+        order = {k: v for k, v in order.items() if k not in ("starts_on", "ends_on", "value")}
+        order["status"] = "unknown"
+    elif "value" in order:
+        value = {k: v for k, v in order["value"].items() if k not in ("confirmation", "applied_at")}
+        if "delivery_form" in value:
+            value["delivery_form"] = {k: v for k, v in value["delivery_form"].items() if k in ("recipient", "container")}
+        order["value"] = value
+    return _signature(order, lines, prep["prep_groups"], prep["mixes"], row_ids), order["status"]
+
+
+def _copy_row_ids(source, lines, prep):
+    """除外行も含む元の版と一意に対応し、申告した元行とも一致する組だけを使う。"""
+    import pharmacy_copy as copying
+
+    regular = prep.get("regular_copy")
+    declared = regular["positions"] if regular else prep.get("copy_row_ids")
+    # 手入力行は元行を消費しない。複製した行同士の対応は、除外行を含む元の版全体と照合する。
+    copied = [i for i in range(len(lines)) if declared is None or declared[i] is not None]
+    pairs = copying.compare_details(copying.registered_lines(source), [lines[i] for i in copied],
+                                    include_line_pairs=True)["line_pairs"]
+    ids = [0] * len(lines)
+    for old, new in pairs.items():
+        index = copied[new - 1]
+        if declared is None or declared[index] == old:
+            ids[index] = old
+    if regular and any(old and old != found for old, found in zip(declared, ids, strict=True)):
+        raise InvalidFields(["regular_copy.positions"])
+    return ids
+
+
+def _copy_targets(item, binding, row_ids):
+    """履歴と従来の前回Doでは、同じ対象への指示内容の編集を許す。成分・希釈液の対応は保つ。"""
+    value = item.get("value", {})
+    components = tuple(row_ids[part["line_no"] - 1] for part in value.get("components", ()) if "line_no" in part)
+    diluent = value.get("diluent", {}).get("line_no")
+    return (item["kind"], tuple(item.get("timings", ())), binding,
+            components, row_ids[diluent - 1] if diluent else None)
+
+
+def _check_preparations(source, lines, prep, original, row_ids):
+    """追加指示がなくても、複製した群・混合を欠けた行や別の行に引き継がない。"""
+    def bindings(rows, course, ids, scope, field):
+        for number in range(1, len(course[field]) + 1):
+            target = {"scope": scope, "number": number}
+            yield _target_binding(target, rows, course["prep_groups"], course["mixes"], ids)
+
+    for scope, field, suffix in (("group", "prep_groups", ".positions"), ("mix", "mixes", "")):
+        recorded = Counter(bindings(source["lines"], source, original, scope, field))
+        for number, signature in enumerate(bindings(lines, prep, row_ids, scope, field), 1):
+            if any(signature[1]) and not _take_recorded(recorded, signature):
+                raise InvalidFields([f"{field}.{number}{suffix}"])
+
+
+def check_copied_instructions(source, lines, prep):
+    """版を指定した複製では前回の実績・承認を転記せず、元の指示を同じ対象だけに結び付ける。"""
+    previous = source.get("instructions", ())
+    restricted = {key for item in previous for key in _copy_restrictions(item)}
+    regular = "regular_copy" in prep
+    inherited = []
+    for index, item in enumerate(prep.get("instructions", ()), 1):
+        carried = item["origin"]["kind"] == "prescription"
+        if any(carried or key in restricted for key in _copy_restrictions(item)):
+            raise InvalidFields([f"instructions.{index}.reconfirm"])
+        if carried or regular and item in previous and any(
+                prep["regular_copy"]["positions"][n - 1] for n in positions(item["targets"], lines, prep["prep_groups"])):
+            inherited.append((index, item))
+    if not regular and not inherited:
+        return
+    original = range(1, len(source["lines"]) + 1)
+    row_ids = _copy_row_ids(source, lines, prep)
+    recorded, by_target = Counter(), defaultdict(list)
+    for old in previous:
+        signature, status = _copy_signature(old, source["lines"], source, original)
+        recorded[signature] += 1
+        if not regular:
+            by_target[_copy_targets(old, signature[0], original)].append((signature, status))
+    bodies = {body for _, body in recorded}
+    for index, item in inherited:
+        signature, status = _copy_signature(item, lines, prep, row_ids)
+        # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
+        if not regular and signature[1] not in bodies:
+            matches = by_target.get(_copy_targets(item, signature[0], row_ids), ())
+            if len(matches) == 1:
+                signature, prior_status = matches[0]
+                if prior_status != "confirmed" or status != prior_status:
+                    raise InvalidFields([f"instructions.{index}.reconfirm"])
+        if not _take_recorded(recorded, signature):
+            raise InvalidFields([f"instructions.{index}.targets"])
+    if regular:
+        _check_preparations(source, lines, prep, original, row_ids)
 
 
 def is_processing_confirmed(item):
@@ -804,11 +925,11 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
         raise InvalidFields(["instructions"])
     result, accepted, seen, sources, pharmacist_checks = [], [], set(), set(), []
     previous = (before or {}).get("instructions", ())
-    old_keys = _line_keys(before["lines"]) if previous else ()
+    old_keys = course_line_keys(before["lines"]) if previous else ()
     recorded = Counter(_signature(old, before["lines"], before["prep_groups"], before["mixes"], old_keys)
                        for old in previous if "id" in old["origin"]
                        or "confirmed_by" in old.get("value", {}).get("confirmation", {}))
-    line_keys = _line_keys(lines) if recorded else ()
+    line_keys = course_line_keys(lines) if recorded else ()
     for index, entry in enumerate(raw, 1):
         try:
             item, selected, unchanged = _one(

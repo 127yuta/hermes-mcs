@@ -138,6 +138,60 @@ async function checkPreviousDates() {
   } finally {h.restore();}
 }
 
+async function checkSwitchRetainsPreviousInstructionDetails() {
+  const h = rxWorkspaceHarness();
+  try {
+    const first = rxPreviousRecord({effective_source_id: 20, note: "合成の旧メモ"});
+    const dates = ["2026-11-20", "2026-11-27", "2026-12-04", "2026-12-11"];
+    const next = rxPreviousRecord({prescription_id: 8, version: 4, effective_source_id: 21,
+      institution: "合成乙医院", note: "合成の新メモ", instructions: [{
+        kind: "schedule", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "line", number: 2}],
+        starts_on: dates[0], ends_on: dates[3], value: {pattern: "specific_dates", dates,
+          quantity: {meaning: "single", basis: "product", amount: "0.5", unit: "錠"}},
+      }]});
+    next.lines[1].drug_name = "合成の指定薬 10mg";
+    const previous = [sourceOf(first), sourceOf(next)];
+    h.answers[route] = params => ({previous, items: params.id ? [params.id === 8 ? next : first] : [], more: false});
+    const form = h.run("rxForm")(1, null, () => {}, {doFrom: previous[0]});
+    await settle();
+    assert.match(content(form), /合成の旧メモ/);
+    await form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.equal(form.grid.viewSource().prescription_id, 8);
+    assert.equal(form.grid.viewSource().version, 4);
+    const check = text => {
+      assert.doesNotMatch(text, /合成の旧メモ/);
+      assert.match(text, /合成の新メモ/);
+      assert.match(text, /合成の指定薬 10mg/);
+      assert.match(text, /適用開始 2026-11-20.*適用終了 2026-12-11/s);
+      assert.match(text, /1回 製剤量 0\.5\s*錠/);
+      assert.ok(text.includes(dates.join("・")), text.slice(-300));
+    };
+    const note = [...form.querySelectorAll("details")].find(node => content(node).includes("前回のメモ・期間指定"));
+    check(content(note));
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.text.includes("前回Doから引き継いだ指示")));
+    form.grid.instructionPanel.querySelector(".rx-ix-chip").click();
+    const editor = form.grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const status = editor.querySelector('[name="ix_status"]');
+    status.value = "unknown";
+    status.onchange();
+    button(editor, "指示を反映").click();
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    await button(form, "同じ内容").onclick();
+    await settle();
+    check(JSON.stringify(h.reviews.at(-1).fields));
+    assert.equal(h.created().length, 1);
+    const [[, body]] = h.created();
+    assert.equal(body.expected_previous_key, "source:21");
+    assert.equal(body.expected_source_version, 4);
+    assert.equal(body.values.copied_from, 8);
+    const [order] = body.values.instructions;
+    assert.equal(order.status, "unknown");
+    assert.ok(!order.starts_on && !order.ends_on && !order.value);
+    assert.deepEqual({...order.origin}, {kind: "prescription", id: 8, version: 4});
+  } finally {h.restore();}
+}
+
 async function checkChangedSource() {
   const h = rxWorkspaceHarness();
   try {
@@ -299,5 +353,5 @@ async function checkUnreadableTargets() {
 }
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets, checkFillChoice, checkInterruptedCopy].map(test =>
+  checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));
