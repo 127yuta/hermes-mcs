@@ -1658,6 +1658,8 @@ def _write_prescription_preview(db, body, op, ctx):
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
                                                         "version")} if previous else None,
+            "previous_period_confirmed": (previous.get("period_confirmed_by") is not None) if previous else None,
+            "line_pairs": [[old, new] for old, new in sorted(selection["line_pairs"].items())] if "line_pairs" in selection else [],
             "differences": selection["differences"], "marks": selection["marks"]}
 
 

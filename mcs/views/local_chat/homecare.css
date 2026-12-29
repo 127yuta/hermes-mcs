@@ -2631,6 +2631,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-rp-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); margin-bottom: var(--space-4); font-size: var(--fs-xs); color: var(--muted); }
 .rx-rp-head[hidden] { display: none; }
 .rx-rp-head-title { font-weight: 600; color: var(--ink); }
+.rx-rp-head-usage { color: var(--ink-2); }
+.rx-rp-head-methods { color: var(--muted); }
 .rx-rp-head-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
 .rx-unsaved-parked { display: grid; gap: var(--space-6); margin: var(--space-8) 0; padding: var(--space-8) var(--space-12); border: 1px solid var(--warn-line, var(--line-strong)); border-radius: var(--radius-sm); background: var(--warn-bg); }
 .rx-unsaved-parked[hidden] { display: none; }

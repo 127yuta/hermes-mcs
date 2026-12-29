@@ -1,0 +1,24 @@
+{
+  "category": "changed",
+  "title": "処方入力の剤見出しと薬品行で通常の調剤方法・前回差・要入力を区別",
+  "summary": "処方入力の剤見出しに服用期間と前回差・比較不能・要入力・通常の調剤方法を優先順で表示し、全体や剤の補足に出所を併記して薬品行の重複警告を抑えました。入力項目や操作手順、保存形式は変わりません。",
+  "upgrade": "追加操作は不要です。既定値・保存形式・承認条件の変更はありません。",
+  "details": [
+    "剤見出しに服用期間（M/D〜M/D）を加え、要入力・確認待ち、前回比較不能・前回差・指示差、通常の調剤方法の順で区別する。",
+    "原本・登録処方・調剤結果の日数差を薬ごとの出所で区別し、交付資料がない紙原本との差は「処方N日分（原本M日分）」、一部薬のみの差は剤見出しの件数と該当薬品行の内訳だけで示す。初回の服用スケジュール指定は通常の指示ラベルとし、前回処方に対する確認済み変更と開始時点があるときだけ「〜から変更」を示す。",
+    "用法補足に「剤補足:」、処方全体・剤全体の追加指示に「処方全体・」「剤全体・」を併記し、同じ事実を表す行印・群・単一薬追加指示の重複表示を抑える。",
+    "前回比較の結果から薬ごとの調剤方法の比較状態と期間の由来を別値で集計し、比較不能な薬を一致扱いにせず、前回の期間が未確定のときは開始日を引き継がない。",
+    "ページをまたぐ同一剤でも剤全体の薬数・要入力件数を維持し、用法行へフォーカスした際に剤見出しの視認性を保つ。"
+  ],
+  "refs": [
+    "#1719",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_dose_view.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}
