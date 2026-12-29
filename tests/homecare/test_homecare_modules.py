@@ -458,7 +458,6 @@ _PHARMACY_LITERAL = re.compile(r"""["'`]pharmacy(?:[./"'`]|$)|\bpharmacy\b""", r
 # Narrow allowlist for legacy/CSS/summary-key compatibility in non-pharmacy*.js files.
 # New core JS files must use hc.registerModule / hc.enabledModules / hc.moduleForKind hooks instead.
 _CORE_PHARMACY_CODE_ALLOWLIST = frozenset({
-    "change_worklist.js",   # pharmacy change worklist screen (hc/pharmacy/change-worklist)
     "document_paper.js",    # shared paper CSS class default ("pharmacy-document")
     "homecare_registry.js", # backward-compatible alias showLinkedPharmacyPatient
     "summary.js",           # MCS summary API section tone key ("pharmacy")

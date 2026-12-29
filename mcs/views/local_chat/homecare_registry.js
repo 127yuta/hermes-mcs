@@ -375,6 +375,13 @@ function sameNameLabels(rows, nameOf = row => row.name) {
 function endedPatientVisits(status, count) {
   return status === "ended" && count ? el("p", "利用終了の患者に予定が残っています。予定を中止するか確かめてください。", "state-note") : null;
 }
+const facilityRef = facility => ["施設", `${facility.name}（施設ID ${facility.facility_id}）`];
+const visitIdentity = visit => ledgerIdentity(visit.patient_name, visit.patient_id);
+function visitPurposeText(visit) {
+  return [...(visit.purposes || []).map(code => hc.meta.purpose_labels?.[code] || hc.meta.visit_purposes?.[code] || code),
+    visit.purpose_note].filter(Boolean).join("、") || "目的は未記入";
+}
+
 function patientRef(patient) {return ["患者", ledgerIdentity(patient.name, patient.patient_id)];}
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
 const emptyRow = (text, span) => {const row = el("tr", null, "hc-empty"), cell = el("td", text); cell.colSpan = span; row.append(cell); return row;};

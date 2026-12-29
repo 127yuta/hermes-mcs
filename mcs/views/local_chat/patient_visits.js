@@ -255,11 +255,6 @@ function visitCausePicker(patient, cause, ref) {
   sync();
 }
 
-function visitPurposeText(visit) {
-  return [...(visit.purposes || []).map(code => hc.meta.purpose_labels?.[code] || hc.meta.visit_purposes?.[code] || code),
-    visit.purpose_note].filter(Boolean).join("、") || "目的は未記入";
-}
-
 function visitPurposePicker(form, record) {
   const selected = [...(record?.purposes || [])];
   // The main purpose is selected by click order, which a set of checked boxes cannot reproduce.

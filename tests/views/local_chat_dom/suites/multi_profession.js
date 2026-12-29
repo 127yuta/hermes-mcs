@@ -432,6 +432,31 @@ async function checkProfileExtrasAndStatisticsHooks() {
 const nursing = {name: "nursing", label: "訪問看護"}, pharmacy = {name: "pharmacy", label: "薬局"};
 const patient = {patient_id: 701, name: "合成 花子", status: "active"};
 
+async function checkWorklistHooks() {
+  await withSyntheticNursing(async ({hc, run, host}) => {
+    const seen = [], day = run("siteToday()");
+    const visit = {kind: "nursing.home_visit", visit_id: 21, patient_id: 701, patient_name: patient.name,
+      visit_date: day, version: 1, staff_id: 1, status: "planned", progress: {phase: "planned", version: 1}};
+    hc.registerModule("nursing", {
+      todayChangeWork() {
+        return {box: sandbox.el("section", "合成の確認作業"), load: date => seen.push(date),
+          visit: (row, item) => seen.push(["today", item.visit_id])};
+      },
+      appendScheduleWork: (parent, item) => seen.push(["schedule", item.visit_id]),
+    });
+    for (const active of [[nursing], []]) {
+      hc.meta.modules = active;
+      const board = sandbox.todayBoard(null, async () => {}, null);
+      host.replaceChildren(board.box);
+      await board.start();
+      board.show([visit], day);
+      sandbox.appendVisitShortcuts(host, visit, sandbox.el("button"));
+      assert.equal(content(host).includes("合成の確認作業"), !!active.length);
+      assert.deepEqual(seen.splice(0), active.length ? [day, ["today", 21], ["schedule", 21]] : []);
+    }
+  });
+}
+
 async function checkActiveEntries() {
   await withSyntheticNursing(async ({hc, run, pharmacy: loaded}) => {
     hc.mode = "patients";
@@ -789,6 +814,7 @@ async function checkVisitTaskSwitch() {
 }
 
 module.exports = [
+  collected("today and schedule read work only from enabled modules", checkWorklistHooks),
   collected("active chart tabs, contact actions and late search declarations", checkActiveEntries),
   whenPharmacy(collected("visit progress and history stay with their profession in either order", checkVisitOwners)),
   collected("new visit drafts restore only the selected profession's editable tasks", checkNewVisitDraft),

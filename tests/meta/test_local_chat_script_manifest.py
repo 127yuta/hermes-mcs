@@ -351,3 +351,34 @@ def test_a_separate_page_is_checked_against_its_own_scripts_only(tree, capsys):
     page.write_text('<script src="own.js" defer></script>\n', encoding="utf-8")
     assert gate.main([], tree) == 1
     assert "own.html and PAGE_SCRIPTS" in capsys.readouterr().out
+
+
+def test_shared_code_cannot_call_a_pharmacy_global_even_when_declared(tmp_path, capsys):
+    _tree(tmp_path, {"pharmacy_parts.js": KIT, "view.js": VIEW})
+    assert gate.main(["--write"], tmp_path) == 1
+    assert "view.js: use module hooks for pharmacy_parts.js: make" in capsys.readouterr().out
+
+
+def test_sync_derives_tags_from_server_and_checks_before_writing(tree, capsys):
+    assets = tree / gate.ASSETS
+    page = tree / gate.VIEWS / "index.html"
+    before = page.read_text(encoding="utf-8")
+    assets.write_text(assets.read_text(encoding="utf-8").replace("'view.js'", "'screen.js'"), encoding="utf-8")
+    (tree / gate.VIEWS / "view.js").rename(tree / gate.VIEWS / "screen.js")
+    _write(tree, "screen.js", VIEW + "missing();")
+    assert gate.main(["--write", "--sync-page"], tree) == 1
+    assert "missing" in capsys.readouterr().out
+    assert page.read_text(encoding="utf-8") == before
+    _write(tree, "screen.js", VIEW)
+    assert gate.main(["--write", "--sync-page"], tree) == 0
+    assert page.read_text(encoding="utf-8") == before.replace("view.js", "screen.js")
+    assert gate.main([], tree) == 0
+
+
+def test_sync_does_not_overwrite_hand_edits(tree, capsys):
+    page = tree / gate.VIEWS / "index.html"
+    edited = page.read_text(encoding="utf-8").replace("view.js", "extra.js")
+    page.write_text(edited, encoding="utf-8")
+    assert gate.main(["--write", "--sync-page"], tree) == 1
+    assert "modified script block" in capsys.readouterr().out
+    assert page.read_text(encoding="utf-8") == edited

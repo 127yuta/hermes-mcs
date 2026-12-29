@@ -880,7 +880,7 @@ def test_register_script_is_served_and_never_builds_html():
                         "pharmacy_onsite_checks.js", "pharmacy_visit_handoff.js", "pharmacy_home_observations.js",
                         "pharmacy_life_timeline.js", "pharmacy_wishes.js", "pharmacy_rounds.js",
                         "pharmacy_problem_candidates.js", "pharmacy_goals.js", "pharmacy_change_impact.js",
-                        "change_worklist.js", "pharmacy_change_reasons.js", "pharmacy_state.js",
+                        "pharmacy_change_worklist.js", "pharmacy_change_reasons.js", "pharmacy_state.js",
                         "pharmacy_hearing_organize.js", "pharmacy_reuse.js", "pharmacy_hearings.js")
     for name in pharmacy_scripts:
         assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
