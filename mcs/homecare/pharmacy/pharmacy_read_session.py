@@ -103,7 +103,7 @@ class _Scan:
         return sum(d.read is not None for doc in self.completed for d in doc.drafts)
 
     def holding(self):
-        return bool(self.pieces)
+        return bool(self.pieces) or any(doc.information_only_421 for doc in self.completed)
 
     def start(self):
         self.started = True
@@ -720,7 +720,8 @@ def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
                             read_key_version=key_version, legacy_read_key=legacy_key, paper_origin=origin_snap)
         entries.append(context.Draft.prepare(key, read, draft, item.get("format", "techo"), item["version"],
                                              outcome["patient"], rx))
-    return context.Document(item.get("doc_key", item["digest"]), outcome["patient"], outcome["blocked"], tuple(entries))
+    return context.Document(item.get("doc_key", item["digest"]), outcome["patient"], outcome["blocked"], tuple(entries),
+                            information_only_421=outcome.get("information_only_421", 0))
 
 
 def _combine(held, built, result):
@@ -747,6 +748,8 @@ def _combine(held, built, result):
 
 def _responses(db, patient_id, completed, result, prescribers):
     """既存の登録と候補の重なりは追加撮影のたびに引き直す。別患者の有効な登録の存在は開示しない。"""
+    if count := sum(doc.information_only_421 for doc in completed):
+        result["information_only_421"] = count
     entries = [entry for doc in completed for entry in doc.drafts]
     legacy_keys = {entry.key: entry.read.legacy_read_key for entry in entries
                    if entry.read is not None and entry.read.legacy_read_key is not None}

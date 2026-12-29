@@ -413,7 +413,8 @@ def parse(document: Document) -> dict:
     付く（3.2.9 (1)）こと、各項目の型・桁・必須（表 3-10・3-15〜3-30、別表 1〜4）を確かめ、合わなければ拒む。
     必須は出力区分 1（医療機関等から患者等へ）の欄に従う。使わない既知のレコードは ``skipped``、版の表に無い
     番号は ``unknown`` に数える。採用する行の作成者を処方ごとに ``creator_verified`` にまとめる。
-    取り込まない補足・注意は ``omitted`` に種類と件数だけを残す（中身は返さない）。
+    取り込まない補足・注意は ``omitted`` に種類と件数だけを残す。処方のない調剤の残薬確認は
+    ``information_only`` に分け、件数と出所の照合に必要な項目だけを残す。
     読めなければ、合わなかったレコードの番号を例外の ``record`` に付ける（値は付けない）。"""
     where = {"record": None}
     try:
@@ -546,9 +547,14 @@ def _parse(document, where):
     _close(group, output_class)
     if output_class == "2" and patient is None:
         raise TechoError("malformed", rule="patient_required")  # 表 3-8: 患者等から渡すデータでは患者情報が必須
-    prescriptions, skipped = [], omitted.total()
+    prescriptions, information_only, skipped = [], [], omitted.total()
     for dispensing_no, dispensing in enumerate(dispensings, 1):
         skipped += dispensing["omitted"].total()
+        if not dispensing["last_rp"] and (count := dispensing["omitted"]["421"]):
+            pharmacy = dispensing["pharmacy"]
+            information_only.append({"dispensing_no": dispensing_no, "omitted": {"421": count},
+                                     "creator_verified": dispensing["professional"],
+                                     "pharmacy": {k: pharmacy[k] for k in ("prefecture", "table", "code")} if pharmacy else None})
         for part in dispensing["sections"]:
             skipped += part["omitted"].total()
             if not part["rps"]:
@@ -562,5 +568,6 @@ def _parse(document, where):
                                   "institution": dispensing["institution"], "prescriber": part["prescriber"],
                                   "department": part["department"], "rps": part["rps"]})
     return {"version": version, "output_class": output_class, "patient": patient,
+            **({"information_only": information_only} if information_only else {}),
             "prescriptions": prescriptions, "dispensing_count": len(dispensings),
             "skipped": skipped, "unknown": unknown, "digest": document.digest}

@@ -9,6 +9,8 @@ import re
 import homecare_links
 from homecare_records import InvalidFields, record_id
 from homecare_store import read_snapshot
+from mcs_util import loads_dict
+from pharmacy_change_impact import audited_prescriptions
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_dosage as dosage_mod
@@ -16,7 +18,7 @@ import pharmacy_expected as expected_mod
 import pharmacy_inquiries as inquiries_mod
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
-from pharmacy_read_draft import drug_name_conflict
+from pharmacy_read_draft import drug_name_conflict, drug_name_key
 
 _POS_TOKEN_RE = re.compile(r"(?:pos(?:ition)?\s*[:=]\s*|行\s*)([1-9][0-9]*)(?:のみ|だけ)?")
 _SCOPE_SEPARATOR = re.compile(r"[,、/]")
@@ -158,12 +160,17 @@ def _match_paper(rx_lines, current, original):
 
 def _techo_421_count(parsed, drafts):
     """同じ調剤の医師別の控えは一度だけ数える。解析結果と下書きは併算しない。"""
+    information_only = 0
     if parsed is not None:
         items = parsed.get("prescriptions") if isinstance(parsed, dict) else None
         if not isinstance(items, list):
             items = [parsed]
+        else:
+            items = [*items, *parsed.get("information_only", ())]
     else:
         items = drafts.get("drafts", []) if isinstance(drafts, dict) else (drafts or ())
+        if isinstance(drafts, dict):
+            information_only = int(drafts.get("information_only_421") or 0)
     counts = {}
     for index, item in enumerate(items):
         if not isinstance(item, dict):
@@ -181,7 +188,7 @@ def _techo_421_count(parsed, drafts):
                     key = check.get("dispensing_ref") or key
                     count += int(check.get("count") or 0)
         counts[key] = max(counts.get(key, 0), count)
-    return sum(counts.values())
+    return information_only + sum(counts.values())
 
 
 def _instructions(db, patient, pid, origin, paper_src, techo_parsed, techo_drafts):
@@ -207,32 +214,18 @@ def _instructions(db, patient, pid, origin, paper_src, techo_parsed, techo_draft
 
 def _audited_digest(edition):
     """調剤指図の指紋に必要な項目が旧版の監査記録にないときは補完しない。"""
+    if not edition or edition.get("unreadable_targets") or not isinstance(edition.get("paper_origin") or {}, dict):
+        return None
     try:
         return dispensing.content_digest(edition)
     except KeyError:
         return None
 
 
-def _is_receipt_reception_update(db, patient, pid, ev):
-    try:
-        before = json.loads(ev["before_json"] or "")
-        after = json.loads(ev["after_json"] or "")
-    except ValueError:
-        return False
-    if not (isinstance(before, dict) and isinstance(after, dict)):
-        return False
-    if (before.get("patient_id") != patient or after.get("patient_id") != patient
-            or before.get("prescription_id") != pid or after.get("prescription_id") != pid):
-        return False
+def _is_receipt_reception_update(db, ev, before, after):
+    """同じ処方で指図の内容が変わっていない更新のうち、受付操作によるものを特定する。"""
+    patient, pid = after["patient_id"], after["prescription_id"]
     if before.get("received_at") == after.get("received_at") or before.get("note") != after.get("note"):
-        return False
-    b_lines, a_lines = before.get("lines"), after.get("lines")
-    if not (isinstance(b_lines, list) and isinstance(a_lines, list)):
-        return False
-    if [dispensing_sources.line_digest(ln) for ln in b_lines] != [dispensing_sources.line_digest(ln) for ln in a_lines]:
-        return False
-    before_digest = _audited_digest({**before, "paper_origin": None})
-    if before_digest is None or before_digest != _audited_digest({**after, "paper_origin": None}):
         return False
     updated_at = after.get("updated_at")
     if updated_at is None:
@@ -250,23 +243,55 @@ def _is_receipt_reception_update(db, patient, pid, ev):
         (ev["event_id"], ev["actor_staff_id"], patient, updated_at, pid, after.get("received_at"), pid)).fetchone() is not None
 
 
-def _has_line_update_between(db, patient, pid, v_from, v_to):
-    if v_from >= v_to:
-        return False
-    events = db.execute(
-        "SELECT event_id,actor_staff_id,before_json,after_json FROM audit_events "
-        "WHERE entity_id=? AND kind='pharmacy.prescription.update' "
-        "AND CASE WHEN json_valid(after_json) THEN "
-        "json_extract(after_json,'$.version')>? AND json_extract(after_json,'$.version')<=? END ORDER BY event_id ASC",
-        (pid, v_from, v_to)).fetchall()
-    return any(not _is_receipt_reception_update(db, patient, pid, ev) for ev in events)
+def _work_matches(db, rx, version, digest):
+    """紙原本の保存に対応する前の指紋も、調剤指図と同じ条件で確かめる。"""
+    pid = rx["prescription_id"]
+    _, changed = dispensing.compare_work(db, {pid: rx}, [(pid, version, digest)])
+    return not changed
 
 
-def _sent_rows(db, patient, rx_id, sent_rx, sent_version, current_rx, current_rows, current_meta):
+def _revision_events(db, rx, version):
+    if version == rx["version"]:
+        return ()
+    return db.execute(
+        "SELECT event_id,kind,actor_staff_id,before_json,after_json FROM audit_events "
+        "WHERE entity_id=? AND kind IN ('pharmacy.prescription.create','pharmacy.prescription.update','pharmacy.prescription.confirm-periods',"
+        "'pharmacy.prescription.void','pharmacy.prescription.restore') AND CASE WHEN json_valid(after_json) THEN "
+        "json_extract(after_json,'$.patient_id')=? AND json_extract(after_json,'$.prescription_id')=entity_id AND "
+        "json_extract(after_json,'$.version')>? AND json_extract(after_json,'$.version')<=? END ORDER BY event_id",
+        (rx["prescription_id"], rx["patient_id"], version, rx["version"]))
+
+
+def _edition_history(db, edition, current, corrected_through):
+    """送信版または反映版から履歴をたどり、反映までの正規の訂正だけを許す。行の位置の引継ぎも判定する。"""
+    digest, replaced = _audited_digest(edition), False
+    if not digest or edition.get("voided_at") or not edition["version"] <= corrected_through <= current["version"]:
+        return "source_version_unknown", False
+    version = edition["version"]
+    for ev in _revision_events(db, current, version):
+        before, after = loads_dict(ev["before_json"]), loads_dict(ev["after_json"])
+        if (not before or before.get("patient_id") != current["patient_id"] or before.get("prescription_id") != current["prescription_id"]
+                or before.get("version") != version or not after or after.get("version") != version + 1
+                or not (prior := _audited_digest(before)) or not (saved := _audited_digest(after))):
+            return "source_version_unknown", False
+        if before.get("voided_at") or after.get("voided_at") or (prior != digest and not _work_matches(db, before, version, digest)):
+            return "source_stale", False
+        correction = ev["kind"] == "pharmacy.prescription.update"
+        if prior != saved and (not correction or after["version"] > corrected_through):
+            return "source_stale", False
+        if correction and (prior != saved or not _is_receipt_reception_update(db, ev, before, after)):
+            replaced = True
+        version, digest = after["version"], saved
+    if version != current["version"]:
+        return "source_version_unknown", False
+    return (None if _work_matches(db, current, version, digest) else "source_stale"), replaced
+
+
+def _sent_rows(sent_rx, current_rows, current_meta, replaced):
     if all(type(ln.get("position")) is int and ln["position"] > 0 for ln in sent_rx["lines"]):
         rows, _, meta = _rx_rows(sent_rx, positions=True)
         return rows, meta, True
-    if (not _has_line_update_between(db, patient, rx_id, sent_version, current_rx["version"])
+    if (not replaced
             and len(sent_rx["lines"]) == len(current_rows)
             and [dispensing_sources.line_digest(ln) for ln in sent_rx["lines"]] == [r["line_digest"] for r in current_rows]):
         return current_rows, current_meta, True
@@ -274,21 +299,37 @@ def _sent_rows(db, patient, rx_id, sent_rx, sent_version, current_rx, current_ro
     return rows, meta, False
 
 
-def _scope_names(scope, before_rows):
-    """薬名全体と列挙の両方を照合する。完全に読める区切り方が複数なら None。"""
+def _scope_names(scope, before_rows, *, listing=True):
+    """対象薬は薬名全体だけ、反映範囲は列挙も照合する。区切り方や対象が曖昧なら None。"""
+    scope = "".join(drug_name_key(scope))
     by_name = {}
     for row in before_rows:
-        if name := row["drug_name"]:
-            for suffix in ("", "のみ", "だけ"):
-                by_name.setdefault(name + suffix, []).append(row)
+        key = drug_name_key(row["drug_name"])
+        if key[0]:
+            by_name.setdefault(key[0], []).append((key, row))
+
+    def matches(part):
+        for suffix in (("", "のみ", "だけ") if listing else ("",)):
+            if not part.endswith(suffix):
+                continue
+            name = part.removesuffix(suffix)
+            key = drug_name_key(name)
+            for listed, row in by_name.get(key[0], ()):
+                if key == listed:
+                    yield row
+                elif not drug_name_conflict(name, row["drug_name"]):
+                    # 片側にしか屋号がない場合も別の解釈になり得る。屋号を補って採用はしない。
+                    yield None
+
     # 区切りの直後の位置をキーに、そこまでに決まった行を保持する。複数の候補があれば以降も曖昧とする。
     paths = {0: ()}
-    for end in [m.start() for m in _SCOPE_SEPARATOR.finditer(scope)] + [len(scope)]:
+    ends = [m.start() for m in _SCOPE_SEPARATOR.finditer(scope)] if listing else []
+    for end in [*ends, len(scope)]:
         choices = [(prefix, hits) for start, prefix in paths.items()
-                   if (hits := by_name.get(scope[start:end].strip()))]
+                   if (hits := list(matches(scope[start:end])))]
         if choices:
             prefix, hits = choices[0]
-            unique = len(choices) == len(hits) == 1 and prefix is not None
+            unique = len(choices) == len(hits) == 1 and prefix is not None and hits[0] is not None
             paths[end + 1] = (*prefix, hits[0]) if unique else None
     return paths.get(len(scope) + 1, ())
 
@@ -324,8 +365,8 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
         return list({r["line_key"]: r for r in matched}.values()), None
     if row["status"] == "partial" or not (target := (row.get("target_drug") or "").strip()):
         return None, "unspecific_scope"
-    hits = [r for r in before_rows if r["drug_name"] == target]
-    return (hits, None) if len(hits) == 1 else (None, "drug_mismatch" if not hits else "ambiguous_target")
+    hits = _scope_names(target, before_rows, listing=False)
+    return (list(hits), None) if hits else (None, "ambiguous_target" if hits is None else "drug_mismatch")
 
 
 def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
@@ -356,7 +397,7 @@ def _evaluate(db, patient, rx, row, cache):
     if row["current_version"] is None or row["target_current_version"] is None:
         return {**base, "resolution": "source_stale", "reason": "reflected_unavailable"}
     sent_rx = inquiries_mod._sent_prescription(db, row)
-    if sent_rx is None or (sent_dig := _audited_digest(sent_rx)) is None:
+    if sent_rx is None:
         return {**base, "resolution": "source_version_unknown", "reason": "sent_edition_unavailable"}
     ref_id = row["reflected_prescription_id"]
     ref_rx = cache[ref_id] if ref_id in cache else cache.setdefault(ref_id, prescriptions.prescription(db, ref_id, for_review=True, positions=True))
@@ -369,18 +410,22 @@ def _evaluate(db, patient, rx, row, cache):
     else:
         src_rx = cache[src_id] if src_id in cache else cache.setdefault(src_id, prescriptions.prescription(db, src_id, for_review=True, positions=True))
         src_rows, src_clean, src_meta = _rx_rows(src_rx, positions=True)
-    reflected = (ref_id, row["reflected_version"], row["prescription_digest"])
-    sent = (src_id, row["sent_prescription_version"], sent_dig)
-    # 同じ処方の訂正版に反映した場合だけ、送信版とは異なる内容を認める。
-    revised = src_id == ref_id and row["sent_prescription_version"] < row["reflected_version"]
-    _, changed = dispensing.compare_work(db, {ref_id: ref_clean, src_id: src_clean}, [reflected] if revised else [reflected, sent])
-    if reflected in changed:
+    version = row["reflected_version"]
+    if not _work_matches(db, ref_clean, version, row["prescription_digest"]):
         return {**base, "resolution": "source_stale", "reason": "reflected_content_changed"}
-    if src_rx.get("unreadable_targets") or sent in changed:
+    through = version if src_id == ref_id else row["sent_prescription_version"]
+    source_failure, replaced = _edition_history(db, sent_rx, src_clean, through)
+    if source_failure == "source_version_unknown":
+        return {**base, "resolution": source_failure, "reason": "sent_edition_unavailable"}
+    if src_rx.get("unreadable_targets") or source_failure:
         return {**base, "resolution": "source_stale", "reason": "source_content_changed"}
-    before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, src_id, sent_rx, row["sent_prescription_version"], src_rx, src_rows, src_meta)
-    source_target_keys = {}
+    before_rows, before_meta, has_stored_positions = _sent_rows(sent_rx, src_rows, src_meta, replaced)
+    source_target_keys, reflected_failure = {}, None
     if src_id != ref_id:
+        edition = audited_prescriptions(db, ref_clean, version, version=version).get(version)
+        reflected_failure, _ = _edition_history(db, edition, ref_clean, version)
+        if reflected_failure == "source_stale":
+            return {**base, "resolution": reflected_failure, "reason": "reflected_content_changed"}
         source_target_keys = {b["line_key"]: src_rows[b["ordinal"] - 1]["line_key"] for b in before_rows}
     scoped, err = _resolve_scope(row, before_rows, has_stored_positions=has_stored_positions)
     if err or not scoped:
@@ -399,6 +444,9 @@ def _evaluate(db, patient, rx, row, cache):
         updates.append({"target_key": target_key, "source_key": source_key, "reflected_key": a["line_key"],
                         "before": b, "after": a, "inquiry": row, "before_rows": before_rows, "after_rows": ref_rows,
                         "before_meta": before_meta, "after_meta": ref_meta, "source_target_keys": source_target_keys})
+    # 旧記録でも薬や単位に既知の不一致があればそちらを示し、監査記録を欠く行は候補にしない。
+    if reflected_failure:
+        return {**base, "resolution": reflected_failure, "reason": "reflected_edition_unavailable"}
     return {**base, "resolution": "candidate", "updates": updates}
 
 

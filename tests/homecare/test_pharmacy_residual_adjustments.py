@@ -176,8 +176,54 @@ def test_techo_421_counts_each_dispensing_once_across_scanned_documents(db, monk
         check(again["drafts"], 4)
 
 
+def test_techo_421_keeps_information_only_dispensings_without_making_drafts(db, monkeypatch):
+    with synthetic_ledger(db, monkeypatch) as desk:
+        patient = desk["patient"]
+        pid = _rx(db, desk["actor"], patient, [line("合成薬A錠５ｍｇ", days=28)])["prescription_id"]
+
+        def count(expected, **inputs):
+            instructions = _ro(db, patient, pid, **inputs)["original_instructions"]
+            assert instructions["techo_421"] == {"present": bool(expected), "count": expected, "converted_to_measured": False}
+            assert not instructions["applied_reduction"]
+
+        info = [*example()[:4], "421,非転記合成,1"]
+        mixed = [*info, *example(date="R061202")[2:7], *oral_rp(1), "421,非転記合成,1"]
+        for raw, expected in ((encode(info), 1), (encode(mixed), 2)):
+            parsed = techo.parse(techo.assemble([techo.read_part(raw)])["documents"][0])
+            built = read_draft.build(parsed, {"name": "合成 花子", "birth_date": "1955-01-01"}, "1349000001", {}, {})
+            scanned = scan(desk, [raw])
+            assert len(parsed["prescriptions"]) == len(built["drafts"]) == scanned["prescription_count"] == expected - 1
+            assert "非転記合成" not in repr((parsed, built, scanned)) and parsed["digest"] not in repr(scanned)
+            count(expected, techo_parsed=parsed)
+            count(expected, techo_drafts=built)
+            count(expected, techo_drafts=scanned)
+            count(expected, techo_parsed=parsed, techo_drafts=scanned)
+        # 下書きがない段階でも、追加撮影と撮り直しで同じ資料を重ねて数えない。
+        first = scan(desk, [encode(info)])
+        assert not first["drafts"] and first["line_count"] == first["rp_count"] == 0
+        combined = scan(desk, [encode(mixed)], scan_id=first["scan_id"])
+        count(3, techo_drafts=combined)
+        count(3, techo_drafts=scan(desk, [encode(info)], scan_id=combined["scan_id"]))
+        mismatch = scan(desk, [encode(info)], patient=desk["other"])
+        assert mismatch["blocked"] == "patient_mismatch"
+        count(0, techo_drafts=mismatch)
+        foreign = [*info[:3], info[3].replace("9000001", "9000002"), info[4]]
+        count(0, techo_drafts=scan(desk, [encode(foreign)]))
+
+
 @pytest.mark.parametrize("names, scope, positions", [
     (["合成薬A/合成薬B", "合成薬A", "合成薬B"], "合成薬A/合成薬B", []),
+    (["合成薬A／合成薬B", "合成薬A", "合成薬B"], "合成薬A/合成薬B", []),
+    (["合成薬A/合成薬B", "合成薬A", "合成薬B"], "合成薬A　/ 合成薬Bのみ", []),
+    (["合成薬Ａ ／ 合成薬Ｂ", "合成薬A", "合成薬B", "合成薬C"], "合成薬A/合成薬B、合成薬C", []),
+    (["合成薬A/合成薬B", "合成薬Ａ", "合成薬ｂ"], "合成薬A／合成薬B", []),
+    (["合成薬ガ／合成薬B", "合成薬ｶﾞ", "合成薬B"], "合成薬カ\u3099/合成薬B", []),
+    (["合成薬A／合成薬B「合成」", "合成薬A", "合成薬B"], "合成薬A/合成薬B", []),
+    (["合成薬A／合成薬B", "合成薬A", "合成薬B「合成」"], "合成薬A/合成薬B「合成」", []),
+    (["合成薬A「甲」", "合成薬A「乙」"], "合成薬Ａ「乙」のみ", [2]),
+    (["合成薬A／合成薬B", "合成薬A"], "合成薬Ａ / 合成薬Ｂのみ", [1]),
+    (["合成薬A", "合成薬B"], "合成薬Ａ ／ 合成薬Ｂ", [1, 2]),
+    (["合成薬A1 0mg", "合成薬A10mg"], "合成薬Ａ１０ｍｇ", [2]),
     (["合成薬A/合成薬B", "合成薬A", "合成薬B", "合成薬C"], "合成薬A/合成薬B、合成薬C", []),
     (["合成薬A/合成薬B", "合成薬A"], "合成薬A/合成薬Bのみ", [1]),
     (["合成薬A/合成薬B", "合成薬C"], "合成薬A/合成薬B、合成薬Cだけ", [1, 2]),
@@ -200,6 +246,20 @@ def test_scope_requires_one_interpretation_of_whole_drug_names_and_lists(world, 
         assert [r["position"] for r in rows if r["applied_inquiry_id"] == inquiry] == positions
         if rec is source:
             assert [r["days"] for r in rows] == [21 if i in positions else 28 for i in range(1, len(names) + 1)]
+
+
+def test_target_drug_requires_one_normalized_whole_name(world):
+    db, pharm, _, patient, _ = world
+    for second, reason in (("合成薬B", None), ("合成薬A", "ambiguous_target")):
+        drugs = [_d("合成薬Ａ", 1, "690000001", 28), _d(second, 1, "690000002", 28)]
+        source = _rx(db, pharm, patient, drugs)
+        target = _rx(db, pharm, patient, [{**d, "days": 21} for d in drugs])
+        pid = source["prescription_id"]
+        _inq(db, pharm, "resolve", _answered(db, pharm, patient, pid), status="reflected",
+             reflected_prescription_id=target["prescription_id"])
+        result = _ro(db, patient, pid)
+        assert result["inquiries"]["items"][0]["reason"] == reason
+        assert [r["days"] for r in result["effective_prescription"]["lines"]] == ([28, 28] if reason else [21, 28])
 
 
 @pytest.mark.parametrize("change, reflected_version, resolution", [
@@ -231,6 +291,63 @@ def test_same_prescription_checks_sent_content_until_a_new_reflected_edition(wor
         else:
             assert effective["applied_inquiry_ids"] == [final["inquiry_id"]]
             assert (row["original_days"], row["days"]) == (28, 21 if change == "revision" else 28)
+
+
+@pytest.mark.parametrize("change", ["period", "revision", "receipt"])
+@pytest.mark.parametrize("tamper", [None, "before", "after"])
+def test_reflection_requires_continuous_audited_content_from_sending(world, change, tamper):
+    db, pharm, _, patient, _ = world
+    drug = _d("合成薬A", 1, "690000001", 28)
+    pid = _rx(db, pharm, patient, [drug])["prescription_id"]
+    answer = _answered(db, pharm, patient, pid)
+
+    def replace_without_revision():
+        with transaction(db):
+            db.execute("UPDATE pharmacy_prescription_lines SET days=14 WHERE prescription_id=?", (pid,))
+
+    if tamper == "before":
+        replace_without_revision()
+    if change == "period":
+        rx.confirm_periods(db, pid, expected_version=1, actor=pharm, registry=kit.REGISTRY)
+    elif change == "revision":
+        rx.update(db, pid, {"lines": [{**drug, "days": 21}], "prep_groups": [], "mixes": []}, expected_version=1, actor=pharm)
+    else:
+        with transaction(db):
+            receipt = receipts.record_tx(db, {"patient_id": patient, "channel": "fax", "received_at": "2027-01-04T08:15"}, actor=pharm)
+            receipts.link_tx(db, receipt["receipt_id"], pid, expected_version=1, actor=pharm)
+    if tamper == "after":
+        replace_without_revision()
+    final = _inq(db, pharm, "resolve", answer, status="reflected", reflected_prescription_id=pid, prescription_version=2)
+    for version in (2, 3):
+        if version == 3:
+            rx.confirm_periods(db, pid, expected_version=2, actor=pharm, registry=kit.REGISTRY)
+        result = _ro(db, patient, pid)
+        item, = result["inquiries"]["items"]
+        assert item["resolution"] == ("source_stale" if tamper else "applied")
+        effective = result["effective_prescription"]
+        assert effective["applied_inquiry_ids"] == ([] if tamper else [final["inquiry_id"]])
+        row, = effective["lines"]
+        if tamper:
+            assert row["applied_inquiry_id"] is None
+        else:
+            assert (row["original_days"], row["days"]) == (28, 21 if change == "revision" else 28)
+
+
+def test_reflected_edition_must_be_unique_and_match_the_other_prescription(world):
+    db, pharm, _, patient, _ = world
+    source = _rx(db, pharm, patient, [line(days=28)])
+    target = _rx(db, pharm, patient, [line(days=21)])
+    tid = target["prescription_id"]
+    with transaction(db):
+        db.execute("UPDATE pharmacy_prescription_lines SET days=14 WHERE prescription_id=?", (tid,))
+    _partial(world, source, target, "合成薬A")
+    for pid in (source["prescription_id"], tid):
+        result = _ro(db, patient, pid)
+        assert result["inquiries"]["items"][0]["resolution"] == "source_stale"
+        assert not result["effective_prescription"]["applied_inquiry_ids"]
+    with transaction(db):
+        audit(db, pharm, "pharmacy.prescription.create", tid, None, target)
+    assert _ro(db, patient, tid)["inquiries"]["items"][0]["resolution"] == "source_version_unknown"
 
 
 def test_inquiry_lifecycle_confirm_periods_digest_mismatch_conflict_and_guards(world):

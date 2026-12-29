@@ -54,7 +54,7 @@ def _name_key(text):
     return "".join(folded.split())
 
 
-def _drug_key(name):
+def drug_name_key(name):
     """薬名を比べる形（「」の屋号を除いた名前, 屋号）。幅・空白・大文字小文字・かなの表記・長音やハイフンをそろえる。"""
     folded = preserve_number_gaps(name or "").rstrip().translate(_DASHES)
     return (_name_key(_MAKER.sub("", folded)).casefold(),
@@ -63,7 +63,7 @@ def _drug_key(name):
 
 def drug_name_conflict(name, listed):
     """屋号を除いた薬名から規格を比べる。屋号は両方にあるときだけ照合し、薬名だけで品目は決めない。"""
-    (base, maker), (listed_base, listed_maker) = _drug_key(name), _drug_key(listed)
+    (base, maker), (listed_base, listed_maker) = drug_name_key(name), drug_name_key(listed)
     if base != listed_base:
         return "strength" if _STRENGTH.findall(base) != _STRENGTH.findall(listed_base) else "name"
     if maker and listed_maker and maker != listed_maker:
@@ -451,6 +451,10 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
         result["blocked"] = "institution_code_unset"
     if result["blocked"]:
         return result
+    # 薬品行のない情報提供も同じ薬局・作成者の条件で照合し、下書きは作らない。
+    if count := sum(item["omitted"]["421"] for item in parsed.get("information_only", ())
+                    if code and not _source_block(item, code)):
+        result["information_only_421"] = count
     for rx in parsed["prescriptions"]:
         blocked = _source_block(rx, code)
         if blocked:
