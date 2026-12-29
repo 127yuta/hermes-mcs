@@ -2,7 +2,7 @@
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, settle} = require("../runtime");
-const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
+const {rxElectronicLine, rxPreviousRecord, rxSplitFill, rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -20,8 +20,10 @@ async function checkPreviousChoice() {
       dispensed_on: "2026-11-21", entry_method: "read", read_source_kind: "techo"});
     const source = {...sourceOf(old), merged_institution: "合成甲医院", merged_department: "内科"};
     const other = {...sourceOf(old), prescription_id: 8, effective_source_id: 21, institution: "合成甲医院",
-      department: "外科", prescription_kind: "temporary", dispensed_on: null};
-    const third = {...other, institution: "合成乙医院", prescription_id: 9, effective_source_id: 22, department: ""};
+      department: "外科", prescription_kind: "temporary", dispensed_on: null,
+      fill_basis: {review: true, paper: rxSplitFill(), same_day: []}};
+    const third = {...other, institution: "合成乙医院", prescription_id: 9, effective_source_id: 22, department: "",
+      fill_basis: {review: true, paper: {kind: "refill", refill_count: 3}, same_day: [{prescription_id: 10}]}};
     const previous = [source, other, third];
     h.answers["hc/pharmacy/prep-defaults"] = {items: [{revision: 3, effective_on: "2026-11-20",
       values: {packs: [], drugs: [], print: [], crush_all: false, note: "", holder: ""}}]};
@@ -33,6 +35,8 @@ async function checkPreviousChoice() {
     const menu = content(form.querySelector(".rx-do-menu"));
     assert.match(menu, /交付日 .*11\/19.*手帳の調剤日 .*11\/21.*合成甲医院 内科.*合成旧館 旧内科.*定期.*2剤・4薬/s);
     assert.match(menu, /合成甲医院 外科.*臨時.*合成乙医院/s);
+    const split = /原本.*剤1 今回14日分／全28日分、剤2 今回10日分.*訂正後の指示.*剤1 今回8日分.*剤2 今回10日分.*登録 1行目 7日分、2行目 10日分/;
+    assert.match(menu, split);
     assert.equal(form.grid.collect().lines.length, 0);
     h.press(form, "1");
     await settle();
@@ -96,6 +100,8 @@ async function checkPreviousChoice() {
     const next = form.querySelectorAll(".rx-do-next");
     assert.equal(next.length, 2);
     assert.ok(next.every(item => !content(item).includes("旧館")));
+    assert.ok(next.some(item => split.test(content(item))));
+    assert.ok(next.some(item => /合成乙医院.*総使用3回.*処方ID 9.*同日交付のほかの処方1件/.test(content(item))));
   } finally {h.restore();}
 }
 
@@ -241,6 +247,40 @@ async function checkOmittedSourceRequiresChoice() {
   } finally {h.restore();}
 }
 
+async function checkFillChoice() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = rxPreviousRecord({institution: "合成医院", effective_source_id: 17});
+    const basis = {paper: {kind: "split", split: {current: 1, total: 2},
+      portions: [{current: 14, total: 28, unit: "日分"}], registered: [{days: 7, times: null}]},
+    same_day: [{prescription_id: 6}], review: true};
+    const source = revision => ({...sourceOf(old), fill_basis: {...basis, revision}});
+    let reads = 0;
+    h.answers[route] = params => {
+      if (params.id) reads++;
+      return {items: params.id ? [old] : [], previous: [source(reads ? "updated" : "first")], more: false};
+    };
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const copy = form.querySelector(".rx-do");
+    await copy.onclick();
+    assert.equal(reads, 0);
+    const menu = form.querySelector(".rx-do-menu");
+    assert.match(content(menu), /分割 全2回の1回目.*今回14日分／全28日分.*登録 7日分.*同日交付のほかの処方1件/);
+    h.press(form, "1");
+    await settle();
+    assert.equal(reads, 1);
+    assert.equal(form.grid.collect().lines.length, 0);
+    assert.match(content(form), /前回の処方が変わったため写していません/);
+    await copy.onclick();
+    h.press(form, "1");
+    await settle();
+    assert.equal(reads, 2);
+    assert.equal(form.grid.collect().lines.length, old.lines.length);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkInterruptedCopy() {
   const h = rxWorkspaceHarness(), originalHidden = document.hidden;
   const drafts = h.model.editorDrafts;
@@ -313,5 +353,5 @@ async function checkUnreadableTargets() {
 }
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
+  checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));
