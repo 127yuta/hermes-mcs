@@ -132,17 +132,22 @@ def _send_blocked(reason):
         pass
 
 
-def live_config():
-    """Read a fresh configuration for selection and for the subsequent send guards."""
-    try:
-        cfg = load_config()
-    except mcs_util.ProviderSettingsUnreadable:
-        raise CloudObservationIncomplete("cloud_config_unverified") from None
+def _load_live_config():
+    """Reject missing or synthesized settings. The caller classifies read errors by phase."""
+    cfg = load_config()
     if not isinstance(cfg, dict) or not cfg:
         raise CloudObservationIncomplete("cloud_config_unverified")
     if cfg.get("provider_unavailable"):
         raise CloudObservationIncomplete("cloud_provider_unverified")
     return cfg
+
+
+def live_config():
+    """Read a fresh configuration for provider selection."""
+    try:
+        return _load_live_config()
+    except mcs_util.ProviderSettingsUnreadable:
+        raise CloudObservationIncomplete("cloud_config_unverified") from None
 
 
 def _read_settings(resolve):
@@ -589,7 +594,7 @@ class _UnitGuard:
             # Restoring the old source or scope cannot revive a discarded answer.
             raise CloudFallback("cloud_unit_changed")
         try:
-            live = live_config()
+            live = _load_live_config()
             now, live_key, chosen, stopped = self._live_profile(live, inference)
             changed = self.changed_scope(now, live_key, stopped=stopped)
             denied = changed or writer_lock.updater_state() != self.updater or self.updater[0]
