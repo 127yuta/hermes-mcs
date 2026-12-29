@@ -169,7 +169,22 @@ async function memoChanged() {
     panel.querySelector(".hearing-choices").ontoggle();
     assert.equal(panel.querySelector(".hearing-memo").open, true);
     const saving = button(panel, "メモを保存").onclick();
+    h.review(() => false);
+    const checkLeaving = async edited => {
+      await sandbox.leaveEditors(panel, () => assert.fail("戻る must keep the editor"), {reloading: true});
+      const {fields, description} = h.reviews.at(-1);
+      const counts = Object.fromEntries(fields);
+      assert.equal(counts["結果待ち"], "1か所");
+      assert.equal(counts["未保存"], edited ? "1か所" : undefined);
+      assert.equal(description.includes("未保存の入力は失われます"), edited);
+    };
+    await checkLeaving(false);
+    change(area, BODY);
+    await checkLeaving(true);
+    change(area, "合成の訂正");
+    await checkLeaving(false);
     change(area, "合成の訂正中の加筆");
+    await checkLeaving(true);
     release();
     await saving;
     assert.equal(area.value, "合成の訂正中の加筆");

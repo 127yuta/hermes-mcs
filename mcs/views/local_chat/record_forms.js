@@ -104,7 +104,9 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   const reviewAdded = () => rechecksEditors &&
     leaveEditors(root, proceed, {closing, reloading, current, also, rechecksEditors});
   const waiting = controls.filter(editorAwaitingResult).length + drafts.filter(([draft]) => draft.pending).length;
-  const unsaved = controls.length + drafts.length - waiting;
+  // The same editor can hold both a submitted value and newer, unsent input.
+  const unsaved = controls.length + drafts.length - waiting +
+    controls.filter(control => editorAwaitingResult(control) && control.dataset.editedAfterSend === "true").length;
   const active = waiting > 0;
   const needsCheck = controls.some(control => control.dataset.awaitingResult === "true");
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
