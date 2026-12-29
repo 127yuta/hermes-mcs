@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from contextlib import contextmanager, suppress
 
@@ -49,31 +50,48 @@ def _read(path):
     return channels
 
 
-def _marker(path, cid):
+def _marker(path, cid, *, saving=False):
     """A failed snapshot must also stop text senders in other processes."""
-    return path + "." + hashlib.sha256(cid.encode()).hexdigest() + ".hold"
+    suffix = ".saving.hold" if saving else ".hold"
+    return path + "." + hashlib.sha256(cid.encode()).hexdigest() + suffix
 
 
-def pending_holds(path, ids):
-    """Uncommitted observations for these channels, keyed by channel, in seconds."""
+def pending_holds(path, ids, *, claim=False):
+    """Only the snapshot writer may claim a marker. Readers check both names."""
     pending = {}
     for cid in ids:
-        if is_channel_id(cid):
+        if not is_channel_id(cid):
+            continue
+        new = _marker(path, cid)
+        saving = _marker(path, cid, saving=True)
+        if claim:
+            # Move just this generation under the lock. A later observation
+            # published while this snapshot is being saved stays at 'new'.
             with suppress(FileNotFoundError):
-                pending[cid] = os.lstat(_marker(path, cid)).st_mtime
+                os.replace(new, saving)
+        else:
+            with suppress(FileNotFoundError):
+                pending[cid] = os.lstat(new).st_mtime
+        with suppress(FileNotFoundError):
+            pending[cid] = max(pending.get(cid, 0), os.lstat(saving).st_mtime)
     return pending
 
 
 def _mark_shared(path, ids):
     """Persist no payload. A subsequent successful observation retires the marker."""
-    from safe_io import open_lock_file
+    directory = os.path.dirname(path)
     for cid in ids:
-        fd = open_lock_file(_marker(path, cid))
+        # Publish a new inode atomically. Touching an existing one could
+        # update a marker already claimed by an older writer.
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".channel-", suffix=".tmp")
         try:
-            os.utime(fd)
-        finally:
             os.close(fd)
-    fsync_dir(os.path.dirname(path))
+            os.replace(tmp, _marker(path, cid))
+        except OSError:
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
+    fsync_dir(directory)
 
 
 def known_holds(root, ids):
@@ -135,7 +153,7 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
             _mark_shared(_state_path(root), shared)
     with _locked(root, ".lock") as path:
         original = _read(path)
-        pending = pending_holds(path, kinds)
+        pending = pending_holds(path, kinds, claim=True)
         now = time.time()
         channels = {cid: item for cid, item in original.items()
                     if configured is None or cid in configured
@@ -175,5 +193,5 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
                 atomic_write(path, raw, mode=0o600)
         for cid in pending:
             with suppress(FileNotFoundError):
-                os.unlink(_marker(path, cid))
+                os.unlink(_marker(path, cid, saving=True))
         return held

@@ -1,8 +1,10 @@
 """Synthetic races between Slack delivery and channel classification."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -154,6 +156,58 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(failed)
                 self.assertEqual(kinds, {OTHER: "external_shared"})
                 await self._assert_text_held()
+
+    async def test_release_cannot_erase_a_new_share_when_the_next_writer_fails(self):
+        self.client.chat_postMessage.return_value = {"ok": True, "channel": OTHER, "ts": STAMP}
+        self.client.conversations_info.side_effect = TimeoutError
+        with (patch.object(channel_kind_store, "atomic_write", side_effect=OSError),
+              self.assertRaises(OSError)):
+            write_channel_kinds(self.root, {OTHER: "external_shared"})
+        save = channel_kind_store.atomic_write
+
+        def while_releasing(path, raw, **kwargs):
+            with (patch.object(channel_kind_store, "_locked", side_effect=OSError),
+                  self.assertRaises(OSError)):
+                write_channel_kinds(self.root, {OTHER: "external_shared"})
+            return save(path, raw, **kwargs)
+
+        with patch.object(channel_kind_store, "atomic_write", while_releasing):
+            write_channel_kinds(self.root, {OTHER: "private"})
+        await self._assert_text_held()
+        self.assertFalse(write_channel_kinds(self.root, {OTHER: "private"}))
+        self.assertFalse(known_holds(self.root, [OTHER]))
+
+    async def test_new_hold_remains_visible_while_its_writer_is_waiting(self):
+        with (patch.object(channel_kind_store, "atomic_write", side_effect=OSError),
+              self.assertRaises(OSError)):
+            write_channel_kinds(self.root, {OTHER: "external_shared"})
+        waiting, proceed = Event(), Event()
+        lock = channel_kind_store._locked
+        save = channel_kind_store.atomic_write
+
+        def wait_for_writer(*args, **kwargs):
+            waiting.set()
+            self.assertTrue(proceed.wait(5))
+            return lock(*args, **kwargs)
+
+        def during_release(path, raw, **kwargs):
+            with patch.object(channel_kind_store, "_locked", wait_for_writer):
+                pending.append(pool.submit(write_channel_kinds, self.root, {OTHER: "external_shared"}))
+                self.assertTrue(waiting.wait(5))
+            return save(path, raw, **kwargs)
+
+        pending = []
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                with patch.object(channel_kind_store, "atomic_write", during_release):
+                    write_channel_kinds(self.root, {OTHER: "private"})
+                self.assertEqual(known_holds(self.root, [MAIN, OTHER]), {OTHER})
+                await self._assert_text_held()
+            finally:
+                proceed.set()
+            pending[0].result(timeout=5)
+        self.assertEqual(known_holds(self.root, [OTHER]), {OTHER})
+        self.assertFalse(list((Path(self.root) / "slack_state").glob("*.hold")))
 
     async def test_summary_hold_survives_failed_save_and_text_lookup(self):
         write_channel_kinds(self.root, {MAIN: "private"})
