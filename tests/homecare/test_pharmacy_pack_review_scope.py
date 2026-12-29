@@ -83,8 +83,7 @@ class PackReviewScope(TestCase):
         self.assertTrue(all(not r["observed_set"] and "basis" in r["reasons"] for r in rows))
         old["lines"][0]["interval_days"] = 2
         row, = review_scope(old, [_change(_stop())], [_seen()])
-        self.assertFalse(row["changed"])
-        self.assertIn("schedule_unknown", row["reasons"])
+        self.assertTrue("schedule_unknown" in row["reasons"] and not row["changed"])
         self.assertFalse(review_scope(old, [_change(_stop(timings=[]))], [_seen(timing=AM, ends_on=START)]))
 
     def test_gaps_and_inactive_schedules_are_specific_to_the_slot(self):
@@ -161,26 +160,30 @@ class PackReviewScope(TestCase):
             self.assertEqual((result["observed_set"], result["handling"], result["result"]), (False, {}, row["result"]))
 
     def test_corrected_line_must_map_back_to_one_old_course(self):
-        old, rows = _old(), [_seen()]
+        old, seen = _old(), [_seen()]
         change = dict(_change(_stop(previous={"position": 2})), lines=old["lines"][:2][::-1])
-        self.assertEqual(review_scope(old, [change], rows), review_scope(old, [_change(_stop())], rows))
+        evenings = review_scope(old, [_change(_stop())], seen)
+        self.assertEqual(review_scope(old, [change], seen), evenings)
         change["lines"].append(dict(old["lines"][0], rp_no=3))
-        row, = review_scope(old, [change], rows)
-        self.assertIn("target_unknown", row["reasons"])
-        self.assertFalse(row["changed"])
+        row, = review_scope(old, [change], seen)
+        self.assertTrue("target_unknown" in row["reasons"] and not row["changed"])
         hold = _stop(previous={"position": 2}, relation="hold", starts_on=DAYS[2], ends_on=DAYS[3])
         change["medication_changes"] = [_stop(previous={"position": 1}), hold]
         rows = self._check_days(old, change)
         self.assertEqual([_names(r)["planned_companions"] for r in rows], [["A"], ["A"], [], [], ["A"]])
         self.assertEqual([r["reasons"] for r in rows], [[], [], ["target_unknown"], ["target_unknown"], []])
+        change["lines"] = [old["lines"][0], dict(old["lines"][3], dosage="2錠"), old["lines"][1]]
+        hold.update(timings=[], first_timing=AM)
+        self.assertEqual(review_scope(old, [change], seen), evenings)
+        morning, = review_scope(old, [change], [_seen(timing=AM, starts_on=DAYS[2], ends_on=DAYS[2])])
+        self.assertTrue("target_unknown" in morning["reasons"] and not morning["changed"])
 
     def test_explicit_old_edition_and_stored_position_only(self):
         old, seen = _old(), _seen(starts_on=END)
         for prior in (None, {"position": 1}, dict(prescription_id=11, position=1), dict(prescription_id=11, version=2, position=1)):
             self.assertFalse(review_scope(old, [_change(_stop(previous=prior), key=20)], [seen]))
         change = _change(_stop(2), key=20)
-        old["prep_groups"][0]["positions"] = [1, 3, 4]
-        old["prep_groups"][2]["positions"] = [2, 5]
+        old["prep_groups"][0]["positions"], old["prep_groups"][2]["positions"] = [1, 3, 4], [2, 5]
         row, = review_scope(old, [change], [seen])
         self.assertEqual(_names(row), dict(changed=["B"], pending=[], planned_companions=["E"]))
         self.assertFalse(review_scope(old, [change], [dict(seen, targets=seen["targets"][:1])]))
@@ -190,8 +193,7 @@ class PackReviewScope(TestCase):
         for fields in (dict(prescription_version=4), dict(instruction_version=1), dict(position=99)):
             seen["targets"] = [dict(position=4, prescription_id=11, prescription_version=3) | fields]
             row, = review_scope(old, [change], [seen])
-            self.assertIn("target_unknown", row["reasons"])
-            self.assertFalse(row["changed"])
+            self.assertTrue("target_unknown" in row["reasons"] and not row["changed"])
 
     def test_archived_position_map_and_multiple_targets_are_not_packet_evidence(self):
         old, seen = _old(), _seen(starts_on=END, ready=True)
@@ -220,8 +222,7 @@ class PackReviewScope(TestCase):
                 unknown, dated = review_scope(_old(), changes, [_seen(starts_on=END)], handling=facts)
                 self.assertEqual((unknown["reference"].moment, _names(unknown)["pending"]), ((None, PM), [drug]))
                 self.assertEqual(_names(dated), dict(changed=["A"], pending=[], planned_companions=["B"] if number == 1 else []))
-                self.assertEqual(dated["group"], "unknown")
-                self.assertIn("change_unknown", dated["reasons"])
+                self.assertTrue(dated["group"] == "unknown" and "change_unknown" in dated["reasons"])
 
     def test_replacement_stays_on_the_previous_drug_and_never_expands_a_packet(self):
         old = _old()

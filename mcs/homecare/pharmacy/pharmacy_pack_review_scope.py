@@ -37,6 +37,8 @@ def _changes(old, change):
             if retained is None:
                 original = {key: n for n, key in enumerate(course_line_keys(old["lines"]), 1)}
                 retained = {n: original.get(key) for n, key in enumerate(course_line_keys(change.get("lines", ())), 1)}
+            if number in retained and retained[number] is None and not item.get("timings"):
+                item = dict(item, timings=expected.line_timings(change["lines"][number - 1]))
             yield retained.get(number), item
 
 
