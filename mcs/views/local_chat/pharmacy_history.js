@@ -428,7 +428,7 @@ function rxHistoryMatches(rx, page, legacy) {
 
 // Only a direct handoff to a legacy copy or draft can share the comparison.
 // Linked dispensing documents may change without a new prescription version.
-function rxHistoryDetails(rx, current = null, entry = null, versions = null) {
+function rxHistoryDetails(rx, {current, entry, versions, reload} = {}) {
   const legacy = !rx.three_layer && rx.paper_origin && !rx.paper_origin.trace &&
     rx.lines.some(line => line.portion_codes == null && line.dosage?.portions?.length);
   const {patient, view} = hc, range = careRangeGuard();
@@ -498,8 +498,9 @@ function rxHistoryDetails(rx, current = null, entry = null, versions = null) {
             if (!versions.superseded(books)) return false;
             box.refreshDispensing = null;
             if (request === pending || request?.record === record) clear();
+            // A linked prescription must also recheck the link that opened it.
             if (!box.querySelector(".rx-workspace")) box.replaceChildren(readProblem(
-              "調剤資料が更新されました。最新の内容を確認してください。", null, read, allowed));
+              "調剤資料が更新されました。最新の内容を確認してください。", null, reload || read, allowed));
             return true;
           };
           if (retire()) return;
@@ -691,7 +692,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const readable = rxCanReusePrescription(rx);
     const writable = rxCanEnter(rx.patient_id);
-    const details = rxHistoryDetails(rx, current, item, versions);
+    const details = rxHistoryDetails(rx, {current, entry: item, versions});
     // recordTasks builds a panel only after the user has agreed to leave any editor.
     const otherTask = (label, make) => [label, () => {
       details.clear();

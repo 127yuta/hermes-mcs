@@ -7813,6 +7813,7 @@
     ],
     "pharmacy_history.js": [
      "rxComparisonLabel",
+     "rxHistoryDetails",
      "rxReadView"
     ]
    },

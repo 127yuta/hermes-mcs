@@ -830,6 +830,100 @@ async function linkedDispensingPrescription() {
   });
 }
 
+// The opener is book 82. Book 81 shares the prescription but has its own revision.
+async function linkedPrescriptionVersions(phase) {
+  await withScannedMatch("techo", async ({h, card, panel, shown}) => {
+    const reverse = phase === "reverse" || phase === "foreign";
+    h.model.staff[0].qualifications = ["pharmacy.pharmacist"];
+    const rx = {...saved, lines: [rxElectronicLine("合成A錠", {position: 1})], rp_numbers: [1], mixes: [], prep_groups: []};
+    const first = {patient_id: 1, read_source_id: 81, version: 4, state: reverse ? "pending" : "linked",
+      dispensed_on: book.dispensed_on, lines: [{position: 1, drug_name: "合成B錠"}]};
+    const second = {...first, read_source_id: 82, version: 3, state: "linked",
+      versions: [{version: 3, state: "linked", prescription_id: rx.prescription_id, prescription_version: rx.version}]};
+    const link = ({read_source_id, version, dispensed_on, lines}) => ({
+      read_source_id, version, prescription_id: rx.prescription_id, prescription_version: rx.version,
+      layer: {present: true, header: {read_source_id, version, dispensed_on}, lines},
+      fields: {dispensed_on: {prescription: null, source: dispensed_on}},
+    });
+    const pair = {source_position: 1, prescription_position: 1};
+    const comparisons = [{...pair, fields: {daily: {status: "different", prescription: "1", source: "2"},
+      unit: {status: "same", prescription: "錠", source: "錠"}}}];
+    const firstLink = {...link({...first, version: reverse ? 5 : first.version}), pairs: [pair], comparisons};
+    if (phase === "foreign") firstLink.layer.header.patient_id = 2;
+    const page = (...sources) => ({items: [{...rx, three_layer: {
+      layers: {registered: {present: true, header: rx, lines: rx.lines}}, dispensing_sources: sources,
+    }}]});
+    const sources = [first, second];
+    h.answers["hc/pharmacy/dispensing-sources"] = ({id}) => id ?
+      {record: sources.find(s => s.read_source_id === id)} : {items: [...sources]};
+    h.answers[route] = {items: [rx]};
+    card.querySelector(".rx-open-dispensing-sources").click();
+    panel.querySelector(".rx-dispensing-history-toggle").click(); await settle();
+    const register = card.querySelector(".rx-dispensing-entry"), queue = panel.querySelector(".rx-read-dispensing-host");
+    const [viewer, origin] = phase === "late" ? [queue, register] : [register, queue];
+    const row = origin.querySelector(".rx-dispensing-item");
+    let finish;
+    const delayed = data => new Promise(resolve => {finish = () => resolve(data);});
+    if (reverse) {
+      h.writes["pharmacy/prescription.reconcile-preview"] = ({pairs}) => {
+        const result = {ok: true, data: {action: "link", patient_id: 1, patient_version: 2, prescription: rx, source: first,
+          proposals: [pair], pairs: pairs || [], digest: pairs ? "d".repeat(64) : null, unmatched: [],
+          comparisons, comparison_count: 1, more_comparisons: false}};
+        return pairs ? delayed(result) : result;
+      };
+      h.review(() => false);
+      row.querySelector(".rx-dispensing-open").click(); await settle();
+      await row.querySelector(".rx-reconcile-link").onclick();
+      row.querySelector(".rx-reconcile-link-confirm").click(); await settle();
+      assert.ok(finish);
+    }
+    viewer.querySelectorAll(".rx-dispensing-open")[1].click(); await settle();
+    const trigger = button(viewer, "関連先の処方を見る");
+    const initial = phase === "late" ? page(link(second), firstLink) : page(firstLink, link(second));
+    h.answers[route] = () => phase === "late" ? delayed(initial) : initial;
+    trigger.click(); await settle();
+    const dialog = shown();
+    assert.ok(dialog.open);
+    if (reverse) {
+      if (phase === "foreign") assert.doesNotMatch(content(dialog), /資料ID 81|1錠.*2錠/s);
+      else assert.match(content(dialog), /資料ID 81・第5版.*資料ID 82・第3版/s);
+      button(dialog, "履歴に戻る").click();
+      finish(); await settle();
+      assert.equal(h.reviews.length, phase === "foreign" ? 1 : 0);
+      if (phase === "reverse") {
+        assert.match(content(row), /照合済み.*第5版/s);
+        assert.equal(row.querySelector(".rx-reconcile-compare"), null);
+      }
+    } else {
+      if (phase === "late") assert.match(content(dialog), /読み込んでいます/);
+      else assert.match(content(dialog), /資料ID 81・第4版.*1錠.*2錠.*資料ID 82・第3版/s);
+      sources[0] = {...first, version: 5, state: "voided"};
+      await origin.querySelector(".rx-dispensing-sources").reload();
+      if (phase === "late") {finish(); await settle();}
+      assert.doesNotMatch(content(dialog), /資料ID 81・第4版|1錠.*2錠/s);
+      assert.match(content(dialog), /調剤資料が更新されました/);
+      assert.ok(dialog.querySelector(".rx-table"));
+      if (phase === "shown") {
+        await button(dialog, "もう一度読み込む").onclick();
+        assert.match(content(dialog), /調剤資料が更新されました/);
+        assert.doesNotMatch(content(dialog), /資料ID 81・第4版|1錠.*2錠/s);
+      }
+      h.answers[route] = phase === "removed" ? page() : page(link(second));
+      await button(dialog, "もう一度読み込む").onclick();
+      if (phase === "removed") {
+        assert.match(content(dialog), /関連先の処方を照合できません/);
+        assert.doesNotMatch(content(dialog), /合成医院/);
+        assert.equal(dialog.querySelector(".rx-read"), null);
+      } else assert.match(content(dialog), /資料ID 82・第3版/);
+      assert.doesNotMatch(content(dialog), /資料ID 81/);
+      button(dialog, "履歴に戻る").click();
+    }
+    assert.equal(document.activeElement, trigger);
+    assert.equal(h.created().length + h.updated().length, 0);
+    assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.reconcile")).length, 0);
+  });
+}
+
 async function staleDispensingSourceHistory() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = globalThis.connectByParent;
   let panel;
@@ -994,3 +1088,6 @@ module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previ
   linkedDispensingPrescription, dispensingLinkCombinedReviewHelper]
   .map(test => whenPharmacy(collected("1609 " + test.name, test)));
 module.exports.push(whenPharmacy(collected("1730 checkBookComparisonReferences", checkBookComparisonReferences)));
+for (const phase of ["shown", "late", "removed", "reverse", "foreign"]) {
+  module.exports.push(whenPharmacy(collected("1730 linkedPrescriptionVersions " + phase, () => linkedPrescriptionVersions(phase))));
+}

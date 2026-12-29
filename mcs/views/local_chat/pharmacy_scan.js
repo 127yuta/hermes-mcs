@@ -459,6 +459,12 @@ function openScan(patientId, onDraft, current, onClose) {
 // Retain only the newest edition and its availability, never the contents of a book.
 function rxDispensingVersions(patientId, owner) {
   const latest = new Map(), writes = new Set(), requests = new Set();
+  // Linked prescriptions open under document.body, outside the patient's register.
+  const roots = new Set([owner]);
+  function watchDialog(dialog) {
+    roots.add(dialog);
+    return () => roots.delete(dialog);
+  }
   // A check or registration can be refused before or after the history receipt.
   // Only attribute the conflict to a write against the same book and patient versions.
   function beginChange({read_source_id: id, expected_version: version, expected_patient_version: patientVersion}) {
@@ -505,8 +511,11 @@ function rxDispensingVersions(patientId, owner) {
       changed = true;
     }
     // Retire outstanding comparisons too, before a parked form can receive an old answer.
-    if (changed) for (const view of owner.querySelectorAll(".rx-workspace, .rx-dispensing-item, .rx-source-comparison")) {
-      view.refreshDispensing?.(restored);
+    if (!changed) return;
+    for (const root of roots) {
+      for (const view of root.querySelectorAll(".rx-workspace, .rx-dispensing-item, .rx-source-comparison")) {
+        view.refreshDispensing?.(restored);
+      }
     }
   }
   // The prescription projects linked editions only. The patient belongs to the
@@ -545,7 +554,8 @@ function rxDispensingVersions(patientId, owner) {
     const row = latest.get(source.read_source_id);
     return row?.version > source.version ? row : null;
   }
-  return {observe, observePrescription, unavailable, newer, superseded: sources => sources?.some(newer), beginChange, beginRequest};
+  return {observe, observePrescription, watchDialog, unavailable, newer, superseded: sources => sources?.some(newer),
+    beginChange, beginRequest};
 }
 
 // A read ID never changes owner. Keep an opened form mounted while another draft

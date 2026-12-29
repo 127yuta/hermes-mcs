@@ -78,7 +78,7 @@ function rxLinkedPrescriptionMatch(rx, source, reviewedVersion) {
   return {version: header.version, issued_on: header.issued_on, dispensed_on: dates.prescription};
 }
 
-function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source}, trigger, valid) {
+function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source, sourceVersions}, trigger, valid) {
   // Registration review and dispensing history already list their targets.
   const title = target ? "既存の処方" : reading ? "読み取り時の内容と比較" : "入力内容と比較";
   const dialog = el("dialog", null, "action-review patient-lookup rx-match-dialog", {"aria-label": title});
@@ -106,11 +106,13 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
       list.hidden = false;
       row.focus();
     }});
-    const heading = el("h3", "処方ID " + match.id + (source ? "" : "　" + rxSourceName(match)), "lookup-name");
+    const label = "処方ID " + match.id;
+    const heading = el("h3", null, "lookup-name");
     const view = el("div");
     const load = async () => {
       if (!active() || detail.hidden) return;
       const {signal, current: fresh} = reads.begin(active);
+      heading.textContent = source ? label : label + "　" + rxSourceName(match);
       view.replaceChildren(el("p", "処方を読み込んでいます…", "state-note", {role: "status"}));
       try {
         const data = await api("hc/pharmacy/prescriptions", {patient: patientId, id: match.id, actor: hc.actor}, {signal});
@@ -126,11 +128,12 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
           return;
         }
         if (source) {
-          heading.textContent = "処方ID " + match.id + "　" + rxSourceName(rx);
+          heading.textContent = label + "　" + rxSourceName(rx);
           if (rx.version !== match.version) heading.append(el("small",
             `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
         }
-        view.replaceChildren(rxReadView(rx));
+        const details = source ? rxHistoryDetails(rx, {current: fresh, versions: sourceVersions, reload: load}) : undefined;
+        view.replaceChildren(rxReadView(rx, {details}));
         if (match.read_source_kind === "techo") view.prepend(el("p",
           "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
       } catch {
@@ -167,8 +170,10 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
   document.body.append(dialog);
   dialog.showModal();
   const watch = watchReviewOwner(trigger, dialog, null);
+  const stopWatching = sourceVersions?.watchDialog(dialog);
   dialog.onclose = () => {
     watch?.disconnect();
+    stopWatching?.();
     reads.cancel();
     dialog.remove();
     if (!valid() || (document.activeElement !== document.body && !dialog.contains(document.activeElement))) return;
@@ -1524,7 +1529,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
                 if (typeof openPrescription === "function") openPrescription(ver.prescription_id, ver.prescription_version);
                 else {
                   const target = {id: ver.prescription_id, version: ver.prescription_version};
-                  rxMatchDialog(patientId, {target, source: record}, viewBtn, valid);
+                  rxMatchDialog(patientId, {target, source: record, sourceVersions}, viewBtn, valid);
                 }
               },
             });
