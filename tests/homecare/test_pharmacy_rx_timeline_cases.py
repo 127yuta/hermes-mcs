@@ -1,5 +1,6 @@
 """時系列の処方パターンの読込契約。画面の実装結果とカタログの整合性は別々に扱う。"""
 from datetime import date, datetime
+from itertools import product
 
 import rx_timeline_cases as catalog
 
@@ -120,6 +121,84 @@ def test_calendar_exceptions_and_delivery_sources():
     assert catalog.replay("H04")["expected"]["facts"]["current_fill"] is None
     assert catalog.replay("H05")["expected"]["facts"]["origins"] == ["f1", "f2"]
     assert catalog.replay("H06")["expected"]["facts"] == {"courses": 1, "deliveries": 2}
+
+
+def test_all_72_ids_and_independent_replay():
+    assert list(catalog.CASES) == [f"{group}{n:02d}" for group in "ABCDEFGHIJKL" for n in range(1, 7)]
+    inputs = [(key, variant["id"]) for key, case in catalog.CASES.items()
+              for variant in case.get("variants", [{"id": None}])]
+    snapshots = {pair: catalog.replay(*pair) for pair in inputs}
+    assert len(snapshots) == len(inputs) == 83
+    for pair in reversed(inputs):
+        row = catalog.replay(*pair)
+        row["events"][0]["detail"].clear()
+        row["entry"].clear()
+        row["expected"]["targets"].clear()
+        assert catalog.replay(*pair) == snapshots[pair]
+    assert set(catalog.GAPS) < catalog.pending({}).keys()
+    assert catalog.pending({})["I01"] == {"issue": catalog.CASES["I01"]["issue"], "gap": None, "ui": "not_run"}
+
+
+def test_preparation_external_and_injection_contrasts():
+    assert catalog.replay("I01")["stock"][0]["lines"] == ["A", "B"]
+    split = catalog.replay("I02")["lines"]
+    assert split["A"]["source_line"][2] == split["E"]["product"]
+    assert split["A"]["directions"]["groups"] == [["crush", [1]]] and split["E"]["pack"] == "separate"
+    assert catalog.replay("I06")["stock"][0]["state"] == "collection_unknown"
+    assert catalog.replay("J01")["expected"]["facts"]["starts"] == {"A": "2027-01-04", "T": None}
+    prn = catalog.replay("J02")["entry"]
+    assert prn["minimum_minutes"] == {"A": 90, "B": 180} and prn["times"] == {"A": 3, "B": 2}
+    assert catalog.replay("J04")["expected"]["facts"]["times"] == {"A": "noon", "B": "evening"}
+    tea = catalog.replay("J06")
+    assert tea["lines"]["A"]["quantity"] == "7" and tea["entry"]["days"] is None
+    assert catalog.replay("K01")["expected"]["facts"]["administration_date"] is None
+    rate = catalog.replay("K03")
+    assert rate["events"][1]["effective"] < rate["entry"]["at"] < rate["events"][1]["recorded"] <= rate["as_of"]
+    assert rate["expected"]["facts"] == {"rate": 2, "since": "2027-01-04T14:30"}
+    assert catalog.replay("K04")["lines"]["T"]["source_line"][0] == 2
+    assert catalog.replay("K05")["expected"]["facts"]["comparable"] is False
+
+
+def test_four_drugs_keep_their_keys_through_correction_and_reread():
+    contrasts = set()
+    for variant in catalog.CASES["L01"]["variants"]:
+        key = variant["id"]
+        original = catalog.replay("L01", key)
+        lines, entry = original["lines"], original["entry"]
+        assert entry["prescribed_days"]["A"] == 28 and entry["delivered_days"]["A"] == 21
+        assert entry["timing"] == {"B": "evening"} and lines["B"]["timings"] == ["morning"]
+        assert entry["role"] == {"C": "temporary"} and lines["C"]["days"] == 3
+        old, counted = original["stock"]
+        assert counted["id"] == entry["stock_source"] and counted["amount"] == 7
+        assert old["id"] == original["events"][1]["detail"]["old_pack"]
+        same = lines["A"]["rp"] == lines["B"]["rp"]
+        shared = lines["A"]["group"] == lines["B"]["group"]
+        assert old["lines"] == (["A", "B"] if shared else ["B"])
+        contrasts.add((old["state"], same, shared))
+        for step, version, order in (("reorder", 2, "DCBA"), ("correct", 3, "BDAC"), ("reread", 3, "CADB")):
+            row = catalog.replay("L01", key, step=step)
+            assert row["entry"]["version"] == version
+            assert row["entry"].get("note") == ("合成の注記訂正" if version == 3 else None)
+            assert row["lines"] == lines and list(row["lines"]) == list(order)
+            assert row["stock"] == original["stock"]
+            assert row["expected"] == original["expected"]
+            assert row["expected"]["targets"] == ["A", "B", "C"] and row["expected"]["untouched"] == ["D"]
+            assert row["expected"]["facts"] == {
+                "same_rp": same, "shared_pack": shared, "carry": ["A", "B", "D"],
+                "inspect": old["lines"] if old["state"] == "present" else []}
+    assert contrasts == set(product(("present", "collected"), (True, False), (True, False)))
+
+
+def test_recovery_after_previous_omission_and_repeated_input():
+    omitted = catalog.replay("L02")
+    assert omitted["previous"]["absent"] == omitted["entry"]["absent"] == ["A"]
+    assert omitted["events"][1]["detail"]["reason"] == "residual"
+    assert catalog.replay("L03")["expected"]["facts"] == {"original": 28, "answered": 21, "book": 28}
+    assert catalog.replay("L04")["expected"]["facts"]["writes"] == 0
+    assert catalog.replay("L05")["expected"]["facts"]["writes"] == 0
+    duplicate = catalog.replay("L06")
+    assert {event["detail"]["request"] for event in duplicate["events"]} == {duplicate["entry"]["request"]}
+    assert duplicate["expected"]["facts"]["registrations"] == 1
 
 
 def test_pending_ui_results_are_not_catalog_expectations():

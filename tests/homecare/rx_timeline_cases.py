@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
-PARTS = ("a_d", "e_h")
+PARTS = ("a_d", "e_h", "i_l")
 
 
 def _unique(items):
@@ -44,7 +44,7 @@ def _line(key):
     return row
 
 
-def replay(case_id, variant=None):
+def replay(case_id, variant=None, *, step=None):
     """Return a fresh scenario. 'missing' means unreadable source and 'unspecified' means no explicit value."""
     row = deepcopy(CASES[case_id])
     variants = _unique([(item["id"], item) for item in row.pop("variants", [])])
@@ -52,7 +52,19 @@ def replay(case_id, variant=None):
         option = variants[next(iter(variants)) if variant is None else variant]
         row["variant"] = option["id"]
         row["entry"].update(option.get("entry", {}))
+        row["lines"].update(option.get("lines", {}))
+        stock = _unique([(item["id"], item) for item in row["stock"]])
+        for lot, update in option.get("stock", {}).items():
+            stock[lot].update(update)
         row["expected"].setdefault("facts", {}).update(option["facts"])
+    if step is not None:
+        steps = _unique([(item["id"], item) for item in row["replays"]])
+        change = steps[step]
+        order = change["order"]
+        if len(order) != len(row["lines"]) or set(order) != row["lines"].keys():
+            raise ValueError("invalid line order")
+        row["lines"] = {key: row["lines"][key] for key in order}
+        row["entry"].update({k: change[k] for k in ("version", "note") if k in change})
     row["as_of"] = row.get("as_of", BASE["as_of"])
     row["previous"] = {**BASE["previous"], **row["previous"]}
     row["entry"] = {**BASE["current"], **row["entry"]}
