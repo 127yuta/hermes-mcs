@@ -563,7 +563,7 @@ async function checkInterruptedReplacement() {
   }
 }
 
-async function checkReplaceUnverifiedCopy(result) {
+async function checkReplaceUnverifiedCopy(result, timing = "settled") {
   const h = rxWorkspaceHarness(), hidden = document.hidden;
   const [first, next, other] = ["A", "B", "C"].map((name, i) => rxPreviousRecord({
     prescription_id: 7 + i, version: 3 + i, effective_source_id: 17 + i, institution: "合成医院" + name,
@@ -580,26 +580,61 @@ async function checkReplaceUnverifiedCopy(result) {
     h.type(form, "2026-12-23", day);
     const submit = () => form.onsubmit({preventDefault() {}});
     const details = [];
+    let release, decide, deliver;
+    const delay = data => new Promise(resolve => {release = () => resolve(data);});
     h.answers[route] = ({id}) => {
       details.push(id);
-      if (id === first.prescription_id) return result === "failed" ? null : {items: [{...first, version: 4}], previous};
-      return result === "stale" ? {items: [{...next, version: 5}], previous} : {items: [next], previous};
+      if (id === first.prescription_id) {
+        const data = result === "failed" ? null : {items: [{...first, version: 4}], previous};
+        return ["pending", "prompt", "reading"].includes(timing) ? delay(data) : data;
+      }
+      const data = {items: [result === "stale" ? {...next, version: 5} : next], previous};
+      return timing === "reading" ? new Promise(resolve => {deliver = () => resolve(data);}) : data;
     };
+    if (timing === "patient") h.answers["hc/patient"] = () => delay({patient: h.patient});
     document.hidden = true;
     form.entryVisibility(true);
     document.hidden = false;
-    await form.entryVisibility(false);
+    const returning = form.entryVisibility(false);
+    if (timing === "settled") await returning;
+    else await settle();
     await submit();
     assert.equal(h.reviews.length, 0);
     assert.ok(suggestion.disabled && suggestion.hidden && !form.entryResume.ready());
     const patient = {...h.patient, version: 5, allergies_digest: "e".repeat(64)};
     h.answers["hc/patient"] = result === "patient" ? null : {patient};
-    h.review(options => options.accept === "置き換える" ? result !== "cancel" : options.collect());
+    h.review(options => {
+      if (options.accept !== "置き換える") return options.collect();
+      if (timing === "prompt") return new Promise(resolve => {decide = resolve;});
+      return result !== "cancel";
+    });
     button(form, "受付・処方元").click();
     await form.querySelector(".rx-do").onclick();
     form.querySelector(".rx-do-menu").querySelectorAll("button")[0].click();
     await settle();
     assert.equal(h.reviews[0].accept, "置き換える");
+    if (timing === "prompt") {
+      release();
+      await settle();
+      assert.ok(!h.reviews[0].signal.aborted, "the old source cannot dismiss the new decision");
+      decide(result !== "cancel");
+      await settle();
+    } else if (timing === "reading") {
+      assert.deepEqual(details, [7, 8]);
+      release();
+      await settle();
+      await submit();
+      assert.equal(h.reviews.length, 1, "the retained draft cannot be submitted while the new source loads");
+      assert.equal(h.created().length, 0);
+      deliver();
+      await settle();
+    } else if (timing !== "settled") {
+      if (result !== "cancel") assert.deepEqual(details, [7, 8], "the new choice does not wait for the retained source");
+      if (["newer", "failed"].includes(result)) assert.equal(form.grid.viewSource().prescription_id, next.prescription_id);
+      release();
+      await settle();
+    }
+    await returning;
     assert.deepEqual(details, result === "cancel" ? [7] : [7, 8]);
     assert.equal(h.created().length, 0);
     if (["cancel", "stale", "patient"].includes(result)) {
@@ -1237,8 +1272,9 @@ const pendingCopies = ["patient", "clinical", "early", "added", "omitted", "empt
   whenPharmacy(collected("1720 pending copy " + result, () => checkPendingCopy(result))));
 const retainedCopies = [true, false].map(changed =>
   whenPharmacy(collected("1720 retained copy " + (changed ? "changed" : "same"), () => checkRetainedCopy(changed))));
-const unverifiedCopies = ["newer", "failed", "cancel", "stale", "patient"].map(result =>
-  whenPharmacy(collected("1720 replace unverified copy " + result, () => checkReplaceUnverifiedCopy(result))));
+const unverifiedCopies = ["settled", "pending", "prompt", "patient", "reading"].flatMap(timing =>
+  (timing === "reading" ? ["newer", "failed", "stale"] : ["newer", "failed", "cancel", "stale", "patient"]).map(result =>
+    whenPharmacy(collected("1720 replace unverified copy " + timing + " " + result, () => checkReplaceUnverifiedCopy(result, timing)))));
 const newerChoices = ["first", "last", "never", "review", "cancel", "failed", "retained", "again", "actor", "edit"].map(order =>
   whenPharmacy(collected("1720 newer choice " + order, () => checkNewerChoice(order))));
 const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>

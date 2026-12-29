@@ -391,7 +391,7 @@ function rxEntryDecisions(ready, checking) {
     const allowed = async (canProceed = ready) => {
       if (!current()) return false;
       const pending = checking();
-      if (pending) await pending;
+      if (pending && !canProceed()) await pending;
       return current() && canProceed();
     };
     const review = (options, dismissMatches = null) => {
@@ -503,6 +503,8 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
   const expired = () => period.expiredVersion === record.version;
   const held = () => checking() || expired();
   const hold = "処方と患者情報を確認するまで服用期間の確定を保留します。";
+  const readEdition = signal => rxPrescriptionDetail(patientId, record.prescription_id,
+    (path, params) => api(path, params, {signal})).catch(() => null);
   const showHeld = (notice = checking() ? hold : refused) => {
     confirm.setAttribute("aria-disabled", "true");
     label.textContent = (period.reason || "") + notice;
@@ -517,8 +519,8 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       period.check = {version: record.version, reading, current: scope.visible};
       showHeld();
     },
-    finish(problem) {
-      if (period.panel !== panel) return;
+    finish(problem, reading) {
+      if (period.panel !== panel || reading && period.check?.reading !== reading) return;
       edition.patientReady = null;
       if (checking()) period.check = null;
       if (problem || expired() && period.reason) {
@@ -532,9 +534,12 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     },
   };
   if (held()) showHeld();
-  if (checking()) {
+  if (checking() && !rxEntryCovered()) {
     const check = period.check;
-    check.reading.then(data => {
+    // A return via another task has no editor to restart the check. This
+    // panel already reads the patient, so only the prescription is missing.
+    if (!check.reading && check.current()) check.reading = readEdition(globalThis.AbortSignal?.timeout?.(15000));
+    check.reading?.then(data => {
       const problem = rxEditionProblem(data, patientId, record.prescription_id, record.version);
       const settle = () => {
         if (period.check !== check || !check.current() || !form.isConnected || rxEntryCovered()) return;
@@ -565,7 +570,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       patientChanged,
       verify: async () => {
         const signal = globalThis.AbortSignal?.timeout?.(15000);
-        const prescription = rxPrescriptionDetail(patientId, id, (path, params) => api(path, params, {signal})).catch(() => null);
+        const prescription = readEdition(signal);
         await form.reloadPatient(active, signal);
         return prescription;
       },
@@ -735,7 +740,7 @@ const rxVisibleTime = (() => {
   let hiddenAt = document.hidden ? Date.now() : null, hidden = 0;
   const notify = () => {
     const covered = rxEntryCovered();
-    for (const form of document.body.querySelectorAll(".rx-workspace, .rx-read, .rx-read-queue")) form.entryVisibility?.(covered);
+    for (const entry of document.body.querySelectorAll(".rx-record, .rx-workspace, .rx-read, .rx-read-queue")) entry.entryVisibility?.(covered);
   };
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden) hiddenAt ??= Date.now();
@@ -962,20 +967,20 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
   };
   const valid = () => point && !rxEntryCovered() && !check && point.current() && form.contains(point.field) &&
     rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
-  const finish = (visit, data) => {
+  const finish = (visit, data, decision, reading) => {
     if (check !== visit) return;
     if (!visible() || !visit.canCompare()) return pause(visit);
     // Only the active visit can refresh the choices or decide which draft to keep.
-    if (visit.patientChanged()) {
-      invalidate();
+    const problem = visit.validate?.(data);
+    if (visit.patientChanged() || problem) {
+      // A later replacement has its own approval and patient read. This
+      // check still governs the retained draft if the replacement fails.
+      if (decision.current()) invalidate();
       point = null;
     }
-    const problem = visit.validate?.(data);
-    if (visit.verify) form.periodCheck?.finish(problem);
+    if (reading) form.periodCheck?.finish(problem, reading);
     if (problem) {
-      invalidate();
       visit.pending = null;
-      point = null;
       status.textContent = problem;
       back.hidden = true;
       retry.hidden = guide.hidden = false;
@@ -993,12 +998,13 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     if (!visible() || !visit.canCompare()) return pause(visit);
     visit.parked = false;
     check = visit;
-    if (!visit.verify) return finish(visit);
+    const decision = approval();
+    if (!visit.verify) return finish(visit, null, decision);
     guide.hidden = true;
     visit.pending = wait(() => {
       const reading = visit.verify();
       form.periodCheck?.start(reading);
-      return reading.then(data => finish(visit, data));
+      return reading.then(data => finish(visit, data, decision, reading));
     });
     return visit.pending;
   };
@@ -1057,11 +1063,12 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
       if (visit?.replacementOwner) {
         reset(visit.replacementOwner);
         form.entryVisibility(false);
-      } else if (!visit?.pending) invalidate();
-      // A failed check still blocks the retained draft. A new choice can read
-      // its own source and patient without accepting the old edition.
-      const held = check && !check.pending && !check.parked ? check : null;
-      return () => ready() || Boolean(held && check === held && !held.pending && visible() && held.canCompare());
+      }
+      invalidate();
+      // Only the new choice may proceed while the retained source is pending
+      // or failed. Saving still requires ready() for the actual draft.
+      const held = check && !check.parked ? check : null;
+      return () => ready() || Boolean(held && check === held && visible() && held.canCompare());
     },
     // Navigating to another prescription ends the decision even if this tab stays visible.
     park: () => form.entryVisibility(true, true),
@@ -1335,7 +1342,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let read = options.read ? rxReadNotes(form, options.read) : null;
   // A parked form remains connected, but belongs to its original scan and operator.
   const canUseRead = () => !read || !document.documentElement?.hidden && options.canEnterRead?.() !== false;
-  const canSend = scope => scope.visible() && canUseRead() && hc.enabled && canWriteNonclinical();
+  const canSend = scope => scope.visible() && canUseRead() && hc.enabled && canWriteNonclinical() &&
+    (!hc.resident || hc.staff.some(person => person.staff_id === hc.actor && person.active));
   const canConfirmNew = () => hc.resident && canConfirmClinical() && rxProfession();
   const canSendChoice = (periods, dispensing) =>
     (!periods || canConfirmNew()) && (!dispensing || rxCanConfirmDispensing());
@@ -2050,6 +2058,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A list started earlier can select a source while this form is parked.
       // Only an uninterrupted, visible read can clear the patient check.
       const turn = interruptions, visible = !rxEntryCovered() && rxShown(form);
+      if (replacing) returningPatient = null;
       const [found] = await Promise.all([readSources(source.prescription_id),
         resume.approval().prepare(() => returningPatient || form.reloadPatient(() => visible && active() && turn === interruptions))]);
       // The saved state may still be unknown. Keep the exact inputs and the retry notice together.

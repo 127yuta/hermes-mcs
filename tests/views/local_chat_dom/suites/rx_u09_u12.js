@@ -1546,6 +1546,76 @@ async function checkPeriodPanelWhileChecking(edit, result) {
   }
 }
 
+async function checkPeriodAcrossTasks(task, delayed, edit, order) {
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const item = h.run("rxEntry")(record, () => {}), route = "hc/pharmacy/prescriptions";
+  const op = "pharmacy/prescription.confirm-periods", same = order === "same";
+  const confirm = () => button(item, "服用期間を確定する（薬剤師）");
+  const sent = () => h.posts.filter(([path]) => path.endsWith(op));
+  const interrupt = async () => {
+    for (const covered of [true, false]) {
+      document.hidden = covered;
+      // Only this history row and its mounted panel belong to this fixture.
+      item.entryVisibility?.(covered);
+      for (const panel of item.querySelectorAll(".rx-workspace, .rx-read")) panel.entryVisibility?.(covered);
+      await settle();
+    }
+  };
+  document.body.append(item);
+  try {
+    item.open = true;
+    item.ontoggle();
+    if (!edit) await button(item, "直す").onclick();
+    await settle();
+    let dismiss, release, latest;
+    h.review(() => new Promise(resolve => {dismiss = resolve;}));
+    h.writes[op] = () => ({ok: true, data: {record: {...record, version: 4, period_confirmed_at: 1, period_confirmed_by: 1}}});
+    const action = confirm().onclick();
+    await settle();
+    const old = (key, data) => key === delayed ? () => new Promise(resolve => {release = () => resolve(data);}) : data;
+    h.answers[route] = old("source", {items: [record]});
+    h.answers["hc/patient"] = old("patient", {patient: h.patient});
+    await interrupt();
+    dismiss(false);
+    await action;
+    await button(item, task).onclick();
+    h.answers[route] = () => new Promise(resolve => {latest = resolve;});
+    h.answers["hc/patient"] = {patient: updatedPatient(h)};
+    await interrupt();
+    if (order === "early") {release(); await settle();}
+    if (order === "again") {
+      await button(item, "内容").onclick();
+      await settle();
+      const intermediate = latest;
+      await button(item, "この処方から作る").onclick();
+      await interrupt();
+      intermediate({items: [record]});
+      await settle();
+    }
+    await button(item, edit ? "直す" : "内容").onclick();
+    await settle();
+    h.review(() => true);
+    if (order === "during") {release(); await settle();}
+    await confirm().onclick();
+    assert.equal(sent().length, 0);
+    assert.equal(confirm().getAttribute("aria-disabled"), "true");
+    assert.equal(h.reads.filter(([name]) => name === route).length, order === "again" ? 3 : 2);
+    latest(order === "failed" ? null : {items: [same ? record : {...record, version: 4}]});
+    await settle();
+    if (!["early", "during"].includes(order)) {release(); await settle();}
+    assert.equal(confirm().getAttribute("aria-disabled") === "true", !same);
+    await confirm().onclick();
+    assert.equal(h.reviews.length, same ? 2 : 1);
+    assert.equal(sent().length, Number(same));
+    if (same) assert.equal(sent()[0][1].expected_patient_version, 5);
+  } finally {
+    document.hidden = hidden;
+    item.remove();
+    h.restore();
+  }
+}
+
 async function checkCorrectionPeriodEdition(result) {
   const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
   const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
@@ -1593,31 +1663,58 @@ async function checkCorrectionPeriodEdition(result) {
   }
 }
 
-async function checkRetryPermission(change) {
+async function checkSendPermission(change, mode, clinical) {
   const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
-  const form = h.run("rxForm")(1, null, () => assert.fail("unresolved save"));
+  const retrying = mode === "retry", editing = mode === "update";
+  const allowed = ["same", "local"].includes(change) || !clinical && change === "qualification";
+  if (!clinical) h.model.meta.write_level = "nonclinical_write";
+  if (change === "local") {
+    h.model.resident = false;
+    h.model.staff = [];
+  }
+  const form = h.run("rxForm")(1, editing ? rxPreviousRecord() : null, () => {
+    assert.ok(!retrying && allowed, "only an authorized initial write can finish");
+  });
   document.body.append(form);
   try {
     await settle();
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
     h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
-    await rxFillLine(h, form);
-    h.type(form, "2026-12-19", form.querySelector('[name="start_all"]'));
+    if (!editing) await rxFillLine(h, form);
+    if (clinical) h.type(form, "2026-12-19", form.querySelector('[name="start_all"]'));
     await settle();
-    h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+    const changeStaff = () => {
+      if (change === "qualification") h.model.staff[0].qualifications = [];
+      if (change === "active") h.model.staff[0].active = false;
+      if (change === "missing") h.model.staff = [];
+      if (change === "disabled") h.model.enabled = false;
+    };
+    if (retrying) h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+    else h.review(options => {changeStaff(); return options.collect();});
     await form.onsubmit({preventDefault() {}});
     await settle();
+    if (!retrying) {
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.created().length, Number(!editing && allowed));
+      assert.equal(h.updated().length, Number(editing && allowed));
+      if (!editing && allowed) assert.equal(Boolean(h.created()[0][1].confirm_periods), clinical);
+      if (!allowed) {
+        if (change !== "disabled") assert.match(content(form.querySelector(".rx-next")), /操作者/);
+        assert.equal(form.querySelector('[name="issued_on"]').value, "2026-12-19");
+      }
+      return;
+    }
     const retry = form.querySelector(".rx-resend");
     assert.ok(!retry.hidden);
     assert.equal(h.created().length, 1);
     const [, body] = h.created()[0];
-    assert.ok(body.request_key && body.confirm_periods);
-    if (change === "qualification") h.model.staff[0].qualifications = [];
-    if (change === "active") h.model.staff[0].active = false;
-    if (change === "disabled") h.model.enabled = false;
+    assert.ok(body.request_key);
+    assert.equal(Boolean(body.confirm_periods), clinical);
+    assert.ok(!body.dispensing_link);
+    changeStaff();
     await retry.onclick();
     await settle();
-    if (change === "same") {
+    if (allowed) {
       assert.equal(h.created().length, 2);
       assert.deepEqual(h.created()[1], h.created()[0]);
     } else {
@@ -2262,9 +2359,17 @@ async function checkInterruptionInReview() {
   }
 }
 
+const acrossTasks = ["写す", "訪問候補"].flatMap(task => ["source", "patient"].flatMap(delayed =>
+  [false, true].flatMap(edit => ["early", "during", "late", "again", "failed", "same"].map(order =>
+    whenPharmacy(collected(["u09_period_task", task, delayed, edit ? "edit" : "read", order].join("_"),
+      () => checkPeriodAcrossTasks(task, delayed, edit, order)))))));
+const sendPermissions = [false, true].flatMap(clinical => (clinical ? ["create", "retry"] : ["create", "update", "retry"])
+  .flatMap(mode => ["same", "active", "missing", "qualification", "disabled", ...(!clinical ? ["local"] : [])].map(change =>
+    whenPharmacy(collected(["u09", mode, "permission", clinical ? "period" : "ordinary", change].join("_"),
+      () => checkSendPermission(change, mode, clinical))))));
+
 module.exports = [
-  ...["same", "active", "qualification", "disabled"].map(change =>
-    whenPharmacy(collected("u09_retry_permission_" + change, () => checkRetryPermission(change)))),
+  ...sendPermissions, ...acrossTasks,
   ...[false, true].flatMap(edit => ["newer", "same", "slow", "again", "patient", "retry"].map(result =>
     whenPharmacy(collected("u09_period_switch_" + (edit ? "edit_" : "read_") + result,
       () => checkPeriodPanelWhileChecking(edit, result))))),

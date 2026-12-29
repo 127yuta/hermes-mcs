@@ -691,6 +691,11 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   const details = rxHistoryDetails(rx, current, item);
   // A patient refresh or a change of panel cannot revive a refused prescription edition.
   const period = {};
+  // The row survives tasks without a confirmation panel. Keep the hold, but
+  // never let a read from before another interruption release it.
+  item.entryVisibility = covered => {
+    if (covered && period.check) period.check = {...period.check, reading: null};
+  };
   item.ontoggle = showContent;
   function showContent() {
     if (!item.open) {details.interruptEdit(); content.querySelector(".rx-copy")?.clearCopy(); return;}
