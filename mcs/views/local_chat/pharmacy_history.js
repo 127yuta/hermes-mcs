@@ -853,27 +853,37 @@ function rxRegularMatches(refs, request) {
     });
 }
 
-function rxRegularSources(form, patient, issued, institution, department, used, choose) {
+// Keep the two spellings paired with their own department. Blank fields are
+// wildcards only while looking for a source, never when validating the draft.
+function rxRegularSource(item, institution, department, partial = false) {
+  const spellings = [{institution: item.institution || "", department: item.department || ""}];
+  if (item.merged_institution) {
+    spellings.unshift({institution: item.merged_institution, department: item.merged_department || ""});
+  }
+  const matches = (field, value) => (partial && !field.value.trim()) || field.value.trim() === value;
+  return spellings.find(name => matches(institution, name.institution) && matches(department, name.department));
+}
+
+const rxRegularDates = ({on, through}) => on === through ? on : `${on}〜${through}`;
+
+function rxRegularSources(form, patient, issued, institution, department, used, windowForCopy, choose) {
   const area = el("div", null, "rx-regular-sources", {role: "group", "aria-label": "前回の定期", hidden: true});
   area.dataset.noDraft = "true";
-  let turn = 0, status = null, requested = null;
+  let request = null;
   const clear = () => {
-    turn++;
-    status = null;
-    requested = null;
+    request = null;
     area.hidden = true;
     area.replaceChildren();
   };
-  const matches = item => [[item.institution, item.department], [item.merged_institution, item.merged_department]]
-    .some(([name, dept]) => (!institution.value.trim() || institution.value.trim() === name) &&
-      (!department.value.trim() || department.value.trim() === dept));
+  const matches = item => rxRegularSource(item, institution, department, true);
   const draw = () => {
-    if (!status) return;
-    const {data, active, date, usedRows} = status;
+    if (!request?.data) return;
+    const {data, active, date, usedRows} = request;
     if (!active()) {clear(); return;}
     const parts = [];
+    const range = data.on !== date || data.through !== date ? `　開始日 ${rxRegularDates(data)} で照合` : "";
     for (const item of data.items.filter(matches)) {
-      const title = `${dayLabel(item.issued_on)}　${rxDoSourceTitle(item)}　元の${item.rp_count}剤・${item.drug_count}薬　${rxSourceEdition(item)}`;
+      const title = `${dayLabel(item.issued_on)}　${rxDoSourceTitle(item)}　元の${item.rp_count}剤・${item.drug_count}薬　${rxSourceEdition(item)}${range}`;
       const label = "前回の定期" + (date ? "　" + rxRegularCount(item) : "の候補");
       const enabled = date && item.positions.length > 0;
       const choice = el(enabled ? "button" : "div", null, enabled ? "button rx-regular-copy" : "rx-regular-label",
@@ -897,35 +907,66 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
     if (!parts.length) parts.push(el("span", "条件に合う前回の定期はありません。", "hc-quiet", {role: "status"}));
     area.replaceChildren(...parts);
   };
-  const load = async () => {
-    clear();
-    if (!rxCanEnter(patient) || hc.patient !== patient) return;
-    const id = turn, scope = rxWriteScope(form, patient), date = issued.value, usedRows = used();
-    requested = date;
-    const active = () => id === turn && scope.current() && rxCanEnter(patient) && hc.patient === patient &&
-      issued.value === date && !issued.validity?.badInput && usedRows === used();
-    area.hidden = false;
-    area.append(el("span", "前回の定期を確認しています…", "hc-quiet", {role: "status"}));
+  const read = async query => {
+    const {date, usedRows, range, active} = query;
     try {
-      const data = await rxReadRegular(patient, date, usedRows);
-      if (!active()) {if (id === turn) clear(); return;}
-      status = {data, active, date, usedRows};
+      const data = await rxReadRegular(patient, date, usedRows, ...range);
+      if (!active()) {if (request === query) clear(); return;}
+      query.data = data;
       draw();
+      return data;
     } catch (error) {
-      if (!active()) {if (id === turn) clear(); return;}
-      const denied = pharmacyReferenceDenied(error);
-      area.replaceChildren(el("span", denied ? "前回の定期を閲覧できません。閲覧範囲と権限を確認してください。" :
+      if (!active()) {if (request === query) clear(); return;}
+      query.data = null;
+      query.denied = pharmacyReferenceDenied(error);
+      area.replaceChildren(el("span", query.denied ? "前回の定期を閲覧できません。閲覧範囲と権限を確認してください。" :
         "前回の定期を取得できませんでした。", "hc-caution", {role: "status"}));
-      if (!denied) area.append(el("button", "前回の定期を再取得", "text-button", {type: "button", onclick: () => active() && load()}));
+      if (!query.denied) area.append(el("button", "前回の定期を再取得", "text-button", {type: "button", onclick: () => active() && load()}));
     }
   };
-  return {area, load, clear, draw, date: () => requested,
-    has: source => status?.active() && status.data.items.some(item => item.source_key === rxDoSourceKey(source))};
+  const load = () => {
+    clear();
+    if (!rxCanEnter(patient) || hc.patient !== patient || issued.validity?.badInput) return;
+    const scope = rxWriteScope(form, patient), date = issued.value, usedRows = used(), range = windowForCopy();
+    const query = {date, usedRows, range, active: () => request === query && scope.current() &&
+      rxCanEnter(patient) && hc.patient === patient && issued.value === date && !issued.validity?.badInput &&
+      usedRows === used() && rxEqual(range, windowForCopy())};
+    request = query;
+    area.hidden = false;
+    area.append(el("span", "前回の定期を確認しています…", "hc-quiet", {role: "status"}));
+    query.result = read(query);
+    return query.result;
+  };
+  // A pending or failed lookup is not evidence that the same source has no regular prescription.
+  const mayHave = source => request?.active() && !request.denied && (!request.data || request.data.omitted ||
+    request.data.unresolved.length || request.data.items.some(item => item.source_key === rxDoSourceKey(source)));
+  return {area, load, clear, draw, mayHave, sync: () => request?.active() ? request.result : load()};
+}
+
+// Only the current draft's dates can survive an explicit replacement of the same
+// edition. Name the original rows even if the draft has been reordered.
+function rxRegularReplacement(item, terms, previous, starts) {
+  const fields = [["照合した開始日", rxRegularDates(terms)]];
+  const prior = new Set(previous.positions), keep = new Map(), follow = new Set();
+  for (const {position, line, status} of item.rows) {
+    const was = prior.has(position), eligible = status === "eligible";
+    const label = `元の${position}行目 ${line.drug_name}`;
+    const date = starts[position]?.day;
+    if (was && !eligible) fields.push(["対象から外す薬", label + (date ? `（開始日 ${date}）` : "")]);
+    if (!eligible) continue;
+    if (was && date) {
+      keep.set(position, date);
+      if (starts[position].follow) follow.add(position);
+      fields.push(["開始日を残す薬", `${label}　${date}`]);
+    } else fields.push([was ? "開始日未入力" : "追加する薬", label + (was ? "" : "（開始日未入力）")]);
+  }
+  for (const reason of rxRegularExceptions(item)) fields.push(["除外・保留の理由", reason]);
+  return {fields, keep, follow};
 }
 
 // Source line IDs stay in the original edition. References within a draft use the
 // compacted line, RP, group and mixture numbers. Never narrow a shared instruction.
-function rxRegularDraft(record, item) {
+function rxRegularDraft(record, item, starts) {
   const all = rxStoredLines(record), numbers = record.rp_numbers || rxRpNumbers(all);
   const line = new Map(item.positions.map((n, i) => [n, i + 1]));
   const rp = new Map(), group = new Map(), mix = new Map();
@@ -934,8 +975,11 @@ function rxRegularDraft(record, item) {
   const lines = item.positions.map(n => {
     const old = all[n - 1], key = numbers[n - 1];
     if (!rp.has(key)) rp.set(key, rp.size + 1);
-    return {...old, rp_no: rp.get(key), comment: "", started_on: null, ended_on: null};
+    return {...old, rp_no: rp.get(key), comment: "", started_on: starts?.get(n) || null, ended_on: null};
   });
+  if (lines.some((row, i) => i && row.rp_no === lines[i - 1].rp_no && row.started_on !== lines[i - 1].started_on)) {
+    return {problem: "同じ剤に戻す薬の開始日が異なります。"};
+  }
   const groups = [], mixes = [], instructions = [];
   for (const old of record.prep_groups || []) {
     if (shared(old.positions)) return {problem: "除外・保留の薬と同じ調製グループです。"};
