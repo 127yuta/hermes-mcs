@@ -1627,7 +1627,9 @@ async function checkRegularInfusions(entered) {
     assert.match(content(form), /前回の指示（参考）.*持続注射.*前回の指示（参考）.*PCA/s);
     for (const number of [1, 2]) {
       grid.instructionTarget(number).click();
-      assert.match(content(editor), /前回の指示（参考）/);
+      const prior = content(editor.querySelector(".rx-prior-infusion"));
+      assert.match(prior, number === 1 ? /合成薬A/ : /合成薬B/);
+      assert.doesNotMatch(prior, /合成薬C/);
       assert.equal(field("status").value, "", "the pharmacist chooses the status again");
       set("status", entered && number === 1 ? "confirmed" : "unknown");
       if (entered && number === 1) {
