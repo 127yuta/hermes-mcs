@@ -577,6 +577,60 @@ async function checkCalculatedEndDuringBatch() {
   } finally {restore(); h.restore();}
 }
 
+async function checkCalculatedEndDuringStart() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const form = readForm(h, [line(1), line(2, {rp_no: 2})]), {grid} = form;
+    const [first, second] = grid.rps();
+    await settle();
+    grid.toggleSelection(grid.rows()[0]);
+    // The second Rp matches the search, but its individual start excludes it
+    // from the start change. Day counts still follow their calculated ends.
+    h.type(form, "2026-12-23", second.inputs.started_on);
+    h.type(form, "2026-12-22", form.querySelector('[name="start_all"]'));
+    const plans = field => h.run("rxBatchOperation")(grid, field, grid.readSelection(), "search");
+    const days = plans("days"), starts = plans("started_on");
+    assert.equal(days.targets.length, 2);
+    assert.equal(starts.targets.length, 1);
+    await Promise.all([first.periodRead, second.periodRead]);
+    assert.ok(days.current() && !starts.current(), "the target start period changed");
+    button(form, "開始日を戻す").click();
+    assert.equal(first.inputs.started_on.value, "");
+    const open = async (scope, inFinder) => {
+      h.type(form, "2026-12-23", second.inputs.started_on);
+      form.querySelector(".rx-page-find").click();
+      h.type(dialog, scope === "search" ? "合成錠" : "合成錠1", dialog.querySelector("input"));
+      const range = dialog.querySelector(".rx-batch-range");
+      range.value = scope; range.listeners.change();
+      assert.equal(second.inputs.ended_on.value, "");
+      if (inFinder) await second.periodRead;
+      button(dialog, "開始日を変更").click();
+      assert.ok(button(dialog, "開始日を反映"), scope);
+      h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+      if (!inFinder) await second.periodRead;
+      assert.equal(second.inputs.ended_on.value, "2026-12-29");
+    };
+    for (const scope of ["page", "selected", "search"]) for (const inFinder of [true, false]) {
+      await open(scope, inFinder);
+      button(dialog, "開始日を反映").click();
+      assert.equal(first.inputs.started_on.value, "2026-12-25");
+      await first.periodRead;
+      assert.equal(first.inputs.ended_on.value, "2026-12-31");
+      button(form, "開始日を戻す").click();
+      assert.equal(first.inputs.started_on.value, "");
+      assert.equal(second.inputs.started_on.value, "2026-12-23");
+      assert.equal(second.inputs.ended_on.value, "2026-12-29");
+    }
+    await open("selected", false);
+    h.type(form, "2026-12-29", second.inputs.ended_on);
+    button(dialog, "開始日を反映").click();
+    assert.equal(first.inputs.started_on.value, "");
+    assert.match(content(dialog), /対象の薬や指示が変わりました/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
 async function checkCancelledDays() {
   let dialog;
   const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
@@ -753,7 +807,7 @@ async function checkSelectedBatches() {
 }
 
 module.exports = [
-  ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCancelledDays, checkDoDaysPermission]
+  ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkCancelledDays, checkDoDaysPermission]
     .map(check => whenPharmacy(collected("1786 " + check.name, check))),
   ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
     checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)))];

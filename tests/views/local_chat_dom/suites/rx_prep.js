@@ -1181,6 +1181,67 @@ async function checkPreparationTargetChanges() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkCalculatedEndDuringPrep() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = [1, 2, 3].map(i => rxElectronicLine("合成薬" + i, {
+      rp_no: i === 3 ? 2 : 1, drug_code: String(690000000 + i)}));
+    const source = rxPreviousRecord({lines, rp_numbers: [1, 1, 2], mixes: [], prep_groups: [], instructions: []});
+    const open = async (key, duringMenu) => {
+      const controls = workspace(h, source), {form, grid} = controls;
+      await settle();
+      const [row, peer] = grid.rows(), second = grid.rps()[1];
+      if (key === "c") grid.toggleSelection(peer);
+      h.type(form, "2026-12-23", second.inputs.started_on);
+      row.inputs.drug_name.focus();
+      h.press(form, "ContextMenu");
+      assert.equal(second.inputs.ended_on.value, "");
+      if (duringMenu) await second.periodRead;
+      h.press(form, key);
+      if (key === "g") controls.field("label").value = "合成の組";
+      if (key === "x") controls.field("reason").value = "moisture";
+      if (key === "i") {
+        const status = grid.instructionPanel.querySelector('[name="ix_status"]');
+        status.value = "unknown"; status.onchange();
+      }
+      if (!duringMenu) await second.periodRead;
+      assert.equal(second.inputs.ended_on.value, "2026-12-29");
+      return controls;
+    };
+    const {grid: selected} = await open(" ", true);
+    assert.equal(selected.rows()[0].getAttribute("aria-selected"), "true");
+    const [origin, , other] = selected.rows();
+    selected.toggleSelection(other);
+    h.type(selected.table.closest("form"), "2026-12-24", selected.rps()[1].inputs.started_on);
+    const group = selected.prepOperation("group", origin), exclude = selected.prepOperation("exclude", origin);
+    await selected.rps()[1].periodRead;
+    assert.ok(!group.current() && exclude.current(), "the selected second Rp belongs to G but not X");
+    for (const key of ["g", "c", "i", "x"]) for (const duringMenu of [true, false]) {
+      const {grid, apply} = await open(key, duringMenu);
+      const [row, peer] = grid.rows();
+      if (key === "i") button(grid.instructionPanel, "指示を反映").click();
+      else apply();
+      assert.ok(!grid.prepInput && !grid.instructionInput, key);
+      if (key === "g") assert.deepEqual([...grid.prep.groups[0].keys], [row.dataset.key]);
+      if (key === "c") assert.deepEqual(Array.from(grid.prep.mixes[0].members, m => m.key), [row.dataset.key, peer.dataset.key]);
+      if (key === "i") assert.deepEqual([...grid.instructions[0]._keys], [row.dataset.key]);
+      if (key === "x") assert.equal(row.line.pack_exclusion, "moisture");
+      assert.equal(grid.rps()[1].inputs.ended_on.value, "2026-12-29");
+    }
+    for (const change of ["include", "manual", "without-event", "permission"]) {
+      const {grid, form, members, apply, panel} = await open("g", false);
+      if (change === "include") members()[2].checked = true;
+      if (change === "manual") h.type(form, "2026-12-29", grid.rps()[1].inputs.ended_on);
+      if (change === "without-event") grid.rps()[1].inputs.ended_on.value = "2026-12-28";
+      if (change === "permission") h.model.meta.write_level = "read_only";
+      apply();
+      assert.equal(grid.prep.groups.length, 0, change);
+      assert.match(panel.querySelector(".hc-caution").textContent, /変わりました/);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkOperationTargets() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -1295,6 +1356,7 @@ async function checkOperationTargets() {
 
 module.exports = [
   whenPharmacy(collected("1786 checkOperationTargets", checkOperationTargets)),
+  whenPharmacy(collected("1786 checkCalculatedEndDuringPrep", checkCalculatedEndDuringPrep)),
   whenPharmacy(collected("1739 checkInstructionTargets", checkInstructionTargets)),
   whenPharmacy(collected("1739 checkInstructionDiluent", checkInstructionDiluent)),
   whenPharmacy(collected("1739 checkInstructionStaleTargets", checkInstructionStaleTargets)),

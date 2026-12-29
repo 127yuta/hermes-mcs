@@ -110,7 +110,8 @@ function rxPrepEditor(grid, unmark) {
     const requiresReview = !!reason || candidates.some(drug => !selection.visible.includes(drug));
     const caption = blocked ? "（" + blocked + "）" : !selection.selected.length ? "" :
       multiple ? `（この薬を含む${candidates.length}薬）` : "（この薬のみ）";
-    return {type, origin, scope, candidates, reason, requiresReview, canOpen: !blocked, allowed: !reason, caption, current: selection.current,
+    const current = () => selection.current({periodRows: candidates});
+    return {type, origin, scope, candidates, reason, requiresReview, canOpen: !blocked, allowed: !reason, caption, current,
       targets: reason ? [] : candidates};
   };
   // A packaging proposal has explicit timings and a method. Opening an individual
@@ -183,7 +184,8 @@ function rxPrepEditor(grid, unmark) {
     const note = text(reason ? "理由の補足（その他は必須、100字まで）" : "指示（100字まで）", "prep_note", 100,
       reason ? row.line.pack_exclusion_note : item?.note);
     const stale = () => {
-      if (opening.current({selection: operation.scope === "withOrigin"})) return false;
+      const periodRows = [...operation.candidates, ...selectedRows()];
+      if (opening.current({selection: operation.scope === "withOrigin", periodRows})) return false;
       warn("薬剤や並びが変わりました。「やめる」を選び、もう一度開いてください。");
       return true;
     };
@@ -801,9 +803,12 @@ function rxPrepEditor(grid, unmark) {
   function instructionTargets(scopeSelect, rows, initial, existing, update) {
     // A removed row's key stays on the source group for undo. Project just the
     // live keys, retaining display positions and the source identity for saving.
-    const display = grid.displayRx(), live = new Set(display.rows.map(r => r.dataset.key)), allowed = grid.operationScope();
+    const opening = grid.readSelection(), display = opening.rx, live = new Set(display.rows.map(r => r.dataset.key));
     const prep_groups = display.prep_groups.map(group => ({...group, keys: group.keys.filter(key => live.has(key))}));
-    const model = rxDoseProjection({...display, prep_groups}), {index} = model;
+    // The picker owns its selection. Recheck the prescription against both the
+    // original targets and the ones now picked, independently of table selection.
+    const displayCurrent = () => opening.samePrescription([...initial, ...selection().picked]);
+    const model = rxDoseProjection({...display, prep_groups, displayCurrent}), {index} = model;
     const drugs = rows.map(source => index.byKey.get(source.dataset.key));
     const choices = new Map(), mixNumbers = grid.mixPlan().numbers;
     const rps = new Map(drugs.map(drug => [drug, grid.rpOf(drug.source)]));
@@ -865,7 +870,7 @@ function rxPrepEditor(grid, unmark) {
     let checks = [], query = "", selectedOnly = false;
     const visible = c => !c.node.hidden && !c.input.disabled;
     const hidden = () => checks.some(c => c.node.hidden && (c.input.checked || c.original));
-    const current = () => allowed() && index.current() && (!existing || grid.instructions.includes(existing)) &&
+    const current = () => index.current() && (!existing || grid.instructions.includes(existing)) &&
       drugs.every(d => d.key === d.source.dataset.key && d.rp === rps.get(d).number && rps.get(d) === grid.rpOf(d.source) &&
         d.line.mix_no === (d.source.line.mix_no ?? null) && d.line.drug_name === d.source.inputs.drug_name.value.trim()) &&
       model.groups.every(g => g.group_no === g.source.group_no && attached("group", g.source)) &&
@@ -1009,7 +1014,6 @@ function rxPrepEditor(grid, unmark) {
     };
     const kindSelect = rxSelect("ix_kind", RX_IX_KINDS, existing?.kind || initialKind);
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
-    const openingRows = rows.map(identity);
     const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
     const scopeSelect = rxSelect("ix_scope", {
@@ -1141,7 +1145,7 @@ function rxPrepEditor(grid, unmark) {
     const apply = () => {
       clearWarning();
       if (blocked) return warn(blocked, scopeSelect);
-      if (!picker.current() || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
+      if (!picker.current() || (existing && changedTarget(existing, rows) !== change)) {
         return warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
       }
       if (existing && details.get(existing.kind)?.supported === false) return warn("元の指示をすべて表示できません。「やめる」で戻り、原本を確認してください。");

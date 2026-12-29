@@ -263,8 +263,7 @@ function rxGrid(record, options = {}) {
     for (const rp of rps()) rp.refreshHead();
   };
   grid.prep = prep;
-  // Every edit invalidates the display. Filling a calculated end advances only
-  // the display generation, so a day-count proposal can recheck the same inputs.
+  // A calculated end changes the display without changing the inputs to the calculation.
   let generation = 0, lastEdit = 0;
   grid.invalidateDisplay = () => {lastEdit = ++generation;};
   for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
@@ -314,21 +313,25 @@ function rxGrid(record, options = {}) {
       data.instruction_state, data.unreadable_targets]);
     const refs = sources(), before = values(rx);
     const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
-    const sameValues = () => {
+    // Ordinary views need the exact snapshot. An operation names the rows whose
+    // periods it relies on. Elsewhere only a newly calculated end may differ.
+    const samePrescription = (periodRows = null) => {
+      const scope = {allowCalculatedEnd: periodRows !== null};
+      if (reason || !valid(scope) || !rx.displayCurrent(scope) ||
+          !same(refs, sources()) || !same(keys, all.map(row => row.dataset.key))) return false;
       const data = grid.displayRx();
-      // Only a calculation can pass the scope check across display generations.
-      // Keep comparing the instructions and every value other than a newly filled end.
-      if (edition !== generation) data.lines.forEach((line, i) => {
-        if (!rx.lines[i].ended_on && line.ended_on) line.ended_on = grid.rpOf(all[i]).enteredEnd();
+      if (periodRows && edition !== generation) data.lines.forEach((line, i) => {
+        if (!rx.lines[i].ended_on && line.ended_on && !periodRows.includes(all[i])) {
+          line.ended_on = grid.rpOf(all[i]).enteredEnd();
+        }
       });
       return before === values(data);
     };
-    const current = ({selection = true, checkPage = false, allowCalculatedEnd = false} = {}) =>
-      !reason && valid() && rx.displayCurrent({allowCalculatedEnd}) &&
-      rx.pending === (grid.prepInput || grid.instructionInput) && same(refs, sources()) && same(keys, all.map(row => row.dataset.key)) &&
+    const current = ({selection = true, checkPage = false, periodRows = null} = {}) =>
+      rx.pending === (grid.prepInput || grid.instructionInput) &&
       (!selection || revision === selectionGeneration && same(selected, rows.filter(marked))) &&
       (!checkPage || same(page, rows.filter(row => marked(row) && onPage(row) && (!matches || matches.has(row))))) &&
-      sameValues();
+      samePrescription(periodRows);
     const targets = (scope, origin = null, item = null) => {
       if (scope === "origin") return rows.filter(row => row === origin);
       if (scope === "withOrigin") return rows.filter(row => row === origin || selected.includes(row));
@@ -339,7 +342,7 @@ function rxGrid(record, options = {}) {
       if (scope === "search") return search;
       return [];
     };
-    return {rx, rows, selected, search, visible, page, hidden, revision, edition, pending, reason, current, targets};
+    return {rx, rows, selected, search, visible, page, hidden, revision, edition, pending, reason, current, samePrescription, targets};
   };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;
@@ -741,7 +744,9 @@ function rxGrid(record, options = {}) {
     });
     rp.hasSpacing = () => Number(interval.value) > 1 || supplements.fields.some(field => field.kind.value === "3");
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
-    let derived = false, endCleared = false, periodRequest;
+    let calculatedEnd = "", endCleared = false, periodRequest;
+    // A value can be replaced without an input event. Only the actual result follows the start and days.
+    const isCalculated = () => !!calculatedEnd && ended.value === calculatedEnd;
     rp.cancelPeriod = () => {
       periodRequest?.cancel();
       periodRequest = null;
@@ -755,9 +760,9 @@ function rxGrid(record, options = {}) {
           periodRequest.asked.started_on === started.value && periodRequest.asked.days === String(count)) return;
       rp.cancelPeriod();
       const show = () => {periodText.textContent = rxPeriodText(started.value, ended.value);};
-      if (ended.validity?.badInput || (onlyDerived && ended.value && !derived)) {show(); return;}
-      if (derived) ended.value = "";
-      derived = false;
+      if (ended.validity?.badInput || (onlyDerived && ended.value && !isCalculated())) {show(); return;}
+      if (isCalculated()) ended.value = "";
+      calculatedEnd = "";
       periodNote.textContent = "";
       rp.periodWarning.textContent = "";
       show();
@@ -777,7 +782,7 @@ function rxGrid(record, options = {}) {
               started.value !== asked.started_on || rxNumber(days.value) !== count) return;
           if (!data.ended_on) throw new Error();
           ended.value = data.ended_on;
-          derived = true;
+          calculatedEnd = ended.value;
           periodNote.textContent = "開始日から計算";
           show();
           await periodFilled(ended);
@@ -793,32 +798,32 @@ function rxGrid(record, options = {}) {
       if (event?.rxFilled) return;
       rp.cancelPeriod();
       endCleared = !ended.value && !ended.validity?.badInput;
-      derived = false; periodNote.textContent = ""; rp.periodWarning.textContent = "";
+      calculatedEnd = ""; periodNote.textContent = ""; rp.periodWarning.textContent = "";
       periodText.textContent = rxPeriodText(started.value, ended.value);
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false;});
-    rp.draftDates = () => [Boolean(rp.startFromBand), derived, endCleared];
-    rp.enteredEnd = () => derived ? null : ended.value || null;
+    rp.draftDates = () => [Boolean(rp.startFromBand), isCalculated(), endCleared];
+    rp.enteredEnd = () => isCalculated() ? null : ended.value || null;
     rp.restoreDates = ([band, calculated, cleared]) => {
       rp.startFromBand = band;
-      derived = false;
+      calculatedEnd = "";
       endCleared = cleared;
       rp.refreshPeriod();
       if (calculated && ended.value) {
-        derived = true;
+        calculatedEnd = ended.value;
         periodNote.textContent = "開始日から計算";
         rp.periodWarning.textContent = "";
       }
     };
-    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, endCleared,
+    rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: isCalculated(), endCleared,
       calculating: Boolean(periodRequest && !ended.value), warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = (state, {keepDirection = false} = {}) => {
       rp.startFromBand = state.startFromBand;
       endCleared = state.endCleared;
-      derived = Boolean(state.endDerived && ended.value);
-      periodNote.textContent = derived ? "開始日から計算" : "";
+      calculatedEnd = state.endDerived ? ended.value : "";
+      periodNote.textContent = calculatedEnd ? "開始日から計算" : "";
       rp.periodWarning.textContent = state.warning;
       if (!keepDirection && state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
@@ -837,10 +842,10 @@ function rxGrid(record, options = {}) {
     // course must survive a later change of the common start or day count.
     rp.keepEnteredDates = other => {
       const fixedStart = started.value && Boolean(rp.startFromBand) !== Boolean(other.startFromBand);
-      const fixedEnd = ended.value && derived !== other.endDerived;
+      const fixedEnd = ended.value && isCalculated() !== other.endDerived;
       if (fixedStart) rp.startFromBand = false;
       if (fixedEnd) {
-        derived = false;
+        calculatedEnd = "";
         periodNote.textContent = "個別に入力した終了日";
       }
       if (!ended.value && other.endCleared) endCleared = true;
@@ -852,7 +857,7 @@ function rxGrid(record, options = {}) {
     rp.hasInstructions = () => [form, formName, usage, days, times, perDay, interval, route, administration]
       .some(input => input.value.trim() || input.validity?.badInput) || timingBoxes.some(box => box.checked) ||
       supplements.fields.length || started.validity?.badInput || ended.validity?.badInput ||
-      (started.value && !rp.startFromBand) || (ended.value && !derived);
+      (started.value && !rp.startFromBand) || (ended.value && !isCalculated());
     rp.settleReads = async () => {
       directions.close();
       for (const row of rowsOf(rp)) row.closeDrugPicker?.();
@@ -1230,8 +1235,8 @@ function rxGrid(record, options = {}) {
     if (!table.contains(row) || grid.rpOf(row) !== rp) return;
     const list = rps(), at = list.indexOf(rp), rows = rowsOf(rp), index = rows.indexOf(row);
     const selection = grid.readSelection();
-    const run = action => {
-      if (selection.current()) return action();
+    const run = (action, current = () => selection.current({periodRows: [row]})) => {
+      if (current()) return action();
       options.message?.("薬や選択範囲が変わりました。対象を確認して操作を開き直してください。");
       if (back.isConnected) back.focus();
     };
@@ -1258,7 +1263,7 @@ function rxGrid(record, options = {}) {
       ...RX_ROW_ACTIONS.map(action => {
         const plan = grid.prepOperation(action.type, row, null, selection);
         return {label: action.label + plan.caption, hint: action.hint, keys: action.keys,
-          disabled: !plan.canOpen, run: () => run(() => action.run(row, grid))};
+          disabled: !plan.canOpen, run: () => run(() => action.run(row, grid), plan.current)};
       }),
     ];
     grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の薬剤の操作`, items, back, row.op);

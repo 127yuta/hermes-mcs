@@ -357,7 +357,10 @@ function rxBatchOperation(grid, field, selection, range) {
   const reason = selection.reason || selection.pending || plan.blocked?.reason ||
     (!targets.length ? excluded || "対象の剤がありません。" :
       field === "days" && !common ? "日数がそろっていません。" : "");
-  const current = () => selection.current({checkPage: range === "page", allowCalculatedEnd: field === "days"});
+  // Day counts already follow the entered end in rxBatchState. For a start
+  // change keep the periods of the whole Rps that will actually be changed.
+  const periodRows = field === "days" ? [] : targets.flatMap(item => item.rows);
+  const current = () => selection.current({checkPage: range === "page", periodRows});
   return {field, origin: null, range, scope, candidates, plan, current, allowed: !reason, reason,
     requiresReview: !!reason || range === "selected" && !!selection.hidden.length,
     targets: reason ? [] : targets, count, excluded};
