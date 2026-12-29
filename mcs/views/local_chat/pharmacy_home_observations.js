@@ -249,30 +249,30 @@ function homePacketEditor(form, selected, unknown, read, old, visit) {
   }
   return {root, value, validate};
 }
-// A restored dated UUID already names its original payload,
-// so an edit carries two 128-bit fingerprints (original and current) under that
-// same UUID. This fits the 120-character receipt and keeps no previous field values
-// in the draft. Returning to any earlier payload recreates its exact receipt.
+// Another tab can submit the very first draft. Keep its dated UUID fixed in
+// both the originating and restoring tabs. Two 128-bit fingerprints (original
+// and current) fit the 120-character receipt without storing previous edits.
 function homeRequestKeys() {
-  let original, latest;
+  let original;
   const fingerprint = async (key, body) => (await draftDigest(JSON.stringify([key, body]))).slice(0, 32);
-  return (body, recovered) => {
+  return (body, receipt) => {
     const signature = JSON.stringify(body);
-    if (recovered) {
-      const parts = /^(\d{13}-[\w-]{16,40})_([a-f0-9]{32})_[a-f0-9]{32}$/.exec(recovered);
-      original = parts ? {key: parts[1], digest: parts[2]} : {key: recovered};
-      latest = {signature, key: recovered};
-    }
-    if (latest?.signature === signature) return latest.key;
-    if (!original) {
+    if (!receipt && original?.signature === signature) return original.receipt;
+    // Without SubtleCrypto there is no draft binding. A new or revised
+    // submission can still use a random UUID, and retry it without hashing.
+    if (!receipt && (!original || !globalThis.crypto?.subtle)) {
       const key = newRequestKey();
       if (!key) return;
-      latest = {signature, key: Date.now() + "-" + key};
-      return latest.key;
+      receipt = Date.now() + "-" + key;
+    }
+    if (receipt) {
+      const parts = /^(\d{13}-[\w-]{16,40})_([a-f0-9]{32})_[a-f0-9]{32}$/.exec(receipt);
+      original = {signature, receipt, key: parts?.[1] || receipt, digest: parts?.[2]};
+      return receipt;
     }
     const {key, digest} = original;
     if (key.length + 2 * (1 + 32) > 120) return; // Never truncate an unrecognized long key.
-    return Promise.all([digest || fingerprint(key, latest.signature), fingerprint(key, signature)])
+    return Promise.all([digest || fingerprint(key, original.signature), fingerprint(key, signature)])
       .then(([first, current]) => current === first ? key : key + "_" + first + "_" + current);
   };
 }
@@ -362,7 +362,7 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
     form.draftRestoredNote = "下書きを復元しました。登録する前に、同じ観察が履歴にないか確認してください。";
     bindEditorDraft(form, ["homeObservation", patient, visits.map(v => [v.visit_id, v.version]),
       target || null, old?.observation_id || null, old?.version || 0, cancel], owner, live,
-      {read: () => readRequest().body, key: requestKey});
+      {read: () => readRequest().body, key: requestKey, locked: () => actions.controls.disabled});
     form.onsubmit = event => {
       event.preventDefault();
       if (actions.controls.disabled) return;

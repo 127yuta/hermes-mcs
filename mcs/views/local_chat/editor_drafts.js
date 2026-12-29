@@ -204,9 +204,11 @@ function editorDraftTransport({request, status, live, restored, beforeSave, audi
   }
   function pause(reason = "invalid") {
     cancel();
+    const snapshot = typeof desired === "function" ? desired : undefined;
     desired = undefined;
     revision++;
     if (!held && !retireOnly && !needsRead && current()) show(reason);
+    return snapshot;
   }
   async function verify() {
     if (!current() || needsRead || !held) return false;
@@ -448,7 +450,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         signature === signatureOf(now);
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
-    let id, refreshChoice, deferred = false, pendingRemoval = false;
+    let id, refreshChoice, deferred, pendingRemoval = false;
     const request = async body => {
       // Only the first read awaits the key. Dispatch an already verified
       // change in the same turn as its final ownership check.
@@ -567,19 +569,25 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (pendingRemoval) form.retainDraftRemoval(true);
     }
     function deferEdit() {
-      retainRemoval(!incomplete() && !changes().length);
+      if (!receipt?.locked?.()) retainRemoval(!incomplete() && !changes().length);
       if (pendingRemoval && stream.editState().removing) return;
-      deferred = true;
-      stream.pause(pendingRemoval ? "pendingRemoval" : "unverified");
+      deferred = {snapshot: stream.pause(pendingRemoval ? "pendingRemoval" : "unverified")};
       refreshChoice?.();
     }
-    function edit() {
-      if (!beforeSave()) return false;
-      deferred = false;
+    function edit(snapshot) {
+      const locked = receipt?.locked?.();
+      if (locked && !snapshot || !beforeSave()) return false;
+      deferred = undefined;
       if (!structure()) {
         stream.stop();
         display("入力欄が変わりました。通常の保存をお使いください。");
         return false;
+      }
+      // The submit lock makes every field match :disabled. Resume only
+      // the exact edit captured before the lock, never infer a deletion.
+      if (locked) {
+        stream.change(snapshot);
+        return true;
       }
       const invalid = incomplete(), values = changes();
       refreshChoice?.(invalid, values.length > 0);
@@ -590,7 +598,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return true;
     }
     active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
-      refreshChoice: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
+      refreshChoice: () => refreshChoice?.(), cancelDeferred() {deferred = undefined;}};
     form.refreshDraftAvailability = () => {
       if (bound.signal.aborted || active?.stream !== stream || !sameOwner()) return;
       if (!editable()) {
@@ -599,7 +607,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         return;
       }
       stream.start();
-      if (deferred && !composing && !applying) active.edit();
+      if (deferred && !composing && !applying) active.edit(deferred.snapshot);
       else refreshChoice?.();
     };
     if (editable()) stream.start();

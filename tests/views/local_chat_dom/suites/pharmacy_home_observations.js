@@ -465,13 +465,21 @@ async function packetOwnership() {
   }
 }
 
-// Supply the compound selector, enabled options and field properties missing from the stub DOM.
+// The stub DOM does not inherit :disabled from a fieldset, including the submit lock.
 async function focusDraft(form) {
   const matches = form.matches.bind(form), query = form.querySelectorAll.bind(form), selector = run("draftSelector");
   const controls = query("input, select").filter(f => f.type !== "checkbox" || f.dataset.draftChoice);
   form.matches = s => s === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(s);
   form.querySelectorAll = s => s === selector ? controls : query(s);
   for (const field of controls) {
+    const match = field.matches.bind(field);
+    field.matches = s => {
+      if (s !== ":disabled") return match(s);
+      for (let node = field; node && node !== form; node = node.parentNode) {
+        if ((node === field || node.tagName === "fieldset") && node.disabled) return true;
+      }
+      return false;
+    };
     field.hasAttribute = name => field.getAttribute(name) !== null;
     if (field.tagName !== "select") Object.defineProperty(field, "options", {value: undefined});
     else for (const option of field.options) {
@@ -567,6 +575,51 @@ async function packetRetryEdits() {
       }
     });
   }
+}
+
+async function concurrentReceipt() {
+  await draftCase(async ({h, data, form, draft, flush, restore, writes}) => {
+    const saveOnce = h.writes[save];
+    h.writes[save] = body => {saveOnce(body); return {unknown: true};};
+    // A stays open. B restores A's draft and commits it, but loses the reply.
+    await flush(form);
+    await submit(await restore());
+    const first = writes()[0];
+    const keys = [];
+    for (const note of ["合成の仮入力", "別の合成入力", "合成の仮入力", ""]) {
+      fill(form, {note});
+      await flush(form);
+      const key = JSON.parse(draft.value).request_key;
+      keys.push(key);
+      if (note) assert.notEqual(key, first.request_key);
+      else assert.doesNotMatch(draft.value, /合成の仮入力|別の合成入力/);
+    }
+    h.writes[save] = saveOnce;
+    await submit(await restore());
+    assert.deepEqual(writes()[1], first);
+    assert.equal(keys[0], keys[2]);
+    assert.notEqual(keys[0], keys[1]);
+    assert.equal(data.items.length, 1);
+  });
+}
+
+async function withoutSubtleCrypto() {
+  const crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {};
+    await packetCase(async ({h, open, edit}) => {
+      const panel = await open(), form = await edit(panel);
+      fillObserved(form);
+      selectPair(form);
+      h.writes[save] = () => ({unknown: true});
+      await submit(form);
+      assert.equal(h.posts.length, 1);
+      assert.match(h.posts[0][1].request_key, /^[0-9]{13}-synthetic-observation-1$/);
+      assert.equal(byName(form, "packets_per_dose")[0].value, "1");
+      assert.ok(sandbox.hasEditors(panel));
+      assert.match(content(form), /画面を更新する/);
+    });
+  } finally {sandbox.crypto = crypto;}
 }
 
 async function repeatedReceipt() {
@@ -798,16 +851,83 @@ async function packetSiblingReadBack() {
   }
 }
 
+function delayFirstDraft(h) {
+  const apply = h.writes["editor-draft"];
+  let answer;
+  h.writes["editor-draft"] = body => {
+    const reply = apply(body);
+    if (body.op !== "save" || answer) return reply;
+    return new Promise(resolve => {answer = () => resolve(reply);});
+  };
+  return () => answer();
+}
+
+async function lockedSubmissionDraft() {
+  for (const scenario of ["open", "collapsed", "before-toggle", "read-only", "other-tab"]) {
+    await draftCase(async ({h, data, form, panel, draft, flush, restore, writes, ops}) => {
+      const answer = delayFirstDraft(h);
+      await flush(form);
+      assert.match(draft.value, /direct/);
+      fill(form, {source: "family"});
+      await flush(form);
+      h.writes[save] = () => ({unknown: true});
+      await submit(form);
+      const source = byName(form, "source")[0];
+      assert.ok(source.matches(":disabled"));
+      assert.match(content(form), /画面を更新する/);
+      assert.equal(writes()[0].values.source, "family");
+      assert.equal(data.items.length, 0);
+      if (scenario !== "open") {
+        panel.open = false;
+        if (scenario !== "before-toggle") await panel.ontoggle();
+      }
+      const note = byName(form, "note")[0];
+      if (scenario === "collapsed") {
+        // A protected field is neither a new edit nor part of the submitted snapshot.
+        note.disabled = true;
+        change(note, "合成の保護欄");
+      }
+      if (scenario === "read-only") h.model.readOnly = true;
+      answer();
+      await settle();
+      if (scenario === "before-toggle") await panel.ontoggle();
+      if (!panel.open) {
+        assert.deepEqual(ops(), ["read", "save"]);
+        if (scenario === "other-tab") {
+          const other = await restore();
+          fill(other, {source: "self", note: "合成の別画面"});
+          await flush(other);
+        }
+        panel.open = true;
+        await panel.ontoggle();
+        h.flush();
+        await settle();
+      }
+      assert.ok(source.matches(":disabled"), "a lost reply must leave the submitted controls locked");
+      await submit(form);
+      assert.equal(writes().length, 1);
+      if (scenario === "read-only") return assert.deepEqual(ops(), ["read", "save"]);
+      if (scenario === "other-tab") {
+        assert.match(content(form), /下書きの状態を確認できません/);
+        assert.match(draft.value, /合成の別画面/);
+        return;
+      }
+      assert.deepEqual(ops(), ["read", "save", "save"]);
+      assert.equal(JSON.parse(draft.value).request_key, writes()[0].request_key);
+      if (scenario === "collapsed") assert.ok(note.disabled);
+      assert.doesNotMatch(draft.value, /合成の保護欄/);
+      const resumed = await restore();
+      assert.equal(byName(resumed, "source")[0].value, "family");
+      assert.equal(byName(resumed, "packets_per_dose")[0].value, "");
+      assert.ok(byName(resumed, "packet_member").every(box => !box.checked));
+    });
+  }
+}
+
 async function packetCollapsedDraft() {
   for (const change of ["reopen", "patient", "actor", "before-toggle", "other-tab"]) {
     await draftCase(async ({h, form, panel, flush, restore, ops, draft}) => {
-      const apply = h.writes["editor-draft"];
-      let answer;
-      h.writes["editor-draft"] = body => {
-        const reply = apply(body);
-        if (body.op !== "save" || answer) return reply;
-        return new Promise(resolve => {answer = () => resolve(reply);});
-      };
+      const answer = delayFirstDraft(h);
       await flush(form);
       fill(form, {source: "family"});
       const early = change === "before-toggle" || change === "other-tab";
@@ -864,13 +984,7 @@ function familyCorrection(data, record) {
 async function revertedCorrection() {
   for (const scenario of ["reopen", "before-toggle", "other-edit", "other-drop", "new-edit", "actor", "patient"]) {
     await draftCase(async ({h, form, panel, draft, fresh, restore, flush, ops}) => {
-      const apply = h.writes["editor-draft"];
-      let answer;
-      h.writes["editor-draft"] = body => {
-        const reply = apply(body);
-        if (body.op !== "save" || answer) return reply;
-        return new Promise(resolve => {answer = () => resolve(reply);});
-      };
+      const answer = delayFirstDraft(h);
       fill(form, {source: "direct"});
       selectPair(form);
       await flush(form);
@@ -898,6 +1012,7 @@ async function revertedCorrection() {
       await settle();
       const saved = {...draft};
       let release;
+      const apply = h.writes["editor-draft"];
       if (scenario === "new-edit") h.writes["editor-draft"] = body => body.op === "drop" ?
         new Promise(resolve => {release = () => resolve(apply(body));}) : apply(body);
       panel.open = true;
@@ -1051,6 +1166,9 @@ module.exports = [whenPharmacy(collected("1585 separate observation editions, vi
   whenPharmacy(collected("1778 a review cannot outlive its patient, staff, visit, edition or scope", packetOwnership)),
   whenPharmacy(collected("1778 retire only the submitted draft and reuse its receipt after an uncertain reply", packetSubmissionDraft)),
   whenPharmacy(collected("1778 retries use the normalized submission after an edit and a second restore", packetRetryEdits)),
+  whenPharmacy(collected("1778 the original tab and restored tabs share the receipt of each submission", concurrentReceipt)),
+  whenPharmacy(collected("1778 without SubtleCrypto keep the first submission and its unsaved form", withoutSubtleCrypto)),
+  whenPharmacy(collected("1778 a submission lock must not turn a queued draft save into a deletion", lockedSubmissionDraft)),
   whenPharmacy(collected("1778 repeated restores preserve each earlier submission without retaining its text", repeatedReceipt)),
   whenPharmacy(collected("1778 keep a reverted correction until its own draft removal settles", revertedCorrection)),
   whenPharmacy(collected("1778 identify the saved observation when reading back fails", failedReadAfterSave)),
