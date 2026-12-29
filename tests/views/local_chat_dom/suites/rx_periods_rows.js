@@ -1251,6 +1251,34 @@ async function checkPrescriptionRowDraft() {
       return {form, grid: form.grid, rows, field, restore};
     };
     const entry = attach();
+    const instructions = [
+      {kind: "processing", status: "confirmed", targets: [{scope: "group", number: 1}], origin: {kind: "manual"},
+        value: {method: "crush", confirmation: {status: "confirmed", confirmed_by: 12,
+          evidence_date: "2026-12-01", evidence_version: "合成版"}}},
+      {kind: "mixing", status: "unknown", targets: [{scope: "mix", number: 1}], origin: {kind: "manual"}},
+    ];
+    const previous = rxPreviousRecord({instructions, period_confirmed_at: null});
+    previous.lines.push(rxElectronicLine("無関係な合成薬", {rp_no: 3, drug_code: "690000005"}));
+    previous.rp_numbers.push(3);
+    const editing = attach(previous);
+    editing.grid.rows()[4].inputs.amount.value = "4";
+    editing.rows.sync();
+    const recover = mutate => {
+      const copy = attach(previous), snapshot = JSON.parse(editing.field.value);
+      mutate?.(snapshot);
+      copy.restore(JSON.stringify(snapshot));
+      return copy.grid;
+    };
+    const identical = recover();
+    assert.equal(identical.rows()[4].inputs.amount.value, "4");
+    assert.deepEqual(JSON.parse(JSON.stringify(identical.collectInstructions())), instructions);
+    const stale = grid => Array.from(grid.displayRx().instructions, item => item.stale);
+    assert.deepEqual(stale(identical), ["", ""]);
+    assert.deepEqual(stale(recover(data => {data[2][0][3] = ["evening"];})), ["target", ""]);
+    assert.deepEqual(stale(recover(data => {data[2][0][4] = [2];})), ["target", ""]);
+    assert.deepEqual(stale(recover(data => {data[2] = [];})), ["target", ""]);
+    assert.deepEqual(stale(recover(data => {data[3][0][0] = "2:1";})), ["", "target"]);
+    assert.deepEqual(stale(recover(data => {data[3][0][2] = true;})), ["", "target"]);
     entry.grid.rows()[0].inputs.drug_name.value = "合成A";
     entry.grid.pendingRow().inputs.drug_name.value = "合成B";
     const second = entry.grid.promote();

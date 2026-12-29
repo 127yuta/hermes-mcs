@@ -249,6 +249,78 @@ async function checkMixDoseAndCourse() {
   } finally {h.restore();}
 }
 
+async function checkPrepRemovalTargets() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  try {
+    for (const scope of ["group", "mix"]) {
+      const mix = scope === "mix";
+      const lines = [1, 1, 2, 2].map((rp_no, i) => rxElectronicLine("合成薬" + (i + 1), {
+        rp_no, drug_code: "69000000" + (i + 1), ...(mix ? {form: "3", unit: "g", mixing: true, mix_no: rp_no} : {one_pack: true}),
+      }));
+      const prep_groups = mix ? [] : [1, 2].map(n => ({group_no: n, kind: "one_pack", label: "合成包" + n,
+        positions: [2 * n - 1, 2 * n], timings: ["morning"]}));
+      const mixes = mix ? [1, 2].map(n => ({mix_no: n, rp_no: n, ratio_text: n + ":1"})) : [];
+      const instructions = [[1], [2], [2, 1]].map(numbers => ({kind: mix ? "mixing" : "packing", status: "unknown",
+        targets: numbers.map(number => ({scope, number})), origin: {kind: "manual"}}));
+      const {form, grid, click, edit} = workspace(h, rxPreviousRecord({lines, rp_numbers: [1, 1, 2, 2], prep_groups, mixes, instructions}));
+      document.body.append(form);
+      try {
+        await settle();
+        const display = () => h.run("rxDoseProjection")(grid.displayRx()).instructions;
+        assert.deepEqual([...display()[2].positions].sort(), [1, 2, 3, 4]);
+        edit(mix ? "混合1" : "合成包1");
+        click(mix ? "混合を解除" : "まとめを外す");
+        const [removed, kept, partial] = display();
+        for (const entry of [removed, partial]) {
+          assert.equal(entry.stale, "target");
+          assert.equal(entry.positions.size, 0);
+          assert.equal(entry.item.targets.length, 0);
+        }
+        assert.equal(kept.stale, "");
+        assert.deepEqual([...kept.positions], [3, 4]);
+        assert.equal(kept.item.targets[0].number, 1);
+        const refs = [];
+        assert.deepEqual(JSON.parse(JSON.stringify(grid.collectInstructions(refs))),
+          [{...instructions[1], targets: [{scope, number: 1}]}]);
+        assert.deepEqual(refs, [grid.instructions[1]]);
+        const problems = [];
+        grid.instructionProblems((_, text, prefix) => problems.push(prefix.trim()));
+        assert.deepEqual(problems, ["追加指示1", "追加指示3"]);
+        assert.ok(grid.instructionSummaryForRp(grid.rps()[1]).some(note => note.needs && note.label.includes("対象を再確認")));
+        assert.ok(!grid.instructionSummaryForRp(grid.rps()[0]).length);
+        grid.instructionTarget(1).click();
+        assert.match(content(grid.instructionPanel), /組を作り直しても指示は戻りません/);
+        button(grid.instructionPanel, "やめる").click();
+        await form.onsubmit({preventDefault() {}});
+        assert.equal(h.updated().length, 0);
+        assert.equal(h.reviews.length, 0);
+        if (!mix) {
+          // Defaults may rebuild an identical group. Two identical candidates
+          // cannot be distinguished, even if one has the old number.
+          const original = grid.prep.groups;
+          const defaults = groups => h.run("rxApplyPrep")(grid, {type: "defaults", groups, marks: new Map()});
+          defaults(original.map(group => ({...group})));
+          assert.equal(display()[1].stale, "");
+          assert.equal(display()[0].stale, "target");
+          const previous = grid.prep.groups;
+          defaults([{...original[0]}, {...original[0]}]);
+          assert.equal(display()[1].stale, "target");
+          assert.equal(grid.collectInstructions().length, 0);
+          defaults(previous);
+          assert.equal(display()[1].stale, "");
+        }
+        h.run("rxApplyPrep")(grid, {type: scope, rows: grid.rows().slice(0, 2),
+          values: mix ? {ratio_text: "1:1"} : {kind: "one_pack", label: "合成包1", timings: ["morning"]}});
+        assert.equal(display()[0].stale, "target", "recreating a removed preparation must not restore its instructions");
+        assert.equal(display()[2].stale, "target");
+        h.type(form, "合成差し替え", grid.rows()[2].inputs.drug_name);
+        assert.equal(display()[1].stale, "target");
+      } finally {form.remove();}
+    }
+  } finally {h.restore();}
+}
+
 async function checkMixDisplayNumbers() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness({pharmacist: true});
@@ -1099,6 +1171,7 @@ async function checkPreparationTargetChanges() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1718 checkPrepRemovalTargets", checkPrepRemovalTargets)),
   whenPharmacy(collected("1719 checkMethodLabels", checkMethodLabels)),
   whenPharmacy(collected("x12 checkPcaReconfirmation", checkPcaReconfirmation)),
   whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),

@@ -1584,14 +1584,18 @@ function rxDraftRows(form, grid) {
       source: original[part[0] - 1], apply: rp => applyPart(rp, part),
       drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),
     })), rows => {
-      grid.prep.groups = groups.map(([kind, label, note, timings, positions], index) => ({
+      const restoredGroups = groups.map(([kind, label, note, timings, positions], index) => ({
         kind, label, note, timings, group_no: index + 1, keys: positions.map(pos => rows[pos - 1].dataset.key),
       }));
-      grid.prep.mixes = mixes.map(([ratio_text, note, changed], index) => ({
+      const restoredMixes = mixes.map(([ratio_text, note, changed], index) => ({
         mix_no: index + 1, ratio_text, note,
         // A mixture that needed review when saved must still need review on return.
         members: changed ? [] : rows.filter(row => row.line.mix_no === index + 1).map(grid.mixComponent),
       }));
+      grid.relinkPrep?.("group", restoredGroups);
+      grid.relinkPrep?.("mix", restoredMixes);
+      grid.prep.groups = restoredGroups;
+      grid.prep.mixes = restoredMixes;
     });
   }
   field.draftAccept = value => {

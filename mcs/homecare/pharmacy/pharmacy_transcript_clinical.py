@@ -22,6 +22,7 @@ from homecare_records import (
     unknown_fields,
 )
 from homecare_store import Conflict, audit, read_snapshot, transaction
+import homecare_transcript_curation as curation
 from homecare_visits import CARE_VISITS
 from mcs_util import positive
 import pharmacy_hearing_origins as origins
@@ -44,7 +45,6 @@ _CERTAINTIES = ("direct", "reported", "unknown")
 _OP_MIN = 8
 _OP_MAX = 80
 _MAX_BATCH_SELECTIONS = 50
-_HEX32 = re.compile(r"^[0-9a-f]{32}$")
 
 # VA42 曖昧性検出パターン（薬効・投与可否・残数自動計算には一切使わず、人の確認要否のみを判定する）。
 _PACK_UNIT_RE = re.compile(r"(?:[0-9０-９一二三四五六七八九十半数何]+)\s*包|一包化|分包")
@@ -97,28 +97,6 @@ def _validate_operation_id(operation_id) -> str:
     return operation_id
 
 
-def _session_valid(db, actor_context, now: float) -> bool:
-    if not isinstance(actor_context, dict):
-        return False
-    if audio.caller_blocker(db, actor_context) is not None:
-        return False
-    tag = actor_context.get("session_tag")
-    if tag is not None and (not isinstance(tag, str) or not _HEX32.fullmatch(tag)):
-        return False
-    session_id = actor_context.get("session_id")
-    if session_id is not None:
-        if not positive(session_id) or not table_exists(db, "staff_sessions"):
-            return False
-        row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
-            "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
-            (session_id, actor_context.get("staff_id"), now, now),
-        ).fetchone()
-        if row is None:
-            return False
-    return True
-
-
 def _require_signed_in_actor(db, actor_context, *, actor: int | None = None, now: float | None = None) -> tuple[int, bool]:
     now_val = time.time() if now is None else float(now)
     if not isinstance(actor_context, dict):
@@ -126,7 +104,7 @@ def _require_signed_in_actor(db, actor_context, *, actor: int | None = None, now
     blocker = audio.caller_blocker(db, actor_context)
     if blocker is not None:
         raise ValueError(blocker)
-    if not _session_valid(db, actor_context, now_val):
+    if not curation.session_valid(db, actor_context, now_val):
         raise ValueError("auth_required")
     staff_id = actor_context.get("staff_id")
     if not positive(staff_id):
@@ -187,7 +165,7 @@ def _load_transcript_segment(
     actor_context: dict,
     allowed,
 ) -> dict:
-    """発言本文・確認版・指紋を 3C 契約（またはローカルフォールバック）から解決する。"""
+    """録音側の確認版から発言本文と指紋を取得する。"""
     if (
         not positive(audio_id)
         or not positive(transcript_version)
@@ -195,71 +173,35 @@ def _load_transcript_segment(
         or (correction_version is not None and not _is_nonneg_int(correction_version))
     ):
         raise InvalidFields(["audio_id", "transcript_version", "segment_n"])
-    curation = transcript_sources._resolve_curation_module()
-    if curation is not None:
-        view = curation.confirmed_segment_view(
-            db,
-            patient_id=patient_id,
-            visit_id=visit_id,
-            audio_id=audio_id,
-            transcript_version=transcript_version,
-            segment_n=segment_n,
-            correction_version=correction_version,
-            actor_context=actor_context,
-            allowed=allowed,
-        )
-        cv = view["correction_version"]
-        body = view["confirmed_text"]
-        field = transcript_sources.format_transcript_field(segment_n, cv)
-        digest = transcript_sources.transcript_source_digest(audio_id, transcript_version, segment_n, cv, body)
-        return {
-            "audio_id": audio_id,
-            "transcript_version": transcript_version,
-            "segment_n": segment_n,
-            "correction_version": cv,
-            "field": field,
-            "body": body,
-            "raw_text": view["raw_text"],
-            "position_map": view["position_map"],
-            "source_digest": digest,
-            "is_corrected": bool(view["is_corrected"]),
-            "has_gap": bool(view["has_gap"]),
-            "playable": bool(view["playable"]),
-            "recorded_at": view["recorded_at"],
-        }
-
-    if correction_version not in (None, 0):
-        raise ValueError("not_found")
-    row = db.execute(
-        "SELECT a.audio_id,a.visit_id,a.patient_id,a.created_at,a.has_gap,a.state,a.samples,"
-        "a.delete_after,a.deleted_at,a.purged_at,a.consent_id,"
-        "t.version AS transcript_version,t.state AS transcript_state,s.text AS body "
-        "FROM visit_audio a "
-        "JOIN visit_transcripts t ON t.audio_id=a.audio_id "
-        "JOIN visit_transcript_segments s ON s.audio_id=a.audio_id AND s.n=? "
-        "WHERE a.audio_id=? AND a.visit_id=? AND a.patient_id=?",
-        (segment_n, audio_id, visit_id, patient_id),
-    ).fetchone()
-    if row is None or row["transcript_version"] != transcript_version:
-        raise ValueError("not_found")
-    if row["transcript_state"] != "ready":
-        raise Conflict("audio_not_allowed")
-    body = row["body"]
-    field = transcript_sources.format_transcript_field(segment_n, 0)
-    digest = transcript_sources.transcript_source_digest(audio_id, transcript_version, segment_n, 0, body)
+    view = curation.confirmed_segment_view(
+        db,
+        patient_id=patient_id,
+        visit_id=visit_id,
+        audio_id=audio_id,
+        transcript_version=transcript_version,
+        segment_n=segment_n,
+        correction_version=correction_version,
+        actor_context=actor_context,
+        allowed=allowed,
+    )
+    cv = view["correction_version"]
+    body = view["confirmed_text"]
+    field = transcript_sources.format_transcript_field(segment_n, cv)
+    digest = transcript_sources.transcript_source_digest(audio_id, transcript_version, segment_n, cv, body)
     return {
         "audio_id": audio_id,
         "transcript_version": transcript_version,
         "segment_n": segment_n,
-        "correction_version": 0,
+        "correction_version": cv,
         "field": field,
         "body": body,
-        "raw_text": body,
+        "raw_text": view["raw_text"],
+        "position_map": view["position_map"],
         "source_digest": digest,
-        "is_corrected": False,
-        "has_gap": bool(row["has_gap"]),
-        "playable": audio.playable(db, row),
-        "recorded_at": row["created_at"],
+        "is_corrected": bool(view["is_corrected"]),
+        "has_gap": bool(view["has_gap"]),
+        "playable": bool(view["playable"]),
+        "recorded_at": view["recorded_at"],
     }
 
 
@@ -269,8 +211,7 @@ def _speaker_hint_for_span(effective_spans: list[dict], position_map: list[dict]
     選択範囲は確認文の位置、話者の範囲は認識原文の位置なので、原文の位置へ直して重なりを調べる。
     話者を確認していない部分に掛かるときは、範囲全体を不明とする。
     """
-    curation = transcript_sources._resolve_curation_module()
-    if curation is None or not effective_spans:
+    if not effective_spans:
         return {"speaker": "unknown", "speaker_name": "", "certainty_hint": "unknown", "role_confirmed": False}
     raw_range = curation.raw_range_of_confirmed(position_map, start, end)
     overlapping = [
@@ -419,25 +360,23 @@ def prepare_transcript_usage_context(
         )
 
         effective_spans: list[dict] = []
-        curation = transcript_sources._resolve_curation_module()
-        if curation is not None:
-            try:
-                sp_info = curation.effective_speakers_for_segments(
-                    db,
-                    patient_id=patient_id,
-                    visit_id=visit_id,
-                    audio_id=audio_id,
-                    transcript_version=transcript_version,
-                    segment_ns=[segment_n],
-                    actor_context=actor_context,
-                    allowed=allowed,
-                )
-                for entry in sp_info.get("segments") or ():
-                    if entry.get("segment_n") == segment_n:
-                        effective_spans = entry.get("spans") or []
-                        break
-            except (ValueError, Conflict):
-                effective_spans = []
+        try:
+            sp_info = curation.effective_speakers_for_segments(
+                db,
+                patient_id=patient_id,
+                visit_id=visit_id,
+                audio_id=audio_id,
+                transcript_version=transcript_version,
+                segment_ns=[segment_n],
+                actor_context=actor_context,
+                allowed=allowed,
+            )
+            for entry in sp_info.get("segments") or ():
+                if entry.get("segment_n") == segment_n:
+                    effective_spans = entry.get("spans") or []
+                    break
+        except (ValueError, Conflict):
+            effective_spans = []
 
         seg_cache: dict[int, dict] = {default_seg["correction_version"]: default_seg}
         allowed_kinds = list(hearings.KINDS) if clinical else [k for k in hearings.KINDS if k != "assessment"]
@@ -1342,6 +1281,8 @@ def link_leftover_claim_to_prescription(
                 raise ValueError("not_found")
             raise Conflict("version_conflict")
         fact = fact_res["fact"]
+        if fact["visit_id"] != visit_id:
+            raise ValueError("not_found")
         quote = fact["quote"]
         quote_norm = _norm_drug_text(quote)
 
@@ -1383,9 +1324,7 @@ def link_leftover_claim_to_prescription(
             mix_pos = _mix_positions(rx)
             rx_matched = []
             for line in rx.get("lines") or ():
-                if prescription_id is None and not _line_matches_quote(line, quote_norm):
-                    continue
-                if prescription_id is not None and not _line_matches_quote(line, quote_norm) and len(rx.get("lines") or ()) > 1:
+                if not _line_matches_quote(line, quote_norm):
                     continue
                 pos = line.get("position")
                 is_one_pack = bool(line.get("one_pack") or (pos in pack_pos))
@@ -2018,6 +1957,9 @@ def write_claim_resolution(db, body, op, ctx) -> dict:
 
 def read_leftover_link(db, params, ctx) -> dict:
     """GET api/hc/pharmacy/transcript-leftover 用のハンドラー。"""
+    fact_id = record_id(params.get("fact"))
+    if "fact_ids" in params and _parse_int_list_param(params["fact_ids"]) != [fact_id]:
+        raise InvalidFields(["fact_ids"])
     # HTTP accepts prescription_id. Keep the old spelling for direct callers only.
     if "prescription_id" in params and "prescription" in params:
         raise InvalidFields(["prescription_id"])
@@ -2027,7 +1969,7 @@ def read_leftover_link(db, params, ctx) -> dict:
         db,
         patient_id=record_id(params.get("patient")),
         visit_id=record_id(params.get("visit")),
-        fact_id=record_id(params.get("fact")),
+        fact_id=fact_id,
         prescription_id=rx_id,
         # Do not put free-text storage locations in HTTP query strings.
         storage_location=params.get("storage_location", ""),
