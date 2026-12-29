@@ -7219,6 +7219,7 @@
     "RX_EP_DUMMY",
     "RX_EP_EDITION",
     "rxDirectionFields",
+    "rxDirectionFormConflict",
     "rxExtraLabels",
     "rxSupplementFields",
     "rxUsageHints",
@@ -7537,7 +7538,8 @@
     ],
     "pharmacy_directions.js": [
      "RX_EP_DUMMY",
-     "RX_EP_EDITION"
+     "RX_EP_EDITION",
+     "rxDirectionFormConflict"
     ],
     "pharmacy_prn_view.js": [
      "rxViewPrn"
@@ -8083,6 +8085,9 @@
      "rxReviewedAmount",
      "rxRpNumbers",
      "rxSupplementText"
+    ],
+    "pharmacy_directions.js": [
+     "rxDirectionFormConflict"
     ],
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES",

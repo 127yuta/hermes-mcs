@@ -5,6 +5,9 @@ const RX_EP_DUMMY = "0X0XXXXXXXXX0000";
 const RX_EP_EDITION = "20251101";
 const rxUsageKey = value => value.normalize("NFKC").toUpperCase().replace(/\s+/g, "");
 const rxUsageNumber = value => /^[0-9０-９]{1,3}$/.test(value) ? Number(rxUsageKey(value)) : 0;
+function rxDirectionFormConflict(entry, form) {
+  return Boolean(form && entry?.forms?.length && !entry.forms.includes(form));
+}
 function rxExtraLabels(entry) {
   if (!entry) return [];
   const extra = [];
@@ -304,7 +307,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     selected?.variable || selected?.as_needed);
   const hint = () => {
     const item = selected;
-    const conflict = item?.forms?.length && form.value && !item.forms.includes(form.value);
+    const conflict = rxDirectionFormConflict(item, form.value);
     const text = !item ? "" : item.code === RX_EP_DUMMY ? "マスタ外" : item.code;
     usage.dataset.code = item?.code || "";
     code.textContent = text;
@@ -341,7 +344,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     hint();
     const focus = countConflict() || entry.specify_count ? perDay : required;
     rxNotify(usage, {byStaff: true});
-    if (!form.value || entry.forms?.length && !entry.forms.includes(form.value)) form.focus();
+    if (!form.value || rxDirectionFormConflict(entry, form.value)) form.focus();
     else if (focus) {revealEditorField(focus); focus.focus();}
     else next();
   };

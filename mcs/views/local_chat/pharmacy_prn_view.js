@@ -48,7 +48,7 @@ function rxPrnRecord(model) {
   return (state === "cleared" ? "追加指示は解除済み。" : "") + "最短間隔・1日上限・投与可能回数の記録なし";
 }
 
-function rxPrnDose(row, rules, times, caption, unselected) {
+function rxPrnDose(row, rules, times, caption, usageWarning) {
   const {line, source} = row;
   const {amount, unit, potency, single, portions} = line.direction && line.dosage || {};
   const count = rxPrnNumber(times, "回分", 999);
@@ -64,9 +64,7 @@ function rxPrnDose(row, rules, times, caption, unselected) {
     facts.append(el("div", null, "rx-head hc-caution", el("span", "内服の内訳が残っています（要確認）"),
       single ? caption.firstChild : null, caption.querySelector(".rx-portion-note")));
   }
-  if (unselected) {
-    facts.append(el("span", source ? "用法を候補から選んでください。" : "用法を原本で確認してください。", "hc-caution"));
-  }
+  if (usageWarning) facts.append(el("span", usageWarning, "hc-caution"));
   if (rules.some(({item}) => item._needsReconfirm)) {
     facts.append(el("span", "前回Do・入力内容を再確認", "hc-caution"));
   }
@@ -106,7 +104,11 @@ function rxViewPrn(entry, row, model, jump) {
   const blocks = [];
   // No individual period's condition represents the full set of instructions.
   const unselected = !unreadable_direction && usage && line.direction && !line.direction.code;
-  let heading = unselected ? "頓服・用法未選択" : rules.length > 1 ? "頓服・指示ごとに確認" : "";
+  const mismatch = !unreadable_direction && line.direction?.code && row.formConflict;
+  const usageWarning = mismatch ? "用法と剤形が一致しません。" + (row.source ? "用法か剤形を選び直してください。" : "原本を確認してください。") :
+    unselected && (row.source ? "用法を候補から選んでください。" : "用法を原本で確認してください。");
+  let heading = mismatch ? "頓服・用法要確認" : unselected ? "頓服・用法未選択" :
+    rules.length > 1 ? "頓服・指示ごとに確認" : "";
   for (const rule of rules) {
     const {item} = rule;
     const current = item.status === "confirmed" && !item._needsReconfirm && item.value?.pattern === "prn_conditional";
@@ -129,8 +131,8 @@ function rxViewPrn(entry, row, model, jump) {
   }
   label.append(el("span", heading || "頓服・" + (unreadable_direction ? "条件不明" : usage || "用法未記載"),
     rules.length > 1 ? "" : "rx-prn-condition"));
-  const facts = rxPrnDose(row, rules, times, caption, unselected);
-  const usageLabel = unselected && row.source ? "入力中の用法" : heading && "用法";
+  const facts = rxPrnDose(row, rules, times, caption, usageWarning);
+  const usageLabel = usageWarning && row.source ? "入力中の用法" : heading && "用法";
   rxPrnCaption(row, caption, reason, times, usageLabel);
   if (!blocks.length) blocks.push(el("div", rxPrnRecord(model), "rx-prn-limits"));
   entry.className = [entry.className, "rx-prn"].filter(Boolean).join(" ");

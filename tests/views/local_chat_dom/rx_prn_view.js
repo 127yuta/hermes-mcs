@@ -131,6 +131,34 @@ function checkPrnGaps() {
   } finally {h.restore();}
 }
 
+async function checkPrnRetainedUsage() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [rxElectronicLine(drug, {entry: RX_TEST_MEALS, amount: "3", unit: "包"})];
+    const form = h.run("rxForm")(1, prescription(lines, {instructions: []}), () => {});
+    await settle();
+    const {grid} = form, [rp] = grid.rps(), [row] = grid.rows();
+    h.type(form, "2", rp.inputs.form);
+    h.type(form, "", rp.inputs.days);
+    h.type(form, "10", rp.inputs.times);
+    h.type(form, "2", row.inputs.amount);
+    row.amountCheck.click();
+    assert.equal(row.amountCheck, null);
+    assert.equal(rp.directions.selected().code, RX_TEST_MEALS.code);
+    const before = JSON.stringify(grid.collect());
+    form.querySelector('[data-rx-view="dose"]').click();
+    const item = form.querySelector(".rx-view-body").querySelector(".rx-prn");
+    assert.match(content(item.firstChild), /頓服・用法要確認/);
+    assert.doesNotMatch(content(item.firstChild), /朝昼夕食後/);
+    assert.match(content(item.querySelector(".rx-prn-dose")), /用法と剤形が一致しません/);
+    assert.match(content(item.querySelector(".rx-view-caption")), /入力中の用法 １日３回朝昼夕食後/);
+    item.querySelector(".rx-view-drug").click();
+    assert.equal(document.activeElement, row.inputs.drug_name);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrnChangeOfForm() {
   const h = rxWorkspaceHarness();
   try {
@@ -169,6 +197,7 @@ async function checkPrnChangeOfForm() {
           assert.match(warning, i ? /不均等 0\.5包・1包・1\.5包/ : /1回量 1包/);
           assert.doesNotMatch(content(item.querySelector(".rx-view-caption")), /1回量 1包|不均等/);
         } else assert.doesNotMatch(content(item), /内服の内訳/);
+        assert.doesNotMatch(content(item), /用法と剤形が一致しません/);
         if (picked) assert.match(heading, /頓服・疼痛時/);
         else {
           assert.match(heading, /頓服・用法未選択/);
@@ -317,6 +346,7 @@ async function checkPrnReadSaveAndCopy() {
 module.exports = [
   whenPharmacy(collected("頓服の薬別の1回量と剤の交付回分を指示ごとの条件・上限から区別する", checkPrnProjection)),
   whenPharmacy(collected("頓服の未記載・不明・失効・矛盾を補わず原本に戻す", checkPrnGaps)),
+  whenPharmacy(collected("頓服に切り替えた直後の内服用法を確定した使用条件にしない", checkPrnRetainedUsage)),
   whenPharmacy(collected("頓服に切り替えた後の内服の内訳と候補未選択の用法を区別する", checkPrnChangeOfForm)),
   whenPharmacy(collected("頓服の指示の順と取得状態を入力・確認・履歴で照合し、確認から訂正に戻る", checkPrnReviewStates)),
   whenPharmacy(collected("頓服の読取・訂正・確認・登録・履歴・前回Doで単位と未確認を保つ", checkPrnReadSaveAndCopy)),
