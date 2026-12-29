@@ -13,10 +13,12 @@
     "定期薬の量や回数を一時的に変えた後も、同じ薬との重なりを確認します。夕だけが臨時やつなぎの場合も、朝の併用関係が分からなければ定期の複製と同じ包の薬の包装を保留します。",
     "朝と夕の期間を別々に指定した場合は、通常と同じ量や回数を明記しても、各指示の終了日や暦日数に従います。定期薬を一時的に隔日や曜日、日付の指定に変えたときは、今回の開始日を省略しても、前回の確定期間と照合して変更の前後の重なりを確認します。",
     "臨時薬の服用間隔と開始日を確認できた場合は、服用しない日を重複から外します。前回の薬に併用する指示が確定している場合も、追加した薬の服用日と中止の時点に合わせて、同じ包の薬を確認します。",
-    "服用日を指定した指示に開始日と暦日数があれば、最後の服用日を過ぎても指示の終了日まで同じ包の薬を確認します。メモだけを訂正する場合は、プレビューでも確定した服用間隔に従い、服用しない日を重複から外します。",
+    "服用日を指定した場合は、開始日からでも終了日からでも暦日数を数え、指示の全期間で同じ包の薬を確認します。その間、他の行との重複を調べるのは指定した服用日だけです。前回の最後の服用日が指示の終了日より早くても、今回の包装は指示の終了日を基に照合します。",
+    "退院時の初回服用日を確認するときも、指定した服用日と指示の適用期間を分けて照合します。計算した期間が薬品行の日付と矛盾する場合は、初回服用日を保留します。",
+    "メモだけを訂正する場合は、プレビューでも確定した服用間隔に従い、服用しない日を重複から外します。",
     "別の処方元の薬は製品コードの一致だけで保留しません。前回の行を指定した指示や、同じ日に発行された別紙の臨時薬も服用時点ごとに確認します。製品コードを比較できない同名薬は確認候補に限り、同名だけで引継ぎ元を決めません。",
     "薬が切れる日の補正と確定期間が食い違う場合は、該当する薬の開始日を保留します。",
     "今回の終了日が変わった場合や根拠が更新された場合は、変更前の候補を使わずに再照合します。"
   ],
-  "refs": ["#1764", "mcs/homecare/pharmacy/pharmacy_carryover.py", "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py", "mcs/homecare/pharmacy/pharmacy_medication_review.py", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_fill_basis.py", "mcs/homecare/pharmacy/pharmacy_regular_history.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py"]
+  "refs": ["#1764", "mcs/homecare/pharmacy/pharmacy_carryover.py", "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py", "mcs/homecare/pharmacy/pharmacy_medication_review.py", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_care_transitions.py", "mcs/homecare/pharmacy/pharmacy_fill_basis.py", "mcs/homecare/pharmacy/pharmacy_regular_history.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py"]
 }

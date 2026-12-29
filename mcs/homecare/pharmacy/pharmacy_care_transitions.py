@@ -79,25 +79,27 @@ class _Course:
         return only_dates and covered < calendar_span(start, end)
 
 
-def _instruction_first_day(line, rule):
+def _instruction_first_day(line, rule, period):
     """Check the days of one instruction before combining consecutive periods on this slot."""
     value = rule["value"]
     if value.get("start_basis") == "unknown":
         return None
-    start, detail = expected._schedule_dates(line, rule)
-    if not start or not detail:
-        return None
-    end = detail["end"].isoformat()
-    span = calendar_span(start, end)
-    calendar_days = value.get("calendar_days", span)
     if value["pattern"] == "daily":
-        return start if calendar_days == span and value.get("dose_days", span) == span else None
+        start, detail = expected._schedule_dates(line, rule)
+        if not start or not detail:
+            return None
+        span = calendar_span(start, detail["end"].isoformat())
+        return start if value.get("calendar_days", span) == span and value.get("dose_days", span) == span else None
     if value["pattern"] != "specific_dates" or not (dates := value.get("dates")):
         return None
+    # 指定日はこの時点の指示が1件のときに限る。照合済みの適用期間と初回の服用日を区別する。
+    start, end = period.start, period.end
+    span = calendar_span(start, end)
+    calendar_days = value.get("calendar_days", span)
     # The first or last specified dose can bound the known days without
     # occupying the first or last day of the full calendar period.
     entered_start = rule.get("starts_on") or line.get("started_on")
-    entered_end = detail["derivation"] != "schedule_specific_dates"
+    entered_end = rule.get("ends_on") or line.get("ended_on")
     if span > calendar_days or (entered_start and entered_end and span != calendar_days):
         return None
     if value.get("dose_days", len(dates)) != len(dates) or not all(start <= day <= end for day in dates):
@@ -105,22 +107,23 @@ def _instruction_first_day(line, rule):
     return min(dates)
 
 
-def _first_dose(line, slots, rules, start, *, lines):
+def _first_dose(line, slots, period, *, lines):
     """Require a dosing day for this course before a discharge observation can narrow its slots."""
     if any(pharmacy_directions.spacing(line)):
         return None
+    rules = period.rules
     if not rules:
         # A taper or free-text continuation can change the days. Only a confirmed
         # schedule for this slot can resolve it, never the contents of the note.
         supplements = (line.get("direction") or {}).get("supplements", ())
-        return None if any(item["kind"] in ("1", "5") for item in supplements) else start
+        return None if any(item["kind"] in ("1", "5") for item in supplements) else period.start
 
     first_days = []
     for rule in rules:
         value = rule["value"]
         if len(rules) > 1 and value["pattern"] != "daily":
             return None
-        day = _instruction_first_day(line, rule)
+        day = _instruction_first_day(line, rule, period)
         if not day:
             return None
         first_days.append(day)
@@ -149,7 +152,7 @@ def _courses(rx):
             first = None
             if confirmed and slots and not period.pending and pharmacy_directions.first_dose_matches(
                     line, len(slots), shared=shared, rules=period.rules):
-                first = _first_dose(line, slots, period.rules, period.start, lines=rx["lines"])
+                first = _first_dose(line, slots, period, lines=rx["lines"])
             yield _Course(line["position"], period.timing, slots, period.start, period.end, confirmed,
                           period.pending, first, period.rules)
 

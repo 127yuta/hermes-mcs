@@ -343,24 +343,43 @@ def same_daily_schedule(line, rule, targets):
             and value.get("dose_days") in (None, days) and same_schedule_dose(line, rule, targets))
 
 
+def _scoped_schedule(rule, *, line=None):
+    """選択済みの時点で照合するため、原指示を変えずに指定日の適用期間を補う。"""
+    scoped = dict(rule, timings=[])
+    value = rule.get("value") or {}
+    dates, days = value.get("dates"), value.get("calendar_days")
+    start, end = rule.get("starts_on"), rule.get("ends_on")
+    # 暦日数の起点は指示に明記された片端だけ。服用日や薬品行の日付からは数えない。
+    if not dates or not days or bool(start) == bool(end):
+        return scoped
+    anchor = datetime.date.fromisoformat(start or end)
+    span = datetime.timedelta(days=days - 1)
+    try:
+        other = anchor + span if start else anchor - span
+    except OverflowError:
+        other = datetime.date.max if start else datetime.date.min
+    # 指示単独の照合では、暦日数と矛盾していても指定された服用日を外さない。
+    # 薬品行の確定期間を調べるときは、補った側の境界が行の記載を越えないようにする。
+    if start:
+        last = max(dates[-1], other.isoformat())
+        scoped["ends_on"] = min(last, line["ended_on"]) if line and line.get("ended_on") else last
+    else:
+        first = min(dates[0], other.isoformat())
+        scoped["starts_on"] = max(first, line["started_on"]) if line and line.get("started_on") else first
+    return scoped
+
+
 def schedule_bounds(line, issued_on, rule):
     """追加指示自体の範囲を求める。薬品行全体の日数・終了日で指示を延長しない。"""
+    if rule["status"] != "confirmed":
+        return rule.get("starts_on"), rule.get("ends_on")
+    rule = _scoped_schedule(rule)
     start, end = rule.get("starts_on"), rule.get("ends_on")
-    if rule["status"] == "confirmed":
-        # 服用日だけの指定を薬品行の開始日までさかのぼらせない。
-        if dates := rule["value"].get("dates"):
-            # 最終服用日の後も指示は続き得る。暦日数と矛盾する指定日も切り捨てない。
-            if not end:
-                try:
-                    last = _period_end(start, rule["value"].get("calendar_days"))
-                except OverflowError:
-                    last = datetime.date.max
-                end = max(dates[-1], last.isoformat()) if last else dates[-1]
-            return start or dates[0], end
-        scoped = dict(line, days=None, ended_on=None, schedule_instructions=[dict(rule, timings=[])])
-        period, last = course_bounds(scoped, issued_on)
-        return period.get("start") or start, last.isoformat() if last else end
-    return start, end
+    if dates := rule["value"].get("dates"):
+        return start or dates[0], end or dates[-1]
+    scoped = dict(line, days=None, ended_on=None, schedule_instructions=[rule])
+    period, last = course_bounds(scoped, issued_on)
+    return period.get("start") or start, last.isoformat() if last else end
 
 
 def timing_bounds(line, issued_on, slots, rules):
@@ -369,7 +388,7 @@ def timing_bounds(line, issued_on, slots, rules):
         # The remaining timings cannot be identified. A single dated
         # exception is not the period of the entire medicine.
         return None, None, False
-    scoped = dict(line, schedule_instructions=[dict(r, timings=[]) for r in rules])
+    scoped = dict(line, schedule_instructions=[_scoped_schedule(r, line=line) for r in rules])
     period = line_period(scoped, issued_on)
     start = period.get("start") if period["mark"] != "point" else None
     end = period.get("end") or period.get("recorded_end")

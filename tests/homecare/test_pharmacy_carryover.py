@@ -47,6 +47,16 @@ def _twice_daily(keys, days):
     return [_drug(k, i, days=days, slots=("morning", "evening"), amount="2") for i, k in enumerate(keys, 1)]
 
 
+def _specific_week(start, end, dates, *, position=1):
+    """同じ7暦日の指示を、両端の明記と片端・暦日数の組合せで表す。"""
+    rule = care._daily(None, None, position=position)
+    value = {"pattern": "specific_dates", "dates": dates}
+    started = dict(value, start_basis="specified_date")
+    return (dict(rule, starts_on=start, ends_on=end, value=started),
+            dict(rule, starts_on=start, value=dict(started, calendar_days=7)),
+            dict(rule, ends_on=end, value=dict(value, calendar_days=7)))
+
+
 def _january_hold(*bounds):
     """28日分のうち、指定した初日と末日の組ごとに保留する期待値。"""
     intervals = []
@@ -299,21 +309,38 @@ class TestCarryover(TestCase):
                 for n in (3, 5):
                     self.assertIn("relation_missing", source["rows"][n - 1]["checks"][0]["reasons"])
 
-    def test_specific_dates_keep_the_entire_calendar_window_after_the_last_dose(self):
-        for end, extra in product((11, None), (False, True)):
-            with self.subTest(end=end, extra=extra):
+    def _check_specific_week(self, dates, extra_day):
+        rules = _specific_week("2027-01-05", "2027-01-11", dates, position=3)
+        for rule, extra in product(rules, (None, extra_day)):
+            with self.subTest(rule=rule, extra=extra):
                 old, drugs = self._overlap_case()
-                rule = care._schedule(5, end, [5, 7], position=3)
-                if not end:
-                    rule["value"]["calendar_days"] = 7
                 if extra:
-                    drugs.append(_drug("A", 4, amount="2", days=1, started_on="2027-01-09", ended_on="2027-01-09"))
+                    drugs.append(_drug("A", 4, amount="2", days=1, started_on=extra, ended_on=extra))
                 for rows, matches in self._windows(old, drugs, "DBACX" if extra else "DBAC", instructions=[rule]):
                     self.assertNotIn("relation_missing", matches[2]["reasons"])
                     self.assertNotIn("relation_missing", rows["A"]["period"]["reasons"])
                     for key in "AB":
                         self.assertEqual(_pack(rows[key]), _january_hold(5, 11))
                         self.assertEqual(_pack(rows[key], "evening"), _january_hold())
+
+    def test_specific_dates_keep_the_entire_calendar_window_after_the_last_dose(self):
+        self._check_specific_week(["2027-01-05", "2027-01-07"], "2027-01-09")
+
+    def test_specific_dates_hold_the_shared_pack_before_the_first_dose_without_counting_a_dose(self):
+        self._check_specific_week(["2027-01-07", "2027-01-09"], "2027-01-06")
+
+    def test_previous_specific_dates_use_the_calendar_window_for_the_next_regular_course(self):
+        for rule in _specific_week("2026-12-25", "2026-12-31", ["2026-12-25", "2026-12-27"]):
+            with self.subTest(rule=rule):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("A", 14), prep_groups=[_group(1, 1)], instructions=[rule])
+                for rows, _ in self._windows(old, _twice_daily("A", 28), "A"):
+                    period = rows["A"]["period"]
+                    self.assertEqual({p["timing"]: (p["starts_on"], p["ends_on"]) for p in period["previous"]},
+                                     {"morning": ("2026-12-25", "2026-12-31"), "evening": ("2026-12-18", "2026-12-31")})
+                    self.assertIsNone(period["next_start"])
+                    for timing in ("morning", "evening"):
+                        self.assertEqual(_pack(rows["A"], timing), _january_hold())
 
     def test_overlap_normal_course_uses_the_confirmed_end_instead_of_the_issue_day(self):
         old = self.previous([_drug("A", days=17)], prep_groups=[_group(1, 1)])

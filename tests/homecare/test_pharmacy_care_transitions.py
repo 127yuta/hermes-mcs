@@ -47,8 +47,9 @@ def _schedule(start, end, dates=None, *, timing="morning", position=1):
     if end:
         rule["ends_on"] = f"2027-01-{end:02}"
     if dates:
-        rule.update(status="confirmed", value={"pattern": "specific_dates", "start_basis": "specified_date",
-                                               "dates": [f"2027-01-{d:02}" for d in dates]})
+        rule.update(status="confirmed", value={"pattern": "specific_dates", "dates": [f"2027-01-{d:02}" for d in dates]})
+        if start:
+            rule["value"]["start_basis"] = "specified_date"
     return rule
 
 
@@ -672,6 +673,34 @@ class CareTransitions(TestCase):
             rule["value"].update(calendar_days=7, dose_days=2)
         morning = [{"starts_on": "2027-01-18", "timings": ["morning"]}]
         self.assertEqual(self._first_doses(drugs, rules), {2: morning, 4: morning})
+
+    def test_specific_week_inside_a_longer_course_keeps_the_first_dose_and_checks_both_limits(self):
+        drugs = [_drug(n, start="2027-01-19" if n == 4 else "2027-01-16", end="2027-01-29") for n in range(1, 6)]
+        rules = [_schedule(18, 24, [20, 22]), _schedule(18, None, [20, 22], position=2),
+                 *(_schedule(None, 24, [20, 22], position=n) for n in (3, 4, 5))]
+        for rule in rules[1:]:
+            rule["value"]["calendar_days"] = 7
+        rules[-1]["value"]["start_basis"] = "unknown"
+        morning = [{"starts_on": "2027-01-20", "timings": ["morning"]}]
+        self.assertEqual(self._first_doses(drugs, rules), {1: morning, 2: morning, 3: morning})
+
+    def test_specific_week_does_not_validate_a_pack_beyond_an_entered_line_limit(self):
+        prior = self.issue(_drug())
+        rules = [_schedule(16, None, [18, 22]), _schedule(None, 22, [16, 20], position=2)]
+        for rule in rules:
+            rule["value"]["calendar_days"] = 7
+        new = self.issue(_drug(start="2027-01-16", end="2027-01-21"), _drug(2, start="2027-01-17", end="2027-01-22"),
+                         issued_on="2027-01-15", instructions=rules)
+        header = self.header(discharged_on="2027-01-15")
+        for n, day in ((1, "2027-01-22"), (2, "2027-01-16")):
+            seen = self.observe(new, positions=(n,), starts_on=day, ends_on=day)
+            self.confirmed(header, None, seen=seen)
+        result = self.read(prior, current=new["prescription_id"], current_version=new["version"])
+        for reason in ("discharged", "pack_set"):
+            rows = _with(result, reason)
+            self.assertCountEqual([r["reference"]["position"] for r in rows], [1, 2])
+            self.assertTrue(all(r["hold"] and "schedule_mismatch" in r["reasons"] for r in rows))
+        self.assertFalse(_started_positions(result))
 
     def test_schedule_and_continuation_must_match_the_confirmed_slots_and_days(self):
         period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "1", "single": "1", "per_day": 1}
