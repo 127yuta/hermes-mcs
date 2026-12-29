@@ -901,6 +901,14 @@ async function checkPrescriptionKindDecision() {
     h.type(form, "4", kind);
     const [firstMedicine, secondMedicine] = form.grid.rows();
     assert.ok(firstMedicine.amountCheck && secondMedicine.amountCheck);
+    // No master accompanied this record. Choosing the same usage for the new
+    // form must still leave the original timing subject to review.
+    assert.equal(rp.inputs.usage.value, RX_TEST_AM.name);
+    assert.equal(rp.values().direction.code, "");
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.input === rp.inputs.usage));
+    await rp.querySelector(".rx-usage-retry").onclick();
+    rp.querySelector(".rx-usage-choice").click();
+    assert.equal(rp.values().direction.code, RX_TEST_AM.code);
     for (const row of [firstMedicine, secondMedicine]) h.type(form, "", row.more.single);
     h.type(form, "見本錠C 1mg", firstMedicine.inputs.drug_name);
     h.type(form, "mhlw_medicine", firstMedicine.inputs.code_system);

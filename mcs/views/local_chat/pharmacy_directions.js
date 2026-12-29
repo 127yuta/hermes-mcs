@@ -5,6 +5,9 @@ const RX_EP_DUMMY = "0X0XXXXXXXXX0000";
 const RX_EP_EDITION = "20251101";
 const rxUsageKey = value => value.normalize("NFKC").toUpperCase().replace(/\s+/g, "");
 const rxUsageNumber = value => /^[0-9０-９]{1,3}$/.test(value) ? Number(rxUsageKey(value)) : 0;
+function rxDirectionFormConflict(entry, form) {
+  return Boolean(form && entry?.forms?.length && !entry.forms.includes(form));
+}
 function rxExtraLabels(entry) {
   if (!entry) return [];
   const extra = [];
@@ -284,10 +287,12 @@ function rxSupplementFields(saved, changed) {
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const dir = first.direction;
   const entry = first.direction_master;
-  const official = dir?.edition === RX_EP_EDITION && entry?.code === dir.code && entry?.name === first.usage;
+  const official = dir?.edition === RX_EP_EDITION && dir.code !== RX_EP_DUMMY && entry?.code === dir.code &&
+    entry?.name === first.usage && Array.isArray(entry?.forms) && entry.forms.length > 0;
   let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
   // Only a pick in this list applies to these rows. A copied direction carries no such choice.
   let chosenFor = null;
+  let selectedForm = form.value;
   // Preserve a conflicting manual count for explicit review, just as on a fresh selection.
   const canFix = item => Boolean(item?.per_day && (!perDay.value || Number(perDay.value) === item.per_day));
   let fixed = canFix(selected);
@@ -304,7 +309,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     selected?.variable || selected?.as_needed);
   const hint = () => {
     const item = selected;
-    const conflict = item?.forms?.length && form.value && !item.forms.includes(form.value);
+    const conflict = rxDirectionFormConflict(item, form.value);
     const text = !item ? "" : item.code === RX_EP_DUMMY ? "マスタ外" : item.code;
     usage.dataset.code = item?.code || "";
     code.textContent = text;
@@ -329,6 +334,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     shortcut.textContent = number ? "番号 " + number : "";
     const hadFixed = fixed;
     selected = {...entry, edition: RX_EP_EDITION};
+    selectedForm = form.value;
     chosenFor = entry.code === RX_EP_DUMMY ? null : new WeakSet(usage.closest(".rx-rp")?.querySelectorAll(".rx-drug"));
     usage.value = entry.name;
     fixed = hadFixed ? Boolean(entry.per_day) : canFix(entry);
@@ -341,7 +347,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     hint();
     const focus = countConflict() || entry.specify_count ? perDay : required;
     rxNotify(usage, {byStaff: true});
-    if (!form.value || entry.forms?.length && !entry.forms.includes(form.value)) form.focus();
+    if (!form.value || rxDirectionFormConflict(entry, form.value)) form.focus();
     else if (focus) {revealEditorField(focus); focus.focus();}
     else next();
   };
@@ -371,7 +377,14 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   usage.addEventListener("blur", () => {
     if (!selected && usage.value.trim() && !status.textContent) status.textContent = "用法の候補を選んでください。";
   });
+  // Keep known form conflicts visible. Free text and unverified codes need a
+  // new choice when the form changes, including when a draft sets it directly.
+  const checkForm = () => {
+    if (selectedForm !== form.value && !selected?.forms?.length) clear();
+    selectedForm = form.value;
+  };
   form.addEventListener("input", () => {
+    checkForm();
     hint();
     picker.retry.hidden = Boolean(selected || !usage.value.trim());
     if (!picker.retry.hidden) status.textContent = "剤形を変更しました。用法を再検索してください。";
@@ -383,7 +396,15 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    composing: () => composing, choosing: picker.choosing, countConflict,
+    composing: () => composing, choosing: picker.choosing, countConflict, checkForm,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
-    save: () => ({selected, fixed}), restore: state => {chosenFor = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
+    save: () => ({selected, fixed, selectedForm}), restore: state => {
+      chosenFor = null;
+      shortcut.textContent = "";
+      selected = state.selected;
+      fixed = state.fixed;
+      selectedForm = state.selectedForm ?? form.value;
+      checkForm();
+      hint();
+    }};
 }

@@ -7223,6 +7223,7 @@
     "RX_EP_DUMMY",
     "RX_EP_EDITION",
     "rxDirectionFields",
+    "rxDirectionFormConflict",
     "rxExtraLabels",
     "rxSupplementFields",
     "rxUsageHints",
@@ -7429,6 +7430,34 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_prn_view.js",
+   "provides": [
+    "rxPrnCaption",
+    "rxPrnDose",
+    "rxPrnLimits",
+    "rxPrnNumber",
+    "rxPrnRecord",
+    "rxPrnSource",
+    "rxViewPrn"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_KINDS",
+     "RX_IX_STATES",
+     "rxDoseRatio",
+     "rxInstructionLine",
+     "rxInstructionSchedule",
+     "rxPeriodText",
+     "rxRecordedQuantity",
+     "rxTimings"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_dose_view.js",
    "provides": [
     "RX_MISSING_TARGET_NOTICE",
@@ -7513,7 +7542,11 @@
     ],
     "pharmacy_directions.js": [
      "RX_EP_DUMMY",
-     "RX_EP_EDITION"
+     "RX_EP_EDITION",
+     "rxDirectionFormConflict"
+    ],
+    "pharmacy_prn_view.js": [
+     "rxViewPrn"
     ]
    },
    "needs_at_load": {}
@@ -8057,6 +8090,9 @@
      "rxRpNumbers",
      "rxSupplementText"
     ],
+    "pharmacy_directions.js": [
+     "rxDirectionFormConflict"
+    ],
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES",
      "rxDraftRows",
@@ -8084,6 +8120,7 @@
      "rxDose",
      "rxDoseTable",
      "rxDrawDoseView",
+     "rxInstructionState",
      "rxLineCount",
      "rxShownForm",
      "rxViewButtons"

@@ -126,7 +126,7 @@ function rxDoseSlots(line, master) {
     ? {slots: line.timings} : {reason: "時点を確認してください"};
   const times = master?.timings;
   if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
-      master.name === line.usage && (!master.forms?.length || master.forms.includes(dir.form)) &&
+      master.name === line.usage && !rxDirectionFormConflict(master, dir.form) &&
       rxKnownTimings(times) && times.length && master.per_day === times.length &&
       (line.per_day == null || line.per_day === times.length)) return {slots: times, fromCode: true};
   return {reason: missing};
@@ -227,7 +227,12 @@ function rxDoseProjection(rx) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
-    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source: rx.rows?.[index],
+    const source = rx.rows?.[index];
+    // Only the editor supplies new text while the saved direction is still unreadable.
+    const retypedUsage = source && line.unreadable_direction && line.direction?.form === "2" && line.usage
+      ? [line.usage, ...rxUsageDetails(line)] : null;
+    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source, retypedUsage,
+      formConflict: rxDirectionFormConflict(master, line.direction?.form),
       groups: [], instructions: [], ...rxDoseSlots(line, master)};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
@@ -471,6 +476,7 @@ function rxViewTiming(body, model, jump) {
       const entry = el("li", null, "", label, el("span", reason, "hc-quiet"), rxDrugCaption(row, rx));
       const marks = rxDoseMarks(row);
       if (marks.length) entry.append(el("span", marks.join("　")));
+      rxViewPrn(entry, row, model, jump);
       outside.append(entry);
       continue;
     }
