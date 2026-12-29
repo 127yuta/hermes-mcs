@@ -150,6 +150,23 @@ def test_source_correction_uses_the_first_explicit_end_across_same_day_papers(db
     assert "runout_basis" not in expected.correctable(db, patient)[0]
 
 
+def test_last_paper_only_as_needed_keeps_the_days_observed_for_the_source(db):
+    actor, patient = kit.staff_and_patient(db)
+    first = issue(db, actor, patient)
+    later = create_separate(db, {"patient_id": patient, "institution": "合成医院", "issued_on": "2026-01-05",
+                                 "prescription_kind": "regular",
+                                 "lines": [line("合成頓用薬", form="2", drug_code="690000002", times=6)]}, actor=actor)
+    observed = observation(db, actor, visit(db, actor, patient), later, "all", True)
+    supply = read(db, first)["supply"]
+    assert supply == read(db, later)["supply"]
+    assert supply["observations"][0]["basis_prescription_id"] == later["prescription_id"]
+    forecast = supply["forecast"]
+    assert forecast["observed"]["observation_id"] == observed["observation_id"]
+    assert forecast["observed"]["dates"]["runout"] == "2026-01-13"
+    assert forecast["dates"]["runout"] == {"calculated": "2026-01-19", "correction": None}
+    assert not supply["adjustments"] and not expected.correctable(db, patient)
+
+
 def test_use_cancellation_and_recount_do_not_sum_balances(db):
     actor, patient = kit.staff_and_patient(db)
     record = issue(db, actor, patient)

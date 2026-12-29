@@ -123,7 +123,7 @@ def _places(db, patient, prescription, keys):
 
 def _supply(db, patient, rx, source):
     ident = rx["prescription_id"]
-    readings = expected.correctable_many(db, [patient], include_runout=True)[patient]
+    readings = expected.correctable_many(db, [patient], for_evidence=True)[patient]
     # A source's newest day may consist of several separate prescriptions. The newest ID carries the correction.
     forecast = next((r for r in readings if r["key"] == source and [ident, rx["version"]] in r["issue_versions"]), None)
     versions = dict(forecast["issue_versions"]) if forecast else {ident: rx["version"]}

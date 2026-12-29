@@ -616,13 +616,15 @@ def _correction(row, observed):
     return shown
 
 
-def _correctable(prescriptions, adjustments, observations, *, include_runout=False):
+def _correctable(prescriptions, adjustments, observations, *, for_evidence=False):
     import pharmacy_supply_observations  # deferred: it counts with this module's rules
     live = {(row["basis_prescription_id"], row["kind"]): row for row in _live_adjustments(adjustments, prescriptions)}
     out = []
     for key, rows in _source_groups(prescriptions):
         newest = rows[-1]
-        if expected_after(newest["lines"], newest["issued_on"]) is None:
+        # Corrections require a countable last paper. Observations belong to the source's entire last day,
+        # even when the last paper alone only contains as-needed drugs. _live_adjustments still checks eligibility.
+        if not for_evidence and expected_after(newest["lines"], newest["issued_on"]) is None:
             continue
         reading = _with_width(rows, split=False)
         calculated = {"next": reading["expected"], "runout": reading["first_runout"]["date"]} if reading else {}
@@ -632,7 +634,7 @@ def _correctable(prescriptions, adjustments, observations, *, include_runout=Fal
         dates = {kind: {"calculated": calculated.get(kind),
                         "correction": _correction(live.get((newest["prescription_id"], kind)), counted.get("observed"))}
                  for kind in ("next", "runout")}
-        if include_runout:
+        if for_evidence:
             # Reconciliation needs the very same day's first counted line, which can belong to a sibling paper.
             first = reading and reading["first_runout"]
             if first:
@@ -666,13 +668,13 @@ def forecast_details(db, patient_id):
     return _read_many(db, [patient_id], assemble, observations)[patient_id]
 
 
-def correctable_many(db, patient_ids, *, include_runout=False):
+def correctable_many(db, patient_ids, *, for_evidence=False):
     """The same for many patients in a constant number of queries.
 
     Only this reading carries the days counted at a visit (#638), beside the calculated dates and never in them:
     until a pharmacist corrects a date from them, no list, notice, calendar mark or route suggestion can see them."""
     import pharmacy_supply_observations
-    return _read_many(db, patient_ids, partial(_correctable, include_runout=include_runout),
+    return _read_many(db, patient_ids, partial(_correctable, for_evidence=for_evidence),
                       pharmacy_supply_observations.done_many(db, patient_ids))
 
 
