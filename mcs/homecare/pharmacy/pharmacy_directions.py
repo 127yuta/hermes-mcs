@@ -259,12 +259,16 @@ def _direction(raw, name, errors):
     return {"form": form, "form_name": label, "code": code, "edition": master.EDITION, "supplements": supplements}, entry
 
 
+# 末尾の句点は許す。「まで」など条件の続く表現は回数とみなさない。
+_DAILY_COUNT = re.compile(r"([1１]\s*日|毎日)?\s*([0-9０-９]{1,2})\s*回\s*[。.．]?")
+
+
 def _declared_counts(entry, supplements):
     # Only standalone counts in 181, never an upper limit, a condition or a clock time.
     declared = []
     for item in supplements:
         if item["kind"] == "5":
-            match = re.fullmatch(r"(1日)?([0-9]{1,2})回", _compact(item["text"]))
+            match = _DAILY_COUNT.fullmatch(_compact(item["text"]))
             if match and (match[1] or entry and entry["specify_count"]):
                 declared.append(int(match[2]))
     return declared
@@ -276,15 +280,24 @@ def _declared_count_matches(count, declared):
     return all(n > 0 and n == count for n in declared)
 
 
-def timing_count_matches(row, timings):
+def _single_conflicts(row, item, count, *, shared):
+    # 同じ剤の複数の薬に共通する補足から、個々の薬の1回量を決めない。
+    return not shared and item["kind"] == "7" and dosage.single_conflicts(row, item["text"], daily_count=count)
+
+
+def timing_count_matches(row, timings, *, shared):
     """旧指示の時点数を明記された回数と用量に照らす。回数欄の欠落と空欄は区別する。"""
     if "per_day" not in row:
         return False
-    declared = _declared_counts(None, row["direction"]["supplements"])
+    supplements = row["direction"]["supplements"]
+    declared = _declared_counts(None, supplements)
     count = len(timings) or row["per_day"]
     if not _declared_count_matches(count, declared):
         return False
-    return not dosage.count_conflicts(row, declared[0] if declared else count)
+    if declared:
+        count = declared[0]
+    return not dosage.count_conflicts(row, count) and not any(
+        _single_conflicts(row, item, count, shared=shared) for item in supplements)
 
 
 def _daily_count(entry, supplements, count, errors):
@@ -328,7 +341,7 @@ def first_dose_matches(row, count, *, shared, rules):
         kind, text = item["kind"], item["text"]
         if kind in ("1", "5"):
             # Compare complete statements only. Never schedule a dose from the note.
-            if match := re.fullmatch(r"([1１]\s*日|毎日)\s*([0-9０-９]{1,2})\s*回\s*[。.．]?", text):
+            if (match := _DAILY_COUNT.fullmatch(text)) and match[1]:
                 if int(match[2]) != count or (match[1] == "毎日" and any(
                         r["value"]["pattern"] != "daily" for r in rules)):
                     return False
@@ -363,7 +376,7 @@ def check_supplements(lines, errors):
                 if _compact(item["text"]) in ("隔日", "1日おき", "2日ごと"):
                     errors.append(f"lines.{pos}.interval_days")
                     break
-            if item["kind"] == "7" and not multiple and dosage.single_conflicts(row, item["text"], daily_count=count):
+            if _single_conflicts(row, item, count, shared=multiple):
                 errors.append(f"lines.{pos}.direction.single.{n}")
 
 

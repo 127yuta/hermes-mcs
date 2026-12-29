@@ -3,11 +3,12 @@
 // single_conflicts checks the recorded unit first. A suffix alone is ambiguous
 // (g vs mg), and a package size starting with a digit needs a separating space.
 function rxDirectSupplement(text, unit) {
-  const dose = text.normalize("NFKC").trim(), suffix = unit.normalize("NFKC").trim();
+  const value = text.normalize("NFKC").trim(), suffix = unit.normalize("NFKC").trim();
+  const dose = value.endsWith(suffix) ? value : value.replace(/ *[。.]$/, "");
   if (!suffix || !dose.endsWith(suffix)) return false;
   const prefix = dose.slice(0, -suffix.length);
   if (/^[\d.]/.test(suffix) && !prefix.endsWith(" ")) return false;
-  return /^(?:1回量? *:? *)?\d+(?:[./]\d+)? *$/.test(prefix);
+  return /^(?:1\s*回(?:\s*量|\s*につき)? *:? *)?\d+(?:[./]\d+)? *$/.test(prefix);
 }
 
 // A response names positions in the submitted prescription. Keep row, rp and preparation

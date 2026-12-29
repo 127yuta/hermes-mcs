@@ -769,10 +769,20 @@ class TestRegularHistory(TestCase):
             ({"single": "1"}, twice, False),
             ({"amount": "3", "portions": ["1", "2"]}, ["morning"], False),
             ({"supplements": [{"kind": "5", "text": "1日1回"}]}, twice, False),
+            ({"supplements": [{"kind": "5", "text": "1日1回。"}]}, twice, False),
+            ({"supplements": [{"kind": "5", "text": "毎日1回"}]}, twice, False),
+            ({"supplements": [{"kind": "5", "text": "１ 日 １ 回 ．"}]}, twice, False),
+            ({"supplements": [{"kind": "7", "text": "1回1錠"}]}, twice, False),
+            ({"supplements": [{"kind": "7", "text": "１回量：１錠。"}]}, twice, False),
+            ({"supplements": [{"kind": "7", "text": "1 回につき 1錠"}]}, twice, False),
             ({"single": "1/2"}, twice, True),
             ({"amount": "3", "portions": ["1", "2"]}, twice, True),
             ({"supplements": [{"kind": "5", "text": "１日２回"}]}, twice, True),
             ({"supplements": [{"kind": "5", "text": "1日1回まで"}]}, twice, True),
+            ({"supplements": [{"kind": "5", "text": "毎日１回まで。"}]}, twice, True),
+            ({"supplements": [{"kind": "5", "text": "毎日２回。"}, {"kind": "7", "text": "１回量：１／２錠。"}]}, twice, True),
+            ({"supplements": [{"kind": "7", "text": "1回1/2錠"}]}, twice, True),
+            ({"supplements": [{"kind": "7", "text": "1回1錠"}]}, [], True),
             ({"single": "1"}, [], True),
         ):
             with self.subTest(fields=fields, slots=slots):
@@ -788,6 +798,29 @@ class TestRegularHistory(TestCase):
                     self.assert_timing_conflict(screen, saved, *review.SLOTS)
                     continue
                 assert not event["issues"] and event["slots"]["before"] == slots
+                request = {"id": saved["prescription_id"], "expected_version": saved["version"]}
+                assert screen.request("prescription.confirm-periods", request)["record"]["period_confirmed_by"] == w.actor
+
+    def test_only_the_original_rp_determines_whether_a_single_dose_is_shared(self):
+        w = self.w
+        for kind, text, shared, valid in (("7", "1回1錠", True, True), ("7", "1回1錠", False, False),
+                                          ("5", "毎日1回。", True, False)):
+            with self.subTest(kind=kind, shared=shared):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                screen = _Routes(self.db, w.actor, w.pid)
+                notes = [{"kind": kind, "text": text}]
+                old_lines = [dict(_drug(key, supplements=notes), timings=["morning", "evening"], per_day=None)
+                             for key in ("AB" if shared else "A")]
+                # 新旧の剤番号は同じでも、複数の薬が同じ剤にあるのは片方の版だけ。
+                old = w.create(FIRST, old_lines)
+                hold = _item("hold", previous=_ref(old, len(old_lines)), start=MIDDLE)
+                current = [_drug(key, started_on=MIDDLE) for key in ("C" if shared else "CD")]
+                saved = w.update(old, lines=current, prep_groups=[], mixes=[], medication_changes=[hold])
+                if not valid:
+                    self.assert_timing_conflict(screen, saved, *review.SLOTS)
+                    continue
+                event, = w.detail(saved, NOW)["events"]
+                assert not event["issues"] and event["slots"]["before"] == ["morning", "evening"]
                 request = {"id": saved["prescription_id"], "expected_version": saved["version"]}
                 assert screen.request("prescription.confirm-periods", request)["record"]["period_confirmed_by"] == w.actor
 
