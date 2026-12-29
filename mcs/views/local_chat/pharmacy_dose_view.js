@@ -339,9 +339,6 @@ function rxPeriodsOverlap(a, b) {
 }
 
 function rxDoseOnDay(period, day) {
-  // Keep a contradictory row visible for correction. Stale instructions
-  // with reversed dates never enter the projection.
-  if (period.starts_on && period.ends_on && period.starts_on > period.ends_on) return true;
   return !day || rxPeriodsOverlap(period, {starts_on: day, ends_on: day});
 }
 
@@ -542,6 +539,11 @@ function rxDosePeriodCheck(start, end) {
   return start > end ? "服用期間を確認" : "";
 }
 
+// A pending instruction can flag a dose, never establish a dosing period.
+function rxDoseOverlapsCourse(periods, range) {
+  return periods.some(p => !p.check && rxPeriodsOverlap(p, range));
+}
+
 function rxDosePeriodState(periods, day) {
   const active = periods.filter(period => rxDoseOnDay(period, day));
   if (!periods.length) return {active};
@@ -555,15 +557,14 @@ function rxDosePeriodState(periods, day) {
   }).filter(Boolean);
   // With no date selected a pending course can invalidate a displayed
   // dose only where the two periods overlap, including their endpoints.
-  const uncertain = day ? !!checks.length : active.some(p => p.check &&
-    (!p.pending || active.some(other => !other.check && rxPeriodsOverlap(p, other))));
+  const uncertain = day ? !!checks.length : active.some(p => p.check && (!p.pending || rxDoseOverlapsCourse(active, p)));
   return {active, check: checks.join("　"), uncertain};
 }
 
 function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, schedules}) {
   const {text, entry, group, note} = mark;
   const {item, number} = entry || {};
-  const mismatch = item && !periods.some(period => rxPeriodsOverlap(item, period));
+  const mismatch = item && !rxDoseOverlapsCourse(periods, item);
   const warn = mismatch || /未確認|再確認|要確認|範囲を確認|実施不可|不明/.test(text);
   const label = [text, number && "追加指示" + number, mismatch && "服用期間を確認"].filter(Boolean).join("　");
   const cls = warn ? "hc-caution" : "";

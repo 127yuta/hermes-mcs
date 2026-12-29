@@ -7445,6 +7445,7 @@
     "rxDoseMarkView",
     "rxDoseMarks",
     "rxDoseOnDay",
+    "rxDoseOverlapsCourse",
     "rxDoseParts",
     "rxDosePeriodCheck",
     "rxDosePeriodState",

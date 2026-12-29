@@ -16,8 +16,16 @@ function rxSchedulePeriod(row, entry, timings) {
   const pattern = entry ? value.pattern : line.interval_days > 1 ? "interval" : "daily";
   const start = value.start_basis === "unknown" ? null : item.starts_on || line.started_on;
   const end = item.ends_on || line.ended_on;
+  const reversed = start && end && start > end;
   const period = {entry, pattern, timings, starts_on: rxDoseValidDay(start) ? start : null,
     ends_on: rxDoseValidDay(end) ? end : null};
+  // Explicit pairs were checked before projection. A line can supply a
+  // conflicting bound for just one drug. Keep only the instruction's side
+  // so every overlap check can still exclude dates beyond that bound.
+  if (reversed) {
+    if (!item.starts_on) period.starts_on = null;
+    if (!item.ends_on) period.ends_on = null;
+  }
   const invalid = check => ({...period, check});
   if (entry && (item._needsReconfirm || item.status !== "confirmed")) {
     const check = item._needsReconfirm ? "前回の指示を再確認してください" :
@@ -25,7 +33,7 @@ function rxSchedulePeriod(row, entry, timings) {
     return {...period, pending: true, check};
   }
   if (entry && !Object.hasOwn(RX_IX_SCHED_PATTERNS, pattern)) return invalid("服用パターンを確認してください");
-  if (start && !period.starts_on || end && !period.ends_on || start && end && start > end ||
+  if (start && !period.starts_on || end && !period.ends_on || reversed ||
       value.start_basis === "specified_date" && !item.starts_on ||
       value.start_basis === "unknown" && item.starts_on) return invalid("開始日と終了日を確認してください");
   const {calendar_days: calendar, dose_days: count} = value;
