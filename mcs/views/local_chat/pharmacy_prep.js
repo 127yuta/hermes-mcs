@@ -17,7 +17,6 @@ function rxPrepEditor(grid, unmark) {
     panel.replaceChildren();
     panel.hidden = true;
     grid.prepInput = null;
-    grid.cancelPrep = null;
   };
   grid.clearPrepEditor();
   grid.prepProblems = (issue, serverFields) => {
@@ -149,9 +148,10 @@ function rxPrepEditor(grid, unmark) {
       else grid.changed();
       (grid.rows().includes(row) ? row : grid.rows()[0])?.inputs.drug_name.focus();
     };
+    const selectedRows = () => members.filter(member => member.input.checked).map(member => member.drug);
     const apply = () => {
       if (stale()) return;
-      const rows = members.filter(member => member.input.checked).map(member => member.drug);
+      const rows = selectedRows();
       const memo = note.value.trim();
       if (reason) {
         if (!reason.value) return warn("包外の理由を選んでください。", reason);
@@ -184,12 +184,13 @@ function rxPrepEditor(grid, unmark) {
       action("入力に反映", apply, "button"), action("やめる", () => finish()),
       item && action(group ? "まとめを外す" : mix ? "混合を解除" : "包外を解除", () => {if (!stale()) finish({type, item, row, remove: true});})));
     panel.hidden = false;
-    grid.cancelPrep = () => finish();
     const member = members.find(entry => entry.input.checked)?.input;
     const fields = {ratio_text: ratio, label, note, positions: member, rp_no: member,
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
     const target = Object.hasOwn(fields, part) && fields[part];
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
+    grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
     if (description) grid.prepInput.setAttribute("aria-describedby", description);
     if (part) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
@@ -227,7 +228,6 @@ function rxPrepEditor(grid, unmark) {
   grid.instructionPanel = box;
   grid.instructionComparisonBox = comparisonBox;
   grid.instructionInput = null;
-  grid.cancelInstruction = null;
   let hadSavedInstructions = false;
   const itemButtons = new Map();
   grid.instructionTarget = number => itemButtons.get(number);
@@ -260,13 +260,14 @@ function rxPrepEditor(grid, unmark) {
   // Bulk recovery and defaults rebuild objects. Match only one-to-one,
   // using the original row keys. A mixture's ratio follows ingredient order.
   grid.relinkPrep = (scope, replacements) => {
+    const rows = scope === "group" ? namedRows() : [];
     const unique = entries => {
       const result = new Map();
       for (const entry of entries) {
-        const keys = scope === "group" ? [...entry.keys].sort() : entry.members.map(member => member.key);
-        if (keys.length < (scope === "group" ? 1 : 2)) continue;
-        const key = JSON.stringify(scope === "group" ? [entry.kind, [...(entry.timings || [])].sort(), keys] :
-          [entry.ratio_text || "", keys]);
+        const state = scope === "group" ? groupState(entry, rows) :
+          {ratio: entry.ratio_text || "", keys: entry.members.map(member => member.key)};
+        if (state.keys.length < (scope === "group" ? 1 : 2)) continue;
+        const key = JSON.stringify(state);
         result.set(key, result.has(key) ? null : entry);
       }
       return result;
@@ -496,7 +497,6 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = true;
     addButton.setAttribute("aria-expanded", "false");
     grid.instructionInput = null;
-    grid.cancelInstruction = null;
   };
 
   grid.loadInstructions = (items, {mode = "create", source = null} = {}) => {
@@ -770,8 +770,9 @@ function rxPrepEditor(grid, unmark) {
       return {_scope: scopeSelect.value, _keys: chosen.map(c => c.key).filter(Boolean), _rps: chosen.map(c => c.rp).filter(Boolean),
         _preps: chosen.map(c => c.prep).filter(Boolean)};
     };
+    const selectedRows = () => targetRows(selectedTargets(), rows);
     const selected = mode => {
-      const included = mode === "all" ? rows : targetRows(selectedTargets(), rows);
+      const included = mode === "all" ? rows : selectedRows();
       return included.map(r => ({label: rowLabel(r), number: rows.indexOf(r) + 1, rp: grid.rpOf(r)}));
     };
     const drawTargets = () => {
@@ -1020,7 +1021,6 @@ function rxPrepEditor(grid, unmark) {
     );
     editor.hidden = false;
     addButton.setAttribute("aria-expanded", "true");
-    grid.cancelInstruction = finish;
     if (change === "pca" && !part) part = "reconfirm";
     const correction = {targets: "scope", conflict: "scope", duplicate: "scope", diluent: "extra_mode",
       rate: initialKind === "narcotic_pca" ? "basal_amount" : "rate_amount", basal_rate: "basal_amount",
@@ -1030,6 +1030,7 @@ function rxPrepEditor(grid, unmark) {
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
+    grid.instructionInput.rxTargets = selectedRows;
     grid.prepStarted();
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else grid.instructionInput.focus();

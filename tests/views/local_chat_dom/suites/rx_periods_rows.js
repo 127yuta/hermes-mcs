@@ -1279,6 +1279,20 @@ async function checkPrescriptionRowDraft() {
     assert.deepEqual(stale(recover(data => {data[2] = [];})), ["target", ""]);
     assert.deepEqual(stale(recover(data => {data[3][0][0] = "2:1";})), ["", "target"]);
     assert.deepEqual(stale(recover(data => {data[3][0][2] = true;})), ["", "target"]);
+    assert.deepEqual(stale(recover(data => {data[1][1][4].reverse();})), ["", "target"]);
+    // The persisted format contains preparation contents, not the history of
+    // editor actions. Reopening starts from the saved prescription again.
+    const rebuilt = attach(previous);
+    const apply = h.run("rxApplyPrep");
+    apply(rebuilt.grid, {type: "group", item: rebuilt.grid.prep.groups[0], remove: true});
+    apply(rebuilt.grid, {type: "group", values: {kind: "one_pack", label: "合成の組", timings: ["morning"]},
+      rows: rebuilt.grid.rows().slice(0, 2)});
+    assert.deepEqual(stale(rebuilt.grid), ["target", ""]);
+    rebuilt.rows.sync();
+    const renewed = attach(previous);
+    renewed.restore(rebuilt.field.value);
+    assert.deepEqual(stale(renewed.grid), ["", ""]);
+    assert.deepEqual(JSON.parse(JSON.stringify(renewed.grid.collectInstructions())), instructions);
     entry.grid.rows()[0].inputs.drug_name.value = "合成A";
     entry.grid.pendingRow().inputs.drug_name.value = "合成B";
     const second = entry.grid.promote();

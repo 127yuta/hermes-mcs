@@ -2587,6 +2587,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-menu-item kbd { font: inherit; font-size: var(--fs-xs); color: var(--muted-ink); }
 .rx-undo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); padding: var(--space-4) var(--space-10); font-size: var(--fs-sm); background: var(--muted-bg); border-radius: var(--radius-sm); }
 .rx-undo-bar[hidden] { display: none; }
+.rx-entry-return { position: sticky; top: var(--patient-heading, 0px); z-index: 3; }
+.rx-entry-return .text-button { margin-inline-start: auto; }
 .rx-undo { min-height: var(--size-36); }
 .rx-options { display: flex; flex-wrap: wrap; align-items: start; gap: 0 var(--space-16); }
 .rx-note { flex: 0 1 auto; }

@@ -35,6 +35,10 @@ async function checkPrepEntry() {
     menu(0, "g");
     assert.equal(document.activeElement, field("kind"));
     h.press(form, "Escape");
+    assert.ok(!panel.hidden, "only an explicit cancellation closes a preparation");
+    grid.openPrep("mix", grid.rows()[1]);
+    assert.ok(document.activeElement === field("kind"));
+    click("やめる");
     assert.ok(panel.hidden);
     assert.equal(document.activeElement, grid.rows()[0].inputs.drug_name);
     menu(1, " ");

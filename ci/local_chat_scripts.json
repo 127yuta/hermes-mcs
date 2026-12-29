@@ -7840,6 +7840,7 @@
     "rxDoSourceKey",
     "rxDrawMarks",
     "rxEntryCounter",
+    "rxEntryResume",
     "rxEntryViews",
     "rxFitWorkspace",
     "rxForm",
@@ -7944,6 +7945,7 @@
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
      "RX_EP_ERRORS",
+     "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "rxByStaff",
      "rxEnter",
