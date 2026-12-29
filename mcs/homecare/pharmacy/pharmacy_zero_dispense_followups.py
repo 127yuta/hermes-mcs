@@ -23,7 +23,7 @@ def _latest(rows, field):
     for row in rows:
         ident, version = row.get(field), row.get("version")
         if not positive(ident) or not positive(version):
-            raise ValueError("invalid_version")
+            raise ValueError("bad_request")
         other = editions[ident].get(version)
         if other and canonical(dict(row, via=None)) != canonical(dict(other, via=None)):
             raise ValueError("version_conflict")
