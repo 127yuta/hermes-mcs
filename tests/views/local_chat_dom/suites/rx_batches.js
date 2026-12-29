@@ -227,20 +227,24 @@ async function withFinder(test) {
   }
 }
 
+async function readForm(h, lines, checks = []) {
+  const area = document.createElement("div");
+  const source = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued", checks,
+    record: {issued_on: "2026-12-20", institution: "合成医院", department: "", prescriber: "", prescription_kind: "",
+      lines, rp_numbers: lines.map(item => item.rp_no), direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}, prep_groups: [], mixes: []}};
+  h.run("rxReadQueue")(area, [source], () => {}, () => true, 1);
+  if (!area.querySelector("form")) button(area, "新しい処方として入力する").click();
+  await settle();
+  return area.querySelector("form");
+}
+
 async function checkNavigationAndOrigin() {
   return withFinder(async (h, active) => {
-    const area = document.createElement("div");
     let dialog;
     const lines = Array.from({length: 60}, (_, i) => line(i + 1));
     lines[59].dosage.amount = "";
-    const source = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued",
-      checks: [{kind: "amount", line: 60, read: "合成の量"}],
-      record: {issued_on: "2026-12-20", institution: "合成医院", department: "", prescriber: "", prescription_kind: "",
-        lines, rp_numbers: lines.map(item => item.rp_no), direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}, prep_groups: [], mixes: []}};
-    h.run("rxReadQueue")(area, [source], () => {}, () => true, 1);
-    if (!area.querySelector("form")) button(area, "新しい処方として入力する").click();
-    await settle();
-    const form = area.querySelector("form"), grid = form.grid, rows = grid.rows();
+    const form = await readForm(h, lines, [{kind: "amount", line: 60, read: "合成の量"}]);
+    const grid = form.grid, rows = grid.rows();
     const submit = () => form.onsubmit({preventDefault() {}});
     const original = values(grid);
     const find = () => {form.querySelector(".rx-page-find").click(); dialog = active();};
@@ -529,6 +533,53 @@ async function checkPendingInstructionReturn() {
   });
 }
 
+async function checkPendingExclusionReturn() {
+  return withFinder(async (h, active) => {
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: ["lines.2.pack_exclusion_note"]}});
+    const form = await readForm(h, [line(1), line(2, {pack_exclusion: "other", pack_exclusion_note: "合成の理由"})]);
+    h.flush();
+    await settle();
+    let dialog = required(form, active);
+    h.type(dialog, "合成錠2", dialog.querySelector("input"));
+    for (const apply of [false, true]) {
+      button(dialog, "移動").click();
+      const note = form.grid.prepInput, back = button(form, "検索結果に戻る");
+      assert.equal(note.name, "prep_note");
+      if (apply) {
+        // A new search of the untouched editor replaces the original query.
+        dialog = required(form, active);
+        h.type(dialog, "合成錠", dialog.querySelector("input"));
+        button(dialog, "移動").click();
+        assert.ok(document.activeElement === note);
+      }
+      h.type(form, "訂正中の補足", note);
+      await form.onsubmit({preventDefault() {}});
+      assert.ok(document.activeElement === note);
+      assert.equal(content(back), "検索結果に戻る");
+      if (!apply) {
+        button(form.querySelector(".rx-tabs"), "差分・確認").click();
+        form.querySelector(".form-problems").querySelector("button").click();
+        assert.ok(document.activeElement === note);
+        assert.equal(content(back), "検索結果に戻る");
+      }
+      back.click();
+      assert.ok(!active().open && !back.hidden);
+      assert.equal(note.value, "訂正中の補足");
+      assert.equal(h.press(form, "F8").defaultPrevented, false);
+      button(form.grid.prepPanel, apply ? "入力に反映" : "やめる").click();
+      back.click();
+      dialog = active();
+      assert.ok(dialog.open && dialog.querySelector(".rx-batch-check").querySelector("input").checked);
+      assert.equal(dialog.querySelector("input").value, apply ? "合成錠" : "合成錠2");
+      assert.equal(dialog.querySelector(".rx-batch-choices").value, apply ? "" : "0");
+      assert.equal(button(dialog, "移動").disabled, apply);
+      assert.equal(form.grid.rows()[1].line.pack_exclusion_note, apply ? "訂正中の補足" : "合成の理由");
+    }
+    assert.equal(h.created().length + h.reviews.length, 0);
+  });
+}
+
 async function checkPreparationSearch() {
   return withFinder(async (h, active) => {
     const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("no save"));
@@ -546,6 +597,6 @@ async function checkPreparationSearch() {
 }
 
 module.exports = [checkDates, checkStartValidityWithoutDateChanges, checkPartialDatesInFinder, checkStale, checkStructure,
-  checkChosenInstructions, checkNavigationAndOrigin, checkPendingInstructionReturn,
+  checkChosenInstructions, checkNavigationAndOrigin, checkPendingInstructionReturn, checkPendingExclusionReturn,
   checkServerOnlyLastUnit, checkSharedInstructionSearch, checkPreparationSearch].map(check =>
   whenPharmacy(collected("1654 " + check.name, check)));

@@ -261,11 +261,15 @@ function rxInputNavigation(form, patientId, bookmark) {
       explain("編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
       return false;
     }
-    // Keep at most one required origin while inspecting an optional difference.
-    const previous = required ? null : point?.required ? point : point?.previous;
-    clear();
-    if (origin) remember({origin, required, previous, sameEdition: grid.sameEdition(),
-      restorePage: bookmark(), current: scope()});
+    // Validating the same open editor must not replace its search or page bookmark.
+    const revisiting = target.revisit && point?.required && point.input === target.input && point.current() && point.sameEdition();
+    if (!revisiting) {
+      // Keep at most one required origin while inspecting an optional difference.
+      const previous = required ? null : point?.required ? point : point?.previous;
+      clear();
+      if (origin) remember({origin, required, previous, sameEdition: grid.sameEdition(),
+        restorePage: bookmark(), current: scope()});
+    }
     // Revealing a tab or opening an instruction may itself synchronously focus
     // a control. Visiting an optional comparison must not start an error tour.
     moving = true;
@@ -273,6 +277,7 @@ function rxInputNavigation(form, patientId, bookmark) {
       revealEditorField(target.input);
       if (target.open) target.open();
       arrival = target.open ? grid.prepInput || grid.instructionInput : target.input;
+      if (required && point) point.input = arrival;
       if (arrival) focus(arrival);
       return Boolean(arrival);
     } finally {moving = false;}
@@ -520,7 +525,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
         "この欄は現在の要入力の一覧にありません。"};
     }};
-    if (!navigation.move(editing ? {input: editing} : live, back, true)) return;
+    const target = editing ? {input: editing.prepField?.(live.part) || editing, revisit: !origin} : live;
+    if (!navigation.move(target, back, true)) return;
     if (live.open && !editing) untouched = pending();
     remember(index);
     label();

@@ -189,8 +189,9 @@ function rxPrepEditor(grid, unmark) {
     const member = members.find(entry => entry.input.checked)?.input;
     const fields = {ratio_text: ratio, label, note, positions: member, rp_no: member,
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
-    const target = Object.hasOwn(fields, part) && fields[part];
-    grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    const fieldFor = name => Object.hasOwn(fields, name) && fields[name];
+    grid.prepInput = fieldFor(part) || kind || reason || members[0]?.input || ratio;
+    grid.prepInput.prepField = fieldFor;
     grid.prepInput.prepItem = item;
     grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";

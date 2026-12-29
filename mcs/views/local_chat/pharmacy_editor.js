@@ -125,7 +125,7 @@ function rxProblems(form, serverFields = [], order = new Map()) {
       if (key && !order.has(key)) order.set(key, order.size);
     }
   };
-  const issue = (input, text, prefix = "", open = null, {item, recheck = false} = {}) => {
+  const issue = (input, text, prefix = "", open = null, {item, part, recheck = false} = {}) => {
     if (!input) return;
     const key = item || identity(input), existing = issues.get(key);
     // A row correction names the same exclusion as its open editor. Keep the
@@ -134,7 +134,7 @@ function rxProblems(form, serverFields = [], order = new Map()) {
     place(key);
     const row = grid.drugOf(input);
     const ref = key !== input ? {item: key} : {input, row, key: row?.dataset.key, period: !row && grid.rpOf(input)};
-    issues.set(key, {input, text, prefix, open, recheck, ref});
+    issues.set(key, {input, text, prefix, open, part, recheck, ref});
   };
   const withPrefix = prefix => (input, text, options) => issue(input, text, prefix + "　", null, options);
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
@@ -229,7 +229,7 @@ function rxProblems(form, serverFields = [], order = new Map()) {
       const part = fields[0];
       if (part === "pack_exclusion" || part === "pack_exclusion_note") {
         issue(row.op, "包外の理由と補足、一包化の指示を確認してください。", row.drugLabel + "　",
-          () => grid.openPrep("exclude", row, row.line, part), {item: row.line});
+          () => grid.openPrep("exclude", row, row.line, part), {item: row.line, part});
         continue;
       }
       if (part === "mix_no") {

@@ -1124,6 +1124,25 @@ async function checkPackExclusionDestination() {
       data: {error: "invalid_fields", fields: [note]}});
     await submit(form);
     assert.equal(status(form), "要入力1件");
+    for (const route of ["X", "包外"]) {
+      if (route === "X") {
+        row.inputs.drug_name.focus();
+        h.press(form, "ContextMenu");
+        h.press(form, route);
+      } else grid.prepTarget("exclusions", 4).click();
+      const draft = grid.prepPanel.querySelector('[name="prep_note"]');
+      h.type(form, "未反映の補足", draft);
+      await submit(form);
+      const links = form.querySelector(".form-problems").querySelectorAll("button");
+      assert.equal(links.length, 1);
+      assert.match(content(links[0]), /包外/);
+      links[0].click();
+      focused(draft);
+      assert.equal(draft.value, "未反映の補足");
+      assert.equal(h.press(form, "F8").defaultPrevented, false);
+      button(grid.prepPanel, "やめる").click();
+      assert.equal(row.line.pack_exclusion_note, "合成の理由");
+    }
     h.press(form, "F8");
     focused(grid.prepInput);
     assert.equal(grid.prepInput.name, "prep_note");
