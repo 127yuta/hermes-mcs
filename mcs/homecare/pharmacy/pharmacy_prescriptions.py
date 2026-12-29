@@ -673,7 +673,7 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None, read=N
         if any(map(any, codes)):
             raise InvalidFields(["paper_origin"])
         paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values,
-                                          read_products=read["terms"].get("paper_products") if read else None)
+                                          read_rows=read["terms"].get("paper_rows") if read else None)
     elif any(map(any, codes)):
         if "lines" in values:
             if "copy_row_ids" not in values:

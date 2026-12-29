@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 from types import MappingProxyType
+from typing import NamedTuple
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,24 @@ class SourceLine:
     single_count: int | None = None  # 241 があるときだけ、111 または 241 に明記された回数。
 
 
+class PaperRow(NamedTuple):
+    """紙の読取後と登録時で共通の照合値。元の番号・コメント・原本固有の指示は根拠にしない。"""
+    product: tuple[str, str] | None
+    form: str | None
+    usage: tuple[str, str] | None
+    timings: tuple[str, ...] | None
+    per_day: int | None
+    days: int | None
+    times: int | None
+    amount: str | None
+    unit: str | None
+    potency: str | None
+    standard_unit: str
+    conversion: str
+    single: str
+    portions: tuple[str, ...]
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Read:
     """登録時の照合条件。入力画面に返す辞書や写真と参照を共有しない。"""
@@ -79,7 +98,7 @@ class Read:
     legacy_read_key: str | None = None
     paper_origin_json: str | None = None
     pending_prep: tuple[str, ...] = ()  # 81 で対象を特定できなかった一包化・粉砕の種別だけ。
-    paper_products: tuple[tuple[str, str] | None, ...] = ()  # 原行順の読取時の製品。原本のコードとは別に保持する。
+    paper_rows: tuple[PaperRow, ...] = ()  # 除外前の原行順。原文を書き換えずに読取時の判断を固定する。
 
     @property
     def patient_version(self):

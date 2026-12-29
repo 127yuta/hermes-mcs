@@ -396,10 +396,8 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
                          if check["kind"] == "prep" and check.get("scope") == "rx")
     origin_json = (json.dumps(paper_origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                    if paper_origin is not None else None)
-    # 211 の単位換算まで終えた下書きから、除外前の全行について確定した製品だけを残す。
     lines = draft["record"]["lines"]
-    paper_products = (tuple(products.product_key(row["code_system"], row["drug_code"]) for row in lines)
-                      if paper_origin is not None else ())
+    paper_rows = tuple(paper_lifecycle.paper_row(row, draft=True) for row in lines) if paper_origin is not None else ()
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
                 scan_id=scan_id, read_key=key, source_kind=parsed.get("format", "techo"), source_version=parsed["version"],
                 source_position=index + 1, dispensing_no=rx.get("dispensing_no"), source_issued_on=rx.get("issued_on"),
@@ -409,7 +407,7 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
                 line_rps=tuple(line["rp_no"] for line in lines), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires,
                 read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json,
-                pending_prep=pending_prep, paper_products=paper_products)
+                pending_prep=pending_prep, paper_rows=paper_rows)
 
 
 def _parts(scan, symbols, result, failures):
@@ -932,7 +930,7 @@ def _remembered(held, lines, row_ids, selected):
             if len(codes) == 1 and None not in codes]
 
 
-def _paper_dose_errors(src, line, direction, dose):
+def _paper_dose_errors(src, scanned, line, direction, dose):
     """221・241 があった明細だけ、通常の用量検査に加え、元の各回との対応も確かめる。"""
     if direction.get("form") != "1":
         return ["direction.form"]
@@ -961,14 +959,12 @@ def _paper_dose_errors(src, line, direction, dose):
     portions = tuple(cleaned["portions"])
     if len(portions) != expected or (not src.portions_unresolved and portions != src.original_portions):
         errors.append("dosage.portions")
-    if any(src.original_portion_codes) and "usage" not in src.unknown_reasons:
-        original = master.official_name(src.usage)
-        if original and len(original["timings"]) == expected:
-            timings = rp.clean_timings(line.get("timings", []), errors)
-            if not timings and entry:
-                timings = entry["timings"]
-            if set(timings) != set(original["timings"]):
-                errors.append("timings")
+    if any(src.original_portion_codes) and len(scanned.timings or ()) == expected:
+        timings = rp.clean_timings(line.get("timings", []), errors)
+        if not timings and entry:
+            timings = entry["timings"]
+        if set(timings) != set(scanned.timings):
+            errors.append("timings")
     return errors
 
 
@@ -1028,7 +1024,8 @@ def _verify_paper_unresolved(held, lines, row_ids, prep_groups):
                 bad.append(f"lines.{index}.dosage.conversion")
 
         if src.has_portions or src.portions_unresolved or src.single_count is not None:
-            bad.extend(f"lines.{index}.{field}" for field in _paper_dose_errors(src, line, direction, dose))
+            errors = _paper_dose_errors(src, held.paper_rows[source - 1], line, direction, dose)
+            bad.extend(f"lines.{index}.{field}" for field in errors)
     if held.pending_prep:
         # 81 の種別ごとに、並べ替え・除外後も残る原本の内服薬を対象として指定する。
         group_errors = []
@@ -1085,7 +1082,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
         terms.update(institution_code=held.source_institution_code,
                      read_key_version=held.read_key_version,
                      legacy_read_key=held.legacy_read_key,
-                     paper_products=held.paper_products,
+                     paper_rows=held.paper_rows,
                      source_lines=[(row.form, row.quantity, row.usage_code_type, row.usage_code,
                                     row.form_unresolved, row.conversion_unresolved, row.portions_unresolved)
                                    for row in held.source_lines])
