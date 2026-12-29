@@ -8138,6 +8138,7 @@
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
+     "rxCanDraftFrom",
      "rxCanEnter",
      "rxComparisonLabel",
      "rxIdentity",
@@ -8675,6 +8676,7 @@
     "RX_MISSING_TARGET_LABEL",
     "RX_MOBILE_NOTE",
     "rxAppendInstructions",
+    "rxCanDraftFrom",
     "rxCanEnter",
     "rxCanReusePrescription",
     "rxChangeImpact",

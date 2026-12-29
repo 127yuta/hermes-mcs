@@ -744,7 +744,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const context = el("div", null, "rx-context");
   const {opened, allergies} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
   let current = record?.prescription_id && !copiedFrom ? record : null;
-  let copySource = copiedFrom ? record : null;
+  let copySource = copiedFrom ? record : null, selectedSource = null;
   const usedSources = new Set(options.used || []);
   const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
@@ -986,8 +986,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const before = reception(), valid = grid.changeScope();
     return () => {
       const source = grid.viewSource();
-      return valid() && rxCanEnter(patientId) && !source?.voided_at && (!copiedFrom || !!source) &&
-        [source, options.receipt].every(item => item?.patient_id == null || item.patient_id === patientId) &&
+      // Only a draft opened from history can use a voided source. A correction
+      // or 前回Do still requires an effective prescription.
+      const historyDraft = !current && copiedFrom && !selectedSource;
+      return valid() && rxCanEnter(patientId) && (!copiedFrom || !!source) &&
+        (historyDraft ? rxCanDraftFrom(source) : !source?.voided_at) &&
+        [source, copiedFrom?.patient, options.receipt].every(item => item?.patient_id == null || item.patient_id === patientId) &&
         rxEqual(before, reception());
     };
   };
@@ -1353,7 +1357,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.addEventListener("input", entryInput);
 
   // ---- 前回Do: every rp, group, mix and comment of the previous prescription from one source (design 3.6).
-  let sources = [], selectedSource = null, retrySources = false, sourceOmitted = false;
+  let sources = [], retrySources = false, sourceOmitted = false;
   const availableSources = () => sources.filter(source => source !== selectedSource &&
     !usedSources.has(source.prescription_id) && !usedSources.has(rxDoSourceKey(source)));
   const onlyAvailable = open => open.length === 1 && !sourceOmitted && !open[0].fill_basis?.review;

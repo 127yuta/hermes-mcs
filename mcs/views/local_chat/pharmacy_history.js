@@ -350,10 +350,15 @@ function rxCopyButtons(rx, reload) {
 
 // A draft is made only from this patient's own prescription (owner decision 2026-12-19). One voided for the wrong
 // patient offers none: the right patient gets a new registration instead.
+function rxCanDraftFrom(rx) {
+  return rx.void_kind !== "wrong_patient" && (rx.voided_at == null || Object.hasOwn(rxVoidKinds(), rx.void_kind));
+}
 function rxDraftFrom(rx, reload) {
   const box = el("div", null, "rx-draft");
-  if (rx.void_kind === "wrong_patient") {
-    box.append(el("p", "患者の取り違えで取り消した処方からは作れません。正しい患者の処方として新しく登録してください。", "hc-quiet"));
+  if (!rxCanDraftFrom(rx)) {
+    box.append(el("p", rx.void_kind === "wrong_patient" ?
+      "患者の取り違えで取り消した処方からは作れません。正しい患者の処方として新しく登録してください。" :
+      "取消しの理由を確認できません。処方の履歴を更新してください。", "hc-quiet"));
     return box;
   }
   const note = el("p", "", "state-note", {role: "status"});
@@ -689,7 +694,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     }]]]);
     if (correctable && !rx.voided_at) panels.set("edit", otherTask("直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})));
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
-    if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
+    if (writable && readable && rxCanDraftFrom(rx)) panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);
       draft.className += " rx-create-entry";
       return el("div", null, "", el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet rx-mobile-note"), draft);

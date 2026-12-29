@@ -521,6 +521,74 @@ function batchDialogs(opened) {
   };
 }
 
+async function checkVoidedHistoryDraft() {
+  let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const source = {...record([line(1), line(2)]), voided_at: 1797900000, void_kind: "entry_error"};
+    const saved = JSON.stringify(source);
+    for (const void_kind of ["entry_error", "reissued", "duplicate", "other"]) {
+      const draft = h.run("rxDraftFrom")({...source, void_kind}, () => assert.fail("no save"));
+      await button(draft, "下書きを作る").onclick();
+      await settle();
+      const form = draft.querySelector("form"), {grid} = form, [row, peer] = grid.rows();
+      const select = key => {
+        row.inputs.drug_name.focus();
+        h.press(form, "F10", {shiftKey: true});
+        h.press(form, key);
+      };
+      select(" ");
+      assert.equal(row.getAttribute("aria-selected"), "true", void_kind);
+      select(" ");
+      for (const key of ["g", "c", "i", "x"]) {
+        if (key === "c") grid.toggleSelection(peer);
+        select(key);
+        const input = key === "i" ? grid.instructionInput : grid.prepInput;
+        assert.ok(input, void_kind + key);
+        assert.deepEqual(Array.from(input.rxTargets(), drug => drug.dataset.key),
+          key === "c" ? [row.dataset.key, peer.dataset.key] : [row.dataset.key]);
+        button(key === "i" ? grid.instructionPanel : grid.prepPanel, "やめる").click();
+        if (key === "c") grid.toggleSelection(peer);
+      }
+      const {days, started_on} = grid.rps()[0].inputs;
+      form.querySelector(".rx-page-find").click();
+      button(dialog, "該当する剤の日数を変更").click();
+      h.type(form, "14", grid.bulkDays);
+      button(form, "日数を反映").click();
+      assert.equal(days.value, "14");
+      button(form, "日数を戻す").click();
+      assert.equal(days.value, "7");
+      form.querySelector(".rx-page-find").click();
+      button(dialog, "開始日を変更").click();
+      h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+      button(dialog, "開始日を反映").click();
+      assert.equal(started_on.value, "2026-12-25");
+      await grid.rps()[0].periodRead;
+      button(form, "開始日を戻す").click();
+      assert.equal(started_on.value, "");
+      const selection = grid.readSelection();
+      h.model.readOnly = true;
+      assert.ok(!selection.current());
+      grid.toggleSelection(row);
+      assert.equal(grid.readSelection().selected.length, 0);
+      h.model.readOnly = false;
+    }
+    assert.equal(JSON.stringify(source), saved);
+    const copiedFrom = {id: 7, version: 3, patient: h.patient};
+    for (const [record, options] of [[source, {}], [{...source, void_kind: "wrong_patient"}, {copiedFrom}],
+      [{...source, void_kind: null}, {copiedFrom}], [{...source, void_kind: "unknown"}, {copiedFrom}],
+      [source, {copiedFrom: {...copiedFrom, patient: {patient_id: 2}}}],
+      [{...source, patient_id: 2}, {copiedFrom}], [{...source, version: 4}, {copiedFrom}],
+      [{...source, prescription_id: 8}, {copiedFrom}], [source, {copiedFrom, receipt: {patient_id: 2}}]]) {
+      const {grid} = h.run("rxForm")(1, record, () => assert.fail("no save"), options);
+      assert.ok(!grid.readSelection().current());
+      grid.toggleSelection(grid.rows()[0]);
+      assert.equal(grid.readSelection().selected.length, 0);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
 function readForm(h, lines) {
   const read = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued", checks: [],
     record: {issued_on: "2026-12-20", institution: "合成医院", lines, rp_numbers: lines.map(item => item.rp_no),
@@ -872,7 +940,7 @@ async function checkSelectedBatches() {
 
 module.exports = [
   ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkRecalculatedInstructions,
-    checkCancelledDays, checkDoDaysPermission]
+    checkCancelledDays, checkDoDaysPermission, checkVoidedHistoryDraft]
     .map(check => whenPharmacy(collected("1786 " + check.name, check))),
   ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
     checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)))];
