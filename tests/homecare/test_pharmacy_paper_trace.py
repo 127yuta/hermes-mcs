@@ -410,7 +410,7 @@ class TestPaperTrace(TestCase):
         saved = self.save(correct, expected_digest=shown["digest"])
         self._assert_reordered_split(shown, saved["prescription_id"])
 
-    def _check_second_product_only(self, correct):
+    def _check_second_product_only(self, correct, *, code="690000012"):
         shown = self.write("preview", correct)
         wrong = deepcopy(correct)
         wrong["read"].update(row_ids=[1], excluded=[2])
@@ -424,7 +424,7 @@ class TestPaperTrace(TestCase):
             self.assertEqual(layer["trace"], {"row_ids": [2], "excluded": [1]})
             row, = layer["lines"]
             self.assertEqual((row["drug_code"], row["origin_position"], row["days"], row["split_current"],
-                              row["split_total"], row["change_restrictions"]), ("690000012", 2, 10, 10, 20, []))
+                              row["split_total"], row["change_restrictions"]), (code, 2, 10, 10, 20, []))
         previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
                                       registry=REGISTRY)["previous"]
         self.assertEqual([r["original"] for r in previous["fill_basis"]["doses"]], [2])
@@ -708,12 +708,106 @@ class TestPaperTrace(TestCase):
     def test_original_receipt_and_direct_yj_use_the_read_product_even_after_reordering(self):
         self._check_yj_correction("2,690000011,合成先発錠５ｍｇ", kept=1, reorder=True)
 
-    def _pending_pair(self, first, second, *, usage="１日２回朝夕食前　服用", unit="錠"):
+    def _pending_pair(self, first, second, *, usage="１日２回朝夕食前　服用", unit="錠", row_ids=(2,), excluded=(1,)):
         self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,20", "102,2,10,20", f"111,2,1,,{usage},2",
                          f"201,2,1,1,{second},2,1,{unit}",
                          first=["101,1,1,,28", "102,1,14,28", f"111,1,1,,{origin.USAGE},2",
                                 f"201,1,1,1,{first},2,1,{unit}"])
-        return self.request("split", row_ids=(2,), excluded=(1,))
+        return self.request("split", row_ids=row_ids, excluded=excluded)
+
+    def test_same_hot_code_keeps_the_before_meals_split_when_only_the_excluded_name_resolves(self):
+        name = "合成先発錠５ｍｇ"
+        with patch.object(session, "_candidate_lookup", return_value={"name": {name: _candidate("690000011")}}):
+            body = self._pending_pair(f"6,999000001,{name}", "6,999000001,合成先発５ｍｇ錠")
+        row, = body["values"]["lines"]
+        self.assertEqual(row["drug_code"], "")
+        row.update(code_system="yj", drug_code="9990000F1001", drug_name=name)
+        saved = self._check_second_product_only(body, code="9990000F1001")
+        self.assertFalse(paper.load_price_links(self.db, saved["prescription_id"]))
+        again = self.scan("split")
+        self.assertEqual(again["duplicate"]["prescription_id"], saved["prescription_id"])
+        portion, = again["fill"]["portions"]
+        self.assertEqual((portion["positions"], portion["current"]), ([2], 10))
+
+    def test_same_hot_code_still_checks_both_courses_after_registration_and_correction(self):
+        name, other = "合成先発錠５ｍｇ", "合成先発５ｍｇ錠"
+        with patch.object(session, "_candidate_lookup", return_value={"name": {name: _candidate("690000011")}}):
+            body = self._pending_pair(f"6,999000001,{name}", f"6,999000001,{other}", row_ids=(1, 2), excluded=())
+        first, second = body["values"]["lines"]
+        self.assertEqual((first["drug_code"], second["drug_code"]), ("690000011", ""))
+        second.update(code_system="yj", drug_code="9990000F1002", drug_name=other)
+        saved = self.save(body)
+        key = saved["prescription_id"]
+        for version in (1, 2):
+            # 訂正した紙の記載や登録した製品の違いで、読取時に共通だったコードを失わない。
+            if version == 2:
+                corrected = deepcopy(saved["paper_origin"])
+                corrected["lines"][1]["drug_code"] = "999000002"
+                saved = self.save({"id": key, "expected_version": 1, "values": {"paper_origin": corrected}})
+            row = {**saved["lines"][1], "rp_no": 1, "drug_code": "9990000F1001", "drug_name": name}
+            snap = {**saved["paper_origin"], "trace": {"row_ids": [2], "excluded": [1]}}
+            edit = {"id": key, "expected_version": version, "values": {
+                "lines": [row], "prep_groups": [], "mixes": [], "paper_origin": snap}}
+            shown = self.write("preview", edit)
+            wrong = deepcopy(edit)
+            wrong["values"]["paper_origin"]["trace"] = {"row_ids": [1], "excluded": [2]}
+            self._reject_paper_assignment(wrong, shown["digest"])
+            self.assertEqual(self.history(key)["version"], version)
+        self.save(edit, expected_digest=shown["digest"])
+        registered, = self.history(key)["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual((registered["origin_position"], registered["split_current"], registered["change_restrictions"]),
+                         (2, 10, []))
+
+    def test_excluded_row_connects_a_confirmed_receipt_to_another_rows_original_code(self):
+        name = "合成先発錠５ｍｇ"
+        # 1・2行目は同じ製品で指示も同じ。2・3行目は原コードだけが一致する。
+        self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,28", "102,2,14,28",
+                         f"111,2,1,,{origin.USAGE},2", f"201,2,1,1,6,999000001,{name},2,1,錠",
+                         "281,2,1,1,3,後発品変更不可,", "101,3,1,,20", "102,3,10,20",
+                         "111,3,1,,１日２回朝夕食前　服用,2", "201,3,1,1,6,999000001,合成先発５ｍｇ錠,2,1,錠")
+        with patch.object(session, "_candidate_lookup", return_value={"name": {name: _candidate("690000011")}}):
+            body = self.request("split", row_ids=(3,), excluded=(1, 2))
+        row, = body["values"]["lines"]
+        row.update(code_system="yj", drug_code="9990000F1001", drug_name=name)
+        shown = self.write("preview", body)
+        for kept in (1, 2):
+            wrong = deepcopy(body)
+            wrong["read"].update(row_ids=[kept], excluded=sorted({1, 2, 3} - {kept}))
+            self._reject_paper_assignment(wrong, shown["digest"])
+        saved = self.save(body, expected_digest=shown["digest"])
+        self.assertEqual(saved["paper_origin"]["trace"], {"row_ids": [3], "excluded": [1, 2]})
+
+    def test_same_source_code_checks_both_courses_regardless_of_which_names_resolve(self):
+        first, second = "合成先発錠５ｍｇ", "合成後発錠５ｍｇ"
+        candidates = {first: _candidate("690000011"), second: _candidate("690000012")}
+        for known in ((), (first,), (second,), (first, second)):
+            with self.subTest(known=known):
+                names = {name: candidates[name] for name in known}
+                with patch.object(session, "_candidate_lookup", return_value={"name": names}):
+                    body = self._pending_pair(f"6,999000001,{first}", f"6,999000001,{second}")
+                row, = body["values"]["lines"]
+                self.assertEqual(row["drug_code"], "690000012" if second in known else "")
+                row.pop("selection_digest", None)
+                row.update(code_system="yj", drug_code="9990000F1001", drug_name=first, days=9)
+                shown = self.write("preview", body)
+                body["read"].update(row_ids=[1], excluded=[2])
+                self._reject_paper_assignment(body, shown["digest"])
+
+    def test_same_hot_and_confirmed_product_allow_the_correct_course_and_edited_days(self):
+        name = "合成後発錠５ｍｇ"
+        with patch.object(session, "_candidate_lookup", return_value={"name": {name: _candidate("690000012")}}):
+            body = self._pending_pair(f"6,999000001,{name}", f"6,999000001,{name}")
+        row, = body["values"]["lines"]
+        self.assertEqual(row["drug_code"], "690000012")
+        row["days"] = 9
+        shown = self.write("preview", body)
+        wrong = deepcopy(body)
+        wrong["read"].update(row_ids=[1], excluded=[2])
+        self._reject_paper_assignment(wrong, shown["digest"])
+        saved = self.save(body, expected_digest=shown["digest"])
+        registered, = self.history(saved["prescription_id"])["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual((registered["days"], registered["split_current"], registered["change_restrictions"]),
+                         (9, 10, []))
 
     def test_unresolved_price_code_cannot_take_an_excluded_rows_split_or_restriction(self):
         price = "3,9990000F1001,合成後発錠５ｍｇ"
@@ -806,9 +900,13 @@ class TestPaperTrace(TestCase):
                 self._reject_paper_assignment(body, shown["digest"])
 
     def test_distinct_drugs_with_the_same_course_are_not_all_grouped_as_unknown(self):
-        for first, unit in (("3,9990000F1002,合成後発錠５ｍｇ", "錠"), ("2,690000012,", "錠"), ("2,690000012,", "包")):
-            with self.subTest(first=first, unit=unit):
-                body = self._pending_pair(first, "3,9990000F1001,合成先発錠５ｍｇ", usage=origin.USAGE, unit=unit)
+        price = "3,9990000F1001,合成先発錠５ｍｇ"
+        for first, second, unit in (("3,9990000F1002,合成後発錠５ｍｇ", price, "錠"), ("2,690000012,", price, "錠"),
+                                    ("2,690000012,", price, "包"), ("2,690000012,", "6,690000012,合成先発錠５ｍｇ", "錠"),
+                                    ("6,000000000,合成後発錠５ｍｇ", "6,000000000,合成先発錠５ｍｇ", "錠"),
+                                    ("6,666660000,合成後発錠５ｍｇ", "6,666660000,合成先発錠５ｍｇ", "錠")):
+            with self.subTest(first=first, second=second, unit=unit):
+                body = self._pending_pair(first, second, usage=origin.USAGE, unit=unit)
                 row, = body["values"]["lines"]
                 row.update(code_system="yj", drug_code="9990000F1001", drug_name="合成先発錠５ｍｇ", days=9)
                 shown = self.write("preview", body)
