@@ -169,7 +169,8 @@ function checkDoseRows(panel, test, rx, errors) {
   const outside = panel.querySelector(".rx-dose-outside")?.children || [];
   const slots = Object.keys(timings).filter(slot => Object.values(test.rows).some(row => row.slots.includes(slot)));
   const headers = grid?.querySelector("thead").querySelectorAll("th").slice(1) || [];
-  if (Boolean(grid) !== Boolean(slots.length) || headers.map(th => th.textContent).join() !== slots.map(s => timings[s]).join()) {
+  if (Boolean(grid) !== Boolean(slots.length) ||
+      headers.map(th => th.querySelector("button")?.textContent).join() !== slots.map(s => timings[s]).join()) {
     errors.add("columns");
   }
   assert.equal(timed.length + outside.length, rx.lines.length);

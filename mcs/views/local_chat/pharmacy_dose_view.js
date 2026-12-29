@@ -319,6 +319,13 @@ function rxPeriodsOverlap(a, b) {
   return !(a.ends_on && b.starts_on && a.ends_on < b.starts_on || b.ends_on && a.starts_on && b.ends_on < a.starts_on);
 }
 
+function rxDoseOnDay(period, day) {
+  // Keep a contradictory row visible for correction. Stale instructions
+  // with reversed dates never enter the projection.
+  if (period.starts_on && period.ends_on && period.starts_on > period.ends_on) return true;
+  return !day || rxPeriodsOverlap(period, {starts_on: day, ends_on: day});
+}
+
 function rxDoseGroupMethod(group, mark, item, timing, label) {
   if (item.status !== "confirmed" || item.value?.method !== group.kind) return mark + " " + label;
   const check = item.kind === "processing" ? rxProcessingCheckLabel(item) : item._needsReconfirm && "再確認";
@@ -329,50 +336,71 @@ function rxDoseGroupMethod(group, mark, item, timing, label) {
 
 // Packaging and processing are independent. A label, a prescription mark or
 // a shared meal time is never a reason to merge groups or derive a dose.
-function rxDoseMarks(row, timing, onMethod) {
+function rxDoseEntries(row, timing, day) {
   const {line, groups} = row;
-  const applies = rule => !timing || !rule.timings?.length || rule.timings.includes(timing);
+  const applies = rule => (!timing || !rule.timings?.length || rule.timings.includes(timing)) && rxDoseOnDay(rule, day);
   const groupMark = group => [rxGroupName(group), !timing && rxScopeText(group)].filter(Boolean).join(" ");
-  const parts = new Set(), packing = [];
+  const parts = [], packing = [], grouped = new Map();
   if (line.pack_exclusion) {
-    parts.add(rxExclusionText(line.pack_exclusion) + "・全時点");
+    parts.push({text: rxExclusionText(line.pack_exclusion) + "・全時点", kind: "packing", note: line.pack_exclusion_note});
     packing.push({method: "excluded", rule: {}});
   }
   if (row.standalonePack) {
-    parts.add("一包化（包みの記録なし）");
+    parts.push({text: "一包化（包みの記録なし）", kind: "packing"});
     packing.push({method: "one_pack", rule: {}});
   }
-  if (row.standaloneMix) parts.add("混合（組み合わせの記録なし）");
-  if (row.mix) parts.add("混合" + row.mix.mix_no);
+  if (row.standaloneMix) parts.push({text: "混合（組み合わせの記録なし）"});
+  if (row.mix) parts.push({text: "混合" + row.mix.mix_no});
   for (const group of groups.filter(applies)) {
     if (group.kind !== "crush") packing.push({method: group.kind, rule: group});
-    parts.add(groupMark(group));
+    const mark = {text: groupMark(group), kind: group.kind === "crush" ? "processing" : "packing", group};
+    grouped.set(group, mark);
+    parts.push(mark);
   }
-  const addMethod = (text, number) => {
-    parts.add(text);
-    onMethod?.(text, number);
-  };
-  for (const {item, number} of row.instructions) {
+  for (const entry of row.instructions) {
+    const {item} = entry;
     if (!["packing", "processing"].includes(item.kind) || !applies(item)) continue;
     const groupTargets = item.targets.filter(t => t.scope === "group");
-    const scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && applies(g));
+    const scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && grouped.has(g));
     if (groupTargets.length && !scoped.length) continue;
+    if (timing && item._needsReconfirm) {
+      const kind = item.kind === "packing" ? "包装" : "加工";
+      parts.push({text: [kind, "前回Do再確認要", rxScopeText(item)].filter(Boolean).join("　"), kind: item.kind, entry});
+      continue;
+    }
     if (item.kind === "packing" && item.status === "confirmed" && !item._needsReconfirm) {
       packing.push({method: item.value?.method, rule: item});
     }
-    const label = rxMethodText(item, !timing || Boolean(item.starts_on || item.ends_on));
-    if (!scoped.length) addMethod(label, number);
+    const label = timing && item.kind === "packing" && item.status !== "confirmed" ?
+      ["包装", RX_IX_STATES[item.status] || "状態を確認", rxScopeText(item)].filter(Boolean).join("　") :
+      rxMethodText(item, !timing || Boolean(item.starts_on || item.ends_on));
+    if (!scoped.length) parts.push({text: label, kind: item.kind, entry});
     for (const group of scoped) {
-      const mark = groupMark(group);
-      parts.delete(mark);
-      addMethod(rxDoseGroupMethod(group, mark, item, timing, label), number);
+      const mark = grouped.get(group);
+      if (timing && mark.kind !== item.kind) {
+        parts.push({text: label, kind: item.kind, group, entry});
+        continue;
+      }
+      mark.covered = true;
+      parts.push({text: rxDoseGroupMethod(group, mark.text, item, timing, label), kind: item.kind, group, entry});
     }
   }
   if (timing && packing.some(({method, rule}, i) => packing.some((other, j) =>
     j < i && (method !== other.method || rule.group_no && other.rule.group_no) && rxPeriodsOverlap(rule, other.rule)))) {
-    parts.add("包装の範囲を確認");
+    parts.push({text: "包装の範囲を確認"});
   }
-  return [...parts];
+  return parts.filter(part => !part.covered);
+}
+
+// The compact marks in prescription order may share a label. In the timing
+// table each original instruction remains independently accessible.
+function rxDoseMarks(row, timing, onMethod) {
+  const labels = new Set();
+  for (const {text, entry} of rxDoseEntries(row, timing)) {
+    labels.add(text);
+    if (entry) onMethod?.(text, entry.number);
+  }
+  return [...labels];
 }
 
 function rxViewAction(text, jump, ref, cls = "text-button") {
@@ -459,42 +487,189 @@ function rxViewGroups(body, model, jump) {
   if (remaining.length) section(model.missing ? "調剤グループを確認" : "調剤グループの指定なし", remaining);
 }
 
+function rxDosePeriod(line) {
+  return {starts_on: line.started_on, ends_on: line.ended_on};
+}
+
+function rxDosePeriodCheck(line) {
+  if (!line.started_on) return "開始日を確認";
+  if (!line.ended_on) return "終了日を確認";
+  return line.started_on > line.ended_on ? "服用期間を確認" : "";
+}
+
+function rxDoseMarkView(mark, row, timing, {day, model, jump}) {
+  const {text, entry, group, note} = mark;
+  const {item, number} = entry || {};
+  const mismatch = item && !rxPeriodsOverlap(item, rxDosePeriod(row.line));
+  const warn = mismatch || /未確認|再確認|要確認|範囲を確認|実施不可|不明/.test(text);
+  const label = [text, number && "追加指示" + number, mismatch && "服用期間を確認"].filter(Boolean).join("　");
+  const cls = warn ? "hc-caution" : "";
+  if (!entry && !group) return el("span", [text, note].filter(Boolean).join("　"), cls);
+  // Expand on demand. A prescription-wide instruction can cover 60 medicines.
+  const details = el("details", null, "rx-dose-source", el("summary", label, cls));
+  details.ontoggle = () => {
+    if (!details.open || details.children.length > 1 || !model.index.current()) return;
+    if (group) {
+      const members = model.index.byGroup.get(group).rows;
+      const scope = [rxScopeText(group), group.note].filter(Boolean).join("　");
+      if (scope) details.append(el("p", scope));
+      for (const {line, position} of members) {
+        const outside = !rxDoseOnDay(rxDosePeriod(line), day);
+        details.append(el("p", [position + "行目", line.drug_name, rxPeriodText(line.started_on, line.ended_on),
+          outside ? "表示日は期間外" : rxDosePeriodCheck(line)].filter(Boolean).join("　")));
+      }
+    }
+    if (item?._needsReconfirm) details.append(el("p", "前回の指示です。今回の内容を再確認してください。", "hc-caution"));
+    if (item) details.append(el("div", rxInstructionSummary(item, model.rx), "hc-note"));
+    if (!jump) return;
+    const count = entry ? entry.keys.size : group.positions.length;
+    const target = entry ? "追加指示" + number : rxGroupName(group);
+    const ref = entry ? {number} : {group};
+    const scope = item || group;
+    if (count > 1 || scope.timings?.length !== 1) {
+      const when = rxTimings(scope.timings) || "時点の指定なし";
+      details.append(el("p", `元の指示は${count}薬（${when}）が対象です。表の絞り込みは引き継ぎません。`, "hc-caution"));
+    }
+    details.append(rxViewAction(target + "を開く（対象" + count + "薬）", jump,
+      {...ref, key: row.key, timing, starts_on: scope.starts_on, ends_on: scope.ends_on}));
+  };
+  return details;
+}
+
+function rxDoseCell(cell, row, timing, context) {
+  const {dosage} = row.line;
+  const single = !dosage?.portions?.length && dosage?.single ? rxRecordedQuantity(dosage.single, dosage.unit) : "";
+  const marks = rxDoseEntries(row, timing, context.day);
+  cell.replaceChildren(el("strong", single || "○"));
+  for (const kind of ["packing", "processing", undefined]) {
+    for (const mark of marks) {
+      if (mark.kind === kind) cell.append(rxDoseMarkView(mark, row, timing, context));
+    }
+  }
+  if (context.known) {
+    const absent = [];
+    if (!marks.some(mark => mark.kind === "packing")) absent.push("包装");
+    if (!marks.some(mark => mark.kind === "processing")) absent.push("加工");
+    if (absent.length) cell.append(el("span", absent.join("・") + "の記録なし", "hc-quiet"));
+  }
+  return marks.some(mark => mark.kind && !["none", "omitted", "not_applicable"].includes(mark.entry?.item.status));
+}
+
 function rxViewTiming(body, model, jump) {
-  const {rx, rows} = model;
+  const {rx, rows, index} = model;
+  const known = !model.missing && !model.instructions.some(entry => entry.stale) &&
+    ["present", "empty", "cleared"].includes(index.state);
   const columns = ["waking", "morning", "noon", "evening", "bedtime"].filter(key => rows.some(row => row.slots?.includes(key)));
   const {table, body: list} = rowTable(["薬品名・用法", ...columns.map(key => RX_TIMINGS[key])], {label: "服用時点と一包化", className: "rx-dose-grid"});
   const outside = el("ul", null, "rx-dose-outside");
+  const status = el("span", "", "rx-dose-status", {role: "status"});
+  const reset = el("button", "全件に戻す", "text-button", {type: "button"});
+  const date = el("input", null, "rx-dose-day", {type: "date"});
+  const timed = [];
+  let timing = null, selected = null, day = "", uncertain = 0;
+  const filter = (time, row) => {
+    if (!index.current()) return;
+    timing = time;
+    selected = row;
+    render();
+  };
+  const head = table.querySelector("thead").firstChild;
+  const headers = columns.map((key, i) => {
+    const th = head.children[i + 1];
+    const button = el("button", RX_TIMINGS[key], "text-button", {type: "button", "data-dose-time": key,
+      "aria-label": RX_TIMINGS[key] + "の薬だけ表示", onclick: () => filter(timing === key ? null : key, null)});
+    th.replaceChildren(button);
+    return {key, th, button};
+  });
   for (const row of rows) {
     const {line, slots, reason, fromCode} = row;
     const label = rxViewDrug(row, jump);
-    if (reason) {
-      const entry = el("li", null, "", label, el("span", reason, "hc-quiet"), rxDrugCaption(row, rx));
+    if (reason || !slots?.length) {
+      if (!reason || /時点|読み取れません|未設定|不明/.test(reason)) uncertain++;
+      const entry = el("li", null, "", label, el("span", reason || "時点を確認してください", "hc-quiet"), rxDrugCaption(row, rx));
       const marks = rxDoseMarks(row);
       if (marks.length) entry.append(el("span", marks.join("　")));
       outside.append(entry);
       continue;
     }
-    const heading = el("div", null, "", label, rxDrugCaption(row, rx));
+    if (jump) label.append(el("span", "元の行へ", "rx-view-mark"));
+    const only = el("button", "この薬だけ", "text-button rx-dose-only", {type: "button",
+      "aria-label": row.position + "行目のこの薬だけ全時点を表示",
+      onclick: () => filter(null, selected === row ? null : row)});
+    const heading = el("div", null, "", label, only, rxDrugCaption(row, rx));
     if (fromCode) heading.append(el("small", "用法コードの時点"));
+    const check = rxDosePeriodCheck(line);
+    if (check) heading.append(el("span", check, "hc-caution"));
     const tr = el("tr", null, "", {role: "row"}, el("th", null, "", {scope: "row", role: "rowheader"}, heading));
-    for (const key of columns) {
+    const cells = columns.map(key => {
       const attrs = {"data-label": RX_TIMINGS[key], role: "cell"};
-      if (!slots.includes(key)) {
-        tr.append(el("td", "—", "hc-quiet rx-no-dose", {...attrs, "aria-label": "この時点の記録なし"}));
-        continue;
-      }
-      const single = !line.dosage?.portions?.length && line.dosage?.single
-        ? rxRecordedQuantity(line.dosage.single, line.dosage.unit) : "";
-      tr.append(el("td", null, "", attrs, el("strong", single || "○"),
-        ...rxDoseMarks(row, key).map(mark => el("span", mark, /未確認|再確認|範囲を確認|実施不可/.test(mark) ? "hc-caution" : ""))));
-    }
+      const present = slots.includes(key);
+      const cell = present ? el("td", null, "", attrs) :
+        el("td", "—", "hc-quiet rx-no-dose", {...attrs, "aria-label": "この時点の記録なし"});
+      tr.append(cell);
+      return {key, cell, present};
+    });
+    timed.push({row, tr, only, cells});
     list.append(tr);
   }
-  if (list.children.length) {
-    body.append(el("p", "記載のある1回量を表示。○は服用時点のみ、—はその時点の記録なし。", "hc-quiet"),
+  // This view owns its filters. Keep the original row buttons (including the
+  // editor's selected row and return point) and the unfiltered source list.
+  function render() {
+    const redraw = day !== date.value;
+    day = date.value;
+    const context = {day, model, jump, known};
+    for (const {key, th, button} of headers) {
+      th.hidden = !!timing && key !== timing;
+      button.setAttribute("aria-pressed", String(key === timing));
+    }
+    let visible = 0, unknown = 0;
+    const other = new Map();
+    for (const {row, tr, only, cells} of timed) {
+      const inPeriod = rxDoseOnDay(rxDosePeriod(row.line), day);
+      tr.hidden = !inPeriod || !!selected && row !== selected || !!timing && !row.slots.includes(timing);
+      only.setAttribute("aria-pressed", String(row === selected));
+      if (!tr.hidden) {
+        visible++;
+        if (rxDosePeriodCheck(row.line)) unknown++;
+      }
+      for (const slot of cells) {
+        const {cell, key, present} = slot;
+        cell.hidden = !!timing && key !== timing;
+        if (!present) continue;
+        if (redraw || !cell.firstChild) slot.marked = rxDoseCell(cell, row, key, context);
+        if (timing && cell.hidden && slot.marked && inPeriod) other.set(key, (other.get(key) || 0) + 1);
+      }
+    }
+    const range = selected ? selected.position + "行目の全時点" : timing ? RX_TIMINGS[timing] + "のみ" : "全時点";
+    const exceptions = columns.filter(key => other.has(key)).map(key => RX_TIMINGS[key] + other.get(key) + "薬");
+    const excluded = "表外" + outside.children.length + "薬" + (uncertain ? "（時点不明" + uncertain + "薬）" : "");
+    status.textContent = [range, day || "全期間", visible + " / " + timed.length + "薬",
+      day && unknown && "期間要確認" + unknown + "薬を含む", excluded,
+      !visible && "該当する薬はありません", exceptions.length && "他の時点の包装・加工　" + exceptions.join("、")].filter(Boolean).join("　");
+    reset.hidden = !timing && !selected && !day;
+  }
+  if (timed.length) {
+    reset.onclick = () => {
+      if (!index.current()) return;
+      const back = headers.find(h => h.key === timing)?.button || timed.find(t => t.row === selected)?.only || date;
+      date.value = "";
+      filter(null, null);
+      back.focus();
+    };
+    const updateDate = event => {
+      event.stopPropagation();
+      if (day !== date.value && index.current()) render();
+    };
+    date.addEventListener("input", updateDate);
+    date.addEventListener("change", updateDate);
+    date.addEventListener("keydown", event => {if (event.key === "Enter") event.preventDefault();});
+    render();
+    if (index.state === "unavailable") body.append(el("p", "追加指示の有無を確認できません。原本で確認してください。", "hc-caution"));
+    body.append(el("div", null, "rx-dose-tools", index.byDate.size ? el("label", "表示日", "", date) : null, status, reset),
+      el("p", "記載のある1回量を表示。○は服用時点のみ、—はその時点の記録なし。", "hc-quiet"),
       el("div", null, "rx-dose-scroll", {tabIndex: 0, role: "region", "aria-label": "服用時点の表"}, table));
   }
-  if (outside.children.length) body.append(el("h4", "時点の表に入らない薬"), outside);
+  if (outside.children.length) body.append(el("h4", "時点の表に入らない薬（" + outside.children.length + "薬）"), outside);
 }
 
 function rxDrawDoseView(body, rx, view, jump) {

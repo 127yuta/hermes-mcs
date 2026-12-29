@@ -2363,14 +2363,34 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 .rx-dose-table { min-width: 0; overflow-wrap: anywhere; }
 .rx-dose-table > summary { cursor: pointer; color: var(--accent-ink); min-height: var(--size-44); padding-block: var(--space-10); font-weight: 600; }
+.rx-dose-tools, .rx-dose-tools label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8); min-width: 0;
+}
+.rx-dose-tools { padding-block: var(--space-4); font-variant-numeric: tabular-nums; }
+.rx-dose-tools input.rx-dose-day { width: auto; min-height: var(--control); }
+.rx-dose-status { font-weight: 600; }
 .rx-dose-scroll { overflow-x: auto; max-width: 100%; }
-.rx-dose-grid { table-layout: fixed; font-size: var(--fs-sm); }
+.rx-dose-grid { table-layout: fixed; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .rx-dose-grid :is(th,td) { white-space: normal; overflow-wrap: anywhere; }
 .rx-dose-grid th:first-child { width: 32%; position: sticky; left: 0; background: var(--bg); }
+.rx-dose-grid thead th { padding: var(--space-4) var(--space-6); }
+.rx-dose-grid thead button { min-width: var(--size-44); text-decoration: underline; text-underline-offset: .15em; }
+.rx-dose-grid [aria-pressed=true] { color: var(--accent-ink); background: var(--accent-soft); text-decoration: underline; }
+.rx-dose-grid tbody th { vertical-align: top; }
+.rx-dose-grid .rx-dose-only { text-decoration: underline; text-underline-offset: .15em; }
+.rx-dose-source summary {
+  color: var(--accent-ink); cursor: pointer; min-height: var(--control); padding-block: var(--space-6);
+}
+.rx-dose-source summary.hc-caution { color: var(--warn-ink); }
+.rx-dose-source[open] { background: var(--bg-soft); padding-inline: var(--space-4); }
+.rx-dose-source .text-button { text-align: start; }
 .rx-dose-grid small { display: block; color: var(--ink-2); }
-@container rx-dose (width < 34rem) {
-  .rx-dose-grid, .rx-dose-grid tbody, .rx-dose-grid tbody tr { display: block; }
-  .rx-dose-grid thead { position: absolute; clip-path: inset(50%); inline-size: var(--space-2); overflow: hidden; }
+/* Keep the original dates and the confirmation state readable when all five times are present. */
+@container rx-dose (width < 48rem) {
+  .rx-dose-grid, .rx-dose-grid thead, .rx-dose-grid tbody, .rx-dose-grid tbody tr { display: block; }
+  .rx-dose-grid thead tr { display: flex; flex-wrap: wrap; align-items: center; }
+  .rx-dose-grid thead th { padding: var(--space-2); border: 0; background: var(--bg); }
+  .rx-dose-grid thead th:first-child { position: static; width: auto; }
   .rx-dose-grid tbody th:first-child { display: block; position: static; width: auto; background: var(--bg-soft); }
   .rx-dose-grid tbody td {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);

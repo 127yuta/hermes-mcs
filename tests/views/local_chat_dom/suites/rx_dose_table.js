@@ -141,6 +141,251 @@ function checkScopedDoseViews() {
   } finally {h.restore();}
 }
 
+function timedPrescription() {
+  const pair = (rp_no, start) => rxElectronicLine("合成同名錠 5mg", {rp_no, drug_code: "69000000" + rp_no,
+    entry: {code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2}, timings: ["morning", "evening"],
+    amount: "2", single: "1", one_pack: true, started_on: start, ended_on: "2027-01-14", days: rp_no === 1 ? 14 : 7});
+  const lines = [pair(1, "2027-01-01"), pair(2, "2027-01-08")];
+  const prep_groups = [{group_no: 1, kind: "one_pack", positions: [1, 2], label: "合成の朝包", timings: ["morning"]}];
+  const evening = {kind: "packing", status: "confirmed", targets: [{scope: "line", number: 1}], timings: ["evening"]};
+  const instructions = [
+    {...evening, starts_on: "2027-01-01", ends_on: "2027-01-09", value: {method: "one_pack", group_label: "合成の夕包"}},
+    {...evening, starts_on: "2027-01-10", ends_on: "2027-01-14", value: {method: "separate", reason: "physician", group_label: "合成の別包"}},
+  ];
+  return rxPreviousRecord({lines, rp_numbers: [1, 2], prep_groups, instructions, mixes: [], issued_on: "2027-01-01"});
+}
+
+function doseDate(panel, day) {
+  const date = panel.querySelector(".rx-dose-day");
+  date.value = day;
+  for (const type of ["input", "change"]) date.dispatchEvent(new StubEvent(type, {bubbles: true}));
+}
+
+function openDoseSource(cell, i = 0) {
+  const source = cell.querySelectorAll(".rx-dose-source")[i];
+  source.open = true;
+  source.ontoggle();
+  return source;
+}
+
+function checkDoseFilters() {
+  const h = rxWorkspaceHarness();
+  try {
+    h.model.readOnly = true;
+    const rx = timedPrescription();
+    rx.lines[1].dosage.single = "1.00";
+    rx.lines.push(rxElectronicLine("合成別包", {rp_no: 3, timings: ["evening"], usage: "夕食前"}),
+      rxElectronicLine("合成起床時", {rp_no: 4, timings: ["waking"], usage: "起床時"}),
+      rxElectronicLine("合成時点不明", {rp_no: 5, usage: "朝食後", direction: null, usage_read: "rule"}),
+      rxElectronicLine("合成不均等", {rp_no: 6, per_day: 3, amount: "4", portions: ["1", "2", "1"],
+        portion_codes: ["A", "", "C"], timings: ["morning", "noon", "evening"]}));
+    rx.rp_numbers.push(3, 4, 5, 6);
+    rx.instructions.push({...packingRule([{scope: "line", number: 3}]), timings: ["evening"]},
+      {kind: "processing", status: "none", targets: [{scope: "line", number: 2}], timings: ["morning"]},
+      {kind: "processing", status: "confirmed", targets: [{scope: "line", number: 1}], timings: ["morning"],
+        value: {method: "crush", confirmation: {status: "unconfirmed"}}});
+    const original = structuredClone(rx);
+    const panel = h.run("rxReadView")(rx).querySelector(".rx-dose-table");
+    panel.open = true;
+    panel.ontoggle();
+    const table = panel.querySelector(".rx-dose-grid");
+    const rows = table.querySelector("tbody").children, visible = () => rows.filter(r => !r.hidden);
+    const cell = (n, when) => rows[n - 1].querySelector('[data-label="' + when + '"]');
+    const status = () => panel.querySelector(".rx-dose-status").textContent;
+    const morning = button(table, "朝"), reset = button(panel, "全件に戻す");
+    assert.equal(rows.length, 5);
+    assert.equal(panel.querySelectorAll(".rx-dose-grid").length, 1);
+    assert.match(content(cell(1, "朝")), /合成の朝包.*粉砕・薬剤師未確認/s);
+    assert.match(content(cell(2, "朝")), /加工・指示なし/);
+    assert.match(content(cell(2, "夕")), /包装・加工の記録なし/);
+    assert.match(content(rows[4]), /時点コード A.*時点コード 空欄.*時点コード C/s);
+    assert.equal(cell(5, "朝").querySelector("strong").textContent, "○");
+    morning.click();
+    assert.equal(morning.getAttribute("aria-pressed"), "true");
+    assert.match(status(), /朝のみ.*3 \/ 5薬.*表外1薬（時点不明1薬）.*夕2薬/);
+    assert.equal(panel.querySelector(".rx-dose-outside").hidden, false);
+    assert.match(content(panel.querySelector(".rx-dose-outside")), /合成時点不明.*時点の記録なし/s);
+    assert.deepEqual(visible(), [rows[0], rows[1], rows[4]]);
+    assert.equal(cell(1, "朝").hidden, false);
+    assert.equal(cell(1, "夕").hidden, true);
+    assert.equal(rows[3].hidden, true);
+    doseDate(panel, "2027-01-07");
+    assert.deepEqual(visible(), [rows[0], rows[4]]);
+    assert.match(status(), /期間要確認1薬/);
+    const group = openDoseSource(cell(1, "朝"));
+    assert.match(content(group), /2行目.*表示日は期間外/s);
+    assert.doesNotMatch(content(group), /中止/);
+    assert.equal(group.querySelector("button"), null);
+    doseDate(panel, "2027-01-08");
+    assert.equal(visible().length, 3);
+    assert.doesNotMatch(content(openDoseSource(cell(1, "朝"))), /期間外/);
+    const only = rows[1].querySelector(".rx-dose-only");
+    only.click();
+    assert.deepEqual(visible(), [rows[1]]);
+    assert.match(status(), /2行目の全時点.*2027-01-08/);
+    assert.ok(rows[1].children.every(node => !node.hidden));
+    assert.equal(cell(2, "夕").querySelector("strong").textContent, "1.00錠");
+    reset.click();
+    assert.equal(document.activeElement, only);
+    assert.equal(panel.querySelector(".rx-dose-day").value, "");
+    assert.equal(visible().length, 5);
+    assert.equal(reset.hidden, true);
+    for (const [date, show, hide] of [["09", "合成の夕包", "合成の別包"], ["10", "合成の別包", "合成の夕包"],
+      ["11", "合成の別包", "合成の夕包"]]) {
+      doseDate(panel, "2027-01-" + date);
+      assert.ok(content(cell(1, "夕")).includes(show));
+      assert.ok(!content(cell(1, "夕")).includes(hide));
+      assert.match(content(cell(1, "朝")), /合成の朝包/);
+      assert.doesNotMatch(content(cell(1, "朝")), /合成の別包/);
+      assert.equal(cell(2, "朝").querySelector("strong").textContent, "1.00錠");
+    }
+    assert.match(content(openDoseSource(cell(1, "夕"))), /追加指示2.*適用開始 2027-01-10.*別包の理由 医師の指示/s);
+    button(table, "起床時").click();
+    assert.deepEqual(visible(), [rows[3]]);
+    reset.click();
+    assert.equal(visible().length, 5);
+    h.model.patient++;
+    morning.click();
+    assert.equal(visible().length, 5);
+    assert.deepEqual(rx, original);
+    assert.equal(h.posts.length + h.reads.length, 0);
+  } finally {h.restore();}
+}
+
+function checkDoseSources() {
+  const h = rxWorkspaceHarness();
+  try {
+    const rx = timedPrescription(), jumps = [];
+    const root = document.createElement("div");
+    const draw = () => h.run("rxDrawDoseView")(root, rx, "dose", ref => jumps.push(ref));
+    const first = when => root.querySelector('[data-label="' + when + '"]');
+    const groups = rx.prep_groups;
+    // A change covering all later times is distinct from an evening-only change.
+    groups[0].positions = [2];
+    rx.lines[0].one_pack = null;
+    rx.instructions[0].timings = ["morning", "evening"];
+    rx.instructions[1].timings = ["morning", "evening"];
+    draw();
+    doseDate(root, "2027-01-11");
+    for (const time of ["朝", "夕"]) assert.match(content(first(time)), /別包 合成の別包/);
+    assert.doesNotMatch(content(root.querySelector("tbody").children[1]), /合成の別包/);
+    openDoseSource(first("夕")).querySelector("button").click();
+    const [ref] = jumps;
+    assert.deepEqual([ref.number, ref.timing, ref.starts_on, ref.ends_on], [2, "evening", "2027-01-10", "2027-01-14"]);
+    assert.equal(ref.key, h.run("rxDoseProjection")(rx).rows[0].key);
+    doseDate(root, "2027-01-15");
+    assert.match(content(root.querySelector(".rx-dose-status")), /該当する薬はありません/);
+    button(root, "全件に戻す").click();
+    assert.equal(root.querySelector("tbody").children.filter(tr => !tr.hidden).length, 2);
+    rx.instructions = [{...rx.instructions[1], _needsReconfirm: true}];
+    draw();
+    assert.match(content(first("夕")), /前回Do再確認要/);
+    assert.doesNotMatch(content(first("夕")), /合成の別包/);
+    assert.match(content(openDoseSource(first("夕"))), /前回の指示.*合成の別包/s);
+    delete rx.instructions;
+    draw();
+    assert.match(content(root), /追加指示の有無を確認できません/);
+    assert.doesNotMatch(content(first("朝")), /記録なし/);
+    rx.instruction_state = "empty";
+    draw();
+    assert.match(content(first("朝")), /包装・加工の記録なし/);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkDoseFilterEditor() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const rx = timedPrescription();
+  rx.instructions[1].value = {method: "one_pack", group_label: "合成の夕包"};
+  const old = structuredClone(rx);
+  h.writes["pharmacy/prescription.update"] = request => {
+    const {header, lines, prep_groups, mixes, instructions, rp_numbers} = rxChecked(request).data;
+    return {ok: true, data: {record: {...header, lines, prep_groups, mixes, instructions, rp_numbers,
+      prescription_id: request.id, version: request.expected_version + 1, entry_method: "manual"}}};
+  };
+  let saved;
+  const form = h.run("rxForm")(1, rx, value => {saved = value;});
+  document.body.append(form);
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const grid = form.grid, selected = grid.rows()[1];
+    selected.op.click();
+    form.querySelector(".rx-menu-item").click();
+    selected.inputs.drug_name.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    const table = form.querySelector(".rx-view-body");
+    const choose = () => form.querySelector('[data-rx-view="dose"]').click();
+    choose();
+    const snapshot = () => JSON.stringify([grid.collect(), grid.collectInstructions(), form.dataset.unsaved,
+      form.querySelector('[name="rx_rows"]')?.value, h.reads.length, h.posts.length]);
+    const before = snapshot();
+    const back = table.querySelectorAll(".rx-view-drug")[1];
+    assert.equal(back.getAttribute("aria-current"), "true");
+    button(table, "朝").click();
+    doseDate(table, "2027-01-07");
+    assert.equal(back.closest("tr").hidden, true);
+    button(table, "全件に戻す").click();
+    assert.equal(back.closest("tr").hidden, false);
+    assert.equal(back.getAttribute("aria-current"), "true");
+    assert.equal(selected.dataset.selected, "1");
+    assert.equal(snapshot(), before);
+    const shared = openDoseSource(table.querySelector('[data-label="朝"]'));
+    assert.match(content(shared), /元の指示は2薬（朝）が対象.*絞り込みは引き継ぎません/s);
+    back.click();
+    assert.equal(document.activeElement, selected.inputs.drug_name);
+    choose();
+    const evening = panel => panel.querySelector('[data-label="夕"]');
+    doseDate(table, "2027-01-10");
+    const source = openDoseSource(evening(table));
+    source.querySelector("button").click();
+    assert.equal(table.hidden, true);
+    const editor = form.querySelector(".rx-instruction-editor"), field = key => editor.querySelector('[name="ix_' + key + '"]');
+    assert.equal(field("starts_on").value, "2027-01-10");
+    assert.equal(field("ends_on").value, "2027-01-14");
+    assert.equal(field("timing_evening").checked, true);
+    assert.equal(field("timing_morning").checked, false);
+    assert.deepEqual(Array.from(grid.instructionInput.rxTargets(), row => grid.rows().indexOf(row)), [0]);
+    assert.equal(field("pack_method").value, "one_pack");
+    field("pack_method").value = "separate";
+    field("pack_method").onchange();
+    field("pack_reason").value = "physician";
+    field("pack_group_label").value = "合成訂正包";
+    choose();
+    assert.match(content(table), /編集中の指示はまだ表示に反映されていません/);
+    assert.doesNotMatch(content(evening(table)), /合成訂正包/);
+    button(editor, "指示を反映").click();
+    await settle();
+    assert.equal(table.hidden, false);
+    const edited = content(evening(table));
+    assert.match(edited, /一包化 合成の夕包.*別包 合成訂正包/s);
+    assert.doesNotMatch(content(table.querySelector('[data-label="朝"]')), /合成訂正包/);
+    assert.equal(h.created().length + h.updated().length, 0);
+    h.review(options => {
+      const check = options.controls.find(node => node.className === "rx-dose-table");
+      check.open = true;
+      check.ontoggle();
+      assert.equal(content(evening(check)), edited);
+      return options.collect ? options.collect() : true;
+    });
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.updated().length, 1);
+    assert.equal(saved.version, old.version + 1);
+    assert.deepEqual(saved.instructions[1].targets, [{scope: "line", number: 1}]);
+    assert.deepEqual(saved.instructions[1].timings, ["evening"]);
+    assert.equal(saved.lines[1].dosage.single, old.lines[1].dosage.single);
+    for (const record of [saved, old]) {
+      const panel = h.run("rxReadView")(record).querySelector(".rx-dose-table");
+      panel.open = true;
+      panel.ontoggle();
+      if (record === saved) assert.equal(content(evening(panel)), edited);
+      else assert.doesNotMatch(content(evening(panel)), /合成訂正包/);
+    }
+    assert.deepEqual(rx, old);
+  } finally {form.remove(); h.restore();}
+}
+
 function checkUnresolvedDoseViews() {
   const h = rxWorkspaceHarness();
   try {
@@ -859,6 +1104,9 @@ async function checkHistoryDraftOnSwitch() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1722 時点・薬・表示日で絞っても表外、別の時点の指示、服用期間を見失わない", checkDoseFilters)),
+  whenPharmacy(collected("1722 全時点の変更、前回の指示、未取得を区別し、元の対象と期間を渡す", checkDoseSources)),
+  whenPharmacy(collected("1722 選択を保ち、夕の追加指示を直した表を登録前と保存後に照合する", checkDoseFilterEditor)),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
