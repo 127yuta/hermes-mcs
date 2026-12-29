@@ -930,7 +930,8 @@ def verify_for_activation(
 ) -> Callable[[], None]:
     """対象の世代の内容を照合し、確定直前に台帳・各ファイル・経路の変更を検出する処理を返す。"""
     registry = root / V2_REGISTRY_REL
-    registry_revision = _file_revision(registry)
+    # 台帳読込みと同じ範囲で親も確認する。同じ実体へ向けたリンクへの置き換えも認めない。
+    revisions = {path: _file_revision(path) for path in (registry.parent.parent, registry.parent, registry)}
     inspection = inspect(root, verify_hashes=False, macos_version=macos_version, arch=arch)
     candidate = inspection.by_digest(config_digest)
     if (inspection.registry_broken or candidate is None or candidate.status != STATUS_AVAILABLE
@@ -943,8 +944,7 @@ def verify_for_activation(
         for part in Path(artifact.relpath).parts:
             path /= part
             paths.add(path)
-    revisions = {path: _file_revision(path) for path in paths}
-    revisions[registry] = registry_revision
+    revisions.update((path, _file_revision(path)) for path in paths)
     if _verify_artifacts_on_disk(folder, candidate.artifacts):
         raise ValueError("candidate_artifact_mismatch")
 

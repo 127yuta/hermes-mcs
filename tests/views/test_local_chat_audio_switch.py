@@ -577,7 +577,7 @@ def test_a_server_of_another_ledger_leaves_the_reservation_untouched(tmp_path, m
 
 
 @pytest.mark.parametrize("deadline", ["reservation", "approval"])
-@pytest.mark.parametrize("stage", ["probe", "activation"])
+@pytest.mark.parametrize("stage", ["probe", "verification", "activation"])
 def test_switch_deadlines_are_checked_again_before_writing_the_pointer(tmp_path, monkeypatch, deadline, stage):
     criteria_path, level = _make_criteria(tmp_path, max_age_days=1)
     env = _setup_office(tmp_path, monkeypatch)
@@ -607,10 +607,18 @@ def test_switch_deadlines_are_checked_again_before_writing_the_pointer(tmp_path,
         return True, None
 
     def verify_at_deadline(*args, **kwargs):
-        checked = verify(*args, **kwargs)
-        if stage == "activation":
+        recheck = verify(*args, **kwargs)
+        if stage == "verification":
             clock.now = expiry
-        return checked
+
+        def recheck_at_deadline():
+            recheck()
+            if stage == "activation":
+                # 受領記録と実体の最終照合を通り、参照を書き込む直前に失効する。
+                assert "short_db_tx" in switch.audio_locks.held_lock_levels()
+                clock.now = expiry
+
+        return recheck_at_deadline
 
     monkeypatch.setattr(audio_approval, "_verify_registry_entity_if_present", verify_at_deadline)
     db = homecare_store.connect(env.homecare, env.registry.modules)
@@ -625,7 +633,9 @@ def test_switch_deadlines_are_checked_again_before_writing_the_pointer(tmp_path,
     assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
 
 
-@pytest.mark.parametrize("change", ["overwrite", "replace", "registry", "receipt", "new_receipt"])
+@pytest.mark.parametrize("change", [
+    "overwrite", "replace", "registry", "registry_parent", "registry_grandparent", "receipt", "new_receipt",
+])
 def test_switch_rejects_changes_between_hashing_and_the_write_transaction(tmp_path, monkeypatch, change):
     criteria_path, level = _make_criteria(tmp_path)
     env = _setup_office(tmp_path, monkeypatch, switch_enabled=True)
@@ -656,6 +666,12 @@ def test_switch_rejects_changes_between_hashing_and_the_write_transaction(tmp_pa
                 target.replace(weights)
         elif change == "registry":
             (env.root / audio_registry.V2_REGISTRY_REL).unlink()
+        elif change in ("registry_parent", "registry_grandparent"):
+            path = (env.root / audio_registry.V2_REGISTRY_REL).parent
+            if change == "registry_grandparent":
+                path = path.parent
+            moved = path.rename(path.with_name("moved"))
+            path.symlink_to(moved, target_is_directory=True)
         else:
             path = env.root / audio_approval.RECEIPTS_DIR_REL / f"{receipt.report_digest}.json"
             if change == "receipt":
