@@ -1,0 +1,188 @@
+"""撤回済みの希望を原記録に残したまま検索の一致・件数・抜粋から外す。"""
+from contextlib import closing
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import uuid
+
+import care_search
+from homecare_document_context import ContextRequest, Recipient
+import homecare_document_pipeline as pipeline
+import homecare_documents as documents
+import homecare_memos
+import homecare_organizations as organizations
+from homecare_modules import Registry
+import homecare_search
+import homecare_store
+import pharmacy_coverages
+import pharmacy_evidence
+import pharmacy_visit_report
+import pharmacy_records_reports as records
+from wish_testkit import DAY, World, kit
+
+
+WORDS = "合成の帰宅希望"
+NOTE = "合成の訪問所見"
+
+
+class WithdrawnSearch(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.db = self.enterContext(closing(kit.connect(folder / "care.db")))
+        self.world = world = World(self.db)
+        self.clerk = kit.staff(self.db, world.actor)["staff_id"]
+        self.fact = world.hear(WORDS, purposes=["record", "profile", "plan", "doctor"])
+        self.wish = world.wish(self.fact, sharing="selected", purposes=["record", "plan", "doctor"])
+        self.visit = world.read()["items"][0]["visit_id"]
+        self.key = self.adopt("record", "consultation")
+        with homecare_store.transaction(self.db):
+            values = records._snapshot(records._record(self.db, self.key)) | {"patient_specific": NOTE}
+            records.update_tx(self.db, self.key, values, actor=world.actor, expected_version=1)
+
+    def adopt(self, purpose, field):
+        world = self.world
+        options = dict(visit=self.visit, id=self.fact)
+        data = world.read("hearing-reuse", **options)
+        target = next(t for t in data["targets"] if t["purpose"] == purpose and t["field"] == field)
+        return world.save("hearing-reuse.save", patient=world.patient, **options, expected_version=data["version"],
+                          expected_visit_version=data["visit"]["version"], operation_id=uuid.uuid4().hex,
+                          target=target["token"], start=0, end=len(WORDS), addition="", decision="saved")["target_id"]
+
+    def search(self, term, *, actor=None, patient=None, registry=kit.REGISTRY, group="all"):
+        results = care_search.Results(term, group=group)
+        homecare_search.LedgerSearch(self.db, results, registry=registry, allowed=None, actor=actor,
+                                     patients={patient} if patient else None, projects={11} if patient else None).run()
+        response = results.response()
+        for item in response["groups"]:
+            if item["source"] in ("visits", "records", "plans", "reports", "profiles"):
+                self.assertNotIn("problem", item)
+                if term == WORDS and patient == self.world.patient:
+                    self.assertEqual(item["count"], 0)
+        return response["items"]
+
+    def test_draft_does_not_disclose_the_quote_by_term_or_near_another_hit(self):
+        world = self.world
+        world.wish(None, self.wish, response="withdrawn")
+        before = self.db.total_changes
+        for actor in (world.actor, self.clerk, None):
+            for patient in (None, world.patient):
+                self.assertFalse(self.search(WORDS, actor=actor, patient=patient))
+                item, = self.search(NOTE, actor=actor, patient=patient)
+                self.assertNotIn(WORDS, item["excerpt"])
+                self.assertEqual(item["record_id"], self.key)
+        self.assertEqual(records._record(self.db, self.key)["consultation"], WORDS)
+        self.assertEqual(homecare_memos.for_visits(self.db, [self.visit])[self.visit]["latest"]["body"], WORDS)
+        self.assertEqual(self.db.total_changes, before)
+
+    def test_withdrawing_the_fact_also_keeps_the_original_quote_out_of_search(self):
+        self.world.save("hearing.withdraw", patient=self.world.patient, visit=self.visit,
+                        id=self.fact, expected_version=1, expected_visit_version=1, reason="合成の撤回")
+        self.assertFalse(self.search(WORDS))
+        item, = self.search(NOTE, patient=self.world.patient)
+        self.assertNotIn(WORDS, item["excerpt"])
+        self.assertEqual(records._record(self.db, self.key)["consultation"], WORDS)
+
+    def test_confirmed_record_and_its_patient_search_detail_do_not_republish_the_wish(self):
+        with homecare_store.transaction(self.db):
+            records.confirm_tx(self.db, kit.REGISTRY, self.key, actor=self.world.actor, expected_version=2)
+        self.world.wish(None, self.wish, response="withdrawn")
+        self.assertFalse(self.search(WORDS, group="records"))
+        for detail, position in ((False, ()), (True, (DAY, self.key, 0))):
+            row, = pharmacy_evidence.rows(self.db, self.world.patient, "records", DAY, DAY, position, detail=detail)
+            self.assertNotIn(WORDS, str(row))
+            self.assertIn(NOTE, str(row))
+        self.assertEqual(records._record(self.db, self.key)["status"], "confirmed")
+        kit.visits.update(self.db, kit.REGISTRY, self.visit, {"status": "cancelled"},
+                          expected_version=1, actor=self.world.actor)
+        self.assertFalse(self.search(WORDS))
+        self.assertFalse(list(pharmacy_evidence.rows(self.db, self.world.patient, "records", DAY, DAY, (), detail=False)))
+
+    def test_memo_survives_module_changes_without_exposing_the_withdrawn_quote(self):
+        world = self.world
+        world.wish(None, self.wish, response="withdrawn")
+        homecare_memos.add(self.db, self.visit, WORDS + "\n" + NOTE, actor=world.actor)
+        other = kit.patient(self.db, world.actor)["patient_id"]
+        visit = kit.visits.create(self.db, kit.REGISTRY, dict(patient_id=other, visit_date=DAY, kind="core.other",
+                                                             staff_id=world.actor), actor=world.actor)
+        homecare_memos.add(self.db, visit["visit_id"], WORDS, actor=world.actor)
+        for registry in (kit.REGISTRY, Registry([], bundled=kit.REGISTRY.modules), Registry([])):
+            item, = self.search(WORDS, group="visits", registry=registry)
+            self.assertEqual(item["patient_id"], other)
+            self.assertFalse(self.search(WORDS, patient=world.patient, registry=registry))
+            if "pharmacy.home_visit" in registry.visit_kind_labels:
+                item, = self.search(NOTE, group="visits", registry=registry)
+                self.assertNotIn(WORDS, item["excerpt"])
+
+    def test_adopted_profile_and_plan_protect_only_the_restricted_text(self):
+        world = self.world
+        world.save("care-plan.create", values={"patient_id": world.patient, "policy": "合成計画"})
+        self.adopt("profile", "supplies")
+        self.adopt("plan", "policy")
+        world.wish(None, self.wish, response="withdrawn")
+        for registry in (kit.REGISTRY, Registry([], bundled=kit.REGISTRY.modules), Registry([])):
+            self.assertFalse(self.search(WORDS, patient=world.patient, registry=registry))
+        item, = self.search("合成計画", group="plans")
+        self.assertNotIn(WORDS, item["excerpt"])
+
+    def test_withdrawn_quote_in_report_draft(self):
+        db, actor, patient = self.db, self.world.actor, self.world.patient
+        with homecare_store.transaction(db):
+            records.confirm_tx(db, kit.REGISTRY, self.key, actor=actor, expected_version=2)
+        for key, value in (("core.office.name", "合成薬局"), ("pharmacy.report.document_form", True)):
+            db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) VALUES(?,?,?,0,0) "
+                       "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                       (key, key.split(".")[0], json.dumps(value)))
+        office = organizations.create(db, {"name": "合成医院", "kind": "medical"}, actor=actor)["organization_id"]
+        pharmacy_coverages.create(db, {"patient_id": patient, "kind": "care", "care_level": "要介護2",
+                                       "started_on": DAY, "confirmed_on": DAY, "confirmed_method": "card"}, actor=actor)
+        self.enterContext(patch("pharmacy_copy.generic_resolver", return_value=None))
+        self.enterContext(patch("pharmacy_report_review.pharmacy_drug_search.config", return_value={}))
+        request = ContextRequest(patient, pharmacy_visit_report.KIND, 1, visit_id=self.visit,
+                                 recipient=Recipient(office, None, "physician"))
+        with homecare_store.transaction(db):
+            organizations.link_tx(db, {"patient_id": patient, "organization_id": office, "relation": "physician",
+                                       "contact_id": None, "started_on": DAY}, actor=actor)
+            doc = documents.open_draft_tx(db, kit.REGISTRY, request, actor=actor, today=DAY)
+        pipeline.generate(db, kit.REGISTRY, doc["document_id"], actor=actor, today=DAY)
+        self.adopt("doctor", "key_message")
+        self.world.wish(None, self.wish, response="withdrawn")
+        self.assertFalse(self.search(WORDS, group="reports", actor=self.clerk))
+        item, = self.search("合成医院", group="reports", actor=self.clerk)
+        self.assertEqual(item["document_id"], doc["document_id"])
+        self.assertNotIn(WORDS, item["excerpt"])
+
+    def test_memo_search_is_batched(self):
+        def queries():
+            statements = []
+            self.db.set_trace_callback(statements.append)
+            try:
+                self.assertFalse(self.search(WORDS, group="visits"))
+            finally:
+                self.db.set_trace_callback(None)
+            return len(statements)
+
+        before = queries()
+        for _ in range(12):
+            self.world.hear(NOTE)
+        self.assertEqual(queries(), before)
+
+
+class CoreSearch(unittest.TestCase):
+    def test_fresh_core_ledger_preserves_memos_with_or_without_bundled_modules(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        registry = Registry([])
+        db = self.enterContext(closing(homecare_store.connect(folder / "core.db", registry.modules)))
+        actor = kit.records.create(db, "staff", {"name": "合成事務", "qualifications": ["core.clerk"]},
+                                   actor=None, registry=registry)["staff_id"]
+        patient = kit.records.create(db, "patient", {"name": "合成患者", "phone": "0"}, actor=actor, registry=registry)["patient_id"]
+        visit = kit.visits.create(db, registry, dict(patient_id=patient, visit_date=DAY, kind="core.other",
+                                                    staff_id=actor), actor=actor)
+        homecare_memos.add(db, visit["visit_id"], WORDS, actor=actor)
+        for modules in (registry, Registry([], bundled=kit.REGISTRY.modules)):
+            results = care_search.Results(WORDS, group="visits")
+            homecare_search.LedgerSearch(db, results, registry=modules, allowed=None, actor=actor,
+                                         patients=None, projects=None).run()
+            item, = results.response()["items"]
+            self.assertIn(WORDS, item["excerpt"])

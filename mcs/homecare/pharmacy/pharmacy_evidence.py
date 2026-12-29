@@ -30,7 +30,7 @@ def rows(db, patient, source, start, end, position, *, detail):
     if source == "records":
         labels = {field: LABELS[field] for field in TEXT_LIMITS}
         sql = f"""
-            SELECT v.visit_date at_key,r.record_id evidence_id,0 line_no,r.version||':'||v.version version,
+            SELECT v.visit_date at_key,r.record_id,r.record_id evidence_id,0 line_no,r.version||':'||v.version version,
                    v.actual_start_time,r.updated_at,
                    {','.join('r.' + field for field in labels)}
             FROM pharmacy_visit_records r JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id
@@ -45,7 +45,11 @@ def rows(db, patient, source, start, end, position, *, detail):
     else:
         raise ValueError("bad_search_filter")
     sql += f" {where} ORDER BY at_key DESC,evidence_id DESC,line_no DESC"
-    for row in db.execute(sql, (patient, start, end, *position)):
+    rows = db.execute(sql, (patient, start, end, *position))
+    if source == "records":
+        import pharmacy_search
+        rows = pharmacy_search.searchable_records(db, rows)
+    for row in rows:
         fields = [(label, row[key]) for key, label in labels.items() if row[key]]
         if source == "prescriptions":
             # Use the same dose, decimal, unit and usage rendering as the single-line copy.
