@@ -563,6 +563,72 @@ async function checkInterruptedReplacement() {
   }
 }
 
+async function checkReplaceUnverifiedCopy(result) {
+  const h = rxWorkspaceHarness(), hidden = document.hidden;
+  const [first, next, other] = ["A", "B", "C"].map((name, i) => rxPreviousRecord({
+    prescription_id: 7 + i, version: 3 + i, effective_source_id: 17 + i, institution: "合成医院" + name,
+    lines: [rxElectronicLine("合成錠" + name, {started_on: "2026-11-20", ended_on: "2026-11-26"})],
+    prep_groups: [], mixes: [], rp_numbers: [1],
+  }));
+  const previous = [first, next, other].map(sourceOf);
+  h.answers[route] = {items: [first], previous};
+  const form = h.run("rxForm")(1, null, () => {}, {doFrom: previous[0]});
+  document.body.append(form);
+  try {
+    await settle();
+    const day = form.querySelector('[name="issued_on"]'), suggestion = form.querySelector(".rx-start-suggestion");
+    h.type(form, "2026-12-23", day);
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const details = [];
+    h.answers[route] = ({id}) => {
+      details.push(id);
+      if (id === first.prescription_id) return result === "failed" ? null : {items: [{...first, version: 4}], previous};
+      return result === "stale" ? {items: [{...next, version: 5}], previous} : {items: [next], previous};
+    };
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.hidden = false;
+    await form.entryVisibility(false);
+    await submit();
+    assert.equal(h.reviews.length, 0);
+    assert.ok(suggestion.disabled && suggestion.hidden && !form.entryResume.ready());
+    const patient = {...h.patient, version: 5, allergies_digest: "e".repeat(64)};
+    h.answers["hc/patient"] = result === "patient" ? null : {patient};
+    h.review(options => options.accept === "置き換える" ? result !== "cancel" : options.collect());
+    button(form, "受付・処方元").click();
+    await form.querySelector(".rx-do").onclick();
+    form.querySelector(".rx-do-menu").querySelectorAll("button")[0].click();
+    await settle();
+    assert.equal(h.reviews[0].accept, "置き換える");
+    assert.deepEqual(details, result === "cancel" ? [7] : [7, 8]);
+    assert.equal(h.created().length, 0);
+    if (["cancel", "stale", "patient"].includes(result)) {
+      assert.equal(form.grid.viewSource().prescription_id, first.prescription_id);
+      assert.equal(day.value, "2026-12-23");
+      assert.ok(suggestion.disabled && suggestion.hidden && !form.entryResume.ready());
+      await submit();
+      assert.equal(h.created().length, 0);
+      return;
+    }
+    assert.ok(form.entryResume.ready());
+    assert.equal(form.grid.viewSource().prescription_id, next.prescription_id);
+    assert.equal(form.grid.collect().lines[0].drug_name, "合成錠B");
+    h.type(form, "2026-12-24", day);
+    await submit();
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.equal(body.values.copied_from, next.prescription_id);
+    assert.equal(body.expected_source_version, next.version);
+    assert.equal(body.expected_previous_key, "source:18");
+    assert.equal(body.expected_patient_version, patient.version);
+    assert.equal(body.expected_allergies_digest, patient.allergies_digest);
+  } finally {
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkNewerChoice(order) {
   const h = rxWorkspaceHarness(), retained = order === "retained";
   const [first, second, kept] = ["A", "B", "C"].map((key, i) => rxPreviousRecord({
@@ -1171,6 +1237,8 @@ const pendingCopies = ["patient", "clinical", "early", "added", "omitted", "empt
   whenPharmacy(collected("1720 pending copy " + result, () => checkPendingCopy(result))));
 const retainedCopies = [true, false].map(changed =>
   whenPharmacy(collected("1720 retained copy " + (changed ? "changed" : "same"), () => checkRetainedCopy(changed))));
+const unverifiedCopies = ["newer", "failed", "cancel", "stale", "patient"].map(result =>
+  whenPharmacy(collected("1720 replace unverified copy " + result, () => checkReplaceUnverifiedCopy(result))));
 const newerChoices = ["first", "last", "never", "review", "cancel", "failed", "retained", "again", "actor", "edit"].map(order =>
   whenPharmacy(collected("1720 newer choice " + order, () => checkNewerChoice(order))));
 const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>
@@ -1178,6 +1246,6 @@ const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
-  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, newerChoices, pendingTargets,
+  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
     interruptedPatients, interruptedLists, ["retry", "failed", "replace"].map(step =>
       whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));
