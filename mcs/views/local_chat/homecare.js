@@ -2596,7 +2596,9 @@ hcNav.setScreen = function(key, options = {}) {
       selection: !reading || options.invalidTarget ? "none" : "first"});
   }
   else if (!keep && (kind === "hc" || kind === "unified")) {
-    const load = () => loadHcPatients({position}).catch(fail);
+    // A deferred sidebar may open under a different operator or assignment.
+    const reader = careScopeGuard();
+    const load = () => loadHcPatients({position: reader() ? position : null}).catch(fail);
     // A direct register link verifies its own patient. Fetch the hidden directory only on demand.
     if (kind === "unified" && view === "unified" && hc.patient != null && options.tab === "edit") {
       hc.people = [];

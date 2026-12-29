@@ -866,7 +866,7 @@ async function checkDirectoryPublication() {
       sandbox.workspaceFetch = async url => {
         const [kind, query] = url.slice(4).split("?");
         calls.push([kind, query]);
-        const result = kind === "generation" ? await probe() : answer(calls.length);
+        const result = kind === "generation" ? await probe() : await answer(calls.length);
         return {ok: !result.error, status: result.error ? 409 : 200, json: async () => result};
       };
       return calls;
@@ -1223,7 +1223,7 @@ async function checkDirectPatientDirectory() {
       if (kind === "people") {
         lists++;
         return new Promise((resolve, reject) => {
-          finish = () => resolve({items: [patient]});
+          finish = (items = [patient]) => resolve({items});
           failDirectory = () => reject(new Error("合成の読み込み失敗"));
         });
       }
@@ -1333,6 +1333,33 @@ async function checkDirectPatientDirectory() {
     assert.equal(directoryReads.calls.length, 7 + 1 + 6 + 1);
     assert.deepEqual(directoryReads.calls.filter(call => call.outcome !== "ok").map(call => [call.kind, call.outcome]),
       [["people", "Error"]], "only the deliberate directory lookup failed");
+    // Editing from a chart defers the sidebar request until the list opens.
+    // Its position still belongs to the reader who entered the editor.
+    const items = [patient, {patient_id: 2, name: "合成 二", project_id: null}];
+    for (const change of ["same", "actor", "assignment"]) {
+      await direct();
+      search.value = "";
+      run("renderHcPatients")(items, true, "");
+      byId("directory-filter").querySelectorAll("button").find(b => b.dataset.link === "both").onclick();
+      const reading = run('loadHcPatients({searchMode: "submit"})');
+      failDirectory();
+      await reading;
+      assert.equal(byId("patients").firstChild.directorySelection.filter, "both");
+      const count = lists;
+      await run('setScreen("patients", {patient: 1, fromPatient: true, tab: "edit"})');
+      assert.equal(lists, count);
+      if (change === "actor") hc.actor++;
+      if (change === "assignment") hc.assignmentRevision = "reassigned";
+      shell.openList(true);
+      assert.equal(lists, count + 1);
+      finish(items);
+      await settle();
+      const expected = change === "same" ? "both" : "all";
+      assert.equal(byId("patients").querySelector(".directory-feedback").directory.filter(), expected, change);
+      assert.equal(byId("patients").querySelectorAll(".patient").length, change === "same" ? 1 : 2, change);
+      assert.equal(run('patientListTransition("patients", {directory: true})').position.filter, expected, change);
+      shell.openList(false);
+    }
   } finally {
     finish?.();
     shell.openList(false);
