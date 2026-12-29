@@ -130,6 +130,7 @@ _KEY_REASONS = {
     "env_file_not_utf8": ".envをUTF-8として読めません",
     "key_export_prefix": "行頭に export が付いています（「キー名=値」の形で書いてください）",
     "key_duplicate": "同じキーが複数行にあります",
+    "provider_switch_invalid": "送信設定が重複しているか値を読み取れません",
     "key_quote_invalid": "値の引用符を読めません",
     "key_empty": "値が空です",
     "key_whitespace_or_control": "値に空白や制御文字が含まれています（行末の空白を含む）",
@@ -183,7 +184,9 @@ def cloud_setting_warnings(cfg: dict, root, *, semantic=None) -> list[str]:
     for key, label in (*((module.KEY_ENV, module.DISPLAY_NAME) for module in provider_registry.PROVIDER_MODULES.values()),
                        ("TYPESAFE_API_KEY", "Jev")):
         reason = mcs_util.private_env_problem(key, root)
-        if reason in _KEY_REASONS:   # present but rejected; plain absence is reported elsewhere
+        if reason == "provider_disabled":
+            out.append(f"{label}への送信はオフです。再開する場合は「LLM稼働状況」で送信先と上限を確認してください。")
+        elif reason in _KEY_REASONS:   # present but rejected; plain absence is reported elsewhere
             out.append(f"{key}（{label}）を使えません: {_KEY_REASONS[reason]}。"
                        f"このキーは使われず、{label}への送信は行いません。エラーコード: {reason}")
     cloud, errors, held = (cloud_policy.resolve_selection(cfg, root) if cfg
@@ -270,7 +273,8 @@ def jev_notice(cfg: dict, root) -> str | None:
         return None   # local judgment needs no TypeSafe key
     if block is not None and (not isinstance(block, dict) or "mode" in block) or _extract_qc_requested(cfg):
         return None   # an explicit mode or a requested QC is checked by check_environment
-    if mcs_util.private_env_value("TYPESAFE_API_KEY", root):
+    if (mcs_util.private_env_value("TYPESAFE_API_KEY", root)
+            or mcs_util.private_env_problem("TYPESAFE_API_KEY", root) in ("provider_disabled", "provider_switch_invalid")):
         return None
     return "Jev: 未導入（Jev への送信は行いません）"
 
@@ -548,12 +552,14 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                 "`hermes gateway restart`で新しいプログラムを読み込んでください")
     from semantic_policy import local_judge, resolved_off_cause, semantic_config
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
+    jev_switched_off = (not jev_key_present and mcs_util.private_env_problem("TYPESAFE_API_KEY", paths.root)
+                        in ("provider_disabled", "provider_switch_invalid"))
     scfg, semantic_errors = semantic_config(cfg, key_present=jev_key_present, root=paths.root)
     cause = resolved_off_cause(scfg, semantic_errors)
     block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
     qc_requested = _extract_qc_requested(cfg)
     explicit_mode = isinstance(block, dict) and "mode" in block
-    if (cause is None and not jev_key_present and not local_judge(scfg)
+    if (cause is None and not jev_key_present and not jev_switched_off and not local_judge(scfg)
             and explicit_mode and not qc_requested):
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
         warnings.append("TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません。"
@@ -561,8 +567,11 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                         "エラーコード: no_api_key")
     qc_problem = cause or (_qc_jev_problem(scfg, jev_key_present) if qc_requested else None)
     if qc_requested and qc_problem is not None:
+        remedy = ("「LLM稼働状況」でJevの送信設定を確認してください"
+                  if jev_switched_off and qc_problem == "no_key"
+                  else _qc_remedy(qc_problem, jev_key_present or jev_switched_off, local=local_judge(scfg)))
         warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は作成されません。"
-                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=local_judge(scfg))}。エラーコード: extract_qc_inactive")
+                        f"使う場合は{remedy}。エラーコード: extract_qc_inactive")
     warnings.extend(cloud_setting_warnings(cfg, paths.root, semantic=scfg))
     labels = launch_agents_to_check(cfg) if paths.platform == "darwin" else []
     if labels:

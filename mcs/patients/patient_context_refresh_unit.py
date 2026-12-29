@@ -159,7 +159,7 @@ class _Unit:
         self.readiness_state = "verified"
         # Fixed code of the last guard refusal that became patient_context_cloud_not_sent.
         self.guard_error = None
-        # The classified reason the cloud did not serve this unit (cloud_send_admission.REFUSAL_CODES).
+        # The classified reason the cloud did not serve this unit (cloud_send_admission.refusal_codes()).
         self.cloud_refusal = "cloud_worker_unavailable" if takeover else None
         # When the paid-history check refused: the stop before it, and its comparison (observation only).
         self.history_stop = None

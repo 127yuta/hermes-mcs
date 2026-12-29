@@ -3896,11 +3896,13 @@
    "name": "llm_keys.js",
    "provides": [
     "LLM_CLOUD_STATES",
+    "LLM_JEV_STATES",
     "LLM_KEY_ERRORS",
     "LLM_PROVIDERS",
     "llmKeyControls",
     "llmPolicySummary",
-    "reviewLLMKey"
+    "reviewLLMKey",
+    "reviewLLMSwitch"
    ],
    "needs": {
     "ui_kit.js": [

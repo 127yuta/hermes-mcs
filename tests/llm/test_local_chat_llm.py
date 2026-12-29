@@ -76,7 +76,8 @@ def test_status_distinguishes_response_current_key_and_provider_stop(office):
     assert result["local"]["partial"] and result["local"]["counts"]["responded"] == 2
     assert result["cloud"]["counts"] == {"responded": 1, "not_sent": 1, "failed": 1, "unknown": 0,
                                           "last_at": NOW - 15, "last_response_at": NOW - 100}
-    assert result["keys"] == {"anthropic": "missing", "openai": "saved"}
+    assert result["keys"] == {"anthropic": "missing", "openai": "saved", "jev": "missing"}
+    assert result["enabled"] == {"anthropic": True, "openai": True, "jev": False}
     assert result["policy"]["providers"] == ["openai"]
     assert result["stops"] == {"anthropic": "auth_error"}
     assert result["cloud"]["providers"]["anthropic"]["responded"] == 1
@@ -314,8 +315,144 @@ def _confirmation(preview, value="sk-" + PRIVATE):
             "reason": preview["reason"], "confirm_human": True, "api_key": value}
 
 
+def _toggle_body(preview):
+    return {**{k: preview[k] for k in ("provider", "ticket", "reason")}, "confirm_human": True}
+
+
+def _switch(handler, name, enabled):
+    preview = _post(handler, keys.PREVIEW, {"provider": name, "enabled": enabled})
+    assert preview["enabled"] is enabled and preview["reason"] == ("enable" if enabled else "disable")
+    body = _toggle_body(preview)
+    _post(handler, keys.SAVE, dict(body, api_key=PRIVATE), status=400)
+    _post(handler, keys.SAVE, dict(body, confirm_human=1), status=400)
+    assert _post(handler, keys.SAVE, body)["state"] == "saved"
+    assert _post(handler, keys.RESULT, {"provider": name, "ticket": body["ticket"]})["state"] == "saved"
+    _post(handler, keys.SAVE, body, status=409)
+    result = _read(handler)
+    assert result["enabled"][name] is enabled and result["policy"] == preview["policy"]
+    assert result["keys"][name] == "saved"
+    return result
+
+
+@pytest.mark.parametrize("provider,prefix", [("anthropic", "sk-ant-"), ("openai", "sk-"), ("jev", "")])
+def test_switch_preserves_key_and_replacement_preserves_switch(key_board, provider, prefix):
+    handler, root = key_board
+    key = screen.KEYS[provider]
+    preview = _post(handler, keys.PREVIEW, {"provider": provider})
+    assert preview["enabled"] is (provider != "jev")
+    if provider == "jev":
+        for invalid in ("sk-" + PRIVATE, "sk-ant-" + PRIVATE, PRIVATE + "\nX=1"):
+            _post(handler, keys.SAVE, _confirmation(preview, invalid), status=400)
+    assert _post(handler, keys.SAVE, _confirmation(preview, prefix + PRIVATE))["state"] == "saved"
+    assert _read(handler)["policy"] == preview["policy"]
+    if provider == "jev":
+        assert mcs_util.private_env_problem(key, root) == "provider_disabled"
+        assert _switch(handler, provider, True)["policy"]["jev"]["state"] == "eligible"
+    assert mcs_util.private_env_value(key, root) == prefix + PRIVATE
+    paused = _switch(handler, provider, False)
+    assert provider not in paused["policy"]["providers"]
+    assert mcs_util.private_env_problem(key, root) == "provider_disabled"
+    assert mcs_util.private_env_value(key, root) is None
+    change = _post(handler, keys.PREVIEW, {"provider": provider})
+    assert change["reason"] == "replace" and change["enabled"] is False
+    assert _post(handler, keys.SAVE, _confirmation(change, prefix + PRIVATE + "-new"))["state"] == "saved"
+    assert mcs_util.private_env_value(key, root) is None
+    _switch(handler, provider, True)
+    assert mcs_util.private_env_value(key, root) == prefix + PRIVATE + "-new"
+    assert (root / ".env").stat().st_mode & 0o777 == 0o600
+
+
+def test_switch_only_changes_the_destination_of_new_automatic_work(key_board):
+    import cloud_profile_contract as profile
+    import cloud_request_guard
+    import cloud_send_admission
+
+    handler, root = key_board
+    env = root / ".env"
+    env.write_text(f"MCS_OPENAI_API_KEY=sk-{PRIVATE}\nMCS_ANTHROPIC_API_KEY=sk-ant-{PRIVATE}\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider": "auto", "provider_order": ["anthropic", "openai"],
+                         "project_ids": [1], "daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 23}}
+    (root / "config.json").write_text(json.dumps(cfg))
+    (root / "config.json").chmod(0o600)
+    route = dict(root=root, route="patient_context", purpose="patient_context")
+    selected, issues = profile.resolve_profile(cfg, **route)
+    assert not issues and selected["provider"] == "anthropic"
+    pin = profile.route_contract(cfg, selected, **route)
+    before = profile.resolve_contract(cfg, pin, **route)
+    assert before.state == "usable"
+    assert _switch(handler, "anthropic", False)["policy"]["providers"] == ["openai"]
+    assert cloud_policy.resolve_settings(cfg, root)[0]["provider"] == "openai"
+    pending = profile.resolve_contract(cfg, pin, **route)
+    assert pending.state == "waiting" and pending.reason == "key_unverified" and not pending.key
+    assert cloud_request_guard.terminal_loss_code(cfg, root=root, provider="anthropic", key_present=False) is None
+    reason = mcs_util.private_env_problem(screen.KEYS["anthropic"], root)
+    assert reason in cloud_send_admission.refusal_codes()
+    assert cloud_send_admission.classify_refusal("pre_send", reason, progress=True) == "hold"
+    _switch(handler, "anthropic", True)
+    resumed = profile.resolve_contract(cfg, pin, **route)
+    assert resumed.state == "usable" and resumed.selection == before.selection
+
+
+def test_switch_binds_the_reviewed_action_key_and_settings(key_board):
+    handler, root = key_board
+    for bad in (None, "off", 0, [], {}):
+        _post(handler, keys.PREVIEW, {"provider": "jev", "enabled": bad}, status=400)
+    _post(handler, keys.PREVIEW, {"provider": "jev", "enabled": True}, status=409)
+    original = _post(handler, keys.PREVIEW, {"provider": "jev"})
+    _post(handler, keys.SAVE, dict(_toggle_body(original), reason="enable"), status=409)
+    assert not (root / ".env").exists()
+    env = root / ".env"
+    env.write_text(f"TYPESAFE_API_KEY={PRIVATE}\n")
+    env.chmod(0o600)
+    request = {"provider": "jev", "enabled": False}
+    for stale in ("action", "file", "config"):
+        reviewed = _post(handler, keys.PREVIEW, request)
+        save = _toggle_body(reviewed)
+        if stale == "action":
+            save.update(reason="enable")
+        elif stale == "file":
+            env.write_text(env.read_text() + "# edited\n")
+        else:
+            (root / "config.json").write_text('{"semantic":{"mode":"off"}}')
+        assert _post(handler, keys.SAVE, save, status=409) == "review_changed"
+        assert mcs_util.private_env_value("TYPESAFE_API_KEY", root) == PRIVATE
+
+
+@pytest.mark.parametrize("problem", ["=ON", "=off\nMCS_JEV_ENABLED=on", " =off", "=off # old", ""])
+def test_malformed_switch_cannot_enable_external_requests(key_board, problem):
+    handler, root = key_board
+    env = root / ".env"
+    env.write_text(f"TYPESAFE_API_KEY={PRIVATE}\nMCS_JEV_ENABLED{problem}\n")
+    env.chmod(0o600)
+    result = _read(handler)
+    assert result["keys"]["jev"] == "saved" and result["enabled"]["jev"] is None
+    assert mcs_util.private_env_problem("TYPESAFE_API_KEY", root) == "provider_switch_invalid"
+    _post(handler, keys.PREVIEW, {"provider": "jev", "enabled": True}, status=409)
+
+
+@pytest.mark.parametrize("block,state", [({"daily_request_budget": 0}, "limit"), ({"project_ids": []}, "no_scope"),
+                                          ({"mode": "off"}, "off"), ({"judge": "local"}, "local"),
+                                          ({"until": "2026-01-01T00:00:00Z"}, "expired")])
+def test_jev_switch_never_overrides_semantic_policy(key_board, block, state):
+    handler, root = key_board
+    (root / "config.json").write_text(json.dumps({"semantic": block}))
+    preview = _post(handler, keys.PREVIEW, {"provider": "jev"})
+    assert _post(handler, keys.SAVE, _confirmation(preview, PRIVATE))["state"] == "saved"
+    assert _switch(handler, "jev", True)["policy"]["jev"]["state"] == state
+    assert json.loads((root / "config.json").read_text()) == {"semantic": block}
+
+
+def test_jev_switch_does_not_approve_external_transfer(key_board, monkeypatch):
+    handler, _ = key_board
+    monkeypatch.setattr(keys.external_transfer, "status", lambda root: {"state": "pending", "auto_enable": False})
+    preview = _post(handler, keys.PREVIEW, {"provider": "jev"})
+    assert _post(handler, keys.SAVE, _confirmation(preview, PRIVATE))["state"] == "saved"
+    assert _switch(handler, "jev", True)["policy"]["jev"]["state"] == "review"
+
+
 @pytest.mark.parametrize("jev_value,enabled", [(None, False), ("", False), (PRIVATE, True)])
-def test_cloud_key_preview_matches_status_after_save_without_exposing_jev(key_board, monkeypatch, jev_value, enabled):
+def test_cloud_key_preview_matches_status_after_save_without_exposing_credentials(key_board, monkeypatch, jev_value, enabled):
     import semantic_transport
 
     handler, root = key_board
@@ -337,9 +474,11 @@ def test_cloud_key_preview_matches_status_after_save_without_exposing_jev(key_bo
     assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
     result = _read(handler)
     assert result["policy"] == policy
-    assert result["keys"] == {"anthropic": "missing", "openai": "saved"}
-    assert set(preview) == {"provider", "reason", "ticket", "current", "policy"}
-    assert "jev" not in json.dumps(result).lower()
+    jev_status = "missing" if jev_value is None else "saved" if enabled else "invalid"
+    assert result["keys"] == {"anthropic": "missing", "openai": "saved", "jev": jev_status}
+    assert set(preview) == {"provider", "reason", "ticket", "current", "policy", "enabled"}
+    assert "TYPESAFE_API_KEY" not in json.dumps(result) and result["enabled"]["jev"] is enabled
+    assert policy["jev"]["state"] == ("eligible" if enabled else "local")
     # The same installation must follow its preview, including summaries outside the backlog worker.
     monkeypatch.setattr(semantic_transport, "HOME", root)
     monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
@@ -542,7 +681,7 @@ def test_refuse_before_reading_credentials_and_do_not_infer_registration_on_fail
         h._csrf_ok.return_value = True
         _post(h, route, {}, status=400, query="unwanted=1")
     h.read_json.assert_not_called()
-    for provider in ("jev", [], None):
+    for provider in ("unknown", [], None):
         _post(h, keys.PREVIEW, {"provider": provider}, status=400)
     preview = _post(h, keys.PREVIEW, {"provider": "anthropic"})
     for invalid in ("sk-ant-", "sk-openai", "sk-ant-fake\nX=1", "sk-ant-x y", "sk-ant-" + "a" * 4096):

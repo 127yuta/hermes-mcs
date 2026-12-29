@@ -73,18 +73,27 @@ function buildLlmStatusPanel(current, {
       chip(llmKeyLabel(key),
         key === "saved" ? "done" : key === "missing" ? "" : "warn"));
     const line = el("div", null, "llm-provider", tags);
-    if (!data.stops) line.append(chip("停止状況を確認できません", "warn"));
-    else if (stop) line.append(chip(LLM_CLOUD_STOPS.get(stop) || "停止を確認", "warn"));
-    const breakdown = llmActivityBreakdown(data.cloud, data.at, counts);
-    if (breakdown) {
-      if (breakdown.stale || data.cloud.partial) {
-        const age = breakdown.stale ? "古い集計（" + ageText(data.at - data.cloud.at) + "）" : "";
-        line.append(el("div", [age, data.cloud.partial && "一部集計"].filter(Boolean).join("・"), "ai-progress-warning"));
-      }
-      if (breakdown.lines.children.length) line.append(breakdown.lines);
-      if (breakdown.last) line.append(el("div", "最終応答 " + breakdown.last, "hc-quiet"));
-    } else line.append(el("div", "通信記録は" + acquisitionLabel("not_fetched") + "です。", "hc-quiet"));
-    const actions = controls.forProvider(name, key);
+    const enabled = data.enabled?.[name];
+    if (key === "saved") {
+      const label = enabled === true ? "送信オン" : enabled === false ? "送信オフ" : "送信設定は未取得";
+      tags.append(chip(label, typeof enabled === "boolean" ? "" : "warn"));
+    }
+    if (name === "jev") {
+      line.append(el("div", "投稿や要約の意味チェックに使います。上の通信集計には含まれません。", "hc-quiet"));
+    } else {
+      if (!data.stops) line.append(chip("停止状況を確認できません", "warn"));
+      else if (stop) line.append(chip(LLM_CLOUD_STOPS.get(stop) || "停止を確認", "warn"));
+      const breakdown = llmActivityBreakdown(data.cloud, data.at, counts);
+      if (breakdown) {
+        if (breakdown.stale || data.cloud.partial) {
+          const age = breakdown.stale ? "古い集計（" + ageText(data.at - data.cloud.at) + "）" : "";
+          line.append(el("div", [age, data.cloud.partial && "一部集計"].filter(Boolean).join("・"), "ai-progress-warning"));
+        }
+        if (breakdown.lines.children.length) line.append(breakdown.lines);
+        if (breakdown.last) line.append(el("div", "最終応答 " + breakdown.last, "hc-quiet"));
+      } else line.append(el("div", "通信記録は" + acquisitionLabel("not_fetched") + "です。", "hc-quiet"));
+    }
+    const actions = controls.forProvider(name, key, enabled);
     if (actions) line.append(actions);
     return line;
   }
@@ -95,13 +104,18 @@ function buildLlmStatusPanel(current, {
     const summary = el("summary", "クラウドのAPIキー登録・送信設定");
     const state = LLM_CLOUD_STATES.get(data.policy?.state);
     const stopped = [...LLM_PROVIDERS.keys()].filter(name => data.stops?.[name]).length;
-    if (!data.stops) summary.append(chip("停止状況は未取得", "warn"));
-    else if (stopped) summary.append(chip(stopped + "社で停止", "warn"));
-    else summary.append(chip(state || acquisitionLabel("not_fetched"), state ? "" : "warn"));
+    if (!data.stops) summary.append(chip("クラウドLLMの停止状況は未取得", "warn"));
+    else if (stopped) summary.append(chip("クラウドLLM " + stopped + "社で停止", "warn"));
+    else summary.append(chip("クラウドLLM " + (state || acquisitionLabel("not_fetched")), state ? "" : "warn"));
     if (data.policy?.continuing?.length) summary.append(chip("継続先あり"));
     if (data.policy?.in_flight_only?.length) summary.append(chip("再開は停止"));
     summary.append(el("span", null, "llm-key-overview",
-      ...[...LLM_PROVIDERS].map(([name, label]) => el("span", label + " " + llmKeyLabel(data.keys?.[name])))));
+      ...[...LLM_PROVIDERS].map(([name, label]) => {
+        const key = data.keys?.[name], enabled = data.enabled?.[name];
+        const suffix = key !== "saved" ? "" : enabled === false ? "・送信オフ" :
+          enabled === true ? "・送信オン" : "・送信設定は未取得";
+        return el("span", label + " " + llmKeyLabel(key) + suffix);
+      })));
     const details = el("details", null, "ai-progress-detail llm-provider-details", summary,
       el("div", null, "ai-progress-metrics", ...[...LLM_PROVIDERS.keys()].map(name => llmProviderLine(data, name, controls))),
       llmPolicySummary(data.policy),

@@ -276,7 +276,20 @@ def live_client(key, *, operation, root=None, guard=None, **options):
         options["model"] = _live_model(home)
     def reserve(body, timeout):
         return _reserve_live_usage(home, operation, expected_code_stamp, body, timeout, config_seen)
-    yield bind_jev(JevClient(api_key=key, **options), guard or (lambda stage: None), reserve,
+    # Explicit tools also accept a caller-supplied key. The installation's OFF switch
+    # applies in both cases, including retries and a request queued behind a writer.
+    import mcs_util
+    managed = mcs_util.private_env_problem("TYPESAFE_API_KEY", home) not in ("env_file_missing", "key_missing")
+    check = options.pop("key_current", None)
+
+    def key_current():
+        if check is not None and check() is not True:
+            return False
+        if managed:
+            return bool(key) and api_key(home) == key
+        return mcs_util.provider_enabled("TYPESAFE_API_KEY", home) is True
+
+    yield bind_jev(JevClient(api_key=key, key_current=key_current, **options), guard or (lambda stage: None), reserve,
                    config_path=home / "config.json")
 
 
@@ -857,6 +870,7 @@ class JevClient:
         from this list is NOT proof of unsupport; confirm with an
         explicitly approved synthetic-input smoke call and the response's
         model field instead of auto-switching to latest (AT-064)."""
+        self._check_key_current()
         reservation = (reserve_fn({"method": "GET", "endpoint": JEV_MODELS_URL}, timeout)
                        if reserve_fn is not None else None)
         if reserve_fn is not None and before_attempt is not None:
@@ -866,6 +880,7 @@ class JevClient:
         request = self.request
         _check_request_day_capability(request, reservation_day,
                                       "GET", None, timeout, endpoint=JEV_MODELS_URL)
+        self._check_key_current()
         try:
             status, _headers, raw = request(
                 "GET", None, timeout, endpoint=JEV_MODELS_URL,

@@ -119,7 +119,7 @@ def _send_blocked(reason):
     """Name the policy code that refused a fresh send; the row itself defers."""
     try:
         # 許可集合の正規値だけを書く（env由来の生の理由文字列をそのまま出さない）
-        verdict = next((code for code in cloud_send_admission.PRE_SEND_VERDICTS
+        verdict = next((code for code in cloud_send_admission.pre_send_verdicts()
                         if type(reason) is str and code == reason), "unknown")
         values = _coalesced_event("cloud_send_blocked", verdict, {"reason": verdict})
         if values is None:
@@ -383,7 +383,7 @@ def _pin_refusal(live, pin, state):
         live, root=HOME, provider=provider, settings=state.settings, key_present=bool(state.key))
     if loss is not None or type(state.reason) is not str:
         return loss
-    if state.reason in cloud_send_admission.REFUSAL_CODES:
+    if state.reason in cloud_send_admission.refusal_codes():
         return state.reason
     if state.reason in ("contract_invalid", "contract_changed", "cost_limit_required"):
         return "profile_invalid"
@@ -392,7 +392,7 @@ def _pin_refusal(live, pin, state):
     if state.reason == "key_unverified" and provider is not None:
         module = provider_registry.provider_module(provider)
         problem = cloud_policy.private_env_problem(module.KEY_ENV, HOME) if module is not None else None
-        if problem in cloud_send_admission.REFUSAL_CODES:
+        if problem in cloud_send_admission.refusal_codes():
             return problem
     return None
 
@@ -696,7 +696,7 @@ class CloudInferenceUnit:
                     # A kind shares names with block codes but not their meaning: only a
                     # declared detail, or an unverified price, names the stop.
                     detail = error.detail if type(error.detail) is str else None
-                    code = (detail if detail in cloud_send_admission.PRE_SEND_VERDICTS
+                    code = (detail if detail in cloud_send_admission.pre_send_verdicts()
                             else error.kind if error.kind == "pricing_unverified" else "unknown")
                     refuse("pre_send", self._blocked_code(code, settings=current_cfg["cloud_llm"]), stop=code)
                 raise
@@ -776,8 +776,8 @@ class CloudInferenceUnit:
         # call (a retry refused at reservation) does not replace it.
         if stage != "after_send" and self.refusal is not None and self.refusal[0] == "after_send":
             return
-        self.refusal = (stage, code if type(code) is str and code in cloud_send_admission.REFUSAL_CODES else "unknown")
-        self.provider_stop = stop if type(stop) is str and stop in cloud_send_admission.REFUSAL_CODES else None
+        self.refusal = (stage, code if type(code) is str and code in cloud_send_admission.refusal_codes() else "unknown")
+        self.provider_stop = stop if type(stop) is str and stop in cloud_send_admission.refusal_codes() else None
 
     def _observe_attempt(self, metadata):
         """Remember a possible send even if owner dispatch or the accounting write fails."""

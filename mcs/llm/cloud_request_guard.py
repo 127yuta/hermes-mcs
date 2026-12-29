@@ -65,7 +65,7 @@ def classify_unit_stop(stop, *, progress, history, cloud_requested=True):
     stage, code = stop if type(stop) is tuple and len(stop) == 2 else ("pre_send", "unknown")
     if type(stage) is not str or stage not in cloud_send_admission.STAGES:
         return "hold", "unknown", False
-    code = code if type(code) is str and code in cloud_send_admission.REFUSAL_CODES else "unknown"
+    code = code if type(code) is str and code in cloud_send_admission.refusal_codes() else "unknown"
     verdict = cloud_send_admission.classify_refusal(stage, code, progress=progress)
     if verdict == "defer" and not cloud_requested:
         verdict = "hold"

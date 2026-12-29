@@ -598,6 +598,93 @@ async function checkLLMRegistration() {
   }
 }
 
+async function checkJevSettings() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
+  const original = {reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost, api: sandbox.api};
+  const calls = [], sample = "synthetic-local-only";
+  const policy = {state: "no_key", providers: [], jev: {state: "local", daily_requests: 80}};
+  let saved = false, enabled = false, accept = false, key;
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true, csrf: "test-only"});
+    sandbox.api = async () => ({keys: {jev: saved ? "saved" : "missing"}, enabled: {jev: enabled}, policy});
+    sandbox.reviewAction = async review => {
+      const controls = review.controls.at(-1), confirm = find(controls, input => input.type === "checkbox");
+      assert.ok(confirm.required);
+      assert.equal(review.collect(), null);
+      if (!saved) {
+        assert.match(review.title, /TypeSafe JevのAPIキーを登録/);
+        assert.match(review.description, /保存だけでは送信を開始しません/);
+        key = find(controls, input => input.type === "password");
+        assert.ok(key.required && !key.name && !key.value);
+        key.value = "sk-" + sample;
+        key.oninput();
+        assert.match(content(controls), /他の提供元/);
+        key.value = sample;
+        key.oninput();
+        assert.doesNotMatch(content(controls), /他の提供元|synthetic-local-only/);
+      } else {
+        assert.match(review.title, /TypeSafe Jevの送信をオン/);
+        assert.equal(findAll(controls, input => input.type === "password").length, 0);
+        assert.match(content(review.controls[1]), /施設確認が必要.*1日最大80件/s);
+        assert.doesNotMatch(review.description, /自動選択/);
+      }
+      if (!accept) return null;
+      confirm.checked = true;
+      return review.collect();
+    };
+    sandbox.csrfPost = async (path, body) => {
+      const step = path.split(".").pop(), provider = "jev", ticket = "one-review";
+      calls.push(step);
+      assert.equal(body.provider, provider);
+      if (step === "preview") {
+        assert.deepEqual(Object.keys(body).sort(), saved ? ["enabled", "provider"] : ["provider"]);
+        if (saved) assert.equal(body.enabled, true);
+        return {ok: true, data: {ticket, provider, reason: saved ? "enable" : "register", enabled: saved,
+          policy: saved ? {...policy, jev: {...policy.jev, state: "review"}} : policy}};
+      }
+      assert.equal(body.ticket, ticket);
+      assert.equal(key.value, "");
+      if (step === "result") {
+        assert.deepEqual(Object.keys(body).sort(), ["provider", "ticket"]);
+        return {ok: true, data: {provider, state: "saved"}};
+      }
+      assert.equal(body.confirm_human, true);
+      if (!saved) {
+        assert.equal(body.api_key, sample);
+        saved = true;
+        return {ok: true, data: {provider, state: "saved"}};
+      }
+      assert.deepEqual(Object.keys(body).sort(), ["confirm_human", "provider", "reason", "ticket"]);
+      assert.equal(body.reason, "enable");
+      enabled = true;
+      policy.jev.state = "review";
+      return {ok: false, unknown: true, data: {}};
+    };
+    const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
+    await load();
+    box.querySelector("details").open = true;
+    const register = button(box, "APIキーを登録");
+    await register.onclick();
+    assert.equal(key.value, "");
+    accept = true;
+    await register.onclick();
+    assert.match(content(box), /送信はオフです/);
+    const toggle = button(box, "送信をオンにする");
+    await Promise.all([toggle.onclick(), toggle.onclick()]);
+    assert.ok(toggle.hidden);
+    await button(box, "今回の保存結果を確認").onclick();
+    assert.match(content(box), /送信をオンにしました/);
+    assert.ok(!button(box, "送信をオフにする").hidden);
+    assert.ok(!content(box).includes(sample));
+    assert.deepEqual(calls, ["preview", "preview", "save", "preview", "save", "result"]);
+  } finally {
+    Object.assign(sandbox, original);
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkPatientProgress() {
   const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
   const prior = {...hc};
@@ -769,6 +856,7 @@ module.exports = [
   collected("LLM稼働状況: 非表示・再表示・手動更新と画面離脱で定期通信を重ねない", checkModelPollVisibility),
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
+  collected("LLM稼働状況: Jevの初回登録・送信切替と結果確認", checkJevSettings),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),

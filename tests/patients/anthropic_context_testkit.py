@@ -179,7 +179,7 @@ def cloud(runtime, monkeypatch):
                         return
                     import cloud_send_admission
                     code = loss or (state.reason if type(state.reason) is str
-                                    and state.reason in cloud_send_admission.REFUSAL_CODES else None)
+                                    and state.reason in cloud_send_admission.refusal_codes() else None)
                     if code is not None:
                         self.refusal = ("pre_send", code)
                         raise cloud_inference.CloudFallback("cloud_send_blocked")

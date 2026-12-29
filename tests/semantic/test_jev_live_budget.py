@@ -38,6 +38,51 @@ def _used(home):
         return jev_usage_today(db)
 
 
+@pytest.mark.parametrize("operation", ["models", "evaluate"])
+@pytest.mark.parametrize("when", ["before", "reserved", "replaced"])
+def test_jev_off_stops_live_calls_before_and_after_reservation(home, monkeypatch, operation, when):
+    env = home / ".env"
+    env.write_text("TYPESAFE_API_KEY=synthetic\n")
+    env.chmod(0o600)
+    original = jev._reserve_live_usage
+
+    def reserve(*args):
+        result = original(*args)
+        if when == "reserved":
+            env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=off\n")
+        return result
+
+    def refused(*args, reservation_day=None, **kwargs):
+        pytest.fail("provider should be stopped")
+
+    monkeypatch.setattr(jev, "_reserve_live_usage", reserve)
+    with jev.live_client("synthetic", operation="jev_value", root=str(home), post_fn=refused) as client:
+        monkeypatch.setattr(client._client, "request", refused)
+        if when == "before":
+            env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=off\n")
+        if when == "replaced":
+            env.write_text("TYPESAFE_API_KEY=other\n")
+        with pytest.raises(jev.JevError) as blocked:
+            if operation == "models":
+                client.models()
+            else:
+                _evaluate(client)
+        assert blocked.value.detail == "jev_key_changed"
+    assert _used(home) == (1 if when == "reserved" else 0)
+
+
+def test_explicit_key_does_not_bypass_existing_switch(home):
+    env = home / ".env"
+    env.write_text("MCS_JEV_ENABLED=off\n")
+    env.chmod(0o600)
+    with jev.live_client("synthetic", operation="semantic_bench", root=str(home),
+                         post_fn=lambda *args: pytest.fail("provider should be stopped")) as client:
+        with pytest.raises(jev.JevError) as blocked:
+            _evaluate(client)
+        assert blocked.value.detail == "jev_key_changed"
+    assert _used(home) == 0
+
+
 @pytest.mark.parametrize("cap", [None, 20000])
 def test_manual_post_and_models_get_cannot_exceed_shared_10000(home, monkeypatch, cap):
     if cap is not None:

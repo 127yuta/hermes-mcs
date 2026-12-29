@@ -1501,6 +1501,7 @@ def _quality_bind_client(st):
             job_budget=scfg["job_budget_seconds"], max_attempts=1)
     else:
         client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
+            key_current=lambda key=st.key: bool(key) and semantic_jev.api_key() == key,
             attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
             max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):
