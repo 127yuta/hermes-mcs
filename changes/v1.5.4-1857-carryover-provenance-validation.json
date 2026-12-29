@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "前回の処方から引き継ぐ調剤方法と服用期間の照合処理を追加",
+  "summary": "今回の変更で処方の入力や登録の操作は変わりません。前回から採用した欄について、確認後に中止や残薬の再計数などがあったときに、再確認が必要な対象と理由を特定する処理を追加しました。",
+  "upgrade": "追加の操作は不要です。登録や服用期間の確定への組込みは別の変更で行います。",
+  "details": [
+    "前回Do、履歴からの複製、紙と手帳のQR読取り、手入力を区別し、手修正した欄から前回の由来を外します。",
+    "元の処方版と行、調剤グループ、採用した患者既定や補正、該当する記録がなかった期間も照合します。",
+    "同じ受付番号と内容での再送と、登録後に処方の版が変わった場合を区別します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_carryover_validation.py", "tests/homecare/test_pharmacy_carryover_validation.py", "docs/specs/pharmacy-carryover-validation.md"]
+}
