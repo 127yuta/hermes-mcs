@@ -8962,6 +8962,7 @@
    "needs": {
     "ui_kit.js": [
      "el",
+     "icon",
      "postTime"
     ],
     "homecare_registry.js": [

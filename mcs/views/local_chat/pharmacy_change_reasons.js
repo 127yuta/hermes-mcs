@@ -314,7 +314,7 @@ async function rxMedicationOriginals(rx, version = rx.version) {
 
 // Resolve both display ordinals to the stored positions used by change-reasons.
 // Do not copy quotes, speakers or the reason text into this prescription.
-async function rxMedicationReasons(patient, current, before, after) {
+async function rxMedicationReasons(patient, current, before, after, registered) {
   if (!rxMedicationClinical() || !before && !after || before && !before.prescription_id || after && !after.original) return [];
   const archived = before && current && before.prescription_id === current.prescription_id && before.version < current.version;
   async function read(row) {
@@ -336,9 +336,18 @@ async function rxMedicationReasons(patient, current, before, after) {
   if (before && !a.target || after && !b.target) return [];
   const same = (left, right) => right ? left && rxEqual(rxMedicationRef(left), rxMedicationRef(right)) &&
     rxMedicationSameDirections(left.line, right.line) : !left;
-  return (after ? b : a).items.filter(item =>
-    (item.state === "current" || archived && !after && item.state === "historical" && item.change_kind === "stop") &&
-    same(item.pair.before, a.target) && same(item.pair.after, b.target));
+  return (after ? b : a).items.filter(item => {
+    if (item.state !== "current" && item.state !== "historical") return false;
+    if (!same(item.pair.before, a.target)) return false;
+    if (item.state === "current") return same(item.pair.after, b.target);
+    if (!after) return archived && item.change_kind === "stop" && !item.pair.after;
+    // Linking a reason advances the prescription edition. Only the verified
+    // decision can retain that link. Its old row number belongs to that edition.
+    const target = item.pair.after;
+    return registered && registered.reason_id === item.reason_id && registered.reason_version === item.version &&
+      target?.prescription_id === current.prescription_id && target.version < current.version &&
+      rxMedicationSameDirections({...target.line, rp_no: b.target.line.rp_no}, b.target.line);
+  });
 }
 
 function rxMedicationInput({before, after, oldOnly, clinical, reasons, first, role, relation, evidence, confirmation,
@@ -582,7 +591,7 @@ function rxMedicationEditor(grid, patient, current) {
       clearError();
       invalid = input;
       input.setAttribute("aria-invalid", "true");
-      input.parentElement.append(feedback);
+      input.closest(".rx-field").append(feedback);
       feedback.textContent = message;
       focus(input);
     };
@@ -659,7 +668,14 @@ function rxMedicationEditor(grid, patient, current) {
     const slots = RX_MED_SLOTS.map(value => el("input", null, "", {
       type: "checkbox", value, name: "med_timings", checked: !!item.timings?.includes(value)}));
     const reason = select("reason", {}), reasons = new Map();
-    const reasonField = rxLabeled("変更理由", reason), pendingField = rxLabeled("未確認の点", pending);
+    const reasonText = el("span", null, "rx-med-reason-detail", {"aria-hidden": "true"});
+    const reasonField = rxLabeled("変更理由", el("span", null, "scope-choice", reasonText, icon("chevron"), reason));
+    const pendingField = rxLabeled("未確認の点", pending);
+    const showReason = () => {
+      reasonText.textContent = [...reason.options].find(option => option.value === reason.value)?.textContent || "";
+    };
+    reason.onchange = showReason;
+    showReason();
     const advice = el("p", "", "hc-note");
     const refresh = () => {
       pendingField.hidden = confirmation.value === "confirmed";
@@ -669,25 +685,31 @@ function rxMedicationEditor(grid, patient, current) {
         resume: "再開の指示に書かれた薬・量・時点を確認してください。"}[relation.value] || "";
       advice.hidden = !advice.textContent;
     };
-    let lookup = 0;
+    const registeredPrevious = first.value;
+    const retainedOnly = value => after && value?.state === "historical";
+    let lookup = 0, registered;
     const readReasons = async () => {
       const turn = ++lookup;
       refresh();
       reason.replaceChildren(el("option", "選択してください", "", {value: ""}));
       reasons.clear();
       reason.value = "";
+      showReason();
       if (!canLinkReason || reasonField.hidden || !valid()) return;
       reasonField.append(feedback);
       feedback.textContent = "変更理由を読み込んでいます。";
       try {
-        const choices = await rxMedicationReasons(patient, current, options.get(first.value), after);
+        const choices = await rxMedicationReasons(patient, current, options.get(first.value), after,
+          first.value === registeredPrevious && registered);
         if (!valid() || turn !== lookup || !sameRows()) return;
         for (const value of choices) {
           const key = String(value.reason_id);
           reasons.set(key, value);
-          reason.append(el("option", `理由${key}・第${value.version}版　${RX_CHANGE_TYPE[value.change_kind]}　${RX_REASON_TYPE[value.reason_kind]}　${RX_REASON_CHECK[value.confirmation]}`, "", {value: key}));
+          const label = retainedOnly(value) ? "登録時の理由" : "理由";
+          reason.append(el("option", `${label}${key}・第${value.version}版　${RX_CHANGE_TYPE[value.change_kind]}　${RX_REASON_TYPE[value.reason_kind]}　${RX_REASON_CHECK[value.confirmation]}`, "", {value: key}));
           if (item.reason_id === value.reason_id && item.reason_version === value.version) reason.value = key;
         }
+        showReason();
         feedback.textContent = choices.length ? "" : "この版と行の組に結び付く変更理由は見つかりません。";
       } catch {if (valid() && turn === lookup) feedback.textContent = "変更理由を取得できません。";}
     };
@@ -718,6 +740,9 @@ function rxMedicationEditor(grid, patient, current) {
       if (!next) return;
       const updated = {before, after, item: next, corrects: entry?.number || entry?.corrects};
       if (entry && rxEqual(rxMedicationValue(entry, live), rxMedicationValue(updated, live))) return cancel.click();
+      if (next.reason_id && retainedOnly(reasons.get(reason.value))) {
+        return fail(reason, "判断を変えるときは登録時の変更理由を使えません。今回の根拠を選び直してください。");
+      }
       if (entry?.number && !clinical) return fail(first, "登録済みの変更の訂正には薬剤師の確定権限が必要です。");
       if (entry?.number) removed.set(entry.number, "correction");
       if (entry) entries.splice(entries.indexOf(entry), 1, updated);
@@ -809,17 +834,18 @@ function rxMedicationEditor(grid, patient, current) {
     showPair();
     refresh();
     focus(first);
-    if (original && !original.line && entry?.number) {
-      feedback.textContent = "記録時の旧指示を読み込んでいます。";
+    if (entry?.number && (original && !original.line || item.reason_id)) {
+      feedback.textContent = "記録時の指示を読み込んでいます。";
       rxMedicationOriginals(current).then(({events}) => {
         if (!valid() || !sameRows()) return;
         const event = events.get(entry.number);
-        if (event?.before) add(event.before);
+        if (!event.issues.length) registered = event.item;
+        if (event.before) add(event.before);
         showPair();
-        if (first.value !== JSON.stringify(rxMedicationRef(original))) return;
-        feedback.textContent = event?.issues.length ? "旧指示の版か根拠を再確認してください。" : "";
+        if (first.value !== registeredPrevious) return;
+        feedback.textContent = event.issues.length ? "旧指示の版か根拠を再確認してください。" : "";
         if (item.reason_id) readReasons();
-      }).catch(() => {if (valid()) feedback.textContent = "記録時の旧指示を取得できません。";});
+      }).catch(() => {if (valid()) feedback.textContent = "記録時の指示を取得できません。";});
     } else if (item.reason_id) readReasons();
   }
   load(current);

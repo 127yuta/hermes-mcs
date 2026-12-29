@@ -204,9 +204,9 @@ function medicationCase(items = [medPlan], pharmacist = true, lines, extra = {})
     lines: [{...first, dosage: {...first.dosage, amount: "2"}}]};
   delete prior.medication_changes;
   const ref = (r, i) => ({prescription_id: r.prescription_id, version: r.version, issued_on: r.issued_on, position: i, line: r.lines[i - 1]});
-  const detail = on => ({patient_id: 1, prescription_id: 42, version: 3, current_version: 3, historical: false, voided: false,
+  const detail = on => ({patient_id: 1, prescription_id: 42, version: rx.version, current_version: rx.version, historical: false, voided: false,
     on, lines: lines.map((_, i) => ref(rx, i + 1)), withdrawals: [], events: items.map((item, i) => ({
-      prescription_id: 42, version: 3, number: i + 1, item, before: item.previous ?
+      prescription_id: 42, version: rx.version, number: i + 1, item, before: item.previous ?
         ref(item.previous.prescription_id ? prior : rx, item.previous.position) : null, after: item.position ? ref(rx, item.position) : null,
       issues: [], timings: {morning: {state: "active", applies: "after"}, evening: {state: "awaiting_resume", applies: "review"}}}))});
   h.answers[prescriptions] = p => p.part ? detail(p.on) : {items: [rx, prior], previous: [prior], more: false};
@@ -483,6 +483,128 @@ async function medicationGuard() {
     await settle();
     assert.equal(h.reads.length, before + 1);
     assert.doesNotMatch(content(med.panel), /別患者の合成薬/);
+    assert.equal(h.updated().length, 0);
+  } finally {done();}
+}
+
+// Linking the reason recorded for edition 1 creates edition 2. The reason's
+// archived position is not a position in edition 2, even for the same course.
+function linkedMedicationCase(plan = medPlan) {
+  const item = {...plan, evidence: "change_reason", reason_id: 11, reason_version: 1};
+  const test = medicationCase([item], true, undefined, {version: 2});
+  const {h, rx, prior, detail} = test;
+  const before = item.previous ? {...detail("").events[0].before, position: 7} : null;
+  const after = {...detail("").lines[0], position: 4};
+  const reason = {reason_id: 11, version: 1, state: "historical", prescription_version: 1, position: 6,
+    change_kind: before ? "decrease" : "start", reason_kind: "assessment", confirmation: "confirmed", assessment: "合成の見立て",
+    pair: {before, after: {...after, version: 1, position: 6, line: {...after.line, rp_no: 2}}}};
+  const current = {...reason, reason_id: 12, state: "current", prescription_version: 2, position: 4, pair: {before, after}};
+  const history = {patient_id: 1, prescription_id: rx.prescription_id, version: 2, current_version: 2,
+    voided: false, current_lines: [after], items: [reason, {...reason, reason_id: 13}]};
+  h.answers[route] = p => p.prescription === prior.prescription_id ?
+    {...history, prescription_id: prior.prescription_id, current_lines: [before], items: []} : history;
+  return {...test, item, history, reason, current};
+}
+
+async function medicationRetainedReason() {
+  for (const amount of ["1", "1.0", "０１．００"]) {
+    const {h, grid, med, form, field, rx, item, submit, done} = linkedMedicationCase();
+    try {
+      await settle();
+      h.type(form, amount, grid.rows()[0].inputs.amount);
+      med.targets()[0].click();
+      await settle();
+      assert.equal(field("reason").value, "11", amount);
+      assert.deepEqual(field("reason").options.map(o => o.value), ["", "11"]);
+      const display = med.panel.querySelector(".rx-med-reason-detail");
+      assert.equal(display.textContent, field("reason").options[1].textContent);
+      assert.match(display.textContent, /理由11・第1版.*減量.*薬剤師の評価.*確認済み/);
+      assert.doesNotMatch(content(med.panel), /合成の見立て/);
+      button(form, "訂正して反映").click();
+      assert.ok(!med.editing);
+      h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+        lines: rx.lines, medication_changes: request.values.medication_changes});
+      await submit();
+      const values = h.updated()[0][1].values;
+      assert.deepEqual(values.medication_changes, [item]);
+      assert.equal(values.medication_withdrawals, undefined);
+      assert.equal(values.lines[0].dosage.amount, amount);
+    } finally {done();}
+  }
+}
+
+async function medicationStartReason() {
+  const {med, form, field, item, done} = linkedMedicationCase({position: 1, role: "new", relation: "none",
+    timings: [], starts_on: medPlan.starts_on, confirmation: "confirmed"});
+  try {
+    await settle();
+    med.targets()[0].click();
+    await settle();
+    assert.equal(field("reason").value, "11");
+    assert.match(med.panel.querySelector(".rx-med-reason-detail").textContent, /開始/);
+    button(form, "訂正して反映").click();
+    assert.ok(!med.editing);
+    assert.deepEqual(JSON.parse(JSON.stringify(med.collect())), {medication_changes: [item]});
+  } finally {done();}
+}
+
+async function medicationReasonCorrection() {
+  const {h, grid, med, form, field, set, history, current, item, done} = linkedMedicationCase();
+  try {
+    history.items.unshift(current);
+    await settle();
+    med.targets()[0].click();
+    await settle();
+    assert.equal(field("reason").value, "11");
+    set({starts_on: "2027-01-07"});
+    button(form, "訂正して反映").click();
+    assert.equal(document.activeElement, field("reason"));
+    assert.match(content(med.panel), /登録時の変更理由/);
+    assert.equal(med.collect().medication_withdrawals, undefined);
+    set({reason: "12"});
+    assert.match(med.panel.querySelector(".rx-med-reason-detail").textContent, /理由12・第1版.*確認済み/);
+    button(form, "訂正して反映").click();
+    assert.equal(med.collect().medication_changes[0].reason_id, 12);
+    assert.equal(med.collect().medication_withdrawals[0].reason, "correction");
+    button(form, "変更1の訂正を取り消す").click();
+    med.open(grid.rows()[0]);
+    await button(form, "履歴から選ぶ").onclick();
+    set({previous: JSON.stringify(item.previous), evidence: "change_reason"});
+    await settle();
+    assert.deepEqual(field("reason").options.map(o => o.value), ["", "12"]);
+    assert.equal(field("reason").value, "");
+    assert.equal(h.updated().length, 0);
+  } finally {done();}
+}
+
+async function medicationInvalidReason() {
+  const {h, med, form, field, set, history, reason, detail, done} = linkedMedicationCase();
+  try {
+    await settle();
+    const {before, after} = reason.pair;
+    for (const invalid of [{state: "withdrawn"}, {state: "unavailable"}, {version: 2}, {reason_id: 13},
+      {pair: {before: {...before, position: 8}, after}}, {pair: {before, after: {...after, version: 2}}},
+      {pair: {before, after: {...after, line: {...after.line, dosage: {...after.line.dosage, amount: "1.01"}}}}}]) {
+      history.items = [{...reason, ...invalid}];
+      med.targets()[0].click();
+      await settle();
+      assert.equal(field("reason").value, "");
+      button(form, "訂正して反映").click();
+      assert.equal(document.activeElement, field("reason"));
+      button(form, "やめる").click();
+    }
+    history.items = [reason];
+    h.answers[prescriptions] = p => {
+      const data = detail(p.on);
+      data.events[0].issues = ["reason_unavailable"];
+      return data;
+    };
+    med.targets()[0].click();
+    await settle();
+    assert.equal(field("reason").value, "");
+    set({previous: ""});
+    await settle();
+    assert.doesNotMatch(med.panel.querySelector(".rx-med-reason-detail").textContent, /理由11/);
     assert.equal(h.updated().length, 0);
   } finally {done();}
 }
@@ -882,6 +1004,10 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1760 reopen a saved reason without withdrawing the unchanged judgment", medicationRetainedReason)),
+  whenPharmacy(collected("1760 retain a start reason without a previous prescription", medicationStartReason)),
+  whenPharmacy(collected("1760 only a current reason can support a revised or new judgment", medicationReasonCorrection)),
+  whenPharmacy(collected("1760 never restore a withdrawn or unavailable reason", medicationInvalidReason)),
   whenPharmacy(collected("1760 preserve a registered total across dose spellings and reject changed or ambiguous amounts", medicationDoseBinding)),
   whenPharmacy(collected("1760 compare fractional single doses, units and conversion at preview precision", medicationDoseDetails)),
   whenPharmacy(collected("1760 distinguish the retained paper row from a deleted row in an earlier edition", medicationPaperEdition)),
