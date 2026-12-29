@@ -474,7 +474,9 @@ async function checkActiveEntries() {
     const options = [[], [nursing], ...(loaded ? [[pharmacy], [nursing, pharmacy], [pharmacy, nursing]] : [])];
     for (const active of options) {
       hc.meta.modules = active;
-      assert.equal(sandbox.canReadChangeWork(), active.includes(pharmacy));
+      assert.equal(hc.enabledModules().some(mod => !!mod.todayChangeWork), active.includes(pharmacy));
+      if (loaded) assert.equal(sandbox.canReadChangeWork(), active.includes(pharmacy));
+      else assert.equal(typeof sandbox.canReadChangeWork, "undefined");
       for (const [mode, module] of [["nursing.chart", nursing], ["pharmacy.episode", pharmacy], ["patients", null]]) {
         hc.mode = mode;
         assert.equal(run("defaultPatientTab()"), active.includes(module) ? mode : "sheet");

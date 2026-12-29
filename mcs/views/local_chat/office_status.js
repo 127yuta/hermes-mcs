@@ -292,7 +292,7 @@ async function showOfficeSystem() {
   shell.heading("システムの状態", "お知らせ・データの取得・処理待ち・バックアップを確認する");
   officeLoading("system");
   try {
-    const data = await api("ops/system.status", {}, {signal: current.signal});
+    const data = await api("ops/system.status", undefined, {signal: current.signal});
     if (current()) {
       const models = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
       hcMain(officePage("system", news, ...systemDetails(data), models));
