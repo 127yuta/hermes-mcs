@@ -1,0 +1,156 @@
+"""元の指示と発効範囲が証明できる変更束ねと読取専用集計の検証（#1804）— 完全合成データ。"""
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+import random
+import sys
+import unittest
+
+_MCS_DIR = str(Path(__file__).resolve().parents[2] / "mcs")
+if _MCS_DIR not in sys.path:
+    sys.path.insert(0, _MCS_DIR)
+import _mcs_path  # noqa: E402, F401
+from homecare_records import InvalidFields  # noqa: E402
+import pharmacy_change_grouping as cg  # noqa: E402
+
+_DEFAULT = object()
+
+
+def _rec(idx=1, *, patient_id=10, source_key=1, department="内科", base=(100, 1), current=(101, 1),
+         instruction_id="inst-eve-1", change_kind="timing", starts_on="2027-01-10", ends_on="2027-01-23",
+         timings=("evening",), drug_code=None, drug_name=None, strength="5mg", rp_no=1,
+         dose_diff=None, timing_diff=_DEFAULT, date_diff=None, input_required=None, **extra):
+    code = drug_code if drug_code is not None else f"1111001F{idx:04d}"
+    t_diff = {"before": ["morning"], "after": list(timings)} if timing_diff is _DEFAULT else timing_diff
+    return {
+        "patient_id": patient_id, "source_key": source_key, "department": department,
+        "base_edition": {"prescription_id": base[0], "version": base[1]} if base else None,
+        "current_edition": {"prescription_id": current[0], "version": current[1]} if current else None,
+        "instruction_id": instruction_id, "origin_kind": "inquiry", "instruction_version": 1,
+        "change_kind": change_kind, "timings": list(timings), "rp_no": rp_no,
+        "effective_period": {"starts_on": starts_on, "ends_on": ends_on, "first_timing": None, "last_timing": None},
+        "code_system": "yj", "drug_code": code, "drug_name": drug_name or f"合成薬{idx}", "strength": strength,
+        "before_ref": {"prescription_id": base[0], "version": base[1], "position": idx, "origin_position": idx, "line_id": f"B-{idx}", "rp_no": rp_no} if base else None,
+        "after_ref": {"prescription_id": current[0], "version": current[1], "position": idx, "origin_position": idx, "line_id": f"A-{idx}", "rp_no": rp_no} if current else None,
+        "dose_diff": dose_diff, "timing_diff": t_diff, "date_diff": date_diff, "input_required": input_required, **extra,
+    }
+
+
+class TestPharmacyChangeGrouping(unittest.TestCase):
+    def test_twelve_drugs_same_evening_instruction_vs_twelve_independent(self):
+        same = [_rec(i, rp_no=(i - 1) // 4 + 1) for i in range(1, 13)]
+        snapshot = deepcopy(same)
+        res = cg.group_change_records(10, same)
+        self.assertEqual(same, snapshot)
+        self.assertEqual((res["status"], res["no_change_confirmed"]), (cg.STATUS_READY, False))
+        self.assertEqual((res["summary"]["instruction_count"], res["summary"]["diff_count"], res["summary"]["affected_drug_count"]), (1, 0, 12))
+        grp = res["groups"][0]
+        self.assertEqual((grp["unit_kind"], grp["drug_count"], grp["rp_numbers"]), (cg.UNIT_INSTRUCTION, 12, [1, 2, 3]))
+        self.assertTrue(all(it["before_ref"]["version"] == 1 and it["stable_key"].startswith(it["drug_key"]) for it in grp["items"]))
+        res_indep = cg.group_change_records(10, [_rec(i, instruction_id=f"inst-indep-{i}") for i in range(1, 13)])
+        self.assertEqual((res_indep["summary"]["instruction_count"], res_indep["summary"]["affected_drug_count"]), (12, 12))
+
+    def test_distinctions_and_no_display_or_separate_pack_merge(self):
+        rows = [
+            _rec(1, timings=("morning",), timing_diff={"before": ["noon"], "after": ["morning"]}),
+            _rec(2, timings=("evening",)), _rec(3, starts_on="2027-01-01", ends_on="2027-01-07"),
+            _rec(4, starts_on="2027-01-08", ends_on="2027-01-14"), _rec(5, source_key=2),
+            _rec(6, base=(100, 2)), _rec(7, current=(101, 2)), _rec(8, instruction_version=2),
+            _rec(9, timings=("evening", "morning")), _rec(10, timings=("morning", "evening")),
+        ]
+        res = cg.group_change_records(10, rows)
+        self.assertEqual((res["summary"]["instruction_count"], res["summary"]["affected_drug_count"]), (9, 10))
+        specs = [
+            _rec(1, instruction_id=None, drug_code="2149019F1020", drug_name="合成降圧薬錠", strength="2.5mg", packing="別包"),
+            _rec(2, instruction_id=None, drug_code="2149019F2026", drug_name="合成降圧薬錠", strength="5mg", packing="別包"),
+            _rec(3, instruction_id=None, drug_code="", code_system="", drug_name="合成降圧薬錠", strength="2.5mg", packing="別包"),
+            _rec(4, instruction_id=None, drug_code="", code_system="", drug_name="合成降圧薬錠", strength="5mg", packing="別包"),
+        ]
+        res_spec = cg.group_change_records(10, specs)
+        self.assertEqual((res_spec["summary"]["instruction_count"], res_spec["summary"]["diff_count"], res_spec["summary"]["affected_drug_count"]), (0, 4, 4))
+        self.assertTrue(all(g["unit_kind"] == cg.UNIT_DIFF and "missing_instruction_id" in g["unproved_reasons"] for g in res_spec["groups"]))
+        orig = _rec(2, instruction_id="inst-pos2", change_kind="dose", dose_diff={"before": "5mg", "after": "2.5mg"})
+        recreated = _rec(2, instruction_id="inst-pos2", change_kind="dose", dose_diff={"before": "5mg", "after": "10mg"},
+                         recreated=True, before_ref=None,
+                         after_ref={"prescription_id": 101, "version": 1, "position": 2, "origin_position": None, "line_id": "A-2-new", "rp_no": 1})
+        res_re = cg.group_change_records(10, [orig, recreated])
+        self.assertEqual((res_re["summary"]["instruction_count"], res_re["summary"]["diff_count"]), (1, 1))
+        self.assertNotEqual(res_re["groups"][0]["items"][0]["stable_key"], res_re["groups"][1]["items"][0]["stable_key"])
+
+    def test_count_separation_independent_axes_and_uncomparable_never_zero(self):
+        r_dose = _rec(1, instruction_id="inst-dose", change_kind="dose", dose_diff={"before": "1錠", "after": "2錠"},
+                      timing_diff={"before": ["morning"], "after": ["evening"]},
+                      date_diff={"before": "2027-01-01", "after": "2027-01-10"}, input_required=["starts_on"])
+        res = cg.group_change_records(10, [r_dose, _rec(1, instruction_id="inst-timing", change_kind="timing", dose_diff=None)])
+        self.assertEqual((res["summary"]["instruction_count"], res["summary"]["affected_drug_count"]), (2, 1))
+        dose_item = next(g["items"][0] for g in res["groups"] if g["change_kind"] == "dose")
+        self.assertEqual(dose_item["diff_axes"], ["date", "dose", "input_required", "timing"])
+        self.assertEqual((dose_item["differences"]["dose"], dose_item["differences"]["input_required"]["fields"]), ({"before": "1錠", "after": "2錠"}, ["starts_on"]))
+        known = _rec(1, instruction_id="inst-known", change_kind="dose", dose_diff={"before": "5mg", "after": "2.5mg"}, timing_diff=None)
+        partial = cg.group_change_records(10, [known, _rec(2, instruction_id="inst-bad", status="undecidable")])
+        self.assertEqual((partial["status"], partial["no_change_confirmed"], partial["has_uncertainty"], partial["summary"]["uncomparable_count"]), (cg.STATUS_PARTIAL, False, True, 1))
+        self.assertEqual(partial["groups"][0]["items"][0]["differences"]["dose"], {"before": "5mg", "after": "2.5mg"})
+        for reason in cg.UNCOMPARABLE_REASONS:
+            r = cg.group_change_records(10, [_rec(1, status=reason)])
+            self.assertEqual((r["status"], r["no_change_confirmed"], r["summary"]["uncomparable_reasons"]), (cg.STATUS_UNCOMPARABLE, False, [reason]))
+            r_top = cg.group_change_records(10, [], comparison_status=reason)
+            self.assertEqual((r_top["status"], r_top["no_change_confirmed"]), (cg.STATUS_UNCOMPARABLE, False))
+        clean = cg.group_change_records(10, [_rec(1, change_kind="none", timing_diff=None, dose_diff=None)])
+        self.assertEqual((clean["status"], clean["no_change_confirmed"], clean["has_uncertainty"]), (cg.STATUS_NO_CHANGE, True, False))
+
+    def test_reorder_cancel_stale_zero_remapping_and_auth_isolation(self):
+        rows = [
+            _rec(1, instruction_id="inst-a", change_kind="dose", dose_diff={"before": "1錠", "after": "2錠"}, response_seq=2),
+            _rec(2, instruction_id="inst-b", change_kind="timing", timings=("evening",), response_seq=2),
+            _rec(3, instruction_id="inst-c", change_kind="dose", status="cancelled", response_seq=2),
+            _rec(4, instruction_id="inst-d", change_kind="dose", response_seq=1),
+        ]
+        expected = cg.group_change_records(10, rows, expected_seq=2)
+        shuffled = list(rows)
+        random.Random(42).shuffle(shuffled)
+        self.assertEqual(expected, cg.group_change_records(10, shuffled, expected_seq=2))
+        self.assertEqual((expected["summary"]["affected_drug_keys"], expected["summary"]["uncomparable_reasons"]),
+                         (["yj:1111001F0001", "yj:1111001F0002"], ["cancelled", "delayed"]))
+        self.assertEqual({g["items"][0]["drug_key"]: g["items"][0]["before_ref"]["line_id"] for g in expected["groups"]},
+                         {"yj:1111001F0001": "B-1", "yj:1111001F0002": "B-2"})
+        mixed = [
+            _rec(1, patient_id=10, authorized=True), _rec(2, patient_id=99, authorized=True),
+            _rec(3, patient_id=10, authorized=False), _rec(4, patient_id=10, permitted=False, status="unavailable"),
+            _rec(5, patient_id=10, void_kind="wrong_patient", status="cancelled"),
+        ]
+        scoped = cg.group_change_records(10, mixed, allowed_patients={10})
+        self.assertEqual((scoped["summary"]["instruction_count"], scoped["summary"]["affected_drug_keys"], scoped["summary"]["uncomparable_count"]),
+                         (1, ["yj:1111001F0001"], 0))
+        denied = cg.group_change_records(10, mixed, allowed_patients={99})
+        self.assertEqual((denied["summary"]["instruction_count"], denied["summary"]["affected_drug_count"], denied["summary"]["uncomparable_count"]), (0, 0, 0))
+
+    def test_sixty_drugs_single_comparison_fetch_and_invalid_args(self):
+        requests = [
+            {"patient_id": 10, "source_key": 1, "base_prescription_id": 100, "base_version": 1,
+             "current_prescription_id": 101, "current_version": 1, "drug_key": f"yj:1111001F{i:04d}", "authorized": True}
+            for i in range(1, 61)
+        ] + [
+            {"patient_id": 99, "source_key": 2, "base_prescription_id": 200, "base_version": 1, "current_prescription_id": 201, "current_version": 1, "authorized": True},
+            {"patient_id": 10, "source_key": 3, "base_prescription_id": 300, "base_version": 1, "current_prescription_id": 301, "current_version": 1, "authorized": False},
+        ]
+        calls = []
+
+        def fetch(spec):
+            calls.append(spec)
+            return {"status": "ready", "response_seq": 3, "records": [_rec(i) for i in range(1, 61)]}
+
+        res = cg.collect_grouped_changes(10, requests, fetch, allowed_patients={10}, expected_seq=3)
+        self.assertEqual((len(calls), res["summary"]["comparison_fetch_count"], res["summary"]["instruction_count"], res["summary"]["affected_drug_count"]), (1, 1, 1, 60))
+        stale_res = cg.collect_grouped_changes(10, requests, lambda _s: {"status": "ready", "response_seq": 1, "records": [_rec(1)]}, expected_seq=3)
+        self.assertEqual((stale_res["summary"]["comparison_fetch_count"], stale_res["status"], stale_res["summary"]["uncomparable_reasons"]), (1, cg.STATUS_UNCOMPARABLE, ["delayed"]))
+        timeout_res = cg.collect_grouped_changes(10, requests[:10], lambda _s: (_ for _ in ()).throw(TimeoutError("delayed")))
+        self.assertEqual((timeout_res["summary"]["comparison_fetch_count"], timeout_res["status"], timeout_res["no_change_confirmed"]), (1, cg.STATUS_UNCOMPARABLE, False))
+        with self.assertRaises(InvalidFields):
+            cg.group_change_records(0, [])
+        with self.assertRaises(InvalidFields):
+            cg.collect_grouped_changes(10, "bad", fetch)
+
+
+if __name__ == "__main__":
+    unittest.main()
