@@ -96,10 +96,12 @@ def _assessment_reasons(raw):
     if not isinstance(raw, dict):
         return ["mid_course_change"]
     items = raw.get("reasons")
-    reasons = ([items.strip()] if isinstance(items, str) and items.strip()
-               else [it.strip() if isinstance(it, str) and it.strip() else "mid_course_change" for it in items]
-               if isinstance(items, (list, tuple, set, frozenset))
-               else ["mid_course_change"] if items is not None else [])
+    if isinstance(items, str):
+        reasons = [items.strip()] if items.strip() else []
+    elif isinstance(items, (list, tuple, set, frozenset)):
+        reasons = [it.strip() if isinstance(it, str) and it.strip() else "mid_course_change" for it in items]
+    else:
+        reasons = ["mid_course_change"] if items is not None else []
     return reasons or (["mid_course_change"] if raw.get("hold") else [])
 
 

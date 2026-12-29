@@ -68,15 +68,15 @@ def test_calendar_boundaries_and_zero_auto_dates_from_reference_info():
         (_entry(prev_start="2026-12-31", prev_end="2026-12-20"), "previous_period_reversed"),
         (_entry(prev_start="9999-12-18", prev_end="9999-12-31"), "date_out_of_range"),
         (mismatch_item, "explicit_end_mismatch"), (subst_item, "substituted_date_forbidden"),
-        (_entry(prev_start=None, prev_end=None, prev_extra={"dispensed_on": "2026-12-20", "expected_ended_on": "2026-12-31"}),
-         "substituted_date_forbidden"), (_entry(prev_extra={"date_source": "supply_runout"}), "substituted_date_forbidden"),
+        (_entry(prev_start=None, prev_end=None, prev_extra={"dispensed_on": "2026-12-20", "expected_ended_on": "2026-12-31"}), "substituted_date_forbidden"),
+        (_entry(prev_extra={"date_source": "supply_runout"}), "substituted_date_forbidden"),
         (_entry(cur_extra={"role": "unknown"}), "role_unconfirmed"), (_entry(cur_extra={"role": ["new"]}), "role_unconfirmed"),
         (_entry(assessment="hold"), "mid_course_change"), (_entry(assessment={"reasons": 123}), "mid_course_change"),
-        (_entry(assessment={"reasons": "discharge_old_packet"}), "discharge_old_packet"),
+        (_entry(assessment={"hold": True, "reasons": " "}), "mid_course_change"), (_entry(assessment={"reasons": "discharge_old_packet"}), "discharge_old_packet"),
         (_entry(match_status="ambiguous"), "match_ambiguous"), (_entry(match_status="duplicate"), "match_duplicate"),
         (_entry(match_status="interrupted"), "match_interrupted"), (_entry(match_status="resumed"), "match_resumed"),
-        (_entry(match_status="unresolved_change"), "match_unresolved_change"),
-        (_entry(match_status="conflict"), "match_conflict"), (_entry(match_status=["ambiguous"]), "match_unconfirmed"),
+        (_entry(match_status="unresolved_change"), "match_unresolved_change"), (_entry(match_status="conflict"), "match_conflict"),
+        (_entry(match_status=["ambiguous"]), "match_unconfirmed"),
     ] + [(_entry(prev_rx_extra=rx), r) for rx, r in (
         ({"period_confirmed_by": "   "}, "period_unconfirmed"), ({"period_confirmed_by": -1}, "period_unconfirmed"),
         ({"period_confirmed": 0}, "period_unconfirmed"), ({"voided_at": 1735600001.0}, "previous_voided"),
@@ -100,6 +100,8 @@ def test_calendar_boundaries_and_zero_auto_dates_from_reference_info():
     assert cont.evaluate_line(cur_h, _entry(prev_extra={"direction": None, "unreadable_direction": True}))["reference_started_on"] == "2027-01-01"
     pack = cont.evaluate_line(cur_h, _entry(cur_extra={"direction": {"form": "1", "supplements": [{"kind": "2", "text": "一包化"}]}}))
     assert pack["decision"] == cont.AUTO_INITIAL and pack["auto_started_on"] == "2027-01-01"
+    for blank in ("", " "):
+        assert cont.evaluate_line(cur_h, _entry(assessment={"hold": False, "reasons": blank}))["auto_started_on"] == "2027-01-01"
 
 
 def test_dispense_breakdown_vs_post_inquiry_effective_days_without_double_count():
@@ -135,8 +137,7 @@ def test_exclusions_mixed_rp_isolation_order_timezone_and_immutability():
     ):
         assert cont.evaluate_line(cur_h, item)["decision"] == cont.EXCLUDED
     entries = [
-        _entry(1, 1, cur_extra={"role": "new"}),
-        _entry(2, 2, cur_extra={"line_kind": "prn", "direction": {"form": "2", "supplements": []}}),
+        _entry(1, 1, cur_extra={"role": "new"}), _entry(2, 2, cur_extra={"line_kind": "prn", "direction": {"form": "2", "supplements": []}}),
         _entry(3, 3, cur_extra={"line_kind": "topical", "direction": {"form": "3", "supplements": []}}),
         _entry(4, 4, cur_extra={"line_kind": "injection", "direction": {"form": "5", "supplements": []}}),
         _entry(5, 5, cur_extra={"special_schedule": "weekly"}), _entry(6, 6, cur_extra={"interval_days": 2}),
@@ -144,8 +145,7 @@ def test_exclusions_mixed_rp_isolation_order_timezone_and_immutability():
         _entry(8, 8, cur_extra={"direction": {"form": "1", "supplements": [{"kind": "1", "text": "漸減"}]}}),
         _entry(9, 9, cur_extra={"partial_start_uncertain": True}), _entry(10, 10), _entry(11, 10, cur_extra={"role": "added"}),
         _entry(12, 11), _entry(13, 11, prev_start="2026-12-25", prev_end="2027-01-07"),
-        _entry(14, 12, assessment={"hold": True, "reasons": ["discharge_old_packet"]}),
-        _entry(15, 13), _entry(16, 13), _entry(17, None),
+        _entry(14, 12, assessment={"hold": True, "reasons": ["discharge_old_packet"]}), _entry(15, 13), _entry(16, 13), _entry(17, None),
     ]
     before_cur, before_entries = copy.deepcopy(cur_h), copy.deepcopy(entries)
     res = cont.plan_continuation(cur_h, entries)
@@ -156,9 +156,8 @@ def test_exclusions_mixed_rp_isolation_order_timezone_and_immutability():
     assert by_pos[10]["auto_started_on"] is None and "rp_mixed_eligibility" in by_rp[10]["reasons"]
     assert by_pos[12]["auto_started_on"] is None and by_pos[13]["auto_started_on"] is None and "rp_start_split" in by_rp[11]["reasons"]
     assert by_rp[12]["decision"] == cont.REFERENCE_ONLY and "discharge_old_packet" in by_rp[12]["reasons"]
-    assert by_rp[13]["decision"] == cont.AUTO_INITIAL and by_rp[13]["aggregated"] is True
-    assert by_rp[None]["decision"] == cont.AUTO_INITIAL and by_rp[None]["aggregated"] is False
-    assert cont.plan_continuation(cur_h, list(reversed(entries))) == res
+    assert by_rp[13]["decision"] == cont.AUTO_INITIAL and by_rp[13]["aggregated"] is True and by_rp[None]["aggregated"] is False
+    assert by_rp[None]["decision"] == cont.AUTO_INITIAL and cont.plan_continuation(cur_h, list(reversed(entries))) == res
     old_tz = os.environ.get("TZ")
     try:
         os.environ["TZ"] = "America/Los_Angeles"
