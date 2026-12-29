@@ -87,6 +87,15 @@
 
 ### 不具合修正
 
+- **Slackで外部共有が判明したときに送信を止めます**
+  送信の準備中や再試行を待つ間に外部共有が判明した場合も、送信の直前に止めます。共有を解除した後、カード通知を再開するためにどのサービスを再起動するかを案内します。
+
+- **本人の希望に結び付いた引用を検索結果から除きます**
+  共有を撤回した内容が検索結果の抜粋に出る問題を修正しました。検索結果への再掲を防ぐため、撤回前も引用部分を除きます。元の記録は残ります。
+
+- **処方箋のQRコードで確かめられない指示を示します**
+  漸減の段階や粉砕の可否が未確定のときは、「差分・確認」で理由を確認し、対象の薬名や用法の欄に戻れます。
+
 - **新しい投稿が続いても、古い投稿の解析を進めます**
   再評価だけが残った要約は未完了のまま、条件が整うまで別の解析に順番を譲ります。患者一覧の再集計が制限時間に達した場合は、残りを次回の収集に回します。収集が続いている間に別の処理が始まっても、実行中と確認した収集を中断扱いにしません。
 
@@ -133,6 +142,41 @@
 
 <details>
 <summary>技術詳細・根拠を表示</summary>
+
+#### 新着が続くと古い投稿の抽出が始まらない問題を修正
+
+- 抽出結果を保存したときや保存を待つ結果ができたときから、古い投稿を優先する回までの回数を数えます。意味解析を優先する時間は延ばしません。
+- 根拠: mcs/extract/llm/extract_llm_resident.py、tests/semantic/test_semantic_backlog_budget.py、docs/guides/CLOUD_LLM.md
+
+#### 紙の処方箋で確認が必要な指示を表示
+
+- 「差分・確認」から薬名や用法の欄に戻れます。剤を分けたときも、該当する剤に確認内容を示します。原本の指示を自動で確定することはありません。
+- 根拠: mcs/views/local_chat/pharmacy_read_focus.js、mcs/views/local_chat/pharmacy_read_review.js、tests/views/local_chat_dom/suites/rx_read_focus.js、docs/guides/manual/prescriptions.md
+
+#### 本人の希望に結び付いた引用を検索結果から除く
+
+- 共有先に検索画面を含めていないため、撤回前も希望に結び付いた引用を検索の対象と件数から外します。薬局機能を含まない構成で過去の引用を確認できない場合は、該当する訪問のメモと患者のプロフィール回答を検索に使いません。
+- 根拠: mcs/homecare/core/homecare_search.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_evidence.py、mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py
+
+#### Slackの送信準備中に判明した外部共有を反映
+
+- 確認結果は送り先ごとに記録します。カードは同じ送信の記録から未送信を確認できた場合だけ再開します。送信済みの本文や結果が不明な添付は自動で送り直しません。
+- 根拠: adapters/common/worker.py、adapters/common/worker_journal.py、adapters/slack/channel_kind.py、adapters/slack/channel_kind_store.py、adapters/slack/delivery.py、adapters/slack/standalone.py、adapters/slack/wire.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### 外部共有を解除した後の手順を通知方法ごとに案内
+
+- 運用専用の送り先で送信を保留していると誤解しないよう、患者情報を載せる通知と分けて案内します。送信結果が不明な通知の再送や承認の条件は変わりません。
+- 根拠: mcs/notify/notify_recovery_guidance.py、mcs/ops/setup/setup_check_warnings.py、tests/notify/test_notification_delivery_guidance.py、tests/ops/test_setup_check_slack_channels.py、docs/guides/INSTALLATION.md
+
+#### タグ作成前の追加修正を同じ版の履歴に記録
+
+- 前回と今回の承認、マージの履歴、タグがないことを確認します。結果が不明な操作があれば照合が済むまで記録を切り替えません。
+- 根拠: scripts/development/release_readiness.py、scripts/development/release_readiness_git.py、tests/release/test_release_readiness.py、docs/development/RELEASE_NOTES.md
+
+#### 並行処理中に終了した収集の原因を記録
+
+- 別の処理が実行中と判定した収集の診断記録は整理せず、次の収集で実行番号と開始時刻を照合して終了原因を記録します。
+- 根拠: mcs/ingest/run_check.py、mcs/ingest/run_interrupt.py、tests/ingest/test_run_interrupt.py
 
 #### 実行中の収集を中断として記録する問題を修正
 
