@@ -1507,7 +1507,7 @@ async function checkRpHeadAndComparison1719() {
       assert.match(content(orig1.parts.prep), /今回交付14日分/);
       wOrder.form.remove();
       // One named drug + one blank row mid-entry: paper-only and dispensed-present keep diff on the named row in either order.
-      const halfBlank = {drug_name: "", amount: "", unit: "", days: 21, usage: "朝食後", timings: ["morning"], direction: rxElectronicLine("合成A", {days: 21}).direction};
+      const halfBlank = {rp_no: 1, drug_name: "", amount: "", unit: "", days: 21, usage: "朝食後", timings: ["morning"], direction: rxElectronicLine("合成A", {days: 21}).direction};
       const halfDrug = rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]});
       const halfLines = reversed ? [halfBlank, halfDrug] : [halfDrug, halfBlank];
       const wHalf = workspace(h, rxPreviousRecord({
