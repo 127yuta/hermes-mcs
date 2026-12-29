@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "薬局と在宅台帳で共通の集計・判定処理を利用",
+  "summary": "申し送りの表示順、介入の集計期間、夜間処理の件数上限は変わりません。事業所の統計では、引き続き取得できなかった項目と実績が0件の項目を区別します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "同じ日に複数の訪問があるとき、申し送りを最初に確認できる訪問に一度だけ表示する判定を台帳側にまとめました。",
+    "薬局と事業所の統計が日付、割合、平均、中央値と未取得の判定に同じ処理を使うようにしました。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_carryovers.py", "mcs/homecare/core/homecare_inference_runs.py", "mcs/core/office_report_values.py", "mcs/homecare/pharmacy/pharmacy_round_summary.py"]
+}

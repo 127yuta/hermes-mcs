@@ -66,7 +66,8 @@ def _material(db, purpose, patient, target, allowed):
     return data, payload_hash([versions, data])
 
 
-def _limit(db, code):
+def daily_limit_reached(db, code):
+    """Count today's requests in Japan for this purpose, including background jobs."""
     start = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     return db.execute("SELECT count(*) FROM audit_events WHERE at>=? AND at<? AND kind='inference.request' "
                       "AND json_extract(after_json,'$.purpose')=?", (start, start + 86400, code)).fetchone()[0] >= DAILY
@@ -210,7 +211,7 @@ class Runs:
                         return {"state": "busy"}
                 if len(active) >= CONCURRENT:
                     return {"state": "busy"}
-                if _limit(db, code):
+                if daily_limit_reached(db, code):
                     return {"state": "daily_limit"}
                 store.audit(db, actor, "inference.request", target, None, {
                     "purpose": code, "fields": sorted(data), "contract": purpose.digest(),
@@ -261,7 +262,7 @@ class Runs:
 
             def record(session):
                 nonlocal request
-                if _limit(db, code):
+                if daily_limit_reached(db, code):
                     raise pipeline.CandidateUnavailable
                 store.audit(db, actor, "inference.request", target, None, {
                     "purpose": code, "fields": sorted(purpose.fields), "contract": purpose.digest(),

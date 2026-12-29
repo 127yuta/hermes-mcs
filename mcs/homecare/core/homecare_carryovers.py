@@ -1,4 +1,5 @@
 """次の訪問で確かめることと、確認・持ち越し・取り下げの履歴。"""
+import json
 import time
 from datetime import date
 
@@ -44,6 +45,27 @@ def earlier_visit(source, target):
     for name in ("visit_id", "visit_date", "actual_start_time", "actual_end_time", "actual_end_next_day"):
         origin["from_" + name] = source[name]
     return _order(origin, target)[0] == "earlier"
+
+
+def pending_for_visits(db, visits_by_patient):
+    """Pair each open note with the first possible visit in the caller's scoped, ordered lists.
+
+    An uncertain order still calls for review. Only a confirmed earlier visit can be marked checked.
+    """
+    if not visits_by_patient:
+        return
+    for row in db.execute(
+            f"SELECT {_SOURCE},c.carryover_id,COALESCE(m.mark_version,0) AS latest "
+            "FROM visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id AND v.patient_id=c.patient_id "
+            "LEFT JOIN visit_carryover_results m ON m.mark_id=(SELECT MAX(mark_id) FROM visit_carryover_marks "
+            "WHERE carryover_id=c.carryover_id) WHERE c.patient_id IN (SELECT value FROM json_each(?)) "
+            "AND v.status!='cancelled' AND NOT EXISTS (SELECT 1 FROM visit_carryover_results a "
+            "WHERE a.carryover_id=c.carryover_id AND a.action!='carried')",
+            (json.dumps(list(visits_by_patient)),)):
+        for visit in visits_by_patient[row["patient_id"]]:
+            if _order(row, visit)[0] != "exclude":
+                yield row, visit
+                break
 
 
 def _separate_checks(db, patient, keys, modules):

@@ -68,7 +68,7 @@ def _claim(db, registry, visit, revision, target, now, previous):
                                           and (cached["state"] == "running" or cached["visit_id"] == visit["visit_id"])):
                 return None
             attempt += cached["attempt"]
-        if runs._limit(db, CODE):
+        if runs.daily_limit_reached(db, CODE):
             return None
         store.system_audit(db, registry, CODE, "inference.request", visit["visit_id"], None,
                            {"purpose": CODE, "fields": sorted(PURPOSE.fields), "contract": PURPOSE.digest(),

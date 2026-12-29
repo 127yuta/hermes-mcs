@@ -1,13 +1,11 @@
 """薬剤師本人の介入を実施回単位で数える。評価・薬・目標の行数を分母にしない。"""
 from collections import Counter, defaultdict
 from contextlib import nullcontext
-from datetime import date
 import json
 
 import homecare_links
 import homecare_records as records
 import homecare_scope
-import homecare_stats
 from homecare_store import Conflict, read_snapshot
 from homecare_visits import site_today
 import pharmacy_change_reasons
@@ -26,7 +24,7 @@ def _period(params):
     cutoff = params.get("as_of", site_today())
     if not records.calendar_date(cutoff) or cutoff > site_today():
         raise ValueError("bad_request")
-    start = params.get("from") if "from" in params else homecare_stats._month_bounds(date.fromisoformat(cutoff))[0]
+    start = params["from"] if "from" in params else records.month_bounds(cutoff[:7])[0]
     end = params.get("to", cutoff)
     if not records.calendar_date(start) or not records.calendar_date(end) or start > end or end > cutoff:
         raise ValueError("bad_request")
