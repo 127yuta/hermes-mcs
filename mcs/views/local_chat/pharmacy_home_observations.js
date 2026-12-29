@@ -253,28 +253,53 @@ function homePacketEditor(form, selected, unknown, read, old, visit) {
 // both the originating and restoring tabs. Two 128-bit fingerprints (original
 // and current) fit the 120-character receipt without storing previous edits.
 function homeRequestKeys() {
-  let original;
+  let original, expired = new Set();
   const fingerprint = async (key, body) => (await draftDigest(JSON.stringify([key, body]))).slice(0, 32);
-  return (body, receipt) => {
+  // A draft can disappear between two tabs' history checks. Advance from
+  // the rejected key, never from the wall clock or the new draft revision.
+  // One step per refusal: an intervening key can still have a stored answer.
+  // homecare_write_requests.once stops accepting unused keys at 24h minus
+  // 5min. Start the next key there, without changing either server deadline.
+  const lifetime = (24 * 60 - 5) * 60000;
+  const successor = key => (Number(key.slice(0, 13)) + lifetime) + key.slice(13);
+  const valid = key => typeof key === "string" && /^[0-9]{13}-[a-zA-Z0-9_-]{16,106}$/.test(key);
+  function accepts(stamp) {
+    return valid(stamp?.request_key) && (stamp.expired_keys === undefined ||
+      Array.isArray(stamp.expired_keys) && stamp.expired_keys.every(valid));
+  }
+  function restore(body, {request_key, expired_keys = []}) {
+    expired = new Set(expired_keys);
+    // Keep the first dated UUID as the seed for *every* other payload.
+    const receipt = expired_keys.find(k => k.slice(13) === request_key.slice(13)) || request_key;
+    const parts = /^(\d{13}-[\w-]{16,40})_([a-f0-9]{32})_[a-f0-9]{32}$/.exec(receipt);
+    original = {signature: JSON.stringify(body), receipt, key: parts?.[1] || receipt, digest: parts?.[2]};
+  }
+  function initial(body) {
     const signature = JSON.stringify(body);
-    if (!receipt && original?.signature === signature) return original.receipt;
+    if (original?.signature === signature) return original.receipt;
     // Without SubtleCrypto there is no draft binding. A new or revised
     // submission can still use a random UUID, and retry it without hashing.
-    if (!receipt && (!original || !globalThis.crypto?.subtle)) {
+    if (!original || !globalThis.crypto?.subtle) {
       const key = newRequestKey();
       if (!key) return;
-      receipt = Date.now() + "-" + key;
-    }
-    if (receipt) {
-      const parts = /^(\d{13}-[\w-]{16,40})_([a-f0-9]{32})_[a-f0-9]{32}$/.exec(receipt);
-      original = {signature, receipt, key: parts?.[1] || receipt, digest: parts?.[2]};
-      return receipt;
+      restore(body, {request_key: Date.now() + "-" + key});
+      return original.receipt;
     }
     const {key, digest} = original;
     if (key.length + 2 * (1 + 32) > 120) return; // Never truncate an unrecognized long key.
     return Promise.all([digest || fingerprint(key, original.signature), fingerprint(key, signature)])
       .then(([first, current]) => current === first ? key : key + "_" + first + "_" + current);
-  };
+  }
+  async function snapshot(body) {
+    let key = await initial(body);
+    if (!key) return;
+    while (expired.has(key)) key = successor(key);
+    return {request_key: key, expired_keys: expired.size ? [...expired] : undefined};
+  }
+  function restart(key) {
+    return {request_key: successor(key), expired_keys: [...expired, key]};
+  }
+  return {accepts, restore, snapshot, restart};
 }
 // History is checked without the panel's medicine filter. A previous save
 // can be outside that filter, already corrected, or followed by a cancellation.
@@ -349,8 +374,17 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
     if (packet) actions.controls.append(packet.root);
     actions.controls.append(submit);
     form.append(actions.box);
-    let revision = 0;
-    const reset = guardForm(form, title, () => {++revision;});
+    let revision = 0, rejected;
+    const reset = guardForm(form, title, () => {
+      ++revision;
+      // A refusal covers only the submitted payload. Another visit or an
+      // earlier edit may have a receipt even if its issue date is just as old.
+      if (rejected && rejected.signature !== JSON.stringify(readRequest().body)) {
+        rejected = undefined;
+        submit.textContent = title;
+        actions.message.textContent = "";
+      }
+    });
     form.retainDraftRemoval = pending => {
       if (!form.dataset.unsaved) trackEditor(form, pending, title + "の下書き");
     };
@@ -370,8 +404,7 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
       const body = {values, supersedes: old?.observation_id || null, expected_version: old?.version || 0, reason: reason || "", cancelled: cancel};
       return {id, day, time, v, chosen, body};
     }
-    const receipt = {read: () => readRequest().body, key: homeRequestKeys(), locked: () => actions.controls.disabled};
-    let restart = false;
+    const receipt = {...homeRequestKeys(), read: () => readRequest().body, locked: () => actions.controls.disabled};
     form.draftRestoredNote = "下書きを復元しました。登録する前に、同じ観察が履歴にないか確認してください。";
     const prepareReceipt = bindEditorDraft(form, ["homeObservation", patient, visits.map(v => [v.visit_id, v.version]),
       target || null, old?.observation_id || null, old?.version || 0, cancel], owner, live, receipt);
@@ -411,7 +444,7 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
       const noKey = "受付番号を作れません。画面を更新してからお試しください。";
       // A rejected receipt may already have been used in another tab. Neither
       // editing nor rereading history grants permission to submit a new one.
-      if (restart) return actions.submit(async () => {
+      if (rejected && rejected.signature === JSON.stringify(body)) return actions.submit(async () => {
         const conflict = "下書きの状態を確認できません。入力は残っています。別の画面で下書きや記録が更新されていないか確認してください。";
         const save = await prepareReceipt?.();
         if (prepareReceipt && !save) return {notice: conflict};
@@ -427,11 +460,10 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
           return {notice: "入力を残しています。登録済みの観察はもう一度登録しないでください。"};
         const moved = blocked();
         if (moved) return {notice: moved};
-        const next = homeRequestKeys(), key = next(body);
-        if (!key) return {notice: noKey};
-        if (save && !await save(key)) return {notice: conflict};
-        receipt.key = next;
-        restart = false;
+        const next = receipt.restart(rejected.key);
+        if (save && !await save(next)) return {notice: conflict};
+        receipt.restore(body, next);
+        rejected = undefined;
         submit.textContent = title;
         return {notice: "入力を残して再開しました。内容を確かめて「" + title + "」を押してください。"};
       }, {guard: live});
@@ -448,7 +480,7 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
             // replayed after the server stops accepting unused keys of this age.
             if (Date.now() - Number(key.slice(0, 13)) < RESEND_WINDOW_MS)
               return "受付番号を確認できません。端末の日時と観察履歴を確認してください。";
-            restart = true;
+            rejected = {key, signature: JSON.stringify(body)};
             submit.textContent = "履歴を確認して再開";
             return "以前の受付番号は使えません。画面を閉じずに、同じ観察が登録済みか履歴で確認してください。";
           }
@@ -468,7 +500,7 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
             visitId: values.visit_id, visitVersion: values.visit_version, retired});
         }};
       return actions.submit(async () => {
-        key = await receipt.key(body);
+        key = (await receipt.snapshot(body))?.request_key;
         if (!key) return {notice: noKey};
         return {...decision, body: {...body, request_key: key}};
       }, {guard: () => sent ? owner() : live()});

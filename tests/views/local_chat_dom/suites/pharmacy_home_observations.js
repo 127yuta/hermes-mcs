@@ -501,7 +501,7 @@ async function draftCase(check, prepare, openPanel) {
     clock.now = () => now;
     sandbox.crypto = {subtle: {digest: async (_, bytes) => require("node:crypto").createHash("sha256").update(bytes).digest()}};
     await packetCase(async ({h, open, edit, record, data}) => {
-      let serial = 0;
+      let serial = 0, previousSave;
       const revision = () => (++serial).toString(16).padStart(64, "0");
       const draft = {value: null, version: revision()}, replies = new Map();
       const writes = () => h.posts.filter(([op]) => op.endsWith(save)).map(([, body]) => body);
@@ -509,10 +509,16 @@ async function draftCase(check, prepare, openPanel) {
       h.writes["editor-draft"] = body => {
         if (now >= expires) {
           Object.assign(draft, {value: null, version: revision()});
+          previousSave = undefined;
           expires = now + 2 * hour;
         }
         if (body.op !== "read") {
+          // Store.apply acknowledges a repeated save of exactly the same
+          // revision and value, without changing the version or expiry.
+          if (body.op === "save" && body.version === previousSave && body.value === draft.value)
+            return {ok: true, data: {...draft}};
           if (body.version !== draft.version) return {ok: false, status: 409};
+          previousSave = body.op === "save" ? body.version : undefined;
           Object.assign(draft, {value: body.value ?? null, version: revision()});
           expires = now + 2 * hour;
         }
@@ -521,11 +527,15 @@ async function draftCase(check, prepare, openPanel) {
       h.writes[save] = body => {
         // homecare_write_requests.once checks a stored reply before the stricter age limit for unused keys.
         const key = body.request_key, prior = replies.get(key);
-        if (prior && now - prior.at <= day) return prior.reply;
-        if (now - Number(key.slice(0, 13)) >= day - 5 * 60000)
+        if (prior && now - prior.at <= day) {
+          assert.deepEqual(body, prior.body, "a receipt cannot be reused for different observations");
+          return prior.reply;
+        }
+        const age = now - Number(key.slice(0, 13));
+        if (age >= day - 5 * 60000 || age < -5 * 60000)
           return {ok: false, status: 400, data: {error: "invalid_fields", fields: ["request_key"]}};
         const reply = record(body);
-        replies.set(key, {at: now, reply});
+        replies.set(key, {at: now, reply, body});
         return reply;
       };
       const options = prepare?.(data, record);
@@ -585,11 +595,18 @@ async function expiredDraft() {
         await flush(form); // The server has already retired the two-hour draft.
         await togglePanel(panel, false);
         await togglePanel(panel, true);
+        assert.equal(button(form, "履歴を確認して再開"), null, "a changed payload needs its own refusal");
+        await submit(form);
+        assert.equal(h.reviews.at(-1).accept, "新しい観察を記録");
+        assert.ok(writes()[1].request_key.startsWith(original + "_"));
+        assert.ok(button(form, "履歴を確認して再開"));
+        assert.equal(data.items.length, 0);
       }
+      const refusals = edit === "after" ? 2 : 1;
       h.answers[route] = () => {throw new Error("合成の取得失敗");};
       await submit(form);
-      assert.equal(h.reviews.length, 1);
-      assert.equal(writes().length, 1);
+      assert.equal(h.reviews.length, refusals);
+      assert.equal(writes().length, refusals);
       h.answers[route] = data;
       h.review(() => false);
       await submit(form);
@@ -598,7 +615,7 @@ async function expiredDraft() {
       assert.match(content(form), /一時保存した下書きが見つかりません/);
       h.review(() => true);
       await submit(form);
-      assert.equal(writes().length, 1, "restarting saves only the draft");
+      assert.equal(writes().length, refusals, "restarting saves only the draft");
       const next = JSON.parse(draft.value).request_key;
       assert.notEqual(next, original);
       assert.equal(byName(form, "source")[0].value, "family");
@@ -606,15 +623,15 @@ async function expiredDraft() {
       const send = h.writes[save];
       if (edit) h.writes[save] = body => {send(body); return {unknown: true};};
       await submit(form);
-      assert.equal(writes()[1].request_key, next);
+      assert.equal(writes()[refusals].request_key, next);
       assert.equal(data.items[0].source, "family");
       assert.equal(data.items[0].note, edit ? "翌日の補足" : "");
       if (edit) {
         await submit(form);
-        assert.equal(writes().length, 2, "an uncertain submission stays locked");
+        assert.equal(writes().length, refusals + 1, "an uncertain submission stays locked");
         h.writes[save] = send;
         await submit(await restore());
-        assert.deepEqual(writes()[2], writes()[1]);
+        assert.deepEqual(writes()[refusals + 1], writes()[refusals]);
       }
       assert.equal(data.items.length, 1);
       assert.equal(draft.value, null);
@@ -659,9 +676,13 @@ async function expiredConcurrentDraft() {
       assert.equal(writes().length, 2, "a pruned reply must not cause a fresh observation");
     });
   }
-  await draftCase(async ({h, data, form, draft, flush, restore, writes, advance}) => {
+  for (const identical of [true, false]) await draftCase(async ({h, data, form, draft, flush, restore, writes, advance}) => {
     await flush(form);
     const second = await restore();
+    if (!identical) {
+      fill(second, {note: "合成の別の補足"});
+      await flush(second);
+    }
     advance(day - 5 * 60000);
     await submit(form);
     await submit(second);
@@ -675,12 +696,94 @@ async function expiredConcurrentDraft() {
     approve(true);
     await first;
     assert.deepEqual(draft, winner);
-    assert.match(content(form), /下書きの状態を確認できません/);
     assert.equal(writes().length, 2);
+    if (identical) {
+      assert.match(content(form), /入力を残して再開しました/);
+      const send = h.writes[save];
+      h.writes[save] = body => {send(body); return {unknown: true};};
+      await submit(form);
+      h.writes[save] = send;
+    } else assert.match(content(form), /下書きの状態を確認できません/);
     await submit(await restore());
     assert.equal(writes()[2].request_key, JSON.parse(winner.value).request_key);
+    if (identical) assert.deepEqual(writes()[3], writes()[2]);
     assert.equal(data.items.length, 1);
   });
+}
+
+async function staggeredRestart(delay) {
+  await draftCase(async ({h, data, form, draft, flush, restore, writes, advance}) => {
+    await flush(form);
+    const other = await restore();
+    advance(day - 5 * 60000);
+    await submit(form);
+    await submit(other);
+    assert.deepEqual(writes()[0], writes()[1]);
+    await submit(form);
+    const first = JSON.parse(draft.value).request_key;
+    advance(delay); // Even the first tab's replacement draft is gone.
+    await submit(other);
+    assert.equal(writes().length, 2);
+    assert.equal(data.items.length, 0);
+    assert.equal(h.reviews.filter(r => r.accept === "未登録を確認して再開").length, 2);
+    const second = JSON.parse(draft.value).request_key;
+    const send = h.writes[save];
+    h.writes[save] = body => {send(body); return {unknown: true};};
+    await submit(form);
+    h.writes[save] = send;
+    advance(1); // At the boundary, the stored reply must still win.
+    await submit(other);
+    assert.equal(data.items.length, 1, "two empty history reviews must converge even across draft expiry");
+    assert.notEqual(first, writes()[0].request_key);
+    assert.equal(first, second);
+    assert.equal(writes()[2].request_key, first);
+    assert.deepEqual(writes()[3], writes()[2]);
+  });
+}
+
+async function restartOtherVisit() {
+  for (const resume of ["same", "restore", "before-review"]) {
+    await draftCase(async ({h, data, form, draft, flush, restore, writes, advance}) => {
+      fillObserved(form);
+      selectPair(form);
+      await flush(form);
+      const other = await restore(), send = h.writes[save];
+      advance(day - 6 * 60000);
+      h.writes[save] = body => {send(body); return {unknown: true};};
+      await submit(other);
+      h.writes[save] = send;
+      fill(form, {visit: "5"});
+      selectPair(form);
+      advance(60000);
+      await submit(form);
+      assert.ok(button(form, "履歴を確認して再開"));
+      assert.equal(writes()[1].values.visit_id, 5);
+      if (resume !== "before-review") {
+        await submit(form);
+        assert.equal(h.reviews.at(-1).accept, "未登録を確認して再開");
+        assert.equal(writes().length, 2);
+        const renewed = JSON.parse(draft.value).request_key;
+        assert.notEqual(renewed, writes()[1].request_key);
+        if (resume === "restore") {
+          form = await restore();
+          fill(form, {note: "合成の補足"});
+          await flush(form);
+          form = await restore();
+          fill(form, {note: ""});
+          await flush(form);
+          assert.equal(JSON.parse(draft.value).request_key, renewed);
+        }
+      }
+      fill(form, {visit: "3"});
+      selectPair(form, "１");
+      await flush(form);
+      if (resume === "restore") form = await restore();
+      await submit(form);
+      assert.equal(data.items.length, 1, resume);
+      assert.deepEqual(writes()[2], writes()[0], "visit 3 still has a stored answer");
+      assert.equal(h.reviews.at(-1).accept, "新しい観察を記録");
+    }, () => ({}));
+  }
 }
 
 async function packetRetryEdits() {
@@ -1428,7 +1531,10 @@ module.exports = [whenPharmacy(collected("1585 separate observation editions, vi
   whenPharmacy(collected("1778 a review cannot outlive its patient, staff, visit, edition or scope", packetOwnership)),
   whenPharmacy(collected("1778 retire only the submitted draft and reuse its receipt after an uncertain reply", packetSubmissionDraft)),
   whenPharmacy(collected("1778 an expired observation restarts only after checking history and keeps the input", expiredDraft)),
-  whenPharmacy(collected("1778 a retained reply wins over expiry and only one tab can restart the draft", expiredConcurrentDraft)),
+  whenPharmacy(collected("1778 a retained reply wins over expiry and concurrent restarts preserve the winning draft", expiredConcurrentDraft)),
+  whenPharmacy(collected("1778 staggered restarts converge after the replacement draft expires", () => staggeredRestart(2 * hour))),
+  whenPharmacy(collected("1778 restarting just before the next expiry keeps the same key", () => staggeredRestart(day - 5 * 60000 - 1))),
+  whenPharmacy(collected("1778 restarting another visit preserves a retained receipt", restartOtherVisit)),
   whenPharmacy(collected("1778 retries use the normalized submission after an edit and a second restore", packetRetryEdits)),
   whenPharmacy(collected("1778 the original tab and restored tabs share the receipt of each submission", concurrentReceipt)),
   whenPharmacy(collected("1778 without SubtleCrypto keep the first submission and its unsaved form", withoutSubtleCrypto)),

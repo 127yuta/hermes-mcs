@@ -497,23 +497,25 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
     });
     const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
-    const withReceipt = (entries, key) => JSON.stringify({entries, request_key: key});
+    // The bound editor owns the receipt format. Store it atomically with
+    // these entries and restore it only after verifying this draft revision.
+    const withReceipt = (entries, stamp) => JSON.stringify({entries, ...stamp});
     // Snapshot the payload with its sparse entries, never from a later edit
     // (e.g. while the IME is active). Compute its key only when actually saving.
     function encode(entries) {
       if (!receipt) return JSON.stringify(entries);
       const payload = receipt.read();
       return async () => {
-        const key = await receipt.key(payload);
-        if (!key) throw new Error();
-        return withReceipt(entries, key);
+        const stamp = await receipt.snapshot(payload);
+        if (!stamp) throw new Error();
+        return withReceipt(entries, stamp);
       };
     }
     function restored(value, choose) {
-      let entries, requestKey;
+      let entries, stamp;
       try {entries = JSON.parse(value);} catch {entries = null;}
-      if (receipt && typeof entries?.request_key === "string" && /^[0-9]{13}-[a-zA-Z0-9_-]{16,106}$/.test(entries.request_key)) {
-        requestKey = entries.request_key;
+      if (receipt?.accepts(entries)) {
+        stamp = entries;
         entries = entries.entries;
       }
       const applicable = () => sameOwner() && editable() && structure() && draftRestoreValues(form, fields, entries);
@@ -560,7 +562,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
           refused = !values || !applyDraftValues(form, values, sameOwner, applicable, choose);
         } finally {applying = false;}
         if (refused) return refresh();
-        if (requestKey) receipt.key(receipt.read(), requestKey);
+        if (stamp) receipt.restore(receipt.read(), stamp);
         else if (receipt) active.edit(); // Upgrade an explicitly restored legacy draft.
         if (sameOwner()) fields[entries[0][0]].focus();
       };
@@ -636,7 +638,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       const entries = changes();
       if (!entries.length) return;
       const save = await stream.prepareReceipt();
-      if (save && ready()) return key => ready() && save(withReceipt(entries, key));
+      if (save && ready()) return stamp => ready() && save(withReceipt(entries, stamp));
     }
     active = {stream, sameOwner, edit, prepareReceipt, clean: () => structure() && !changes().length,
       refreshChoice: () => refreshChoice?.(), cancelDeferred() {deferred = undefined;}};

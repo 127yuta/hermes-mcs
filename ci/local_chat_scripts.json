@@ -6830,6 +6830,7 @@
     "homePreviousEditions",
     "homeReference",
     "homeRequestKeys",
+    "homeRestartReview",
     "homeTargetEdition",
     "homeTargetText",
     "homeTiming",
@@ -6843,9 +6844,11 @@
      "el",
      "fmt",
      "kv",
-     "readProblem"
+     "readProblem",
+     "reviewAction"
     ],
     "homecare_registry.js": [
+     "WRITE_GUARD_MOVED",
      "hc",
      "patientWriteGuard",
      "recordActions",
@@ -6857,6 +6860,7 @@
      "retireEditorDraft"
     ],
     "record_forms.js": [
+     "RESEND_WINDOW_MS",
      "canWriteNonclinical",
      "formProblems",
      "formValues",
