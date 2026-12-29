@@ -302,10 +302,10 @@ def _copy_restrictions(item):
         yield "delivery", key, delivery[key], value.get("applied_at")
 
 
-def _copy_signature(item, lines, prep, row_ids):
-    """元の指示から引き継げる範囲を決める。内容を編集する場合も同じ確認状態を使う。"""
+def _copy_signature(item, lines, prep, row_ids, *, clear_applied=False):
+    """期間指定や前回の適用内容を消すときも、指示の種類・対象・服用時点を残して照合する。"""
     order = {k: v for k, v in item.items() if k != "origin"}
-    if item["status"] == "confirmed" and _limited(item):
+    if item["status"] == "confirmed" and (_limited(item) or clear_applied):
         order = {k: v for k, v in order.items() if k not in ("starts_on", "ends_on", "value")}
         order["status"] = "unknown"
     elif "value" in order:
@@ -381,17 +381,26 @@ def check_copied_instructions(source, lines, prep):
         signature, status = _copy_signature(old, source["lines"], source, original)
         recorded[signature] += 1
         if not regular:
-            by_target[_copy_targets(old, signature[0], original)].append((signature, status))
+            by_target[_copy_targets(old, signature[0], original)].append((signature, status, old))
     bodies = {body for _, body in recorded}
     for index, item in inherited:
         signature, status = _copy_signature(item, lines, prep, row_ids)
-        # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
-        if not regular and signature[1] not in bodies:
+        if not regular and signature not in recorded:
             matches = by_target.get(_copy_targets(item, signature[0], row_ids), ())
             if len(matches) == 1:
-                signature, prior_status = matches[0]
-                if prior_status != "confirmed" or status != prior_status:
+                prior, prior_status, old = matches[0]
+                if status == "unknown" and old.get("value", {}).get("applied_at"):
+                    # 別の薬にも同じ未確認指示があり得る。対象ごとに元の適用内容を外す。
+                    cleared, _ = _copy_signature(old, source["lines"], source, original, clear_applied=True)
+                    valid = signature == cleared
+                elif signature[1] in bodies:
+                    # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
+                    raise InvalidFields([f"instructions.{index}.targets"])
+                else:
+                    valid = prior_status == status == "confirmed"
+                if not valid:
                     raise InvalidFields([f"instructions.{index}.reconfirm"])
+                signature = prior
         if not _take_recorded(recorded, signature):
             raise InvalidFields([f"instructions.{index}.targets"])
     if regular:
