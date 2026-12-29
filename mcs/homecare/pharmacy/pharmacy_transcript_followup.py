@@ -1849,8 +1849,8 @@ def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int) -> 
 
 def _prescription_change_affected_targets(
     db, patient_id: int, audio_created_at: float, document_ids: set[int]
-) -> tuple[bool, set[int]]:
-    """処方変更と重なっている文書IDおよび録音後の処方変更有無を返す。"""
+) -> tuple[float | None, set[int]]:
+    """録音以降の最新の処方変更時刻と、処方変更が重なっている文書IDを返す。"""
     rx_doc_ids: set[int] = set()
     if document_ids and table_exists(db, "documents"):
         try:
@@ -1858,15 +1858,14 @@ def _prescription_change_affected_targets(
                 rx_doc_ids.add(item["document_id"])
         except (ValueError, Conflict, KeyError):
             pass
-    visit_has_rx_change = False
+    rx_changed_at = None
     if table_exists(db, "pharmacy_prescriptions"):
         # 取り消しも updated_at を進めるので、録音後の取り消しも変更に数える。
-        rx_count = db.execute(
-            "SELECT count(*) FROM pharmacy_prescriptions WHERE patient_id=? AND updated_at>=?",
+        rx_changed_at = db.execute(
+            "SELECT max(updated_at) FROM pharmacy_prescriptions WHERE patient_id=? AND updated_at>=?",
             (patient_id, audio_created_at),
         ).fetchone()[0]
-        visit_has_rx_change = rx_count > 0
-    return visit_has_rx_change, rx_doc_ids
+    return rx_changed_at, rx_doc_ids
 
 
 def compute_change_reconfirmations(
@@ -2132,12 +2131,12 @@ def compute_change_reconfirmations(
                         _add_hit(seg_n, "report", doc["document_id"], di["field"], doc["version"], "disclosure_impact", di["fact_id"])
 
     # 4. 処方変更と重なる場合は両方の理由を併記（上書きしない）
-    visit_has_rx_change, rx_doc_ids = _prescription_change_affected_targets(
+    rx_changed_at, rx_doc_ids = _prescription_change_affected_targets(
         db, patient_id, audio_row["created_at"], doc_ids
     )
     for item in grouped.values():
         if (item["target_kind"] == "report" and item["target_id"] in rx_doc_ids) or (
-            visit_has_rx_change and item["target_kind"] in ("record", "report", "plan")
+            rx_changed_at is not None and item["target_kind"] in ("record", "report", "plan")
         ):
             if "prescription_changed" not in item["reasons"]:
                 item["reasons"].append("prescription_changed")
@@ -2161,6 +2160,11 @@ def compute_change_reconfirmations(
         # 時刻も指紋も、この採用先に重なった変更だけから作る。同じ発言の別の部分の変更では、済んだ再確認を戻さない。
         events = [raw_impacts[idx] for idx in sorted(impacts_by_target.get(key, ()))]
         latest_event_at = max((float(imp["created_at"]) for imp in events), default=0.0)
+        # 同じ理由のまま処方が再度変わった場合も、済んだ再確認と古い画面の照合値を無効にする。
+        rx_event = {}
+        if rx_changed_at is not None and "prescription_changed" in item["reasons"]:
+            latest_event_at = max(latest_event_at, rx_changed_at)
+            rx_event = {"prescription_updated_at": rx_changed_at}
         item["impact_digest"] = hashlib.sha256(
             json.dumps(
                 {
@@ -2170,6 +2174,7 @@ def compute_change_reconfirmations(
                     "target_field": item["target_field"],
                     "target_version": int(item["target_version"]),
                     "reasons": item["reasons"],
+                    **rx_event,
                     "events": [
                         [imp["action"], imp["segment_n"], round(float(imp["created_at"]), 6), imp["correction_version"]]
                         for imp in events

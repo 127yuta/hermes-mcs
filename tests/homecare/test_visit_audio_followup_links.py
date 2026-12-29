@@ -939,19 +939,19 @@ def test_prescription_change_reason_is_measured_from_the_recording(tmp_path):
         )
         assert rx["version"] == 2
         # 録音の前に済んだ改訂は、録音後の変更として扱わない。
-        assert followup._prescription_change_affected_targets(db, patient, rx["updated_at"] + 1, set()) == (False, set())
+        assert followup._prescription_change_affected_targets(db, patient, rx["updated_at"] + 1, set()) == (None, set())
         recorded_at = time.time()
         rx = prescriptions.update(
             db, rx["prescription_id"], {"institution": "合成医院"}, expected_version=rx["version"], actor=actor,
         )
-        assert followup._prescription_change_affected_targets(db, patient, recorded_at, set()) == (True, set())
+        assert followup._prescription_change_affected_targets(db, patient, recorded_at, set()) == (rx["updated_at"], set())
         # 録音後の取り消しも変更に数え、録音前に済んだ取り消しは数えない。
         recorded_at = time.time()
         voided = prescriptions.void(
             db, rx["prescription_id"], "entry_error", "", expected_version=rx["version"], actor=actor,
         )
-        assert followup._prescription_change_affected_targets(db, patient, recorded_at, set()) == (True, set())
-        assert followup._prescription_change_affected_targets(db, patient, voided["voided_at"] + 1, set()) == (False, set())
+        assert followup._prescription_change_affected_targets(db, patient, recorded_at, set()) == (voided["voided_at"], set())
+        assert followup._prescription_change_affected_targets(db, patient, voided["voided_at"] + 1, set()) == (None, set())
     finally:
         db.close()
 
@@ -1021,7 +1021,7 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
             )
 
         # 処方変更も同時に存在させる
-        prescriptions.create(
+        rx = prescriptions.create(
             db,
             {"patient_id": patient, "issued_on": DAY, "institution": "合成医院",
              "lines": [kit.rx_line("合成薬AA", days=14)]},
@@ -1086,6 +1086,44 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
         assert q_dup["duplicate_prevented"] is True and q_dup["reconfirm_id"] == q1["reconfirm_id"]
         assert q_merged["created"] is True and q_merged["reasons"] == ["prescription_changed", "transcript_corrected"]
         assert q_done["status"] == "resolved"
+
+        def current():
+            result = followup.compute_change_reconfirmations(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx,
+            )
+            return {i["target_kind"]: i for i in result["items"]}
+
+        def dismiss(seen, op):
+            with homecare_store.transaction(db):
+                followup.record_reconfirmation_tx(
+                    db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0, target_kind="record",
+                    target_id=rec["record_id"], target_field="adherence", target_version=seen["target_version"],
+                    reasons=seen["reasons"], status="dismissed", expected_impact_digest=seen["impact_digest"],
+                    operation_id=op, actor=actor, actor_context=ctx,
+                )
+
+        # 処方変更を一度確認した後の取消し。理由が同じでも以前の画面からは処理できない。
+        before = current()
+        assert before["record"]["queue_status"] == "resolved"
+        voided = prescriptions.void(
+            db, rx["prescription_id"], "entry_error", "", expected_version=rx["version"], actor=actor,
+        )
+        after = current()
+        assert after["record"]["reasons"] == before["record"]["reasons"]
+        assert after["record"]["queue_status"] == "pending"
+        assert after["record"]["impact_digest"] != before["record"]["impact_digest"]
+        assert after["promise"]["impact_digest"] == before["promise"]["impact_digest"]
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            dismiss(before["record"], "op-rc-00005")
+        dismiss(after["record"], "op-rc-00006")
+        assert current()["record"]["queue_status"] == "dismissed"
+        prescriptions.restore(
+            db, rx["prescription_id"], "合成の取消訂正", expected_version=voided["version"], actor=actor,
+        )
+        restored = current()
+        assert restored["record"]["queue_status"] == "pending"
+        assert restored["record"]["impact_digest"] != after["record"]["impact_digest"]
+        assert restored["promise"]["impact_digest"] == before["promise"]["impact_digest"]
     finally:
         db.close()
 
