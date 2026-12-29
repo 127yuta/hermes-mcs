@@ -336,6 +336,12 @@ def check_copy(db, item, origin, values):
         raise InvalidFields(["regular_copy.positions"])
 
 
+def conflicting_source(result, position, row):
+    """別の元版・行を明示した場合は、同薬の一致や時点別の指示でも補わない。"""
+    key = row["prescription_id"], row["version"], row["position"]
+    return any(previous != key for previous in result["current_previous"].get(position, ()))
+
+
 def references(db, result, current):
     """登録済みの処方とプレビューのどちらでも、比較相手や患者既定から引継ぎ元を補わない。"""
     series = _source(db, current)
@@ -372,9 +378,7 @@ def references(db, result, current):
             reasons.add("unlinked_copy_row")
         if not reasons:
             row = item["rows"][pos - 1]
-            # 明示した旧行と違う処方・版・行を、薬の一致だけで引継ぎ元にしない。
-            key = row["prescription_id"], row["version"], row["position"]
-            if any(previous != key for previous in result["current_previous"].get(index, ())):
+            if conflicting_source(result, index, row):
                 reasons.add("conflict")
             reasons.update(reason for check in row["checks"] for reason in check["reasons"])
             reasons.update(result["current_reasons"].get(index, ()))

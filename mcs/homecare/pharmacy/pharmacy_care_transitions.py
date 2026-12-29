@@ -143,41 +143,15 @@ def _courses(rx):
     for n, line in enumerate(rx["lines"], 1):
         slots = tuple(expected.line_timings(line))
         shared = rp_counts[line.get("rp_no")] > 1
-        rules = expected.line_schedules(rx.get("instructions"), n, line.get("rp_no"))
-        # A morning exception must not replace the evening's own dates. Inside
-        # each slot only its applicable instructions cover the whole selection.
-        split = slots and any(rule.get("timings") for rule in rules)
-        for timing in slots if split else (None,):
-            selected = [rule for rule in rules if not timing or not rule.get("timings") or timing in rule["timings"]]
-            pending = tuple((r.get("starts_on"), r.get("ends_on")) for r in selected
-                            if r["status"] not in ("none", "not_applicable", "confirmed"))
-            # An unconfirmed exception is a separate check for its effective
-            # interval. It does not erase the underlying course's boundaries.
-            known = tuple(r for r in selected if r["status"] == "confirmed")
-            if not slots and any(r.get("timings") for r in known):
-                # The remaining timings cannot be identified. A single dated
-                # exception is not the period of the entire medicine.
-                period = {"mark": "unknown"}
-            else:
-                period = expected.line_period(dict(line, schedule_instructions=[dict(r, timings=[]) for r in known]),
-                                              rx["issued_on"])
-            start = period.get("start") if period["mark"] != "point" else None
-            end = period.get("end") or period.get("recorded_end")
-            if period.get("start_substituted"):
-                start = None
-                if period.get("derivation") != "entered_end":
-                    end = None
-            elif period.get("reason") in ("no_days", "spacing") and not known:
-                start = line.get("started_on") or None
-            confirmed = bool(period["mark"] == "period" and start and end and rx["period_confirmed_at"]
-                             and line["line_kind"] == "regular"
+        for period in expected.timing_periods(rx, n, slots):
+            confirmed = bool(period.complete and rx["period_confirmed_at"] and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
-            end = end.isoformat() if end else None
             first = None
-            if confirmed and slots and not pending and pharmacy_directions.first_dose_matches(
-                    line, len(slots), shared=shared, rules=known):
-                first = _first_dose(line, slots, known, start, lines=rx["lines"])
-            yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
+            if confirmed and slots and not period.pending and pharmacy_directions.first_dose_matches(
+                    line, len(slots), shared=shared, rules=period.rules):
+                first = _first_dose(line, slots, period.rules, period.start, lines=rx["lines"])
+            yield _Course(line["position"], period.timing, slots, period.start, period.end, confirmed,
+                          period.pending, first, period.rules)
 
 
 def _by_position(courses):

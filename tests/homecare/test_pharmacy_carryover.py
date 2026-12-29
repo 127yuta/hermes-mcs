@@ -100,6 +100,127 @@ class TestCarryover(TestCase):
             for refs in (None, full):
                 yield _rows(self.read(old, current, keys, refs=refs)), full["matches"]
 
+    def _overlap_case(self):
+        """A と C は開始日を、A と B は包装を共有。D はどちらも独立。"""
+        self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+        before, drugs = _twice_daily("ACBD", 14), _twice_daily("DBAC", 28)
+        for line in before[1:] + drugs[3:]:
+            line["rp_no"] -= 1
+        old = self.previous(before, prep_groups=[_group(1, 1, 3), _group(2, 2), _group(3, 4)])
+        return old, drugs
+
+    def _check_overlap(self, rows, *, morning=None, evening=None, reason="relation_missing"):
+        full = [("2027-01-01", "2027-01-28", True)]
+        self.assertIn(reason, rows["A"]["period"]["reasons"])
+        self.assertIn("shared_period", rows["C"]["period"]["reasons"])
+        for key in "AC":
+            self.assertIsNone(rows[key]["period"]["next_start"])
+        for key in "BD":
+            self.assertEqual(rows[key]["period"]["next_start"], "2027-01-01")
+        for slot, held in (("morning", morning), ("evening", evening)):
+            for key in "AB":
+                self.assertEqual(_pack(rows[key], slot), _january_hold(*held) if held else full)
+            for key in "CD":
+                self.assertEqual(_pack(rows[key], slot), full)
+
+    def test_overlap_current_sibling_without_relation_or_with_unlinked_continuation(self):
+        for continuation in (False, True):
+            with self.subTest(continuation=continuation):
+                old, drugs = self._overlap_case()
+                extra = _drug("A", 4, amount="2", days=3, started_on="2027-01-05", ended_on="2027-01-07")
+                changes = [_item(position=5, role="continue", start="2027-01-05", ends_on="2027-01-07")]
+                for rows, matches in self._windows(old, drugs + [extra], "DBACX", changes=changes if continuation else []):
+                    self.assertIn("relation_missing", matches[2]["reasons"])
+                    self._check_overlap(rows, morning=(5, 7))
+                    self.assertFalse(rows["X"]["period"]["eligible"])
+                    fact, = [f for f in rows["A"]["evidence"] if f["kind"] == "prescription"]
+                    self.assertEqual(fact["reference"]["position"], 5)
+                    self.assertEqual((fact["timing"], fact["starts_on"], fact["ends_on"]),
+                                     ("morning", "2027-01-05", "2027-01-07"))
+                source, = self.w.regular("2027-01-06")
+                for n in (3, 5):
+                    self.assertIn("relation_missing", source["rows"][n - 1]["checks"][0]["reasons"])
+
+    def test_overlap_unknown_start_cannot_expire_by_issue_date_or_keep_an_older_revision(self):
+        for issued, saved in product(("2026-12-12", "2026-12-22"), (False, True)):
+            with self.subTest(issued=issued, saved=saved):
+                old, drugs = self._overlap_case()
+                current = self.w.create("2027-01-01", drugs) if saved else self.draft(drugs)
+                initial = self.read(old, current, "DBAC")
+                self.assertEqual(_rows(initial)["A"]["period"]["next_start"], "2027-01-01")
+                self.w.create(issued, [_drug("A", days=3)], kind="temporary")
+                full = review.regular_references(self.db, self.patient, current, through="2027-01-28")
+                for refs in (None, full):
+                    result = self.read(old, current, "DBAC", refs=refs)
+                    self.assertEqual(result["history"]["changes"], "present")
+                    self._check_overlap(_rows(result), morning=(1, 28))
+                    with self.assertRaises(Conflict):
+                        self.read(old, current, "DBAC", refs=refs, revision=initial["revision"])
+
+    def test_overlap_an_entered_end_still_limits_an_unknown_start(self):
+        old, drugs = self._overlap_case()
+        self.w.create("2026-12-12", [_drug("A", days=3, ended_on="2027-01-07")], kind="temporary")
+        for rows, _ in self._windows(old, drugs, "DBAC"):
+            self._check_overlap(rows, morning=(1, 7))
+
+    def test_overlap_self_stop_of_a_temporary_row_without_role_is_effective_at_its_slot(self):
+        for timings, evening in (([], (5, 7)), (["morning"], (5, 19))):
+            with self.subTest(timings=timings):
+                old, drugs = self._overlap_case()
+                extra = dict(_twice_daily("A", 15)[0], started_on="2027-01-05", ended_on="2027-01-19")
+                stop = _item("stop", previous={"position": 1}, start="2027-01-08", timings=timings)
+                self.w.create("2027-01-03", [extra], kind="temporary", changes=[stop])
+                for rows, _ in self._windows(old, drugs, "DBAC"):
+                    self._check_overlap(rows, morning=(5, 7), evening=evening)
+
+    def test_overlap_temporary_schedule_uses_independent_slot_bounds(self):
+        old, drugs = self._overlap_case()
+        schedules = [care._daily(5, 7), care._daily(8, 10, timing="evening")]
+        self.w.create("2027-01-03", _twice_daily("A", 6), kind="temporary", instructions=schedules)
+        for day, held in ((4, []), (7, ["morning"]), (8, ["evening"]), (11, [])):
+            source, = self.w.regular(f"2027-01-{day:02}")
+            self.assertEqual([c["timing"] for c in source["rows"][0]["checks"] if c["reasons"]], held)
+        for rows, _ in self._windows(old, drugs, "DBAC"):
+            self._check_overlap(rows, morning=(5, 7), evening=(8, 10))
+
+    def test_overlap_schedules_and_stop_limit_the_same_current_or_temporary_course(self):
+        for current in (False, True):
+            with self.subTest(current=current):
+                old, drugs = self._overlap_case()
+                n = 5 if current else 1
+                extra = _drug("A", 4 if current else 1, amount="4", days=6, slots=("morning", "evening"))
+                schedules = [care._daily(5, 7, position=n), care._daily(8, 10, position=n, timing="evening")]
+                changes = [_item(position=n, role="continue", start="2027-01-02"),
+                           _item("stop", previous={"position": n}, start="2027-01-10", timings=["evening"])]
+                fields = {"changes": changes, "instructions": schedules}
+                if current:
+                    drugs.append(extra)
+                else:
+                    self.w.create("2027-01-02", [extra], kind="temporary", **fields)
+                for rows, _ in self._windows(old, drugs, "DBACX" if current else "DBAC", **(fields if current else {})):
+                    self._check_overlap(rows, morning=(5, 7), evening=(8, 9))
+
+    def test_overlap_evening_conflict_cannot_hide_a_mismatched_source(self):
+        for mismatch in (False, True):
+            with self.subTest(mismatch=mismatch):
+                old, drugs = self._overlap_case()
+                changes = [_item(kind, previous=_ref(old), start="2027-01-05", timings=["evening"])
+                           for kind in ("stop", "hold")]
+                if mismatch:
+                    earlier = self.w.create("2026-12-01", _twice_daily("A", 14))
+                    changes.append(_item(role="continue", previous=_ref(earlier), position=3, start="2027-01-01"))
+                for rows, matches in self._windows(old, drugs, "DBAC", changes=changes):
+                    self.assertIn("conflict", matches[2]["reasons"])
+                    if mismatch:
+                        self.assertIsNone(rows["A"]["source"])
+                        self.assertTrue(all(not p["source"] for p in rows["A"]["packing"]))
+                        self.assertFalse(any(p["eligible"] for key in "AB" for p in rows[key]["packing"]))
+                        self.assertIsNone(rows["C"]["period"]["next_start"])
+                        self.assertTrue(all(p["eligible"] for key in "CD" for p in rows[key]["packing"]))
+                    else:
+                        self._check_overlap(rows, evening=(5, 28), reason="conflict")
+                        self.assertEqual(rows["A"]["packing"][0]["source"], dict(_ref(old), stored_position=1))
+
     def test_sibling_overlaps_only_its_active_doses_or_bridge_dates(self):
         boundary = {"first_timing": "evening", "last_timing": "morning"}
         pending = {"confirmation": "pending", "pending_reason": "evidence"}
