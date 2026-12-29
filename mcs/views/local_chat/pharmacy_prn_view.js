@@ -1,18 +1,10 @@
 "use strict";
 
-// Keep the recorded spelling. A blank or invalid limit is never an unrestricted dose.
-function rxPrnNumber(value, unit, max) {
-  const valid = Number.isInteger(value) && value > 0 && value <= max;
-  const missing = value == null || value === "";
-  return {text: missing ? "未記載" : valid ? value + unit : value + "（要確認）", valid, missing};
-}
-
 function rxPrnLimits(value, unit, condition) {
-  const {max_times, max_per_day, min_interval_hours, min_interval_minutes, quantity,
-    start_basis, calendar_days, dose_days} = value;
-  const interval = min_interval_minutes != null ? {text: "分指定・要確認"} : rxPrnNumber(min_interval_hours, "時間", 720);
+  const {max_times, max_per_day, quantity, start_basis, calendar_days, dose_days} = value;
+  const interval = rxPrnInterval(value);
   const daily = rxPrnNumber(max_per_day, "回", 24), total = rxPrnNumber(max_times, "回", 999);
-  const conflict = daily.valid && interval.valid && (max_per_day - 1) * min_interval_hours >= 24;
+  const conflict = daily.valid && interval.conflict;
   const extra = rxInstructionSchedule({start_basis, calendar_days, dose_days, quantity})[0];
   const different = quantity?.unit && unit && quantity.unit !== unit;
   const warn = [conflict && "最短間隔と1日上限が合いません。", quantity && !quantity.unit && "指示量の単位が未記載です。",

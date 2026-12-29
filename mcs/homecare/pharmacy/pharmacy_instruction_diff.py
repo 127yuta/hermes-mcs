@@ -16,6 +16,7 @@ __all__ = [
     "compare_instructions",
     "compare_paper_and_book_instructions",
     "compare_prior_instructions",
+    "prn_interval_review",
     "prior_notices",
     "prior_timeline_changes",
     "extract_from_paper_rx",
@@ -843,9 +844,26 @@ def _prior_rows(previous, current, pairs):
         yield _prior_entry(entry, previous, current, unmatched_kinds), entry
 
 
+def prn_interval_review(entry):
+    """Expose only integer intervals of an already matched PRN pair, never the condition or evidence."""
+    if "prn" not in entry["axes"]:
+        return {}
+    intervals = {}
+    for key, side in (("before", "prescribed"), ("after", "dispensed")):
+        value = entry[side].get("value") or {}
+        if value.get("pattern") != "prn_conditional":
+            return {}
+        interval = {k: value[k] for k in ("min_interval_hours", "min_interval_minutes") if k in value}
+        if len(interval) > 1 or any(type(n) is not int or n < 1 for n in interval.values()):
+            return {}
+        intervals[key] = interval
+    # Leave the public shape of hour-only comparisons unchanged.
+    return {"prn_intervals": intervals} if any("min_interval_minutes" in i for i in intervals.values()) else {}
+
+
 def compare_prior_instructions(previous, current, pairs):
-    """Public preview contains only statuses, axis names and the positions in each prescription."""
-    items = [item for item, _ in _prior_rows(previous, current, pairs)]
+    """Keep review values separate from the axis/position-only notices used outside the editor."""
+    items = [{**item, **prn_interval_review(entry)} for item, entry in _prior_rows(previous, current, pairs)]
     states = {item["status"] for item in items}
     status = "different" if "different" in states else "uncomparable" if "uncomparable" in states else "same"
     return {"status": status, "items": items}

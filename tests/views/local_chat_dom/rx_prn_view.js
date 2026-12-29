@@ -62,6 +62,15 @@ function checkPrnProjection() {
     right.querySelector("button").click();
     assert.equal(jumps.length, 2);
     assert.deepEqual(rx, before);
+    const mixed = structuredClone(rx);
+    mixed.instructions[0] = schedule(3, {condition: "合成条件", min_interval_minutes: 30});
+    mixed.instructions[3].value.lockout_minutes = 30;
+    h.run("rxDrawDoseView")(root, mixed, "dose");
+    const [minute, ...others] = root.querySelectorAll(".rx-prn");
+    assert.match(content(minute), /最短間隔 30分/);
+    assert.doesNotMatch(content(minute), /PCA|注射だけ/);
+    for (const item of others) assert.doesNotMatch(content(item), /最短間隔 30分/);
+    assert.match(content(root.querySelector(".rx-view-rules")), /PCA.*30分.*注射だけの条件/s);
     const twins = [prn(), prn({rp_no: 2})];
     const draw = h.run("rxDrawDoseView");
     draw(root, {lines: twins, instructions: [schedule(1, limits), schedule(2, {...limits, condition: "発熱時"})]}, "dose");
@@ -110,7 +119,14 @@ function checkPrnGaps() {
     assert.match(show(schedule(1, {...limits, min_interval_hours: 12})), /最短間隔と1日上限が合いません.*照会/);
     assert.match(show(schedule(1, {condition: "合成", max_per_day: 0, min_interval_hours: 0}), prn({times: 0})),
       /交付 0（要確認）.*最短間隔 0（要確認）.*1日上限 0（要確認）.*原本/s);
-    for (const interval of [{min_interval_minutes: 90}, {min_interval_hours: 1.5}, {min_interval_minutes: 15, min_interval_hours: 2}]) {
+    for (const minutes of [30, 59, 60, 90, 43200]) {
+      const text = show(schedule(1, {condition: "合成", min_interval_minutes: minutes}));
+      assert.ok(text.includes("最短間隔 " + minutes + "分"));
+      assert.doesNotMatch(text, /時間|分指定・要確認|制限なし/);
+    }
+    assert.match(show(schedule(1, {condition: "合成", max_per_day: 4, min_interval_minutes: 480})),
+      /最短間隔と1日上限が合いません.*照会/);
+    for (const interval of [{min_interval_minutes: 43201}, {min_interval_hours: 1.5}, {min_interval_minutes: 15, min_interval_hours: 2}]) {
       const text = show(schedule(1, {condition: "合成", ...interval}));
       assert.match(text, /最短間隔.*要確認.*原本.*照会/s);
       assert.doesNotMatch(text, /時間|制限なし/);
