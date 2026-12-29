@@ -444,10 +444,11 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
     def refuse(*_args, **_kwargs):
         raise ValueError(code)
 
-    monkeypatch.setattr(REGISTRY.module("pharmacy").api, "read", refuse)
-    monkeypatch.setattr(REGISTRY.module("pharmacy").api, "write", refuse)
+    api = REGISTRY.module("pharmacy").api
+    monkeypatch.setitem(api.READS["prescriptions"], "handler", refuse)
+    monkeypatch.setitem(api.WRITES["prescription.create"], "handler", refuse)
     with pytest.raises(ValueError) as read_refusal:
-        homecare_api.read(db, "pharmacy/anything", {}, registry=REGISTRY)
+        homecare_api.read(db, "pharmacy/prescriptions", {}, registry=REGISTRY)
     with pytest.raises(ValueError) as write_refusal:
         homecare_api.write(db, "pharmacy/prescription.create", {}, registry=REGISTRY, allowed=None)
     assert homecare_api.error_body(read_refusal.value) == homecare_api.error_body(write_refusal.value) == {"error": code}
@@ -458,7 +459,6 @@ _PHARMACY_LITERAL = re.compile(r"""["'`]pharmacy(?:[./"'`]|$)|\bpharmacy\b""", r
 # Narrow allowlist for legacy/CSS/summary-key compatibility in non-pharmacy*.js files.
 # New core JS files must use hc.registerModule / hc.enabledModules / hc.moduleForKind hooks instead.
 _CORE_PHARMACY_CODE_ALLOWLIST = frozenset({
-    "change_worklist.js",   # pharmacy change worklist screen (hc/pharmacy/change-worklist)
     "document_paper.js",    # shared paper CSS class default ("pharmacy-document")
     "homecare_registry.js", # backward-compatible alias showLinkedPharmacyPatient
     "summary.js",           # MCS summary API section tone key ("pharmacy")

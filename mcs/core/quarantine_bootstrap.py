@@ -118,21 +118,29 @@ def default_birth(pid):
 
 
 def _atomic_write(path, raw: bytes):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'wb') as f:
-        f.write(raw)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    # The isolated child can import the shared helpers only after enter_source_path.
+    from contextlib import suppress
+    import tempfile
+    import safe_io
+
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=safe_io.ATOMIC_TMP_PREFIX, suffix=safe_io.STAGING_SUFFIX)
     try:
-        dfd = os.open(os.path.dirname(path), os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except OSError:
-        pass
+        with safe_io.fdopen_owned(fd, 'wb') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            with suppress(OSError):
+                os.unlink(tmp)
+    # A directory sync failure after publication must not refuse startup.
+    with suppress(OSError):
+        safe_io.fsync_dir(parent, require_dir=False)
 
 
 def write_witness(state_dir, b, *, pid, birth, process_instance_id,

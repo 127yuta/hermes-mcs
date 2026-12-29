@@ -388,6 +388,9 @@ def test_notifications_poll_etag_304_and_invalidation(tmp_path):
     second = call_poll(f"actor={s2}&after_id=0", if_none_match=etag)
     assert second["code"] == 304
     assert second["payload"] == b""
+    for header in ("*", f'W/{etag}', f'"old", W/{etag}'):
+        assert call_poll(f"actor={s2}&after_id=0", if_none_match=header)["code"] == 304
+    assert call_poll(f"actor={s2}&after_id=0", if_none_match='"old"')["code"] == 200
 
     # New message changes unread_total and latest_id -> 200 OK with updated ETag or new_items
     conn = homecare_store.connect(db_path, REGISTRY.modules)

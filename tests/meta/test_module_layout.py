@@ -13,6 +13,8 @@ from ci import import_graph
 ROOT = Path(__file__).resolve().parents[2]
 MODULES = {
     'backup_config': 'core/backup_config.py',
+    'stamp_contract': 'core/stamp_contract.py',
+    'projection_version': 'core/projection_version.py',
     'patient_context_artifacts': 'core/patient_context_artifacts.py',
     'anthropic_client': 'llm/providers/anthropic_client.py',
     'openai_client': 'llm/providers/openai_client.py',
@@ -101,8 +103,6 @@ def test_queue_module_does_not_own_generic_validation_primitives():
 # existing entry point; violation = a shared reader of core depends on how a feature area interprets data.
 UPWARD_KINDS = {'intended', 'compat', 'violation'}
 CORE_UPWARD_IMPORTS = {
-    # The shared SQL predicates embed the semantic projection version.
-    'extraction_predicates': {'semantic_projection': 'violation'},
     # Pruning asks the owner of each usage record which rows may go.
     'history_retention': {'cloud_usage_accounting': 'intended', 'semantic_runtime': 'intended'},
     # Verifying a lost dependency re-reads the patient-context and semantic interpretation.
@@ -113,8 +113,8 @@ CORE_UPWARD_IMPORTS = {
     # Seeding semantic work applies the hold, notice and summary rules in the ledger's own transaction.
     'ledger_semantic_sources': {'semantic_intake_hold': 'intended', 'semantic_notice': 'intended',
                                 'semantic_runtime': 'intended', 'semantic_summary_chunks': 'intended'},
-    # The shared observation reader takes signal thresholds and stamp labels from the feature areas.
-    'message_observations': {'signal_policy': 'violation', 'stamp_contract': 'violation'},
+    # The shared observation reader takes its thresholds from the signals area.
+    'message_observations': {'signal_policy': 'violation'},
     # A backup verifies the home-care database and leaves the same free disk space as LLM admission.
     'local_backup': {'homecare_store': 'intended', 'llm_availability': 'intended'},
     # Cleanup asks OCR which downloaded payloads it still needs.
@@ -122,14 +122,14 @@ CORE_UPWARD_IMPORTS = {
     # Configuration validation collects each area's own check in one place.
     'mcs_config': {'attachment_ocr': 'intended', 'cloud_policy': 'intended',
                    'drug_map': 'intended', 'notify_digest': 'intended', 'notify_urgent': 'intended',
-                   'semantic_policy': 'intended', 'stamp_contract': 'intended', 'upgrade_scope': 'intended'},
+                   'semantic_policy': 'intended', 'upgrade_scope': 'intended'},
     # The shared queries build patient context, OCR and semantic summaries with the feature areas' rules.
     'mcs_queries': {'attachment_extraction': 'violation', 'attachment_observation_seeds': 'violation',
                     'attachment_ocr': 'violation', 'extract_llm': 'violation', 'extract_quality': 'violation',
                     'patient_context': 'violation', 'patient_context_plan': 'violation',
                     'patient_context_projection': 'violation', 'semantic_policy': 'violation',
-                    'semantic_projection': 'violation', 'semantic_send_gate': 'violation',
-                    'semantic_store': 'violation', 'semantic_transport': 'violation'},
+                    'semantic_send_gate': 'violation', 'semantic_store': 'violation',
+                    'semantic_transport': 'violation'},
     # The common config loader keeps its old entry point via the dedicated upper-layer provider config loader (#1296).
     'mcs_util': {'provider_config_loader': 'compat'},
     # The source key of an attachment depends on which OCR result is current.
@@ -139,10 +139,10 @@ CORE_UPWARD_IMPORTS = {
                                   'cloud_policy': 'violation', 'patient_context_plan': 'violation',
                                   'patient_context_scan': 'violation', 'provider_registry': 'violation',
                                   'semantic_audit': 'violation', 'semantic_runtime': 'violation'},
-    # Provider settings share the config editor's conflict error and each area's limits and defaults.
-    'provider_settings_files': {'config_edit': 'intended'},
+    # Provider settings use each area's limits and defaults.
     'provider_settings_model': {'llm_retry': 'intended', 'provider_registry': 'intended',
                                 'semantic_runtime': 'intended'},
+    # Writing provider settings uses the cloud policy's initial budgets and blocking checks.
     'provider_settings_write': {'cloud_policy': 'intended'},
     # The update and recovery boundary measures the release tree with the updater's rule.
     'quarantine_bootstrap': {'release_quarantine': 'intended'},
@@ -178,23 +178,27 @@ def module_imports():
     edges = import_graph.build_edges(package, modules)
     areas = {name: path.relative_to(package).parts[0] for name, path in modules.items()
              if path.parent != package}
-    return areas, set().union(*edges.values())
+    return areas, edges
 
 
 def test_core_does_not_gain_new_upward_feature_imports(module_imports):
-    areas, imports = module_imports
+    areas, edges = module_imports
     actual = {}
-    for source, target in imports:
+    for source, target in set().union(*edges.values()):
         if areas.get(source) == 'core' and target in areas and areas[target] != 'core':
             actual.setdefault(source, set()).add(target)
     assert _upward_import_problems(actual, CORE_UPWARD_IMPORTS) == []
+    # Adding a classification alone must not expand the budget or pull deferred work into startup.
+    upward = {(source, target) for source, targets in actual.items() for target in targets}
+    assert len(upward) <= 54
+    assert len(upward & edges['top_level']) <= 7
 
 
 def test_patient_context_artifact_consumers_by_area(module_imports):
     """Keep the placement decision in REPOSITORY_STRUCTURE.md in sync with direct imports."""
-    areas, imports = module_imports
+    areas, edges = module_imports
     consumers = {}
-    for source, target in imports:
+    for source, target in set().union(*edges.values()):
         if target == 'patient_context_artifacts':
             consumers.setdefault(areas[source], set()).add(source)
     assert consumers == {
@@ -271,6 +275,12 @@ importlib.import_module({first!r})
 for name, relative in {MODULES!r}.items():
     module = importlib.import_module(name)
     assert Path(module.__file__).resolve() == Path({str(ROOT / 'mcs')!r}) / relative, name
+import config_edit, mcs_util, provider_settings_files
+import extraction_predicates, mcs_queries, projection_version, semantic_projection
+assert config_edit.ConfigConflict is provider_settings_files.ConfigConflict is mcs_util.ConfigConflict
+assert issubclass(config_edit.ConfigConflict, ValueError)
+assert (semantic_projection.PROJECTION_VERSION == projection_version.PROJECTION_VERSION
+        == mcs_queries.PROJECTION_VERSION == extraction_predicates.PROJECTION_VERSION)
 import extract_llm
 for source_label, module_name in {{
     "semantic_v4": "semantic_publication",

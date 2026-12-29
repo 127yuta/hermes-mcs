@@ -14,8 +14,8 @@ import homecare_scope
 import homecare_search
 import homecare_store
 import local_chat_homecare as hc
+import local_chat_module_http
 import local_chat_view
-import pharmacy_evidence
 import search_text_index
 import sql_deadline
 
@@ -103,10 +103,10 @@ def _posts(view, rooms, start, end, position, detail, candidates):
         }, [("投稿", row["body_text"])]
 
 
-def _chat(view, rooms, *, cfg, results, params, context, window):
+def _chat(view, rooms, *, cfg, results, params, context, window, evidence):
     context = _tag((context, rooms, view.meta["generation_id"]))
     position, detail = _position(context, params)
-    start, end = pharmacy_evidence.timestamps(*window)
+    start, end = evidence.timestamps(*window)
     with _bounded(view.db, local_chat_view.SEARCH_ALL_SECONDS) as deadline:
         candidates = None if detail else search_text_index.candidate_ids(view.db, results.query.terms)
         rows = _posts(view, rooms, start, end, position, detail, candidates)
@@ -140,7 +140,7 @@ def _revision(db, patient, scope, actor, allowed):
 
 def search(server, results, params, *, actor, scope, projects, patients):
     """Each source is a separate request; a failed publication never blocks a ledger read."""
-    server.homecare_registry.module("pharmacy")
+    evidence = local_chat_module_http.evidence(server.homecare_registry)
     patient = homecare_records.record_id(params.get("patient"))
     if patients is not None and patient not in patients:
         raise ValueError("bad_scope")
@@ -148,7 +148,7 @@ def search(server, results, params, *, actor, scope, projects, patients):
     # Check the public search scope before opening a ledger or interpreting a continuation.
     if source not in ("records", "prescriptions", "chat"):
         raise ValueError("bad_search_filter")
-    window = pharmacy_evidence.window(params)
+    window = evidence.window(params)
     with hc.directory_snapshot(server.homecare) as db:
         revision = _revision(db, patient, scope, actor, server.allowed)
         context = _tag((revision, source, window, results.query.terms))
@@ -157,7 +157,8 @@ def search(server, results, params, *, actor, scope, projects, patients):
             reader = hc.care_event_reader(db, server.snapshot, allowed)
             try:
                 page = (reader.patient_read(patient, _chat, with_config=False, results=results, params=params,
-                                            context=context, window=window) if server.snapshot is not None else None)
+                                            context=context, window=window, evidence=evidence)
+                        if server.snapshot is not None else None)
             except homecare_store.Conflict as exc:
                 raise ValueError(_CHANGED) from exc
             if page is None:
@@ -167,7 +168,7 @@ def search(server, results, params, *, actor, scope, projects, patients):
         else:
             position, detail = _position(context, params)
             with _bounded(db, homecare_search.LEDGER_SECONDS) as deadline:
-                rows = pharmacy_evidence.rows(db, patient, source, *window, position, detail=detail)
+                rows = evidence.rows(db, patient, source, *window, position, detail=detail)
                 page = {**_page(rows, results, context, detail, deadline), "state": "ok"}
     # Check the authority on a fresh connection before returning an excerpt or an original.
     with hc.directory_snapshot(server.homecare) as db:

@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "事業所内の通知と申し送りの処理を整理",
+  "summary": "メンションの宛先、MCSの新着通知と再通知の条件、申し送りの集計内容は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "宛先の判定、MCS投稿の同期と再通知の判定、閲覧できる範囲に応じた集計を分けました。",
+    "緊急投稿と自事業所宛ての依頼で再通知の処理を共通化しました。従来どおり、再通知が届いた職員の一覧だけで古い通知を非表示にします。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_notifications.py",
+    "mcs/homecare/core/homecare_notification_recipients.py",
+    "mcs/homecare/core/homecare_notification_mcs.py",
+    "mcs/homecare/core/homecare_notification_summary.py"
+  ]
+}

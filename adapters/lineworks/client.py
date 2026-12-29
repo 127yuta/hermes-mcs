@@ -273,11 +273,6 @@ def _allowed_url(url: str) -> bool:
         return False
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _http_worker():
     """Perform one request; the parent kills/reaps it at the absolute deadline."""
     try:
@@ -297,7 +292,8 @@ def _http_worker():
                 or not all(valid_protocol_text(value, 8192) for value in headers.values())):
             raise ValueError
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        from mcs_util import NoRedirect, no_proxy_opener
+        opener = no_proxy_opener(NoRedirect())
         try:
             response = opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as error:
@@ -520,4 +516,8 @@ class LineWorksClient:
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--http-worker"]:
+    # Direct execution skips adapters.lineworks.__init__ and its flat-import bootstrap.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
+    import _mcs_path  # noqa: F401
+
     _http_worker()

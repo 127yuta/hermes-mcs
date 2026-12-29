@@ -9,13 +9,14 @@ import sys
 import release_owner_source
 
 
-def test_updater_lists_only_the_core_backup_validator():
+def test_updater_ships_the_shared_core_contracts_once():
     root = Path(__file__).resolve().parents[2]
     manifest = release_owner_source.validate_manifest((root / release_owner_source.MANIFEST_PATH).read_bytes())
-    validators = [row for row in manifest["files"] if Path(row["path"]).name == "backup_config.py"]
-    path = "mcs/core/backup_config.py"
-    assert validators == [{"path": path, "mode": "100644",
-                           "sha256": hashlib.sha256((root / path).read_bytes()).hexdigest()}]
+    for name in ("backup_config.py", "stamp_contract.py", "projection_version.py"):
+        path = "mcs/core/" + name
+        files = [row for row in manifest["files"] if Path(row["path"]).name == name]
+        assert files == [{"path": path, "mode": "100644",
+                          "sha256": hashlib.sha256((root / path).read_bytes()).hexdigest()}]
 
 
 def test_old_updater_mcs_only_validate_entrance_has_no_outside_runtime_import(tmp_path):
@@ -35,6 +36,11 @@ import _mcs_path
 import mcs_setup
 import mcs_config
 assert mcs_setup.validate_config is mcs_config.validate_config
+import stamp_contract
+assert Path(stamp_contract.__file__).resolve() == Path(sys.argv[1]).resolve() / 'core/stamp_contract.py'
+check_stamps = mcs_config.CONFIG_RULES['stamps'][1]
+assert check_stamps({'enabled': False}) is None
+assert check_stamps({'enabled': True}) == 'MCSスタンプの設定を確認してください（stamps_identity_required）'
 cfg = {'runtime_mode': 'standalone', 'mcs_login_id': 'synthetic-login', 'notify_target': 'local'}
 errors, warnings = mcs_setup.validate_config(cfg)
 assert isinstance(errors, list) and isinstance(warnings, list)

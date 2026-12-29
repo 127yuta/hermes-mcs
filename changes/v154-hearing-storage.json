@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "聞き取りの記録と会話から抽出した候補の保存先を固定",
+  "summary": "聞き取りの記録や候補の採否を保存する項目、確認手順、保存済みの内容は変わりません。メモと文字起こしのどちらから登録しても、同じ手順で各項目を台帳に書き込みます。",
+  "upgrade": "この整理に伴う追加の操作はありません。",
+  "details": [
+    "聞き取りと候補の採否の保存処理で、列名を固定し、各項目の名前を指定して値を渡します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_hearings.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_clinical.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_candidates.py"
+  ]
+}

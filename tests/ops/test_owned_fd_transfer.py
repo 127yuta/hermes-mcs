@@ -4,6 +4,7 @@ import errno
 import hashlib
 import json
 import os
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,25 @@ import mcs_repair
 
 
 FAULTS = [OSError, KeyboardInterrupt, SystemExit]
+
+
+@pytest.mark.parametrize("has_table", [True, False])
+def test_attachment_snapshot_reader_is_closed_after_success_or_query_failure(tmp_path, monkeypatch, has_table):
+    db = sqlite3.connect(":memory:")
+    try:
+        if has_table:
+            db.execute("CREATE TABLE attachments(attachment_id,local_path,bytes,sha256,state)")
+        monkeypatch.setattr(attachment_payloads.sqlite3, "connect", lambda *args, **kwargs: db)
+        collect = attachment_payloads.collect_attachment_payloads
+        if has_table:
+            assert collect(tmp_path / "copy.db", tmp_path, remaining_bytes=0) == ([], [])
+        else:
+            with pytest.raises(backup_evidence.BackupError):
+                collect(tmp_path / "copy.db", tmp_path, remaining_bytes=0)
+        with pytest.raises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
+    finally:
+        db.close()
 
 
 def _closed(fd):

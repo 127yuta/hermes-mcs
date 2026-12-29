@@ -1,19 +1,16 @@
 """Build dated, comparable office statistics from borrowed read-only connections."""
 from collections import Counter
 from datetime import date, datetime, time, timedelta
-from statistics import mean, median
 from urllib.parse import parse_qs
 import re
 import sqlite3
 
 import inference_baseline
+from office_report_values import UNREAD, average, day_at, middle, ratio
 from site_time import JST
 from snapshot_access import table_exists
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-# A row value the report could not read. It leaves as null like a figure with nothing to measure
-# (no denominator), and the row is named in ``unavailable`` so the two are never shown alike.
-UNREAD = object()
 
 
 def _read(value):
@@ -21,24 +18,8 @@ def _read(value):
     return UNREAD if value is None else value
 
 
-def day_at(ts):
-    return datetime.fromtimestamp(ts, JST).date()
-
-
 def midnight(day):
     return datetime.combine(day, time.min, JST).timestamp()
-
-
-def ratio(n, total):
-    return round(n * 100 / total, 1) if total else None
-
-
-def average(values):
-    return round(mean(values), 2) if values else None
-
-
-def middle(values):
-    return round(median(values), 2) if values else None
 
 
 def options(query):

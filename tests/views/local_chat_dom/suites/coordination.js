@@ -795,6 +795,17 @@ async function checkClosingHistoryOrder() {
     assert.equal(reads[4].signal.aborted, true, "leaving the screen ends its read");
     reads[4].resolve(answer(today)); await left;
     assert.match(content(area), /読み込んでいます/);
+    // The previous calendar can still be attached while the next screen opens.
+    const reopen = run("showClosingHistory()");
+    const row = {close_date: today, at: 1796123400, version: 2, revisions: 2, counts: {}};
+    reads[5].resolve({...answer(today), items: [row]}); await reopen;
+    const versions = home.page.querySelector(".closing-versions");
+    const previous = button(versions, "以前の版を表示（1件）").onclick();
+    assert.equal(reads[6].params.before, 2);
+    run("hcScreen()");
+    reads[6].resolve({items: [{...row, version: 1}]}); await previous;
+    assert.match(content(versions), /読み込んでいます/, "a late historical entry must not take focus");
+    assert.equal(reads[6].signal.aborted, true);
   } finally {Object.assign(sandbox, {api, AbortController: controller}); restore();}
 }
 

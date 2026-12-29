@@ -1,7 +1,6 @@
 "use strict";
 // Today combines the saved MCS queue, the resident-only round and independent ledger reminders.
 // The home-care shell registers this screen and supplies the active actor and patient scope.
-const recordedLabels = {confirmed: "確認済み", assigned: "担当あり", deferred: "まとめへ移動済み", external_done: "MCSの外で対応済み"};
 const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "deferred_to_summary", external_done: "external_done"};
 
 const recordError = code => requestErrors[code] || "対象と最新の記録を確認してください。";
@@ -289,11 +288,6 @@ async function closingReceipt({command_id}, {payload}) {
       && row.input_hash === payload.input_hash && row.version > 0);
     return {outcome: applied ? "applied" : "unknown"};
   } catch {return {outcome: "result_unavailable"};}
-}
-
-function closingFields(counts = {}) {
-  return [...Object.entries(recordedLabels).map(([action, name]) => [name, counts[action]]), ["未確認", counts.unconfirmed]]
-    .map(([name, value]) => [name, observedCount(value)]);
 }
 
 // The care ledger's contacts without a reply, by who follows up. A ledger that could not be read is not zero.
@@ -1355,7 +1349,8 @@ const BOARD_STALE = ["version_conflict", "outcome_unknown", "not_found", "visit_
 
 // ``origin`` is the way back from a line opened here. Any other way to this screen has none, and no line takes focus.
 function todayBoard(screenSignal, reread, origin, contacts = null) {
-  const changes = typeof todayChangeWork === "function" ? todayChangeWork(screenSignal, contacts, origin, todayBoardPlace) : null;
+  const changes = hc.enabledModules().map(mod =>
+    mod.todayChangeWork?.(screenSignal, contacts, origin, todayBoardPlace)).filter(Boolean);
   let pending = origin?.changeWork ? null : origin?.row, waiting = new Set(["visits", "work", "finished"]), shownDate = siteToday(), saving = false;
   let doneVisits, doneWork;
   const rows = el("div"), message = el("p", null, "record-result", {role: "status"});
@@ -1440,7 +1435,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
         ["予定の所要時間", visit.planned_minutes ? visit.planned_minutes + "分" : ""],
         ["実績", visitActualText(visit)], ["訪問先", visit.manual_destination ? "個別に確認" : visit.current_residency?.label]],
       action: "訪問を開く", open: back => openVisit(visit, back)});
-    if (visit.status === "planned") changes?.visit(li, visit);
+    if (visit.status === "planned") changes.forEach(part => part.visit(li, visit));
     return li;
   }
   function drawFinished() {
@@ -1474,7 +1469,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     return part;
   }).filter(Boolean);
   if (!works.length) waiting.delete("work");
-  box.append(visits, ...(changes ? [changes.box] : []), ...works.map(work => work.box), finished);
+  box.append(visits, ...changes.map(part => part.box), ...works.map(work => work.box), finished);
 
   const finishedReads = panelReads(screenSignal);
   async function readFinished(date) {
@@ -1492,7 +1487,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
   }
   function readWork(date) {
     shownDate = date;
-    void changes?.load(date);
+    for (const part of changes) void part.load(date);
     return Promise.all([...works.map(work => work.read(date)), readFinished(date)]);
   }
   box.refreshActor = () => readWork(siteToday());

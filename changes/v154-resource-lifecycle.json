@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "経路計算などで使い終えたメモリーと接続を解放",
+  "summary": "経路計算や添付のバックアップが終わったときや中断したときに、処理用のメモリーやデータベース接続を解放します。経路の計算結果、添付の保存範囲、通知や承認の条件は変わりません。",
+  "upgrade": "追加の操作は不要です。既定値は変わりません。",
+  "details": [
+    "再解析の承認を読み取れたときに、すでに無効な承認や一時的な読み取り失敗の待機期間を過ぎた項目を除外リストから取り除きます。",
+    "通知から測定値を開く処理や、復元時に失われる記録を調べる処理が中断したときも、読み取り用の接続を閉じます。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/extract/llm/extract_llm_selection.py",
+    "mcs/homecare/core/homecare_map_graph.py",
+    "mcs/homecare/core/homecare_map_files.py",
+    "mcs/ops/backup/attachment_payloads.py",
+    "mcs/notify/notify_actions.py",
+    "mcs/ops/backup/restore_evidence.py"
+  ]
+}

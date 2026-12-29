@@ -4,12 +4,12 @@ import pytest
 import homecare_api
 import homecare_files
 import homecare_links as links
-import homecare_catalog
+from module_testkit import all_modules, route_tables
 import homecare_records as records
 import homecare_visits as visits
 from rx_testkit import historical
 
-REGISTRY = homecare_catalog.registry(["pharmacy"])
+REGISTRY = all_modules()
 
 
 def _jpeg():
@@ -162,27 +162,26 @@ def test_scope_enforcement_is_silent_for_office_wide_launches(db, linked):
 
 
 def test_all_clinical_routes_reject_direct_references_before_dispatch(db, linked):
-    import pharmacy_api
-    routes = {route for route, spec in homecare_api.READS.items() if spec["subject"] != "self"}
-    routes.update(f"pharmacy/{route}" for route in pharmacy_api.READS)
+    routes = {prefix + route for prefix, api in route_tables(REGISTRY)
+              for route, spec in getattr(api, "READS", {}).items() if prefix or spec["subject"] != "self"}
     for route in sorted(routes):
         for keys in (("patient",), ("patient_id",), ("patient", "patient_id")):
             with pytest.raises(ValueError, match="project_not_allowed"):
                 _read(db, route, {key: str(linked["outside"]) for key in keys}, {11})
 
 
-def test_no_pharmacy_read_route_returns_an_out_of_scope_patients_data(db, linked):
-    """The structural completion check of #1147: every pharmacy read route is probed through the core
+def test_no_module_read_route_returns_an_out_of_scope_patients_data(db, linked):
+    """The structural completion check of #1147: every module read route is probed through the core
     dispatch with the out-of-scope patient's id in both direct keys. A route that answers at all must
     not have that id anywhere in its answer — the central guard fires before dispatch, so this holds
     however the route shapes its parameters."""
     import json as _json
-    import pharmacy_api
     outside = str(linked["outside"])
     leaked, answered, unprobeable = [], [], {}
-    for route in sorted(pharmacy_api.READS):
+    routes = {prefix + route for prefix, api in route_tables(REGISTRY) if prefix for route in getattr(api, "READS", {})}
+    for route in sorted(routes):
         try:
-            answer = _read(db, f"pharmacy/{route}", {"patient": outside, "patient_id": outside}, {11})
+            answer = _read(db, route, {"patient": outside, "patient_id": outside}, {11})
         except ValueError:
             continue  # project_not_allowed か経路自身の検証 — どちらでも漏れない
         except Exception as error:
@@ -194,7 +193,7 @@ def test_no_pharmacy_read_route_returns_an_out_of_scope_patients_data(db, linked
     assert leaked == []
     assert unprobeable == {}
     # 少なくとも患者キーを持つ代表経路がプローブで成功応答を返していないことを固定する
-    assert not {"prescriptions", "previsit-sheet", "coverages"} & set(answered)
+    assert not {"pharmacy/prescriptions", "pharmacy/previsit-sheet", "pharmacy/coverages"} & set(answered)
 
 
 def test_no_core_read_route_returns_an_out_of_scope_patients_data(db, linked):
@@ -223,28 +222,27 @@ def test_every_read_route_declares_its_subject():
     """The fail-closed registration of #1147 item 2: a read without a subject declaration cannot register,
     an unknown subject is refused, and every registered read of the core and the modules carries one that
     describe() publishes (#1206)."""
-    import pharmacy_api
     import homecare_registry
     with pytest.raises(TypeError):
         homecare_registry.read(lambda db, params, ctx: None)
     with pytest.raises(ValueError, match="unknown read subject"):
         homecare_registry.read(lambda db, params, ctx: None, subject="everything")
-    for route, spec in sorted(homecare_api.READS.items()):
-        assert spec["subject"] in homecare_registry.SUBJECTS, route
-    for route, spec in sorted(pharmacy_api.READS.items()):
-        assert spec["subject"] in homecare_registry.SUBJECTS, route
-    described = homecare_registry.describe(homecare_api.READS, {})
-    assert all("subject" in spec for spec in described["reads"].values())
+    for prefix, api in route_tables(REGISTRY):
+        reads = getattr(api, "READS", {})
+        for route, spec in sorted(reads.items()):
+            assert spec["subject"] in homecare_registry.SUBJECTS, prefix + route
+        described = homecare_registry.describe(reads, {})
+        assert all("subject" in spec for spec in described["reads"].values())
 
 
 def test_self_scoped_reads_are_exactly_the_scrubbing_register_and_collab_routes():
     """``self`` skips the central refusal, so the set is pinned: adding one is a conscious, reviewed decision."""
-    import pharmacy_api
     assert {route for route, spec in homecare_api.READS.items() if spec["subject"] == "self"} == {
         "patient", "patients", "sheet", "patient-workspace", "linked", "link-candidates", "mcs-context", "scope",
         "tasks", "task", "patient-collab", "messages", "message", "professional-candidates"}
     # A module's clinical data never reaches outside the launch scope on its own.
-    assert not {route for route, spec in pharmacy_api.READS.items() if spec["subject"] == "self"}
+    assert not {prefix + route for prefix, api in route_tables(REGISTRY) if prefix
+                for route, spec in getattr(api, "READS", {}).items() if spec["subject"] == "self"}
 
 
 def test_indirect_id_reads_follow_the_same_rule(db, linked):

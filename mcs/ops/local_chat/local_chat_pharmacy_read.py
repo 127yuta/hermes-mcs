@@ -13,10 +13,13 @@ from homecare_document_contract import ContractError
 import homecare_store
 import local_chat_homecare
 import local_chat_qr
+import pharmacy_evidence
 import pharmacy_read_session as read_session
 
-ROUTE = "api/hc/pharmacy/prescription.scan"
-OP = "pharmacy/prescription.scan"
+MODULE = "pharmacy"
+EVIDENCE = pharmacy_evidence
+OP = f"{MODULE}/prescription.scan"
+ROUTE = f"api/hc/{OP}"
 # 読み取り器の理由 → 画面へ返す符号。ほかは写真が使えなかったことにする。
 _QR_CODES = {"qr_unavailable": "scan_unavailable", "qr_busy": "scan_limit", "qr_too_many": "scan_too_many",
              "qr_timeout": "scan_timeout", "qr_too_large": "scan_too_large"}

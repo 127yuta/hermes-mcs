@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "在宅台帳の起動時に患者の閲覧・更新範囲の指定を検査",
+  "summary": "閲覧・更新できる患者の範囲や操作に必要な権限は変わりません。在宅台帳の共通処理に適用できない範囲指定があると、起動時に検出して処理を止めます。",
+  "upgrade": "追加の操作や設定変更は不要です。",
+  "details": [
+    "共通処理に職種専用の指定が混ざっていないか、書込みの際に患者を特定する参照先が操作ごとの宣言と一致するかを確かめます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_routes_extensions.py",
+    "tests/homecare/test_homecare_routes_extensions.py",
+    "tests/homecare/test_write_levels.py"
+  ]
+}

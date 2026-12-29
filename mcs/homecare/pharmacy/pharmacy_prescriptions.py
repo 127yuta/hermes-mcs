@@ -994,6 +994,13 @@ def _check_carry_over(before, values, *, copying=False):
     if (before.get("instructions") and "instructions" not in values
             and (copying or any(key in values for key in ("lines", "prep_groups", "mixes")))):
         raise ValueError("stale_client")
+    # #1732: 分指定の新規書込みが既定で閉じている間は、未対応クライアントが既存の分指定を
+    # 再保存・Do・部分更新で無言削除する経路を遮断する（ヘッダのみの無関係更新は維持）。
+    if (not instructions.PRN_INTERVAL_MINUTES_ENABLED
+            and instructions.has_prn_interval_minutes(before.get("instructions"))
+            and (copying or "instructions" in values
+                 or any(key in values for key in ("lines", "prep_groups", "mixes")))):
+        raise ValueError("stale_client")
     lines = values.get("lines")
     if (not copying and before.get("paper_origin") and "paper_origin" not in values
             and any(key in values for key in ("lines", "prep_groups", "mixes"))):

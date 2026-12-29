@@ -35,11 +35,11 @@ import local_chat_search
 import local_chat_homecare as hc
 import local_chat_assets
 import local_chat_passkeys as passkeys
-from local_chat_assets import ASSETS, FILES
+from local_chat_assets import ASSETS, FILES, etag_matches
 import local_chat_notifications
 import local_chat_drafts
 import local_chat_files
-import local_chat_pharmacy_read
+import local_chat_module_http as module_http
 import local_chat_requests
 import local_chat_closing
 import local_chat_developer
@@ -69,7 +69,7 @@ import homecare_store
 
 MAX_BODY = 64 * 1024
 # Sixty drug lines with Japanese names, instructions and comments can exceed the usual JSON limit.
-MAX_PRESCRIPTION_BODY = 256 * 1024
+MAX_PRESCRIPTION_BODY = hc.LARGE_JSON_LIMIT
 # Only the root-owned Serve proxy may supply this header. Direct TLS always refuses it.
 IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
@@ -1071,13 +1071,6 @@ class ChatServer(ThreadingHTTPServer):
             self._handler_errors += 1
 
 
-def etag_matches(header, etag):
-    """Whether one If-None-Match header matches this strong tag under GET semantics."""
-    if not header:
-        return False
-    return any(part.strip() in ("*", etag, "W/" + etag) for part in header.split(","))
-
-
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
@@ -1137,6 +1130,32 @@ class ChatHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        # The standard library calls send_error before dispatch (and before _send
+        # marks the request answered). Keep its HTTP framing and HEAD handling.
+        if code >= 400 and not getattr(self, "_answered", False):
+            self._response_policy()
+
+    def _response_policy(self, data=None, mime=None, headers=()):
+        if not any(name.lower() == "cache-control" for name, _ in headers):
+            self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        # Only the care board page may ask for the microphone (to record a visit with consent); it says so itself.
+        if not any(name.lower() == "permissions-policy" for name, _ in headers):
+            self.send_header("Permissions-Policy", "microphone=()")
+        # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
+        enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
+        scripts = ENROLL_SCRIPT_HASH if enrollment else ""
+        styles = ENROLL_STYLE_HASH if enrollment else ""
+        if not any(name.lower() == "content-security-policy" for name, _ in headers):
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
+                             "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
+                             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                             + ("; sandbox" if mime == "application/pdf" else ""))
+
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
         # A write may leave an unread body, and a refusal makes the browser start over on a fresh connection.
         self._answered = True
@@ -1157,23 +1176,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         for name, value in headers:
             self.send_header(name, value)
-        if not any(name.lower() == "cache-control" for name, _ in headers):
-            self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        # Only the care board page may ask for the microphone (to record a visit with consent); it says so itself.
-        if not any(name.lower() == "permissions-policy" for name, _ in headers):
-            self.send_header("Permissions-Policy", "microphone=()")
-        # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
-        enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
-        scripts = ENROLL_SCRIPT_HASH if enrollment else ""
-        styles = ENROLL_STYLE_HASH if enrollment else ""
-        if not any(name.lower() == "content-security-policy" for name, _ in headers):
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
-                             "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
-                             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-                             + ("; sandbox" if mime == "application/pdf" else ""))
+        self._response_policy(data, mime, headers)
         self.end_headers()
         try:
             if streamed:
@@ -1726,13 +1729,10 @@ class ChatHandler(BaseHTTPRequestHandler):
         if route == "api/hc/file.upload":
             local_chat_files.upload(self, _query)
             return
-        if route == local_chat_pharmacy_read.ROUTE:
-            # 写真の生のバイト列を受ける。JSON の上限・読み方は通さない。
-            local_chat_pharmacy_read.scan(self)
+        if raw := module_http.raw_post(route):
+            raw(self)
             return
-        prescription = route in ("api/hc/pharmacy/prescription.create", "api/hc/pharmacy/prescription.update",
-                                 "api/hc/pharmacy/prescription.preview")
-        body = self._read_json(MAX_PRESCRIPTION_BODY if prescription else MAX_BODY)
+        body = self._read_json(hc.module_json_limit(route, MAX_BODY))
         if body is _NO_BODY:
             return
         if route in REQUEST_OPS:
@@ -1765,7 +1765,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     # the token being revoked is the one this request was authenticated with,
                     # never one the page supplies — the cookie is HttpOnly for a reason
                     body["session"] = hc.session_cookie(self._cookie_header())
-                    local_chat_pharmacy_read.signed_out(self.user and self.user["staff_id"])
+                    module_http.signed_out(self.user and self.user["staff_id"])
             hc.handle(self, "POST", route[7:], body=body)
 
 

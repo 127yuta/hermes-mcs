@@ -36,7 +36,7 @@ def _claim(db, registry, item, target, previous):
     with store.transaction(db):
         row = db.execute("SELECT * FROM pharmacy_hearing_indexes WHERE fact_id=?", (key,)).fetchone()
         if ((row["request"] if row else None) != previous or not _due(row, item.revision, now)
-                or runs._limit(db, CODE)):
+                or runs.daily_limit_reached(db, CODE)):
             return None
         active = db.execute("SELECT count(*) FROM pharmacy_hearing_indexes WHERE state='running' AND updated_at>?",
                             (now - LEASE,)).fetchone()[0]

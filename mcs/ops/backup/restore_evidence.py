@@ -6,6 +6,7 @@ markers, journal transitions, replacement and reconcile remain caller-owned.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -168,37 +169,32 @@ def _restore_content_digest(con):
     return digest.hexdigest()
 
 
+def _report_reader(path, source):
+    """Identify which observer could not be opened without disclosing its path."""
+    try:
+        return closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True))
+    except sqlite3.Error as e:
+        raise RestoreEvidenceError(f"restore_report_{source}_db: {type(e).__name__}") from None
+
+
 def create_loss_report(*, live_path: str, backup_path: str, report_path: str) -> dict:
     """Loss report a human must approve before the live DB is replaced.
     Binds backup bytes/schema, row deltas, and the contents of the stored-data,
     delivery tables and artifact history. Changes to an existing row invalidate stale consent."""
-    try:
-        live = sqlite3.connect(
-            Path(live_path).resolve().as_uri() + "?mode=ro", uri=True)
-    except sqlite3.Error as e:
-        raise RestoreEvidenceError(f"restore_report_live_db: {type(e).__name__}") from None
-    try:
-        back = sqlite3.connect(
-            Path(backup_path).resolve().as_uri() + "?mode=ro", uri=True)
-    except sqlite3.Error as e:
-        live.close()
-        raise RestoreEvidenceError(f"restore_report_backup_db: {type(e).__name__}") from None
-    try:
-        live.execute("BEGIN")
-        back.execute("BEGIN")
-        intake = _intake_comparison(live, back)
-        live_digest = _restore_content_digest(live)
-        watermark = _watermark(back)
-        backup_schema = back.execute("PRAGMA user_version").fetchone()[0]
-        stored = {t: _table_count(live, t) - _table_count(back, t)
-                  for t in _STORED_TABLES}
-        effects = {t: _table_count(live, t) - _table_count(back, t)
-                   for t in _EFFECT_TABLES}
-    except (sqlite3.Error, OSError):
-        raise RestoreEvidenceError("restore_report_read_failed") from None
-    finally:
-        live.close()
-        back.close()
+    with _report_reader(live_path, "live") as live, _report_reader(backup_path, "backup") as back:
+        try:
+            live.execute("BEGIN")
+            back.execute("BEGIN")
+            intake = _intake_comparison(live, back)
+            live_digest = _restore_content_digest(live)
+            watermark = _watermark(back)
+            backup_schema = back.execute("PRAGMA user_version").fetchone()[0]
+            stored = {t: _table_count(live, t) - _table_count(back, t)
+                      for t in _STORED_TABLES}
+            effects = {t: _table_count(live, t) - _table_count(back, t)
+                       for t in _EFFECT_TABLES}
+        except (sqlite3.Error, OSError):
+            raise RestoreEvidenceError("restore_report_read_failed") from None
     try:
         metrics = {"v": 1,
                    "live_content_sha256": live_digest,

@@ -578,7 +578,6 @@ function underWayVisits(rows) {
   return rows?.length ? [el("h3", `進行の記録があるため残す予定　${rows.length}件`), visitReviewList(rows, "進行の記録があるため残す訪問予定")] : [];
 }
 
-const visitIdentity = visit => ledgerIdentity(visit.patient_name, visit.patient_id);
 function visitActionLabel(action, visit) {
   const when = visit.visit_date ? visitWhen(visit) : visit.start_time;
   return [action, visitIdentity(visit), when, visit.duplicate_patient && `訪問番号 ${visit.visit_id}`].filter(Boolean).join("　");
@@ -1510,7 +1509,7 @@ function visitContactSaved(visit, row) {
 }
 function appendVisitShortcuts(parent, visit, link, start = null) {
   const back = () => dayChartTarget(link, link.closest(".day-visits"));
-  if (typeof appendScheduleWork === "function") appendScheduleWork(parent, visit, back);
+  for (const mod of hc.enabledModules()) mod.appendScheduleWork?.(parent, visit, back);
   const effort = visitWork(visit.kind)?.effort?.(visit);
   if (effort) {
     link.visitEffort = effort;

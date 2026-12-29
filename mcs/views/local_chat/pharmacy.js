@@ -493,6 +493,7 @@ hc.registerModule("pharmacy", {
   previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
   canReadChangeWork: rxProfession,
+  todayChangeWork, appendScheduleWork,
   dayActions: ({patient, day, current, changed}) => supplyDayActions(patient, day, current, changed),
   routeSuggestions: pharmacyRouteSuggestions,
   reviewEvents: rxReviewEvents,

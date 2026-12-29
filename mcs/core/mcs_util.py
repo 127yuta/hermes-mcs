@@ -196,6 +196,10 @@ def _check_provider_config(path, *, final, expected=...):
             raise ProviderSettingsUnreadable("provider_settings_unreadable") from error
 
 
+class ConfigConflict(ValueError):
+    """Another configuration writer owns or changed this edit's base."""
+
+
 class ProviderSettingsUnreadable(RuntimeError):
     """Provider settings cannot be read consistently and must not default open."""
 

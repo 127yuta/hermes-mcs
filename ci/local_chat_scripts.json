@@ -64,7 +64,7 @@
   "setTimeout",
   "window"
  ],
- "max_mutual_needs": 45,
+ "max_mutual_needs": 40,
  "scripts": [
   {
    "name": "ui_kit.js",
@@ -158,6 +158,7 @@
     "visibleListAnchor",
     "waitingBand",
     "watchActionFocus",
+    "watchPanelRemoval",
     "watchReviewOwner",
     "watchVisibleArea",
     "workspaceFetch",
@@ -259,6 +260,7 @@
     "endedPatientVisits",
     "expandRow",
     "explainPatientScope",
+    "facilityRef",
     "failureTexts",
     "focusOperator",
     "focusPatientTab",
@@ -358,7 +360,9 @@
     "visitChip",
     "visitContactState",
     "visitDefault",
+    "visitIdentity",
     "visitKindName",
+    "visitPurposeText",
     "visitWarning",
     "visitWhen",
     "warningText",
@@ -1185,7 +1189,6 @@
     "clearTodayNames",
     "closeTodayDetail",
     "closingContacts",
-    "closingFields",
     "closingHistory",
     "closingReceipt",
     "elapsedLabel",
@@ -1213,7 +1216,6 @@
     "readablePost",
     "recordError",
     "recordToday",
-    "recordedLabels",
     "refreshTodayRecord",
     "reviewPost",
     "roundBatch",
@@ -1315,7 +1317,8 @@
      "siteDateTime",
      "siteToday",
      "todayReloadGuard",
-     "visitChip"
+     "visitChip",
+     "visitIdentity"
     ],
     "app_runtime.js": [
      "INITIAL_SNAPSHOT_NOTE",
@@ -1389,7 +1392,9 @@
     ],
     "office_status.js": [
      "closingEntry",
-     "observedCount"
+     "closingFields",
+     "observedCount",
+     "recordedLabels"
     ],
     "schedule.js": [
      "appendVisitProgress",
@@ -1397,7 +1402,6 @@
      "scheduleDayRows",
      "scheduledStaffName",
      "visitActionLabel",
-     "visitIdentity",
      "visitProgress",
      "visitWork",
      "visitWorkModules"
@@ -1407,9 +1411,6 @@
     ],
     "patient_sheet.js": [
      "memberReviewLink"
-    ],
-    "change_worklist.js": [
-     "todayChangeWork"
     ],
     "collab.js": [
      "attachTodayCollabStrip"
@@ -2725,7 +2726,6 @@
     "visitHistoryFilter",
     "visitHistoryMarks",
     "visitPurposePicker",
-    "visitPurposeText",
     "visitRequestText"
    ],
    "needs": {
@@ -2761,6 +2761,7 @@
      "siteToday",
      "visitChip",
      "visitDefault",
+     "visitPurposeText",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -2886,6 +2887,8 @@
      "scopedRows",
      "setScreen",
      "siteToday",
+     "visitIdentity",
+     "visitPurposeText",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -2939,14 +2942,10 @@
      "COMPANION_BUSY",
      "companionIds"
     ],
-    "patient_visits.js": [
-     "visitPurposeText"
-    ],
     "schedule.js": [
      "dayVisitRef",
      "matchDayVisit",
      "scheduleDayRows",
-     "visitIdentity",
      "visitWork"
     ],
     "patient_tags.js": [
@@ -2987,6 +2986,7 @@
     "homecare_registry.js": [
      "PATIENT_STATUS",
      "dayLabel",
+     "facilityRef",
      "hc",
      "longDay",
      "openPatient",
@@ -3006,9 +3006,6 @@
     ],
     "absences.js": [
      "AFTER_RETURN"
-    ],
-    "facilities.js": [
-     "facilityRef"
     ],
     "schedule.js": [
      "absentLabel",
@@ -3074,7 +3071,6 @@
     "facilityOpenKinds",
     "facilityPlace",
     "facilityReader",
-    "facilityRef",
     "facilityResidentCount",
     "facilityReturnAction",
     "facilityRowGuide",
@@ -3117,6 +3113,7 @@
      "boardStatus",
      "closingSession",
      "dayLabel",
+     "facilityRef",
      "hc",
      "hcMain",
      "hcNav",
@@ -3201,6 +3198,7 @@
     ],
     "homecare_registry.js": [
      "PATIENT_STATUS",
+     "facilityRef",
      "hc",
      "longDay",
      "patientRef",
@@ -3225,7 +3223,6 @@
      "leaveEditors"
     ],
     "facilities.js": [
-     "facilityRef",
      "showFacilities"
     ],
     "schedule.js": [
@@ -3786,6 +3783,7 @@
     "ROUTE_STATES",
     "closingDayRow",
     "closingEntry",
+    "closingFields",
     "closingNumbers",
     "configSummaryCard",
     "fileRows",
@@ -3798,6 +3796,7 @@
     "modelProgressPanel",
     "observedCount",
     "previousClosings",
+    "recordedLabels",
     "showClosingHistory",
     "showLocalAI",
     "showModelPanels",
@@ -3845,9 +3844,6 @@
      "canManageStampOperators",
      "opsAvailable",
      "stampRestriction"
-    ],
-    "today.js": [
-     "closingFields"
     ],
     "office_screens.js": [
      "officeLoading",
@@ -4803,7 +4799,8 @@
      "pickList",
      "scopeLabel",
      "setScreen",
-     "siteToday"
+     "siteToday",
+     "visitIdentity"
     ],
     "app.js": [
      "focusReadingStart"
@@ -4833,9 +4830,6 @@
     "schedule_slots.js": [
      "slotClock",
      "slotMinute"
-    ],
-    "schedule.js": [
-     "visitIdentity"
     ]
    },
    "needs_at_load": {}
@@ -4966,7 +4960,6 @@
     "visitCard",
     "visitChecks",
     "visitContactSaved",
-    "visitIdentity",
     "visitMoveWrap",
     "visitOwnerKey",
     "visitPeriodFilters",
@@ -5044,6 +5037,7 @@
      "showNotice",
      "siteToday",
      "visitChip",
+     "visitIdentity",
      "visitWarning",
      "visitWhen",
      "warningText",
@@ -5142,9 +5136,6 @@
     ],
     "document_review.js": [
      "documentReview"
-    ],
-    "change_worklist.js": [
-     "appendScheduleWork"
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
@@ -5811,6 +5802,7 @@
      "showHcPatient",
      "telLink",
      "visitChip",
+     "visitPurposeText",
      "visitWhen",
      "withPhone"
     ],
@@ -5872,9 +5864,6 @@
     ],
     "contacts.js": [
      "contactsEnabled"
-    ],
-    "patient_visits.js": [
-     "visitPurposeText"
     ],
     "schedule.js": [
      "visitWorkModules"
@@ -6517,7 +6506,8 @@
     "ui_kit.js": [
      "el",
      "panelReads",
-     "readProblem"
+     "readProblem",
+     "watchPanelRemoval"
     ],
     "homecare_registry.js": [
      "WRITE_GUARD_MOVED",
@@ -6714,7 +6704,8 @@
      "el",
      "kv",
      "postTime",
-     "readProblem"
+     "readProblem",
+     "watchPanelRemoval"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
@@ -8811,7 +8802,7 @@
    "needs_at_load": {}
   },
   {
-   "name": "change_worklist.js",
+   "name": "pharmacy_change_worklist.js",
    "provides": [
     "appendScheduleWork",
     "canReadChangeWork",
@@ -9060,7 +9051,8 @@
      "setScreen",
      "shiftDay",
      "showPrintPreview",
-     "siteToday"
+     "siteToday",
+     "visitPurposeText"
     ],
     "app_runtime.js": [
      "api"
@@ -9069,9 +9061,6 @@
      "hasEditors",
      "leaveEditors",
      "preserveEditors"
-    ],
-    "patient_visits.js": [
-     "visitPurposeText"
     ],
     "pharmacy_parts.js": [
      "INQUIRY_STATE",
@@ -9254,6 +9243,7 @@
      "setScreen",
      "shiftDay",
      "siteToday",
+     "visitIdentity",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -9278,8 +9268,7 @@
     ],
     "schedule.js": [
      "scheduledStaffName",
-     "visitActionLabel",
-     "visitIdentity"
+     "visitActionLabel"
     ],
     "pharmacy_parts.js": [
      "pharmacyRxLabel"
@@ -9515,7 +9504,8 @@
      "patientScopeDenied",
      "patientWriteGuard",
      "recordActions",
-     "scopeAllowsPatient"
+     "scopeAllowsPatient",
+     "visitPurposeText"
     ],
     "app_runtime.js": [
      "patientApi"
@@ -9531,9 +9521,6 @@
      "leaveEditors",
      "preserveEditors",
      "staffOptionLabel"
-    ],
-    "patient_visits.js": [
-     "visitPurposeText"
     ],
     "pharmacy_parts.js": [
      "pharmacyReferenceDenied",
@@ -9972,6 +9959,7 @@
      "setScreen",
      "siteToday",
      "visitDefault",
+     "visitIdentity",
      "visitWhen"
     ],
     "editor_drafts.js": [
@@ -10016,7 +10004,6 @@
     ],
     "schedule.js": [
      "changeScheduleDay",
-     "visitIdentity",
      "visitTimeSpec"
     ],
     "pharmacy_drug_timeline.js": [
@@ -11365,6 +11352,10 @@
      "rxReviewEvents",
      "rxSheetEntry"
     ],
+    "pharmacy_change_worklist.js": [
+     "appendScheduleWork",
+     "todayChangeWork"
+    ],
     "pharmacy_drug_timeline.js": [
      "RX_SCHEDULE_DERIVATION",
      "drugTimeline"
@@ -11455,6 +11446,10 @@
     ],
     "pharmacy_history.js": [
      "rxReviewEvents"
+    ],
+    "pharmacy_change_worklist.js": [
+     "appendScheduleWork",
+     "todayChangeWork"
     ],
     "pharmacy_visit_tasks.js": [
      "pharmacyVisitWork"

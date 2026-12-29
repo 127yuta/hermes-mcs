@@ -90,8 +90,7 @@ def _enroll(handler, body, entry):
             session = homecare_developers.redeem(db, body["token"], handler.login, peer=handler.verified_peer,
                                                  registered_at=entry.get("registered_at", 0))
     except ValueError as error:
-        handler._denied(handler.login, "enrollment_failed")
-        handler._error(403, str(error))
+        hc.enrollment_refused(handler, error, developer=True)
         return
     handler._send(200, b'{"ok": true}', "application/json", _set_cookie(session, homecare_developers.SESSION_TTL))
 

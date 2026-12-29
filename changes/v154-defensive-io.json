@@ -1,0 +1,17 @@
+{
+  "category": "security",
+  "title": "まちそいの登録エラーに内部の情報を表示しないようにしました",
+  "summary": "職員と開発者の登録に失敗したときは、その登録方法で案内できる理由だけを画面に返します。登録の条件、権限、通知先、既読化の動作は変わりません。",
+  "upgrade": "追加の設定は不要です。LINE WORKSを利用する場合は、更新後に独立アダプターを再起動してください。",
+  "details": [
+    "標準のHTTPエラー応答にも、通常の応答と同じ保存禁止や外部読み込みの制限を適用します。",
+    "ローカルAIの稼働確認とLINE WORKSの送信では、プロキシとリダイレクトを使わない従来の条件を共通の処理で維持します。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/ops/local_chat/local_chat_developer.py",
+    "mcs/ops/status_snapshot.py",
+    "adapters/lineworks/client.py"
+  ]
+}

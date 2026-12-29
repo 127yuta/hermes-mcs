@@ -13,6 +13,7 @@ import time
 
 import homecare_inference_contract as contract
 from mcs_util import payload_hash, strict_json
+import worker_process
 
 CODE = "core.visit_transcription"
 SANDBOX = "/usr/bin/sandbox-exec"
@@ -125,14 +126,13 @@ def transcribe(pcm, argv, deadline, current, *, launch_guard):
         rows = _exchange(child, memoryview(pcm), deadline, current)
     finally:
         if child is not None:
-            child.stdin.close()
-            child.stdout.close()
-            if child.returncode is None:
-                try:
+            try:
+                if child.returncode is None:
                     os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.wait(timeout=3)
+            except ProcessLookupError:
+                pass
+            finally:
+                worker_process.reap_worker(child, discard_timeout=3)
     validate(rows, len(pcm) // 2)
     for row in rows:
         if not any(memoryview(pcm)[2 * row["start_sample"]:2 * row["end_sample"]]):

@@ -116,19 +116,21 @@ function reportWriteDenied(error) {
 // A visit can be removed independently of the patient screen. Watch only while a read
 // is pending, and keep its cancellation separate from the owner of a submitted form.
 function pharmacyPanelReads(panel, screenSignal) {
-  const reads = panelReads(screenSignal);
+  const reads = panelReads();
   function begin() {
     const {signal, current} = reads.begin();
+    const live = () => current() && !screenSignal?.aborted;
     async function get(route, params) {
-      let observer;
-      if (signal && typeof MutationObserver === "function") {
-        observer = new MutationObserver(() => {if (current() && !panel.isConnected) reads.cancel();});
-        observer.observe(document.body, {childList: true, subtree: true});
-      }
+      if (!live()) throw new DOMException("Panel changed", "AbortError");
+      const {disconnect} = watchPanelRemoval(panel, () => {if (current()) reads.cancel();}, screenSignal);
+      signal?.addEventListener("abort", disconnect, {once: true});
       try {return await patientApi(route, params, signal);}
-      finally {observer?.disconnect();}
+      finally {
+        signal?.removeEventListener("abort", disconnect);
+        disconnect();
+      }
     }
-    return {get, current};
+    return {get, current: live};
   }
   return {begin, cancel: reads.cancel, follow: reads.follow};
 }

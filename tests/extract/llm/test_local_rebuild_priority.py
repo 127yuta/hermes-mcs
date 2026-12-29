@@ -7,6 +7,7 @@ the local-only dispatch and the paid-history fence all stay in force (fully
 synthetic)."""
 from datetime import datetime, timedelta
 import json
+import sqlite3
 
 import pytest
 
@@ -14,6 +15,7 @@ from cloud_usage_accounting import JST
 import extract_llm as worker
 import extract_llm_engine
 import extract_llm_local_rebuild as local_rebuild
+import extract_llm_selection as selection
 import extraction_predicates
 from extract_testkit import _hash, _message, _v2_artifact
 from test_anthropic_runtime import routed
@@ -211,6 +213,38 @@ def test_the_fill_take_advances_past_lapsed_approvals(routed, monkeypatch, rebui
     assert _usage(ledger) == before
 
 
+def test_only_current_reproof_misses_survive_a_verified_snapshot(routed, monkeypatch):
+    ledger, *_ = routed
+    command = _approved(ledger, monkeypatch)["command_id"]
+    current = (1, 1, command)
+    monkeypatch.setattr(selection, "_reproof_misses", {
+        current: True, (1, 1, "superseded"): True, (1, 99, "removed"): True,
+    })
+    monkeypatch.setattr(selection, "_reproof_round", 0)
+
+    def take():
+        rows, _ = worker._select_pending(ledger, 1, set(), None, False,
+                                         approved_fill=True, approved_adm_ids={1})
+        return [row["message_id"] for row in rows]
+
+    assert take() == []
+    assert selection._reproof_misses == {current: True}
+
+    def unreadable(db):
+        raise sqlite3.OperationalError("synthetic")
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(local_rebuild, "approved_units", unreadable)
+        assert take() == []
+        assert selection._reproof_misses == {current: True}
+    # An empty, successfully read receipt set really does retire the last miss.
+    with monkeypatch.context() as empty:
+        empty.setattr(local_rebuild, "approved_units", lambda db: {})
+        assert take() == []
+        assert selection._reproof_misses == {}
+    assert take() == [1]
+
+
 def test_an_archive_turn_keeps_its_archived_candidate(routed, monkeypatch):
     ledger, cfg, calls, reserved, results = routed
     _approved(ledger, monkeypatch)
@@ -391,6 +425,7 @@ def test_a_transient_reproof_failure_recovers_after_one_round(routed, monkeypatc
     and no re-approval — the receipts API refuses a duplicate approval of
     the same post, so a permanent skip could never heal."""
     ledger, cfg, calls, reserved, results = routed
+    monkeypatch.setattr(selection, "_reproof_misses", {})
     _approved(ledger, monkeypatch, mid=1)              # ACTIVE walk-order tail
     _approved(ledger, monkeypatch, mid=3, body="完全合成の別文3")  # newer head
     real_permit = local_rebuild.permit
@@ -413,4 +448,5 @@ def test_a_transient_reproof_failure_recovers_after_one_round(routed, monkeypatc
     rows, _ = worker._select_pending(ledger, 1, set(), None, False,
                                    approved_fill=True, approved_adm_ids=adm)
     assert [row["message_id"] for row in rows] == [3]   # re-proven ACTIVE — healed
+    assert not selection._reproof_misses
     assert local_rebuild.permit(ledger, 1, 3) == local_rebuild.ACTIVE
