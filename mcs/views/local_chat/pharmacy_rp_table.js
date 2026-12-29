@@ -213,7 +213,20 @@ function rxGrid(record, options = {}) {
   undoBar.hidden = true;
   // The last removed drug, until it is restored or the rows it belonged to are replaced.
   let lastRemoved = null;
-  const dropUndo = () => {lastRemoved = null; undoBar.hidden = true; undoBar.replaceChildren();};
+  // Removal and move have independent undo buttons. Keep each place in the
+  // table across renumbering, without adding a row or a focusable control.
+  const removedAt = document.createTextNode(""), movedFrom = document.createTextNode("");
+  const restoreRp = (rp, place) => {
+    if (!rp.isConnected) place.before(rp);
+    place.remove();
+  };
+  const dropUndo = () => {
+    lastRemoved = null;
+    removedAt.remove();
+    movedFrom.remove();
+    undoBar.hidden = true;
+    undoBar.replaceChildren();
+  };
   const cols = [["no", ""], ["name", "薬品名・規格"], ["qty", "用量・単位"], ["potency", "力価区分"], ["prep", "調剤"], ["op", ""]];
   const head = el("thead", null, "", el("tr", null, "",
     ...cols.map(([key, text]) => el("th", text, "rx-c-" + key, {scope: "col"}))));
@@ -1448,7 +1461,7 @@ function rxGrid(record, options = {}) {
     row.closeDrugPicker?.();
     options.unmark?.(row.inputs.drug_name);
     const index = rowsOf(rp).indexOf(row);
-    const rpIndex = rps().indexOf(rp);
+    if (undo) rp.before(removedAt);
     const shared = rp.values(), state = rp.carry();
     row.remove();
     reviewRemainingInstructions(rp, [row]);
@@ -1457,7 +1470,7 @@ function rxGrid(record, options = {}) {
       if (rps().length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
     }
     if (undo) {
-      lastRemoved = {row, rp, index, rpIndex, placeholder, shared, state};
+      lastRemoved = {row, rp, index, placeholder, shared, state};
       const name = row.inputs.drug_name.value.trim() || "空欄の薬剤";
       const notes = [];
       const remainingKeys = new Set(allRows().map(item => item.dataset.key));
@@ -1508,7 +1521,7 @@ function rxGrid(record, options = {}) {
       if (free) removed.placeholder.remove();
       if (!named(rp).length) rp.restoreReview(removed.state.review);
     }
-    if (!rp.isConnected) (rps()[removed.rpIndex] || fresh).before(rp);
+    restoreRp(rp, removedAt);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
     // Restore only an interrupted calculation. A saved blank end is intentional.
@@ -1555,7 +1568,7 @@ function rxGrid(record, options = {}) {
   const moveRows = (rows, target, place, label) => {
     const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
-    const fromRows = rowsOf(rp), fromIndex = rps().indexOf(rp), fromState = rp.carry();
+    const fromRows = rowsOf(rp), fromState = rp.carry();
     const targetRows = target ? rowsOf(target) : null, targetState = target ? target.carry() : null;
     const to = target || rpBody([{...rp.values()}]);
     if (!target) rowsOf(to).forEach(blank => blank.remove());
@@ -1566,8 +1579,10 @@ function rxGrid(record, options = {}) {
       place(to);
       if (state.calculating) to.refreshPeriod(true);
     }
-    if (!rowsOf(rp).length) removeRp(rp);
-    else {
+    if (!rowsOf(rp).length) {
+      rp.before(movedFrom);
+      removeRp(rp);
+    } else {
       reviewRemainingInstructions(rp, rows);
       rp.applyKind();
     }
@@ -1575,7 +1590,7 @@ function rxGrid(record, options = {}) {
     edited();
     const groups = rp.isConnected ? [to, rp] : [to];
     grid.history?.order(label, groups, rows[0].inputs.drug_name, () => {
-      if (!rp.isConnected) (rps()[fromIndex] || fresh).before(rp);
+      restoreRp(rp, movedFrom);
       for (const row of fromRows) rp.insertBefore(row, rp.usageRow);
       rp.adopt(fromState, {keepDirection: true});
       if (fromState.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
