@@ -179,6 +179,8 @@ async function checkOpenIntervalCapability() {
   let answer;
   h.answers[source] = () => new Promise(resolve => {answer = resolve;});
   const form = h.run("rxForm")(1, record({[hours]: 1}), () => {});
+  // Only a registered operator reloads the sources after the switch.
+  h.model.staff.push({staff_id: 2, name: "合成 二郎", active: true, qualifications: ["core.clerk"]});
   document.body.append(form);
   try {
     const grid = form.grid, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
@@ -249,6 +251,8 @@ async function checkMinuteRemoval() {
   const h = rxWorkspaceHarness(), saved = record({[minutes]: 30});
   h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: true};
   const form = h.run("rxForm")(1, saved, () => {});
+  // Only a registered operator reloads the sources after the switch.
+  h.model.staff.push({staff_id: 2, name: "合成 二郎", active: true, qualifications: ["core.clerk"]});
   document.body.append(form);
   try {
     await settle();

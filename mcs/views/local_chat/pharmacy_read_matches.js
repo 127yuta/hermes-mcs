@@ -1,5 +1,52 @@
 "use strict";
 
+// The split number belongs to a dispensing, the refill limit to the whole paper.
+function rxFillLabel(paper) {
+  if (!paper) return "";
+  const labels = [];
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  const known = part => positive(part.current) && positive(part.total) && part.current <= part.total &&
+    ["日分", "回分"].includes(part.unit);
+  const splitName = split => `分割 全${split.total}回の${split.current}回目`;
+  const sameSplit = paper.split && paper.original?.split?.current === paper.split.current &&
+    paper.original?.split?.total === paper.split.total;
+  if (sameSplit) labels.push(splitName(paper.split));
+  const instructions = sheet => {
+    const fields = [];
+    if (sheet.kind === "split") {
+      if (!sheet.split) fields.push("分割の記載あり・今回量は原本で確認");
+      else {
+        if (!sameSplit) fields.push(splitName(sheet.split));
+        const parts = sheet.portions || [];
+        const detail = parts.map(part => {
+          const target = positive(part.rp_no) ? `剤${part.rp_no} ` : parts.length > 1 ? "剤番号未確認 " : "";
+          return target + (known(part) ? `今回${part.current}${part.unit}／全${part.total}${part.unit}` : "今回量は原本で確認");
+        });
+        fields.push(detail.join("、") || "今回量は原本で確認");
+      }
+    }
+    if (sheet.refill_count) fields.push(`リフィル 総使用${sheet.refill_count}回・何回目かは原本で確認`);
+    return fields.join("・");
+  };
+  const ordinary = "分割・リフィルの記載なし";
+  if (paper.original) labels.push("原本 " + (instructions(paper.original) || ordinary));
+  const current = instructions(paper);
+  const source = paper.basis === "corrected" ? "訂正後の指示 " : paper.split ? "原本 " : "";
+  if (current || paper.original) labels.push(source + (current || ordinary));
+  if (paper.registered) {
+    // Rows may move, disappear or be added. Never pair a registered row with a paper Rp by array index.
+    const values = paper.registered.map(line => positive(line.days) && line.times == null ? line.days + "日分" :
+      positive(line.times) && line.days == null ? line.times + "回分" : "未確認");
+    const parts = paper.portions || [];
+    const single = paper.split && parts.length === 1 && known(parts[0]) && values.length === 1;
+    if (!single || values[0] !== parts[0].current + parts[0].unit) {
+      const detail = values.length > 1 ? values.map((value, i) => `${i + 1}行目 ${value}`).join("、") : values[0];
+      labels.push("登録 " + (detail || "未確認"));
+    }
+  }
+  return labels.join("　");
+}
+
 // The input date can still be blank on a medication book. Label each candidate's own
 // dates and never infer an issue date from a dispensing date or a matching medicine.
 function rxMatchSummary(match, issued) {
@@ -28,7 +75,7 @@ function rxMatchSummary(match, issued) {
     el("strong", dates.join(" ／ ") + "　" + rxSourceName(match)),
     el("span", (match.conflict ? "要確認" : "参考") + "　" + reason),
     el("span", differences.join(" ／ ")),
-    el("small", kind + "ID " + match.id + "・第" + match.version + "版"));
+    el("small", [kind + "ID " + match.id + "・第" + match.version + "版", rxFillLabel(match.fill)].filter(Boolean).join("　")));
 }
 
 function rxMatchScope(patientId, trigger, current) {
@@ -37,20 +84,31 @@ function rxMatchScope(patientId, trigger, current) {
     hc.patient === patientId && scopeAllowsPatient(patientId) && hc.staff.some(row => row.staff_id === hc.actor && row.active);
 }
 
-function rxMatchButton(patientId, data, current) {
+function rxMatchButton(patientId, data, current, patientCaution) {
   if (!Array.isArray(data?.matches) || !data.matches.length) return null;
   const trigger = el("button", null, "text-button rx-match-button", {type: "button", "aria-haspopup": "dialog"});
+  // An interruption retires the viewer as well as its in-flight detail. A
+  // delayed close event must not restore focus into the resumed editor.
+  let viewer = null;
+  trigger.dismissMatches = () => {
+    const dialog = viewer;
+    viewer = null;
+    if (dialog?.open) dialog.close();
+  };
   // A preview may arrive while the operator is reading. Keep the owner and the open
   // comparison intact. Only the next click uses the new candidates and their scope.
   trigger.updateMatches = next => {
     const matches = Array.isArray(next?.matches) ? next.matches : [];
-    const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record),
+    const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record), patientCaution,
       issued: next?.record?.issued_on || next?.header?.issued_on};
     trigger.hidden = !matches.length;
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
     const valid = rxMatchScope(patientId, trigger, current);
     trigger.onclick = () => {
-      if (!trigger.hidden && valid()) rxMatchDialog(patientId, comparison, trigger, valid);
+      if (trigger.hidden || viewer?.open || !valid()) return;
+      const dialog = rxMatchDialog(patientId, comparison, trigger, () => viewer === dialog && valid());
+      viewer = dialog;
+      dialog.addEventListener("close", () => {if (viewer === dialog) viewer = null;}, {once: true});
     };
   };
   trigger.updateMatches(data);
@@ -78,7 +136,7 @@ function rxLinkedPrescriptionMatch(rx, source, reviewedVersion) {
   return {version: header.version, issued_on: header.issued_on, dispensed_on: dates.prescription};
 }
 
-function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source}, trigger, valid) {
+function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source, patientCaution}, trigger, valid) {
   // Registration review and dispensing history already list their targets.
   const title = target ? "既存の処方" : reading ? "読み取り時の内容と比較" : "入力内容と比較";
   const dialog = el("dialog", null, "action-review patient-lookup rx-match-dialog", {"aria-label": title});
@@ -130,7 +188,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
           if (rx.version !== match.version) heading.append(el("small",
             `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
         }
-        view.replaceChildren(rxReadView(rx));
+        view.replaceChildren(rxReadView(rx, {cautionNode: patientCaution?.(signal)}));
         if (match.read_source_kind === "techo") view.prepend(el("p",
           "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
       } catch {

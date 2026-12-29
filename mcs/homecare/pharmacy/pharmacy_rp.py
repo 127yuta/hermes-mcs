@@ -127,6 +127,17 @@ def clean_timings(timings, errors):
     return sorted(set(timings))
 
 
+def read_stored_timings(raw, *, decoded=False):
+    """薬品明細と調剤グループの時点を保存順で返す。指定なしは []、不明な値や重複を含む場合は None。"""
+    try:
+        timings = raw if decoded else json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    errors = []
+    slots = clean_timings(timings, errors)
+    return timings if not errors and len(slots) == len(timings) else None
+
+
 def _clean_groups(raw, count, bad):
     groups = []
     for index, group in enumerate(_numbered(raw, "prep_groups", MAX_GROUPS, bad), 1):

@@ -21,6 +21,8 @@ function installStaff(rows) {
     // On the tailnet the signed-in staff member is verified by the server; the choice is shown, not made.
     hc.actor = hc.user?.staff_id ?? null; select.value = hc.actor == null ? "" : String(hc.actor); select.disabled = true;
   }
+  // A signed-in operator can lose membership without changing their staff ID.
+  for (const control of document.body.querySelectorAll(".actor-restricted")) control.refreshStaff?.();
   if (typeof updateAccountMenu === "function") updateAccountMenu();
 }
 const IDENTITY_KINDS = {slack_user: "Slack", discord_user: "Discord", lineworks_user: "LINE WORKS", mcs_sender: "MCS"};
