@@ -457,7 +457,7 @@ function openScan(patientId, onDraft, current, onClose) {
 // Held sources belong to the patient's register, including folded forms and later scans.
 // Retain only the newest edition and its availability, never the contents of a book.
 function rxDispensingVersions(patientId, owner) {
-  const latest = new Map(), writes = new Set();
+  const latest = new Map(), writes = new Set(), requests = new Set();
   // A check or registration can be refused before or after the history receipt.
   // Only attribute the conflict to a write against the same book and patient versions.
   function beginChange({read_source_id: id, expected_version: version, expected_patient_version: patientVersion}) {
@@ -470,18 +470,27 @@ function rxDispensingVersions(patientId, owner) {
       confirm(record) {
         if (record.patient_id !== patientId || record.read_source_id !== id || record.version <= version) return;
         observe([record]);
-        const row = latest.get(id);
-        if (record.version === version + 1 && row?.version === record.version) row.change = edition;
+        if (record.version !== version + 1) return;
+        // A restoration can supersede this receipt before the old request has answered.
+        for (const request of requests) if (request.matches(edition)) request.confirmed = true;
       },
       finish() {writes.delete(write); settle();},
     };
   }
-  async function confirmedChange({dispensing_link: link, expected_patient_version: patientVersion}, {status, code}) {
-    if (status !== 409 || code !== "version_conflict" || !link?.read_source_id) return false;
-    const matches = edition => edition?.id === link.read_source_id &&
-      edition.version === link.expected_version && edition.patientVersion === patientVersion;
-    await Promise.all([...writes].filter(write => matches(write.edition)).map(write => write.done));
-    return matches(latest.get(link.read_source_id)?.change);
+  function beginRequest({dispensing_link: link, expected_patient_version: patientVersion}) {
+    if (!link?.read_source_id) return;
+    const {read_source_id: id, expected_version: version} = link;
+    const matches = edition => edition.id === id && edition.version === version && edition.patientVersion === patientVersion;
+    const request = {matches, confirmed: false};
+    requests.add(request);
+    return {
+      async confirmedChange({status, code}) {
+        if (status !== 409 || code !== "version_conflict") return false;
+        if (!request.confirmed) await Promise.all([...writes].filter(write => matches(write.edition)).map(write => write.done));
+        return request.confirmed;
+      },
+      finish() {requests.delete(request);},
+    };
   }
   function observe(rows) {
     let changed = false, restored = false;
@@ -495,7 +504,9 @@ function rxDispensingVersions(patientId, owner) {
       changed = true;
     }
     // Retire outstanding comparisons too, before a parked form can receive an old answer.
-    if (changed) for (const form of owner.querySelectorAll(".rx-workspace")) form.refreshDispensing?.(restored);
+    if (changed) for (const view of owner.querySelectorAll(".rx-workspace, .rx-dispensing-item")) {
+      view.refreshDispensing?.(restored);
+    }
   }
   function unavailable(link) {
     const row = latest.get(link.read_source_id);
@@ -503,11 +514,12 @@ function rxDispensingVersions(patientId, owner) {
     if (row.state === "pending") return link.expected_version < row.version ? "updated" : "";
     return row.state || "updated";
   }
-  // Corrections compare already linked editions. Only a newer edition retires one.
-  function superseded(sources) {
-    return sources?.some(({read_source_id: id, version}) => latest.get(id)?.version > version);
+  // History and corrections can show linked or voided editions. Only a newer edition retires one.
+  function newer(source) {
+    const row = latest.get(source.read_source_id);
+    return row?.version > source.version ? row : null;
   }
-  return {observe, unavailable, superseded, beginChange, confirmedChange};
+  return {observe, unavailable, newer, superseded: sources => sources?.some(newer), beginChange, beginRequest};
 }
 
 // A read ID never changes owner. Keep an opened form mounted while another draft

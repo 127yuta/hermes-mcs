@@ -175,6 +175,17 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
     }
     if (!canLink) advice.textContent = "参照のみ（照合は薬剤師が行います）　" + [...books.values()].map(x => x.label).join(" ／ ");
     else if (books?.size) advice.textContent = "選ばなかった手帳は保存しません。";
+    const clearHeld = () => {
+      for (const [key, choice] of choices) {
+        if (choice.link.read_id) continue;
+        choice.option.remove();
+        choices.delete(key);
+      }
+    };
+    const restartSearch = () => {
+      clearHeld();
+      refresh(true);
+    };
     select.onchange = async () => {
       checks.clear();
       confirmations.replaceChildren();
@@ -196,15 +207,9 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
         const data = await api("hc/pharmacy/dispensing-sources", {patient: patientId, actor,
           ...(start ? {offset: start, revision} : {})}, {signal});
         if (!current() || !active() || !container.isConnected) return;
-        if (!Array.isArray(data.items) || !data.revision || start && data.revision !== revision ||
-            data.items.some(row => row.patient_id !== patientId)) throw new Error();
-        if (!start) {
-          for (const [key, choice] of choices) {
-            if (choice.link.read_id) continue;
-            choice.option.remove();
-            choices.delete(key);
-          }
-        }
+        if (!Array.isArray(data.items) || !data.revision || data.items.some(row => row.patient_id !== patientId)) throw new Error();
+        if (start && data.revision !== revision) return restartSearch();
+        if (!start) clearHeld();
         reads?.observe(data.items);
         // This page may itself reveal a restoration. Keep a fresh first page, never append to a retired list.
         if (start && !current()) return;
@@ -220,8 +225,10 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
         load.textContent = data.more ? "続きを探す" : searchLabel;
         load.disabled = !data.more;
         advice.textContent = "対象を選んでください。該当する資料がなければ「処方のみ登録」を選べます。";
-      } catch {
-        if (current() && active() && container.isConnected) advice.textContent = "調剤資料を確認できません。選び直してください。";
+      } catch (error) {
+        if (!current() || !active() || !container.isConnected) return;
+        if (error?.status === 409 && error.code === "version_conflict") return restartSearch();
+        advice.textContent = "調剤資料を確認できません。選び直してください。";
       } finally {
         if (current()) select.disabled = false;
       }

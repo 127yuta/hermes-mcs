@@ -1185,6 +1185,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const body = {...asRequest(input), ...selected}, key = JSON.stringify([edits, body]);
     if (checking?.key === key && checking.scope.current()) return checking.result;
     const positions = capturePositions();
+    const request = dispensingReads?.beginRequest(body);
     const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(async ({ok, data, status}) => {
       const link = body.dispensing_link;
       if (!ok) {
@@ -1192,7 +1193,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           HC_ERRORS[data?.error] || "処方の内容を確認できません。";
         const error = Object.assign(new Error(reason), {code: data?.error, status, positions,
           fields: Array.isArray(data?.fields) ? data.fields : []});
-        error.dispensingChanged = await dispensingReads?.confirmedChange(body, error);
+        error.dispensingChanged = await request?.confirmedChange(error);
         throw error;
       }
       const proposal = link && !link.pairs;
@@ -1210,7 +1211,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
         throw new Error("確認結果が入力と一致しません。処方を送信していません。");
       }
       return data;
-    }).finally(() => {if (checking?.result === result) checking = null;});
+    }).finally(() => {
+      request?.finish();
+      if (checking?.result === result) checking = null;
+    });
     checking = {key, result, scope: rxWriteScope(form, patientId)};
     return result;
   };
@@ -2282,6 +2286,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const send = async approved => {
     const {op, body, checked} = approved;
+    const request = dispensingReads?.beginRequest(body);
     sending = true;
     entryPhase = "saving";
     showState();
@@ -2311,7 +2316,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       if (read && error.code === "outcome_unknown") options.onReadState?.("outcome_unknown");
       if (!pending && !(error.code === "outcome_unknown" && body.request_key)) {
-        error.dispensingChanged = await dispensingReads?.confirmedChange(body, error);
+        error.dispensingChanged = await request?.confirmedChange(error);
         return reportFailure(error, approved.scope.visible, approved.positions);
       }
       pending = approved;
@@ -2325,7 +2330,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       lock(false);
       if (approved.scope.visible() && (canFocusCareTarget() || form.contains(document.activeElement))) focusReadingStart(next);
       return;
-    } finally {sending = false;}
+    } finally {
+      request?.finish();
+      sending = false;
+    }
     batchDays.close();
     starts.replaceChildren();
     matchButton?.remove();

@@ -1024,9 +1024,10 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   const holdAllowed = !readOnly && canWriteNonclinical();
   const scope = careScopeGuard();
   const samePatient = () => scope() && hc.patient === patientId && scopeAllowsPatient(patientId);
-  const active = () => box.isConnected && !document.hidden && isCurrent() && samePatient();
+  const inScope = () => box.isConnected && !document.hidden && isCurrent() && samePatient();
+  const active = () => inScope() && !(source && sourceVersions?.newer(source));
 
-  let busy = false, pending = null;
+  let busy = false, pending = null, writing = false, reviewNote = null;
   const resendBtn = el("button", "同じ受付番号で再送", "button button-primary rx-reconcile-resend", {type: "button", hidden: true});
   const confirmPatient = patientUnknown ? el("input", null, "", {type: "checkbox", name: "patient_confirmed"}) : null;
 
@@ -1077,7 +1078,17 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       : action === "void" ? "調剤資料を取り消しました（処方 +0 ／ 調剤作業 +0）。"
       : "調剤資料を復元しました（処方 +0 ／ 調剤作業 +0）。";
 
+  // Retire the comparison, never the outcome or the original request key of a submitted write.
+  box.retire = () => {
+    const dialog = reviewNote?.closest("dialog");
+    const reviewing = dialog?.open;
+    if (reviewing) dialog.close();
+    if (!writing && !pending) return {reviewing};
+    box.replaceChildren(resendBtn, status);
+    return {write: box};
+  };
   const commit = async (action, payload, at) => {
+    writing = true;
     setBusy(true);
     status.textContent = "記録しています…";
     const change = source && sourceVersions?.beginChange(payload);
@@ -1089,7 +1100,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       });
       // The history may have closed while the confirmed write was in flight.
       if (change && samePatient()) change.confirm(saved.record);
-      if (!active()) return;
+      if (!inScope()) return;
       pending = null;
       resendBtn.hidden = true;
       workspace.replaceChildren();
@@ -1097,7 +1108,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       setBusy(false);
       onDone?.(saved.record, action);
     } catch (error) {
-      if (!active()) return;
+      if (!inScope()) return;
       if (error?.requestKeyUnused) {
         pending = null;
         resendBtn.hidden = true;
@@ -1119,11 +1130,14 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       }
       status.textContent = error?.message || "操作を完了できませんでした。最新の状態を確認してください。";
       setBusy(false);
-    } finally {change?.finish();}
+    } finally {
+      writing = false;
+      change?.finish();
+    }
   };
 
   resendBtn.onclick = async () => {
-    if (busy || resendBtn.hidden || !pending || !active()) return;
+    if (busy || resendBtn.hidden || !pending || !inScope()) return;
     const elapsed = Date.now() - pending.at;
     if (elapsed < 0 || elapsed > RESEND_WINDOW_MS) {
       resendBtn.hidden = true;
@@ -1139,10 +1153,12 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       status.textContent = "確認ダイジェストを取得できませんでした。内容を見直してください。";
       return;
     }
+    reviewNote = el("p", description);
     const accepted = await reviewAction({
-      title, fields: [rxPatient(patientId), ...fields], description, controls: extraControls, accept,
+      title, fields: [rxPatient(patientId), ...fields], controls: [reviewNote, ...extraControls], accept,
       owner: owner || box,
     });
+    reviewNote = null;
     if (!accepted || !current()) return;
     const uuid = newRequestKey();
     if (!uuid) {
@@ -1442,6 +1458,13 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
 
   const openDetail = (item, host, trigger, updateSummary) => {
     const detailRuntime = sectionRuntime({turn: 0}, "turn");
+    const retire = () => {
+      detailRuntime.cancel();
+      const focused = host.contains(document.activeElement);
+      const {write, reviewing} = host.querySelector(".rx-reconcile-actions")?.retire() || {};
+      host.replaceChildren(write || readProblem("調剤資料が更新されました。最新の内容を確認してください。", null, loadDetail, active));
+      if ((focused || reviewing) && active()) (write ? trigger : host.querySelector("button")).focus();
+    };
     const loadDetail = async () => {
       if (!active()) return;
       const {signal, current: fresh} = detailRuntime.begin(() => active() && host.isConnected && !host.hidden);
@@ -1450,13 +1473,16 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         const detailData = await api("hc/pharmacy/dispensing-sources", {patient: patientId, id: item.read_source_id}, {signal});
         if (!fresh()) return;
         const record = detailData?.record;
-        if (!record || record.read_source_id !== item.read_source_id || record.patient_id !== patientId) {
+        if (!record || record.read_source_id !== item.read_source_id || record.patient_id !== patientId ||
+            !Number.isSafeInteger(record.version) || record.version < 1) {
           host.replaceChildren(readProblem("調剤資料の詳細を照合できませんでした。", null, loadDetail, active));
           return;
         }
+        if (sourceVersions?.newer(record)) return retire();
+        // Update this row first so its own fresh detail is not retired by the broadcast.
         // A corrected prescription can invalidate a link without changing the source's version.
-        sourceVersions?.observe([record]);
         updateSummary(record);
+        sourceVersions?.observe([record]);
         const detail = el("div", null, "rx-dispensing-detail");
         const lines = Array.isArray(record.lines) ? record.lines : [];
         detail.append(
@@ -1508,7 +1534,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         detail.append(rxReconcileActions({
           patientId, patientVersion, getPatientVersion, source: record, sourceVersions,
           matches: rxCandidates,
-          canClinical: clinicalAllowed, isCurrent: active, owner: trigger,
+          canClinical: clinicalAllowed, isCurrent: active, owner: detail,
           onDone: (saved, action) => {
             onChanged?.(saved, action);
             load(0);
@@ -1520,7 +1546,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
       }
     };
     loadDetail();
-    return detailRuntime.cancel;
+    return {cancel: detailRuntime.cancel, retire};
   };
 
   const render = () => {
@@ -1542,27 +1568,33 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
           institution: item.source_institution, department: item.source_department,
         })}　調剤資料ID ${item.read_source_id}・第${version}版`;
       };
-      updateSummary(item);
+      updateSummary(sourceVersions?.newer(item) || item);
       const detailHost = el("div", null, "rx-dispensing-item-detail", {hidden: true});
       const toggle = el("button", "詳細・履歴を開く", "text-button rx-dispensing-open", {
         type: "button", "aria-expanded": "false",
       });
-      let cancelDetail;
+      let opened;
       toggle.onclick = () => {
         if (!active()) return;
         const opening = detailHost.hidden;
         detailHost.hidden = !opening;
         toggle.setAttribute("aria-expanded", String(opening));
         toggle.textContent = opening ? "詳細・履歴を閉じる" : "詳細・履歴を開く";
-        if (opening) cancelDetail = openDetail(item, detailHost, toggle, updateSummary);
+        if (opening) opened = openDetail(item, detailHost, toggle, updateSummary);
         else {
-          cancelDetail?.();
+          opened?.cancel();
+          opened = null;
           detailHost.replaceChildren();
         }
       };
-      list.append(el("li", null, "rx-dispensing-item",
-        el("div", null, "hc-inline", badge, summary, toggle),
-        detailHost));
+      const row = el("li", null, "rx-dispensing-item", el("div", null, "hc-inline", badge, summary, toggle), detailHost);
+      row.refreshDispensing = () => {
+        const next = sourceVersions?.newer(items[index]);
+        if (!next) return;
+        updateSummary(next);
+        opened?.retire();
+      };
+      list.append(row);
     }
     body.append(list);
     if (more) {
