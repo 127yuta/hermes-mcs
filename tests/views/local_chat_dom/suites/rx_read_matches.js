@@ -455,7 +455,7 @@ async function bookCautionWhileLoading(result) {
 }
 
 async function bookCautionAfterRetry(result) {
-  await withScannedMatch("techo", async ({h, panel, shown}) => {
+  await withScannedMatch("techo", async ({h, card, panel, shown}) => {
     Object.assign(h.model.patientIdentity, h.patient, {caution_note: result === "added" ? "" : "合成の既知の注意"});
     h.answers["hc/patient"] = null;
     button(panel, "新しい処方として入力する").click();
@@ -469,6 +469,13 @@ async function bookCautionAfterRetry(result) {
     };
     const caution = owner => owner.querySelector(".rx-patient-caution")?.textContent || "";
     const before = caution(form);
+    const item = card.querySelector(".rx-history").querySelector(".rx-record");
+    if (result === "retry") {
+      item.open = true;
+      item.ontoggle();
+      await settle();
+      assert.equal(caution(item.querySelector(".rx-read")), before);
+    }
     let finish;
     h.answers["hc/patient"] = () => new Promise(resolve => {finish = resolve;});
     const retry = result === "retry" || result === "failed";
@@ -489,6 +496,15 @@ async function bookCautionAfterRetry(result) {
     button(form, "お薬手帳に戻る").click();
     const returned = await inspect(panel.querySelector(".rx-read-queue"));
     assert.equal(caution(returned), expected);
+    shown().close();
+    button(panel, "既存の処方を確認する").click();
+    item.open = true;
+    item.ontoggle();
+    await settle();
+    assert.equal(caution(item.querySelector(".rx-read")), expected);
+    button(panel, "既存の処方を確認する").click();
+    assert.equal(item.querySelector(".rx-read").querySelectorAll(".rx-patient-caution").length, 1);
+    assert.equal(h.model.patientIdentity.version, h.patient.version, "the chart heading owns its own edition");
     assert.equal(h.created().length, 0);
   });
 }

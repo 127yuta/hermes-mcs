@@ -7950,6 +7950,7 @@
     "rxDoLabel",
     "rxDoSourceKey",
     "rxDrawMarks",
+    "rxEditionProblem",
     "rxEntryCounter",
     "rxEntryCovered",
     "rxEntryDecisions",

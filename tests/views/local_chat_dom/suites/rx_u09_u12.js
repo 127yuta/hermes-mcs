@@ -269,6 +269,27 @@ async function checkReturnToInstruction() {
       assert.ok(bar.hidden && document.activeElement === input);
       assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
       assert.equal(JSON.stringify(grid.collect()), before);
+      // The second call interrupts a patient read. Only the last response may
+      // decide whether the original selection belongs to the same patient data.
+      const patients = [];
+      h.answers["hc/patient"] = () => new Promise(resolve => patients.push(resolve));
+      hide();
+      const first = visibility(false);
+      assert.equal(form.reviewPatient(), null);
+      visibility(true);
+      const last = visibility(false);
+      assert.equal(patients.length, 2);
+      patients[1]({patient: h.patient});
+      await last;
+      patients[0]({patient: updatedPatient(h)});
+      await first;
+      await settle();
+      delete h.answers["hc/patient"];
+      assert.ok(!bar.hidden && !back.hidden && document.activeElement === document.body, kind);
+      back.click();
+      assert.ok(document.activeElement === input);
+      assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], [value, 1, 3]);
+      assert.equal(JSON.stringify(grid.collect()), before);
       // The default non-resident write level is sufficient to enter a prescription.
       const {actor, resident, meta} = h.model, level = meta.write_level;
       h.model.resident = false;
@@ -1373,6 +1394,122 @@ async function checkHistoryPeriodEdition(result) {
   }
 }
 
+async function checkHistoryApproval(result) {
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const item = h.run("rxEntry")(record, () => {}), op = "pharmacy/prescription.confirm-periods";
+  document.body.append(item);
+  try {
+    item.open = true;
+    item.ontoggle();
+    await settle();
+    const view = item.querySelector(".rx-read"), confirm = button(view, "服用期間を確定する（薬剤師）");
+    const sent = () => h.posts.filter(([path]) => path.endsWith(op));
+    let answer;
+    h.review(() => new Promise(resolve => {answer = resolve;}));
+    h.writes[op] = () => ({ok: true, data: {record: {...record, version: 4, period_confirmed_at: 1, period_confirmed_by: 1}}});
+    const action = confirm.onclick();
+    await settle();
+    const reads = [];
+    h.answers["hc/pharmacy/prescriptions"] = ({id}) => new Promise(resolve => {
+      assert.equal(id, record.prescription_id);
+      reads.push(resolve);
+    });
+    const changed = ["allergy", "patient"].includes(result);
+    h.answers["hc/patient"] = {patient: changed ? updatedPatient(h, result === "allergy" ? 2 : 5) : h.patient};
+    const interrupt = () => {
+      document.hidden = true;
+      view.entryVisibility(true);
+      document.hidden = false;
+      view.entryVisibility(false);
+    };
+    interrupt();
+    if (result === "again") interrupt();
+    answer(true);
+    await settle();
+    assert.equal(sent().length, 0, "acceptance waits for both reads");
+    assert.equal(reads.length, result === "again" ? 2 : 1);
+    if (result === "again") {
+      await action;
+      interrupt();
+      assert.equal(reads.length, 3, "dismissing a stale approval must not retire the check");
+      reads[1]({items: [{...record, version: 4}]});
+    }
+    const latest = result === "newer" ? {...record, version: 4} : result === "voided" ? {...record, voided_at: 1} : record;
+    reads.at(-1)(result === "failed" ? null : {items: [latest]});
+    if (result === "again") reads[0]({items: [record]});
+    await action;
+    await settle();
+    assert.equal(sent().length, Number(result === "same"));
+    assert.equal(h.reviews.length, 1);
+    if (changed) {
+      assert.match(content(view), /合成の新しい原因/);
+      assert.match(content(view), /患者情報が変わりました/);
+      h.review(() => true);
+      await confirm.onclick();
+      assert.equal(sent().length, 1);
+      assert.equal(sent()[0][1].expected_allergies_digest, "e".repeat(64));
+    } else if (["newer", "voided", "failed"].includes(result)) {
+      await button(item, "直す").onclick();
+      await settle();
+      await button(item, "服用期間を確定する（薬剤師）").onclick();
+      assert.equal(h.reviews.length, 1);
+      assert.equal(sent().length, 0);
+    }
+  } finally {
+    item.remove();
+    document.hidden = hidden;
+    h.restore();
+  }
+}
+
+async function checkCorrectionPeriodEdition(result) {
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const item = h.run("rxEntry")(record, () => {}), op = "pharmacy/prescription.confirm-periods";
+  document.body.append(item);
+  try {
+    item.open = true;
+    item.ontoggle();
+    await button(item, "直す").onclick();
+    await settle();
+    const form = item.querySelector(".rx-workspace"), route = "hc/pharmacy/prescriptions";
+    const confirm = () => button(item, "服用期間を確定する（薬剤師）");
+    let finish;
+    h.answers[route] = result === "failed" ? null : () => new Promise(resolve => {finish = resolve;});
+    h.writes[op] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    const action = confirm().onclick();
+    await settle();
+    if (result !== "failed") {
+      assert.equal(typeof finish, "function");
+      document.hidden = true;
+      form.entryVisibility(true);
+      h.answers[route] = {items: [result === "same" ? record : {...record, version: 4}]};
+      document.hidden = false;
+      form.entryVisibility(false);
+      await settle();
+      finish({items: [record]});
+    }
+    await action;
+    await settle();
+    const same = result === "same";
+    assert.equal(confirm().getAttribute("aria-disabled") === "true", !same);
+    if (result !== "failed") {
+      await button(item, "内容").onclick();
+      await settle();
+      assert.equal(confirm().getAttribute("aria-disabled") === "true", !same);
+    }
+    h.review(() => true);
+    await confirm().onclick();
+    assert.equal(h.reviews.length, same ? 2 : 1);
+    assert.equal(h.posts.filter(([path]) => path.endsWith(op)).length, same ? 2 : 1);
+  } finally {
+    item.remove();
+    document.hidden = hidden;
+    h.restore();
+  }
+}
+
 async function checkInterruptedRefusal(mode, timing) {
   const period = mode === "confirm-periods", create = mode === "unused" || mode === "unknown";
   const h = rxWorkspaceHarness({pharmacist: period}), hidden = document.hidden, crypto = sandbox.crypto;
@@ -2003,6 +2140,10 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  ...["newer", "voided", "allergy", "patient", "same", "failed", "again"].map(result =>
+    whenPharmacy(collected("u09_history_approval_" + result, () => checkHistoryApproval(result)))),
+  ...["newer", "failed", "same"].map(result =>
+    whenPharmacy(collected("u09_correction_edition_" + result, () => checkCorrectionPeriodEdition(result)))),
   ...["close", "interrupt", "refresh"].map(order =>
     whenPharmacy(collected("u09_history_recovery_" + order, () => checkHistoryPatientRecovery(order)))),
   ...[false, true].flatMap(copy => ["basic", "remote", "allergy", "failed", "again"].map(change =>
