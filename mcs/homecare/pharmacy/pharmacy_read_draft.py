@@ -323,9 +323,10 @@ def _attach_complex_draft(rx, source_rps, lines, record, checks):
     """Attach complex instruction drafts and detail sections without fabricating from notebook free text."""
     detail_lines = _detail_lines(lines)
     if source_rps:
-        extracted = instruction_diff.extract_from_paper_rx(_paper_parsed_view(rx, source_rps))
+        draft = extract_paper_draft(_paper_parsed_view(rx, source_rps), detail_lines)
+        extracted = draft["extracted"]
         inst_drafts = extracted["instructions"]
-        details = instruction_diff.required_detail_sections(detail_lines, inst_drafts)
+        details = draft["required_detail_sections"]
         if inst_drafts:
             record["instruction_drafts"] = inst_drafts
         if details["has_complex_details"]:

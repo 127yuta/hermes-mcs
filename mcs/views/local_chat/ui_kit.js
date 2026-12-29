@@ -334,16 +334,35 @@ function reviewOwner() {
   const page = typeof hc === "undefined" ? null : hc.page, focus = document.activeElement;
   return focus && focus !== document.body && !page?.contains(focus) ? null : page;
 }
+// A panel may leave before its screen, or remain mounted until the next screen paints.
+function watchPanelRemoval(panel, onEnd, signal) {
+  let observer;
+  function disconnect() {
+    observer?.disconnect();
+    signal?.removeEventListener?.("abort", end);
+  }
+  function end() {
+    disconnect();
+    onEnd();
+  }
+  if (signal?.aborted) end();
+  else {
+    signal?.addEventListener?.("abort", end, {once: true});
+    if (typeof MutationObserver === "function") {
+      observer = new MutationObserver(() => {if (!panel.isConnected) end();});
+      observer.observe(document.body, {childList: true, subtree: true});
+    }
+  }
+  return {disconnect};
+}
 // Once that content is gone, accepting could change nothing: close the review and say so.
 function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、保存を中止しました。") {
   if (!owner?.isConnected || typeof MutationObserver === "undefined") return null;
-  const observer = new MutationObserver(() => {
-    if (owner.isConnected || !dialog.open) return;
+  return watchPanelRemoval(owner, () => {
+    if (!dialog.open) return;
     dialog.close();
     if (notice && !closingSession && hc.page?.isConnected) showNotice(notice);
   });
-  observer.observe(document.body, {childList: true, subtree: true});
-  return observer;
 }
 // Keep the original table, fields and controls. A page break can fall inside a prescription,
 // but never between a drug and its dose, an item and its value, or a warning and its text.

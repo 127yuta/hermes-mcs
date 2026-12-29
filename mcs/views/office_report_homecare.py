@@ -12,7 +12,7 @@ import json
 
 import homecare_catalog
 from homecare_facilities import RESIDENT_ON_VISIT
-from office_report import UNREAD, average, day_at, middle, ratio
+from office_report_values import UNREAD, average, day_at, middle, ratio
 from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
 

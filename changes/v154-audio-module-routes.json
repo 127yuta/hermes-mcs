@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "訪問と会議の録音で患者の範囲を共通の手順で確認",
+  "summary": "録音や文字起こしを使える職員と患者の範囲は変わりません。訪問・会議の番号と、薬局で確認する発言の参照先を共通の処理で検査します。録音、文字起こし、話者の区別、要約は引き続き既定で無効です。",
+  "upgrade": "この整理に伴う追加設定はありません。",
+  "details": [
+    "職員のサインイン状況を、範囲を確認した後で薬局の処理へ渡します。録音の読取り項目と、薬局の文字起こしを扱う画面の読込み順は維持しています。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_scope.py",
+    "mcs/homecare/core/homecare_transcript_routes.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_http.py",
+    "tests/homecare/test_module_boundaries.py"
+  ]
+}

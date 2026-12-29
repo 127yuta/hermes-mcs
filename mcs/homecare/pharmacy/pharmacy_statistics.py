@@ -10,6 +10,7 @@ import json
 import math
 
 import homecare_coverages
+from office_report_values import UNREAD, average, day_at, middle, ratio
 import pharmacy_facility_standards as facility_standards_mod
 import pharmacy_requirements as requirements
 import pharmacy_round_summary
@@ -115,7 +116,6 @@ def facility_standards_report(r, db):
     """Compare the same ledger observations across periods, even when the reference changes."""
     if r.kind:
         return
-    from office_report import UNREAD
     result = facility_standards(db, end_date=r.end.isoformat())
     # The existing title is also the key for a shared favorite.
     r.add("体制基準に関わる年間実績（12か月目安）",
@@ -188,7 +188,6 @@ def confirmed_records_by_staff(db, r, cohort, cohort_args):
 
 
 def documents(r, db, done, cohort, cohort_args):
-    from office_report import average, day_at, middle, ratio
     base_where = (
         " WHERE v.visit_date BETWEEN ? AND ? AND v.status='done'"
         " AND v.kind LIKE 'pharmacy.%' AND v.kind!='pharmacy.delivery'" + cohort
@@ -273,7 +272,6 @@ def current_documents(r, db, cohort, args):
 
 
 def cooperation(r, db):
-    from office_report import average, middle, ratio
     recorded, args = requirements.cooperation_contact_sql(db)
     active, registered, ready = db.execute(
         f"""SELECT count(*),count(e.patient_id),
@@ -374,7 +372,6 @@ def cooperation(r, db):
 
 
 def prescriptions(r, db):
-    from office_report import average
     patients = defaultdict(set)
     sources = set()
     lines = prn = 0

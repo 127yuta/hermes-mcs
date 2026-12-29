@@ -14,7 +14,8 @@ deferred edges describes coupling, not an import-time cycle. Dynamic imports
 (importlib.import_module) are not measured.
 
 Run: ``python3 ci/import_graph.py [--check-cycles]``. With --check-cycles,
-exit 1 on any top-level cycle. Stdlib only, offline.
+exit 1 on any top-level cycle or growth of the largest runtime component.
+Stdlib only, offline.
 """
 from __future__ import annotations
 
@@ -28,6 +29,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 _BLOCKS = ("body", "handlers", "orelse", "finalbody", "cases")
 KINDS = ("top_level", "deferred", "type_checking")
+# v1.5.3 (25207197b). Lower this as coupled modules are separated.
+MAX_RUNTIME_COMPONENT = 723
 
 
 def find_modules(package: Path) -> dict[str, Path]:
@@ -198,12 +201,12 @@ def measure(package: Path, top: int = 20) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print the report; with --check-cycles also judge the top-level cycles."""
+    """Print the report and optionally enforce the startup and runtime cycle limits."""
     parser = argparse.ArgumentParser(description="Measure the import structure of mcs/ as JSON.")
     parser.add_argument("--root", type=Path, default=ROOT, help="checkout whose mcs/ is measured")
     parser.add_argument("--top", type=int, default=20, help="entries in the fan-in/fan-out rankings")
     parser.add_argument("--check-cycles", action="store_true",
-                        help="exit 1 on any top-level cycle")
+                        help="fail on startup cycles or growth of the largest component including deferred imports")
     args = parser.parse_args(argv)
     package = args.root / "mcs"
     if not package.is_dir():
@@ -214,6 +217,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     for cycle in report["top_level_cycles"]:
         print("top-level import cycle: " + ", ".join(cycle["members"]), file=sys.stderr)
+    largest = max((row["size"] for row in report["scc_sizes_with_deferred"]), default=0)
+    if largest > MAX_RUNTIME_COMPONENT:
+        print(f"largest import component including deferred imports: {largest} exceeds {MAX_RUNTIME_COMPONENT}",
+              file=sys.stderr)
+        return 1
     return 1 if report["top_level_cycles"] else 0
 
 

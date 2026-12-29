@@ -142,8 +142,7 @@ class Files:
         except (MapError, OSError, sqlite3.Error):
             yield configured, {"unavailable": True}
             return
-        with closing(connection):
-            region = graph.Graph(connection, row)
+        with closing(connection), closing(graph.Graph(connection, row)) as region:
             use = getattr(configured, "state", "manual") in ("manual", "addresses") and bool(row["arcs"])
             display = {"generation": row["update_id"], "radius": row["radius"],
                        "center": office(db, self.registry), "edition": row["edition"],
@@ -160,10 +159,7 @@ class Files:
                 if hasattr(configured, "depart"):
                     local.depart = configured.depart
                 configured = local
-            try:
-                yield configured, display
-            finally:
-                region.edges.cache_clear()
+            yield configured, display
 
     def drawing(self, db, generation, bounds):
         row = self.selected(db)

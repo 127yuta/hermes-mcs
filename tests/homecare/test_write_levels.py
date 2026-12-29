@@ -6,6 +6,7 @@ import pytest
 import homecare_api
 import homecare_auth
 import homecare_registry
+import homecare_scope
 import homecare_settings
 import homecare_store
 import homecare_testkit
@@ -178,6 +179,6 @@ def test_a_write_cannot_be_registered_without_a_known_level():
 
 def test_a_module_op_without_a_declaration_never_reaches_the_module(world, monkeypatch):
     db, actor, _pid = world
-    monkeypatch.setattr(pharmacy_api, "write", lambda *args, **kwargs: pytest.fail("the module was reached"))
+    monkeypatch.setattr(homecare_scope, "write_module", lambda *args, **kwargs: pytest.fail("the module was reached"))
     with pytest.raises(ValueError, match="^bad_request$"):
         write(db, actor, "pharmacy/undeclared.op", {}, session(actor))

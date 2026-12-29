@@ -12,11 +12,12 @@ import homecare_registry
 import homecare_routes_extensions as extensions
 import homecare_transcript_routes as transcript_routes
 
+VISIT_REFS = (("id", "visits", "visit_id", False),)
 CORE: dict[str, Any] = {
     "READS": {"core-read": homecare_registry.read(lambda *_: None, subject="office")},
-    "WRITES": {"core.write": homecare_registry.write(lambda *_: None, level="nonclinical_write"),
+    "WRITES": {"core.write": homecare_registry.write(lambda *_: None, level="nonclinical_write", row_refs=VISIT_REFS),
                "core.direct": homecare_registry.write(lambda *_: None, level="nonclinical_write")},
-    "ROW_REFS": {"core.write": (("id", "visits", "visit_id", False),)},
+    "ROW_REFS": {"core.write": VISIT_REFS},
     "DIRECT": frozenset({"core.direct"}),
     "ERRORS": frozenset({"core_code"}),
 }
@@ -39,19 +40,17 @@ def _merge(monkeypatch, *modules):
 
 def test_the_transcript_routes_keep_their_declarations_in_the_core_tables():
     read = {"actor": "none", "transactional": False, "idempotent": True, "kind": "read", "subject": "patient",
-            "level": "read_only", "effect": None}
+            "level": "read_only", "effect": None, "scope": homecare_registry.Scope()}
     assert {name: homecare_api.READS[name] for name in ("transcript", "transcript-segments", "audio-clip")} == {
         "transcript": {"handler": transcript_routes.read_transcript, **read},
         "transcript-segments": {"handler": transcript_routes.read_segments, **read},
         "audio-clip": {"handler": transcript_routes.serve_clip, **read}}
+    target_refs = (("visit", "visits", "visit_id", False), ("meeting", "patient_meetings", "meeting_id", False))
     assert homecare_api.WRITES["audio.transcribe"] == {
         "handler": transcript_routes.write_transcribe, "actor": "required", "transactional": True,
         "idempotent": False, "kind": "write", "level": "nonclinical_write",
-        "dated_request_key": False, "effect": None}
-    assert homecare_api._WRITE_ROW_REFS["audio.transcribe"] == (
-        ("visit", "visits", "visit_id", False),
-        ("meeting", "patient_meetings", "meeting_id", False),
-    )
+        "dated_request_key": False, "effect": None, "scope": homecare_registry.Scope(target_refs)}
+    assert homecare_api._WRITE_ROW_REFS["audio.transcribe"] == target_refs
 
 
 def test_every_table_of_a_module_is_added_and_the_core_tables_stay_as_they_were(monkeypatch):
@@ -70,6 +69,26 @@ def test_a_name_registered_twice_is_refused_in_every_table(monkeypatch, table):
         _merge(monkeypatch, _module(**{table: _part(table, taken)}))
     with pytest.raises(RuntimeError, match="twice"):
         _merge(monkeypatch, *[_module(**{table: _part(table, "twice")})] * 2)
+
+
+@pytest.mark.parametrize("extension", [False, True])
+@pytest.mark.parametrize("table,entry", [
+    ("READS", homecare_registry.read(print, subject="patient", row_refs=VISIT_REFS)),
+    ("WRITES", homecare_registry.write(print, level="nonclinical_write", alternate=("visit", VISIT_REFS))),
+    ("WRITES", homecare_registry.write(print, level="nonclinical_write", office_wide=True)),
+    ("WRITES", homecare_registry.write(print, level="read_only", transactional=False, snapshot=True)),
+    ("WRITES", homecare_registry.write(print, level="nonclinical_write", row_refs=VISIT_REFS)),
+])
+def test_core_rejects_a_scope_the_dispatcher_cannot_apply(monkeypatch, extension, table, entry):
+    # The last case declares a row reference but omits it from the write index.
+    route = {"unsupported": entry}
+    with pytest.raises(RuntimeError, match="unsupported core .*: unsupported$"):
+        if extension:
+            _merge(monkeypatch, _module(**{table: route}))
+        else:
+            monkeypatch.setattr(extensions, "MODULES", ())
+            extensions.merged(route if table == "READS" else {}, route if table == "WRITES" else {},
+                              {}, frozenset(), frozenset())
 
 
 def test_a_module_that_leaves_out_a_table_is_refused(monkeypatch):

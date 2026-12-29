@@ -32,6 +32,19 @@ def test_failed_drain_closes_all_pipes_before_bounded_wait(failure):
     assert events == [("communicate", 5.0), ("wait", 0.1)]
 
 
+def test_discard_closes_pipes_without_draining_and_preserves_wait_timeout():
+    pipes = [BytesIO() for _ in range(3)]
+
+    def wait(*, timeout):
+        assert all(pipe.closed for pipe in pipes)
+        raise subprocess.TimeoutExpired("synthetic", timeout)
+
+    process = SimpleNamespace(stdin=pipes[0], stdout=pipes[1], stderr=pipes[2], returncode=None, wait=wait)
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        worker_process.reap_worker(process, discard_timeout=3)
+    assert error.value.timeout == 3
+
+
 @pytest.mark.parametrize("transport", ["http", "mcs"])
 def test_transport_kills_then_collects_with_shared_reaper(monkeypatch, transport):
     events = []

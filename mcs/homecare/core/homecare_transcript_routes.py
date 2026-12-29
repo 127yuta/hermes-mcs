@@ -426,19 +426,15 @@ READS = {
     "audio-clip": homecare_registry.read(serve_clip, subject="patient"),
 }
 # 文字にできなかった録音を、人の頼みでもう一度だけ待ち行列へ戻す（録音を止めるのと同じ段階）。
+_VISIT = (("visit", "visits", "visit_id", False),)
+_TARGET = _VISIT + (("meeting", "patient_meetings", "meeting_id", False),)
 WRITES = {
-    "audio.transcribe": homecare_registry.write(write_transcribe, level="nonclinical_write"),
-    "audio.review.save": homecare_registry.write(write_review_state, level="nonclinical_write"),
-    "audio.transcript.speaker_role": homecare_registry.write(write_speaker_role, level="nonclinical_write"),
-    "audio.transcript.segment_speaker": homecare_registry.write(write_segment_speaker, level="nonclinical_write"),
-    "audio.transcript.correction": homecare_registry.write(write_correction, level="nonclinical_write"),
+    "audio.transcribe": homecare_registry.write(write_transcribe, level="nonclinical_write", row_refs=_TARGET),
+    "audio.review.save": homecare_registry.write(write_review_state, level="nonclinical_write", row_refs=_VISIT),
+    "audio.transcript.speaker_role": homecare_registry.write(write_speaker_role, level="nonclinical_write", row_refs=_VISIT),
+    "audio.transcript.segment_speaker": homecare_registry.write(write_segment_speaker, level="nonclinical_write", row_refs=_VISIT),
+    "audio.transcript.correction": homecare_registry.write(write_correction, level="nonclinical_write", row_refs=_VISIT),
 }
-ROW_REFS = {
-    "audio.transcribe": (("visit", "visits", "visit_id", False), ("meeting", "patient_meetings", "meeting_id", False)),
-    "audio.review.save": (("visit", "visits", "visit_id", False),),
-    "audio.transcript.speaker_role": (("visit", "visits", "visit_id", False),),
-    "audio.transcript.segment_speaker": (("visit", "visits", "visit_id", False),),
-    "audio.transcript.correction": (("visit", "visits", "visit_id", False),),
-}
+ROW_REFS = homecare_registry.row_references(WRITES)
 DIRECT = frozenset()
 ERRORS = frozenset()

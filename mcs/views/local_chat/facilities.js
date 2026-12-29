@@ -1,7 +1,5 @@
 "use strict";
 // A directory is cheap to open. Only the selected facility and task get controls or start requests.
-const facilityRef = facility => ["施設", `${facility.name}（施設ID ${facility.facility_id}）`];
-
 function facilityResidentCount(count) {
   return Number.isSafeInteger(count) && count >= 0 ? `${count}人` : "人数未取得";
 }

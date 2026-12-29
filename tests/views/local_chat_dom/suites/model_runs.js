@@ -702,6 +702,40 @@ async function checkModelPollVisibility() {
   } finally {document.hidden = hidden;}
 }
 
+async function checkModelObservationOrder() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc};
+  const {api, AbortController: controller} = sandbox, pending = [];
+  const screen = new AbortController(), current = Object.assign(() => !screen.signal.aborted, {signal: screen.signal});
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    sandbox.AbortController = AbortController;
+    sandbox.api = (_path, _params, {signal}) => new Promise((resolve, reject) => pending.push({signal, resolve, reject}));
+    const {box, load, update} = sandbox.modelProgressPanel(current);
+    const body = box.querySelector(".ai-progress-content");
+    const first = load(), second = load(), third = load();
+    pending[1].reject(new Error(MARKUP)); await second;
+    assert.equal(body.getAttribute("aria-busy"), "true");
+    assert.equal(update.disabled, true);
+    assert.doesNotMatch(content(body), /取得できません/);
+    pending[2].resolve({patients: {total: 0}, work: null}); await third;
+    assert.match(content(body), /集計対象の患者はいません/);
+    const newest = content(body);
+    pending[0].resolve({patients: null, work: null}); await first;
+    assert.equal(content(body), newest);
+    assert.deepEqual(pending.map(row => row.signal.aborted), [true, true, false]);
+    const last = load();
+    screen.abort();
+    assert.equal(pending[3].signal.aborted, true);
+    pending[3].reject(new Error(MARKUP)); await last;
+    assert.equal(content(body), newest);
+  } finally {
+    screen.abort();
+    Object.assign(sandbox, {api, AbortController: controller});
+    Object.assign(hc, prior);
+  }
+}
+
 async function checkModelScreenCancellation() {
   const hc = vm.runInContext("hc", sandbox), prior = {...hc}, original = sandbox.api;
   const controller = new AbortController(), current = Object.assign(() => !controller.signal.aborted, {signal: controller.signal});
@@ -730,6 +764,7 @@ async function checkModelScreenCancellation() {
 }
 
 module.exports = [
+  collected("LLM稼働状況: 更新が重なっても最新の応答と読込状態だけを反映", checkModelObservationOrder),
   collected("LLM稼働状況: 画面を離れたら4つの読み込みを中止", checkModelScreenCancellation),
   collected("LLM稼働状況: 非表示・再表示・手動更新と画面離脱で定期通信を重ねない", checkModelPollVisibility),
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),

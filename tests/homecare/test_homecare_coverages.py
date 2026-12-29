@@ -16,7 +16,7 @@ import office_report
 import office_report_homecare
 import pharmacy_coverages
 from homecare_testkit import REGISTRY
-from test_homecare_composition import nursing_migrations, nursing_module
+from module_testkit import nursing_migrations, nursing_module
 from test_pharmacy_migration_acceptance import LEGACY, before_the_move, seed_coverages
 
 CORE_ONLY = homecare_modules.Registry([], bundled=REGISTRY.modules[1:])

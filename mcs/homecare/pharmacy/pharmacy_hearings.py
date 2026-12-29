@@ -346,6 +346,23 @@ def _classify(values, original):
     return data
 
 
+def insert_fact_tx(db, data):
+    """Insert a validated hearing from a note or a transcript in the caller's audit transaction."""
+    return db.execute(
+        """INSERT INTO pharmacy_hearing_facts (
+            patient_id, visit_id, visit_date, visit_version, source_kind, source_id, source_version,
+            field, start, end, source_digest, speaker, speaker_name, subject, subject_name, kind,
+            certainty, observed_on, starts_on, ends_on, purposes, actor, created_at, supersedes,
+            supplements, version, withdrawn, reason, identity_key
+        ) VALUES (
+            :patient_id, :visit_id, :visit_date, :visit_version, :source_kind, :source_id, :source_version,
+            :field, :start, :end, :source_digest, :speaker, :speaker_name, :subject, :subject_name, :kind,
+            :certainty, :observed_on, :starts_on, :ends_on, :purposes, :actor, :created_at, :supersedes,
+            :supplements, :version, :withdrawn, :reason, :identity_key
+        )""", data,
+    ).lastrowid
+
+
 def _append(db, ctx, patient, visit, values, original=None):
     withdrawal = original is None
     previous = values.get("id" if withdrawal else "supersedes")
@@ -404,8 +421,7 @@ def _append(db, ctx, patient, visit, values, original=None):
                 raise Conflict("version_conflict")
             return duplicate["fact_id"]
     data.update(identity_key=key, actor=ctx.actor, created_at=time.time())
-    ident = db.execute(f"INSERT INTO {_TABLE} ({','.join(data)}) VALUES ({','.join('?' for _ in data)})",
-                       tuple(data.values())).lastrowid
+    ident = insert_fact_tx(db, data)
     event = "withdraw" if withdrawal else "save"
     details = {k: data[k] for k in ("patient_id", "visit_id", "version", "supersedes", "supplements", "withdrawn")}
     if not withdrawal:

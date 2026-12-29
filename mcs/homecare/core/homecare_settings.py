@@ -5,6 +5,7 @@ import json
 import math
 import time
 
+import homecare_auth
 import homecare_locations as locations
 import homecare_records as records
 from homecare_store import audit
@@ -449,6 +450,15 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         validate(declarations[key], before + 1)
         save(key, row, {"value": before}, before + 1, "連絡先・様式設定の変更に伴う自動更新")
     return {"updated": results}
+
+
+def launch_level(db, registry, actor_context):
+    """A signed-in session, and a caller that is no browser launch, may go as far as its qualification allows.
+    Any other launch stops at the office's setting and never reaches a confirmation (#452)."""
+    if actor_context is None or actor_context.get("auth_method") == "session":
+        return "clinical_confirm"
+    level = value(db, registry, "core.security.normal_mode_write_level")
+    return level if level in homecare_auth.LEVELS[:-1] else "nonclinical_write"
 
 
 def value(db, registry, key):

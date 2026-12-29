@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 from urllib.parse import urljoin
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -107,16 +106,11 @@ def _int(text):
         return None
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 def _llm_get(path, *, endpoint):
     """GET the loopback llama-server without proxies or redirects (64 KiB cap)."""
     if not loopback_endpoint_allowed(endpoint):
         return None
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    opener = mcs_util.no_proxy_opener(mcs_util.NoRedirect)
     try:
         with opener.open(urljoin(endpoint, path), timeout=2) as response:
             if response.status != 200:

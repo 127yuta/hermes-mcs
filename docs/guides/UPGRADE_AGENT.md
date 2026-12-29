@@ -393,7 +393,7 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 | `restore_consent_pending` | DB復元の承認待ち、または承認した人の登録の確認待ち。[バックアップ・復元ガイド §8](BACKUP.md#consent) に従い、未承認ならユーザーが損失報告とバックアップのハッシュを確かめて承認する。登録を確認できない場合は、設定と在宅台帳を読める状態に戻してから更新ツールの `recover` で再確認する |
 | `hermes_not_resolvable` / `standalone_interpreter_unavailable` | 実行基盤が無い。`./install.sh --preflight` の `対処:` を確認しユーザーと対処 |
 | `insufficient_disk` | DBの2倍に、64MiBと設定された空き容量下限の大きい方を加えた空きが必要。下限の既定値は512MiB。原本と必要なバックアップを保護して容量を確保 |
-| `reinstall_model_budget_unverified` | `MCS_LOCAL_MODEL` に install.sh が受け付けないモデル名が指定されているため、再導入で必要な空き容量を見積もれない。指定を auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b-iq3xxs・qwen4-35b-a3b-iq4xs・qwen4-35b-a3b-q4kxl・qwen4-35b-a3b-q6k・qwen4-35b-a3b-q8kxl・qwen3.5-122b-a10b・qwen3.5-397b-a17b のどれかに直してから再計画する |
+| `reinstall_model_budget_unverified` | 再導入に必要な空き容量を見積もれません。モデルを自動で選ぶときは、Macのメモリー容量とチップの情報を調べます。どちらかを2秒以内に取得できなかった場合は、設定を変えずにMacの負荷が下がってから再計画します。`MCS_LOCAL_MODEL` に `install.sh` が受け付けない名前を指定した場合は、auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b-iq3xxs・qwen4-35b-a3b-iq4xs・qwen4-35b-a3b-q4kxl・qwen4-35b-a3b-q6k・qwen4-35b-a3b-q8kxl・qwen3.5-122b-a10b・qwen3.5-397b-a17b のいずれかに直してから再計画します。 |
 | `homecare_backup_disk_low` | まちそいの台帳（`data/homecare.db`）の更新前コピーの空きが足りない。台帳の2倍に空き容量下限を加えた空きが必要。原本と必要なバックアップを保護して容量を確保。コードは切り替わらないが、原本DBの更新前コピーは先に作られて残る |
 | `not_fast_forward: …` | checkout が移行先の祖先でない（ローカルコミットや新しすぎる版）。**【ユーザー確認】** |
 | `untracked_collision: …` | 未追跡ファイルが移行先の追跡ファイルと衝突。内容を示し **【ユーザー確認】** |

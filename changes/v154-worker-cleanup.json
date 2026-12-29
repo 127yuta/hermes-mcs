@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "訪問録音の文字起こしと再起動時の確認で終了手順を統一",
+  "summary": "訪問録音の文字起こしや、再起動後に以前の処理が残っているかを確認する作業が終わると、同じ手順で入出力を閉じます。文字起こしの承認条件や制限時間、停止する処理の判定は変わりません。",
+  "upgrade": "追加の操作は不要です。既定値は変わりません。",
+  "details": [
+    "終了時に出力を追加で読み込みません。子プロセスの終了を待つ時間は、文字起こしでは最長3秒、プロセス情報の取得では最長0.1秒のままです。"
+  ],
+  "refs": [
+    "mcs/core/runtime/worker_process.py",
+    "mcs/homecare/core/homecare_transcription_engine.py",
+    "mcs_standalone/runtime.py"
+  ]
+}

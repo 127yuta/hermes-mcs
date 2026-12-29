@@ -11,7 +11,7 @@ import pytest
 
 import homecare_absences as absences
 import homecare_api
-import homecare_catalog
+from module_testkit import all_modules, route_tables
 import homecare_carryovers
 import homecare_communications as communications
 import homecare_contacts as contacts
@@ -52,7 +52,7 @@ KEPT = RecordRetention("合成の記録", "nursing.keep_years", lambda db, _pati
     for row in db.execute("SELECT patient_id FROM patients")])
 STEPS = Workflow("合成の工程", {"open": "予定", "closed": "終わり"}, {"open": frozenset({"closed"}), "closed": frozenset()},
                  "open")
-REGISTRY = Registry([*homecare_catalog.registry(["pharmacy"]).modules[1:],
+REGISTRY = Registry([*all_modules().modules[1:],
                      Module("nursing", "合成職種", documents=(LETTER,), record_retention={"nursing.record": KEPT},
                             workflows={"nursing.steps": STEPS},
                             received_kinds={"nursing.copy": ReceivedKind("合成の写し")},
@@ -62,8 +62,8 @@ TODAY = time.strftime("%Y-%m-%d", time.localtime())
 MARK, MARK_ID = "範囲外目印", 987654321
 SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "to": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}
 
-ROUTES = {name: spec["subject"] for name, spec in homecare_api.READS.items()}
-ROUTES.update({f"pharmacy/{name}": spec["subject"] for name, spec in pharmacy_api.READS.items()})
+ROUTES = {prefix + name: spec["subject"] for prefix, api in route_tables(REGISTRY)
+          for name, spec in getattr(api, "READS", {}).items()}
 PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "patient"}
 
 # A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).

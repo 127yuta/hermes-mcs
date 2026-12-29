@@ -752,6 +752,42 @@ def test_repeat_scan_queries_have_a_category_time_index(db):
     assert any("staff_notifications_repeat_message" in detail and "mcs_message_id" in detail for detail in details)
 
 
+@pytest.mark.parametrize("category,pref,emit,key,title,note,severity", [
+    ("mcs_urgent", "mcs_urgent", homecare_notifications.emit_urgent_repeat_tx,
+     "mcs_urgent_repeat:101:77:1", "【緊急MCS・再通知】合成", homecare_notifications.URGENT_REPEAT_NOTE, "urgent"),
+    ("mcs_post", "mcs_posts", homecare_notifications.emit_request_repeat_tx,
+     "mcs_request_repeat:101:77:1", "【MCS依頼・再通知】合成", homecare_notifications.REQUEST_REPEAT_NOTE, "important"),
+])
+def test_repeat_supersedes_only_delivered_rows_in_the_same_transaction(db, category, pref, emit, key, title, note, severity):
+    reader, muted, _, patient = _setup_tenant(db)
+    original = dict(recipients=[reader, muted], category=category, title="【MCS】合成",
+                    summary=note + "本文", entity_type="mcs_message", entity_id=77, patient_id=patient,
+                    project_id=101, mcs_message_id=77, dedupe_key="mcs:101:77", created_at=100)
+    _saved(homecare_notifications.emit_tx, db, **original)
+    _saved(homecare_notifications.update_prefs_tx, db, {pref: False}, actor=muted)
+    post = dict(original, message_id=77)
+
+    def inbox():
+        return [tuple(row) for row in db.execute(
+            "SELECT recipient_staff_id, dedupe_key, dismissed_at, read_at FROM staff_notifications "
+            "ORDER BY notification_id")]
+
+    before = inbox()
+    with pytest.raises(RuntimeError, match="outside transaction"):
+        emit(db, post, 1, now=200)
+    with pytest.raises(RuntimeError, match="undo"):
+        with homecare_store.transaction(db):
+            assert len(emit(db, post, 1, now=200)) == 1
+            raise RuntimeError("undo")
+    assert inbox() == before
+    created, = _saved(emit, db, post, 1, now=200)
+    assert _saved(emit, db, post, 1, now=201) == []
+    assert inbox() == [(reader, "mcs:101:77", 200, None), (muted, "mcs:101:77", None, None),
+                       (reader, key, None, None)]
+    row = db.execute("SELECT title, summary, severity FROM staff_notifications WHERE notification_id=?", (created,))
+    assert tuple(row.fetchone()) == (title, note + "本文", severity)
+
+
 def test_repeat_emit_rechecks_recipients_inside_the_transaction(db):
     """Finding: read/hidden/snoozed state is re-verified per recipient at delivery, not only at scan time."""
     _s1, s2, s3, _p1 = _setup_tenant(db)
