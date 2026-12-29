@@ -213,7 +213,20 @@ function rxGrid(record, options = {}) {
   undoBar.hidden = true;
   // The last removed drug, until it is restored or the rows it belonged to are replaced.
   let lastRemoved = null;
-  const dropUndo = () => {lastRemoved = null; undoBar.hidden = true; undoBar.replaceChildren();};
+  // Removal and move have independent undo buttons. Keep each place in the
+  // table across renumbering, without adding a row or a focusable control.
+  const removedAt = document.createTextNode(""), movedFrom = document.createTextNode("");
+  const restoreRp = (rp, place) => {
+    if (!rp.isConnected) place.before(rp);
+    place.remove();
+  };
+  const dropUndo = () => {
+    lastRemoved = null;
+    removedAt.remove();
+    movedFrom.remove();
+    undoBar.hidden = true;
+    undoBar.replaceChildren();
+  };
   const cols = [["no", ""], ["name", "薬品名・規格"], ["qty", "用量・単位"], ["potency", "力価区分"], ["prep", "調剤"], ["op", ""]];
   const head = el("thead", null, "", el("tr", null, "",
     ...cols.map(([key, text]) => el("th", text, "rx-c-" + key, {scope: "col"}))));
@@ -242,8 +255,6 @@ function rxGrid(record, options = {}) {
   grid.rows = allRows;
   grid.rowsOf = rowsOf;
   grid.rpOf = row => row.closest(".rx-rp");
-  // A split dose is edited in a sibling row. Keep the link to its own drug even after moves.
-  grid.drugOf = field => field?.closest?.(".rx-drug") || field?.closest?.(".rx-amount-row")?.drug;
   // Group the same deduplicated fields used for registration. Header and
   // preparation controls outside the drug table do not belong to a single Rp.
   const shortPeriod = (start, end) => {
@@ -956,6 +967,7 @@ function rxGrid(record, options = {}) {
     const toggle = el("button", "詳細", "text-button rx-rp-detail", {type: "button", "aria-expanded": "false"});
     // A newly chosen usage still needs its day or dose count checked, even on a correction.
     const directions = rxDirectionFields(first, {form, perDay, id: "rx-usage-" + ++serial,
+      hasOneDrug: () => named(rp).length === 1,
       next: () => (form.value === "2" ? times : days).focus(), periodChanged: () => rp.refreshPeriod(true)});
     const {usage, supplements} = directions;
     const rpHead = el("div", null, "rx-rp-head", {role: "group"});
@@ -1336,7 +1348,7 @@ function rxGrid(record, options = {}) {
     edited();
   };
   // ---- Building, adding and removing.
-  grid.load = (lines, groups = [], mixes = [], rpNumbers = null) => {
+  grid.load = (lines, groups = [], mixes = [], rpNumbers = null, sourcePositions = null) => {
     originRecord = null;
     clearComparison();
     requiredByRp.clear();
@@ -1357,7 +1369,7 @@ function rxGrid(record, options = {}) {
     const bodies = runs.map(indices => {
       const body = rpBody(indices.map(i => lines[i]));
       // Moves, undo and draft recovery reuse the row node. An inserted row has no source.
-      rowsOf(body).forEach((row, i) => {row.loadedPosition = indices[i] + 1;});
+      rowsOf(body).forEach((row, i) => {row.loadedPosition = sourcePositions?.[indices[i]] ?? indices[i] + 1;});
       return body;
     });
     for (const body of bodies) fresh.before(body);
@@ -1440,7 +1452,7 @@ function rxGrid(record, options = {}) {
     row.closeDrugPicker?.();
     options.unmark?.(row.inputs.drug_name);
     const index = rowsOf(rp).indexOf(row);
-    const rpIndex = rps().indexOf(rp);
+    if (undo) rp.before(removedAt);
     const shared = rp.values(), state = rp.carry();
     row.remove();
     reviewRemainingInstructions(rp, [row]);
@@ -1449,7 +1461,7 @@ function rxGrid(record, options = {}) {
       if (rps().length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
     }
     if (undo) {
-      lastRemoved = {row, rp, index, rpIndex, placeholder, shared, state};
+      lastRemoved = {row, rp, index, placeholder, shared, state};
       const name = row.inputs.drug_name.value.trim() || "空欄の薬剤";
       const notes = [];
       const remainingKeys = new Set(allRows().map(item => item.dataset.key));
@@ -1500,7 +1512,7 @@ function rxGrid(record, options = {}) {
       if (free) removed.placeholder.remove();
       if (!named(rp).length) rp.restoreReview(removed.state.review);
     }
-    if (!rp.isConnected) (rps()[removed.rpIndex] || fresh).before(rp);
+    restoreRp(rp, removedAt);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
     // Restore only an interrupted calculation. A saved blank end is intentional.
@@ -1547,7 +1559,7 @@ function rxGrid(record, options = {}) {
   const moveRows = (rows, target, place, label) => {
     const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
-    const fromRows = rowsOf(rp), fromIndex = rps().indexOf(rp), fromState = rp.carry();
+    const fromRows = rowsOf(rp), fromState = rp.carry();
     const targetRows = target ? rowsOf(target) : null, targetState = target ? target.carry() : null;
     const to = target || rpBody([{...rp.values()}]);
     if (!target) rowsOf(to).forEach(blank => blank.remove());
@@ -1558,8 +1570,10 @@ function rxGrid(record, options = {}) {
       place(to);
       if (state.calculating) to.refreshPeriod(true);
     }
-    if (!rowsOf(rp).length) removeRp(rp);
-    else {
+    if (!rowsOf(rp).length) {
+      rp.before(movedFrom);
+      removeRp(rp);
+    } else {
       reviewRemainingInstructions(rp, rows);
       rp.applyKind();
     }
@@ -1567,7 +1581,7 @@ function rxGrid(record, options = {}) {
     edited();
     const groups = rp.isConnected ? [to, rp] : [to];
     grid.history?.order(label, groups, rows[0].inputs.drug_name, () => {
-      if (!rp.isConnected) (rps()[fromIndex] || fresh).before(rp);
+      restoreRp(rp, movedFrom);
       for (const row of fromRows) rp.insertBefore(row, rp.usageRow);
       rp.adopt(fromState, {keepDirection: true});
       if (fromState.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
@@ -1886,7 +1900,16 @@ function rxTablePages(form, grid, controls) {
       menu.style.setProperty("--rx-menu-top", y - cell.top - menu.parentElement.clientTop + "px");
     } else if (wanted && upper > lower) {
       const top = port.getBoundingClientRect().top + port.clientTop + head;
-      const box = target.getBoundingClientRect();
+      let box = target.getBoundingClientRect();
+      // Keep a portion's original amount beside the focused input. At large
+      // text sizes the two can still fit even if the entire label cannot.
+      const note = target.closest(".rx-field")?.querySelector(".rx-portion-note");
+      if (note && !note.hidden) {
+        const field = note.parentElement.getBoundingClientRect();
+        const {bottom} = note.getBoundingClientRect();
+        if (field.height <= room) box = field;
+        else if (bottom > box.bottom && bottom - box.top <= room) box = {top: box.top, bottom};
+      }
       // After reflow the notice above the quantity may be partly outside the page.
       // Keep both in view only when the focused field will still fit.
       const notice = (wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff") ||

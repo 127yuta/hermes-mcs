@@ -1,50 +1,100 @@
 """今回の処方日を基準に、前回の定期の版と薬ごとの引継ぎ元を特定する。"""
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from homecare_records import InvalidFields, calendar_date, record_id
 from homecare_store import Conflict
 from mcs_util import positive, search_fold
-from pharmacy_change_impact import audited_prescriptions
+import pharmacy_care_transitions as transitions
+from pharmacy_change_impact import archived_prescriptions, audited_prescriptions
 import pharmacy_copy as copying
-import pharmacy_dosage as dosage
+import pharmacy_directions as directions
 from pharmacy_expected import line_timings
 import pharmacy_fill_basis as fill_basis
 from pharmacy_instructions import course_line_keys
 import pharmacy_medication_changes as medication
+from pharmacy_paper_lifecycle import trace_positions
 import pharmacy_prescriptions as prescriptions
 from pharmacy_rx_products import valid_product_code
 import pharmacy_sources as sources
 
 
-def _used(db, headers, raw):
+def _series(key, department):
+    """統合後の処方元と、処方に記録された診療科を組にする。"""
+    return key, search_fold(department or "")
+
+
+def series_key(key, institution, department):
+    """紐付け済みの処方は診療科ごと、未紐付けの記録は従来どおり記載の表記ごとに分ける。"""
+    if key is None:
+        return None, sources.group_key(key, institution, department)
+    return _series(key, department)
+
+
+def _item_series(item):
+    return series_key(item["effective_source_id"], item["institution"], item["department"])
+
+
+def _used(db, patient, headers, raw):
     """受付内の使用済み処方または版付きの元行。別の処方まで除外しない。"""
     if not isinstance(raw, str):
         raise ValueError("bad_request")
-    versions = {row["prescription_id"]: row["version"] for row in headers}
-    whole, rows = set(), defaultdict(set)
+    whole, requested = set(), defaultdict(set)
     for token in raw.split(",") if raw else ():
         key, *parts = map(record_id, token.split(":"))
-        if key not in versions:
-            raise ValueError("not_found")
         if not parts:
             whole.add(key)
         elif len(parts) == 2:
             version, position = parts
-            if version != versions[key]:
-                raise Conflict("version_conflict")
-            rows[key].add(position)
+            requested[key, version].add(position)
         else:
             raise ValueError("bad_request")
+    # 有効な見出しにない取消分も、同じ患者で取り違えのない記録だけを確認する。
+    by_id = {row["prescription_id"]: row for row in headers}
+    missing = (whole | {key for key, _ in requested}) - by_id.keys()
+    voided = medication.load_courses(db, patient, missing)
+    if missing != voided.keys():
+        raise ValueError("not_found")
+    rows, changed = defaultdict(set), defaultdict(dict)
+    for (key, version), positions in requested.items():
+        header = by_id.get(key) or voided[key]
+        if key in by_id and version == header["version"]:
+            rows[key].update(positions)
+            continue
+        # 使用時の版を一度だけ読み、名称を消した後も元の系列を保留する。行番号を現行版に移さない。
+        prior = archived_prescriptions(db, dict(header), version).get(version)
+        if not prior or prior.get("voided_at") is not None:
+            raise Conflict("version_conflict")
+        if max(positions) > len(prior["lines"]):
+            raise ValueError("bad_request")
+        original = _source(db, prior)
+        if original[0] is None:
+            raise Conflict("version_conflict")
+        changed[original][key] = header
+        if key in by_id and header["source_key"] is not None:
+            changed[_series(header["source_key"], header["department"])][key] = header
     counts = prescriptions.course_counts(db, list(rows))
     if any(max(positions) > counts.get(key, (0, 0))[1] for key, positions in rows.items()):
         raise ValueError("bad_request")
-    return whole, rows
+    return whole, rows, changed
 
 
 def _reference(row, reason):
     return {"prescription_id": row["prescription_id"], "version": row["version"],
             "issued_on": row["issued_on"], "reason": reason}
+
+
+def _unresolved(rows, directory):
+    """受付と登録前後で同じ処方元・診療科を照合できるようにする。"""
+    for row, reason in rows:
+        ref = dict(_reference(row, reason), institution=row["institution"], department=row["department"],
+                   effective_source_id=row["source_key"])
+        target = directory.get(row["source_key"])
+        if target and sources.fold_of(target["name"], target["department"]) != sources.fold_of(
+                row["institution"], row["department"]):
+            ref.update(merged_institution=target["name"], merged_department=target["department"])
+        yield ref
 
 
 def renewals(records, issues):
@@ -103,8 +153,6 @@ def _series_issues(item, records, source, issued_on, on, through):
             continue
         if row["source_key"] is None:
             yield _reference(row, "source_unknown")
-        elif search_fold(row["department"]) != search_fold(item["department"]):
-            yield _reference(row, "department_changed")
         elif issued == issued_on:
             yield _reference(row, "same_day")
         elif issued == item["issued_on"]:
@@ -140,56 +188,72 @@ def _former_regular_days(db, editions, latest):
         source = row.get("source_id")
         if source not in merged:
             merged[source] = sources.key_of(db, row)
-        key = sources.group_key(merged[source], row.get("institution"), row.get("department"))
+        key = series_key(merged[source], row.get("institution"), row.get("department"))
         prior.add((key, row["issued_on"]))
     return prior
 
 
 def choices(db, patient, headers, issued_on, on, through, used, current, editions):
     """同じスナップショットで直近の定期を検査し、読めない最新版を飛ばさない。"""
-    whole, rows = _used(db, headers, used)
+    whole, rows, changed = _used(db, patient, headers, used)
     cutoff = date.max
     if issued_on:
         cutoff = date.fromisoformat(issued_on)
         if cutoff == date.min:
+            if changed:
+                raise Conflict("version_conflict")
             return {"previous": [], "unresolved": []}
         cutoff -= timedelta(days=1)
     last = cutoff.isoformat()
-    result = sources.previous_choices(db, patient, regular_on=last, exclude_id=current)
+    current_id = current.get("prescription_id") if current else None
     directory = {row["source_id"]: row for row in sources.for_patient(db, patient)}
     records, latest = defaultdict(list), {}
+    names = defaultdict(dict)
     unlinked = [(row["institution"], row["department"]) for row in headers if row["source_key"] is None]
     spellings = sources.find_many(db, unlinked)
     for row in headers:
-        if row["prescription_id"] == current:
+        if row["prescription_id"] == current_id:
             continue
-        key = sources.group_key(row["source_key"], row["institution"], row["department"])
+        key = series_key(row["source_key"], row["institution"], row["department"])
         records[key].append(row)
+        if row["source_key"] is not None and row["institution"]:
+            names[key][search_fold(row["institution"])] = row["institution"]
         # 同じ表記でも紐付け前の記録を自動で統合しない。重なり得る系列には確認を求める。
         if row["source_key"] is None and (found := spellings.get((row["institution"], row["department"]))):
-            records[sources.group_key(found, row["institution"], row["department"])].append(row)
+            records[series_key(found, row["institution"], row["department"])].append(row)
         if row["prescription_kind"] == "regular" and row["issued_on"] <= last:
             latest[key] = row
-    unresolved = [_reference(row, "same_day") for row in headers
-                  if row["prescription_id"] != current and row["issued_on"] == issued_on
-                  and sources.group_key(row["source_key"], row["institution"], row["department"]) not in latest]
+    unresolved = [(row, "same_day") for row in headers
+                  if row["prescription_id"] != current_id and row["issued_on"] == issued_on
+                  and series_key(row["source_key"], row["institution"], row["department"]) not in latest]
     former_days = _former_regular_days(db, editions, latest)
-    excluded = set()
     for key, row in list(latest.items()):
         if (key, row["issued_on"]) in former_days:
-            excluded.add(row["prescription_id"])
-            unresolved.append(_reference(latest.pop(key), "multiple_papers"))
-    if excluded:
-        result["previous"] = [item for item in result["previous"] if item["prescription_id"] not in excluded]
+            unresolved.append((latest.pop(key), "multiple_papers"))
+    result = sources.selected_regular(db, patient, [row["prescription_id"] for row in latest.values()], series_key)
     for item in result["previous"]:
-        key = sources.group_key(item["effective_source_id"], item["institution"], item["department"])
+        key = _item_series(item)
         latest.pop(key, None)
         item["issues"] = list(_series_issues(item, records[key], directory.get(item["effective_source_id"]),
                                              issued_on, on, through))
+        for row in changed.get(key, {}).values():
+            item["issues"].append(_reference(row, "previous_changed"))
         ident = item["prescription_id"]
         item["used_positions"] = (list(range(1, item["drug_count"] + 1)) if ident in whole
                                   else sorted(rows.get(ident, ())))
-    result["unresolved"] = unresolved + [_reference(row, "unreadable") for row in latest.values()]
+    unresolved.extend((row, "unreadable") for row in latest.values())
+    result["unresolved"] = list(_unresolved(unresolved, directory))
+    entries = result["previous"] + result["unresolved"]
+    if changed:
+        # 対象の処方を指定した照合はその系列だけを検査。一覧では別系列の候補や保留理由を残す。
+        targets = [_source(db, current)] if current else map(_item_series, entries)
+        if not any(series[0] is not None and series not in changed for series in targets):
+            raise Conflict("version_conflict")
+    for item in entries:
+        known = {search_fold(item["institution"]), search_fold(item.get("merged_institution"))}
+        aliases = [name for fold, name in names.get(_item_series(item), {}).items() if fold not in known]
+        if aliases:
+            item["source_aliases"] = aliases
     return result
 
 
@@ -200,38 +264,75 @@ def _source(db, values):
         key = sources.key_of(db, values)
     else:
         key = sources.find(db, (values.get("institution") or "").strip(), department)
-    return key, search_fold(department)
+    return _series(key, department)
 
 
 def _matches(item, source):
-    return (item["effective_source_id"] is not None
-            and (item["effective_source_id"], search_fold(item["department"])) == source)
+    return item["effective_source_id"] is not None and _item_series(item) == source
+
+
+def _series_holds(result, current, series, item):
+    """処方全体の保留を集める。未紐付けの表記一致は保留の根拠に限り、元行を選ぶ根拠にしない。"""
+    spelling = sources.fold_of(current["institution"], current["department"])
+
+    def applies(row):
+        if row["effective_source_id"] is not None:
+            return _matches(row, series)
+        return (spelling and sources.fold_of(row["institution"], row["department"]) == spelling
+                and (not item or row["issued_on"] >= item["issued_on"]))
+
+    for ref in result["unresolved"]:
+        if "prescription_id" not in ref:
+            yield ref
+        elif applies(ref):
+            yield _reference(ref, ref["reason"])
+    for row in result["items"]:
+        if applies(row):
+            yield from row["issues"]
+
+
+def shared_rps(lines):
+    """同じ処方版の中で、用法補足を複数の薬が共有する剤番号を返す。"""
+    counts = Counter(line["rp_no"] for line in lines if positive(line.get("rp_no")))
+    return {number for number, count in counts.items() if count > 1}
+
+
+def dosage_issue(line, slots, *, shared):
+    """定期候補と今回の入力を、旧指示と同じ用量・回数の条件で照合する。"""
+    if not copying.comparable(line):
+        return "dosage"
+    if not directions.timing_count_matches(line, slots, shared=shared):
+        return "timing_count"
+    return None
 
 
 def _identities(lines):
     """日数と期間を外しても前後で一意な行だけを使う。重複の並び順は対応の根拠にならない。"""
     projected = [dict(line, days=None, started_on=None, ended_on=None, origin_position=None) for line in lines]
+    shared = shared_rps(lines)
     for line, key in zip(lines, course_line_keys(projected), strict=True):
         direction = line.get("direction")
         if (line.get("code_system") not in ("mhlw_medicine", "yj")
                 or not valid_product_code(line["code_system"], line.get("drug_code")) or not line.get("drug_name")):
             yield None, "product"
         elif (line.get("unreadable_direction") or not direction or direction.get("form") == "9"
-              or not direction.get("code") or not line.get("usage") or not line_timings(line)
+              or not direction.get("code") or not line.get("usage") or not (slots := line_timings(line))
               or line.get("line_kind") == "injection" and not line.get("route")):
             yield None, "direction"
         elif len(key) != 1:
             # course_line_keys は重複にだけ位置と並びを付ける。この照合ではそれを使わない。
             yield None, "ambiguous_line"
+        elif issue := dosage_issue(line, slots, shared=line.get("rp_no") in shared):
+            yield None, issue
         else:
-            errors = []
-            dosage.clean(line.get("dosage"), form=direction["form"], daily_count=line.get("per_day"), errors=errors)
-            yield (None, "dosage") if errors else (key, None)
+            yield key, None
 
 
 def correction_keys(rx):
-    """日数や期間の訂正をまたいで一意に照合できる行だけに、引継ぎと同じキーを返す。"""
-    return [key for key, _ in _identities(copying.registered_lines(rx))]
+    """同一処方の版を比べるときだけ、引継ぎのキーにその版の原本行を添える。"""
+    lines = copying.registered_lines(rx)
+    origins = trace_positions(rx.get("paper_origin"), lines)
+    return [(key, origins[i] if origins else None) for i, (key, _) in enumerate(_identities(lines))]
 
 
 def _needs_fill_review(rx):
@@ -249,7 +350,132 @@ def check_fills(item, records, courses):
                 item.setdefault("issues", []).append(issue)
 
 
-def check_rows(item, rx, events, through):
+def _confirmed_anchor_positions(rx):
+    """当該処方自身で継続・新規・再開として明示確認した行番号を返す。"""
+    return {
+        c["position"] for c in rx.get("medication_changes", ())
+        if positive(c.get("position")) and c.get("confirmation") == "confirmed"
+        and c.get("role") in ("continue", "new") and c.get("relation") in ("none", "resume")
+    }
+
+
+def _non_continuable_source_positions(db, source):
+    """全行複製元でそのまま定期継続とみなせない行番号を返す。"""
+    src_lines = copying.registered_lines(source)
+    all_positions = set(range(1, len(src_lines) + 1))
+    if source.get("prescription_kind") != "regular" or source.get("unreadable_targets"):
+        return all_positions
+    sid, sver = source["prescription_id"], source["version"]
+    older_refs = {
+        (sid, prev["version"]) for c in source.get("medication_changes", ())
+        if isinstance(prev := c.get("previous"), dict) and prev.get("prescription_id") == sid
+        and positive(prev.get("version")) and prev["version"] != sver
+    }
+    older = medication.source_editions(db, {sid: source}, older_refs) if older_refs else {}
+    flagged = set()
+    for c in source.get("medication_changes", ()):
+        pos = c.get("position")
+        if positive(pos) and (
+                c.get("role") in ("temporary", "bridge", "unknown")
+                or c.get("relation") in ("stop", "hold", "replace", "switch", "unknown")
+                or c.get("ends_on")
+                or c.get("confirmation") != "confirmed"):
+            flagged.add(pos)
+        prev = c.get("previous")
+        if isinstance(prev, dict) and positive(prev.get("position")) and (
+                c.get("relation") in ("stop", "hold", "replace", "switch", "total", "unknown")
+                or c.get("confirmation") != "confirmed"):
+            if "prescription_id" not in prev or (prev.get("prescription_id") == sid and prev.get("version") == sver):
+                flagged.add(prev["position"])
+            elif prev.get("prescription_id") == sid:
+                old_rx = older.get((sid, prev.get("version")))
+                old_lines = copying.registered_lines(old_rx) if old_rx else ()
+                if not old_rx or not (1 <= prev["position"] <= len(old_lines)):
+                    return all_positions
+                target_prod = medication.product(old_lines[prev["position"] - 1])
+                if target_prod is None:
+                    return all_positions
+                flagged.update(i for i, line in enumerate(src_lines, 1) if medication.product(line) == target_prod)
+    return flagged
+
+
+def check_copied_rows(db, item, rx):
+    """通常の全行複製（前回Do・履歴複製）で引き継いだ臨時薬・変更対象行を自動で定期復帰させない。"""
+    if not rx.get("copied_from"):
+        return
+    confirmed = _confirmed_anchor_positions(rx)
+    rx_lines = copying.registered_lines(rx)
+    active = {pos: ({pos}, medication.product(rx_lines[pos - 1]))
+              for pos in range(1, len(rx_lines) + 1) if pos not in confirmed}
+    flagged_anchor, visited, cur = set(), {rx["prescription_id"]}, rx
+    while active and cur.get("copied_from"):
+        editions = audited_prescriptions(db, cur, cur["version"], retained_rows=True)
+        complete = len(editions) == cur["version"] and all(n in editions for n in range(1, cur["version"] + 1))
+        first = editions.get(1)
+        if not complete:
+            flagged_anchor.update(active)
+            break
+        if "regular_copy" in first:
+            break
+        origin = first.get("copy_origin") or cur.get("copy_origin")
+        src_id = cur["copied_from"]
+        src_ver = origin.get("source_version") if isinstance(origin, dict) else None
+        if not positive(src_id) or not positive(src_ver) or src_id in visited:
+            flagged_anchor.update(active)
+            break
+        src_live = medication.load_courses(db, cur["patient_id"], {src_id}).get(src_id)
+        src = medication.source_editions(db, {src_id: src_live}, {(src_id, src_ver)}).get((src_id, src_ver)) if src_live else None
+        if not src:
+            flagged_anchor.update(active)
+            break
+        src_lines = copying.registered_lines(src)
+        cur_lines = copying.registered_lines(cur)
+        cur_with_origin = dict(cur, copy_origin=origin) if "copy_origin" not in cur else cur
+        links = _copied_positions(editions, src_lines, cur_with_origin, cur_lines)
+        raw_ids = first.get("copy_row_ids") if cur["version"] == 1 else None
+        flagged_src = _non_continuable_source_positions(db, src)
+        confirmed_src = _confirmed_anchor_positions(src)
+        src_by_prod = defaultdict(set)
+        for idx, line in enumerate(src_lines, 1):
+            if (key := medication.product(line)) is not None:
+                src_by_prod[key].add(idx)
+        for anchor_pos, (cur_positions, prod) in list(active.items()):
+            next_positions = set()
+            unmatched_non_explicit = False
+            for cur_pos in cur_positions:
+                src_pos = links[cur_pos - 1] if 1 <= cur_pos <= len(links) else None
+                explicit_new = isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids) and raw_ids[cur_pos - 1] is None
+                if (src_pos is None and isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids)
+                        and positive(raw_ids[cur_pos - 1]) and raw_ids[cur_pos - 1] <= len(src_lines)):
+                    cand = raw_ids[cur_pos - 1]
+                    if medication.product(cur_lines[cur_pos - 1]) == medication.product(src_lines[cand - 1]):
+                        src_pos = cand
+                if src_pos is not None:
+                    next_positions.add(src_pos)
+                elif not explicit_new:
+                    unmatched_non_explicit = True
+                    if prod is not None:
+                        next_positions.update(src_by_prod.get(prod, ()))
+            if unmatched_non_explicit and prod is None:
+                flagged_anchor.add(anchor_pos)
+                del active[anchor_pos]
+            elif not next_positions:
+                del active[anchor_pos]
+            elif next_positions & flagged_src:
+                flagged_anchor.add(anchor_pos)
+                del active[anchor_pos]
+            elif next_positions <= confirmed_src:
+                del active[anchor_pos]
+            else:
+                active[anchor_pos] = (next_positions - confirmed_src, prod)
+        visited.add(src_id)
+        cur = src
+    for anchor_pos in flagged_anchor:
+        for checks in item["rows"][anchor_pos - 1]["checks"].values():
+            checks.add("continuation_unknown")
+
+
+def check_rows(item, rx, events, through, source_ends):
     """元の版の全行で一意性を調べる。期間を過ぎた明示変更も古い量の継続を裏付けない。"""
     if (not rx["lines"] or rx.get("unreadable_targets")
             or any(line.get("unreadable_direction") for line in rx["lines"])):
@@ -263,12 +489,13 @@ def check_rows(item, rx, events, through):
             reasons.add(issue)
         if row["position"] in item["used_positions"]:
             reasons.add("already_used")
+        last = source_ends.get((item["prescription_id"], item["version"], row["position"]), through)
         for event in events:
             change = event["item"]
             before = event["before"]
             if (not before or event["prescription_id"] == item["prescription_id"]
                     or before["prescription_id"] != item["prescription_id"] or before["version"] != item["version"]
-                    or before["position"] != row["position"] or change.get("starts_on", "") > through
+                    or before["position"] != row["position"] or change.get("starts_on", "") > last
                     or change["relation"] == "none"):
                 continue
             reasons.add("intervening_change")
@@ -283,6 +510,42 @@ def _pairs(previous, current):
     for key, issue in _identities(current):
         pos = by_key.get(key)
         yield pos, None if pos else issue or "no_unique_match"
+
+
+@dataclass(frozen=True, slots=True)
+class CourseWindow:
+    """今回の通常期間と、その行に一意に対応する前回の処方・版・表示行。"""
+    start: str | None
+    end: str | None
+    following: str | None
+    source: tuple[int, int, int]
+
+
+def course_windows(previous, current, links):
+    """一意に対応した行の通常期間を照合用に求める。日付の自動入力可否は別に判定する。"""
+    courses = transitions._by_position(transitions._courses(previous))
+    windows = {}
+    for old, pos in links.items():
+        prior = courses[previous["lines"][old - 1]["position"]]
+        ends = {c.end for c in prior if c.confirmed}
+        following = prescriptions.period_end(ends.pop(), 2) if len(ends) == 1 and all(c.confirmed for c in prior) else None
+        line = current["lines"][pos - 1]
+        start = line.get("started_on") or following
+        end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
+        windows[pos] = CourseWindow(start, end, following, (previous["prescription_id"], previous["version"], old))
+    return courses, windows
+
+
+def current_windows(db, items, courses, current):
+    """重複の検査前に元行を照合する。元行の採用には references の全検査が必要。"""
+    series = _source(db, current)
+    item = next((row for row in items if _matches(row, series)), None)
+    if not item or current["prescription_kind"] != "regular":
+        return {}
+    previous = courses[item["prescription_id"]]
+    pairs = _pairs(copying.registered_lines(previous), copying.registered_lines(current))
+    links = {old: pos for pos, (old, _) in enumerate(pairs, 1) if old}
+    return course_windows(previous, current, links)[1]
 
 
 def _copy_links(before, after, record):
@@ -322,36 +585,38 @@ def _copied_positions(editions, previous, current, lines):
     return positions if len(positions) == len(lines) else [None] * len(lines)
 
 
-def check_copy(db, item, origin, values):
+def check_copy(db, item, origin, values, cleaned):
     """保存される形で比較する。ここでは時点コードの由来を確定せず、後続の共通検査に渡す。"""
     if not _matches(item, _source(db, values)) or values.get("prescription_kind") != "regular":
         raise Conflict("version_conflict")
     positions = values["regular_copy"]["positions"]
     previous = copying.registered_lines(origin)
     current = []
-    for pos, raw in zip(positions, values["lines"], strict=True):
-        errors = []
-        line = prescriptions._clean_line(raw, errors, "lines")
-        if errors:
-            raise InvalidFields(errors)
+    for pos, raw, line in zip(positions, values["lines"], cleaned, strict=True):
         if pos and (codes := previous[pos - 1].get("portion_codes")):
-            line["portion_codes"] = raw.get("portion_codes", codes)
+            line = dict(line, portion_codes=raw.get("portion_codes", codes))
         current.append(line)
     if any(pos and pos != found for pos, (found, _) in zip(positions, _pairs(previous, current), strict=True)):
         raise InvalidFields(["regular_copy.positions"])
+
+
+def conflicting_source(result, position, row):
+    """別の元版・行を明示した場合は、同薬の一致や時点別の指示でも補わない。"""
+    key = row["prescription_id"], row["version"], row["position"]
+    return any(previous != key for previous in result["current_previous"].get(position, ()))
 
 
 def references(db, result, current):
     """登録済みの処方とプレビューのどちらでも、比較相手や患者既定から引継ぎ元を補わない。"""
     series = _source(db, current)
     item = next((row for row in result["items"] if _matches(row, series)), None)
-    issues = set()
+    # 未紐付けの処方は、同じ表記の候補にも自身にも保留理由が付くことがある。
+    holds = {(ref.get("prescription_id"), ref["reason"]): ref for ref in _series_holds(result, current, series, item)}
+    issues = {ref["reason"] for ref in holds.values()}
     if not current["issued_on"]:
         issues.add("issued_on_required")
-    elif not series[0]:
-        issues.add("source_unknown")
-    elif not item:
-        issues.add("unreadable" if {"reason": "unreadable"} in result["unresolved"] else "no_previous_regular")
+    elif not item and not issues:
+        issues.add("no_previous_regular" if series[0] else "source_unknown")
     copied = "copy_origin" in current or current.get("copied_from") is not None
     if item and copied and (
             current.get("copied_from") != item["prescription_id"]
@@ -377,13 +642,11 @@ def references(db, result, current):
             reasons.add("unlinked_copy_row")
         if not reasons:
             row = item["rows"][pos - 1]
-            # 明示した旧行と違う処方・版・行を、薬の一致だけで引継ぎ元にしない。
-            key = row["prescription_id"], row["version"], row["position"]
-            if any(previous != key for previous in result["current_previous"].get(index, ())):
+            if conflicting_source(result, index, row):
                 reasons.add("conflict")
             reasons.update(reason for check in row["checks"] for reason in check["reasons"])
             reasons.update(result["current_reasons"].get(index, ()))
             if not reasons:
                 source = {field: row[field] for field in ("prescription_id", "version", "position", "stored_position")}
         matches.append({"position": index, "source": source, "reasons": sorted(reasons)})
-    return matches
+    return {"matches": matches, "unresolved": list(holds.values())}

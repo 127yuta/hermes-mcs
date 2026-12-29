@@ -1275,7 +1275,7 @@ async function checkPrescriptionDraftGuard() {
         assert.equal(h.model.patient, 2);
         assert.doesNotMatch(content(form), notice);
       } else {
-        assert.match(content(form), notice, scenario);
+        assert.match(content(form), /患者の情報が変わったため写していません。台帳の表示を更新してください。/, scenario);
       }
       assert.doesNotMatch(content(form), /前回の処方を読み込んでいます/);
       assert.equal(form.querySelector(".rx-do").disabled, false);

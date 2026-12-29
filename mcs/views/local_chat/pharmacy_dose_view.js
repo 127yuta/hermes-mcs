@@ -70,10 +70,11 @@ function rxViewPortionCodes(line, source, position) {
   const original = source.rows?.[position - 1]?.loadedPosition;
   if (!Number.isInteger(original) || original < 1 || source.rows.filter(row => row.loadedPosition === original).length !== 1) return;
   const saved = prior.lines?.[original - 1];
-  if (!saved?.dosage || line.direction?.form !== "1" || line.unreadable_direction ||
+  const dose = rxReviewedDosage(line.dosage), registered = rxReviewedDosage(saved?.dosage);
+  if (!dose || !registered || line.direction?.form !== "1" || line.unreadable_direction ||
       !["drug_name", "drug_code", "code_system", "usage", "direction", "per_day", "interval_days"]
         .every(key => rxEqual(line[key], saved[key])) ||
-      !["amount", "unit", "potency", "portions"].every(key => rxEqual(line.dosage[key], saved.dosage[key])) ||
+      !["amount", "unit", "potency", "portions"].every(key => rxEqual(dose[key], registered[key])) ||
       !rxEqual([...(line.timings || [])].sort(), [...(saved.timings || [])].sort())) return;
   return saved.portion_codes ?? rxRegisteredPortionRow(saved, prior, original)?.portion_codes;
 }
@@ -116,26 +117,29 @@ function rxKnownTimings(times) {
   return Array.isArray(times) && new Set(times).size === times.length && times.every(t => Object.hasOwn(RX_TIMINGS, t));
 }
 
-// A timing is either recorded or supplied by the matching official entry. Never parse the patient's usage.
-function rxDoseSlots(line, master) {
+// Like pharmacy_expected.line_timings, use recorded times or the matching official entry.
+// The daily table and packing have narrower eligibility than a comparison on a day of use.
+function rxDoseSlots(line, master, {dailyOnly = true} = {}) {
   const dir = line.direction;
   const missing = line.dosage?.portions?.length ? "表のどの時点か特定できません" : "時点の記録なし";
   if (line.unreadable_direction) return {reason: "用法を読み取れません"};
-  if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
+  if (dailyOnly && (dir ? dir.form !== "1" : line.line_kind !== "regular")) return {reason: rxShownForm(line)};
   const entry = rxDirectionMasterMatches(line, master) ? master : null;
-  const times = entry?.timings, count = line.per_day ?? entry?.per_day;
+  const times = entry?.timings;
+  // Only the daily table checks records against the master. Comparisons keep consistent recorded times.
+  const count = line.per_day ?? (dailyOnly ? entry?.per_day : null);
   const recorded = line.timings?.length && (dir || line.usage_read === "manual");
   if (recorded && (!rxKnownTimings(line.timings) || count != null && count !== line.timings.length)) {
     return {reason: "1日の回数と服用時点が合いません。", timingConflict: true};
   }
   // An hourly direction can fix the count without specifying any meal times.
-  if (rxDirectionCountConflict(entry, line.per_day)) {
+  if (dailyOnly && rxDirectionCountConflict(entry, line.per_day)) {
     return {reason: rxInstructionLine(!recorded && missing, "1日の回数が用法と合いません。"), countConflict: true};
   }
   let result = {reason: missing};
   if (recorded) {
     // As on save, compare the set of explicit times, independently of checkbox order.
-    if (times?.length && (!rxKnownTimings(times) || times.length !== line.timings.length ||
+    if (dailyOnly && times?.length && (!rxKnownTimings(times) || times.length !== line.timings.length ||
         times.some(t => !line.timings.includes(t)))) {
       return {reason: RX_EP_ERRORS.timings, timingConflict: true};
     }
@@ -145,7 +149,7 @@ function rxDoseSlots(line, master) {
     result = {slots: times, fromCode: true};
   }
   // Spacing prevents a daily cell, but does not erase a recorded time from a group's breakdown.
-  if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) {
+  if (dailyOnly && (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3"))) {
     return {reason: "隔日・間隔指定", spaced: true, recordedSlots: result.slots, fromCode: result.fromCode};
   }
   return result;
@@ -160,12 +164,18 @@ function rxViewTargets(item, rx, rows, groups, mixes) {
     if (target?.scope !== scope || (scope !== "prescription" && !(Number.isInteger(target?.number) && target.number > 0))) return null;
     if (scope === "group" && !groups.some(group => group.group_no === target.number)) return null;
     if (scope === "mix" && !mixes.some(mix => mix.mix_no === target.number)) return null;
-    const found = rxTargetLines([target], rx).positions;
-    if (!found.size) return null;
-    for (const n of found) {
-      if (!rows[n - 1]?.line.drug_name?.trim()) return null;
+    // The editor has already checked the original binding. Spare rows keep
+    // their display positions but do not join a prescription or RP instruction.
+    let matched = false;
+    for (const n of rxTargetLines([target], rx).positions) {
+      if (!rows[n - 1]?.line.drug_name?.trim()) {
+        if (rx.rows && (scope === "prescription" || scope === "rp")) continue;
+        return null;
+      }
       positions.add(n);
+      matched = true;
     }
+    if (!matched) return null;
   }
   const parts = item.value?.components || [], diluent = item.value?.diluent?.line_no;
   if (!Array.isArray(parts) || parts.some(part => !positions.has(part?.line_no)) ||
@@ -258,7 +268,7 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
 
 // Each reference belongs to exactly one revision or one live editor. A missing
 // target never becomes an instruction for whichever row now has that number.
-function rxDoseProjection(rx) {
+function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
@@ -268,7 +278,7 @@ function rxDoseProjection(rx) {
       ? [line.usage, ...rxUsageDetails(line)] : null;
     return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source, retypedUsage,
       formConflict: rxDirectionFormConflict(master, line.direction?.form),
-      groups: [], instructions: [], ...rxDoseSlots(line, master)};
+      groups: [], instructions: [], ...rxDoseSlots(line, master, {dailyOnly})};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
   const usable = groups.filter(group => {
@@ -312,7 +322,7 @@ function rxDoseProjection(rx) {
     // stricter all-schedule guard on slots for bulk preparation changes.
     row.recordedSlots ??= row.slots;
     row.schedules = row.instructions.filter(({item}) => item.kind === "schedule" && !["none", "not_applicable"].includes(item.status));
-    if (rxDoseDayCheck(row)) {
+    if (dailyOnly && rxDoseDayCheck(row)) {
       row.slots = null;
       const check = rxDoseDayCheck(row, row.recordedSlots, {includeCalendar: !row.reason});
       if (!row.reason) row.reason = check;
@@ -325,7 +335,25 @@ function rxDoseProjection(rx) {
   const index = rxDisplayIndex(rx, rows, usable, mixed, instructions);
   const instructionsKnown = !missing && !instructions.some(entry => entry.stale) &&
     ["present", "empty", "cleared"].includes(index.state);
-  return {rx, rows, groups, mixes, instructions, missing, index, instructionsKnown};
+  // Paper drafts are evidence only. Resolve the paper's ordinals on the original
+  // edition, then follow its row nodes through moves, splits and renumbering.
+  const paperSchedules = [];
+  if (paper) {
+    const {record, checks} = paper.draft;
+    for (const [i, item] of (record.instruction_drafts || []).entries()) {
+      if (item.kind !== "schedule") continue;
+      const targets = item.targets || [];
+      const original = rxTargetLines(targets, record).positions;
+      // An original row keeps its schedule before product selection. New spare rows have no paper ID.
+      const positions = new Set(rows.filter(row => paper.ids.has(row.source) && original.has(paper.ids.get(row.source)))
+        .map(row => row.position));
+      const taper = item.status === "unknown" && checks.some(check => check.kind === "instruction_unresolved" &&
+        check.reason === "titration_steps_missing" && targets.some(t => t.scope === "rp" && t.number === check.rp));
+      const stale = !positions.size || positions.size !== original.size ? "target" : "";
+      paperSchedules.push({item, number: i + 1, positions, taper, stale});
+    }
+  }
+  return {rx, rows, groups, mixes, instructions, missing, index, instructionsKnown, paperSchedules};
 }
 
 function rxScopeText(rule) {
@@ -786,7 +814,7 @@ function rxViewTiming(body, model, jump, schedules) {
       outside.append(entry);
       continue;
     }
-    if (jump) label.append(el("span", "元の行へ", "rx-view-mark"));
+    if (jump) label.append(el("span", "元の行へ", "rx-view-jump"));
     const only = el("button", "この薬だけ", "text-button rx-dose-only", {type: "button",
       "aria-label": row.position + "行目のこの薬だけ全時点を表示",
       onclick: () => filter(null, selected === row ? null : row)});

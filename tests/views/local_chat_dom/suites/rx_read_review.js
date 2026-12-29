@@ -448,6 +448,101 @@ async function checkReadRequiredRows() {
   } finally {h.restore();}
 }
 
+async function medicationReadConflict() {
+  for (const saving of [false, true]) {
+    const h = rxWorkspaceHarness(), area = document.createElement("div");
+    const crypto = sandbox.crypto;
+    document.body.append(area);
+    try {
+      sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+      const old = rxPreviousRecord({version: 1, lines: [rxElectronicLine("合成旧薬")], rp_numbers: [1], prep_groups: [], mixes: []});
+      const ref = version => JSON.stringify({prescription_id: old.prescription_id, version, position: 1});
+      h.answers["hc/pharmacy/prescriptions"] = () => ({items: [structuredClone(old)], more: false, previous: []});
+      h.run("rxReadQueue")(area, [draft(), draft("two")], () => assert.fail("other draft remains"), () => true, 1);
+      await enterBook(h, area);
+      const form = area.querySelector("form"), med = form.grid.medication;
+      form.querySelector(".rx-read-switch").click();
+      area.querySelectorAll(".rx-read-select")[1].click();
+      await settle();
+      const other = area.querySelectorAll("form").find(node => node !== form);
+      const parked = other.querySelector('[name="issued_on"]');
+      h.type(other, "2026-12-18", parked);
+      other.querySelector(".rx-read-switch").click();
+      area.querySelector(".rx-read-select").click();
+      await settle();
+      const set = (key, value) => {
+        const input = med.panel.querySelector('[name="med_' + key + '"]');
+        input.value = value;
+        input.onchange?.();
+      };
+      button(form, "中止・休止を指定").click();
+      await button(form, "履歴から選ぶ").onclick();
+      set("previous", ref(1));
+      set("relation", "hold");
+      set("evidence", "prescription");
+      set("pending_reason", "relation");
+      set("starts_on", "2026-12-19");
+      button(form, "変更を反映").click();
+      old.version = 2;
+      const conflict = {ok: false, status: 409, data: {error: "version_conflict", fields: ["medication_changes.1.previous"]}};
+      h.writes["pharmacy/prescription.preview"] = body => !saving && body.values.medication_changes[0].previous.version === 1 ?
+        conflict : rxChecked(body, {medication_changes: body.values.medication_changes});
+      h.writes["pharmacy/prescription.create"] = ({values}) => values.medication_changes[0].previous.version === 1 ?
+        {...conflict, data: {...conflict.data, request_key_unused: true}} : saved(values);
+      if (saving) await submit(form);
+      else h.flush();
+      await settle();
+      assert.equal(h.created().length, Number(saving));
+      assert.match(content(form.querySelector(".rx-next")), /旧指示.*選び直し/);
+      assert.doesNotMatch(content(form), /撮り直し/);
+      assert.equal(button(form, "登録前に確認").disabled, false);
+      assert.equal(med.collect().medication_changes[0].previous.version, 1, "never advance the reference automatically");
+      form.querySelector(".rx-read-switch").click();
+      assert.equal(area.querySelectorAll(".rx-read-select").length, 2);
+      area.querySelector(".rx-read-select").click();
+      med.targets()[0].click();
+      await button(form, "履歴から選ぶ").onclick();
+      set("previous", ref(2));
+      button(form, "変更を反映").click();
+      await submit(form);
+      await settle();
+      assert.equal(h.created().length, Number(saving) + 1, content(form.querySelector(".rx-next")));
+      const sent = h.created().at(-1)[1];
+      assert.equal(sent.read.id, "one");
+      assert.equal(sent.values.medication_changes[0].previous.version, 2);
+      assert.equal(sent.values.issued_on, "2026-12-19");
+      assert.equal(area.querySelectorAll(".rx-read-select").length, 1);
+      area.querySelector(".rx-read-select").click();
+      assert.equal(area.querySelector("form"), other);
+      assert.equal(parked.value, "2026-12-18");
+      assert.equal(other.grid.medication.collect().medication_changes, undefined);
+    } finally {
+      if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+      area.remove();
+      h.restore();
+    }
+  }
+}
+
+async function scanConditionsStillBlockQueue() {
+  for (const fields of [[], ["expected_patient_version"], ["medication_changes.1.previous", "expected_patient_version"]]) {
+    const h = rxWorkspaceHarness(), area = document.createElement("div");
+    try {
+      h.run("rxReadQueue")(area, [draft(), draft("two")], () => assert.fail("not saved"), () => true, 1);
+      await enterBook(h, area);
+      h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 409, data: {error: "version_conflict", fields}});
+      h.flush();
+      await settle();
+      const form = area.querySelector("form");
+      assert.match(content(form), /撮り直し/);
+      assert.equal(button(form, "登録前に確認").disabled, true);
+      form.querySelector(".rx-read-switch").click();
+      assert.equal(area.querySelectorAll(".rx-read-select").length, 0);
+      assert.equal(area.querySelectorAll(".rx-read-discard").length, 2);
+    } finally {h.restore();}
+  }
+}
+
 async function checkReadFailure() {
   const h = rxWorkspaceHarness(), area = document.createElement("div");
   try {
@@ -921,6 +1016,8 @@ function checkInstructionComparison() {
 }
 
 module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1760 reselect a stale medication in the same scan after preview or save", medicationReadConflict)),
+  whenPharmacy(collected("1760 a scan or patient conflict still stops every draft", scanConditionsStillBlockQueue)),
   whenPharmacy(collected("1623 checkPaperQuantityEquivalent", checkPaperQuantityEquivalent)),
   whenPharmacy(collected("1623 checkJoinedQuantityEquivalent", checkJoinedQuantityEquivalent)),
   whenPharmacy(collected("1628 checkPaperRows", checkPaperRows)),
