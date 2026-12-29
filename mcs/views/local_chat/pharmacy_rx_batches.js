@@ -14,7 +14,7 @@ function rxBatchInstructionFacts(grid) {
   const rpByRowKey = new Map(named.map(row => [row.dataset.key, grid.rpOf(row)]));
   const liveKeys = new Set(rpByRowKey.keys()), liveRps = new Set(rpByRowKey.values());
   const rx = grid.displayRx({groupKeys: liveKeys});
-  const model = rxDoseProjection(rx, grid.paperSource?.());
+  const model = rxDoseProjection(rx, {paper: grid.paperSource?.()});
   const rpByNumber = new Map(rps.map(rp => [rp.number, rp]));
   const rawRowKeys = raw => {
     if (!raw || raw._missingTarget) return [];
