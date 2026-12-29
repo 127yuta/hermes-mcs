@@ -81,7 +81,7 @@ CI・レビュー通知の完了と `workflow_dispatch` では、その head の
   `skipped`・`neutral`・欠落は不合格です（GitHub の必須チェックはこれらを合格として扱うため）。ただし `ci/ci_scope.py` の docs 集合だけの変更では scope で省略される `standalone-sdk`・`hermes-integration` の skip を認めます。
 - `pytest-linux`・`pytest-macos` の結果（行列の job は `pytest-linux (1)` のように分割ごとに報告されます）があれば、それもすべて `success` であること。docs 集合だけの変更と、`ci/ci_scope.py` の macOS 判定が省略とする変更（macOS ownership に触れない full mode の PR）では、scope で省略される `pytest-macos` の skip を認めます。`full-ci` ラベルでfull modeを要求したPRでは、以前のdocs scope runのskipを証拠に使わず、full modeの実行を待ちます。
 - 停止スイッチが切れている間は、AI ブランチの PR を不合格にします。
-- 下書きPRは使いません。AI も人も、PR は最初から通常のPRとして開きます。下書きのまま届いた PR（Copilot が GitHub の仕様で作るものを含む）は、所有者が Ready for review にするまで保留にします。
+- `main` 向けの PR は下書きにしません。AI も人も、`main` 向け PR は最初から通常の PR として開きます。下書きのまま届いた `main` 向け PR（Copilot が GitHub の仕様で作るものを含む）は、所有者が Ready for review にするまで保留にします。一方、`release/<版>` 向けの事前 PR は CI・CodeRabbit Autofix の過剰発火を防ぐため Draft PR で作成し、取り込む順に所有者が Ready 化します（`docs/development/GITHUB_WORKFLOW.md`「バージョン別ブランチと事前 PR の運用」）。
 
 合格でも、次を含む PR は「要人間承認」として説明に理由を書き、自動マージの対象から外します。
 
