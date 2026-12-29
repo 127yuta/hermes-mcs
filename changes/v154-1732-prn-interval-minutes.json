@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "頓用指示の最短間隔を分単位で保持・比較する基盤と旧画面保護を追加",
+  "summary": "条件付き頓用（prn_conditional）の最短間隔を分単位（min_interval_minutes、1〜43200分）でも保持・比較できる契約と、未対応画面による無言の上書き・削除を防ぐ保護を追加しました。入力画面と旧クライアント識別が整うまで、分指定の新規書込みは既定で無効のままです。",
+  "upgrade": "追加操作は不要です。データベース構造の変更はなく、既存の時間指定（min_interval_hours）のみの公開形式・比較結果・確認ダイジェストは変わりません。",
+  "details": [
+    "分指定は時間指定と排他とし、整数1〜43200分かつ1日上限回数との積が (上限-1)×間隔分 で1440未満を満たす範囲に限定します。bool・小数・0・負数・両単位同時指定・他パターンへの指定は拒否します。",
+    "比較では1時間と60分などの単位違いを黙って換算せず、原表記を保持したまま比較不能（different_time_unit）とし、片側のみの欠落も比較不能（not_recorded）として変更なし扱いを防ぎます。",
+    "既存の分指定を含む処方に対する未対応クライアントからの再保存・前回Do・明細更新は stale_client として拒否し、薬歴タイムラインの取出しでも分指定を保持します。PCAのロックアウト時間と注射間隔は不変です。"
+  ],
+  "refs": [
+    "#1732",
+    "mcs/homecare/pharmacy/pharmacy_instructions.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py"
+  ]
+}
