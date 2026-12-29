@@ -11,8 +11,9 @@
     "服用開始日を変えると、受付と登録前の確認画面に新しい薬数や除外・保留の理由を表示します。対象の薬が変わったときは、開始日と変更内容を確認してから置き換えます。同じ版で引き続き対象になる薬と、同じ剤に追加する薬には今回の開始日を使います。いったん外した薬を同じ剤に戻す場合も同様です。",
     "前回Doで臨時処方を登録したときは、定期の照会中でも使用済みの処方や元行を除いて前回の定期を探せます。",
     "定期薬を写した後で元の処方が訂正または取り消されても、写した時点の処方元と診療科を確認できれば、別の処方元の前回Doは続けられます。医療機関名を削除した場合も同様です。訂正や取消しの前に写した元行は再利用しません。",
-    "処方元を統合した後も、別の科の新しい処方で今回と同じ科の定期が隠れません。医療機関名が空欄の処方でも、別の診療科の保留理由は表示しません。",
+    "処方元を統合した後も、別の科の新しい処方で今回と同じ科の定期が隠れません。直近の処方が別の科から出ているときや定期の候補が複数あるときは、一覧の「前回Do」を押すと「受付・処方元」が開きます。医療機関名が空欄の処方でも、別の診療科の保留理由は表示しません。",
+    "服用回数と服用時点・用量が矛盾する薬だけを保留し、前回の定期から写せる薬と区別します。通常の前回Doの読込みが遅れても、照会条件が同じなら定期薬の選択は残ります。",
     "定期処方の訂正で、選んだ旧指示が前回の定期と食い違うと、「差分・確認」に「指示の競合」と表示します。選んだ旧指示は残ります。"
   ],
-  "refs": ["#1748", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/homecare/pharmacy/pharmacy_medication_review.py", "mcs/homecare/pharmacy/pharmacy_regular_history.py", "mcs/homecare/pharmacy/pharmacy_sources.py"]
+  "refs": ["#1748", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/homecare/pharmacy/pharmacy_medication_review.py", "mcs/homecare/pharmacy/pharmacy_regular_history.py", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_sources.py"]
 }

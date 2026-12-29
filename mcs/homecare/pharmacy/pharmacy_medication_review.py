@@ -544,6 +544,7 @@ def _overlap_rows(events, decisions, day, source_keys):
 def _candidate(ref, events, decisions, overlaps, day):
     line = ref["line"]
     slots = sorted(line_timings(line), key=SLOTS.index)
+    dosage_issue = history.dosage_issue(line, slots) if slots and line.get("direction") else None
     checks, references = {}, set()
     for slot in slots or ["unknown"]:
         issues = set()
@@ -551,6 +552,8 @@ def _candidate(ref, events, decisions, overlaps, day):
             issues.add("product")
         if line.get("unreadable_direction") or not line.get("direction"):
             issues.add("direction")
+        elif dosage_issue:
+            issues.add(dosage_issue)
         if line["line_kind"] == "prn":
             issues.add("ended_prn" if line.get("ended_on") and line["ended_on"] < day else "prn")
         elif not slots:
@@ -813,7 +816,7 @@ def _issued_regular(db, patient, issued_on, on, through, *, used="", current=Non
         return _unreadable(patient, issued_on, on, through)
 
 
-def check_regular_copy(db, patient, origin, values, expected_key, expected_version):
+def check_regular_copy(db, patient, origin, values, cleaned, expected_key, expected_version):
     """保存時にも候補を読み直す。除外行・判断待ち・別時点を自動複製の元にできない。"""
     request = values["regular_copy"]
     required = {"on", "through", "revision", "positions"}
@@ -841,7 +844,11 @@ def check_regular_copy(db, patient, origin, values, expected_key, expected_versi
     if origin.get("note") and (values.get("note") or "").strip() == origin["note"]:
         raise InvalidFields(["note"])
     if "issued_on" in request:
-        history.check_copy(db, match, origin, values)
+        history.check_copy(db, match, origin, values, cleaned)
+    elif any(pos and not directions.timing_count_matches(line, line_timings(line))
+             for pos, line in zip(positions, cleaned, strict=True)):
+        # 開始日だけを送る旧形式では用量を修正できる。修正後の量も元の時点数と照合する。
+        raise InvalidFields(["regular_copy.positions"])
     for pos, line in zip(positions, lines, strict=True):
         if pos is None:
             continue

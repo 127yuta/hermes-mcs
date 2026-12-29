@@ -1661,6 +1661,41 @@ class TestRegularHistory(TestCase):
         assert len(items) == 2 and all(not row["positions"] for row in items)
         assert all("source_unknown" in {issue["reason"] for issue in row["issues"]} for row in items)
 
+    def test_regular_copy_and_references_hold_only_the_inconsistent_frequency(self):
+        w = self.w
+        screen = _Routes(self.db, w.actor, w.pid)
+        twice = ["morning", "evening"]
+        lines = [dict(_drug("A", single="1"), per_day=None, timings=twice),
+                 dict(_drug("B", 2, single="1/2"), per_day=None, timings=twice)]
+        old = w.create(FIRST, lines)
+        source = self.source()
+        assert source["positions"] == [2] and source["review_count"] == 1 and not source["issues"]
+        assert source["rows"][0]["checks"] == [
+            {"timing": slot, "status": "review", "reasons": ["timing_count"]} for slot in twice]
+        legacy, = w.regular(NOW)
+        assert legacy["positions"] == [2] and legacy["rows"][0]["checks"] == source["rows"][0]["checks"]
+        legacy_copy = _copy(w, legacy, NOW, lines, positions=[1, 2])
+        assert screen.preview(legacy_copy, status=400)["fields"] == ["regular_copy.positions"]
+        edited = dict(lines[1], rp_no=1, dosage=lines[0]["dosage"])
+        for copy in (_copy(w, legacy, NOW, [edited], positions=[2]), self.copy(source, [edited], [2])):
+            assert screen.preview(copy, status=400)["fields"] == ["regular_copy.positions"]
+        corrected = dict(edited, dosage=dict(edited["dosage"], amount="2"))
+        screen.preview(_copy(w, legacy, NOW, [corrected], positions=[2]))
+        invalid = self.copy(source, lines, [1, 2])
+        assert screen.preview(invalid, status=400)["fields"] == ["regular_copy.positions"]
+        good = self.copy(source, [dict(lines[1], rp_no=1)], [2])
+        approved = w.request(**good)
+        refused = screen.request("prescription.create", {**approved, **invalid}, status=400)
+        assert refused["fields"] == ["regular_copy.positions"]
+        assert len(w.read()["items"]) == 1
+        # 手入力した行が元行と同じ矛盾を含んでも、一致とは扱わない。
+        body = self.copy(source, lines, [None, 2])
+        saved, refs = self.preview_and_save(screen, body)
+        assert saved["copy_origin"] == {"kind": "previous_do", "source_version": old["version"]}
+        assert refs["matches"] == [
+            {"position": 1, "source": None, "reasons": ["timing_count"]},
+            {"position": 2, "source": {**_ref(old, 2), "stored_position": 2}, "reasons": []}]
+
     def test_swap_morning_and_evening_and_change_only_days_or_period(self):
         w = self.w
         old = w.create(FIRST, [_drug("A"), _drug("A", 2, slots=("evening",))])

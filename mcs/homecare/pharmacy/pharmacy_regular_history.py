@@ -7,7 +7,7 @@ from homecare_store import Conflict
 from mcs_util import positive, search_fold
 from pharmacy_change_impact import archived_prescriptions, audited_prescriptions
 import pharmacy_copy as copying
-import pharmacy_dosage as dosage
+import pharmacy_directions as directions
 from pharmacy_expected import line_timings
 import pharmacy_fill_basis as fill_basis
 from pharmacy_instructions import course_line_keys
@@ -289,6 +289,15 @@ def _series_holds(result, current, series, item):
             yield from row["issues"]
 
 
+def dosage_issue(line, slots):
+    """定期候補と今回の入力を、旧指示と同じ用量・回数の条件で照合する。"""
+    if not copying.comparable(line):
+        return "dosage"
+    if not directions.timing_count_matches(line, slots):
+        return "timing_count"
+    return None
+
+
 def _identities(lines):
     """日数と期間を外しても前後で一意な行だけを使う。重複の並び順は対応の根拠にならない。"""
     projected = [dict(line, days=None, started_on=None, ended_on=None, origin_position=None) for line in lines]
@@ -298,16 +307,16 @@ def _identities(lines):
                 or not valid_product_code(line["code_system"], line.get("drug_code")) or not line.get("drug_name")):
             yield None, "product"
         elif (line.get("unreadable_direction") or not direction or direction.get("form") == "9"
-              or not direction.get("code") or not line.get("usage") or not line_timings(line)
+              or not direction.get("code") or not line.get("usage") or not (slots := line_timings(line))
               or line.get("line_kind") == "injection" and not line.get("route")):
             yield None, "direction"
         elif len(key) != 1:
             # course_line_keys は重複にだけ位置と並びを付ける。この照合ではそれを使わない。
             yield None, "ambiguous_line"
+        elif issue := dosage_issue(line, slots):
+            yield None, issue
         else:
-            errors = []
-            dosage.clean(line.get("dosage"), form=direction["form"], daily_count=line.get("per_day"), errors=errors)
-            yield (None, "dosage") if errors else (key, None)
+            yield key, None
 
 
 def correction_keys(rx):
@@ -405,20 +414,16 @@ def _copied_positions(editions, previous, current, lines):
     return positions if len(positions) == len(lines) else [None] * len(lines)
 
 
-def check_copy(db, item, origin, values):
+def check_copy(db, item, origin, values, cleaned):
     """保存される形で比較する。ここでは時点コードの由来を確定せず、後続の共通検査に渡す。"""
     if not _matches(item, _source(db, values)) or values.get("prescription_kind") != "regular":
         raise Conflict("version_conflict")
     positions = values["regular_copy"]["positions"]
     previous = copying.registered_lines(origin)
     current = []
-    for pos, raw in zip(positions, values["lines"], strict=True):
-        errors = []
-        line = prescriptions._clean_line(raw, errors, "lines")
-        if errors:
-            raise InvalidFields(errors)
+    for pos, raw, line in zip(positions, values["lines"], cleaned, strict=True):
         if pos and (codes := previous[pos - 1].get("portion_codes")):
-            line["portion_codes"] = raw.get("portion_codes", codes)
+            line = dict(line, portion_codes=raw.get("portion_codes", codes))
         current.append(line)
     if any(pos and pos != found for pos, (found, _) in zip(positions, _pairs(previous, current), strict=True)):
         raise InvalidFields(["regular_copy.positions"])

@@ -818,6 +818,106 @@ async function checkRegularMergedDepartments() {
   } finally {h.restore();}
 }
 
+async function checkRegularListDepartments() {
+  for (const mode of ["latest", "older", "onlyOther", "same"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const {regular, temp, read} = datedHistory(h, true);
+      regular.medication_changes = [];
+      const other = {...temp, prescription_kind: "regular", department: "外科",
+        issued_on: mode === "older" ? "2026-11-18" : temp.issued_on};
+      const merged = {merged_institution: regular.institution, merged_department: "内　科"};
+      const latest = mode === "older" || mode === "same" ? regular : other;
+      const header = {...sourceOf(latest), ...(mode === "older" ? {} : merged)};
+      h.answers[route] = q => {
+        // 通常Doでは統合先ごとに1件。診療科別の定期は一覧の表示範囲外にもある。
+        if (!q.part) return {items: [q.id === other.prescription_id ? other : q.id ? regular : latest],
+          previous: [header], more: !q.id};
+        const data = read(q);
+        if (mode === "same") return data;
+        const held = {...sourceOf(other), ...merged, source_key: "source:21", positions: [],
+          issues: [{reason: "department_changed"}]};
+        if (q.issued_on) Object.assign(held, {revision: "b".repeat(64), excluded_count: 0, review_count: 1,
+          rows: [{...data.items[0].rows[0], line: other.lines[0], prescription_id: other.prescription_id,
+            issued_on: other.issued_on, status: "review", checks: [{status: "review", reasons: ["department_changed"]}]}]});
+        if (mode === "onlyOther") data.items.length = 0;
+        data.items.push(held);
+        return data;
+      };
+      const card = h.run("rxHistory")(1, () => true);
+      await card.registerReady;
+      card.querySelector(".rx-open-do").click();
+      await settle();
+      const form = card.querySelector(".rx-form");
+      const department = form.querySelector('[name="department"]');
+      assert.equal(h.reviews.length, 0);
+      if (mode === "same") {
+        assert.equal(form.grid.collect().lines.length, regular.lines.length);
+        assert.equal(department.value, regular.department);
+        continue;
+      }
+      assert.equal(form.grid.collect().lines.length, 0, mode);
+      assert.equal(department.value, "");
+      assert.equal(form.dataset.stage, "reception");
+      assert.match(content(form.querySelector(".rx-do")), /直近.*定期/);
+      if (mode === "onlyOther") {
+        await form.querySelector(".rx-do").onclick();
+        assert.equal(department.value, other.department, "全行の前回Doは明示して選べる");
+        continue;
+      }
+      h.type(form, "2026-12-25", form.querySelector('[name="issued_on"]'));
+      await settle();
+      assert.match(content(form.querySelector(".rx-regular-sources")), /診療科が異なります/);
+      await form.querySelector(".rx-regular-copy").onclick();
+      assert.equal(department.value, regular.department);
+      assert.equal(form.grid.collect().lines[0].drug_name, "合成薬A");
+      assert.equal(h.reviews.length + h.posts.length, 0);
+    } finally {h.restore();}
+  }
+}
+
+async function checkLatePreviousDuringRegularCopy() {
+  for (const order of ["beforeDetail", "afterDetail", "edited"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const {read} = datedHistory(h);
+      let initial, detail;
+      h.answers[route] = q => {
+        if (q.part) return read(q);
+        if (q.id) return new Promise(resolve => {detail = () => resolve(read(q));});
+        return new Promise(resolve => {initial = () => resolve(order === "afterDetail" ?
+          {items: [], previous: [], more: false} : read(q));});
+      };
+      const form = h.run("rxForm")(1, null, () => {});
+      const issued = form.querySelector('[name="issued_on"]');
+      h.type(form, "2026-12-25", issued);
+      await settle();
+      const copying = form.querySelector(".rx-regular-copy").onclick();
+      if (order !== "afterDetail") initial();
+      if (order === "edited") h.type(form, "2026-12-26", issued);
+      await settle();
+      detail();
+      await copying;
+      if (order === "afterDetail") initial();
+      await settle();
+      if (order === "edited") {
+        assert.equal(form.grid.collect().lines.length, 0);
+        assert.equal(issued.value, "2026-12-26");
+        assert.match(content(form), /入力が変わった/);
+      } else {
+        assert.equal(form.grid.collect().lines.length, 1);
+        assert.equal(form.grid.collect().lines[0].drug_name, "合成薬A");
+        assert.equal(issued.value, "2026-12-25");
+        assert.doesNotMatch(content(form), /入力が変わった/);
+        assert.equal(form.querySelector(".rx-do").hidden, false);
+        assert.ok(form.querySelector(".rx-regular-copy"));
+        assert.equal(h.reads.filter(([, q]) => q.part === "previous-regular").length, 2, "候補照会と選択時の再照合");
+      }
+      assert.equal(h.posts.length + h.reviews.length, 0);
+    } finally {h.restore();}
+  }
+}
+
 async function checkRegularCorrection() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const record = (prescription_id, issued_on) => rxPreviousRecord({prescription_id, issued_on, rp_numbers: [1],
@@ -1157,6 +1257,6 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   [checkDatedRegularSave, checkMixedAndExplicitCopies, checkRegularMedicationChanges, checkRegularReadGuards, checkRegularDraftGuards,
     checkRegularReasonAtStart, checkRegularReselection, checkRegularBridgeEnd, checkRegularUnresolvedReview,
     checkRegularSpelling, checkMergedRegularSource, checkRegularOldName, checkRegularHoldsBySource,
-    checkRegularCorrection, checkRegularMergedDepartments,
+    checkRegularCorrection, checkRegularMergedDepartments, checkRegularListDepartments, checkLatePreviousDuringRegularCopy,
     checkTemporaryRegularContinuation].map(test =>
     whenPharmacy(collected("1748 " + test.name, test))));

@@ -8137,6 +8137,7 @@
     "pharmacy_history.js": [
      "rxCanEnter",
      "rxComparisonLabel",
+     "rxDifferentDepartment",
      "rxHistoryProblem",
      "rxIdentity",
      "rxPrepDetails",
@@ -8704,6 +8705,7 @@
     "rxChangeImpact",
     "rxComparisonLabel",
     "rxCopyButtons",
+    "rxDifferentDepartment",
     "rxDraftFrom",
     "rxEntry",
     "rxEntryActions",

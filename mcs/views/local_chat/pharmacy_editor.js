@@ -1522,7 +1522,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const data = await readSources();
       if (!active()) return;
       setSources(data);
-      if (sources.length || usedSources.size || sourceOmitted) regular.load();
+      // Entering a date can start a regular lookup before this initial list arrives.
+      if (sources.length || usedSources.size || sourceOmitted || issued.value) regular.sync();
       else regular.clear();
       const retried = retrySources;
       retrySources = false;
@@ -1546,7 +1547,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
               if (scope.current() && list.current() && sources.includes(source)) return doFrom(source, {active: list.current});
             });
           }
-        } else await doFrom(start, {requireOnly: options.onlyPrevious, active: list?.current});
+        } else await doFrom(start, {automatic: options.onlyPrevious, active: list?.current});
       }
     } catch {
       if (!active()) return;
@@ -1610,7 +1611,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const mixed = el("div", null, "rx-regular-option", {hidden: true});
   if (regular) band.append(mixed);
-  const doFrom = async (source, {requireOnly = false, terms = null, active = () => true, explicitWhole = false} = {}) => {
+  const doFrom = async (source, {automatic = false, requireOnly = automatic, terms = null, active = () => true, explicitWhole = false} = {}) => {
     if (!canCopy() || !active()) return;
     const scope = rxWriteScope(form, patientId);
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
@@ -1640,10 +1641,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     doReading = scope;
     doButton.disabled = true;
     try {
+      // A single latest Do can represent several departments after a merge. Only
+      // the list shortcut needs the regular headings before copying all rows.
+      const checkHeadings = automatic && source.prescription_kind === "regular";
       const [found, {patient}, regulars] = await Promise.all([
         readSources(source.prescription_id),
         api("hc/patient", {patient: patientId}),
-        terms && rxReadRegular(patientId, terms.issued_on, terms.used, terms.on, terms.through)]);
+        terms ? rxReadRegular(patientId, terms.issued_on, terms.used, terms.on, terms.through) : checkHeadings && regular.sync()]);
       const previous = found?.items?.[0];
       // The saved state may still be unknown. Keep the exact inputs and the retry notice together.
       if (!scope.current() || blocked || !rxCanEnter(patientId)) return;
@@ -1663,6 +1667,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // The patient snapshot used for this copy supersedes even a pending initial safety read.
       allergies.updatePatient(patient);
       setSources(found);
+      sourceTurn++;
+      retrySources = false;
       if (!regularCopy && selectedSource) selectedSource = sources.find(item => sameDoSource(item, selectedSource)) || selectedSource;
       // Even a named source must not be copied implicitly if a second institution appeared while loading.
       const open = availableSources();
@@ -1677,6 +1683,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
               line[key] !== previous.lines[position - 1][key])))) {
         if (terms) regular.load();
         message.textContent = "前回の処方が変わったため写していません。" + (terms ? "前回の定期を選び直してください。" : sourceAdvice()); return;
+      }
+      if (checkHeadings && (rxDifferentDepartment(latest) || !regulars || regulars.omitted || regulars.unresolved.length ||
+          regulars.items.length !== 1 || !sameDoSource(regulars.items[0], latest) ||
+          regulars.items[0].issues.some(issue => issue.reason !== "issued_on_required"))) {
+        message.textContent = "「受付・処方元」で写し元を選んでください。";
+        return;
       }
       if (previous.lines.some(rxUnreadableTiming)) {
         message.textContent = rxHistoryProblem(previous);
@@ -2450,6 +2462,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     blocked = save.disabled;
     const reason = readError(error);
     if (!reason && !current && selectedSource && error.code === "version_conflict") {
+      regular.clear();
       await loadSources();
       message.textContent = "患者または前回の処方が変わったため、登録していません。入力を残しています。" +
         (regularCopy ? "前回の定期を選び直してください。" : sourceAdvice());

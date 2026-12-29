@@ -1048,7 +1048,8 @@ const RX_REGULAR_REASONS = {
   future: "適用開始前", period: "期間外", awaiting_resume: "再開待ち", continuation_unknown: "継続未確認",
   intervening_change: "途中に変更指示あり", previous_changed: "元の処方が変更済み",
   bridge_overlap: "つなぎと重複", relation_missing: "同じ薬との関係が未確認", ambiguous_line: "同じ明細が複数",
-  prn: "頓服", timing: "時点が不明", product: "製品が不明", direction: "用法が不明", dosage: "用量が不明",
+  prn: "頓服", timing: "時点が不明", timing_count: "服用回数と時点・用量を確認",
+  product: "製品が不明", direction: "用法が不明", dosage: "用量が不明",
   unknown: "薬の役割・変更内容が未確認", missing_row: "対象の行が見つかりません",
   no_previous_regular: "該当する定期処方なし", other_copy_origin: "選んだ写し元と別の版",
   unlinked_copy_row: "写し元の行に対応なし", no_unique_match: "一致する行を特定できません", new: "新規",
@@ -1130,6 +1131,8 @@ function rxRegularMatches(refs, request, patientId) {
 const rxSourceFold = value => (value || "").normalize("NFKC").toLowerCase()
   .replace(/[\p{White_Space}\u001c-\u001f]/gu, "").replace(/[^ı]+/gu, part => part.toUpperCase());
 
+const rxDifferentDepartment = item => item.merged_institution && rxSourceFold(item.merged_department) !== rxSourceFold(item.department);
+
 // A merge changes the source key, never the department recorded on the prescription.
 // Blank fields are wildcards only while looking for a source.
 function rxRegularSource(item, institution, department, partial = false) {
@@ -1137,7 +1140,7 @@ function rxRegularSource(item, institution, department, partial = false) {
   if (item.effective_source_id != null && Array.isArray(item.source_aliases)) {
     for (const alias of item.source_aliases) spellings.push({institution: alias, department: item.department || ""});
   }
-  if (item.merged_institution && rxSourceFold(item.merged_department) === rxSourceFold(item.department)) {
+  if (item.merged_institution && !rxDifferentDepartment(item)) {
     spellings.unshift({institution: item.merged_institution, department: item.merged_department || ""});
   }
   const name = institution.value.trim(), dept = department.value.trim();
@@ -1501,7 +1504,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   };
   copy.onclick = () => {
     if (copy.hidden || !previous.length || !allow()) return;
-    if (!needsChoice && previous[0].prescription_kind === "temporary") return start();
+    if (!needsChoice && (previous[0].prescription_kind === "temporary" || rxDifferentDepartment(previous[0]))) return start();
     if (!needsChoice) return start({doFrom: previous[0], onlyPrevious: true});
     rxPreviousMenu(menu, actions, copy, [...previous, null],
       source => source ? rxDoSummary(source) + "（全行）" : "前回の定期を探す（今回の処方日を指定）",
