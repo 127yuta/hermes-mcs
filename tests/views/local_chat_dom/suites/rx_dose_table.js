@@ -1124,6 +1124,14 @@ async function checkDoseInferredBounds() {
   }
 }
 
+function checkDosePackingBoundary(cell) {
+  const [pack, process] = cell.querySelectorAll("summary");
+  assert.match(content(pack), /別包.*追加指示3.*服用期間を確認/s);
+  assert.equal(pack.className, "hc-caution");
+  assert.match(content(process), /粉砕.*追加指示4/s);
+  assert.doesNotMatch(content(process), /服用期間を確認/);
+}
+
 function checkDosePendingPacking() {
   const rx = doseScheduleRecord(), start = "2028-03-01", last = "2028-03-04", next = "2028-03-05", end = "2028-03-07";
   const base = {origin: {kind: "manual"}, targets: [{scope: "line", number: 2}], timings: ["morning"]};
@@ -1144,13 +1152,69 @@ function checkDosePendingPacking() {
       assert.doesNotMatch(morning(), /別包|粉砕|1錠/);
     }
     button(panel, "全件に戻す").click();
-    const [pack, process] = cell(1, "朝").querySelectorAll("summary");
-    assert.match(content(pack), /別包.*追加指示3.*服用期間を確認/s);
-    assert.equal(pack.className, "hc-caution");
-    assert.match(content(process), /粉砕.*追加指示4/s);
-    assert.doesNotMatch(content(process), /服用期間を確認/);
+    checkDosePackingBoundary(cell(1, "朝"));
     assert.doesNotMatch(content(cell(1, "夕")), /別包|粉砕|期間要確認/);
   });
+}
+
+function checkDoseMissingStartPacking() {
+  const rx = doseScheduleRecord(), start = "2028-03-01", last = "2028-03-04", next = "2028-03-05", end = "2028-03-07";
+  rx.lines[1].started_on = null;
+  const base = {status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "line", number: 2}], timings: ["morning"]};
+  rx.instructions = [
+    {...base, kind: "schedule", ends_on: last, value: {pattern: "daily"}},
+    {...base, kind: "schedule", starts_on: next, ends_on: end, value: {pattern: "daily"}},
+    {...base, kind: "packing", starts_on: start, ends_on: "2028-03-03", value: {method: "separate", reason: "physician"}},
+    {...base, kind: "processing", starts_on: last, ends_on: next, value: {method: "crush"}},
+  ];
+  return checkSavedDoseViews(rx, (panel, cell) => {
+    const morning = () => content(cell(1, "朝"));
+    checkDosePackingBoundary(cell(1, "朝"));
+    for (const day of [start, "2028-03-02", "2028-03-03", last]) {
+      doseDate(panel, day);
+      assert.match(morning(), /期間要確認.*開始日を確認.*追加指示1/s);
+      assert.doesNotMatch(morning(), /別包|粉砕|1錠/);
+    }
+    doseDate(panel, next);
+    assert.match(morning(), /1錠.*粉砕/s);
+    button(panel, "全件に戻す").click();
+    checkDosePackingBoundary(cell(1, "朝"));
+  });
+}
+
+function checkDoseOpenBounds() {
+  const h = rxWorkspaceHarness();
+  try {
+    const rx = doseScheduleRecord(), line = rx.lines[1], day = "2028-03-03";
+    const targets = [{scope: "line", number: 2}];
+    const pack = {...packingRule(targets), starts_on: day, ends_on: day};
+    const panel = h.run("rxDoseTable")(() => rx);
+    panel.open = true;
+    const at = time => content(panel.querySelector("tbody").children[1].querySelector('[data-label="' + time + '"]'));
+    for (const started_on of ["2028-03-01", null]) {
+      Object.assign(line, {started_on, ended_on: null, days: null});
+      rx.instructions = [pack];
+      panel.ontoggle();
+      assert.match(at("朝"), /別包.*服用期間を確認/s);
+      doseDate(panel, day);
+      assert.match(at("朝"), /期間要確認/);
+      // A possible overlap must still withhold the dose even without a complete course.
+      rx.instructions.push({...pack, kind: "schedule", status: "conflict", value: undefined});
+      panel.ontoggle();
+      assert.match(at("朝"), /期間要確認.*矛盾あり/s);
+      assert.doesNotMatch(at("朝"), /1錠|別包/);
+      assert.match(at("夕"), /1錠/);
+    }
+    rx.instructions = [pack];
+    Object.assign(line, {started_on: "2028-03-01", days: 3});
+    panel.ontoggle();
+    assert.match(at("朝"), /別包/);
+    assert.doesNotMatch(at("朝"), /服用期間を確認/);
+    line.days = 2;
+    panel.ontoggle();
+    assert.match(at("朝"), /別包.*服用期間を確認/s);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
 }
 
 async function checkDoseCellSchedule() {
@@ -2142,6 +2206,8 @@ module.exports = [
   whenPharmacy(collected("1722・1727 1日1回を朝夕に割り当てず、入力・最終確認・履歴で時点の確認を促す", checkDoseCountScope)),
   whenPharmacy(collected("1722・1727 処方行で補うと逆転する期間は明記された側を保ち、朝夕の共通量を割り当てない", checkDoseInferredBounds)),
   whenPharmacy(collected("1722 未確認期間だけの別包と確定期間の末日を含む加工を区別する", checkDosePendingPacking)),
+  whenPharmacy(collected("1722 開始日が不明な期間だけの別包と確定期間の初日を含む加工を区別する", checkDoseMissingStartPacking)),
+  whenPharmacy(collected("1722・1727 終了日や両端が不明な期間は用量を保留し、別包を裏付ける期間にしない", checkDoseOpenBounds)),
   whenPharmacy(collected("1722 朝だけの指定日を保ち、夕しか服用しない薬の夕だけを別包にする", checkDoseCellSchedule)),
   whenPharmacy(collected("1722 一包化の内訳で該当する薬だけ日ごとの指示の確認を促す", checkDoseGroupSchedules)),
   whenPharmacy(collected("1722 履歴で毎日の後に続く指定日・未確認の指示を同じ時点と対象だけに反映する", checkDoseHistoryCourses)),

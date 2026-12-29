@@ -539,9 +539,11 @@ function rxDosePeriodCheck(start, end) {
   return start > end ? "服用期間を確認" : "";
 }
 
-// A pending instruction can flag a dose, never establish a dosing period.
-function rxDoseOverlapsCourse(periods, range) {
-  return periods.some(p => !p.check && rxPeriodsOverlap(p, range));
+// A possible overlap is enough to withhold a dose. Packaging and processing
+// need a course with both dates resolved before we can dismiss the warning.
+function rxDoseOverlapsCourse(periods, range, {requireBounds = false} = {}) {
+  return periods.some(p => !p.check && rxPeriodsOverlap(p, range) &&
+    (!requireBounds || !rxDosePeriodCheck(p.starts_on, p.ends_on)));
 }
 
 function rxDosePeriodState(periods, day) {
@@ -564,7 +566,7 @@ function rxDosePeriodState(periods, day) {
 function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, schedules}) {
   const {text, entry, group, note} = mark;
   const {item, number} = entry || {};
-  const mismatch = item && !rxDoseOverlapsCourse(periods, item);
+  const mismatch = item && !rxDoseOverlapsCourse(periods, item, {requireBounds: true});
   const warn = mismatch || /未確認|再確認|要確認|範囲を確認|実施不可|不明/.test(text);
   const label = [text, number && "追加指示" + number, mismatch && "服用期間を確認"].filter(Boolean).join("　");
   const cls = warn ? "hc-caution" : "";
