@@ -52,21 +52,25 @@ class SourceLine:
 
 
 class PaperRow(NamedTuple):
-    """紙の読取後と登録時で共通の照合値。元の番号・コメント・原本固有の指示は根拠にしない。"""
+    """読取・登録・訂正で共通の照合値。None は未確定で、指示がないと確認できた空欄とは区別する。"""
     product: tuple[str, str] | None
     form: str | None
+    form_name: str | None
+    route: str | None
     usage: tuple[str, str] | None
+    supplements: tuple[tuple[str, str], ...] | None
     timings: tuple[str, ...] | None
+    interval_days: int | None
     per_day: int | None
     days: int | None
     times: int | None
     amount: str | None
     unit: str | None
     potency: str | None
-    standard_unit: str
-    conversion: str
-    single: str
-    portions: tuple[str, ...]
+    standard_unit: str | None
+    conversion: str | None
+    single: str | None
+    portions: tuple[str, ...] | None
 
 
 @dataclass(frozen=True, slots=True, repr=False)

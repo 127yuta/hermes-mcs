@@ -397,13 +397,17 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
     origin_json = (json.dumps(paper_origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                    if paper_origin is not None else None)
     lines = draft["record"]["lines"]
-    paper_rows = tuple(paper_lifecycle.paper_row(row, draft=True) for row in lines) if paper_origin is not None else ()
+    source_lines = context.source_lines(parsed, rx, draft)
+    paper_rows = ()
+    if paper_origin is not None:
+        paper_rows = tuple(paper_lifecycle.paper_row(row, source=src)
+                           for row, src in zip(lines, source_lines, strict=True))
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
                 scan_id=scan_id, read_key=key, source_kind=parsed.get("format", "techo"), source_version=parsed["version"],
                 source_position=index + 1, dispensing_no=rx.get("dispensing_no"), source_issued_on=rx.get("issued_on"),
                 dispensed_on=draft["dispensed_on"], patient_match=match,
                 source_institution=(rx["institution"] or {}).get("name") or None, source_department=rx["department"] or None,
-                source_institution_code=context.institution_code(parsed, rx), source_lines=context.source_lines(parsed, rx, draft),
+                source_institution_code=context.institution_code(parsed, rx), source_lines=source_lines,
                 line_rps=tuple(line["rp_no"] for line in lines), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires,
                 read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json,

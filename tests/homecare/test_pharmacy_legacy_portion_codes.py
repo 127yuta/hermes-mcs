@@ -654,6 +654,37 @@ class TestLegacyPortionCodes(TestCase):
 
 
 class TestPortionTargets(TestCase):
+    def test_traced_corrections_compare_each_confirmed_difference_when_another_field_is_edited(self):
+        origin = _origin()
+        for item in origin["lines"]:
+            item.update(portion_codes=[], portions=[], split_current=item["days"], split_total=28)
+        origin.update(split={"current": 1, "total": 2}, trace={"row_ids": [1, 2], "excluded": []})
+        for first, second in (({"unit": "錠"}, {"unit": "包"}), ({"potency": "1"}, {"potency": "2"}),
+                              ({"timings": ["morning"]}, {"timings": ["evening"]}),
+                              ({"interval_days": 2}, {"interval_days": 3}),
+                              ({"form": "5", "route": "intravenous"}, {"form": "5", "route": "subcutaneous"})):
+            with self.subTest(first=first):
+                old = [line(rp_no=i, days=None if "route" in fields else 7 * i, **fields)
+                       for i, fields in enumerate((first, second), 1)]
+                before = {"paper_origin": origin, "lines": old}
+                kept = line(days=None if "route" in second else 9, amount="2", **second)
+                correct = {**origin, "trace": {"row_ids": [2], "excluded": [1]}}
+                wrong = {**origin, "trace": {"row_ids": [1], "excluded": [2]}}
+                paper.bind_paper_lines(correct, [kept], before=before, editing_lines=True)
+                with self.assertRaises(InvalidFields):
+                    paper.bind_paper_lines(wrong, [kept], before=before, editing_lines=True)
+
+    def test_already_bound_identical_courses_keep_their_codes_but_cannot_exchange_or_reassign_them(self):
+        origin = {**_origin(first_days=14), "trace": {"row_ids": [1, 2], "excluded": []}}
+        before = {"paper_origin": origin, "lines": [_row(14), _row(14, 2)]}
+        changed = [{**_row(14), "comment": "合成訂正"}, _row(14, 2)]
+        paper.bind_paper_lines(origin, changed, before=before, editing_lines=True)
+        self.assertEqual([row["portion_codes"] for row in changed], [["C1", "C2"], ["C2", "C1"]])
+        for ids, excluded in (([2, 1], []), ([2], [1]), ([1], [2])):
+            revised = {**origin, "trace": {"row_ids": ids, "excluded": excluded}}
+            with self.assertRaises(InvalidFields):
+                paper.bind_paper_lines(revised, changed[:len(ids)], before=before, editing_lines=True)
+
     def test_traced_course_can_move_or_change_dose_but_cannot_take_its_siblings_place(self):
         origin = {**_single_split(), "trace": {"row_ids": [1, None], "excluded": []}}
         first, other = line(days=7, per_day=1), line(rp_no=2, days=14, per_day=1)

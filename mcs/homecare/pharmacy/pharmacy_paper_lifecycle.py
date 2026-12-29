@@ -11,6 +11,7 @@ import sqlite3
 import time
 import unicodedata
 
+from drug_catalog import exact_name_key
 from homecare_records import InvalidFields, calendar_date
 import pharmacy_directions as directions
 from pharmacy_read_context import PaperRow
@@ -1259,51 +1260,83 @@ def _paper_row_id(target):
     return (target["origin_key"], target.get("origin_position")) if target else None
 
 
-def paper_row(line, *, draft=False):
-    """初回照合には、読取時に確定した項目と登録明細を同じ形式で使う。"""
-    if draft:
+def paper_row(line, *, source=None):
+    """読取時の確定値と、登録・訂正した明細を同じ単位で比べる。"""
+    if source is not None:
         # 211・221・241 と総量の反映後に、登録と同じ用法・回数・用量の正規化を通す。
         # 未確定の欄は空のまま残し、入力後の通常検査で必須項目を確かめる。
         normalized = dict(line)
         directions.clean(line, normalized, [])
         line = normalized
-    direction, dose = line["direction"], line["dosage"]
-    code = direction["code"]
+    direction, dose = line.get("direction") or {}, line.get("dosage") or {}
+    code = direction.get("code")
     entry = usage_master.direction_masters([line]).get(code)
     timings = line.get("timings") or (entry or {}).get("timings", ())
-    return PaperRow(product=product_key(*_line_product(line)), form=direction["form"] or None,
-                    usage=(code, line["usage"]) if code else None, timings=tuple(sorted(timings)) or None,
-                    per_day=line["per_day"], days=line["days"], times=line["times"],
-                    amount=dose["amount"] or None, unit=dose["unit"] or None, potency=dose["potency"] or None,
-                    standard_unit=dose["standard_unit"], conversion=dose["conversion"],
-                    single=dose["single"], portions=tuple(dose["portions"]))
+    # 原本に記載のある211・221・241を空欄で保留した場合、記載なしを示す値を照合に使わない。
+    conversion = dose.get("conversion")
+    single, portions = dose.get("single"), tuple(dose.get("portions") or ())
+    if source is not None:
+        if source.has_conversion and not conversion:
+            conversion = None
+        if source.single_count and not single:
+            single = None
+        if source.has_portions and not portions:
+            portions = None
+    return PaperRow(product=product_key(*_line_product(line)),
+                    form=None if source and source.form_unresolved else direction.get("form") or None,
+                    form_name=direction.get("form_name") or None, route=line.get("route") or None,
+                    usage=(code, line["usage"]) if code else None,
+                    supplements=tuple((s["kind"], s["text"]) for s in direction.get("supplements", ())) or None,
+                    timings=tuple(sorted(timings)) or None, interval_days=line.get("interval_days"),
+                    per_day=line.get("per_day"), days=line.get("days"), times=line.get("times"),
+                    amount=dose.get("amount") or None, unit=dose.get("unit") or None, potency=dose.get("potency") or None,
+                    standard_unit=dose.get("standard_unit") if conversion is not None else None, conversion=conversion,
+                    single=single, portions=portions)
 
 
-def _read_bindings(originals, read_rows, lines, targets):
-    """元の有効なコードを直接入力した場合も、同じ原行で特定した製品と照合する。"""
-    if len(originals) != len(read_rows):
+def _traced_bindings(saved, sources, lines, targets, read_rows):
+    """採否を記録した明細は、読取時または直前版で確定した製品・用法・用量を基準にする。"""
+    previous = read_rows if read_rows is not None else list(map(paper_row, saved))
+    if len(previous) != len(sources):
         raise InvalidFields(["paper_origin"])
-    scanned, aliases = [], {}
-    for original, row in zip(originals, read_rows, strict=True):
-        direct = product_key(original["code_system"] or original["code_type"], original["drug_code"])
-        scanned.append(row if row.product else row._replace(product=direct))
-        if direct and row.product:
-            aliases[direct] = row.product
-    registered = [row._replace(product=aliases.get(row.product, row.product)) for row in map(paper_row, lines)]
-    return _PaperBindings(scanned, originals), _PaperBindings(registered, targets)
+    # 先に全行を見てから両側へ適用する。製品の選び直しで同じ原コードに複数の規格が
+    # 対応した場合は、一方のレセプトコードで他方を上書きしない。
+    originals = [(s.get("code_system") or s.get("code_type"), s["drug_code"]) if s and s.get("drug_code") else None
+                 for s in sources]
+    receipts = {}
+    for key, row, source, line in zip(originals, previous, sources, saved, strict=True):
+        if not key or key[0] not in ("yj", "mhlw") or not row.product or row.product[0] != "mhlw_medicine":
+            continue
+        # 直前版では別の製品を選び直せる。原行と登録名に違いがあれば、同じコードの別表記とみなさない。
+        if read_rows is None and exact_name_key(source["drug_name"]) != exact_name_key(line["drug_name"]):
+            continue
+        receipts.setdefault(key, set()).add(row.product)
+    aliases = {key: next(iter(codes)) for key, codes in receipts.items() if len(codes) == 1}
+
+    def normalized(row, original=None):
+        product = row.product
+        if not product and original and read_rows is not None:
+            # 単位不一致などで未確定の行も、有効な原コードか同じ原コードの確定済み製品で比べる。
+            product = aliases.get(original) or product_key(*original)
+        return row._replace(product=aliases.get(product, product))
+
+    before = [normalized(row, key) for row, key in zip(previous, originals, strict=True)]
+    after = [normalized(paper_row(line)) for line in lines]
+    return _PaperBindings(saved, sources, rows=before), _PaperBindings(lines, targets, rows=after)
 
 
 class _PaperBindings:
     """採用した原行、同じ製品の別明細、対応のない追加行を同じ版の中で照合する。"""
 
-    def __init__(self, lines, targets):
+    def __init__(self, lines, targets, *, rows=None):
         self.lines = lines
+        self.rows = rows
         self.by_origin = {}
         self.origin_products = {}
         self.by_product = {}
         self.groups = {}
         for index, (row, target) in enumerate(zip(lines, targets, strict=True), 1):
-            product = row.product if isinstance(row, PaperRow) else _line_product(row)
+            product = rows[index - 1].product if rows is not None else _line_product(row)
             origin = _paper_row_id(target)
             entry = (index, row, target)
             if origin:
@@ -1315,21 +1348,41 @@ class _PaperBindings:
     def counts(self):
         return Counter({key: len(rows) for key, rows in self.groups.items()})
 
-    def read_conflict(self, origin, actual):
-        """同じ製品の行を区別する欄だけを見る。手修正で全候補と異なる値は根拠にしない。"""
-        index, expected, target = self.by_origin[origin]
+    def courses(self, product):
+        """確定済みの対応がそのままなら、見分けのつかない行も付け直さない。"""
+        return [(_paper_row_id(target), self.rows[i - 1]) for i, _, target in self.by_product.get(product, ())]
+
+    def _counterpart(self, target, row):
+        """もう一方の版に残った原行。原行のない手入力分は内容が同じ場合だけ参照する。"""
+        if target:
+            entry = self.by_origin.get(_paper_row_id(target))
+            return self.rows[entry[0] - 1] if entry else None
+        if any(self.rows[i - 1] == row for i, _, _ in self.groups.get((row.product, None), ())):
+            return row
+        return None
+
+    def course_conflict(self, origin, receiving, *, reverse=False):
+        """同じ製品の別行と区別できる確定値だけを使い、除外行・追加行とも照合する。"""
+        index, _, target = self.by_origin[origin]
+        expected = self.rows[index - 1]
         if not expected.product:
             return False
-        for other_index, other, peer in self.by_product[expected.product]:
+        actual = receiving.rows[receiving.by_origin[origin][0] - 1]
+        for other_index, _, peer in self.by_product[expected.product]:
             if other_index == index:
                 continue
+            other = self.rows[other_index - 1]
+            retained = receiving._counterpart(peer, other)
             identified = False
-            for wanted, alternative, value in zip(expected, other, actual, strict=True):
+            for field, (wanted, alternative, value) in enumerate(zip(expected, other, actual, strict=True)):
                 if wanted == alternative or None in (wanted, alternative, value):
+                    continue
+                # 訂正で初めて差が付いた項目は、訂正前の行を区別できない。
+                if reverse and retained is not None and retained[field] in (None, value):
                     continue
                 if value == alternative:
                     return True
-                if value == wanted:
+                if value == wanted or retained is not None and retained[field] == alternative:
                     identified = True
             # 由来が決まらなければ、除外行や追加行と異なる指示を割り当てない。
             if not identified and any((target.get(k) or None) != ((peer or {}).get(k) or None) for k in _PAPER_INSTRUCTIONS):
@@ -1373,9 +1426,11 @@ def _paper_sources(previous, current, *, prior, trace):
         if product != replacement and (not trace or product in moved or replacement in moved):
             conflicts.add(origin)
             continue
-        if isinstance(source, PaperRow):
+        if previous.rows is not None:
             # 製品を選び直した場合も、選び直す前の同一製品の別行や、追加した同一製品の行と照合する。
-            if previous.read_conflict(origin, line) or current.read_conflict(origin, source):
+            if prior and previous.courses(product) == current.courses(product):
+                continue
+            if previous.course_conflict(origin, current) or current.course_conflict(origin, previous, reverse=True):
                 conflicts.add(origin)
             continue
         if product != replacement or same_course(source, line):
@@ -1446,12 +1501,16 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False, read_ro
                 line["portion_codes"] = _checked_codes(line, index, codes, saved)
         return
     targets = _paper_targets(origin, lines)
-    if read_rows is not None and not prior:
-        previous, current = _read_bindings(origin["lines"], read_rows, lines, targets)
+    if prior:
+        saved = before["lines"]
+        saved_targets = _paper_targets(prior, saved)
+        read_rows = None
     else:
-        current = _PaperBindings(lines, targets)
-        saved = before["lines"] if prior else origin["lines"]
-        previous = _PaperBindings(saved, _paper_targets(prior, saved) if prior else saved)
+        saved = saved_targets = origin["lines"]
+    if old or read_rows is not None:
+        previous, current = _traced_bindings(saved, saved_targets, lines, targets, read_rows)
+    else:
+        previous, current = _PaperBindings(saved, saved_targets), _PaperBindings(lines, targets)
     sources = _paper_sources(previous, current, prior=prior, trace=trace)
     if prior and not old:
         _bind_legacy_correction(previous, current)
