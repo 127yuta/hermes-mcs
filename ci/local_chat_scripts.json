@@ -6822,14 +6822,22 @@
     "homeObservationBasis",
     "homeObservationSummary",
     "homeObservationText",
+    "homePacketEditor",
+    "homePacketMatches",
+    "homePacketMember",
+    "homePacketScope",
+    "homePacketText",
     "homePreviousEditions",
     "homeReference",
     "homeTargetText",
     "homeTiming",
-    "pharmacyHomeObservations"
+    "pharmacyHomeObservations",
+    "sameHomeMember"
    ],
    "needs": {
     "ui_kit.js": [
+     "actionHelp",
+     "bindDisclosureEscape",
      "el",
      "fmt",
      "kv"
@@ -6839,15 +6847,18 @@
      "careScopeGuard",
      "hc",
      "patientWriteGuard",
-     "recordActions"
+     "recordActions",
+     "siteDateTime"
     ],
     "editor_drafts.js": [
      "bindEditorDraft"
     ],
     "record_forms.js": [
      "canWriteNonclinical",
+     "formProblems",
      "formValues",
      "guardForm",
+     "halfWidthNumber",
      "leaveEditors",
      "newRequestKey"
     ],

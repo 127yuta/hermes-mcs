@@ -10,6 +10,29 @@ function homeTargetText(t) {
       "処方 " + t.prescription_id + " ・ 第" + t.prescription_version + "版 ・ " + t.position + "行目",
     t.stale && "変更前の記録"].filter(Boolean).join(" ・ ");
 }
+// A packet belongs to the original prescription and instruction editions, even in the cancelled history.
+function homePacketMember({prescription_id, prescription_version, position, instruction_version}) {
+  return {prescription_id, prescription_version, position, instruction_version};
+}
+function sameHomeMember(a, b) {
+  return a.prescription_id === b.prescription_id && a.prescription_version === b.prescription_version &&
+    a.position === b.position && a.instruction_version === b.instruction_version;
+}
+function homePacketText(packet, targets) {
+  const names = packet.members.map(member => {
+    const line = targets.find(t => sameHomeMember(t, member));
+    return (line?.drug_name || "薬名を確認できず") + "（処方 " + member.prescription_id + "・" + member.position + "行目）";
+  });
+  const dates = packet.starts_on === packet.ends_on ? packet.starts_on : packet.starts_on + " 〜 " + packet.ends_on;
+  return [names.join("、"), packet.packets_per_dose == null ? "包数不明" : packet.packets_per_dose + "包／回", dates].join(" ・ ");
+}
+function homePacketMatches(actual, sent) {
+  if (sent === undefined) return true;
+  if (sent === null) return actual === null;
+  return actual?.starts_on === sent.starts_on && actual.ends_on === sent.ends_on &&
+    actual.packets_per_dose === sent.packets_per_dose && actual.members.length === sent.members.length &&
+    sent.members.every(member => actual.members.some(t => sameHomeMember(t, member)));
+}
 function homeObservationText(row, range = row, withinPlace = false) {
   const period = range.starts_on ? (range.starts_on === range.ends_on ? range.starts_on :
     range.starts_on + " 〜 " + range.ends_on) : "対象日不明";
@@ -27,18 +50,21 @@ function homeObservationSummary(row, range, count) {
   if (row.targets.some(t => t.stale)) reasons.push("対象の薬の記録が変更済み");
   const status = row.cancelled ? "取消" : !row.current ? "訂正前" : row.stale ? "変更前の記録" : "";
   const place = status && [row.place, HOME_PLACE[row.place_kind]].join(" ・ ");
-  const edition = count === 1 && row.supersedes && row.current ? "訂正後・第" + row.version + "版" : "";
+  const edition = count === 1 && row.supersedes ? (row.current ? "訂正後・" : "") + "第" + row.version + "版" : "";
   const source = row.source === "direct" && row.current && !row.stale && !row.witnessed ? "現物の範囲未確認" : "";
   return el("summary", null, "", el("span", null, "state-lines",
     el("span", [status, edition, place, HOME_RESULT[row.result], HOME_SOURCE[row.source]].filter(Boolean).join(" ・ ")),
     el("span", "対象 " + period + " ・ " + homeTiming(row.timing), "hc-quiet"),
+    row.packet ? el("span", "同じ包　" + homePacketText(row.packet, row.targets)) : null,
     el("span", when, "hc-quiet"),
     !row.targets.length ? el("span", "薬を特定できず", "state-note") : null,
     source ? el("span", source, "state-note") : null,
     reasons.length ? el("span", reasons.join("・"), "state-note") : null));
 }
-function homeObservationBasis(r) {
+function homeObservationBasis(r, withPacket = false) {
   return kv([["対象", r.targets.map(homeTargetText).join(" ／ ") || "薬を特定できず"],
+    ["同じ包", withPacket && r.source === "direct" && r.result === "set" &&
+      (r.packet ? homePacketText(r.packet, r.targets) : r.packet === null && "内訳の記録なし")],
     ["確認日時", r.observed_at?.replace("T", " ") || "不明"],
     ["記録時の訪問日", (r.recorded_visit_date || "不明") + " ・ 訪問 " + r.visit_id + " ・ 第" + r.visit_version + "版"],
     ["現在の訪問日", r.visit_date !== r.recorded_visit_date && r.visit_date],
@@ -56,7 +82,7 @@ function homePreviousEditions(items, target) {
   for (const row of earlier) {
     const detail = el("details", null, "hc-details", homeObservationSummary(row, row, 1));
     detail.ontoggle = () => {
-      if (detail.open && detail.childElementCount === 1) detail.append(homeObservationBasis(row));
+      if (detail.open && detail.childElementCount === 1) detail.append(homeObservationBasis(row, true));
     };
     history.append(detail);
   }
@@ -72,14 +98,166 @@ function homeMatches(t, target) {
   return t.prescription_id === target.prescription_id && t.prescription_version === target.version &&
     (!target.position || t.position === target.position);
 }
+function homePacketScope({visit, place_kind, place, timing, starts_on, ends_on, day, time}) {
+  if (!visit) return "訪問を選んでください。";
+  if (!place_kind || !place.trim() ||
+      /^(不明|未確認|未観察|観察なし|記録なし|unknown|unclear|不詳|場所不明|確認できず|[?？])$/i.test(place.trim()))
+    return "確認した置き場所を入力してください。";
+  if (!Object.hasOwn(RX_TIMINGS, timing)) return "朝・昼・夕・眠前・起床時のいずれかを選んでください。";
+  if (!starts_on || !ends_on || starts_on > ends_on) return "対象の開始日と終了日を入力してください。";
+  if (!day || (time ? day + "T" + time : day) > siteDateTime()) return "現物を確認した日付・時刻を確かめてください。";
+  return "";
+}
+function homePacketEditor(form, selected, unknown, read, old, visit) {
+  // Older servers omit instruction_version entirely. A present null is a valid edition.
+  const lines = selected.filter(({t}) => t.prescription_id && !t.item_key && !t.stale &&
+    (t.instruction_version === null || Number.isSafeInteger(t.instruction_version) && t.instruction_version > 0));
+  const previous = old?.packet;
+  if (!lines.length && !previous) return null;
+  const initial = previous && !old.stale && old.visit_id === visit.visit_id && old.visit_version === visit.version &&
+    previous.members.every(m => lines.some(({t, input}) => input.checked && sameHomeMember(m, t))) ? previous : null;
+  // The draft field list must stay stable. Its signature includes target digests and all four member keys.
+  for (const {input} of selected) input.dataset.draftChoice = "true";
+  unknown.dataset.draftChoice = "true";
+  const choices = el("fieldset", null, "hc-field hc-checks", el("legend", "同じ包で確認した薬（1つ以上）"));
+  const all = el("button", "", "text-button", {type: "button"});
+  choices.append(all);
+  const members = lines.map(({t, input}) => {
+    const box = el("input", null, "", {name: "packet_member", type: "checkbox", value: JSON.stringify(homePacketMember(t)),
+      checked: Boolean(initial?.members.some(m => sameHomeMember(m, t))), "data-draft-choice": "true"});
+    const label = el("label", null, "", box, el("span", [t.drug_name, rxDose(t), "処方 " + t.prescription_id + "・" + t.position + "行目"].filter(Boolean).join(" ・ ")));
+    choices.append(label);
+    return {t, input, box, label};
+  });
+  const first = rxPaperField(["packet_start", "同じ中身の初日（必須）", "date"], initial?.starts_on);
+  const last = rxPaperField(["packet_end", "最終日（1日分なら空欄）", "date"], initial?.ends_on);
+  const amount = rxPaperField(["packets_per_dose", "対象の包数（包／回・任意）", "tel"], String(initial?.packets_per_dose ?? ""));
+  const start = first.querySelector("input"), end = last.querySelector("input"), count = amount.querySelector("input");
+  count.inputMode = "numeric";
+  const scope = el("strong", "", "", {id: count.id + "-context"});
+  count.setAttribute("aria-describedby", scope.id);
+  const summary = el("span", "", "hc-quiet"), notice = el("p", "", "state-note", {role: "status"});
+  const explanation = actionHelp("同じ包の中身", "同じ包に入っていた処方薬だけを選びます。夕の2包のうち、選んだ薬が一緒に入っていたのが1包なら「1」と入力します。中身が違う包は分けて記録してください。");
+  const detail = el("details", null, "hc-details", el("summary", null, "", el("span", null, "state-lines",
+    el("span", "同じ包の中身を確認した（任意）"), summary)),
+    el("div", null, "work-checks", el("span", "中身が違う包は別に記録します。"), explanation),
+    choices, el("div", null, "work-checks", first, last), el("div", null, "work-link", scope, amount));
+  // Escape dismisses the explanation before the surrounding editor.
+  if (explanation.matches("details")) bindDisclosureEscape(explanation);
+  else explanation.addEventListener("keydown", event => {
+    if (event.key === "Escape" && explanation.querySelector(":popover-open")) event.stopPropagation();
+  });
+  bindDisclosureEscape(detail);
+  const remove = el("input", null, "", {type: "checkbox", name: "remove_packet", "data-draft-choice": "true"});
+  const root = el("div", null, "previsit-lines", notice, detail,
+    previous ? el("div", null, "hc-field hc-checks", el("label", null, "", remove, el("span", "同じ包の記録を解除して訂正する"))) : null);
+  const problems = formProblems(form);
+  root.append(problems.summary);
+  const chosen = () => members.filter(m => m.box.checked && m.input.checked).map(m => m.t);
+  const entered = () => start.value || end.value || count.value || members.some(m => m.box.checked);
+  const clear = () => {
+    for (const {box} of members) box.checked = false;
+    start.value = end.value = count.value = "";
+    detail.open = false;
+  };
+  const context = ({note, reason, ...fields}) => {
+    return JSON.stringify([fields, selected.filter(m => m.input.checked).map(m => m.t.digest), unknown.checked]);
+  };
+  let bound = context(read()), cleared = "";
+  function sync(event) {
+    const fields = read(), key = context(fields);
+    const restored = event?.draftRestored;
+    if (!restored && key !== bound && entered()) {
+      clear();
+      cleared = "確認の範囲が変わったため、包の入力を消しました。";
+    }
+    bound = key;
+    if (remove.checked) clear();
+    let available = 0;
+    for (const {input, box, label} of members) {
+      label.hidden = !input.checked;
+      if (label.hidden) box.checked = false;
+      else ++available;
+    }
+    all.hidden = available < 2;
+    all.textContent = "表示中の" + available + "剤をすべて選ぶ";
+    const direct = fields.source === "direct" && fields.result === "set" && !unknown.checked && available;
+    const missing = direct && homePacketScope(fields);
+    detail.hidden = !direct || Boolean(missing) || remove.checked;
+    if (detail.hidden) clear();
+    if (restored && entered()) detail.open = true;
+    const drugs = chosen().map(t => t.drug_name).join("、");
+    scope.textContent = [fields.place, homeTiming(fields.timing), drugs].filter(Boolean).join(" ・ ");
+    summary.textContent = entered() ? [drugs || "薬を選択", start.value || "初日を入力", end.value && end.value !== start.value && "〜 " + end.value,
+      count.value ? count.value + "包／回" : "包数不明"].filter(Boolean).join(" ・ ") : "未入力";
+    if (start.value || remove.checked || restored) cleared = "";
+    const message = previous && !entered() && !remove.checked ? "同じ包の中身を指定し直すか、解除を選んでください。" :
+      cleared || (missing ? "同じ包を記録する場合は、" + missing : "");
+    if (notice.textContent !== message) notice.textContent = message;
+    notice.hidden = !message;
+    root.hidden = detail.hidden && notice.hidden && !previous;
+  }
+  all.onclick = () => {
+    if (members.every(m => !m.input.checked || m.box.checked)) return;
+    for (const {input, box} of members) box.checked = input.checked;
+    all.dispatchEvent(new Event("input", {bubbles: true}));
+  };
+  function update(event) {
+    if (!event.draftRestored && (event.target === all || event.target.name === "packet_member") &&
+        (start.value || end.value || count.value)) {
+      start.value = end.value = count.value = "";
+      cleared = "同じ包の薬を変えたため、期間と包数を消しました。";
+    }
+    problems.clear();
+    sync(event);
+  }
+  form.addEventListener("input", update);
+  form.addEventListener("change", update);
+  sync();
+  detail.open = Boolean(initial);
+  function apply(values, review) {
+    const invalid = (input, text) => {
+      if (detail.contains(input)) detail.open = true;
+      problems.show([{input, text}], {focus: false});
+      input.focus();
+      return false;
+    };
+    if (bound !== context(read()) && entered()) {
+      sync();
+      return invalid(previous ? remove : form.querySelector('[name="source"]'), "確認の範囲が変わりました。包の入力を確かめてください。");
+    }
+    sync();
+    if (previous && remove.checked) {
+      values.packet = null;
+      review.push(["同じ包", "記録を解除"]);
+    } else if (entered()) {
+      const drugs = chosen();
+      if (!drugs.length) return invalid(members.find(m => m.input.checked).box, "同じ包で確認した薬を選んでください。");
+      if (!start.value || start.value < values.starts_on || start.value > values.ends_on)
+        return invalid(start, "対象期間内で、同じ中身を確認した初日を選んでください。");
+      if (end.value && (end.value < start.value || end.value > values.ends_on))
+        return invalid(end, "初日から対象の終了日までの範囲で選んでください。");
+      const number = halfWidthNumber(count.value.trim());
+      if (number && !/^(?:[1-9]|1[0-9]|20)$/.test(number)) return invalid(count, "包数は1〜20の整数で入力し、不明なら空欄にしてください。");
+      values.packet = {members: drugs.map(homePacketMember), packets_per_dose: number ? Number(number) : null,
+        starts_on: start.value, ends_on: end.value || start.value};
+      review.push(["同じ包", homePacketText(values.packet, drugs)]);
+    } else if (previous) return invalid(remove, "元の記録に包の内訳があります。中身を指定し直すか、解除を選んでください。");
+    return true;
+  }
+  return {root, apply};
+}
 function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = false) {
   const patient = data.patient_id;
+  const visitId = visit?.visit_id, visitVersion = visit?.version;
   const title = cancel ? "観察を取り消す" : old ? "この観察を訂正" : "新しい観察を記録";
   return rxPaperAction(title, () => {
     const guard = patientWriteGuard(patient);
-    const live = () => valid() && guard() && canWriteNonclinical();
-    const visits = data.visits.filter(v => v.staff_id === hc.actor && (old ? v.visit_id === old.visit_id :
-      !visit || v.visit_id === visit.visit_id && (!visit.version || visit.version === v.version)));
+    const live = () => valid() && guard() && canWriteNonclinical() &&
+      visit?.visit_id === visitId && visit?.version === visitVersion;
+    const visits = data.visits.filter(v => v.staff_id === hc.actor &&
+      (old ? v.visit_id === old.visit_id : !visit || v.visit_id === visitId) &&
+      (v.visit_id !== visitId || !visitVersion || visitVersion === v.version));
     if (!visits.length) return el("p", "担当する訪問を確認できません。画面を更新して確認してください。", "state-note");
     const choices = {"": "訪問を選択"};
     for (const v of visits) choices[v.visit_id] = [v.visit_date, v.start_time, "訪問 " + v.visit_id].filter(Boolean).join(" ・ ");
@@ -98,10 +276,14 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
     const form = el("form", null, "visit-task-form"), actions = recordActions(title, () =>
       leaveEditors(form, () => refresh(), {reloading: true, current: live}));
     const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
+    grid.firstChild.style.gridColumn = "1 / -1";
+    grid.style.alignItems = "end";
+    const read = () => formValues(grid, spec);
     const selected = [], medicines = el("fieldset", null, "hc-field hc-checks", el("legend", "対象の薬（複数選択可）"));
+    let packet;
     if (!cancel) {
       for (const t of data.targets) {
-        const checked = old ? old.targets.some(prev => prev.digest === t.digest) :
+        const checked = old ? old.targets.some(prev => !prev.stale && prev.digest === t.digest) :
           Boolean((target?.item_key || target?.position) && homeMatches(t, target));
         const input = el("input", null, "", {type: "checkbox", name: "target", value: t.digest, checked});
         selected.push({t, input});
@@ -110,16 +292,22 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
       const unknown = el("input", null, "", {type: "checkbox", name: "unidentified", checked: old?.targets.length === 0});
       medicines.append(el("label", null, "", unknown, el("span", "薬を特定できず")));
       grid.insertBefore(medicines, grid.children[1]);
+      packet = homePacketEditor(form, selected, unknown, read, old, visits[0]);
     }
     const submit = el("button", title, "button button-primary", {type: "submit"});
-    actions.controls.append(grid, submit);
+    actions.controls.append(grid);
+    if (packet) actions.controls.append(packet.root);
+    actions.controls.append(submit);
     form.append(actions.box);
-    const reset = guardForm(form, title);
+    let revision = 0;
+    const reset = guardForm(form, title, () => {++revision;});
     bindEditorDraft(form, ["homeObservation", patient, visits.map(v => [v.visit_id, v.version]),
       target || null, old?.observation_id || null, old?.version || 0, cancel], live);
+    let lastRequest;
     form.onsubmit = event => {
       event.preventDefault();
-      const {visit: id, day, time, reason, ...details} = formValues(grid, spec);
+      if (actions.controls.disabled) return;
+      const {visit: id, day, time, reason, ...details} = read();
       const v = visits.find(r => r.visit_id === Number(id));
       const warn = message => {actions.message.textContent = message; actions.message.focus();};
       if (!v) return warn("今回の訪問を選んでください。");
@@ -139,18 +327,32 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
           precision: time ? "minute" : day ? "day" : "unknown"});
         review.push(["対象", chosen.map(homeTargetText).join(" ／ ") || "薬を特定できず"],
           ["確認した範囲", homeObservationText({...values, current: true})], ["確認日時", values.observed_at || "不明"], ["補足", values.note]);
+        if (packet && !packet.apply(values, review)) return;
       }
-      if (old) review.push(["元の観察", homeObservationText(old)], ["理由", reason]);
-      const key = newRequestKey();
-      if (!key) return warn("受付番号を作れません。画面を更新してからお試しください。");
-      return actions.submit({op: "pharmacy/home-observation.save", body: {values, supersedes: old?.observation_id || null,
-        expected_version: old?.version || 0, reason: reason || "", cancelled: cancel, request_key: Date.now() + "-" + key},
+      if (old) {
+        review.push(["元の観察", homeObservationText(old)]);
+        if (old.packet) review.push(["元の包の中身", homePacketText(old.packet, old.targets)]);
+        review.push(["理由", reason]);
+      }
+      const body = {values, supersedes: old?.observation_id || null, expected_version: old?.version || 0, reason: reason || "", cancelled: cancel};
+      const signature = JSON.stringify(body);
+      if (lastRequest?.signature !== signature) {
+        const key = newRequestKey();
+        if (!key) return warn("受付番号を作れません。画面を更新してからお試しください。");
+        lastRequest = {signature, key: Date.now() + "-" + key};
+      }
+      const reviewed = revision;
+      return actions.submit({op: "pharmacy/home-observation.save", body: {...body, request_key: lastRequest.key},
         review: {title: "手元の薬の確認", fields: review, accept: title},
+        blocked: () => (reviewed !== revision || v.version !== values.visit_version || read().visit !== id) &&
+          "確認中に入力や訪問が変わりました。保存する内容をもう一度確認してください。",
+        isStale: error => error.code === "stale_client",
+        failure: error => error.fields?.includes("packet") ? "包の内訳を保存できませんでした。対象の薬・場所・期間・包数を確認してください。" : error.message,
         verify: ({record}) => record?.patient_id === patient && record.observation_id > 0 && record.version === (old?.version || 0) + 1,
         onResult: ({record}) => {
           reset(); actions.controls.disabled = true;
           actions.message.textContent = "保存しました。";
-          return refresh(record);
+          return refresh(record, cancel ? old.packet : values.packet);
         }}, {guard: live});
     };
     return form;
@@ -166,15 +368,16 @@ function pharmacyHomeObservations(patient, current, options = {}) {
     if (data.patient_id !== patient || data.items.some(r => r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
     const byId = new Map(data.items.map(r => [r.observation_id, r]));
     const result = el("div", null, "previsit-lines home-observations");
-    const refresh = record => {
+    const refresh = (record, packet) => {
       if (!valid()) return;
-      saved = record && {record, same: careScopeGuard()};
+      saved = record && {record, packet, same: careScopeGuard()};
       summary.focus();
       return reload();
     };
     if (accepted?.same()) {
       const found = byId.get(accepted.record.observation_id);
-      result.append(el("p", found?.version === accepted.record.version ? "保存しました。 " + homeObservationText(found) :
+      result.append(el("p", found?.version === accepted.record.version && homePacketMatches(found.packet, accepted.packet) ?
+        "保存しました。 " + homeObservationText(found) :
         "保存後の記録を確認できません。画面を更新してください。", "state-note", {role: "status"}));
     }
     const {target, observation} = options;
@@ -196,7 +399,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       const first = rows[0], label = first.place + " ・ " + HOME_PLACE[first.place_kind];
       const detail = el("details", null, "hc-details", homeObservationSummary(first, observation ? first : group, rows.length));
       for (const r of rows) {
-        detail.append(homeObservationBasis(r));
+        detail.append(homeObservationBasis(r, true));
         if (editable && r.current && !r.visit_cancelled && data.visits.some(v => v.visit_id === r.visit_id && v.staff_id === hc.actor)) {
           detail.append(homeEditor(data, valid, refresh, {visit}, r), homeEditor(data, valid, refresh, {visit}, r, true));
         }

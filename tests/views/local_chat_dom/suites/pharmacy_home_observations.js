@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, content, settle, find, findAll} = require("../runtime");
+const {sandbox, content, settle, find, findAll, StubEvent, document} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {rxWorkspaceHarness} = require("../rx_support");
 const run = code => vm.runInContext(code, sandbox);
@@ -118,5 +118,357 @@ async function savedObservation() {
     assert.equal(h.reads.length, 3);
   } finally {sandbox.newRequestKey = key; h.restore();}
 }
+const route = "hc/pharmacy/home-observations", save = "pharmacy/home-observation.save";
+const observation = {visit: "3", place_kind: "box", place: "合成自宅の薬箱", timing: "evening", source: "direct",
+  result: "set", day: "2026-06-20", starts_on: "2026-06-20", ends_on: "2026-06-26"};
+const member = ({prescription_id, prescription_version, position, instruction_version}) =>
+  ({prescription_id, prescription_version, position, instruction_version});
+const byName = (form, name) => findAll(form, n => n.name === name);
+function change(input, value) {
+  if (input.type === "checkbox") input.checked = value;
+  else input.value = value;
+  input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+  input.dispatchEvent(new StubEvent("change", {bubbles: true}));
+}
+function fill(form, values) {
+  for (const [key, value] of Object.entries(values)) change(byName(form, key)[0], value);
+}
+const submit = form => form.onsubmit({preventDefault() {}});
+const packetDetail = form => byName(form, "packet_start")[0]?.closest("details");
+function fillObserved(form) {
+  for (const box of byName(form, "target")) change(box, true);
+  fill(form, observation);
+}
+function selectPair(form, count = "1") {
+  const [b, , e] = byName(form, "packet_member");
+  change(b, true); change(e, true);
+  fill(form, {packet_start: "2026-06-21", packets_per_dose: count});
+}
+
+async function packetCase(check) {
+  const h = rxWorkspaceHarness({pharmacist: true}), original = sandbox.newRequestKey;
+  try {
+    let seq = 0;
+    sandbox.newRequestKey = () => "synthetic-observation-" + ++seq;
+    const visit = {patient_id: 1, visit_id: 3, version: 4, staff_id: 1, visit_date: "2026-06-20"};
+    const targets = ["B 5mg", "D 10mg", "E 2mg"].map((name, i) => ({drug_name: "合成錠" + name, digest: "bde"[i].repeat(64),
+      prescription_id: i === 2 ? 9 : 7, prescription_version: 4, position: [2, 4, 6][i], instruction_version: i === 2 ? null : 2,
+      item_key: null, item_version: null, direction: {form: "1"}, dosage: {amount: "1", unit: "錠"}}));
+    targets.push({drug_name: "合成残薬", digest: "a".repeat(64), item_key: 1, item_version: 1});
+    const data = {patient_id: 1, visits: [{...visit}, {...visit, visit_id: 5, version: 6}], items: [], groups: [], targets};
+    h.answers[route] = data;
+    const [b, , e] = targets;
+    const pair = {members: [member(b), member(e)], packets_per_dose: 1, starts_on: "2026-06-21", ends_on: "2026-06-21"};
+    const record = ({values, supersedes, expected_version, reason, cancelled}) => {
+      const old = data.items.find(row => row.observation_id === supersedes);
+      if (old) old.current = false;
+      const row = {...old, ...values, version: expected_version + 1, observation_id: data.items.length + 1,
+        targets: cancelled ? old.targets : values.targets.map(t => ({...targets.find(c => c.digest === t.digest)})),
+        packet: cancelled ? old.packet : values.packet ? {...values.packet, packet_id: "synthetic"} : null,
+        reason, supersedes, cancelled, current: !cancelled, witnessed: true, actor_name: "合成職員", created_at: 1781942400,
+        visit_date: visit.visit_date, recorded_visit_date: visit.visit_date};
+      data.items.unshift(row);
+      data.groups.unshift({ids: [row.observation_id], starts_on: row.starts_on, ends_on: row.ends_on});
+      return {ok: true, data: {record: {patient_id: 1, observation_id: row.observation_id, version: row.version}}};
+    };
+    h.writes[save] = record;
+    const open = async (options = {visit}) => {
+      const panel = sandbox.pharmacyHomeObservations(1, () => true, options);
+      panel.open = true;
+      await panel.ontoggle();
+      return panel;
+    };
+    const edit = async (panel, title = "新しい観察を記録") => {
+      const button = find(panel, n => n.tagName === "button" && n.textContent === title);
+      assert.ok(button, title);
+      button.onclick();
+      await settle();
+      const form = button.parentNode.querySelector("form");
+      assert.ok(form, content(button.parentNode));
+      return form;
+    };
+    await check({h, data, visit, pair, record, open, edit});
+  } finally {sandbox.newRequestKey = original; h.restore();}
+}
+
+async function packetHistory() {
+  await packetCase(async ({h, data, pair, open, edit}) => {
+    const panel = await open(), form = await edit(panel);
+    fillObserved(form);
+    const detail = packetDetail(form);
+    assert.equal(detail.hidden, false);
+    assert.match(content(detail), /同じ包の中身を確認した.*夕の2包.*1包なら「1」/s);
+    assert.equal(byName(form, "packet_member").length, 3);
+    assert.doesNotMatch(content(detail), /合成残薬/);
+    assert.ok(byName(form, "packet_member").every(box => !box.checked));
+    for (const key of ["packet_start", "packet_end", "packets_per_dose"]) assert.equal(byName(form, key)[0].value, "");
+    // The evening has two different packets. Only one contains B and E. D and the residual are observation targets.
+    selectPair(form);
+    detail.open = true;
+    h.press(detail, "Escape");
+    assert.equal(detail.open, false);
+    assert.equal(document.activeElement, detail.firstChild);
+    assert.match(content(detail.firstChild), /合成錠B 5mg.*合成錠E 2mg.*2026-06-21.*1包／回/s);
+    await submit(form);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.posts.length, 1);
+    const first = h.posts[0][1].values;
+    assert.deepEqual(first.packet, pair);
+    assert.equal(first.targets.length, 4);
+    assert.ok(first.targets.every(t => !("instruction_version" in t)));
+    const packetReview = h.reviews[0].fields.find(([k]) => k === "同じ包")[1];
+    assert.match(packetReview, /合成錠B 5mg.*合成錠E 2mg.*1包／回.*2026-06-21/);
+    assert.doesNotMatch(packetReview, /合成錠D|合成残薬|2026-06-26/);
+    assert.ok(content(panel).includes(packetReview));
+    assert.equal(document.activeElement, panel.firstChild);
+    const amend = await edit(panel, "この観察を訂正");
+    assert.deepEqual(byName(amend, "packet_member").map(c => c.checked), [true, false, true]);
+    assert.equal(byName(amend, "packet_start")[0].value, "2026-06-21");
+    assert.equal(byName(amend, "packets_per_dose")[0].value, "1");
+    fill(amend, {reason: "合成の数え直し", packets_per_dose: "", packet_end: "2026-06-22"});
+    await submit(amend);
+    const second = h.posts[1][1];
+    assert.equal(second.supersedes, 1);
+    assert.equal(second.expected_version, 1);
+    assert.deepEqual(second.values.packet, {...pair, packets_per_dose: null, ends_on: "2026-06-22"});
+    assert.match(content(panel), /訂正後・第2版.*包数不明.*2026-06-22.*訂正前.*1包／回/s);
+    const cancel = await edit(panel, "観察を取り消す");
+    assert.equal(packetDetail(cancel), undefined);
+    fill(cancel, {reason: "合成の重複"});
+    await submit(cancel);
+    const third = h.posts[2][1];
+    assert.deepEqual(third.values, {patient_id: 1, visit_id: 3, visit_version: 4});
+    assert.ok(third.cancelled);
+    assert.equal(third.supersedes, 2);
+    assert.equal(third.expected_version, 2);
+    assert.match(content(panel), /取消.*第3版.*合成錠B 5mg.*包数不明.*合成の重複/s);
+    assert.deepEqual(data.items[0].packet, data.items[1].packet);
+    assert.doesNotMatch(content(panel), /この観察を訂正|観察を取り消す|synthetic/);
+  });
+}
+
+async function packetScope() {
+  await packetCase(async ({h, open, edit}) => {
+    const panel = await open(), first = await edit(panel);
+    fillObserved(first);
+    selectPair(first);
+    await submit(first);
+    const next = await edit(panel);
+    fillObserved(next);
+    assert.ok(byName(next, "packet_member").every(box => !box.checked));
+    change(byName(next, "packet_member")[1], true);
+    fill(next, {packet_start: "2026-06-22", packet_end: "2026-06-24"});
+    await submit(next);
+    const packets = h.posts.map(([, {values}]) => values.packet);
+    assert.deepEqual(packets.map(packet => packet.members.map(m => m.position)), [[2, 6], [4]]);
+    assert.deepEqual(packets.map(p => [p.starts_on, p.ends_on, p.packets_per_dose]),
+      [["2026-06-21", "2026-06-21", 1], ["2026-06-22", "2026-06-24", null]]);
+    assert.match(content(panel), /同じ包　合成錠D 10mg[^／]*包数不明.*2026-06-22 〜 2026-06-24/s);
+  });
+  await packetCase(async ({h, data, open, edit}) => {
+    const panel = await open({}), form = await edit(panel);
+    fillObserved(form);
+    const detail = packetDetail(form), members = byName(form, "packet_member");
+    const all = find(detail, n => n.tagName === "button" && n.textContent.includes("すべて選ぶ"));
+    change(byName(form, "target")[1], false);
+    all.click();
+    assert.deepEqual(members.map(m => m.checked), [true, false, true]);
+    assert.ok(members[1].parentNode.hidden);
+    assert.match(all.textContent, /2剤/);
+    fill(form, {packet_start: "2026-06-20", packet_end: "2026-06-23", packets_per_dose: "2"});
+    change(members[2], false);
+    for (const key of ["packet_start", "packet_end", "packets_per_dose"]) assert.equal(byName(form, key)[0].value, "");
+    assert.match(content(form), /期間と包数を消しました/);
+    all.click();
+    fill(form, {packet_start: "2026-06-24", packets_per_dose: "1"});
+    change(byName(form, "target")[1], true);
+    assert.ok(members.every(m => !m.checked));
+    for (const [key, value, hidden] of [["source", "family", true], ["result", "empty", true], ["result", "unclear", true],
+      ["timing", "unknown", true], ["timing", "prn", true], ["timing", "noon", false], ["day", "", true],
+      ["day", "2999-01-01", true], ["time", "12:00", false], ["place_kind", "bag", false], ["place", "施設の薬箱", false],
+      ["place", "未観察", true], ["starts_on", "2026-06-19", false], ["ends_on", "2026-06-27", false],
+      ["visit", "5", false], ["target", false, false], ["unidentified", true, true]]) {
+      fillObserved(form);
+      selectPair(form);
+      fill(form, {[key]: value});
+      assert.equal(detail.hidden, hidden, key);
+      assert.ok(members.every(m => !m.checked), key);
+      for (const name of ["packet_start", "packet_end", "packets_per_dose"]) assert.equal(byName(form, name)[0].value, "", key);
+      fill(form, {unidentified: false, time: ""});
+    }
+    fillObserved(form);
+    selectPair(form);
+    fill(form, {source: "family", place: "合成施設", starts_on: "", ends_on: "", day: "", timing: "unknown"});
+    await submit(form);
+    assert.equal(h.posts.length, 1);
+    assert.ok(!("packet" in h.posts[0][1].values));
+    assert.equal(h.reviews.length, 1);
+    const empty = await edit(panel);
+    fillObserved(empty);
+    fill(empty, {result: "empty"});
+    await submit(empty);
+    assert.ok(!("packet" in h.posts[1][1].values));
+    const regular = await edit(panel);
+    fillObserved(regular);
+    assert.equal(packetDetail(regular).open, false);
+    await submit(regular);
+    assert.equal(h.reviews.length, 3);
+    assert.ok(!("packet" in h.posts[2][1].values));
+    for (const t of data.targets) delete t.instruction_version;
+    const legacy = await edit(await open());
+    fillObserved(legacy);
+    assert.equal(packetDetail(legacy), undefined);
+    await submit(legacy);
+    assert.ok(!("packet" in h.posts[3][1].values));
+  });
+}
+
+async function packetCorrections() {
+  await packetCase(async ({h, data, pair, open, edit}) => {
+    const panel = await open(), form = await edit(panel);
+    fillObserved(form);
+    selectPair(form);
+    await submit(form);
+    const amend = await edit(panel, "この観察を訂正");
+    fill(amend, {source: "family", reason: "合成の情報源訂正"});
+    assert.ok(packetDetail(amend).hidden);
+    await submit(amend);
+    assert.equal(h.posts.length, 1, "hiding the packet cannot erase it");
+    assert.equal(document.activeElement.name, "remove_packet");
+    fill(amend, {remove_packet: true});
+    await submit(amend);
+    assert.equal(h.posts[1][1].values.packet, null);
+    assert.ok(h.reviews[1].fields.some(([key, text]) => key === "同じ包" && text === "記録を解除"));
+    assert.match(content(panel), /訂正後・第2版.*家族の申告.*訂正前.*合成錠B 5mg.*1包／回/s);
+    assert.deepEqual(data.items[1].packet.members, pair.members);
+  });
+  await packetCase(async ({h, data, open, edit}) => {
+    const panel = await open(), form = await edit(panel);
+    fillObserved(form);
+    selectPair(form);
+    await submit(form);
+    data.visits[0].version++;
+    const mismatched = await open();
+    find(mismatched, n => n.tagName === "button" && n.textContent === "この観察を訂正").onclick();
+    await settle();
+    assert.match(content(mismatched), /担当する訪問を確認できません/);
+    assert.equal(packetDetail(mismatched), undefined);
+    const later = await edit(await open({}), "この観察を訂正");
+    assert.ok(byName(later, "packet_member").every(m => !m.checked));
+    assert.equal(byName(later, "packet_start")[0].value, "");
+    fill(later, {reason: "合成の訪問版変更"});
+    await submit(later);
+    assert.equal(h.posts.length, 1);
+    data.visits[0].version--;
+    data.targets[0].instruction_version++;
+    data.items[0].targets[0].stale = data.items[0].stale = true;
+    const stalePanel = await open(), stale = await edit(stalePanel, "この観察を訂正");
+    assert.match(content(stalePanel), /変更前の記録.*合成錠B 5mg.*1包／回/s);
+    assert.equal(byName(stale, "target")[0].checked, false);
+    assert.ok(byName(stale, "packet_member").every(m => !m.checked));
+    fill(stale, {reason: "合成の指示版変更"});
+    await submit(stale);
+    assert.equal(h.posts.length, 1);
+  });
+  await packetCase(async ({h, data, open, edit}) => {
+    const form = await edit(await open());
+    fillObserved(form);
+    selectPair(form);
+    await submit(form);
+    // An older read omitted the packet. A newer server rejects an implicit erasure on correction.
+    const stored = data.items[0];
+    h.answers[route] = {...data, items: [{...stored, packet: undefined}],
+      targets: data.targets.map(({instruction_version, ...target}) => target)};
+    const correction = await edit(await open(), "この観察を訂正");
+    assert.equal(packetDetail(correction), undefined);
+    fill(correction, {reason: "合成の旧画面からの訂正"});
+    h.writes[save] = () => ({ok: false, status: 400, data: {error: "stale_client"}});
+    await submit(correction);
+    assert.ok(!("packet" in h.posts[1][1].values));
+    assert.equal(h.posts[1][1].supersedes, stored.observation_id);
+    assert.match(content(correction), /画面を更新する/);
+    await submit(correction);
+    assert.equal(h.posts.length, 2);
+    assert.equal(stored.packet.packets_per_dose, 1);
+  });
+}
+async function packetFailures() {
+  await packetCase(async ({h, pair, open, edit}) => {
+    const form = await edit(await open());
+    fillObserved(form);
+    fill(form, {packet_start: "2026-06-20"});
+    await submit(form);
+    assert.equal(document.activeElement.name, "packet_member");
+    selectPair(form);
+    for (const [key, value] of [["packet_start", "2026-06-19"], ["packet_end", "2026-06-27"], ["packet_end", "2026-06-20"],
+      ["packets_per_dose", "0"], ["packets_per_dose", "21"], ["packets_per_dose", "1.5"], ["packets_per_dose", "1e1"]]) {
+      fill(form, {packet_start: "2026-06-21", packet_end: "", [key]: value});
+      await submit(form);
+      assert.equal(document.activeElement.name, key);
+      assert.equal(document.activeElement.getAttribute("aria-invalid"), "true");
+    }
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.posts.length, 0);
+    h.writes[save] = () => ({ok: false, status: 400, data: {error: "invalid_fields", fields: ["packet"]}});
+    fill(form, {packets_per_dose: "１"});
+    await submit(form);
+    assert.match(content(form), /包の内訳を保存できません/);
+    await submit(form);
+    assert.deepEqual(h.posts[0][1].values.packet, pair);
+    assert.deepEqual(h.posts[1], h.posts[0], "a deliberate retry of the same request keeps the receipt key and exact packet");
+    fill(form, {packets_per_dose: "20"});
+    h.writes[save] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    await submit(form);
+    assert.notEqual(h.posts[2][1].request_key, h.posts[1][1].request_key);
+    assert.equal(h.posts[2][1].values.packet.packets_per_dose, 20);
+    assert.match(content(form), /画面を更新する/);
+    await submit(form);
+    assert.equal(h.posts.length, 3, "read back a conflict instead of falling back to an ordinary observation");
+  });
+  for (const error of ["outcome_unknown", "missing_packet"]) {
+    await packetCase(async ({h, record, data, open, edit}) => {
+      const panel = await open(), form = await edit(panel);
+      fillObserved(form);
+      selectPair(form);
+      h.writes[save] = body => {
+        if (error === "outcome_unknown") return {unknown: true};
+        const result = record(body);
+        data.items[0].packet = null;
+        return result;
+      };
+      await submit(form);
+      assert.doesNotMatch(content(panel), /保存しました/);
+      assert.match(content(panel), /画面を更新/);
+      await submit(form);
+      assert.equal(h.posts.length, 1);
+      assert.ok(h.posts[0][1].values.packet);
+    });
+  }
+}
+async function packetOwnership() {
+  for (const change of ["patient", "operator", "visit", "version", "scope"]) {
+    await packetCase(async ({h, visit, open, edit}) => {
+      const form = await edit(await open());
+      fillObserved(form);
+      selectPair(form);
+      h.review(() => {
+        if (change === "patient") h.model.patient++;
+        if (change === "operator") h.model.actor++;
+        if (change === "visit") visit.visit_id++;
+        if (change === "version") visit.version++;
+        if (change === "scope") fill(form, {source: "family"});
+        return true;
+      });
+      await submit(form);
+      assert.equal(h.posts.length, 0, change);
+    });
+  }
+}
+
 module.exports = [whenPharmacy(collected("1585 separate observation editions, visits and operators", observations)),
-  whenPharmacy(collected("1585 a save acknowledgement belongs to its original operator and read-back", savedObservation))];
+  whenPharmacy(collected("1585 a save acknowledgement belongs to its original operator and read-back", savedObservation)),
+  whenPharmacy(collected("1778 record only the witnessed subset and preserve its editions through cancellation", packetHistory)),
+  whenPharmacy(collected("1778 a changed scope never carries a packet into a new observation or legacy server", packetScope)),
+  whenPharmacy(collected("1778 correction needs the same editions or an explicit replacement or removal", packetCorrections)),
+  whenPharmacy(collected("1778 refused or unverified writes never drop or resend a packet silently", packetFailures)),
+  whenPharmacy(collected("1778 a review cannot outlive its patient, staff, visit, edition or scope", packetOwnership))];
