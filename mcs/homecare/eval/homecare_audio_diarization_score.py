@@ -460,10 +460,8 @@ def _compute_der_and_overlap(
 
     ov_precision = (detected_overlap_sec / hyp_overlap_sec) if hyp_overlap_sec > 0.0 else None
     ov_recall = (detected_overlap_sec / ref_overlap_sec) if ref_overlap_sec > 0.0 else None
-    if ov_precision is not None and ov_recall is not None and (ov_precision + ov_recall) > 0.0:
-        ov_f1 = 2.0 * ov_precision * ov_recall / (ov_precision + ov_recall)
-    else:
-        ov_f1 = None
+    overlap_total = ref_overlap_sec + hyp_overlap_sec
+    ov_f1 = 2.0 * detected_overlap_sec / overlap_total if overlap_total > 0.0 else None
     overlap_block = {
         "ref_overlap_seconds": ref_overlap_sec,
         "hyp_overlap_seconds": hyp_overlap_sec,

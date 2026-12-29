@@ -127,6 +127,21 @@ def test_silence_zero_denominator_returns_none_not_zero():
     assert res_empty["cp_cer"]["cer"] is None
 
 
+def test_overlap_f1_distinguishes_missed_speech_from_no_overlap_to_score():
+    ref = [_seg("r1", "A", 0, 4), _seg("r2", "B", 0, 2)]
+    hyp = [_seg("h1", "S1", 0, 4), _seg("h2", "S2", 2, 4)]
+    overlap = score.score_diarization_recording(ref, hyp)["overlap"]
+    assert overlap["ref_overlap_seconds"] == overlap["hyp_overlap_seconds"] == 2.0
+    assert overlap["precision"] == overlap["recall"] == overlap["f1"] == 0.0
+    assert score.score_diarization_recording(ref, hyp[:1])["overlap"]["f1"] == 0.0
+    assert score.score_diarization_recording(ref[:1], hyp)["overlap"]["f1"] == 0.0
+    assert score.score_diarization_recording(ref[:1], hyp[:1])["overlap"]["f1"] is None
+
+    # 参照の2秒と予測の3秒のうち、重なるのは1秒。
+    partial = [hyp[0], _seg("h2", "S2", 1, 4)]
+    assert score.score_diarization_recording(ref, partial)["overlap"]["f1"] == pytest.approx(2 / 5)
+
+
 def test_all_unknown_full_overlap_and_oversegmentation_match_hand_calculation():
     # 1. All unknown speakers
     ref_single = [_seg("r1", "A", 0.0, 10.0, "合成薬A")]
