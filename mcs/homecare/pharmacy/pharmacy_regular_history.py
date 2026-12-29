@@ -9,6 +9,7 @@ from pharmacy_change_impact import audited_prescriptions
 import pharmacy_copy as copying
 import pharmacy_dosage as dosage
 from pharmacy_expected import line_timings
+import pharmacy_fill_basis as fill_basis
 from pharmacy_instructions import course_line_keys
 import pharmacy_medication_changes as medication
 import pharmacy_prescriptions as prescriptions
@@ -237,9 +238,8 @@ def correction_keys(rx):
 
 def _needs_fill_review(rx):
     paper = rx.get("paper_origin") or {}
-    return (any(paper.get(field) for field in ("split", "note_divided", "refill_count"))
-            or rx.get("paper_origin_basis", paper.get("basis")) == "corrected"
-            or any(line.get("split_current") or line.get("split_total") for line in paper.get("lines", ())))
+    corrected = rx.get("paper_origin_basis", paper.get("basis")) == "corrected"
+    return fill_basis.needs_review(paper, corrected=corrected)
 
 
 def check_rows(item, rx, events, through):
@@ -247,8 +247,9 @@ def check_rows(item, rx, events, through):
     if (not rx["lines"] or rx.get("unreadable_targets")
             or any(line.get("unreadable_direction") for line in rx["lines"])):
         item["issues"].append(_reference(item, "unreadable"))
-    if "fill_basis" not in item and _needs_fill_review(rx):
-        item["issues"].append(_reference(item, "fill_review"))
+    # 前回Doの選択条件とは別に、今回分・期間中の定期と同じ条件で複製元の原指示も検査する。
+    if _needs_fill_review(rx) and (issue := _reference(item, "fill_review")) not in item["issues"]:
+        item["issues"].append(issue)
     lines = copying.registered_lines(rx)
     for row, line, (_, issue) in zip(item["rows"], lines, _identities(lines), strict=True):
         row["stored_position"] = line["position"]

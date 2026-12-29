@@ -9,6 +9,12 @@ from pharmacy_rp import prn_times, read_stored_timings
 from pharmacy_rx_products import product_key
 
 
+def needs_review(origin, *, corrected):
+    """紙の今回分を照合する。見出しに分割指示がない旧版でも、原行の分割量を見落とさない。"""
+    return (corrected or origin.get("split") is not None or bool(origin.get("note_divided") or origin.get("refill_count"))
+            or any(line.get("split_current") or line.get("split_total") for line in origin.get("lines", ())))
+
+
 def paper_terms(origin, lines=None, *, original=None):
     """The original quantity is not the current portion. A refill limit never identifies the current fill."""
     if not origin:
@@ -232,8 +238,9 @@ def _attach_basis(db, targets, group_key, *, reception):
                            "same_source": same, "overlap": shared, "uncertain": uncertain, "relation": relation,
                            "decision": peer["decision"], "paper": peer["paper"]})
         terms = source["paper"]
-        review = bool(terms and (terms["kind"] != "ordinary" or terms.get("original"))
-                      or any(o["same_source"] for o in others))
+        # 手入力の初版にも corrected が付く。前回Doでは、分割量などに差がなくても訂正した版を選び直す。
+        review = (needs_review(origins.get(ident, {}), corrected=ident in originals)
+                  or any(o["same_source"] for o in others))
         if terms or others or ident in events or source["replaces"] or source["decision"] or source["read_source_id"]:
             basis = {"paper": terms, "same_day": others, "review": review,
                      "read_source_id": source["read_source_id"], "read_version": source["read_version"],

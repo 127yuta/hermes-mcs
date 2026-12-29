@@ -1611,6 +1611,31 @@ class TestPaperTrace(TestCase):
     def test_direction_supplement_distinguishes_the_course_from_one_without_it(self):
         self._check_registered_blank(supplements=[{"kind": "3", "text": "隔日"}])
 
+    def test_legacy_correction_cannot_drop_a_bound_course_while_renumbering_is_allowed(self):
+        body = self._second_restricted("690000011,合成先発錠５ｍｇ")
+        snap = self.write("preview", body)["paper_origin"]
+        snap.pop("trace")
+        saved = self.save({"values": {**body["values"], "paper_origin": snap}})
+        key = saved["prescription_id"]
+        first, second = saved["lines"]
+        # 第1剤を削除して第2剤を繰り上げる場合も、原行に対応していた薬を未照合にはできない。
+        kept = dict(second, rp_no=1)
+        edit = {"id": key, "expected_version": 1, "values": {
+            "lines": [kept], "prep_groups": [], "mixes": [], "paper_origin": snap}}
+        shown = self.write("preview", edit)
+        for lines in ([first, dict(second, days=9)], [dict(kept, days=9)], [first, dict(second, days=14)]):
+            with self.subTest(days=[row["days"] for row in lines]):
+                self._reject_paper_assignment({**edit, "values": {**edit["values"], "lines": lines}}, shown["digest"])
+        self.assertEqual(self.history(key)["version"], 1)
+        self.save(edit, expected_digest=shown["digest"])
+        for view in (shown, self.history(key)):
+            row, = view["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((row["origin_position"], row["days"], row["split_current"], row["change_restrictions"]),
+                             (2, 10, 10, ["generic_prohibited"]))
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], [2])
+
     def test_legacy_unique_products_keep_their_instructions_after_reordering_and_renumbering(self):
         body = self._second_restricted("690000012,合成後発錠５ｍｇ")
         snap = self.write("preview", body)["paper_origin"]

@@ -1689,6 +1689,11 @@ def _paper_sources(products, previous, current, *, prior, trace, excluded):
     """原行の受け手を検証し、用法と各回の量を比較する直前版の明細を返す。"""
     if not current.by_origin.keys() <= previous.by_origin.keys():
         raise InvalidFields(["paper_origin"])
+    if prior and not trace:
+        # 同じ製品の未照合行が残ると、原行を削除したのか、訂正で対応を失ったのか区別できない。
+        missing = previous.by_origin.keys() - current.by_origin.keys()
+        if any((previous.origin_products[key], None) in current.groups for key in missing):
+            raise InvalidFields(["paper_origin"])
     conflicts = _binding_conflicts(products, previous, current, trace=trace, excluded=excluded)
     if conflicts:
         if not prior or not trace or trace == prior["trace"]:
