@@ -67,7 +67,8 @@
 
 職種の経路は `api/hc/<module>/` に置く。`sheet`・`outlook`・`visit_tasks` など、職種が使わない機能は省略できる。
 
-- 職種の API に `ROUTES = homecare_registry.ModuleRoutes(READS, WRITES)` を宣言する。引数には、その API が公開する `READS` と `WRITES` の表をそのまま渡す。core は患者の範囲を検査してから、表に登録した各経路の関数を直接呼ぶ。`ROUTES` を持たない従来の職種では、同じ範囲検査の後に `api.read` または `api.write` を呼ぶ。
+- 職種の API に `ROUTES = homecare_registry.ModuleRoutes(READS, WRITES)` を宣言する。引数には、その API が公開する `READS` と `WRITES` の表をそのまま渡す。書込みで患者の番号を別のキーでも受け取る場合は、`patient_keys` にそのキーを並べる。
+- core は患者の範囲を検査してから、表に登録した各経路の関数を直接呼ぶ。職員の認証状況は `ctx.actor_context` に渡す。`ROUTES` を持たない従来の職種では、同じ範囲検査の後に `api.read` または `api.write` を呼ぶ。`api.write` には `actor_context` を受け取れる場合だけ渡す。
 - HTTP で受け付ける引数や本文の上限などを指定する場合は、[HttpRoutes](../../mcs/homecare/core/homecare_http.py) を職種の `Module` の `http` に渡す。経路名には `api/hc/<module>/` の後の部分だけを書く。ここに指定できるのは API に登録済みの経路に限る。[薬局の宣言例](../../mcs/homecare/pharmacy/pharmacy_http.py)も参照する。
 
 core から呼ぶ関数と引数は [homecare_module_hooks.py](../../mcs/homecare/core/homecare_module_hooks.py) に定める。`Registry` は同梱する職種ごとに、実装した関数がキーワード引数も含めて呼出しを受けられるかを確かめる。職種の API ファイルで定義した公開関数の名前が契約にない場合も、起動時に拒む。内部だけで使う関数の名前は `_` で始める。
@@ -346,7 +347,7 @@ write の op は、患者の見つけ方で分類する。分類の表はコー�
 | 分類 | 検査 | 表 |
 | --- | --- | --- |
 | 記録の id で患者を指す | id の行の患者を dispatcher が検査する | 各経路の `row_refs` から `_WRITE_ROW_REFS`（経路モジュールでは `ROW_REFS`）を作る |
-| 患者を直接指すか、患者に触れない | body と `values` の `patient`・`patient_id`・`patient_ids` を dispatcher が検査する。それ以外の指し方をする op は handler が検査する | core は `_DIRECT_OR_NO_PATIENT_WRITES`（経路モジュールは `DIRECT`）、薬局はテストの表 |
+| 患者を直接指すか、患者に触れない | dispatcher が body と `values` の `patient`・`patient_id`・`patient_ids` を検査する。職種が `patient_keys` に指定した body 直下のキー（薬局の `patient_a`・`patient_b`）も検査する。それ以外の指し方は handler が検査する | core は `_DIRECT_OR_NO_PATIENT_WRITES`（経路モジュールは `DIRECT`）、薬局はテストの表 |
 | 患者と部屋の対応付け | handler が部屋を検査する | core の `_LINK_WRITES` |
 | 事業所全体の行を書き換える | 制限起動では必ず拒む | 薬局の経路の `office_wide=True` から `_OFFICE_WIDE_WRITES` を作る |
 

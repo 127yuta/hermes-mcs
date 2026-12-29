@@ -11,9 +11,10 @@ import homecare_visits as visits
 from homecare_store import Conflict, audit, in_values
 from mcs_util import positive
 
-LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
+LIMITS = {"place": 100, "participants_note": 2000, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
           "note": 500, "conveyed_note": 500, "decided_note": 500}
-FIELDS = ("kind", "meeting_date", "start_time", "end_time", "place", "discharge_planned_on", "discharge_rx_note",
+FIELDS = ("kind", "meeting_date", "start_time", "end_time", "place", "participants_note",
+          "discharge_planned_on", "discharge_rx_note",
           "first_visit_pref_date", "medication_handover", "next_steps", "note",
           "meeting_reason", "caremanager_organization_id", "attendance", "conveyed_note", "decided_note",
           "careplan_received_on", "travel_before", "travel_after")
@@ -361,6 +362,7 @@ def render_answer_html(db, meeting_id, *, registry=CORE):
         ("会議の日", meeting["meeting_date"]),
         ("開催の理由", REASONS.get(meeting["meeting_reason"], meeting["meeting_reason"])),
         ("主催の事業所", org["name"] if org else ""),
+        ("参加者", meeting["participants_note"]),
         ("出欠", ATTENDANCE.get(meeting["attendance"], meeting["attendance"])),
         ("伝えたことの要点", meeting["conveyed_note"]),
         ("決まったことの要点", meeting["decided_note"]),

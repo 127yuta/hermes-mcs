@@ -132,6 +132,32 @@ def test_pharmacy_preview_and_consumption_remain_at_the_outer_boundary(db, peopl
     assert used == [("synthetic", False)]
 
 
+@pytest.mark.parametrize("direct", [False, True])
+def test_transcript_decision_receives_the_session_only_after_scope_validation(db, people, monkeypatch, direct):
+    actor, inside, outside = people
+    session = {"staff_id": actor, "resident": True, "auth_method": "session"}
+    op = "transcript_candidate.decide"
+    observed = []
+
+    def handle(db, body, name, ctx):
+        observed.append((name, ctx.actor_context, ctx.staff_id, ctx.allowed, db.in_transaction))
+
+    def call(patient):
+        body = {"actor": actor, "patient": patient}
+        if direct:
+            return pharmacy_api.write(db, op, body, actor=actor, registry=all_modules(), staff_id=actor,
+                                      actor_context=session, allowed={11})
+        return homecare_api.write(db, "pharmacy/" + op, body, registry=all_modules(), actor_context=session,
+                                  allowed={11})
+
+    monkeypatch.setitem(pharmacy_api.WRITES[op], "handler", handle)
+    with pytest.raises(ValueError, match="^project_not_allowed$"):
+        call(outside)
+    assert not observed
+    call(inside)
+    assert observed == [(op, session, actor, {11}, True)]
+
+
 def test_scope_is_enforced_before_a_module_without_checks_runs(db, people):
     actor, inside, outside = people
     seen = []

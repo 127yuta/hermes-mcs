@@ -22,6 +22,17 @@ ROUTES = HttpRoutes(
             "patient", "visit", "id", "operation_id", "impact", "document", "version", "confirmed_version", "actor", "scope",
         }),
         "hearings": frozenset({"patient", "visit", "id", "purpose", "sources", "actor", "scope"}),
+        "transcript-usage-context": frozenset({"patient", "visit", "audio", "version", "segment", "selections", "actor"}),
+        "transcript-claims": frozenset({"patient", "visit", "fact_ids", "actor"}),
+        "transcript-leftover": frozenset({"patient", "visit", "fact", "fact_ids", "prescription_id", "actor"}),
+        "transcript-night-prn": frozenset({"patient", "visit", "fact_ids", "actor"}),
+        "transcript-followup": frozenset({
+            "patient", "visit", "part", "fact", "fact_ids", "record", "record_id", "audio",
+            "target_visit", "target_visit_id", "include_closed", "operation_id", "actor",
+        }),
+        "transcript-candidates": frozenset({
+            "patient", "visit", "audio", "transcript_version", "version", "scope", "include_deferred", "use_inference", "actor",
+        }),
         "onsite-checks": frozenset({"patient", "visit", "version", "scope", "actor", "handoff"}),
         "problem-candidates": frozenset({"patient", "problem", "version", "kind", "key", "scope", "actor", "offset"}),
         "state-review": frozenset({"patient", "detail", "history", "archive", "scope", "actor"}),

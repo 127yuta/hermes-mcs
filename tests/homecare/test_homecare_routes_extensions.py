@@ -45,12 +45,12 @@ def test_the_transcript_routes_keep_their_declarations_in_the_core_tables():
         "transcript": {"handler": transcript_routes.read_transcript, **read},
         "transcript-segments": {"handler": transcript_routes.read_segments, **read},
         "audio-clip": {"handler": transcript_routes.serve_clip, **read}}
+    target_refs = (("visit", "visits", "visit_id", False), ("meeting", "patient_meetings", "meeting_id", False))
     assert homecare_api.WRITES["audio.transcribe"] == {
         "handler": transcript_routes.write_transcribe, "actor": "required", "transactional": True,
         "idempotent": False, "kind": "write", "level": "nonclinical_write",
-        "dated_request_key": False, "effect": None,
-        "scope": homecare_registry.Scope((("visit", "visits", "visit_id", False),))}
-    assert homecare_api._WRITE_ROW_REFS["audio.transcribe"] == (("visit", "visits", "visit_id", False),)
+        "dated_request_key": False, "effect": None, "scope": homecare_registry.Scope(target_refs)}
+    assert homecare_api._WRITE_ROW_REFS["audio.transcribe"] == target_refs
 
 
 def test_every_table_of_a_module_is_added_and_the_core_tables_stay_as_they_were(monkeypatch):

@@ -529,6 +529,108 @@ function hearingPanel(row, current) {
       addon = hearingOrganization(patient, row, sourceCurrent, work.activeRows);
       choices.append(addon);
     }
+    if (typeof transcriptClinicalWorkspace === "function") {
+      if (loaded.transcript_clinical) {
+        choices.append(transcriptClinicalWorkspace(loaded.transcript_clinical));
+      } else if (loaded.sources.some(src => src.source_kind === "transcript") ||
+          loaded.items.some(item => item.source_kind === "transcript")) {
+        const clinicalWrap = el("details", null, "hc-details", el("summary", "会話からの臨床整理・申告差異・残薬・夜間確認"));
+        const clinicalBody = el("div");
+        clinicalWrap.append(clinicalBody);
+        let loadedClinical = false;
+        let loadingClinical = false;
+        async function loadClinicalWorkspace() {
+          if (loadingClinical || !clinicalWrap.open) return;
+          loadingClinical = true;
+          clinicalBody.replaceChildren(el("p", "会話由来の臨床照合を読み込んでいます…", "hc-quiet", {role: "status"}));
+          try {
+            const txIds = loaded.items.filter(i => i.source_kind === "transcript" && !i.withdrawn && !i.replaced_by && !i.stale).map(i => i.fact_id);
+            // The first statement as its latest correction reads. Its length and its version must be of the same text.
+            const segmentOf = src => src.field.match(/^seg:(\d+):c:(\d+)$/)?.slice(1).map(Number) || [0, 0];
+            const rawTx = loaded.sources.find(s => s.source_kind === "transcript");
+            const [firstSegN] = rawTx ? segmentOf(rawTx) : [0];
+            const firstTx = loaded.sources.filter(s => rawTx && s.source_kind === "transcript" && s.source_id === rawTx.source_id &&
+              s.source_version === rawTx.source_version && segmentOf(s)[0] === firstSegN)
+              .sort((a, b) => segmentOf(b)[1] - segmentOf(a)[1])[0];
+            const firstLen = firstTx?.body ? [...firstTx.body].length : 0;
+            const factParam = txIds.length ? txIds.join(",") : "";
+            const specs = [
+              ["usageContext", "使い道整理", firstTx && firstLen > 0 ? () => api("hc/pharmacy/transcript-usage-context", {
+                patient, visit, audio: firstTx.source_id, version: firstTx.source_version,
+                segment: firstSegN,
+                selections: JSON.stringify([{start: 0, end: firstLen, correction_version: segmentOf(firstTx)[1], speaker: "unknown", subject: "patient"}]),
+              }) : null],
+              ["claimCompare", "申告差異の比較", new Set(txIds).size > 1 ? () => api("hc/pharmacy/transcript-claims", {patient, visit, fact_ids: factParam}) : null],
+              ["leftoverLink", "残薬の照合", txIds.length ? () => api("hc/pharmacy/transcript-leftover", {patient, visit, fact: txIds[0]}) : null],
+              ["nightTimeline", "夜間頓用の時系列照合", factParam ? () => api("hc/pharmacy/transcript-night-prn", {patient, visit, fact_ids: factParam}) : null],
+            ];
+            const settled = await Promise.allSettled(specs.map(([, , run]) => (run ? run() : Promise.resolve(null))));
+            if (!sourceCurrent() || !clinicalWrap.isConnected) return;
+            const resolved = {};
+            const failedLabels = [];
+            specs.forEach(([key, label, run], idx) => {
+              if (!run) {
+                resolved[key] = null;
+                return;
+              }
+              const outcome = settled[idx];
+              if (outcome.status === "fulfilled") {
+                resolved[key] = outcome.value;
+              } else {
+                resolved[key] = null;
+                failedLabels.push(label);
+              }
+            });
+            loadedClinical = failedLabels.length === 0;
+            const nodes = [];
+            if (failedLabels.length) {
+              const retryBtn = el("button", "もう一度読み込む", "text-button", {
+                type: "button",
+                onclick: () => {
+                  loadedClinical = false;
+                  loadClinicalWorkspace();
+                },
+              });
+              nodes.push(el("div", null, "state-note", {role: "status"},
+                el("p", `一部の臨床照合を読み込めませんでした（${failedLabels.join("・")}）。`, "hc-quiet"),
+                retryBtn));
+            }
+            const hasAnyPanel = Boolean(resolved.usageContext || resolved.claimCompare || resolved.leftoverLink || resolved.nightTimeline);
+            if (hasAnyPanel) {
+              nodes.push(transcriptClinicalWorkspace({
+                usageContext: resolved.usageContext,
+                claimCompare: resolved.claimCompare,
+                leftoverLink: resolved.leftoverLink,
+                nightTimeline: resolved.nightTimeline,
+                onSaved: () => refresh(),
+                nightOptions: {onRefresh: () => refresh()},
+              }));
+            } else if (!failedLabels.length) {
+              nodes.push(el("p", "表示できる会話由来の臨床照合はありません。", "hc-quiet"));
+            }
+            clinicalBody.replaceChildren(...nodes);
+          } catch {
+            if (sourceCurrent() && clinicalWrap.isConnected) {
+              loadedClinical = false;
+              const retryBtn = el("button", "もう一度読み込む", "text-button", {
+                type: "button",
+                onclick: () => loadClinicalWorkspace(),
+              });
+              clinicalBody.replaceChildren(el("div", null, "state-note", {role: "status"},
+                el("p", "会話由来の臨床照合を読み込めませんでした。", "hc-quiet"),
+                retryBtn));
+            }
+          } finally {
+            loadingClinical = false;
+          }
+        }
+        clinicalWrap.ontoggle = () => {
+          if (!clinicalWrap.open || loadedClinical) return;
+          loadClinicalWorkspace();
+        };
+        choices.append(clinicalWrap);
+      }
+    }
     if (latest) {
       const editor = el("details", null, "hc-details hearing-memo", el("summary", "保存した訪問メモ"), memo);
       editor.open = true;

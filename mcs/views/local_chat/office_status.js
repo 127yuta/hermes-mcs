@@ -679,8 +679,17 @@ async function showLocalAI() {
   markPatient(null);
   shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
   const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
-  hcMain(officePage("local-ai", activity.box, progress.box, models));
-  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current)]);
+  const canOperateAudio = () => !hc.readOnly && (hc.resident ? hc.staffAdmin === true : staffCanManage());
+  const audioOps = typeof buildAudioOpsPanel === "function" ? buildAudioOpsPanel({
+    csrf: () => hc.csrf,
+    canOperate: canOperateAudio,
+    onOpenSettings: () => setScreen("office", {section: "settings"}),
+    isVisible: () => current(),
+    signal: current.signal,
+  }) : null;
+  hcMain(officePage("local-ai", activity.box, progress.box, models, ...(audioOps ? [audioOps.node] : [])));
+  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current),
+    ...(audioOps ? [audioOps.load()] : [])]);
 }
 
 officeScreens.register("closing", {label: "締めの履歴", order: 70, show: () => showClosingHistory()});

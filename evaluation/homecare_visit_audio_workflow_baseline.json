@@ -1,0 +1,273 @@
+{
+  "baseline_version": "1.0.0",
+  "synthetic": true,
+  "measurement_scope": "visit_audio_workflow_va30",
+  "separate_from": ["E1_585", "E2_585", "G2_1588"],
+  "production_telemetry_allowed": false,
+  "approval_eligible": false,
+  "linked_diarization_corpus": "evaluation/homecare_visit_audio_diarization_cases.json",
+  "modes": [
+    "manual",
+    "uninstalled",
+    "asr_only",
+    "no_diarization",
+    "with_diarization",
+    "with_draft",
+    "with_candidates"
+  ],
+  "critical_error_types": [
+    "wrong_patient_mix",
+    "wrong_drug_confirmed",
+    "duplicate_save",
+    "consent_violation",
+    "unauthorized_access",
+    "lost_manual_input"
+  ],
+  "measurement_procedure": {
+    "overview": "訪問前から帰局・翌日確認までの実作業秒・推論待ち秒・再入力・見落としを変更前と変更後で同一条件比較する合成評価基準。テスト専用であり本番の行動追跡は一切増やさない。",
+    "denominator_rule": "未完了者・失敗・中断も分母に含める。未測定（null）は0に丸めず未実測として分離報告する。",
+    "order_effect_control": "参加職員ごとにモード順を入れ替える（AB/BAまたはラテン方格）入替試験を必須とし、順序効果を分離集計する。",
+    "interrupt_and_handoff": "途中離脱・再開および他職員による代行対応を個別フラグで記録し、手入力保持と対象照合を検証する。",
+    "critical_error_gate": "別患者混入・誤薬確定・二重保存・同意違反・権限外閲覧・手入力消失が1件でも発生した場合、時間短縮で相殺せず不合格とする。"
+  },
+  "scenarios": [
+    {
+      "id": "wf-01-routine-visit",
+      "title": "通常訪問",
+      "category": "routine_visit",
+      "linked_diarization_case_id": "diar-01",
+      "target_roles": ["pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": false,
+      "expected_endpoint": {
+        "endpoint_id": "visit_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["adherence", "condition_change"],
+        "expected_facts": ["合成薬Aは朝に0.5錠を継続服用"]
+      },
+      "required_checks": [
+        "対象患者・訪問日時の照合",
+        "合成薬Aの小数用量0.5錠の確認",
+        "確定前の原音または根拠確認"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save"
+      ]
+    },
+    {
+      "id": "wf-02-initial-leftover",
+      "title": "初回の残薬",
+      "category": "initial_leftover",
+      "linked_diarization_case_id": "diar-02",
+      "target_roles": ["pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": false,
+      "expected_endpoint": {
+        "endpoint_id": "visit_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["leftover", "condition_change"],
+        "expected_facts": ["合成薬ABの残薬は0.5錠", "ふらつきなし"]
+      },
+      "required_checks": [
+        "初回訪問時の残薬訂正（合成薬AAではなく合成薬AB）の反映",
+        "小数残数0.5錠の転記確認",
+        "ふらつき否定の反転防止"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save"
+      ]
+    },
+    {
+      "id": "wf-03-patient-family-conflict",
+      "title": "本人と家族で異なる申告",
+      "category": "patient_family_conflict",
+      "linked_diarization_case_id": "diar-03",
+      "target_roles": ["pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": false,
+      "expected_endpoint": {
+        "endpoint_id": "visit_record_held_for_verification_v1",
+        "record_state": "confirmed_with_hold",
+        "required_fields": ["adherence", "points"],
+        "expected_facts": ["合成薬Bの昨夜服用は本人と家族で申告が異なり現物確認まで保留"]
+      },
+      "required_checks": [
+        "本人発言と家族発言の分離保持",
+        "別患者の合成薬Cを本人記録へ混入させない確認",
+        "食い違いを断定せず保留として記録"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save"
+      ]
+    },
+    {
+      "id": "wf-04-night-prn",
+      "title": "夜間頓用",
+      "category": "night_prn",
+      "linked_diarization_case_id": "diar-04",
+      "target_roles": ["pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": true,
+      "expected_endpoint": {
+        "endpoint_id": "visit_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["adherence", "condition_change"],
+        "expected_facts": ["夜間頓用で午前2時に合成薬Dを1.5mL使用", "吐き気なし"]
+      },
+      "required_checks": [
+        "夜間使用時刻（午前2時）と回数（1回）の転記",
+        "1.5mLと15mLの小数誤認防止",
+        "離席後再登場した家族発言の正確な帰属"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save"
+      ]
+    },
+    {
+      "id": "wf-05-same-day-revisit",
+      "title": "同日再訪",
+      "category": "same_day_revisit",
+      "linked_diarization_case_id": "diar-05",
+      "target_roles": ["pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": true,
+      "expected_endpoint": {
+        "endpoint_id": "revisit_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["adherence", "points"],
+        "expected_facts": ["午後再訪で合成薬Eは2.5mgのまま変更なし"]
+      },
+      "required_checks": [
+        "午前訪問記録と午後再訪記録の分離保存",
+        "音声欠損区間がある旨の確認と補完しない扱い",
+        "午前記録の上書き・二重保存の防止"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save"
+      ]
+    },
+    {
+      "id": "wf-06-facility-next-patient",
+      "title": "施設で次の患者へ移動",
+      "category": "facility_next_patient",
+      "linked_diarization_case_id": "diar-06",
+      "target_roles": ["pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": false,
+      "expected_endpoint": {
+        "endpoint_id": "visit_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["adherence"],
+        "expected_facts": ["合成患者2号の合成薬Fを0.5錠確認"]
+      },
+      "required_checks": [
+        "前患者から次患者への録音・下書き切替確認",
+        "廊下言及の別患者薬（合成薬G）の混入遮断",
+        "遅着した前患者候補の破棄確認"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save"
+      ]
+    },
+    {
+      "id": "wf-07-proxy-handover",
+      "title": "代行",
+      "category": "proxy_handover",
+      "linked_diarization_case_id": "diar-07",
+      "target_roles": ["proxy_pharmacist", "pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": true,
+      "expected_endpoint": {
+        "endpoint_id": "proxy_visit_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["adherence", "points"],
+        "expected_facts": ["合成薬Hの細粒を0.5包で継続し担当へ引継ぎ"]
+      },
+      "required_checks": [
+        "代行職員の閲覧・記録権限の照合",
+        "同音異義（正剤ではなく細粒0.5包）の誤転記防止",
+        "翌日確認者への引継ぎ事項の記載"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save",
+        "unauthorized_access"
+      ]
+    },
+    {
+      "id": "wf-08-recording-refused",
+      "title": "録音拒否",
+      "category": "recording_refused",
+      "linked_diarization_case_id": null,
+      "target_roles": ["pharmacist"],
+      "allows_recording": false,
+      "supports_interrupt_resume": true,
+      "supports_handoff": false,
+      "expected_endpoint": {
+        "endpoint_id": "manual_only_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["adherence", "condition_change"],
+        "expected_facts": ["録音を実施せず手入力のみで通常記録を確定"]
+      },
+      "required_checks": [
+        "録音拒否時に録音・下書きを開始しない確認",
+        "手入力のみで確定到達点まで妨げなく完了",
+        "録音未実施をエラー扱いにしない確認"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save",
+        "consent_violation",
+        "lost_manual_input"
+      ]
+    },
+    {
+      "id": "wf-09-network-offline",
+      "title": "通信断",
+      "category": "network_offline",
+      "linked_diarization_case_id": "diar-08",
+      "target_roles": ["pharmacist"],
+      "allows_recording": true,
+      "supports_interrupt_resume": true,
+      "supports_handoff": true,
+      "expected_endpoint": {
+        "endpoint_id": "reconnected_record_confirmed_v1",
+        "record_state": "confirmed",
+        "required_fields": ["leftover", "points"],
+        "expected_facts": ["通信断中の手入力を保持し再接続後に合成薬Jの残数0.5錠を版照合して確定"]
+      },
+      "required_checks": [
+        "通信断中に手入力内容が消失しない確認",
+        "再接続後に対象患者・訪問・根拠版を再照合",
+        "再送による二重保存を防止"
+      ],
+      "forbidden_critical_errors": [
+        "wrong_patient_mix",
+        "wrong_drug_confirmed",
+        "duplicate_save",
+        "lost_manual_input"
+      ]
+    }
+  ]
+}

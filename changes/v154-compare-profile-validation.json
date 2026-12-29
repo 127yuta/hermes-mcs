@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問録音の比較で方式名と設定が食い違う候補を除外",
+  "summary": "Qwen3-ASR の固定候補は、方式名に対応する量子化と設定が一致する場合だけ登録・測定できます。FluidAudio の話者分離は、録音後に処理し、同時に話した人の発話を保持する構成に限ります。",
+  "upgrade": "条件に合わない構成は利用できなくなります。該当する場合は設定を直して登録し直し、比較計画を作り直してください。条件に合う構成の変更は不要です。",
+  "details": ["Qwen3-ASR の 1.7B 基準候補と 0.6B は fp16、1.7B の 8bit 候補は int8_mlx を照合します。FluidAudio の標準設定、短発話用の設定、個別設定のすべてで同じ利用条件を確認します。"],
+  "refs": ["mcs/homecare/core/homecare_audio_registry.py", "mcs/homecare/eval/homecare_audio_series_bench.py"]
+}

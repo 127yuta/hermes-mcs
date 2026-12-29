@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "話者の区分が削除待ちのときに同意欄を閉じても通知を表示",
+  "summary": "話者分離の同意を取り消した後、保存した話者の区分が削除待ちなら、同意欄を閉じても見出しに表示します。開き直すと患者ごとの削除状況を確認できます。",
+  "upgrade": "設定の変更は不要です。録音の同意と音声、会話の文字はそのまま残ります。",
+  "details": ["話者の区分を実際に削除する処理と同じ条件で、患者ごとに削除待ちの件数を調べる。"],
+  "refs": ["#1671", "#1714", "mcs/homecare/core/homecare_audio_diarization_store.py", "mcs/views/local_chat/visit_audio.js"]
+}

@@ -1317,7 +1317,7 @@ def mcs_subject(method, route, query, body, result):
 
 _READ_FIELDS = {
     **{f"{name}/{route}": fields for name, http in _MODULE_HTTP for route, fields in http.read_fields.items()},
-    "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
+    "audio-clip": frozenset({"patient", "visit", "meeting", "audio", "version", "segment", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
                                      "planned_minutes", "companions"}),
     "visit-move-slots": frozenset({"id", "day", "days"}),
@@ -1354,6 +1354,17 @@ _READ_FIELDS = {
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),
     "inference-run": frozenset({"actor", "patient", "run"}),
     "map-status": frozenset({"actor", "before"}),
+    "audio-status": frozenset({"visit", "meeting", "patient", "actor"}),
+    "transcript": frozenset({"visit", "meeting", "patient", "actor"}),
+    "transcript-segments": frozenset({"visit", "meeting", "patient", "audio", "version", "after", "limit", "actor"}),
+    "audio-recordings": frozenset({"context", "state", "patient", "q", "limit", "offset", "actor"}),
+    "audio-recording": frozenset({"audio", "cursor", "limit", "actor"}),
+    "transcript-segment-speakers": frozenset({"patient", "visit", "audio", "version", "after", "limit", "actor"}),
+    "transcript-marks": frozenset({"patient", "visit", "audio", "version", "actor"}),
+    "transcript-speakers": frozenset({"patient", "visit", "audio", "version", "actor"}),
+    "transcript-segment-confirmed": frozenset({"patient", "visit", "audio", "version", "segment", "correction_version", "include_history", "actor"}),
+    "audio-stop-summary": frozenset({"patient", "visit", "audio", "client_sent_samples", "actor"}),
+    "transcript-review-summary": frozenset({"visits", "visit_ids", "all_staff", "include_all_staff", "staff", "actor"}),
 }
 
 _REPORT_PREVIEW_FIELDS = {

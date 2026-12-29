@@ -86,7 +86,13 @@ BY_RECORD = {
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
 # The text and the sound of a visit's conversation are given only to a signed-in staff member; their scope has its own
 # tests (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
-NEEDS_SIGN_IN = {"transcript", "transcript-segments", "audio-clip", "pharmacy/dispensing-sources"}
+NEEDS_SIGN_IN = {
+    "transcript", "transcript-segments", "audio-clip", "pharmacy/dispensing-sources",
+    "audio-stop-summary", "audio-recording",
+    "transcript-marks", "transcript-segment-speakers", "transcript-speakers", "transcript-segment-confirmed",
+    "pharmacy/transcript-usage-context", "pharmacy/transcript-claims", "pharmacy/transcript-leftover",
+    "pharmacy/transcript-night-prn", "pharmacy/transcript-followup", "pharmacy/transcript-candidates",
+}
 
 
 def _seed_transcript(db, actor, patient_id, visit, text):

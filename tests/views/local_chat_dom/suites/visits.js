@@ -1398,6 +1398,36 @@ async function checkVisitCompletionPending() {
   }
 }
 
+// 録音の確認の続き：済んだ訪問の欄を開き、その訪問の会話の文字へ位置を渡す。
+async function checkAudioResumeOpensTheStatementOfADoneVisit() {
+  const run = code => vm.runInContext(code, sandbox), saved = {visitVoice: sandbox.visitVoice, api: sandbox.api};
+  const box = document.createElement("div"), opened = [];
+  document.body.append(box);
+  const visit = {visit_id: 71, patient_id: 7, visit_date: "2099-04-02", start_time: "10:00", staff_id: 2, staff_name: "合成 二",
+    version: 3, status: "done", kind: "core.other", created_at: 123};
+  try {
+    sandbox.api = withoutTags(async () => ({items: []}));
+    sandbox.visitVoice = row => {
+      const node = document.createElement("div"), list = document.createElement("section");
+      list.className = "visit-transcript";
+      list.visitTranscript = {open: async (ref, current) => {opened.push([row.visit_id, ref, current()]); return true;}};
+      node.append(list);
+      return node;
+    };
+    const ref = {audio_id: 5, version: 2, segment: 14};
+    const draw = target => run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => true, true, visit.visit_date,
+      async () => {}, async () => ({items: [visit], more: false}), target);
+    await draw({visit: 71, date: visit.visit_date, audioResume: ref});
+    assert.deepEqual(opened, [[71, ref, true]]);
+    for (const control of sandbox.editingControls(box)) sandbox.trackEditor(control, false);
+    await draw({visit: 71, date: visit.visit_date});
+    assert.equal(opened.length, 1, "a visit opened for another reason moves to no statement");
+  } finally {
+    for (const control of sandbox.editingControls(box)) sandbox.trackEditor(control, false);
+    box.remove(); Object.assign(sandbox, saved);
+  }
+}
+
 // The editor stays open after the save: the row behind it already says 実施, and nothing typed beside it is lost.
 async function checkRowAfterVisitDone() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
@@ -4811,6 +4841,7 @@ async function checkFirstOperatorKeepsInput() {
 }
 
 module.exports = [
+  collected("visit recording review resumes at its statement", checkAudioResumeOpensTheStatementOfADoneVisit),
   direct(checkBulkLinkReview),
   collected("checkRoomIntake", checkRoomIntake),
   collected("checkQuietRooms", checkQuietRooms),

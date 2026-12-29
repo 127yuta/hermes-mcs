@@ -61,7 +61,8 @@ def merged(reads, writes, row_refs, direct, errors):
         row_refs = {**row_refs, **_new_names("row reference", row_refs, module.ROW_REFS)}
         direct = direct | _new_names("direct write", direct, module.DIRECT)
         errors = errors | _new_names("error code", errors, module.ERRORS)
-    # The core dispatcher only consumes the write reference index. Refuse any scope it would ignore.
+    # The core dispatcher only consumes the write reference index. Linking handlers check the room
+    # themselves and must stay out of this index (see test_core_write_scope).
     for name, entry in reads.items():
         if entry["scope"] != homecare_registry.DEFAULT_SCOPE:
             raise RuntimeError(f"unsupported core read scope: {name}")

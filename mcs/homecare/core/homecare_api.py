@@ -4,12 +4,13 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import functools
 import hashlib
 from itertools import islice
 import json
 import sqlite3
+import time
 
 import homecare_auth
 import homecare_locations
@@ -113,7 +114,8 @@ ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed",
                     "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
                     "already_decided", "no_open_absence", "organization_inactive", "stale_client", "auth_required",
                     # 録音（#1421）: 同意・断り・設定で録れない、片の順序の乱れ、長さの上限、同じ端末で別の訪問を録音中。
-                    "audio_not_allowed", "audio_out_of_order", "audio_too_long", "audio_busy"})
+                    "audio_not_allowed", "audio_out_of_order", "audio_too_long", "audio_busy", "transcription_needs_diarization",
+                    "transcription_config_unusable"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 
@@ -1649,7 +1651,11 @@ READS = {
     "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
     "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
+    "audio-diarization-consent": homecare_registry.read(audio_routes.read_diarization_consent, subject="patient"),
     "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
+    "audio-stop-summary": homecare_registry.read(audio_routes.read_stop_summary, subject="patient"),
+    "audio-recordings": homecare_registry.read(audio_routes.read_recordings, subject="office"),
+    "audio-recording": homecare_registry.read(audio_routes.read_recording_detail, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1826,8 +1832,16 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                                     staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
             return handle(body)
 
-        with homecare_auth.bounded(level):
+        with homecare_auth.bounded(level), ExitStack() as preparation:
             homecare_auth.require_level(spec["level"])
+            if op in ("audio.start", "audio.stop", "audio.transcribe"):
+                if op == "audio.stop":
+                    ctx.stop_received_at = time.time()
+                # 制限起動の取引を開く前にモデルの照合を済ませ、書込み時は handle で範囲を再確認する。
+                if scoped:
+                    _require_write_scope(db, op, body, allowed)
+                import homecare_audio_pipeline
+                preparation.enter_context(homecare_audio_pipeline.prepare_intake(db))
             # A saved call receipt bypasses the write handler. Recheck its operator inside the
             # same transaction even when this launch has access to all rooms.
             if not spec["transactional"] or (not scoped and op != "contact.topics"):
@@ -1849,7 +1863,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
         routes = homecare_registry.module_routes(registry.module(module).api)
         return homecare_scope.write_module(routes, db, sub_op, body, actor=body.get("actor"), registry=registry,
                                            staff_id=(actor_context or {}).get("staff_id"), allowed=allowed,
-                                           care_events=care_events)
+                                           actor_context=actor_context, care_events=care_events)
 
 
 def _write_declaration(registry, op):
@@ -1892,6 +1906,7 @@ _ABSENCE = (("id", "patient_absences", "absence_id", False),)
 _RESIDENCY = (("id", "patient_residencies", "residency_id", False),)
 _SERIES = (("id", "visit_series", "series_id", False),)
 _DOCUMENT = (("id", "documents", "document_id", False),)
+_AUDIO_TARGET = (("visit", "visits", "visit_id", False), ("meeting", "patient_meetings", "meeting_id", False))
 _AUDIO_VISIT = (("visit", "visits", "visit_id", False),)
 
 # Every other op names its patient directly (``patient``/``patient_id``/``patient_ids`` in the body or its
@@ -1921,6 +1936,7 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
     "audio-consent.record", "audio-consent.revoke",
+    "audio-diarization-consent.record", "audio-diarization-consent.revoke",
     # 文書の並びを指す。範囲は経路が1件ずつ確かめる（document_routes.write_output_bundle）。
     "document.output-bundle",
 })
@@ -3190,14 +3206,20 @@ WRITES = {
                                                     level="nonclinical_write"),
     "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
                                                     level="nonclinical_write"),
+    "audio-diarization-consent.record": homecare_registry.write(audio_routes.write_diarization_consent_record,
+                                                                transactional=False, level="nonclinical_write"),
+    "audio-diarization-consent.revoke": homecare_registry.write(audio_routes.write_diarization_consent_revoke,
+                                                                transactional=False, level="nonclinical_write"),
     # 録り始めと片の受取りは臨床の材料を作るので下書きの段階。止める・断るはいつでもできる。
     # 足せない片は区間を「欠けあり」で閉じてから断るので、片は外側の取引で包まない（包むと閉じたことも巻き戻る）。
-    "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft", row_refs=_AUDIO_VISIT),
+    "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft", row_refs=_AUDIO_TARGET),
     "audio.piece": homecare_registry.write(audio_routes.write_piece, transactional=False, level="clinical_draft",
-        row_refs=_AUDIO_VISIT),
-    "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write", row_refs=_AUDIO_VISIT),
+        row_refs=_AUDIO_TARGET),
+    "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write", row_refs=_AUDIO_TARGET),
     "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write",
-        row_refs=_AUDIO_VISIT),
+        row_refs=_AUDIO_TARGET),
+    "audio.mark.add": homecare_registry.write(audio_routes.write_mark_add, transactional=False,
+        level="nonclinical_write", row_refs=_AUDIO_VISIT),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write",
         row_refs=(("id", "notice_acks", "ack_id", False),)),

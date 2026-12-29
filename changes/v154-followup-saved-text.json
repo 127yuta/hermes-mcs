@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "聞き取りの引用範囲を保存後の本文に合わせるよう修正",
+  "summary": "患者の基本情報や次回確認に聞き取りを転記するとき、保存先で前後の空白が取り除かれても、実際に追記した箇所を正しく記録します。",
+  "upgrade": "追加の操作は不要です。新たに保存する内容に適用し、既存の記録や利用許可の条件は変えません。",
+  "details": [
+    "聞き取りの通常保存と訪問会話からの個別保存で、元の発言で選んだ範囲を保持し、保存先の本文と照合した追記範囲を記録する。"
+  ],
+  "refs": [
+    "#1704",
+    "mcs/homecare/pharmacy/pharmacy_transcript_followup.py",
+    "mcs/homecare/pharmacy/pharmacy_reuse_writes.py"
+  ]
+}

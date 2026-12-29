@@ -2,6 +2,7 @@
 from calendar import monthrange
 from contextlib import ExitStack, nullcontext
 from datetime import date
+from inspect import Parameter, signature
 
 import homecare_facilities as facilities
 import homecare_links
@@ -26,12 +27,12 @@ def read_module(routes: homecare_registry.ModuleRoutes, db, route, params, *, al
     return spec["handler"](db, params, homecare_registry.context(allowed=allowed, **values))
 
 
-def write_module(routes: homecare_registry.ModuleRoutes, db, op, body, *, allowed, **values):
+def write_module(routes: homecare_registry.ModuleRoutes, db, op, body, *, allowed, actor_context=None, **values):
     """Authorize patient and record references inside the same boundary as the module handler."""
     spec = routes.writes.get(op)
     if spec is None:
         raise ValueError("bad_request")
-    ctx = homecare_registry.context(allowed=allowed, **values)
+    ctx = homecare_registry.context(allowed=allowed, actor_context=actor_context, **values)
     scope = spec.get("scope", homecare_registry.DEFAULT_SCOPE)
     # Preview comparisons share a snapshot. For an atomic write, an unlink must not slip between
     # the scope check and the handler's transaction. Never lock across a non-transactional operation.
@@ -53,7 +54,12 @@ def write_module(routes: homecare_registry.ModuleRoutes, db, op, body, *, allowe
             if routes.write_context is not None:
                 completion.enter_context(routes.write_context(db, op, ctx))
             if routes.api is not None:
-                return routes.api.write(db, op, body, allowed=allowed, **values)
+                # Older dispatchers may predate the staff session argument.
+                write = routes.api.write
+                params = signature(write).parameters
+                if "actor_context" in params or any(p.kind == Parameter.VAR_KEYWORD for p in params.values()):
+                    values["actor_context"] = actor_context
+                return write(db, op, body, allowed=allowed, **values)
             return spec["handler"](db, body, op, ctx)
 
 

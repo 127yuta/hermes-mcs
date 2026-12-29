@@ -46,6 +46,17 @@ async function scenario(test, {pharmacist = true} = {}) {
   }
 }
 
+async function promiseNeedsFollowUpUse() {
+  await scenario(async ({view, open, fact}) => {
+    const offered = purposes => {
+      Object.assign(fact, {source_kind: "transcript", purposes});
+      return content(open()).includes("約束を既存用件として登録");
+    };
+    assert.deepEqual([offered(["record"]), offered(["record", "carryover"])], [false, true]);
+    assert.ok(view);
+  });
+}
+
 async function compareOnly() {
   await scenario(async ({h, view, picker}) => {
     const [source, extra] = view.querySelectorAll("textarea");
@@ -504,4 +515,4 @@ async function chooseRemovedAgain() {
   });
 }
 
-module.exports = [clerkRecordAfterVisitChange, missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient, automaticReportHistory].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+module.exports = [promiseNeedsFollowUpUse, clerkRecordAfterVisitChange, missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient, automaticReportHistory].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

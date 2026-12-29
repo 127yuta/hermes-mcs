@@ -11,8 +11,8 @@ import pharmacy_outcomes
 import pharmacy_wishes as wishes
 
 
-def _choices(db, patient, *, on_day=None):
-    goals = {w["wish_id"]: w for w in wishes.applicable(db, patient, "plan", on_day=on_day)
+def _choices(db, patient, ctx, *, on_day=None):
+    goals = {w["wish_id"]: w for w in wishes.applicable(db, patient, "plan", on_day=on_day, ctx=ctx)
              if w["subject"] == w["speaker"] == "patient" and w["certainty"] == "direct"}
     problems = {row["problem_id"]: dict(row) for row in db.execute(
         "SELECT problem_id,version,title,status FROM pharmacy_problems WHERE patient_id=? ORDER BY problem_id DESC", (patient,))}
@@ -74,14 +74,14 @@ def _rows(db, patient, choices, *, where="", args=(), old=False):
 def history_for_impact(db, patient, ctx):
     """訂正で再確認が必要な目標も、閲覧可能な元の計画版に限って照合する。"""
     wishes.reader(db, patient, ctx)
-    return [row for row in _rows(db, patient, _choices(db, patient), old=True)
+    return [row for row in _rows(db, patient, _choices(db, patient, ctx), old=True)
             if not row.get("unavailable") and not row["withdrawn"] and not row["replaced_by"]]
 
 
 def for_intervention(db, patient, ctx, use_ids):
     """Keep reports on their original goal. Recheck today's permission and the exact live use."""
     wishes.reader(db, patient, ctx)
-    rows = _rows(db, patient, _choices(db, patient), old=True,
+    rows = _rows(db, patient, _choices(db, patient, ctx), old=True,
                  where="AND g.use_id IN (SELECT value FROM json_each(?)) AND g.withdrawn=0",
                  args=(json.dumps(use_ids),))
     return [g for g in rows if not g.get("unavailable") and g["use"] and g["use"]["version"] == g["use_version"]]
@@ -90,14 +90,14 @@ def for_intervention(db, patient, ctx, use_ids):
 def current(db, patient, ctx, *, on_day=None):
     """Open goals only. No statement or report becomes a plan field."""
     wishes.reader(db, patient, ctx)
-    return _rows(db, patient, _choices(db, patient, on_day=on_day))
+    return _rows(db, patient, _choices(db, patient, ctx, on_day=on_day))
 
 
 def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
     with nullcontext() if db.in_transaction else read_snapshot(db):
         wishes.reader(db, patient, ctx)
-        choices = _choices(db, patient)
+        choices = _choices(db, patient, ctx)
         anchors = [("problem", "problems", "problem_id"), ("revision", "plans", "revision_id"), ("use", "uses", "use_id")]
         selected = [item for item in anchors if item[0] in params]
         if len(selected) != 1:
@@ -124,7 +124,7 @@ def read(db, params, ctx):
         return result
 
 
-def _goal(db, patient, values, old):
+def _goal(db, patient, values, old, ctx):
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     bad = records.unknown_fields(values, ("wish_id", "wish_version", "problem_id", "problem_version", "revision_id",
@@ -146,15 +146,15 @@ def _goal(db, patient, values, old):
            ("wish_id", "wish_version", "problem_id", "problem_version", "revision_id", "plan_version")}
     for key in ("use_id", "use_version"):
         row[key] = records.record_id(values[key]) if values.get(key) is not None else None
-    source = _sources(row, _choices(db, patient))
+    source = _sources(row, _choices(db, patient, ctx))
     if not source or source["stale"] or (row["use_id"] is None) != (row["use_version"] is None):
         raise Conflict("version_conflict")
     return dict(row, goal=goal, review_on=day, reason=reason, withdrawn=0)
 
 
-def _feedback(db, patient, body, actor):
+def _feedback(db, patient, body, ctx):
     ident = records.record_id(body.get("goal_id"))
-    selected = _rows(db, patient, _choices(db, patient), where="AND g.goal_id=?", args=(ident,))
+    selected = _rows(db, patient, _choices(db, patient, ctx), where="AND g.goal_id=?", args=(ident,))
     if not selected:
         raise Conflict("version_conflict")
     item, = selected
@@ -177,7 +177,7 @@ def _feedback(db, patient, body, actor):
     if bad:
         raise records.InvalidFields(bad)
     return dict(goal_id=ident, respondent=respondent, respondent_name=name, words=words, observed_on=day,
-                version=len(item["reports"]) + 1, actor=actor)
+                version=len(item["reports"]) + 1, actor=ctx.actor)
 
 
 def write(db, body, op, ctx):
@@ -189,7 +189,7 @@ def write(db, body, op, ctx):
         patient = wishes.writer(db, body, ctx)
         if report:
             table, key = "pharmacy_goal_reports", "report_id"
-            fields = _feedback(db, patient, body, ctx.actor)
+            fields = _feedback(db, patient, body, ctx)
         else:
             table, key = "pharmacy_wish_goals", "goal_id"
             records.require_same_version({"version": _latest(db, patient)}, body.get("expected_version"))
@@ -201,7 +201,7 @@ def write(db, body, op, ctx):
                                  (patient, prior, prior)).fetchone()
                 if not old:
                     raise Conflict("version_conflict")
-            fields = _goal(db, patient, body.get("values"), old)
+            fields = _goal(db, patient, body.get("values"), old, ctx)
             fields.update(supersedes=prior, version=old["version"] + 1 if old else 1, actor=ctx.actor)
         fields.update(patient_id=patient, created_at=time.time())
         ident = db.execute(f"INSERT INTO {table}({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
