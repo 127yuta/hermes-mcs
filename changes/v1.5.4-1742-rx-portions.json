@@ -11,5 +11,5 @@
     "不均等量の入力中に原本の1回量を確認する必要があるときは、入力した量を残して内訳を開きます。確認を求められた後に「不均等」に切り替えても、F8やエラー一覧から内訳全体に移れます。",
     "空欄の位置と、回数を減らす前に入力した量は残ります。原本の内訳から回数や量を自動で補いません。登録する項目や承認条件も変わりません。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_lines.js", "docs/guides/LOCAL_CHAT.md"]
+  "refs": ["mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rx_batches.js", "docs/guides/LOCAL_CHAT.md"]
 }

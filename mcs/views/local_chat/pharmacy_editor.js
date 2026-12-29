@@ -117,11 +117,15 @@ function rxServerProblem(row, rp, name) {
 }
 function rxProblems(form, serverFields = []) {
   const grid = form.grid, issues = new Map();
-  const issue = (input, text, prefix = "", open = null, recheck = false) => {
-    if (input && !issues.has(input)) issues.set(input, {input, text, prefix, open, recheck});
-    return issues.get(input);
+  const issue = (input, text, prefix = "", open = null, recheck = false, doseRow = null) => {
+    if (!input) return;
+    if (!issues.has(input)) issues.set(input, {input, text, prefix, open, recheck});
+    const item = issues.get(input);
+    if (doseRow) (item.doseSources ??= new Map()).set(doseRow, text);
+    else item.sharedText ??= text;
   };
-  const withPrefix = prefix => (input, text, {recheck} = {}) => issue(input, text, prefix + "　", null, recheck);
+  const withPrefix = prefix => (input, text, {recheck, doseRow} = {}) =>
+    issue(input, text, prefix + "　", null, recheck, doseRow);
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   grid.prepProblems?.(issue, serverFields || []);
   grid.instructionProblems?.(issue, serverFields || []);
@@ -166,10 +170,7 @@ function rxProblems(form, serverFields = []) {
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
       for (const [input, text] of row.doseProblems()) {
-        const item = problem(input, text);
-        // Several drugs can point to one shared direction. Count that field once,
-        // but keep each drug and its own reason for the finder.
-        if (item && !rxDrugForField(input)) (item.doseSources ??= new Map()).set(row, text);
+        problem(input, text, {doseRow: rxDrugForField(input) ? null : row});
       }
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
@@ -221,6 +222,13 @@ function rxProblems(form, serverFields = []) {
       const {target, text} = rxServerProblem(row, rp, fields.join("."));
       issue(target, text, rp.getAttribute("aria-label") + " 薬剤" + row.number + "　");
     } else if (RX_FORM.some(([field]) => field === top)) issue(rxInput(form, top), "入力を確認してください。");
+  }
+  // Keep one destination for F8 and the summary. Only the finder splits reasons by source.
+  for (const item of issues.values()) {
+    if (!item.doseSources || !item.sharedText) continue;
+    item.prefix = grid.rpOf(item.input).getAttribute("aria-label") + "　";
+    const details = Array.from(item.doseSources, ([row, text]) => "薬剤" + row.number + "　" + text);
+    item.text = [item.sharedText, ...details].join("　");
   }
   return [...issues.values()];
 }
@@ -1020,6 +1028,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (jump && issues.length) correcting = true;
     if (correcting) return showProblems(issues, jump);
   };
+  grid.refreshProblems = refreshProblems;
   const receiveIssues = (positions, fields, jump = false) => {
     // Background comparisons must not mark an ordinary form before the first submission.
     if (!jump && !readFocus && !correcting) return false;
