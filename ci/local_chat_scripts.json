@@ -7507,6 +7507,7 @@
      "rxInstructionLine",
      "rxInstructionOrigin",
      "rxIsInfusion",
+     "rxRateNeedsWeight",
      "rxRecordedQuantity",
      "rxTargetLines",
      "rxTimings"

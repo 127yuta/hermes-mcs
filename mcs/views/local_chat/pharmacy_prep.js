@@ -725,12 +725,13 @@ function rxPrepEditor(grid, unmark) {
   grid.instructionReviewFields = () => {
     if (!grid.instructions.length) return [];
     const rows = namedRows(), rx = grid.collect();
+    const originFor = instructionOrigins(rows);
     return grid.instructions.map((item, i) => {
       const change = changedTarget(item, rows);
       if (change === "course") return [`追加指示${i + 1}`, courseWarning];
       if (change === "target") return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
       if (change === "pca") return [`追加指示${i + 1}`, pcaMessage(item)];
-      const current = {...item, targets: resolveTargets(item), value: currentValue(item, rows)};
+      const current = {...item, origin: originFor(item), targets: resolveTargets(item, rows), value: currentValue(item, rows)};
       return [`追加指示${i + 1}`, rxInstructionSummary(current, rx)];
     });
   };

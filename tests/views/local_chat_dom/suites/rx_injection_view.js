@@ -534,7 +534,7 @@ async function checkInactiveInfusionNotice() {
   } finally {h.restore();}
 }
 
-async function checkPcaNotice() {
+async function checkInfusionNotices() {
   const h = rxWorkspaceHarness({pharmacist: true});
   h.review(() => null);
   try {
@@ -543,6 +543,23 @@ async function checkPcaNotice() {
     const fill = instruction("injection_mix", {prep_mode: "single_fill", container: "syringe", bags: 1,
       components: [active()], total_volume: quantity("2")});
     const flow = instruction("continuous_infusion", {route: "continuous_sc", rate: checkedPca().value.basal_rate});
+    const checkBoth = async (items, check) => {
+      const rx = record([line], items);
+      const form = h.run("rxForm")(1, rx, () => {});
+      document.body.append(form);
+      try {
+        await settle();
+        form.querySelector('[data-rx-view="dose"]').click();
+        check(form.querySelector(".rx-injections"), form.querySelector(".rx-view-rule"));
+        const count = h.reviews.length;
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        assert.equal(h.reviews.length, count + 1);
+        const table = h.reviews.at(-1).controls.find(node => node.className.includes("rx-dose-table"));
+        check(openDose(table), table.querySelector(".rx-view-rule"));
+        assert.deepEqual(h.posts.at(-1)[1].values.instructions, rx.instructions);
+      } finally {form.remove();}
+    };
     const blocked = "不可（実施不可）";
     for (const [state, expected, ...others] of [
       ["contraindicated", blocked], ["legacy", "調剤には薬剤師の再確認が必要"],
@@ -554,31 +571,40 @@ async function checkPcaNotice() {
       if (state === "legacy") delete item.value.delivery_form.prescriber_order_confirmed;
       else if (state === "contraindicated" && others.length) item.value.confirmation.status = state;
       else if (state !== "confirmed") item.value.confirmation = {status: state};
-      const rx = record([line], [item, ...others]);
-      const check = view => {
+      await checkBoth([item, ...others], (view, rule) => {
         if (!expected) return assert.match(text(view), /追加指示1で投与方法を確認/);
+        assert.ok(text(rule).includes(expected));
         const row = view.querySelector(".rx-pack-member");
         assert.ok(text(row).includes(`追加指示1（麻薬PCA） ${expected}`), text(row));
         if (others.length) assert.match(text(row.querySelector(".rx-injection-order")), /追加指示2/);
         if (others.includes(flow)) {
           assert.deepEqual(text(row).match(/追加指示\d+で投与方法を確認/g), ["追加指示3で投与方法を確認"]);
         } else assert.doesNotMatch(text(view), /で投与方法を確認/);
-      };
-      const form = h.run("rxForm")(1, rx, () => {});
-      document.body.append(form);
-      try {
-        await settle();
-        form.querySelector('[data-rx-view="dose"]').click();
-        check(form.querySelector(".rx-injections"));
-        if (expected) assert.ok(text(form.querySelector(".rx-view-rule")).includes(expected));
-        const count = h.reviews.length;
-        await form.onsubmit({preventDefault() {}});
-        await settle();
-        assert.equal(h.reviews.length, count + 1);
-        check(openDose(h.reviews.at(-1).controls.find(node => node.className.includes("rx-dose-table"))));
-        assert.deepEqual(h.posts.at(-1)[1].values.instructions, rx.instructions);
-      } finally {form.remove();}
+      });
     }
+    const rate = {...flow.value.rate, numerator_unit: "mg", per_kg: true};
+    const missing = instruction(flow.kind, {...flow.value, rate});
+    const known = instruction(flow.kind, {...flow.value, rate: {...rate, weight_kg: "50"}});
+    for (const others of [[], [injection], [fill]]) {
+      await checkBoth([missing, ...others], (view, rule) => {
+        assert.match(text(rule), /体重の記載がないため、流量を比較できません/);
+        const row = view.querySelector(".rx-pack-member");
+        assert.doesNotMatch(text(view), /で投与方法を確認/);
+        assert.match(text(row.querySelector(".hc-caution")), /追加指示1（持続注射） 体重未記載・流量比較不可/);
+      });
+      await checkBoth([known, ...others], (view, rule) => {
+        assert.match(text(rule), /体重 50kg/);
+        assert.match(text(view), /追加指示1で投与方法を確認/);
+        assert.doesNotMatch(text(view), /体重未記載|比較不可/);
+      });
+    }
+    const pump = checkedPca();
+    pump.value.basal_rate = rate;
+    await checkBoth([pump, fill, flow], view => {
+      const row = text(view.querySelector(".rx-pack-member"));
+      assert.match(row, /追加指示1（麻薬PCA） 調剤には薬剤師の再確認が必要 体重未記載・流量比較不可/);
+      assert.deepEqual(row.match(/追加指示\d+で投与方法を確認/g), ["追加指示3で投与方法を確認"]);
+    });
     assert.equal(h.updated().length, 0);
   } finally {h.restore();}
 }
@@ -810,7 +836,7 @@ module.exports = [
   whenPharmacy(collected("前回Doで今回外した指示と元の版で解除済みの指示を区別", () => checkInjectionReviewState("do"))),
   whenPharmacy(collected("履歴からの下書きにも元の版の解除を引き継がない", () => checkInjectionReviewState("history"))),
   whenPharmacy(collected("混注を外した後の麻薬PCAと失効した持続注射の投与量を断定しない", checkStaleInjectionNotice)),
-  whenPharmacy(collected("麻薬PCAの実施不可・再確認・未確認を編集と登録前の薬品行に表示", checkPcaNotice)),
+  whenPharmacy(collected("麻薬PCAの実施不可・再確認・未確認と体重未記載を編集と登録前の薬品行に表示", checkInfusionNotices)),
   whenPharmacy(collected("混注の解除前後で指示なし・不明・再確認待ちを投与方法の確認先にしない", checkInactiveInfusionNotice)),
   whenPharmacy(collected("同じ剤の持続注射の番号と麻薬PCAの再確認を併記", () => checkConcurrentInfusion())),
   whenPharmacy(collected("混注を外して注射指示を残しても持続注射の番号と麻薬PCAの再確認を併記", () => checkConcurrentInfusion(true))),

@@ -2304,6 +2304,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-injections { margin-block-start: var(--space-8); }
 .rx-injections h4 { padding-block: var(--space-4); font-size: var(--fs); }
 .rx-injections .rx-pack-member { padding-block: var(--space-8); gap: var(--space-6) var(--space-12); }
+.rx-injections span.hc-caution { word-break: keep-all; }
 .rx-injection-source + .rx-injection-source { margin-block-start: var(--space-6); }
 .rx-injection-order, .rx-injection-part { display: grid; gap: var(--space-4); min-width: 0; }
 .rx-injection-order { font-size: var(--fs); }

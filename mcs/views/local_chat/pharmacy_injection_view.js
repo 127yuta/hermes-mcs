@@ -152,8 +152,10 @@ function rxInjectionNotice(related, state, lostTarget, pending) {
     for (const [index, {number, item}] of related.entries()) {
       if (index) notices.append("　");
       const check = rxInstructionConfirmation(item);
-      const warning = check && check.status !== "confirmed";
-      const status = rxInjectionStatus(item) || (warning && rxInstructionConfirmationLabel(check, true));
+      const rate = item.status === "confirmed" && (item.value?.rate || item.value?.basal_rate);
+      const warning = rxInstructionLine(check && check.status !== "confirmed" && rxInstructionConfirmationLabel(check, true),
+        rxRateNeedsWeight(rate) && "体重未記載・流量比較不可");
+      const status = rxInjectionStatus(item) || warning;
       const message = !status && !item._needsReconfirm ? "追加指示" + number + "で投与方法を確認" :
         rxInstructionLine(`追加指示${number}（${RX_IX_KINDS[item.kind].split("（")[0]}）`, status,
           item._needsReconfirm && "原本で再確認してください。");

@@ -613,14 +613,20 @@ async function checkCopiedInfusionMatches() {
       button(editor, "指示を反映").click();
       assert.ok(editor.hidden);
       const retained = {kind: "prescription", id, version};
+      const previous = `根拠 前の処方（第${version}版）`;
       if (sibling.dosage.amount === "2") {
         const other = grid.rows()[1];
         assert.deepEqual({...grid.collectInstructions()[0].origin}, retained);
         h.type(form, "1", other.inputs.amount);
         assert.equal(grid.collectInstructions()[0].origin.kind, "corrected");
+        assert.doesNotMatch(grid.instructionReviewFields()[0][1], /根拠 前の処方/);
         h.type(form, "2", other.inputs.amount);
         assert.deepEqual({...grid.collectInstructions()[0].origin}, retained);
+        assert.ok(grid.instructionReviewFields()[0][1].includes(previous));
         h.type(form, "1", other.inputs.amount);
+        grid.instructionTarget(1).click();
+        assert.equal(field("status").value, "unknown");
+        button(editor, "やめる").click();
         grid.rows()[0].before(other);
       }
       const number = sibling.dosage.amount === "2" ? 2 : 1;
@@ -635,6 +641,12 @@ async function checkCopiedInfusionMatches() {
       assert.equal(h.created().length, count + 1);
       const payload = h.created().at(-1)[1];
       assert.deepEqual(payload.values.instructions, [expected]);
+      const {fields} = h.reviews.at(-1);
+      const [, summary] = fields.find(([label]) => label === "追加指示1");
+      assert.match(summary, /持続注射.*不明（要確認）/);
+      if (unique) assert.ok(summary.includes(previous));
+      else assert.doesNotMatch(summary, /根拠 前の処方/);
+      assert.ok(fields.find(([label]) => label.includes("写し元"))[1].includes(`処方ID ${id} 第${version}版`));
       assert.deepEqual(payload.values.lines[number === 1 ? 1 : 0].dosage, {...sibling.dosage, amount: "1"});
       assert.equal(payload.values.copied_from, id);
       assert.equal(payload.expected_source_version, version);
