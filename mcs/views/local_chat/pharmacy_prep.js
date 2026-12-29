@@ -259,7 +259,7 @@ function rxPrepEditor(grid, unmark) {
   };
   // Bulk recovery and defaults rebuild objects. Match only one-to-one,
   // using the original row keys. A mixture's ratio follows ingredient order.
-  grid.relinkPrep = (scope, replacements) => {
+  const prepMatches = (scope, replacements) => {
     const rows = scope === "group" ? namedRows() : [];
     const unique = entries => {
       const result = new Map();
@@ -276,6 +276,14 @@ function rxPrepEditor(grid, unmark) {
     for (const [key, previous] of unique(prepPool(scope))) {
       if (previous && incoming.get(key)) matches.set(previous, incoming.get(key));
     }
+    return matches;
+  };
+  grid.losesPrepTargets = replacements => {
+    const matches = prepMatches("group", replacements);
+    return grid.instructions.some(item => item._scope === "group" && item._preps.some(prep => !matches.has(prep)));
+  };
+  grid.relinkPrep = (scope, replacements) => {
+    const matches = prepMatches(scope, replacements);
     for (const item of grid.instructions) {
       if (item._scope === scope) item._preps = item._preps.map(prep => matches.get(prep) || prep);
     }
@@ -499,7 +507,7 @@ function rxPrepEditor(grid, unmark) {
     grid.instructionInput = null;
   };
 
-  grid.loadInstructions = (items, {mode = "create", source = null} = {}) => {
+  grid.loadInstructions = (items, {mode = "create", source = null, previous = null} = {}) => {
     grid.clearInstructionEditor();
     const listItems = Array.isArray(items) ? items : [];
     hadSavedInstructions = mode === "edit" && listItems.length > 0;
@@ -522,6 +530,15 @@ function rxPrepEditor(grid, unmark) {
         cloned.targets.some(t => t.scope !== scope) || !["line", "rp", "prescription", "mix", "group"].includes(scope);
       if (mode === "copy") {
         if (entry.status === "confirmed") entry._needsReconfirm = true;
+        // A dated instruction must never turn into an open-ended one when its old dates are removed.
+        if (previous && (entry.starts_on || entry.ends_on || entry.value?.dates?.length || entry.value?.steps?.length)) {
+          previous.push(rxInstructionSummary(raw, grid.viewSource()));
+          entry._needsReconfirm = true;
+          entry.status = "unknown";
+          delete entry.starts_on;
+          delete entry.ends_on;
+          delete entry.value;
+        }
         if (source?.id && source?.version) entry.origin = {kind: "prescription", id: source.id, version: source.version};
         else entry.origin = {kind: "manual"};
         if (entry.kind === "processing" || entry.kind === "narcotic_pca") {
