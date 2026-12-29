@@ -231,6 +231,10 @@ class UnconfirmedRegularStartsTest(unittest.TestCase):
         result["excluded_rps"][0]["reasons"].append("mutated")
         self.assertEqual(plan, before)
 
+    def test_previous_prescription_without_id_is_not_eligible(self):
+        plan = mod.plan_candidates(self.current, [_entry(1, 1, prev_rx_extra={"prescription_id": None})])
+        self.assertEqual((plan["eligible_rps"], plan["excluded_rps"][0]["reasons"]), ([], ["period_eligibility_error"]))
+
     def test_non_string_role_is_rejected(self):
         for kw in ({"cur_extra": {"role": 1}}, {"prev_extra": {"role": ["new"]}}):
             with self.subTest(**kw):

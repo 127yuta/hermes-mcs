@@ -175,7 +175,7 @@ def _evaluate_entry(current, entry, dup_keys, ver_conflict):
     snap = _line_snapshot(cur_line, prev_rx, prev_end_str, batch_current=_batch_is_current(cur_line, prev_rx, prev_end_str))
     non_reg = snap["non_regular_reason"]
     p_nr = cont._non_regular_oral_reason(prev_line) if isinstance(prev_line, dict) else None
-    bad_prev_rx = isinstance(prev_rx, dict) and (prev_rx.get("voided_at") is not None or not cont._pos_int(prev_rx.get("version"))
+    bad_prev_rx = isinstance(prev_rx, dict) and (prev_rx.get("voided_at") is not None or prev_rx.get("prescription_id") is None or not cont._pos_int(prev_rx.get("version"))
                                                  or (prev_rx.get("current_version") is not None and (not cont._pos_int(prev_rx.get("current_version"))
                                                                                or prev_rx.get("current_version") != prev_rx.get("version")))
                                                  or (prev_rx.get("period_consistent") is not None and prev_rx.get("period_consistent") is not True))
