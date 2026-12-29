@@ -10,9 +10,10 @@ import pharmacy_care_transitions as transitions
 from pharmacy_change_impact import archived_prescriptions
 import pharmacy_copy
 import pharmacy_expected as expected
+import pharmacy_fill_basis as fill_basis
 import pharmacy_inquiries as inquiries
 import pharmacy_instructions
-from pharmacy_medication_changes import SLOTS, product
+from pharmacy_medication_changes import SLOTS
 import pharmacy_medication_review as review
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_history as history
@@ -327,8 +328,9 @@ class Evidence:
             courses[editing] = current
         else:
             current = review._include_draft(courses, source_keys, current)
-        skipped = []
-        products = {product(rx["lines"][n - 1]) for n in self.links}
+        previous = {pos: review._line(rx, old) for old, pos in self.links.items()}
+        lines = {pos: ref["line"] for pos, ref in previous.items()}
+        skipped, pairs = [], []
         for ident in sorted(others):
             other = courses[ident]
             same_day = other["issued_on"] in (rx["issued_on"], current["issued_on"])
@@ -336,14 +338,17 @@ class Evidence:
             if other["prescription_kind"] == "regular" and same_source:
                 self.add(self.links.values(), "prescription", _edition(other),
                          ["multiple_papers" if same_day else "newer_regular"], start=other["issued_on"], packing=True)
-            elif same_source or same_day:
-                # 同日別紙の確認は残す。別の処方元から旧行を指定した指示は下の時点別照合で扱う。
+            elif same_day:
+                for n, candidates in fill_basis.same_day_candidates(lines, other["lines"]):
+                    peer = dict(review._line(other, n), reason="same_day")
+                    pairs.extend((previous[pos], peer) for pos in candidates)
+            elif same_source:
+                # 旧行を指定した指示は処方元にかかわらず下の時点別照合で扱う。
                 defined = {item.get("position") for item in other.get("medication_changes", ())}
-                reason = "same_day" if same_day else "relation_missing"
-                skipped.extend(dict(review._line(other, n), reason=reason) for n, line in enumerate(other["lines"], 1)
-                               if n not in defined and product(line) in products)
+                skipped.extend(review._line(other, n) for n in range(1, len(other["lines"]) + 1) if n not in defined)
+        pairs.extend(review._product_pairs(previous.values(), skipped))
         events, editions = review._events(db, self.patient, courses)
-        self._events(events, courses, current, editions, source_keys, skipped)
+        self._events(events, courses, current, editions, source_keys, previous, pairs)
 
     def _event_checks(self, events, decisions, overlaps, day, watched, previous):
         """この区間の時点別判定。直接指示と、別の行が有効な間だけの重複を区別する。"""
@@ -397,33 +402,35 @@ class Evidence:
                             checks[i, slot, pos].add(event["item"]["confirmation"])
         return {("medication_change", *key): reasons for key, reasons in checks.items()}
 
-    def _events(self, events, courses, current, editions, source_keys, skipped):
-        repeated, present = review._repeated(self.previous), review._repeated(current)
-        if not events and not repeated and not present and not skipped:
+    def _events(self, events, courses, current, editions, source_keys, previous, pairs):
+        # 前回の定期同士は複製時の重なりも確認する。今回と別紙は実際の服用期間だけを比べる。
+        bounded = {peer["prescription_id"] for _, peer in pairs} | {current["prescription_id"]}
+        present = review._repeated(current)
+        pairs.extend(review._product_pairs(previous.values(), review._repeated(self.previous)))
+        pairs.extend(review._product_pairs(present, present))
+        if not events and not pairs:
             return
-        previous = {pos: review._line(self.previous, old) for old, pos in self.links.items()}
         watched = {review._key(ref): pos for pos, ref in previous.items()}
         watched.update({(current["prescription_id"], current["version"], pos): pos
                         for pos in range(1, len(current["lines"]) + 1)})
         boundary = min(self.starts.values()) or "0001-01-01"
-        bounded = {ref["prescription_id"] for ref in skipped} | {current["prescription_id"]}
+        # 期間未定の行で全体の終端が開いても、ほかの行は包装の最終日まで服用日を区別する。
+        first = min([self.previous["issued_on"], *(day for day in self.starts.values() if day)])
+        last = max((end for _, end, _ in self.ends.values() if end), default=current["issued_on"])
         windows = review._review_intervals(courses, events, editions, source_keys, boundary,
-                                          self.through or "9999-12-31", bounded)
-        # 前回の定期同士は複製時の重なりも確認する。今回の行同士は今回の実際の期間だけを比べる。
-        comparisons = ((previous.values(), repeated + skipped), (present, present))
+                                          self.through or "9999-12-31", bounded, detail=(first, last))
         spans = defaultdict(list)
         for day, following, resolved, decisions, overlaps in windows:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
-            for rows, others in comparisons:
-                for row, slot, other in review._overlapping_lines(rows, others, overlaps):
-                    pos = watched[review._key(row)]
-                    key = review._key(other)
-                    checks["prescription", key, slot, pos] = {other.get("reason", "relation_missing")}
-                    state = decisions[slot].get(key)
-                    for i in state.pending if state else ():
-                        if slot in overlaps.effective[i] and events[i]["item"]["confirmation"] != "confirmed":
-                            checks.setdefault(("medication_change", i, slot, pos), set()).update(
-                                ("relation_missing", events[i]["item"]["confirmation"]))
+            for row, slot, other in review._overlapping_lines(pairs, overlaps):
+                pos = watched[review._key(row)]
+                key = review._key(other)
+                checks["prescription", key, slot, pos] = {other.get("reason", "relation_missing")}
+                state = decisions[slot].get(key)
+                for i in state.pending if state else ():
+                    if slot in overlaps.effective[i] and events[i]["item"]["confirmation"] != "confirmed":
+                        checks.setdefault(("medication_change", i, slot, pos), set()).update(
+                            ("relation_missing", events[i]["item"]["confirmation"]))
             for key, reasons in checks.items():
                 # 無関係な薬の境界で根拠を分割すると、照合内容が同じでも revision が変わってしまう。
                 intervals = spans[key]
