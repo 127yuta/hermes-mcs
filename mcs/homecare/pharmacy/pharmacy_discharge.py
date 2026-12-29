@@ -372,9 +372,16 @@ def _count_at_handoff(db, patient, windows, result):
             item["unknown"] += active is None
 
 
-def _rows(db, patient_id, *, history=None):
+def _rows(db, patient_id, *, history=None, for_transitions=False):
     where, args = (_CURRENT, (patient_id,)) if history is None else (
         "coalesce(e.original_id,e.entry_id)=?", (patient_id, history))
+    # The pinned meeting fields must stay hidden after a correction. Only the
+    # transition revision also needs the latest version, even for a stale link.
+    fields = join = ""
+    if for_transitions:
+        fields = ", latest.version AS current_meeting_version"
+        join = """LEFT JOIN patient_meetings latest ON latest.meeting_id=json_extract(h.details,'$.meeting_id')
+                  AND latest.patient_id=e.patient_id"""
     rows = db.execute(f"""
         SELECT e.*,coalesce(e.original_id,e.entry_id) AS root_id,{_STALE} AS stale,
                e.inquiry_id IS NOT NULL AND i.inquiry_id IS NULL AS inquiry_mismatch,
@@ -382,8 +389,8 @@ def _rows(db, patient_id, *, history=None):
                coalesce(json_extract(e.details,'$.inquiry_target'),
                         CASE WHEN i.version=e.inquiry_version THEN i.to_whom END) AS inquiry_target,
                i.version AS current_inquiry_version,s.active AS owner_active,
-               m.meeting_date,m.discharge_planned_on,m.discharge_rx_note,m.medication_handover
-        {_JOINS} WHERE e.patient_id=? AND {where} ORDER BY e.entry_id DESC""", args)
+               m.meeting_date,m.discharge_planned_on,m.discharge_rx_note,m.medication_handover{fields}
+        {_JOINS} {join} WHERE e.patient_id=? AND {where} ORDER BY e.entry_id DESC""", args)
     return [dict(dict(row), details=json.loads(row["details"])) for row in rows]
 
 
@@ -423,7 +430,7 @@ def _verify_observations(db, patient, rows, *, home=None):
 def verified_transitions(db, patient, reader, *, home, include):
     """Select whole transitions locally before requesting any of their posts."""
     children = defaultdict(list)
-    rows = _rows(db, patient)
+    rows = _rows(db, patient, for_transitions=True)
     _verify_observations(db, patient, rows, home=home)
     for row in rows:
         children[row["transition_id"]].append(row)

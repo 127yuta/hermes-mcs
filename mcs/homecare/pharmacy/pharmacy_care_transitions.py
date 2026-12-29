@@ -38,25 +38,54 @@ class _Course:
     confirmed: bool
     pending: tuple
     first_dose: str | None
-    dose_dates: tuple[str, ...]
+    rules: tuple[dict, ...]
+
+    @property
+    def earliest(self):
+        """A later confirmed instruction cannot put an earlier pending interval out of scope."""
+        return min([self.start or "", *(day for day, _ in self.pending if day)])
 
     def covers(self, timing):
         if not timing or not self.slots:
             return True
         return timing == self.timing if self.timing else timing in self.slots
 
+    def excludes_pack(self, timing, start, end):
+        """Each instruction restricts only its own dates. A wholly enumerated course admits no other days."""
+        slot = timing or self.timing
+        only_dates = bool(self.rules) and not self.pending
+        covered = 0
+        for rule in self.rules:
+            if (rule["value"]["pattern"] != "specific_dates"
+                    or (rule.get("timings") and slot not in rule["timings"])):
+                only_dates = False
+                continue
+            first = max(start, rule.get("starts_on", start))
+            last = min(end, rule.get("ends_on", end))
+            if first <= last:
+                count = sum(first <= day <= last for day in rule["value"]["dates"])
+                if count < _days(first, last):
+                    return True
+                # Confirmed instructions on a slot cannot overlap.
+                covered += count
+        return only_dates and covered < _days(start, end)
 
-def _dosing_days(line, rules, start, end):
-    """Keep the explicit dates used for both the first dose and the pack check."""
+
+def _days(start, end):
+    return (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+
+
+def _first_dose(line, rules, start, end):
+    """Only an unambiguous initial dose may be shown on the new prescription."""
     if any(pharmacy_directions.spacing(line)) or any(r["value"].get("start_basis") == "unknown" for r in rules):
-        return None, ()
+        return None
     if all(r["value"]["pattern"] == "daily" for r in rules):
-        return start, ()
+        return start
     if len(rules) == 1 and rules[0]["value"]["pattern"] == "specific_dates" and (dates := rules[0]["value"].get("dates")):
         first = min(dates)
         if start <= first <= end:
-            return first, tuple(dates)
-    return None, ()
+            return first
+    return None
 
 
 def _courses(rx):
@@ -73,13 +102,14 @@ def _courses(rx):
                             if r["status"] not in ("none", "not_applicable", "confirmed"))
             # An unconfirmed exception is a separate check for its effective
             # interval. It does not erase the underlying course's boundaries.
-            known = [dict(r, timings=[]) for r in selected if r["status"] == "confirmed"]
-            if not slots and any(r.get("timings") and r["status"] == "confirmed" for r in selected):
+            known = tuple(r for r in selected if r["status"] == "confirmed")
+            if not slots and any(r.get("timings") for r in known):
                 # The remaining timings cannot be identified. A single dated
                 # exception is not the period of the entire medicine.
                 period = {"mark": "unknown"}
             else:
-                period = expected.line_period(dict(line, schedule_instructions=known), rx["issued_on"])
+                period = expected.line_period(dict(line, schedule_instructions=[dict(r, timings=[]) for r in known]),
+                                              rx["issued_on"])
             start = period.get("start") if period["mark"] != "point" else None
             end = period.get("end") or period.get("recorded_end")
             if period.get("start_substituted"):
@@ -92,8 +122,8 @@ def _courses(rx):
                              and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
             end = end.isoformat() if end else None
-            first, dates = _dosing_days(line, known, start, end) if confirmed and not pending else (None, ())
-            yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, dates)
+            first = _first_dose(line, known, start, end) if confirmed and not pending else None
+            yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
 
 
 def _by_position(courses):
@@ -104,17 +134,18 @@ def _by_position(courses):
 
 
 def _pack_conflict(courses, timing, seen):
-    """A placed pack must agree with both the slot and any explicit dose days for that slot."""
-    if not timing:
+    """Do not assign a pack with an unknown slot to the first matching course."""
+    if not seen or not seen["current"] or seen["stale"]:
         return None
-    course = next((c for c in courses if c.covers(timing)), None)
-    if not course:
+    possible = [c for c in courses if c.covers(timing)]
+    if not possible:
         return "timing_mismatch"
-    if course.dose_dates and seen["result"] == "set" and seen["starts_on"]:
+    if seen["result"] == "set":
         start, end = seen["starts_on"], seen["ends_on"]
-        days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
-        if sum(start <= day <= end for day in course.dose_dates) < days:
+        if start and all(c.excludes_pack(timing, start, end) for c in possible):
             return "schedule_mismatch"
+        if not timing or not start:
+            return "pack_time_unknown"
     return None
 
 
@@ -152,23 +183,35 @@ class _Review:
         selected = [c for c in previous if position is None or c.position == position]
         if not selected:
             raise ValueError("not_found")
-        self.courses = [c for c in selected if not through or not c.start or c.start <= through]
+        self.courses = [c for c in selected if not through or c.earliest <= through]
         if not self.courses:
             raise ValueError("bad_request")
-        self.earliest = min(c.start or "" for c in self.courses)
+        self.earliest = min(c.earliest for c in self.courses)
         self.items = []
-        self.evidence_versions = {}
+        self.entry_versions = {}
+        self.pack_ids = set()
         self.start_candidates = []
         self.current_conflicts = set()
 
     def remember(self, row):
-        """A second correction can change the evidence without changing an existing hold."""
-        observation = None
+        """Track independent sources even when another one has already invalidated the entry."""
+        self.entry_versions[row["root_id"]] = (
+            row["version"], bool(row["stale"]), bool(row.get("post_stale")), row["current_meeting_version"],
+            row["current_inquiry_version"], row["inquiry_status"], row["inquiry_mismatch"])
         if seen := row.get("observation"):
-            observation = (seen["observation_id"], seen["version"], seen["current_visit_version"],
-                           seen["current"], seen["stale"])
-        self.evidence_versions[row["root_id"]] = (row["version"], bool(row["stale"]),
-                                                 bool(row.get("post_stale")), observation)
+            self.pack_ids.add(seen["observation_id"])
+
+    def evidence_versions(self, home):
+        """Use the existing newest-first history to follow corrections to a referenced pack, including cancellation."""
+        latest, packs = {}, {}
+        for seen in home:
+            ident = seen["observation_id"]
+            if seen["supersedes"]:
+                latest[seen["supersedes"]] = latest.get(ident, ident)
+            if ident in self.pack_ids:
+                packs[ident] = (seen["version"], latest.get(ident), seen["current_visit_version"],
+                                seen["current"], seen["stale"], tuple(t["stale"] for t in seen["targets"]))
+        return self.entry_versions, packs
 
     def overlaps(self, start, end):
         """An unknown start or end cannot exclude a record from the review."""
@@ -182,7 +225,7 @@ class _Review:
         for c in self.courses:
             if target.positions is not None and c.position not in target.positions:
                 continue
-            if c.start and end and end < c.start:
+            if end and end < c.earliest:
                 continue
             if not c.covers(timing):
                 continue
@@ -291,7 +334,7 @@ def _discharge_events(header):
         yield "discharge_date_unknown", None, True
 
 
-def _medicine(review, header, row):
+def _medicine(review, header, row, targets):
     stale = bool(header["stale"] or row["stale"])
     ref = {"root_id": row["root_id"], "version": row["version"]}
     reasons = []
@@ -307,7 +350,7 @@ def _medicine(review, header, row):
     if not data.get("use_source") or data.get("used") in (None, "", "不明", "未確認", "確認できず"):
         reasons.append("use_unknown")
 
-    for target in review.targets(row):
+    for target in targets:
         reference = ref | review.current_reference(target)
         yield target, reference, [*reasons, *target.checks()], row
 
@@ -318,26 +361,33 @@ def _transitions(review, db, patient, reader, home):
     # supply the end of a readmission; a nearby discharge is not enough.
     stays = {r["started_on"]: r["ended_on"] for r in absences if r["kind"] == "hospital"}
     ends = {end for start, end in stays.items() if end and review.overlaps(start, end)}
+    line_targets = {}
 
     def include(header, lines):
         data = header["details"]
         readmitted = data.get("readmitted_on")
-        if readmitted and review.overlaps(readmitted, stays.get(readmitted)):
-            return True
-        # A later actual discharge can identify the affected drugs even
-        # when the discharge itself lies beyond the proposed end.
-        if data.get("discharged_on") in ends:
-            return True
         # A missing actual date can be no later than readmission. Do not
         # substitute that upper bound for the missing date in the result.
-        for _, day, _ in _discharge_events(header):
-            latest = day or readmitted
-            if not review.overlaps(day, latest):
+        windows = [(day, day or readmitted) for _, day, _ in _discharge_events(header)
+                   if review.overlaps(day, day or readmitted)]
+        boundary = data.get("discharged_on") in ends
+        if boundary:
+            # A later discharge still identifies drugs for an overlapping stay.
+            windows.append((None, data["discharged_on"]))
+        relevant = boundary or bool(readmitted and review.overlaps(readmitted, stays.get(readmitted)))
+        if not windows:
+            return relevant
+        # Save local evidence before post verification and before hiding exclusions.
+        # At a hospital boundary even an unrelated line can narrow the stay's scope.
+        for line in lines:
+            targets = review.targets(line)
+            if any(c for start, end in windows for target in targets for c in review.matching(start, end, target)):
+                review.remember(line)
+                relevant = True
+            elif not boundary:
                 continue
-            if not lines or any(c for line in lines for target in review.targets(line)
-                                for c in review.matching(day, latest, target)):
-                return True
-        return False
+            line_targets[line["root_id"]] = targets
+        return relevant or not lines
 
     groups = discharge.verified_transitions(db, patient, reader, home=home, include=include)
     boundaries = defaultdict(list)
@@ -349,8 +399,9 @@ def _transitions(review, db, patient, reader, home):
         readmitted = header["details"].get("readmitted_on")
         if readmitted:
             readmissions.append((readmitted, ref, header["stale"]))
-        medicines = [item for line in lines if line["state"] != "excluded" or line["stale"] or header["stale"]
-                     for item in _medicine(review, header, line)]
+        medicines = [item for line in lines if line["root_id"] in line_targets
+                     and (line["state"] != "excluded" or line["stale"] or header["stale"])
+                     for item in _medicine(review, header, line, line_targets[line["root_id"]])]
         if not lines:
             checks = ["target_unknown"]
             if header["stale"]:
@@ -361,8 +412,6 @@ def _transitions(review, db, patient, reader, home):
                 # A same-day readmission cannot inherit the earlier stay's targets.
                 previous_stay = day == readmitted and stays.get(day) == day
                 boundaries[day].append([] if previous_stay else [target for target, *_ in medicines])
-                for row in lines:
-                    review.remember(row)
             for target, line, checks, row in medicines:
                 reasons = [reason, *checks] if active else [reason]
                 reference = ref | line
@@ -370,10 +419,9 @@ def _transitions(review, db, patient, reader, home):
                     # Confirmation alone is not a new start instruction for the old course.
                     reasons.append("check_restart")
                 confirmed = row["state"] == "confirmed" and not (header["stale"] or row["stale"])
-                if review.add("discharge", reference, reasons, target=target,
-                              start=day, end=day, latest=readmitted, hold=active,
-                              check_start=reason == "discharged" and confirmed):
-                    review.remember(row)
+                review.add("discharge", reference, reasons, target=target,
+                           start=day, end=day, latest=readmitted, hold=active,
+                           check_start=reason == "discharged" and confirmed)
     for day, ref, stale in readmissions:
         _stay(review, boundaries, "readmitted", day, stays.get(day), ref, stale=stale)
     for row in absences:
@@ -427,14 +475,14 @@ def _packs(review, rows):
             reasons.append("evidence_changed")
         if not row["witnessed"]:
             reasons.append("not_witnessed")
-        if not start or row["timing"] == "unknown":
-            reasons.append("pack_time_unknown")
         reference = {"observation_id": row["observation_id"], "version": row["version"],
                      "visit_version": row["current_visit_version"]}
         for target in review.targets(pack=row):
             # A matching new pack alone says nothing about remaining old packs.
             unresolved = row["stale"] or bool(target.conflict) or row["result"] == "unclear"
             if target.current_position is not None and not unresolved:
+                if any(review.matching(start, end, target)):
+                    review.pack_ids.add(row["observation_id"])
                 continue
 
             def needs_check(course):
@@ -442,8 +490,12 @@ def _packs(review, rows):
                 return unresolved or (row["result"] == "set" and (
                     target.positions is None or not target.timing or not end or not course.end or end > course.end))
 
-            review.add("home-observations", reference | review.current_reference(target),
-                       [*reasons, *target.checks()], start=start, end=end, target=target, hold=needs_check)
+            checks = target.checks()
+            if (not start or row["timing"] == "unknown") and "pack_time_unknown" not in checks:
+                checks.append("pack_time_unknown")
+            if review.add("home-observations", reference | review.current_reference(target),
+                          [*reasons, *checks], start=start, end=end, target=target, hold=needs_check):
+                review.pack_ids.add(row["observation_id"])
 
 
 def read(db, params, ctx):
@@ -499,7 +551,7 @@ def read(db, params, ctx):
         _residencies(review, db, patient)
         _packs(review, (row for row in home if row["current"]))
         review.resolve_starts()
-        revision = payload_hash([result, source, comparison, review.evidence_versions,
+        revision = payload_hash([result, source, comparison, review.evidence_versions(home),
                                  homecare_links.history_heads(db, patient_id=patient)])
         if "revision" in params and params["revision"] != revision:
             raise Conflict("version_conflict")
