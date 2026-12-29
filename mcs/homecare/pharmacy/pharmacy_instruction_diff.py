@@ -369,6 +369,46 @@ def _compare_component_list(a_list, b_list, src_to_rx, *, kind):
     return _combined_axis(a_list, b_list, checks, default_reason="component_mismatch")
 
 
+_PRN_EXACT_KEYS = ("condition", "max_times", "max_per_day")
+_PRN_ALL_KEYS = (*_PRN_EXACT_KEYS, "min_interval_hours", "min_interval_minutes")
+
+
+def _compare_prn_interval(va, vb):
+    """Compare PRN minimum intervals without implicit hour<->minute rewriting."""
+    a_h, a_m = va.get("min_interval_hours"), va.get("min_interval_minutes")
+    b_h, b_m = vb.get("min_interval_hours"), vb.get("min_interval_minutes")
+    a_val = {k: va[k] for k in ("min_interval_hours", "min_interval_minutes") if k in va} or None
+    b_val = {k: vb[k] for k in ("min_interval_hours", "min_interval_minutes") if k in vb} or None
+    if a_val is None and b_val is None:
+        return _axis("same", None, None)
+    if a_val is None or b_val is None:
+        return _axis("uncomparable", a_val, b_val, reason="not_recorded")
+    if (a_h is not None and a_m is not None) or (b_h is not None and b_m is not None):
+        return _axis("uncomparable", a_val, b_val, reason="different_time_unit")
+    if a_h is not None and b_h is not None:
+        if type(a_h) is not int or type(b_h) is not int:
+            return _axis("uncomparable", a_val, b_val, reason="invalid_number")
+        return _compare_exact(a_h, b_h)
+    if a_m is not None and b_m is not None:
+        if type(a_m) is not int or type(b_m) is not int:
+            return _axis("uncomparable", a_val, b_val, reason="invalid_number")
+        return _compare_exact(a_m, b_m)
+    # 1時間と60分など単位が異なる場合は原表記を書き換えず比較不能とする。
+    return _axis("uncomparable", a_val, b_val, reason="different_time_unit")
+
+
+def _compare_prn_block(va, vb):
+    a_block = {k: va[k] for k in _PRN_ALL_KEYS if k in va} or None
+    b_block = {k: vb[k] for k in _PRN_ALL_KEYS if k in vb} or None
+    if a_block is None and b_block is None:
+        return _axis("same", None, None)
+    if a_block is None or b_block is None:
+        return _axis("uncomparable", a_block, b_block, reason="not_recorded")
+    checks = [_compare_exact(va.get(key), vb.get(key)) for key in _PRN_EXACT_KEYS]
+    checks.append(_compare_prn_interval(va, vb))
+    return _combined_axis(a_block, b_block, checks)
+
+
 def _compare_dict_block(a, b, quantity_keys=(), number_keys=(), exact_keys=()):
     if a is None and b is None:
         return _axis("same", None, None)
@@ -411,11 +451,7 @@ def _compare_values(kind, a_item, b_item, src_to_rx):
         )
         axes["steps"] = _compare_steps(va.get("steps"), vb.get("steps"))
         axes["direction"] = _compare_exact(va.get("direction"), vb.get("direction"))
-        axes["prn"] = _compare_dict_block(
-            {k: va[k] for k in ("condition", "max_times", "max_per_day", "min_interval_hours") if k in va} or None,
-            {k: vb[k] for k in ("condition", "max_times", "max_per_day", "min_interval_hours") if k in vb} or None,
-            exact_keys=("condition", "max_times", "max_per_day", "min_interval_hours"),
-        )
+        axes["prn"] = _compare_prn_block(va, vb)
     elif kind == "packing":
         axes["method"] = _compare_exact(va.get("method"), vb.get("method"))
         axes["group_label"] = _compare_exact(va.get("group_label"), vb.get("group_label"))

@@ -163,7 +163,7 @@ def _schedule_display(schedules, *, bounded_line):
             for key in ("pattern", "start_basis", "weekdays", "dates", "on_days", "off_days", "cycles", "phase",
                         "direction", "calendar_days", "dose_days", "quantity", "per_day", "steps",
                         "quantity_unknown", "per_day_unknown",
-                        "condition", "max_times", "max_per_day", "min_interval_hours"):
+                        "condition", "max_times", "max_per_day", "min_interval_hours", "min_interval_minutes"):
                 if key in val:
                     entry[key] = val[key]
             # A timing may have a shorter application window than its siblings. Keep derived
