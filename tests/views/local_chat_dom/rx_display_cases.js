@@ -456,4 +456,174 @@ async function checkDisplayEditor() {
   } finally {document.activeElement = active; clock.now = now; Object.assign(sandbox, prior); h.restore();}
 }
 
-module.exports = {displayRecord, checkDisplaySources, checkDisplayCases, checkDisplayEditor};
+function reworkRecord(id) {
+  const test = sheet.rework_scenarios[id];
+  const morningEntry = {code: "1011000400000000", name: "１日１回朝食後　服用", per_day: 1};
+  const amPmEntry = {code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2};
+  let lines = [];
+  let prep_groups = [];
+  const instructions = [];
+  if (id === "mixed_days_do") {
+    lines = [
+      rxElectronicLine("合成混在錠A", {rp_no: 1, drug_code: "690000401", amount: "1", unit: "錠", days: 7, entry: morningEntry, timings: ["morning"]}),
+      rxElectronicLine("合成混在錠B", {rp_no: 2, drug_code: "690000402", amount: "1", unit: "錠", days: 21, entry: morningEntry, timings: ["morning"]}),
+      rxElectronicLine("合成混在錠C", {rp_no: 3, drug_code: "690000403", amount: "1", unit: "錠", days: 28, entry: morningEntry, timings: ["morning"]}),
+    ];
+    instructions.push({
+      kind: "schedule", targets: [{scope: "rp", number: 1}], status: "confirmed",
+      value: {pattern: "weekdays", weekdays: ["mon", "thu"]},
+    });
+  } else if (id === "fix_second_of_four") {
+    lines = [1, 2, 3, 4].map(n => rxElectronicLine(`合成四件錠0${n}`, {
+      rp_no: n, drug_code: String(690000410 + n), amount: n === 2 ? "2" : "1", unit: "錠", days: 7,
+      entry: morningEntry, timings: ["morning"],
+    }));
+  } else if (id === "sixty_morning_only") {
+    lines = Array.from({length: 60}, (_, i) => {
+      const n = i + 1, odd = n % 2 === 1;
+      return rxElectronicLine(`${odd ? "見本朝錠" : "見本朝夕錠"}${String(n).padStart(2, "0")}`, {
+        rp_no: Math.floor(i / 2) + 1, drug_code: String(690000500 + n), amount: odd ? "1" : "2", unit: "錠", days: 7,
+        entry: odd ? morningEntry : amPmEntry, timings: odd ? ["morning"] : ["morning", "evening"],
+      });
+    });
+    prep_groups = [{group_no: 1, kind: "one_pack", label: "合成朝包", timings: ["morning"], positions: [1, 3]}];
+  } else if (id === "midway_separate_pack") {
+    lines = [rxElectronicLine("合成途中錠A", {
+      rp_no: 1, drug_code: "690000421", amount: "2", unit: "錠", days: 14, entry: amPmEntry, timings: ["morning", "evening"],
+    })];
+    instructions.push(
+      {kind: "packing", targets: [{scope: "line", number: 1}], status: "confirmed",
+        timings: ["morning", "evening"], starts_on: "2026-12-20", ends_on: "2026-12-26", value: {method: "one_pack"}},
+      {kind: "packing", targets: [{scope: "line", number: 1}], status: "confirmed",
+        timings: ["morning"], starts_on: "2026-12-27", ends_on: "2027-01-02", value: {method: "separate"}},
+    );
+  } else if (id === "repeat_usage_six_rps") {
+    lines = [1, 2, 3, 4, 5, 6].map(n => rxElectronicLine(`合成反復錠0${n}`, {
+      rp_no: n, drug_code: String(690000430 + n), amount: "1", unit: "錠", days: 7, entry: morningEntry, timings: ["morning"],
+    }));
+  } else if (id === "unequal_missing_mid_code") {
+    lines = [rxElectronicLine("合成不均等錠A", {
+      rp_no: 1, drug_code: "690000441", amount: "3", unit: "錠", days: 7,
+      entry: amPmEntry, timings: ["morning", "evening"], portions: ["1", "1"],
+    })];
+  } else {
+    throw new Error(`unknown rework scenario: ${id}`);
+  }
+  const read = ["rx", "handbook"].includes(test.source);
+  return rxPreviousRecord({
+    version: sheet.conditions.version, issued_on: sheet.conditions.clock.slice(0, 10),
+    received_at: sheet.conditions.clock.slice(0, 16), period_confirmed_at: null, period_confirmed_by: null,
+    entry_method: read ? "read" : test.source, read_source_kind: read ? (test.source === "rx" ? "rx" : "techo") : null,
+    lines, rp_numbers: lines.map(line => line.rp_no), prep_groups, mixes: [], instructions,
+  });
+}
+
+function validateReworkContract(spec, scenarios) {
+  const errors = [];
+  if (spec.production_logging !== false) errors.push("production_logging");
+  if (!spec.baseline_sha || !spec.safety_reference_key) errors.push("spec_fields");
+  if (spec.metric_keys.includes(spec.safety_reference_key)) errors.push("safety_mixed_with_rework");
+  const coveredIssues = new Set();
+  const orders = [];
+  for (const [id, test] of Object.entries(scenarios)) {
+    orders.push(test.order);
+    if (!sheet.counts[test.goal]) errors.push(`${id}:goal`);
+    if (!Number.isInteger(test.remaining) || test.remaining < 0) errors.push(`${id}:remaining`);
+    if (!test.expected_target_keys?.length || !test.baseline_gap) errors.push(`${id}:contract`);
+    for (const ref of test.issue_refs || []) coveredIssues.add(ref);
+    const metrics = test.rework_metrics || {};
+    for (const key of [...spec.metric_keys, spec.safety_reference_key]) {
+      const value = metrics[key];
+      if (!Object.hasOwn(metrics, key) || (value !== null && (!Number.isInteger(value) || value < 0))) {
+        errors.push(`${id}:metric:${key}`);
+      }
+    }
+  }
+  if (orders.join(",") !== "1,2,3,4,5,6") errors.push("scenario_order");
+  for (let n = 1736; n <= 1742; ++n) {
+    if (!coveredIssues.has(`#${n}`)) errors.push(`missing_issue:#${n}`);
+  }
+  return errors;
+}
+
+function reworkErrors(h, id, rx) {
+  const test = sheet.rework_scenarios[id], errors = new Set();
+  const view = h.run("rxReadView")(rx);
+  const rows = view.querySelector(".rx-table").querySelector("tbody").children;
+  assert.equal(rows.length, rx.lines.length, id);
+  let rp;
+  for (const [i, row] of rows.entries()) {
+    if (row.children[0].textContent !== "—") rp = row.children[0].textContent;
+    const key = "L" + (i + 1), expected = test.rows[key];
+    assert.equal(row.children[1].textContent, rx.lines[i].drug_name, id + " " + key);
+    if (!expected) continue;
+    assert.equal(rp, "剤" + expected.rp, id + " " + key);
+    if (!matches(row, expected)) errors.add("row " + key);
+  }
+  const panel = view.querySelector(".rx-dose-table");
+  panel.open = true;
+  panel.ontoggle();
+  checkDoseRows(panel, test, rx, errors);
+  checkRules(panel.querySelectorAll(".rx-view-rule"), test, errors);
+  selectView(panel, "prep");
+  checkPrepRows(panel, test, rx, errors);
+  checkRules(panel.querySelectorAll(".rx-view-rule"), test, errors);
+  panel.open = false;
+  panel.ontoggle();
+  checkRules(view.querySelector(".rx-ix-summary-list")?.children || [], test, errors);
+  return [...errors];
+}
+
+function checkReworkScenarios() {
+  assert.deepEqual(validateReworkContract(sheet.rework_spec, sheet.rework_scenarios), [], "rework contract");
+  // Negative contract checks: logging in production or missing a rework metric must fail only the targeted check.
+  assert.deepEqual(
+    validateReworkContract({...sheet.rework_spec, production_logging: true}, sheet.rework_scenarios),
+    ["production_logging"],
+  );
+  const droppedMetric = structuredClone(sheet.rework_scenarios);
+  delete droppedMetric.mixed_days_do.rework_metrics.drug_researches;
+  assert.deepEqual(
+    validateReworkContract(sheet.rework_spec, droppedMetric),
+    ["mixed_days_do:metric:drug_researches"],
+  );
+
+  const prior = {innerWidth: sandbox.innerWidth, innerHeight: sandbox.innerHeight};
+  [sandbox.innerWidth, sandbox.innerHeight] = sheet.conditions.viewport;
+  try {
+    for (const role of ["clerk", "pharmacist"]) {
+      const h = rxWorkspaceHarness({pharmacist: role === "pharmacist"});
+      const clock = h.run("Date"), now = clock.now;
+      clock.now = () => Date.parse(sheet.conditions.clock);
+      try {
+        for (const [id, test] of Object.entries(sheet.rework_scenarios)) {
+          if (test.role !== role) continue;
+          const rx = reworkRecord(id), before = structuredClone(rx);
+          for (const key of [...test.expected_target_keys, ...Object.keys(test.rows)]) {
+            assert.ok(rx.lines[Number(key.slice(1)) - 1], `${id} ${key}`);
+          }
+          assert.deepEqual(reworkErrors(h, id, rx), [], id);
+          assert.deepEqual(rx, before, `${id} display must not modify the record`);
+        }
+        const negative = (id, mutate, expected) => {
+          const rx = reworkRecord(id);
+          mutate(rx);
+          assert.deepEqual(reworkErrors(h, id, rx), expected, id);
+        };
+        if (role === "pharmacist") {
+          negative("mixed_days_do", rx => {rx.lines[1].days = 7;}, ["row L2"]);
+          negative("sixty_morning_only", rx => {rx.prep_groups[0].positions = [1, 2];},
+            ["row L2", "row L3", "group 一包化1　合成朝包"]);
+          negative("midway_separate_pack", rx => {rx.lines[0].timings.pop();}, ["columns", "timing L1"]);
+          negative("unequal_missing_mid_code", rx => {rx.lines[0].dosage.unit = "g";}, ["row L1"]);
+        } else {
+          negative("fix_second_of_four", rx => {rx.lines[1].dosage.amount = "99";}, ["row L2"]);
+          negative("repeat_usage_six_rps", rx => {rx.lines[5].usage = "１日１回夕食後　服用";}, ["row L6"]);
+        }
+        assert.equal(h.posts.length, sheet.writes_before_submit);
+      } finally {clock.now = now; h.restore();}
+    }
+  } finally {Object.assign(sandbox, prior);}
+}
+
+module.exports = {displayRecord, reworkRecord, checkDisplaySources, checkDisplayCases, checkDisplayEditor, checkReworkScenarios};
