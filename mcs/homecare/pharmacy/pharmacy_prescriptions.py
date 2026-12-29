@@ -15,6 +15,7 @@ from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import loads_dict, positive
 import pharmacy_directions as directions
 import pharmacy_episodes as episodes
+from pharmacy_instruction_fields import FieldValueError, clean_targets
 import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instructions
 import pharmacy_paper_lifecycle as paper_lifecycle
@@ -248,6 +249,21 @@ def _attach_copy_origins(db, rows):
             row["copy_origin"] = saved["copy_origin"]
 
 
+def _check_rp_targets(item, lines):
+    """Bind only to stored, contiguous RPs. Display numbers inferred for older rows are not references."""
+    targets = item["targets"]
+    if not any(ref["scope"] == "rp" for ref in targets):
+        return
+    clean_targets(targets, lines, (), ())
+    # A component may still exist at its stored position but now belong to a different RP.
+    value = item.get("value", {})
+    members = {part.get("line_no") for part in value.get("components", ())}
+    if (diluent := value.get("diluent", {}).get("line_no")) is not None:
+        members.add(diluent)
+    if members and not members <= instructions.positions(targets, lines, ()):
+        raise FieldValueError("targets")
+
+
 def index_course_members(lines, groups, orders=()):
     """Use row numbers for both preparation and additional instructions in a freshly read course."""
     if not groups and not orders:
@@ -260,7 +276,13 @@ def index_course_members(lines, groups, orders=()):
             # A missing member must never select a different drug at the same ordinal.
             raise InvalidFields([f"prep_groups.{group['group_no']}.positions"]) from None
     if orders:
-        return instructions.ordered_targets(orders, numbers)
+        ordered = instructions.ordered_targets(orders, numbers)
+        for index, item in enumerate(ordered, 1):
+            try:
+                _check_rp_targets(item, lines)
+            except FieldValueError:
+                raise InvalidFields([f"instructions.{index}.targets"]) from None
+        return ordered
 
 
 def bind_course_members(record, lines, groups, *, for_review):

@@ -609,8 +609,9 @@ def _instruction_summary(current, previous, sealed):
 def _review_editions(db, ids):
     """Check stored keys with the selected seals, even when a first prescription has no partner.
 
-    Probe only the keys of group members and direct targets here. The prescription
-    reader resolves the actual references, including components and diluents.
+    Probe group members and direct targets by key. For a seal targeting an RP, collect
+    its stored numbers once in row order, including nulls. Only the prescription reader
+    resolves questionable references, components and diluents.
     """
     marks, args = in_values(ids)
     loaded = {row["prescription_id"]: dict(row) for row in db.execute(f"""
@@ -625,7 +626,17 @@ def _review_editions(db, ids):
                    ) required LEFT JOIN pharmacy_prescription_lines l
                      ON l.prescription_id=p.prescription_id AND l.position=required.position
                    WHERE l.position IS NULL
-               ) END AS missing_position
+               ) END AS missing_position,
+               CASE WHEN p.instruction_version IS NOT NULL THEN (
+                   SELECT json_group_array(rp_no) FROM (
+                       SELECT l.rp_no FROM (
+                           SELECT owner_id FROM pharmacy_instruction_targets
+                           WHERE owner_kind='prescription' AND owner_id=p.prescription_id
+                             AND version=p.instruction_version AND scope='rp' LIMIT 1
+                       ) target JOIN pharmacy_prescription_lines l ON l.prescription_id=target.owner_id
+                       ORDER BY l.position
+                   )
+               ) END AS stored_rps
         FROM pharmacy_prescriptions p WHERE p.prescription_id IN ({marks})""", args)}
     instruction_store.attach(db, "prescription", loaded.values())
     return loaded
@@ -653,9 +664,12 @@ def instruction_summaries_for_visits(db, dates, *, section=None):
     comparing = previous.keys() | set(previous.values())
     needed = {key for new, old in previous.items()
               if loaded[new].get("instructions") and loaded[old].get("instructions") for key in (new, old)}
-    needed.update(key for key, row in loaded.items()
-                  if row.get("instructions") and (row["missing_position"]
-                                                 or instruction_diff.review_needs_lines(row, comparing=key in comparing)))
+    for key, row in loaded.items():
+        if key in needed or not row.get("instructions"):
+            continue
+        rp_lines = [{"rp_no": n} for n in json.loads(row["stored_rps"])]
+        if row["missing_position"] or instruction_diff.review_needs_lines(row, comparing=key in comparing, rp_lines=rp_lines):
+            needed.add(key)
     if needed:
         courses = prescriptions._with_lines(db, (loaded[key] for key in needed), for_review=True)
         loaded.update((course["prescription_id"], course) for course in courses)

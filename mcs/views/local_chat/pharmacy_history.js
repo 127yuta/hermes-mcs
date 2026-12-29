@@ -8,7 +8,7 @@ function rxCanReusePrescription(rx) {
 }
 function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
-  const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));
+  const groups = prep.unreadable_targets ? [] : (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
   if (!copyFormat && (line.selectedIngredient || line.selectedProduct)) {
     const ingredient = line.selectedIngredient && !directoryKey(line.drug_name).includes(directoryKey(line.selectedIngredient))
@@ -24,8 +24,8 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
     const system = line.direction && RX_CODE_SYSTEMS[line.code_system];
     details.push((system || "コード") + " " + line.drug_code);
   }
-  // Old marks still carry instructions when there is no matching group.
-  const marks = [line.one_pack && !groups.some(group => group.kind === "one_pack") && "一包化",
+  // A damaged timed group must never become an all-day packaging mark.
+  const marks = prep.unreadable_targets ? [] : [line.one_pack && !groups.some(group => group.kind === "one_pack") && "一包化",
     line.mixing && !line.mix_no && "混合"].filter(Boolean);
   if (marks.length) details.push((single ? "" : "指示　") + marks.join("・"));
   for (const group of groups) {
@@ -38,7 +38,7 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
     const reason = RX_PACK_EXCLUSIONS[line.pack_exclusion] || line.pack_exclusion;
     details.push(single ? "包外" : ["包外", reason, line.pack_exclusion_note].filter(Boolean).join("　"));
   }
-  if (line.mix_no) {
+  if (line.mix_no && !prep.unreadable_targets) {
     const mix = prep.mixes?.find(item => item.mix_no === line.mix_no);
     details.push(single ? `混合${line.mix_no}` : [`混合${line.mix_no}`, mix?.ratio_text, mix?.note].filter(Boolean).join("　"));
   }
@@ -122,6 +122,12 @@ function rxAppendInstructions(box, rx) {
     return;
   }
   const ixItems = Array.isArray(rx?.instructions) ? rx.instructions : [];
+  if (!ixItems.length && rx?.prescription_id) {
+    const state = rxInstructionState(rx);
+    if (state === "empty") box.append(el("p", "追加指示なし", "hc-quiet"));
+    else if (state === "cleared") box.append(el("p", "追加指示は解除済みです。", "hc-quiet"));
+    else box.append(el("p", "追加指示の有無を確認できません。原本で確認してください。", "hc-caution"));
+  }
   const changes = rx?.instruction_changes;
   const timeline = changes?.drug_timeline || changes;
   const changeItems = Array.isArray(timeline?.items) ? timeline.items : [];

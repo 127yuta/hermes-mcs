@@ -456,7 +456,8 @@ function rxPrepEditor(grid, unmark) {
         value: stale ? undefined : currentValue(item, rows)};
     });
     const viewSource = grid.viewSource?.();
-    const state = viewSource?.instruction_state;
+    const state = viewSource?.instruction_state ??
+      (viewSource?.prescription_id && !Array.isArray(viewSource.instructions) ? "unavailable" : undefined);
     return {lines, prep_groups, mixes, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
       unreadable_targets: viewSource?.unreadable_targets,
       instruction_state: instructions.length ? "present" : hadSavedInstructions ? "cleared" :

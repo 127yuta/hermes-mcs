@@ -262,10 +262,10 @@ function rxGrid(record, options = {}) {
   grid.invalidateDisplay = () => {generation++;};
   for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
   grid.displayScope = () => {
-    const snapshot = generation, revision = grid.displayRevision?.(), available = grid.changeScope?.();
+    const snapshot = generation, available = grid.changeScope?.();
     const {prescription_id, patient_id, version} = grid.viewSource?.() || {};
     return () => {
-      if (snapshot !== generation || revision !== grid.displayRevision?.() || available && !available()) return false;
+      if (snapshot !== generation || available && !available()) return false;
       const source = grid.viewSource?.();
       return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
     };

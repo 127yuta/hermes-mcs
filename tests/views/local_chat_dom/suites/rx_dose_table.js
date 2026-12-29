@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, findAll, settle} = require("../runtime");
+const {StubEvent, button, content, document, findAll, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -361,6 +361,12 @@ async function checkInstructionIndex() {
     const link = root.querySelector(".rx-view-rule").querySelector("button");
     link.click();
     assert.equal(jumps, 1);
+    const level = h.model.meta.write_level;
+    h.model.meta.write_level = "read_only";
+    assert.equal(before.index.current(), false);
+    link.click();
+    assert.equal(jumps, 1);
+    h.model.meta.write_level = level;
     h.type(grid.table, "7", grid.rows()[1].inputs.amount);
     assert.equal(before.index.current(), false);
     link.click();
@@ -371,6 +377,47 @@ async function checkInstructionIndex() {
     assert.equal(after.instructions[0].keys.size, 0);
     h.model.patient = 2;
     assert.equal(after.index.current(), false);
+  } finally {h.restore();}
+}
+
+async function checkRevisionAndHistory() {
+  const h = rxWorkspaceHarness();
+  try {
+    const legacy = rxPreviousRecord(), project = h.run("rxDoseProjection");
+    for (const [overrides, expected, note] of [
+      [{}, "unavailable", "追加指示の有無を確認できません"],
+      [{instruction_state: "empty"}, "empty", "追加指示なし"],
+      [{instruction_state: "cleared"}, "cleared", "追加指示は解除済みです"],
+      [{instructions: []}, "empty", "追加指示なし"],
+    ]) {
+      const record = {...legacy, ...overrides};
+      const form = h.run("rxForm")(1, record, () => {});
+      await settle();
+      assert.equal(project(record).index.state, expected);
+      assert.equal(project(form.grid.displayRx()).index.state, expected);
+      assert.ok(content(h.run("rxReadView")(record)).includes(note), expected);
+      form.remove();
+    }
+    const broken = {...legacy, unreadable_targets: ["prep_groups.1.positions"], prep_groups: [], mixes: []};
+    assert.doesNotMatch(content(h.run("rxReadView")(broken)), /指示　一包化|指示　混合|混合1/);
+    const form = h.run("rxForm")(1, {...legacy, instructions: []}, () => {});
+    document.body.append(form);
+    await settle();
+    const issued = form.querySelector('[name="issued_on"]'), body = form.querySelector(".rx-view-body");
+    for (const [mode, date] of [["dose", "2026-12-05"], ["prep", "2026-12-06"]]) {
+      form.querySelector('[data-rx-view="' + mode + '"]').click();
+      const old = body.querySelector(".rx-view-drug");
+      h.type(form, date, issued);
+      issued.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      old.click();
+      assert.equal(body.hidden, false);
+      const current = body.querySelector(".rx-view-drug");
+      current.click();
+      assert.equal(body.hidden, true);
+      assert.ok(document.activeElement === current.rxSource.inputs.drug_name);
+    }
+    form.remove();
+    assert.equal(h.created().length + h.updated().length, 0);
   } finally {h.restore();}
 }
 
@@ -719,6 +766,7 @@ module.exports = [
   whenPharmacy(collected("行の削除・取消・挿入・移動後も同じ薬に指示を結び付ける", checkProjectionAfterRowEdits)),
   whenPharmacy(collected("先頭の組の薬を外しても表示と登録で残りの組を取り違えない", checkProjectionAfterGroupMemberRemoval)),
   whenPharmacy(collected("指示の対象・明示日と編集世代を読み、版や患者をまたいで再利用しない", checkInstructionIndex)),
+  whenPharmacy(collected("処方日を直した後の移動と履歴の指示の取得状態を確認する", checkRevisionAndHistory)),
   whenPharmacy(collected("剤分離・再結合と包の分割、混合解除を同じ版の元行から区別する", checkIndexAfterSplit)),
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),

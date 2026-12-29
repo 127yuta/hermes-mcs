@@ -163,6 +163,12 @@ function rxViewScopeMatches(item, groups) {
   });
 }
 
+function rxInstructionState(rx) {
+  if (rx.unreadable_targets) return "unreadable";
+  if (rx.instructions?.length) return "present";
+  return rx.instruction_state || (Array.isArray(rx.instructions) ? "empty" : "unavailable");
+}
+
 // Keys are for this display only. In an editor a stable node key follows a
 // drug through moves and undo. Saved positions have meaning only in one edition.
 function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
@@ -170,8 +176,9 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
   const {patient_id, prescription_id, version} = source || {};
   const edition = [patient_id, prescription_id, version].every(n => Number.isSafeInteger(n) && n > 0)
     ? {patient_id, prescription_id, version} : null;
-  const {patient, mode, view} = hc, scope = careScopeGuard();
+  const {patient, mode, view, resident} = hc, level = hc.meta?.write_level, scope = careScopeGuard();
   const current = () => scope() && hc.patient === patient && hc.mode === mode && hc.view === view &&
+    hc.resident === resident && hc.meta?.write_level === level &&
     (!patient || !patient_id || patient === patient_id) && (!rx.displayCurrent || rx.displayCurrent()) &&
     (!source || source.version === version && source.prescription_id === prescription_id && source.patient_id === patient_id);
   const byKey = new Map(), byGroup = new Map(), byMix = new Map(), byDate = new Map();
@@ -211,9 +218,7 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
       on(step.ends_on, {entry, step, field: "ends_on"});
     }
   }
-  const state = rx.unreadable_targets ? "unreadable" : instructions.length ? "present" :
-    rx.instruction_state || (Array.isArray(rx.instructions) ? "empty" : "unavailable");
-  return {edition, current, state, byKey, byGroup, byMix, byDate};
+  return {edition, current, state: rxInstructionState(rx), byKey, byGroup, byMix, byDate};
 }
 
 // Each reference belongs to exactly one revision or one live editor. A missing
@@ -494,7 +499,9 @@ function rxViewTiming(body, model, jump) {
 function rxDrawDoseView(body, rx, view, jump) {
   body.replaceChildren();
   const model = rxDoseProjection(rx);
-  const activate = jump && (ref => {if (model.index.current()) jump(ref);});
+  const activate = jump && (ref => {
+    if (model.index.current() && canWriteNonclinical()) jump(ref);
+  });
   if (model.missing) body.append(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
   if (rx.pending) body.append(el("p", "編集中の指示はまだ表示に反映されていません。", "hc-caution"));
   for (const mix of model.mixes) {

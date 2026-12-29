@@ -7413,6 +7413,7 @@
     "rxDrugCaption",
     "rxExclusionText",
     "rxGroupName",
+    "rxInstructionState",
     "rxKnownTimings",
     "rxLineCount",
     "rxMethodLabel",
@@ -7445,6 +7446,9 @@
      "dayOf",
      "hc",
      "shiftDay"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
     ],
     "pharmacy_parts.js": [
      "isDayValue"
@@ -8033,6 +8037,7 @@
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
+     "rxCanEnter",
      "rxComparisonLabel",
      "rxIdentity",
      "rxPrepDetails",
@@ -8697,6 +8702,7 @@
      "rxAsNeeded",
      "rxDoseParts",
      "rxDoseTable",
+     "rxInstructionState",
      "rxLineCount",
      "rxPortionLabel",
      "rxPortionNote",

@@ -176,9 +176,9 @@ def _usable_previous(db, items):
     if not lines:
         return items
     marks, args = in_values(lines)
-    for row in db.execute("SELECT prescription_id,position FROM pharmacy_prescription_lines "
+    for row in db.execute("SELECT prescription_id,position,rp_no FROM pharmacy_prescription_lines "
                           f"WHERE prescription_id IN ({marks}) ORDER BY prescription_id,position", args):
-        lines[row["prescription_id"]].append(row)
+        lines[row["prescription_id"]].append(dict(row))
     for item in items:
         if "instructions" in item:
             bind_course_members(item, lines[item["prescription_id"]], [], for_review=True)

@@ -619,7 +619,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   function draw(key) {
     const current = ++turn, visible = grid.changeScope();
     rxDrawDoseView(body, grid.displayRx(), key, ref => {
-      if (current === turn && visible()) jump(ref);
+      if (current === turn && visible() && rxCanEnter(hc.patient)) jump(ref);
     });
     const matches = [...body.querySelectorAll(".rx-view-drug")].filter(button => row && button.rxSource === row);
     for (const button of matches) {
@@ -1037,7 +1037,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
-  grid.displayRevision = () => edits;
   const clearGuide = rxEntryResume(form, grid, focusField, () => {
     const allowed = grid.changeScope(), revision = edits, source = current, version = current?.version;
     const {receipt_id, version: receiptVersion} = options.receipt || {};
@@ -1277,6 +1276,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }}));
   function changed(checked = false, initial = false) {
     if (!ready) return;
+    // The displayed table follows the refreshed values. A trailing blur
+    // change after input must not retire the buttons just drawn for them.
+    grid.invalidateDisplay();
     if (entryPhase === "invalid" || entryPhase === "conflict" || entryPhase === "saved_history_failed") {
       entryPhase = "";
       showState();
