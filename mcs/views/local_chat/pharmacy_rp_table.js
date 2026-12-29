@@ -848,7 +848,7 @@ function rxGrid(record, options = {}) {
     edited();
   };
   // ---- Building, adding and removing.
-  grid.load = (lines, groups = [], mixes = [], rpNumbers = null) => {
+  grid.load = (lines, groups = [], mixes = [], rpNumbers = null, sourcePositions = null) => {
     dropUndo();
     grid.history?.clear();
     grid.clearPrepEditor?.();
@@ -864,7 +864,7 @@ function rxGrid(record, options = {}) {
     const bodies = runs.map(indices => {
       const body = rpBody(indices.map(i => lines[i]));
       // Moves, undo and draft recovery reuse the row node. An inserted row has no source.
-      rowsOf(body).forEach((row, i) => {row.loadedPosition = indices[i] + 1;});
+      rowsOf(body).forEach((row, i) => {row.loadedPosition = sourcePositions?.[indices[i]] ?? indices[i] + 1;});
       return body;
     });
     for (const body of bodies) fresh.before(body);

@@ -514,7 +514,7 @@ function rxPrepEditor(grid, unmark) {
     grid.instructionInput = null;
   };
 
-  grid.loadInstructions = (items, {mode = "create", source = null, previous = null} = {}) => {
+  grid.loadInstructions = (items, {mode = "create", source = null, previous = null, reference = null} = {}) => {
     grid.invalidateDisplay();
     grid.clearInstructionEditor();
     const listItems = Array.isArray(items) ? items : [];
@@ -540,7 +540,7 @@ function rxPrepEditor(grid, unmark) {
         if (entry.status === "confirmed") entry._needsReconfirm = true;
         // A dated instruction must never turn into an open-ended one when its old dates are removed.
         const limited = entry.starts_on || entry.ends_on || entry.value?.dates?.length || entry.value?.steps?.length;
-        if (previous && (limited || entry.value?.applied_at)) previous.push(rxInstructionSummary(raw, grid.viewSource()));
+        if (previous && (limited || entry.value?.applied_at)) previous.push(rxInstructionSummary(raw, reference || grid.viewSource()));
         if (previous && limited) {
           entry._needsReconfirm = true;
           entry.status = "unknown";

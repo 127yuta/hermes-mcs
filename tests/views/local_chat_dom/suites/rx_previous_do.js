@@ -1,8 +1,8 @@
 "use strict";
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
-const {StubEvent, button, content, document, settle} = require("../runtime");
-const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
+const {StubEvent, button, content, document, sandbox, settle} = require("../runtime");
+const {rxChecked, rxElectronicLine, rxFillLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -312,6 +312,247 @@ async function checkUnreadableTargets() {
   } finally {h.restore();}
 }
 
+function datedHistory(h, mixed = false) {
+  const line = (key, n) => rxElectronicLine("合成薬" + key, {rp_no: n, drug_code: String(690000000 + n),
+    timings: ["morning"], days: key === "C" ? 3 : 28, single: "1", daily_quantity: 1, quantity_unit: "錠",
+    dose: "1錠", total_quantity: null, total_unit: "", usage_read: "manual", started_on: "2026-12-01"});
+  const regular = rxPreviousRecord({issued_on: "2026-12-01", effective_source_id: 21, prep_groups: [], mixes: [],
+    lines: [line("C", 1), {...line("A", 2), comment: "合成コメント", portion_codes: ["T1"]}, line("B", 3)],
+    rp_numbers: [1, 2, 3], medication_changes: [{role: "temporary", position: 1, relation: "none", confirmation: "confirmed"}]});
+  const temp = {...regular, prescription_id: 8, issued_on: "2026-12-15", prescription_kind: "temporary",
+    lines: [line("D", 1)], rp_numbers: [1], medication_changes: []};
+  const latest = mixed ? regular : temp;
+  const read = params => {
+    // The selected regular prescription is outside the first page and isn't the comparison partner.
+    if (params.part !== "previous-regular") return {items: params.id ? [params.id === 7 ? regular : temp] : [latest],
+      previous: [sourceOf(latest)], more: false};
+    const issued_on = params.issued_on, [on, through] = params.regular_window?.split(",") || [issued_on, issued_on];
+    const item = {...sourceOf(regular), source_key: "source:21", issues: [], positions: []};
+    if (issued_on) {
+      const rows = regular.lines.map((line, i) => {
+        const status = ["excluded", "eligible", "review"][i];
+        return {line, issued_on: regular.issued_on, prescription_id: 7, version: 3, position: i + 1, status,
+          checks: [{status, timing: "morning", reasons: [["temporary"], [], ["stop", "intervening_change"]][i]}]};
+      });
+      Object.assign(item, {positions: [2], rows, revision: (params.regular_window ? "d" : "c").repeat(64),
+        excluded_count: 1, review_count: 1});
+    }
+    return {patient_id: 1, issued_on, on, through, items: [item], unresolved: []};
+  };
+  h.answers[route] = read;
+  return {regular, temp, read};
+}
+
+async function checkDatedRegularSave() {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+    datedHistory(h);
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+      regular_copy: sent.values.regular_copy, previous: {issued_on: "2026-11-04", institution: "合成比較元"},
+      regular_references: {patient_id: 1, current: null, matches: [{position: 1, reasons: [],
+        source: {prescription_id: 7, version: 3, position: 2, stored_position: 2}},
+      {position: 2, source: null, reasons: ["no_unique_match"]}]}});
+    h.writes["pharmacy/prescription.create"] = sent => ({ok: true, data: {record: {...sent.values, prescription_id: 10,
+      version: 1, entry_method: "copy", rp_numbers: [1, 2], copy_origin: {kind: "previous_do", source_version: 3}}}});
+    let saved;
+    const form = h.run("rxForm")(1, null, record => {saved = record;}, {used: [4, "5:2:1", "source:6"]});
+    const input = key => form.querySelector(`[name="${key}"]`);
+    const area = form.querySelector(".rx-regular-sources");
+    await settle();
+    assert.match(content(form.querySelector(".rx-do")), /12\/15.*直近.*臨時.*1剤・1薬/s);
+    assert.match(content(area), /前回の定期の候補.*12\/1.*3剤・3薬.*今回の処方日/s);
+    assert.equal(area.querySelector("button"), null);
+    assert.equal(form.dataset.unsaved, undefined);
+    h.type(form, "2026-12-25", input("issued_on"));
+    await settle();
+    assert.match(content(area), /1薬を写す・除外1薬・保留1薬.*元の1行目 合成薬C（臨時薬）.*元の3行目 合成薬B（中止・途中に変更指示あり）/s);
+    await area.querySelector(".rx-regular-copy").onclick();
+    await settle();
+    assert.equal(h.reviews.length, 0, "a date alone requires no replacement confirmation");
+    assert.equal(input("issued_on").value, "2026-12-25");
+    assert.equal(input("prescription_kind").value, "regular");
+    assert.equal(form.grid.rows()[0].loadedPosition, 2);
+    const [drug] = form.grid.collect().lines;
+    assert.equal(drug.drug_name, "合成薬A");
+    assert.ok(!drug.comment && !drug.started_on && !input("note").value);
+    assert.match(content(form), /元の2行目のコメント.*合成コメント/s);
+    assert.equal(h.posts.length, 0);
+    const manual = form.grid.pendingRow();
+    h.type(form, "合成新規薬", manual.inputs.drug_name);
+    await rxFillLine(h, form, rxElectronicLine("合成新規薬", {drug_code: "690000009"}), manual);
+    const start = h.type(form, "2026-12-29", input("start_all"));
+    start.listeners.change({target: start});
+    await settle();
+    await button(form, "写した定期薬を確認").onclick();
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.match(JSON.stringify(h.reviews[0].fields), /前回の定期の写し元.*処方ID 7・第3版.*元の1行目 合成薬C/s);
+    assert.ok(h.reads.some(([kind, q]) => kind === route && q.regular_window === "2026-12-29,2026-12-29" && q.used === "4,5:2:1"));
+    const proof = h.reviews[0].controls.map(content).join("\n");
+    assert.match(proof, /比較元.*合成比較元.*前回の定期との照合.*合成薬A.*処方ID 7・第3版・元の2行目.*合成新規薬.*一致する行を特定できません/s);
+    const preview = h.posts.filter(([path]) => path.endsWith("prescription.preview")).at(-1)[1];
+    const [[, body]] = h.created();
+    assert.deepEqual(preview.regular_references, {});
+    assert.ok(!body.regular_references && !body.confirm_periods && body.request_key);
+    for (const request of [preview, body]) {
+      assert.equal(request.expected_source_version, 3);
+      assert.equal(request.expected_previous_key, "source:21");
+      assert.equal(request.values.copied_from, 7);
+      assert.deepEqual(request.values.lines.map(line => line.drug_name), ["合成薬A", "合成新規薬"]);
+      assert.deepEqual(request.values.copy_row_ids, [2, null]);
+      assert.deepEqual(request.values.regular_copy, {issued_on: "2026-12-25", on: "2026-12-29", through: "2026-12-29",
+        used: "4,5:2:1", positions: [2, null], revision: "d".repeat(64)});
+    }
+    assert.equal(saved.copied_from, 7);
+    assert.match(content(h.run("rxEntryInfo")(saved)), /前回Do.*処方ID 7・第3版/s);
+    assert.ok(area.hidden);
+  } finally {sandbox.crypto = crypto; h.restore();}
+}
+
+async function checkMixedAndExplicitCopies() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {regular} = datedHistory(h, true);
+    const entry = h.run("rxForm")(1, null, () => {}, {doFrom: sourceOf(regular), fromList: true});
+    await settle();
+    assert.equal(entry.grid.collect().lines.length, 0);
+    assert.match(content(entry), /定期処方に臨時薬/);
+    const whole = button(entry, "処方ID 7・第3版 の全行を写す（区分は空欄）");
+    await whole.onclick();
+    await settle();
+    assert.equal(entry.grid.collect().lines.length, 3);
+    assert.equal(entry.querySelector('[name="prescription_kind"]').value, "");
+    assert.doesNotMatch(content(entry.querySelector(".rx-starts")), /同じ内容/);
+    assert.ok(h.run("rxProblems")(entry).some(issue => issue.text.includes("今回の区分")));
+    const history = h.run("rxDraftFrom")(regular, async () => {});
+    assert.match(content(history), /履歴で選んだ処方ID 7・第3版の全行/);
+    await button(history, "下書きを作る").onclick();
+    await settle();
+    const explicit = history.querySelector(".rx-form");
+    assert.equal(explicit.grid.collect().lines.length, 3);
+    assert.equal(explicit.querySelector(".rx-regular-sources"), null);
+    assert.match(content(explicit.querySelector(".rx-origin-note")), /履歴指定/);
+    const {temp} = datedHistory(h);
+    const card = h.run("rxHistory")(1, () => true);
+    await settle();
+    card.querySelector(".rx-open-do").click();
+    await settle();
+    const form = card.querySelector(".rx-form");
+    assert.equal(form.grid.collect().lines.length, 0);
+    await form.querySelector(".rx-do").onclick();
+    assert.equal(form.grid.collect().lines[0].drug_name, temp.lines[0].drug_name);
+    assert.equal(form.querySelector('[name="prescription_kind"]').value, "temporary");
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkRegularReadGuards() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {read} = datedHistory(h);
+    const form = h.run("rxForm")(1, null, () => {});
+    const area = form.querySelector(".rx-regular-sources");
+    const choose = () => area.querySelector(".rx-regular-copy");
+    const type = (value, name = "issued_on") => h.type(form, value, form.querySelector(`[name="${name}"]`));
+    await settle();
+    let finish;
+    h.answers[route] = q => q.issued_on === "2026-12-24" ? new Promise(resolve => {finish = () => resolve(read(q));}) : read(q);
+    type("2026-12-24");
+    type("");
+    await settle();
+    finish();
+    await settle();
+    assert.equal(choose(), null);
+    for (const failure of ["missing", "denied", "different", "ambiguous"]) {
+      h.answers[route] = q => {
+        if (!q.part) return read(q);
+        if (failure === "missing") throw new Error("failed");
+        if (failure === "denied") throw Object.assign(new Error(), {status: 403});
+        if (failure === "different") return {...read(q), patient_id: 2};
+        return {...read(q), items: [], unresolved: [{reason: "same_day"}, {reason: "kind_unknown"}]};
+      };
+      type("2026-12-25");
+      await settle();
+      assert.equal(choose(), null);
+      assert.match(content(area), failure === "denied" ? /閲覧範囲と権限/ :
+        failure === "ambiguous" ? /同じ処方日.*区分が未入力/s : /取得できませんでした/);
+      type("");
+      await settle();
+    }
+    h.answers[route] = read;
+    type("2026-12-25");
+    await settle();
+    const stale = choose();
+    type("外科", "department");
+    assert.equal(choose(), null);
+    await stale.onclick();
+    type("", "department");
+    h.answers[route] = q => q.id ? {...read(q), items: [{...read(q).items[0], version: 4}]} : read(q);
+    await choose().onclick();
+    await settle();
+    assert.equal(form.grid.collect().lines.length, 0);
+    assert.match(content(form), /前回の定期を選び直して/);
+    h.answers[route] = q => q.id ? new Promise(resolve => {finish = () => resolve(read(q));}) : read(q);
+    const loading = choose().onclick();
+    h.model.patient = 2;
+    finish();
+    await loading;
+    assert.equal(form.grid.collect().lines.length, 0);
+    h.model.patient = 1;
+    h.answers[route] = read;
+    type("2026-12-26");
+    await settle();
+    h.model.scopeResolved = {patients: [1]};
+    const reads = h.reads.length;
+    await choose().onclick();
+    assert.equal(h.reads.length, reads);
+    assert.equal(form.grid.collect().lines.length, 0);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkRegularDraftGuards() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {regular} = datedHistory(h);
+    const form = h.run("rxForm")(1, null, () => {});
+    const issued = form.querySelector('[name="issued_on"]');
+    const choose = () => form.querySelector(".rx-regular-copy").onclick();
+    await settle();
+    h.type(form, "2026-12-25", issued);
+    await settle();
+    regular.prep_groups = [{group_no: 1, positions: [1, 2], kind: "one_pack", label: "合成包", timings: []}];
+    await choose();
+    assert.match(content(form), /除外・保留の薬と同じ調製グループ/);
+    assert.equal(form.grid.collect().lines.length, 0);
+    regular.prep_groups = [];
+    await choose();
+    assert.equal(form.grid.collect().lines.length, 1);
+    h.type(form, "2026-12-26", issued);
+    await settle();
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.text.includes("処方日が変わりました")));
+    const row = form.grid.rows()[0];
+    h.type(form, "合成の追記", row.more.comment);
+    h.review(() => false);
+    await choose();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(row.more.comment.value, "合成の追記");
+    assert.equal(form.grid.rows()[0], row);
+    h.type(form, "2026-12-25", issued);
+    h.model.actor = 2;
+    form.refreshActorRead();
+    h.model.actor = 1;
+    form.refreshActorRead();
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.text.includes("閲覧範囲")));
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
-  whenPharmacy(collected("1655 " + test.name, test)));
+  whenPharmacy(collected("1655 " + test.name, test))).concat(
+  [checkDatedRegularSave, checkMixedAndExplicitCopies, checkRegularReadGuards, checkRegularDraftGuards].map(test =>
+    whenPharmacy(collected("1748 " + test.name, test))));
