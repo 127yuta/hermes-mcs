@@ -317,16 +317,18 @@ def _copy_signature(item, lines, prep, row_ids):
 
 
 def _copy_row_ids(source, lines, prep):
-    """定期以外は前回比較と同じ一意な薬品行の組を使う。0 は元行のない手入力や対応不明。"""
-    if "regular_copy" in prep:
-        return [pos or 0 for pos in prep["regular_copy"]["positions"]]
+    """除外行も含む元の版と一意に対応し、申告した元行とも一致する組だけを使う。"""
     import pharmacy_copy as copying
 
     pairs = copying.compare_details(copying.registered_lines(source), lines, include_line_pairs=True)["line_pairs"]
+    regular = prep.get("regular_copy")
+    declared = regular["positions"] if regular else prep.get("copy_row_ids")
     ids = [0] * len(lines)
     for old, new in pairs.items():
-        if "copy_row_ids" not in prep or prep["copy_row_ids"][new - 1] == old:
+        if declared is None or declared[new - 1] == old:
             ids[new - 1] = old
+    if regular and any(old and old != found for old, found in zip(declared, ids, strict=True)):
+        raise InvalidFields(["regular_copy.positions"])
     return ids
 
 
