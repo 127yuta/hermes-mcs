@@ -690,7 +690,7 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
   // A shared MCS room may include patients outside the selected unit.
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
-hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
+hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilters = null} = {}) {
   shell.loadDirectory = null;
   const unified = hc.enabled && hc.mode === "patients";
   const returning = position && directoryReader();
@@ -706,7 +706,10 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
   let confirming = searchMode === "submit" && q && directory?.matches(q);
   const request = ++hc.request;
   const view = hc.view;
-  const current = () => request === hc.request && (!unified || view === hc.view);
+  // The normal sidebar read belongs to the request, even as the chart opens.
+  // Only recovery belongs to the full directory view that started it.
+  let recovering = false;
+  const current = () => request === hc.request && (!recovering || view === hc.view);
   clearSearchError(search);
   function showLoading() {
     $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
@@ -737,7 +740,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
       return false;
     }
     let imported, mcsUnavailable = false, undated = [];
-    const filters = unified ? patientFilters() : null;
+    const filters = unified ? appliedFilters ?? patientFilters() : null;
     const read = () => readPatientRows({unified, q, partialId, filters,
       onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;},
       onOutlookUnavailable: labels => {undated = labels;}});
@@ -745,7 +748,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
     // its snapshot with the open chart, and an HTTP refusal is not a late success.
     const {generation} = state, reader = careScopeGuard();
     // setScreen mounts the directory just after starting this read.
-    const currentDirectory = () => current() && reader() && hc.mode === "patients" &&
+    const currentDirectory = () => current() && view === hc.view && reader() && hc.mode === "patients" &&
       hc.patientView === "unified" && document.body.dataset.directory;
     const canRefresh = () => currentDirectory() && generation === state.generation &&
       !document.hidden && !hasEditors(document.body) &&
@@ -753,16 +756,17 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
     const reading = unified ? read().catch(async error => {
       if (error?.code !== "cursor_scope_or_generation_changed" || error.status != null ||
           !generation || !canRefresh()) throw error;
-      const pending = pendingSnapshotGeneration;
-      const latest = await generationProbe({readOnly: true}).catch(() => null);
-      if (!canRefresh() || !latest || latest.generation_id === generation ||
-          (pendingSnapshotGeneration !== pending && pendingSnapshotGeneration?.generation_id !== latest.generation_id)) throw error;
-      // No row or local search index from the old publication may remain selectable.
+      // Discard the stale index even if the probe fails or the search term changes.
+      recovering = true;
       hc.people = [];
       if (confirming) {
         confirming = false;
         showLoading();
       }
+      const pending = pendingSnapshotGeneration;
+      const latest = await generationProbe({readOnly: true}).catch(() => null);
+      if (!canRefresh() || !latest || latest.generation_id === generation ||
+          (pendingSnapshotGeneration !== pending && pendingSnapshotGeneration?.generation_id !== latest.generation_id)) throw error;
       pendingSnapshot(latest);
       invalidateNavBadges();
       usePendingSnapshot();
@@ -775,7 +779,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
     const rows = await reading;
     if (!current()) return;
     const typed = search.value.trim();
-    if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
+    if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input", appliedFilters: filters});
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows, undated.length > 0)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;

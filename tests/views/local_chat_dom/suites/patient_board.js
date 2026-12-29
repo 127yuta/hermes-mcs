@@ -930,6 +930,20 @@ async function checkDirectoryPublication() {
     await changing;
     assert.equal(hc.people.length, 0);
     assert.doesNotMatch(content(list), /合成6/);
+    // A normal sidebar GET starts before showHcPatient advances the view. A post
+    // must not inherit the last patient's room when the new list arrives.
+    delete document.body.dataset.directory;
+    search.value = "";
+    const room = id => ({...people(id).items[0], project_id: 891, link_kind: "patient_room", mcs_state: "in_scope"});
+    hc.people = [room(2)];
+    exercise(() => new Promise(resolve => {send = resolve;}));
+    const sidebar = load();
+    hc.view++;
+    send({snapshot: snapshot("old"), items: [room(1)]});
+    await sidebar;
+    assert.equal(run("postLedgerPatient")(891), 1);
+    assert.match(content(list), /合成1/);
+    document.body.dataset.directory = "true";
     // A submit can keep the old index on screen until the publication changes.
     const submit = async (delayed, probe) => {
       const calls = exercise(n => n === 1 ? people(1) : delayed && n === 3 ?
@@ -942,9 +956,21 @@ async function checkDirectoryPublication() {
       await settle();
       return {done, calls};
     };
+    const failed = await submit(false, () => new Promise(resolve => {send = resolve;}));
+    search.value = "合成8";
+    await search.oninput();
+    send({error: "unavailable"});
+    await failed.done;
+    search.value = "";
+    await search.oninput();
+    assert.equal(hc.people.length, 0);
+    assert.doesNotMatch(content(list), /合成7/);
+    assert.match(content(list), /表示内容が変わりました/);
     for (const phase of ["probe", "retry"]) {
-      const {done} = await submit(phase === "retry", phase === "probe" ?
+      station.value = "確定";
+      const {done, calls} = await submit(phase === "retry", phase === "probe" ?
         () => new Promise(resolve => {send = resolve;}) : undefined);
+      station.value = "未確定";
       search.value = "合成8";
       await search.oninput();
       send(phase === "probe" ? snapshot("new") : people(8));
@@ -953,6 +979,9 @@ async function checkDirectoryPublication() {
       await search.oninput();
       assert.equal(state.generation, "new");
       assert.deepEqual(Array.from(hc.people, row => row.patient_id), [8], phase);
+      for (const [kind, query] of calls) {
+        if (kind === "people") assert.equal(new URLSearchParams(query).get("station"), "確定", phase);
+      }
       assert.doesNotMatch(content(list), /合成7/);
       assert.match(content(list), /合成8/);
     }
@@ -965,7 +994,7 @@ async function checkDirectoryPublication() {
     assert.equal(editing.calls[0][1], editing.calls[2][1]);
     const leaving = await submit(true);
     assert.doesNotMatch(content(list), /合成7/, "the old patient cannot open during recovery");
-    hc.view = {};
+    hc.view++;
     delete document.body.dataset.directory;
     hc.people = people(9).items;
     run("renderHcPatients")(hc.people, true, "");
