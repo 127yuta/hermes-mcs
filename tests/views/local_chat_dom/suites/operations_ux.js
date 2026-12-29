@@ -1084,7 +1084,26 @@ async function checkDraftRecovery() {
       assert.equal(calls[2].value, JSON.stringify([...date, [1, detail.value]]), choice);
     }, true);
   }
-  for (const change of ["input", "patient", "actor", "assignmentRevision", "version", "offline", "parked"]) {
+  await draftCompositionInTabs(false, false, async ({form, field, calls}) => {
+    await settle();
+    let editing = true;
+    form.draftRestoreBlock = () => editing ? "指示を入力中" : "";
+    form.draftRestoredNote = "一時保存した項目だけを復元しました。";
+    form.refreshDraftAvailability();
+    const restore = button(form, "下書きを復元"), discard = button(form, "前の下書きを破棄");
+    assert.ok(restore.hidden && restore.disabled && discard.hidden && discard.disabled);
+    assert.match(content(form), /指示を入力中/);
+    await restore.onclick();
+    discard.onclick();
+    assert.equal(calls.length, 1);
+    editing = false;
+    form.refreshDraftAvailability();
+    await restore.onclick();
+    assert.equal(field.value, "以前の合成記録");
+    assert.match(content(form), /一時保存した項目だけを復元/);
+    assert.deepEqual(calls.map(c => c.op), ["read", "read"]);
+  });
+  for (const change of ["input", "editor", "patient", "actor", "assignmentRevision", "version", "offline", "parked"]) {
     await draftCompositionInTabs(false, false, async ({hc, field, form, emit, calls}) => {
       await settle();
       let finish;
@@ -1101,6 +1120,7 @@ async function checkDraftRecovery() {
       discard.click();
       if (change === "parked") document.createElement("div").append(form);
       else if (change === "input") {field.value = "確認中の入力"; emit("input");}
+      else if (change === "editor") form.draftRestoreBlock = () => "指示を入力中";
       else if (!["version", "offline"].includes(change)) hc[change] = (hc[change] || 0) + 1;
       finish(); await checking;
       assert.deepEqual(calls.map(c => c.op), ["read", "read"]);
@@ -1110,6 +1130,7 @@ async function checkDraftRecovery() {
         assert.equal(button(form, "下書きを復元").disabled, false);
       }
       if (change === "input") assert.match(content(form), /今の入力は未保存/);
+      if (change === "editor") assert.match(content(form), /指示を入力中/);
       if (change === "offline") assert.match(content(form), /取得できません/);
       if (change === "version") assert.match(content(form), /状態を確認できません/);
     });

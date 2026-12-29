@@ -235,7 +235,7 @@ function draftFields(form) {
 const draftValue = field => field.type === "checkbox" ? field.checked : field.value;
 // Validate the entire sparse draft, including its controlling choices, before changing any field.
 function draftRestoreValues(form, fields, entries) {
-  if (!Array.isArray(entries) || !entries.length) return null;
+  if (!Array.isArray(entries) || !entries.length || form.draftRestoreBlock?.()) return null;
   const values = new Map();
   for (const pair of entries) {
     if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0])) return null;
@@ -459,19 +459,21 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       const message = el("span");
       let checking = false, refused = false, previous;
       function refresh(invalid = incomplete(), changed = changes().length > 0) {
-        const state = !editable() ? "unverified" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
+        const blocked = form.draftRestoreBlock?.();
+        const state = !editable() ? "unverified" : blocked ? "blocked" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
           refused || !applicable() ? "incompatible" : "restore";
         const busy = composing || checking || applying;
         restore.disabled = busy || state !== "restore";
-        discard.disabled = busy || invalid || state === "unverified";
+        discard.disabled = busy || invalid || state === "unverified" || state === "blocked";
         if (previous === state) return true;
         previous = state;
         restore.hidden = state !== "restore" && state !== "checking";
-        discard.hidden = state === "unverified";
+        discard.hidden = state === "unverified" || state === "blocked";
         discard.textContent = changed ? "今の入力で置き換える" : "前の下書きを破棄";
         message.textContent = {
           restore: "前の下書きがあります。",
           checking: "前の下書きを確認中…",
+          blocked,
           unverified: "元の作業を確認できるまで、前の下書きは復元も置換もできません。",
           replace: "今の入力は未保存です。前の下書きが残っています。",
           invalid: "入力途中のため一時保存できません。前の下書きは残っています。",
@@ -517,6 +519,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         pendingRemoval = false;
       }
       refreshChoice = null;
+      if (applying && code === "saved" && form.draftRestoredNote) return display(form.draftRestoredNote);
       display(states[deferred && code === "ready" ? "unverified" : code] || "");
     }});
     // Pausing an unsent edit advances its revision. An older acknowledgement
@@ -554,7 +557,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return true;
     }
     active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
-      composing: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
+      refreshChoice: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
     form.refreshDraftAvailability = () => {
       if (bound.signal.aborted || active?.stream !== stream || !sameOwner()) return;
       if (!editable()) {
@@ -579,12 +582,13 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   };
   listen("focusin", event => {
     begin();
+    if (form.draftRestoreBlock && !applying && active?.sameOwner()) active.refreshChoice();
     if (note.isConnected && !note.hidden && note.closest("[hidden]") && !event.target.closest("[hidden]")) {
       placeNotice(event.target);
     }
   });
   listen("beforeinput", begin);
-  listen("compositionstart", () => {composing = true; active?.composing();});
+  listen("compositionstart", () => {composing = true; active?.refreshChoice();});
   listen("compositionend", event => {composing = false; update(event);});
   listen("input", update);
   listen("change", update);

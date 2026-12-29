@@ -939,6 +939,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const reset = guardForm(form, "処方");
   band.dataset.draftAnchor = "true";
   if (!record?.prescription_id) received.dataset.draftClock = "true";
+  // Even a header-only draft must wait for the open editor. Its controls
+  // are deliberately absent from the persisted field list.
+  form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput ?
+    "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
+  form.draftRestoredNote = "一時保存した項目を復元しました（未登録）。追加指示と薬剤師の確認は下書きに含まれません。原本から再確認してください。";
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
