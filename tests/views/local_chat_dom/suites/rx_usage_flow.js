@@ -1,7 +1,7 @@
 "use strict";
 // U05. The office number, a confirmed official direction and a raw draft stay distinct.
 const assert = require("node:assert/strict");
-const {document, content, settle} = require("../runtime");
+const {StubEvent, document, content, settle} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxPreviousRecord,
   rxFillLine, rxWorkspaceHarness} = require("../rx_support");
@@ -303,5 +303,397 @@ async function checkManualAndReadUsageParity() {
   } finally {h.restore();}
 }
 
+const focusUsage = rp => {
+  rp.inputs.usage.focus();
+  rp.inputs.usage.dispatchEvent(new StubEvent("focus", {target: rp.inputs.usage}));
+};
+
+async function checkSamePrescriptionUsageReuseSixRps() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    const usageReads = () => h.reads.filter(([path]) => path === candidates).length;
+    const daysPlan = [7, 14, 21, 28, 30, 10];
+    const [rp1] = grid.rps(), [row1] = grid.rowsOf(rp1);
+    for (const [k, v] of [["drug_name", "合成反復錠01"], ["amount", "1"], ["unit", "錠"], ["potency", "1"]]) h.type(form, v, row1.inputs[k]);
+    h.type(form, "1", rp1.inputs.form);
+    await typed(h, form, rp1.inputs.usage, RX_TEST_AM.code);
+    h.type(form, String(daysPlan[0]), rp1.inputs.days);
+    const morning = rp1.timingBoxes.find(b => b.name === "timing-morning");
+    assert.ok(morning); morning.checked = true; morning.dispatchEvent(new StubEvent("input", {target: morning}));
+    grid.prep.groups.push({group_no: 1, kind: "one_pack", label: "", timings: [], keys: [row1.dataset.key]});
+    assert.equal(usageReads(), 1);
+    for (let i = 1; i < 6; i++) {
+      const pending = grid.pendingRow();
+      for (const [k, v] of [["drug_name", "合成反復錠0" + (i + 1)], ["amount", String(i + 1)], ["unit", "錠"], ["potency", "1"]]) {
+        h.type(form, v, pending.inputs[k]);
+      }
+      const rp = grid.rps()[i];
+      h.type(form, "1", rp.inputs.form);
+      h.type(form, String(daysPlan[i]), rp.inputs.days);
+      focusUsage(rp);
+      const choices = rp.querySelectorAll(".rx-usage-same");
+      assert.equal(choices.length, 1);
+      assert.match(content(choices[0]), /１日１回朝食後　服用[\s\S]*剤1.*この処方内/);
+      assert.equal(usageReads(), 1);
+      if (i === 1) {
+        assert.equal(rp.directions.choosing(), false, "passive display must not block F8/Shift+Enter");
+        h.press(form, "Enter");
+        assert.equal(rp.values().direction.code, "");
+        h.press(form, "Tab");
+        assert.equal(rp.querySelectorAll(".rx-usage-choice").length, 0);
+        focusUsage(rp);
+        h.press(form, "ArrowDown");
+        assert.equal(rp.directions.choosing(), true, "highlighted option marks choosing active");
+        h.press(form, "Enter");
+      } else if (i <= 3) {h.press(form, "ArrowDown"); h.press(form, "Enter");}
+      else rp.querySelector(".rx-usage-same").onclick();
+      assert.deepEqual([rp.values().direction.code, rp.inputs.usage.value, rp.inputs.per_day.value, rp.inputs.days.value,
+        pending.inputs.drug_name.value, pending.inputs.amount.value, rp.directions.chosenFor(pending), document.activeElement],
+      [RX_TEST_AM.code, RX_TEST_AM.name, "1", String(daysPlan[i]), "合成反復錠0" + (i + 1), String(i + 1), true, rp.inputs.days]);
+      assert.deepEqual(Array.from(rp.values().timings), []);
+    }
+    assert.equal(usageReads(), 1);
+    assert.deepEqual(grid.prep.groups[0].keys, [row1.dataset.key]);
+    assert.equal(h.posts.length, 0);
+    const manual = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await rxFillLine(h, manual, rxElectronicLine("合成反復錠02", {amount: "2", days: 14, drug_code: "", code_system: ""}));
+    assert.deepEqual([grid.collect().lines[1].direction.code, grid.collect().lines[1].usage, grid.collect().lines[1].per_day],
+      [manual.grid.collect().lines[0].direction.code, manual.grid.collect().lines[0].usage, manual.grid.collect().lines[0].per_day]);
+    const p7 = grid.pendingRow();
+    h.type(form, "合成確認錠07", p7.inputs.drug_name);
+    const rp7 = grid.rps()[6];
+    h.type(form, "1", rp7.inputs.form);
+    focusUsage(rp7);
+    assert.equal(rp7.querySelectorAll(".rx-usage-same").length, 1);
+    h.answers[candidates] = ({q}) => q === RX_TEST_MEALS.name ? rxOfficial([RX_TEST_MEALS]) : rxOfficial([], [ten]);
+    await typed(h, form, rp7.inputs.usage, "10");
+    assert.equal(rp7.values().direction.code, RX_TEST_MEALS.code);
+    assert.equal(content(rp7.querySelector(".rx-usage-number")), "番号 10");
+  } finally {h.restore();}
+}
+
+async function checkSamePrescriptionUsageExclusions() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    const addRp = (name, formCode = "1") => {
+      const row = grid.rows().length === 1 && !grid.rows()[0].inputs.drug_name.value ? grid.rows()[0] : grid.pendingRow();
+      h.type(form, name, row.inputs.drug_name);
+      const rp = grid.rpOf(row);
+      h.type(form, formCode, rp.inputs.form);
+      return rp;
+    };
+    const sameCount = rp => {focusUsage(rp); return rp.querySelectorAll(".rx-usage-same").length;};
+    const amBefore = {...RX_TEST_AM, code: "1011000300000000", name: "１日１回朝食前　服用"};
+    const amDupCode = {...RX_TEST_AM, code: "1011000400000099"};
+    const retired = {...RX_TEST_AM, code: "1011000400000088", name: "１日１回起床後　服用", end: "20250331"};
+    const needExtra = {...RX_TEST_AM, code: "1011000400000077", name: "１日○回　服用", per_day: null, specify_count: true};
+    const rpDummy = addRp("合成原文薬");
+    h.answers[candidates] = rxOfficial([]);
+    h.type(form, "独自の原文用法", rpDummy.inputs.usage);
+    h.flush(); await settle();
+    rpDummy.querySelector(".rx-usage-other").onclick();
+    for (const [name, f, entry] of [["合成頓服薬", "2", RX_TEST_PRN], ["合成外用薬", "3", RX_TEST_SKIN],
+      ["合成廃止薬", "1", retired], ["合成指定薬", "1", needExtra]]) {
+      const rp = addRp(name, f);
+      h.answers[candidates] = rxOfficial([entry]);
+      await typed(h, form, rp.inputs.usage, entry.code);
+    }
+    // Master-level same-name different-code selection is excluded even with 1 RP.
+    const rpMasterAmb = addRp("合成マスタ重複薬");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM, amDupCode]);
+    h.type(form, RX_TEST_AM.name, rpMasterAmb.inputs.usage); h.flush(); await settle();
+    rpMasterAmb.querySelectorAll(".rx-usage-choice")[0].onclick();
+    const rpTarget = addRp("合成対象薬");
+    assert.equal(sameCount(rpTarget), 0);
+    rpMasterAmb.inputs.usage.value = ""; rpMasterAmb.inputs.usage.dispatchEvent(new StubEvent("input", {target: rpMasterAmb.inputs.usage}));
+    for (const [name, entry] of [["合成朝後1", {...RX_TEST_AM, timings: ["morning"]}], ["合成朝前1", amBefore]]) {
+      const rp = addRp(name);
+      h.answers[candidates] = rxOfficial([entry]);
+      await typed(h, form, rp.inputs.usage, entry.code);
+    }
+    const rpBefore = grid.rps().at(-1);
+    assert.equal(sameCount(rpTarget), 2);
+    h.press(form, "Enter"); assert.equal(rpTarget.values().direction.code, ""); rpTarget.directions.close();
+    const rpDup = addRp("合成同名異コード");
+    h.answers[candidates] = rxOfficial([amDupCode]);
+    await typed(h, form, rpDup.inputs.usage, amDupCode.code);
+    assert.equal(sameCount(rpTarget), 1);
+    assert.match(content(rpTarget.querySelector(".rx-usage-same")), /朝食前/);
+    rpTarget.directions.close();
+    h.type(form, "4", rpTarget.inputs.form); assert.equal(sameCount(rpTarget), 0);
+    h.type(form, "1", rpTarget.inputs.form);
+    h.type(form, "2", rpTarget.inputs.per_day); assert.equal(sameCount(rpTarget), 0);
+    h.type(form, "", rpTarget.inputs.per_day);
+    // Target portions (single/gap/mismatch), single-dose count conflict, partial timing mismatch, null _preps, empty source.
+    const tRow = grid.rowsOf(rpTarget)[0];
+    tRow.portions[0].value = "1"; assert.equal(sameCount(rpTarget), 0);
+    tRow.portions[2].value = "1"; assert.equal(sameCount(rpTarget), 0);
+    tRow.portions[0].value = tRow.portions[2].value = "";
+    h.type(form, "3", tRow.inputs.amount); tRow.more.single.value = "1"; assert.equal(sameCount(rpTarget), 0);
+    tRow.more.single.value = "";
+    const rpMeals = addRp("合成3回薬");
+    h.answers[candidates] = rxOfficial([{...RX_TEST_MEALS, timings: ["morning", "noon", "evening"]}]);
+    await typed(h, form, rpMeals.inputs.usage, RX_TEST_MEALS.code);
+    const tMorning = rpTarget.timingBoxes.find(b => b.name === "timing-morning");
+    tMorning.checked = true; assert.equal(sameCount(rpTarget), 1); tMorning.checked = false;
+    rpMeals.inputs.usage.value = ""; rpMeals.inputs.usage.dispatchEvent(new StubEvent("input", {target: rpMeals.inputs.usage}));
+    grid.instructions.push({kind: "schedule", status: "confirmed", _scope: "group", _preps: [null], value: {}},
+      {kind: "topical_mix", status: "confirmed", _scope: "rp", _rps: [rpBefore], value: {}});
+    assert.equal(sameCount(rpTarget), 0); grid.instructions.splice(-2, 2);
+    h.type(form, "", grid.rowsOf(rpBefore)[0].inputs.drug_name); assert.equal(sameCount(rpTarget), 0);
+    h.type(form, "合成朝前1", grid.rowsOf(rpBefore)[0].inputs.drug_name);
+    focusUsage(rpTarget);
+    const staleOption = rpTarget.querySelector(".rx-usage-same");
+    rpBefore.isConnected = false; staleOption.onclick();
+    assert.equal(rpTarget.values().direction.code, ""); rpBefore.isConnected = true;
+    // Context invalidations are irreversible even if reverted, and edition mismatch closes open menus.
+    const received = form.querySelector('[name="received_at"]'), oldReceived = received.value;
+    h.type(form, "2026-12-21T09:00", received); h.type(form, oldReceived, received);
+    assert.equal(sameCount(rpTarget), 0, "received_at change irreversibly discards candidates");
+    h.answers[candidates] = rxOfficial([amBefore]); await typed(h, form, rpBefore.inputs.usage, amBefore.code);
+    const model = h.run("hc");
+    model.actor = 99; assert.equal(sameCount(rpTarget), 0); model.actor = 1;
+    assert.equal(sameCount(rpTarget), 0, "actor change irreversibly discards candidates");
+    h.answers[candidates] = rxOfficial([amBefore]); await typed(h, form, rpBefore.inputs.usage, amBefore.code);
+    focusUsage(rpTarget); assert.equal(rpTarget.querySelectorAll(".rx-usage-same").length, 1);
+    h.answers[candidates] = {items: [], more: 0, master: {edition: "20990101", listed: false, items: [RX_TEST_AM]}};
+    await typed(h, form, rpDup.inputs.usage, "朝食");
+    assert.equal(rpTarget.querySelectorAll(".rx-usage-choice").length, 0, "edition mismatch closes open menus");
+    assert.equal(sameCount(rpTarget), 0);
+  } finally {h.restore();}
+}
+
+async function checkSamePrescriptionUsageInteractionsAndQr() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    const [rp1] = grid.rps(), [row1] = grid.rowsOf(rp1);
+    h.type(form, "合成操作薬1", row1.inputs.drug_name); h.type(form, "1", rp1.inputs.form);
+    await typed(h, form, rp1.inputs.usage, RX_TEST_AM.code);
+    const p2 = grid.pendingRow(); h.type(form, "合成操作薬2", p2.inputs.drug_name);
+    const rp2 = grid.rps()[1]; h.type(form, "1", rp2.inputs.form);
+    focusUsage(rp2);
+    rp2.inputs.usage.dispatchEvent(new StubEvent("compositionstart", {target: rp2.inputs.usage}));
+    assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    focusUsage(rp2); assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    rp2.inputs.usage.dispatchEvent(new StubEvent("compositionend", {target: rp2.inputs.usage}));
+    focusUsage(rp2); h.press(form, "Escape"); assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    focusUsage(rp2); rp2.inputs.usage.dispatchEvent(new StubEvent("blur", {target: rp2.inputs.usage}));
+    assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    let resolveSlow;
+    h.answers[candidates] = () => new Promise(resolve => {resolveSlow = resolve;});
+    h.type(form, "あさ", rp2.inputs.usage); h.flush(); h.type(form, "", rp2.inputs.usage); focusUsage(rp2);
+    resolveSlow(rxOfficial([RX_TEST_MEALS])); await settle();
+    assert.equal(rp2.values().direction.code, "");
+    rp2.querySelector(".rx-usage-same").onclick();
+    assert.equal(rp2.values().direction.code, RX_TEST_AM.code);
+    h.answers[candidates] = rxOfficial([RX_TEST_MEALS]);
+    await typed(h, form, rp2.inputs.usage, RX_TEST_MEALS.code);
+    assert.equal(rp2.values().direction.code, RX_TEST_MEALS.code);
+    rp1.directions.restore(rp1.directions.save());
+    assert.equal(rp1.directions.reusableCandidate(), null);
+    const blank = (name, rp_no, per_day = 1) => rxElectronicLine(name, {rp_no, usage: "", per_day,
+      direction: {code: "", form: "1", form_name: "", edition: "20251101", supplements: []}, selection_digest: "d".repeat(64)});
+    const qrRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠", 5: "錠", 6: "錠"},
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM},
+      lines: [blank("合成QR薬1", 1, 1), blank("合成QR薬2", 2, 1), blank("合成QR薬3", 3, 2),
+        rxElectronicLine("合成対応済薬", {rp_no: 4, selection_digest: "d".repeat(64)}),
+        blank("合成QR薬5", 5, 1), blank("合成QR理由薬6", 6, 1)]};
+    const qrForm = h.run("rxForm")(1, qrRecord, () => {});
+    const qrNotes = h.run("rxReadNotes")(qrForm, {read_id: "scan-1", record: qrRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1}, {kind: "usage", rp: 2, read: "合成の原用法A", source: null, per_day: 1},
+      {kind: "usage", rp: 3, read: "合成の原用法B", source: null, per_day: 2}, {kind: "usage", rp: 4, read: "合成の原用法A", source: "mapping", per_day: 1},
+      {kind: "usage", rp: 5, read: "合成の原用法A", source: null, per_day: 1}, {kind: "usage", rp: 6, read: "合成の原用法A", source: null, per_day: 1, reason: "code"}]});
+    await settle();
+    const [qr1, qr2, qr3, qr4, qr5, qr6] = qrForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, qrForm, qr1.inputs.usage, RX_TEST_AM.code);
+    for (const qrp of [qr3, qr4, qr6]) {focusUsage(qrp); assert.equal(qrp.querySelectorAll(".rx-usage-same").length, 0);}
+    assert.equal(qr4.values().direction.code, RX_TEST_AM.code);
+    focusUsage(qr2); assert.equal(qr2.querySelectorAll(".rx-usage-same").length, 1);
+    qr2.querySelector(".rx-usage-same").onclick();
+    assert.deepEqual(Array.from(qrNotes.request().selected_usage_rows), [1, 2]);
+    // Different per_day code or dummy choice on a same-QR RP breaks uniqueness.
+    h.answers[candidates] = rxOfficial([RX_TEST_MEALS]); await typed(h, qrForm, qr2.inputs.usage, RX_TEST_MEALS.code);
+    focusUsage(qr5); assert.equal(qr5.querySelectorAll(".rx-usage-same").length, 0);
+    h.answers[candidates] = rxOfficial([]); h.type(qrForm, "原文の別指定", qr2.inputs.usage); h.flush(); await settle();
+    qr2.querySelector(".rx-usage-other").onclick();
+    focusUsage(qr5); assert.equal(qr5.querySelectorAll(".rx-usage-same").length, 0);
+    const otherRecord = {issued_on: "2026-12-20", product_units: {1: "錠"}, lines: [blank("合成別QR薬", 1, 1)]};
+    const otherForm = h.run("rxForm")(1, otherRecord, () => {});
+    h.run("rxReadNotes")(otherForm, {read_id: "scan-2", record: otherRecord, checks: [{kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1}]});
+    await settle();
+    focusUsage(otherForm.grid.rps()[0]); assert.equal(otherForm.grid.rps()[0].querySelectorAll(".rx-usage-same").length, 0);
+    // QR missing explicit per_day (e.g. handbook/omitted count), differing original code, and paper schedule drafts/unresolved are excluded.
+    const bedUsage = {...RX_TEST_AM, code: "1013077700000000", name: "１日１回就寝前　服用"};
+    const noCountRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠"},
+      lines: [blank("合成回数無薬1", 1, null), blank("合成回数無薬2", 2, null)]};
+    const noCountForm = h.run("rxForm")(1, noCountRecord, () => {});
+    h.run("rxReadNotes")(noCountForm, {read_id: "scan-3", record: noCountRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null}, {kind: "usage", rp: 2, read: "合成略称", source: null}]});
+    await settle();
+    const [nc1, nc2] = noCountForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, noCountForm, nc1.inputs.usage, RX_TEST_AM.code);
+    focusUsage(nc2); assert.equal(nc2.querySelectorAll(".rx-usage-same").length, 0, "missing QR per_day never reuses");
+    const codeRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠", 5: "錠", 6: "錠"},
+      instruction_drafts: [
+        {kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 4}], value: {pattern: "every_other_day"}},
+        {kind: "packing", status: "confirmed", targets: [{scope: "rp", number: 5}], value: {method: "one_pack"}},
+      ],
+      paper_instruction_extract: {unresolved: [{kind: "schedule", scope: "rp", number: 6, reason: "titration_steps_missing"}]},
+      lines: [blank("合成コード薬1", 1, 1), blank("合成コード薬2", 2, 1), blank("合成コード薬3", 3, 1),
+        blank("合成隔日薬4", 4, 1), blank("合成一包化薬5", 5, 1), blank("合成漸減薬6", 6, 1)]};
+    const codeForm = h.run("rxForm")(1, codeRecord, () => {});
+    h.run("rxReadNotes")(codeForm, {read_id: "scan-4", record: codeRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 2, read: "合成略称", source: null, per_day: 1, code: bedUsage.code},
+      {kind: "usage", rp: 3, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 4, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 5, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 6, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "instruction_unresolved", instruction_kind: "schedule", scope: "rp", rp: 6, reason: "titration_steps_missing"}]});
+    await settle();
+    const [c1, c2, c3, c4, c5, c6] = codeForm.grid.rps();
+    h.answers[candidates] = rxOfficial([bedUsage]); await typed(h, codeForm, c1.inputs.usage, bedUsage.code);
+    focusUsage(c3); assert.equal(c3.querySelectorAll(".rx-usage-same").length, 0, "choice contradicting QR code is blocked");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, codeForm, c1.inputs.usage, RX_TEST_AM.code);
+    focusUsage(c2); assert.equal(c2.querySelectorAll(".rx-usage-same").length, 0, "different QR code is excluded");
+    focusUsage(c4); assert.equal(c4.querySelectorAll(".rx-usage-same").length, 0, "paper schedule draft excludes target");
+    focusUsage(c6); assert.equal(c6.querySelectorAll(".rx-usage-same").length, 0, "unresolved titration excludes target");
+    focusUsage(c3); assert.equal(c3.querySelectorAll(".rx-usage-same").length, 1, "matching QR code allows reuse");
+    focusUsage(c5); assert.equal(c5.querySelectorAll(".rx-usage-same").length, 1, "safe packing draft keeps reuse");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, codeForm, c4.inputs.usage, RX_TEST_AM.code);
+    assert.equal(c4.directions.reusableCandidate(), null, "paper schedule draft excludes source");
+    // 181/281 supplements (休薬・補足用法 1日おき) and weekday dosing exclude both source and target;
+    // safe packing instructions (including bag weekday printing) keep reuse, while conflicting choices on
+    // supplement-bearing same-QR RPs still break QR uniqueness.
+    const suppRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠", 5: "錠", 6: "錠"},
+      lines: [blank("合成通常薬1", 1, 1), blank("合成休薬薬2", 2, 1), blank("合成補足薬3", 3, 1),
+        blank("合成一包化印字薬4", 4, 1), blank("合成曜日服用薬5", 5, 1), blank("合成通常薬6", 6, 1)]};
+    const suppForm = h.run("rxForm")(1, suppRecord, () => {});
+    h.run("rxReadNotes")(suppForm, {read_id: "scan-5", record: suppRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 2, read: "合成略称", source: null, per_day: 1, has_special_supplement: true},
+      {kind: "usage", rp: 3, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 4, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 5, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 6, read: "合成略称", source: null, per_day: 1},
+      {kind: "instruction", rp: 2, read: "用法の続き：2週間服用1週間休薬"},
+      {kind: "instruction", line: 3, read: "補足用法：1日おき"},
+      {kind: "instruction", rp: 4, read: "一包化：袋に曜日を印字"},
+      {kind: "instruction", rp: 5, read: "月曜日のみ服用"}]});
+    await settle();
+    const [s1, s2, s3, s4, s5, s6] = suppForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s1.inputs.usage, RX_TEST_AM.code);
+    focusUsage(s2); assert.equal(s2.querySelectorAll(".rx-usage-same").length, 0, "181 rest-period supplement excludes target");
+    focusUsage(s3); assert.equal(s3.querySelectorAll(".rx-usage-same").length, 0, "281 supplementary usage excludes target");
+    focusUsage(s5); assert.equal(s5.querySelectorAll(".rx-usage-same").length, 0, "weekday dosing text excludes target");
+    focusUsage(s4); assert.equal(s4.querySelectorAll(".rx-usage-same").length, 1, "packing weekday print keeps reuse as target");
+    // Conflicting official usage on supplement-bearing RP breaks uniqueness for other same-QR RPs.
+    h.answers[candidates] = rxOfficial([bedUsage]); await typed(h, suppForm, s2.inputs.usage, bedUsage.code);
+    assert.equal(s2.directions.reusableCandidate(), null, "181 rest-period supplement excludes source");
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 0, "conflicting choice on special-supplement RP blocks reuse");
+    // Switching s2 to the same official usage restores s1's reuse while keeping s2 itself ineligible as a source.
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s2.inputs.usage, RX_TEST_AM.code);
+    assert.equal(s2.directions.reusableCandidate(), null, "rest-period RP remains excluded as source");
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 1, "same official choice on special-supplement RP keeps unique reuse");
+    // Clearing s1 proves s2 alone never acts as a source, while s4 (packing weekday print) can act as a source.
+    h.type(suppForm, "", s1.inputs.usage);
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 0, "special-supplement RP alone never acts as source");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s4.inputs.usage, RX_TEST_AM.code);
+    assert.ok(s4.directions.reusableCandidate(), "packing weekday print keeps reuse as source");
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 1, "packing weekday print supplies reuse to sibling RP");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s5.inputs.usage, RX_TEST_AM.code);
+    assert.equal(s5.directions.reusableCandidate(), null, "weekday dosing text excludes source");
+    // Losing original QR correspondence on an RP discards its QR-picked candidate instead of leaking to manual RPs.
+    const lostRecord = {issued_on: "2026-12-20", product_units: {1: "錠"}, lines: [blank("合成QR元薬", 1, 1)]};
+    const lostForm = h.run("rxForm")(1, lostRecord, () => {});
+    h.run("rxReadNotes")(lostForm, {read_id: "scan-6", record: lostRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null, per_day: 1}]});
+    await settle();
+    const [l1] = lostForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, lostForm, l1.inputs.usage, RX_TEST_AM.code);
+    assert.ok(l1.directions.reusableCandidate());
+    const origRow = lostForm.grid.rowsOf(l1)[0];
+    lostForm.grid.appendDrug(l1);
+    const addedRow = lostForm.grid.rowsOf(l1)[1];
+    h.type(lostForm, "合成手入力追加薬", addedRow.inputs.drug_name);
+    lostForm.grid.removeRow(origRow);
+    assert.equal(lostForm.grid.rowsOf(l1).length, 1);
+    assert.equal(lostForm.readUsageInfo.contextOf(l1).isRead, false);
+    const manualPending = lostForm.grid.pendingRow();
+    h.type(lostForm, "合成別手入力薬", manualPending.inputs.drug_name);
+    const l2 = lostForm.grid.rps()[1]; h.type(lostForm, "1", l2.inputs.form);
+    assert.equal(l1.directions.reusableCandidate(), null, "removed QR original row invalidates QR-picked candidate");
+    focusUsage(l2); assert.equal(l2.querySelectorAll(".rx-usage-same").length, 0, "lost QR correspondence never leaks to manual RP");
+    // Active choosing / search / IME blocks row menu shortcuts (Alt+Enter, ContextMenu, Shift+F10) and Shift+Enter / Ctrl+Enter,
+    // while passive display preserves existing shortcuts and closes the passive list when opening the RP menu.
+    const keyForm = h.run("rxForm")(1, null, () => {}), kg = keyForm.grid;
+    await settle();
+    const [krp1] = kg.rps(), [krow1] = kg.rowsOf(krp1);
+    h.type(keyForm, "合成キー薬1", krow1.inputs.drug_name); h.type(keyForm, "1", krow1.inputs.amount);
+    h.type(keyForm, "1", krp1.inputs.form);
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, keyForm, krp1.inputs.usage, RX_TEST_AM.code);
+    const kpend = kg.pendingRow(); h.type(keyForm, "合成キー薬2", kpend.inputs.drug_name);
+    const krp2 = kg.rps()[1]; h.type(keyForm, "1", krp2.inputs.form);
+    let menuOpens = 0; const origOpenRpMenu = kg.openRpMenu;
+    kg.openRpMenu = (...args) => {menuOpens++; return origOpenRpMenu(...args);};
+    focusUsage(krp2); assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 1);
+    assert.equal(krp2.directions.choosing(), false);
+    h.press(keyForm, "Enter", {altKey: true});
+    assert.equal(menuOpens, 1, "passive display allows Alt+Enter menu");
+    assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 0, "opening menu closes passive candidates");
+    h.press(keyForm, "Escape");
+    focusUsage(krp2); h.press(keyForm, "ArrowDown");
+    assert.equal(krp2.directions.choosing(), true);
+    const beforeRows = kg.rowsOf(krp2).length;
+    // Leave reception issued_on empty: active choosing must not jump focus to missing fields, open menus, or submit.
+    const issued = keyForm.querySelector('[name="issued_on"]'), summary = keyForm.querySelector(".form-problems");
+    h.type(keyForm, "", issued);
+    focusUsage(krp2); h.press(keyForm, "ArrowDown");
+    assert.ok(document.activeElement === krp2.inputs.usage);
+    h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    h.press(keyForm, "Enter", {shiftKey: true}); h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(menuOpens, 1, "active selection blocks Alt+Enter / ContextMenu / Shift+F10");
+    assert.equal(kg.rowsOf(krp2).length, beforeRows, "active selection blocks Shift+Enter");
+    assert.ok(document.activeElement === krp2.inputs.usage, "Ctrl+Enter during active choosing must not jump to reception");
+    assert.equal(summary.hidden, true, "Ctrl+Enter during active choosing must not show missing-field summary");
+    assert.equal(h.posts.length, 0, "active selection blocks Ctrl+Enter submission");
+    // After Escape closes candidates, Ctrl+Enter resumes normal missing-field guidance.
+    h.press(keyForm, "Escape");
+    assert.equal(krp2.directions.choosing(), false);
+    h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(summary.hidden, false, "Ctrl+Enter after Escape shows normal missing-field summary");
+    assert.ok(document.activeElement === summary, "Ctrl+Enter after Escape focuses missing-field summary");
+    // Passive display alone does not block normal Ctrl+Enter guidance either.
+    focusUsage(krp2); assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 1);
+    assert.equal(krp2.directions.choosing(), false);
+    h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(summary.hidden, false, "passive display keeps normal Ctrl+Enter guidance");
+    assert.ok(document.activeElement === summary, "passive display focuses missing-field summary on Ctrl+Enter");
+    assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 0, "Ctrl+Enter closes passive candidates");
+    focusUsage(krp2);
+    krp2.inputs.usage.dispatchEvent(new StubEvent("compositionstart", {target: krp2.inputs.usage}));
+    h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(menuOpens, 1, "IME composing blocks row/RP menu shortcuts");
+    assert.ok(document.activeElement === krp2.inputs.usage, "IME composing blocks Ctrl+Enter jump");
+    krp2.inputs.usage.dispatchEvent(new StubEvent("compositionend", {target: krp2.inputs.usage}));
+    h.type(keyForm, "あさ", krp2.inputs.usage);
+    assert.equal(krp2.directions.choosing(), true, "pending lookup marks choosing active");
+    h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(menuOpens, 1, "search debounce blocks row/RP menu shortcuts");
+    assert.ok(document.activeElement === krp2.inputs.usage, "search debounce blocks Ctrl+Enter jump");
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, checkOnlyConflictingDoseIsMarked,
-  checkDoseBasisAndPrecision, checkManualAndReadUsageParity].map(check => whenPharmacy(collected(check.name, check)));
+  checkDoseBasisAndPrecision, checkManualAndReadUsageParity, checkSamePrescriptionUsageReuseSixRps,
+  checkSamePrescriptionUsageExclusions, checkSamePrescriptionUsageInteractionsAndQr].map(check => whenPharmacy(collected(check.name, check)));
