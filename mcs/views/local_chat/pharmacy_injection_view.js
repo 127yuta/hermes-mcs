@@ -173,8 +173,8 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   const section = el("section", null, "rx-pack-set rx-injections", el("h4", "注射薬の交付と投与"),
     el("p", "受領数、使用済み・未開封の本数、手持ちの量は、処方だけでは確認できません。", "hc-quiet"));
   const shown = new Set(), keys = new Set(rows.map(row => row.key));
-  const orders = model.instructions.filter(({item}) => item.kind === "injection" || item.kind === "injection_mix");
-  const isRelated = ({item}) => ["injection", "injection_mix", "continuous_infusion", "narcotic_pca"].includes(item.kind);
+  const isOrder = ({item}) => item.kind === "injection" || item.kind === "injection_mix";
+  const isRelated = entry => isOrder(entry) || rxIsInfusion(entry.item);
   // A course or PCA change keeps the affected RP known, but grants no link to the
   // old dose. A lost target cannot safely narrow the warning for unlinked drugs.
   const pendingRps = new Map();
@@ -194,7 +194,8 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   }
   // An unknown or omitted instruction can cover the entire prescription. Keep
   // it in the common list if narrowing it to the injected drugs would lose rows.
-  const dedicated = new Set(orders.filter(entry => !entry.stale && [...entry.keys].every(key => keys.has(key))));
+  const dedicated = new Set(model.instructions.filter(entry =>
+    isOrder(entry) && !entry.stale && [...entry.keys].every(key => keys.has(key))));
   const notice = (row, related) => rxInjectionNotice(related, model.index.state, lostTarget, pendingRps.has(row.rp));
   const source = (row, extra) => el("div", null, "rx-injection-source", drug(row), caption(row),
     pendingRps.has(row.rp) ? el("div", `この剤の${[...pendingRps.get(row.rp)].join("、")}を原本で再確認してください。`, "hc-caution") : null,
@@ -229,7 +230,7 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
       const sources = targets.map(target => {
         const extra = parts && item.value.diluent?.line_no !== target.position && !parts.some(c => c.line_no === target.position);
         const node = source(target, extra);
-        const infusions = target.instructions.filter(e => e.item.kind === "continuous_infusion");
+        const infusions = target.instructions.filter(({item}) => rxIsInfusion(item));
         if (infusions.length) node.append(notice(target, infusions));
         return node;
       });

@@ -453,7 +453,10 @@ function rxPrepEditor(grid, unmark) {
       const {drug: {key, drug_name, dosage, ...drug}, course} = identity(row);
       const {form, form_name, code, supplements} = course.direction;
       const notes = supplements.map(note => ({...note, text: note.text.replace(/[０-９]/g, n => n.normalize("NFKC"))}));
-      const signature = JSON.stringify([drug, copyText(drug_name), rxReviewedDosage(dosage), copyText(course.usage),
+      const dose = rxReviewedDosage(dosage);
+      // pharmacy_copy._dose_fields compares the standard unit only as part of a conversion.
+      if (!dose.conversion) dose.standard_unit = "";
+      const signature = JSON.stringify([drug, copyText(drug_name), dose, copyText(course.usage),
         form, form_name, code, notes, course.days, course.times, row.line.pack_exclusion || "", row.line.pack_exclusion_note || ""]);
       if (courses.has(signature)) {
         repeated.add(courses.get(signature));

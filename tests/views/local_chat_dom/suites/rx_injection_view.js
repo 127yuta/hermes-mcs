@@ -539,16 +539,30 @@ async function checkPcaNotice() {
   h.review(() => null);
   try {
     const line = inject("合成主薬", 1, "continuous_sc");
-    for (const [state, expected] of [["contraindicated", "不可（実施不可）"], ["legacy", "調剤には薬剤師の再確認が必要"],
-      ["unconfirmed", "薬剤師未確認（要確認）"], ["unknown", "薬剤師の確認状態不明"], ["confirmed", ""]]) {
+    const injection = instruction("injection", {route: "continuous_sc", technique: "continuous", dose: quantity("1", "single")});
+    const fill = instruction("injection_mix", {prep_mode: "single_fill", container: "syringe", bags: 1,
+      components: [active()], total_volume: quantity("2")});
+    const flow = instruction("continuous_infusion", {route: "continuous_sc", rate: checkedPca().value.basal_rate});
+    const blocked = "不可（実施不可）";
+    for (const [state, expected, ...others] of [
+      ["contraindicated", blocked], ["legacy", "調剤には薬剤師の再確認が必要"],
+      ["unconfirmed", "薬剤師未確認（要確認）"], ["unknown", "薬剤師の確認状態不明"], ["confirmed", ""],
+      ["contraindicated", blocked, injection], ["contraindicated", blocked, injection, flow],
+      ["contraindicated", blocked, fill], ["contraindicated", blocked, fill, flow],
+    ]) {
       const item = checkedPca();
       if (state === "legacy") delete item.value.delivery_form.prescriber_order_confirmed;
+      else if (state === "contraindicated" && others.length) item.value.confirmation.status = state;
       else if (state !== "confirmed") item.value.confirmation = {status: state};
-      const rx = record([line], [item]);
+      const rx = record([line], [item, ...others]);
       const check = view => {
         if (!expected) return assert.match(text(view), /追加指示1で投与方法を確認/);
-        assert.ok(text(view).includes(`追加指示1（麻薬PCA） ${expected}`), text(view));
-        assert.doesNotMatch(text(view), /で投与方法を確認/);
+        const row = view.querySelector(".rx-pack-member");
+        assert.ok(text(row).includes(`追加指示1（麻薬PCA） ${expected}`), text(row));
+        if (others.length) assert.match(text(row.querySelector(".rx-injection-order")), /追加指示2/);
+        if (others.includes(flow)) {
+          assert.deepEqual(text(row).match(/追加指示\d+で投与方法を確認/g), ["追加指示3で投与方法を確認"]);
+        } else assert.doesNotMatch(text(view), /で投与方法を確認/);
       };
       const form = h.run("rxForm")(1, rx, () => {});
       document.body.append(form);
@@ -562,7 +576,7 @@ async function checkPcaNotice() {
         await settle();
         assert.equal(h.reviews.length, count + 1);
         check(openDose(h.reviews.at(-1).controls.find(node => node.className.includes("rx-dose-table"))));
-        assert.deepEqual(h.posts.at(-1)[1].values.instructions, [item]);
+        assert.deepEqual(h.posts.at(-1)[1].values.instructions, rx.instructions);
       } finally {form.remove();}
     }
     assert.equal(h.updated().length, 0);

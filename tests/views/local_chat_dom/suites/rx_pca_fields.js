@@ -595,16 +595,26 @@ async function checkCopiedInfusionMatches() {
   const line = (amount, drug = "合成注射薬A", usage = "用法A", rp_no = 1) => rxElectronicLine(drug, {
     form: "5", unit: "管", route: "continuous_sc", amount, usage, rp_no,
   });
-  for (const sibling of [line("2"), line("1", "合成注射薬Ａ"), line("1", "合成注射薬A", "用法Ａ", 2)]) {
+  const standard = (amount, standard_unit, conversion = "") => {
+    const row = line(amount);
+    Object.assign(row.dosage, {standard_unit, conversion});
+    return row;
+  };
+  for (const [first, sibling, unique = false] of [
+    [line("1"), line("2")], [line("1"), line("1", "合成注射薬Ａ")], [line("1"), line("1", "合成注射薬A", "用法Ａ", 2)],
+    [line("1"), standard("1", "管")], [line("1"), standard("2", "管")],
+    [line("1"), {...standard("1", "管"), drug_code: "690000002"}, true],
+    [standard("1", "mL", "2"), standard("1", "mg", "2"), true],
+  ]) {
     await withInfusionCopy([flow], async ({h, form, grid, editor, field, id, version, history}) => {
       grid.instructionTarget(1).click();
       field("status").value = "unknown";
       field("status").onchange();
       button(editor, "指示を反映").click();
       assert.ok(editor.hidden);
+      const retained = {kind: "prescription", id, version};
       if (sibling.dosage.amount === "2") {
         const other = grid.rows()[1];
-        const retained = {kind: "prescription", id, version};
         assert.deepEqual({...grid.collectInstructions()[0].origin}, retained);
         h.type(form, "1", other.inputs.amount);
         assert.equal(grid.collectInstructions()[0].origin.kind, "corrected");
@@ -614,8 +624,9 @@ async function checkCopiedInfusionMatches() {
         grid.rows()[0].before(other);
       }
       const number = sibling.dosage.amount === "2" ? 2 : 1;
-      const expected = {kind: flow.kind, status: "unknown", targets: [{scope: "line", number}], origin: {kind: "corrected"}};
-      assert.equal(grid.displayRx().instructions[0].origin.kind, "corrected");
+      const origin = unique ? retained : {kind: "corrected"};
+      const expected = {kind: flow.kind, status: "unknown", targets: [{scope: "line", number}], origin};
+      assert.deepEqual({...grid.displayRx().instructions[0].origin}, origin);
       assert.deepEqual(JSON.parse(JSON.stringify(grid.collectInstructions())), [expected]);
       h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
       const count = h.created().length;
@@ -624,10 +635,11 @@ async function checkCopiedInfusionMatches() {
       assert.equal(h.created().length, count + 1);
       const payload = h.created().at(-1)[1];
       assert.deepEqual(payload.values.instructions, [expected]);
+      assert.deepEqual(payload.values.lines[number === 1 ? 1 : 0].dosage, {...sibling.dosage, amount: "1"});
       assert.equal(payload.values.copied_from, id);
       assert.equal(payload.expected_source_version, version);
       assert.equal(Boolean(payload.expected_previous_key), !history);
-    }, {rows: [line("1"), sibling]});
+    }, {rows: [first, sibling]});
   }
 }
 
