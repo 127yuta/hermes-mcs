@@ -745,8 +745,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
-  grid.viewSource = () => current || (copySource && copiedFrom && !copySource.prescription_id
-    ? {...copySource, prescription_id: copiedFrom.id} : copySource);
+  grid.viewSource = () => {
+    if (current || !copySource || !copiedFrom) return current || copySource;
+    const edition = {patient_id: patientId, prescription_id: copiedFrom.id, version: copiedFrom.version};
+    if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
+    return {...copySource, ...edition};
+  };
   grid.actorInfo = () => ({actor: hc.actor, isPharmacist: rxProfession()});
   grid.missing = el("div", null, "rx-missing", {"aria-live": "polite"});
   const menu = rxMenu(form);
@@ -1033,6 +1037,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
+  grid.displayRevision = () => edits;
   const clearGuide = rxEntryResume(form, grid, focusField, () => {
     const allowed = grid.changeScope(), revision = edits, source = current, version = current?.version;
     const {receipt_id, version: receiptVersion} = options.receipt || {};

@@ -451,11 +451,17 @@ function rxPrepEditor(grid, unmark) {
       const numbers = scope === "line" ? item._keys.map(k => positions.get(k)) :
         scope === "rp" ? item._rps.map(rp => rps.indexOf(rp) + 1) : prepNumbers(item);
       const targets = scope === "prescription" ? [{scope}] : numbers.filter(Boolean).map(number => ({scope, number}));
-      return {kind: item.kind, status: item.status, timings: item.timings, starts_on: item.starts_on, ends_on: item.ends_on,
-        origin: item.origin, _needsReconfirm: item._needsReconfirm, targets, stale,
+      return {kind: item.kind, status: item.status, timings: item.timings?.slice(), starts_on: item.starts_on, ends_on: item.ends_on,
+        origin: item.origin && {...item.origin}, _needsReconfirm: item._needsReconfirm, targets, stale,
         value: stale ? undefined : currentValue(item, rows)};
     });
-    return {lines, prep_groups, mixes, instructions, rows, viewSource: grid.viewSource?.(), pending: grid.prepInput || grid.instructionInput};
+    const viewSource = grid.viewSource?.();
+    const state = viewSource?.instruction_state;
+    return {lines, prep_groups, mixes, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
+      unreadable_targets: viewSource?.unreadable_targets,
+      instruction_state: instructions.length ? "present" : hadSavedInstructions ? "cleared" :
+        state === "present" ? "unavailable" : state,
+      pending: grid.prepInput || grid.instructionInput};
   };
   const rowLabel = row => {
     const {drug_name, amount, unit} = row.inputs;
@@ -508,6 +514,7 @@ function rxPrepEditor(grid, unmark) {
   };
 
   grid.loadInstructions = (items, {mode = "create", source = null, previous = null} = {}) => {
+    grid.invalidateDisplay();
     grid.clearInstructionEditor();
     const listItems = Array.isArray(items) ? items : [];
     hadSavedInstructions = mode === "edit" && listItems.length > 0;

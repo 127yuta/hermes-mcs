@@ -7401,6 +7401,7 @@
     "RX_MISSING_TARGET_NOTICE",
     "rxAdministration",
     "rxAsNeeded",
+    "rxDisplayIndex",
     "rxDose",
     "rxDoseGroupMethod",
     "rxDoseMarks",
@@ -7438,6 +7439,15 @@
     "ui_kit.js": [
      "el",
      "rowTable"
+    ],
+    "homecare_registry.js": [
+     "careScopeGuard",
+     "dayOf",
+     "hc",
+     "shiftDay"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
     ],
     "pharmacy_lines.js": [
      "RX_EP_BASIS",

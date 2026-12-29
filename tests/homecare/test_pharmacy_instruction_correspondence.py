@@ -608,6 +608,66 @@ class TestStoredInstructionCorrespondence(TestCase):
         result = self.compare(saved, key, expected_version=1, pairs=_pairs(1))
         assert result["instruction_comparison"]["summary"]["prescribed_only"] == 1
 
+    def test_history_distinguishes_empty_and_cleared_only_on_display_reads(self):
+        case = self.case
+        empty = case.save(self.request("2026-12-01", _course("A")))
+        prior = case.save(self.request("2026-12-02", _course("A", _packing(1))))
+        cleared = self.correct(prior, {"instructions": []})
+        cleared = self.correct(cleared, {"note": "合成の追記"})
+        present = case.save(self.request("2026-12-03", _course("B", _packing(1))))
+        saved = [present, cleared, empty]
+        assert prescriptions.for_patient(case.db, case.pid) == saved
+        assert all("instruction_state" not in row for row in saved)
+        assert not case.db.execute("""
+            SELECT 1 FROM audit_events WHERE kind LIKE 'pharmacy.prescription.%' AND
+              (json_type(before_json, '$.instruction_state') IS NOT NULL OR
+               json_type(after_json, '$.instruction_state') IS NOT NULL)""").fetchone()
+
+        params = {"patient": case.pid}
+        before, statements = case.db.total_changes, []
+        case.db.set_trace_callback(statements.append)
+        try:
+            page = pharmacy_api.read(case.db, "prescriptions", params)
+        finally:
+            case.db.set_trace_callback(None)
+        assert sum("pharmacy_instruction_versions" in sql for sql in statements) == 1
+        assert sum("pharmacy_instruction_targets" in sql for sql in statements) == 1
+        assert page["history_revision"] == str(sum(row["version"] for row in saved))
+        residual = pharmacy_api.read(case.db, "prescriptions", {**params, "residual": "1"})["items"]
+        for row, shown, remaining, state in zip(saved, page["items"], residual, ("present", "cleared", "empty"), strict=True):
+            key = row["prescription_id"]
+            for record in (shown, case.history(key)):
+                assert record["instruction_state"] == state and "instruction_version" not in record
+                assert prescriptions.public_record(record) == row
+                assert dispensing.content_digest(record) == dispensing.content_digest(row)
+                assert ("instructions" in record) == (state == "present")
+            detail, = pharmacy_api.read(case.db, "prescriptions", {**params, "residual": "1", "id": key})["items"]
+            for record in (remaining, detail):
+                assert not {"instruction_state", "instruction_version"} & record.keys()
+                assert record["instructions"] == row.get("instructions", []) and "residual_day_reasons" in record
+        assert case.db.total_changes == before
+
+    def test_history_preserves_ordered_targets_and_never_infers_empty_from_missing_information(self):
+        case = self.case
+        retained = case.save(self.request("2026-12-01", _course("AB", _packing(2))))
+        broken = case.save(self.request("2026-12-02", _course("AB", _packing(1), _packing(2))))
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE position=1 AND prescription_id IN (?,?)",
+                            (retained["prescription_id"], broken["prescription_id"]))
+        missing, current = pharmacy_api.read(case.db, "prescriptions", {"patient": case.pid})["items"]
+        for record in (current, case.history(retained["prescription_id"])):
+            assert record["instruction_state"] == "present" and record["instructions"] == [_packing(1)]
+            assert "position" not in record["lines"][0]
+        for record in (missing, case.history(broken["prescription_id"])):
+            assert record["instruction_state"] == "unreadable" and "instructions" not in record
+            assert record["unreadable_targets"] == ["instructions.1.targets"]
+
+        # An older projection without the exact pointer cannot establish a zero count.
+        headers = case.db.execute("SELECT prescription_id, patient_id, version FROM pharmacy_prescriptions")
+        records = prescriptions._with_lines(case.db, headers, for_review=True, include_instruction_state=True)
+        assert len(records) == 2
+        assert all(row["instruction_state"] == "unavailable" and "instructions" not in row for row in records)
+
     def test_full_instruction_summary_uses_all_pairs_even_outside_the_line_page(self):
         case = self.case
         size = prescriptions.MAX_LINES

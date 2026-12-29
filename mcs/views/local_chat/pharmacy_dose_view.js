@@ -163,6 +163,59 @@ function rxViewScopeMatches(item, groups) {
   });
 }
 
+// Keys are for this display only. In an editor a stable node key follows a
+// drug through moves and undo. Saved positions have meaning only in one edition.
+function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
+  const source = rx.rows ? rx.viewSource : rx;
+  const {patient_id, prescription_id, version} = source || {};
+  const edition = [patient_id, prescription_id, version].every(n => Number.isSafeInteger(n) && n > 0)
+    ? {patient_id, prescription_id, version} : null;
+  const {patient, mode, view} = hc, scope = careScopeGuard();
+  const current = () => scope() && hc.patient === patient && hc.mode === mode && hc.view === view &&
+    (!patient || !patient_id || patient === patient_id) && (!rx.displayCurrent || rx.displayCurrent()) &&
+    (!source || source.version === version && source.prescription_id === prescription_id && source.patient_id === patient_id);
+  const byKey = new Map(), byGroup = new Map(), byMix = new Map(), byDate = new Map();
+  const on = (date, change) => {
+    if (typeof date !== "string" || !isDayValue(date) || !Number.isFinite(dayOf(date).getTime()) || shiftDay(date, 0) !== date) return;
+    if (!byDate.has(date)) byDate.set(date, []);
+    byDate.get(date).push(change);
+  };
+  for (const row of rows) {
+    const n = rx.rows ? row.source?.loadedPosition : row.position;
+    const line = source?.lines?.[n - 1];
+    if (edition && line && (!rx.rows || rows.filter(r => r.source?.loadedPosition === n).length === 1)) {
+      row.original = {...edition, position: n, storedPosition: line.position, rp: line.rp_no ?? source.rp_numbers?.[n - 1]};
+    }
+    row.key = rx.rows ? row.source?.dataset.key : row.original &&
+      JSON.stringify([patient_id, prescription_id, version, row.original.position]);
+    // A preview with no edition gets a projection-local key, never a guessed link to history.
+    row.key ??= Symbol();
+    byKey.set(row.key, row);
+    on(row.line.started_on, {row, field: "started_on"});
+    on(row.line.ended_on, {row, field: "ended_on"});
+  }
+  const members = selected => ({rows: selected, rps: new Set(selected.map(row => row.rp).filter(Boolean)),
+    originalRps: new Set(selected.map(row => row.original?.rp).filter(Boolean))});
+  for (const group of groups) byGroup.set(group, members(rows.filter(row => row.groups.includes(group))));
+  for (const mix of mixes) byMix.set(mix, members(rows.filter(row => row.mix === mix)));
+  for (const entry of instructions) {
+    const {item} = entry;
+    entry.keys = new Set([...entry.positions].map(n => rows[n - 1].key));
+    if (entry.stale) continue;
+    on(item.starts_on, {entry, field: "starts_on"});
+    on(item.ends_on, {entry, field: "ends_on"});
+    if (item.kind !== "schedule" || item.status !== "confirmed") continue;
+    for (const date of item.value?.dates || []) on(date, {entry, field: "dates"});
+    for (const step of item.value?.steps || []) {
+      on(step.starts_on, {entry, step, field: "starts_on"});
+      on(step.ends_on, {entry, step, field: "ends_on"});
+    }
+  }
+  const state = rx.unreadable_targets ? "unreadable" : instructions.length ? "present" :
+    rx.instruction_state || (Array.isArray(rx.instructions) ? "empty" : "unavailable");
+  return {edition, current, state, byKey, byGroup, byMix, byDate};
+}
+
 // Each reference belongs to exactly one revision or one live editor. A missing
 // target never becomes an instruction for whichever row now has that number.
 function rxDoseProjection(rx) {
@@ -213,7 +266,8 @@ function rxDoseProjection(rx) {
   const missing = rx.unreadable_targets || usable.length !== groups.length ||
     mixes.some(mix => !mix.change && !mixed.includes(mix)) ||
     rows.some(r => r.line.mix_no && !mixes.some(mix => mix.mix_no === r.line.mix_no));
-  return {rx, rows, groups, mixes, instructions, missing};
+  const index = rxDisplayIndex(rx, rows, usable, mixed, instructions);
+  return {rx, rows, groups, mixes, instructions, missing, index};
 }
 
 function rxScopeText(rule) {
@@ -371,14 +425,14 @@ function rxViewGroups(body, model, jump) {
     body.append(block);
   }
   for (const group of groups) {
-    section(rxGroupName(group), rows.filter(row => row.groups.includes(group)),
+    section(rxGroupName(group), model.index.byGroup.get(group)?.rows || [],
       [rxScopeText(group), group.note].filter(Boolean).join("　"), {group}, row => row.instructions
         .filter(({item}) => item.targets.some(t => t.scope === "group" && t.number === group.group_no))
         .map(({item, number}) => "追加指示" + number + " " + rxMethodText(item)).join("　"));
   }
   for (const mix of model.mixes) {
     if (mix.change) continue;
-    section("混合" + mix.mix_no, rows.filter(row => row.mix === mix),
+    section("混合" + mix.mix_no, model.index.byMix.get(mix)?.rows || [],
       [mix.ratio_text && "原本の比率 " + mix.ratio_text, mix.note].filter(Boolean).join("　"), {mix});
   }
   // Keep a timed or dated exception with its own targets. A morning exclusion must
@@ -440,6 +494,7 @@ function rxViewTiming(body, model, jump) {
 function rxDrawDoseView(body, rx, view, jump) {
   body.replaceChildren();
   const model = rxDoseProjection(rx);
+  const activate = jump && (ref => {if (model.index.current()) jump(ref);});
   if (model.missing) body.append(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
   if (rx.pending) body.append(el("p", "編集中の指示はまだ表示に反映されていません。", "hc-caution"));
   for (const mix of model.mixes) {
@@ -447,9 +502,9 @@ function rxDrawDoseView(body, rx, view, jump) {
     body.append(el("p", ["混合" + mix.mix_no + "　解除の確認が必要です。", mix.change,
       mix.ratio_text && "元の比率 " + mix.ratio_text].filter(Boolean).join("　"), "hc-caution"));
   }
-  if (view === "prep") rxViewGroups(body, model, jump);
-  else rxViewTiming(body, model, jump);
-  if (model.instructions.length) body.append(rxViewInstructions(model, jump));
+  if (view === "prep") rxViewGroups(body, model, activate);
+  else rxViewTiming(body, model, activate);
+  if (model.instructions.length) body.append(rxViewInstructions(model, activate));
   if (!model.rows.length) body.append(el("p", "薬品名を入力すると、ここに表示します。", "hc-quiet"));
 }
 

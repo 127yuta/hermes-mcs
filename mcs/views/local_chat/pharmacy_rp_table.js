@@ -256,7 +256,21 @@ function rxGrid(record, options = {}) {
     for (const rp of rps()) rp.refreshHead();
   };
   grid.prep = prep;
-  const notify = () => {draw(); options.changed?.();};
+  // The display index is a snapshot. A control can change without a row
+  // operation, and an asynchronously filled end date has no input event.
+  let generation = 0;
+  grid.invalidateDisplay = () => {generation++;};
+  for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
+  grid.displayScope = () => {
+    const snapshot = generation, revision = grid.displayRevision?.(), available = grid.changeScope?.();
+    const {prescription_id, patient_id, version} = grid.viewSource?.() || {};
+    return () => {
+      if (snapshot !== generation || revision !== grid.displayRevision?.() || available && !available()) return false;
+      const source = grid.viewSource?.();
+      return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
+    };
+  };
+  const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
   const edited = () => {options.edited?.(); notify();};
@@ -288,6 +302,7 @@ function rxGrid(record, options = {}) {
   // Each end has its own validation mark. Recompute the form and its outlook once for the batch.
   let periodUpdate = null;
   function periodFilled(ended) {
+    grid.invalidateDisplay();
     options.unmark?.(ended);
     periodUpdate ??= Promise.resolve().then(() => {
       periodUpdate = null;
@@ -307,7 +322,7 @@ function rxGrid(record, options = {}) {
     code: row.dataset.code, system: row.dataset.system});
   // Keep the ratio as text. Bind it to the same dosage and shared instructions as registration.
   grid.mixComponent = row => ({...grid.mixMember(row), dosage: rxDrugValues(row).dosage, course: grid.rpOf(row).values()});
-  grid.prepStarted = () => options.edited?.();
+  grid.prepStarted = () => {grid.invalidateDisplay(); options.edited?.();};
   grid.prepEdited = () => {
     // Removed keys belong to the undo record. After an explicit preparation
     // edit they must no longer invalidate a new instruction for the live rows.

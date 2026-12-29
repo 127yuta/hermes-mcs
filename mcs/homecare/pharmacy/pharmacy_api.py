@@ -791,15 +791,15 @@ def _write_prep_default(db, body, op, ctx):
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
     residual = params.get("residual") == "1"
+    instruction_options = {"include_empty_instructions": True} if residual else {"include_instruction_state": True}
     if "id" in params:
-        record = prescriptions.prescription(db, _id(params["id"]), for_review=True,
-                                             include_empty_instructions=residual)
+        record = prescriptions.prescription(db, _id(params["id"]), for_review=True, **instruction_options)
         if record["patient_id"] != patient_id:
             raise ValueError("not_found")
         result = {"items": [record], "more": False}
     else:
         result = page(lambda limit, offset: prescriptions.for_patient(
-            db, patient_id, limit=limit, offset=offset, include_empty_instructions=residual), params, size=20)
+            db, patient_id, limit=limit, offset=offset, **instruction_options), params, size=20)
     if "id" not in params or params.get("revision") == "1":
         # Corrections and voids increment the version. Prescriptions are never moved
         # between patients or deleted. Read the revision in the same snapshot as the page.

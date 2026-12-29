@@ -224,6 +224,9 @@ async function checkFullPrescriptionProjection() {
         for (const [k, entry] of row.instructions.entries()) {
           const index = i + 60 * k;
           assert.equal(entry, view.instructions[index]);
+          assert.equal(entry.keys.size, 1);
+          assert.equal(view.index.byKey.get(row.key), row);
+          assert.ok(entry.keys.has(row.key));
           assert.equal(entry.item.value.group_label, "合成包" + (index + 1));
           assert.deepEqual([...entry.positions], [i + 1]);
         }
@@ -253,6 +256,7 @@ function checkProjectionAfterRowEdits() {
     assert.equal(all.instructions[2].positions.size, 6);
     checkSources(all.instructions[1], b, c, f);
     grid.removeRow(b);
+    assert.equal(all.index.current(), false);
     const missing = view().instructions[1];
     assert.equal(missing.stale, "target");
     assert.equal(missing.positions.size, 0, "never attach a partial instruction to the rows left behind");
@@ -294,8 +298,126 @@ function checkProjectionAfterGroupMemberRemoval() {
     grid.undo();
     const restored = project(grid.displayRx());
     assert.equal(restored.rows[0].source, first);
+    const members = restored.index.byGroup.get(restored.groups[1]);
+    assert.equal(members.rows.length, 2);
+    assert.deepEqual([...members.rps], [1, 2]);
     assert.deepEqual([...restored.instructions[0].positions], [1]);
     assert.deepEqual([...restored.instructions[1].positions], [2, 4]);
+  } finally {h.restore();}
+}
+
+async function checkInstructionIndex() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(6), all = [{scope: "prescription"}], project = h.run("rxDoseProjection");
+    const record = rxPreviousRecord({lines, rp_numbers: [1, 1, 2, 2, 3, 3], prep_groups: [], mixes: [],
+      instructions: [{kind: "schedule", status: "confirmed", starts_on: "2027-02-01", ends_on: "2027-02-14",
+        targets: all, value: {pattern: "titration", steps: [
+          {starts_on: "2027-02-01", ends_on: "2027-02-07", quantity: {amount: "1/2", unit: "錠"}},
+          {starts_on: "2027-02-08", ends_on: "2027-02-14", quantity: {amount: "1.00", unit: "錠"}},
+        ]}},
+      {kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 2}],
+        value: {pattern: "specific_dates", dates: ["2027-02-01", "2027-02-08"]}},
+      ...["unknown", "not_applicable", "omitted", "none", "conflict"].map(status => ({kind: "packing", status, targets: all})),
+      {kind: "future_kind", status: "unknown", targets: []}]});
+    const view = project(record), {index, instructions} = view;
+    assert.equal(index.current(), true);
+    assert.equal(index.state, "present");
+    assert.equal(instructions.length, 8);
+    assert.equal(instructions[0].keys.size, 6);
+    assert.equal(instructions[1].keys.size, 2);
+    const changes = index.byDate.get("2027-02-08");
+    assert.equal(changes.length, 2);
+    assert.equal(changes[0].entry, instructions[0]);
+    assert.equal(changes[0].step.quantity.amount, "1.00");
+    assert.equal(changes[1].entry, instructions[1]);
+    assert.equal(index.byDate.has("2027-02-09"), false);
+    assert.equal(instructions.at(-1).stale, "target");
+    assert.equal(instructions.at(-1).keys.size, 0);
+    assert.deepEqual(Array.from(view.rows[0].instructions, entry => entry.item.status),
+      ["confirmed", "unknown", "not_applicable", "omitted", "none", "conflict"]);
+    const previous = project(structuredClone(record));
+    assert.equal(previous.rows[0].key, view.rows[0].key);
+    const later = project({...record, version: 4, lines: [...lines].reverse()});
+    assert.equal(later.index.byKey.has(view.rows[0].key), false);
+    assert.equal(project({...record, patient_id: 2}).index.current(), false);
+    record.version++;
+    assert.equal(index.current(), false);
+    assert.equal(project({lines}).index.state, "unavailable");
+    assert.equal(project({lines, instructions: []}).index.state, "empty");
+    assert.equal(project({lines, instruction_state: "cleared"}).index.state, "cleared");
+    const broken = project({...record, unreadable_targets: ["instructions"]});
+    assert.equal(broken.index.state, "unreadable");
+    assert.equal(broken.instructions.length, 0);
+    const form = h.run("rxForm")(1, {...record, instructions: [packingRule(all)]}, () => {});
+    await settle();
+    const {grid} = form, before = project(grid.displayRx());
+    assert.equal(before.index.current(), true);
+    assert.equal(before.rows[1].original.position, 2);
+    assert.equal(before.rows[1].original.version, 4);
+    const root = document.createElement("div");
+    let jumps = 0;
+    h.run("rxDrawDoseView")(root, grid.displayRx(), "prep", () => jumps++);
+    const link = root.querySelector(".rx-view-rule").querySelector("button");
+    link.click();
+    assert.equal(jumps, 1);
+    h.type(grid.table, "7", grid.rows()[1].inputs.amount);
+    assert.equal(before.index.current(), false);
+    link.click();
+    assert.equal(jumps, 1);
+    const after = project(grid.displayRx());
+    assert.equal(after.index.current(), true);
+    assert.equal(after.rows[1].key, before.rows[1].key);
+    assert.equal(after.instructions[0].keys.size, 0);
+    h.model.patient = 2;
+    assert.equal(after.index.current(), false);
+  } finally {h.restore();}
+}
+
+async function checkIndexAfterSplit() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(2);
+    const record = rxPreviousRecord({lines, rp_numbers: [1, 1], mixes: [],
+      prep_groups: [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"]}],
+      instructions: [packingRule([{scope: "group", number: 1}]), packingRule([{scope: "rp", number: 1}])]});
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    const {grid} = form, read = () => h.run("rxDoseProjection")(grid.displayRx());
+    const start = read(), key = start.rows[1].key;
+    h.type(form, "2026-11-22", form.querySelector('[name="issued_on"]'));
+    assert.equal(start.index.current(), false);
+    grid.split(grid.rows()[1]);
+    const split = read(), moved = split.index.byKey.get(key);
+    assert.equal(moved.rp, 2);
+    assert.equal(moved.original.rp, 1);
+    assert.equal(moved.original.position, 2);
+    assert.deepEqual([...split.index.byGroup.get(split.groups[0]).originalRps], [1]);
+    assert.equal(split.instructions[1].stale, "target");
+    assert.equal(split.instructions[1].keys.size, 0);
+    assert.ok(grid.joinPrevious(grid.rps()[1]));
+    const joined = read();
+    assert.equal(joined.index.byKey.get(key).rp, 1);
+    assert.equal(joined.instructions[1].keys.size, 2);
+    const replacements = grid.rows().map((row, i) => ({...grid.prep.groups[0], group_no: i + 1, keys: [row.dataset.key]}));
+    grid.relinkPrep("group", replacements);
+    grid.prep.groups = replacements;
+    grid.changed();
+    const detached = read().instructions[0];
+    assert.equal(detached.stale, "target");
+    assert.equal(detached.keys.size, 0);
+    assert.equal(joined.index.current(), false);
+    const mixed = rxPreviousRecord({instructions: [packingRule([{scope: "mix", number: 1}])]});
+    const edit = h.run("rxForm")(1, mixed, () => {});
+    await settle();
+    const projection = () => h.run("rxDoseProjection")(edit.grid.displayRx());
+    const before = projection();
+    assert.equal(before.index.byMix.get(before.mixes[0]).rows.length, 2);
+    h.type(edit, "12", edit.grid.rows().at(-1).inputs.amount);
+    const after = projection();
+    assert.ok(after.mixes[0].change);
+    assert.equal(after.index.byMix.size, 0);
+    assert.equal(after.instructions[0].keys.size, 0);
   } finally {h.restore();}
 }
 
@@ -596,6 +718,8 @@ module.exports = [
   whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),
   whenPharmacy(collected("行の削除・取消・挿入・移動後も同じ薬に指示を結び付ける", checkProjectionAfterRowEdits)),
   whenPharmacy(collected("先頭の組の薬を外しても表示と登録で残りの組を取り違えない", checkProjectionAfterGroupMemberRemoval)),
+  whenPharmacy(collected("指示の対象・明示日と編集世代を読み、版や患者をまたいで再利用しない", checkInstructionIndex)),
+  whenPharmacy(collected("剤分離・再結合と包の分割、混合解除を同じ版の元行から区別する", checkIndexAfterSplit)),
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),
   whenPharmacy(collected("処方履歴を離れた後や職員交代後は古い詳細を使わない", checkHistoryDetailReturn)),
