@@ -109,7 +109,7 @@ async function checkEntryViewOrigin(pending = "") {
   } finally {h.restore();}
 }
 
-async function checkEntryViewAfterReturn(change, again, destination) {
+async function checkEntryViewAfterReturn(change, again, destination, roundTrip = "") {
   const h = rxWorkspaceHarness(), record = entryViewRecord("processing");
   h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
   const form = h.run("rxForm")(1, record, () => assert.fail("return must not save"));
@@ -120,9 +120,13 @@ async function checkEntryViewAfterReturn(change, again, destination) {
     b.parts.detail.click();
     grid.openInstruction("processing", a);
     await settle();
-    const editor = grid.instructionInput, before = JSON.stringify(grid.collect()), reads = [];
+    const editor = grid.instructionInput, expectedRx = JSON.parse(JSON.stringify(grid.collect())), reads = [];
     assert.ok(editor);
-    const tab = key => form.querySelector('[data-rx-view="' + key + '"]').click();
+    const tab = key => {
+      const control = form.querySelector('[data-rx-view="' + key + '"]');
+      control.focus();
+      control.click();
+    };
     h.answers["hc/patient"] = () => new Promise(resolve => reads.push(resolve));
     const interrupt = () => {
       form.entryVisibility(true);
@@ -145,8 +149,29 @@ async function checkEntryViewAfterReturn(change, again, destination) {
       h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
     }
     const last = again ? interrupt() : first;
-    const fresh = destination === "new" ? noon : destination === "reselect" ? evening : null;
+    if (roundTrip) {
+      // The stub's focus() only sets activeElement. A browser also fires focusin
+      // synchronously when the view switch returns to the evening field.
+      const focus = evening.focus.bind(evening);
+      evening.focus = () => {
+        focus();
+        evening.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      };
+      tab("prep");
+      tab("order");
+      assert.ok(document.activeElement === evening && !form.entryResume.ready());
+    }
+    let fresh = destination === "new" ? noon : destination === "reselect" ? evening : null;
     if (fresh) enter(fresh);
+    if (roundTrip === "filled") h.run("rxNotify")(evening);
+    if (roundTrip === "click" || roundTrip === "input") {
+      if (roundTrip === "input") {
+        evening.value = "1.25";
+        expectedRx.lines[1].dosage.portions[2] = "1.25";
+      }
+      evening.dispatchEvent(new StubEvent(roundTrip, {bubbles: true}));
+      fresh = evening;
+    }
     if (destination === "open") tab("prep");
     reads.at(-1)({patient});
     await last;
@@ -156,7 +181,7 @@ async function checkEntryViewAfterReturn(change, again, destination) {
       await first;
     }
     await settle();
-    const label = [Object.keys(change || {}), again, destination].join("/");
+    const label = [Object.keys(change || {}), again, destination, roundTrip].join("/");
     assert.ok(form.entryResume.ready(), label);
     assert.equal(form.querySelector(".rx-entry-return").hidden, Boolean(change), label);
     const expected = change ? fresh : evening;
@@ -181,7 +206,8 @@ async function checkEntryViewAfterReturn(change, again, destination) {
       if (fresh) stageReturn();
     }
     assert.ok(grid.instructionInput === editor);
-    assert.equal(JSON.stringify(grid.collect()), before);
+    if (roundTrip === "input") assert.equal(evening.value, "1.25");
+    assert.equal(JSON.stringify(grid.collect()), JSON.stringify(expectedRx));
     assert.equal(h.updated().length + h.created().length + h.reviews.length, 0);
   } finally {form.remove(); h.restore();}
 }
@@ -1072,6 +1098,18 @@ module.exports = [
     for (const destination of ["open", "new", "reselect", "delayed"]) {
       await checkEntryViewAfterReturn({version: 3}, true, destination);
     }
+  })),
+  whenPharmacy(collected("照合中の処方順への自動復帰と、職員が選び直した欄を区別する", async () => {
+    for (const change of [{version: 3}, {allergies_digest: "b".repeat(64)}]) {
+      for (const destination of ["view", "stage"]) {
+        await checkEntryViewAfterReturn(change, false, destination, "auto");
+        await checkEntryViewAfterReturn(change, true, destination, "auto");
+      }
+    }
+    for (const action of ["click", "input", "filled"]) {
+      for (const destination of ["view", "stage"]) await checkEntryViewAfterReturn({version: 3}, false, destination, action);
+    }
+    await checkEntryViewAfterReturn({version: 3}, false, "new", "auto");
   })),
   whenPharmacy(collected("空の処方では見方を切り替えず薬品名の入力を案内する", checkEmptyEntryView)),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),

@@ -862,7 +862,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   const views = [["order", "処方順"], ["prep", "調剤別"], ["dose", "服用・投与"]];
   const bar = rxViewButtons(views, key => select(key, true));
   const notice = el("p", null, "hc-quiet", {role: "status", hidden: true});
-  let row = null, back = null, turn = 0, position = 0;
+  let row = null, back = null, restoring = null, turn = 0, position = 0;
   lines.prepend(notice);
   lines.append(body);
   const setOrigin = (source, target) => {
@@ -873,14 +873,14 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   const canReturn = () => back && lines.contains(back) && rxShown(back, lines);
   const clearNotice = () => {notice.hidden = true;};
   grid.table.addEventListener("input", clearNotice);
-  lines.addEventListener("focusin", ({target}) => {
+  const rememberOrigin = target => {
     if (target.closest(".rx-menu") || !(grid.table.contains(target) ||
         grid.prepPanel?.contains(target) || grid.instructionPanel?.contains(target))) return;
     const source = grid.drugOf(target);
     // Opening the menu by touch focuses its button before the action runs.
     if (source && target === source.op && source === row && canReturn()) return;
     setOrigin(source, target);
-  });
+  };
   const focus = field => {
     if (!field || !lines.contains(field) || field.disabled) return;
     // A disclosure heading is already visible when its details are closed.
@@ -937,7 +937,12 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       turn++;
       body.replaceChildren();
       refreshPage();
-      if (restore) focus(canReturn() ? back : grid.prepInput || grid.instructionInput);
+      if (restore) {
+        // focusin fires inside focus(). During a recheck this is not a new choice.
+        const field = canReturn() ? back : grid.prepInput || grid.instructionInput;
+        if (!form.entryResume.ready()) restoring = field;
+        try {focus(field);} finally {restoring = null;}
+      }
     } else {
       body.setAttribute("aria-label", views.find(([id]) => id === key)[1] + "・処方全体");
       body.scrollTop = 0;
@@ -971,7 +976,8 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       }
     };
   };
-  return {bar, reset, captureOrigin, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
+  return {bar, reset, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
+    refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
 // A previous answer may become stale while the form is covered. Recheck the edition
@@ -1359,12 +1365,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
   showState();
   heading.append(state);
   let lastField = null, restorePlace = null, fieldTurn = 0;
-  form.addEventListener("focusin", ({target}) => {
-    if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) {
+  const rememberPosition = event => {
+    const {target} = event;
+    if (views.isRestoring(target)) return;
+    const field = ["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target);
+    // Clicking or editing the already focused field does not fire another focusin.
+    if (event.type !== "focusin" && !(field && target === document.activeElement && rxByStaff(event))) return;
+    if (lines.contains(target)) views.rememberOrigin(target);
+    if (field) {
       lastField = target;
       fieldTurn++;
     }
-  });
+  };
+  for (const type of ["focusin", "click", "input"]) form.addEventListener(type, rememberPosition);
   const resumePreview = () => {
     if (previewPaused && canUseRead()) preview();
   };
