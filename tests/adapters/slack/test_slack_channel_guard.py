@@ -66,9 +66,11 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.hold()
         path = Path(store._state_path(self.root))
         previous = path.read_bytes()
-        channels = {f"C{i:010d}": "private" for i in range(1000)}
+        # Exceed 64 KiB even for a one-digit timestamp with no fraction.
+        channels = {f"C{i:010d}": "private" for i in range(1600)}
         channels[OTHER] = "external_shared"
-        with self.assertRaises(OSError):
+        with patch.object(store, "time", SimpleNamespace(time=lambda: 1)), self.assertRaisesRegex(
+                OSError, "channel_kinds_too_large"):
             write_channel_kinds(self.root, channels)
         self.assertEqual(path.read_bytes(), previous)
         self.assertEqual(known_holds(self.root, [MAIN, OTHER]), {MAIN, OTHER})
