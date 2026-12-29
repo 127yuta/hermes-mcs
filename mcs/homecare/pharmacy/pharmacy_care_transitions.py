@@ -89,68 +89,141 @@ def _courses(rx):
             yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first)
 
 
+@dataclass(frozen=True)
+class _Target:
+    """None leaves the previous lines unresolved. An empty set explicitly rules them out."""
+    positions: frozenset[int] | None = None
+    timing: str | None = None
+    mismatch: bool = False
+    current_position: int | None = None
+
+    @property
+    def previous_timing(self):
+        # A new prescription's slot cannot identify a previous prescription's slot.
+        return None if self.mismatch or self.current_position is not None else self.timing
+
+    def checks(self):
+        reasons = ["target_unknown"] if self.positions is None else []
+        if self.mismatch:
+            reasons.append("timing_mismatch")
+        return reasons
+
+
 class _Review:
     """Use the same inclusive window for every source. Unknown scope is never a medication match."""
 
     def __init__(self, rx, through, position, current):
-        self.rx = rx
+        previous = list(_courses(rx))
         self.current = current
         self.current_courses = list(_courses(current)) if current else []
+        self.editions = {r["prescription_id"]: (r["version"], {c.position: c.slots for c in courses})
+                         for r, courses in ((rx, previous), (current, self.current_courses)) if r}
         self.through = through
-        self.positions = {line["position"] for line in rx["lines"]}
-        self.courses = [c for c in _courses(rx) if position is None or c.position == position]
-        if not self.courses:
+        selected = [c for c in previous if position is None or c.position == position]
+        if not selected:
             raise ValueError("not_found")
-        self.earliest = min(c.start or "" for c in self.courses)
-        if through and self.earliest > through:
+        self.courses = [c for c in selected if not through or not c.start or c.start <= through]
+        if not self.courses:
             raise ValueError("bad_request")
+        self.earliest = min(c.start or "" for c in self.courses)
         self.items = []
-        self.boundary_versions = []
+        self.evidence_versions = {}
+
+    def remember(self, row):
+        """A second correction can change the evidence without changing an existing hold."""
+        seen = row.get("observation")
+        observation = ((seen["observation_id"], seen["version"], seen["current_visit_version"], seen["stale"])
+                       if seen else None)
+        self.evidence_versions[row["root_id"]] = (row["version"], bool(row["stale"]), observation)
 
     def overlaps(self, start, end):
         """An unknown start or end cannot exclude a record from the review."""
         return not ((self.through and start and start > self.through) or (end and end < self.earliest))
 
-    def add(self, destination, reference, reasons, *, start=None, end=None, positions=None, timing=None, hold=True):
+    def matching(self, start, end, target):
+        """Select the same courses before post lookup and when emitting a check."""
         if not self.overlaps(start, end):
             return
-        eligible = defaultdict(list)
+        timing = target.previous_timing
         for c in self.courses:
-            if positions is not None and c.position not in positions:
+            if target.positions is not None and c.position not in target.positions:
                 continue
-            if c.start and ((end and end < c.start) or (self.through and c.start > self.through)):
+            if c.start and end and end < c.start:
                 continue
             if timing and ((c.timing and timing != c.timing) or (c.slots and timing not in c.slots)):
                 continue
+            yield c
+
+    def add(self, destination, reference, reasons, *, start=None, end=None, latest=None, target=_Target(), hold=True):
+        eligible = defaultdict(list)
+        for c in self.matching(start, end or latest, target):
             held = hold(c) if callable(hold) else hold
-            eligible[timing or c.timing, held].append(c.position)
+            eligible[target.previous_timing or c.timing, held].append(c.position)
         for (slot, held), matched in eligible.items():
-            self.items.append({"scope": "unknown" if positions is None else "linked", "positions": matched,
+            self.items.append({"scope": "unknown" if target.positions is None else "linked", "positions": matched,
                                "timing": slot, "starts_on": start, "ends_on": end, "hold": held,
                                "reasons": reasons, "destination": destination, "reference": reference})
+        return bool(eligible)
 
-    def targets(self, links):
-        """None is unresolved. An empty set means explicitly linked elsewhere."""
+    def targets(self, line=None, *, pack=None):
+        """Resolve a direct line or a pack's links by edition, then check each linked line's own slots."""
+        seen = line.get("observation") if line else pack
+        fresh = seen and seen["current"] and not seen["stale"]
+        timing = seen["timing"] if fresh and seen["timing"] != "unknown" else None
+        direct = line is not None and line["prescription_id"] is not None
+        if direct:
+            # A changed header or inquiry does not change an exact prescription key.
+            links = [line]
+        else:
+            links = seen["targets"] if fresh or pack is not None else ()
         if not links:
-            return None
-        positions = set()
-        for target in links:
-            if not target.get("prescription_id"):
-                return None
-            if target["prescription_id"] != self.rx["prescription_id"]:
+            return [_Target(timing=timing if pack else None)]
+        previous = defaultdict(set)
+        targets = []
+        unknown = False
+        for link in links:
+            key, position = link.get("prescription_id"), link.get("position")
+            if not key:
+                unknown = True
                 continue
-            if (target["prescription_version"] != self.rx["version"] or target.get("stale")
-                    or target.get("position") not in self.positions):
-                return None
-            positions.add(target["position"])
-        return positions
+            if key not in self.editions:
+                continue
+            version, slots = self.editions[key]
+            if (link.get("prescription_version") != version or position not in slots
+                    or (not direct and link.get("stale"))):
+                unknown = True
+                continue
+            mismatch = bool(timing and slots[position] and timing not in slots[position])
+            if self.current and key == self.current["prescription_id"]:
+                targets.append(_Target(timing=timing, mismatch=mismatch, current_position=position))
+            else:
+                previous[mismatch].add(position)
+        for mismatch, positions in previous.items():
+            targets.append(_Target(frozenset(positions), timing, mismatch))
+        if unknown:
+            targets.append(_Target())
+        return targets or [_Target(frozenset())]
 
-    def may_target(self, row):
-        """Skip only direct links that already rule out this selection before source verification."""
-        if self.current and row["prescription_id"] == self.current["prescription_id"]:
-            return True
-        positions = self.targets([row])
-        return positions is None or any(c.position in positions for c in self.courses)
+    def current_reference(self, target):
+        if target.current_position is None:
+            return {}
+        return {"prescription_id": self.current["prescription_id"], "prescription_version": self.current["version"],
+                "position": target.current_position}
+
+    def current_starts(self, target, day):
+        if not day or target.current_position is None or target.mismatch:
+            return []
+        starts = []
+        for c in self.current_courses:
+            if c.position != target.current_position or not c.first_dose or c.first_dose <= day:
+                continue
+            if self.through and c.first_dose > self.through:
+                continue
+            if target.timing and c.timing and target.timing != c.timing:
+                continue
+            slot = c.timing or (target.timing if c.slots else None)
+            starts.append({"starts_on": c.first_dose, "timings": [slot] if slot else list(c.slots)})
+        return starts
 
 
 def _discharge_events(header):
@@ -189,41 +262,13 @@ def _medicine(review, header, row):
     if not data.get("use_source") or data.get("used") in (None, "", "不明", "未確認", "確認できず"):
         reasons.append("use_unknown")
 
-    # A corrected header/inquiry invalidates the clinical decision, not a still
-    # exact prescription key. Never reuse a position on a different edition.
-    seen = row.get("observation")
-    timing = None
-    if not row["prescription_id"]:
-        positions = review.targets(seen["targets"]) if seen and seen["current"] and not seen["stale"] else None
-    elif review.current and row["prescription_id"] == review.current["prescription_id"]:
-        # The new course has its own position. Even matching codes cannot tell us
-        # which previous drug it replaced or whether the old packs were used.
-        positions = None
-        ref.update(prescription_id=row["prescription_id"], prescription_version=row["prescription_version"],
-                   position=row["position"])
-        day = header["details"].get("discharged_on")
-        if day and not stale and row["state"] == "confirmed":
-            starts = [{"starts_on": c.first_dose, "timings": [c.timing] if c.timing else list(c.slots)}
-                      for c in review.current_courses if c.position == row["position"] and c.first_dose
-                      and c.first_dose > day and (not review.through or c.first_dose <= review.through)]
+    for target in review.targets(row):
+        reference = ref | review.current_reference(target)
+        if not stale and row["state"] == "confirmed":
+            starts = review.current_starts(target, header["details"].get("discharged_on"))
             if starts:
-                ref["current_starts"] = starts
-    else:
-        positions = review.targets([{k: row[k] for k in ("prescription_id", "prescription_version", "position")}])
-    if positions and seen and seen["current"] and not seen["stale"] and seen["timing"] != "unknown":
-        # A shared pack can contradict one linked line and still identify the
-        # exact slot of another, even when only the observation names the lines.
-        timing = seen["timing"]
-        mismatched = {c.position for c in review.courses
-                      if c.position in positions and c.slots and timing not in c.slots}
-        if mismatched:
-            yield mismatched, None, ref, [*reasons, "timing_mismatch"]
-            positions = positions - mismatched
-            if not positions:
-                return
-    if positions is None:
-        reasons.append("target_unknown")
-    yield positions, timing, ref, reasons
+                reference["current_starts"] = starts
+        yield target, reference, [*reasons, *target.checks()], row
 
 
 def _transitions(review, db, patient, reader, home):
@@ -235,14 +280,23 @@ def _transitions(review, db, patient, reader, home):
 
     def include(header, lines):
         data = header["details"]
-        if (day := data.get("readmitted_on")) and review.overlaps(day, stays.get(day)):
+        readmitted = data.get("readmitted_on")
+        if readmitted and review.overlaps(readmitted, stays.get(readmitted)):
             return True
         # A later actual discharge can identify the affected drugs even
         # when the discharge itself lies beyond the proposed end.
         if data.get("discharged_on") in ends:
             return True
-        return (any(review.overlaps(day, day) for _, day, _ in _discharge_events(header))
-                and (not lines or any(review.may_target(line) for line in lines)))
+        # A missing actual date can be no later than readmission. Do not
+        # substitute that upper bound for the missing date in the result.
+        for _, day, _ in _discharge_events(header):
+            latest = day or readmitted
+            if not review.overlaps(day, latest):
+                continue
+            if not lines or any(c for line in lines for target in review.targets(line)
+                                for c in review.matching(day, latest, target)):
+                return True
+        return False
 
     groups = discharge.verified_transitions(db, patient, reader, home=home, include=include)
     boundaries = defaultdict(list)
@@ -258,15 +312,15 @@ def _transitions(review, db, patient, reader, home):
             checks = ["target_unknown"]
             if header["stale"]:
                 checks.append("evidence_changed")
-            medicines = [(None, None, {}, checks)]
+            medicines = [(_Target(), {}, checks, header)]
         for reason, day, active in _discharge_events(header):
             if reason == "discharged" and day in ends:
                 # A same-day readmission cannot inherit the earlier stay's targets.
                 previous_stay = day == readmitted and stays.get(day) == day
-                boundaries[day].append([] if previous_stay else medicines)
-                review.boundary_versions.extend((r["root_id"], r["version"], bool(r["stale"]))
-                                                for r in (header, *lines))
-            for positions, timing, line, checks in medicines:
+                boundaries[day].append([] if previous_stay else [target for target, *_ in medicines])
+                for row in (header, *lines):
+                    review.remember(row)
+            for target, line, checks, row in medicines:
                 reasons = [reason, *checks] if active else [reason]
                 reference = ref | line
                 if reason == "discharged":
@@ -274,8 +328,9 @@ def _transitions(review, db, patient, reader, home):
                     reasons.append("check_restart")
                 else:
                     reference.pop("current_starts", None)
-                review.add("discharge", reference, reasons, positions=positions, timing=timing,
-                           start=day, end=day, hold=active)
+                if review.add("discharge", reference, reasons, target=target,
+                              start=day, end=day, latest=readmitted, hold=active):
+                    review.remember(row)
     for day, ref, stale in readmissions:
         _stay(review, boundaries, "readmitted", day, stays.get(day), ref, stale=stale)
     for row in absences:
@@ -297,18 +352,19 @@ def _stay(review, boundaries, kind, start, end, ref, *, stale=False):
     # Only a single, fully targeted actual discharge at this boundary can
     # narrow it. A plan, nearby date or visit never closes a hospital stay.
     same_day = boundaries.get(end, ())
-    if hospital and len(same_day) == 1 and same_day[0] and all(p is not None for p, *_ in same_day[0]):
+    if hospital and len(same_day) == 1 and same_day[0] and all(t.positions is not None for t in same_day[0]):
         targets = defaultdict(set)
-        for positions, timing, *_ in same_day[0]:
-            if positions:
-                targets[timing].update(positions)
+        for target in same_day[0]:
+            if target.positions:
+                targets[target.previous_timing].update(target.positions)
+        scopes = [_Target(frozenset(positions), timing) for timing, positions in targets.items()]
     else:
-        targets = {None: None}
+        scopes = [_Target()]
         if kind == "readmitted":
             reasons.append("target_unknown")
-    for timing, positions in targets.items():
+    for target in scopes:
         review.add("discharge" if hospital else "home-observations", ref, reasons,
-                   start=start, end=end, positions=positions, timing=timing, hold=hospital)
+                   start=start, end=end, target=target, hold=hospital)
 
 
 def _residencies(review, db, patient):
@@ -322,31 +378,29 @@ def _residencies(review, db, patient):
 
 def _packs(review, rows):
     for row in rows:
-        positions = review.targets(row["targets"])
         start, end = row["starts_on"] or None, row["ends_on"] or None
-        timing = row["timing"] if row["timing"] != "unknown" else None
         reasons = [{"set": "pack_set", "empty": "pack_empty", "unclear": "pack_unclear"}[row["result"]]]
         if row["stale"]:
             reasons.append("evidence_changed")
         if not row["witnessed"]:
             reasons.append("not_witnessed")
-        if not start or not timing:
+        if not start or row["timing"] == "unknown":
             reasons.append("pack_time_unknown")
-        if positions is None:
-            reasons.append("target_unknown")
+        reference = {"observation_id": row["observation_id"], "version": row["version"],
+                     "visit_version": row["current_visit_version"]}
+        for target in review.targets(pack=row):
+            # A matching new pack alone says nothing about remaining old packs.
+            unresolved = row["stale"] or target.mismatch or row["result"] == "unclear"
+            if target.current_position is not None and not unresolved:
+                continue
 
-        def needs_check(course):
-            # A set within the old course is evidence for reconciliation, not
-            # proof that those packs remained beyond it. Empty never proves use.
-            if row["stale"] or row["result"] == "unclear":
-                return True
-            return row["result"] == "set" and (positions is None or not timing or not end
-                                               or not course.end or end > course.end)
+            def needs_check(course):
+                # A set within the old course does not prove a remainder. Empty never proves use.
+                return unresolved or (row["result"] == "set" and (
+                    target.positions is None or not target.timing or not end or not course.end or end > course.end))
 
-        review.add("home-observations", {"observation_id": row["observation_id"], "version": row["version"],
-                                         "visit_version": row["current_visit_version"]},
-                   reasons, start=start, end=end, positions=positions,
-                   timing=None if row["stale"] else timing, hold=needs_check)
+            review.add("home-observations", reference | review.current_reference(target),
+                       [*reasons, *target.checks()], start=start, end=end, target=target, hold=needs_check)
 
 
 def read(db, params, ctx):
@@ -391,16 +445,17 @@ def read(db, params, ctx):
                     reasons.append("previous_end_unknown")
             if not through:
                 reasons.append("proposed_end_unknown")
+            target = _Target(frozenset([course.position]), course.timing)
             if reasons:
-                review.add("prescriptions", previous, reasons, positions={course.position}, timing=course.timing)
+                review.add("prescriptions", previous, reasons, target=target)
             for start, end in course.pending:
                 review.add("prescriptions", previous, ["schedule_unconfirmed"], start=start, end=end,
-                           positions={course.position}, timing=course.timing)
+                           target=target)
         home = observations.history(db, patient)
         _transitions(review, db, patient, ctx.care_events, home)
         _residencies(review, db, patient)
         _packs(review, home)
-        revision = payload_hash([result, source, comparison, review.boundary_versions,
+        revision = payload_hash([result, source, comparison, review.evidence_versions,
                                  homecare_links.history_heads(db, patient_id=patient)])
         if "revision" in params and params["revision"] != revision:
             raise Conflict("version_conflict")

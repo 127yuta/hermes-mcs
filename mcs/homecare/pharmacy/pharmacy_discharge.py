@@ -405,9 +405,8 @@ def _verify_posts(db, patient, reader, rows):
             row["stale"] = True
 
 
-def _verify_rows(db, patient, reader, rows, *, home=None):
-    """Recheck the posts and observation editions of the selected records in place."""
-    _verify_posts(db, patient, reader, rows)
+def _verify_observations(db, patient, rows, *, home=None):
+    """Resolve the local observation editions before selecting transitions for post verification."""
     linked = [r for r in rows if r["details"].get("observation_id")]
     if linked:
         if home is None:
@@ -424,11 +423,13 @@ def _verify_rows(db, patient, reader, rows, *, home=None):
 def verified_transitions(db, patient, reader, *, home, include):
     """Select whole transitions locally before requesting any of their posts."""
     children = defaultdict(list)
-    for row in _rows(db, patient):
+    rows = _rows(db, patient)
+    _verify_observations(db, patient, rows, home=home)
+    for row in rows:
         children[row["transition_id"]].append(row)
     groups = [(header, children[header["root_id"]]) for header in children[None]
               if include(header, children[header["root_id"]])]
-    _verify_rows(db, patient, reader, [r for header, lines in groups for r in (header, *lines)], home=home)
+    _verify_posts(db, patient, reader, [r for header, lines in groups for r in (header, *lines)])
     return groups
 
 
@@ -469,7 +470,8 @@ def read(db, params, ctx):
     history = record_id(params["history"]) if "history" in params else None
     with nullcontext() if db.in_transaction or history else read_snapshot(db):
         rows = _rows(db, patient, history=history)
-        _verify_rows(db, patient, ctx.care_events, rows)
+        _verify_posts(db, patient, ctx.care_events, rows)
+        _verify_observations(db, patient, rows)
         if not history:
             handoffs = _handoff_counts(db, patient, rows)
     if history:
