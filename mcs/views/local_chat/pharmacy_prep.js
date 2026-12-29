@@ -411,12 +411,14 @@ function rxPrepEditor(grid, unmark) {
   };
   const pcaMessage = item => pcaWarning + (savedPca.some(old => rxEqual(old.proof, pcaEvidence(item.value?.confirmation))) ?
     pcaReuse : "薬剤師の確認状態を選び直してください。");
+  const hasUnnamedTarget = item => (item._scope === "prescription" || item._scope === "rp") &&
+    targetRows(item, grid.rows()).some(row => grid.needsName(row));
   const changedTarget = (item, rows) => {
     if (!item._binding?.drugs.length || item._missingTarget ||
         (item._scope === "mix" || item._scope === "group") && resolveTargets(item, rows).length !== item._preps.length) return "target";
     const {courses: previous, ...original} = item._binding;
     const {courses, ...current} = binding(item, rows);
-    if (!rxEqual(original, current)) return "target";
+    if (!rxEqual(original, current) || hasUnnamedTarget(item)) return "target";
     if (!rxEqual(previous, courses)) return "course";
     const checked = checkedPca.get(item);
     return checked && !sameContext(checked, pcaContext(item)) ? "pca" : "";
@@ -672,7 +674,7 @@ function rxPrepEditor(grid, unmark) {
       const {stale, positions} = model.instructions[index];
       const problem = stale === "pca" ? "関連する注射指示を再確認" :
         stale === "course" ? "用法・期間を再確認" : stale ? "対象を再確認" : "";
-      if (problem) flaggedTargets.set(item, {problem, change: model.instructions[index].item.stale});
+      if (problem) flaggedTargets.set(item, {problem, change: stale});
       const needs = rxIxNeedsConfirm(item);
       const target = item._scope === "prescription" ? "処方全体" : item._scope === "rp" ?
         item._rps.map(rp => "剤" + rp.number).join("・") : [...positions].map(n => n + "行目").join("・");
@@ -703,9 +705,9 @@ function rxPrepEditor(grid, unmark) {
         if (drug) Object.assign(drug, {drug_name, drug_code, code_system});
       }
     }
-    const rows = namedRows();
-    if (grid.instructions.some(item => changedTarget(item, rows) !== (flaggedTargets.get(item)?.change || ""))) {
-      grid.drawInstructions();
+    const model = rxDoseProjection(grid.displayRx());
+    if (grid.instructions.some((item, index) => (model.instructions[index]?.stale || "") !== (flaggedTargets.get(item)?.change || ""))) {
+      grid.drawInstructions(model);
     }
   });
 
@@ -715,7 +717,7 @@ function rxPrepEditor(grid, unmark) {
     return grid.instructions.map((item, i) => {
       const change = changedTarget(item, rows);
       if (change === "course") return [`追加指示${i + 1}`, courseWarning];
-      if (change === "target") return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
+      if (change === "target") return [`追加指示${i + 1}`, hasUnnamedTarget(item) ? unnamedWarning() : "薬や服用時点が変わりました。対象を再確認してください。"];
       const current = {...item, targets: resolveTargets(item), value: currentValue(item, rows)};
       if (change === "pca") current.value.confirmation = {status: "unconfirmed"};
       return [`追加指示${i + 1}`, rxInstructionSummary(current, rx)];
@@ -725,10 +727,14 @@ function rxPrepEditor(grid, unmark) {
   const courseWarning = "用法、日数、回数または服用期間が変わりました。今回の原本で指示を再確認してください。";
   const unsupported = item => !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status);
   const unreadableWarning = "指示の種類か状態を確認できません。元の指示を残したまま、原本を確認してください。";
+  const unnamedWarning = (editing = false) => editing ?
+    "対象に薬品名が未入力の行があります。「やめる」で戻り、薬品名を入力するか行を外してから確認してください。" :
+    "対象に薬品名が未入力の行があります。薬品名を入力するか行を外してください。";
   function targetWarning(item, editing = false) {
     if (item._preps.some(prep => !attached(item._scope, prep))) {
       return "対象の組を特定できません。組を作り直しても指示は戻りません。原本を確認し、「この指示を外す」を選んで入力し直してください。";
     }
+    if (hasUnnamedTarget(item)) return unnamedWarning(editing);
     return editing ?
       "対象の薬・分量・服用時点を原本と照合してください。変更を取り消す場合は「やめる」で戻り、対象を元に戻します。変更する場合は「この指示を外す」を選び、指示を入力し直してください。" :
       "対象の薬や分量が変わったか、服用時点を確認できません。原本に戻すか、指示を外して入力し直してください。";
@@ -1023,10 +1029,10 @@ function rxPrepEditor(grid, unmark) {
     const kindSelect = rxSelect("ix_kind", RX_IX_KINDS, existing?.kind || initialKind);
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const openingRows = rows.map(identity);
-    const change = existing && changedTarget(existing, rows);
+    const model = existing && rxDoseProjection(grid.displayRx());
+    const change = existing && (changedTarget(existing, rows) || model.instructions[grid.instructions.indexOf(existing)]?.stale || "");
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
     if (component) {
-      const model = rxDoseProjection(grid.displayRx());
       const entry = rxMixtureEntries(model).active.get(grid.instructions.indexOf(existing) + 1);
       if (blocked || !model.index.current() || !entry?.editable || !entry.rows.some(r => r.source === component.source)) return;
     }
@@ -1183,6 +1189,7 @@ function rxPrepEditor(grid, unmark) {
       if (picker.hidden()) return warn("絞り込みを解除し、選択した対象をすべて確認してください。", picker.reset);
       const {target: next, picked, incomplete} = picker.selection();
       if (incomplete) return picker.notice.focus();
+      if (hasUnnamedTarget(next)) return warn(unnamedWarning(true), scopeSelect);
       if (["group", "mix"].includes(next._scope) && resolveTargets(next).length !== next._preps.length) {
         return warn("対象のグループか混合を先に確認してください。", scopeSelect);
       }

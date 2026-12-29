@@ -495,6 +495,95 @@ async function checkMixtureSpareRows() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkUnnamedRowInstructions() {
+  for (const scope of ["rp", "prescription"]) {
+    const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
+    rx.instructions[2].value.finish_quantity.amount = "3";
+    rx.instructions = scope === "rp" ? [{...rx.instructions[1], targets: [{scope: "rp", number: 2}]}] :
+      [{kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "prescription"}],
+        value: {method: "separate", reason: "dosage_form"}}];
+    const form = h.run("rxForm")(1, rx, () => assert.fail("edit only"));
+    document.body.append(form);
+    try {
+      await settle();
+      const {grid} = form, rp = grid.rps()[1], rows = grid.rows();
+      const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+      const before = JSON.stringify(grid.collectInstructions());
+      const blank = grid.insertRow(rp, null, rows[3]);
+      const stale = () => h.run("rxDoseProjection")(grid.displayRx()).instructions[0].stale;
+      const chip = () => grid.instructionTarget(1);
+      const problems = () => {
+        const list = [];
+        grid.instructionProblems((_, text, prefix) => list.push(prefix + text));
+        return list;
+      };
+      const expectState = (expectedStale, expectedChipWarn) => {
+        assert.equal(stale(), expectedStale);
+        assert.equal(grid.instructionNeedsCheck(1), expectedChipWarn);
+        if (expectedChipWarn) {
+          assert.match(content(chip()), /対象を再確認/);
+          assert.ok(chip().className.includes("chip-warn"));
+          assert.ok(grid.instructionSummaryForRp(rp).some(note => note.needs && note.label.includes("対象を再確認")));
+        } else {
+          assert.doesNotMatch(content(chip()), /対象を再確認/);
+          assert.ok(!chip().className.includes("chip-warn"));
+          assert.ok(!grid.instructionSummaryForRp(rp).some(note => note.label.includes("対象を再確認")));
+        }
+      };
+      const expectOpenBlocked = pattern => {
+        chip().click();
+        assert.equal(editor.hidden, false);
+        assert.match(content(editor), pattern);
+        button(editor, "指示を反映").click();
+        assert.equal(editor.hidden, false, "must stay open when blocked");
+        assert.match(content(editor), pattern);
+        button(editor, "やめる").click();
+        assert.equal(editor.hidden, true);
+        expectState("target", true);
+      };
+
+      const setField = (input, value) => {
+        input.value = value;
+        input.dispatchEvent({type: "input", bubbles: true});
+      };
+
+      // Initial spare row does not invalidate the instruction.
+      expectState("", false);
+      assert.deepEqual(problems(), []);
+
+      // 1. Amount only -> stale: "target", chip warns, opening warns about unnamed row and blocks apply.
+      setField(blank.inputs.amount, "9");
+      expectState("target", true);
+      assert.ok(problems().some(text => /薬品名が未入力の行があります/.test(text)));
+      expectOpenBlocked(/薬品名が未入力の行があります/);
+
+      // 2. Also enter drug name -> still stale: "target", opening warns about changed target and blocks apply.
+      setField(blank.inputs.drug_name, "合成追加軟膏");
+      expectState("target", true);
+      expectOpenBlocked(/対象の薬・分量・服用時点/);
+
+      // 3. Clear drug name (leaving amount) -> still stale: "target", opening warns about unnamed row and blocks apply.
+      setField(blank.inputs.drug_name, "");
+      expectState("target", true);
+      assert.ok(problems().some(text => /薬品名が未入力の行があります/.test(text)));
+      expectOpenBlocked(/薬品名が未入力の行があります/);
+
+      // 4. Clear amount -> returns to spare row, stale clears, chip/state recover, and opening allows apply.
+      setField(blank.inputs.amount, "");
+      expectState("", false);
+      assert.deepEqual(problems(), []);
+      chip().click();
+      assert.equal(editor.hidden, false);
+      assert.doesNotMatch(content(editor), /薬品名が未入力の行があります|対象の薬・分量・服用時点/);
+      button(editor, "指示を反映").click();
+      assert.equal(editor.hidden, true);
+      expectState("", false);
+      assert.equal(JSON.stringify(grid.collectInstructions()), before);
+      assert.equal(h.updated().length + h.created().length, 0);
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 async function checkPendingMixtureReview() {
   const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
   rx.instructions[2].targets = [{scope: "rp", number: 3}];
@@ -962,6 +1051,7 @@ module.exports = [
   whenPharmacy(collected("解除候補の後も処方順、調剤別、読み上げと保存前の混合番号が一致する", checkMixtureNumbers)),
   whenPharmacy(collected("並べ替えで解除候補になった散剤を保存前の表で剤指定の混合に戻さない", checkPendingMixtureReview)),
   whenPharmacy(collected("剤指定は未使用の空行を飛ばし、訂正後も処方表の元の行番号に戻る", checkMixtureSpareRows)),
+  whenPharmacy(collected("薬品名のない行の入力と消去で剤指定・処方全体の追加指示と案内が一致する", checkUnnamedRowInstructions)),
   whenPharmacy(collected("混合番号のない行指定と剤指定で原料を直し、元の指示と行へ戻る", checkUnnumberedMixtures)),
   whenPharmacy(collected("構成の不一致、失効、別剤、解除候補を番号のない混合に広げない", checkUnnumberedBoundaries)),
   whenPharmacy(collected("番号付き混合と行指定の混合で同じ薬を別の組に使う場合は両方を示す", checkNumberedOverlap)),
