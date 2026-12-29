@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "残薬調整の原処方版・原本指示・疑義照会を分離照合する基盤を追加",
+  "summary": "残薬調整の原処方版、原本指示（紙62・受付・手帳421）、疑義照会と照会後有効版を読み取り専用で分離照合する基盤を追加しました。既存の処方・照会・画面表示の挙動は変わりません。",
+  "upgrade": "追加操作は不要です。既定値や保存形式の変更はありません。",
+  "details": ["pharmacy_residual_adjustments.py と一時DB合成試験を追加した。"],
+  "refs": ["#1796", "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py"]
+}
