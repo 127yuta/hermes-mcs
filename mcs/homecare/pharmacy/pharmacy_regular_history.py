@@ -230,6 +230,11 @@ def _identities(lines):
             yield (None, "dosage") if errors else (key, None)
 
 
+def correction_keys(rx):
+    """日数や期間の訂正をまたいで一意に照合できる行だけに、引継ぎと同じキーを返す。"""
+    return [key for key, _ in _identities(copying.registered_lines(rx))]
+
+
 def _needs_fill_review(rx):
     paper = rx.get("paper_origin") or {}
     return (any(paper.get(field) for field in ("split", "note_divided", "refill_count"))

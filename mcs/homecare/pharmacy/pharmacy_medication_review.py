@@ -48,6 +48,7 @@ def _active(db, patient, wanted):
 
 
 def _events(db, patient, courses):
+    """時点別の判断と、その旧行を取り出した処方版を同じ読取りから返す。"""
     rows = [(rx, n, item) for rx in courses.values()
             for n, item in enumerate(rx.get("medication_changes", ()), 1)]
     refs = {(ref["prescription_id"], ref["version"]) for _, _, item in rows
@@ -78,7 +79,7 @@ def _events(db, patient, courses):
                  for side, ref in (("before", before), ("after", after))}
         events.append({"prescription_id": key, "version": rx["version"], "number": number, "item": item,
                        "before": before, "after": after, "issues": issues, "slots": slots})
-    return sorted(events, key=_start)
+    return sorted(events, key=_start), editions
 
 
 def _affected(event):
@@ -328,7 +329,8 @@ def _detail(db, patient, params, on):
         courses = {key: selected}
     else:
         selected = current
-    events, _ = _resolve(_events(db, patient, courses), on, slots)
+    recorded, _ = _events(db, patient, courses)
+    events, _ = _resolve(recorded, on, slots)
     visible = [event for event in events if event["prescription_id"] == key
                or (event["item"].get("previous") or {}).get("prescription_id") == key]
     withdrawn = []
@@ -366,22 +368,48 @@ class _Overlaps:
                 and other not in self.paired.get((key, slot), ()))
 
 
-def _hold_changed_references(courses, events, decisions):
-    """別処方が参照する旧版の薬と時点だけを、定期候補と今回の版の両方で保留する。"""
+def _changed_references(courses, events, editions):
+    """旧版を指す指示と重なる行を探す。現行版で同じ番号の行には読み替えない。"""
+    keys = {}
+
+    def identity(rx, position):
+        edition = rx["prescription_id"], rx["version"]
+        if edition not in keys:
+            keys[edition] = history.correction_keys(rx)
+        return keys[edition][position - 1]
+
     for index, event in enumerate(events):
-        if "previous_changed" not in event["issues"]:
-            continue
-        rx = courses.get(event["item"]["previous"]["prescription_id"])
-        if not rx:
+        previous = event["item"].get("previous", {})
+        rx = courses.get(previous.get("prescription_id"))
+        stale = "previous_changed" in event["issues"]
+        if not rx or (not stale and previous["version"] == rx["version"]):
             continue
         before = event["before"]
+        drug = product(before["line"]) if before else None
+        # 自処方は日数・期間を除いて異なると分かる行を外す。参照切れや不明な行は重なる範囲を保留する。
+        old = identity(editions[_key(before)[:2]], before["position"]) if before and not stale else None
         for position, line in enumerate(rx["lines"], 1):
             key = rx["prescription_id"], rx["version"], position
-            if key == _key(event["after"]) or before and product(line) != product(before["line"]):
+            if key == _key(event["after"]) or drug and product(line) != drug:
+                continue
+            if old and (new := identity(rx, position)) and new != old:
                 continue
             for slot in line_timings(line) or SLOTS:
-                if event["timings"][slot]["state"] != "unaffected" and (not before or _at_slot(event, "before", slot)):
-                    decisions[slot][key].pending[index] = "previous_changed"
+                if not before or _at_slot(event, "before", slot):
+                    yield index, key, slot
+
+
+def _hold_changed_references(references, events, decisions):
+    """旧行をその時点で外すか保留した指示だけを、今回の処方と定期候補の両方に反映する。"""
+    for index, key, slot in references:
+        event = events[index]
+        if event["before"]:
+            row = decisions[slot].get(_key(event["before"]))
+            if not row or (index not in row.blocked and index not in row.pending):
+                continue
+        elif event["timings"][slot]["state"] == "unaffected":
+            continue
+        decisions[slot][key].pending[index] = "previous_changed"
 
 
 def _copy_warning(ref, event, slot, overlaps, index, reason):
@@ -669,8 +697,8 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
             # 自身に変更指示がない版も、別の処方から参照されていることがある。
             courses[current_id] = current
         result["current_reasons"] = defaultdict(set)
-    recorded = _events(db, patient, courses)
-    # 別の処方の行番号は、指定された版を読み出して初めて検査できる。
+    recorded, referenced = _events(db, patient, courses)
+    # 自処方の旧版や別処方の行番号は、指定された版を読み出して初めて検査できる。
     if issued_on is not None and any("missing_row" in event["issues"] for event in recorded):
         return _unreadable(patient, issued_on, on, through)
     if current:
@@ -690,10 +718,11 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                    for other in later[source] for i in range(1, len(courses[other]["lines"]) + 1)]
         rows = [dict(_line(rx, i), checks=defaultdict(set), references=set()) for i in range(1, len(rx["lines"]) + 1)]
         items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
+    changed = list(_changed_references(courses, recorded, referenced))
     renewed = {}
     for day in _review_days(recorded, (courses[key] for key in ids), on, through):
         events, decisions = _resolve(recorded, day, SLOTS)
-        _hold_changed_references(courses, events, decisions)
+        _hold_changed_references(changed, events, decisions)
         if current:
             _check_current(current, events, decisions, result["current_reasons"])
         overlaps = _overlap_rows(events, decisions, day, source_keys)
