@@ -1,7 +1,7 @@
 "use strict";
 // Office system, the patient directory and board, the ledger timeline and the patient's tabs.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, button, tick, settle, listeners} = require("../runtime");
+const {document, sandbox, content, find, button, tick, settle, listeners, realApi} = require("../runtime");
 const {direct} = require("../registry");
 
 // Record the arguments at entry and the outcome on the original promise. The page catches
@@ -840,6 +840,372 @@ async function checkPatientDirectory() {
   search.value = "";
 }
 
+// Exercise the real successful-response snapshot check, not an HTTP refusal with the same code.
+async function checkDirectoryPublication() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const hc = run("hc"), state = run("state"), list = byId("patients"), search = byId("patient-search");
+  const station = byId("patient-station"), previousStation = station.value;
+  const saved = {hc: {...hc}, state: {...state}, directory: document.body.dataset.directory,
+    pending: run("pendingSnapshotGeneration"), search: search.value, badges: run("hcNav").refreshNavBadges,
+    hidden: document.hidden, schema: run("hcNav").loadProfileFields,
+    api: sandbox.api, fetch: sandbox.workspaceFetch};
+  const snapshot = generation_id => ({generation_id, generated_at: 1793491200});
+  const mismatch = "cursor_scope_or_generation_changed";
+  try {
+    Object.assign(hc, {enabled: true, mode: "patients", patientView: "unified", patient: null,
+      patientSection: null, scope: "all", actor: 2});
+    document.body.dataset.directory = "true";
+    search.value = "合成";
+    sandbox.api = realApi;
+    run("hcNav").refreshNavBadges = () => {};
+    const load = run("loadHcPatients");
+    const exercise = (answer, probe = () => snapshot("new")) => {
+      state.generation = "old";
+      run("pendingSnapshot")(null);
+      const calls = [];
+      sandbox.workspaceFetch = async url => {
+        const [kind, query] = url.slice(4).split("?");
+        calls.push([kind, query]);
+        const result = kind === "generation" ? await probe() : await answer(calls.length);
+        return {ok: !result.error, status: result.error ? 409 : 200, json: async () => result};
+      };
+      return calls;
+    };
+    const people = (id, gen = "new") => ({snapshot: snapshot(gen),
+      items: [{patient_id: id, name: "合成" + id, project_id: null}]});
+    const calls = exercise(n => people(n));
+    delete document.body.dataset.directory;
+    const initial = load();
+    document.body.dataset.directory = "true"; // setScreen starts the request before mounting the list.
+    assert.equal(await initial, true, "the directory can advance once to a newly published snapshot");
+    assert.deepEqual(calls.map(([kind]) => kind), ["people", "generation", "people"]);
+    assert.equal(calls[0][1], calls[2][1]);
+    assert.equal(new URLSearchParams(calls[2][1]).get("q"), "合成");
+    assert.equal(state.generation, "new");
+    assert.equal(search.value, "合成");
+    assert.equal(list.getAttribute("aria-busy"), null);
+    assert.deepEqual(Array.from(hc.people, row => row.patient_id), [3]);
+    assert.match(content(list), /合成3/);
+    assert.doesNotMatch(content(list), /読み込めません|合成1/);
+    const race = exercise(n => people(n, n === 1 ? "new" : "newer"));
+    assert.equal(await load(), false);
+    assert.equal(race.length, 3, "never spin if another publication wins the retry");
+    assert.equal(hc.people.length, 0);
+    assert.match(content(list), /表示内容が変わりました/);
+    const denied = exercise(() => ({error: mismatch}));
+    assert.equal(await load(), false);
+    assert.equal(denied.length, 1, "a server refusal must not trigger a generation change");
+    assert.equal(state.generation, "old");
+    const side = exercise(() => people(4));
+    delete document.body.dataset.directory;
+    await load();
+    assert.equal(side.length, 1, "a sidebar cannot advance an open chart");
+    assert.equal(state.generation, "old");
+    document.body.dataset.directory = "true";
+    const outage = exercise(() => people(4), () => {throw new Error("unavailable");});
+    assert.equal(await load(), false);
+    assert.equal(outage.length, 2);
+    assert.equal(state.generation, "old");
+    assert.match(content(list), /表示内容が変わりました/);
+    const unchanged = exercise(() => people(4, "old"));
+    await list.querySelector(".read-problem").querySelector("button").onclick();
+    assert.equal(unchanged.length, 1);
+    assert.match(content(list), /合成4/);
+    let send;
+    const firstRead = exercise(n => n === 1 ? new Promise(resolve => {send = resolve;}) : people(5));
+    state.generation = null;
+    const startup = load();
+    state.generation = "old";  // The counts arrived while the directory was pending.
+    send(people(3));
+    assert.equal(await startup, true);
+    assert.equal(firstRead.length, 3);
+    assert.match(content(list), /合成5/);
+    const stale = exercise(() => people(5), () => new Promise(resolve => {send = resolve;}));
+    const previous = load();
+    await settle();
+    assert.equal(stale.length, 2);
+    hc.actor++;
+    send(snapshot("new"));
+    await previous;
+    assert.equal(state.generation, "old", "the previous operator cannot adopt or re-read");
+    assert.equal(stale.length, 2);
+    assert.equal(hc.people.length, 0);
+    const second = exercise(n => n === 1 ? people(1) : new Promise(resolve => {send = resolve;}));
+    const changing = load();
+    await settle();
+    assert.equal(second.length, 3);
+    hc.actor++;
+    send(people(6));
+    await changing;
+    assert.equal(hc.people.length, 0);
+    assert.doesNotMatch(content(list), /合成6/);
+    // A normal sidebar GET starts before showHcPatient advances the view. A post
+    // must not inherit the last patient's room when the new list arrives.
+    delete document.body.dataset.directory;
+    search.value = "";
+    const room = id => ({...people(id).items[0], project_id: 891, link_kind: "patient_room", mcs_state: "in_scope"});
+    hc.people = [room(2)];
+    exercise(() => new Promise(resolve => {send = resolve;}));
+    const sidebar = load();
+    hc.view++;
+    send({snapshot: snapshot("old"), items: [room(1)]});
+    await sidebar;
+    assert.equal(run("postLedgerPatient")(891), 1);
+    assert.match(content(list), /合成1/);
+    document.body.dataset.directory = "true";
+    // A submit can keep the old index on screen until the publication changes.
+    const submit = async (delayed, probe) => {
+      const calls = exercise(n => n === 1 ? people(1) : delayed && n === 3 ?
+        new Promise(resolve => {send = resolve;}) : people(8), probe);
+      hc.people = [...people(7, "old").items, room(4)];
+      run("renderHcPatients")(hc.people, true, "");
+      byId("directory-filter").querySelectorAll("button").find(b => b.dataset.link === "ledger").onclick();
+      search.value = "合成";
+      await search.oninput();
+      const done = load({searchMode: "submit"});
+      await settle();
+      return {done, calls};
+    };
+    // Returning from the chart must work with a sidebar that is loading or
+    // showing a read error. There are no rows or patient targets to restore.
+    for (const pending of [false, true]) {
+      delete document.body.dataset.directory;
+      hc.patient = 7;
+      const calls = exercise(() => new Promise(resolve => {send = resolve;}));
+      hc.people = [...people(7, "old").items, room(4)];
+      run("renderHcPatients")(hc.people, true, "");
+      byId("directory-filter").querySelectorAll("button").find(b => b.dataset.link === "ledger").onclick();
+      search.value = "合成";
+      await search.oninput();
+      const reading = load({searchMode: "submit"});
+      if (!pending) {
+        send(people(8));
+        await reading;
+        assert.match(content(list), /表示内容が変わりました/);
+      }
+      assert.equal(calls.length, 1, "a sidebar cannot advance the publication");
+      const transition = run("patientListTransition");
+      const restore = transition("patients", {directory: true}).position;
+      assert.equal(restore?.filter, "ledger");
+      assert.equal(restore.patient, undefined);
+      assert.equal(transition("patients", {patient: 4}).position, undefined);
+      hc.actor++;
+      assert.equal(transition("patients", {directory: true}).position, undefined);
+      hc.actor--;
+      hc.patient = null;
+      document.body.dataset.directory = "true";
+      exercise(() => ({snapshot: snapshot("new"), items: [room(4)]}));
+      await load({position: restore});
+      if (pending) {
+        send(people(8));
+        await reading;
+      }
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger");
+      assert.equal(list.querySelector(".patient"), null);
+    }
+    // A new request must not re-bind an old filter to a different reader.
+    for (const change of ["actor", "assignment", "button", "select"]) {
+      delete document.body.dataset.directory;
+      hc.patient = 7;
+      search.value = "";
+      exercise(() => people(8));
+      hc.people = [...people(7, "old").items, room(4)];
+      run("renderHcPatients")(hc.people, true, "");
+      const filters = byId("directory-filter");
+      const ledger = () => filters.querySelectorAll("button").find(b => b.dataset.link === "ledger").onclick();
+      ledger();
+      const original = hc.assignmentRevision;
+      if (change === "assignment") hc.assignmentRevision = "other";
+      else hc.actor++;
+      search.value = "合成4";
+      await search.oninput();
+      if (change === "button") ledger();
+      if (change === "select") {
+        const choice = filters.querySelector("select");
+        choice.value = "ledger";
+        choice.onchange();
+      }
+      const chosen = change === "button" || change === "select";
+      const trip = run("patientListTransition")("patients", {directory: true}).position;
+      assert.equal(trip?.filter, chosen ? "ledger" : undefined);
+      assert.equal(trip?.patient, undefined);
+      await load({searchMode: "submit"});
+      assert.match(content(list), /表示内容が変わりました/);
+      const {position} = run("patientListTransition")("patients", {directory: true});
+      assert.equal(position?.patient, undefined);
+      hc.patient = null;
+      document.body.dataset.directory = "true";
+      exercise(() => ({snapshot: snapshot("new"), items: [room(4)]}));
+      await load({position});
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), chosen ? "ledger" : "all", change);
+      assert.equal(list.querySelectorAll(".patient").length, chosen ? 0 : 1, change);
+      hc.assignmentRevision = original;
+    }
+    // A search started by A can finish after B explicitly changes the linkage
+    // filter. Its response must not undo B's choice or let it follow C.
+    for (const phase of ["success", "changed", "failure"]) {
+      for (const control of ["button", "select", "switch-again"]) {
+        const calls = exercise(() => new Promise(resolve => {send = resolve;}));
+        search.value = "";
+        const items = [...people(7, "old").items, room(4)];
+        hc.people = items;
+        run("renderHcPatients")(items, true, "");
+        search.value = "合成";
+        await search.oninput();
+        const reading = load({searchMode: "submit"});
+        hc.actor++;
+        const filters = byId("directory-filter");
+        if (control === "button") {
+          filters.querySelectorAll("button").find(b => b.dataset.link === "ledger").onclick();
+        } else {
+          const pick = filters.querySelector("select");
+          pick.value = "ledger";
+          pick.onchange();
+        }
+        if (control === "switch-again") hc.actor++;
+        send(phase === "failure" ? {error: "unavailable"} :
+          {snapshot: snapshot(phase === "changed" ? "new" : "old"), items});
+        await reading;
+        assert.equal(calls.length, 1);
+        if (phase !== "success") {
+          assert.equal(list.querySelector(".patient"), null);
+          exercise(() => ({snapshot: snapshot("new"), items}));
+          await list.querySelector(".read-problem").querySelector("button").onclick();
+          await settle();
+        }
+        const filtered = control !== "switch-again";
+        assert.equal(list.querySelector(".directory-feedback").directory.filter(), filtered ? "ledger" : "all", phase + control);
+        assert.equal(list.querySelectorAll(".patient").length, filtered ? 1 : 2, phase + control);
+      }
+    }
+    const failed = await submit(false, () => new Promise(resolve => {send = resolve;}));
+    search.value = "合成8";
+    await search.oninput();
+    send({error: "unavailable"});
+    await failed.done;
+    search.value = "";
+    await search.oninput();
+    assert.equal(hc.people.length, 0);
+    assert.doesNotMatch(content(list), /合成7/);
+    assert.match(content(list), /表示内容が変わりました/);
+    for (const phase of ["probe", "retry"]) {
+      station.value = "確定";
+      const {done, calls} = await submit(phase === "retry", phase === "probe" ?
+        () => new Promise(resolve => {send = resolve;}) : undefined);
+      station.value = "未確定";
+      search.value = "合成8";
+      await search.oninput();
+      send(phase === "probe" ? snapshot("new") : people(8));
+      await done;
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger", phase);
+      search.value = "";
+      await search.oninput();
+      assert.equal(state.generation, "new");
+      assert.deepEqual(Array.from(hc.people, row => row.patient_id), [8], phase);
+      for (const [kind, query] of calls) {
+        if (kind === "people") assert.equal(new URLSearchParams(query).get("station"), "確定", phase);
+      }
+      assert.doesNotMatch(content(list), /合成7/);
+      assert.match(content(list), /合成8/);
+    }
+    // Re-submitting replaces the loading row. Carry only the operator's selection,
+    // even when the filtered result has no matching patient.
+    for (const phase of ["probe", "retry"]) {
+      const {done} = await submit(phase === "retry", phase === "probe" ?
+        () => new Promise(resolve => {send = resolve;}) : undefined);
+      search.value = "合成4";
+      const first = send;
+      sandbox.workspaceFetch = async url => ({ok: true, status: 200, json: async () =>
+        url.slice(4).startsWith("generation") ? snapshot("new") : {snapshot: snapshot("new"), items: [room(4)]}});
+      await load({searchMode: "submit"});
+      first(phase === "probe" ? snapshot("new") : people(8));
+      await done;
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger", phase);
+      assert.equal(list.querySelector(".patient"), null, phase);
+      assert.match(content(list), /該当する患者はいません/);
+    }
+    for (const clear of [false, true]) {
+      search.value = "合成";
+      exercise(() => ({snapshot: snapshot("new"), items: [room(4)]}));
+      const returning = load({position: {patient: 4, filter: "ledger", indexed: true}});
+      if (clear) search.value = "";
+      await returning;
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger");
+      assert.equal(list.querySelector(".patient"), null);
+      assert.equal(list.querySelector(".directory-return"), null, "never restore an old chart target");
+    }
+    // A publication may also arrive while the chart itself is still open.
+    hc.patient = 4;
+    run("pendingSnapshot")(snapshot("next"));
+    const back = run("patientListTransition")("patients", {directory: true}).position;
+    assert.equal(back.filter, "ledger");
+    assert.equal(back.patient, undefined);
+    hc.actor++;
+    assert.equal(run("patientListTransition")("patients", {directory: true}).position, undefined);
+    hc.patient = null;
+    station.value = "確定済み";
+    const editing = await submit(false, () => new Promise(resolve => {send = resolve;}));
+    station.value = "編集中";
+    send(snapshot("new"));
+    await editing.done;
+    assert.equal(editing.calls.length, 3);
+    assert.equal(editing.calls[0][1], editing.calls[2][1]);
+    const leaving = await submit(true);
+    assert.doesNotMatch(content(list), /合成7/, "the old patient cannot open during recovery");
+    hc.view++;
+    delete document.body.dataset.directory;
+    hc.people = people(9).items;
+    run("renderHcPatients")(hc.people, true, "");
+    send(people(8));
+    await leaving.done;
+    assert.deepEqual(Array.from(hc.people, row => row.patient_id), [9]);
+    assert.match(content(list), /合成9/);
+    assert.doesNotMatch(content(list), /読み込めません/);
+    document.body.dataset.directory = "true";
+    exercise(() => new Promise(resolve => {send = resolve;}));
+    hc.people = people(7, "old").items;
+    run("renderHcPatients")(hc.people, true, "");
+    search.value = "合成";
+    await search.oninput();
+    const suspended = load({searchMode: "submit"});
+    search.value = "合成8";
+    await search.oninput();
+    document.hidden = true;
+    send(people(8));
+    await suspended;
+    document.hidden = false;
+    assert.equal(hc.people.length, 0);
+    assert.equal(list.querySelector(".directory-feedback"), null);
+    assert.match(content(list), /表示内容が変わりました/);
+    run("hcNav").loadProfileFields = async () => null;
+    for (const phase of ["probe", "retry"]) {
+      document.body.dataset.directory = "true";
+      const {done} = await submit(phase === "retry", phase === "probe" ?
+        () => new Promise(resolve => {send = resolve;}) : undefined);
+      await run("openNewHcPatient")();
+      send(phase === "probe" ? snapshot("new") : people(8));
+      await done;
+      assert.equal(list.getAttribute("aria-busy"), null);
+      assert.doesNotMatch(content(list), /読み込んでいます/);
+      assert.match(content(list), /もう一度読み込む/);
+      assert.equal(byId("patient-name").textContent, "新しい患者");
+    }
+  } finally {
+    document.hidden = saved.hidden;
+    run("hcNav").loadProfileFields = saved.schema;
+    station.value = previousStation;
+    Object.assign(hc, saved.hc);
+    Object.assign(state, saved.state);
+    run("pendingSnapshot")(saved.pending);
+    run("hcNav").refreshNavBadges = saved.badges;
+    if (saved.directory == null) delete document.body.dataset.directory;
+    else document.body.dataset.directory = saved.directory;
+    search.value = saved.search;
+    sandbox.api = saved.api;
+    sandbox.workspaceFetch = saved.fetch;
+  }
+}
+
 async function checkDirectPatientDirectory() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const hc = run("hc"), shell = run("shell"), before = {...hc}, previous = {api: sandbox.api, drawPatientData: sandbox.drawPatientData,
@@ -857,7 +1223,7 @@ async function checkDirectPatientDirectory() {
       if (kind === "people") {
         lists++;
         return new Promise((resolve, reject) => {
-          finish = () => resolve({items: [patient]});
+          finish = (items = [patient]) => resolve({items});
           failDirectory = () => reject(new Error("合成の読み込み失敗"));
         });
       }
@@ -967,6 +1333,33 @@ async function checkDirectPatientDirectory() {
     assert.equal(directoryReads.calls.length, 7 + 1 + 6 + 1);
     assert.deepEqual(directoryReads.calls.filter(call => call.outcome !== "ok").map(call => [call.kind, call.outcome]),
       [["people", "Error"]], "only the deliberate directory lookup failed");
+    // Editing from a chart defers the sidebar request until the list opens.
+    // Its position still belongs to the reader who entered the editor.
+    const items = [patient, {patient_id: 2, name: "合成 二", project_id: null}];
+    for (const change of ["same", "actor", "assignment"]) {
+      await direct();
+      search.value = "";
+      run("renderHcPatients")(items, true, "");
+      byId("directory-filter").querySelectorAll("button").find(b => b.dataset.link === "both").onclick();
+      const reading = run('loadHcPatients({searchMode: "submit"})');
+      failDirectory();
+      await reading;
+      assert.equal(byId("patients").firstChild.directorySelection.filter, "both");
+      const count = lists;
+      await run('setScreen("patients", {patient: 1, fromPatient: true, tab: "edit"})');
+      assert.equal(lists, count);
+      if (change === "actor") hc.actor++;
+      if (change === "assignment") hc.assignmentRevision = "reassigned";
+      shell.openList(true);
+      assert.equal(lists, count + 1);
+      finish(items);
+      await settle();
+      const expected = change === "same" ? "both" : "all";
+      assert.equal(byId("patients").querySelector(".directory-feedback").directory.filter(), expected, change);
+      assert.equal(byId("patients").querySelectorAll(".patient").length, change === "same" ? 1 : 2, change);
+      assert.equal(run('patientListTransition("patients", {directory: true})').position.filter, expected, change);
+      shell.openList(false);
+    }
   } finally {
     finish?.();
     shell.openList(false);
@@ -1828,6 +2221,7 @@ async function checkModulePatientTab() {
 module.exports = [
   direct(checkOfficeSystem),
   direct(checkPatientDirectory),
+  direct(checkDirectoryPublication),
   direct(checkDirectPatientDirectory),
   direct(checkPatientBoard),
   direct(checkLedgerTimeline),
