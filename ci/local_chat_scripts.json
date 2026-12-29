@@ -7335,6 +7335,7 @@
     "rxBatchSummary",
     "rxDateBasis",
     "rxDayCandidates",
+    "rxDayEvidence",
     "rxDaySelection",
     "rxRememberDates",
     "rxRpCaption"
