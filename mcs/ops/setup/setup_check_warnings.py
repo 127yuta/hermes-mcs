@@ -150,7 +150,7 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
     expected, patient_bearing = chat_destination.configured_channels(cfg, "slack")
     if not expected:
         return []
-    from adapters.slack.channel_kind_store import pending_holds
+    from adapters.slack.channel_kind_store import snapshot_holds
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     card_channels = (
         {ch for (tr, ch) in chat_destination.route_identities(notify) if tr == "slack"}
@@ -162,8 +162,8 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
         standalone = False
     path = os.path.join(home, "data", "slack_state", "channel_kinds.json")
     try:
-        pending = pending_holds(path, expected)
-        record = read_json_nofollow(path, 65536)
+        with snapshot_holds(path, expected) as pending:
+            record = read_json_nofollow(path, 65536)
     except FileNotFoundError:
         record = None
     except (OSError, ValueError, RecursionError):

@@ -56,7 +56,7 @@ def _marker(path, cid, *, saving=False):
     return path + "." + hashlib.sha256(cid.encode()).hexdigest() + suffix
 
 
-def pending_holds(path, ids, *, claim=False):
+def _pending_holds(path, ids, *, claim=False):
     """Only the snapshot writer may claim a marker. Readers check both names."""
     pending = {}
     for cid in ids:
@@ -75,6 +75,30 @@ def pending_holds(path, ids, *, claim=False):
         with suppress(FileNotFoundError):
             pending[cid] = max(pending.get(cid, 0), os.lstat(saving).st_mtime)
     return pending
+
+
+@contextmanager
+def snapshot_holds(path, ids):
+    """Read markers and JSON together. Writers hold this lock only for local I/O."""
+    lock = path + ".lock"
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        # Diagnostics are read-only, including on an installation with no
+        # observations yet. Reject a concurrent first writer on exit.
+        yield _pending_holds(path, ids)
+        with suppress(FileNotFoundError):
+            os.lstat(lock)
+            raise BlockingIOError("channel_snapshot_changed")
+        return
+    try:
+        # Observers may still add incoming holds. Only a writer, under the
+        # exclusive lock, can move or retire one or replace the snapshot.
+        # Contention on a different destination is not evidence of a share.
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield _pending_holds(path, ids)
+    finally:
+        os.close(fd)
 
 
 def _mark_shared(path, ids):
@@ -101,8 +125,8 @@ def known_holds(root, ids):
     path = os.path.join(root, "slack_state", FILE_NAME)
     ids = set(ids)
     try:
-        pending = pending_holds(path, ids)
-        entries = _read(path)
+        with snapshot_holds(path, ids) as pending:
+            entries = _read(path)
     except OSError:
         return ids  # cannot establish whether a local hold exists
     return set(pending) | {cid for cid in ids if entries.get(cid, {}).get("kind") == "external_shared"}
@@ -153,7 +177,7 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
             _mark_shared(_state_path(root), shared)
     with _locked(root, ".lock") as path:
         original = _read(path)
-        pending = pending_holds(path, kinds, claim=True)
+        pending = _pending_holds(path, kinds, claim=True)
         now = time.time()
         channels = {cid: item for cid, item in original.items()
                     if configured is None or cid in configured

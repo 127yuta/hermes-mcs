@@ -209,6 +209,53 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(known_holds(self.root, [OTHER]), {OTHER})
         self.assertFalse(list((Path(self.root) / "slack_state").glob("*.hold")))
 
+    async def test_reader_cannot_miss_both_markers_during_handoff(self):
+        store = channel_kind_store
+        with patch.object(store, "atomic_write", side_effect=OSError), self.assertRaises(OSError):
+            write_channel_kinds(self.root, {OTHER: "external_shared"})
+        snapshot_saved, finish = Event(), Event()
+        save, stat, flock = store.atomic_write, store.os.lstat, store.fcntl.flock
+        path = store._state_path(self.root)
+        incoming = store._marker(path, OTHER)
+
+        def release(path, raw, **kwargs):
+            save(path, raw, **kwargs)
+            snapshot_saved.set()
+            self.assertTrue(finish.wait(5))
+
+        def publish_again():
+            # A new observation is visible before the old writer retires
+            # its marker. The new writer has not acquired the lock.
+            store._mark_shared(path, {OTHER})
+            finish.set()
+            writer.result(timeout=5)
+
+        def interleave(name, *args, **kwargs):
+            try:
+                return stat(name, *args, **kwargs)
+            except FileNotFoundError:
+                if name == incoming and not finish.is_set():
+                    publish_again()
+                raise
+
+        def read_lock(fd, flags):
+            if flags & store.fcntl.LOCK_SH:
+                publish_again()
+            return flock(fd, flags)
+
+        with patch.object(store, "atomic_write", release), ThreadPoolExecutor(max_workers=1) as pool:
+            writer = pool.submit(write_channel_kinds, self.root, {OTHER: "private"})
+            try:
+                self.assertTrue(snapshot_saved.wait(5))
+                with patch.object(store.os, "lstat", interleave), patch.object(store.fcntl, "flock", read_lock):
+                    during = known_holds(self.root, [MAIN, OTHER])
+                if not finish.is_set():
+                    publish_again()
+            finally:
+                finish.set()
+        self.assertEqual(during, {OTHER})
+        await self._assert_text_held()
+
     async def test_summary_hold_survives_failed_save_and_text_lookup(self):
         write_channel_kinds(self.root, {MAIN: "private"})
         self.client.conversations_info.side_effect = [
