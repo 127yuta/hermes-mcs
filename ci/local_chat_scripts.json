@@ -8424,6 +8424,8 @@
     "residualDescription",
     "residualDrugRows",
     "residualEntry",
+    "residualEvidence",
+    "residualEvidenceText",
     "residualForm",
     "residualLatestRx",
     "residualPeriod",
@@ -8442,6 +8444,7 @@
      "careRangeGuard",
      "hc",
      "hcPost",
+     "longDay",
      "sameReader",
      "scopeAllowsPatient",
      "visitWhen"
@@ -8474,7 +8477,8 @@
      "rxPaperChoices",
      "rxPaperField",
      "rxPaperForm",
-     "rxPaperList"
+     "rxPaperList",
+     "rxPaperReadGuard"
     ],
     "pharmacy_inquiries.js": [
      "inquiryDraft",

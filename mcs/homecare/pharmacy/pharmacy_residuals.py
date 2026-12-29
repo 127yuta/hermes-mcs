@@ -329,8 +329,8 @@ def _attach_uses(db, rows):
     by_key = {r["item_key"]: [] for r in rows}
     for use in db.execute(
             "SELECT u.*,p.issued_on,p.institution,p.voided_at,p.version AS current_version "
-            "FROM pharmacy_residual_uses u JOIN pharmacy_prescriptions p USING(prescription_id) "
-            f"WHERE u.item_key IN ({','.join('?' for _ in rows)}) ORDER BY u.use_id DESC", tuple(by_key)):
+            "FROM pharmacy_residual_uses u JOIN pharmacy_prescriptions p USING(patient_id,prescription_id) "
+            "WHERE u.item_key IN (SELECT value FROM json_each(?)) ORDER BY u.use_id DESC", (json.dumps(list(by_key)),)):
         by_key[use["item_key"]].append(dict(use))
     dispensing.attach_content_changes(db, [u for uses in by_key.values() for u in uses],
                                       "prescription_id", "prescription_version")
@@ -338,6 +338,40 @@ def _attach_uses(db, rows):
         uses = by_key[row["item_key"]]
         remaining = _remaining(row, uses)
         row.update(uses=uses, remaining=None if remaining is None else float(remaining))
+
+
+def related_items(db, patient, prescription):
+    """Read potential matches, including superseded counts and uses whose target line was corrected."""
+    rows = [dict(row) for row in db.execute(f"""
+        SELECT i.*, ({_RECOUNT}) AS recounted_on, v.visit_date, v.version AS visit_version,
+               v.status AS visit_status, last.actor_staff_id AS recorded_by, last.at AS recorded_at,
+               i.quantity IS NULL AND EXISTS (
+                   SELECT 1 FROM audit_events a WHERE a.kind='pharmacy.residual.save' AND a.entity_id=i.item_key
+                   AND json_valid(a.before_json) AND json_extract(a.before_json,'$.quantity') IS NOT NULL
+               ) AS cleared
+        FROM pharmacy_residual_items i LEFT JOIN visits v USING(patient_id,visit_id)
+        LEFT JOIN audit_events last ON last.event_id=(
+            SELECT max(a.event_id) FROM audit_events a WHERE a.kind='pharmacy.residual.save' AND a.entity_id=i.item_key)
+        WHERE i.patient_id=? AND (EXISTS (
+            SELECT 1 FROM pharmacy_prescription_lines l WHERE l.prescription_id=? AND
+            CASE WHEN i.drug_code='' THEN l.drug_name=i.drug_name
+                 ELSE i.code_system=l.code_system AND i.drug_code=l.drug_code END)
+            OR EXISTS (SELECT 1 FROM pharmacy_residual_uses u WHERE u.patient_id=i.patient_id
+                       AND u.item_key=i.item_key AND u.prescription_id=?))
+        ORDER BY i.item_key""", (patient, prescription, prescription))]
+    _attach_uses(db, rows)
+    dispensing.attach_removals(db, patient, rows, "item_key")
+    return rows
+
+
+def matching_lines(row, rx):
+    """A legacy name can identify candidates, never a product code that differs from a recorded code."""
+    def matches(line):
+        if row["drug_code"]:
+            return (row["code_system"], row["drug_code"]) == (line["code_system"], line["drug_code"])
+        return row["drug_name"] == line["drug_name"]
+
+    return {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
 
 
 def _same_daily_dose(line, value):
@@ -425,14 +459,9 @@ def _plan(db, row, rx, body, uses):
     if any(u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None for u in uses):
         raise Conflict("residual_duplicate")
 
-    def matches(line):
-        if row["drug_code"]:
-            return (row["code_system"], row["drug_code"]) == (line["code_system"], line["drug_code"])
-        return row["drug_name"] == line["drug_name"]
-
     if db.execute(f"SELECT ({_RECOUNT}) FROM pharmacy_residual_items i WHERE i.item_key=?", (row["item_key"],)).fetchone()[0]:
         raise Conflict("residual_recounted")
-    lines = {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
+    lines = matching_lines(row, rx)
     if not lines:
         raise InvalidFields(["prescription"])
     number = body.get("line_no", next(iter(lines)) if len(lines) == 1 else None)

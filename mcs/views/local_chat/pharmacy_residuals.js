@@ -353,6 +353,77 @@ function residualPeriod(plan) {
   return plan.suggested_days + "日分" + (plan.suggested_end ? "（" + plan.started_on + "〜" + plan.suggested_end + "）" : "");
 }
 
+function residualEvidenceText(data, item) {
+  const parts = ["記録した数量 " + item.quantity + item.unit];
+  const active = item.uses.filter(use => use.cancelled_at == null);
+  for (const use of active) {
+    parts.push((use.scope === "other_source" ? "別の処方元で活用 " : "活用済み ") + use.used_quantity + item.unit);
+  }
+  parts.push("残り " + item.remaining + item.unit);
+  const sources = {self: "本人の申告", family: "家族の申告", facility: "施設からの報告", direct: "現物の記録", unknown: "出所不明"};
+  const results = {set: "薬あり", empty: "空", unclear: "不明"};
+  const places = data.places.filter(p => p.current && !p.stale && p.targets.some(t => t.item_key === item.item_key));
+  const lines = [parts.join("、")];
+  for (const p of places) {
+    lines.push([longDay(p.visit_date), p.place, sources[p.source], results[p.result]].filter(Boolean).join("　"));
+  }
+  if (item.reasons.includes("name_only")) lines.push("薬剤名だけが一致しています。規格を確認してください。");
+  if (item.reasons.includes("old_version")) lines.push("活用先の処方が変わっています。");
+  const {forecast, adjustments} = data.supply;
+  const observed = forecast?.observed;
+  if (observed) {
+    const scope = observed.covers === "all" ? "手元全部" : "前回分のみ";
+    const day = observed.includes_visit_day ? "当日を含む" : "当日を除く";
+    lines.push("処方元全体　" + longDay(observed.visit_date) + "に残り" + observed.remaining_days + "日分（" + scope + "、" + day + "）" +
+      (observed.dates?.runout ? "。薬が切れる見込み " + longDay(observed.dates.runout) : "。薬が切れる日は算出できません。"));
+  }
+  for (const adj of adjustments.filter(a => a.active)) {
+    const changed = forecast?.dates?.[adj.kind]?.correction?.observation_state;
+    lines.push((adj.kind === "next" ? "次回処方日の補正 " : "薬が切れる日の補正 ") + longDay(adj.adjusted_on) +
+      (changed ? "。補正に使った残りの日数を再確認してください。" : "") +
+      (adj.period_conflict ? "。入力済みの服用期間と合いません。" : ""));
+  }
+  return lines;
+}
+
+function residualEvidence(selection, records, row) {
+  const area = el("div", null, "hc-quiet", {id: selection.id + "-evidence", role: "status"});
+  const field = selection.closest(".hc-field");
+  field.classList.add("card-wide");
+  area.classList.add("card-wide");
+  area.hidden = true;
+  field.after(area);
+  selection.setAttribute("aria-describedby", [selection.getAttribute("aria-describedby"), area.id].filter(Boolean).join(" "));
+  const reads = sectionRuntime({turn: 0}, "turn"), patient = row.patient_id;
+  selection.addEventListener("input", async () => {
+    area.replaceChildren();
+    area.hidden = true;
+    const key = selection.value, [prescription, line] = key.split(":").map(Number);
+    const guard = rxPaperReadGuard();
+    const read = reads.begin(() => area.isConnected && selection.value === key && guard() &&
+      hc.patient === patient && scopeAllowsPatient(patient));
+    if (!read.current() || !records.has(prescription)) return;
+    try {
+      const data = await api("hc/pharmacy/residuals", {patient, prescription, part: "evidence"}, {signal: read.signal});
+      if (!read.current()) return;
+      area.hidden = false;
+      if (data.patient_id !== patient || data.prescription_id !== prescription) throw new Error();
+      const item = data.counts.find(c => c.item_key === row.item_key);
+      if (data.version !== records.get(prescription).version || item?.version !== row.version ||
+          !item.candidate_lines.includes(line) || item.remaining == null || item.remaining !== row.remaining ||
+          item.unit !== row.unit) {
+        area.append(el("p", "処方か残薬の数量を照合できません。画面を更新してください。", "hc-caution"));
+        return;
+      }
+      area.append(...residualEvidenceText(data, item).map(text => el("p", text)));
+    } catch {
+      if (!read.current()) return;
+      area.hidden = false;
+      area.replaceChildren(el("p", "残薬の記録を読み込めませんでした。", "hc-caution"));
+    }
+  });
+}
+
 async function residualUseForm(row, reload) {
   const records = new Map();
   const reasons = new Map();
@@ -427,6 +498,7 @@ async function residualUseForm(row, reload) {
     note.hidden = !reason;
   };
   selection.addEventListener("input", update);
+  residualEvidence(selection, records, row);
   let previousUnit = measure.value;
   measure.addEventListener("input", event => {
     if (!event.draftRestored && previousUnit !== measure.value) amount.value = "";
