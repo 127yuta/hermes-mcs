@@ -87,6 +87,15 @@
 
 ### 不具合修正
 
+- **新しい投稿が続いても、古い投稿の解析を進めます**
+  再評価だけが残った要約は未完了のまま、条件が整うまで別の解析に順番を譲ります。患者一覧の再集計が制限時間に達した場合は、残りを次回の収集に回します。収集が続いている間に別の処理が始まっても、実行中と確認した収集を中断扱いにしません。
+
+- **Slackの通知先の種別を送り先ごとに記録します**
+  MCS単独で、記録がない通知先や照会に失敗した通知先を自動で再確認します。確認のために通知を再送することはありません。
+
+- **Macの診断で、FileVaultがオフの場合と台帳が1GB以上の場合の注意を見直しました**
+  どちらも、それだけでは注意を表示しません。FileVaultの状態が不明な場合や、台帳を読み取れない場合の注意は残ります。
+
 - **更新が完了したか分からないときは、成功の通知を保留します**
   更新ツールと更新先がともにv1.5.3以降の通常更新では、設定と更新履歴を照合してから成功の通知を登録します。過去に失われた更新履歴は復元しません。
 
@@ -124,6 +133,36 @@
 
 <details>
 <summary>技術詳細・根拠を表示</summary>
+
+#### 実行中の収集を中断として記録する問題を修正
+
+- 実行ごとの診断ファイルを使って処理の継続を確認します。制限時間を超えて打ち切られた処理は、これまでどおり中断として記録します。
+- 根拠: mcs/core/ledger.py、mcs/ingest/run_interrupt.py、tests/ingest/test_run_interrupt.py
+
+#### 要約の再評価待ちで後続の解析が遅れる問題を修正
+
+- 要約の再評価を省略して完了扱いにすることはありません。処理を再開するときに評価の可否を改めて確認します。
+- 根拠: mcs/semantic/semantic_job_audit.py、mcs/semantic/semantic_job_promotion.py、mcs/semantic/semantic_drain_accounting.py
+
+#### 新しい投稿が続くと古い解析が後回しになる問題を修正
+
+- 常駐処理の古い投稿を選ぶ回は、患者ごとの最終活動日時による並べ替えを外します。意味解析では既存の順番でアーカイブ済みの患者にも処理枠を割り当てます。
+- 根拠: mcs/extract/llm/extract_llm_selection.py、mcs/extract/llm/extract_llm_resident.py
+
+#### 患者一覧の再集計対象を選ぶ処理に制限時間を適用
+
+- 集計の有効期限や設定を先に調べ、集計が必要な患者だけを最新の投稿日時順に並べます。時間切れの場合は処理を先送りしたことを記録します。
+- 根拠: mcs/patients/patient_list_stats.py、mcs/ingest/run_derive.py
+
+#### FileVaultがオフのときと台帳が1GB以上になったときの注意を見直し
+
+- FileVaultの状態の取得に失敗した場合や、スリープと停電後の自動再起動に問題がある場合の注意は残します。
+- 根拠: mcs/ops/diagnostics/environment_diagnostics.py、mcs/ops/setup/setup_check_warnings.py
+
+#### Slackの通知先の種別が未記録に戻る問題を修正
+
+- 設定済みの送り先だけを照会します。確認のために通知を再送することはありません。外部共有を確認済みの送り先では、照会に失敗しても患者情報の送信を保留します。
+- 根拠: adapters/slack/channel_kind_store.py、adapters/slack/channel_kind.py、adapters/slack/delivery.py、adapters/slack/standalone.py、mcs_standalone/config.py、mcs/ops/setup/setup_check_warnings.py
 
 #### 医師との同時訪問を確認する期間を暦月に修正
 
