@@ -87,7 +87,7 @@ function rxDefaultDifferences(grid, plan) {
   return fields;
 }
 
-function rxDefaultBar(grid, patientId, active, edits, form, issued) {
+function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity}) {
   const bar = el("div", null, "rx-default-bar", {role: "status"});
   const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const enter = action("いつもの調剤方法を入れる", () => bar.apply());
@@ -145,9 +145,8 @@ function rxDefaultBar(grid, patientId, active, edits, form, issued) {
     offer("");
   };
   const read = async apply => {
-    const turn = ++generation, scope = rxWriteScope(form, patientId), version = edits(), before = snapshot();
-    const current = () => turn === generation && bar.isConnected && scope.current();
-    const visible = grid.changeScope();
+    const turn = ++generation, {current: inScope, visible} = scope(), version = edits(), before = snapshot();
+    const current = () => turn === generation && bar.isConnected && inScope();
     const unchanged = () => current() && visible() && active() && version === edits() && before === snapshot() &&
       !grid.prepInput && !grid.instructionInput && !grid.pendingChoice();
     items = null;
@@ -164,7 +163,7 @@ function rxDefaultBar(grid, patientId, active, edits, form, issued) {
       offer(message, fields);
       if (!plan || blocked) return;
       const accepted = await reviewAction({title: "調剤方法の変更を確認", accept: "この内容を入れる",
-        fields: [rxPatient(patientId), ["患者既定の変更日", item.effective_on], ...fields, ...plan.warnings.map(w => ["確認", w])],
+        fields: [identity(), ["患者既定の変更日", item.effective_on], ...fields, ...plan.warnings.map(w => ["確認", w])],
         description: "今回の処方だけに反映します。患者の設定は変わりません。"});
       if (!current() || !accepted) return;
       if (!unchanged()) return offer("入力が変わったため、いつもの調剤方法は入れていません。");

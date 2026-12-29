@@ -1404,7 +1404,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const receipt = !record && options.receipt?.patient_id === patientId && !options.doFrom && !options.origin ?
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
-  const defaults = current || read ? null : rxDefaultBar(grid, patientId, canCopy, () => edits, form, issued);
+  const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
+    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity,
+  });
   const priorNotes = el("details", null, "rx-keys", {hidden: true});
   if (defaults) shortcuts.append(defaults, priorNotes);
   const showStarts = (suggestedStart = "", lastEnd = "") => {

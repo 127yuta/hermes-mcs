@@ -7530,8 +7530,10 @@
   {
    "name": "pharmacy_defaults.js",
    "provides": [
+    "rxCurrentPrep",
     "rxDefaultBar",
     "rxDefaultCopy",
+    "rxDefaultDifferences",
     "rxDefaultForm",
     "rxDefaultPlan",
     "rxDefaultText",
@@ -7542,7 +7544,8 @@
    "needs": {
     "ui_kit.js": [
      "el",
-     "readProblem"
+     "readProblem",
+     "reviewAction"
     ],
     "homecare_registry.js": [
      "hc",
@@ -7581,6 +7584,9 @@
     ],
     "pharmacy_prep.js": [
      "rxApplyPrep"
+    ],
+    "pharmacy_history.js": [
+     "rxPrepDetails"
     ]
    },
    "needs_at_load": {}
