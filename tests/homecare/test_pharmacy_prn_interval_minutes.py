@@ -191,7 +191,9 @@ def test_prn_comparison_distinguishes_hours_vs_minutes_and_missing_without_rewri
     assert res_diff["items"][0]["axes"]["prn"]["reason"] == "value_mismatch"
     summary_diff = instruction_diff.summarize_instruction_changes([min_60], [min_90])
     assert summary_diff["has_changes"] is True
-    assert summary_diff["items"][0]["changed_axes"] == ["prn"]
+    assert summary_diff["dispensing_board"]["items"][0]["changed_axes"] == ["prn"]
+    assert summary_diff["drug_timeline"]["items"][0]["changed_axes"] == ["prn"]
+    assert summary_diff["diff"]["items"][0]["changed_axes"] == ["prn"]
 
     # 分指定 vs 未記載（欠落・None 値）: 左右どちらでも変更なしにせず比較不能（not_recorded）。
     none_interval = _prn_item(min_interval_minutes=None)
