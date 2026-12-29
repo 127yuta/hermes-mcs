@@ -11,12 +11,6 @@ function rxRowAction(action) {RX_ROW_ACTIONS.push(action);}
 // Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes, numbers).
 function rxPrepHooks(hooks) {Object.assign(RX_PREP, hooks);}
 
-// Only mixtures kept in the review have a current number. Keep the original ID for editing and undo.
-function rxMixLabel(original, numbers) {
-  const current = numbers.get(original);
-  return current ? `混合${current}` : `元の混合${original}`;
-}
-
 function rxShown(node, root) {
   for (let at = node; at && at !== root; at = at.parentNode) if (at.hidden) return false;
   return !node.disabled;
@@ -263,12 +257,8 @@ function rxGrid(record, options = {}) {
   for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
   grid.displayScope = () => {
     const snapshot = generation, available = grid.changeScope?.();
-    const {prescription_id, patient_id, version} = grid.viewSource?.() || {};
-    return () => {
-      if (snapshot !== generation || available && !available()) return false;
-      const source = grid.viewSource?.();
-      return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
-    };
+    const sameEdition = rxEditionScope(() => grid.viewSource?.());
+    return () => snapshot === generation && (!available || available()) && sameEdition();
   };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;

@@ -606,8 +606,8 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   // The live view counts blank lines. The review and the instruction editor
   // count only named drugs. Carry the row and instruction, never a display index.
   const openComponent = (item, source, field) => {
-    const visible = grid.changeScope(), version = grid.viewSource()?.version;
-    const current = () => visible() && rxCanEnter(hc.patient) && grid.viewSource()?.version === version &&
+    const visible = grid.changeScope(), sameEdition = rxEditionScope(grid.viewSource);
+    const current = () => visible() && rxCanEnter(hc.patient) && sameEdition() &&
       lines.contains(source) && !grid.prepInput && !grid.instructionInput;
     if (!item || !source || !current()) return;
     const restore = () => {
@@ -1937,7 +1937,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
-    const stillReviewing = () => scope.visible() && samePatient() && canUseRead();
+    const sameEdition = rxEditionScope(grid.viewSource);
+    const reviewCurrent = () => scope.visible() && canUseRead() && sameEdition() && rxCanEnter(patientId);
+    const stillReviewing = () => reviewCurrent() && samePatient();
     lock(true);
     entryPhase = "reviewing";
     showState();
@@ -2168,17 +2170,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
           return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration};
         },
       });
-      const unchanged = scope.visible() && canUseRead() && before === snapshot();
+      const unchanged = reviewCurrent() && before === snapshot();
       const patientUnchanged = samePatient();
       if (!choice || !unchanged || !patientUnchanged) {
         entryPhase = "";
         showState();
         lock(false);
-        if (choice) message.textContent = patientUnchanged ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
-          "患者情報が変わりました。もう一度確かめてください。";
+        if ((choice || editTarget) && (!unchanged || !patientUnchanged)) {
+          message.textContent = !patientUnchanged ? "患者情報が変わりました。もう一度確かめてください。" :
+            !sameEdition() ? "処方の版か編集権限が変わりました。処方を開き直してください。" :
+            "入力内容か操作者が変わりました。もう一度確かめてください。";
+        }
         if (form.isConnected) {
           if (!choice && unchanged && patientUnchanged && editTarget && form.contains(editTarget) && !editTarget.disabled) {
             revealEditorField(editTarget);
+            if (!stillReviewing()) return;
             const field = openDetail?.() || grid.prepInput || grid.instructionInput || editTarget;
             focusField(field, {preventScroll: true});
             field.scrollIntoView?.({block: "nearest", inline: "nearest"});

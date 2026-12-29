@@ -437,13 +437,14 @@ function rxPrepEditor(grid, unmark) {
     const rows = grid.rows(), named = namedRows(), rps = grid.rps();
     const positions = new Map(rows.map((row, i) => [row.dataset.key, i + 1]));
     const lines = rows.map(row => {
-      const rp = grid.rpOf(row), shared = rp.values();
-      return {...rxDrugValues(row), ...shared, rp_no: rp.number, direction_master: rp.directions.selected(),
+      const rp = grid.rpOf(row), shared = rp.values(), drug = rxDrugValues(row);
+      return {...drug, ...shared, rp_no: rp.number, direction_master: rp.directions.selected(),
+        spare: !drug.drug_name && !grid.needsName(row),
         unreadable_direction: !shared.direction?.code && row.line.unreadable_direction};
     });
     const prep_groups = grid.prep.groups.map(group => ({...group, source: group,
       positions: group.keys.map(key => positions.get(key)).filter(Boolean)}));
-    const {changes} = grid.mixPlan();
+    const {changes, numbers: mixNumbers} = grid.mixPlan();
     const mixes = grid.prep.mixes.map(mix => ({...mix, source: mix, change: changes.get(mix.mix_no)?.reason}));
     const instructions = grid.instructions.map(item => {
       const stale = changedTarget(item, named);
@@ -458,7 +459,7 @@ function rxPrepEditor(grid, unmark) {
     const viewSource = grid.viewSource?.();
     const state = viewSource?.instruction_state ??
       (viewSource?.prescription_id && !Array.isArray(viewSource.instructions) ? "unavailable" : undefined);
-    return {lines, prep_groups, mixes, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
+    return {lines, prep_groups, mixes, mixNumbers, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
       unreadable_targets: viewSource?.unreadable_targets,
       instruction_state: instructions.length ? "present" : hadSavedInstructions ? "cleared" :
         state === "present" ? "unavailable" : state,
@@ -965,8 +966,11 @@ function rxPrepEditor(grid, unmark) {
     const openingRows = rows.map(identity);
     const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
-    if (component && (blocked || change || existing._needsReconfirm || existing.status !== "confirmed" ||
-        !targetRows(existing, rows).includes(component.source) || !grid.mixPlan().numbers.has(component.source.line.mix_no))) return;
+    if (component) {
+      const model = rxDoseProjection(grid.displayRx());
+      const entry = rxMixtureEntry(model, model.instructions[grid.instructions.indexOf(existing)]);
+      if (blocked || !model.index.current() || !entry?.editable || !entry.rows.some(r => r.source === component.source)) return;
+    }
     const scopeSelect = rxSelect("ix_scope", {
       prescription: "処方全体", rp: "剤を指定", line: "薬品行を一括指定",
       ...(grid.prep.groups.length ? {group: "調剤グループ"} : {}),

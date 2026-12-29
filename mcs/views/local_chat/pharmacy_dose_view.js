@@ -169,6 +169,18 @@ function rxInstructionState(rx) {
   return rx.instruction_state || (Array.isArray(rx.instructions) ? "empty" : "unavailable");
 }
 
+// A lazily opened table and a dialog returning to the editor must keep the
+// edition and permissions of the original action, even if the source is replaced.
+function rxEditionScope(read) {
+  const {patient_id, prescription_id, version, voided_at} = read() || {};
+  const {resident} = hc, level = hc.meta?.write_level;
+  return () => {
+    const source = read();
+    return hc.resident === resident && hc.meta?.write_level === level && source?.patient_id === patient_id &&
+      source?.prescription_id === prescription_id && source?.version === version && source?.voided_at === voided_at;
+  };
+}
+
 // Keys are for this display only. In an editor a stable node key follows a
 // drug through moves and undo. Saved positions have meaning only in one edition.
 function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
@@ -176,11 +188,9 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
   const {patient_id, prescription_id, version} = source || {};
   const edition = [patient_id, prescription_id, version].every(n => Number.isSafeInteger(n) && n > 0)
     ? {patient_id, prescription_id, version} : null;
-  const {patient, mode, view, resident} = hc, level = hc.meta?.write_level, scope = careScopeGuard();
+  const {patient, mode, view} = hc, scope = careScopeGuard(), sameEdition = rxEditionScope(() => source);
   const current = () => scope() && hc.patient === patient && hc.mode === mode && hc.view === view &&
-    hc.resident === resident && hc.meta?.write_level === level &&
-    (!patient || !patient_id || patient === patient_id) && (!rx.displayCurrent || rx.displayCurrent()) &&
-    (!source || source.version === version && source.prescription_id === prescription_id && source.patient_id === patient_id);
+    sameEdition() && (!patient || !patient_id || patient === patient_id) && (!rx.displayCurrent || rx.displayCurrent());
   const byKey = new Map(), byGroup = new Map(), byMix = new Map(), byDate = new Map();
   const on = (date, change) => {
     if (typeof date !== "string" || !isDayValue(date) || !Number.isFinite(dayOf(date).getTime()) || shiftDay(date, 0) !== date) return;
@@ -248,7 +258,10 @@ function rxDoseProjection(rx) {
         mixes.filter(m => m.mix_no === mix.mix_no).length !== 1 ||
         members.some(row => !row.line.drug_name?.trim() || row.rp !== members[0].rp ||
           (!rx.rows && mix.rp_no != null && mix.rp_no !== row.rp))) return false;
-    for (const row of members) row.mix = mix;
+    for (const row of members) {
+      row.mix = mix;
+      row.mixLabel = rxMixLabel(mix.mix_no, rx.mixNumbers);
+    }
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
@@ -343,7 +356,7 @@ function rxDoseMarks(row, timing, onMethod) {
     packing.push({method: "one_pack", rule: {}});
   }
   if (row.standaloneMix) parts.add("混合（組み合わせの記録なし）");
-  if (row.mix) parts.add("混合" + row.mix.mix_no);
+  if (row.mix) parts.add(row.mixLabel);
   for (const group of groups.filter(applies)) {
     if (group.kind !== "crush") packing.push({method: group.kind, rule: group});
     parts.add(groupMark(group));
@@ -428,8 +441,8 @@ function rxViewGroups(body, model, jump) {
       block.append(el("div", null, "rx-pack-member", rxViewDrug(row, jump), rxDrugCaption(row, rx),
         el("span", notes.join("　"), "rx-pack-method")));
     }
-    if (ref?.mix) rxViewMixture(block, ref.mix, model, jump);
     body.append(block);
+    return block;
   }
   for (const group of groups) {
     section(rxGroupName(group), model.index.byGroup.get(group)?.rows || [],
@@ -437,10 +450,12 @@ function rxViewGroups(body, model, jump) {
         .filter(({item}) => item.targets.some(t => t.scope === "group" && t.number === group.group_no))
         .map(({item, number}) => "追加指示" + number + " " + rxMethodText(item)).join("　"));
   }
-  for (const mix of model.mixes) {
-    if (mix.change) continue;
-    section("混合" + mix.mix_no, model.index.byMix.get(mix)?.rows || [],
-      [mix.ratio_text && "原本の比率 " + mix.ratio_text, mix.note].filter(Boolean).join("　"), {mix});
+  for (const group of rxMixtureGroups(model)) {
+    const {mix, rows: members, entries: [entry]} = group;
+    const block = mix ? section(rxMixLabel(mix.mix_no, rx.mixNumbers), members,
+      [mix.ratio_text && "原本の比率 " + mix.ratio_text, mix.note].filter(Boolean).join("　"), {mix}) :
+      section("追加指示" + entry.number + "　" + rxMethodLabel(entry.item), members, null, {number: entry.number});
+    rxViewMixture(block, group, jump);
   }
   // Keep a timed or dated exception with its own targets. A morning exclusion must
   // never appear as an all-day line mark or as a member of an evening group.
@@ -508,7 +523,7 @@ function rxDrawDoseView(body, rx, view, jump) {
   if (rx.pending) body.append(el("p", "編集中の指示はまだ表示に反映されていません。", "hc-caution"));
   for (const mix of model.mixes) {
     if (!mix.change) continue;
-    body.append(el("p", ["混合" + mix.mix_no + "　解除の確認が必要です。", mix.change,
+    body.append(el("p", [rxMixLabel(mix.mix_no, rx.mixNumbers) + "　解除の確認が必要です。", mix.change,
       mix.ratio_text && "元の比率 " + mix.ratio_text].filter(Boolean).join("　"), "hc-caution"));
   }
   if (view === "prep") rxViewGroups(body, model, activate);

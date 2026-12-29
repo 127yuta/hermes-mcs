@@ -9,6 +9,13 @@ const instruction = (kind, number, value) => ({kind, status: "confirmed", origin
   targets: [{scope: "mix", number}], value});
 const mixture = (root, n) => root.querySelectorAll(".rx-pack-set").find(set =>
   set.querySelector("h4").firstChild.textContent === "混合" + n);
+const reviewTable = controls => {
+  const table = controls.find(node => node.className === "rx-dose-table");
+  table.open = true;
+  table.ontoggle();
+  button(table, "調剤別").click();
+  return table;
+};
 
 function mixedRecord() {
   const lines = [1, 1, 2, 2, 3, 3].map((rp_no, i) => rxElectronicLine(
@@ -214,9 +221,10 @@ async function checkMixtureChanges() {
       choose("prep");
       assert.match(content(body), reason);
       assert.match(content(body), /解除の確認.*元の比率 １：２/s);
-      assert.equal(mixture(body, 1), undefined);
-      assert.match(content(mixture(body, 2)), /前腕（右）/);
-      assert.match(content(mixture(body, 3)), /合成賦形剤/);
+      assert.match(content(body), /元の混合1　解除の確認/);
+      assert.match(content(mixture(body, 1)), /前腕（右）/);
+      assert.match(content(mixture(body, 2)), /合成賦形剤/);
+      assert.equal(mixture(body, 3), undefined);
       assert.match(content(body), /一包化1.*定期分.*合成定期錠/s);
       assert.doesNotMatch(content(body), /前腕（左）/);
       choose("order");
@@ -355,45 +363,215 @@ async function checkMixtureFocus() {
   } finally {form.remove(); h.restore();}
 }
 
-async function checkMixtureReview() {
-  for (const changeActor of [false, true]) {
-    const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
-    rx.instructions[2].value.finish_quantity.amount = "3";
-    const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
-    document.body.append(form);
-    try {
-      await settle();
-      const {grid} = form, source = grid.rows()[3];
-      grid.insertRow(grid.rps()[0], null, grid.rows()[0]);
-      h.type(form, "合成の訂正", form.querySelector('[name="note"]'));
-      h.review(({controls}) => {
-        const table = controls.find(node => node.className === "rx-dose-table");
-        table.open = true;
-        table.ontoggle();
-        button(table, "調剤別").click();
-        const action = mixture(table, 2).querySelectorAll(".rx-mix-component")[1];
-        assert.match(action.getAttribute("aria-label"), /4行目/);
-        action.click();
-        if (changeActor) h.model.actor = 2;
-        return null;
-      });
-      await form.onsubmit({preventDefault() {}});
-      await settle();
-      assert.equal(h.reviews.length, 1);
-      if (changeActor) assert.equal(grid.instructionInput, null);
-      else {
-        assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
-        h.type(form, "19");
-        button(grid.instructionPanel, "指示を反映").click();
-        assert.equal(document.activeElement.rxSource, source);
-        assert.equal(document.activeElement.rxInstructionNumber, 2);
-        assert.match(document.activeElement.getAttribute("aria-label"), /5行目/);
-        assert.match(content(mixture(form.querySelector(".rx-view-body"), 2)), /19g/);
-        assert.equal(grid.collectInstructions()[0].value.components[0].quantity.amount, "20");
-      }
-      assert.equal(h.updated().length + h.created().length, 0);
-    } finally {form.remove(); h.restore();}
-  }
+async function checkMixtureReview(change) {
+  const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, source = grid.rows()[3];
+    grid.insertRow(grid.rps()[0], null, grid.rows()[0]);
+    h.type(form, "合成の訂正", form.querySelector('[name="note"]'));
+    let clicked = false;
+    h.review(({controls}) => {
+      if (change === "levelBefore") h.model.meta.write_level = "clinical_draft";
+      const table = reviewTable(controls);
+      const action = mixture(table, 2).querySelectorAll(".rx-mix-component")[1];
+      assert.match(action.getAttribute("aria-label"), /4行目/);
+      if (change === "version") rx.version++;
+      action.click();
+      clicked = true;
+      if (change === "actor") h.model.actor = 2;
+      if (change === "levelAfter") h.model.meta.write_level = "clinical_draft";
+      return null;
+    });
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.ok(clicked, "the component action was reached before checking expiry");
+    if (change) assert.ok(grid.instructionInput === null, change);
+    else {
+      assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+      h.type(form, "19");
+      button(grid.instructionPanel, "指示を反映").click();
+      assert.equal(document.activeElement.rxSource, source);
+      assert.equal(document.activeElement.rxInstructionNumber, 2);
+      assert.match(document.activeElement.getAttribute("aria-label"), /5行目/);
+      assert.match(content(mixture(form.querySelector(".rx-view-body"), 2)), /19g/);
+      assert.equal(grid.collectInstructions()[0].value.components[0].quantity.amount, "20");
+    }
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkMixtureNumbers() {
+  const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  rx.instructions.shift(); // No stale instruction to remove before reviewing the first mixture's release.
+  const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, rows = grid.rows(), body = form.querySelector(".rx-view-body");
+    grid.removeRow(rows[0]);
+    const right = grid.prep.mixes[1], draft = JSON.stringify(grid.collect());
+    assert.equal(right.mix_no, 2);
+    assert.match(content(rows[2].parts.prep), /混合1/);
+    assert.equal(grid.prepTarget("mixes", 1).prepItem, right);
+    const check = table => {
+      assert.ok(mixture(table, 1), "the first retained mixture uses display number 1");
+      const action = mixture(table, 1).querySelectorAll(".rx-mix-component")[1];
+      assert.match(action.getAttribute("aria-label"), /混合1　3行目　合成軟膏B/);
+      assert.match(content(mixture(table, 2)), /合成散A/);
+      const rules = table.querySelectorAll(".rx-view-rule");
+      assert.match(content(rules[0]), /混合1.*前腕（右）/s);
+      assert.match(content(rules[1]), /混合2.*合成賦形剤/s);
+      return action;
+    };
+    form.querySelector('[data-rx-view="prep"]').click();
+    assert.equal(check(body).rxSource, rows[3]);
+    mixture(body, 1).querySelector("h4").firstChild.click();
+    assert.equal(grid.prepPanel.querySelector("legend").textContent, "混合1を編集");
+    button(grid.prepPanel, "やめる").click();
+    form.querySelector('[data-rx-view="dose"]').click();
+    assert.doesNotMatch(content(body), /混合3/);
+    h.review(({controls}) => {check(reviewTable(controls)).click(); return null;});
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 1);
+    assert.equal(document.activeElement.name, "ix_line_3_quantity_amount");
+    button(grid.instructionPanel, "やめる").click();
+    assert.equal(document.activeElement, check(body));
+    assert.equal(right.mix_no, 2);
+    assert.equal(JSON.stringify(grid.collect()), draft);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkMixtureSpareRows() {
+  const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  for (const number of [2, 3]) rx.instructions[number - 1].targets = [{scope: "rp", number}];
+  const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, rows = grid.rows(), body = form.querySelector(".rx-view-body");
+    const before = JSON.stringify(grid.collectInstructions());
+    const blank = grid.insertRow(grid.rps()[1], null, rows[3]);
+    grid.insertRow(grid.rps()[2], null, rows[4]);
+    const entries = () => h.run("rxDoseProjection")(grid.displayRx()).instructions;
+    assert.deepEqual([...entries()[1].positions], [3, 5]);
+    assert.deepEqual([...entries()[2].positions], [7, 8]);
+    assert.equal(JSON.stringify(grid.collectInstructions()), before);
+    blank.inputs.amount.value = "9";
+    assert.equal(entries()[1].stale, "target", "a partially entered row still needs a drug name");
+    blank.inputs.amount.value = "";
+    form.querySelector('[data-rx-view="prep"]').click();
+    assert.doesNotMatch(content(body), /対象の薬を再確認/);
+    assert.match(content(mixture(body, 2)), /前腕（右）.*5行目.*合成軟膏B/s);
+    assert.match(content(mixture(body, 3)), /7行目.*合成散A.*90mg/s);
+    const right = mixture(body, 2).querySelectorAll(".rx-mix-component")[1];
+    right.click();
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    button(grid.instructionPanel, "やめる").click();
+    assert.equal(document.activeElement.rxSource, rows[3]);
+    h.type(form, "合成の訂正", form.querySelector('[name="note"]'));
+    h.review(({controls}) => {
+      const action = mixture(reviewTable(controls), 3).querySelector(".rx-mix-component");
+      assert.match(action.getAttribute("aria-label"), /5行目/);
+      action.click();
+      return null;
+    });
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(document.activeElement.name, "ix_line_5_product_quantity_amount");
+    h.type(form, "80", grid.instructionPanel.querySelector('[name="ix_line_5_ingredient_quantity_amount"]'));
+    button(grid.instructionPanel, "指示を反映").click();
+    assert.equal(document.activeElement.rxSource, rows[4]);
+    assert.match(document.activeElement.getAttribute("aria-label"), /混合3　7行目/);
+    assert.match(content(mixture(body, 3)), /原薬量 80mg.*原薬量 180mg/s);
+    assert.equal(grid.collectInstructions()[2].value.components[0].line_no, 5);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+function unnumberedRecord() {
+  const rx = mixedRecord();
+  rx.mixes = [];
+  for (const line of rx.lines) line.mixing = line.mix_no = null;
+  rx.instructions[0] = {...instruction("mixing", 1, {method: "compound", mix_scope: "explicit_split",
+    ratio_text: "2：1", components: [2, 1].map(line_no => ({line_no, ratio: String(3 - line_no), ratio_basis: "mass"}))}),
+    targets: [2, 1].map(number => ({scope: "line", number}))};
+  for (const number of [2, 3]) rx.instructions[number - 1].targets = [{scope: "rp", number}];
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  return rx;
+}
+
+async function checkUnnumberedMixtures() {
+  const h = rxWorkspaceHarness({pharmacist: true}), rx = unnumberedRecord();
+  const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, body = form.querySelector(".rx-view-body"), rows = grid.rows();
+    grid.insertRow(grid.rps()[0], null, rows[0]);
+    form.querySelector('[data-rx-view="prep"]').click();
+    const action = (root, n) => root.querySelectorAll(".rx-mix-component")[n - 1];
+    const sets = body.querySelectorAll(".rx-pack-set");
+    assert.equal(body.querySelectorAll(".rx-mix-component").length, 6);
+    assert.match(content(sets[1]), /追加指示1.*混合する薬を指定.*2行目.*比率（質量） 2.*3行目.*比率（質量） 1/s);
+    assert.match(content(sets[2]), /追加指示2.*前腕（右）.*容器ごとの量/s);
+    assert.match(content(sets[3]), /追加指示3.*原薬量 90mg.*1回2包/s);
+    assert.doesNotMatch(content(body), /混合\d|undefined/);
+    assert.match(action(body, 1).getAttribute("aria-label"), /追加指示1.*2行目.*合成軟膏A/);
+    action(body, 1).click();
+    assert.equal(document.activeElement.name, "ix_line_1_ratio");
+    h.type(form, "3");
+    button(grid.instructionPanel, "指示を反映").click();
+    assert.equal(document.activeElement, action(body, 1));
+    assert.equal(grid.collectInstructions()[0].value.components[1].ratio, "3");
+    assert.equal(grid.collect().mixes.length, 0);
+    h.review(({controls}) => {action(reviewTable(controls), 6).click(); return null;});
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(document.activeElement.name, "ix_line_6_product_quantity_amount");
+    button(grid.instructionPanel, "やめる").click();
+    assert.equal(document.activeElement, action(body, 6));
+    assert.equal(document.activeElement.rxSource, rows[5]);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+function checkUnnumberedBoundaries() {
+  const h = rxWorkspaceHarness();
+  try {
+    const root = document.createElement("div"), draw = h.run("rxDrawDoseView");
+    const rx = unnumberedRecord(), [split, topical, powder] = rx.instructions;
+    draw(root, rx, "prep");
+    assert.equal(root.querySelectorAll(".rx-mix-detail").length, 6);
+    assert.equal(root.querySelector("button"), null);
+    for (const invalid of [
+      {...split, value: {...split.value, components: undefined}},
+      {...split, value: {...split.value, components: [...split.value.components, split.value.components[1]]}},
+      {...topical, value: {...topical.value, components: topical.value.components.slice(0, 1)}},
+      {...powder, stale: "course"}, {...split, _needsReconfirm: true}, {...topical, status: "unknown"},
+    ]) {
+      draw(root, {...rx, instructions: [invalid]}, "prep", () => {});
+      assert.equal(root.querySelector(".rx-mix-detail"), null);
+      assert.equal(root.querySelector(".rx-mix-finish"), null);
+    }
+    rx.instructions = [split];
+    rx.lines[1].rp_no = rx.rp_numbers[1] = 2;
+    draw(root, rx, "prep", () => {});
+    assert.equal(root.querySelector(".rx-mix-detail"), null, "two RPs");
+    rx.lines[1].rp_no = rx.rp_numbers[1] = 1;
+    rx.lines[1].mix_no = 1;
+    draw(root, rx, "prep", () => {});
+    assert.equal(root.querySelector(".rx-mix-detail"), null, "broken membership");
+    rx.lines[0].mix_no = 1;
+    rx.mixes = [{mix_no: 1, rp_no: 1, change: "合成の変更"}];
+    draw(root, rx, "prep", () => {});
+    assert.equal(root.querySelector(".rx-mix-detail"), null, "a pending release never becomes a separate mixture");
+  } finally {h.restore();}
 }
 
 async function checkMixtureUndo() {
@@ -445,6 +623,12 @@ module.exports = [
   whenPharmacy(collected("全量指定、溶解の前後、不均等な分包から量を補わない", checkMixtureUnits)),
   whenPharmacy(collected("混合の分離と取消、規格や量の変更、賦形剤の訂正をほかの組に広げない", checkMixtureChanges)),
   whenPharmacy(collected("空行を除いた原料ごとの欄を開き、反映と取消で同じ薬と指示へ戻る", checkMixtureFocus)),
-  whenPharmacy(collected("登録前の表から元の原料を直し、操作者が変わったら開かない", checkMixtureReview)),
+  whenPharmacy(collected("解除候補の後も処方順、調剤別、読み上げと保存前の混合番号が一致する", checkMixtureNumbers)),
+  whenPharmacy(collected("剤指定は未使用の空行を飛ばし、訂正後も処方表の元の行番号に戻る", checkMixtureSpareRows)),
+  whenPharmacy(collected("混合番号のない行指定と剤指定で原料を直し、元の指示と行へ戻る", checkUnnumberedMixtures)),
+  whenPharmacy(collected("構成の不一致、失効、別剤、解除候補を番号のない混合に広げない", checkUnnumberedBoundaries)),
+  whenPharmacy(collected("登録前の表から元の原料を直す", checkMixtureReview)),
+  ...["actor", "version", "levelBefore", "levelAfter"].map(change =>
+    whenPharmacy(collected("確認中の変更で原料の訂正先を無効にする " + change, () => checkMixtureReview(change)))),
   whenPharmacy(collected("3薬のうち1薬を移動・削除した後に戻し、日数変更で旧比率を現行扱いしない", checkMixtureUndo)),
 ];

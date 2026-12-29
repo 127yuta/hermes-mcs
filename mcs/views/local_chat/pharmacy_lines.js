@@ -104,18 +104,26 @@ const rxInstructionDose = (q, label) => [
 const rxInstructionLine = (...fields) => fields.filter(Boolean).join("　");
 const rxInstructionFlag = (label, value) => typeof value === "boolean" ? label + (value ? "あり" : "なし") : "";
 
+// Live IDs survive undo. Saved records and the final review already use the displayed numbers.
+function rxMixLabel(original, numbers) {
+  const current = numbers ? numbers.get(original) : original;
+  return current ? `混合${current}` : `元の混合${original}`;
+}
+
 // Read the stored line references in this revision. Neither a repeated name nor a
 // component's array index identifies its prescription line.
-function rxTargetLines(targets, {lines = [], prep_groups = [], rp_numbers}) {
+function rxTargetLines(targets, {lines = [], prep_groups = [], rp_numbers, rows, mixNumbers}) {
   const labels = [], positions = new Set();
   for (const {scope, number} of targets) {
     if (scope === "line") {positions.add(number); continue;}
-    labels.push(({rp: "剤" + number, group: "調製グループ" + number, mix: "混合" + number, prescription: "処方全体"})[scope]);
+    labels.push(({rp: "剤" + number, group: "調製グループ" + number, mix: rxMixLabel(number, mixNumbers), prescription: "処方全体"})[scope]);
     if (scope === "group") {
       const group = prep_groups.find(g => g.group_no === number);
       for (const n of group?.positions || []) positions.add(n);
     } else {
       lines.forEach((line, index) => {
+        // Keep the display position. An unfinished or cleared drug is not a spare row.
+        if (scope === "rp" && rows && line.spare) return;
         if (scope === "prescription" || scope === "rp" && (line.rp_no ?? rp_numbers?.[index]) === number ||
             scope === "mix" && line.mix_no === number) positions.add(index + 1);
       });

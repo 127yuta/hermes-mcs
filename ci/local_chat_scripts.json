@@ -7046,6 +7046,7 @@
     "rxInstructionTargets",
     "rxLineRow",
     "rxMenuButton",
+    "rxMixLabel",
     "rxNotify",
     "rxNumber",
     "rxPeriodText",
@@ -7267,7 +7268,6 @@
     "rxInstructionReview",
     "rxLabeled",
     "rxMenu",
-    "rxMixLabel",
     "rxOverLimit",
     "rxPrepHooks",
     "rxRowAction",
@@ -7309,6 +7309,7 @@
      "rxInstructionLine",
      "rxLineRow",
      "rxMenuButton",
+     "rxMixLabel",
      "rxNotify",
      "rxNumber",
      "rxPeriodText",
@@ -7321,6 +7322,7 @@
     ],
     "pharmacy_dose_view.js": [
      "rxDoseMarks",
+     "rxEditionScope",
      "rxGroupName",
      "rxScopeText"
     ]
@@ -7444,6 +7446,7 @@
     "rxDoseTable",
     "rxDrawDoseView",
     "rxDrugCaption",
+    "rxEditionScope",
     "rxExclusionText",
     "rxGroupName",
     "rxInstructionState",
@@ -7503,6 +7506,7 @@
      "rxEqual",
      "rxInstructionConfirmation",
      "rxInstructionSummary",
+     "rxMixLabel",
      "rxPeriodText",
      "rxPortionText",
      "rxQuantity",
@@ -7516,6 +7520,7 @@
      "RX_EP_EDITION"
     ],
     "pharmacy_mixture_view.js": [
+     "rxMixtureGroups",
      "rxViewMixture"
     ]
    },
@@ -7525,9 +7530,10 @@
    "name": "pharmacy_mixture_view.js",
    "provides": [
     "rxMixtureComponent",
-    "rxMixtureEntries",
+    "rxMixtureEntry",
     "rxMixtureField",
     "rxMixtureFinish",
+    "rxMixtureGroups",
     "rxMixtureScope",
     "rxViewMixture"
    ],
@@ -7608,6 +7614,7 @@
      "rxInstructionConfirmation",
      "rxInstructionLine",
      "rxInstructionSummary",
+     "rxMixLabel",
      "rxPriorInstructionLabel",
      "rxRateNeedsWeight",
      "rxTimings"
@@ -7618,7 +7625,6 @@
     "pharmacy_rp_table.js": [
      "rxEditingKey",
      "rxLabeled",
-     "rxMixLabel",
      "rxPrepHooks",
      "rxRowAction",
      "rxSelect"
@@ -7633,6 +7639,9 @@
      "rxMethodLabel",
      "rxScopeText",
      "rxShownForm"
+    ],
+    "pharmacy_mixture_view.js": [
+     "rxMixtureEntry"
     ]
    },
    "needs_at_load": {
@@ -8110,6 +8119,7 @@
      "rxDose",
      "rxDoseTable",
      "rxDrawDoseView",
+     "rxEditionScope",
      "rxLineCount",
      "rxShownForm",
      "rxViewButtons"

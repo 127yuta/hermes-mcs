@@ -4,9 +4,10 @@
   "summary": "同じ薬を左右で使い分けるときも、混合ごとに部位、薬ごとの配合量、仕上がり量、容器数を確認できます。「原料を直す」で該当する薬の入力欄を開き、反映や取消の後は同じ混合に戻れます。散剤や液剤は製剤量と原薬量・力価を分け、賦形剤、1包の量、1回の包数を表示します。混合の解除候補には変更理由と元の比率を残します。",
   "upgrade": "追加操作は不要です。処方の保存内容と混合解除の確認手順は変わりません。",
   "details": [
-    "処方入力と登録・保存前の確認画面で、空行や同名の薬があっても元の処方行と追加指示を照合して訂正先を開きます。",
-    "同じ混合の全行に対応する確定済みの指示だけを、構成薬と照合して表示します。",
+    "混合の解除候補があっても、処方順、調剤別、服用・投与、登録・保存前の確認画面と読み上げで同じ混合番号を使います。",
+    "剤の途中に未使用の空行があっても、元の処方行と追加指示を照合し、同名の薬を区別して訂正先を開きます。確認中に処方の版や編集権限が変わると以前の訂正欄は開きません。",
+    "同じ混合の全行に対応する確定済みの指示だけを表示します。混合番号がなくても同じ剤の2薬以上で対象と構成薬が一致すれば、追加指示ごとに原料を確認・訂正できます。",
     "原料の量や仕上がり量を比率や包数から計算せず、記載された単位と基準を保ちます。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_mixture_view.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_prep.js"]
+  "refs": ["mcs/views/local_chat/pharmacy_mixture_view.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_dose_view.js", "mcs/views/local_chat/pharmacy_lines.js"]
 }
