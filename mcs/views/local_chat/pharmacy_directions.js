@@ -374,7 +374,12 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   usage.addEventListener("blur", () => {
     if (!selected && usage.value.trim() && !status.textContent) status.textContent = "用法の候補を選んでください。";
   });
+  let previousForm = form.value;
   form.addEventListener("input", () => {
+    // Free text was accepted for the previous form only. Keep the text for
+    // review, but require an explicit pick before it can be used for another.
+    if (previousForm && previousForm !== form.value && selected?.code === RX_EP_DUMMY) clear();
+    previousForm = form.value;
     hint();
     picker.retry.hidden = Boolean(selected || !usage.value.trim());
     if (!picker.retry.hidden) status.textContent = "剤形を変更しました。用法を再検索してください。";

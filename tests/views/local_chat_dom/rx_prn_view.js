@@ -159,6 +159,45 @@ async function checkPrnRetainedUsage() {
   } finally {h.restore();}
 }
 
+async function checkPrnOriginalText() {
+  const h = rxWorkspaceHarness();
+  try {
+    const entry = {code: "0X0XXXXXXXXX0000", name: "毎日朝昼夕食後に1錠ずつ服用"};
+    const lines = [rxElectronicLine(drug, {entry, amount: "3", unit: "包"})];
+    const form = h.run("rxForm")(1, prescription(lines, {instructions: []}), () => {});
+    await settle();
+    const {grid} = form, [rp] = grid.rps(), [row] = grid.rows(), {usage, days, times} = rp.inputs;
+    const switchTo = key => form.querySelector('[data-rx-view="' + key + '"]').click();
+    assert.equal(rp.values().direction.code, entry.code);
+    h.type(form, "2", rp.inputs.form);
+    h.type(form, "", days);
+    h.type(form, "10", times);
+    h.type(form, "2", row.inputs.amount);
+    row.amountCheck.click();
+    assert.equal(usage.value, entry.name);
+    assert.equal(rp.values().direction.code, "", "original text accepted for another form is now a draft");
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.input === usage));
+    switchTo("dose");
+    const item = form.querySelector(".rx-view-body").querySelector(".rx-prn");
+    assert.match(content(item.firstChild), /頓服・用法未選択/);
+    assert.doesNotMatch(content(item.firstChild), /毎日朝昼夕/);
+    assert.match(content(item.querySelector(".rx-view-caption")), /入力中の用法 毎日朝昼夕/);
+    item.querySelector(".rx-view-drug").click();
+    h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([]);
+    usage.focus();
+    h.type(form, "合成の症状がある時");
+    h.press(form, "Enter");
+    await settle();
+    rp.querySelector(".rx-usage-other").click();
+    assert.equal(rp.values().direction.code, entry.code);
+    assert.ok(!h.run("rxProblems")(form).some(issue => issue.input === usage));
+    switchTo("dose");
+    assert.match(content(form.querySelector(".rx-view-body").querySelector(".rx-prn").firstChild),
+      /頓服・合成の症状がある時/);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrnChangeOfForm() {
   const h = rxWorkspaceHarness();
   try {
@@ -347,6 +386,7 @@ module.exports = [
   whenPharmacy(collected("頓服の薬別の1回量と剤の交付回分を指示ごとの条件・上限から区別する", checkPrnProjection)),
   whenPharmacy(collected("頓服の未記載・不明・失効・矛盾を補わず原本に戻す", checkPrnGaps)),
   whenPharmacy(collected("頓服に切り替えた直後の内服用法を確定した使用条件にしない", checkPrnRetainedUsage)),
+  whenPharmacy(collected("剤形を変更した原文用法は頓服で選び直すまで下書きに戻す", checkPrnOriginalText)),
   whenPharmacy(collected("頓服に切り替えた後の内服の内訳と候補未選択の用法を区別する", checkPrnChangeOfForm)),
   whenPharmacy(collected("頓服の指示の順と取得状態を入力・確認・履歴で照合し、確認から訂正に戻る", checkPrnReviewStates)),
   whenPharmacy(collected("頓服の読取・訂正・確認・登録・履歴・前回Doで単位と未確認を保つ", checkPrnReadSaveAndCopy)),
