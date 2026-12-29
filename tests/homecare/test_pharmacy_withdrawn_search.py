@@ -21,6 +21,7 @@ import pharmacy_coverages
 import pharmacy_evidence
 import pharmacy_hearing_spans as spans
 import pharmacy_hearings
+import pharmacy_search
 import pharmacy_visit_report
 import pharmacy_records_reports as records
 from wish_testkit import DAY, World, kit
@@ -205,6 +206,23 @@ class WithdrawnSearch(SearchCase):
         item, = self.search(NOTE, group="reports")
         self.assertNotIn(WORDS, item["excerpt"])
 
+    def test_report_quote_preserves_its_full_receipt_at_whitespace_boundaries(self):
+        for quote in ("　" + WORDS, WORDS + "\n", " " + WORDS + "　"):
+            prefix = "合成の追記\n"
+            receipt = dict(use_id=7, field="key_message", start=0, end=len(quote),
+                           length=len(quote), inserted_digest=spans.digest(quote))
+            positions = {7: dict(receipt, offset=len(prefix), removed=False)}
+            result = pharmacy_search._searchable_report({"key_message": prefix + quote}, [receipt], positions)
+            self.assertEqual(result.get("key_message"), prefix.strip())
+
+    def test_unique_addition_cannot_make_a_repeated_quote_appear_unique(self):
+        inserted = WORDS + "\n合成の補足"
+        receipt = dict(use_id=8, field="key_message", start=0, end=len(WORDS),
+                       length=len(inserted), inserted_digest=spans.digest(inserted))
+        positions = {8: dict(receipt, offset=0, removed=False)}
+        fields = {"key_message": inserted + "\n" + WORDS, "other": NOTE}
+        self.assertEqual(pharmacy_search._searchable_report(fields, [receipt], positions), {"other": NOTE})
+
     def test_invalid_report_span_cannot_release_the_original_quote(self):
         key = self.quoted_report()
         prefix = "合成の前置き文"
@@ -242,6 +260,11 @@ class WithdrawnSearch(SearchCase):
         self.assertEqual(results(), ({first, second}, count))
         self.assertFalse(self.search(WORDS, group="reports"))
         self.assertFalse(self.search("別の合成の追記", group="reports", patient=patient))
+        # A bad receipt in one document must not hide a different patient's result.
+        homecare_store.audit(self.db, self.world.actor, "document.save", second, None,
+                             {"version": 9, "hearing_spans": [[7]]})
+        self.assertEqual(results()[0], {first})
+        self.assertFalse(self.search(WORDS, group="reports"))
 
     def test_missing_module_after_kind_change(self):
         world = self.world

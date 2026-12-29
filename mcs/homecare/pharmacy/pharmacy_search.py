@@ -179,15 +179,18 @@ def _restricted_uses(db, ids, purposes):
 
 
 def _report_positions(db, receipts):
-    """Replay saves and cancelled corrections once for the scoped batch."""
+    """Replay a scoped batch once. Isolate a malformed history to its document."""
     try:
         return {u["use_id"]: u for u in spans.current(db, receipts, document=True)}
-    except (TypeError, ValueError, RecursionError):
-        return {}
-    except sqlite3.OperationalError as exc:
-        if str(exc) != "malformed JSON":
+    except (TypeError, ValueError, RecursionError, sqlite3.OperationalError) as exc:
+        if isinstance(exc, sqlite3.OperationalError) and str(exc) != "malformed JSON":
             raise
+    targets = sorted({r["target_id"] for r in receipts})
+    if len(targets) < 2:
         return {}
+    middle = targets[len(targets) // 2]
+    return (_report_positions(db, [r for r in receipts if r["target_id"] < middle])
+            | _report_positions(db, [r for r in receipts if r["target_id"] >= middle]))
 
 
 def _searchable_report(values, receipts, positions):
@@ -205,11 +208,24 @@ def _searchable_report(values, receipts, positions):
                 and 0 <= use["offset"] < use["offset"] + use["length"] <= len(text)):
             start = use["offset"]
             end = start + spans.width(receipt)
-            if fold_find(text, text[start:end], casefold=True) == (start, end):
+            # Match just the quote, without any optional addition. Matching
+            # ignores whitespace, but redaction uses the full signed span.
+            if not start < end <= start + use["length"]:
+                values.pop(field, None)
+                continue
+            match = fold_find(text, text[start:end], casefold=True)
+            if match and start <= match[0] and match[1] <= end:
                 verified.append(use)
                 continue
         values.pop(field, None)
     return evidence._filtered(values, (), verified)
+
+
+def _uses_by_target(receipts):
+    hidden = defaultdict(list)
+    for use in receipts:
+        hidden[use["target_id"], use["patient_id"]].append(use)
+    return hidden
 
 
 def searchable_values(db, rows, key, purposes):
@@ -222,16 +238,11 @@ def searchable_values(db, rows, key, purposes):
         return
     for batch in batched(rows, 96):
         ids = [row[key] for row, _ in batch if row[key] is not None]
-        hidden = defaultdict(list)
-        receipts = list(_restricted_uses(db, ids, purposes))
-        positions = _report_positions(db, receipts) if key == "document_id" else None
-        for use in receipts:
-            hidden[use["target_id"], use["patient_id"]].append(use)
+        hidden = _uses_by_target(_restricted_uses(db, ids, purposes))
         for row, values in batch:
             uses = hidden.get((row[key], row["patient_id"]))
             if uses:
-                values = (_searchable_report(values, uses, positions) if positions is not None
-                          else evidence._filtered(values, (), uses))
+                values = evidence._filtered(values, (), uses)
             yield row, values
 
 
@@ -285,13 +296,26 @@ def _records(search):
                             status=row["status"])
 
 
+def _report_protection_columns(db):
+    """Check indexed patient-level flags in the scoped query, including on older ledgers."""
+    present = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('pharmacy_wishes','pharmacy_hearing_uses')")}
+
+    def exists(table):
+        return f"EXISTS (SELECT 1 FROM {table} h WHERE h.patient_id=x.patient_id)" if table in present else "0"
+
+    return f"{exists('pharmacy_wishes')} AS has_wishes,{exists('pharmacy_hearing_uses')} AS has_receipts"
+
+
 def _report_values(search, rows):
     # Keep the scoped order, including old reports and drafts. A bad version affects only its own result.
-    check_wishes = table_exists(search.db, "pharmacy_wishes")
     for batch in batched(rows, 96):
-        facts = {}
-        if check_wishes:
-            facts = _wish_facts(search.db, [r["record_id"] for r in batch])
+        keys = [r["record_id"] for r in batch if r["has_wishes"]]
+        facts = _wish_facts(search.db, keys) if keys else {}
+        targets = [r["document_id"] for r in batch if r["has_receipts"] and r["document_id"] is not None]
+        receipts = list(_restricted_uses(search.db, targets, tuple(evidence.RELATIONS.values())))
+        hidden = _uses_by_target(receipts)
+        positions = _report_positions(search.db, receipts)
         ids = {r["document_id"] for r in batch if r["document_id"] is not None and r["status"] == "confirmed"}
         read = documents.confirmed_values_reader(search.rows, ids)
         for row in batch:
@@ -309,6 +333,8 @@ def _report_values(search, rows):
                 continue
             if protected := facts.get(row["record_id"]):
                 saved = evidence._filtered(saved, protected, ())
+            if uses := hidden.get((row["document_id"], row["patient_id"])):
+                saved = _searchable_report(saved, uses, positions)
             yield row, saved
 
 
@@ -316,13 +342,13 @@ def _reports(search):
     table = visit_report.report_rows(search.db, search=True)
     off_paper = {f.item for f in visit_report.SCHEMA.fields if f.paper == "none"}
     rows = search.patient_rows(table, "x.record_id,x.report_id,x.document_id,x.recipient_kind,x.recipient,"
-                               "x.status,x.provided_note,x.snapshot_json,x.created_at,v.visit_date",
+                               "x.status,x.provided_note,x.snapshot_json,x.created_at,v.visit_date,"
+                               + _report_protection_columns(search.db),
                                join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
                                     "AND r.patient_id=x.patient_id "
                                     "JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=x.patient_id",
                                order="x.created_at DESC,x.report_id DESC,x.document_id DESC")
-    purposes = tuple(evidence.RELATIONS.values())
-    for row, saved in searchable_values(search.db, _report_values(search, rows), "document_id", purposes):
+    for row, saved in _report_values(search, rows):
         if row["document_id"] is None:
             fields = [saved.get(k) for k in reports.REPORT_FIELDS]
             identity = {"report_id": row["report_id"]}
