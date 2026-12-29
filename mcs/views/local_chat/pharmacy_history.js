@@ -804,6 +804,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   const parkEntry = () => {
     const form = entryForm();
     if (!allowed() || held(form)) return false;
+    form?.entryResume?.park();
     const row = form?.closest(".rx-record");
     if (row) {
       form.hidden = true;
@@ -826,6 +827,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     } else if (area.hidden) reveal();
     revealEditorField(form);
     refresh();
+    form.entryVisibility?.(false);
     return true;
   };
   const resumeEntry = () => {

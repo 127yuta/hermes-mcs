@@ -783,8 +783,21 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
   // Removing the guide on pointer focus could move a button before click.
   for (const type of ["click", "input"]) form.addEventListener(type, () => {if (point) clear();});
   return {reset, ready, approval,
-    activate: () => {
+    park: () => {
+      // Navigating to another prescription ends the decision even if this tab stays visible.
+      invalidated++;
+      form.entryVisibility(true);
+    },
+    activate: focus => {
       if (check?.parked && !covered() && check.canCompare()) compare(check);
+      if (focus && check?.pending) {
+        // Only a deliberate return from the parked entry may wait for its field.
+        const visit = check, active = document.activeElement, opened = invalidated;
+        visit.pending.then(() => {
+          if (ready() && opened === invalidated && visit.canReturn() &&
+              !form.rxComposing && document.activeElement === active) focus();
+        });
+      }
       return ready();
     },
     changed: event => {
@@ -1013,7 +1026,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (previewPaused && canUseRead()) preview();
   };
   form.focusEntry = () => {
-    if (form.holdEntry() || !resume.activate()) return;
+    if (form.holdEntry() || !resume.activate(form.focusEntry)) return;
     resumePreview();
     form.fitWorkspace?.();
     const shown = input => reachable(input) && !input.closest?.("details:not([open])");
