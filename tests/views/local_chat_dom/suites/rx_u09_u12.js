@@ -1213,6 +1213,68 @@ async function checkConflictWhileHidden(mode) {
   } finally {restore();}
 }
 
+async function checkUpdateAfterReturn(result) {
+  const {h, record, form, submit, checkRetained, restore} = conflictEntry("update");
+  const route = "hc/pharmacy/prescriptions", lookups = [], compared = [];
+  let answer;
+  h.writes["pharmacy/prescription.update"] = body => new Promise(resolve => {
+    answer = () => resolve(result === "saved" ? {ok: true, data: {record: {...record, ...body.values, version: 4}}} :
+      {ok: false, status: 409, data: {error: result === "voided" ? "prescription_voided" : "version_conflict"}});
+  });
+  h.writes["pharmacy/prescription.preview"] = body => {
+    compared.push(body.expected_version);
+    return rxChecked(body, {previous: {issued_on: "2026-10-01", institution: "合成の比較元"},
+      differences: [compared.length === 1 ? "中断前の差分" : "復帰後の差分"], expected_next: "2026-12-25"});
+  };
+  h.answers[route] = ({id}) => new Promise(resolve => lookups.push({id, resolve}));
+  const outlook = form.querySelector(".rx-outlook"), guide = form.querySelector(".rx-entry-return");
+  const interrupt = () => {
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.hidden = false;
+    form.entryVisibility(false);
+  };
+  try {
+    await settle();
+    const action = submit();
+    await settle();
+    assert.match(content(outlook), /中断前の差分.*次回の見込み/s);
+    interrupt();
+    await settle();
+    assert.equal(lookups.length, 0, "wait for the actual write result");
+    assert.equal(form.getAttribute("aria-busy"), "true");
+    answer();
+    await action;
+    await settle();
+    checkRetained();
+    assert.deepEqual(lookups.map(read => read.id), [record.prescription_id]);
+    assert.doesNotMatch(content(outlook), /中断前の差分|次回の見込み/);
+    assert.ok(!form.entryResume.ready());
+    if (result === "again") interrupt();
+    const same = result === "same" || result === "saved";
+    const latest = result === "same" ? record : {...record, version: 4, voided_at: result === "voided" ? 123 : null};
+    lookups.at(-1).resolve(result === "failed" ? null : {items: [latest]});
+    await settle();
+    h.flush(); // The saved rows schedule their comparison on the normal edit timer.
+    await settle();
+    if (result === "again") {
+      assert.equal(lookups.length, 2);
+      lookups[0].resolve({items: [record]});
+      await settle();
+    }
+    assert.equal(form.entryResume.ready(), same);
+    assert.equal(guide.hidden, same);
+    assert.deepEqual(compared, same ? [3, latest.version] : [3]);
+    if (same) assert.match(content(outlook), /復帰後の差分/);
+    else {
+      assert.doesNotMatch(content(outlook), /中断前の差分|次回の見込み/);
+      await form.onsubmit({preventDefault() {}});
+    }
+    assert.equal(h.reviews.length, 1);
+    checkRetained();
+  } finally {restore();}
+}
+
 async function checkChangedConflictTarget() {
   for (const mode of ["history", "update"]) {
     const {h, record, op, submit, checkRetained, restore} = conflictEntry(mode);
@@ -1652,6 +1714,8 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  ...["changed", "voided", "same", "failed", "again", "saved"].map(result =>
+    whenPharmacy(collected("u09_update_after_return_" + result, () => checkUpdateAfterReturn(result)))),
   ...["update", "confirm-periods", "history", "curtain"].map(op =>
     whenPharmacy(collected("u09_hidden_conflict_" + op, () => checkConflictWhileHidden(op)))),
   whenPharmacy(collected("u09_changed_conflict_target", checkChangedConflictTarget)),

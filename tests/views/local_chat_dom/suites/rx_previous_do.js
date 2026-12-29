@@ -513,6 +513,159 @@ async function checkInterruptedReplacement() {
   }
 }
 
+async function checkNewerChoice(order) {
+  const h = rxWorkspaceHarness(), retained = order === "retained";
+  const [first, second, kept] = ["A", "B", "C"].map((key, i) => rxPreviousRecord({
+    prescription_id: 7 + i, version: 3 + i, effective_source_id: 17 + i, institution: "合成医院" + key,
+    lines: [rxElectronicLine("合成錠" + key)], prep_groups: [], mixes: [], rp_numbers: [1],
+  }));
+  const previous = (retained ? [first, second, kept] : [first, second]).map(sourceOf);
+  const page = record => ({items: [record], previous});
+  h.answers[route] = page(kept);
+  const form = h.run("rxForm")(1, null, () => {}, retained ? {doFrom: previous[2]} : {});
+  document.body.append(form);
+  try {
+    await settle();
+    if (!retained) form.grid.load([rxElectronicLine("手入力の合成錠")], [], [], [1]);
+    const date = form.querySelector('[name="issued_on"]');
+    h.type(form, "2026-12-23", date);
+    const choose = async index => {
+      await form.querySelector(".rx-do").onclick();
+      form.querySelector(".rx-do-menu").querySelectorAll("button")[index].click();
+      await settle();
+    };
+    let initial, old, next, decide;
+    h.answers[route] = ({id}) => {
+      if (id === kept.prescription_id) return page(kept);
+      if (id === second.prescription_id) return next ? page(second) : new Promise(resolve => {next = resolve;});
+      return new Promise(resolve => {if (initial) old = resolve; else initial = resolve;});
+    };
+    await choose(0);
+    form.entryResume.park();
+    form.hidden = true;
+    initial(page(first));
+    await settle();
+    let retired = false;
+    form.hidden = false;
+    form.entryVisibility(false).then(() => {retired = true;});
+    await settle();
+    assert.equal(typeof old, "function");
+    h.review(() => new Promise(resolve => {decide = resolve;}));
+    await choose(1);
+    assert.equal(h.reviews.length, 2);
+    assert.ok(retired, "the first verification is retired as soon as the next choice is made");
+    if (order === "review") {
+      old(page(first));
+      await settle();
+      assert.equal(date.value, "2026-12-23", "the first choice cannot replace the draft under the new prompt");
+    }
+    const cancel = order === "cancel" || retained;
+    decide(!cancel);
+    await settle();
+    if (order === "actor") {
+      h.model.actor = 9;
+      form.refreshActorRead();
+      h.model.actor = 1;
+      form.refreshActorRead();
+      assert.ok(!form.querySelector(".rx-do").disabled, "a different operator does not wait for a retired read");
+      h.review(() => false);
+      await choose(0);
+      assert.equal(h.reviews.length, 3);
+    }
+    if (order === "edit") {
+      h.type(form, "2026-12-24", date);
+      h.type(form, "2026-12-23", date);
+    }
+    if (order === "again") {
+      form.entryResume.park();
+      await form.entryVisibility(false);
+    }
+    const note = content(form.querySelector(".rx-next"));
+    if (!["last", "review", "never"].includes(order)) {
+      old(page(first));
+      await settle();
+    }
+    if (!cancel) {
+      next(order === "failed" ? null : page(second));
+      await settle();
+    }
+    if (order === "last") {old(page(first)); await settle();}
+    if (order === "actor") assert.equal(content(form.querySelector(".rx-next")), note);
+    assert.ok(form.entryResume.ready(), "a retired lookup cannot hold the current draft");
+    const useSecond = !cancel && !["failed", "actor", "edit"].includes(order);
+    const source = useSecond ? second : retained ? kept : null;
+    assert.equal(date.value, useSecond ? "" : "2026-12-23");
+    if (useSecond) h.type(form, "2026-12-25", date);
+    h.review(options => options.collect());
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.equal(body.values.lines[0].drug_name, source?.lines[0].drug_name ?? "手入力の合成錠");
+    assert.equal(body.values.copied_from, source?.prescription_id);
+    assert.equal(body.expected_source_version, source?.version);
+    assert.equal(body.expected_previous_key, source ? "source:" + source.effective_source_id : undefined);
+  } finally {
+    form.remove();
+    h.restore();
+  }
+}
+
+async function checkPendingTargets(change) {
+  const h = rxWorkspaceHarness(), record = rxPreviousRecord({effective_source_id: 17});
+  const page = {items: [record], previous: [sourceOf(record)]};
+  h.answers[route] = page;
+  const form = h.run("rxForm")(1, null, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid;
+    grid.load([rxElectronicLine("手入力の合成錠１"), rxElectronicLine("手入力の合成錠２", {drug_code: "690000002"})], [], [], [1, 1]);
+    const rows = grid.rows(), issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "2026-12-23", issued);
+    grid.openInstruction("schedule", rows[0]);
+    const editor = grid.instructionPanel, pending = grid.instructionInput;
+    const checks = editor.querySelectorAll('[name="ix_target"]');
+    assert.deepEqual(checks.map(input => input.checked), [true, false]);
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    const copy = form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.equal(h.reviews[0].accept, "置き換える");
+    if (change !== "initial") {
+      form.entryResume.park();
+      finish(page);
+      await copy;
+      form.entryVisibility(false);
+      await settle();
+      assert.ok(!form.entryResume.ready());
+    }
+    if (change === "bulk") button(editor, "表示中の2薬を選ぶ").click();
+    else if (change === "scope") {
+      const scope = editor.querySelector('[name="ix_scope"]');
+      scope.value = "prescription";
+      scope.onchange();
+      scope.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    } else {
+      checks[1].checked = true;
+      for (const type of ["input", "change"]) checks[1].dispatchEvent(new StubEvent(type, {bubbles: true}));
+    }
+    assert.equal(pending.rxTargets().length, 2);
+    finish(page);
+    await copy;
+    await settle();
+    assert.ok(grid.instructionInput === pending && form.draftRestoreBlock());
+    assert.ok(grid.rows().every((row, index) => rows[index] === row));
+    assert.equal(pending.rxTargets().length, 2);
+    assert.equal(issued.value, "2026-12-23");
+    assert.match(content(form.querySelector(".rx-next")), /写していません/);
+    assert.ok(form.entryResume.ready());
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkRetainedCopy(changed) {
   const h = rxWorkspaceHarness();
   const kept = rxPreviousRecord({effective_source_id: 17, lines: [rxElectronicLine("最初の合成錠", {
@@ -753,7 +906,11 @@ const pendingCopies = ["patient", "clinical", "early", "added", "omitted", "empt
   whenPharmacy(collected("1720 pending copy " + result, () => checkPendingCopy(result))));
 const retainedCopies = [true, false].map(changed =>
   whenPharmacy(collected("1720 retained copy " + (changed ? "changed" : "same"), () => checkRetainedCopy(changed))));
+const newerChoices = ["first", "last", "never", "review", "cancel", "failed", "retained", "again", "actor", "edit"].map(order =>
+  whenPharmacy(collected("1720 newer choice " + order, () => checkNewerChoice(order))));
+const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>
+  whenPharmacy(collected("1720 pending targets " + change, () => checkPendingTargets(change))));
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
-  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies);
+  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, newerChoices, pendingTargets);
