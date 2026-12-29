@@ -602,7 +602,9 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
     lostForm.grid.appendDrug(l1);
     const addedRow = lostForm.grid.rowsOf(l1)[1];
     h.type(lostForm, "合成手入力追加薬", addedRow.inputs.drug_name);
-    origRow.querySelectorAll("button").find(b => b.textContent.includes("外す") || b.getAttribute("aria-label")?.includes("外す"))?.onclick();
+    lostForm.grid.removeRow(origRow);
+    assert.equal(lostForm.grid.rowsOf(l1).length, 1);
+    assert.equal(lostForm.readUsageInfo.contextOf(l1).isRead, false);
     const manualPending = lostForm.grid.pendingRow();
     h.type(lostForm, "合成別手入力薬", manualPending.inputs.drug_name);
     const l2 = lostForm.grid.rps()[1]; h.type(lostForm, "1", l2.inputs.form);

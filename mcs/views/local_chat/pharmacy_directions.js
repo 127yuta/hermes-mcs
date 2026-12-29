@@ -211,8 +211,8 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
   usage.addEventListener("keydown", event => {
     if (rxEditingKey(event)) return;
     if (composing) {event.stopPropagation(); return;}
-    const menuKey = (event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) ||
-      event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey);
+    const menuKey = (event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey) ||
+      event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
     if (menuKey) {
       if (isChoosing()) {event.preventDefault(); event.stopPropagation(); return;}
       if (passive && menu.children.length) close();
