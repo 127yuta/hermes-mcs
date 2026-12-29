@@ -291,6 +291,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
   // Only a pick in this list applies to these rows. A copied direction carries no such choice.
   let chosenFor = null;
+  let selectedForm = form.value;
   // Preserve a conflicting manual count for explicit review, just as on a fresh selection.
   const canFix = item => Boolean(item?.per_day && (!perDay.value || Number(perDay.value) === item.per_day));
   let fixed = canFix(selected);
@@ -332,6 +333,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     shortcut.textContent = number ? "番号 " + number : "";
     const hadFixed = fixed;
     selected = {...entry, edition: RX_EP_EDITION};
+    selectedForm = form.value;
     chosenFor = entry.code === RX_EP_DUMMY ? null : new WeakSet(usage.closest(".rx-rp")?.querySelectorAll(".rx-drug"));
     usage.value = entry.name;
     fixed = hadFixed ? Boolean(entry.per_day) : canFix(entry);
@@ -374,12 +376,13 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   usage.addEventListener("blur", () => {
     if (!selected && usage.value.trim() && !status.textContent) status.textContent = "用法の候補を選んでください。";
   });
-  let previousForm = form.value;
+  // Draft restoration sets the form directly. Check the same binding as on a manual edit.
+  const checkForm = () => {
+    if (selected?.code === RX_EP_DUMMY && selectedForm && selectedForm !== form.value) clear();
+    selectedForm = form.value;
+  };
   form.addEventListener("input", () => {
-    // Free text was accepted for the previous form only. Keep the text for
-    // review, but require an explicit pick before it can be used for another.
-    if (previousForm && previousForm !== form.value && selected?.code === RX_EP_DUMMY) clear();
-    previousForm = form.value;
+    checkForm();
     hint();
     picker.retry.hidden = Boolean(selected || !usage.value.trim());
     if (!picker.retry.hidden) status.textContent = "剤形を変更しました。用法を再検索してください。";
@@ -391,7 +394,15 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    composing: () => composing, choosing: picker.choosing, countConflict,
+    composing: () => composing, choosing: picker.choosing, countConflict, checkForm,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
-    save: () => ({selected, fixed}), restore: state => {chosenFor = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
+    save: () => ({selected, fixed, selectedForm}), restore: state => {
+      chosenFor = null;
+      shortcut.textContent = "";
+      selected = state.selected;
+      fixed = state.fixed;
+      selectedForm = state.selectedForm ?? form.value;
+      checkForm();
+      hint();
+    }};
 }
