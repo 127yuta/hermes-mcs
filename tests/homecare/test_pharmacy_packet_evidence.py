@@ -99,17 +99,23 @@ def test_place_overlap_conflicts_coexistence_prn_and_unknowns(db):
     assert any(u["reason"] == "partial_target_confirmation" for u in evidence.collect(db, patient, [_member(b), _member(f)], [("2026-01-10", "evening")])["unconfirmed"])
 
     _, p2, v2, _, (d1, d2, d3) = _setup(db, actor=actor)
-    o1 = _day_save(db, actor, p2, v2, [d1, d2, d3], "2026-01-10", place="自宅", pkt=[d1, d2], count=1)
-    o2 = _day_save(db, actor, p2, v2, [d1, d2, d3], "2026-01-10", place="自宅", pkt=[d1, d3], count=2)
-    o3 = _day_save(db, actor, p2, v2, [d1, d2, d3], "2026-01-10", place_kind="box", place="施設", pkt=[d2], count=1)
+    o1 = _day_save(db, actor, p2, v2, [d1, d2], "2026-01-10", place="自宅", pkt=[d1, d2], count=1)
+    o2 = _day_save(db, actor, p2, v2, [d1, d3], "2026-01-10", place="自宅", pkt=[d1, d3], count=2)
+    o3 = _day_save(db, actor, p2, v2, [d2], "2026-01-10", place_kind="box", place="施設", pkt=[d2], count=1)
     r_ch = evidence.collect(db, p2, [_member(d1), _member(d2), _member(d3)], [("2026-01-10", "evening")])
     assert r_ch["candidate_packet_count"] is None and len(r_ch["unconfirmed"]) == 1 and r_ch["unconfirmed"][0]["reason"] == "place_overlap"
     assert {r["observation_id"] for r in r_ch["unconfirmed"][0]["observations"]} == {o1["observation_id"], o2["observation_id"], o3["observation_id"]}
-    assert evidence.collect(db, p2, [_member(d2), _member(d3)], [("2026-01-10", "evening")])["candidate_packet_count"] is None
+    r_d23 = evidence.collect(db, p2, [_member(d2), _member(d3)], [("2026-01-10", "evening")])
+    assert r_d23["candidate_packet_count"] is None
+    places_d23 = {p["place"]: p for p in r_d23["places"]}
+    assert places_d23["自宅"]["target_lines"] == [_member(d2), _member(d3)] and places_d23["施設"]["target_lines"] == [_member(d2)]
     r_d3 = evidence.collect(db, p2, [_member(d3)], [("2026-01-10", "evening")])
     assert r_d3["candidate_packet_count"] is None and not r_d3["complete"] and len(r_d3["unconfirmed"]) == 1
     assert r_d3["unconfirmed"][0]["reason"] == "place_overlap" and r_d3["unconfirmed"][0]["target_lines"] == [_member(d3)]
     assert {r["observation_id"] for r in r_d3["unconfirmed"][0]["observations"]} == {o1["observation_id"], o2["observation_id"], o3["observation_id"]}
+    places_d3 = {p["place"]: p for p in r_d3["places"]}
+    assert places_d3["自宅"]["target_lines"] == [_member(d3)] and places_d3["施設"]["target_lines"] == []
+    assert places_d3["施設"]["unconfirmed"][0]["target_lines"] == [] and {r["observation_id"] for r in places_d3["施設"]["unconfirmed"][0]["observations"]} == {o1["observation_id"], o2["observation_id"], o3["observation_id"]}
     for line_row, kw, exp in ((d1, dict(place_kind="box", place="施設", timing="unknown"), "place_overlap"), (d2, dict(place="場所不明", result="unclear"), "place_unknown"), (d3, dict(place="自宅", result="empty", timing="unknown"), "timing_unknown")):
         _day_save(db, actor, p2, v2, [line_row], "2026-01-11", place="自宅", pkt=[line_row])
         _day_save(db, actor, p2, v2, [line_row], "2026-01-11", **kw)
@@ -204,6 +210,16 @@ def test_copacked_conflict_via_non_target_and_deferred_periodless_union(db):
     _day_save(db, actor, patient, visit, [e], "2026-01-12", place="自宅", result="empty")
     r_emp = evidence.collect(db, patient, [_member(b)], [("2026-01-12", "evening")])
     assert r_emp["candidate_packet_count"] is None and r_emp["unconfirmed"][0]["reason"] == "empty_packet"
+
+    o_home_u = _day_save(db, actor, patient, visit, [b, e], "2026-01-13", place="自宅", pkt=[b, e], count=1)
+    o_fac_u = _day_save(db, actor, patient, visit, [e], "2026-01-13", place_kind="box", place="施設", result="unclear")
+    r_u_b = evidence.collect(db, patient, [_member(b)], [("2026-01-13", "evening")])
+    places_u_b = {p["place"]: p for p in r_u_b["places"]}
+    assert r_u_b["candidate_packet_count"] is None and r_u_b["unconfirmed"][0]["reason"] == "unclear_result"
+    assert places_u_b["自宅"]["target_lines"] == [_member(b)] and places_u_b["施設"]["target_lines"] == []
+    assert places_u_b["施設"]["unconfirmed"][0]["target_lines"] == [] and {r["observation_id"] for r in places_u_b["施設"]["unconfirmed"][0]["observations"]} == {o_home_u["observation_id"], o_fac_u["observation_id"]}
+    r_u_be = evidence.collect(db, patient, [_member(b), _member(e)], [("2026-01-13", "evening")])
+    assert {p["place"]: p["target_lines"] for p in r_u_be["places"]} == {"自宅": [_member(b), _member(e)], "施設": [_member(e)]}
 
     _, p2, v2, _, (x, y) = _setup(db, actor=actor, names=("B", "E"))
     _save(db, _obs(actor, p2, v2, [x, y], starts_on="", ends_on="", source="family", timing="evening"))

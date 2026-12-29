@@ -180,7 +180,8 @@ def _resolve_place_packets(slot, pkey, items, contradictions, pkt_unknowns, plac
             reason = sorted(c[0] for c in contras)[0] if contras else "packet_count_unknown"
             _add_unconf(place_unconf, top_unconf, pkey, slot[0], slot[1], reason, item[2], refs)
             for other_pk in sorted({c[4] for c in contras if c[4] is not None and c[4] != pkey}):
-                place_unconf[other_pk].append({"day": slot[0], "timing": slot[1], "reason": reason, "target_lines": [_line_dict(k) for k in item[2]], "observations": _unique_refs(refs)})
+                other_targets = sorted({k for c in contras if c[4] == other_pk for k in c[5] if k in item[2]}, key=_line_sort)
+                place_unconf[other_pk].append({"day": slot[0], "timing": slot[1], "reason": reason, "target_lines": [_line_dict(k) for k in other_targets], "observations": _unique_refs(refs)})
         else:
             clean.append(item)
     return clean
@@ -276,7 +277,7 @@ def evaluate(patient_id, rows, target_lines, slots):
             for slot in main_slots + extra_slots:
                 if reason != "stale_observation" and (reason in _CONFLICT_NON_PACKET and pkey is not None or is_direct and (reason in ("timing_unknown", "place_unknown") or row.get("result") == "unclear")):
                     for k in all_obs_lines:
-                        contradictions[(slot, c_pkey, k)].add((reason, row["observation_id"], row["version"], ref["packet_id"], pkey))
+                        contradictions[(slot, c_pkey, k)].add((reason, row["observation_id"], row["version"], ref["packet_id"], pkey, tuple(all_matched)))
                 if pkey is not None and is_direct_set and reason in _DIRECT_SET_PLACE:
                     if member_tuple:
                         slot_direct_place[slot].append(("unconf", pkey, frozenset(member_tuple), matched, ref))
@@ -299,7 +300,7 @@ def evaluate(patient_id, rows, target_lines, slots):
             unresolved.update(ov_targets)
             _add_unconf(place_unconf, top_unconf, None, day, timing, "place_overlap", ov_targets, all_refs)
             for pkey in sorted({pk for _, pk, _, _, _ in comp}):
-                pk_targets = sorted({k for _, pk, _, ms, _ in comp if pk == pkey for k in ms}, key=_line_sort) or ov_targets
+                pk_targets = sorted({k for _, pk, _, ms, _ in comp if pk == pkey for k in ms}, key=_line_sort)
                 place_unconf[pkey].append({"day": day, "timing": timing, "reason": "place_overlap", "observations": all_refs,
                                            "target_lines": [_line_dict(k) for k in pk_targets]})
         for pkey, items in sorted(slot_packets[slot].items()):
