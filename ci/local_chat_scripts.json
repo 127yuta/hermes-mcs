@@ -7935,6 +7935,7 @@
     "rxDoSourceKey",
     "rxDrawMarks",
     "rxEntryCounter",
+    "rxEntryCovered",
     "rxEntryDecisions",
     "rxEntryResume",
     "rxEntryViews",

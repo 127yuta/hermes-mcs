@@ -1112,31 +1112,53 @@ async function checkReviewAcrossQr() {
   }
 }
 
-async function checkOpenConflictAfterReturn(mode) {
-  const {reviewAction, ResizeObserver} = sandbox, {showModal, close} = Element.prototype;
-  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+function conflictEntry(mode) {
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden, root = document.documentElement;
   const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
   const history = mode === "history", op = history ? "confirm-periods" : mode;
-  let dialog, opened, version = 4;
-  h.answers["hc/pharmacy/prescriptions"] = () => ({items: [{...record, version}]});
-  h.writes["pharmacy/prescription." + op] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
-  h.review(options => options.title === "最新の処方を確認" ? reviewAction(options) : options.collect?.() ?? true);
-  const openLatest = latest => {opened = latest.version;};
+  const opened = [], openLatest = latest => opened.push(latest.version);
   const form = history ? h.run("rxReadView")(record) : h.run("rxForm")(1, record, () => {}, {openLatest});
   if (history) form.append(h.run("rxConfirmation")(1, record, () => {}, form, null, openLatest));
   document.body.append(form);
+  h.answers["hc/pharmacy/prescriptions"] = {items: [{...record, version: 4}]};
+  h.writes["pharmacy/prescription." + op] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+  const confirm = button(form, "服用期間を確定する（薬剤師）");
+  const submit = () => {
+    if (op === "confirm-periods") return confirm.onclick();
+    h.type(form, "未保存の合成メモ", form.querySelector('[name="note"]'));
+    return form.onsubmit({preventDefault() {}});
+  };
+  const checkRetained = () => {
+    assert.deepEqual(opened, [], "an obsolete conflict must not open another edition");
+    assert.equal(h.posts.filter(([path]) => /prescription\.(update|confirm-periods)$/.test(path)).length, 1);
+    if (op === "update") assert.equal(form.querySelector('[name="note"]').value, "未保存の合成メモ");
+    if (history) assert.ok(!confirm.disabled);
+    else assert.ok(!form.querySelector(".rx-main-area").inert);
+  };
+  const restore = () => {
+    document.hidden = hidden;
+    document.documentElement = root;
+    form.remove();
+    h.restore();
+  };
+  return {h, record, form, op, history, submit, checkRetained, restore};
+}
+
+async function checkOpenConflictAfterReturn(mode) {
+  const {reviewAction, ResizeObserver} = sandbox, {showModal, close} = Element.prototype;
+  const {h, record, form, history, submit, checkRetained, restore} = conflictEntry(mode);
+  let dialog;
+  h.review(options => options.title === "最新の処方を確認" ? reviewAction(options) : options.collect?.() ?? true);
   try {
     sandbox.ResizeObserver = class {observe() {} disconnect() {}};
     Element.prototype.showModal = function() {dialog = this; this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
     await settle();
-    if (op !== "confirm-periods") h.type(form, "未保存の合成メモ", form.querySelector('[name="note"]'));
-    const action = op === "confirm-periods" ? button(form, "服用期間を確定する（薬剤師）").onclick() :
-      form.onsubmit({preventDefault() {}});
+    const action = submit();
     await settle();
     assert.ok(dialog?.open);
     assert.match(content(dialog), /第4版/);
-    version = 5;
+    h.answers["hc/pharmacy/prescriptions"] = {items: [{...record, version: 5}]};
     document.hidden = true;
     form.entryVisibility(true);
     document.hidden = false;
@@ -1144,21 +1166,89 @@ async function checkOpenConflictAfterReturn(mode) {
     await settle();
     assert.ok(!dialog.open && !dialog.isConnected);
     await action;
-    if (history) assert.ok(!button(form, "服用期間を確定する（薬剤師）").disabled);
-    else {
-      assert.ok(!form.querySelector(".rx-main-area").inert && !form.entryResume.ready());
-      assert.ok(!form.querySelector(".rx-entry-return").hidden);
-    }
-    assert.equal(opened, undefined);
-    assert.equal(h.posts.filter(([path]) => /prescription\.(update|confirm-periods)$/.test(path)).length, 1);
-    if (op === "update") assert.equal(form.querySelector('[name="note"]').value, "未保存の合成メモ");
+    checkRetained();
+    if (!history) assert.ok(!form.entryResume.ready() && !form.querySelector(".rx-entry-return").hidden);
   } finally {
     if (dialog?.open) dialog.close();
     Object.assign(Element.prototype, {showModal, close});
     sandbox.ResizeObserver = ResizeObserver;
-    document.hidden = hidden;
-    form.remove();
-    h.restore();
+    restore();
+  }
+}
+
+async function checkConflictWhileHidden(mode) {
+  const {h, record, form, op, history, submit, checkRetained, restore} = conflictEntry(mode === "curtain" ? "history" : mode);
+  const root = document.documentElement, reads = [];
+  let refuse;
+  h.writes["pharmacy/prescription." + op] = () => new Promise(resolve => {refuse = resolve;});
+  try {
+    await settle();
+    h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => reads.push(resolve));
+    const action = submit();
+    await settle();
+    if (mode === "curtain") document.documentElement = {hidden: true};
+    else document.hidden = true;
+    form.entryVisibility(true);
+    refuse({ok: false, status: 409, data: {error: mode === "curtain" ? "prescription_voided" : "version_conflict"}});
+    await settle();
+    const covered = reads.splice(0);
+    document.hidden = false;
+    document.documentElement = root;
+    form.entryVisibility(false);
+    await settle();
+    for (const resolve of covered) resolve({items: [{...record, version: 4}]});
+    await settle();
+    for (const resolve of reads) resolve({items: [{...record, version: 5}]});
+    await action;
+    await settle();
+    checkRetained();
+    assert.equal(covered.length, 0, "a conflict cannot start a read while covered");
+    assert.equal(h.reviews.length, 1);
+    if (history) {
+      assert.match(content(form.querySelector(".rx-period-status")), /服用期間を確定できませんでした。履歴を更新/);
+    } else {
+      assert.equal(reads.length, 1);
+      assert.ok(!form.entryResume.ready() && !form.querySelector(".rx-entry-return").hidden);
+    }
+  } finally {restore();}
+}
+
+async function checkChangedConflictTarget() {
+  for (const mode of ["history", "update"]) {
+    const {h, record, op, submit, checkRetained, restore} = conflictEntry(mode);
+    try {
+      await settle();
+      const reads = [];
+      h.answers["hc/pharmacy/prescriptions"] = params => {
+        reads.push(params.id);
+        return {items: [{...record, version: 4}]};
+      };
+      h.writes["pharmacy/prescription." + op] = () => {
+        record.prescription_id++;
+        return {ok: false, status: 409, data: {error: "version_conflict"}};
+      };
+      await submit();
+      assert.deepEqual(reads, [], "a refusal for the old prescription cannot start a read for a new one");
+      checkRetained();
+    } finally {restore();}
+  }
+  for (const change of ["permission", "version", "patient", "qualification"]) {
+    const mode = change === "patient" || change === "qualification" ? "history" : "update";
+    const {h, record, submit, checkRetained, restore} = conflictEntry(mode);
+    try {
+      await settle();
+      h.review(options => {
+        if (options.title !== "最新の処方を確認") return options.collect?.() ?? true;
+        if (change === "permission") h.model.meta.write_level = "read_only";
+        if (change === "version") record.version = 5;
+        if (change === "patient") h.model.patient = 2;
+        if (change === "qualification") h.model.staff[0].qualifications = [];
+        return true;
+      });
+      await submit();
+      assert.equal(h.reviews.at(-1).title, "最新の処方を確認");
+      checkRetained();
+    } finally {restore();}
   }
 }
 
@@ -1562,6 +1652,9 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  ...["update", "confirm-periods", "history", "curtain"].map(op =>
+    whenPharmacy(collected("u09_hidden_conflict_" + op, () => checkConflictWhileHidden(op)))),
+  whenPharmacy(collected("u09_changed_conflict_target", checkChangedConflictTarget)),
   ...["update", "confirm-periods", "history"].map(op => whenPharmacy(collected("u09_open_conflict_" + op, () => checkOpenConflictAfterReturn(op)))),
   ...["manual", "queue"].map(to => whenPharmacy(collected("u09_parked_qr_" + to, () => checkParkedQrComparison(to)))),
   whenPharmacy(collected("u09_conflict_after_return", checkConflictAfterReturn)),
