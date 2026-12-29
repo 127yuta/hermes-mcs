@@ -268,11 +268,15 @@ def build_pharmacist_diff_view(
                     u["status_kind"], u["unresolved"], u["needs_recheck"] = kind, unresolved, u["needs_recheck"] or unresolved
                 continue
         inquiries.append({"inquiry_id": inq_id, "status_kind": kind, "target_key": row.get("target_key") or row.get("target_drug"), "unresolved": unresolved})
+    for inq_id, recs in active_res.items():
+        if inq_id not in dedup_inqs:
+            unavail.add(f"inquiry:{inq_id}")
+            for u in recs:
+                u["needs_recheck"] = True
     cur_ver = state["versions"]["current"]["prescription_version"]
     allow_eff, targets = not (set(state["status_flags"]) - {"remand"}) and cur_ver is not None, []
     for row in _ev_seq(ev, "targets"):
-        row_ver = row.get("prescription_version")
-        if not _in_scope(row, order) or row.get("confirmed") is False or (row_ver is not None and (not _pos_int(row_ver) or (cur_ver is not None and not _same_id(row_ver, cur_ver)))):
+        if not _in_scope(row, order) or row.get("confirmed") is False or ((row_ver := row.get("prescription_version")) is not None and (not _pos_int(row_ver) or (cur_ver is not None and not _same_id(row_ver, cur_ver)))):
             continue
         if (row_unavail := bool(row.get("unavailable"))):
             unavail.add(f"target:{row.get('target_key', 'unknown')}")

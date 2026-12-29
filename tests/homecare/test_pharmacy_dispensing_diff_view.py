@@ -123,6 +123,10 @@ def test_inquiries_dedup_unofficial_exclusion_and_unconfirmed_separation():
     assert omitted["review_status"] == "partial_unavailable" and "evidence" in omitted["unavailable_sources"]
     assert (diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={})["review_status"],
             diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={"unavailable_sources": ["old_pack"]})["review_status"]) == ("no_review_needed", "partial_unavailable")
+    assert diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={"targets": [None, "x"]})["targets"] == []
+    for bad_inqs in ([], [{"inquiry_id": 501, "prescription_id": 100, "status": "sent"}], [{"inquiry_id": 501, "patient_id": 10, "prescription_id": 100, "status": "draft"}]):
+        mv = diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={"residual_uses": [{"use_id": 11, "patient_id": 10, "prescription_id": 100, "inquiry_id": 501, "removed": 0}], "inquiries": bad_inqs})
+        assert mv["review_status"] == "partial_unavailable" and "inquiry:501" in mv["unavailable_sources"] and mv["residual_uses"][0]["needs_recheck"] is True
 
 
 def test_authorization_boundary_and_general_non_leakage():
