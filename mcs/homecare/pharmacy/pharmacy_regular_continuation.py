@@ -16,19 +16,24 @@ _SPECIAL_SUPPLEMENTS = frozenset({"1", "3", "5"})
 _EXCLUDED_ROLES = frozenset({"new", "added", "temporary", "bridge"})
 _EXCLUDED_MATCHES = frozenset({"none", "new", "added"})
 _REFERENCE_MATCHES = frozenset({"ambiguous", "duplicate", "interrupted", "resumed", "unresolved_change", "conflict"})
-_FORBIDDEN_DATE_KEYS = (
-    "dispensed_on", "delivered_on", "received_on", "visit_date",
-    "expected_ended_on", "set_last_on", "supply_next", "supply_runout",
-)
-_KIND_REASONS = {
-    "prn": "prn_not_eligible", "topical": "topical_not_eligible", "injection": "injection_not_eligible",
-    "2": "prn_not_eligible", "3": "topical_not_eligible", "5": "injection_not_eligible",
-}
+_FORBIDDEN_DATE_KEYS = ("dispensed_on", "delivered_on", "received_on", "visit_date",
+                        "expected_ended_on", "set_last_on", "supply_next", "supply_runout")
+_KIND_REASONS = {"prn": "prn_not_eligible", "topical": "topical_not_eligible", "injection": "injection_not_eligible",
+                 "2": "prn_not_eligible", "3": "topical_not_eligible", "5": "injection_not_eligible"}
 
 
-def _pos_int(v): return type(v) is int and v > 0
-def _valid_days(v): return type(v) is int and 1 <= v <= MAX_DAYS
-def _parse_date(v): return date.fromisoformat(v) if calendar_date(v) else None
+def _pos_int(v):
+    return type(v) is int and v > 0
+
+
+def _valid_days(v):
+    return type(v) is int and 1 <= v <= MAX_DAYS
+
+
+def _parse_date(v):
+    return date.fromisoformat(v) if calendar_date(v) else None
+
+
 def _present(v):
     return bool(v.strip()) if isinstance(v, str) else ((v > 0) if type(v) is int else (type(v) is float and math.isfinite(v) and v > 0))
 
