@@ -219,6 +219,7 @@ async function checkU09RecoveryAndProtection() {
 async function checkReturnToInstruction() {
   const h = rxWorkspaceHarness({pharmacist: true}), originalHidden = document.hidden;
   const record = rxPreviousRecord({period_confirmed_at: null});
+  h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
   const form = h.run("rxForm")(1, record, () => {});
   document.body.append(form);
   try {
@@ -227,7 +228,7 @@ async function checkReturnToInstruction() {
     const bar = form.querySelector(".rx-entry-return"), back = button(bar, "編集に戻る");
     const visibility = hidden => {
       document.hidden = hidden;
-      form.entryVisibility(hidden);
+      return form.entryVisibility(hidden);
     };
     for (const [kind, title, name] of [
       ["mix", "混合", "prep_ratio"], ["processing", "加工", "ix_evidence_version"], ["narcotic_pca", "麻薬PCA", "ix_basal_amount"],
@@ -259,7 +260,7 @@ async function checkReturnToInstruction() {
         input.setSelectionRange(0, 0);
       };
       hide();
-      visibility(false);
+      await visibility(false);
       const position = mix ? "剤2" : "剤2・2薬目";
       assert.ok(!bar.hidden && content(bar).includes(position + "　" + title + "の入力途中（未反映）"));
       if (mix) assert.doesNotMatch(content(bar), /薬目/, "both members of the mixture are selected");
@@ -273,29 +274,29 @@ async function checkReturnToInstruction() {
       h.model.resident = false;
       meta.write_level = "nonclinical_write";
       hide();
-      visibility(false);
+      await visibility(false);
       assert.ok(!bar.hidden && document.activeElement === document.body);
       visibility(true); // A second interruption with no field focused keeps the first return point.
-      visibility(false);
+      await visibility(false);
       back.click();
       assert.ok(bar.hidden && document.activeElement === input);
       assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
       // Until an operator is selected the same local form can resume, but a new operator must not inherit it.
       h.model.actor = null;
       hide();
-      visibility(false);
+      await visibility(false);
       assert.ok(!bar.hidden && document.activeElement === document.body);
       // Moving through a button with the keyboard does not select another input.
       button(editor, "やめる").focus();
       visibility(true);
       document.activeElement = document.body;
-      visibility(false);
+      await visibility(false);
       back.click();
       assert.ok(bar.hidden && document.activeElement === input);
       assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
       hide();
       h.model.actor = actor;
-      visibility(false);
+      await visibility(false);
       assert.ok(bar.hidden && document.activeElement === document.body);
       h.model.resident = resident;
       meta.write_level = level;
@@ -306,9 +307,9 @@ async function checkReturnToInstruction() {
         const old = owner[key];
         for (const late of [false, true]) {
           hide();
-          if (late) visibility(false);
+          if (late) await visibility(false);
           owner[key] = next;
-          if (!late) visibility(false);
+          if (!late) await visibility(false);
           back.click();
           assert.ok(bar.hidden && document.activeElement === document.body, key);
           owner[key] = old;
@@ -335,7 +336,7 @@ async function checkReturnToInstruction() {
         checks[2].focus();
         visibility(true);
         document.activeElement = document.body;
-        visibility(false);
+        await visibility(false);
         assert.ok(!bar.hidden);
         assert.match(content(bar), expected);
         assert.doesNotMatch(content(bar), /剤2・2薬目/);
@@ -878,7 +879,116 @@ async function checkU12SyntheticComparisonAndA11y() {
   } finally {h.restore();}
 }
 
+async function checkInterruptedPreview() {
+  const h = rxWorkspaceHarness(), hidden = document.hidden;
+  const record = rxPreviousRecord({lines: [rxElectronicLine()], rp_numbers: [1], prep_groups: [], mixes: []});
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  const reads = [];
+  try {
+    await settle();
+    h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+    h.writes["pharmacy/prescription.preview"] = body => new Promise(resolve => {
+      reads.push(institution => resolve(rxChecked(body, {previous: {issued_on: "2026-10-10", institution}})));
+    });
+    h.type(form, "2", form.grid.rows()[0].inputs.amount);
+    h.flush();
+    await settle();
+    assert.equal(reads.length, 1);
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.hidden = false;
+    await form.entryVisibility(false);
+    assert.equal(reads.length, 2, "the interrupted comparison is not reused");
+    reads[1]("合成の新しい比較");
+    await settle();
+    reads[0]("合成の古い比較");
+    await settle();
+    const shown = content(form.querySelector(".rx-outlook"));
+    assert.match(shown, /合成の新しい比較/);
+    assert.doesNotMatch(shown, /合成の古い比較/);
+    assert.equal(h.updated().length, 0);
+  } finally {
+    form.remove();
+    document.hidden = hidden;
+    h.restore();
+  }
+}
+
+async function checkInterruptionInReview() {
+  const hidden = document.hidden;
+  for (const period of [false, true]) for (const result of ["changed", "same", "actor", "permission", "failed"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null,
+      lines: [rxElectronicLine("見本錠A", {days: 28, started_on: "2026-11-20", ended_on: "2026-12-17"})],
+      rp_numbers: [1], prep_groups: [], mixes: []});
+    const form = h.run("rxForm")(1, record, () => {});
+    document.body.append(form);
+    try {
+      await settle();
+      const writes = () => h.posts.filter(([path]) => /prescription\.(confirm-periods|create|update)$/.test(path));
+      h.writes["pharmacy/prescription.confirm-periods"] = () => ({ok: true,
+        data: {record: {...record, version: 4, period_confirmed_at: 1796000000, period_confirmed_by: 1}}});
+      if (!period) h.type(form, "2", form.grid.rows()[0].inputs.amount);
+      const save = () => period ? button(form, "服用期間を確定する（薬剤師）").onclick() :
+        form.onsubmit({preventDefault() {}});
+      const answer = options => options.collect ? options.collect() : true;
+      let resolve;
+      h.review(options => {
+        // An acceptance may reach the editor before the unlock read completes.
+        document.hidden = true;
+        form.entryVisibility(true);
+        document.hidden = false;
+        h.answers["hc/pharmacy/prescriptions"] = () => new Promise(done => {resolve = done;});
+        form.entryVisibility(false);
+        return answer(options);
+      });
+      const action = save();
+      await settle();
+      assert.equal(h.reviews.length, 1, `one confirmation: ${period} / ${result} / ${form.dataset.rxStatus}`);
+      assert.equal(typeof resolve, "function");
+      assert.equal(writes().length, 0, "nothing is written before verification");
+      if (result === "actor") {
+        h.model.actor = 9;
+        form.refreshActorRead();
+        h.model.actor = 1;
+        form.refreshActorRead();
+      }
+      if (result === "permission") h.model.meta.write_level = "nonclinical_write";
+      resolve(result === "failed" ? null : {items: [result === "changed" ? {...record, version: 4} : record]});
+      await action;
+      await settle();
+      assert.equal(writes().length, Number(result === "same"), `${period ? "period" : "update"} / ${result}`);
+      assert.equal(h.reviews.length, 1, "no repeated question");
+      if (!period && result !== "same") assert.equal(form.grid.rows()[0].inputs.amount.value, "2");
+      if (result === "changed" || result === "failed") {
+        const guide = form.querySelector(".rx-entry-return");
+        assert.ok(!guide.hidden && button(guide, "編集に戻る").hidden);
+        await save();
+        assert.equal(h.reviews.length, 1);
+        assert.equal(writes().length, 0);
+        if (result === "failed") {
+          h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+          await button(guide, "もう一度確認").onclick();
+          assert.ok(guide.hidden);
+          assert.equal(writes().length, 0, "a retry cannot replay the acceptance");
+          h.review(answer);
+          await save();
+          assert.equal(writes().length, 1);
+          assert.equal(h.reviews.length, 2);
+        }
+      }
+    } finally {
+      document.hidden = hidden;
+      form.remove();
+      h.restore();
+    }
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("u09_interrupt_review", checkInterruptionInReview)),
+  whenPharmacy(collected("u09_interrupt_preview", checkInterruptedPreview)),
   whenPharmacy(collected("u09_recovery_and_protection", checkU09RecoveryAndProtection)),
   whenPharmacy(collected("u09_return_to_instruction", checkReturnToInstruction)),
   whenPharmacy(collected("u09_registered_scan", checkU09RegisteredScan)),

@@ -267,8 +267,14 @@ async function checkInterruptedCopy() {
       document.activeElement = document.body;
       finish();
       await copying;
+      const suggestion = form.querySelector(".rx-start-suggestion");
+      if (!unreadable) assert.ok(suggestion.hidden && suggestion.disabled);
+      const checks = h.reads.length;
+      h.answers[route] = {...page, items: [previous]};
       document.hidden = false;
-      form.entryVisibility(false);
+      await form.entryVisibility(false);
+      assert.equal(h.reads.slice(checks).filter(([name]) => name === route).length, unreadable ? 0 : 1);
+      if (!unreadable) assert.ok(!suggestion.hidden && !suggestion.disabled);
       assert.equal(form.grid.collect().lines.length, unreadable ? 0 : 4);
       assert.equal(form.querySelector(".rx-entry-return").hidden, !unreadable);
       assert.ok(document.activeElement === document.body);
@@ -312,6 +318,65 @@ async function checkUnreadableTargets() {
   } finally {h.restore();}
 }
 
+async function checkRecheckAfterInterruption() {
+  const h = rxWorkspaceHarness(), originalHidden = document.hidden;
+  const record = rxPreviousRecord({effective_source_id: 23}), source = sourceOf(record);
+  let read = () => ({items: [record], previous: [source]});
+  h.answers[route] = params => params.id ? read(params) : {items: [], previous: [source]};
+  const form = h.run("rxForm")(1, null, () => {});
+  document.body.append(form);
+  const hide = () => {
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.activeElement = document.body;
+  };
+  const show = () => {
+    document.hidden = false;
+    form.entryVisibility(false);
+  };
+  try {
+    await settle();
+    await form.querySelector(".rx-do").onclick();
+    await settle();
+    const field = form.grid.rows()[1].inputs.amount, start = form.querySelector('[name="start_all"]');
+    const guide = form.querySelector(".rx-entry-return"), suggestion = form.querySelector(".rx-start-suggestion");
+    assert.ok(suggestion);
+    h.type(form, "1.75", field);
+    field.focus();
+    hide();
+    const reads = [];
+    read = params => new Promise(resolve => {reads.push({params, resolve});});
+    show();
+    show();
+    assert.equal(reads.length, 1);
+    assert.ok(suggestion.hidden && suggestion.disabled);
+    assert.equal(reads[0].params.id, source.prescription_id);
+    assert.equal(reads[0].params.previous, "1");
+    suggestion.click();
+    assert.equal(start.value, "");
+    hide();
+    show();
+    assert.equal(reads.length, 2);
+    reads[1].resolve({items: [record], previous: [{...source, prescription_id: 100}]});
+    await settle();
+    assert.ok(!guide.hidden);
+    assert.match(content(guide), /変わ|更新/);
+    reads[0].resolve({items: [record], previous: [source]});
+    await settle();
+    suggestion.click();
+    assert.equal(start.value, "");
+    assert.equal(field.value, "1.75");
+    assert.ok(suggestion.hidden && suggestion.disabled);
+    assert.ok(form.dataset.unsaved);
+    assert.ok(document.activeElement === document.body);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    form.remove();
+    document.hidden = originalHidden;
+    h.restore();
+  }
+}
+
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy].map(test =>
+  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));

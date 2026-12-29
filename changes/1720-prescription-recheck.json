@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "中断した処方入力に戻るときに元の処方を再確認",
+  "summary": "処方の訂正中や前回Doの後に画面を離れても、手入力を残したまま元の処方の版を確認します。処方が変わった場合や最新版を確認できない場合は、古い開始日候補を表示せず、保存や服用期間の確定を保留します。",
+  "upgrade": "追加の操作は不要です。下書きの保存項目は変わりません。",
+  "details": [
+    "本人確認後に前回との比較をやり直し、中断前に依頼した比較の結果は使いません。",
+    "「もう一度確認」で通信が回復しても、前の確認だけで処方を送信しません。",
+    "端末の暗号機能が使えない場合は、一時保存できないことと、開き直したときに原本を確認する必要があることを知らせます。"
+  ],
+  "refs": [
+    "#1720",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_previous_do.js",
+    "tests/views/local_chat_dom/suites/rx_u09_u12.js",
+    "docs/specs/pharmacy-prescription-entry.md",
+    "docs/guides/manual/prescriptions.md"
+  ]
+}
