@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "Agent control の定期全件見直しを有効化し、head 特定の実行で不要な API 呼び出しを削減",
+  "summary": "CI やレビュー通知の完了時に、古いブランチ起動 CI の整理と自動マージ・再実行の照合を対象 head の PR だけに絞ることで GitHub API の消費を抑えます。あわせて 15 分おきの定期実行で gate job も全件見直しを行うようにし、API 上限エラーで取りこぼした merge-gate 公開や照合を次回定期実行で補えるようにしました。",
+  "upgrade": "リポジトリの Actions event policy で schedule を許可している環境で定期全件見直しが有効になります（判定条件・承認条件・head 照合は変わりません）。利用者の追加操作は不要です。",
+  "details": [
+    "agent-control.yml の gate job で schedule の除外を外し、schedule 実行時に空になる default_branch を github.ref / github.ref_name で補うようにした。",
+    "ci/pr_branch_sync.py に --head 引数を追加し、workflow_run・workflow_dispatch 実行時は対象 head の PR だけ古い CI を確認するようにした。",
+    "Reconcile current PR heads に TARGET_HEAD を渡し、workflow_run・workflow_dispatch 実行時は対象 head の PR だけを照合するようにした（pull_request_target と schedule では全件照合を維持）。",
+    "ci/rate_limit.py を追加し、ci/merge_gate.py・ci/pr_branch_sync.py・ci/auto_merge.py で 403/429 rate limit・secondary rate limit・残量しきい値到達時に例外クラッシュせず rate_limit_deferred として安全に見送りログを出力するようにした。"
+  ],
+  "refs": [
+    "#1358",
+    ".github/workflows/agent-control.yml",
+    "ci/rate_limit.py",
+    "ci/merge_gate.py",
+    "ci/pr_branch_sync.py",
+    "ci/auto_merge.py",
+    "docs/development/AUTOMATION.md"
+  ]
+}

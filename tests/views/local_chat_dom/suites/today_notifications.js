@@ -57,7 +57,154 @@ async function checkDirectPatientTargets() {
     complete({message: {project_id: 2, message_id: 4}});
     await selected;
     assert.deepEqual(opened, [hit]);
+    await checkCollabRoomTargets(run, byId, previous.openDetail);
   } finally {Object.assign(sandbox, previous);}
+}
+
+async function checkCollabRoomTargets(run, byId, openDetail) {
+  const calls = [], opened = [];
+  const pair = {project_id: 21, project_ids: [21, 22], kind: "patient_room"};
+  const group = {project_id: 30, kind: "facility_group"};
+  const rooms = [pair, group].map(({kind, ...room}) => ({...room, heading: "合成 同名",
+    is_group: kind === "facility_group", project_type: kind === "facility_group" ? "group" : "patient", message_count: 1}));
+  let verified, evidence;
+  sandbox.api = async (kind, params) => {
+    calls.push(kind);
+    if (kind === "patients") return {items: rooms, next_cursor: null};
+    if (kind === "hc/sheet-timeline") {
+      assert.equal(params.patient, 7);
+      assert.equal(params.project, verified.mcs?.project_id ?? 21);
+      return verified;
+    }
+    if (kind === "evidence") {
+      if (typeof evidence === "function") return evidence(params);
+      return evidence ?? {message: {project_id: params.project, message_id: params.message}};
+    }
+    return {items: [], next_cursor: null};
+  };
+  sandbox.openDetail = message => opened.push([message.project_id, message.message_id]);
+  const channel = (mcs, patient_id = 7) => ({patient: {patient_id}, mcs, timeline: {...mcs, items: []}});
+  const source = (project_id, mcs_message_id = 9, patient_id = 7) =>
+    run("collabRecordLinks")({patient_id, project_id, mcs_message_id})[0];
+  for (const data of [channel(pair, 8), channel({...pair, project_ids: [21, 23]}),
+    channel({...pair, kind: "facility_group"}), {patient: {patient_id: 7}, mcs: {project_id: null}}]) {
+    verified = data;
+    calls.length = 0;
+    await source(22).onclick();
+    assert.equal(run("state.project"), null);
+    assert.match(byId("timeline-status").textContent, /紐付け/);
+    assert(!calls.includes("evidence") && !calls.includes("timeline"), "no unverified room fallback");
+    assert(!sandbox.location.hash.includes("project="));
+  }
+  verified = channel(pair);
+  calls.length = 0;
+  await source(22).onclick();
+  assert.deepEqual(opened, [[22, 9]]);
+  assert.equal(run("state.project"), 21);
+  assert.equal(calls.filter(kind => kind === "hc/sheet-timeline").length, 1);
+  assert(!calls.includes("hc/patient") && !calls.includes("timeline"));
+  verified = channel(group);
+  await source(30, null).onclick();
+  assert.equal(run("state.project"), 30);
+  assert.deepEqual(opened, [[22, 9]], "a room link should not open any post");
+  calls.length = 0;
+  await source(30, 11, null).onclick();
+  assert.deepEqual(opened, [[22, 9], [30, 11]]);
+  assert(!calls.includes("hc/sheet-timeline"), "a room-only record has no ledger patient");
+  const actor = run("hc.actor");
+  try {
+    let release;
+    verified = new Promise(resolve => {release = resolve;});
+    calls.length = 0;
+    const pending = source(22).onclick();
+    await new Promise(setImmediate);
+    assert(calls.includes("hc/sheet-timeline"));
+    run("hc").actor = actor === 1 ? 2 : 1;
+    release(channel(pair));
+    await pending;
+    assert.equal(run("state.project"), null);
+    assert(!calls.includes("evidence"));
+  } finally {run("hc").actor = actor;}
+  const roundTrip = () => {
+    run("hc").actor = actor === 1 ? 2 : 1;
+    run("checkPatientStateScope()");
+    run("hc").actor = actor;
+    run("checkPatientStateScope()");
+  };
+  // Returning to the same operator cannot resume an earlier room check or post lookup.
+  for (const room of [true, false]) {
+    let finish;
+    const held = new Promise(resolve => {finish = resolve;});
+    verified = room ? held : channel(pair);
+    evidence = room ? null : held;
+    calls.length = 0;
+    const pending = source(22).onclick();
+    await new Promise(setImmediate);
+    assert(calls.includes(room ? "hc/sheet-timeline" : "evidence"));
+    roundTrip();
+    finish(room ? channel(pair) : {message: {project_id: 22, message_id: 9}});
+    await pending;
+    assert.equal(calls.includes("evidence"), !room);
+    assert.deepEqual(opened, [[22, 9], [30, 11]]);
+    assert.equal(run("state.postLookup"), null);
+  }
+  // A handover can also happen after the room was verified, while the post is in flight.
+  verified = channel(pair);
+  for (const field of ["actor", "assignmentRevision"]) {
+    const prior = run("hc")[field];
+    try {
+      let finish;
+      evidence = new Promise(resolve => {finish = resolve;});
+      calls.length = 0;
+      const pending = source(22).onclick();
+      await new Promise(setImmediate);
+      assert(calls.includes("evidence"));
+      run("hc")[field] = prior === 1 ? 2 : 1;
+      finish({message: {project_id: 22, message_id: 9}});
+      await pending;
+      assert.deepEqual(opened, [[22, 9], [30, 11]], "do not show a late post after changing " + field);
+      assert.equal(run("state.postLookup"), null);
+    } finally {run("hc")[field] = prior;}
+  }
+  // The lookup can finish before its reply's parent. Exercise the real detail panel, including
+  // an interrupted request which completes despite cancellation.
+  sandbox.openDetail = openDetail;
+  for (const [field, refresh] of [[null], ["actor", false], ["actor", true], ["assignmentRevision", true]]) {
+    const prior = run("hc")[field], requests = [];
+    let finish;
+    evidence = ({project, message}) => {
+      requests.push([project, message]);
+      if (message === 9) return {message: {project_id: project, message_id: 9, parent_id: 7, body: "合成の返信"}};
+      return new Promise(resolve => {finish = resolve;});
+    };
+    try {
+      const pending = source(22).onclick();
+      await new Promise(setImmediate);
+      assert.deepEqual(requests, [[22, 9], [22, 7]]);
+      if (field) {
+        run("hc")[field] = prior === 1 ? 2 : 1;
+        if (refresh) {
+          run("checkPatientStateScope()");
+          assert.equal(byId("detail").classList.contains("open"), false);
+          run("hc")[field] = prior; // Returning to the previous operator cannot revive that request.
+        }
+      }
+      finish({message: {project_id: 22, message_id: 7, body: "合成の親投稿", stored_replies: 1}});
+      await pending;
+      await new Promise(setImmediate);
+      assert.equal(byId("detail-content").querySelectorAll(".post").length, field ? 0 : 2);
+      if (!field) {
+        const actor = run("hc.actor");
+        run("hc").actor = actor === 1 ? 2 : 1;
+        run("checkPatientStateScope()");
+        run("hc").actor = actor;
+        assert.equal(byId("detail-content").querySelectorAll(".post").length, 0);
+      }
+    } finally {
+      if (field) run("hc")[field] = prior;
+      run("closeDetail()");
+    }
+  }
 }
 
 async function checkNotificationLinks() {
@@ -115,6 +262,22 @@ async function checkNotificationLinks() {
     assert.deepEqual(lookups, ["a", "b", "c", "a"], "ambiguous links are not looked up");
     await visit(item("d"));
     assert.equal(run("state.project"), null, "an answer for another item is rejected");
+    const actor = run("hc.actor");
+    finish = null;
+    await visit(item("c"));
+    assert.equal(typeof finish, "function");
+    const status = document.getElementById("timeline-status");
+    assert.match(content(status), /照合しています/);
+    run("hc").actor = actor === 1 ? 2 : 1;
+    run("checkPatientStateScope()");
+    assert.equal(status.classList.contains("is-loading"), false);
+    assert.match(content(status), /元の通知を開き直して/);
+    run("hc").actor = actor;
+    run("checkPatientStateScope()");
+    finish();
+    await tick();
+    assert.equal(run("state.project"), null, "an interrupted notification lookup stays retired");
+    assert.match(content(status), /元の通知を開き直して/);
     run('hc.scope = "home"; hc.scopeResolved = {projects: [1], patients: []}');
     await visit(item("b"));
     assert.equal(run("state.project"), null);
@@ -252,6 +415,19 @@ async function checkSummaryScreen() {
     assert.equal(more().hidden, false);
     await more().onclick();
     assert.equal(slots()[0].getAttribute("aria-current"), "true");
+    // The first read's failure is hidden, not removed, once a retry succeeds. The focus is dropped at once or at the next drawing.
+    for (const dropped of [true, false]) {
+      sandbox.api = async () => {throw new Error("合成の失敗");};
+      await run("showSummaries()");
+      const problem = find(panel, cls("read-problem"));
+      sandbox.api = async () => {
+        if (dropped) document.activeElement = document.body;
+        return {items: [record], next_cursor: null};
+      };
+      await problem.querySelector("button").onclick();
+      assert.equal(find(panel, cls("summary-status")).hidden, true);
+      assert.equal(document.activeElement, find(panel, cls("summary-mode-box")), "the focus stays with the summaries now shown");
+    }
     sandbox.api = async kind => kind === "search-all" ? sandbox.searchAnswer : ({items: [morning], next_cursor: null});
     await run("showSummaries()");
     const brief = find(panel, cls("summary-brief"));
@@ -286,7 +462,13 @@ async function checkSummaryScreen() {
     const searchState = run("searchHitState");
     assert.equal(searchState({source: "chat"}), undefined);
     assert.equal(searchState({source: "tasks", status: "in_progress"}), "進行中");
-    assert.equal(searchState({source: "cooperation", status: "accepted"}), pharmacyLoaded ? "引受け" : undefined);
+    const home = run("hc"), meta = home.meta;
+    try {
+      home.meta = {...meta, modules: [{name: "pharmacy"}]};
+      assert.equal(searchState({source: "cooperation", status: "accepted"}), pharmacyLoaded ? "引受け" : undefined);
+      home.meta.modules = [];
+      assert.equal(searchState({source: "cooperation", status: "accepted"}), undefined);
+    } finally {home.meta = meta;}
     assert.equal(searchState({source: "chat", status: "constructor"}), undefined);
     assert.equal(searchState({source: "handoffs", last_obtained: true}), "最新の取得に失敗・前回取得分");
     assert.equal(searchState({source: "measurements", historical: true}), "過去の記録");
@@ -454,6 +636,8 @@ async function checkCareSearch() {
   const reads = [], opened = [];
   const task = {source: "tasks", title: "受け取りの確認", excerpt: "合成連絡", task_id: 87, patient_id: 3};
   const chat = {source: "chat", patient_name: "合成 患者", project_id: 101, message_id: 100, excerpt: "受け取り連絡"};
+  const expectedExcerpt = chat.excerpt;
+  assert.match(expectedExcerpt, /\S/);
   const broad = {items: [task, chat], groups: [{source: "tasks", count: 1, more: false}, {source: "chat", count: 9, more: true}]};
   try {
     let sent;
@@ -629,12 +813,44 @@ async function checkCareSearch() {
     assert.equal(output.querySelectorAll(".search-hit").length, 0);
     await oldActorResult.onclick();
     assert.equal(opened.length, 1);
-    sandbox.api = async () => ({...broad, items: [{...task, title: "別の範囲", patient_id: 4}]});
-    input.value = "範囲"; await submit();
-    assert.ok(output.querySelector(".read-problem"));
-    assert.doesNotMatch(content(output), /別の範囲/);
+    // Only the patient changes. A missing chat row would invalidate both replies before we could test scope.
+    // Highlighting replaces the children but leaves the original parent text in this DOM.
+    const leafText = (node, visibleOnly) => {
+      if (node.children.length) return node.children.map(child => leafText(child, visibleOnly)).join("");
+      if (visibleOnly) {
+        for (let here = node; here; here = here.parentNode) if (here.hidden) return "";
+      }
+      return node.textContent;
+    };
+    for (const patient_id of [3, 4]) {
+      const target = {...task, title: "別の範囲", patient_id}, scopedReads = [];
+      const expectedTitle = target.title;
+      assert.match(expectedTitle, /\S/);
+      sandbox.api = async (kind, options) => {
+        scopedReads.push([kind, options.group, options.q, options.scope, options.actor]);
+        return {...broad, items: [target, chat]};
+      };
+      input.value = "範囲"; await submit();
+      assert.deepEqual(scopedReads, [["search-all", "all", "範囲", "home", 10]]);
+      const hits = [...output.querySelectorAll(".search-hit")], problem = output.querySelector(".read-problem");
+      if (patient_id === 3) {
+        assert.ok(!problem);
+        const titles = hits.filter(hit => leafText(hit, true).includes(expectedTitle));
+        const excerpts = hits.filter(hit => leafText(hit, true).includes(expectedExcerpt));
+        assert.ok(titles.some(taskHit => excerpts.some(chatHit =>
+          !taskHit.contains(chatHit) && !chatHit.contains(taskHit))),
+          "the in-scope task and chat each have a result row");
+      } else {
+        assert.ok(problem);
+        assert.match(content(problem), /検索結果を確認できませんでした/);
+        assert.equal(hits.length, 0);
+        assert.doesNotMatch(content(output).replaceAll("\n", ""), /別の範囲/);
+        assert.doesNotMatch(leafText(output, false), /別の範囲/);
+      }
+    }
     for (const data of [
       {items: [], groups: []},
+      {...broad, items: [task]},
       {items: [], groups: [{source: "tasks", count: 1}]},
       {items: [{source: "screens", title: "サーバーが作った画面"}], groups: [{source: "screens", count: 1}]},
       {items: [{source: "files", title: "使えない機能"}], groups: [{source: "files", count: 1}]},
@@ -735,6 +951,24 @@ async function checkCareSearch() {
     assert.deepEqual(opened.at(-1), ["office", {section: "staff", staff: undefined, organization: 5}]);
     await go({source: "facilities", facility_id: 10});
     assert.deepEqual(opened.at(-1), ["facilities", {facility: 10}]);
+    // Identical unit and contact names can open different directories. An ID is context, not a match.
+    const renderHit = run("searchHitRow");
+    for (const [source, field, label] of [["facilities", "facility_id", "施設ID"], ["organizations", "organization_id", "事業所ID"]]) {
+      const item = {source, title: "合成　4階受付"};
+      for (const id of [4, 5]) {
+        const row = renderHit({...item, [field]: id}, ["4"], () => {});
+        assert.equal(row.querySelector(".hit-who")?.textContent, `${label} ${id}`);
+        assert.equal(row.querySelector(".hit-title").querySelector("mark").textContent, "4");
+        assert.equal(row.querySelectorAll("mark").length, 1);
+      }
+      const entry = renderHit({source, [field]: 4, title: "合成窓口", excerpt: "受付は4階"}, ["4"], () => {});
+      const line = entry.querySelector(".hit-excerpt");
+      assert.equal(line.querySelector(".hit-who")?.textContent.trim(), `${label} 4`);
+      assert.equal(line.querySelector("mark").textContent, "4");
+      assert.equal(entry.querySelectorAll("mark").length, 1);
+      assert.doesNotMatch(content(renderHit(item, ["4"], () => {})), /施設ID|事業所ID/);
+    }
+    assert.doesNotMatch(content(renderHit({source: "staff", staff_id: 8, facility_id: 4, organization_id: 5}, [], () => {})), /施設ID|事業所ID/);
     const keyOf = run("searchHitKey");
     const day = {source: "events", date: "2026-12-19", event_id: 10, event_created_at: 15};
     await go(day);
@@ -888,14 +1122,14 @@ async function checkModuleSearchKinds() {
   const offered = () => run("careSearchGroups()").filter(source => own.includes(source));
   try {
     Object.assign(hc, {enabled: true, readOnly: false, actor: 8, scope: "all", meta: {...hc.meta, modules: [{name: "pharmacy"}]}});
-    const labels = run("Object.entries(CARE_SEARCH_GROUPS)").filter(([source]) => own.includes(source));
+    const labels = run("Object.entries(careSearchLabels())").filter(([source]) => own.includes(source));
     if (!pharmacyLoaded) {
       assert.deepEqual([labels.length, offered().length], [0, 0]);
       return;
     }
     assert.equal(labels.map(([source, label]) => source + ":" + label).join(), "prescriptions:処方,records:訪問記録," +
       "reports:報告書,plans:指導計画,work:訪問業務,cooperation:連携,coverage:保険,adopted:採用薬");
-    const order = run("Object.keys(CARE_SEARCH_GROUPS)");
+    const order = run("Object.keys(careSearchLabels())");
     assert.equal(order[order.indexOf("files") + 1], "prescriptions");
     assert.equal(order[order.indexOf("adopted") + 1], "requests");
     assert.equal(offered().join(), own.join());
@@ -903,6 +1137,8 @@ async function checkModuleSearchKinds() {
     assert.equal(offered().join(), own.slice(0, -1).join(), "the office's own drug list stays out of a narrowed scope");
     hc.scope = "all"; hc.meta = {...hc.meta, modules: []};
     assert.equal(offered().length, 0, "a module that is switched off offers nothing");
+    assert.equal(run("careSearchLabels().prescriptions"), undefined);
+    hc.meta.modules = [{name: "pharmacy"}];
     sandbox.setScreen = (screen, options) => {opened.push([screen, options.tab, options.section].join(":"));};
     const field = {prescriptions: "prescription_id", records: "record_id", reports: "report_id", plans: "plan_id",
       coverage: "coverage_id", cooperation: "case_id"};
@@ -1108,10 +1344,12 @@ async function checkPatientScope() {
   assert.match(outside.textContent, /集計されていません/);
   const visit = patient => ({visit_id: patient, patient_id: patient, patient_name: "合成患者" + patient, round_id: 12, staff_id: 8, status: "planned"});
   const visits = [visit(1), visit(2)];
-  const board = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+  // The server already dropped patient 2 and marked the round, which holds a visit outside the scope, as split.
+  const board = run("dayBoard")("2026-06-16", {items: [visits[0]]},
+    {items: [{round_id: 12, visits: [visits[0]], partial: true, split: true, visits_digest: null}]});
   assert.match(content(board), /一部の患者だけ/);
   assert.match(content(board), /合成患者1/);
-  assert.doesNotMatch(content(board), /合成患者2/);
+  assert.equal(board.querySelector(".round-card"), null);
   assert.equal(board.querySelectorAll(".visit-card").length, 1);
   assert.equal(board.querySelectorAll(".visit-move-toggle").length, 0);
   const notices = new Element("div");
@@ -1159,7 +1397,9 @@ async function checkPatientScope() {
     assert.deepEqual(changes, [["patients", undefined]]);
     assert.equal(run("chatSavedPosts.size"), 0);
     assert.notEqual(run("chatScopeSig()"), signature);
-    const fresh = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+    // The server reads the day again for the changed scope: only patient 2 is left, and the round stays split.
+    const fresh = run("dayBoard")("2026-06-16", {items: [visits[1]]},
+      {items: [{round_id: 12, visits: [visits[1]], partial: true, split: true, visits_digest: null}]});
     assert.doesNotMatch(content(fresh), /合成患者1/);
     assert.match(content(fresh), /合成患者2/);
     run("hc.patient = 2");
@@ -1255,12 +1495,13 @@ async function checkTodayScreen() {
   };
   await run("showToday()");
   const page = byId("panel-view");
-  const todayText = content(page);
-  assert.ok(todayText.indexOf("依頼") < todayText.indexOf("合成 花子")
-    && todayText.indexOf("合成 花子") < todayText.indexOf("場所:")
+  const todayText = content(page.querySelector(".work-item-line"));
+  assert.ok(todayText.includes("合成 花子") && todayText.indexOf("合成 花子") < todayText.indexOf("依頼")
+    && todayText.indexOf("依頼") < todayText.indexOf("場所:")
     && todayText.indexOf("場所:") < todayText.indexOf("理由:")
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
-    && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
+    && todayText.indexOf("経過:") < todayText.indexOf("状態:")
+    && todayText.indexOf("状態:") < todayText.indexOf("詳細"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   const uncountedRooms = page.querySelector(".today-uncounted").querySelector("details");
   uncountedRooms.open = true; uncountedRooms.ontoggle();

@@ -576,12 +576,15 @@ def _config_rules(environment):
 def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, monkeypatch):
     launcher = _launcher()
     monkeypatch.setenv('GIT_CONFIG_COUNT', '6')
+    monkeypatch.setenv('GIT_CONFIG_KEY_0', 'http.followRedirects')
+    monkeypatch.setenv('GIT_CONFIG_VALUE_0', 'true')
     monkeypatch.setenv('GIT_CONFIG_KEY_5', 'core.hooksPath')
     monkeypatch.setenv('GIT_CONFIG_VALUE_5', '/tmp/synthetic-hooks')
     monkeypatch.setenv('GIT_SSH_COMMAND', 'synthetic-ssh')
     monkeypatch.setenv('https_proxy', 'http://127.0.0.1:9')
     env = launcher._git_environment()
-    assert _config_rules(env) == launcher.RENAMED_ORIGIN_ENV
+    expected = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.followRedirects', 'GIT_CONFIG_VALUE_0': 'false'}
+    assert _config_rules(env) == expected
     assert 'GIT_SSH_COMMAND' not in env and 'https_proxy' not in env
 
     captured = {}
@@ -594,7 +597,74 @@ def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, mo
     monkeypatch.setattr(update_discovery.owned_process, 'run_owned', run)
     update_discovery.git(['status'], checkout=str(tmp_path), environment=dict(os.environ))
     assert captured['argv'][0] == '/usr/bin/git'
-    assert _config_rules(captured['env']) == update_discovery.RENAMED_ORIGIN_ENV
+    assert _config_rules(captured['env']) == expected
+
+
+@pytest.mark.parametrize("origin,url", [
+    ("https://github.com/yusuketakuma/hermes-mcs", "https://github.com/127yuta/machisoi.git"),
+    ("https://github.com/127yuta/machisoi", "https://github.com/127yuta/machisoi"),
+    ("https://example.invalid/fork.git", "https://example.invalid/fork.git"),
+])
+def test_launcher_and_update_git_refuse_even_the_initial_https_redirect(tmp_path, monkeypatch, origin, url):
+    repo, _ = _make_repo(tmp_path)
+    _git(repo, "remote", "set-url", "origin", origin)
+    _git(repo, "config", f"http.{url}.followRedirects", "true")
+    query = ["config", "--get-urlmatch", "http.followRedirects", url]
+    launcher, real_run = _launcher(), subprocess.run
+    assert launcher._git(str(repo), *query).strip() == "true"  # the general ban alone loses to the local rule
+
+    def inspect_config(argv, timeout, env, **kwargs):
+        # Only local Git queries run. Check the exact environment handed to the transport.
+        if argv[3:] == ["ls-remote", "--get-url", url]:
+            assert origin != url
+        elif argv[3:] != ["remote", "get-url", "origin"]:
+            assert argv[3] in ("ls-remote", "fetch")
+            assert argv[-1] == ("origin" if url == origin else url)
+            argv = [*argv[:3], *query]
+        return real_run(argv, timeout=timeout, env=env, text=True, capture_output=True)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(launcher.subprocess, "run", inspect_config)
+        patched.setattr(update_discovery.owned_process, "run_owned", inspect_config)
+        for args in (["ls-remote", "--tags", "origin"], ["fetch", "--tags", "origin"]):
+            assert launcher._git(str(repo), *args).strip() == "false"
+            assert update_discovery.git_output(args, checkout=str(repo), environment=os.environ).strip() == "false"
+    assert _git(repo, *query).stdout.strip() == "true"
+
+
+@pytest.mark.parametrize("prefix", ["https://github.com/", "git@github.com:", "ssh://git@github.com/"])
+def test_generated_git_url_cannot_be_rewritten_to_a_different_destination(tmp_path, monkeypatch, prefix):
+    repo, _ = _make_repo(tmp_path)
+    source = prefix + "yusuketakuma/hermes-mcs.git"
+    target = prefix + "127yuta/machisoi.git"
+    mirror = "https://example.invalid/other.git"
+    _git(repo, "remote", "set-url", "origin", source)
+    _git(repo, "config", f"url.{mirror}.insteadOf", target)
+    _git(repo, "config", f"http.{mirror}.followRedirects", "true")
+    launcher, real_run = _launcher(), subprocess.run
+    probes = []
+
+    def local_only(argv, timeout, env, **kwargs):
+        query = argv[3:]
+        assert query in (["remote", "get-url", "origin"], ["ls-remote", "--get-url", target])
+        result = real_run(argv, timeout=timeout, env=env, text=True, capture_output=True, check=True)
+        if query[0] == "ls-remote":
+            assert result.stdout.strip() == mirror
+            setting = [*argv[:3], "config", "--get-urlmatch", "http.followRedirects", mirror]
+            assert real_run(setting, timeout=timeout, env=env, text=True, capture_output=True,
+                            check=True).stdout.strip() == "true"
+            probes.append(target)
+        return result
+
+    monkeypatch.setattr(launcher.subprocess, "run", local_only)
+    monkeypatch.setattr(update_discovery.owned_process, "run_owned", local_only)
+    for args in (["ls-remote", "--tags", "origin"], ["fetch", "--tags", "origin"]):
+        with pytest.raises(update_discovery.DiscoveryError, match="origin_unverified") as daily:
+            update_discovery.git(args, checkout=str(repo), environment=os.environ)
+        with pytest.raises(SystemExit, match="URL置換設定") as terminal:
+            launcher._git(str(repo), *args, check=False)
+        assert mirror not in str(daily.value) + str(terminal.value)
+    assert probes == [target] * 4
 
 
 def test_launcher_and_update_git_read_the_named_repository(tmp_path, monkeypatch):
@@ -694,9 +764,9 @@ def test_extract_preserves_binary_blobs_and_executable_bit(tmp_path, monkeypatch
         if args[0] == "ls-tree":
             assert args[2] == "refs/tags/v1.2.0"
             return f"100755 blob {'a' * 40}\tmcs/synthetic.sh\0"
-        assert args == ("cat-file", "--batch") and binary
+        assert args in (("cat-file", "--batch-check"), ("cat-file", "--batch")) and binary
         assert request == b"a" * 40 + b"\n"
-        return _batch_response({"a" * 40: blob}, request)
+        return _batch_response({"a" * 40: blob}, request, args[1])
 
     monkeypatch.setattr(launcher, "_git", git)
     launcher.extract("synthetic", "v1.2.0", str(tmp_path))
@@ -708,33 +778,139 @@ def test_extract_preserves_binary_blobs_and_executable_bit(tmp_path, monkeypatch
 def test_extraction_and_preflight_share_bounded_exact_blob_reads():
     launcher = _launcher()
     assert inspect.getsource(launcher._git_blobs) == inspect.getsource(update_preflight._git_blobs)
+    assert inspect.getsource(launcher._stage_blobs) == inspect.getsource(update_preflight._stage_blobs)
     blobs = {_blob_id(content): content for content in (b"", b"one\n\0\xff", b"two")}
-    entries = [("100644", oid, f"mcs/{i}") for i, oid in enumerate(list(blobs) * 25)]
+    entries = [("100644", oid, f"mcs/{i}") for i, oid in enumerate(list(blobs) * 175)]
     batches = []
 
-    def read(request):
-        batches.append(len(request.splitlines()))
-        return _batch_response(blobs, request)
+    def read(option, request):
+        batches.append((option, len(request.splitlines())))
+        return _batch_response(blobs, request, option)
 
     assert list(launcher._git_blobs(entries, read)) == [
         (mode, name, blobs[oid]) for mode, oid, name in entries]
-    assert batches == [32, 32, 11]
+    assert batches == [("--batch-check", 3), ("--batch", 256), ("--batch", 256), ("--batch", 13)]
+
+
+def test_candidate_batch_uses_actual_sizes_and_rechecks_each_time():
+    half = b"x" * (1024 * 1024)
+    blobs = {"a" * 64: half, "b" * 64: b"y", "c" * 64: half + half + b"z"}
+    entries = [("100644", key * 64, f"mcs/{i}") for i, key in enumerate("aabcb")]
+    calls = []
+
+    def read(option, request):
+        calls.append((option, tuple(request.decode().splitlines())))
+        return _batch_response(blobs, request, option)
+
+    assert list(update_preflight._git_blobs([], read)) == []
+    for _ in range(2):
+        assert list(update_preflight._git_blobs(entries, read)) == [
+            (mode, path, blobs[oid]) for mode, oid, path in entries]
+    a, b, c = blobs
+    assert calls == [("--batch-check", (a, b, c)), ("--batch", (a, a)),
+                     ("--batch", (b,)), ("--batch", (c,)), ("--batch", (b,))] * 2
+
+
+@pytest.mark.parametrize("response", [
+    b"", b"a" * 40 + b" missing\n", b"b" * 40 + b" blob 1\n", b"a" * 40 + b" tree 1\n",
+    b"a" * 40 + b" blob 1", b"a" * 40 + b" blob -1\n", b"a" * 40 + b" blob 01\n",
+    b"a" * 40 + b" blob 1\nextra", b"a" * 40 + b" blob " + b"9" * 32 + b"\n",
+])
+def test_bad_candidate_size_stops_before_requesting_contents(response):
+    def read(option, request):
+        assert option == "--batch-check" and request == b"a" * 40 + b"\n"
+        return response
+
+    with pytest.raises(ValueError):
+        list(update_preflight._git_blobs([("100644", "a" * 40, "mcs/file")], read))
+
+
+def test_candidate_oids_checked_before_any_read():
+    entries = [("100644", "a" * 40, "mcs/file"), ("100644", "b" * 40 + "\nHEAD", "mcs/second")]
+    with pytest.raises(ValueError, match="invalid Git object ID"):
+        list(update_preflight._git_blobs(entries, lambda *_: pytest.fail("unexpected Git call")))
+
+
+@pytest.mark.parametrize("failure", ["--batch-check", "--batch"])
+def test_preflight_keeps_deadline_and_rejects_failed_git_commands(monkeypatch, failure):
+    def run(argv, **kw):
+        assert kw["deadline"] == 1234 and kw["timeout"] == update_discovery.LOCAL_TIMEOUT_S
+        response = _batch_response({"a" * 40: b"ok"}, kw["input"], argv[-1])
+        return subprocess.CompletedProcess(argv, int(argv[-1] == failure), response, b"")
+
+    monkeypatch.setattr(update_preflight, "_run_with_lifetime", run)
+    with pytest.raises(update_preflight.UpdateError, match="cat-file failed"):
+        list(update_preflight._target_blobs([("100644", "a" * 40, "mcs/file")], deadline=1234))
+
+
+@pytest.mark.parametrize("failure", ["--batch-check", "--batch"])
+def test_candidate_read_timeout_stops_launcher(tmp_path, monkeypatch, failure):
+    launcher = _launcher()
+    calls = []
+
+    def run(argv, **kw):
+        if argv[3] == "ls-tree":
+            return subprocess.CompletedProcess(argv, 0, f"100644 blob {'a' * 40}\tmcs/file\0", "")
+        calls.append(argv[-1])
+        assert kw["timeout"] == 120
+        if argv[-1] == failure:
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        return subprocess.CompletedProcess(argv, 0, _batch_response({"a" * 40: b"x"}, kw["input"], argv[-1]), b"")
+
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    with pytest.raises(SystemExit, match="時間内に完了しませんでした"):
+        launcher.extract("unused", "v1.2.0", str(tmp_path))
+    assert calls == (["--batch-check"] if failure == "--batch-check" else ["--batch-check", "--batch"])
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("link", ["mcs", "mcs/sub", "mcs/sub/file"])
+def test_staging_refuses_destination_links(tmp_path, monkeypatch, link):
+    launcher = _launcher()
+    out = tmp_path / "stage"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (out / link).parent.mkdir(parents=True)
+    (out / link).symlink_to(outside / "file" if link.endswith("/file") else outside)
+    monkeypatch.setattr(launcher, "_git", _runtime_git({"mcs/sub/file": b"synthetic"}))
+    with pytest.raises(SystemExit, match="正しく取得できません"):
+        launcher.extract("unused", "v1.2.0", str(out))
+    assert list(outside.iterdir()) == []
+
+
+def test_staging_reuses_only_current_parent_chain(tmp_path, monkeypatch):
+    mkdir = os.mkdir
+    created = []
+
+    def observe(path, *args, **kwargs):
+        if "dir_fd" in kwargs:
+            created.append(path)
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", observe)
+    paths = ["mcs/a/1", "mcs/a/2", "mcs/b/1", "mcs/b/2", "mcs/c", "mcs_standalone/1"]
+    update_preflight._stage_blobs(tmp_path, [("100644", p, p.encode()) for p in paths])
+    assert created == ["mcs", "a", "b", "mcs_standalone"]
+    assert all((tmp_path / name).read_bytes() == name.encode() for name in paths)
 
 
 @pytest.mark.parametrize("response", [
     b"", b"a" * 40 + b" missing\n", b"b" * 40 + b" blob 1\nx\n",
     b"a" * 40 + b" tree 1\nx\n", b"a" * 40 + b" blob -1\n",
     b"a" * 40 + b" blob 10\nx\n", b"a" * 40 + b" blob 1\nx",
-    b"a" * 40 + b" blob 1\nx\nextra",
+    b"a" * 40 + b" blob 1\nx\nextra", b"a" * 40 + b" blob 2\nxy\n",
 ])
 def test_incomplete_or_mismatched_batch_stops_before_update(tmp_path, monkeypatch, response):
     launcher = _launcher()
+    size = b"a" * 40 + b" blob 1\n"
     monkeypatch.setattr(launcher, "_git", lambda _repo, *args, **kw:
-                        f"100644 blob {'a' * 40}\tmcs/file\0" if args[0] == "ls-tree" else response)
+                        f"100644 blob {'a' * 40}\tmcs/file\0" if args[0] == "ls-tree"
+                        else size if args[1] == "--batch-check" else response)
     with pytest.raises(SystemExit, match="正しく取得できません"):
         launcher.extract("synthetic", "v1.2.0", str(tmp_path))
     monkeypatch.setattr(update_preflight, "_run_with_lifetime",
-                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, response, b""))
+                        lambda argv, **kw: subprocess.CompletedProcess(
+                            argv, 0, size if argv[-1] == "--batch-check" else response, b""))
     with pytest.raises(update_preflight.UpdateError, match="invalid cat-file"):
         list(update_preflight._target_blobs([("100644", "a" * 40, "mcs/file")]))
 
@@ -1132,7 +1308,14 @@ def test_apply_same_head_recopies_legacy_settings_after_prior_loss(updater, monk
     assert legacy.read_bytes() == before
 
 
-def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypatch, tmp_path):
+@pytest.mark.parametrize(("fault", "expected"), [
+    ("lost", "install_options_unverified"),
+    ("provider_changed", "provider_settings_migration_unverified"),
+    ("provider_io", "provider_settings_migration_unverified"),
+    ("selection_changed", "install_options_unverified"),
+    ("selection_io", "install_options_unverified"),
+])
+def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypatch, tmp_path, fault, expected):
     _apply_env(updater, monkeypatch)
     sha = _release(tmp_path / 'remote-work', tmp_path / 'remote.git', 'v1.2.0', {'f.txt': 'new'})
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda *_a, **_k: sha)
@@ -1142,18 +1325,58 @@ def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypat
     legacy.write_text('{"v": 1, "install_args": ["--no-llm"]}')
     original = legacy.read_bytes()
 
+    journal_at_return = []
+    if fault != "lost":
+        # Enter the provider migration path, with a synthetic bridge between the two test commits.
+        monkeypatch.setattr(update_apply, "_provider_migration_needed", lambda: True)
+        monkeypatch.setattr(update_apply, "_provider_bridge_verified", lambda previous, target: target == sha)
+
+    def unreadable(*args, **kwargs):
+        raise OSError("synthetic private diagnostic")
+
     def old_writer_after_migration(_sha, *, run_lock_fd):
-        config.write_text('{"unknown": {"keep": true}}')
+        journal_at_return.append(Path(updater.STATE_PATH).read_bytes())
+        if fault == "lost":
+            config.write_text('{"unknown": {"keep": true}}')
+            return
+        assert json.loads(journal_at_return[0])["applying"]["provider_settings_migration_required"] is True
+        if fault.startswith("provider"):
+            snapshots = iter([{"mode": "split", "snapshot": n} for n in (1, 2)])
+            reader = unreadable if fault == "provider_io" else lambda *a, **kw: next(snapshots)
+            monkeypatch.setattr(update_preflight.provider_settings, "read", reader)
+            monkeypatch.setattr(update_apply, "_provider_migration_needed", update_preflight._provider_migration_needed)
+        else:
+            monkeypatch.setattr(update_apply, "_provider_migration_needed", lambda: False)
+            snapshots = iter(("original", "changed"))
+            inspect = unreadable if fault == "selection_io" else lambda *a, **kw: next(snapshots)
+            monkeypatch.setattr(update_preflight.install_options, "inspect", inspect)
 
     monkeypatch.setattr(updater, '_run_post_merge', old_writer_after_migration)
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
-    monkeypatch.setattr(updater, '_rollback_tree', lambda *_a, **_k: None)
+    monkeypatch.setattr(updater, '_rollback_tree', lambda *_a, **_k: pytest.fail('completed child must not roll back'))
     monkeypatch.setattr(update_apply, '_rollback_tree', updater._rollback_tree)
     monkeypatch.setattr(update_recovery, '_rollback_tree', updater._rollback_tree)
     assert updater.apply('v1.2.0', sha, None) == 1
     state = updater.journal_store.load_state(updater.STATE_PATH)
     assert not state.get('applied')
-    assert 'install_options_unverified' in state['attempts']['v1.2.0']['detail']
+    assert journal_at_return == [Path(updater.STATE_PATH).read_bytes()]
+    assert settings_migration_receipt.completion_pending(updater.DATA)
+    assert Path(updater.MARKER_PATH).exists()
+    report = json.loads(Path(updater.REPORT_PATH).read_text())
+    assert report["result"] == "recovery_incomplete"
+    assert report["detail"] == "apply_completion_unverified: " + expected
+    # The child returned before verification failed. Its writes cannot safely be rolled back
+    # as an ordinary failed attempt or retried as a fresh update.
+    assert state['applying']['sha'] == sha
+    marker = Path(updater.DATA).parent / settings_migration_receipt.COMPLETION_NAME
+    receipt = json.loads(marker.read_bytes())
+    assert receipt['kind'] == 'update-completion' and receipt['phase'] == 'post_merge'
+    assert receipt['start_digest'] == updater.journal_store.completion_digest(state)
+    assert legacy.read_bytes() == original
+    evidence = (marker.read_bytes(), Path(updater.STATE_PATH).read_bytes(), config.read_bytes())
+    assert updater.apply('v1.2.0', sha, None) == 2
+    assert updater.rollback() == 2
+    assert (marker.read_bytes(), Path(updater.STATE_PATH).read_bytes(), config.read_bytes()) == evidence
     assert legacy.read_bytes() == original
 
 
@@ -1454,8 +1677,8 @@ def _runtime_git(files):
         if args[0] == "ls-tree":
             assert args[4:] == ("mcs", "mcs_standalone", "deployment/recovery", *update_policy.CANDIDATE_RUNTIME_ASSETS)
             return "".join(f"100644 blob {_blob_id(contents)}\t{name}\0" for name, contents in files.items())
-        assert args == ("cat-file", "--batch") and binary
-        return _batch_response(blobs, request)
+        assert args in (("cat-file", "--batch-check"), ("cat-file", "--batch")) and binary
+        return _batch_response(blobs, request, args[1])
 
     return git
 
@@ -1878,12 +2101,60 @@ def test_post_apply_low_disk_alone_does_not_fail_a_finished_update(monkeypatch, 
     assert ("空き容量" in output) is complete and ("完了を確認できません" in output) is not complete
 
 
+def test_partial_fetch_and_no_tags_point_to_the_checked_update_path(tmp_path, monkeypatch, capsys):
+    launcher = _launcher()
+    commands = {"rev-parse": str(tmp_path), "fetch": None, "ls-remote": "", "tag": ""}
+    monkeypatch.setenv("MCS_ROOT", str(tmp_path / "runtime"))
+    monkeypatch.setattr(launcher, "_git", lambda repo, command, *args, **kw: commands[command])
+    with pytest.raises(SystemExit, match="公開版が見つかりません") as error:
+        launcher.main(["--repo", str(tmp_path), "plan"])
+    for message in (str(error.value), capsys.readouterr().err):
+        assert "docs/guides/UPGRADE_AGENT.md" in message and "取得元" in message
+        assert "§1" in message and "§2" in message and "fetch --tags origin" not in message
+
+
+@pytest.mark.parametrize("message", ["NO_RELEASE_TAGS", "ORIGIN_UNVERIFIED", None])
+def test_guide_only_shows_fixed_origin_guidance(monkeypatch, capsys, message):
+    launcher = _launcher()
+
+    def stopped(argv):
+        raise SystemExit(getattr(launcher, message) if message else "CANARY")
+
+    monkeypatch.setattr(launcher, "_main", stopped)
+    assert launcher.main(["guide"]) == 1
+    output = capsys.readouterr().out
+    assert "CANARY" not in output
+    assert ("UPGRADE_AGENT.md" in output) is bool(message)
+
+
+def test_launcher_cannot_ignore_a_failed_origin_lookup_as_a_partial_fetch(tmp_path, monkeypatch):
+    launcher = _launcher()
+
+    def refused(argv, **kwargs):
+        assert argv[3:] == ["remote", "get-url", "origin"]
+        return subprocess.CompletedProcess(argv, 128, "https://CANARY@github.com/127yuta/hermes-mcs", "CANARY")
+
+    monkeypatch.setattr(launcher.subprocess, "run", refused)
+    with pytest.raises(SystemExit, match="git remote") as failure:
+        launcher._git(str(tmp_path), "fetch", "--tags", "origin", check=False)
+    assert "CANARY" not in str(failure.value)
+
+
 def test_launcher_tolerates_a_refused_moved_tag_and_skips_withdrawn_tags(tmp_path, monkeypatch):
     """Regression: one moved tag made `git fetch --tags` exit 1 and stopped
     every update; a tag withdrawn from origin was offered as the newest."""
     launcher = _launcher()
-    monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **kw:
-                        subprocess.CompletedProcess(a[0], 1, "", "would clobber existing tag"))
+    monkeypatch.setattr(launcher, "time", SimpleNamespace(monotonic=iter([10, 12]).__next__))
+
+    def run(argv, **kwargs):
+        if argv[3:] == ["remote", "get-url", "origin"]:
+            assert kwargs["timeout"] == 30
+            return subprocess.CompletedProcess(argv, 0, "/synthetic/remote.git\n", "")
+        assert argv[3:] == ["fetch", "--tags", "origin"]
+        assert kwargs["timeout"] == 118
+        return subprocess.CompletedProcess(argv, 1, "", "would clobber existing tag")
+
+    monkeypatch.setattr(launcher.subprocess, "run", run)
     assert launcher._git(str(tmp_path), "fetch", "--tags", "origin", check=False) is None
     listing = {"tag": "v1.2.0\nv1.3.0\n",
                "ls-remote": "a" * 40 + "\trefs/tags/v1.2.0\n" + "b" * 40 + "\trefs/tags/v1.1.0\n"}

@@ -1299,13 +1299,13 @@ def _quality_scope(st):
 
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
-    if cloud_policy.stopped(ledger) and not cloud_policy.semantic_kept_local(cfg):
-        _note("cloud_stopped")
-        return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
     st.key = semantic_jev.api_key()
-    st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
     st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
     st.judge_local = semantic_policy.local_judge(st.scfg)
+    if cloud_policy.stopped(ledger) and not st.judge_local:
+        _note("cloud_stopped")
+        return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
+    st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
     route = st.quality_route or patient_context_refresh_state._route(cfg, pid)
     # A locally produced artifact (a local fallback or a local route) has optional quality checks.
     local_quality = bool(isinstance(base_meta, dict) and not base_meta.get('provider')
@@ -1685,6 +1685,15 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         raise ValueError("patient_context_prompt_capacity")
     started = patient_context_refresh_state.time.monotonic()
     fmt = "plain"
+    prior_send = False
+
+    def _defer_before_send(reason):
+        # A refusal before this send cannot return the overview's generation
+        # allowance if an earlier probe or body already reached the wire.
+        if prior_send and schema_name == "patient_context_summary":
+            reason = "patient_context_endpoint_unavailable"
+        return patient_context_refresh_state.Deferred(reason)
+
     if provider is not None:
         selection = getattr(provider, "selection", None)
         import cloud_policy
@@ -1704,9 +1713,14 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         # window applies from the send, and a turn won with less than a
         # call left is reported busy rather than sent to time out
         format_key = (endpoint, model)
-        fmt = local_llm.cached_format(
-            _FORMAT_MODES, endpoint, model, ("schema", "object", "plain"),
-            _FORMAT_PROBE_RETRY_S, patient_context_refresh_state.time.monotonic)
+
+        def _cached_format():
+            return local_llm.cached_format(
+                _FORMAT_MODES, endpoint, model, ("schema", "object", "plain"),
+                _FORMAT_PROBE_RETRY_S, patient_context_refresh_state.time.monotonic)
+
+        fmt = _cached_format()
+        remember_downgrade = True
         if fmt is None and schema is not None:
             probe_err: dict = {}
             with local_llm.call_route(metric_route, inherit=True):
@@ -1715,17 +1729,22 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                     client_route="mcs.patient_context", retry_s=_FORMAT_PROBE_RETRY_S,
                     timeout=10, deadline=deadline, slot=local_llm.request_slot(),
                     error_out=probe_err, verify=lambda text: loads_dict(text) is not None, clock=patient_context_refresh_state.time.monotonic)
+            prior_send = bool(probe_err.get("sent"))
             if probe is None:
                 kind = probe_err.get("kind")
-                raise patient_context_refresh_state.Deferred(
+                raise _defer_before_send(
                     "patient_context_turn_busy" if kind == "busy" else
                     "patient_context_endpoint_unavailable" if probe_err.get("status") == 503 else
                     "patient_context_endpoint_unsent")
             fmt = probe
+            # A body refusal says nothing about a stronger format whose
+            # probe was inconclusive. Preserve the probe's immediate expiry.
+            remember_downgrade = _cached_format() is not None
         fmt = fmt or "object"
 
         def _format_downgraded(next_fmt, _response, _err, _count):
-            _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
+            if remember_downgrade:
+                _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
 
         def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
             return {"extra_payload": {"id_slot": local_llm.request_slot()}}
@@ -1743,6 +1762,9 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                 on_downgrade=_format_downgraded)
         response = result.response
         fmt = result.format
+        # A downgrade requires an HTTP response. A sender invocation alone
+        # could instead have been refused before transmission.
+        prior_send = prior_send or result.downgrades > 0
     if call_metrics is not None and isinstance(response, dict):
         usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
         row = {"seconds": round(max(0.0, patient_context_refresh_state.time.monotonic() - started), 3),
@@ -1755,12 +1777,9 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
             row["output_tokens"] = output_tokens
         call_metrics.append(row)
     if response and response.get("admission"):
-        raise patient_context_refresh_state.Deferred("patient_context_admission_deferred")
+        raise _defer_before_send("patient_context_admission_deferred")
     if provider is None and response is None and err.get("kind") in ("busy", "unreachable", "not_sent"):
-        # nothing reached the model (lane 2 held the GPU turn, connection
-        # refused, request never sent): like extraction/semantic, a hold
-        # without charging the patient an attempt
-        raise patient_context_refresh_state.Deferred(
+        raise _defer_before_send(
             "patient_context_turn_busy" if err.get("kind") == "busy" else "patient_context_endpoint_unsent")
     if provider is None and response and response.get("status") == 503:
         # still loading the model: the call did no work, same no-charge hold
@@ -1769,6 +1788,11 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if (evidence_out is not None and isinstance(response, dict) and response.get("status") == 200
             and isinstance(response.get("text"), str)):
         evidence_out.append((prompt, response["text"]))
+    if (provider is None and schema_name == "patient_context_scan" and response
+            and response.get("status") in local_llm.FORMAT_REJECT_STATUSES
+            and response.get("rejection") == "context_overflow"):
+        # Reuse the scan planner's pre-send capacity path for server token limits.
+        raise ValueError("patient_context_prompt_capacity")
     acceptance = local_llm.acceptance_error(response)
     if acceptance == "length_stop":
         raise ValueError("patient_context_length_stop")

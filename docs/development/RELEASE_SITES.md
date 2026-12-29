@@ -1,6 +1,8 @@
-# v1.5.2で体験版とマニュアルを初めて公開する
+# v1.5.2の体験版とマニュアルを初めて公開したときの手順
 
-リリース担当者は[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)でv1.5.2を公開した後、同じコミットから作った2サイトを順に配備します。タグだけの版、下書き、プレリリースでは配備しません。
+**初回の公開は完了しています。以下のコマンドは再実行しないでください。** 当時はリポジトリの改名前です。v1.5.2のタグに含まれる検査ツールは旧名を照合し、改名後のツールは公開対象と異なるコミットからの実行を拒みます。後続版は[リリース手順](RELEASE_NOTES.md)と、この文書の末尾にある自動更新の条件を確認してください。
+
+リリース担当者は[GitHub Releases](https://github.com/127yuta/machisoi/releases)でv1.5.2を公開した後、同じコミットから作った2サイトを順に配備します。タグだけの版、下書き、プレリリースでは配備しません。
 
 | 公開先 | 公開後に確かめること |
 | --- | --- |
@@ -25,7 +27,7 @@
 公開対象のコミットを取り出した、変更のない作業ツリーで実行します。GitHub CLIにはリリース、Actionsの結果と配布物、リポジトリ変数、Issueを読む権限が必要です。
 
 ```sh
-repo=127yuta/hermes-mcs
+repo=127yuta/machisoi
 commit=$(git rev-parse --verify 'refs/tags/v1.5.2^{commit}')
 git rev-parse HEAD
 git status --short
@@ -80,7 +82,15 @@ python3 -IB "$tool" check --work "$private/sites"
 - 片方が一致し、もう片方が未作成で送信の記録もない場合は、原因を取り除いて同じ作業先で `publish` を再開します。
 - 実行のやり直しやタグの移動で根拠が変わった場合は、古い計画を使えません。配備済みの内容と今回の対象を確定してから、対応を判断してください。
 
-## 次の版から
+## v1.5.3以降は正式公開時に両サイトを更新する
 
-- [体験版の更新](../../scripts/development/careboard_demo/cloudflare/README.md)は公開中の版を照合し、更新が必要なときに検査と配備を行います。
-- [マニュアルの自動更新](../../scripts/development/manual_site/README.md#自動更新の承認を得た後の準備)には変更できない正式なリリース、中央登録の成功、期限内の登録記録、専用の公開設定が必要です。初回公開ではこれらの条件を変更しません。
+GitHubで正式版を公開すると、[体験版のワークフロー](../../.github/workflows/careboard-demo.yml)が `main` に両サイトの更新を依頼します。タグの作成、下書き、プレリリースでは配信しません。`release-publish` で公開したときは、正式公開の通知が届かなくても、中央登録まで成功すると両サイトがそれぞれ更新を始めます。v1.5.2専用の初回公開手順は繰り返しません。
+
+| 公開先 | 更新の条件 | 更新されないとき |
+|---|---|---|
+| [体験版](../../scripts/development/careboard_demo/cloudflare/README.md) | `CAREBOARD_PUBLIC=on` で、正式版と現在の配信内容が異なる | 公開先と直前の処理を確認し、必要な場合だけ `main` で `action=reconcile` を実行します。 |
+| [マニュアル](../../scripts/development/manual_site/README.md#自動更新の承認を得た後の準備) | `MACHISOI_MANUAL_PUBLIC=on` で、変更できない正式版と検証記録が一致する | v1.5.3は正式版の `release_id`、中央登録を使う版は `verify-register` に成功した実行の `run_id` で照合します。 |
+
+v1.5.3は新規導入とMacでの再導入に限ります。両サイトとも、同じタグとコミットに対するCI・新規導入の結果と、正式版に添付した画像・検証記録を確認します。中央登録済みとは扱いません。マニュアルの自動配信設定が未設置の場合に限り、[担当者による配信](../../scripts/development/manual_site/README.md#v153のマニュアルを担当者が配信する)を使えます。
+
+公開後は[体験版の版情報](https://machisoi-demo.phcs.workers.dev/version.json)と[マニュアルの版情報](https://machisoi-manual.phcs.workers.dev/version.json)を別々に開きます。正式版のタグとコミット、配信中の版のID、配分100%、プレビューの無効化、本文とヘッダーを確認し、各サイトで主な操作を試してください。片方だけ更新された場合は、未更新のサイトと原因を記録します。配備の結果が分からないときは、先に配備履歴を調べてください。

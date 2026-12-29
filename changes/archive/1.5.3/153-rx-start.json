@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "患者の処方欄からQR・手入力・前回Doを選択",
+  "summary": "処方を始める操作を1か所に集めました。編集中や登録結果を確認中に別の入力欄を開こうとすると、作業中の欄に戻れます。過去の処方を複写するときは、処方元と日付を見て選べます。",
+  "upgrade": "QRの読み取りは従来どおり初期設定では無効です。職員の権限や登録前の確認に変更はありません。",
+  "details": [
+    "原本から入力画面へ戻るときは、直前に編集した薬の欄と選択範囲に戻ります。",
+    "他の職員が選ばれたあとに届いた書類は、現在の入力画面に表示しません。",
+    "前回Doの途中で患者を切り替えたときは、処方を写さず、患者情報の表示を更新するよう案内します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_scan.js"
+  ]
+}

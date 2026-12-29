@@ -1,13 +1,15 @@
 """処方元（医療機関・診療科）を1つの記録にまとめ、表記ゆれで数え方が割れないようにする。"""
 from __future__ import annotations
 
+from itertools import combinations
 import json
 import sqlite3
 import time
 
 from homecare_records import InvalidFields, require_actor, text_field
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive, search_fold
+import pharmacy_instruction_store as instruction_store
 
 # Corporate forms and care-of words stripped only when pairing merge candidates; never merged automatically.
 STRIP_WORDS = ("医療法人", "一般社団法人", "社団法人", "公益財団法人", "財団法人", "株式会社", "有限会社", "法人")
@@ -60,14 +62,46 @@ def get(db, source_id):
     return dict(row)
 
 
-def _spelling(db, keys):
+def _spellings(db, keys, *, merged_names=False):
+    if not keys:
+        return {}
+    marks, args = in_values(keys)
+    name = ",target.name AS merged_institution" if merged_names else ""
+    join = ("LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL "
+            if merged_names else "")
+    return {row["fold_key"]: row for row in db.execute(
+        f"SELECT s.fold_key,s.source_id,s.merged_into,s.name,s.department{name} FROM pharmacy_rx_sources s "
+        f"{join}WHERE s.fold_key IN ({marks})", args)}
+
+
+def _matching_spelling(rows, keys):
     """An old joined key can refer to a different split between institution and department."""
     for key in keys:
-        row = db.execute("SELECT source_id, merged_into, name, department FROM pharmacy_rx_sources WHERE fold_key=?",
-                         (key,)).fetchone()
+        row = rows.get(key)
         if row and (key == keys[0] or fold_of(row["name"], row["department"]) == keys[0]):
             return row
     return None
+
+
+def _spelling(db, keys):
+    return _matching_spelling(_spellings(db, keys), keys)
+
+
+def match_identities(db, spellings):
+    """Resolve each exact spelling and its active merge target in one read, without inferring reverse aliases."""
+    pairs = {pair: _spelling_keys(*pair) for pair in dict.fromkeys(spellings)}
+    rows = _spellings(db, sorted({key for keys in pairs.values() for key in keys}), merged_names=True)
+    result = {}
+    for pair, keys in pairs.items():
+        found = _matching_spelling(rows, keys)
+        result[pair] = {"source_key": (found["merged_into"] or found["source_id"]) if found else None,
+                        "merged_institution": found["merged_institution"] if found else None}
+    return result
+
+
+def find_many(db, spellings):
+    """Resolve all (institution, department) pairs in one read, including old spellings with a pipe."""
+    return {pair: item["source_key"] for pair, item in match_identities(db, spellings).items()}
 
 
 def find(db, name, department=""):
@@ -133,13 +167,37 @@ def for_patient(db, patient_id):
         f"WHERE p.patient_id=? AND {EFFECTIVE} ORDER BY s.source_id DESC", (patient_id,))]
 
 
+def _usable_previous(db, items):
+    """Check the selected editions against stored positions, including components and diluents."""
+    from pharmacy_prescriptions import bind_course_members
+
+    instruction_store.attach(db, "prescription", items)
+    lines = {item["prescription_id"]: [] for item in items if "instructions" in item}
+    if not lines:
+        return items
+    marks, args = in_values(lines)
+    for row in db.execute("SELECT prescription_id,position FROM pharmacy_prescription_lines "
+                          f"WHERE prescription_id IN ({marks}) ORDER BY prescription_id,position", args):
+        lines[row["prescription_id"]].append(row)
+    for item in items:
+        if "instructions" in item:
+            bind_course_members(item, lines[item["prescription_id"]], [], for_review=True)
+            item.pop("instructions", None)
+    return [item for item in items if not item.get("unreadable_targets")]
+
+
 def previous_for_patient(db, patient_id, *, used=()):
+    """Only copyable records can authorize an explicit source at registration."""
+    return previous_choices(db, patient_id, used=used)["previous"]
+
+
+def previous_choices(db, patient_id, *, used=()):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
-    Read only the choice labels and versions here, never every prescription's lines.
+    Only the chosen editions with instructions need individual row numbers, never the full history.
     """
-    from pharmacy_prescriptions import EFFECTIVE
+    from pharmacy_prescriptions import EFFECTIVE, course_counts
 
     def key(row):
         return group_key(row["effective_source_id"], row["institution"], row["department"])
@@ -156,20 +214,42 @@ def previous_for_patient(db, patient_id, *, used=()):
         if len(rows) != len(used):
             raise ValueError("not_found")
         excluded = {key(row) for row in rows}
-    return [dict(row) for row in db.execute(f"""
-        SELECT patient_id, prescription_id, version, issued_on, institution, department, prescription_kind,
-               effective_source_id
+    items = [dict(row) for row in db.execute(f"""
+        SELECT patient_id, prescription_id, version, instruction_version, issued_on, dispensed_on,
+               institution, department, prescription_kind, effective_source_id, merged_institution, merged_department,
+               EXISTS (
+                 SELECT 1 FROM pharmacy_prescription_prep_members m WHERE m.prescription_id=latest.prescription_id
+                   AND NOT EXISTS (SELECT 1 FROM pharmacy_prescription_lines l
+                       WHERE l.prescription_id=latest.prescription_id AND l.position=m.position)
+               ) AS missing_member
         FROM (
-          SELECT p.*, coalesce(s.merged_into, p.source_id) AS effective_source_id, row_number() OVER (
+          SELECT p.*, coalesce(s.merged_into, p.source_id) AS effective_source_id,
+                 target.name AS merged_institution, target.department AS merged_department,
+                 row_number() OVER (
             PARTITION BY coalesce(s.merged_into, p.source_id),
                          CASE WHEN p.source_id IS NULL THEN p.institution END,
                          CASE WHEN p.source_id IS NULL THEN p.department END
             ORDER BY p.issued_on DESC, p.prescription_id DESC
           ) AS rank
           FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
+          LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL
           WHERE p.patient_id=? AND {EFFECTIVE}
-        ) WHERE rank=1 ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
-            if not excluded or key(row) not in excluded]
+        ) latest WHERE rank=1
+        ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
+             if not excluded or key(row) not in excluded]
+    # Keep the ordering before either filter. A sole surviving source is not necessarily
+    # the latest prescription, nor was it necessarily the only source to choose from.
+    choices = _usable_previous(db, [item for item in items if not item.pop("missing_member")])
+    counts = course_counts(db, [item["prescription_id"] for item in choices])
+    for item in choices:
+        rp_count, drug_count = counts.get(item["prescription_id"], (0, 0))
+        item["rp_count"] = rp_count
+        item["drug_count"] = drug_count
+    result = {"previous": choices}
+    if len(choices) < len(items):
+        latest_available = choices and choices[0]["prescription_id"] == items[0]["prescription_id"]
+        result["previous_omitted"] = "other" if latest_available else "latest"
+    return result
 
 
 def institution_names(db, patient_id):
@@ -184,22 +264,31 @@ def institution_names(db, patient_id):
 def candidates(db):
     """Deterministic merge candidates: folded-equal after stripping corporate words, or one folded name inside the other."""
     records = for_office(db)
+    if len(records) < 2:
+        return []
     targets = {row["merged_into"] for row in records if row["merged_into"] is not None}
-    rows = [row for row in records if row["merged_into"] is None]
+    words = tuple(search_fold(word) for word in STRIP_WORDS)
+    rows = []
+    for row in records:
+        if row["merged_into"] is not None:
+            continue
+        name = search_fold(row["name"])
+        if not name:
+            continue
+        stripped = name
+        for word in words:
+            stripped = stripped.replace(word, "")
+        rows.append((row, name, stripped))
+
     pairs = []
-    for index, one in enumerate(rows):
-        for other in rows[index + 1:]:
-            a, b = search_fold(one["name"]), search_fold(other["name"])
-            if not a or not b or a == b and one["department"] != other["department"]:
-                continue
-            stripped_a, stripped_b = a, b
-            for word in STRIP_WORDS:
-                stripped_a, stripped_b = stripped_a.replace(search_fold(word), ""), stripped_b.replace(search_fold(word), "")
-            if a in b or b in a or (stripped_a and stripped_a == stripped_b):
-                # A source may have many spellings pointing at it, but a spelling only follows one hop.
-                source, target = (other, one) if one["source_id"] in targets else (one, other)
-                if source["source_id"] not in targets:
-                    pairs.append({"from": source, "into": target})
+    for (one, a, stripped_a), (other, b, stripped_b) in combinations(rows, 2):
+        if a == b and one["department"] != other["department"]:
+            continue
+        if a in b or b in a or (stripped_a and stripped_a == stripped_b):
+            # A source may have many spellings pointing at it, but a spelling only follows one hop.
+            source, target = (other, one) if one["source_id"] in targets else (one, other)
+            if source["source_id"] not in targets:
+                pairs.append({"from": source, "into": target})
     return pairs
 
 

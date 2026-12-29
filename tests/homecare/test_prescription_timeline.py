@@ -5,6 +5,7 @@ import homecare_store
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+from rx_separate_testkit import create_separate
 from rx_testkit import line
 
 
@@ -17,20 +18,21 @@ def test_effective_timeline_matches_detail_across_page_boundary(tmp_path):
         patient = records.create(db, "patient", {"name": "合成", "phone": "000"},
                                  actor=actor, registry=registry)["patient_id"]
 
-        def add(day, institution, kind="regular", *, copied_from=None):
-            return prescriptions.create(db, {
+        def add(day, institution, kind="regular", *, copied_from=None, create=prescriptions.create):
+            return create(db, {
                 "copied_from": copied_from, "prep_groups": [], "mixes": [],
                 "patient_id": patient, "issued_on": f"2026-11-{day:02}", "institution": institution,
                 "prescription_kind": kind, "lines": [line(f"合成薬{day}", days=7)]}, actor=actor)
 
+        assert prescriptions.effective_history(db, patient, 14) == (0, [])
         first = add(1, "合成A院")
         cancelled = add(2, "合成A院")
         prescriptions.void(db, cancelled["prescription_id"], "duplicate", "",
                            expected_version=cancelled["version"], actor=actor)
         second = add(3, "合成B院", copied_from=cancelled["prescription_id"])
-        add(3, "合成B院")
+        add(3, "合成B院", create=create_separate)
         add(4, "合成B院", "temporary")
-        add(5, "合成C院")
+        prior_c = add(5, "合成C院")
         add(6, "")
         for day in range(7, 16):
             add(day, "合成B院")
@@ -56,5 +58,19 @@ def test_effective_timeline_matches_detail_across_page_boundary(tmp_path):
             assert item["unchosen"] == selected["unchosen"]
             diff = copying.compare_course(prior, rx) if prior else []
             assert item["differences"] == diff[:8] and item["difference_count"] == len(diff)
+
+        # Same-day ties use descending IDs. Both partners lie outside this page.
+        current_b = add(17, "合成B院")
+        current_c = add(17, "合成C院")
+        queries.clear()
+        db.set_trace_callback(queries.append)
+        recent = copying.timeline_events(db, patient, limit=2)
+        db.set_trace_callback(None)
+        assert len(queries) <= 9
+        assert recent["total"] == 17 and recent["truncated"]
+        assert [(item["prescription_id"], item["previous"]) for item in recent["items"]] == [
+            (current_c["prescription_id"], copying.reference(prior_c)),
+            (current_b["prescription_id"], copying.reference(expected[0])),
+        ]
     finally:
         db.close()

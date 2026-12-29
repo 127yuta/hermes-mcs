@@ -19,10 +19,10 @@ import time
 
 import update_developers
 from homecare_staff_login import staff_login
-from mcs_util import valid_text
-from mcs_util import canonical, payload_hash
+from mcs_util import canonical, payload_hash, positive, strict_json, valid_hash, valid_text, valid_uuid
 from update_policy import RELEASE_TAG_RE, update_mode
-from operation_contract import (bounded_integer, bounded_retry_update, parse_retry_object, read_retry_payload,
+from operation_contract import (ROUND_CONFIRMATION_STATES, bounded_integer, bounded_retry_update,
+                                parse_retry_object, read_retry_payload,
                                 retire_fresh_input_sql, retire_progress_sql, retry_error, retry_job_row,
                                 valid_semantic_targets)
 from mcs_queries import SEMANTIC_CONTROL_KIND as _CONTROL_ARTIFACT
@@ -408,7 +408,7 @@ def _apply_round_confirmation_tx(db, req: dict, now: float) -> tuple[str | None,
     result = {"message_id": req["message_id"], "state": req["state"], "at": now}
     if req["state"] == "assigned":
         card = db.execute(
-            """SELECT c.card_id FROM notification_cards c
+            """SELECT c.card_id,c.revoked_at FROM notification_cards c
                JOIN notification_view_manifests m ON m.card_id=c.card_id
                JOIN json_each(m.shown) j ON j.type='integer' AND j.value=?
                WHERE c.kind='thread' AND c.delivery_state!='revoked' AND m.invalidated=0
@@ -416,20 +416,29 @@ def _apply_round_confirmation_tx(db, req: dict, now: float) -> tuple[str | None,
             (req["message_id"],)).fetchone()
         if card is None and row["parent_id"] is not None:
             card = db.execute(
-                """SELECT card_id FROM notification_cards
+                """SELECT card_id,revoked_at FROM notification_cards
                    WHERE kind='thread' AND delivery_state!='revoked'
                      AND project_id=? AND root_message_id IN (?,?)
                    ORDER BY card_id DESC LIMIT 1""",
                 (req["project_id"], req["message_id"], row["parent_id"])).fetchone()
         if card is not None:
-            db.execute(
+            # Checked after the pick: filtering in SQL would hand the claim to an older card.
+            if card["revoked_at"] is not None:
+                return "confirmation_changed", {}
+            # SQLite promotes an overflowing integer to REAL. Only issue an exact version.
+            assigned = db.execute(
                 """INSERT INTO notification_triage(card_id,owner,defer_until,state,revision,last_actor,updated_at)
                    VALUES(?,?,NULL,'assigned',1,?,?)
                    ON CONFLICT(card_id) DO UPDATE SET owner=excluded.owner,defer_until=NULL,
                      state='assigned',revision=revision+1,last_actor=excluded.last_actor,
-                     updated_at=excluded.updated_at""",
-                (card["card_id"], req["actor"], req["actor"], now))
-            return None, {**result, "card_id": card["card_id"], "record": "notification_triage"}
+                     updated_at=excluded.updated_at
+                   WHERE typeof(revision)='integer' AND revision>=0 AND revision<?
+                   RETURNING revision""",
+                (card["card_id"], req["actor"], req["actor"], now, 2**63 - 1)).fetchone()
+            if assigned is None:
+                return "confirmation_changed", {}
+            return None, {**result, "card_id": card["card_id"], "record": "notification_triage",
+                          "triage_revision": assigned["revision"]}
     cursor = db.execute(
         """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,receipt_ref,at)
            VALUES(?,?,?,?,?,?,?)""",
@@ -469,48 +478,193 @@ def _apply_round_confirmation_batch_tx(db, req: dict, now: float) -> tuple[str |
                   "count": len(inserted), "entries": inserted}
 
 
-def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
-    """Withdraw one still-live round record, or release the triage assignment that operation made.
-
-    Single and batch confirmations are both keyed by ``round_confirmations.command_id`` (a batch
-    entry's id lives only there), so that row is looked up first; the receipt is read only for an
-    assignment that went to ``notification_triage`` instead.
-    """
-    row = db.execute(
-        "SELECT * FROM round_confirmations WHERE command_id=? AND withdrawn_at IS NULL",
-        (req["confirmation_command_id"],)).fetchone()
-    if row is not None:
-        if row["project_id"] != req["project_id"] or row["message_id"] != req["message_id"]:
-            return "confirmation_not_found", {}
-        if row["actor"] != req["actor"]:
-            return "confirmation_changed", {}
-        db.execute("UPDATE round_confirmations SET withdrawn_at=? WHERE confirmation_id=?",
-                   (now, row["confirmation_id"]))
-        return None, {"record": "round_confirmations", "confirmation_id": row["confirmation_id"],
-                      "message_id": row["message_id"],
-                      "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
-    original = db.execute(
-        "SELECT project_id,receipt_json FROM command_receipts WHERE command_id=? AND outcome='applied'",
-        (req["confirmation_command_id"],)).fetchone()
+def _read_round_receipt(row) -> dict | None:
+    """Read the direct receipt once. A batch entry id can also name an unrelated command."""
+    if not isinstance(row["receipt_json"], str):
+        return None
     try:
-        receipt = json.loads(original["receipt_json"] or "{}") if original is not None else {}
+        receipt = strict_json(row["receipt_json"])
     except (TypeError, ValueError, RecursionError):
-        receipt = {}
-    if not isinstance(receipt, dict):
-        receipt = {}
-    card_id = receipt.get("card_id")
-    if receipt.get("record") != "notification_triage" or type(card_id) is not int or card_id <= 0 \
-            or original["project_id"] != req["project_id"] or receipt.get("message_id") != req["message_id"]:
+        return None
+    at = row["processed_at"]
+    digest = row["payload_hash"]
+    if (not isinstance(receipt, dict) or receipt.get("outcome") != row["outcome"]
+            or receipt.get("command_id") != row["command_id"] or not valid_uuid(row["command_id"])
+            or not valid_hash(digest) or receipt.get("payload_hash", digest) != digest
+            or not finite_number(receipt.get("processed_at")) or receipt["processed_at"] != at):
+        return None
+    if "record" not in receipt:
+        return receipt
+    # Only round receipts bind these fields. A separate task can name a request in the body alone.
+    if (row["outcome"] != "applied" or "payload_hash" not in receipt or at <= 0
+            or not positive(receipt.get("project_id")) or receipt["project_id"] != row["project_id"]
+            or not valid_text(receipt.get("actor"), 120) or {"kind", "action"} & receipt.keys()
+            or row["request_id"] is not None
+            or any(receipt.get(k) is not None for k in ("error", "request_id", "revision", "before", "after", "loop_ref"))):
+        return None
+    return receipt
+
+
+def _is_round_registration(receipt: dict) -> bool:
+    """Distinguish a confirmation or assignment from a withdrawal of the same record type."""
+    cmd = "ops.round_confirmation_batch" if "entries" in receipt else "ops.round_confirmation"
+    if (receipt.get("cmd", cmd) != cmd or {"withdrawn", "confirmation_command_id"} & receipt.keys()
+            or not finite_number(receipt.get("at")) or receipt["at"] != receipt["processed_at"]):
+        return False
+    if receipt.get("record") == "notification_triage":
+        # Older receipts still identify the post, but cannot establish a card version.
+        return (receipt.get("state") == "assigned" and not {"entries", "count", "confirmation_id"} & receipt.keys()
+                and positive(receipt.get("message_id")) and positive(receipt.get("card_id"))
+                and ("triage_revision" not in receipt or positive(receipt["triage_revision"])))
+    return receipt.get("record") == "round_confirmations" and not {"card_id", "triage_revision"} & receipt.keys()
+
+
+def _unrelated_to_round(receipt: dict) -> bool:
+    """A missing record field alone cannot distinguish another operation from a damaged claim."""
+    error = receipt.get("error")
+    if receipt["outcome"] == "rejected":
+        if not isinstance(error, str) or not error.strip():
+            return False
+    elif error is not None:
+        return False
+    # Notification receipts identify their kind and can keep the hash only in the column.
+    if "payload_hash" not in receipt or "card_id" in receipt:
+        kind = receipt.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            return False
+    cmd = receipt.get("cmd", "")
+    return (isinstance(cmd, str) and not cmd.startswith("ops.round_confirmation")
+            and receipt.get("state") not in ROUND_CONFIRMATION_STATES and receipt.get("action") != "assign"
+            and not {"triage_revision", "confirmation_id", "confirmation_command_id", "entries", "withdrawn"} & receipt.keys())
+
+
+def _other_round_withdrawal(detail, receipt: dict) -> bool:
+    """A release names a card too, but must point to a different original operation."""
+    target = receipt.get("confirmation_command_id")
+    cmd = "ops.round_confirmation_withdraw"
+    if (receipt.get("withdrawn") is not True or receipt.get("cmd", cmd) != cmd
+            or not valid_uuid(target) or target == detail["command_id"] or not positive(receipt.get("message_id"))
+            or {"state", "at", "triage_revision", "count", "entries"} & receipt.keys()):
+        return False
+    if receipt["record"] == "notification_triage":
+        return positive(receipt.get("card_id")) and "confirmation_id" not in receipt
+    return (receipt["record"] == "round_confirmations" and "card_id" not in receipt
+            and positive(receipt.get("confirmation_id")) and receipt["confirmation_id"] != detail["confirmation_id"])
+
+
+def _round_batch_matches(detail, receipt: dict, own: bool) -> bool:
+    """A parent must identify its own child exactly. A different batch may share only the post."""
+    entries = receipt["entries"]
+    count = receipt.get("count")
+    if (receipt.get("state") != "confirmed" or {"message_id", "confirmation_id"} & receipt.keys()
+            or not bounded_integer(count, 1, 100) or not isinstance(entries, list) or len(entries) != count):
+        return False
+    by_command = {}
+    confirmations = set()
+    messages = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.keys() != {"command_id", "confirmation_id", "message_id"}:
+            return False
+        command, confirmation, message = entry["command_id"], entry["confirmation_id"], entry["message_id"]
+        if not valid_uuid(command) or not positive(confirmation) or not positive(message):
+            return False
+        by_command[command] = (confirmation, message)
+        confirmations.add(confirmation)
+        messages.add(message)
+    if len(by_command) != count or len(confirmations) != count or len(messages) != count:
+        return False
+    if own:
+        return by_command.get(detail["command_id"]) == (detail["confirmation_id"], detail["message_id"])
+    return detail["command_id"] not in by_command and detail["confirmation_id"] not in confirmations
+
+
+def _round_detail_matches(detail, original) -> bool:
+    """Only a batch child can share an id with another successful command."""
+    own = detail["receipt_ref"] == detail["command_id"]
+    if not own and (detail["state"] != "confirmed" or not valid_uuid(detail["receipt_ref"])):
+        return False
+    if original is None:
+        # The detail identifies its own row even when the receipt is missing. It can never release a card.
+        return True
+    receipt = _read_round_receipt(original)
+    if receipt is None:
+        return False
+    if "record" not in receipt:
+        return (not own or receipt["outcome"] == "rejected") and _unrelated_to_round(receipt)
+    if "withdrawn" in receipt:
+        return not own and _other_round_withdrawal(detail, receipt)
+    if receipt["record"] != "round_confirmations" or not _is_round_registration(receipt):
+        return False
+    if own and any(receipt.get(k) != detail[k] for k in ("actor", "project_id", "at", "state")):
+        return False
+    if "entries" in receipt:
+        return _round_batch_matches(detail, receipt, own)
+    return (own and "count" not in receipt
+            and all(positive(receipt.get(k)) and receipt[k] == detail[k] for k in ("confirmation_id", "message_id")))
+
+
+def _duplicate_round_assignment(db, receipt: dict) -> bool:
+    """A card version must identify just one operation, even across staff, posts and rooms."""
+    rows = db.execute(
+        "SELECT * FROM command_receipts WHERE processed_at=? AND outcome='applied' AND command_id<>?",
+        (float(receipt["at"]), receipt["command_id"]))
+    for row in rows:
+        other = _read_round_receipt(row)
+        if (other is not None and other.get("record") == "notification_triage" and _is_round_registration(other)
+                and other["card_id"] == receipt["card_id"] and other.get("triage_revision") == receipt["triage_revision"]):
+            return True
+    return False
+
+
+def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Withdraw one detail or release only the card assignment made by the named operation."""
+    target = req["confirmation_command_id"]
+    actor = req["actor"]
+    detail = db.execute("SELECT * FROM round_confirmations WHERE command_id=?", (target,)).fetchone()
+    original = db.execute("SELECT * FROM command_receipts WHERE command_id=?", (target,)).fetchone()
+    # Even a withdrawn detail owns this id. Never fall through to a card with the same id.
+    if detail is not None:
+        if (detail["withdrawn_at"] is not None or detail["project_id"] != req["project_id"]
+                or detail["message_id"] != req["message_id"]):
+            return "confirmation_not_found", {}
+        if (detail["actor"] != actor or req.get("confirmation_record") not in (None, "round_confirmations")
+                or req.get("card_id") is not None or not _round_detail_matches(detail, original)):
+            return "confirmation_changed", {}
+        changed = db.execute(
+            "UPDATE round_confirmations SET withdrawn_at=? WHERE confirmation_id=? AND withdrawn_at IS NULL",
+            (now, detail["confirmation_id"])).rowcount
+        if changed != 1:
+            return "confirmation_changed", {}
+        return None, {"record": "round_confirmations", "confirmation_id": detail["confirmation_id"],
+                      "message_id": detail["message_id"], "confirmation_command_id": target, "withdrawn": True}
+
+    if original is None or original["outcome"] != "applied" or original["project_id"] != req["project_id"]:
         return "confirmation_not_found", {}
-    triage = db.execute("SELECT owner FROM notification_triage WHERE card_id=?", (card_id,)).fetchone()
-    if triage is None or triage["owner"] != req["actor"]:
+    receipt = _read_round_receipt(original)
+    if receipt is None:
         return "confirmation_changed", {}
-    db.execute(
+    if receipt.get("record") != "notification_triage" or receipt.get("message_id") != req["message_id"]:
+        return "confirmation_not_found", {}
+    if not _is_round_registration(receipt):
+        return "confirmation_changed", {}
+    card_id = receipt["card_id"]
+    revision = receipt.get("triage_revision")
+    if (revision is None or revision == 2**63 - 1 or receipt["actor"] != actor
+            or req.get("card_id") not in (None, card_id)
+            or req.get("confirmation_record") not in (None, "notification_triage")
+            or _duplicate_round_assignment(db, receipt)):
+        return "confirmation_changed", {}
+    changed = db.execute(
         """UPDATE notification_triage SET owner=NULL,state='open',revision=revision+1,last_actor=?,updated_at=?
-           WHERE card_id=?""",
-        (req["actor"], now, card_id))
+           WHERE card_id=? AND revision=? AND state='assigned' AND owner=? AND last_actor=?
+             AND defer_until IS NULL AND updated_at=?
+             AND EXISTS (SELECT 1 FROM notification_cards c WHERE c.card_id=notification_triage.card_id
+                         AND c.kind='thread' AND c.delivery_state!='revoked' AND c.revoked_at IS NULL)""",
+        (actor, now, card_id, revision, actor, actor, original["processed_at"])).rowcount
+    if changed != 1:
+        return "confirmation_changed", {}
     return None, {"record": "notification_triage", "card_id": card_id, "message_id": req["message_id"],
-                  "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
+                  "confirmation_command_id": target, "withdrawn": True}
 
 
 def _open_signal(db, req: dict, details: dict, *, require_pin: bool) -> tuple:
@@ -871,6 +1025,34 @@ def _apply_patient_notify_level_tx(db, req: dict, now: float) -> tuple[str | Non
     return None, {"notify_level": level, "notify_level_change_id": cur.lastrowid,
                   "review_after": review_after}
 
+
+def _apply_patient_notify_level_batch_tx(db, req: dict, now: float, stack) -> tuple[str | None, dict]:
+    """Change every reviewed room or none: a rejected receipt still commits, so all are checked before the first write."""
+    import notify_levels
+    current = notify_levels.current_changes(db, [entry["project_id"] for entry in req["entries"]])
+    refused = []
+    for entry in req["entries"]:
+        project = entry["project_id"]
+        error = ("project_not_found" if not _project_exists(db, project)
+                 else "notify_level_changed" if current.get(project, (0,))[0] != entry["expected_change_id"] else None)
+        if error:
+            refused.append({"project_id": project, "error": error})
+    if refused:
+        return refused[0]["error"], {"notify_level": req["level"], "entries": refused}
+    if "quiet_guard" in req:
+        from homecare_quiet_rooms import matches_locked
+        if not matches_locked(db, req["entries"], req["quiet_guard"], now, stack):
+            return "quiet_room_changed", {}
+    applied = []
+    for entry in req["entries"]:
+        error, result = _apply_patient_notify_level_tx(db, {**req, "project_id": entry["project_id"]}, now)
+        if error:
+            raise RuntimeError(error)  # unreachable after the check above; an exception rolls every room back
+        applied.append({"project_id": entry["project_id"], **result})
+    return None, {"record": "patient_notify_levels", "notify_level": req["level"], "count": len(applied),
+                  "entries": applied}
+
+
 def prepare_update_pins(req: dict) -> dict:
     """Resolve update pin fields (target_sha via ls-remote, base_sha via
     HEAD) BEFORE the write transaction — network I/O must never run
@@ -1057,6 +1239,8 @@ def apply_tx(db, req: dict, now: float | None = None, *,
         return log_review_tx(db, req, current)
     if req["cmd"] == "ops.patient_notify_level_set":
         return _apply_patient_notify_level_tx(db, req, current)
+    if req["cmd"] == "ops.patient_notify_level_batch":
+        return _apply_patient_notify_level_batch_tx(db, req, current, filesystem_changes)
     if req["cmd"] == "ops.scan":
         return _apply_scan_tx(db, req, current)
     if req["cmd"] == "ops.retry":

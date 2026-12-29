@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "「システムのお知らせ」で版の更新以外の案内も表示できるように拡張",
+  "summary": "「システムのお知らせ」で版の更新に加えて、制度・運用の変更、使い方の案内、メンテナンス・注意、事業所向けのお知らせをリポジトリ同梱の定義からオフラインで表示できるようになりました。有効な職種モジュールごとに絞り込め、適用日・掲載終了・訂正・取消と安全な https:// 出典リンクに対応します。本文はプレーンテキストとして扱い、既存のベル通知と既読管理をそのまま使います。あわせて公開前確認として docs/ の次版表記を v1.5.3 に整理しました。",
+  "upgrade": "追加操作は不要です。既存の通知・既読状態・閲覧範囲・承認条件に変更はなく、中央サーバーへの通信も増えません。初期状態の同梱お知らせ一覧は空です。",
+  "details": [
+    "local_chat_news.KINDS に policy_change・usage_guide・maintenance・office_notice を追加し、mcs/ops/local_chat/system_notices.json から読み込む経路を追加。",
+    "modules による有効モジュール絞り込み（空なら全職種共通）、published_on/expires_on による掲載期間、active/corrected/retracted の状態、安全な https:// 出典 URL 検証を追加。",
+    "system_news.js で新種別のバッジ・適用日・掲載終了・訂正/取消表示・出典リンクを HTML 非解釈で表示し、既存の版更新お知らせ表示を維持。",
+    "公開前チェック（#1165）として v1.5.2→v1.5.3 の台帳更新資料・migration 整合を確認し、docs/ 内のアクティブな次版表記の齟齬を v1.5.3 へ整理。"
+  ],
+  "refs": [
+    "#1313",
+    "#1165",
+    "mcs/ops/local_chat/local_chat_news.py",
+    "mcs/ops/local_chat/system_notices.json",
+    "mcs/views/local_chat/system_news.js",
+    "tests/ops/test_local_chat_news.py",
+    "tests/views/local_chat_dom/suites/operations_ux.js"
+  ]
+}

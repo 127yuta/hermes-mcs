@@ -1,4 +1,5 @@
 """Facilities, units and dated residencies: the write path, the shared resident-on-day rule and the scope API."""
+import datetime
 import sqlite3
 
 import pytest
@@ -9,10 +10,10 @@ import homecare_facilities as facilities
 import homecare_links as links
 import homecare_recipient_schedules as schedules
 import homecare_records as records
-import homecare_route as route
 import homecare_scope
 import homecare_store
 import homecare_visit_batches as visit_batches
+import homecare_visit_map as visit_map
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TODAY = "2026-06-15"
@@ -493,6 +494,124 @@ def test_a_failed_visit_batch_leaves_no_partial_visit_or_batch(db):
     assert homecare_api.error_body(raised.value)["batch_index"] == 2
 
 
+@pytest.mark.parametrize("kind", ["patient_room", "facility_group"])
+def test_sheet_matching_facility_name_needs_current_stay_and_visible_residents(db, kind):
+    from contextlib import contextmanager
+    from unittest.mock import patch
+    import homecare_visits as visits
+
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 入居")
+    links.link(db, patient, 11, actor=actor, reason="合成", kind=kind)
+    name = "合成ホーム"
+    facility = facilities.create_facility(db, {"name": "合成施設", "mcs_organization": name}, actor=actor)["facility_id"]
+    previous = _start(db, actor, patient, facility, "2026-06-01")
+    facilities.end_residency(db, previous["residency_id"], "2026-06-13", expected_version=1, actor=actor)
+    current = _start(db, actor, patient, facility, TODAY)
+    facilities.end_residency(db, current["residency_id"], TODAY, expected_version=1, actor=actor)
+    start = datetime.datetime.fromisoformat(TODAY).replace(tzinfo=visits.SITE_TIME)
+    ts = int(start.timestamp())
+    now = start + datetime.timedelta(hours=12)
+    base = {"project_id": 11, "organization": name, "profession": "介護職", "posted_at_ts": ts, "body_state": "full"}
+    rows = [base, {**base, "posted_at_ts": ts + 43200},
+            *({**base, "posted_at_ts": t} for t in (ts - 1, ts - 2 * 86400, ts + 43201, None, "不明", 2**63 - 1)),
+            *({**base, "organization": org} for org in ("", None, name + "別館", name + " ")),
+            *({**base, "body_state": state} for state in ("deleted", "partial", None))]
+    page = {"snapshot": {}, "warnings": [], "items": rows}
+
+    @contextmanager
+    def reader(ids):
+        assert ids == [11]
+        rooms = [{"project_id": 11, "patient_name": "合成", "project_type": "group" if kind == "facility_group" else "medical"}]
+        yield rooms, lambda *args, **kwargs: page
+
+    def timeline(allowed=None, at=now, **params):
+        with patch.object(visits, "site_now", return_value=at):
+            result = homecare_api.read(db, "sheet-timeline", {"patient": str(patient), **params}, registry=REGISTRY,
+                                       sheet_reader=reader, allowed=allowed)
+        return result["timeline"]["items"]
+
+    matched = [{**row, "facility_affiliation_match": True} for row in rows[:2]] + rows[2:]
+    assert timeline({11}) == matched
+    assert timeline(project="11", shortcut="latest") == matched
+    assert timeline(project="11", cursor="second") == matched
+    assert all("facility_affiliation_match" not in row for row in rows)  # shared room remains unmodified
+    assert timeline(at=start + datetime.timedelta(days=1)) == rows
+    other = _patient(db, actor, "合成 範囲外")
+    links.link(db, other, 12, actor=actor, reason="合成")
+    _start(db, actor, other, facility, TODAY)
+    assert timeline({11}) == rows
+    assert timeline({11, 12}) == matched
+    duplicate = facilities.create_facility(db, {"name": "合成別館", "mcs_organization": name}, actor=actor)
+    assert timeline() == rows
+    facilities.update_facility(db, duplicate["facility_id"], {"active": 0}, expected_version=1, actor=actor)
+    assert timeline() == rows
+    facilities.update_facility(db, facility, {"mcs_organization": ""}, expected_version=1, actor=actor)
+    assert timeline() == rows
+
+
+def test_sheet_shares_only_anonymous_current_facility_windows_on_the_registered_main_line(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 入居")
+    facility, _ = _place(db, actor)
+    stay = _start(db, actor, patient, facility, TODAY)
+    facilities.end_residency(db, stay["residency_id"], "2026-06-16", expected_version=1, actor=actor)
+    main = "000-1111-2222"
+
+    def sheet(day=TODAY, **kw):
+        return homecare_api.sheet(db, patient, registry=REGISTRY, today=day, **kw)["patient"]
+
+    def add(op, **values):
+        return _write(db, op, {"values": values, "actor": actor})["record"]
+
+    add("facility-contact.create", facility_id=facility, role="日勤", time_band="朝", phone=main, note="非表示")
+    add("facility-contact.create", facility_id=facility, role="停止", time_band="朝", phone=main, active=False)
+    add("facility-contact.create", facility_id=facility, role="直通", time_band="昼", phone="000-3333-4444")
+    add("organization.create", name="合成施設", kind="other", phone=main)
+    assert "shared_window" not in sheet()["current_residency"]  # same name alone is not a link
+    org = add("organization.create", name="合成窓口", kind="other", phone=main, facility_id=facility)
+    oid = org["organization_id"]
+    for person in ({"role": "夜勤", "hours": "夜", "phone": main}, {"role": "日勤", "hours": "朝", "phone": main},
+                   {"role": "不明", "phone": main}, {"role": "番号なし", "hours": "夜"},
+                   {"role": "個人", "hours": "夜", "name": "合成 個人", "phone": "000-5555-6666"}):
+        add("organization-contact.create", organization_id=oid, **person)
+    before = db.total_changes
+    expected = {"phone": main, "shifts": [{"role": "日勤", "hours": "朝"}, {"role": "夜勤", "hours": "夜"}]}
+    assert sheet(part="overview")["current_residency"]["shared_window"] == expected
+    assert sheet("2026-06-16")["current_residency"]["shared_window"] == expected
+    assert sheet("2026-06-14")["current_residency"] is None
+    assert sheet("2026-06-17")["current_residency"] is None
+    assert "current_residency" not in sheet(part="chat")
+    assert "current_residency" not in sheet(allowed=set())
+    assert db.total_changes == before
+    transfer, _ = _place(db, actor)
+    _start(db, actor, patient, transfer, "2026-06-17")
+    assert "shared_window" not in sheet("2026-06-17")["current_residency"]
+    links.link(db, patient, 11, actor=actor, reason="合成")
+    assert sheet(allowed={11})["current_residency"]["shared_window"] == expected
+    other = _patient(db, actor, "合成 範囲外")
+    _start(db, actor, other, facility, TODAY)
+    assert "shared_window" not in sheet(allowed={11})["current_residency"]
+    with db:
+        db.execute("UPDATE organization_contacts SET hours='' WHERE organization_id=? AND role='夜勤'", (oid,))
+    assert sheet()["current_residency"]["shared_window"]["shifts"] == [{"role": "日勤", "hours": "朝"}]
+    with db:
+        db.execute("UPDATE organizations SET phone='000-7777-8888' WHERE organization_id=?", (oid,))
+    assert "shared_window" not in sheet()["current_residency"]
+    with db:
+        db.execute("UPDATE organizations SET active=0,phone=? WHERE organization_id=?", (main, oid))
+    assert "shared_window" not in sheet()["current_residency"]
+    with db:
+        db.execute("UPDATE organizations SET active=1 WHERE organization_id=?", (oid,))
+        db.execute("UPDATE facilities SET active=0 WHERE facility_id=?", (facility,))
+    assert "shared_window" not in sheet()["current_residency"]
+    with db:
+        db.execute("UPDATE facilities SET active=1 WHERE facility_id=?", (facility,))
+    add("facility-contact.create", facility_id=facility, name="合成 個人", role="個人", time_band="夜",
+        phone="０００１１１１２２２２")
+    assert "shared_window" not in sheet()["current_residency"]
+
+
 def test_current_residency_is_exposed_for_the_visit_day_and_patient_sheet(db):
     actor = _actor(db)
     patient = _patient(db, actor, "合成 入居")
@@ -533,6 +652,73 @@ def test_each_visit_in_a_patient_list_shows_the_residency_of_its_own_day(db):
     assert by_day["2020-01-15"]["facility_name"] == "合成施設" and by_day["2020-02-15"] is None
 
 
+@pytest.mark.parametrize("route_name", ["visits", "pharmacy/visits-missing-marks"])
+def test_visit_history_reads_stays_once_per_page_and_keeps_transfer_days(db, route_name):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 転居")
+    other = _patient(db, actor, "合成 範囲外")
+    links.link(db, patient, 11, actor=actor, reason="合成")
+    links.link(db, other, 12, actor=actor, reason="合成")
+    first, unit = _place(db, actor)
+    second = facilities.create_facility(db, {"name": "合成第二施設"}, actor=actor)["facility_id"]
+    # Imported stays can tie on the start date. The older stay arrived last.
+    transfer = "2020-01-10"
+    days = [(datetime.date(2020, 1, 1) + datetime.timedelta(days=i)).isoformat() for i in range(49)]
+    days.extend([transfer, "2020-02-30"])  # A same-day visit and a malformed legacy day make 51 rows.
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,ended_on,room_label) "
+                       "VALUES(?,?,?,?,?,?)", [
+                           (patient, second, None, transfer, "2020-01-12", ""),
+                           (patient, first, unit, transfer, transfer, "102"),
+                           (patient, first, unit, "2020-01-01", transfer, "101"),
+                           (patient, second, None, "2020-01-14", None, "201"),
+                           (other, first, unit, "2020-01-01", None, "別室")])
+        db.executemany("INSERT INTO visits(patient_id,staff_id,visit_date,kind,status,created_at,updated_at) "
+                       "VALUES(?,?,?,'pharmacy.home_visit','done',1,1)", [(patient, actor, day) for day in days])
+
+    def read(**params):
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            page = homecare_api.read(db, route_name, {"patient": patient, **params}, registry=REGISTRY, allowed={11})
+        finally:
+            db.set_trace_callback(None)
+        assert sum("patient_residencies" in sql.lower() for sql in statements) == int(bool(page["items"]))
+        return page
+
+    page = read()
+    assert page["more"] and len(page["items"]) == 50
+    tail = read(offset=50)
+    assert not tail["more"] and len(tail["items"]) == 1
+    items = page["items"] + tail["items"]
+    assert [row["visit_date"] for row in items] == sorted(days, reverse=True)
+    stays = {row["visit_date"]: row["current_residency"] for row in items}
+    assert stays["2020-01-01"]["label"] == "合成施設 / 北棟 / 101"
+    assert stays[transfer]["label"] == "合成施設 / 北棟 / 102"
+    assert stays["2020-01-12"]["label"] == "合成第二施設"
+    assert stays["2020-01-13"] is None and stays["2020-02-30"] is None
+    assert stays["2020-01-14"]["label"] == "合成第二施設 / 201"
+    same_day = read(on=transfer)["items"]
+    assert [row for row in items if row["visit_date"] == transfer] == same_day
+    assert [row["current_residency"] for row in same_day] == [stays[transfer]] * 2
+    assert not read(offset=51)["items"]
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        read(patient=other)
+
+
+def test_history_residencies_skip_invalid_ids_and_dates_without_reading(db):
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        days = [TODAY, "2026-06-16"]
+        for invalid in (None, True, 1.0, "1", 0, -1, 2**63):
+            assert facilities.residencies_by_date(db, invalid, days) == dict.fromkeys(days)
+        assert facilities.residencies_by_date(db, 1, [None, "2026-02-29"]) == {None: None, "2026-02-29": None}
+    finally:
+        db.set_trace_callback(None)
+    assert not statements
+
+
 def test_a_stay_starting_the_day_another_ends_is_the_one_shown(db):
     actor = _actor(db)
     patient = _patient(db, actor, "合成 転居")
@@ -551,7 +737,8 @@ def test_a_stay_starting_the_day_another_ends_is_the_one_shown(db):
     assert not homecare_scope.scope_patients(db, f"facility:{first}", today=day)
     assert homecare_scope.scope_patients(db, f"facility:{second}", today=day) == {patient}
     assert [row["facility_id"] for row in facilities.resident_rows(db, today=day)] == [second]
-    assert route._homes(db, day, [patient])[patient]["facility_id"] == second
+    places = visit_map.targets(db, REGISTRY, actor, day, allowed=None, population="patients")
+    assert list(places) == [f"f-{second}"]
     listed = {f["facility_id"]: f for f in facilities.list_facilities(db, today=day)}
     assert listed[first]["residents"] == 0 and not listed[first]["residencies"]
     assert listed[second]["residents"] == 1 and len(listed[second]["residencies"]) == 1
@@ -622,12 +809,46 @@ def test_facility_kind_choices_are_enforced(db):
     assert blank["kind_code"] == "" and blank["kind"] == ""
 
 
+def test_facility_shift_details_follow_the_existing_version_and_audit(db):
+    import json
+    actor = _actor(db)
+    initial = {"night_nursing": "on_call", "mcs_organization": "合成ホーム"}
+    created = _write(db, "facility.create", {"actor": actor, "values": {"name": "合成施設", **initial}})["record"]
+    facility = created["facility_id"]
+    assert initial.items() <= created.items()
+
+    def edit(version, **values):
+        return _write(db, "facility.update", {"actor": actor, "id": facility,
+                                               "expected_version": version, "values": values})["record"]
+
+    assert initial.items() <= edit(1, visit_cycle="毎週火曜").items()  # older clients omit both values
+    for field, value in (("night_nursing", "invalid"), ("mcs_organization", "名" * 101),
+                         ("mcs_organization", "合成\n所属"), ("mcs_organization", ["合成"])):
+        with pytest.raises(records.InvalidFields) as error:
+            edit(2, **{field: value})
+        assert field in error.value.fields
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        edit(1, night_nursing="absent")
+    changed = edit(2, night_nursing="unknown", mcs_organization="")
+    assert changed["version"] == 3
+    assert changed["night_nursing"] == "unknown" and changed["mcs_organization"] == ""
+    audit = db.execute("SELECT * FROM audit_events WHERE kind='facility.update' AND entity_id=? ORDER BY event_id",
+                       (facility,)).fetchall()
+    assert len(audit) == 2 and audit[-1]["actor_staff_id"] == actor
+    assert initial.items() <= json.loads(audit[-1]["before_json"]).items()
+    assert json.loads(audit[-1]["after_json"]) == changed
+    assert not db.execute("SELECT 1 FROM organizations").fetchone()
+    assert not db.execute("SELECT 1 FROM facility_contacts").fetchone()
+
+
 def test_meta_lists_the_facility_kind_choices(db):
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=list)
     assert meta["facility_kinds"]["group_home"] == "認知症対応型グループホーム"
     assert meta["facility_kinds"]["other"] == "その他"
     assert meta["specified_labels"] == {"yes": "あり", "no": "なし", "unknown": "不明"}
     assert meta["specified_kinds"] == ["paid_home", "serviced_housing"]
+    assert meta["night_nursing_labels"] == {"onsite": "施設内に配置", "on_call": "オンコール",
+                                             "absent": "配置なし", "unknown": "不明"}
 
 
 def test_the_facility_kind_columns_arrive_on_a_ledger_at_0014_and_keep_its_rows(tmp_path):
@@ -652,6 +873,7 @@ def test_the_facility_kind_columns_arrive_on_a_ledger_at_0014_and_keep_its_rows(
         assert found["完全一致施設"]["kind_code"] == "paid_home" and found["完全一致施設"]["kind"] == ""
         assert found["不一致施設"]["kind_code"] == "other" and found["不一致施設"]["kind"] == "老人ホーム（合成）"
         assert found["無登録施設"]["kind_code"] == "" and found["無登録施設"]["specified"] == ""
+        assert all(row["night_nursing"] == row["mcs_organization"] == "" for row in found.values())
     finally:
         db.close()
 

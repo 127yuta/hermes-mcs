@@ -5,10 +5,11 @@ import {operations} from "./operations.js";
 import {createGate} from "./request_gate.js";
 
 const root = new URL("../../../", import.meta.url);
-const assets = assetStore(root, {
-  fetch: self.fetch.bind(self), caches: self.caches, locks: navigator.locks, subtle: crypto.subtle,
-});
+let assets;
 const gate = createGate(operations);
+// These exercise messages have their own destinations. Never make a clinical route available through them.
+const conversationGate = createGate({...operations, allow: ["POST api/demo/conversation"]});
+const qrPracticeGate = createGate({...operations, allow: ["POST api/demo/qr-practice"]});
 const MANIFEST = /^assets\/manifest\/([0-9a-f]{64})\.json$/;
 const ASSET = /^assets\/(?:(?:ui|shell|worker|runtime)\/[0-9a-f]{64}\/[A-Za-z0-9_][A-Za-z0-9._/-]*|(office|seed|map)\/([0-9a-f]{64})\.(?:zip|sqlite\.gz))$/;
 const NETWORK = [
@@ -17,6 +18,20 @@ const NETWORK = [
   "RTCPeerConnection", "Notification", "webkitRequestFileSystem", "webkitRequestFileSystemSync",
   "webkitResolveLocalFileSystemURL", "webkitResolveLocalFileSystemSyncURL",
 ];
+
+// The getter itself can throw, before the store gets a chance to try open() or request().
+function optional(read) {
+  try { return read(); } catch { return undefined; }
+}
+
+// A hint for the measurement report only. Never wait for it, skip a hit or discard an older asset on its account.
+async function estimateRoom(bytes) {
+  try {
+    const {quota, usage} = await navigator.storage.estimate();
+    if (Number.isFinite(quota) && quota >= 0 && Number.isFinite(usage) && usage >= 0) return quota - usage >= bytes;
+  } catch { /* The browser need not provide an estimate. */ }
+  return null;
+}
 
 async function readManifest(url) {
   const digest = MANIFEST.exec(url)?.[1];
@@ -47,6 +62,8 @@ const unpacked = packed => new ReadableStream({
 // Unpack into one buffer of the declared size, which the Pyodide filesystem adopts without a copy.
 async function inflate(packed, size) {
   const reader = unpacked(packed).getReader(), bytes = new Uint8Array(size);
+  // Mark the actual overlap of the download and output buffers, independently of network latency.
+  if (self.crossOriginIsolated) postMessage({type: "map-inflate"});
   let at = 0;
   for (;;) {
     const {done, value} = await reader.read();
@@ -141,12 +158,20 @@ const refusal = (status, error) =>
 
 function serve(py, loadMap) {
   const request = py.runPython("browser.request");
+  const conversation = py.runPython("browser.conversation");
+  const qrPractice = py.runPython("browser.qr_practice");
   let waiting = 0;
   return async ({data}) => {
     if (data?.type === "ping") return void postMessage({type: "pong"});
     if (data?.type === "map") return void loadMap(true);
-    if (data?.type !== "request") return;
-    const checked = gate.check(data, waiting);
+    const practice = data?.type === "conversation";
+    const qr = data?.type === "qr_practice";
+    if (!practice && !qr && data?.type !== "request") return;
+    const checked = practice
+      ? conversationGate.check({...data, method: "POST", target: "api/demo/conversation"}, waiting)
+      : qr
+        ? qrPracticeGate.check({...data, method: "POST", target: "api/demo/qr-practice"}, waiting)
+        : gate.check(data, waiting);
     if (!checked) return;
     const {id, method, target, headers, body} = checked;
     if (!checked.ok) return postMessage({type: "response", id, result: refusal(checked.status, checked.error)});
@@ -154,7 +179,10 @@ function serve(py, loadMap) {
     let result;
     try {
       if (checked.needsMap) await loadMap(false);
-      result = JSON.parse(request(method, target, JSON.stringify(headers), body));
+      const encoded = JSON.stringify(headers);
+      result = JSON.parse(
+        practice ? conversation(encoded, body) : qr ? qrPractice(encoded, body) : request(method, target, encoded, body)
+      );
     } catch {
       result = refusal(500, "demo_request_failed");
     }
@@ -163,8 +191,17 @@ function serve(py, loadMap) {
   };
 }
 
-async function start(url) {
+async function start(url, {preview}) {
+  assets = assetStore(root, {
+    fetch: self.fetch.bind(self), subtle: crypto.subtle, preview,
+    caches: preview ? undefined : optional(() => self.caches),
+    locks: preview ? undefined : optional(() => navigator.locks),
+  });
   const {runtime, office, seed, map, map_region: region} = await readManifest(url);
+  let estimatedRoom = null;
+  if (!preview) estimateRoom(seed.bytes + map.bytes).then(room => { estimatedRoom = room; });
+  const initialBytes = [...runtime.values(), office, seed].reduce((total, asset) => total + asset.bytes, 0);
+  postMessage({type: "progress", stage: "download", initialBytes, mapBytes: map.bytes});
   const [py, code, ledger] = await Promise.all([loadRuntime(runtime), assets.download(office), assets.kept(seed)]);
   postMessage({type: "progress", stage: "office"});
   py.unpackArchive(code, "zip", {extractDir: "/app"});
@@ -172,12 +209,12 @@ async function start(url) {
   closeNetwork();
   py.runPython("import sys; sys.path.insert(0, '/app'); import browser");
   self.onmessage = serve(py, mapLoader(py, map, region));
-  postMessage({type: "ready", actor: py.runPython("browser.actor"), example: py.runPython("browser.example"),
-    mapBytes: map.bytes});
+  postMessage({type: "ready", actor: py.runPython("browser.actor"), example: JSON.parse(py.runPython("browser.example")),
+    mapBytes: map.bytes, estimatedRoom});
 }
 
 self.onmessage = ({data}) => {
   if (data?.type !== "start") return;
   self.onmessage = null;
-  start(data.manifest).catch(error => postMessage({type: "failed", reason: error.reason || "runtime"}));
+  start(data.manifest, {preview: data.preview === true}).catch(error => postMessage({type: "failed", reason: error.reason || "runtime"}));
 };

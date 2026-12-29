@@ -298,7 +298,10 @@ def prune_leftovers() -> int:
     def prune(patterns):
         nonlocal removed
         for pattern in patterns:
-            for path in glob.glob(pattern):
+            # Directory names are literal, including brackets in an installation path.
+            directory, filename = os.path.split(pattern)
+            for name in glob.glob(filename, root_dir=directory):
+                path = os.path.join(directory, name)
                 with suppress(OSError):
                     if os.stat(path).st_ctime < cutoff:
                         os.unlink(path)
@@ -882,14 +885,17 @@ def held_pinned_attachments(db, now: float | None = None) -> dict:
     them visible. Counts only, never names or paths."""
     now = time.time() if now is None else now
     row = db.execute("""
-      SELECT COUNT(DISTINCT a.attachment_id), COALESCE(SUM(a.bytes),0)
-      FROM notify_outbox o, json_each(CASE WHEN json_valid(o.payload)
-        THEN o.payload ELSE '{}' END, '$.message_ids') j
-      JOIN attachments a ON a.message_id=j.value
-      WHERE o.kind='new_messages' AND o.state='failed' AND o.next_try IS NULL
-        AND o.created_at < ? AND a.local_path IS NOT NULL
-        AND a.state IN ('downloaded','withdrawn','pruned')
-        AND a.downloaded_at < ?""",
+      SELECT COUNT(*), COALESCE(SUM(bytes),0)
+      FROM (
+        SELECT DISTINCT a.attachment_id, a.bytes
+        FROM notify_outbox o, json_each(CASE WHEN json_valid(o.payload)
+          THEN o.payload ELSE '{}' END, '$.message_ids') j
+        JOIN attachments a ON a.message_id=j.value
+        WHERE o.kind='new_messages' AND o.state='failed' AND o.next_try IS NULL
+          AND o.created_at < ? AND a.local_path IS NOT NULL
+          AND a.state IN ('downloaded','withdrawn','pruned')
+          AND a.downloaded_at < ?
+      )""",
         (now - HELD_PIN_WARN_S, now - ATTACHMENT_KEEP_S)).fetchone()
     return {"count": row[0] or 0, "bytes": row[1] or 0}
 

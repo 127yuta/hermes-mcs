@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "普段の状態を期間と条件を指定して選択",
+  "summary": "薬剤師が、本人の話した普段と複数の観察から選んだ基準を分けて登録できます。以前の期間や選んだ理由、根拠の原文も確認できます。",
+  "upgrade": "自動で採用する基準はありません。患者情報で確認済みの観察を選んでください。",
+  "details": ["単発の観察や転載を重ねて基準にすることはできません。入院や関係する支援の変更、根拠の訂正時は以前の基準をそのまま使いません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_baselines.py", "mcs/views/local_chat/pharmacy_state.js"]
+}

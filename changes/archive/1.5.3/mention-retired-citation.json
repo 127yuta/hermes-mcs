@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "本文に退職者の職員IDがある個別連絡の宛先を保護",
+  "summary": "文中の退職者の職員IDを削除しても、別の宛先と同名の後任に個別連絡や過去の返信が表示されることはありません。",
+  "details": ["宛先を変更する場合は、最新の職員を確認し、職員ID付きの宛先を選び直してください。"],
+  "upgrade": "追加設定は不要です。",
+  "refs": ["mcs/homecare/core/homecare_messages.py", "mcs/homecare/core/homecare_notifications.py"]
+}

@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "更新前の準備と公開後の稼働を版ごとに確認",
+  "summary": "リリース担当者が、直近の正式版からのDB更新経路、更新後に入力した情報の保全、稼働中の版と公開する版の違いを確認できるようにしました。まちそいの操作や収集・通知の設定は変わりません。",
+  "upgrade": "利用者の追加操作は不要です。検査から本番の更新、復元、公開、再送は行いません。",
+  "details": [
+    "確認したコミットと検証結果を版ごとに記録し、中断した操作を再開する前に適用先と照合します。",
+    "技術的な受入、本番での稼働、自動公開の条件、正式公開と中央登録を分け、体験版とマニュアルの配信を個別に確認します。"
+  ],
+  "refs": ["scripts/development/release_readiness.py", "scripts/development/release_readiness_migrations.py", "scripts/development/release_readiness_health.py"]
+}

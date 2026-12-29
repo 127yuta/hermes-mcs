@@ -93,8 +93,11 @@ def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
         assert f"python3 ci/run_pytest_groups.py {lane}" in block
         assert "uv venv --python 3.14 --managed-python .venv" in block
         assert "cache-python: true" in block
-        diagnostics = block.split("      - name: pytest diagnostics\n", 1)[1]
-        assert "if: always()" in diagnostics
+        # Upload both reports even on failure, but never start either step after cancellation.
+        uploads = block.split("      - name: shard reports\n", 1)[1]
+        reports, diagnostics = uploads.split("      - name: pytest diagnostics\n", 1)
+        for step in (reports, diagnostics):
+            assert step.splitlines()[0].strip() == "if: ${{ !cancelled() }}"
         assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in diagnostics
         assert "path: ${{ runner.temp }}/mcs-pytest-*/" in diagnostics
         assert "retention-days: 7" in diagnostics and "if-no-files-found: ignore" in diagnostics
@@ -311,8 +314,9 @@ def test_perf_budgets_run_serially_after_the_shards_on_slice_one_only():
     assert "run_tests.sh tests/homecare/test_perf_pharmacy_drug_timeline.py tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf" in perf
     # the perf junit/log ride the slice's own diagnostics artifact glob
     assert "mcs-pytest-perf-linux" in perf
-    # when the earlier steps failed, the skipped perf run is recorded
-    assert "if: always()" in record
+    # A prior failure still records the skipped perf run. A cancellation stops here.
+    assert record.splitlines()[0].strip() == (
+        "if: ${{ !cancelled() && matrix.slice == 1 && github.event_name != 'pull_request' }}")
     assert "PERF_OUTCOME: ${{ steps.perf.outcome }}" in record
     assert "perf-result.txt" in record
     # Native macOS checks have no perf step.

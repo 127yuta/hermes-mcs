@@ -1245,6 +1245,56 @@ def _hold_job(ledger, unit=NEW_UNIT):
                           "VALUES(?,'semantic',1,1,'running',0,?)", (int(job_id), json.dumps({"generation": generation})))
 
 
+@pytest.mark.parametrize("fault", [
+    None, "current", "other_job", "wrong_root", "missing", "unsettled", "not_sent", "undiscarded",
+    "workday", "inline_only", "inline_conflict", "unbound", "wrong_id_type", "wrong_model",
+    "duplicate", "duplicate_result",
+])
+def test_local_generation_needs_every_older_request_settled_and_discarded_in_scope(ledger, strict, fault):
+    _hold_job(ledger)
+    old, current = "c" * 64, "d" * 64
+    first = _facts_request(ledger, "synthetic first", unit=OLD_UNIT, semantic_generation=old)
+    second = _facts_request(ledger, "synthetic second", answered=False,
+                            unit=OLD_UNIT.replace(":7:", ":70:") if fault == "other_job" else OLD_UNIT,
+                            semantic_generation=current if fault == "current" else old,
+                            semantic_thread_root=2 if fault == "wrong_root" else 1)
+    if fault == "unsettled":
+        _settle(ledger, second, "transport", "timeout")
+    elif fault == "not_sent":
+        _settle(ledger, second, "not_sent", "transport")
+    elif fault != "missing":
+        inline = {"inline_only": "discarded_scope", "inline_conflict": "discarded_workday"}.get(fault)
+        _settle(ledger, second, "http_200", None, USAGE, **({"disposition": inline} if inline else {}))
+    _expire(ledger, second)  # Elapsed time cannot stand in for the settled receipt.
+    with ledger.db:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        cloud_usage_record.record_disposition_tx(ledger, first, "discarded_scope")
+        if fault not in ("undiscarded", "inline_only"):
+            reason = "discarded_workday" if fault == "workday" else "discarded_scope"
+            receipt = cloud_usage_record.record_disposition_tx(ledger, second, reason)
+            if fault == "unbound":
+                ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.request_fp',?) WHERE artifact_id=?",
+                                  ("0" * 64, receipt))
+            elif fault == "wrong_id_type":
+                ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.message_id',json('true')) "
+                                  "WHERE artifact_id=?", (receipt,))
+            elif fault == "wrong_model":
+                ledger.db.execute("UPDATE artifacts SET model='other' WHERE artifact_id=?", (receipt,))
+            elif fault in ("duplicate", "duplicate_result"):
+                kind = "cloud_usage_disposition" if fault == "duplicate" else "cloud_usage_result"
+                ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                                  "SELECT kind,project_id,message_id,content,model,meta,created_at FROM artifacts "
+                                  "WHERE kind=? AND json_extract(meta,'$.reservation_id')=?",
+                                  (kind, second["reservation_id"]))
+    scope = dict(route="semantic_backlog", project_id=1, message_id=1, unit_key=NEW_UNIT, target_id=1,
+                 identity=(1, SOURCE, "facts"))
+    before = _financial(ledger), _dispositions(ledger)
+    assert not cloud_request_guard.unbound_member_history(ledger, **scope)
+    assert cloud_request_guard.unbound_member_history(ledger, **scope, local_generation=current) is (fault is None)
+    assert _ended_at(ledger) is None
+    assert (_financial(ledger), _dispositions(ledger)) == before
+
+
 def test_a_restart_also_ends_the_requests_from_before_its_job_was_reseeded(ledger, strict):
     _hold_job(ledger)
     older = _facts_request(ledger, "synthetic earlier chunk", unit=OLD_UNIT)

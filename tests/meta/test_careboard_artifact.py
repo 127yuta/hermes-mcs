@@ -216,11 +216,38 @@ class ArtifactTest(unittest.TestCase):
     def test_archives_are_one_complete_gzip_member(self):
         seed, road = self.parts.files["seed"], self.parts.files["map"]
         for damage in (lambda data: data[:-1], lambda data: data + b"\0", lambda data: data + gzip.compress(b""),
+                       lambda data: data[:-8] + bytes([data[-8] ^ 1]) + data[-7:],  # CRC
                        lambda data: b"bad gzip"):
             self.parts.files = {**self.parts.files, "seed": damage(seed), "map": damage(road)}
             self.parts.region |= {"compressed_bytes": len(self.parts.files["map"]),
                                   "compressed_sha256": layout.digest(self.parts.files["map"])}
             self.assertEqual(self.rebuilt_errors(), ["invalid:map", "invalid:seed"])
+
+    def test_gzip_header_can_span_chunks_but_nothing_can_follow_the_member(self):
+        raw = b"synthetic road"
+        packed = gzip.compress(raw, mtime=0)
+        for size in (64 * 1024, 128 * 1024):
+            # Set FNAME and insert a terminated name to end the member exactly at a chunk boundary.
+            name = b"x" * (size - len(packed) - 1) + b"\0"
+            member = packed[:3] + b"\x08" + packed[4:10] + name + packed[10:]
+            self.assertEqual(b"".join(inspector._expand(member, len(raw))), raw)
+            for extra in (b"\0", gzip.compress(b"", mtime=0)):
+                with self.subTest(size=size, extra=len(extra)), self.assertRaisesRegex(ValueError, "^trailing_data$"):
+                    next(inspector._expand(member + extra, len(raw)))
+
+    def test_exceeding_the_limit_stops_expansion_before_a_bad_trailer(self):
+        packed = gzip.compress(b"too long", mtime=0)
+        with self.assertRaisesRegex(ValueError, "^expanded_size$"):
+            next(inspector._expand(packed[:-4] + bytes(4), 1))
+
+    def test_seed_limit_is_inclusive_and_checked_before_content_verification(self):
+        size = len(fixture.approved_seed())
+        with patch.object(inspector, "_MAX_SEED", size):
+            self.assertEqual(self.errors(), [])
+        with (patch.object(inspector, "_MAX_SEED", size - 1),
+              patch.object(inspector.synthetic_seed, "verify_public_seed") as verify):
+            self.assertEqual(self.errors(), ["invalid:seed"])
+            verify.assert_not_called()
 
     def test_map_registration_requires_complete_matching_metadata(self):
         region = self.parts.region

@@ -7,6 +7,9 @@ case "${1:-}" in
     ""|-h|--help)
         printf '%s\n' '使い方: sh scripts/mcs 操作 [オプション]' \
             '初めて導入するときは sh scripts/mcs install --help で手順を確認します。' \
+            '使う機能を1問ずつ選ぶには、次の質問票を開きます。設定は変わりません。' \
+            '  新規導入前  sh scripts/mcs install --survey' \
+            '  更新前      sh scripts/mcs update survey' \
             '導入後は mcs 操作 --help で各操作の説明を表示します。' \
             '' '日常の確認と設定' \
             '  doctor: 稼働診断   settings: 運用設定の表示・変更' \
@@ -26,8 +29,23 @@ case "${1:-}" in
     *) printf '%s\n' '操作名が正しくありません。--helpで操作名を確認してください。' >&2; exit 2 ;;
 esac
 unset PYTHONPATH PYTHONHOME
-for PY in "${MCS_ROOT:-$HOME/.mcs}/venv/bin/python3" \
-          "$HOME/.hermes/hermes-agent/venv/bin/python"; do
+STANDALONE_PY="${MCS_ROOT:-$HOME/.mcs}/venv/bin/python3"
+HERMES_PY="$HOME/.hermes/hermes-agent/venv/bin/python"
+case "$1:${2:-}" in
+    setup:survey|update:survey)
+        # Only the read-only survey can run before installation. Skip the macOS
+        # developer-tools stub to avoid prompting to install software.
+        for PY in "$STANDALONE_PY" "$HERMES_PY" "$(command -v python3.14 || true)" "$(command -v python3 || true)"; do
+            [ -x "$PY" ] && [ "$PY" != /usr/bin/python3 ] || continue
+            if "$PY" -I -B -S -c 'import sys; sys.exit(sys.version_info < (3, 14))' >/dev/null 2>&1; then
+                exec "$PY" -I -B -S "$REPO/mcs/ops/mcs_cli.py" "$@"
+            fi
+        done
+        printf '%s\n' '質問票を開くには Python 3.14 以上が必要です。導入・更新は行っていません。' \
+            '同梱の docs/guides/SETUP_QUESTIONNAIRE.md を開き、CodexやClaude Codeと1問ずつ確認できます。' >&2
+        exit 1 ;;
+esac
+for PY in "$STANDALONE_PY" "$HERMES_PY"; do
     if [ -x "$PY" ]; then
         exec "$PY" "$REPO/mcs/ops/mcs_cli.py" "$@"
     fi

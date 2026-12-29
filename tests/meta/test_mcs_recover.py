@@ -470,7 +470,7 @@ def test_resumed_target_retains_apply_history_and_restarts_gateway(
         rec, tmp_path, monkeypatch, gateway_restarts, rollback):
     repo = _make_repo(tmp_path)
     target = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    state = _applying("0" * 40, sha=target, stage="postcheck")
+    state = _applying("0" * 40, tag="rollback:v1.1.0" if rollback else "v1.1.0", sha=target, stage="postcheck")
     previous = {"sha": "1" * 40, "tag": "v0.9.0"}
     reverted = {"sha": "0" * 40, "prev_sha": target, "tag": "v1.1.0"}
     state["applied"] = [previous, reverted]
@@ -513,7 +513,7 @@ def test_done_bookkeeping_restarts_gateway(rec, tmp_path, gateway_restarts):
     _make_repo(tmp_path)
     state = {"v": 1, "applying": None,
              "stages": [{"stage": "done", "at": time.time() - 4000}],
-             "applied": [{"plugin_changed": True, "command_id": "cid-done"}]}
+             "applied": [{"plugin_changed": True, "command_id": "cid-done", "sha": rec.mcs_recovery_core._head()}]}
     rec.mcs_recovery_core._save_state(state)
     assert rec.recover() == 0
     after = rec.mcs_recovery_core._load_state()
@@ -527,7 +527,7 @@ def test_gateway_restart_oserror_keeps_bookkeeping(rec, tmp_path,
     _make_repo(tmp_path)
     state = {"v": 1, "applying": None,
              "stages": [{"stage": "done", "at": time.time() - 4000}],
-             "applied": [{"plugin_changed": True, "command_id": "cid-done"}]}
+             "applied": [{"plugin_changed": True, "command_id": "cid-done", "sha": rec.mcs_recovery_core._head()}]}
     rec.mcs_recovery_core._save_state(state)
 
     notices = []
@@ -850,6 +850,13 @@ def test_status_keeps_json_contract(rec, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {
         "state": state, "head": "synthetic-sha", "clean": True,
         "settings_migration_pending": False}
+    receipt = Path(rec.mcs_recovery_core.DATA).parent / ".update-completion.pending"
+    receipt.write_bytes(b"synthetic")
+    assert rec.main() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "state": state, "head": "synthetic-sha", "clean": True,
+        "settings_migration_pending": False, "update_completion_pending": True}
+    assert receipt.read_bytes() == b"synthetic"
 
 
 def test_escalation_alert_names_workers_that_failed_to_restart(rec, tmp_path, monkeypatch):
@@ -928,6 +935,57 @@ def test_previous_head_after_post_merge_reconciles_old_services(rec, tmp_path, m
     assert calls == [state["applying"]["manifest_snapshot"]]
 
 
+@pytest.mark.parametrize("output_error", [None, ValueError, OSError])
+@pytest.mark.parametrize("provider, abort, reason", [
+    ("single", False, "provider_checkout_hold"),
+    ("legacy", False, "provider_migration_pending"),
+    ("legacy", True, "provider_migration_pending")])
+def test_homecare_final_head_failure_keeps_provider_hold_priority(
+        rec, monkeypatch, provider, abort, reason, output_error):
+    core = rec.mcs_recovery_core
+    old, new = "a" * 40, "b" * 40
+    state = _applying(old, sha=new, stage="post_merge")
+    state["applying"].update(homecare_set_aside={"path": "unused"}, command_id="job",
+                             provider_settings_migration_required=True)
+    state["executed"]["job"] = {"result": "failed", "detail": "original"}
+    core._save_state(state)
+    # The earlier migration and checkout checks see the old version.
+    heads = [old, old] + ([old] if provider == "single" else []) + [old, ""]
+    monkeypatch.setattr(core, "_head", lambda: heads.pop(0))
+    monkeypatch.setattr(rec, "_provider_settings_state", lambda: provider)
+    monkeypatch.setattr(rec, "_split_checkout_hold", lambda *_a, **_k: None)
+    monkeypatch.setattr(rec.mcs_recovery_services, "_start_care_board", lambda: [])
+    if abort:
+        merge = Path(core.REPO, ".git", "MERGE_HEAD")
+        merge.parent.mkdir(parents=True)
+        merge.write_text(old)
+
+        def cancel(args):
+            assert args == ["merge", "--abort"]
+            merge.unlink()
+            return subprocess.CompletedProcess(args, 0)
+        monkeypatch.setattr(core, "_git", cancel)
+    for name in ("_restart_drainers", "_restart_services", "_notify", "_reconcile_membership"):
+        monkeypatch.setattr(rec.mcs_recovery_services, name, lambda *_a, **_k: pytest.fail("hold had side effects"))
+    printed = []
+    if output_error:
+        def fail_output(text):
+            printed.append(text)
+            if output_error is ValueError or len(printed) == 1:  # closed, or just the first write fails
+                raise output_error("synthetic output failure")
+        monkeypatch.setattr(rec, "print", fail_output, raising=False)
+    assert rec.recover() == 1 and not heads
+    if output_error:
+        assert printed == [rec._HOLD_TEXT[reason][0]]
+    if abort:
+        assert not merge.exists()
+    report = core._last_report()
+    assert report["result"] == reason
+    assert report["held"] is True and report["writers_stopped"] is False
+    assert Path(core.MARKER_PATH).exists() is (reason == "provider_migration_pending")
+    assert core._load_state() == state
+
+
 def test_unverifiable_notice_cancellation_holds_with_its_own_reason(rec, tmp_path, monkeypatch):
     import sqlite3
     repo = _make_repo(tmp_path)
@@ -985,6 +1043,9 @@ def test_failed_apply_at_target_is_not_promoted_without_postcheck(
 @pytest.mark.parametrize("detail,expected", [
     ("apply failed after merge — rollback incomplete", "適用済みとは扱わず"),
     ("rollback db restore: restore_marker_adopted", "バックアップを採用した導入先"),
+    ("rollback db restore: restore_tenant_unverified", "同じ事業所"),
+    ("homecare put back: restore_tenant_unverified: synthetic-private-path", "バックアップの取得元"),
+    ("homecare put back: homecare_put_back_unverifiable", "data/backups/"),
     ("git unverifiable: rev-parse HEAD", "保存状態を確認できません"),
     ("rollback db restore: restore_consent_pending:synthetic", "人の承認待ち"),
     ("rollback db restore: restore_failed: synthetic-private-path", "保留を維持"),

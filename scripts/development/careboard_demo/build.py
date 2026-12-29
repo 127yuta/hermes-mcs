@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import csv
 import gzip
 import hashlib
+import inspect
 from io import BytesIO
 import json
 import os
@@ -174,7 +175,12 @@ def snapshot_for_demo(folder):
     """Keep the chat examples but use a handover instead of the failed-download exercise."""
     import local_chat_demo as sample
 
-    sample.create(folder)
+    # Older releases have the original sample and no admission review screen.
+    admission = "admission_example" in inspect.signature(sample.create).parameters
+    if admission:
+        sample.create(folder, admission_example=True)
+    else:
+        sample.create(folder)
     path = folder / "synthetic-ledger.db"
     ledger = sample.Ledger(str(path))
     try:
@@ -189,7 +195,7 @@ def snapshot_for_demo(folder):
                 7: {"summary": "次の訪問で朝の薬の残りを確認してほしいとの依頼", "vitals": {"bt": 36.6},
                     "requests": [{"action": "残薬を確認する", "evidence": "次の訪問で残薬の確認をお願いします。"}]},
                 8: {"summary": "薬の受け取り予定を確認"},
-                9: {"summary": "来週のサービス予定を確認中"},
+                9: {"summary": "入院中。入院日は確認中" if admission else "来週のサービス予定を確認中"},
             }
             for mid, pid, digest in ledger.db.execute(
                     "SELECT message_id,project_id,content_hash FROM messages WHERE message_id IN (7,8,9)"):
@@ -197,6 +203,15 @@ def snapshot_for_demo(folder):
                                        project_id=pid, message_id=mid,
                                        meta={"hash": digest, sample.VERSION_KEY: sample.CURRENT_VERSION,
                                              "projection_version": sample.PROJECTION_VERSION})
+            # Newer ledgers bind derived rosters to the file that created them. Only remove
+            # this fixture's own marker. The public seed gate still rejects any other state.
+            if ledger.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='member_directory_state'").fetchone():
+                from mcs_util import payload_hash
+
+                info = path.stat()
+                source = payload_hash([info.st_dev, info.st_ino, getattr(info, "st_birthtime", None)])
+                ledger.db.execute("DELETE FROM member_directory_state WHERE project_id=-1 AND artifact_id IS NULL "
+                                  "AND content IS NULL AND digest=?", (source,))
         return sample.publish_snapshot(str(path), str(folder / "public"))
     finally:
         ledger.close()

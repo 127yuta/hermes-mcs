@@ -294,21 +294,40 @@ def loaded_source_contract():
 # to this constant instead of the module code bytes, so such edits no longer
 # invalidate every stored candidate (owner-approved #899). ci/meaning_contract_gate.py forces an
 # explicit decision whenever the pipeline modules change.
-MEANING_CONTRACT_VERSION = 4
+MEANING_CONTRACT_VERSION = 6
 
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion
-# stays valid (owner question O-11): ``candidate_fingerprint`` passes this tuple
-# to ``_fingerprint``, which omits them.
+# stays valid (owner question O-11): ``evaluation_fingerprint`` and
+# ``runtime_meaning_fingerprint`` pass this tuple to ``_fingerprint``, which
+# omits them.
 SELECTION_ONLY_EXTRACT = ('upgrade_scope', 'patient_context', 'patient_context_nightly')
 
 
+def evaluation_fingerprint(cfg: dict) -> str:
+    """Hash the sealed evaluation and canonical promotion contract.
+
+    Includes the configured ``fact_source`` wiring alongside versions, prompts,
+    schemas, models and interpretation settings so a promotion approval stays
+    pinned to the exact evaluated candidate."""
+    return _fingerprint(cfg, SELECTION_ONLY_EXTRACT, include_wiring=True)
+
+
+def runtime_meaning_fingerprint(cfg: dict) -> str:
+    """Hash only the runtime fact-interpretation meaning contract (#899).
+
+    Excludes shadow/canonical wiring switches (``fact_source``) so wiring-only
+    changes do not invalidate previously passed results while any meaning or
+    evaluation-contract change still forces re-evaluation."""
+    return _fingerprint(cfg, SELECTION_ONLY_EXTRACT, include_wiring=False)
+
+
 def candidate_fingerprint(cfg: dict) -> str:
-    """Hash versions, prompts, schemas, models and all interpretation settings."""
-    return _fingerprint(cfg, SELECTION_ONLY_EXTRACT)
+    """Compatibility alias for ``evaluation_fingerprint(cfg)``."""
+    return evaluation_fingerprint(cfg)
 
 
-def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
+def _fingerprint(cfg: dict, omitted_extract: tuple, *, include_wiring: bool = True) -> str:
     import extract_llm
     import extract_schema
     import extract_validation
@@ -321,14 +340,23 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
     # The resolved Jev model, so an approval never carries over to another model:
     # no pin, the default and a retired pin all name the code default.
     defaults.update({key: value for key, value in sem.items() if key != 'model'})
+    # Bind the selection rule, never an installation's credentials. Automatic
+    # selection uses local without a Jev key and Jev with one. An explicit mode
+    # alone selects Jev. Neither fixed judge shares an automatic approval.
+    defaults['judge'] = tuple(semantic_policy.default_judge(sem, key_present=present)
+                              for present in (False, True))
     defaults['model'] = semantic_jev.resolve_model(sem.get('model')) or semantic_jev.default_model()
     defaults.pop('fact_source_gate', None)
     defaults.pop('fact_source_evidence', None)
     defaults.pop('fact_source_approval', None)
     defaults.pop('until', None)  # a run window decides when, not how, facts are interpreted
+    if not include_wiring:
+        # Shadow/canonical wiring changes do not alter fact interpretation meaning (#899).
+        defaults.pop('fact_source', None)
     for field in ('daily_request_budget', 'attempt_timeout_seconds', 'job_budget_seconds',
                   'max_attempts_per_try', 'max_questions_per_request', 'delayed_notice_seconds',
-                  'mode', 'summary_mode', 'loop_mode', 'project_ids'):
+                  'mode', 'summary_mode', 'loop_mode', 'project_ids',
+                  'candidate_fingerprint', 'runtime_meaning_fingerprint'):
         defaults.pop(field, None)
     extraction = {'patient_state_context': False, **(cfg.get('extract') or {})}
     # Off, explicit or unset, is the candidate the key did not exist for.
@@ -352,6 +380,47 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
         'vital_urgency': extract_validation.vital_threshold_policy(cfg),
         'local_llm': cfg.get('local_llm', {}),
     })
+
+
+def reuse_disposition(stored: dict, cfg: dict) -> str:
+    """Classify a previously passed record as ``reused`` or ``reeval_required`` (#899).
+
+    When the stored record binds ``runtime_meaning_fingerprint``, a shadow or
+    canonical wiring-only change keeps it ``reused``; any change to the
+    evaluation/meaning contract returns ``reeval_required``. Legacy records
+    that only carry ``evaluation_fingerprint``/``candidate_fingerprint`` stay
+    fail-closed and match against ``evaluation_fingerprint(cfg)``."""
+    if not isinstance(stored, dict):
+        return 'reeval_required'
+    if stored.get('status') not in (None, 'PASS', 'passed', 'current'):
+        return 'reeval_required'
+    stored_meaning = stored.get('runtime_meaning_fingerprint')
+    if isinstance(stored_meaning, str) and valid_hash(stored_meaning):
+        return 'reused' if stored_meaning == runtime_meaning_fingerprint(cfg) else 'reeval_required'
+    stored_eval = stored.get('evaluation_fingerprint', stored.get('candidate_fingerprint'))
+    if isinstance(stored_eval, str) and valid_hash(stored_eval):
+        return 'reused' if stored_eval == evaluation_fingerprint(cfg) else 'reeval_required'
+    return 'reeval_required'
+
+
+def classify_candidate_reuse(stored_records, cfg: dict) -> dict:
+    """Separate counts of reused passed results and records requiring re-evaluation."""
+    current_eval = evaluation_fingerprint(cfg)
+    current_meaning = runtime_meaning_fingerprint(cfg)
+    reused_count = 0
+    reeval_required_count = 0
+    for record in stored_records:
+        if reuse_disposition(record, cfg) == 'reused':
+            reused_count += 1
+        else:
+            reeval_required_count += 1
+    return {
+        'reused_count': reused_count,
+        'reeval_required_count': reeval_required_count,
+        'total_count': reused_count + reeval_required_count,
+        'evaluation_fingerprint': current_eval,
+        'runtime_meaning_fingerprint': current_meaning,
+    }
 
 
 def metrics_only(report: dict) -> bool:
@@ -411,7 +480,7 @@ def promotion_problem(cfg: dict, report: dict) -> str | None:
         return value is None or (type(value) in (int, float) and math.isfinite(value))
     if any(not numeric(report.get(key)) for key in ('splits', 'metrics', 'latency', 'usage', 'fact_lifecycle')):
         return 'report_not_metrics_only'
-    if report.get('candidate_fingerprint') != candidate_fingerprint(cfg):
+    if report.get('candidate_fingerprint') != evaluation_fingerprint(cfg):
         return 'candidate_mismatch'
     run = report.get('run', {})
     if (run.get('external_audit_used') is not False or run.get('local_only') is not True
@@ -439,12 +508,12 @@ def promotion_problem(cfg: dict, report: dict) -> str | None:
 
 
 def token(cfg: dict, report: dict) -> str:
-    return ':'.join((report['criteria_sha256'], payload_hash(report), candidate_fingerprint(cfg)))
+    return ':'.join((report['criteria_sha256'], payload_hash(report), evaluation_fingerprint(cfg)))
 
 
 def approval_binding(cfg: dict, report: dict) -> dict:
     """Identity-only receipt stored separately from editable candidate configuration."""
-    return {'version': 1, 'candidate_fingerprint': candidate_fingerprint(cfg),
+    return {'version': 1, 'candidate_fingerprint': evaluation_fingerprint(cfg),
             'report_sha256': payload_hash(report), 'criteria_sha256': report['criteria_sha256'],
             'snapshot_sha256': report['run']['snapshot_sha256'],
             'holdout_manifest_sha256': report['evidence']['holdout_manifest_sha256'],
@@ -492,6 +561,21 @@ def approval_matches(cfg: dict, report: dict, identity) -> bool:
         return strict_json(raw) == binding
     except (OSError, ValueError, TypeError):
         return False
+
+
+def approved_fingerprints(cfg: dict, report: dict, gate, identity) -> tuple[str, str] | None:
+    """Verify an existing canonical approval without changing the runnable policy."""
+    block = cfg['semantic']
+    problem = promotion_problem(cfg, report)
+    if problem == 'candidate_mismatch' and block.get('mode') == 'off' and 'judge' not in block:
+        # Pausing can replace either an explicit mode (Jev) or an omitted mode
+        # (automatic). Check the latter only for this paused receipt. Promotion
+        # and every active mode still require the exact configured rule.
+        cfg = {**cfg, 'semantic': {k: v for k, v in block.items() if k != 'mode'}}
+        problem = promotion_problem(cfg, report)
+    if problem or gate != token(cfg, report) or not approval_matches(cfg, report, identity):
+        return None
+    return report['candidate_fingerprint'], runtime_meaning_fingerprint(cfg)
 
 
 def strict_json(raw):

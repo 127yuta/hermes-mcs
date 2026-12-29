@@ -6,7 +6,7 @@
 
 const CHART_COPY_CORRECTED = "薬歴へ写した後に、この記録が訂正されています。今の内容を写し直してください。";
 const CHART_COPY_RENAMED = "薬歴へ写した後に、患者名や訪問日・担当の名前が変わっています。今の内容を写し直してください。";
-const CHART_COPY_STALE = "記録が変わりました。最新の記録を読み直してから写してください。";
+const CHART_COPY_STALE = "記録が変わりました。表示を更新して最新の記録を確認してから写してください。";
 const CHART_COPY_RECOPY = "写した後に内容が変わりました。もう一度写してから記録してください。";
 
 function chartCopyMarkText(mark) {
@@ -70,7 +70,7 @@ function pharmacyChartCopy(record, reload) {
       if (!box.isConnected || started !== generation) return;
       if (!chartCopyCurrent(state, record)) {
         status.replaceChildren(el("p", CHART_COPY_STALE, "state-note"));
-        actions.controls.replaceChildren(el("button", "画面を読み直す", "text-button", {type: "button",
+        actions.controls.replaceChildren(el("button", "画面を更新する", "text-button", {type: "button",
           onclick: () => refreshAfterWrite(reload, false)}));
         return;
       }
@@ -93,7 +93,7 @@ function pharmacyChartCopy(record, reload) {
           controls: [chartCopyReview(state)], accept: "患者名を含めて写す",
           description: "見出しの患者名・訪問日・担当と、記入のある欄を欄の名前つきで端末のクリップボードに写します。" +
             "貼り付け先の薬歴を確認してください。出力したことは記録に残ります。"},
-        progress: "出力を記録しています…", staleNotice: "確認中に記録が変わりました。出力を止めました。最新の記録を読み直してください。",
+        progress: "出力を記録しています…", staleNotice: "確認中に記録が変わりました。出力を止めました。画面を更新して最新の記録を確認してください。",
         verify: data => data?.record?.record_id === id && data.record.version === state.version &&
           data.record.digest === state.digest && typeof data.record.text === "string",
         onResult: async ({record: answer}) => {

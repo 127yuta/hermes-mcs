@@ -115,7 +115,7 @@ def _resumable_qc_ids(root, cfg, settings, ledger):
     return allowed
 
 
-def backlog_routes(cfg, settings, *, worker=False):
+def backlog_routes(cfg, settings, *, worker=False, root=None):
     """List the routes this pool may serve, checking the process gate again in the child."""
     import cloud_policy
     if settings["mode"] != "on":
@@ -123,12 +123,11 @@ def backlog_routes(cfg, settings, *, worker=False):
     routes = []
     if cloud_policy.reextract_planned(settings):
         routes.append("reextract")
-    # An explicit off has no drain kinds; an omitted mode still defaults to assist.
-    # Leave generation and credential checks to the drain itself.
+    # Do not start a worker just to discover the installation uses the local judge.
     semantic = cfg.get("semantic", {})
     if ("semantic_backlog" in settings["routes"] and isinstance(semantic, dict)
-            and semantic.get("mode") != "off" and not cloud_policy.semantic_kept_local(cfg)
-            and cloud_policy.semantic_summary_route_open(settings)):
+            and semantic.get("mode") != "off" and cloud_policy.semantic_summary_route_open(settings)
+            and not cloud_policy.semantic_kept_local(cfg, root=root)):
         routes.append("semantic_backlog")
     return tuple(route for route in routes if not worker or cloud_policy.route_open(route, settings))
 
@@ -151,7 +150,7 @@ def backlog_turn(root, cfg, settings, ledger, routes, *, semantic_first=False):
 def backlog_admits(root, cfg, settings, ledger):
     """Whether at least one enabled route may run under its own profile and spending limits."""
     import cloud_policy
-    routes = backlog_routes(cfg, settings)
+    routes = backlog_routes(cfg, settings, root=root)
     if not routes or not cloud_policy.selected_key(root, cfg):
         return False
     route, _, _ = backlog_turn(root, cfg, settings, ledger, routes)

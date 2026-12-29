@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "質問票で選んだ初期設定をMCSへの初回ログインより先に案内",
+  "summary": "新規導入の質問票に回答すると、事前確認と導入のコマンドが順に表示されます。質問票から導入した場合は通常の初期設定を後回しにします。参加メンバーの事業所と職種を取得しない場合は、最初のログイン前にオフで保存してください。",
+  "upgrade": "質問票は設定を変更しません。明示したオフは更新後も維持します。未設定なら取得はオンです。更新時は、取得を止める設定を適用前に確認してください。",
+  "details": [
+    "新規導入で使う --defer-setup は今回限りの指定で、更新時に再利用する設定に含めません。定期収集の登録を省く --no-services とは別の指定です。"
+  ],
+  "refs": ["install.sh", "deployment/install/runtime.sh", "mcs/ops/setup/setup_survey.py", "tests/meta/test_install_sh_config.py", "tests/ops/test_setup_survey.py"]
+}

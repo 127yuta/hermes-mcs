@@ -3,35 +3,53 @@
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
 // Occupation-specific error wording lives here, not in the core screen.
 Object.assign(HC_ERRORS, {
-  report_form_replaced: "報告書は新しい様式に切り替わっています。画面を読み直してください。",
+  report_form_replaced: "報告書は新しい様式に切り替わっています。画面を更新してください。",
   read_registered: "同じコードから登録した処方があります。処方の履歴を確かめてください。",
   read_rows: "読み取った薬と入力した行が合いません。外した行も確かめてください。",
   scan_expired: "読み取りの期限が切れました。最初から撮り直してください。",
-  already_provided: "提供の記録があります。提供日と方法を読み直してください。",
+  already_provided: "提供の記録があります。表示を更新して提供日と方法を確認してください。",
   already_confirmed: "すでに確定済みです。最新の記録を確認してください。",
   not_confirmed: "まだ確定していません。最新の記録を確認してください。",
   already_ended: "この期間はすでに終わっています。",
+  bad_transition: "いまの状態からは記録できません。最新の状態を確認してください。",
+  episode_closed: "この訪問の進みは終わっています。最新の記録を確認してください。",
   pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
   copy_not_allowed: "別の患者の処方や、患者の取り違えで取り消した処方からは作れません。",
   stale_client: "画面が古い版です。再読み込みしてからやり直してください。",
+  supply_adjustment_exists: "この見込み日はすでに直されています。画面を更新してください。",
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
+  unconfirmed_instruction: "未確認の追加指示があります。処方内容の確認を終えてから工程を進めてください。",
 });
-function pharmacyFollowup(patientId, current, changed, readPart = api) {
-  const readRecords = () => readPart("hc/pharmacy/visit-records", {patient_id: patientId});
-  const reports = pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh());
+hc.deniedCodes = [...(hc.deniedCodes || []), "pharmacist_required"];
+function pharmacyFollowupCards(patientId, current, changed, readPart = api, deferHistory = false) {
+  const readRecords = recordId => readPart("hc/pharmacy/visit-records",
+    recordId == null ? {patient_id: patientId} : {patient_id: patientId, record_id: recordId});
+  // A shortcut opens the one working page. Other sections need no document or recipient reads.
+  const reports = current.workTarget?.section === "reports"
+    ? pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh())
+    : {node: registerCard("報告書", [reportPageButton(patientId, current)]), refresh: () => {}};
   const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
     changed?.();
     reports.refresh();
-  });
-  pharmacyRegisterFlow(visitRecords, patientId, current, documentOpener("pharmacy.visit_report") ? "reports" : "");
-  pharmacyRegisterFlow(reports.node, patientId, current, "reports");
+  }, deferHistory);
   return [visitRecords, reports.node];
+}
+// The register can open either section on its own. The episode tab shows both in one chart turn.
+function pharmacyFollowup(patientId, current, ...options) {
+  const [records, reports] = pharmacyFollowupCards(patientId, current, ...options);
+  pharmacyRegisterFlow(records, patientId, current, "records");
+  pharmacyRegisterFlow(reports, patientId, current, "reports");
+  return [records, reports];
 }
 const EPISODE_TAB = {
   key: "pharmacy.episode", label: "訪問記録",
-  render: (patientId, current) => el("div", null, "cards hc-episode", pharmacyFollowup(patientId, current)),
+  render(patientId, current) {
+    const episode = el("div", null, "cards hc-episode", pharmacyFollowupCards(patientId, current));
+    pharmacyRegisterFlow(episode, patientId, current, "episode");
+    return episode;
+  },
 };
 hcScreens.register(EPISODE_TAB.key, {
   label: EPISODE_TAB.label, order: 65, navGroup: "care",
@@ -67,7 +85,7 @@ function expectedNextNodes(width, computed = width?.expected) {
   const derivation = source => {
     if (source.derivation === "entered_end") return "入力された服用終了日";
     if (source.derivation === "issue_day_substituted") return "開始日の入力がないため交付日から計算";
-    return source.derivation === "started_days" ? "服用開始日と日数から計算" : "";
+    return source.derivation === "started_days" ? "服用開始日と日数から計算" : RX_SCHEDULE_DERIVATION[source.derivation] || "";
   };
   // The day is never bare: the prescription and the derivation it comes from are named next to it.
   const provenance = () => {
@@ -92,6 +110,12 @@ function expectedNextNodes(width, computed = width?.expected) {
     }
     if (basis.interval_without_end) {
       lines.push(el("p", "間隔指定のある" + basis.interval_without_end + "件は終了日未入力のため計算外です。", "hc-caution rx-expected-basis"));
+    }
+    if (basis.schedule_unconfirmed) {
+      lines.push(el("p", `服用スケジュールが未確定の${basis.schedule_unconfirmed}件は計算外です。`, "hc-caution rx-expected-basis"));
+    }
+    if (basis.schedule_uncertain) {
+      lines.push(el("p", `服用スケジュールから期間を特定できない${basis.schedule_uncertain}件は計算外です。`, "hc-caution rx-expected-basis"));
     }
     const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, inScope && basis.institution].filter(Boolean).join(" ");
     const how = derivation(basis);
@@ -156,15 +180,13 @@ function expectedRow(row, tail, label, cls = "") {
 // counted as "none": an empty table only speaks for the patients that could be calculated, and points to the list.
 function expectedTable(rows, shown, uncomputable, none, noneAmongComputed, columns) {
   const missing = uncomputable.length;
-  if (!shown) {
-    rows.body.append(emptyRow(missing
-      ? `${noneAmongComputed}見込み日を計算できない患者が ${missing} 人います（下の「見込み日を計算できない患者」を確認）。`
-      : none, columns));
-  }
+  // A patient below can also be in the table: another source of theirs may still give a day.
+  const notice = `見込み日を計算できない患者が ${missing} 人います（下の「見込み日を計算できない患者」を確認）。`;
+  if (!shown) rows.body.append(emptyRow(missing ? noneAmongComputed + notice : none, columns));
   rows.table.classList.add("rx-estimate-table");
   const result = el("div", null, "rx-estimates", rows.table);
   if (missing) {
-    if (shown) result.append(el("p", `見込み日を計算できない患者が ${missing} 人います。この表には含まれていません。`, "visit-caution"));
+    if (shown) result.append(el("p", notice, "visit-caution"));
     result.append(uncomputableList(uncomputable));
   }
   return result;
@@ -378,15 +400,101 @@ hcScreens.register("pharmacy.office", {
   listKind: "none", show: options => showPharmacyOfficeScreen(options)
 });
 
-hc.modules.pharmacy = {
+hc.registerModule("pharmacy", {
+  lookupOps: ["pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview", "pharmacy/residual.preview"],
+  datedOps: ["pharmacy/care-plan-document.issue"],
+  legacyTabs: {pharmacy: {screen: "patients", view: "register"}},
+  auditFieldsets: {full: "処方の全体", diff: "前回との違い", line: "1行だけ", drug_timeline: "年表", chart: "記入のある欄すべて"},
+  auditReports: {
+    "care-plan-document": "薬学的管理指導計画書",
+    "meeting-answer-document": "照会回答書",
+    "pharmacy.prescription.copy-text": "処方",
+    "pharmacy.drug-timeline": "薬の年表",
+    "pharmacy.visit-record.chart-text": "訪問記録の薬歴への写し",
+  },
+  auditCopyFormatters: {
+    "pharmacy.prescription.copy-text": rows => `処方全体: ${rows}行`,
+    "pharmacy.visit-record.chart-text": rows => `写した文: ${rows}行`,
+  },
+  sectionSummary: "訪問・処方・書類",
+  sheetJumpLabel: "処方",
+  evidenceSources: {records: "訪問記録", prescriptions: "処方行"},
+  evidenceSearch: {
+    placeholder: "薬の名前や中止理由",
+    prompt: "確定した訪問記録、取り消していない処方、本人の部屋で閲覧できるMCS投稿が対象です。訪問日、処方の発行日、投稿日で絞ります（最長731日）。空白で区切ると、すべての語を含む記録を探します。",
+  },
+  outcomeSection: (patientId, current, carryoverIds) => el("div", null, "care-reviews",
+    proposalOutcomeList(patientId, current, carryoverIds), recordOutcomeList(patientId, current, carryoverIds)),
+  profileExtras: (patient, current) => {
+    const life = pharmacyLife(patient.patient_id, current);
+    return life ? [{page: "living", label: "曜日別の分担を見る", node: life}] : [];
+  },
+  statisticsGuard: data => Boolean(data.date),
+  statisticsCards: data => [
+    facilityStandardsCard(data.date),
+    ...(hc.resident && rxProfession() ? [myInterventions(data.date)] : []),
+  ],
+  routeStaffAllows: staffId => routePharmacists().some(person => person.staff_id === staffId),
+  reviewImpactPanel(record, current, removals) {
+    if (record.kind !== "pharmacy.visit_report") return [];
+    const hasEvidence = Object.values(record.evidence || {}).flat()
+      .some(([code]) => ["pharmacy.hearing", "pharmacy.prescription"].includes(code));
+    const openDocuments = () => {
+      if (!current()) return;
+      hc.modules?.pharmacy?.openDocuments?.(record.patient_id);
+    };
+    if (!hasEvidence) {
+      return [el("section", null, "document-check",
+        el("strong", "処方・聞き取りとの照合　未判定"),
+        el("p", "この文書には処方や聞き取りの根拠が紐付いていないため未判定です。既存の文書検索から元の記録を確認してください。", "hc-quiet"),
+        el("button", "この患者の文書を探す", "button", {type: "button", onclick: openDocuments}))];
+    }
+    if (typeof hearingImpacts === "function" && canConfirmClinical() && rxProfession()) {
+      const confirmed = record.status === "confirmed" || "current" in record;
+      return [hearingImpacts(record.patient_id, {document: record.document_id, version: record.version,
+        ...(confirmed ? {confirmed_version: record.confirmed_version} : {})}, current, removals)];
+    }
+    return [el("section", null, "document-check",
+      el("strong", "処方・聞き取りとの照合（閲覧）"),
+      el("p", "この文書には処方または聞き取りの根拠が紐付いています。変更の詳細な照合は薬剤師が確認します。", "hc-quiet"),
+      el("button", "この患者の文書を探す", "button", {type: "button", onclick: openDocuments}))];
+  },
+  editorRemovals(form, record, getInput, canEdit) {
+    if (record.kind !== "pharmacy.visit_report" || typeof hearingRemovals !== "function") return null;
+    if (!Object.values(record.evidence || {}).flat().some(([code]) => code === "pharmacy.hearing")) return null;
+    return hearingRemovals(form, record, getInput, canEdit);
+  },
+  recordOutcomes: record => pharmacyInquiries.recordOutcomes(record),
+  openDocuments: patient => pharmacyOpenRegister({patient}, "documents"),
+  contactTopicHandoffs({patient, inquiry, guard, place}) {
+    const go = section => {
+      if (guard()) return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
+    };
+    const actions = [];
+    if (inquiry || place === "form") {
+      actions.push({label: "提案・照会の画面で記録", open: () => go("inquiries")});
+    }
+    if (place === "form") {
+      actions.push({label: "処方箋の受取画面を開く", open: () => go("receipts")});
+    }
+    return actions;
+  },
   reportOutputs: pharmacyReportOutputs,
   visitRun: {
+    ...PHARMACY_VISIT_LAYOUT,
     open: pharmacyVisitRun,
-    prepare: (row, current) => previsitReview(row.patient_id, current).node,
-    onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
-      el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current)) : null,
+    prepare: (row, current) => previsitReview(row.patient_id, current, api, row).node,
+    onsite: (row, current, _reload, voice) => row.kind.startsWith("pharmacy.") ?
+      el("div", null, "", pharmacyRunRecord(row, current, inDraft => visitResiduals(row, current, inDraft),
+        visitRecordChecklist, voice), hearingPanel(row, current), visitSupplyDays(row, current)) : null,
+    handoff: pharmacyVisitHandoff,
+    onsiteChecks: pharmacyOnsiteChecks,
   },
+  previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
+  canReadChangeWork: rxProfession,
+  dayActions: ({patient, day, current, changed}) => supplyDayActions(patient, day, current, changed),
+  routeSuggestions: pharmacyRouteSuggestions,
   reviewEvents: rxReviewEvents,
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
@@ -403,7 +511,7 @@ hc.modules.pharmacy = {
     prescriptions: {label: "処方", section: "prescriptions", records: {prescription_id: "処方"},
       titleLabel: "処方薬", shortcut: true},
     records: {label: "訪問記録", section: "records", records: {record_id: "訪問記録"}},
-    reports: {label: "報告書", section: "reports", records: {report_id: "報告書", document_id: "報告書"}},
+    reports: {label: "報告書", section: "reports", workspace: true, records: {report_id: "報告書", document_id: "報告書"}},
     plans: {label: "指導計画", section: "plans", records: {plan_id: "指導計画"}},
     work: {label: "訪問業務", section: "visits", id: "work_item_id", visitWork: true},
     cooperation: {label: "連携", section: "cooperation",
@@ -418,37 +526,75 @@ hc.modules.pharmacy = {
   // The wording of this module's schedule-check findings; their labels come from the declaration (meta.check_rules).
   checkExplanation(item) {
     const d = item.detail;
+    const spacing = rule => {
+      if (!Number.isSafeInteger(rule?.value) || rule.value <= 0) return "";
+      if (rule.unit === "week") return `週${rule.value}回まで`;
+      if (rule.unit === "gap") return `${rule.value}日以上の間隔`;
+      return "";
+    };
+    if (item.rule === "pharmacy_no_coverage") {
+      const notice = "訪問日の保険の別を確認してください。登録がないため、訪問間隔を判定できません。";
+      const options = d.coverage_options;
+      if (!Array.isArray(options) || !options.length) return notice;
+      const lines = [];
+      for (const option of options) {
+        const medical = spacing(option?.medical), care = spacing(option?.care);
+        if (!medical || !care) return notice;
+        let dates = "訪問間隔";
+        if (options.length > 1) {
+          if (!isDayValue(option.first) || !isDayValue(option.last) || option.first > option.last) return notice;
+          dates = dayLabel(option.first);
+          if (option.first !== option.last) dates += `〜${dayLabel(option.last)}`;
+        }
+        lines.push(`${dates}の目安は医療保険なら${medical}、介護保険なら${care}です。`);
+      }
+      return "訪問日の保険の別を確認してください。" + lines.join("");
+    }
+    // A revision may change both the unit and the value without renaming the finding.
+    if (item.rule.startsWith("pharmacy_spacing_") && d.criterion != null) {
+      const text = spacing(d.criterion);
+      return text ? `${text}が目安です。` : "訪問の間隔と回数の目安を確認できません。";
+    }
+    // Older responses only identify the original spacing rules by name.
     switch (item.rule) {
       case "pharmacy_weekly_limit": return `${dayLabel(d.week)}からの週に期間内で${d.count}件 ・ 目安 ${d.limit}件`;
-      case "pharmacy_no_coverage": return "期間の初日の保険の別が分からず、訪問間隔を判定できません。";
       case "pharmacy_spacing_medical_weekly": return "週1回までが目安です。";
       case "pharmacy_spacing_exception": return "週2回までが目安です。";
       case "pharmacy_spacing_care_six_days": case "pharmacy_spacing_six_days": return "6日以上の間隔が目安です。";
       default: return "";
     }
   },
-  checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。職員の週の回数と、医療保険の患者の週の回数は日曜〜土曜で数えます。保険が医療以外か未登録の「回数の例外」の患者は、月曜〜日曜で数えます。期間の端にかかる週は、期間内の訪問だけを数えます。月をまたぐ週は、期間を広げて確かめてください。`;},
+  checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定と実施を対象に、訪問日ごとの保険の別や回数の例外に基づいて確認します。職員の週の回数と、医療保険の患者の週の回数は日曜〜土曜で数えます。保険が医療以外か未登録の患者に週ごとの目安を使うときは、月曜〜日曜で数えます。期間の端にかかる週は、期間内の訪問だけを数えます。月をまたぐ週は、期間を広げて確かめてください。`;},
   // The register section: prescriptions as rows that open to their edit form, newest first.
   registerProfile: true,
-  patient(patientId, current, readPart = api, patient = null) {
+  showsCoverages: true,
+  registerWork: ["prescriptions", "records", "reports"],
+  patient(patientId, current, readPart = api, patient = null, readWork = readPart) {
     const previsit = previsitReview(patientId, current, readPart);
     const timeline = drugTimeline(patientId, current, readPart);
     // A saved, voided or corrected prescription also redraws an open timeline beside it.
-    const defaults = rxDefaultsSection(patientId, current, readPart, patient);
-    const prescriptions = rxHistory(patientId, current, () => {previsit.refresh?.(); timeline.refresh();}, readPart, defaults.historyChanged);
+    const defaults = rxDefaultsSection(patientId, current, readWork, patient);
+    const prescriptions = rxHistory(patientId, current, () => {previsit.refresh?.(); timeline.refresh();}, readWork, defaults.historyChanged);
     prescriptions.append(defaults, pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
     prescriptions.dataset.registerSection = "prescriptions";
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
     coverage.dataset.registerSection = "coverage";
-    const notes = pharmacyFollowup(patientId, current, previsit.refresh, readPart);
+    const notes = pharmacyFollowup(patientId, current, previsit.refresh, readWork, true);
     const carePlans = pharmacyPlans(patientId, current, readPart);
     notes[0].dataset.registerSection = "records";
     notes[1].dataset.registerSection = "reports";
     carePlans.dataset.registerSection = "plans";
     const cooperation = coopPatientSection(patientId, current, readPart);
-    return [previsit.node, prescriptions, timeline, cooperation, coverage, requirements.node, ...notes, carePlans];
+    return [previsit.node, prescriptions, timeline, pharmacyWishes(patientId, current),
+      pharmacyProblems(patientId, current), cooperation, coverage, requirements.node, ...notes, carePlans];
   },
+  stateReview: pharmacyStateReview,
+  stateBrief: pharmacyStateBrief,
+  deferBriefDigest,
+  onsiteChecks: pharmacyOnsiteChecks,
+  onsiteAssigned,
+  handoff: pharmacyVisitHandoff,
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part, go) {
     const kindNames = {medical: "医療保険", care: "介護保険"};
@@ -472,4 +618,4 @@ hc.modules.pharmacy = {
     }
     return card(part.label, nodes, {wide: true, actions: [go("prescriptions", "処方歴を開く")]});
   },
-};
+});

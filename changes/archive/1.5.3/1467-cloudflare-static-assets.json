@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "体験版のCloudflare静的配信構成とHTTP配信検査を補強",
+  "summary": "体験版のローカルHTTP検査でgzip資産への誤ったContent-Encoding付与を検知し、Cloudflareローカル実行時の静的専用Worker設定と固定版CLI構成を機械検査できるようにしました。",
+  "upgrade": "追加操作は不要です。既存のGitHub Pages公開構成や稼働環境への変更はありません。",
+  "details": [
+    "http_check.mjs で application/gzip 資産に Content-Encoding が付いた場合に content_encoding として失敗させる検査を追加。",
+    "cloudflare/local.mjs に静的専用 Worker 設定（動的エントリ・KV/D1/R2・run_worker_first・SPA fallback・preview URL・observability の禁止）を検証する validateWorkerConfig を追加。",
+    "http_check.test.mjs と cloudflare_config.test.mjs に更新後の新規200・Content-Encoding異常・固定版CLI/lockfile整合のNode単体テストを追加。"
+  ],
+  "refs": [
+    "#1467",
+    "scripts/development/careboard_demo/http_check.mjs",
+    "scripts/development/careboard_demo/http_check.test.mjs",
+    "scripts/development/careboard_demo/cloudflare/local.mjs",
+    "scripts/development/careboard_demo/cloudflare_config.test.mjs"
+  ]
+}

@@ -89,3 +89,69 @@ def test_retry_after_within_the_deadline_still_waits_and_retries(monkeypatch):
     answer = client.complete("synthetic", deadline=300, reserve_fn=lambda *a: reserved.append(1) or len(reserved),
                              after_result=lambda *a, **_answer: None)
     assert answer["status"] == 200 and waits == [30.0] and reserved == [1, 1]
+
+
+@pytest.mark.parametrize("value", ["Sun, 06 Nov 1994 08:49:37 GMT",
+                                   "Sunday, 06-Nov-94 08:49:37 GMT",
+                                   "Sun Nov  6 08:49:37 1994"])
+def test_http_dates_extend_wait_but_never_authorize_anthropic_429(monkeypatch, value):
+    import llm_retry
+
+    monkeypatch.setattr(llm_retry.time, "time", lambda: 784111747)
+    headers = {"rEtRy-AfTeR": value}
+    assert llm_retry.retry_date_delay(headers) == 30.0
+    assert llm_retry.retry_after(headers) is None
+    client = anthropic_client.AnthropicClient("synthetic")
+    assert client.response_error(429, b"", headers)[:2] == ("rate_limited", False)
+
+
+@pytest.mark.parametrize("value", ["Sun, 06 Nov 1994 08:49:37", "Sun, 06 Nov 1994 08:49:37 PST",
+                                   "Mon, 06 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT x",
+                                   "Sun, 31 Feb 1994 08:49:37 GMT", "x" * 29, "nan", "-1"])
+def test_malformed_dates_do_not_change_backoff(value):
+    import llm_retry
+
+    assert llm_retry.retry_date_delay({"Retry-After": value}) is None
+
+
+@pytest.mark.parametrize("provider,status", [("openai", 429), ("anthropic", 529), ("jev", 429)])
+@pytest.mark.parametrize("delay,expected", [(30, [30.0]), (60, []), (61, []), (-1, [1.25]), (1, [1.25])])
+def test_dates_only_extend_an_allowed_retry_within_deadline(monkeypatch, provider, status, delay, expected):
+    from email.utils import formatdate
+    import semantic_jev
+
+    now = _clock(monkeypatch)
+    monkeypatch.setattr(cloud_client.time, "time", lambda: 784111747 + now[0])
+    monkeypatch.setattr(cloud_client.random, "uniform", lambda *args: .25)
+    waits, reserved, sent = [], [], []
+
+    def wait(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    def post(*args):
+        sent.append(now[0])
+        if len(sent) == 1:
+            return status, {"Retry-After": formatdate(784111747 + delay, usegmt=True)}, b"{}"
+        return 401, {}, b"{}"
+
+    def reserve(*args):
+        reserved.append(1)
+
+    if provider == "jev":
+        monkeypatch.setattr(semantic_jev.time, "sleep", wait)
+        client = semantic_jev.JevClient("synthetic", post_fn=post)
+        with pytest.raises(semantic_jev.JevError) as caught:
+            client.evaluate({}, {}, deadline=60, reserve_fn=reserve)
+        assert client.requests_made == len(sent)
+    else:
+        make = anthropic_client.AnthropicClient if provider == "anthropic" else openai_client.OpenAIClient
+        client = make("synthetic", post_fn=post, wait_fn=wait)
+        settled = []
+        with pytest.raises(cloud_client.CloudError) as caught:
+            client.complete("synthetic", deadline=60, reserve_fn=reserve,
+                            after_result=lambda *a, **kw: settled.append(1))
+        assert settled == reserved
+    assert caught.value.status == (401 if expected else status)
+    assert sent == [0.0, *expected] and waits == expected
+    assert len(sent) == len(reserved)

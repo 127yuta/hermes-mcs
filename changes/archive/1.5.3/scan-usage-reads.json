@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "処方の初期値を作るときに用法の対応表をまとめて取得",
+  "summary": "お薬手帳や院外処方箋のコードから処方の初期値を作るとき、用法の対応表を重複して読み込まないようにしました。表示する用法や登録の手順は変わりません。",
+  "upgrade": "追加操作は不要です。読み取りの設定や必要な権限は変わりません。",
+  "details": [
+    "初期値に使える対応と、解除済みの行を含む各行の版を同じ検索結果から取得します。",
+    "登録時には対応表を読み直し、撮影後にほかの人が変更した対応をそのまま残します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_read_session.py", "mcs/homecare/pharmacy/pharmacy_read_mappings.py"]
+}

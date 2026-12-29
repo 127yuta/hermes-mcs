@@ -4,7 +4,6 @@ import pytest
 
 import extraction_progress
 import extract_llm
-import notify_patient_summary
 import semantic_extraction
 from inference_dependency_loss import source_binding
 from notify_testkit import led, _msg, _patient
@@ -30,7 +29,7 @@ def test_private_summary_uses_only_validated_counts_and_no_checkpoint_text(led, 
     progress = extraction_progress.patient_progress(led.db, 1, cfg={})
     assert progress == {"pending": 0, "processing": 1, "complete": 1, "attention": 1, "unknown": 0,
                         "completeness_attention": 0, "completed": 4, "total": 7, "posts": 3, "limited": False}
-    text = notify_patient_summary.patient_summary_text(led.db, 1, cfg={})[1]
+    text = "\n".join(extraction_progress.summary_lines(led.db, 1, cfg={}))
     assert "処理待ち0・未完了1・完了1・要確認1（7区間中4区間完了）" in text
     assert "完了は抽出処理のみ" not in text
     assert "CANARY" not in text and "CANARY" not in str(progress)
@@ -178,7 +177,7 @@ def test_real_legacy_checkpoint_reaches_private_summary_read_only(led, change):
     assert progress["complete"] == 0 and progress["processing"] == 1
     assert progress["total"] > 1
     assert progress["completed"] == (1 if change == "none" else 0)
-    text = notify_patient_summary.patient_summary_text(led.db, 1, cfg=cfg)[1]
+    text = "\n".join(extraction_progress.summary_lines(led.db, 1, cfg=cfg))
     assert f"{progress['total']}区間中{progress['completed']}区間完了" in text
     assert "SOURCE_CANARY" not in text and "完了は抽出処理のみ" not in text
 

@@ -471,9 +471,8 @@ def load(path: str | Path, *, expected_sha256: str) -> DrugMap | None:
     return loaded
 
 
-def _source(db: sqlite3.Connection, mid: int):
-    """Select the current published fact generation, with rule-only fallback."""
-    return db.execute(f"""
+# Version predicates are fixed for this process. Reuse only the SQL, never the selected row.
+_SOURCE_SQL = f"""
         SELECT a.artifact_id, a.kind, a.content, m.content_hash, m.project_id
         FROM artifacts a JOIN messages m ON m.message_id=a.message_id
         WHERE a.message_id=? AND a.kind IN
@@ -484,7 +483,12 @@ def _source(db: sqlite3.Connection, mid: int):
         ORDER BY CASE a.kind WHEN 'semantic_facts_v4' THEN 0
           WHEN 'canonical_projection' THEN 1 WHEN 'extract_llm' THEN 2
           ELSE 3 END, a.artifact_id DESC LIMIT 1
-    """, (mid,)).fetchone()
+    """
+
+
+def _source(db: sqlite3.Connection, mid: int):
+    """Select the current published fact generation, with rule-only fallback."""
+    return db.execute(_SOURCE_SQL, (mid,)).fetchone()
 
 
 def config_error(value) -> str | None:

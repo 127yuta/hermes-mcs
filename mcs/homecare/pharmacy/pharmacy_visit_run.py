@@ -1,13 +1,15 @@
 """訪問の進みと同行の記録。後の作業は受取・指図・記録・報告から毎回読み直す。"""
+import homecare_contacts
 import homecare_external_visits as external
 import homecare_links as links
 import homecare_records as records
 import homecare_visits as visits
 import pharmacy_dispensing as dispensing
 import pharmacy_episodes as episodes
+import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as report
 from homecare_records import InvalidFields
-from homecare_store import Conflict, transaction
+from homecare_store import Conflict, in_values, transaction
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
 
@@ -15,7 +17,7 @@ _JOINT = ("pharmacy.physician_joint", "pharmacy.emergency_joint")
 _TIMES = ("house_call_time", "joined_time", "left_time")
 _EMPTY = dict(external_id=None, organization_id=None, organization="", doctor="", house_call_time="",
               joined_time="", left_time="", absence="", absence_note="")
-_FIELDS = {"progress": ("to",), "save": ("accompany", "receipt"), "block": ("reason",), "finish": ("values",)}
+_FIELDS = {"progress": ("to",), "save": ("accompany", "receipt"), "block": ("reason",), "finish": ("values", "contact_skip")}
 
 
 def _calls(db, patient, day):
@@ -23,9 +25,14 @@ def _calls(db, patient, day):
     for row in external.of_patient(db, patient, include_facility=False):
         if row["kind"] != "house_call" or day not in external.occurrences(row, horizon_days=0, today=day):
             continue
-        org = db.execute("SELECT name FROM organizations WHERE organization_id=?", (row["organization_id"],)).fetchone()
-        calls.append({key: row[key] for key in ("external_id", "organization_id", "start_time", "end_time", "note")} |
-                     {"organization": org[0] if org else ""})
+        calls.append({key: row[key] for key in ("external_id", "organization_id", "start_time", "end_time", "note")})
+    ids = {call["organization_id"] for call in calls if call["organization_id"] is not None}
+    names = {}
+    if ids:
+        marks, args = in_values(ids)
+        names = dict(db.execute(f"SELECT organization_id,name FROM organizations WHERE organization_id IN ({marks})", args))
+    for call in calls:
+        call["organization"] = names.get(call["organization_id"], "")
     return sorted(calls, key=lambda c: (c["start_time"], c["external_id"]))
 
 
@@ -68,10 +75,11 @@ def _followup(db, ctx, patient, visit, episode_id, receipts):
           for kind, rows in (("drug_history", history), ("report", reports)))]
 
 
-def _run(db, visit, ctx):
+def _run(db, visit, ctx, *, patient_version, change=None):
     vid, patient = visit["visit_id"], visit["patient_id"]
-    result = {"visit": {k: visit[k] for k in ("visit_id", "patient_id", "created_at", "version", "status", "kind")},
+    result = {"visit": {k: visit[k] for k in ("visit_id", "patient_id", "staff_id", "created_at", "version", "status", "kind")},
               "supported": visit["kind"] in episodes.EPISODE_KINDS}
+    result["visit"]["patient_version"] = patient_version
     if not result["supported"]:
         return result
     episode = episodes.episode_of_visit(db, vid, patient_id=patient)
@@ -79,27 +87,36 @@ def _run(db, visit, ctx):
     details = db.execute("SELECT * FROM pharmacy_visit_run_details WHERE episode_id=?", (eid,)).fetchone()
     accompany = {key: details[key] for key in _EMPTY} if details else _EMPTY.copy()
     accompany["state"] = "yes" if visit["kind"] in _JOINT else episode["accompanying"] if episode else "unknown"
-    receipts = db.execute("SELECT receipt_id,prescription_id FROM pharmacy_rx_receipts WHERE patient_id=? "
-                          "AND visit_id=? AND cancelled_at IS NULL ORDER BY receipt_id", (patient, vid)).fetchall()
+    receipts = episodes.entry_receipts(db, vid, patient)
     state = "yes" if receipts else "no" if details and details["no_receipt"] else "unknown"
     keys = ("episode_id", "version", "phase", "departed_at", "onsite_at", "visit_finished_at", "blocked_reason")
-    return dict(result, episode={key: episode[key] for key in keys} if episode else None, accompany=accompany,
-                planned_calls=_calls(db, patient, visit["visit_date"]),
-                receipt=dict(state=state, count=len(receipts), waiting=sum(rx is None for _, rx in receipts)),
-                missing=_missing(accompany, state), followup=_followup(db, ctx, patient, vid, eid, receipts))
+    result.update(episode={key: episode[key] for key in keys} if episode else None, accompany=accompany,
+                  planned_calls=_calls(db, patient, visit["visit_date"]) if change is None or "accompany" in change else None,
+                  receipt=dict(state=state, count=len(receipts), waiting=sum(rx is None for _, rx in receipts)),
+                  missing=_missing(accompany, state))
+    if change is None:
+        result["followup"] = _followup(db, ctx, patient, vid, eid, receipts)
+        review = records_reports.instruction_summary_for_visit(db, patient, visit["visit_date"], section="visit_sheet")
+        if review:
+            result["instruction_summary"] = review
+    return result
 
 
 def _visit(db, params, ctx):
     vid = records.record_id(params.get("visit"))
     links.require_row_patient_scope(db, "visits", "visit_id", vid, ctx.allowed)
-    return visits.visit(db, vid)
+    visit = visits.visit(db, vid)
+    patient = db.execute("SELECT version FROM patients WHERE patient_id=?", (visit["patient_id"],)).fetchone()
+    if patient is None:
+        raise ValueError("not_found")
+    return visit, patient
 
 
 def read(db, params, ctx):
-    visit = _visit(db, params, ctx)
+    visit, patient = _visit(db, params, ctx)
     if visit["patient_id"] != records.record_id(params.get("patient")):
         raise ValueError("not_found")
-    return _run(db, visit, ctx)
+    return _run(db, visit, ctx, patient_version=patient["version"])
 
 
 def _accompany(db, run, patch):
@@ -179,12 +196,14 @@ def _finish(db, ctx, episode, run, values):
 
 def write(db, body, op, ctx):
     action = op.rsplit(".", 1)[-1]
-    common = ("actor", "visit", "expected_visit_version", "expected_episode_version")
+    common = ("actor", "visit", "expected_patient_version", "expected_visit_version", "expected_episode_version")
     if records.unknown_fields(body, (*common, *_FIELDS[action])):
         raise InvalidFields(["values"])
     with transaction(db):
-        visit = _visit(db, body, ctx)
-        run = _run(db, visit, ctx)
+        visit, patient = _visit(db, body, ctx)
+        records.require_same_version(patient, body.get("expected_patient_version"))
+        # 保存前の往診予定は同行の照合にだけ使う。表示用の予定と後工程は同じ取引内で保存後に読む。
+        run = _run(db, visit, ctx, patient_version=patient["version"], change=body)
         if not run["supported"]:
             raise ValueError("invalid_visit_kind")
         episode = run["episode"]
@@ -204,6 +223,8 @@ def write(db, body, op, ctx):
             _save(db, episode, run, body, ctx.actor)
         elif action == "finish":
             visit = _finish(db, ctx, episode, run, body.get("values"))
+            if "contact_skip" in body:
+                homecare_contacts.skip_tx(db, visit["visit_id"], body["contact_skip"], actor=ctx.actor)
             result["record"] = visit
         else:
             target = "blocked" if action == "block" else body.get("to")
@@ -215,4 +236,4 @@ def write(db, body, op, ctx):
                                                          expected_version=episode["version"], actor=ctx.actor)
             episodes.transition_episode_tx(db, ctx.registry, eid, target, reason=body.get("reason"),
                                            expected_version=episode["version"], actor=ctx.actor, run=True)
-        return {**result, "run": _run(db, visit, ctx)}
+        return {**result, "run": _run(db, visit, ctx, patient_version=patient["version"])}

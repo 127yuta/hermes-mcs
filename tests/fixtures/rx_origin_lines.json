@@ -1,0 +1,26 @@
+{
+  "synthetic": true,
+  "lines": [
+    {
+      "rp_no": 1,
+      "drug_name": "合成薬A錠５ｍｇ",
+      "drug_code": "690000001",
+      "days": 14,
+      "dosage": {"amount": "2", "unit": "錠"}
+    },
+    {
+      "rp_no": 1,
+      "drug_name": "合成薬B錠５ｍｇ",
+      "drug_code": "690000002",
+      "days": 14,
+      "dosage": {"amount": "2", "unit": "錠"}
+    },
+    {
+      "rp_no": 2,
+      "drug_name": "合成薬A錠５ｍｇ",
+      "drug_code": "690000001",
+      "days": 7,
+      "dosage": {"amount": "1", "unit": "錠"}
+    }
+  ]
+}

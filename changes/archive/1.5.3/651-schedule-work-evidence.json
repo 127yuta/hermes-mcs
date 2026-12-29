@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問予定の同席指定と退院時の薬の照合を最新の記録に合わせる",
+  "summary": "同じ申し送りで昼と夕の薬を別々に確かめるとき、書類の進み具合を更新しても、昼だけに指定した家族の同席は予定表に残ります。使用記録を訂正して再評価の予定日を外すと、以前の同席指定も消えます。",
+  "upgrade": "設定の変更は不要です。予定表を表示するだけでは投稿を取得しません。通知や外部への送信は増えません。",
+  "details": [
+    "退院時の薬の照合に使った投稿の確認が必要なときは、予定表に「再照合待ち」と表示します。「退院時の薬の照合」を開くと最新の状況を確認できます。",
+    "担当や権限の条件で同席指定を確認できないときは「未取得」と表示します。用件の読み取りに失敗したときは、取得できなかった項目を示し、予定表の更新を案内します。"
+  ],
+  "refs": ["#651", "mcs/homecare/pharmacy/pharmacy_visit_effort.py", "mcs/views/local_chat/pharmacy_visit_effort.js", "tests/homecare/test_pharmacy_visit_effort.py", "tests/views/local_chat_dom/suites/rx_visit_effort.js"]
+}

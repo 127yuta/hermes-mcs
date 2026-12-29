@@ -3,8 +3,8 @@
 
 spec 01 §4の手順を実装する。GitHub API読取りはrelease_publish_apiの
 no-redirect client経由。曖昧・不一致・取得不能は全てfail-closed。
-acceptance文書とpublisher_policy文書はfile入力 — 取得経路は
-workflow/artifact側の責務(中央read routeは未定義)。
+acceptance文書とpublisher_policy文書はfile入力。手動復旧では
+workflowが中央の登録票を取得し、署名を検証してから渡す。
 """
 import argparse
 import json
@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'mcs'))
 import _mcs_path  # noqa: E402,F401
 import release_publish_api as _api  # noqa: E402
 from adapters.sdc import release_auto_contract as _contract  # noqa: E402
+from scripts.development.release_install_only import TAG as INSTALL_ONLY_TAG  # noqa: E402
 
 TAG_LIMIT = 2 ** 31 - 1
 MAX_TAG_LEN = 64
@@ -46,10 +47,18 @@ def _tag_parts(tag):
     if len(parts) != 3 or not parts[0].startswith('v'):
         return False
     nums = [parts[0][1:], parts[1], parts[2]]
-    if not all(n.isdigit() and (n == '0' or not n.startswith('0'))
+    if not all(n.isascii() and n.isdigit() and (n == '0' or not n.startswith('0'))
                for n in nums):
         return False
     return all(int(n) <= TAG_LIMIT for n in nums)
+
+
+def require_central_tag(tag):
+    """新規導入・Mac再導入専用のタグを中央の受入登録と発行から除く。"""
+    if not _tag_parts(tag):
+        _fail('TAG_INVALID')
+    if tag == INSTALL_ONLY_TAG:
+        _fail('INSTALL_ONLY_TAG')
 
 
 def _peel_tag(repo, tag, token, *, opener=None):
@@ -151,8 +160,7 @@ def _resolve_docs(event, policy, acceptance, output,
     acc_source = acceptance.get('source')
     tag = event.get('tag') \
         or (acc_source.get('tag') if isinstance(acc_source, dict) else None)
-    if not _tag_parts(tag):
-        _fail('TAG_INVALID')
+    require_central_tag(tag)
     # 2/3/6. upstream run照合(eventはpush tag起点のみ)
     run_id = event.get('upstream_run_id')
     run_attempt = event.get('upstream_run_attempt')
@@ -240,7 +248,7 @@ def _resolve_docs(event, policy, acceptance, output,
                    'publisher_source_commit'),
                'publisher_policy_sha256': _contract.hash_v3(
                    'publisher-policy', policy),
-               'created_at': int(time.time())}
+               'created_at': int(time.time() * 1000)}
     if not _COMMIT_RE.fullmatch(
             str(request['publisher_source_commit'] or '')):
         _fail('PUBLISHER_SOURCE_INVALID')

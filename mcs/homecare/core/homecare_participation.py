@@ -5,10 +5,24 @@ import homecare_links as links
 import homecare_visits as visits
 
 
+def _project_ids(rows):
+    return sorted({row["project_id"] for row in rows
+                   if row["kind"] == "patient_room" and type(row["project_id"]) is int})
+
+
 def measured_project_ids(db):
     """Own-room MCS projects whose metadata the participation read needs."""
-    return sorted({row["project_id"] for row in links.current_rows(db)
-                   if row["kind"] == "patient_room" and type(row["project_id"]) is int})
+    return _project_ids(links.current_rows(db))
+
+
+def read(db, mcs_activity, *, allowed):
+    """Share reservations only within the caller's read transaction. MCS rechecks its own snapshot."""
+    reserved = links.reserved_rows(db)
+    held, unavailable = links.ledger_holds(db)
+    projects = _project_ids(links.usable_rows(reserved, unavailable))
+    activity = mcs_activity(project_ids=projects) if projects else []
+    today = visits.site_today()
+    return _participation(db, list(activity), reserved, held, today=today, allowed=allowed)
 
 
 def participation(db, mcs_rows, *, today, allowed=None):
@@ -17,22 +31,24 @@ def participation(db, mcs_rows, *, today, allowed=None):
     Only metadata is read. A shared facility group room cannot attribute posts to one resident,
     so it is counted as unmeasurable rather than treated as that resident's participation."""
     mcs_rows = list(mcs_rows)
+    held = set(links.holds(db))
+    return _participation(db, mcs_rows, links.reserved_rows(db), held, today=today, allowed=allowed)
+
+
+def _participation(db, mcs_rows, reserved, held, *, today, allowed):
     activities = {row["project_id"]: row for row in mcs_rows if type(row.get("project_id")) is int}
-    # Every unlinked patient is outside a restricted launch. Keep the identity
-    # for the linking workflow, but never reveal the date or order by it.
-    upcoming = visits.next_planned(db, today) if allowed is None else {}
     patients = [dict(row) for row in db.execute(
         "SELECT patient_id,name,kana FROM patients WHERE status='active' ORDER BY kana,name,patient_id")]
     current = {}
-    held = set(links.holds(db))
     held.update(pid for pid, row in activities.items() if row.get("on_hold"))
-    for row in links.reserved_rows(db):
+    for row in reserved:
         current.setdefault(row["patient_id"], []).append(row)
 
-    unlinked = []
-    for patient in patients:
-        if patient["patient_id"] not in current:
-            unlinked.append({**patient, "next_visit": upcoming.get(patient["patient_id"])})
+    # Unlinked patients are outside any restricted launch. Never read or sort by their visits there.
+    unlinked = [patient for patient in patients if patient["patient_id"] not in current]
+    upcoming = visits.next_planned(db, today) if unlinked and allowed is None else {}
+    for patient in unlinked:
+        patient["next_visit"] = upcoming.get(patient["patient_id"])
     unlinked.sort(key=lambda row: (
         row["next_visit"] is None,
         (row["next_visit"] or {}).get("visit_date") or "9999-12-31",

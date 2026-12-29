@@ -45,6 +45,8 @@ async function showFacilities(selected = null, section = "") {
   const change = scopeRequest;
   const host = el("div", "施設を読み込んでいます…", "facility-directory is-loading", {"aria-busy": "true"});
   hcMain(host);
+  // Discard edits under their original operator, then reopen the current facility and tab from facilityPlace.
+  hc.page.reloadForActor = () => showFacilities();
   try {
     const data = await api("hc/facilities");
     if (!host.isConnected) return;
@@ -167,9 +169,9 @@ async function showFacilities(selected = null, section = "") {
       arrange();
     });
     readWaiting();
-    // The board restores its place when it has drawn; any other panel is already drawn.
+    // The board and the 申し送り項目 sheet restore their place when they have drawn; any other panel is already drawn.
     const returned = back && rows.find(row => row.id === back.facility_id)?.card;
-    if (returned && !returned.querySelector(".facility-board")) restoreFacilityPlace(returned, back);
+    if (returned && !returned.querySelector(".facility-board, .facility-sheet")) restoreFacilityPlace(returned, back);
     if (selected) {
       const current = rows.find(row => row.card.open)?.card;
       current?.querySelector("summary")?.focus({preventScroll: true});
@@ -214,7 +216,8 @@ function sortFacilityRows(rows, key) {
 // return from a resident's chart.
 function facilityCard(facility, patients, initial = "people", waiting = undefined, back = null) {
   const box = el("details", null, "card facility-card");
-  const label = el("div", null, "facility-name", el("strong", facility.name), el("span", `施設ID ${facility.facility_id}`, "hc-quiet"));
+  const identifier = `施設ID ${facility.facility_id}`;
+  const label = el("div", null, "facility-name", el("strong", facility.name), el("span", identifier, "hc-quiet"));
   if (!facility.active) label.append(chip("利用終了"));
   const away = facility.residencies.filter(stay => stay.absence_kind && stay.started_on <= siteToday());
   const head = el("summary", null, "facility-heading", label);
@@ -223,8 +226,8 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
   if (facility.absent) counts.append(chip(`今日不在 ${facility.absent}人`, "warn"));
   const future = facility.residencies.filter(stay => stay.started_on > siteToday()).length;
   if (future) counts.append(chip(`入居予定 ${future}件`));
-  // The heading is read out as the facility and its waiting count only; the address and other counts follow inside.
-  const named = text => head.setAttribute("aria-label", [facility.name, facility.active ? "" : "利用終了", text].filter(Boolean).join("　"));
+  // Keep the visible identity in the spoken name when the waiting count changes.
+  const named = text => head.setAttribute("aria-label", [facility.name, identifier, facility.active ? "" : "利用終了", text].filter(Boolean).join("　"));
   named("");
   if (waiting !== undefined) {
     const slot = el("span", null, "facility-waiting");
@@ -252,10 +255,17 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
         if (away.length) people.prepend(el("p", `今日不在　${away.map(row => `${names(row)}（${absentLabel(row.absence_kind)}）`).join("、")}`, "visit-caution"));
         return people;
       }]);
+      panels.set("sheet", ["申し送り項目", () => {
+        const returning = back; back = null;
+        return facilitySheet(facility, (id, sheet) => openFacilityResident(facility, id, "", sheet), returning?.sheet,
+          host => restoreFacilityPlace(host, returning));
+      }]);
       if (facilitiesOnly || hc.scope.startsWith("unit:")) panels.set("plan", ["巡回を登録", reload => roundForm(facility, reload)]);
       panels.set("contacts", ["連絡先", reload => contactList(facility, reload)]);
       if (hc.scope === "all") panels.set("units", ["ユニット", reload => unitList(facility, reload)]);
     }
+    if (hc.scope === "all") panels.set("communications", ["伝達と確認", () =>
+      recipientCommunications({recipient_type: "facility", recipient_id: facility.facility_id})]);
     panels.set("info", ["施設情報", reload => facilityInfo(facility, reload)]);
     // The panel shown is remembered, so the return from a chart or the menu comes back to it.
     for (const [key, [label, make]] of panels) panels.set(key, [label, reload => {
@@ -263,7 +273,12 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
       Object.assign(facilityPlace(), {id: facility.facility_id, panel: key});
       return make(reload);
     }]);
-    recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
+    const tabs = recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
+    if (tabs.has("contacts")) content.prepend(facilityWindows(facility.contacts || [], () => {
+      const tab = tabs.get("contacts");
+      tab.focus();
+      return tab.onclick();
+    }));
   }
   box.ontoggle = () => {
     const place = facilityPlace();
@@ -271,6 +286,19 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
     else if (place.id === facility.facility_id) place.id = null;
   };
   if (initial) {box.open = true; mount();}
+  return box;
+}
+
+// Whom to call, above the tabs: the windows in use with their hours and number. The rest is on the 連絡先 tab.
+const FACILITY_WINDOWS_SHOWN = 3;
+function facilityWindows(contacts, openContacts) {
+  const box = el("div", null, "facility-windows", {role: "group", "aria-label": "施設の窓口"});
+  if (!contacts.length) box.append(el("span", "窓口の登録がありません", "hc-quiet"));
+  for (const contact of contacts.slice(0, FACILITY_WINDOWS_SHOWN)) {
+    box.append(withPhone([contact.role, contact.time_band].filter(Boolean).join("　"), contact.phone));
+  }
+  const rest = contacts.length - FACILITY_WINDOWS_SHOWN;
+  box.append(el("button", rest > 0 ? `連絡先を開く（ほか${rest}件）` : "連絡先を開く", "text-button", {type: "button", onclick: openContacts}));
   return box;
 }
 
@@ -289,16 +317,18 @@ function facilityWaitingChip(summary) {
 }
 
 // Where the facility screen was left, kept for this page only (never in the URL): the open facility and panel, the
-// board's unit and filter, and while a resident opened from the board is shown, the resident and scroll to return to.
+// board's unit and filter, and while a resident opened from the board or the sheet is shown, the resident and scroll to
+// return to, with the sheet's day and unit.
 function facilityPlace() {return hc.facilityView || (hc.facilityView = {id: null, panel: "", board: null, back: null, returning: false});}
-// Opens a resident's chart from the board. Only this trip puts a way back on the patient heading.
-function openFacilityResident(facility, patientId, tab = "") {
+// Opens a resident's chart from the board, or from the sheet with its day and unit. Only this trip puts a way back on
+// the patient heading.
+function openFacilityResident(facility, patientId, tab = "", sheet = null) {
   // An editor left open asks first; the way back is recorded only for the move that actually happens.
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab));
-  facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop};
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab, sheet));
+  facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop, ...(sheet ? {sheet} : {})};
   const opened = setScreen("patients", {patient: patientId, fromPatient: true, ...(tab ? {tab} : {})});
   // Any later screen change moves the request counter on, so the way back lasts only while this chart is shown.
-  hc.facilityReturn = {facility_id: facility.facility_id, name: facility.name, patient_id: patientId, request: state.patientRequest};
+  hc.facilityReturn = {facility_id: facility.facility_id, name: `${facility.name}の${sheet ? "申し送り項目" : "ボード"}`, patient_id: patientId, request: state.patientRequest};
   return opened;
 }
 function facilityReturnAction(patientId) {
@@ -311,13 +341,14 @@ function facilityReturnAction(patientId) {
     facilityPlace().returning = hc.facilityReturn === from && from.request === state.patientRequest;
     return setScreen("facilities");
   };
-  return [el("button", `${from.name}のボードへ戻る`, "button facility-return", {type: "button", onclick: back})];
+  return [el("button", `${from.name}へ戻る`, "button facility-return", {type: "button", onclick: back})];
 }
 // After the return from a chart: the scroll position, and focus on the resident who was opened.
 function restoreFacilityPlace(host, back) {
   if (!back || !host.isConnected) return;
   if (back.scroll != null) scroller().scrollTop = back.scroll;
-  host.querySelector(`.board-person[data-patient-id="${back.patient_id}"]`)?.focus({preventScroll: true});
+  const person = `[data-patient-id="${back.patient_id}"]`;
+  host.querySelector(`.board-person${person}, .resident-name${person}`)?.focus({preventScroll: true});
 }
 
 // Mirrors facility_board._known: a zero from an incomplete fetch is not a known count.
@@ -549,7 +580,9 @@ function facilitySpec() {
           ["kind_code", "種別", "select", {"": "（未登録）", ...hc.meta.facility_kinds}],
           ["kind", "種別の内容（その他のときだけ）"],
           ["specified", "特定施設の指定", "select", {"": "（未回答）", ...hc.meta.specified_labels}],
-          ["postal_code", "郵便番号"], ["address", "住所"], ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
+          ["postal_code", "郵便番号"], ["address", "住所"], ["visit_cycle", "訪問周期"],
+          ["night_nursing", "夜間の看護体制", "select", {"": "（未登録）", ...hc.meta.night_nursing_labels}],
+          ["mcs_organization", "MCS上の所属名（個人名は入力しない）"], ["note", "メモ", "textarea"]];
 }
 function wireFacilityKind(form) {
   const code = form.querySelector('[name="kind_code"]'), text = form.querySelector('[name="kind"]'), answer = form.querySelector('[name="specified"]');
@@ -571,10 +604,12 @@ function facilityForm(facility, saved) {
         ["住所", [values.postal_code, values.address].filter(Boolean).join(" ") || "未登録"],
         ["種別", values.kind || hc.meta.facility_kinds?.[values.kind_code] || "未登録"],
         ["特定施設の指定", hc.meta.specified_labels?.[values.specified] || "未回答"],
-        ["訪問周期", values.visit_cycle || "未登録"], ["メモ", values.note || "なし"]],
+        ["訪問周期", values.visit_cycle || "未登録"],
+        ["夜間の看護体制", hc.meta.night_nursing_labels?.[values.night_nursing] || "未登録"],
+        ["MCS上の所属名", values.mcs_organization || "未登録"], ["メモ", values.note || "なし"]],
       accept: facility ? "施設情報を保存" : "施設を登録"})});
   wireFacilityKind(form);
-  limitFacilityFields(form, {name: 100, kind: 30, postal_code: 8, address: 200, visit_cycle: 100, note: 500});
+  limitFacilityFields(form, {name: 100, kind: 30, postal_code: 8, address: 200, visit_cycle: 100, mcs_organization: 100, note: 500});
   return form;
 }
 
@@ -591,7 +626,9 @@ function facilityInfo(facility, reload) {
   const info = el("div", null, "facility-info");
   const facts = el("dl", null, "facility-facts");
   for (const [label, value] of [["種別", kind], ["特定施設の指定", hc.meta.specified_labels?.[facility.specified]],
-    ["住所", [facility.postal_code, facility.address].filter(Boolean).join(" ")], ["訪問周期", facility.visit_cycle], ["メモ", facility.note]]) {
+    ["住所", [facility.postal_code, facility.address].filter(Boolean).join(" ")], ["訪問周期", facility.visit_cycle],
+    ["夜間の看護体制", hc.meta.night_nursing_labels?.[facility.night_nursing]],
+    ["MCS上の所属名", facility.mcs_organization], ["メモ", facility.note]]) {
     if (value) facts.append(el("dt", label), el("dd", value));
   }
   info.append(facts.childElementCount ? facts : el("p", "詳しい施設情報は未登録です。", "hc-quiet"));
@@ -671,6 +708,8 @@ function unitForm(facility, unit, reload) {
   save.controls.append(el("div", null, "hc-form", nameField, orderField), el("button", label, "button button-primary", {type: "submit"}));
   form.append(save.box);
   const clearDraft = guardForm(form, "ユニット");
+  bindEditorDraft(form, ["facilityUnit", facility.facility_id, facility.version,
+    unit ? "edit" : "new", unit?.unit_id, unit?.version, unit?.active]);
   form.onsubmit = event => {
     event.preventDefault();
     const values = {name: name.value.trim(), sort_order: order.value ? Number(order.value) : null};
@@ -740,6 +779,8 @@ function facilityCandidateCard(group) {
   const count = el("p", "", "hc-quiet", {role: "status"});
   const picks = group.patients.map(patient => {
     const check = el("input", null, "", {type: "checkbox", checked: false});
+    check.setAttribute("data-draft-choice", "");
+    check.setAttribute("data-draft-change", "");
     const who = patientRef(patient)[1];
     const label = el("label", null, "candidate-pick", check, el("span", who));
     const info = el("div", null, "resident-info", label, el("p", patient.residence || "建物・部屋の記入なし", "hc-quiet"));
@@ -761,6 +802,7 @@ function facilityCandidateCard(group) {
     el("div", null, "hc-form", place, wing, start), list, count, submit);
   form.append(save.box);
   const clearDraft = guardForm(form, "施設と入居者の登録");
+  bindEditorDraft(form, ["facilityImport", "new", group.patients.map(row => [row.patient_id, row.version])]);
   counted();
   form.onsubmit = event => {
     event.preventDefault(); counted();
@@ -785,3 +827,5 @@ function facilityCandidateCard(group) {
   };
   return form;
 }
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
+hcNav.facilityReturnAction = (...args) => facilityReturnAction(...args);

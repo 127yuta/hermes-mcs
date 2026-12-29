@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "計画書の発行結果を元の版で確認できます",
+  "summary": "発行の途中で「確定履歴」を開いたり通信が途切れたりしても、同じ画面で元の版の発行記録を確認できます。結果が分かるまで、もう一度発行する操作を止めます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "書面には「現在の資料で再作成」と資料の基準日を印字します。発行後に計画や資料が変わった場合、印刷を止めます。",
+    "同じ版で発行記録が見つからなければ、内容を確かめて同じ受付番号でやり直せます。印刷やPDF保存を中止しても、発行記録は残ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/homecare/pharmacy/pharmacy_plan_document.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

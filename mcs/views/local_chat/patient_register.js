@@ -165,7 +165,7 @@ function keypersonSection(patient, current) {
 }
 
 // ---------- 患者情報を編集 ----------
-// Keep every section mounted. Moving through the index must not discard a draft or request new data.
+// Keep the open work form mounted when the remaining sections are first loaded.
 function focusRegisterSection(section, target = section?.querySelector("h3")) {
   if (!target) return;
   if (target.tabIndex < 0) target.tabIndex = -1;
@@ -191,18 +191,42 @@ function focusRegisterSection(section, target = section?.querySelector("h3")) {
   target.addEventListener("blur", stop, options);
   observer?.observe(register);
 }
-function registerIndex(groups, workSection = "") {
+function registerIndex(groups, workSection = "", prepare = null) {
   const page = el("div", null, "hc-register");
   const focused = workSection && groups.flatMap(([, entries]) => entries)
     .find(section => section.dataset.registerSection === workSection);
   const others = [];
-  const revealAll = () => {
+  const problem = el("p", null, "state-note", {role: "alert", hidden: true});
+  let opening = false;
+  const revealAll = async target => {
+    if (opening) return;
+    let focus = true;
+    if (prepare) {
+      const finish = watchActionFocus(document.activeElement, {reading: true});
+      opening = true;
+      expand.disabled = true;
+      try {
+        if (!await prepare()) return;
+        prepare = null;
+      } catch (error) {
+        if (page.isConnected && error.name !== "AbortError") {
+          problem.textContent = error.message || "登録内容を読み込めませんでした。もう一度お試しください。";
+          problem.hidden = false;
+        }
+        return;
+      } finally {
+        focus = finish();
+        opening = false;
+        expand.disabled = false;
+      }
+    }
     for (const entry of others) entry.hidden = false;
+    problem.remove();
     expand.remove();
+    if (focus) focusRegisterSection(target.firstElementChild);
   };
-  const expand = el("button", "すべての登録内容を表示", "button", {type: "button", onclick: () => {
-    revealAll();
-    focusRegisterSection(focused);
+  const expand = el("button", "すべての登録内容を表示", "button register-expand", {type: "button", onclick: () => {
+    revealAll(focused.parentNode);
   }});
   const menu = el("details", null, "ledger-index");
   const rows = el("nav", null, "ledger-links", {"aria-label": "登録内容の目次"});
@@ -230,7 +254,7 @@ function registerIndex(groups, workSection = "") {
       const button = el("button", label, "ledger-link", {type: "button"});
       button.onclick = () => {
         menu.open = false;
-        if (focused && section !== focused) revealAll();
+        if (focused && section !== focused) return revealAll(entry);
         focusRegisterSection(section);
       };
       links.append(button);
@@ -247,15 +271,16 @@ function registerIndex(groups, workSection = "") {
     rows.append(links);
   }
   toggle.append(el("span", `${size}項目`, "ledger-size"), icon("chevron"));
-  if (focused) page.append(expand);
+  if (focused) page.append(problem, expand);
   return page;
 }
 // Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
+const CARE_DATES = ["care_started_on", "care_ended_on"], NULLABLE_PATIENT_FIELDS = ["birth_date", "sex", ...CARE_DATES];
 function patientFields(row) {
   if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
   const values = {};
   for (const [key, , type, options] of PATIENT_FORM) {
-    const value = row[key] === null && (key === "birth_date" || key === "sex") ? "" : row[key];
+    const value = row[key] === null && NULLABLE_PATIENT_FIELDS.includes(key) || row[key] === undefined && CARE_DATES.includes(key) ? "" : row[key];
     if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
     values[key] = value.replace(/\r\n?/g, "\n");
   }
@@ -309,7 +334,7 @@ async function compareBasicInfo(record, draft, active) {
   }
   const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
   if (!values || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, sex: saved.sex || null, patient_id: id, version: patient.version}, saved, values};
+  return {record: {...saved, ...Object.fromEntries(NULLABLE_PATIENT_FIELDS.map(key => [key, saved[key] || null])), patient_id: id, version: patient.version}, saved, values};
 }
 
 async function confirmPatientDifferences(record, {node, values, choices}, title) {
@@ -341,8 +366,39 @@ function registerReader(pages) {
   };
 }
 
-function registerView(patientId, data, current) {
-  const readPart = registerReader(data.register);
+// A work shortcut mounts the register once so the open draft survives expansion.
+// Hidden sections share one later response and never refill the active work pages.
+function registerReads(patientId, data, current) {
+  const work = registerReader(data.register);
+  if (data.register_focus !== "work") return {work, read: work};
+  const version = data.patient.version, room = data.history?.[0]?.link_id, scope = careRangeGuard();
+  let release;
+  const ready = new Promise(resolve => {release = resolve;});
+  const live = () => current() && scope() && hc.patient === patientId;
+  async function prepare(apply) {
+    if (!live()) return false;
+    const actor = hc.actor;
+    const params = {patient: patientId, register: "1", register_focus: "rest"};
+    if (actor != null) params.actor = actor;
+    const fresh = await patientApi("hc/patient", params, current.signal);
+    if (!live()) return false;
+    if (actor !== hc.actor || !fresh?.register || fresh.clinical_restricted || fresh.patient?.patient_id !== patientId ||
+        fresh.patient.version !== version || fresh.history?.[0]?.link_id !== room ||
+        JSON.stringify(fresh.mcs) !== JSON.stringify(data.mcs)) {
+      throw new Error("患者情報が変わりました。入力内容を確認してから患者情報を更新してください。");
+    }
+    apply?.(fresh);
+    release(registerReader(fresh.register));
+    return true;
+  }
+  const read = (...args) => ready.then(reader => {
+    if (!live()) throw new DOMException("Patient changed", "AbortError");
+    return reader(...args);
+  });
+  return {work, read, prepare};
+}
+
+function registerCore(patientId, data, current, readPart, sections) {
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
     if (!current()) return;
@@ -356,8 +412,10 @@ function registerView(patientId, data, current) {
   }, {groups: PATIENT_GROUPS, compare: (record, draft, active) =>
     compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
-  const organizations = organizationSection(data.patient, current, data.mcs, readPart);
-  const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
+  const organizations = organizationSection(data.patient, current, data.mcs, readPart, data.history);
+  const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true, updateRoom: organizations.updateRoom});
+  const received = sections.received ? receivedDocumentsSection(data.patient, current) : null;
+  const communications = patientCommunications(data.patient, current);
   const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
   let reloadAbsences = null;
@@ -372,16 +430,16 @@ function registerView(patientId, data, current) {
   const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.(), readPart);
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current, readPart),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
-  const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
-    const entry = hc.modules[module.name];
-    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null)];
-  });
+  // A module that shows the insurance periods in its own card keeps the only entry to them.
+  const coverages = sections.coverage ? [coverageSection(data.patient, current, readPart)] : [];
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   basic.dataset.registerSection = "basic";
   team.dataset.registerSection = "team";
   organizations.dataset.registerSection = "organizations";
   keypersonBody.dataset.registerSection = "keypersons";
+  if (received) received.dataset.registerSection = "received";
+  communications.dataset.registerSection = "communications";
   conditionBody.dataset.registerSection = "conditions";
   allergyBody.dataset.registerSection = "allergies";
   absences.dataset.registerSection = "absence";
@@ -389,10 +447,52 @@ function registerView(patientId, data, current) {
   externalVisits.dataset.registerSection = "external";
   meetings.dataset.registerSection = "meetings";
   visits.card.dataset.registerSection = "visits";
-  return registerIndex([
-    ["本人・連携", [basic, keypersonBody, team, organizations, link]],
-    ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
-    ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
-    ...parts,
-  ], current.workTarget?.section);
+  return [
+    [basic, keypersonBody, team, organizations, ...coverages, ...(received ? [received] : []), communications, link],
+    [conditionBody, allergyBody, absences, preferences],
+    [visits.card, seriesSec, externalVisits, meetings],
+  ];
 }
+
+function registerView(patientId, data, current) {
+  const {work, read: readPart, prepare} = registerReads(patientId, data, current);
+  const sections = {
+    coverage: !hc.meta.modules.some(({name}) => hc.modules[name]?.showsCoverages),
+    received: Boolean(hc.meta.received_kinds),
+  };
+  // Build only the index labels for the unopened register. Its clinical records
+  // can change without a change to the version of the patient's basic details.
+  const groups = prepare ? [
+    ["基本情報", "キーパーソン", "ケアチーム", "関係機関", ...(sections.coverage ? ["医療保険・介護保険"] : []),
+      ...(sections.received ? ["受け取った文書"] : []), "伝達と確認", "MCS の患者"],
+    ["病名", "アレルギー・副作用歴", "入院・外泊・休止", "患者の都合"],
+    ["訪問", "繰り返しの訪問", "他の事業所の訪問", "会議"],
+  ].map(labels => labels.map(label => card(label))) : registerCore(patientId, data, current, readPart, sections);
+  const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
+    const entry = hc.modules[module.name];
+    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work)];
+  });
+  function expand() {
+    const versions = new Map(Array.from(page.querySelectorAll(".rx-allergies"), node => [node, node.readVersion()]));
+    return prepare(fresh => {
+      // A more recent clinical read or a newly opened prescription takes precedence.
+      const notices = [...page.querySelectorAll(".rx-allergies")];
+      if (notices.some(node => versions.get(node) == null || versions.get(node) !== node.readVersion())) {
+        throw new Error("処方欄のアレルギー情報を確認してから、もう一度、登録内容を開いてください。");
+      }
+      const cards = registerCore(patientId, fresh, current, readPart, sections);
+      groups.forEach((group, i) => group.forEach((placeholder, j) => {
+        placeholder.before(cards[i][j]);
+        placeholder.remove();
+      }));
+      for (const notice of notices) notice.updatePatient(fresh.patient);
+    });
+  }
+  const page = registerIndex([
+    ["本人・連携", groups[0]], ["療養・生活", groups[1]], ["訪問・会議", groups[2]], ...parts,
+  ], current.workTarget?.section, prepare ? expand : null);
+  return page;
+}
+hcNav.focusRegisterSection = (...args) => focusRegisterSection(...args);
+hcNav.registerReader = (...args) => registerReader(...args);
+hcNav.registerView = (...args) => registerView(...args);

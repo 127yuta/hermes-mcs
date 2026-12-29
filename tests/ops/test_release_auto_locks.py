@@ -43,19 +43,74 @@ def test_full_set_acquires_and_releases(roots):
         pass
 
 
-def test_names_are_acquired_in_dag_order(roots):
-    seen = []
+def test_names_are_acquired_in_dag_order(roots, monkeypatch):
+    import fcntl
+
+    paths = {
+        'G': roots['control'] / 'release-entry.lock',
+        'U': roots['data'] / 'update.lock',
+        'Q': roots['control'] / 'runtime-entry.lock',
+        'R': roots['data'] / 'run.lock',
+        'A': roots['control'] / 'release-authority.lock',
+        'M': roots['monitor'] / 'tick.lock',
+        'O': roots['control'] / 'release-owner.lock',
+    }
+    acquired = []
+    released = []
+    edit_events = []
+
+    def assert_unlocked(path, *, allow_missing=False):
+        try:
+            file = path.open('r+b')
+        except FileNotFoundError:
+            if allow_missing:
+                return
+            raise
+        with file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def assert_exclusive(path):
+        # 別の記述子から共有取得もできないことを確かめる。
+        with path.open('rb') as file:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
     @contextmanager
     def edit():
-        seen.append('C')
+        edit_events.append(tuple(acquired))
         yield
+        edit_events.append(tuple(released))
 
-    native = _native(roots, edit_lock=lambda: edit())
-    # 要求順をばらしてもDAG順(G,U,Q,R,C,A,M,O)で取得される
-    with native.acquire_locks(('O', 'M', 'A', 'C', 'R', 'Q', 'U', 'G')):
-        pass
-    assert seen == ['C']
+    native = _native(roots, edit_lock=edit)
+    real_acquire = native._acquire
+
+    @contextmanager
+    def observe(name, control, monitor):
+        path = paths.get(name)
+        if path is not None:
+            assert_unlocked(path, allow_missing=True)
+        with real_acquire(name, control, monitor) as handle:
+            if path is not None:
+                assert_exclusive(path)
+            acquired.append(name)
+            yield handle
+            if path is not None:
+                assert_exclusive(path)
+        if path is not None:
+            assert_unlocked(path)
+        released.append(name)
+
+    monkeypatch.setattr(native, '_acquire', observe)
+    # 実装の順序が変わっても検出できるよう、仕様の取得順を固定する。
+    expected = list('GUQRCAMO')
+    with native.acquire_locks(tuple(expected[::-1])):
+        assert acquired == expected
+        assert released == []
+        for path in paths.values():
+            assert_exclusive(path)
+    # C の入場と正常退出がそれぞれ正しい位置で1回ずつあったことを確認する。
+    assert edit_events == [tuple('GUQR'), tuple('OMA')]
+    assert released == expected[::-1]
 
 
 def test_unknown_lock_name_rejected(roots):

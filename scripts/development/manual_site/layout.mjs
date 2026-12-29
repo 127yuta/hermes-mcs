@@ -1,5 +1,5 @@
 import {escape as e, figure, pageLink, picture} from "./article.mjs";
-import {chapters, extras, guides, pages, parts, screens, setupTitle, shortcuts} from "./book.mjs";
+import {chapters, extras, guideLink, guides, pages, parts, screens, setupTitle, shortcuts} from "./book.mjs";
 
 const number = n => String(n).padStart(2, "0");
 const glyphs = {
@@ -114,13 +114,14 @@ function installerLink(root) {
 
 export function home(edition, dimensions) {
   const title = "まちそいの使い方";
-  const lead = "最初の設定から、日々の連絡、訪問後の記録まで。画面を見ながら、順に試せます。";
+  const lead = "出勤したら「今日」で予定と依頼を確認し、「MCSチャット」で原文を読みます。";
   const link = id => pageLink(id, "./");
   return frame({id: "", title, lead, ...edition}, `<main id="content" tabindex="-1">
   <div class="cover"><div class="wrap cover-inner">
     <div class="intro">
       <h1>${title}</h1>
       <p>${lead}</p>
+      <a class="begin digest" href="${link("digest")}">使い方ダイジェストを読む ${icon("arrow")}</a>
       ${search("large")}
       <nav class="quick" aria-label="よく使う手順">
         ${Object.entries(shortcuts).map(([id, name]) => `<a href="${link(id)}">${name}</a>`).join("")}
@@ -135,7 +136,7 @@ export function home(edition, dimensions) {
   <div class="wrap directory">
     <div class="section-title">
       <h2>目的から探す</h2>
-      <a class="begin" href="${link("practice")}">最初から読む ${icon("arrow")}</a>
+      <a class="begin" href="${link(chapters[0].id)}">最初から読む ${icon("arrow")}</a>
     </div>
     <div class="parts">
     ${parts.map(([title, summary, links], i) => `<section>
@@ -175,24 +176,23 @@ export function gallery(dimensions, articles) {
     }
     return {id, title: label, text: text.join(" "), html: `<div class="diagram-links">${diagrams.join("")}</div>
       <div class="gallery">${figures.join("")}</div>`};
-  });
+  }).filter(section => section.text);
   if (listed.size !== Object.keys(screens).length) throw new Error("Missing screenshot in its chapter");
   return {title: "画面から探す", sections,
     lead: `画面例${listed.size}枚と図解${count}点を章ごとにまとめました。画像を選ぶと拡大し、画像の下の「手順へ」や図解の見出しを選ぶと、その操作の説明に移ります。`};
 }
 
-export function references(articles) {
+export function references(articles, commit) {
   const sections = Object.entries(guides).map(([id, title]) => {
     const links = articles.flatMap(page => page.sections
       .filter(part => part.guides.has(id))
       .map(part => ({url: `${pageLink(page.id)}#${part.id}`, title: part.title})));
     const text = `${id}.md`;
     const items = links.map(link => `<li><a href="${link.url}">${e(link.title)}</a></li>`);
-    return {id, title, text, html: `<p>詳しい手順が必要なときは、事業所の管理担当者に
-      <code>${text}</code> を見せてもらってください。</p>${items.length ? `<ul>${items.join("")}</ul>` : ""}`};
+    return {id, title, text, html: `<p><a href="${guideLink(id, commit)}" rel="noreferrer">GitHubで ${text} を読む ${icon("external")}</a></p>${items.length ? `<ul>${items.join("")}</ul>` : ""}`};
   });
   return {title: "詳しい資料", sections,
-    lead: "資料名と、マニュアル内の関連する手順をまとめています。"};
+    lead: `GitHubの資料と、マニュアル内の関連する手順です。${commit ? "資料はこのマニュアルと同じ版です。" : "開発版のリンクはmainを開くため、手元の版と異なる場合があります。"}`};
 }
 
 function pager(id) {

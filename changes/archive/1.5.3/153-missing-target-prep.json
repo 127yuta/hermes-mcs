@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "追加指示の対象行が欠けた処方を前回Doと調製変更の比較から除外",
+  "summary": "注射の混合指示で成分や希釈液の行が見つからない処方は、前回Doの候補に表示しません。調製変更でも、追加指示の対象行が欠けた処方を薬の年表と同じく読取不能として数え、粉砕の追加などを誤って表示しないようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "同じ処方元の古い処方を代わりに選ぶことはありません。ほかの処方元の候補や、比較できる処方同士の変更は引き続き確認できます。",
+    "処方履歴の先頭がすべて取消済みでも、直近の処方を写せるかどうかは、対象薬が分からない処方を候補から外す前に確認します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_prep.py",
+    "tests/homecare/test_pharmacy_missing_target_prep.py"
+  ]
+}

@@ -1,9 +1,11 @@
 """Metadata state transitions and executable view over real synthetic artifacts."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -88,6 +90,45 @@ def test_complete_and_empty_are_distinct_from_unknown(store, rows, state):
     # Then
     assert result["state"] == state and result["current_known"]
     assert result["last_complete_at"] == 100
+
+
+@pytest.mark.parametrize("latest,complete,decodes", [
+    ("text", "text", 1), ("bytes", "bytes", 1), ("text", "bytes", 2),
+    ("bytes", "mutable", 2), ("mutable", "mutable", 2), ("text", "changed", 2)])
+def test_metadata_decodes_identical_immutable_content_once_per_call(store, monkeypatch, latest, complete, decodes):
+    capture(store)
+    reads = []
+
+    def as_row(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        if "content" not in row.keys():
+            return row
+        form = (latest, complete)[len(reads)]
+        reads.append(row["artifact_id"])
+        if form == "text":
+            return row
+        text = row["content"]
+        if form == "changed":  # Same ID, but the second read sees an updated roster.
+            content = json.dumps({**json.loads(text), "rows": []})
+        else:
+            content = text.encode() if form == "bytes" else bytearray(text, "utf-8")
+        return dict(row, content=content)
+
+    monkeypatch.setattr(store.db, "row_factory", as_row)
+    for _ in range(2):
+        reads.clear()
+        with patch("project_metadata_view.json", wraps=json) as decoder:
+            result = get_project_metadata(store.db, 1, "care_team", now=100)
+        assert len(reads) == 2 and reads[0] == reads[1]
+        assert decoder.loads.call_count == decodes
+        rows = result["rows"]
+        assert isinstance(rows, list)
+        if complete == "changed":
+            assert result["state"] == "empty" and rows == []
+        else:
+            assert result["state"] == "complete" and len(rows) == 1
+            assert isinstance(rows[0], dict) and rows[0]["id"] == MEMBER["id"]
+        rows.clear()
 
 
 def test_care_team_cutoff_does_not_borrow_later_membership(store):

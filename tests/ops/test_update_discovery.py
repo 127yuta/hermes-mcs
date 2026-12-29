@@ -11,9 +11,13 @@ import update_policy
 
 
 def _stub(monkeypatch, rc, out, err=""):
-    monkeypatch.setattr("owned_process.run_owned",
-                        lambda argv, timeout, environment, stdin=None:
-                        subprocess.CompletedProcess(argv, rc, out, err))
+    def run(argv, timeout, environment, stdin=None):
+        if argv[3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(argv, 0, "/synthetic/remote.git\n", "")
+        assert argv[3] == "ls-remote"
+        return subprocess.CompletedProcess(argv, rc, out, err)
+
+    monkeypatch.setattr("owned_process.run_owned", run)
 
 
 def _remote(tag="v1.2.3"):
@@ -25,6 +29,17 @@ def test_failed_ls_remote_is_a_discovery_error_not_a_moved_tag(monkeypatch):
     with pytest.raises(update_discovery.DiscoveryError) as caught:
         _remote()
     assert str(caught.value) == "git_failed: ls-remote (exit=128)"     # fixed code, no stderr text
+
+
+def test_failed_origin_lookup_stops_before_the_remote_tag_query(monkeypatch):
+    def refused(argv, timeout, environment):
+        assert argv[3:] == ["remote", "get-url", "origin"]
+        return subprocess.CompletedProcess(argv, 128, "CANARY", "CANARY")
+
+    monkeypatch.setattr("owned_process.run_owned", refused)
+    with pytest.raises(update_discovery.DiscoveryError) as caught:
+        _remote()
+    assert str(caught.value) == "git_failed: ls-remote (origin_unverified)"
 
 
 @pytest.mark.parametrize("out", ["", "a" * 40 + "\trefs/tags/v9.9.9\n", "not-a-sha\trefs/tags/v1.2.3\n"])

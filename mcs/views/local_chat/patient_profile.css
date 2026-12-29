@@ -37,7 +37,7 @@
   body[data-mode="patients"] .page-head:has(#patient-id:not(:empty)) > .page-meta { grid-row: 3; }
 }
 @container patient-bar (width < 23rem) {
-  body[data-mode="patients"] .page-title:not(.short-heading) h1 { text-wrap: balance; }
+  body[data-mode="patients"] .page-title:not(.short-heading) h1 { word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
   /* With the longer refresh label, give the title the rest of the first row. */
   .page-head:has(#snapshot-update:not([hidden])) > .page-title { grid-column-end: -1; }
   .page-head:has(#snapshot-update:not([hidden])) > :is(#refresh, #patient-edit, #board-expand) { grid-row: 2; }
@@ -47,8 +47,32 @@
   .page-head:has(#snapshot-update:not([hidden])) #patient-edit:not([hidden]) + #board-expand .icon { display: block; }
   .page-head:has(#snapshot-update:not([hidden])) #patient-edit:not([hidden]) + #board-expand span { display: none; }
 }
+/* Keep the patient's shortcuts and reading time together unless the status needs another line. */
+.cards.hc-sheet { gap: var(--space-6); }
+.sheet-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); min-width: 0;
+}
+.sheet-toolbar > .pharmacy-flow {
+  flex: 1 1 min(100%, 32rem); margin: 0;
+}
+.sheet-toolbar .pharmacy-flow-links {
+  display: flex; flex-basis: max-content; flex-wrap: wrap;
+}
+@container pharmacy-flow (width < 36rem) {
+  .sheet-toolbar .pharmacy-flow-links > * { flex: 1 1 auto; min-width: var(--size-44); }
+}
+@container pharmacy-flow (width < 27rem) {
+  .sheet-toolbar .pharmacy-flow-links { gap: var(--space-2); }
+}
+
+.sheet-navigation {
+  flex: 1 1 max-content; min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-8);
+}
+.sheet-navigation .sheet-stamp { column-gap: var(--space-4); }
+.sheet-navigation .sheet-jumps button { font-size: var(--fs-sm); padding-inline: var(--space-8); }
+.sheet-overview .card-head h3 { font-size: var(--fs-lg); }
 .profile-heading { color: var(--ink-2); font-weight: 650; font-size: var(--fs); margin: 0; }
-.hc-page:has(> .patient-create) { max-width: none; }
 .profile-fields, .profile-fields .tabbed-panel {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); min-width: 0;
 }
@@ -66,6 +90,8 @@
 .saved-condition { border-bottom: 1px solid var(--line); }
 .saved-condition > summary { padding: 7px var(--space-6); font-weight: 600; color: var(--accent-ink); overflow-wrap: anywhere; }
 .saved-condition:last-child { margin-bottom: 7px; }
+.hc-link-accept .difference-choices { justify-self: stretch; }
+.profile-before { white-space: pre-wrap; overflow-wrap: anywhere; grid-column: 1 / -1; flex-basis: 100%; }
 .profile-group { min-width: 0; padding: 0; }
 .profile-group > summary {
   display: list-item; background: var(--bg-soft); color: var(--ink-2); padding: var(--space-6) 9px;
@@ -97,8 +123,11 @@
   align-items: center; gap: var(--space-6); padding-block: 5px; min-height: var(--control);
   font-size: var(--fs-sm); color: var(--ink-2); list-style: none; overflow-wrap: anywhere;
 }
+@media (max-width: 699px), (pointer: coarse) {
+  .sheet-navigation button, .profile-summary > summary { min-height: var(--size-44); }
+}
 .profile-summary > summary::-webkit-details-marker { display: none; }
-.profile-summary > summary strong { font-weight: 600; }
+.profile-summary > summary strong { font-size: var(--fs); font-weight: 600; }
 .profile-summary > summary .icon { width: 14px; height: 14px; }
 .profile-summary[open] > summary .icon { transform: rotate(90deg); }
 .profile-summary[open] > summary .profile-preview { visibility: hidden; }
@@ -106,9 +135,13 @@
 .profile-summary > .text-button { display: inline-flex; align-items: center; gap: var(--space-4); }
 .profile-answers.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: var(--space-6) var(--space-12); margin-top: 5px; }
 .profile-answers.kv > div { display: block; min-width: 0; overflow-wrap: anywhere; }
-.profile-answers.kv dt { color: var(--muted); }
 .profile-answers.kv dd { white-space: pre-wrap; }
 @container profile (min-width: 43rem) {
+  .profile-fields label.hc-field:has(> .profile-before) {
+    grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr)); column-gap: var(--space-8);
+  }
+  .profile-fields label.hc-field > .profile-before { grid-column: auto; }
+  .profile-fields label.hc-field:has(> .profile-before) > span { grid-column: 1 / -1; }
   .profile-row.profile-cols-2:has(.profile-choices) { grid-template-columns: minmax(0, 2fr) minmax(10rem, 1fr); }
   .profile-row.profile-cols-3:has([name="profile-shortage"], [name="profile-remaining_note"]) { grid-template-columns: minmax(10rem, 1fr) minmax(9rem, 1fr) 2fr; }
 }
@@ -153,4 +186,15 @@
 .profile-alerts.kv dd { font-weight: 550; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (min-width: 960px) {
   .hc-sheet > .profile-alerts.kv { grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); }
+}
+
+/* The same search controls as the top bar, with the whole patient identity and date bounds visible. */
+.patient-evidence .search-top { justify-content: space-between; }
+.patient-evidence .search-toolbar { overflow-wrap: anywhere; }
+.patient-evidence .profile-row :is(input, select) { min-height: var(--size-44); font-size: var(--fs-field); }
+@container search-window (max-height: 30rem) {
+  .patient-evidence .search-toolbar { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .patient-evidence .search-top { display: flex; justify-content: flex-end; }
+  .patient-evidence .search-toolbar:first-child { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; }
+  .patient-evidence .search-line { grid-area: auto; }
 }

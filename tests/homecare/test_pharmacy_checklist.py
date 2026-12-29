@@ -53,7 +53,7 @@ def proposal(db, code="M1", edition=1):
 def approve(db, code="M1", edition=1):
     return dict(proposal(db, code, edition), state="approved", effective_from="2026-05-01",
                 effective_until="2026-05-31", source_title="合成通知", source_section="合成の項目",
-                source_quotation="合成の確認事項", source_origin="転載", source_checked_on="2026-04-30")
+                source_quotation="合成の確認事項", source_origin="一次資料", source_checked_on="2026-04-30")
 
 
 def write(db, actor, values, *, session=True, signed_in=None):
@@ -74,7 +74,7 @@ def test_only_approved_rows_inside_inclusive_period_and_stop_is_retroactive(worl
     assert all(r["state"] == "draft" for r in checklist.listing(db)["items"])
     values = approve(db)
     saved = write(db, owner, values)
-    assert saved["actor_staff_id"] == owner and saved["source_origin"] == "転載"
+    assert saved["actor_staff_id"] == owner and saved["source_origin"] == "一次資料"
     assert selected(db) == selected(db, "2026-05-31") == ["M1"]
     assert not selected(db, "2026-04-30") and not selected(db, "2026-06-01")
     assert not selected(db, kind="pharmacy.emergency_visit")
@@ -141,7 +141,7 @@ def test_editions_cannot_overlap(world, monkeypatch):
 
 @pytest.mark.parametrize("changes", [{"effective_from": ""}, {"effective_from": "2026-05-02"}, {"effective_until": "2026-04-30"},
                                     {"source_checked_on": "2026-02-30"}, {"source_quotation": "未確認"},
-                                    {"source_origin": "不明"}, {"edition": True}, {"rows": []}])
+                                    {"source_origin": "不明"}, {"source_origin": "転載"}, {"edition": True}, {"rows": []}])
 def test_one_complete_row_required(world, changes):
     db, owner = world
     with pytest.raises(ValueError, match="invalid_fields"):
@@ -204,3 +204,13 @@ def test_obsolete_edition_does_not_reserve_its_period(world, monkeypatch, remove
     monkeypatch.setattr(proposals, "ROWS", rows)
     write(db, owner, approve(db, edition=2))
     assert selected(db) == ["M1"]
+
+
+def test_reprinted_primary_source_is_not_eligible_even_if_the_date_is_known(world, monkeypatch):
+    db, owner = world
+    row = replace(proposals.ROWS[0], source=proposals.Source(origin="転載"))
+    monkeypatch.setattr(proposals, "ROWS", (row,))
+    assert not checklist.listing(db)["items"][0]["can_approve"]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write(db, owner, approve(db))
+    assert not selected(db)

@@ -23,30 +23,55 @@ def test_explicit_mode_without_budget_keeps_zero_requests(mode):
     assert resolved["daily_request_budget"] == 0
 
 
+def _local_or_summary_llm(prompt, timeout=None, max_tokens=None):
+    if "Answer every question independently" not in prompt:
+        return _llm(prompt)
+    questions = json.loads(prompt.rsplit("\nquestions:\n", 1)[1])
+    answers = {}
+    for qid, question in questions.items():
+        if question.get("type") == "choice":
+            options = list(question.get("criteria") or {})
+            pick = ("complete" if qid == "source_fact_coverage"
+                    else ("present" if qid == "has_medication" else "absent") if qid.startswith("has_")
+                    else "supports" if "supports" in options else options[0])
+            answers[qid] = {"type": "choice", "choice": pick, "confidence": 0.9,
+                            "probabilities": {opt: (0.9 if opt == pick else 0.1 / max(1, len(options) - 1))
+                                              for opt in options}}
+        else:
+            answers[qid] = {"type": "noul", "noul": 0.9}
+    return json.dumps({"answers": answers}, ensure_ascii=False)
+
+
 @pytest.mark.parametrize("key", [None, "synthetic-unused-key"])
 def test_default_runs_assist_summary_and_loops_without_notification_promotion(tmp_path, monkeypatch, key):
     monkeypatch.setattr(jev, "api_key", lambda root=None: key)
     db = _seeded(tmp_path)
-    client = _FakeJev()
-    client.api_key = key
+    client = _FakeJev() if key is not None else None
+    if client is not None:
+        client.api_key = key
     try:
         result = {"errors": []}
         assert run_check._semantic_enabled(db, {}, result)
         out = semantic_drain.run_due(
             db, {}, result, time.monotonic() + 300, jev_client=client,
-            llm_fn=_llm)
-        # Semantic is local-first: jobs run with or without the optional Jev
-        # key, while assist output is never promoted to notices.
+            llm_fn=_local_or_summary_llm if key is None else _llm)
+        # Semantic is local-first (LP6): without a Jev key it defaults to the
+        # local judge; with a Jev key it uses external Jev, and assist output is
+        # never promoted to notices.
         assert out["mode"] == "assist" and out["done"] >= 1
-        assert (client.requests_made >= 1) is (key is not None)
+        if client is not None:
+            assert client.requests_made >= 1
         assert run_check._semantic_seeding({})
         assert db.artifacts("semantic_assess", message_id=1)
         assert db.artifacts("semantic_summary", message_id=1)
         if key is None:
-            assess = db.artifacts("semantic_assess", message_id=1)[-1]
-            meta = json.loads(assess["meta"])
-            assert meta["technical_status"] == "skipped"
-            assert meta["jev_skip_reason"] == "not_configured"
+            assess_rows = db.artifacts("semantic_assess", message_id=1)
+            assert all(row["model"].startswith("local-jev/") for row in assess_rows)
+            primary_metas = [json.loads(row["meta"]) for row in assess_rows
+                             if json.loads(row["meta"]).get("fact_id") is None]
+            assert any(meta.get("technical_status") == "complete" and meta.get("judge") == "local"
+                       for meta in primary_metas)
+            assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='semantic_usage'").fetchone()[0] == 0
         assert not db.db.execute("SELECT 1 FROM notify_outbox WHERE kind='semantic_notice'").fetchone()
         assert run_check._semantic_skipped({}, "background_worker")["mode"] == "assist"
     finally:

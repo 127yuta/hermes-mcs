@@ -31,23 +31,23 @@ function generationReview(patient, row, days, create) {
 }
 async function seriesDecision(patient, row, action) {
   const preview = await api("hc/series", {patient: patient.patient_id, id: row.series_id, action});
-  if (preview.version !== row.version) return {notice: "繰り返しの条件が変わっています。一覧を読み直してください。", stale: true};
+  if (preview.version !== row.version) return {notice: "繰り返しの条件が変わっています。一覧を更新してください。", stale: true};
   const body = {id: row.series_id, expected_version: row.version};
   if (action === "generate") {
     if (!preview.days.length) return {notice: "今回追加できる訪問日はありません。登録済みの日と除外日は追加されません。"};
     return {op: "series.generate", body: {...body, expected_days: preview.days},
       review: generationReview(patient, row, preview.days, false), saved: `訪問予定を${preview.days.length}件追加しました。`};
   }
-  const count = preview.future.length;
+  const count = preview.future.length, kept = preview.under_way || [];
   return {
     op: "series.stop", body: {...body, expected_digest: preview.digest},
     review: {
       title: "繰り返しを終了しますか", fields: [...seriesFields(patient, row), ["中止する予定", `${count}件`]],
       description: `${dayLabel(preview.today)}以降のこの繰り返しを終了します。実施済みの訪問と昨日までの記録は残ります。`,
-      controls: count ? [visitReviewList(preview.future, "中止する訪問予定")] : [],
+      controls: [...(count ? [visitReviewList(preview.future, "中止する訪問予定")] : []), ...underWayVisits(kept)],
       accept: count ? `${count}件を中止して終了` : "繰り返しを終了",
     },
-    saved: `繰り返しを終了しました。訪問予定の中止は${count}件です。`,
+    saved: `繰り返しを終了しました。訪問予定の中止は${count}件です。${kept.length ? `進行の記録がある${kept.length}件は残しています。` : ""}`,
   };
 }
 async function patientSeries(box, patient, reload, current, readPart = api) {
@@ -96,33 +96,45 @@ async function patientSeries(box, patient, reload, current, readPart = api) {
   box.replaceChildren(...entries);
 }
 
+// Browser date inputs silently clear invalid values. Refuse the entire draft before assigning any of them.
+function recurrenceDate(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !value.startsWith("0000") &&
+    Number.isFinite(dayOf(value).getTime()) && shiftDay(value, 0) === value;
+}
+
 // A date input can add several exceptions. An uncommitted date in it is included in the review too.
 function exceptionPicker(input) {
-  const days = new Set(), list = el("div", null, "exception-dates", {role: "group", "aria-label": "除外する日"});
+  const list = el("div", null, "exception-dates", {role: "group", "aria-label": "除外する日"});
   const add = el("button", "除外日に追加", "button", {type: "button"});
   const field = input.closest(".hc-field");
-  const stored = el("input", null, "", {type: "hidden", value: ""});
+  const stored = el("input", null, "", {type: "hidden", value: "", "data-draft-dates": ""});
+  stored.draftAccept = value => value === "" || value.split(",").every((day, i, days) =>
+    recurrenceDate(day) && (!i || days[i - 1] < day));
+  const dates = () => new Set(stored.value ? stored.value.split(",") : []);
   const group = el("div", null, "exception-picker");
   field.after(group); field.remove(); group.append(field, add, list, stored);
-  const update = () => {
+  const update = days => {
+    stored.value = [...days].sort().join(",");
+    stored.dispatchEvent(new Event("input", {bubbles: true}));
+  };
+  stored.addEventListener("input", () => {
+    const days = dates();
     list.replaceChildren();
-    for (const day of [...days].sort()) {
+    for (const day of days) {
       const remove = el("button", `${dayLabel(day)}を外す`, "text-button", {type: "button"});
-      remove.onclick = () => {days.delete(day); update(); input.focus();};
+      remove.onclick = () => {days.delete(day); update(days); input.focus();};
       list.append(remove);
     }
-    stored.value = [...days].sort().join(",");
-    stored.dispatchEvent(new Event("change", {bubbles: true}));
-  };
+  });
   add.disabled = true;
   input.addEventListener("input", () => {add.disabled = !input.value;});
   add.onclick = () => {
     if (!input.value || !input.reportValidity()) return;
-    days.add(input.value); input.value = "";
+    const days = dates().add(input.value); input.value = "";
     // WebKit can keep a cleared date invalid after a leap day until validity is recomputed.
-    input.setCustomValidity(""); add.disabled = true; update(); input.focus();
+    input.setCustomValidity(""); add.disabled = true; update(days); input.focus();
   };
-  return () => [...new Set([...days, input.value].filter(Boolean))].sort();
+  return () => [...dates().add(input.value)].filter(Boolean).sort();
 }
 
 function weekdayChoices() {
@@ -159,7 +171,9 @@ function seriesForm(patient, onSaved) {
     await onSaved();
   }, {fixed: {patient_id: patient.patient_id}, prepare, createLabel: "訪問日を確認"});
   const exceptions = exceptionPicker(form.querySelector('[name="exceptions"]'));
-  return recurrenceFields(form);
+  recurrenceFields(form);
+  bindEditorDraft(form, ["recurrence", patient.patient_id, patient.version]);
+  return form;
 }
 
 // The starting day suggests the weekday until the user explicitly picks one.
@@ -168,12 +182,19 @@ function recurrenceFields(form) {
   const pick = key => form.querySelector(`[name="${key}"]`);
   const start = pick("start_date"), end = pick("end_date"), rule = pick("rule"), weekday = pick("weekday");
   start.required = true; pick("kind").required = true;
-  let selected = false;
+  for (const input of form.querySelectorAll('input[type="date"]')) input.draftAccept = recurrenceDate;
+  rule.dataset.draftChange = "true";
+  // An external visit starts as a one-off, with the last day disabled until a rule is chosen.
+  if (!rule.value) end.draftEnabledBy = {select: rule, allows: values => Boolean(values.get(rule))};
+  // A manual Monday can equal the default and be absent from a sparse draft.
+  // Restore the choice flag before the starting date emits its input event.
+  const selected = el("input", null, "", {type: "checkbox", hidden: true, "data-draft-choice": ""});
+  form.append(selected);
   const hint = el("p", null, "hc-quiet series-hint", {role: "status"});
   weekday.closest(".hc-field").after(hint);
   const sync = () => {
     end.min = start.value;
-    if (!selected) weekday.value = start.value ? String((dayOf(start.value).getUTCDay() + 6) % 7) : "0";
+    if (!selected.checked) weekday.value = start.value ? String((dayOf(start.value).getUTCDay() + 6) % 7) : "0";
     const monthly = rule.value === "monthly";
     end.closest(".hc-field").hidden = !rule.value;
     end.disabled = !rule.value;
@@ -181,7 +202,7 @@ function recurrenceFields(form) {
     hint.hidden = !monthly;
     hint.textContent = monthly ? "毎月、開始日と同じ日付に訪問します。その日がない月は月末になります。" : "";
   };
-  weekday.addEventListener("change", () => {selected = true;});
+  weekday.addEventListener("change", () => {selected.checked = true;});
   start.addEventListener("input", sync); rule.addEventListener("change", sync); sync();
   return form;
 }

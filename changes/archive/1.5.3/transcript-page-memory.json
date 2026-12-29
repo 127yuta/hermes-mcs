@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "訪問の「会話の文字」を読むときのメモリ使用量を削減",
+  "summary": "発言の多い録音で「会話の文字」を開いたり、続きを読み込んだりするときのメモリ使用量を抑えました。発言の内容や順序は変わらず、これまでどおり1回に最大100件を表示します。",
+  "upgrade": "追加の操作は不要です。文字起こしの設定や閲覧条件は変わりません。",
+  "details": ["全発言を読み取って件数を照合し、表示する発言と続きの有無を確かめる1件だけを辞書にします。下書きと処方の照合には引き続き全発言を使います。"],
+  "refs": ["mcs/homecare/core/homecare_transcription.py", "mcs/homecare/core/homecare_transcript_routes.py"]
+}

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "撤回した発言が残る訪問記録を薬歴に写す前に再確認",
+  "summary": "訪問記録に使った発言が訂正・撤回されたり、利用許可が変わったりした場合は、記録の確定、電子薬歴向けの出力、新しい転記印の登録を止めます。",
+  "upgrade": "追加操作は不要です。すでに確定した記録と転記印は残ります。",
+  "details": ["画面を開いたあとに別の職員が発言を訂正した場合も、確定や出力の時点で元の記録と照合します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_hearing_evidence.py", "mcs/homecare/pharmacy/pharmacy_records_reports.py", "mcs/homecare/pharmacy/pharmacy_chart_copy.py"]
+}

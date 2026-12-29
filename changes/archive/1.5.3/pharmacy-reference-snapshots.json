@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "当時の処方や予定を区別するための情報を台帳に追加しました",
+  "summary": "照会を送ったときの処方の版、服薬支援の分担を決めたときの外部予定の曜日と期間、現物を確認したときの訪問日を記録できるようにしました。",
+  "upgrade": "更新後に薬局の台帳を開くと、保存欄を追加します。",
+  "details": [
+    "過去の照会では送付時の処方の版が分からないため、欄を空けておきます。",
+    "外部予定の条件と訪問日は、同じ患者の同じ版を確認できる場合に限って補います。無効になった外部予定からは補いません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/migrations/0071_inquiry_prescription_version.sql",
+    "mcs/homecare/pharmacy/migrations/0072_life_external_pattern.sql",
+    "mcs/homecare/pharmacy/migrations/0073_observed_visit_date.sql",
+    "tests/homecare/test_pharmacy_reference_upgrade.py",
+    "tests/ops/test_mcs_backup_homecare.py"
+  ]
+}

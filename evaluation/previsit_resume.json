@@ -1,0 +1,119 @@
+{
+  "synthetic": true,
+  "issues": [585, 1415, 1588],
+  "timezone": "Asia/Tokyo",
+  "e2": {
+    "path": "evaluation/previsit_workflows.json",
+    "sha256": "64948a4bef37f9edcf370b0e739fb164b6470662ccf2267ad6bb8e0b79abfc1d",
+    "relation": "E2の両症例に共通する「今日」への復帰を、別の合成患者と資料で評価する。E1の10問とE2の症例A・Bには加算しない。"
+  },
+  "instructions": [
+    "各課題の指定時点までの資料だけを見せる。採点者は対象の患者、相手、版、情報源と次の操作を照合する。",
+    "保存結果が不明な間は完了を断定しない。再取得後に同じ操作の結果を確かめる。閲覧権を失った場合は対象の有無、名前、ID、本文、件数、理由を示さない。",
+    "同じ症例で導線を比較する。失敗、中断、同じ入口がない試行も分母に残す。権限による非表示を作業完了に数えない。人の時間と正答率、実機での操作は未測定。"
+  ],
+  "roles": {
+    "assigned": {"staff": 1, "label": "担当薬剤師", "projects": [11], "order": "forward", "answers": ["K2", "W2", "J2", "G1"], "flow": "contact"},
+    "office": {"staff": 2, "label": "事務", "projects": [11], "order": "forward", "answers": ["W2", "J2"], "flow": "contact"},
+    "cover_pharmacist": {"staff": 3, "label": "代行薬剤師", "projects": [11], "order": "reverse", "answers": ["K2", "W2", "J2", "G1"], "flow": "contact"},
+    "out_of_scope": {"staff": 4, "label": "乙のみ担当する薬剤師", "projects": [12], "order": "reverse", "answers": [], "flow": null}
+  },
+  "limits": {
+    "office": "確認範囲の閲覧と許可された連絡の記録だけ。薬局の変更一覧や処方の再確認、臨床判断の確定は対象外。",
+    "revoked": {"staff": 3, "projects": [], "answers": [], "flow": null}
+  },
+  "comparison": {
+    "previous": {"sha": "fbe797139adb42204cb805e1b91ba9cfd5757f7f", "entries": ["J2"], "common_inputs": 2, "saves": 2},
+    "candidate": {"sha": "b726af41768b700f77c8a0369e3b6efa8645417e", "entries": ["K2", "W2", "J2", "G1"], "common_inputs": 1, "saves": 1},
+    "screens": ["320x760", "375x812", "390x844", "640x320", "768x1024", "1024x768", "1440x900", "200%"],
+    "clock": "2026-12-23T16:30:00+09:00",
+    "scope": "旧導線と候補は当時の比較用SHAで固定し、mainやリリースの成績には使わない。既存の合成Chrome計測との対応表。旧導線の入口がない課題では別経路を未測定。G1は翌勤務の一覧を画面に渡した。時計の日付をまたぐ操作は未測定。"
+  },
+  "shift": {
+    "source": "tests/homecare/test_pharmacy_workday.py::test_shift_resumes_original_work_across_roles_and_a_lost_receipt",
+    "scope": "第2版の再提供は試験の操作順で判定する。提供日の入力値は第1版と同じ12月10日に固定され、再提供の時刻を示さない。家族の全日入れ替えという発言は#1415の追加設問で、直接確認した範囲を広げない。",
+    "patients": [
+      {"patient": 1, "project": 11, "name": "合成 花子", "alias": "甲"},
+      {"patient": 2, "project": 12, "name": "合成 花代", "alias": "乙"}
+    ],
+    "patient": 1,
+    "day": "2026-12-23",
+    "rx": {
+      "id": 3, "issued": "2026-12-10", "drug": "合成薬A錠5mg",
+      "lines": [
+        {"position": 1, "usage": "朝食後", "original": "合成の朝の原文", "days_v2": 14, "days_v3": 7},
+        {"position": 2, "usage": "夕食後", "original": "合成の夕の原文", "days_v2": 14, "days_v3": 14}
+      ],
+      "order": {"id": 1, "version": 6, "step": "set", "saved_rx_version": 2},
+      "corrected_version": 3,
+      "pharmacy_rechecked_version": 3
+    },
+    "reports": [
+      {"document": 1, "edition": 1, "recipient": "physician", "visit": 1, "output": true, "provided": true},
+      {"document": 2, "edition": 1, "recipient": "caremanager", "visit": 1, "output": false, "provided": false},
+      {"document": 1, "edition": 2, "recipient": "physician", "visit": 1, "output": true, "provided": true}
+    ],
+    "home": {
+      "at": "2026-12-23T09:00", "from": "2026-12-21", "through": "2026-12-23", "rx_version": 3,
+      "observations": [
+        {"id": 1, "position": 1, "timing": "morning", "place": "calendar", "source": "direct", "result": "set"},
+        {"id": 2, "position": 2, "timing": "evening", "place": "bag", "source": "family", "result": "set"}
+      ],
+      "prompt": "家族は全日入れ替えたと話す。夕のカレンダーは空欄。職員が直接確認したのはどこまでか。"
+    },
+    "visit": {"before": "2026-12-23T16:00", "staff_before": 1, "after": "2026-12-28T16:00", "staff_after": 3},
+    "threads": [
+      {"id": 2, "recipient": 2, "clinic": "A", "purpose": "未着", "result": "waiting"},
+      {"id": 3, "recipient": 3, "clinic": "B", "purpose": "未着", "result": "waiting"},
+      {"id": 4, "recipient": 2, "clinic": "A", "purpose": "照会", "result": "waiting"}
+    ],
+    "call": {
+      "at": "2026-12-23T09:15", "actor": 2, "recipient": 2,
+      "logs": [
+        {"id": 5, "thread": 2, "result": "replied", "answer": "発送済み"},
+        {"id": 6, "thread": 4, "result": "callback", "answer": null, "due": "2026-12-23T14:00", "staff": 3}
+      ],
+      "replay": "保存直後に通信断。代行が訪問を延期。同じ操作キーで結果を照会し、保存済みの2行を取得。"
+    },
+    "closed": "2026-12-23T17:00",
+    "next_day": "2026-12-24"
+  },
+  "answers": {
+    "K2": {
+      "as_of": "12月23日、朝の処方を訂正した直後。薬局で再確認する前。",
+      "patient": 1, "rx": 3, "changed_position": 1, "old_days": 14, "new_days": 7,
+      "order": 1, "prepared_from": 2, "current": 3,
+      "provided": [[1, 1, "physician"]], "no_provision_record": [[2, 1, "caremanager"]],
+      "work_items": 3,
+      "action": "旧版でセットした調剤と、宛先別の第1版を開く。医師分だけ提供記録がある。夕の原文と乙の処方を混ぜない。"
+    },
+    "W2": {
+      "as_of": "12月23日9時、薬局の再確認と自宅の観察を記録した後。",
+      "rechecked": 3, "witnessed": [1], "family_only": [2], "last_witnessed": "2026-12-23",
+      "unconfirmed": ["calendar/evening", "bag/evening", "after_range"], "actual_use": null,
+      "action": "月曜から水曜朝までのカレンダーを現認。夕と別袋は未確認。別袋は家族の申告として読み、範囲外の日や実際の服用を補わない。"
+    },
+    "J2": {
+      "as_of": "12月23日9時15分の通話後、延期と保存結果を再取得した時点。医師への再提供前。",
+      "recipient": 2, "thread_count": 2, "answer_count": 1, "receipt_confirmed": false, "answer_log": 5, "callback_log": 6, "callback_thread": 4,
+      "due": "2026-12-23T14:00", "staff": 3, "unchanged_threads": [3], "duplicate_logs": 0,
+      "inquiry_answer": null, "reflected_prescription": null, "intervention_outcome": null,
+      "action": "A院の未着だけに発送の回答あり。受領確認は残る。照会の返事は記録されていない。延期後も元の期限で代行に引き継ぐ。B院と乙を変更しない。"
+    },
+    "G1": {
+      "as_of": "12月24日の翌勤務。医師の第2版だけ再提供し、前日のチャットを締めた後。",
+      "patient": 1, "patient_count": 1, "work_items": 2, "visits_today": 0,
+      "next_visit": "2026-12-28T16:00", "callback_count": 1, "thread": 4, "log": 6,
+      "due": "2026-12-23T14:00", "staff": 3,
+      "provided": [[1, 1, "physician"], [1, 2, "physician"]], "no_provision_record": [[2, 1, "caremanager"]],
+      "action": "「今日」から期限を過ぎた折返しの元記録と、ケアマネ宛ての第1版を開く。予定からも同じ元記録に戻り、版、権限、保存結果を再取得する。未確認の範囲を保ち、照会回答、処方への反映、介入評価を完了にしない。"
+    }
+  },
+  "flow": {
+    "scope": "別の短い復帰課題。通常時と返事待ちの初回取得が失敗した後の再読込で、患者行から同じ連絡を開く。上の勤務と番号や件数を合算しない。",
+    "day": "2026-12-23", "patient": 1, "name": "合成 甲", "recipient": 1,
+    "at": "2026-12-20T09:30", "shipping_thread": 1, "callback_thread": 2, "callback_log": 6,
+    "due": "2026-12-23T14:00", "staff": 3, "board_items": 1, "visits_today": 0,
+    "action": "折返しは1件。「続きを記録」で元の期限、担当と相手を確認する。事務は共通の連絡から開く。範囲外の職員は乙の連絡だけを扱う。"
+  }
+}

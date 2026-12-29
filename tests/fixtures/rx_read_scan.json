@@ -1,6 +1,12 @@
 {
   "complete": {
     "scan_id": "SyntheticScan000000000000000001",
+    "reason": "complete",
+    "detected": 1,
+    "logical_count": 1,
+    "prescription_count": 1,
+    "rp_count": 2,
+    "line_count": 3,
     "missing": [],
     "needs_head": false,
     "ignored": 0,
@@ -12,7 +18,7 @@
       {
         "read_id": "SyntheticRead000000000000000001",
         "record": {
-          "issued_on": "2024-12-01",
+          "issued_on": "",
           "prescription_kind": "",
           "institution": "合成医療法人 合成病院",
           "department": "内科",
@@ -133,12 +139,29 @@
         ],
         "blocked": null,
         "duplicate": null,
-        "voided_before": false
+        "matches": [],
+        "more_matches": false,
+        "voided_before": false,
+        "source_kind": "techo",
+        "source_version": "08",
+        "date_basis": "dispensed",
+        "patient": "match",
+        "rp_count": 2,
+        "line_count": 3,
+        "source_ref": "SyntheticSource00000000000000001",
+        "restore_prescriber": false
       }
-    ]
+    ],
+    "missing_unknown": false
   },
   "waiting": {
     "scan_id": "SyntheticScan000000000000000002",
+    "reason": "missing",
+    "detected": 2,
+    "logical_count": 1,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
     "missing": [
       1
     ],
@@ -148,10 +171,17 @@
     "blocked": null,
     "patient": null,
     "mismatch": [],
-    "drafts": []
+    "drafts": [],
+    "missing_unknown": false
   },
   "patient_mismatch": {
     "scan_id": "SyntheticScan000000000000000003",
+    "reason": "patient_mismatch",
+    "detected": 1,
+    "logical_count": 1,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
     "missing": [],
     "needs_head": false,
     "ignored": 0,
@@ -161,10 +191,17 @@
     "mismatch": [
       "birth_date"
     ],
-    "drafts": []
+    "drafts": [],
+    "missing_unknown": false
   },
   "already_registered": {
     "scan_id": "SyntheticScan000000000000000004",
+    "reason": "complete",
+    "detected": 1,
+    "logical_count": 1,
+    "prescription_count": 1,
+    "rp_count": 2,
+    "line_count": 3,
     "missing": [],
     "needs_head": false,
     "ignored": 0,
@@ -183,8 +220,53 @@
           "prescription_id": 1,
           "issued_on": "2024-12-01"
         },
-        "voided_before": false
+        "voided_before": false,
+        "source_kind": "techo",
+        "source_version": "08",
+        "date_basis": "dispensed",
+        "patient": "match",
+        "rp_count": 2,
+        "line_count": 3,
+        "source_ref": "SyntheticSource00000000000000002",
+        "restore_prescriber": false
       }
-    ]
+    ],
+    "missing_unknown": false
+  },
+  "head": {
+    "scan_id": "SyntheticScan000000000000000005",
+    "reason": "needs_head",
+    "detected": 2,
+    "logical_count": 2,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
+    "missing": [],
+    "needs_head": true,
+    "ignored": 0,
+    "unreadable": 0,
+    "blocked": null,
+    "patient": null,
+    "mismatch": [],
+    "drafts": [],
+    "missing_unknown": false
+  },
+  "mixed": {
+    "scan_id": "SyntheticScan000000000000000006",
+    "reason": "mixed",
+    "detected": 2,
+    "logical_count": 1,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
+    "missing": [],
+    "needs_head": false,
+    "ignored": 0,
+    "unreadable": 1,
+    "blocked": null,
+    "patient": null,
+    "mismatch": [],
+    "drafts": [],
+    "missing_unknown": false
   }
 }

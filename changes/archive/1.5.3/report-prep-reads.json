@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "報告書を開くときの調剤方法の照合を効率化しました",
+  "summary": "処方が多い患者の報告書で、同じ薬の行を繰り返し読み解く処理を減らしました。調剤方法を比べる期間と、読み取れない処方の件数は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "調剤の指示がある処方とその比較相手を詳しく照合します。期間の直前の処方も含め、読み取れない処方を飛び越えて比較することはありません。",
+    "調剤方法の変更理由は画面に示す処方ごとに最新の記録を使います。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prep.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "tests/homecare/test_pharmacy_prep_defaults.py"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "紙の処方箋QRの試験で、2ページの連接と訂正後の値を確認できます",
+  "summary": "合成見本のQRに連接情報を入れ、2枚の写真を逆順でも照合できるようにしました。紙の原指示、訂正した処方、手帳の調剤結果を別々に確かめられます。",
+  "upgrade": "通常の利用に追加操作はありません。以前の2ページ連接の見本は作り直してください。読み取りの既定値と承認条件は変わりません。",
+  "details": [
+    "印刷用の正解を解析処理から分け、分割調剤の今回量、薬品ごとの変更制限、重複や版の混在を検査します。",
+    "紙と手帳の試験票を分け、読み取りを止めた後の手入力と再照合の手順を記載しました。"
+  ],
+  "refs": [
+    "scripts/development/check_pharmacy_qr.py",
+    "scripts/development/pharmacy_qr_answers.py",
+    "docs/guides/PHARMACY_QR_FIELD_TRIAL.md"
+  ]
+}

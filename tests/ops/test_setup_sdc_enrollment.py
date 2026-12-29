@@ -1,7 +1,7 @@
 """Optional monitoring never substitutes general setup consent for enrollment consent."""
-import ast
 from pathlib import Path
 import shlex
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,6 +9,7 @@ import mcs_setup
 import sdc_cli
 import setup_wizard
 from adapters.sdc.storage import Store
+from mcs_setup_testkit import _init_env
 
 CONFIG = {'origin': 'https://ingest.invalid', 'audience': 'synthetic', 'environment': 'synthetic'}
 
@@ -79,12 +80,29 @@ def test_optional_failure_preserves_core_config_and_receipt(tmp_path, monkeypatc
     assert '本体設定は保持' in capsys.readouterr().out
 
 
-def test_init_optional_entry_is_guarded_by_interactive_success():
+@pytest.mark.parametrize('yes,enabled,check_result,offers', [
+    (False, True, 0, 1), (True, True, 0, 0), (False, True, 1, 0), (False, False, 0, 0),
+])
+def test_init_optional_entry_is_guarded_by_interactive_success(
+        monkeypatch, tmp_path, yes, enabled, check_result, offers):
     # The updater's --yes path never interprets its general flag as SDC consent.
-    tree = ast.parse(Path(mcs_setup.__file__).read_text())
-    fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cmd_init')
-    calls = [node for node in ast.walk(fn) if isinstance(node, ast.If) and ast.unparse(node.test) == 'not args.yes' and any(isinstance(child, ast.Call) and ast.unparse(child.func) == 'setup_wizard.offer_sdc_enrollment' for child in ast.walk(node))]
-    assert len(calls) == 1
+    cfg = {'runtime_mode': 'standalone', 'notify_target': 'off', 'mcs_login_id': 'synthetic',
+           'optional_features': {'csdc': enabled}}
+    _init_env(monkeypatch, tmp_path, cfg)
+    for name in ('wizard', 'wizard_optional_features', 'wizard_drug_map'):
+        monkeypatch.setattr(setup_wizard, name, Mock(return_value=1))
+    monkeypatch.setattr(setup_wizard, 'confirm_save', Mock(return_value=True))
+    monkeypatch.setattr(mcs_setup, '_init_store_secrets', Mock(return_value=0))
+    monkeypatch.setattr(mcs_setup, '_finish_api_keys', Mock(return_value=0))
+    monkeypatch.setattr(mcs_setup, '_connect_notifications', Mock(return_value=(True, 0)))
+    monkeypatch.setattr(mcs_setup, '_offer_browser_sign_in', Mock())
+    monkeypatch.setattr(mcs_setup, '_offer_account_flow', Mock())
+    steps = []
+    monkeypatch.setattr(mcs_setup, 'cmd_check', lambda args: steps.append('check') or check_result)
+    monkeypatch.setattr(setup_wizard, 'offer_sdc_enrollment', lambda cfg: steps.append('offer'))
+    monkeypatch.setattr(sdc_cli, 'main', lambda argv: pytest.fail('setup cannot consent to enrollment'))
+    assert mcs_setup.main(['init', *(['--yes'] if yes else [])]) == check_result
+    assert steps == ['check'] + ['offer'] * offers
 
 
 @pytest.mark.parametrize('customer', [False, True])

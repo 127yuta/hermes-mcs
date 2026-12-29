@@ -85,7 +85,8 @@ class ChatPageReadsTest(unittest.TestCase):
                                        message_id=row["message_id"])["message"]
                     # A single post read also names its unit (the saved posts' comparison); the rest is the same.
                     unit = ("unit_id", "unit_project_ids", "unit_kind")
-                    self.assertEqual(row, {key: value for key, value in single.items() if key not in unit})
+                    self.assertEqual(row, {key: value for key, value in single.items()
+                                           if key not in (*unit, "source_revision")})
                     # The unit is the one the room's own column reads now, with the kind of the post's room.
                     column = chat.chats(self.view, {11, 22}, project=row["project_id"])
                     kind = next(item["unit_kind"] for item in [*column["items"], *column["replies"]]
@@ -103,7 +104,7 @@ class ChatPageReadsTest(unittest.TestCase):
             single = chat.read(self.view, None, "evidence", row["project_id"], message_id=row["message_id"])["message"]
             shown = {key: value for key, value in row.items() if key not in ("patient_name", "unit_id", "unit_kind", "reply_card", "room_kind")}
             self.assertEqual(shown, {key: value for key, value in single.items()
-                                     if key not in ("room_kind", "unit_id", "unit_project_ids", "unit_kind")})
+                                     if key not in ("room_kind", "unit_id", "unit_project_ids", "unit_kind", "source_revision")})
             # The post read alone names the same unit as the feed row.
             self.assertEqual((single["unit_id"], single["unit_kind"]), (row["unit_id"], row["unit_kind"]))
 
@@ -442,7 +443,7 @@ class ChatFeedReadsTest(unittest.TestCase):
                         self.assertEqual({key: value for key, value in row.items()
                                           if key not in ("patient_name", "unit_id", "unit_kind")},
                                          {key: value for key, value in single.items()
-                                          if key not in ("unit_id", "unit_project_ids", "unit_kind")})
+                                          if key not in ("unit_id", "unit_project_ids", "unit_kind", "source_revision")})
                         self.assertEqual((single["unit_id"], single["unit_kind"]), (row["unit_id"], row["unit_kind"]))
         for attachments in (False, True):
             one_room, many_rooms = measured[1, attachments], measured[50, attachments]

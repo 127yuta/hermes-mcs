@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問日を変更しても現物の再確認を訪問準備に残す",
+  "summary": "手元の薬を記録した訪問の日付を後ろにずらしても、その間の訪問準備と「訪問で確かめること」に再確認が必要な記録が残ります。",
+  "upgrade": "設定の変更は不要です。記録時の訪問日が不明な場合は、現在の予定日で補いません。",
+  "details": ["訪問日が変わった場合は、記録時の訪問日と現在の予定を同じ画面で見比べられます。現在の訪問を開いたときだけ、対象の患者と訪問を再確認します。"],
+  "refs": ["#1585", "mcs/homecare/pharmacy/pharmacy_home_observations.py", "mcs/homecare/pharmacy/pharmacy_onsite_sources.py", "mcs/views/local_chat/pharmacy_onsite_checks.js"]
+}

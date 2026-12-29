@@ -645,3 +645,91 @@ def test_snapshot_failure_leaves_health_time_and_preserves_prior_publication(
         assert run_check._hard_deadline() == 530.0
     finally:
         db.close()
+
+
+def _local_qc_case(tmp_path, monkeypatch, now):
+    import extract_llm
+    import local_llm
+    import semantic_policy
+    import semantic_qc
+
+    db = _ledger(tmp_path)
+    db.save_messages([_message(1, body="synthetic note")], project_id=1)
+    _legacy_extract(db, 1, exhausted=False)
+    assert semantic_qc._qc_seed(db, now) == 1
+    db.artifact_add("semantic_assess", "{}", meta={"error_kind": "payment_required"})
+    monkeypatch.setattr(llm_availability, "llm_down_for_s", lambda *a, **kw: H)
+    monkeypatch.setattr(local_llm, "resolve", lambda *a, **kw: (None, "synthetic"))
+    # Isolate QC demand when the source itself needs fresh legacy extraction.
+    monkeypatch.setattr(extract_llm, "pending_pred", lambda db: "0")
+    cfg = {"semantic": {"judge": "local", "extract_qc": "annotate", "summary_mode": "off", "loop_mode": "off"}}
+    settings, errors = semantic_policy.semantic_config(
+        cfg, key_present=True, transfer_status=lambda: {"state": "not_required", "auto_enable": True})
+    assert not errors
+    monkeypatch.setattr(semantic_policy, "runtime_config", lambda cfg: (settings, []))
+    return db, settings
+
+
+@pytest.mark.parametrize("case", [
+    "boundary", "expired", "missing", "replaced", "no_questions", "bad_payload",
+    "outside_scope", "exhausted", "later", "answered", "external", "disabled",
+])
+def test_only_runnable_local_qc_needs_the_local_model(tmp_path, monkeypatch, health_file, case):
+    import semantic_qc
+
+    now = time.time()
+    db, settings = _local_qc_case(tmp_path, monkeypatch, now)
+    try:
+        db.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=1",
+                      (now - semantic_qc.QC_REALTIME_MAX_AGE_S - int(case == "expired"),))
+        db.db.execute("UPDATE fetch_jobs SET next_try=? WHERE kind='extract_qc'", (now + 900 + int(case == "later"),))
+        if case == "missing":
+            db.db.execute("DELETE FROM artifacts WHERE kind='extract_llm'")
+        elif case == "replaced":
+            _legacy_extract(db, 1, exhausted=False)
+        elif case == "no_questions":
+            db.db.execute("UPDATE artifacts SET content='{}' WHERE kind='extract_llm'")
+        elif case == "bad_payload":
+            db.db.execute("UPDATE fetch_jobs SET payload='{' WHERE kind='extract_qc'")
+        elif case == "outside_scope":
+            settings["project_ids"] = [2]
+        elif case == "exhausted":
+            db.db.execute("UPDATE fetch_jobs SET attempts=6 WHERE kind='extract_qc'")
+        elif case == "answered":
+            monkeypatch.setattr(semantic_qc, "_wait_answers", lambda *a: dict.fromkeys(a[-1]))
+        elif case == "external":
+            settings["judge"] = "jev"
+        elif case == "disabled":
+            settings["extract_qc"] = "off"
+        reasons = health_report.backlog_stalls(db.db, {}, now)
+        assert ("local_llm_down" in reasons) == (case == "boundary")
+        assert ("semantic_jev_payment_required" in reasons) == (case == "external")
+    finally:
+        db.close()
+
+
+def test_local_qc_never_creates_external_recovery_evidence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import backlog_health
+    import semantic_qc
+
+    now = time.time()
+    db, settings = _local_qc_case(tmp_path, monkeypatch, now)
+
+    def evaluate(client, state, questions, *args):
+        getattr(client, "_client", client).requests_made += 1
+        return {"answers": {key: {"noul": 0.96} for key in questions}}
+
+    monkeypatch.setattr(semantic_qc.jev, "evaluate_chunked", evaluate)
+    try:
+        job = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='extract_qc'").fetchone()
+        client = SimpleNamespace(requests_made=0)
+        assert semantic_qc._process_qc_job(db, settings, job, client, time.monotonic() + 30) == "done"
+        assert client.requests_made == 1
+        assert backlog_health.jev_block_reason(db.db) == "payment_required"
+        semantic_qc._drop_stale_qc(db, 1, "new-source")
+        assert backlog_health.jev_block_reason(db.db) == "payment_required"
+        assert not db.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
+                                 (semantic_qc.KIND_JEV_HEALTH_RECOVERY,)).fetchone()
+    finally:
+        db.close()

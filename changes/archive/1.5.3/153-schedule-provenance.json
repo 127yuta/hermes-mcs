@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "服用スケジュールに基づく見込み日と訪問候補の計算外表示を修正",
+  "summary": "追加指示から服用終了日が分かる薬を、日数の空欄や服用間隔だけで計算外と表示する問題を直しました。見込み日には算出方法と、指示が未確定の件数、期間を特定できない件数を示します。訪問候補でも、一部の薬が計算外のときは確認が必要だと分かります。",
+  "upgrade": "追加操作は不要です。登録済みの処方や服用期間、薬剤師による補正は変更しません。",
+  "details": [
+    "同じ薬の朝と夕で計算した終了日と記録上の終了日が重なったときは、指示の順序にかかわらず記録上の終了日を優先します。開始日が不明な期間を年表や残薬の計算に補いません。",
+    "服用スケジュールが未確定の行や終了日を特定できない行を除いた見込みでは、訪問日を自動で提案しません。薬剤師が補正した日付の扱いは従来どおりです。"
+  ],
+  "refs": ["#1633", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_visit_candidates.py", "mcs/views/local_chat/pharmacy.js", "mcs/views/local_chat/pharmacy_routes.js", "mcs/views/local_chat/pharmacy_drug_timeline.js"]
+}

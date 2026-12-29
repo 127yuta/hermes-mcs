@@ -48,12 +48,13 @@
 | 未取得・取得失敗・判定中 | どの資料が読めなかったか、判定がどこまで済んだか | 「返信記録なし」と「返信の記録を確認できない」を足して断定する |
 | 確認済み・担当あり | 誰が確認し、誰が担当した記録か | 作業完了、既読化、スタンプ送信と取り違える表現 |
 | 受理・確認中 | 受付先と、反映を確かめる場所 | 結果が出る前の成功表示 |
-| 拒否・競合 | 修正箇所、必要な権限、読み直す対象 | 他者の変更をそのまま上書きする操作 |
+| 拒否・競合 | 修正箇所、必要な権限、表示を更新する対象 | 他者の変更をそのまま上書きする操作 |
 | 結果不明 | すでに反映された可能性、記録を照合する場所 | 登録や送信の即時再実行 |
 | 下書き・確定 | 画面と帳票の両方で識別できる文字 | 背景色や薄い透かしだけでの区別 |
 
 ## 表示と操作の共通ルール
 
+- **更新する対象を伝える。** 画面にある情報を取り直す操作は「更新する」と表す。画面全体と欄内に更新ボタンがあるときは、欄内に「確定版の表示を更新する」などと対象を示す。案内にも、そのとき画面に出ているボタン名を使う。入力の破棄や再送を伴う操作は、何が起きるかを明記する。
 - **視線の移動を少なくする。** 日常の作業場所、患者を探す一覧、選んだ患者の中での切替、詳細を分ける。狭い画面でも、横に隠れる機能を一覧から選べるようにする。日付や件数は桁をそろえる。緊急・警告の色は意味のある箇所に限る。
 - **文字と余白を用途に合わせる。** ブラウザの標準が16pxのとき、患者画面の本文は15px、見出しは16〜18px、日時や補足は12〜13pxを目安とする。本文の行の高さは文字サイズの1.5倍以上とする。スマートフォンの入力欄と印刷物は別に調整する。通常の本文と背景のコントラストは4.5対1以上、操作に必要な枠・フォーカスと周囲は3対1以上を目指す。
 - **読み違いを防ぐ。** 薬剤名、数値と単位、未取得の説明を隠さない。患者名の見出しが高くなりすぎるときは、IDを全桁表示したまま名前を短く表示する。見出しを押すと名前と番号を省かずに読めるようにする。
@@ -107,7 +108,7 @@
 - W3Cの[タブ](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)、[開閉式ナビゲーション](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/)、[モーダルダイアログ](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)を参考に、各部品のキー操作とフォーカスの戻し先を決めた。
 - [入力欄の説明](https://design.digital.go.jp/dads/components/input-text/accessibility/)、[入力結果の通知](https://www.w3.org/WAI/tutorials/forms/notifications/)、[NHSのエラー要約](https://service-manual.nhs.uk/design-system/components/error-summary)、[GOV.UKのエラー一覧](https://design-system.service.gov.uk/components/error-summary/)と[入力確認](https://design-system.service.gov.uk/patterns/check-answers/)を修正・確定の導線に、[表の指針](https://design.digital.go.jp/dads/components/table/accessibility/)と[文書のアクセシビリティ](https://www.gov.uk/guidance/publishing-accessible-documents)を集計と帳票に用いた。
 - 訪問予定は、[デジタル庁の日付選択の指針](https://design.digital.go.jp/dads/components/date-picker/usage/)を参考に、近い日は曜日を見ながら選び、離れた日は日付で指定できるようにした。[W3Cの入力ミス防止の解説](https://www.w3.org/WAI/WCAG22/Understanding/error-prevention-legal-financial-data.html)に沿い、確定前に対象と変更前後の値を並べ、戻って修正できるようにする。
-- 投稿は要約を先に、原文は[HTMLの開閉要素](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details)に置く。[W3Cの開閉操作](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)を参考に、キーボードでも開閉できる見出しを使う。要約がない投稿は原文を出し、未取得の表示はどの状態でも残す。印刷は[ブラウザが余白に載せる内容](https://developer.chrome.com/blog/print-margins)を考慮し、プレビューに入った時点で一時URLの秘密部分と患者の指定をアドレスから外す。
+- 投稿は要約を先に、原文は[HTMLの開閉要素](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details)に置く。[W3Cの開閉操作](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)を参考に、キーボードでも開閉できる見出しを使う。要約がない投稿も原文は初めは閉じておく。本文の検索結果から開いたときは原文の該当箇所を示す。未取得の表示はどの状態でも残す。印刷は[ブラウザが余白に載せる内容](https://developer.chrome.com/blog/print-margins)を考慮し、プレビューに入った時点で一時URLの秘密部分と患者の指定をアドレスから外す。
 - [Slack Block Kit](https://docs.slack.dev/block-kit/)と[ボタンの仕様](https://docs.slack.dev/reference/block-kit/block-elements/button-element/)、[Discordの部品](https://docs.discord.com/developers/components/reference)と[メッセージ](https://docs.discord.com/developers/resources/message)、LINE WORKSの[クイックリプライ](https://developers.worksmobile.com/jp/docs/bot-quickreply)と[ボタン](https://developers.worksmobile.com/jp/docs/bot-send-button)に合わせて、読み上げ、操作数、長さを媒体ごとに確かめる。
 - Slackでは[入力欄の補足](https://docs.slack.dev/reference/block-kit/blocks/input-block/)に書き方を示し、[日付の選択](https://docs.slack.dev/reference/block-kit/block-elements/date-picker-element/)で期限を指定する。[入力エラー](https://docs.slack.dev/surfaces/modals/)は入力欄に対応付ける。LINE WORKSでは[テキストの大きさと色](https://developers.worksmobile.com/jp/docs/bot-send-flex-text)を見直し、固定の背景色を使う場合は[文字のコントラスト](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)を背景との組み合わせで測る。
 - [Command Line Interface Guidelines](https://clig.dev/)と[Microsoftのコマンドライン設計指針](https://learn.microsoft.com/en-us/dotnet/standard/commandline/design-guidance)を目的別ヘルプと例示の参考にした。

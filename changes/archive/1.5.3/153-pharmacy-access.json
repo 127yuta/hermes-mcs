@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "聞き取りや現物の記録を患者と担当に合わせて表示",
+  "summary": "患者ごとの聞き取り、普段の様子、薬の現物や支援の記録を、担当と閲覧範囲に応じて開けます。処方の変更理由を追加したときと撤回したときは、それぞれの操作を履歴に残します。",
+  "upgrade": "更新後に画面を開き直してください。",
+  "details": [
+    "聞き取りを整理する推論は既定で無効です。用途別の評価と承認が済むまで、設定だけでは有効にできません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/homecare/pharmacy/pharmacy_change_reasons.py"
+  ]
+}

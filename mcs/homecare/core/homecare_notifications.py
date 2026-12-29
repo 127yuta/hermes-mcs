@@ -291,7 +291,7 @@ def _mention_target(rest, names, candidates):
     return None, 0
 
 
-def parse_text_mention_tokens(db, text, *, previous=False):
+def parse_text_mention_tokens(db, text, *, previous=False, unqualified=None, new_bare_ids=()):
     """Parse unique mentions. Old text can still be corrected after staff names or membership change."""
     raw = str(text or "")
     if "@" not in raw and "＠" not in raw:
@@ -308,12 +308,18 @@ def parse_text_mention_tokens(db, text, *, previous=False):
             if alias:
                 names.setdefault(alias, set()).add(row["staff_id"])
     candidates = sorted(dict.fromkeys((*_MENTION_GROUPS, *names)), key=len, reverse=True)
+    # Compare old spellings independently of resolving the rest of the line.
+    # A later citation can refer to retired staff and invalidate the entire match.
+    guarded = [name for name, ids in names.items() if ids.intersection(new_bare_ids)] if new_bare_ids else ()
     tokens = {}
     pos = 0
     while (marker := normalized.find("@", pos)) >= 0:
         pos = marker + 1
         if marker and not _MENTION_PREFIX.match(normalized[marker - 1]):
             continue
+        if any(normalized.startswith(name, pos) and _MENTION_BOUNDARY.match(normalized[pos + len(name):])
+               for name in guarded):
+            raise records.InvalidFields(["mention_target"])
         try:
             token, length = _mention_target(normalized[pos:], names, candidates)
         except records.InvalidFields:
@@ -322,13 +328,16 @@ def parse_text_mention_tokens(db, text, *, previous=False):
             raise
         if token:
             tokens[token] = None
+            if unqualified is not None and token[0] == "staff" and not _MENTION_WITH_ID.match(normalized[pos:pos + length]):
+                unqualified.add(token[1])
         pos += length
     return list(tokens)
 
 
 def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     """Resolve non-quoted mention tokens in ``text`` into per-source staff sets and ordered recipients."""
-    tokens = parse_text_mention_tokens(db, text, previous=previous)
+    bare = set()
+    tokens = parse_text_mention_tokens(db, text, previous=previous, unqualified=bare)
     ordered = {}
     via_name = set()
     via_duty = set()
@@ -348,6 +357,7 @@ def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     return {
         "ordered": list(ordered),
         "via_name": via_name,
+        "unqualified": bare,
         "via_duty": via_duty,
         "via_all": via_all,
         "has_duty": ("duty", None) in tokens,
@@ -484,6 +494,17 @@ def emit_tx(
     created_at=None,
 ):
     """Insert deduplicated notifications for ``recipients`` inside an active transaction."""
+    return _emit_tx(
+        db, {}, recipients=recipients, category=category, severity=severity, title=title, summary=summary,
+        os_title=os_title, entity_type=entity_type, entity_id=entity_id, dedupe_key=dedupe_key,
+        patient_id=patient_id, project_id=project_id, mcs_message_id=mcs_message_id,
+        actor_staff_id=actor_staff_id, respect_prefs=respect_prefs, created_at=created_at,
+    )
+
+
+def _emit_tx(db, delivery_prefs, *, recipients, category, severity, title, summary, entity_type, entity_id,
+             dedupe_key, patient_id, project_id, mcs_message_id, created_at, os_title=None,
+             actor_staff_id=None, respect_prefs=True):
     if not db.in_transaction:
         raise RuntimeError("notification emit outside transaction")
     if category not in CATEGORIES or severity not in SEVERITIES or entity_type not in ENTITY_TYPES:
@@ -500,18 +521,22 @@ def emit_tx(
         sid for sid in recipients if positive(sid)))
     if not unique_recipients:
         return []
-    pref_key = CATEGORY_PREF_MAP[category]
-    prefs_by_staff = _prefs_map(db, unique_recipients) if (respect_prefs and pref_key) else {}
-    marks, params = in_values(unique_recipients)
-    active = {row["staff_id"] for row in db.execute(
-        f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", params,
-    )}
+    pref_key = CATEGORY_PREF_MAP[category] if respect_prefs else None
+    missing = [sid for sid in unique_recipients if sid not in delivery_prefs]
+    if missing:
+        settings = _prefs_map(db, missing) if pref_key else {}
+        marks, params = in_values(missing)
+        active = {row["staff_id"] for row in db.execute(
+            f"SELECT staff_id FROM staff WHERE active=1 AND staff_id IN ({marks})", params,
+        )}
+        for sid in missing:
+            # None means inactive. Active staff without a settings row use the defaults.
+            delivery_prefs[sid] = settings.get(sid, DEFAULT_PREFS) if sid in active else None
     now = time.time() if created_at is None else float(created_at)
     inserted = []
     for sid in unique_recipients:
-        if sid not in active:
-            continue
-        if respect_prefs and pref_key and not prefs_by_staff.get(sid, DEFAULT_PREFS).get(pref_key, True):
+        pref = delivery_prefs[sid]
+        if pref is None or (pref_key and not pref.get(pref_key, True)):
             continue
         cursor = db.execute(
             "INSERT OR IGNORE INTO staff_notifications("
@@ -755,6 +780,7 @@ def listing(
     before=None,
     allowed_projects=None,
     now=None,
+    _counts_snapshot=False,
 ):
     """List notifications for ``actor`` with unread and snoozed counts."""
     import homecare_tasks
@@ -863,7 +889,8 @@ def listing(
         }
         if item["quick_task"]["status"] is None:
             item["quick_task"] = None
-    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
+    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now,
+                           _counts_snapshot=_counts_snapshot)
     next_before = None
     if has_more and items:
         last = items[-1]
@@ -883,11 +910,26 @@ def listing(
     }
 
 
-def unread_counts(db, *, actor, allowed_projects=None, now=None):
+def unread_counts(db, *, actor, allowed_projects=None, now=None, _counts_snapshot=False):
     """Compact unread counts (excluding active snoozes), snoozed count, bookmark count, and latest ID."""
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
     scope_sql, scope_args = notification_scope_sql(db, actor, allowed_projects)
+    # Only the API owns a stable read snapshot here. Direct callers keep MAX last:
+    # a first arrival between autocommit reads must not leave an older delivery cursor.
+    snapshot = _counts_snapshot and db.in_transaction
+
+    def latest_id():
+        aggregate = "MAX(notification_id)" if snapshot else "COALESCE(MAX(notification_id), 0)"
+        return db.execute(
+            f"SELECT {aggregate} FROM staff_notifications "
+            f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
+            (actor, *scope_args),
+        ).fetchone()[0]
+
+    latest = latest_id() if snapshot else None
+    if snapshot and latest is None:
+        return {"total": 0, "urgent": 0, "snoozed": 0, "bookmarked": 0, "by_category": {}, "latest_id": 0}
     by_cat = {}
     total = 0
     urgent = 0
@@ -915,11 +957,8 @@ def unread_counts(db, *, actor, allowed_projects=None, now=None):
         f"AND {_BOOKMARKED_NOTIFICATIONS}",
         (actor, *scope_args, actor),
     ).fetchone()[0]
-    latest = db.execute(
-        f"SELECT COALESCE(MAX(notification_id), 0) FROM staff_notifications "
-        f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
-        (actor, *scope_args),
-    ).fetchone()[0]
+    if latest is None:
+        latest = latest_id()
     return {
         "total": total,
         "urgent": urgent,
@@ -1027,13 +1066,15 @@ def ack_snoozes_tx(db, notification_ids, *, actor, allowed_projects=None, now=No
     return {"acknowledged": acknowledged}
 
 
-def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_snoozes=None, now=None):
+def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_snoozes=None, now=None,
+         _counts_snapshot=False):
     """Lightweight poll payload: counts, new notifications, due snoozed reminders, on-duty and quiet flags."""
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
     after = max(0, int(after_id or 0))
     pref = prefs(db, actor, now=now)
-    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
+    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now,
+                           _counts_snapshot=_counts_snapshot)
     # Withdrawing an older read preview changes neither unread counts nor the
     # latest ID. Use the inbox index without returning the hidden row or its time.
     scope, args = project_scope_sql(db, "project_id", allowed_projects)
@@ -1484,7 +1525,8 @@ def urgent_repeat_state(db, *, now):
         if not key.startswith("mcs_urgent_repeat:"):
             entry["title"], entry["summary"] = row["title"], row["summary"]
     for post, entry in list(posts.items()):
-        entry["recipients"] -= {sid for p, sid in confirmed if p == post}
+        if confirmed:
+            entry["recipients"] -= {sid for sid in entry["recipients"] if (post, sid) in confirmed}
         if not entry["recipients"]:
             del posts[post]
             continue
@@ -1496,9 +1538,14 @@ def urgent_repeat_state(db, *, now):
 
 
 def request_repeat_state(db, *, now, lookback_s=URGENT_REPEAT_LOOKBACK_S):
-    """Non-urgent MCS posts with unconfirmed listed recipients, and past request-repeat rounds."""
+    """Keep the original request clock separate from visibility and the repeat history.
+
+    A repeat hides the original without confirming it. Once that original falls out
+    of the window, the recipient's newer repeats still count against the limits but
+    cannot restart the request clock.
+    """
     since = now - lookback_s
-    posts, confirmed, rounds = {}, set(), {}
+    posts, confirmed, rounds, originals = {}, set(), {}, {}
     for row in db.execute(
             "SELECT recipient_staff_id, project_id, mcs_message_id, patient_id, title, summary, dedupe_key, "
             "created_at, read_at, dismissed_at, snoozed_until FROM staff_notifications "
@@ -1514,6 +1561,9 @@ def request_repeat_state(db, *, now, lookback_s=URGENT_REPEAT_LOOKBACK_S):
                 continue
             at = rounds.get((post, round_no))
             rounds[(post, round_no)] = row["created_at"] if at is None else min(at, row["created_at"])
+        else:
+            by_staff = originals.setdefault(post, {})
+            by_staff[sid] = min(by_staff.get(sid, row["created_at"]), row["created_at"])
         if row["read_at"] is not None:
             confirmed.add((post, sid))
             continue
@@ -1521,16 +1571,19 @@ def request_repeat_state(db, *, now, lookback_s=URGENT_REPEAT_LOOKBACK_S):
             continue
         entry = posts.setdefault(post, {"project_id": post[0], "message_id": post[1], "recipients": set(),
                                         "patient_id": row["patient_id"], "title": row["title"],
-                                        "summary": row["summary"], "first_at": row["created_at"]})
+                                        "summary": row["summary"]})
         entry["recipients"].add(sid)
-        if row["created_at"] < entry["first_at"]:
-            entry["first_at"] = row["created_at"]
         if not key.startswith("mcs_request_repeat:"):
             entry["title"], entry["summary"] = row["title"], row["summary"]
     for post, entry in list(posts.items()):
-        entry["recipients"] -= {sid for p, sid in confirmed if p == post}
+        by_staff = originals.get(post, {})
+        entry["recipients"].intersection_update(by_staff)
+        if confirmed:
+            entry["recipients"] -= {sid for sid in entry["recipients"] if (post, sid) in confirmed}
         if not entry["recipients"]:
             del posts[post]
+        else:
+            entry["first_at"] = min(by_staff.values())
     history = [{"post": post, "round": round_no, "at": at} for (post, round_no), at in rounds.items()]
     return {"posts": posts, "rounds": history}
 
@@ -1841,19 +1894,22 @@ def sync_mcs_posts(
                     _set_sync_state_tx(db, gen_key, generation_id, now)
         return 0
 
-    staff_ids = active_staff_ids(db)
-    prefs_by_staff = _prefs_map(db, staff_ids)
-    sender_to_staff = _staff_mcs_sender_map(db)
-    duty_staff = set(current_duty_staff_ids(db, now=now))
-    care_patients, ever_assigned = _care_team_state(db)
-    link_rows = homecare_links.current_rows(db)
-    project_patients = {}
-    for row in link_rows:
-        project_patients.setdefault(row["project_id"], set()).add(row["patient_id"])
-    # Only 1:1 personal patient_room links may stamp patient_id on an MCS notification.
-    personal_patient_by_project = {
-        row["project_id"]: row["patient_id"] for row in link_rows if row["kind"] == "patient_room"
-    }
+    # Quiet history still advances the page. A separate late urgent may need recipients.
+    needs_recipients = bool(late_urgents) or any(not ev.get("quiet") for ev in fresh)
+    if needs_recipients:
+        staff_ids = active_staff_ids(db)
+        prefs_by_staff = _prefs_map(db, staff_ids)
+        sender_to_staff = _staff_mcs_sender_map(db)
+        duty_staff = set(current_duty_staff_ids(db, now=now))
+        care_patients, ever_assigned = _care_team_state(db)
+        link_rows = homecare_links.current_rows(db)
+        project_patients = {}
+        for row in link_rows:
+            project_patients.setdefault(row["project_id"], set()).add(row["patient_id"])
+        # Only 1:1 personal patient_room links may stamp patient_id on an MCS notification.
+        personal_patient_by_project = {
+            row["project_id"]: row["patient_id"] for row in link_rows if row["kind"] == "patient_room"
+        }
 
     def select_recipients(linked_pids, self_staff, urgent):
         # Office default (#546): a linked patient with zero care_team history belongs to everyone.
@@ -1876,16 +1932,16 @@ def sync_mcs_posts(
     updated_proj_cursors = dict(existing_proj_cursors)
     max_urgent_seen = cur_urgent
     with transaction(db):
+        # Save each new room once, after applying this page's progress below.
         if project_baselines:
             for pid, (fs, mid) in project_baselines.items():
                 if int(pid) not in updated_proj_cursors:
                     updated_proj_cursors[int(pid)] = (float(fs or 0.0), int(mid or 0))
-                    _set_sync_state_tx(
-                        db, f"mcs_proj_cursor:{int(pid)}",
-                        json.dumps({"first_seen": float(fs or 0.0), "message_id": int(mid or 0)}), now,
-                    )
 
-        early_alerts = _early_alerts(db, staff_ids, fresh)
+        # Selection predates the write lock. Check delivery separately, once per staff member
+        # in this sync only: neither staff nor preferences change in this block.
+        delivery_prefs = {}
+        early_alerts = _early_alerts(db, staff_ids, fresh) if needs_recipients else set()
         for ev in fresh:
             msg_id = int(ev["message_id"])
             project_id = int(ev["project_id"])
@@ -1917,8 +1973,8 @@ def sync_mcs_posts(
                 snippet = _clip(ev.get("summary") or ev.get("body_preview") or "新しい投稿が届きました。", 260)
             prefix = "【緊急MCS】" if urgent else "【MCS】"
             title = f"{prefix}{patient_label}（{sender_label}）"
-            created = emit_tx(
-                db,
+            created = _emit_tx(
+                db, delivery_prefs,
                 recipients=recipients,
                 category=category,
                 severity=severity,
@@ -1962,8 +2018,8 @@ def sync_mcs_posts(
             patient_label = _clip(u.get("patient_name") or f"MCS ID {project_id}", 60)
             sender_label = _clip(u.get("sender_name") or "投稿者不明", 40)
             snippet = _clip(u.get("body_preview") or "緊急の確認項目として検出されました。", 260)
-            created = emit_tx(
-                db,
+            created = _emit_tx(
+                db, delivery_prefs,
                 recipients=recipients,
                 category="mcs_urgent",
                 severity="urgent",

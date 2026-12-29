@@ -1,0 +1,26 @@
+{
+  "category": "added",
+  "title": "複雑処方の追加指示を調剤資料・見込み日・年表・調剤ボード・報告・読取下書きと実機合成QRへ接続",
+  "summary": "粉砕・麻薬PCAなどの未確認指示がある処方は調剤ボードの工程進行をサーバー側で保留し、隔日・曜日・休薬・漸増減などの追加スケジュールを見込み日と薬ごとの年表へ安全に反映します。紙の院外処方せん・お薬手帳の読取下書きと調剤資料比較にも複雑指示の抽出・照合と必要詳細欄の投影を接続し、実機検証用の合成印刷に複雑処方6系統（X16）と複数・連接・分割・混在・非対応（R09）を追加しました。",
+  "upgrade": "追加操作は不要です。既定の挙動は複雑指示を持たない通常処方では変わりません。",
+  "details": [
+    "pharmacy_dispensing_sources で調剤資料（owner_kind=dispensing）の複雑指示の版付き保存と一括読取りを接続し、pharmacy_dispensing_comparison で compare_paper_and_book_instructions を用いた照合を返す。",
+    "pharmacy_expected と pharmacy_drug_timeline で schedule 追加指示を参照し、未確認・不確定スケジュールは推測計算せず未確定（unknown）として扱う。",
+    "pharmacy_dispensing で is_processing_confirmed・is_narcotic_pca_confirmed・持続注射/混注の未確認を検査し、blocked_reasons 付与と packaging/audit/stapling/set の進行拒否（unconfirmed_instruction）、変更要約・必要詳細欄の投影を行う。",
+    "pharmacy_visit_report と pharmacy_records_reports に summarize_instruction_changes を接続し、複雑指示の変更要約・未確認理由・原処方参照を投影する。",
+    "pharmacy_read_draft に extract_from_paper_rx と required_detail_sections を接続し、紙処方せんからの複雑指示下書き・未解決チェック項目を返しつつ、お薬手帳の自由文から確定指示を自動生成しない。",
+    "scripts/development/check_pharmacy_qr.py に --profile complex（X16 6系統＋複合）と --profile r09（複数独立・複数ページ連接・分割回別紙・手帳混在・JAHIS10/82単体拒否）を追加し、既存の 1/3/6 見本・--format rx と互換を保つ。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py",
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing.py",
+    "mcs/homecare/pharmacy/pharmacy_visit_report.py",
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py",
+    "mcs/homecare/pharmacy/pharmacy_read_draft.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py",
+    "scripts/development/check_pharmacy_qr.py"
+  ]
+}

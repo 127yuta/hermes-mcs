@@ -51,6 +51,7 @@ def _run(request):
 
     root = Path(os.environ["MCS_ROOT"])
     deadline = time.monotonic() + request["remaining"]
+    deadline = min(deadline, request.get("deadline", deadline))
     if (os.environ.get("MCS_LLM_WORK_CLASS") != "BACKLOG"
             or os.environ.get("MCS_LLM_RESERVE_REALTIME") != "1"
             or os.environ.get("MCS_LLM_SCHEDULE_DIR") != str(root / "data")):

@@ -601,13 +601,20 @@ def route_accepts(route, meta):
 
     A cloud artifact is matched by its provider contract alone; the local model
     only decides locally produced rows. A snapshot reader without settings
-    passes ``local_model_pinned=False`` instead of a resolved model value."""
+    passes ``local_model_pinned=False`` instead of a resolved model value. A
+    completed overview (``summary_checked`` is True) stands on its own
+    provenance across cloud-mode and provider switches while its scan contract
+    and (for locally produced rows) local model match; incomplete checkpoints
+    remain bound to their producing route."""
     value = provenance(meta)
     if value is None or not isinstance(route, dict) or meta['contract'] != route.get('contract'):
         return False
+    completed_overview = meta.get('summary_checked') is True
     if meta.get('provider') is not None:
+        if completed_overview:
+            return True
         return route.get('provider') is not None and meta['provider'] == route['provider']
-    if meta.get('route_provider') != route.get('provider'):
+    if not completed_overview and meta.get('route_provider') != route.get('provider'):
         return False
     return route.get('local_model_pinned') is False or value['model'] == route.get('local_model')
 

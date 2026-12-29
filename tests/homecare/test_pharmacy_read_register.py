@@ -20,6 +20,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as mappings
 import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
+from rx_separate_testkit import separate_decision
 from rx_testkit import line
 from techo_testkit import encode, example, oral_rp
 
@@ -74,17 +75,22 @@ def reviewed(desk, draft, *, code=TWICE, **overrides):
                  selection_digest=record["lines"][0]["selection_digest"])
     values = {"patient_id": desk["patient"], "issued_on": "2024-12-01", "institution": record["institution"],
               "department": record["department"], "prescriber": record["prescriber"], "lines": [first]}
-    return values, {"id": draft["read_id"], "row_ids": [1], "excluded": [2, 3], **overrides}
+    return values, {"id": draft["read_id"], "row_ids": [1], "excluded": [2, 3],
+                    "selected_usage_rows": [1], **overrides}
 
 
 def preview(desk, values, read):
     return write(desk, "prescription.preview", {"values": values, "read": read})
 
 
-def register(desk, values, read, *, digest=None, request_key=None, member=None):
-    digest = preview(desk, values, read)["digest"] if digest is None else digest
+def register(desk, values, read, *, digest=None, request_key=None, member=None, separate=False):
+    if separate:
+        assert digest is None
+        approval = separate_decision(preview(desk, values, read))
+    else:
+        approval = {"expected_digest": preview(desk, values, read)["digest"] if digest is None else digest}
     return write(desk, "prescription.create", {"request_key": request_key or key(), "values": values, "read": read,
-                                               "expected_digest": digest}, member=member)
+                                               **approval}, member=member)
 
 
 def test_a_reviewed_read_registers_like_a_manual_entry_and_creates_the_dispensing_order(desk):
@@ -112,6 +118,83 @@ def test_a_reviewed_read_registers_like_a_manual_entry_and_creates_the_dispensin
     assert homecare_api.error_body(caught.value) == {"error": "scan_expired", "request_key_unused": True}
 
 
+def test_a_notebook_requires_a_date_and_the_same_day_action_is_part_of_review(desk):
+    draft = scanned(desk, encode(example(date="R081218")))
+    assert draft["dispensed_on"] == "2026-12-18" and draft["record"]["issued_on"] == ""
+    values, read = reviewed(desk, draft)
+    values["issued_on"] = draft["dispensed_on"]
+    button = {"values": values, "read": read, "use_dispensed_on": True}
+    clicked = write(desk, "prescription.preview", button)
+    typed = preview(desk, values, read)
+    earlier = preview(desk, {**values, "issued_on": "2026-12-17"}, read)
+    assert clicked["header"]["issued_on_basis"] == "same_as_dispensed"
+    assert typed["header"]["issued_on_basis"] == earlier["header"]["issued_on_basis"] == "manual"
+    assert len({clicked["digest"], typed["digest"], earlier["digest"]}) == 3
+    with pytest.raises(InvalidFields) as wrong:
+        register(desk, values, read, digest=clicked["digest"])
+    assert wrong.value.fields == ["expected_digest"]
+    with pytest.raises(InvalidFields) as stale:
+        write(desk, "prescription.create", {**button, "request_key": key(), "expected_digest": typed["digest"]})
+    assert stale.value.fields == ["expected_digest"]
+
+    # 日付を消した場合、別日を同日とした場合、調剤日より後の交付日は、確認でも直接の登録でも通さない。
+    for date, extra in (("", {}), ("2026-12-19", {}), ("2026-12-17", {"use_dispensed_on": True}),
+                        ("2026-12-18", {"use_dispensed_on": 1}), ("2026-12-18", {"issued_on_basis": "manual"})):
+        request = {"values": {**values, "issued_on": date}, "read": read, **extra}
+        with pytest.raises(InvalidFields) as shown:
+            write(desk, "prescription.preview", request)
+        with pytest.raises(InvalidFields) as refused:
+            write(desk, "prescription.create", {**request, "request_key": key(), "expected_digest": typed["digest"]})
+        assert shown.value.fields == refused.value.fields == ["issued_on"]
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == count(desk, "write_requests") == 0
+    body = {**button, "expected_digest": clicked["digest"], "request_key": key()}
+    saved = write(desk, "prescription.create", body)["record"]
+    assert saved["issued_on"] == saved["dispensed_on"] == "2026-12-18"
+    assert saved["issued_on_basis"] == "same_as_dispensed"
+    assert saved["received_at"] is saved["lines"][0]["started_on"] is saved["period_confirmed_at"] is None
+    assert write(desk, "prescription.create", body)["record"] == saved
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+
+
+def test_a_correction_compares_against_the_saved_dispensing_date(desk):
+    draft = scanned(desk, encode(example(date="R081218")))
+    values, read = reviewed(desk, draft)
+    values["issued_on"] = draft["dispensed_on"]  # 同じ日を手入力
+    saved = register(desk, values, read)["record"]
+    assert saved["issued_on_basis"] == "manual"
+    target = {"id": saved["prescription_id"], "expected_version": saved["version"]}
+    for change in ({"values": {"issued_on": "2026-12-19"}},
+                   {"values": {"issued_on": "2026-12-18"}, "use_dispensed_on": True}):
+        for op in ("preview", "update"):
+            with pytest.raises(InvalidFields) as caught:
+                write(desk, f"prescription.{op}", {**target, **change})
+            assert caught.value.fields == ["issued_on"]
+    edit = {**target, "values": {"issued_on": "2026-12-17"}}
+    checked = write(desk, "prescription.preview", edit)
+    fixed = write(desk, "prescription.update", {**edit, "expected_digest": checked["digest"]})["record"]
+    assert checked["header"]["issued_on_basis"] == fixed["issued_on_basis"] == "corrected"
+    assert fixed["issued_on"] == "2026-12-17" and fixed["dispensed_on"] == "2026-12-18"
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+
+
+def test_the_same_day_action_never_starts_or_confirms_a_course(desk):
+    pharmacist = {**desk, "clerk": desk["pharmacist"]}
+    values, read = reviewed(pharmacist, scanned(pharmacist))
+    request = {"values": values, "read": read, "use_dispensed_on": True}
+    checked = write(pharmacist, "prescription.preview", request)
+    with pytest.raises(InvalidFields) as missing:
+        write(pharmacist, "prescription.create", {**request, "request_key": key(), "confirm_periods": True,
+                                                   "expected_digest": checked["digest"]})
+    assert missing.value.fields == ["lines.1.started_on"]
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
+    values["lines"][0]["started_on"] = "2024-12-02"
+    checked = write(pharmacist, "prescription.preview", request)
+    created = write(pharmacist, "prescription.create", {**request, "request_key": key(), "confirm_periods": True,
+                                                        "expected_digest": checked["digest"]})["record"]
+    assert created["lines"][0]["started_on"] == "2024-12-02" and created["dispensed_on"] == "2024-12-01"
+    assert created["period_confirmed_by"] == desk["pharmacist"]
+
+
 def test_a_field_left_empty_is_refused_the_way_a_typed_prescription_is(desk):
     """読み取りの注意は確認を求めない。決められず空欄のまま残した薬・用法・力価は、手入力と同じ検査が断る。"""
     draft = scanned(desk)
@@ -123,6 +206,125 @@ def test_a_field_left_empty_is_refused_the_way_a_typed_prescription_is(desk):
     with pytest.raises(InvalidFields) as caught:
         preview(desk, {**values, "lines": draft["record"]["lines"]}, {**read, "row_ids": [1, 2, 3], "excluded": []})
     assert {"lines.1.direction.code", "lines.2.drug_name", "lines.3.drug_code"} <= set(caught.value.fields)
+
+
+def _mapping_audits(desk):
+    return desk["db"].execute("SELECT COUNT(*) FROM audit_events WHERE kind=?", (mappings.KIND_SAVE,)).fetchone()[0]
+
+
+def test_each_stage_batches_the_maximum_number_of_choices_and_counts_each_audit_once(desk, monkeypatch):
+    db, n = desk["db"], prescriptions.MAX_LINES
+    lookups, mapping_reads = [], []
+    original = products._lookup
+
+    def lookup(codes):
+        lookups.append(set(codes))
+        return original(codes)
+
+    def trace(sql):
+        if sql.lstrip().upper().startswith("SELECT") and "pharmacy_read_usage_mappings" in sql:
+            mapping_reads.append(db.in_transaction)
+
+    rows = example()[:7]
+    for rp in range(1, n + 1):
+        rows.extend(oral_rp(rp, usage=f"合成の用法{rp}"))
+    ids = list(range(1, n + 1))
+    monkeypatch.setattr(products, "_lookup", lookup)
+    db.set_trace_callback(trace)
+    try:
+        draft = scanned(desk, encode(rows))
+        values, read = reviewed(desk, draft, row_ids=ids, selected_usage_rows=ids, excluded=[])
+        values["lines"] = [{**values["lines"][0], "rp_no": rp} for rp in ids]
+        shown = preview(desk, values, read)
+        assert len(shown["remember"]) == n and _mapping_audits(desk) == 0
+        request_key = key()
+        saved = register(desk, values, read, digest=shown["digest"], request_key=request_key)
+        assert register(desk, values, read, digest=shown["digest"], request_key=request_key) == saved
+    finally:
+        db.set_trace_callback(None)
+    assert lookups == [{"690000001"}] * 3 and mapping_reads == [True, True, True]
+    assert len(saved["record"]["lines"]) == _mapping_audits(desk) == count(desk, "pharmacy_read_usage_mappings") == n
+    assert all(row["version"] == 1 and row["usage_code"] == TWICE for row in mappings.listing(db)["items"])
+
+
+def test_an_automatic_or_legacy_usage_selection_is_never_learned_or_added_after_review(desk):
+    values, read = reviewed(desk, scanned(desk))
+    legacy = {k: v for k, v in read.items() if k != "selected_usage_rows"}
+    shown = preview(desk, values, legacy)
+    assert not shown["remember"] and not preview(desk, values, {**read, "selected_usage_rows": []})["remember"]
+    assert preview(desk, values, read)["remember"] == [{"read": READ_USAGE, "usage": usage_name(TWICE)}]
+    with pytest.raises(InvalidFields) as caught:
+        register(desk, values, read, digest=shown["digest"])
+    assert caught.value.fields == ["expected_digest"]
+    assert count(desk) == _mapping_audits(desk) == 0
+    assert register(desk, values, legacy, digest=shown["digest"])["record"]["entry_method"] == "read"
+    assert count(desk, "pharmacy_read_usage_mappings") == _mapping_audits(desk) == 0
+
+
+@pytest.mark.parametrize("rows", [[2], [4], [1, 1], [True], ["1"], [None], 1, "1", None])
+def test_usage_selection_can_only_refer_to_distinct_kept_source_rows(desk, rows):
+    values, read = reviewed(desk, scanned(desk), selected_usage_rows=rows)
+    with pytest.raises(ValueError) as caught:
+        preview(desk, values, read)
+    assert homecare_api.error_body(caught.value)["error"] in {"read_rows", "invalid_fields"}
+    assert count(desk) == _mapping_audits(desk) == 0
+
+
+def test_free_text_and_the_excluded_original_usages_are_never_learned(desk):
+    values, read = reviewed(desk, scanned(desk))
+    item = values["lines"][0]
+    item["usage"] = "合成原文の用法"
+    item["direction"]["code"] = mappings.master.DUMMY_CODE
+    assert preview(desk, values, read)["remember"] == []
+    register(desk, values, read)
+    assert count(desk, "pharmacy_read_usage_mappings") == _mapping_audits(desk) == 0
+
+
+def test_changing_master_permission_requires_review_before_any_new_mapping(desk):
+    db, member = desk["db"], desk["clerk"]
+    values, read = reviewed(desk, scanned(desk))
+    shown = preview(desk, values, read)
+    assert shown["remember"]
+    records.update(db, "staff", member, {"qualifications": ["core.other"]}, actor=desk["pharmacist"],
+                   expected_version=records.get(db, "staff", member)["version"], registry=REGISTRY)
+    with pytest.raises(InvalidFields) as caught:
+        register(desk, values, read, digest=shown["digest"])
+    assert caught.value.fields == ["expected_digest"]
+    assert count(desk) == _mapping_audits(desk) == 0
+    assert not preview(desk, values, read)["remember"]
+    assert register(desk, values, read)["record"]["entry_method"] == "read"
+    assert count(desk, "pharmacy_read_usage_mappings") == _mapping_audits(desk) == 0
+
+
+def test_new_product_choice_updates_identity_and_rechecks_dose_and_conversion(desk, monkeypatch):
+    values, read = reviewed(desk, scanned(desk))
+    old = preview(desk, values, read)
+    item = {**ITEM, "name": "合成別薬散５ｍｇ", "unit": "g"}
+    code = "690000005"
+    monkeypatch.setattr(products, "_lookup", lambda codes: {code: item} if code in codes else {})
+    first, = values["lines"]
+    first.update(drug_code=code, drug_name=item["name"])
+    with pytest.raises(InvalidFields) as caught:
+        preview(desk, values, read)
+    assert "lines.1.drug_name.selection" in caught.value.fields
+    first["selection_digest"] = products.selection_digest("mhlw_medicine", code, item)
+    with pytest.raises(InvalidFields) as caught:
+        preview(desk, values, read)
+    assert "lines.1.dosage.conversion" in caught.value.fields
+    first["dosage"].update(unit="g", potency="", amount="")
+    with pytest.raises(InvalidFields) as caught:
+        preview(desk, values, read)
+    assert {"lines.1.dosage.amount", "lines.1.dosage.potency"} <= set(caught.value.fields)
+    first["dosage"].update(potency="1", amount="1")
+    shown = preview(desk, values, read)
+    assert shown["digest"] != old["digest"]
+    item["generic_name"] = "合成変更成分"
+    with pytest.raises(InvalidFields) as caught:
+        register(desk, values, read, digest=shown["digest"])
+    assert "lines.1.drug_name.selection" in caught.value.fields
+    assert count(desk) == _mapping_audits(desk) == 0
+    first["selection_digest"] = products.selection_digest("mhlw_medicine", code, item)
+    assert register(desk, values, read)["record"]["lines"][0]["drug_code"] == code
 
 
 def test_two_prescriptions_of_one_code_both_register_when_the_same_text_got_different_usages(desk):
@@ -138,14 +340,14 @@ def test_two_prescriptions_of_one_code_both_register_when_the_same_text_got_diff
     # すでに有効な対応があるときは、別の用法を選んでも自動で上書きしない
     values, read = reviewed(desk, scanned(desk), code=THRICE)
     assert preview(desk, values, read)["remember"] == []
-    register(desk, values, read)
+    register(desk, values, read, separate=True)
     saved_map = mappings.applicable(desk["db"], [READ_USAGE])[READ_USAGE]
     assert saved_map["code"] == TWICE
     # 一覧から外してから選び直すと、新しい対応を覚え直す
     mappings.remove(desk["db"], saved_map["mapping_id"], expected_version=saved_map["version"], actor=desk["clerk"])
     values, read = reviewed(desk, scanned(desk, encode(example(date="R061202"))), code=THRICE)
     assert preview(desk, values, read)["remember"] == [{"read": READ_USAGE, "usage": usage_name(THRICE)}]
-    register(desk, values, read)
+    register(desk, values, read, separate=True)
     assert mappings.applicable(desk["db"], [READ_USAGE])[READ_USAGE]["code"] == THRICE
 
 
@@ -159,10 +361,82 @@ def test_the_same_code_cannot_be_registered_twice(desk):
     # 並んで送った登録（同じ鍵の条件が 2 つ）も、先に入った方だけが残る
     held = {"terms": {}, "dispensed_on": "2024-12-01",
             "read_key": desk["db"].execute("SELECT read_key FROM pharmacy_prescriptions").fetchone()[0]}
-    digest = prescriptions.draft(desk["db"], values, read=held)["digest"]
+    approval = separate_decision(prescriptions.draft(desk["db"], values, read=held))
     with pytest.raises(Conflict, match="read_registered"), transaction(desk["db"]):
-        prescriptions.create_tx(desk["db"], values, actor=desk["clerk"], read=held, expected_digest=digest)
+        prescriptions.create_tx(desk["db"], values, actor=desk["clerk"], read=held, **approval)
     assert desk["db"].execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+
+
+def test_other_patient_registration_and_release_are_never_identified(desk):
+    rows = example()
+    data = encode([rows[0], *rows[2:]])  # 許容される患者情報の省略。別患者でも同じキーになる。
+    original = register(desk, *reviewed(desk, scanned(desk, data)))["record"]
+    other = patient(desk["db"], desk["pharmacist"], name="合成 次郎", kana="ゴウセイ ジロウ")["patient_id"]
+    other_desk = {**desk, "patient": other}
+    blocked = scanned(other_desk, data)
+    assert blocked["blocked"] == "check_original" and blocked["read_id"] is None and blocked["record"] is None
+    assert blocked["duplicate"] is None and not blocked["voided_before"]
+    write(desk, "prescription.void", {"id": original["prescription_id"], "kind": "entry_error",
+                                       "expected_version": original["version"]}, member=desk["pharmacist"])
+    released = scanned(other_desk, data)
+    assert released["read_id"] and not released["voided_before"] and released["duplicate"] is None
+    assert scanned(desk, data)["voided_before"] is True
+
+
+def test_start_requires_the_signed_in_operator_and_the_exact_current_set_and_allows_replay(desk):
+    rows = example()[:7] + oral_rp(1) + ["55,合成 皮膚科医,皮膚科,1"] + oral_rp(2)
+    photo = {"patient_id": desk["patient"], "symbols": [(encode(rows), None)]}
+    before = desk["db"].total_changes
+    answer = write(desk, "prescription.scan", photo)
+    ids = [d["read_id"] for d in answer["drafts"]]
+    body = {"patient_id": desk["patient"], "scan_id": answer["scan_id"], "read_ids": ids}
+    member = {"staff_id": desk["clerk"], "resident": True, "auth_method": "session"}
+
+    def start(payload, actor_context=member):
+        return homecare_api.write(desk["db"], "pharmacy/prescription.scan-start", payload,
+                                  registry=REGISTRY, allowed=None, actor_context=actor_context)
+
+    with pytest.raises(ValueError, match="actor_required"):
+        start({**body, "actor": desk["clerk"]}, {"resident": False})
+    with pytest.raises(ValueError, match="actor_required"):
+        start({**body, "actor": desk["pharmacist"]})
+    for invalid in (ids[:1], ids[:1] * 2, [*ids, ids[0]], [], ["x" * 32, ids[1]]):
+        with pytest.raises(ValueError, match="scan_expired"):
+            start({**body, "read_ids": invalid})
+    with pytest.raises(ValueError, match="scan_expired"):
+        start(body, {**member, "staff_id": desk["pharmacist"]})
+    assert start(body) == start({**body, "read_ids": ids[::-1]}) == {"ok": True}
+    with pytest.raises(ValueError, match="scan_expired"):
+        write(desk, "prescription.scan", {**photo, "scan_id": body["scan_id"]})
+    assert set(read_session.STORE._reads) == set(ids) and desk["db"].total_changes == before
+
+
+def test_legacy_preview_also_closes_the_scan_to_further_photos(desk):
+    photo = {"patient_id": desk["patient"], "symbols": [(encode(example()), None)]}
+    answer = write(desk, "prescription.scan", photo)
+    values, read = reviewed(desk, answer["drafts"][0])
+    digest = preview(desk, values, read)["digest"]
+    with pytest.raises(ValueError, match="scan_expired"):
+        write(desk, "prescription.scan", {**photo, "scan_id": answer["scan_id"]})
+    assert register(desk, values, read, digest=digest)["record"]["entry_method"] == "read"
+
+
+@pytest.mark.parametrize("setting,away,back", [(read_session.SETTING_ENABLED, False, True),
+                                                (read_session.SETTING_CODE, "1349000002", "1349000001")])
+def test_a_setting_changed_back_cannot_revive_the_read_on_save(desk, setting, away, back):
+    values, read = reviewed(desk, scanned(desk))
+    digest = preview(desk, values, read)["digest"]
+    with transaction(desk["db"]):
+        for version, value in enumerate((away, back), 1):
+            homecare_settings.update_tx(desk["db"], REGISTRY, desk["pharmacist"], [
+                {"key": setting, "value": value, "expected_version": version}],
+                reason="合成の理由", admin=True, resident=True)
+    with pytest.raises(Conflict, match="version_conflict"):
+        register(desk, values, read, digest=digest)
+    with pytest.raises(ValueError, match="scan_expired"):
+        preview(desk, values, read)
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
+    assert count(desk, "pharmacy_read_usage_mappings") == 0
 
 
 def test_a_voided_read_can_be_registered_again_but_not_restored_beside_it(desk):
@@ -200,7 +474,8 @@ RX = ("\r\n".join([
     "201,1,1,1,2,690000001,合成薬A錠５ｍｇ,2,1,錠", "281,1,1,1,1,合成の指示,"]) + "\r\n\x1a").encode("cp932")
 
 
-def test_a_prescription_code_registers_through_the_same_review(desk):
+@pytest.mark.parametrize("issued, basis", [("2026-12-17", "rx_51"), ("2026-12-16", "corrected")])
+def test_a_prescription_code_registers_through_the_same_review(desk, issued, basis):
     answer = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
                                                "symbols": [(encode(example()), None), (RX, None)]})
     assert answer["patient"] == "match" and answer["ignored"] == answer["unreadable"] == 0
@@ -214,15 +489,30 @@ def test_a_prescription_code_registers_through_the_same_review(desk):
     scopes = {(check.get("rp"), check.get("line")) for check in draft["checks"] if check["kind"] == "instruction"}
     assert scopes == {(None, None), (1, None), (None, 1)}
     values, read = reviewed(desk, draft, excluded=[])
-    values.update(issued_on=record["issued_on"], prep_groups=record["prep_groups"])
-    assert preview(desk, values, read)["remember"] == []  # 正式名の用法は覚える必要が無い
-    saved = register(desk, values, read)["record"]
+    values.update(issued_on=issued, prep_groups=record["prep_groups"])
+    with pytest.raises(InvalidFields) as invalid:
+        write(desk, "prescription.preview", {"values": values, "read": read, "use_dispensed_on": True})
+    assert invalid.value.fields == ["issued_on"]
+    shown = preview(desk, values, read)
+    assert shown["remember"] == []  # 正式名の用法は覚える必要が無い
+    saved = register(desk, values, read, digest=shown["digest"])["record"]
+    assert shown["header"]["issued_on_basis"] == saved["issued_on_basis"] == basis
+    assert saved["issued_on"] == issued
     assert saved["entry_method"] == "read" and saved["dispensed_on"] is None
     assert [(group["kind"], group["positions"]) for group in saved["prep_groups"]] == [("one_pack", [1]),
                                                                                        ("crush", [1])]
     again = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
                                               "symbols": [(RX, None)]})["drafts"][0]
     assert again["blocked"] == "already_registered"
+
+
+def test_manually_correcting_a_frequency_conflict_does_not_teach_that_conflicting_usage(desk):
+    data = RX.replace(usage_name(TWICE).encode("cp932"), READ_USAGE.encode("cp932"))
+    draft = scanned(desk, data)
+    values, read = reviewed(desk, draft, code=THRICE, excluded=[])
+    assert not preview(desk, values, read)["remember"]
+    assert register(desk, values, read)["record"]["lines"][0]["direction"]["code"] == THRICE
+    assert _mapping_audits(desk) == 0
 
 
 def test_a_split_prescription_code_waits_for_every_piece(desk):
@@ -278,7 +568,7 @@ def test_two_reads_of_one_code_taken_before_either_is_registered_keep_only_one(d
         register(desk, *b, digest=stale)
     # 確かめ直しても、同じコードの処方は 1 つだけ
     with pytest.raises(Conflict, match="read_registered"):
-        register(desk, *b)
+        register(desk, *b, separate=True)
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
 
 
@@ -314,8 +604,10 @@ def test_a_manual_entry_of_the_same_prescription_is_shown_as_a_duplicate(desk):
     assert manual["entry_method"] == "manual"
     expected = {"prescription_id": manual["prescription_id"], "issued_on": "2024-12-01"}
     assert preview(desk, values, read)["duplicate"] == expected
-    # 重複は知らせるだけで、確かめれば読み取りからも登録できる
-    assert register(desk, values, read)["record"]["entry_method"] == "read"
+    # 手入力と別の受付であることを明示した場合に限って登録できる。
+    with pytest.raises(InvalidFields):
+        register(desk, values, read)
+    assert register(desk, values, read, separate=True)["record"]["entry_method"] == "read"
 
 
 def test_staff_made_inactive_after_the_scan_cannot_register(desk):
@@ -347,6 +639,7 @@ def test_a_failure_creating_the_dispensing_order_leaves_nothing_registered(desk,
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
     assert count(desk, "write_requests") == 0
     assert mappings.applicable(desk["db"], [READ_USAGE]) == {}
+    assert _mapping_audits(desk) == 0
     # 何も残らないので、同じ初期値のまま送り直せる
     assert read["id"] in read_session.STORE._reads
     saved = register(desk, values, read, digest=digest, request_key=request_key)
@@ -354,6 +647,7 @@ def test_a_failure_creating_the_dispensing_order_leaves_nothing_registered(desk,
     assert register(desk, values, read, digest=digest, request_key=request_key) == saved
     assert count(desk, "write_requests") == 1
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
+    assert _mapping_audits(desk) == 1
 
 
 def scanned_fresh(desk):
@@ -366,10 +660,21 @@ def test_a_manual_duplicate_is_shown_and_bound_to_the_review(desk):
     values, read = reviewed(desk, first)
     saved = register(desk, values, read)["record"]
     second = scanned_fresh(desk)
-    assert second["duplicate"] is None  # 交付日の仮の値（調剤日）が違う
+    assert second["duplicate"] is None  # 手帳の調剤日から交付日の一致は判定しない
+    recent, = second["matches"]
+    assert (recent["kind"], recent["reason"], recent["conflict"]) == ("prescription", "recent_source", False)
+    assert recent["id"] == saved["prescription_id"] and recent["version"] == saved["version"]
+    assert recent["date_basis"] == "issued" and recent["issued_on"] == "2024-12-01"
+    assert not second["more_matches"] and set(second).isdisjoint({"source_key", "conflicts"})
+    assert set(recent) == {"kind", "reason", "conflict", "id", "version", "date_basis", "issued_on",
+                           "dispensed_on", "institution", "department", "differences"}
     values, read = reviewed(desk, second)
     shown = preview(desk, values, read)
     assert shown["duplicate"] == {"prescription_id": saved["prescription_id"], "issued_on": "2024-12-01"}
+    conflict, = shown["matches"]
+    assert conflict["reason"] == "same_source" and conflict["conflict"] is True
+    assert set(conflict) == set(recent) and set(shown).isdisjoint({"source_key", "conflicts"})
+    assert conflict["id"] == recent["id"] and conflict["differences"]["drug"] == "same"
     # 重複を見ないで作った digest は通らない
     write(desk, "prescription.void", {"id": saved["prescription_id"], "kind": "entry_error",
                                       "expected_version": saved["version"]}, member=desk["pharmacist"])
@@ -538,8 +843,12 @@ def test_a_manual_preview_keeps_its_answer_and_digest(desk):
     values = {"patient_id": desk["patient"], "issued_on": "2026-12-01", "lines": [line("合成薬A錠５ｍｇ", days=7)]}
     shown = write(desk, "prescription.preview", {"values": values})
     assert "duplicate" not in shown
+    with pytest.raises(InvalidFields) as invalid:
+        write(desk, "prescription.preview", {"values": values, "use_dispensed_on": True})
+    assert invalid.value.fields == ["issued_on"]
     saved = write(desk, "prescription.create", {"values": values, "expected_digest": shown["digest"]})["record"]
     assert saved["entry_method"] == "manual" and saved["dispensed_on"] is None
+    assert shown["header"]["issued_on_basis"] == saved["issued_on_basis"] == "manual"
 
 
 def test_reads_keep_no_temporary_id_in_the_ledger(desk):

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "お知らせの確認が二重に残る問題を修正",
+  "summary": "職員が交代しても、同じお知らせに有効な確認があれば重ねて記録しません。",
+  "details": ["確認を取り消した後や期限の翌日からは再び確認できます。"],
+  "upgrade": "追加操作は不要です。過去の確認記録は変更しません。",
+  "refs": ["mcs/homecare/core/homecare_notices.py"]
+}

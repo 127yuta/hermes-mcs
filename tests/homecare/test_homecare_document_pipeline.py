@@ -672,6 +672,15 @@ def test_the_pinned_text_reaches_the_checks_of_its_item(world):
     assert "食欲" not in "\n".join(db.iterdump())  # 原文も候補も台帳に残らない
 
 
+def test_an_overlong_source_holds_the_candidate_and_keeps_the_rule_values(world):
+    db, actor, _visit, document_id = world
+    registry = checking("core.excerpt", collect=collect_text(HEARSAY + "合成" * 2000), candidates=suggest(HEARSAY))
+    result = pipeline.generate(db, registry, document_id, suggest=True, actor=actor, now=NOW)
+    assert (result["candidates"], result["dropped"]) == ({}, {})
+    assert result["held"] == {"assessment": {"value": HEARSAY, "reason": "source_too_large"}}
+    assert result["document"]["values"] == {"visit_day": "2026-06-10"}
+
+
 def test_a_candidate_without_a_pinned_text_has_no_source(world):
     db, actor, _visit, document_id = world
     registry = checking("core.excerpt", candidates=suggest(HEARSAY))

@@ -400,8 +400,7 @@ def test_lowered_budget_is_read_before_each_request_in_same_live_scope(home):
 
 
 def test_update_between_retries_preserves_first_reservation(home):
-    # Only a provably unsent attempt is retried; a lost response is never resent
-    # (test_lost_response_is_not_resent_and_keeps_its_reservation).
+    # The update marker blocks the retry without releasing the original reservation.
     sent = []
     def failed_post(*args):
         sent.append(1)

@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "本人と家族の希望を発言者と聞き方で見分けやすく",
+  "summary": "患者情報の希望一覧で、本人や家族の希望が直接聞いた内容か伝聞かを見分けられます。家族が本人の希望を伝えた場合は、発言者が誰かも表示します。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "広い画面では対象、発言日と発言者、原文を横に並べ、狭い画面では日付の途中で改行せずに表示します。",
+    "詳細を開いても原文は重複しません。入力時には選んだ原文の対象と発言者を確認できます。共有範囲や記録の確定条件は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_wishes.js",
+    "mcs/views/local_chat/pharmacy_interventions.css",
+    "tests/views/local_chat_dom/suites/rx_wishes.js"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "使用記録や再評価の訂正を開いている画面に反映",
+  "summary": "「生活と服薬」や「症状と頓用」で訂正を保存すると、使用回数や評価の表示も更新されます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "同じ患者の訪問前の確認で両方を開いている場合は、両方の表示を更新します。ほかの記録を入力中のときは、入力を残して更新を保留します。入力を保存するか破棄してから、表示を更新してください。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_life_timeline.js",
+    "mcs/views/local_chat/pharmacy_symptoms.js",
+    "mcs/views/local_chat/pharmacy_outcomes.js"
+  ]
+}

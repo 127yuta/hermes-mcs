@@ -143,6 +143,8 @@ def test_cancellation_during_password_input_does_not_claim_config_saved(
         path.unlink()
     monkeypatch.setattr(setup_wizard, 'wizard', lambda cfg, **kwargs: cfg.update(trickle_pages=2))
     monkeypatch.setattr(setup_wizard, 'confirm_save', lambda cfg, **kwargs: True)
+    monkeypatch.setattr('builtins.input', lambda prompt: 'synthetic-login'
+                        if not existing and 'setup.confirm_login_id' in prompt else pytest.fail('unexpected prompt'))
 
     def interrupt(prompt):
         raise interruption('synthetic-private-input')
@@ -187,7 +189,7 @@ def test_reinit_after_saved_cancellation_keeps_choices_and_returns_check_result(
     monkeypatch.setattr(mcs_setup.getpass, 'getpass', lambda _: '')
     monkeypatch.setattr(lifecycle_io, 'store_keychain', lambda *a: pytest.fail('secret write'))
     answers = {
-        'setup.save': 'はい',
+        'setup.save': 'はい', 'setup.confirm_login_id': 'synthetic-login',
         'mcs_login_id': 'synthetic-login', 'notify_target': 'slack:C1234567890',
         'notify.interactive': '2', 'notify.slack.profile': 'synthetic-profile',
         'notify.slack.application_id': 'A1234567890', 'notify.slack.team_id': 'T1234567890',

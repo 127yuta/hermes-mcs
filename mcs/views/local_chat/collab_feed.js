@@ -209,7 +209,7 @@ function feedControls(isTask, composer, change, canChange = () => true, patient 
   }
   const help = isTask
     ? actionHelp("タスクの絞り込み", "ボタンの数字は、検索や個別の条件で絞る前の未完了件数です。タスク名・詳細・手順・患者名・担当者を検索できます。")
-    : actionHelp("メッセージの絞り込み", "件名・本文・返信・患者名を検索できます。未確認や未解決などの条件も組み合わせられます。開くだけでは確認済みになりません。");
+    : actionHelp("事業所内連絡の絞り込み", "件名・本文・返信・患者名を検索できます。未確認や未解決などの条件も組み合わせられます。開くだけでは確認済みになりません。");
   const tools = boardTools("絞込み", help, filters, actions);
   const groups = el("div", null, "feed-groups");
   if (isTask) groups.append(view);
@@ -293,7 +293,7 @@ function feedRowContent(item, isTask, staffName) {
 function mountCollabFeed(container, section, patient = null, screenSignal = null) {
   const isTask = section === "tasks";
   const kind = isTask ? "task" : "message";
-  const label = isTask ? "タスク" : "メッセージ";
+  const label = isTask ? "タスク" : "事業所内連絡";
   const actor = hc.actor;
   const itemId = item => item[kind + "_id"];
   // A patient filter belongs to this screen and operator only. Never put names in route history.
@@ -436,8 +436,18 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     field?.addEventListener("input", rememberEntry);
     const step = card.querySelector(".collab-check-add")?.querySelector("input");
     if (step) step.value = stepDrafts.get(id) || "";
+    // A checklist save can replace the same task while its completion memo is being typed.
+    // Keep the memo local to this mounted detail, never to another task or a reopened one.
+    const previousNote = restore && isTask ? cardHost.querySelector(".collab-completion-note") : null;
+    const note = previousNote && card.querySelector(".collab-completion-note");
+    const resumeNote = note && previousNote === document.activeElement;
+    if (note) note.value = previousNote.value;
     const reactionFocus = restore && !isTask ? restoreReactionLists(card) : null;
     cardHost.replaceChildren(card);
+    if (resumeNote) {
+      note.focus({preventScroll: true});
+      note.setSelectionRange?.(previousNote.selectionStart, previousNote.selectionEnd, previousNote.selectionDirection);
+    }
     reactionFocus?.focus({preventScroll: true});
     updatePosition();
     detail.scrollTop = top;
@@ -786,6 +796,19 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     // A filter reset can clear the rows before a write returns. Re-read the
     // current feed in its own scope rather than inserting the old card.
     if (!row || !active()) return collabState.reloadList?.({background: true});
+    function clearSentStep() {
+      if (!opts.sentStepText || selection !== id) return;
+      const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
+      if (step?.value.trim() === opts.sentStepText) step.value = "";
+    }
+    // A later read can already include this save plus new comments or a changed status.
+    // Keep that row and its outstanding reads. An editor cancellation can replay the same object.
+    if (opts.savedChecklist && row.item !== record && Number.isSafeInteger(row.item.version) &&
+        (row.item.version > record.version || (row.item.version === record.version &&
+          Array.isArray(row.item.checklist) && row.item.checklist_total != null))) {
+      clearSentStep();
+      return;
+    }
     collabListReads.cancel();
     if (opts.archived) return remove(id);
     const rev = ++row.revision;
@@ -810,8 +833,7 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
           row.item = item;
           return;
         }
-        const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
-        if (opts.sentStepText && step?.value.trim() === opts.sentStepText) step.value = "";
+        clearSentStep();
         rememberEntry();
       }
       if (!matches(item) && !row.outside) {

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "訪問中に別の職員が更新した残薬への再送を防止",
+  "summary": "残薬の保存結果が届かなかったとき、同じ数でも別の職員が更新した記録なら再送を止め、入力を残します。",
+  "upgrade": "追加操作は不要です。保存済みの残薬や薬歴は変更しません。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "mcs/views/local_chat/pharmacy_record_checklist.js"
+  ],
+  "details": [
+    "画面を離れるときも変換途中の単位は台帳に書き込まず、残薬欄で文字を変換しても薬歴の下書きは自動保存されます。"
+  ]
+}

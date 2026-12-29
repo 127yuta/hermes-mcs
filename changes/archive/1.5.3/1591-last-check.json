@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "患者の状態をいつ、どこまで確認したかを記録",
+  "summary": "患者情報で、観察日、記録日、取得日、解析・公開の時点と、薬剤師が最後に確かめた時点を分けて読めます。薬剤師は対象と場面、確認方法を指定して記録できます。",
+  "upgrade": "薬局の台帳は起動時に更新されます。既存の投稿に確認日を補うことはありません。",
+  "details": ["再取得や再解析では確認日時を更新しません。原文を訂正した場合は新版を改めて確認します。患者の登録内容や正式な記録は変更しません。"],
+  "refs": ["mcs/views/patient_state_sources.py", "mcs/homecare/pharmacy/pharmacy_state_review.py", "mcs/views/local_chat/pharmacy_state.js"]
+}

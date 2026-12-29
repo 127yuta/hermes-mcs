@@ -864,6 +864,17 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(patient_channel_view.combined_panel((11, 22), panels, "確認")["head"],
                          ["医療者側　同じ期間", "医療者側　別の条件", "患者側　同じ期間"])
 
+    def test_a_combined_panel_counts_both_rooms_or_none(self):
+        panels = [{"items": [{"text": "医"}], "pages": 1, "total": 1, "shown": 1},
+                  {"items": [{"text": "患"}] * 8, "pages": 2, "total": 9, "shown": 8}]
+        first = patient_channel_view.combined_panel((11, 22), panels, "確認")
+        self.assertEqual((first["total"], first["shown"]), (10, 9))
+        panels[1]["items"] = [{"text": "続"}]
+        last = patient_channel_view.combined_panel((11, 22), panels, "確認", page=1)
+        self.assertEqual((last["total"], last["shown"]), (10, 1))
+        del panels[0]["total"]
+        self.assertNotIn("total", patient_channel_view.combined_panel((11, 22), panels, "確認"))
+
     def test_measurement_panel_uses_the_same_vital_names_as_the_source_card(self):
         rows = [{"project_id": 11, "message_id": 92, "state": "observed", "subject": "patient",
                  "verification": "quote_supported", "kind": "vital", "key": key, "unit": "mmHg",
@@ -1121,6 +1132,27 @@ class PatientChannelsTest(unittest.TestCase):
             with self.subTest(route=route), self.assertRaisesRegex(ValueError, "project_not_allowed"):
                 local_chat_homecare.answer(app, "GET", route, "project=11" + extra)
 
+    def test_sheet_latest_uses_browser_order_with_unknown_times_within_the_original_page(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "ledger.db"
+        with closing(ledger.Ledger(str(path))) as store, store.db as db:
+            db.execute("INSERT INTO patients(project_id,patient_name,project_type,fetch_state) "
+                       "VALUES(11,'合成 患者','medical','complete')")
+            # The first page has 52..3. NULL sorts equally with INT64_MIN in the timeline,
+            # but after every numeric timestamp on the sheet. Post 1 must stay outside the page.
+            db.executemany("INSERT INTO messages(message_id,project_id,posted_at_ts,body_text,body_state,content_hash) "
+                           "VALUES(?,11,?,'合成','full',?)", [
+                               (mid, {52: DAY, 51: DAY, 3: mcs_view.UNKNOWN_TIME, 1: mcs_view.UNKNOWN_TIME}.get(mid),
+                                f"{mid:064x}") for mid in range(1, 53)])
+        snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+        with closing(mcs_view.View(snapshot)) as view:
+            page = chat.read(view, None, "timeline", 11)
+            self.assertEqual([row["message_id"] for row in page["items"][:3]], [52, 51, 50])
+            latest = chat.read(view, None, "timeline", 11, latest=True)
+            self.assertEqual(latest["items"], [*page["items"][:2], page["items"][-1]])
+            self.assertEqual(latest["items"][-1]["message_id"], 3)
+            self.assertIsNone(latest["next_cursor"])
+
     def test_patient_timeline_checks_the_live_link_scope_cursor_and_access_log_for_each_page(self):
         app, db, patient = self._sheet_app()
         # Compare the entire response including snapshot_age_s at a fixed moment.
@@ -1139,19 +1171,26 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(shortcut["patient"], {"patient_id": patient})
         self.assertEqual(shortcut["mcs"], {"project_id": 11, "project_ids": [11, 22], "kind": "patient_room"})
         self.assertEqual(shortcut["timeline"], first["timeline"])
+        with patch.object(mcs_view.View, "read", autospec=True, side_effect=mcs_view.View.read) as read:
+            latest = get(project=11, shortcut="latest", scope=f"person:{patient}")
+        self.assertEqual([call.kwargs["limit"] for call in read.call_args_list], [3])
+        self.assertEqual(latest, {**shortcut, "timeline": {
+            **shortcut["timeline"], "items": first["timeline"]["items"][:3], "next_cursor": None}})
+        self.assertEqual([row["message_id"] for row in latest["timeline"]["items"]], [54, 53, 52])
         cursor = first["timeline"]["next_cursor"]
         self.assertTrue(cursor)
         more = get(project=11, cursor=cursor)
         self.assertEqual(more["patient"], {"patient_id": patient})
         self.assertEqual(more["timeline"], chat.read(self.view, None, "timeline", 11, cursor=cursor))
-        for result in (first, shortcut, more):
+        for result in (first, shortcut, latest, more):
             self.assertEqual(result["snapshot"], result["timeline"]["snapshot"])
             self.assertEqual(result["warnings"], result["timeline"]["warnings"])
             self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-timeline", "", None, result),
                              (None, [11, 22]))
         self.assertNotIn("timeline", get(project=33, cursor=cursor))
         self.assertNotIn("timeline", get(project=33, shortcut=1))
-        for invalid in ({"shortcut": 1}, {"project": 11, "shortcut": 0},
+        for invalid in ({"shortcut": 1}, {"project": 11, "shortcut": 0}, {"shortcut": "latest"},
+                        {"project": 11, "shortcut": "latest", "cursor": cursor},
                         {"project": 11, "shortcut": 1, "cursor": cursor}):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "bad_request"):
                 get(**invalid)
@@ -1161,12 +1200,16 @@ class PatientChannelsTest(unittest.TestCase):
             get(scope=f"person:{homecare_links.patient_of(db, 33)}")
         with self.assertRaisesRegex(ValueError, "bad_request"):
             get(cursor=cursor)
+        with self.assertRaisesRegex(ValueError, "bad_scope"):
+            get(project=11, shortcut="latest", scope=f"person:{homecare_links.patient_of(db, 33)}")
         app.allowed = {11}
+        self.assertEqual(get(project=11, shortcut="latest")["timeline"]["items"], get()["timeline"]["items"][:3])
         self.assertEqual(get()["timeline"], chat.read(self.view, {11}, "timeline", 11))
         with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
             get(project=11, cursor=cursor)
         app.allowed = {22}
-        for params in ({"project": 11, "cursor": cursor}, {"project": 11, "shortcut": 1}):
+        for params in ({"project": 11, "cursor": cursor}, {"project": 11, "shortcut": 1},
+                       {"project": 11, "shortcut": "latest"}):
             with self.subTest(params=params), self.assertRaisesRegex(ValueError, "project_not_allowed"):
                 get(**params)
         self.assertEqual(get(project=22, shortcut=1)["mcs"], {"project_id": 22, "kind": "patient_room"})
@@ -1176,6 +1219,7 @@ class PatientChannelsTest(unittest.TestCase):
         homecare_links.unlink(db, patient, 11, actor=actor["staff_id"])
         detached = get(project=11, cursor=cursor)
         self.assertNotIn("timeline", get(project=11, shortcut=1))
+        self.assertNotIn("timeline", get(project=11, shortcut="latest"))
         self.assertIsNone(detached["mcs"]["project_id"])
         self.assertNotIn("timeline", detached)
         self.assertIsNone(local_chat_homecare.mcs_subject("GET", "sheet-timeline", "", None, detached))

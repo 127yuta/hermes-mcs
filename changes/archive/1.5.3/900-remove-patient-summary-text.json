@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストの予備表示（patient_summary_text）を削除し公開コンテキストへ一本化",
+  "summary": "通知カードの「患者情報」とまちそいの記録のまとめから、旧形式の予備表示（基本のまとめ）を削除し、項目単位の公開コンテキスト表示へ一本化しました。通知カードで患者情報を開くと最初の画面から公開コンテキスト（患者さんの全体像）と各節への移動操作が表示されます。患者コンテキスト表示を無効にしている場合や読込に失敗した場合は、旧まとめ文へ戻さず状態案内のみを表示します。",
+  "upgrade": "追加操作は不要です。取得範囲・既読化・人承認条件・モデル既定値の変更はありません。通知カードの既定動作は公開コンテキスト表示（有効）です。",
+  "details": [
+    "mcs/notify/notify_patient_summary.py と notify_views.py から patient_summary_text を削除しました。",
+    "mcs/notify/notify_action_views.py の summary 操作を _context_navigation へ一本化し、初回表示のチェックポイント記録と例外時の安全なエラー応答を維持しました。",
+    "mcs/views/local_chat_view.py の section='summary' も patient_brief.section('background') 経由の項目単位コンテキストへ統合しました。"
+  ],
+  "refs": [
+    "mcs/notify/notify_patient_summary.py",
+    "mcs/notify/notify_action_views.py",
+    "mcs/notify/notify_views.py",
+    "mcs/views/local_chat_view.py"
+  ]
+}

@@ -9,6 +9,7 @@ import care_search_records
 import care_search_view
 import homecare_search
 import local_chat_homecare as hc
+import local_chat_view
 from mcs_view import View
 
 HEADER = "X-MCS-Search"
@@ -17,8 +18,12 @@ SNAPSHOT = frozenset({"chat", "attachment_ocr", "rooms", "summaries", "registere
 
 
 def _request(query, headers, user, *, resident):
-    params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     group = hc.one_param(params, "group")
+    evidence = None
+    if group == "patient_evidence":
+        evidence = {key: hc.one_param(params, key) for key in ("patient", "source", "from", "to", "cursor", "detail")
+                    if key in params}
     order = hc.one_param(params, "order", "relevance")
     limit = hc.one_param(params, "limit", str(care_search.GROUP_LIMIT))
     actor = hc.one_param(params, "actor")
@@ -40,19 +45,25 @@ def _request(query, headers, user, *, resident):
             or re.search(r"%(?![0-9A-Fa-f]{2})", headers[0])):
         raise ValueError("bad_query")
     text = unquote(headers[0], errors="strict")
-    return care_search.Results(text, group=group, limit=int(limit), newest=order == "latest"), scope, actor
+    return care_search.Results(text, group=group, limit=int(limit), newest=order == "latest"), scope, actor, evidence
 
 
 def grouped(server, query, headers, *, user, projects, patients):
     """Resolve authority before dispatch. A read-only launch never opens the home-care database."""
     resident = bool(server.tailnet_host)
-    results, scope, actor = _request(query, headers, user, resident=resident)
+    results, scope, actor, evidence = _request(query, headers, user, resident=resident)
     read_only = getattr(server, "read_only", False)
     ledger = None if read_only else server.homecare
     if scope != "all" and (ledger is None or projects is None or patients is None):
         raise ValueError("bad_scope")
     if scope == "mine" and (not resident or actor is None):
         raise ValueError("bad_scope")
+    if evidence is not None:
+        if ledger is None:
+            raise ValueError("project_not_allowed")
+        import local_chat_evidence
+        return local_chat_evidence.search(server, results, evidence, actor=actor, scope=scope,
+                                          projects=projects, patients=patients)
     missing = []
     meta = {}
     read_snapshot = results.group == "all" or results.group in SNAPSHOT
@@ -70,13 +81,22 @@ def grouped(server, query, headers, *, user, projects, patients):
                 pass
         if snapshot is None and read_snapshot:
             missing.append("snapshot")
+
+        def mcs_patients():
+            # Reuse the same publication for a mixed search. A contacts-only search opens it lazily.
+            if snapshot is not None:
+                return local_chat_view.patient_names(snapshot.view, projects)
+            if not read_snapshot:
+                return hc.mcs_patients(server.snapshot, projects)
+            return None
+
         if ledger is not None and results.group not in SNAPSHOT:
             try:
                 with hc.directory_snapshot(ledger) as db:
                     homecare_search.LedgerSearch(
                         db, results, registry=server.homecare_registry, allowed=server.allowed, patients=patients,
                         projects=projects, actor=actor, resident=resident,
-                        visible_posts=snapshot.visible_posts if snapshot else None).run()
+                        visible_posts=snapshot.visible_posts if snapshot else None, mcs_patients=mcs_patients).run()
             except (OSError, sqlite3.Error):
                 missing.append("ledger")
             if actor is None and results.group == "all":

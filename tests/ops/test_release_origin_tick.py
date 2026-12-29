@@ -90,7 +90,7 @@ def test_origin_migration_tick_extract_snapshot_view(tmp_path, monkeypatch, caps
             pytest.fail("external request forbidden")
 
     config = root / "config.json"
-    config.write_text(json.dumps({"runtime_mode": runtime, "deep_history": False,
+    config.write_text(json.dumps({"runtime_mode": runtime, "deep_history": False, "mcs_login_id": "synthetic-login",
                                   "notify_target": "local", "semantic": {"mode": "off"}}))
     for name, value in {
         "HOME": root, "DB": db_path, "ATTACH_DIR": data / "attachments",

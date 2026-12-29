@@ -87,6 +87,8 @@ class EvidenceReader:
     covers_visit は、この読み手で文書の訪問を固定すれば、訪問の書面に関わる変化をその内容の違いとして引き受ける印。
     そのときは訪問の版が進んだだけ（集金の記録など）では visit_changed にしない。既定は引き受けない。"""
     covers_visit = False
+    # 元の版が今も利用できることを、確認で代替できない出力・提供の条件とする。
+    requires_current_permission = False
 
     def observe(self, db, row_id, *, allowed=None):
         raise NotImplementedError
@@ -222,27 +224,29 @@ def validate_request(db, contract, request, *, actor, allowed=None, today=None):
         if request.period is not None and not request.period[0] <= row["visit_date"] <= request.period[1]:
             raise ContextError("visit_outside_period")
     if request.recipient is not None:
-        _validate_recipient(db, request.patient_id, request.recipient, today or visits.site_today())
+        recipient_state(db, request.patient_id, request.recipient, today or visits.site_today())
     return schema
 
 
-def _validate_recipient(db, patient_id, recipient, today):
+def recipient_state(db, patient_id, recipient, today):
+    """現在の提供先を検証し、見出しと確認時点を特定する版の組を返す。"""
     if (not isinstance(recipient, Recipient) or not positive(recipient.organization_id)
             or (recipient.contact_id is not None and not positive(recipient.contact_id))
             or not isinstance(recipient.relation, str)):
         raise ContextError("invalid_context", "recipient")
-    org = db.execute("SELECT active FROM organizations WHERE organization_id=?",
+    org = db.execute("SELECT active,name,version FROM organizations WHERE organization_id=?",
                      (recipient.organization_id,)).fetchone()
     if org is None:
         raise ContextError("unknown_recipient")
     if not org["active"]:
         raise ContextError("inactive_recipient")
+    contact = None
     if recipient.contact_id is not None:
-        contact = db.execute("SELECT 1 FROM organization_contacts WHERE contact_id=? AND organization_id=?",
+        contact = db.execute("SELECT name,role,version FROM organization_contacts WHERE contact_id=? AND organization_id=?",
                              (recipient.contact_id, recipient.organization_id)).fetchone()
         if contact is None:
             raise ContextError("unknown_recipient", "担当者")
-    clause = ("SELECT 1 FROM patient_organizations WHERE patient_id=? AND organization_id=? AND started_on<=? "
+    clause = ("SELECT link_id,version FROM patient_organizations WHERE patient_id=? AND organization_id=? AND started_on<=? "
               "AND (ended_on IS NULL OR ended_on>=?)")
     params = [patient_id, recipient.organization_id, today, today]
     if recipient.contact_id is not None:
@@ -252,8 +256,12 @@ def _validate_recipient(db, patient_id, recipient, today):
     if recipient.relation:
         clause += " AND relation=?"
         params.append(recipient.relation)
-    if not db.execute(clause, params).fetchone():
+    links_now = tuple(map(tuple, db.execute(clause + " ORDER BY link_id", params)))
+    if not links_now:
         raise ContextError("unlinked_recipient")
+    header = {"organization": org["name"], "contact": contact["name"] if contact else "",
+              "contact_role": contact["role"] if contact else ""}
+    return header, (org["version"], contact["version"] if contact else None, links_now)
 
 
 def _inputs(session):
@@ -405,7 +413,7 @@ def inspect_session(db, session, sources, *, now=None, allowed=None, today=None,
         problems.append("unknown_actor")
     if session.recipient is not None:
         try:
-            _validate_recipient(db, session.patient_id, session.recipient, today or visits.site_today())
+            recipient_state(db, session.patient_id, session.recipient, today or visits.site_today())
         except ContextError as problem:
             problems.append(problem.code)
     for pin, seen, state, error in observe_pins(db, session, sources, allowed=allowed):

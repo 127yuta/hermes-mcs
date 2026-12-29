@@ -10,6 +10,7 @@ import time
 import homecare_records as records
 import homecare_states
 import homecare_visits
+import pharmacy_plan_hearings as hearing
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
 from mcs_util import positive
@@ -43,8 +44,13 @@ def _clean(values):
 
 
 def of_patient(db, patient_id):
-    return [dict(row) for row in db.execute(
+    rows = [dict(row) for row in db.execute(
         "SELECT * FROM pharmacy_care_plans WHERE patient_id=? ORDER BY created_at DESC", (patient_id,))]
+    review = hearing.checks(db, patient_id, rows)
+    for row in rows:
+        if row["plan_id"] in review:
+            row["hearing_review"] = review[row["plan_id"]]
+    return rows
 
 
 def current(db, patient_id):
@@ -72,8 +78,9 @@ def versioned(db, plan_id, expected_version, *, patient_id=None):
 
 def revision(db, plan_id, revision_id):
     """One immutable confirmation from the selected plan. Listing revisions returns metadata only."""
-    row = db.execute("SELECT revision_id,version,actor,created_at,snapshot_json FROM pharmacy_care_plan_revisions "
-                     "WHERE plan_id=? AND revision_id=?", (plan_id, revision_id)).fetchone()
+    row = db.execute("SELECT r.revision_id,r.version,r.actor,r.created_at,r.snapshot_json,r.plan_id,p.patient_id "
+                     "FROM pharmacy_care_plan_revisions r JOIN pharmacy_care_plans p ON p.plan_id=r.plan_id "
+                     "WHERE r.plan_id=? AND r.revision_id=?", (plan_id, revision_id)).fetchone()
     if row is None:
         raise ValueError("not_found")
     data = dict(row)
@@ -108,7 +115,7 @@ def create_tx(db, values, *, actor):
     return {"plan_id": cursor.lastrowid, "patient_id": patient_id, "status": "draft", "version": 1, **row}
 
 
-def _save_draft(db, plan_id, values, expected_version, actor, *, revising):
+def _save_draft(db, plan_id, values, expected_version, actor, *, revising, reviewed_fields):
     if not db.in_transaction:
         raise RuntimeError("care plan write outside transaction")
     records.require_actor(db, actor)
@@ -117,20 +124,37 @@ def _save_draft(db, plan_id, values, expected_version, actor, *, revising):
         raise Conflict("not_confirmed")
     if not revising and row["status"] != "draft":
         raise Conflict("already_confirmed")
-    cleaned = _clean(values)
-    assignments = ",".join(f"{field}=?" for field in EDIT_FIELDS)
+    # Omitted fields belong to the checked version. An explicit empty string still clears a field.
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    if "patient_id" in values and values["patient_id"] != row["patient_id"]:
+        raise ValueError("not_found")
+    cleaned = _clean({**row, **values})
+    changed = [field for field in EDIT_FIELDS if row[field] != cleaned[field]]
+    if reviewed_fields is not None:
+        if (not isinstance(reviewed_fields, list) or not all(isinstance(key, str) for key in reviewed_fields)
+                or sorted(reviewed_fields) != sorted(changed)):
+            raise Conflict("version_conflict")
+    if not changed:
+        raise records.InvalidFields(["values"])
+    assignments = ",".join(f"{field}=?" for field in changed)
     db.execute(f"UPDATE pharmacy_care_plans SET {assignments},status='draft',version=version+1,updated_at=? "
-               "WHERE plan_id=?", (*[cleaned[field] for field in EDIT_FIELDS], time.time(), plan_id))
+               "WHERE plan_id=?", (*[cleaned[field] for field in changed], time.time(), plan_id))
+    after = {"status": "draft"} if revising else cleaned
+    if reviewed_fields:
+        removed = hearing.reviewed_removals(db, row, cleaned, changed)
+        if removed:
+            after["removed_hearing_uses"] = removed
     if revising:
-        audit(db, actor, "care_plan.revise", plan_id, {"status": row["status"]}, {"status": "draft"})
+        audit(db, actor, "care_plan.revise", plan_id, {"status": row["status"]}, after)
     else:
-        audit(db, actor, "care_plan.update", plan_id, None, cleaned)
+        audit(db, actor, "care_plan.update", plan_id, None, after)
     return get(db, plan_id)
 
 
-def update_tx(db, plan_id, values, *, expected_version, actor):
+def update_tx(db, plan_id, values, *, expected_version, actor, reviewed_fields=None):
     """Edit only a draft's fields."""
-    return _save_draft(db, plan_id, values, expected_version, actor, revising=False)
+    return _save_draft(db, plan_id, values, expected_version, actor, revising=False, reviewed_fields=reviewed_fields)
 
 
 def confirm_tx(db, registry, plan_id, *, expected_version, actor):
@@ -141,6 +165,7 @@ def confirm_tx(db, registry, plan_id, *, expected_version, actor):
     row = versioned(db, plan_id, expected_version)
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
+    hearing.require_current(db, row)
     now = time.time()
     db.execute("UPDATE pharmacy_care_plans SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE plan_id=?", (actor, now, now, plan_id))
@@ -152,12 +177,12 @@ def confirm_tx(db, registry, plan_id, *, expected_version, actor):
     return updated
 
 
-def revise_tx(db, plan_id, values, *, expected_version, actor):
+def revise_tx(db, plan_id, values, *, expected_version, actor, reviewed_fields=None):
     """Start from a confirmation. The revised text stays a draft until a pharmacist confirms it."""
-    return _save_draft(db, plan_id, values, expected_version, actor, revising=True)
+    return _save_draft(db, plan_id, values, expected_version, actor, revising=True, reviewed_fields=reviewed_fields)
 
 
-def review_status(db, patient_id):
+def review_status(db, patient_id, *, as_of=None):
     """The review deadline: one month after the last confirm. Never a billing judgment — 'confirmation needed'."""
     plan = current(db, patient_id)
     if plan is None:
@@ -167,7 +192,7 @@ def review_status(db, patient_id):
     confirmed = datetime.datetime.fromtimestamp(plan["confirmed_at"] or 0, homecare_visits.SITE_TIME).date()
     year, month = confirmed.year + (confirmed.month == 12), confirmed.month % 12 + 1
     deadline = datetime.date(year, month, min(confirmed.day, calendar.monthrange(year, month)[1]))
-    today = datetime.date.fromisoformat(homecare_visits.site_today())
+    today = datetime.date.fromisoformat(as_of or homecare_visits.site_today())
     days = (deadline - today).days
     if days < 0:
         state = "overdue"

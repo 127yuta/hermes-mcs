@@ -37,7 +37,7 @@ function patientConditionsEditor(patient = null) {
     }
     add.disabled = added >= 30;
   }
-  function addRow(row) {
+  function addRow(row, focus = true) {
     const fields = el("fieldset", null, "initial-condition", el("legend", row ? "病名を編集" : ""));
     const line = row ? el("details", null, "saved-condition", el("summary"), fields) : fields;
     if (row) saved.set(line, row);
@@ -80,7 +80,7 @@ function patientConditionsEditor(patient = null) {
     };
     line.append(drop);
     renumber();
-    input(line, "name").focus();
+    if (focus) input(line, "name").focus();
   }
   for (const row of existing) if (!row.ended_on) addRow(row);
   if (past.length) node.append(el("details", null, "clinical-history", el("summary", `既往歴　${past.length}件`),
@@ -178,7 +178,7 @@ function patientConditionsEditor(patient = null) {
       if (entry) fill(line, entry);
     }
     for (const entry of additions) {
-      addRow(null);
+      addRow(null, false);
       fill(rows.lastElementChild, entry);
     }
     // Restoring a conflict choice sets checked without firing change. Discarding
@@ -187,66 +187,131 @@ function patientConditionsEditor(patient = null) {
     if (!chosen.length || chosen.some(line => saved.has(line))) primaryOrder.clear();
     for (const line of chosen) primaryOrder.add(line);
     renumber();
+    draft.value = snapshot();
   }
+  // Dynamic additions must not change the positions of the other patient fields.
+  // Keep saved rows attached to their exact IDs and versions, never to an added row.
+  rows.dataset.noDraft = "true";
+  const draft = el("input", null, "", {type: "hidden", name: "condition-rows"});
+  draft.dataset.draftRows = "true";
+  node.append(draft);
+  const originals = [...saved.values()];
+  const snapshot = () => JSON.stringify([...rows.children].map(line => {
+    const row = saved.get(line);
+    const entry = formValues(line, spec, "condition-");
+    const same = row && JSON.stringify(entry) === JSON.stringify(fromRecord(row));
+    return [row?.condition_id ?? null, row?.version ?? null, same ? null : entry];
+  }));
+  draft.value = snapshot();
+  function decode(text) {
+    let list;
+    try {list = JSON.parse(text);} catch {return null;}
+    if (!Array.isArray(list) || list.length < originals.length || list.length > originals.length + 30) return null;
+    const values = {}, additions = [];
+    let primary = false;
+    for (const [i, tuple] of list.entries()) {
+      if (!Array.isArray(tuple) || tuple.length !== 3) return null;
+      const [id, version, entry] = tuple, row = originals[i];
+      if (id !== (row?.condition_id ?? null) || version !== (row?.version ?? null)) return null;
+      if (entry === null && row) {
+        if (row.primary_flag && primary) return null;
+        if (row.primary_flag) primary = true;
+        values["condition-" + id] = fromRecord(row);
+        continue;
+      }
+      if (!entry || typeof entry !== "object" || Object.keys(entry).length !== spec.length ||
+          spec.some(([key]) => typeof entry[key] !== (key === "primary" ? "boolean" : "string")) ||
+          (entry.source && !Object.hasOwn(CONDITION_SOURCES, entry.source)) ||
+          entry.name.length > 100 || entry.note.length > 200 || (entry.primary && primary)) return null;
+      for (const key of ["started_on", "confirmed_on", "ended_on"]) {
+        if (!entry[key]) continue;
+        const date = dayOf(entry[key]);
+        if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== entry[key]) return null;
+      }
+      if (entry.primary) primary = true;
+      if (row) values["condition-" + id] = entry;
+      else additions.push(entry);
+    }
+    return {values, additions};
+  }
+  draft.draftAccept = text => Boolean(decode(text));
+  function sync(event) {
+    if (event.target !== draft) draft.value = snapshot();
+  }
+  for (const type of ["input", "change"]) node.addEventListener(type, sync);
+  draft.addEventListener("input", event => {
+    if (!event.draftRestored) return;
+    const next = decode(draft.value);
+    if (!next) return;
+    for (const line of [...rows.children]) if (!saved.has(line)) {
+      primaryOrder.delete(line);
+      line.remove();
+    }
+    restore(next.values, next.additions);
+  });
   return {node, collect, problems, review, differences, restore};
 }
 
-// Without a record or a checked-and-none marker there is no confirmation on file.
-function allergyValues(allergies, kind) {
-  const rows = allergies.items.filter(row => row.kind === kind), marker = allergies.none?.[kind];
-  if (rows.length) return rows.map(row => [row.cause, row.symptom].filter(Boolean).join("："));
-  return [marker ? `確認してなし（${dayLabel(marker.confirmed_on)}確認）` : "確認の記録なし"];
-}
+// The one judgement behind every allergy display: registered, checked with nothing found, or no check on file.
 // Allergies that were not read (no items) say nothing here; the caller tells a failed read apart.
-function allergyLines(allergies, kinds = Object.keys(ALLERGY_KINDS)) {
+function allergyStates(allergies) {
   if (!Array.isArray(allergies?.items)) return [];
-  return kinds.flatMap(kind => allergyValues(allergies, kind).map(value =>
-    [ALLERGY_KINDS[kind], value].filter(Boolean).join("：")));
+  return Object.entries(ALLERGY_KINDS).map(([kind, label]) => {
+    const rows = allergies.items.filter(row => row.kind === kind), marker = allergies.none?.[kind];
+    const state = rows.length ? "registered" : marker ? "none" : "unchecked";
+    const values = rows.length ? rows.map(row => [row.cause, row.symptom].filter(Boolean).join("："))
+      : [marker ? `確認してなし（${dayLabel(marker.confirmed_on)}確認）` : "確認の記録なし"];
+    return {kind, label, state, values, cls: rows.length ? "hc-caution" : "hc-quiet"};
+  });
 }
+const allergyRegistered = allergies => allergyStates(allergies).some(row => row.state === "registered");
+const allergyLines = allergies => allergyStates(allergies).flatMap(row => row.values.map(value => `${row.label}：${value}`));
 // The patient sheet and visit cards can share a single label only when
 // neither kind has any record. Keep the two kinds separate everywhere else.
 function allergySummaryRows(allergies) {
-  if (!Array.isArray(allergies?.items)) return [];
-  if (!allergies.items.length && !Object.keys(ALLERGY_KINDS).some(kind => allergies.none?.[kind])) {
-    return [[Object.values(ALLERGY_KINDS).join("・"), "確認の記録なし"]];
+  const states = allergyStates(allergies);
+  if (states.length && states.every(row => row.state === "unchecked")) {
+    return [[states.map(row => row.label).join("・"), states[0].values[0]]];
   }
-  return Object.entries(ALLERGY_KINDS).map(([kind, label]) => [label, allergyValues(allergies, kind).join("\n")]);
+  return states.map(row => [row.label, row.values.join("\n")]);
 }
 function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
   if (!Array.isArray(allergies?.items)) return null;
-  if (allergies.items.length) return el("p", allergyLines(allergies).join("　／　"), cls);
-  const rows = allergySummaryRows(allergies);
-  return el("p", rows.map(row => row.join("：")).join("　／　"), quiet);
+  if (allergyRegistered(allergies)) return el("p", allergyLines(allergies).join("　／　"), cls);
+  return el("p", allergySummaryRows(allergies).map(row => row.join("：")).join("　／　"), quiet);
 }
 
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
 function prescriptionAllergies(patientId, initial, onPatient) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
-  let turn = 0;
+  const state = {turn: 0}, reads = sectionRuntime(state, "turn");
+  let reading = null;
   const load = async () => {
-    const request = ++turn;
+    const read = reads.begin();
+    reading = state.turn;
     notice.ready = false;
     notice.replaceChildren(el("span", "アレルギー・副作用歴を確認しています。", "hc-quiet"));
-    const data = await api("hc/patient", {patient: patientId}).catch(() => null);
-    if (request === turn) notice.updatePatient(data?.patient);
+    const data = await api("hc/patient", {patient: patientId}, {signal: read.signal}).catch(() => null);
+    if (read.current()) notice.updatePatient(data?.patient);
   };
   notice.reload = load;
+  notice.readVersion = () => reading === state.turn ? null : state.turn;
   notice.updatePatient = patient => {
     if (patient?.patient_id !== patientId) {
       notice.updateFor(patientId, undefined);
       return;
     }
     if (onPatient?.(patient) === false) {
-      ++turn;
+      reads.cancel();
       notice.ready = false;
-      notice.replaceChildren(el("span", "患者の情報が変わりました。台帳を読み直してください。", "state-note"));
+      notice.replaceChildren(el("span", "患者の情報が変わりました。台帳の表示を更新してください。", "state-note"));
       return;
     }
     notice.updateFor(patientId, patient.allergies ?? undefined);
   };
   notice.updateFor = (id, allergies) => {
     if (patientId !== id) return;
-    ++turn;
+    reads.cancel();
     notice.ready = false;
     if (allergies === null) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を更新しています。", "hc-quiet"));
@@ -254,15 +319,12 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     }
     if (!Array.isArray(allergies?.items)) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を読み込めませんでした。", "state-note"),
-        el("button", "読み直す", "text-button", {type: "button", onclick: load}));
+        el("button", "更新する", "text-button", {type: "button", onclick: load}));
       return;
     }
     notice.ready = true;
-    notice.replaceChildren();
-    for (const kind of Object.keys(ALLERGY_KINDS)) {
-      const registered = allergies.items.some(row => row.kind === kind);
-      notice.append(el("p", allergyLines(allergies, [kind]).join("\n"), registered ? "hc-caution" : "hc-quiet"));
-    }
+    notice.replaceChildren(...allergyStates(allergies).map(row =>
+      el("p", row.values.map(value => `${row.label}：${value}`).join("\n"), row.cls)));
   };
   if (Array.isArray(initial?.items)) notice.updateFor(patientId, initial);
   else load();

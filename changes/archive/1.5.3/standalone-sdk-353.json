@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "MCS単独で使うSlack SDKを3.53.0に更新",
+  "summary": "MCS単独では、Slackを使っていない場合も再導入が必要です。Slack接続用の `slack-sdk` を3.52.0から3.53.0に更新します。",
+  "upgrade": "MCS単独でv1.5.2からv1.5.3へ更新する場合、画面からは予約できません。Macの端末で `mcs update` を実行し、更新計画と前回の導入設定・除外項目を確認してから再導入してください。",
+  "details": [
+    "再導入後、更新前のPython実行環境を退避していない場合は、自動で旧版に戻せません。"
+  ],
+  "refs": [
+    "deployment/requirements-standalone.txt",
+    "deployment/requirements-standalone.lock"
+  ]
+}

@@ -172,6 +172,9 @@ def test_legacy_patient_table_without_karte_id_keeps_metadata_state_unknown(cont
     db.db.commit()
     db.karte_summary_store(1, 10, {"comment": "ADL: 架空介助", "updated_at": "2026-10-07"})
     # Historical snapshot layout: a mapping cannot be assumed when its column is absent.
+    # The old schema also predates the directory triggers that reference karte_id.
+    for trigger in ("member_room", "member_insert", "member_census"):
+        db.db.execute(f"DROP TRIGGER {trigger}")
     db.db.execute("ALTER TABLE patients DROP COLUMN karte_id")
     for scope in ("aggregate", "detail"):
         records = read_model.read_model(db.db, scope=scope)["project_metadata"]["records"]

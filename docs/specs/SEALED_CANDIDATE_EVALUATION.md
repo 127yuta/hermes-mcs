@@ -27,17 +27,23 @@
 
 - `EXTRACT_VERSION`、`PLAN_VERSION`、`PATIENT_CONTEXT_VERSION`、抽出prompt/schema。
 - semantic抽出・監査・描画・projection・設定・合否判定と、実効緊急表示 `structured_view` の定数。
-- `local_llm.resolve(cfg)` のendpoint/model、local_llm設定、semanticのJev model、`POLICY_VERSION`。
+- `local_llm.resolve(cfg)` のendpoint/model、local_llm設定、意味解析のJevモデルと判定先の選択規則、`POLICY_VERSION`。
 - semanticの閾値・calibration・fact_source等の解釈設定、extract設定（`patient_state_context` は未指定とfalseを同一視）、実効 `vital_urgency` 方針。
 - 意味解析のクラウド経路の送信に使うモジュールの定数。送信先のprovider・モデル・プロファイル等のクラウド設定は束ねない。
 
-昇格証拠そのもの、承認参照、retry/時間budget、通知までの待機時間、semanticのmode、summary/loop mode、semanticのproject scopeは指紋から除く。クラウドのmode・患者範囲（`project_ids`・`exclude_project_ids`）・費用上限・`semantic_backlog_until` の日時、送信先のモデル・プロファイル・providerの選び方（`provider`・`provider_order`）と、キーの登録・削除・交換も指紋から除く。これらは処理するか、クラウドへ送るかを決めるだけで、事実の読み方を変えないため、切り替えてもcanonicalの承認を保つ。承認日付だけで解釈cacheを変えない。legacyの既存policy hashを維持し、canonical/shadowのpolicy hashには候補指紋を含める。
+判定先については、Jev キーがない場合とある場合に、それぞれどの判定器を選ぶかを記録する。`semantic.judge` を指定すると、その判定器を使う。判定先を省略して `semantic.mode` を指定すると、判定先は Jev に固定される。両方を省略した場合だけ、キーがなければローカル、あれば Jev を選ぶ。この自動選択と固定指定の間で承認を流用しない。
+
+`semantic.mode=off` で一時停止している間だけ、`semantic.judge` が未指定で候補指紋が一致しないときに、自動選択で得た `canonical` の承認も照合する。停止中も評価報告、トークン（`fact_source_gate`）、人の承認記録がすべて一致する必要がある。この承認で再開するには、`semantic.mode` と `semantic.judge` を両方省略した元の設定に戻し、承認済みの候補と一致させる。
+
+評価時に実際のキーを読む必要はない。取り込んだ観測記録については、その候補が選べる判定先とモデルから当時の判定条件を確かめる。個々の結果と配信記録も、同じ判定条件に一致しなければ採用しない。
+
+昇格の証拠、承認参照、再試行回数や時間の上限、通知の待ち時間、意味解析・要約・ループの動作モードの値、対象患者の範囲は指紋に含めない。クラウドの動作モード、患者範囲（`project_ids`・`exclude_project_ids`）、費用上限、`semantic_backlog_until` の日時、送信先のモデルやプロファイル、提供元の選び方（`provider`・`provider_order`）、キーの登録・削除・交換も同様。判定先の選択規則が変わらなければ、これらを変えても `canonical` の承認を保つ。承認日の変更だけで保存済みの解釈を無効にしない。`legacy` の判定条件の識別値は維持し、`canonical` と `shadow` の識別値には候補指紋を含める。
 
 定数は配列・辞書・集合・正規表現・タイムゾーンを含め、型と値を安定した形式で束ねる。実行中の表示cacheや失敗回数など、明示した可変状態は除く。未知の定数型を黙って省略しない。この識別範囲の修正前に作成した候補の証拠・承認は流用せず、現候補で再評価・再承認する。
 
 新トークンは完全長の `criteria_sha256:report_sha256:candidate_fingerprint`（194文字）。report hashはJSONファイルの空白を含むraw bytesではなく、`payload_hash(report)` のcanonical JSONを対象とする。起動時とdoctorの設定検査で再照合する。旧 `<criteria version>:<短いdigest>` や任意文字列は通らない。`PLAN_VERSION=1` から `2`、prompt、model、context flag、判定閾値の変更でも以前の証拠は失効する。
 
-対象モジュールからは `loaded_source_contract()` が読み込んだ定数のhashを使い、コード本体は指紋に含めない。事実の解釈が変わるときだけ `MEANING_CONTRACT_VERSION`（現在4）を上げる。指紋はモデルファイルの重み自体のhashではない。同じmodel idの重み差替え検知は、この識別契約の保証範囲外でありモデル資産管理で扱う。
+対象モジュールからは `loaded_source_contract()` が読み込んだ定数のhashを使い、コード本体は指紋に含めない。事実の解釈が変わるときだけ `MEANING_CONTRACT_VERSION`（現在6）を上げる。指紋はモデルファイルの重み自体のhashではない。同じmodel idの重み差替え検知は、この識別契約の保証範囲外でありモデル資産管理で扱う。
 
 ## 3. CLIと入力・出力境界
 

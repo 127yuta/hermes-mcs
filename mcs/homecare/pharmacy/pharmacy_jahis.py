@@ -55,45 +55,76 @@ class Part:
     photo: int | None = field(default=None, compare=False)
 
 
-def piece(raw, append):
-    """読み取り器の 1 個を、組み立てる片にする。どちらでもなければ None（手帳の 1 個はそのまま手帳の側で読む）。
+def _check_part(part):
+    """欠けた組でも、確かめられる片の上限・連接情報は保留前に検査する。"""
+    if not isinstance(part, Part) or not isinstance(part.raw, (bytes, bytearray)) or not part.raw:
+        raise JahisError("split", rule="piece")
+    if len(part.raw) > MAX_PART_BYTES:
+        raise JahisError("too_large", rule="piece_size")
+    total, index, parity = part.total, part.index, part.parity
+    if (type(total) is not int or type(index) is not int or not 0 <= index < total <= 16
+            or (total == 1 and parity is not None)
+            or (total > 1 and (type(parity) is not int or not 0 <= parity <= 255))):
+        raise JahisError("split", rule="append_values")
+    if index and identify(part.raw):
+        raise JahisError("split", rule="append_head")
 
-    構造的連接の片は、形式に関わらず片にする（連接の一部だけを 1 つのデータとして読まない）。1 枚目は手帳か処方箋の
-    印で始まるものだけ。連接情報が不明なら、終端を必ず検査できる処方箋だけを単独で読む。"""
+
+def piece(raw, append):
+    """読み取り器の 1 個を片にする。単独の手帳は手帳側で読むので、対象外と同じく None を返す。
+
+    先頭の識別文字が切れていても、連接の組はつないだ後で形式を判定する。連接情報が不明なら、
+    終端を必ず検査できる処方箋だけを単独で読む。"""
     if not isinstance(raw, (bytes, bytearray)):
         return None
     kind = identify(raw)
+    if append not in (None, "unknown"):
+        if not isinstance(append, tuple) or len(append) != 3:
+            raise JahisError("split", rule="append_values")
+        part = Part(bytes(raw), *append)
+        _check_part(part)
+        if part.total == 1:
+            raise JahisError("split", rule="append_values")
+        return part
     if kind == "techo" and append == "unknown":
         raise JahisError("split", rule="append_unknown")
-    linked = (isinstance(append, tuple) and len(append) == 3 and all(type(value) is int for value in append)
-              and append[1] > 1)
-    if linked:
-        return Part(bytes(raw), *append) if append[0] > 0 or kind else None
-    return Part(bytes(raw)) if kind == "rx" else None
+    if kind is not None:
+        part = Part(bytes(raw))
+        _check_part(part)
+        if kind == "rx":
+            return part
+    return None
 
 
 def collect(parts):
-    """撮りためた片を組ごとに分ける。{``documents``: [そろった組の片の並び], ``missing``: {組: 足りない数}}。
+    """組立前の片を検査し、完成組、既知の不足数、先頭待ち、食い違った組の数を返す。
 
-    1 個だけの組はそれだけでそろう。連接の組は全体の枚数とパリティで分け、1 枚目を撮るまでは足りない数に数えない
-    （同じ紙のほかの QR で読み取りを止めない）。つなぎ方の検査は ``assemble`` が行う。"""
-    documents, groups = [], {}
+    パリティが同じで総数や同じ位置の内容が異なるときは所属を決められない。先頭待ちの組も含め、
+    抜けた番号を数える前に止める。パリティ値そのものは assemble が復元後に検査する。"""
+    documents, groups, rejected = [], {}, set()
     for part in parts:
+        _check_part(part)
         if part.total == 1:
-            if all(document != [part] for document in documents):
+            if [part] not in documents:
                 documents.append([part])
             continue
-        groups.setdefault((part.total, part.parity), []).append(part)
-    missing = {}
-    for key, members in groups.items():
-        indexes = {part.index for part in members}
-        if 0 not in indexes:
+        head = part.total, part.parity
+        group = groups.setdefault(part.parity, {"head": head, "parts": {}})
+        if not add_part(group, head, part.index, part):
+            rejected.add(part.parity)
+    missing, needs_head = {}, False
+    for parity, group in groups.items():
+        if parity in rejected:
             continue
-        if len(indexes) < key[0]:
-            missing[key] = key[0] - len(indexes)
+        total, _ = group["head"]
+        members = group["parts"]
+        if 0 not in members:
+            needs_head = True
+        elif len(members) < total:
+            missing[group["head"]] = total - len(members)
         else:
-            documents.append(members)
-    return {"documents": documents, "missing": missing}
+            documents.append([members[i] for i in range(total)])
+    return {"documents": documents, "missing": missing, "needs_head": needs_head, "rejected": len(rejected)}
 
 
 def assemble(parts):
@@ -102,17 +133,8 @@ def assemble(parts):
     for part in parts:
         if isinstance(part, (bytes, bytearray)):
             part = Part(part)
-        if not isinstance(part, Part) or not isinstance(part.raw, (bytes, bytearray)) or not part.raw:
-            raise JahisError("split", rule="piece")
-        if len(part.raw) > MAX_PART_BYTES:
-            raise JahisError("too_large", rule="piece_size")
+        _check_part(part)
         total, index, parity = part.total, part.index, part.parity
-        if (type(total) is not int or type(index) is not int or not 0 <= index < total <= 16
-                or (total == 1 and parity is not None)
-                or (total > 1 and (type(parity) is not int or not 0 <= parity <= 255))):
-            raise JahisError("split", rule="append_values")
-        if index and identify(part.raw):
-            raise JahisError("split", rule="append_head")
         head = total, parity
         if group is None:
             group = {"head": head, "parts": {}}
@@ -121,6 +143,8 @@ def assemble(parts):
     if group is None or len(group["parts"]) != total:
         raise JahisError("incomplete", rule="append_missing")
     raw = b"".join(group["parts"][i] for i in range(total))
+    if len(raw) > MAX_TEXT_BYTES:
+        raise JahisError("too_large", rule="size")
     if total > 1 and reduce(xor, raw, 0) != parity:
         raise JahisError("split", rule="parity")
     return raw

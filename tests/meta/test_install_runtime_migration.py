@@ -120,6 +120,32 @@ def test_python314_kept_or_current_checkout_stays_installed(tmp_path, case):
     assert _mutations(env) == []
 
 
+@pytest.mark.parametrize("kept_safe", [True, False])
+def test_kept_checkout_checks_existing_sqlite_even_with_unused_backup(tmp_path, kept_safe):
+    head = PREVIOUS_314[0]
+    _, hermes_home, checkout, venv, lock, env = _established314(tmp_path, head)
+    safe, unsafe = "3.51.3", "3.51.0"
+    env["STUB_APP_SQLITE"] = unsafe if kept_safe else safe
+    python = venv / "bin/python"
+    python.write_text(python.read_text().replace(
+        "#!/bin/sh", f"#!/bin/sh\nexport STUB_APP_SQLITE={safe if kept_safe else unsafe}"))
+    before = _runtime_files(venv)
+    backup = checkout / "venv.pre-python314"
+    fd = _held(lock)
+    try:
+        env.update(MCS_UPDATE_KEEP_HERMES_CHECKOUT=head, MCS_UPDATE_RUN_LOCK_FD=str(fd),
+                   MCS_UPDATE_RUNTIME_BACKUP=str(backup), STUB_GIT_BRANCH="local/org-build")
+        for flags in [("--preflight",), ()]:
+            result = _run(env, hermes_home, "--mode", "hermes", *FLAGS, *flags, pass_fds=(fd,))
+            assert result.returncode == int(not kept_safe), result.stdout + result.stderr
+            if not kept_safe:
+                assert f"SQLiteがデータ保存の安全条件を満たすか確認できません（{python}）" in result.stdout
+    finally:
+        os.close(fd)
+    assert _runtime_files(venv) == before and not backup.exists()
+    assert _mutations(env) == []
+
+
 @pytest.mark.parametrize("case", ["unknown", "branch", "dirty", "no_lock",
                                   "keep_mismatch", "keep_unready", "keep_dirty"])
 def test_python314_migration_refuses_unapproved_checkout(tmp_path, case):

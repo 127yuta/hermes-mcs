@@ -10,6 +10,9 @@ import pytest
 
 import mcs_adapter
 from ingest_testkit import _iso, _ledger, _message, _msg_at, _unread_patient
+from run_check_stage_testkit import legacy_relogin as legacy_relogin
+
+pytestmark = pytest.mark.usefixtures("legacy_relogin")
 
 
 @pytest.mark.parametrize("where", ["unread", "backfill", "self_probe"])

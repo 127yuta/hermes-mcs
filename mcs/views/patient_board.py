@@ -1,4 +1,4 @@
-"""患者×直近7日の変化ボードを、派生済みの印だけから読む。"""
+"""患者ボードの直近7日間の印、未完了の確認項目、台帳の訪問予定を読む。"""
 import json
 import time
 from datetime import datetime, timedelta
@@ -53,8 +53,11 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     return result
 
 
-def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
-    """Return the public board, upcoming visits and usable links for the facility board."""
+def board_and_visits(view, allowed, *, homecare_db, now, patient_ids, include_details=True):
+    """Return the board, upcoming visits and usable links.
+
+    Facility totals need the same dates, rooms, fetch states and open counts, but no visits or daily cells.
+    """
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
@@ -79,7 +82,7 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
 
     marks = {}
     open_counts = {}
-    marks_computed = table_exists(view.db, "patient_day_marks")
+    marks_computed = include_details and table_exists(view.db, "patient_day_marks")
     # Without the table the open items are unknown, never zero.
     open_computed = table_exists(view.db, "followup_items")
     if patients and open_computed:
@@ -94,12 +97,10 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
     if patients and marks_computed:
         ids = [row["project_id"] for row in patients]
         rows = view.db.execute(
-            "SELECT project_id,day,kind,count,source_refs FROM patient_day_marks WHERE day>=? AND day<=?"
+            "SELECT project_id,day,kind,count,source_refs FROM patient_day_marks WHERE kind!='post' AND day>=? AND day<=?"
             " AND project_id IN (" + ",".join("?" for _ in ids) + ")",
             [days[0], days[-1], *ids]).fetchall()
         for row in rows:
-            if row["kind"] == "post":
-                continue  # stored for longer clinical review; this board never turns into a post counter
             try:
                 refs = json.loads(row["source_refs"] or "[]")
             except (TypeError, ValueError, RecursionError):
@@ -111,13 +112,14 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
                 refs = [{**ref, "project_id": row["project_id"]} if isinstance(ref, dict) else ref for ref in refs]
             add_mark(day_marks, row["kind"], row["count"], refs)
     next_visits, upcoming = {}, {}
-    if homecare_db is not None:
+    read_visits = include_details and homecare_db is not None
+    if read_visits:
         import homecare_visits
         # An unlinked resident can have a scheduled visit even when there are no MCS rooms.
         for patient_id, visit in homecare_visits.next_planned(homecare_db, days[-1]).items():
             if patient_ids is None or patient_id in patient_ids:
                 upcoming[patient_id] = visit["visit_date"]
-    if homecare_db is not None and patients:
+    if read_visits and patients:
         links = {}
         for row in current:
             if patient_ids is not None and row["patient_id"] not in patient_ids:
@@ -145,19 +147,20 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids):
         rooms = [by_id[pid] for pid in sources]
         state_row = next((row for row in rooms if row["fetch_state"] != "complete"), patient)
         cells = []
-        by_day = marks.get(project_id, {})
-        verified_until = min(row["coverage_ts"] or 0 for row in rooms)
-        for day in days:
-            day_end = (datetime.fromisoformat(day).replace(tzinfo=JST) + timedelta(days=1)).timestamp()
-            if state_row["fetch_state"] != "complete":
-                state = "incomplete"
-            elif day == today.isoformat():
-                state = "open"
-            elif day_end <= verified_until:
-                state = "complete"
-            else:
-                state = "unverified"
-            cells.append({"date": day, "marks": by_day.get(day, []), "state": state})
+        if include_details:
+            by_day = marks.get(project_id, {})
+            verified_until = min(row["coverage_ts"] or 0 for row in rooms)
+            for day in days:
+                day_end = (datetime.fromisoformat(day).replace(tzinfo=JST) + timedelta(days=1)).timestamp()
+                if state_row["fetch_state"] != "complete":
+                    state = "incomplete"
+                elif day == today.isoformat():
+                    state = "open"
+                elif day_end <= verified_until:
+                    state = "complete"
+                else:
+                    state = "unverified"
+                cells.append({"date": day, "marks": by_day.get(day, []), "state": state})
         items.append({"project_id": patient["project_id"], "patient_name": patient["patient_name"],
                       "is_archived": bool(patient["is_archived"]), "fetch_state": state_row["fetch_state"],
                       "fetch_reason": state_row["fetch_reason"], "status": status_text(open_counts.get(project_id, {}), next_visits.get(project_id)),

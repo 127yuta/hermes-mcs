@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "端末への保存が制限されていても体験版を起動できるように修正",
+  "summary": "ブラウザーが保存機能やタブ間のロックの利用を拒んだ場合も、体験版を起動し、訪問マップを開けます。保存できなかった見本データや地図は、次に必要になったときに再取得します。",
+  "upgrade": "追加の操作は不要です。入力した内容は引き続き端末に保存しません。",
+  "details": [
+    "空き容量の推定値だけで保存を諦めたり、保存済みの地図を削除したりしません。",
+    "開発用の検査では、見本データと地図の再転送をファイルごとに確認します。",
+    "メモリ計測時だけ、端末内で配信するページと地図を展開するWorkerを隔離し、両方の隔離状態と展開開始の通知を確認します。地図の展開中に観測した最大値と表示後の使用量を分け、値を取得できなければ未計測とします。公開版の配信設定は変わりません。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/worker.js",
+    "scripts/development/careboard_demo/site_server.mjs",
+    "scripts/development/careboard_demo/measure_browser.mjs",
+    "scripts/development/careboard_demo/measure_probe.mjs",
+    "scripts/development/careboard_demo/measure_results.mjs",
+    "scripts/development/careboard_demo/update_check.mjs"
+  ]
+}

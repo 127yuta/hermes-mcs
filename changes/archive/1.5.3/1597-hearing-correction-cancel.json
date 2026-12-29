@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "報告書の訂正を取り消したときに引用の位置を復元",
+  "summary": "訂正を取り消してから同じ報告書の訂正を始めると、直前の確定版にある引用をもう一度選んで外せます。",
+  "upgrade": "更新時の追加操作は不要です。",
+  "details": [
+    "取り消した下書きで外した引用は、確定版の本文と同じ位置に戻ります。",
+    "取り消した下書きにだけ追加した引用は、次の訂正で選び直せます。過去の確定版や操作履歴はそのまま残ります。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_hearing_spans.py", "tests/homecare/test_pharmacy_hearing_correction.py"]
+}

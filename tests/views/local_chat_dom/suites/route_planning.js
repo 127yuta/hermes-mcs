@@ -29,7 +29,8 @@ async function withRouteScreen(answer, body) {
     Object.assign(home, {enabled: true, visitMap: true, routes: true, actor: 2, scope: "all", resident: false, routeState: "ready",
       staff: [{staff_id: 2, name: "合成 担当", qualifications: ["pharmacy.pharmacist"], active: true},
         {staff_id: 9, name: "合成 退職", qualifications: [], active: false}],
-      meta: {...home.meta, qualifications: {}, roles: {}, meeting_kinds: {}, visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.task.collection": "集金"}}});
+      meta: {...home.meta, modules: [{name: "pharmacy"}], qualifications: {}, roles: {}, meeting_kinds: {},
+        visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.task.collection": "集金"}}});
     sandbox.visitDrawing = () => ({draw() {}, edit: () => false, clear() {}});
     sandbox.visitPlaceEditor = (place, actions) => {editors.push(actions); return new Element("section");};
     sandbox.hcPost = async (op, params, options) => {
@@ -171,7 +172,7 @@ function routeLunchRows(run) {
   assert.deepEqual({...values()}, custom, "manual leg durations do not include a separate return trip");
   assert.ok(lunch.disabled);
   explain("shift_return");
-  assert.match(content(timing), /休憩時間をずらして薬局に戻ります/);
+  assert.match(content(timing), /休憩時間をずらして事業所に戻ります/);
   times[3].value = "12:45";
   assert.equal(check(), true, "an explicitly requested duration is retained");
   assert.match(content(timing), /30分/);
@@ -199,7 +200,7 @@ function routeLunchRows(run) {
   table(result, plan, (...args) => chosen.push(args));
   const rows = result.querySelector(".route-list").children;
   assert.equal(rows.length, 2, "the break is not numbered as a visit");
-  assert.match(content(rows[0].querySelector(".route-break")), /昼休憩[\s\S]*12:15〜13:15[\s\S]*時間を調整[\s\S]*12:10 薬局着[\s\S]*13:15 再出発/);
+  assert.match(content(rows[0].querySelector(".route-break")), /昼休憩[\s\S]*12:15〜13:15[\s\S]*時間を調整[\s\S]*12:10 事業所着[\s\S]*13:15 再出発/);
   rows[1].querySelector(".map-link").onclick();
   assert.deepEqual(chosen, [["p-2", 2]]);
   assert.match(content(run("routeBreakRow")({...plan, legs: [], break_info: {...rest, location: "stop"}})), /1番の付近/);
@@ -264,7 +265,7 @@ async function checkRoutePlaces() {
     op === "route.location.save" ? write() : routePlan(), async ({home, card, panel, editors, find, requests}) => {
     const status = () => content(panel.querySelector(".map-status"));
     const guide = () => content(panel.querySelector(".route-guide"));
-    assert.match(guide(), /薬局の位置を登録[\s\S]*薬局周辺の地図を取得[\s\S]*訪問先の位置を確認（残り3か所）/);
+    assert.match(guide(), /事業所の位置を登録[\s\S]*事業所周辺の地図を取得[\s\S]*訪問先の位置を確認（残り3か所）/);
     assert.match(guide(), /管理者に設定を依頼してください/);
     assert.match(guide(), /「移動時間を手入力」で試算できます/);
     assert.equal(find("設定を開く"), undefined);
@@ -316,6 +317,29 @@ async function checkRoutePlaces() {
       assert.match(status(), /画面を離れたため、地図と試算を消しました/);
       assert.ok(panel.querySelector(".map-target"));
     });
+  });
+}
+
+// A place this person only goes along to is on the map, but no route stops there: it is not waiting to be confirmed.
+async function checkRouteCompanionPlaces() {
+  const along = extra => {
+    const data = routeMap({state: "manual", origin: null});
+    Object.assign(data.items[0], {visits: 1, joined: 1});
+    Object.assign(data.items[1], {visits: 2, joined: 1});
+    Object.assign(data.items[2], {visits: 1}, extra);
+    return data;
+  };
+  let map = () => along();
+  await withRouteScreen((op, params) => op === "route.map" ? map() : {key: params.target, version: "seen"}, async ({panel, find, requests}) => {
+    const guide = () => content(panel.querySelector(".route-guide"));
+    assert.equal(panel.querySelectorAll(".map-target").length, 3);
+    assert.match(guide(), /訪問先の位置を確認（残り2か所）/);
+    await find("次の未確認へ（残り2か所）").onclick();
+    assert.equal(requests.at(-1)[1].target, "p-2", "the first one a route stops at");
+    map = () => {const data = along({position: [135, 34]}); data.items[1].position = [135, 34]; return data;};
+    await find("更新").onclick();
+    assert.match(guide(), /訪問先の位置を確認\s*済み/);
+    assert.equal(find("次の未確認へ"), undefined);
   });
 }
 
@@ -555,6 +579,41 @@ async function checkRouteSavedStaff() {
   });
 }
 
+async function checkManualRouteDraft() {
+  const version = "a".repeat(64), mapVersion = "b".repeat(64), choices = [21, 22, 23].map(id => routeStopRow(id));
+  const plan = routePlan({mode: "manual", choices, version, stops: []});
+  const answer = op => op === "route.map" ? routeMap({state: "manual", map_version: mapVersion}) : plan;
+  await withRouteScreen(answer, async ({card, panel, sent, home}) => {
+    const saved = sandbox.bindEditorDraft, bindings = [];
+    sandbox.bindEditorDraft = (form, key, current) => bindings.push({key: JSON.parse(JSON.stringify(key)), current});
+    try {
+      await card.pick(2);
+      const request = () => panel.querySelector(".route-form").onsubmit({preventDefault() {}});
+      await request();
+      const editor = panel.querySelector(".route-order-box");
+      assert.deepEqual(bindings[0].key, ["routeMinutes", routeDay, 2, version, mapVersion, [21, 22, 23], []]);
+      assert.equal(bindings[0].current(), true);
+      assert.equal(editor.querySelector(".route-position").dataset.noDraft, "true");
+      button(editor.querySelector(".map-order-row"), "下へ").onclick();
+      assert.deepEqual(bindings.at(-1).key.slice(-2), [[22, 21, 23], []]);
+      button(editor.querySelector(".map-order-row"), "保留").onclick();
+      assert.deepEqual(bindings.at(-1).key.slice(-2), [[22, 21, 23], [22]]);
+      assert.equal(sent("route.plan").length, 1, "binding drafts cannot recalculate");
+      home.actor = 9;
+      assert.equal(bindings.at(-1).current(), false);
+      home.actor = 2;
+      for (const [key, value] of [["staff_id", 9], ["date", "2099-04-03"], ["version", ""]]) {
+        const before = plan[key];
+        plan[key] = value;
+        await card.pick(2);
+        await request();
+        plan[key] = before;
+      }
+      assert.equal(bindings.length, 3, "mismatched days, staff and missing revisions cannot bind drafts");
+    } finally {sandbox.bindEditorDraft = saved;}
+  });
+}
+
 async function checkRoutePositions() {
   await withRouteScreen(() => routeMap(), async ({run}) => {
     const choices = [4, 7, -2, -5].map(id => routeStopRow(id, {new: id < 0, locked: id === 4, urgent: id === -2}));
@@ -770,7 +829,7 @@ async function checkRouteUnknownApply() {
       const message = panel.querySelector(".record-result");
       assert.ok(message?.hidden, "hide the receipt as well as the map while away");
       await visibility(false);
-      const read = () => find("画面を読み直す");
+      const read = () => find("画面を更新する");
       assert.ok(read(), "the lost write must still have a read-back after switching tabs");
       assert.equal(message.hidden, false);
       assert.match(content(message), /合成 代行.*反映できたか確認できません/);
@@ -941,7 +1000,7 @@ async function checkVisitPlaceEditor() {
     const {seen, pane, form, button, hint} = make(() => usable);
     assert.equal(button("地図で位置を指定").disabled, true);
     assert.equal(hint.hidden, false);
-    assert.match(hint.textContent, /先に設定で薬局の位置を登録/);
+    assert.match(hint.textContent, /先に設定で事業所の位置を登録/);
     assert.match(content(pane), /次の予定 2099\/4\/2/);
     assert.equal(run("editingControls")(pane).length, 0, "an untouched form is not a draft");
     usable = true;
@@ -1042,7 +1101,7 @@ async function checkMapStatusPolling() {
 
     current.moved = true;
     await next();
-    assert.match(content(box), /薬局の位置が変わりました/);
+    assert.match(content(box), /事業所の位置が変わりました/);
     assert.doesNotMatch(content(box), /地図の作り方が新しくなりました/);
 
     failure = Object.assign(new Error("合成の拒否"), {code: "admin_required", status: 403});
@@ -1208,6 +1267,8 @@ module.exports = [
   collected("route trial failures", checkRouteTrialFailures),
   collected("route exclusions and labels", checkRouteExclusions),
   collected("route places", checkRoutePlaces),
+  collected("route places gone along to", checkRouteCompanionPlaces),
+  collected("manual route minutes and draft identity", checkManualRouteDraft),
   collected("route positions and undo", checkRoutePositions),
   whenPharmacy(collected("discarded route reads", checkRouteReadCancellation)),
   whenPharmacy(collected("route candidate selection", checkRouteSelection)),

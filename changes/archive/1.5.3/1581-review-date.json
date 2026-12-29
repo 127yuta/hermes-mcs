@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "提案後の確認予定日を訪問日と分けて記録",
+  "summary": "薬ごとに確認予定日を記録できます。訪問を延期しても確認予定日と実施・再評価の日時は変わりません。前日の使用に結び付けた再評価から、その使用日時と記録の版も確認できます。",
+  "details": ["確認期間より前の処方を参照する再評価でも、対象の処方行と版を確かめて薬のコードを照合します。"],
+  "upgrade": "従来の記録の確認予定日は空欄です。申し送りや訪問日から予定日を自動で設定しません。",
+  "refs": ["mcs/homecare/pharmacy/migrations/0056_intervention_review_date.sql", "mcs/homecare/pharmacy/pharmacy_outcomes.py", "mcs/views/local_chat/pharmacy_outcomes.js"]
+}

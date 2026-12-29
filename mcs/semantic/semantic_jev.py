@@ -44,6 +44,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing, contextmanager
+from functools import partial
 from pathlib import Path
 
 # flat-import bootstrap: put mcs/ root on sys.path, then _mcs_path
@@ -55,7 +56,7 @@ import _mcs_path  # noqa: F401
 import bounded_http
 from bounded_http import MAX_RESPONSE_BYTES
 import provider_settings
-from llm_retry import CLOUD_MAX_ATTEMPTS
+from llm_retry import CLOUD_MAX_ATTEMPTS, retry_date_delay
 
 # The worker execution mechanism (bounded_http_request, the loopback
 # check, the response cap) lives in core/bounded_http.py — this module
@@ -637,6 +638,10 @@ class JevClient:
         # per-process usage counters — durable rollup lives on the
         # assessment artifacts' meta.usage
         self.requests_made = 0
+        # Diagnostics only. Attempt limits and reservation settlement use
+        # requests_made even when the HTTP worker proves it did not send.
+        self.observed_requests = 0
+        self.last_429_at: int | None = None
         self.usage_totals = {"input_tokens": 0, "output_tokens": 0,
                              "reported_requests": 0}
 
@@ -656,6 +661,28 @@ class JevClient:
     def counts_dispatch(self):
         """evaluate() counts a request right before its POST and uncounts only pre-send refusals."""
         return True
+
+    def _observe_post(self, send, *args, **kwargs):
+        """Observe inside the transport window, before a late lock retake discards the result."""
+        # A late retake can mask the original exception before evaluate()
+        # adjusts requests_made. Count possible sends independently here.
+        self.observed_requests += 1
+        try:
+            status, headers, raw = send(*args, **kwargs)
+        except (bounded_http.NotSentTimeout, bounded_http.ReservationDayChanged):
+            self.observed_requests -= 1
+            raise
+        except OSError as error:
+            if bounded_http.take_worker_start_failure(error):
+                self.observed_requests -= 1
+            raise
+        except JevError as error:
+            if error.detail == "jev_key_changed":
+                self.observed_requests -= 1
+            raise
+        if status == 429 and len(raw) <= MAX_RESPONSE_BYTES:
+            self.last_429_at = self.observed_requests
+        return status, headers, raw
 
     def _check_key_current(self):
         if self._key_current is None:
@@ -729,6 +756,7 @@ class JevClient:
                 self.last_error = error
                 raise error
             timeout = min(timeout, remaining)
+            date_delay = None
             request = self.request
             post_fn = self._post_fn
             if post_fn is None:
@@ -740,12 +768,13 @@ class JevClient:
             try:
                 if post_fn is not None:
                     # Original isolated post_fn contract is still body+timeout.
-                    status, headers, raw = post_fn(body, timeout)
+                    status, headers, raw = self._observe_post(post_fn, body, timeout)
                 elif transport is None:
-                    status, headers, raw = request("POST", body, timeout, deadline=deadline,
+                    status, headers, raw = self._observe_post(request, "POST", body, timeout, deadline=deadline,
                         **({"reservation_day": reservation_day} if reservation_day is not None else {}))
                 else:
-                    status, headers, raw = transport(request, "POST", body, timeout, deadline=deadline,
+                    status, headers, raw = transport(
+                        partial(self._observe_post, request), "POST", body, timeout, deadline=deadline,
                         **({"reservation_day": reservation_day} if reservation_day is not None else {}))
             except bounded_http.ReservationDayChanged:
                 self.requests_made -= 1
@@ -769,7 +798,9 @@ class JevClient:
                     last = JevError(kind, f"http_{status}", retryable=retryable, status=status)
                     if retryable:
                         wait = self._retry_after(headers)
-                        if wait is not None:
+                        if wait is None:
+                            date_delay = retry_date_delay(headers)
+                        else:
                             wait = min(wait, max(0.0, deadline - time.monotonic()))
                             if wait > 0:
                                 if transport is None:
@@ -804,6 +835,11 @@ class JevClient:
             if attempt + 1 < self.max_attempts and last is not None:
                 backoff = min(2.0 ** attempt + random.uniform(0, 0.5),
                               max(0.0, deadline - time.monotonic()))
+                # Keep the original cap failure on the next iteration.
+                if date_delay and (self.request_cap is None or self.requests_made < self.request_cap):
+                    if date_delay >= deadline - time.monotonic():
+                        break
+                    backoff = max(backoff, date_delay)
                 if backoff > 0:
                     if transport is None:
                         time.sleep(backoff)

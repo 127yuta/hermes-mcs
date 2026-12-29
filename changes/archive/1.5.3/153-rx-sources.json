@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "QRで読んだ同じ資料の重複登録を、取消しと復元の際にも確認",
+  "summary": "別の職員と同じ処方を登録した場合や、取消し後に登録し直した処方を元に戻す場合も、同じ資料を重ねて登録できないようにしました。ほかの患者の処方内容や登録先は表示しません。",
+  "upgrade": "更新前に在宅業務の台帳を添付と一緒に退避してください。薬局機能の更新時に、過去の読取記録と処方の対応を移行します。旧版に戻す場合は、旧版に合う退避データが必要です。",
+  "details": [
+    "過去の処方や調剤の記録はそのまま残し、取消済みの処方と有効な処方を区別します。過去の読取形式や版が不明なときは空欄のままにします。",
+    "患者・資料の照合と登録は同じ取引で行います。読み取りの設定、承認の条件、通知先は変更しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/migrations/0076_read_sources.sql",
+    "mcs/homecare/pharmacy/pharmacy_read_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_inquiries.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_tables.py"
+  ]
+}

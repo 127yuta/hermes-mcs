@@ -1,0 +1,25 @@
+{
+  "category": "changed",
+  "title": "処方入力の剤検索・一括変更の取り消しと前回Doの処方元識別を改善",
+  "summary": "長い処方でも薬名・剤番号・用法・日数・時点・要入力から対象へ直接移動し、絞り込み対象の日数・開始日を一括変更して操作単位で元に戻せるようにしました。また前回Doでは統合後の処方元・交付日・手帳の調剤日・定期/臨時・剤数・薬数を明示し、前回の終了日翌日は自動入力せず開始日候補として選んで反映する形に変更しました。",
+  "upgrade": "追加操作は不要です。既定の挙動として、前回Do直後に服用開始日は自動入力されず「開始日候補」ボタンから反映します。",
+  "details": [
+    "処方内容のページ操作に「探す」を追加し、全薬数と非表示数を示しながら対象薬・要入力欄へ直接移動できるようにした。",
+    "日数・開始日の一括変更で対象件数と対象外理由（隔日・漸減・頓服・外用・個別入力済み・非表示薬を含む剤など）を示し、操作中に対象や指示が変わった場合は反映を止めるようにした。",
+    "行の追加・分割・移動・前の剤との統合および一括日数・開始日変更を同一未保存版内で「戻す」できるようにし、別編集が入った剤は上書きせず個別の変更を残すようにした。",
+    "薬剤を外した際に混合の分断・調剤グループの対象なし・包外の影響を戻すバーに明示するようにした。",
+    "前回Doの候補取得（previous_for_patient）に統合後の医療機関・診療科、手帳の調剤日、剤数・薬数を付与し、確認ダイアログでも前回Doの写し元と加工可否等の再確認を明示した。"
+  ],
+  "refs": [
+    "#1654",
+    "#1655",
+    "mcs/views/local_chat/pharmacy_rx_batches.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/index.html",
+    "mcs/ops/local_chat/local_chat_assets.py",
+    "mcs/homecare/pharmacy/pharmacy_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py"
+  ]
+}

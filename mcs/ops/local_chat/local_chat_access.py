@@ -13,6 +13,7 @@ CROSS_PATIENT = {
     "facility-board": ("scope", "facility"), "search-all": ("scope",), "digest": ("scope", "days"),
     "chats": ("scope", "cursor", "replies_cursor"),
     "homecare.patients": ("scope", "link"), "homecare.scope": ("scope",), "homecare.link_candidates": (),
+    "homecare.professional_directory": ("scope",), "homecare.professional_roles": ("scope",),
     "homecare.participation": (), "homecare.suggestions": ("scope", "kind", "before"),
     "homecare.notifications": ("category", "severity", "unread", "snoozed", "bookmarked", "dismissed", "before"),
     "homecare.notifications.poll": (),

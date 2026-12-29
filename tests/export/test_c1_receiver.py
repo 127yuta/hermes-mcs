@@ -14,7 +14,7 @@ import pytest
 import c1_receiver as receiver
 from c1_contract import C1ContractError
 from c1_envelopes import encode_envelope, intent_hash
-from test_c1_envelopes import _build, _profile, _records, _resign_collection, _split_inputs
+from test_c1_envelopes import GEN, _build, _profile, _records, _resign_collection, _split_inputs
 
 NOW = 10000
 
@@ -59,6 +59,30 @@ def _read_state(sink):
 
 def _item(sink, **kwargs):
     return sink.view(**kwargs)["items"][0]
+
+
+def _assert_items(view, expected, *, state, current_generation):
+    """Compare full-body fixtures by identity, preserving duplicate rows and revision history."""
+    assert view["collection_state"] == state
+    assert view["current_generation"] == current_generation
+    assert sorted(
+        (item["project_id"], item["message_id"],
+         [(r["snapshot_generation_id"], r["available"]) for r in item["revisions"]])
+        for item in view["items"]
+    ) == expected
+    for item in view["items"]:
+        current = item["current"]
+        if current_generation is None:
+            assert current is None
+            continue
+        assert current is not None
+        for record in (current["message"], current["body"]):
+            assert record is not None
+            assert (record["project_id"], record["message_id"], record["snapshot_generation_id"]) == (
+                item["project_id"], item["message_id"], current_generation)
+        assert current["message"]["type"] == "message"
+        assert current["body"]["type"] == "message_body"
+        assert isinstance(current["body"]["body_text"], str)
 
 
 def test_incomplete_ack_is_not_current_and_first_complete_survives_reopen(tmp_path):
@@ -280,9 +304,10 @@ def test_equal_time_distinct_generations_are_unknown_not_arbitrarily_current(tmp
     sink = _sink(tmp_path)
     sink.receive(_generation("g1", 1000))
     sink.receive(_generation("g-other", 1000, "SYNTHETIC OTHER"))
-    assert sink.view()["collection_state"] == "ambiguous"
-    assert sink.view()["current_generation"] is None
-    assert _item(sink)["current"] is None
+    view = sink.view()
+    assert view["collection_state"] == "ambiguous"
+    assert view["current_generation"] is None
+    assert view["items"][0]["current"] is None
 
 
 @pytest.mark.parametrize("truncated,expected", [(False, "not_detected"), (True, "unknown")])
@@ -326,9 +351,11 @@ def test_partial_generation_after_withdraw_does_not_restore_older_current(tmp_pa
         sink.receive(part)
     sink.withdraw(parts[0]["envelope_id"])
     reopened = _sink(tmp_path)
-    assert reopened.view()["collection_state"] == "partial"
-    assert reopened.view()["current_generation"] is None
-    assert all(item["current"] is None for item in reopened.view()["items"])
+    _assert_items(reopened.view(), [
+        (1, 1001, [("older", True), (GEN, False)]),
+        (1, 1002, [(GEN, True)]),
+        (1, 1003, [(GEN, True)]),
+    ], state="partial", current_generation=None)
     assert next(c for c in reopened.collections() if c["set"] == parts[0]["part"]["set"])["evidence"] is None
     assert _read_state(reopened)["selected"]
     with pytest.raises(C1ContractError, match="receiver_envelope_withdrawn"):
@@ -360,9 +387,11 @@ def test_shorter_retention_of_one_part_leaves_a_partial_generation(tmp_path):
     for part in parts[1:]:
         sink.receive(part, now=NOW + 100)
     assert sink.expire(now=NOW + 86400)["expired"] == 1
-    view = sink.view(now=NOW + 86400)
-    assert view["collection_state"] == "partial" and view["current_generation"] is None
-    assert all(item["current"] is None for item in view["items"])
+    for reader in (sink, _sink(tmp_path)):
+        _assert_items(reader.view(now=NOW + 86400), [
+            (1, 1002, [(GEN, True)]),
+            (1, 1003, [(GEN, True)]),
+        ], state="partial", current_generation=None)
 
 
 @pytest.mark.parametrize("after_commit", [False, True])
@@ -382,29 +411,44 @@ def test_atomic_crash_boundary_has_no_half_collection_or_duplicate_revision(
 
     with monkeypatch.context() as patch:
         patch.setattr(receiver, "atomic_write", interrupted)
-        with pytest.raises(OSError):
+        with pytest.raises(OSError, match="synthetic crash boundary"):
             sink.receive(parts[-1])
     reopened = _sink(tmp_path)
-    assert reopened.collections()[0]["status"] == ("complete" if after_commit else "incomplete")
+    complete = [(1, mid, [(GEN, True)]) for mid in (1001, 1002, 1003)]
+    status = "complete" if after_commit else "incomplete"
+    assert reopened.collections()[0]["status"] == status
+    _assert_items(reopened.view(), complete if after_commit else [], state=status,
+                  current_generation=GEN if after_commit else None)
     reopened.receive(parts[-1])
     assert reopened.collections()[0]["status"] == "complete"
-    assert all(len(item["revisions"]) == 1 for item in reopened.view()["items"])
+    for reader in (reopened, _sink(tmp_path)):
+        _assert_items(reader.view(), complete, state="complete", current_generation=GEN)
 
 
-def test_concurrent_instances_serialize_duplicate_receive_without_lost_index(tmp_path):
+def _assert_concurrent_receives(tmp_path, envelopes, generations):
     sink = _sink(tmp_path)
-    instances = [_sink(tmp_path) for _ in range(3)]
-    barrier = Barrier(3)
-    envelope = _generation("g1", 1000)
+    instances = [_sink(tmp_path) for _ in envelopes]
+    barrier = Barrier(len(instances))
+    expected_ids = [envelope["envelope_id"] for envelope in envelopes]
 
-    def receive(instance):
+    def receive(instance, envelope):
         barrier.wait(timeout=5)
         return instance.receive(envelope)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        assert list(pool.map(receive, instances)) == [envelope["envelope_id"]] * 3
-    assert len(_read_state(sink)["envelopes"]) == 1
-    assert len(_item(sink)["revisions"]) == 1
+    with ThreadPoolExecutor(max_workers=len(instances)) as pool:
+        assert list(pool.map(receive, instances, envelopes)) == expected_ids
+    assert set(_read_state(sink)["envelopes"]) == set(expected_ids)
+    _assert_items(sink.view(), [(1, 1001, [(gen, True) for gen in generations])],
+                  state="complete", current_generation=generations[-1])
+
+
+def test_concurrent_instances_serialize_duplicate_receive_without_lost_index(tmp_path):
+    _assert_concurrent_receives(tmp_path, [_generation("g1", 1000)] * 3, ["g1"])
+
+
+def test_concurrent_instances_keep_all_distinct_generations(tmp_path):
+    envelopes = [_generation("g1", 1000), _generation("g2", 2000), _generation("g3", 3000)]
+    _assert_concurrent_receives(tmp_path, envelopes, ["g1", "g2", "g3"])
 
 
 @pytest.mark.parametrize("label", ["", "../escape", "/absolute", "x/y", "x\\y", "a" * 129])

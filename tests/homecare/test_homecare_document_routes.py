@@ -2,6 +2,8 @@
 
 範囲外の文書と存在しない文書の応答がそろうことは test_scope_guard_remaining.py、段階の一覧は test_write_levels.py が持つ。
 """
+import json
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -153,7 +155,8 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
     assert show("document-versions", id=document_id) == {"versions": [{**confirmed["confirmed"], "current": True}]}
     assert show("document-provisions", id=document_id)["provisions"] == [{**handed, "reversed": True}, undone]
     [listed] = show("documents", patient_id=pid)["documents"]
-    assert listed.pop("visit_date") is None  # 一覧だけが持つ訪問の日。訪問に結んでいない文書には無い
+    assert listed.pop("visit_date") is None
+    assert listed.pop("visit_created_at") is None
     assert listed == {key: confirmed[key] for key in listed}
 
 
@@ -201,6 +204,22 @@ def test_a_bundle_outputs_every_confirmed_version_in_one_transaction(world):
     assert made == [read(db, "document-version", id=plan["document_id"])["record"] for plan in plans]
 
 
+def test_bundle_limits_and_last_row_conflict_do_not_leave_output_events(world):
+    db, actor, pid = world
+    entries = [bundled(confirmed_plan(db, actor, pid, memo=f"合成の計画{n}")) for n in range(31)]
+
+    def submit(rows):
+        return write(db, actor, "document.output-bundle", documents=rows)["records"]
+
+    for invalid in ([], entries, [entries[0], {**entries[0], "confirmed_version": 2}]):
+        assert refused(ValueError, lambda: submit(invalid)) == {"error": "bad_request"}
+    stale = {**entries[29], "expected_version": entries[29]["expected_version"] - 1}
+    assert refused(Conflict, lambda: submit([*entries[:29], stale])) == {"error": "version_conflict", "batch_index": 30}
+    assert outputs(db) == 0
+    assert len(submit(entries[:30])) == outputs(db) == 30
+    assert len(submit(entries[30:])) == 1 and outputs(db) == 31
+
+
 def test_a_bundle_binds_each_review_and_never_accepts_answers(world):
     db, actor, pid = world
     entries = []
@@ -229,6 +248,29 @@ def test_a_bundle_records_nothing_when_one_document_has_changed(world):
     assert refused(ValueError, lambda: write(db, actor, "document.output-bundle", documents=[
         bundled(first), {**bundled(draft, 1), "expected_digest": draft["digest"]}])) == {"error": "not_found", "batch_index": 2}
     assert outputs(db) == 0
+
+
+@pytest.mark.parametrize("op", ["document.output", "document.output-bundle"])
+def test_a_previewed_version_is_not_output_once_the_launch_or_the_person_may_not(world, op):
+    db, admin, pid = world
+    printer = records.create(db, "staff", {"name": "合成 印刷"}, actor=admin, registry=REGISTRY)
+    plan = confirmed_plan(db, admin, pid)
+    check = read(db, "document-review", id=plan["document_id"], confirmed_version=1)["digest"]
+    entry = {**bundled(plan), "expected_check": check}
+    body = {"documents": [entry]} if op == "document.output-bundle" else entry
+
+    def refused_unchanged(allowed):
+        before = list(db.iterdump())
+        answer = refused(ValueError, lambda: write(db, printer["staff_id"], op, allowed=allowed, **body))
+        assert list(db.iterdump()) == before
+        return answer["error"]
+
+    assert refused_unchanged({12}) == "project_not_allowed"
+    write(db, printer["staff_id"], op, allowed={11}, **body)  # 同じ要求は、範囲の中では出力できる
+    assert outputs(db) == 1
+    records.update(db, "staff", printer["staff_id"], {"active": False}, expected_version=printer["version"],
+                   actor=admin, registry=REGISTRY)
+    assert refused_unchanged({11}) == "actor_required"
 
 
 @pytest.mark.parametrize("shape", ["empty", "too_many", "duplicate", "extra_key", "not_a_list"])
@@ -358,6 +400,7 @@ def deferred(world, tmp_path, monkeypatch):
     monkeypatch.setattr(runs, "load_config_checked", lambda **kw: {})
     monkeypatch.setattr(runs.contract, "readiness", lambda *a, **kw: "ready")
     monkeypatch.setattr(runs.local_llm, "resolve", lambda cfg: ("", "合成"))
+    actual_ask = runs.inference.ask
     monkeypatch.setattr(runs.inference, "ask", ask)
     manager = runs.Runs(homecare_store.default_path(tmp_path), REGISTRY, root=tmp_path)
     shared = dict(registry=REGISTRY, inference_runs=manager, allowed={11})
@@ -466,6 +509,80 @@ def test_document_purpose_requires_the_document_route_and_its_owner(deferred):
     assert not w.queue and not w.db.execute("SELECT 1 FROM document_sessions").fetchone()
 
 
+@pytest.mark.parametrize("stage", ["composing", "before_spawn", "busy", "closed", "session_cancelled", "normal"])
+def test_document_suggestion_serializes_only_the_launch_with_cancellation(deferred, monkeypatch, stage):
+    from contextlib import contextmanager
+    import owned_process
+
+    w = deferred
+    events = []
+    purpose = runs.contract.Purpose(
+        "合成", "nursing.suggest.enabled", {"day": str}, lambda db, ids: w.pid,
+        lambda db, ids: ({"day": "2026-06-10"}, [1]), "合成", {"type": "object"}, 20, 100, 1,
+        lambda data, answer: "合成の候補")
+    monkeypatch.setitem(REGISTRY.inferences, w.code, purpose)
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+
+    def cancel():
+        homecare_api.write(w.db, "inference.cancel", dict(actor=w.actor, patient=w.pid, run=token), **w.shared)
+
+    def compose(day, items):
+        cancel()
+        return DRAFTER.compose(day, items)
+
+    if stage == "composing":
+        monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note",
+                            replace(REGISTRY.document_drafters["nursing.note"], compose=compose))
+    token = w.start()["run"]
+
+    @contextmanager
+    def fds():
+        events.append("prepared")
+        if stage == "before_spawn":
+            cancel()
+        elif stage == "closed":
+            w.manager.close()
+        elif stage == "session_cancelled":
+            pipeline.cancel(w.db, w.manager.jobs[token].session, actor=w.actor)
+        elif stage == "busy":
+            w.db.execute("BEGIN IMMEDIATE")
+        yield {}
+
+    def wait_for_writer(delay):
+        events.append(("wait", w.manager.lock.locked()))
+        w.db.execute("ROLLBACK")
+        cancel()
+
+    def communicate(**kw):
+        events.append(("reply", w.manager.lock.locked()))
+        return '{"state":"answered","answer":{}}', ""
+
+    def launch(*args, **kw):
+        events.append(("launch", w.manager.lock.locked()))
+        return SimpleNamespace(returncode=0, communicate=communicate)
+
+    monkeypatch.setattr(owned_process, "_inherited_fds", fds)
+    monkeypatch.setattr(owned_process.subprocess, "Popen", launch)
+    if stage == "busy":
+        monkeypatch.setattr(runs, "time", SimpleNamespace(monotonic=runs.time.monotonic, time=runs.time.time,
+                                                         sleep=wait_for_writer))
+    try:
+        w.queue.pop()()
+    finally:
+        if w.db.in_transaction:
+            w.db.execute("ROLLBACK")
+    if stage == "normal":
+        assert events == ["prepared", ("launch", True), ("reply", False)]
+        assert w.poll(token)["state"] == "done" and w.state() == "closed"
+    else:
+        expected = [] if stage == "composing" else ["prepared"]
+        if stage == "busy":
+            expected.append(("wait", False))
+        assert events == expected
+        assert w.state() == ("failed" if stage == "closed" else "cancelled")
+        assert documents.row(w.db, w.note["document_id"])["version"] == w.note["version"]
+
+
 def test_cancellation_while_waiting_for_inference_discards_the_late_answer(deferred, monkeypatch):
     w = deferred
     token = w.start()["run"]
@@ -524,3 +641,27 @@ def test_conflict_during_suggestion_fails_and_releases_the_session(deferred, mon
     polled = w.poll(token)
     assert polled["state"] == "failed" and polled["reason"] == "version_conflict" and "value" not in polled
     assert "visit_day" not in documents.get(w.db, REGISTRY, w.note["document_id"])["values"]
+
+
+@pytest.mark.parametrize("op", ["document.output", "document.output-bundle"])
+def test_same_print_request_records_only_the_first_attempt_and_never_stores_a_paper(world, op):
+    db, actor, pid = world
+    plan = confirmed_plan(db, actor, pid)
+    entry = bundled(plan)
+    body = {"documents": [entry]} if op == "document.output-bundle" else entry
+    stamp = int(time.time() * 1000)
+    key = f"{stamp}-synthetic-print-1"
+
+    def send(token):
+        return write(db, actor, op, request_key=token, **body)
+
+    send(key)
+    receipt, = db.execute("SELECT answer_json FROM write_requests WHERE request_key=?", (key,)).fetchone()
+    assert json.loads(receipt) == [{"output_ids": [1]}, None]
+    assert refused(Conflict, lambda: send(key)) == {"error": "output_already_recorded"}
+    assert outputs(db) == 1
+    with pytest.raises(records.InvalidFields):
+        send(f"{stamp - 86400000}-synthetic-print-2")
+    assert outputs(db) == 1
+    send(f"{stamp}-synthetic-print-3")
+    assert outputs(db) == 2

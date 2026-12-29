@@ -40,8 +40,8 @@ class _Indexes(dict):
         self.db = db
 
     def __missing__(self, project_id):
-        from project_metadata_view import MetadataIndex
-        self[project_id] = MetadataIndex(self.db, project_id)
+        from project_metadata_view import _RegisteredMetadataIndex
+        self[project_id] = _RegisteredMetadataIndex(self.db, project_id)
         return self[project_id]
 
 
@@ -122,15 +122,21 @@ def registered_data(db, scope, project_id, limit, *, unfetched_items=False,
         targets = [dict(row) for row in db.execute(query + (" LIMIT ?" if limit is not None else ""),
                                                    [*params, limit] if limit is not None else params)]
     records = []
+    previous_pid = None
     for target in targets:
+        pid = target["project_id"]
+        # Both paths sort targets by patient. Keep any prefetched indexes for later patients.
+        if previous_pid is not None and previous_pid != pid:
+            del indexes[previous_pid]
+        previous_pid = pid
         result = target.pop("_result", None) or get_project_metadata(
-            db, target["project_id"], target["dataset"], item_id=target["item_id"], now=now,
+            db, pid, target["dataset"], item_id=target["item_id"], now=now,
             name_failed_item=scope == "detail" and unfetched_items and target["dataset"] == "observation_values",
-            index=indexes[target["project_id"]])
+            index=indexes[pid])
         if result["definition"] is None and target.get("_item_row") is not None:
             # no values attempt carries a definition yet: the validated item list names the item
             result = {**result, "definition": target["_item_row"]}
-        record = {"project_id": target["project_id"], "dataset": target["dataset"],
+        record = {"project_id": pid, "dataset": target["dataset"],
                   "source": "mcs_structured", "state": result["state"],
                   "rows_total": len(result["rows"]),
                   "rows_truncated": limit is not None and len(result["rows"]) > limit}

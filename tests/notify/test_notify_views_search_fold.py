@@ -79,11 +79,16 @@ def test_loop_candidate_counts_only_current_revision(led):
                                 "period_check_version": rollup_builder.PERIOD_CHECK_VERSION}), NOW))
 
     def mark(revision):
+        import rollup
         led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,"
                        "meta,created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                        (json.dumps({"origin": {"revision": revision}}), NOW))
-        text = notify_patient_summary.patient_summary_text(led.db, 1)[1]
-        assert "集約現行性 不明" in text and "未完了のやり取りの候補" not in text
+        row = led.db.execute(
+            "SELECT content,meta FROM artifacts WHERE kind='patient_rollup' AND project_id=1 "
+            "ORDER BY artifact_id DESC LIMIT 1"
+        ).fetchone()
+        cached = rollup.current_cached_refs(led.db, 1, json.loads(row["content"]), row["meta"])
+        assert cached.get("rollup_freshness") == "unknown"
         return "未完了のやり取りの候補" in "\n".join(notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
 
     assert mark("0" * 64) is False                     # stale generation

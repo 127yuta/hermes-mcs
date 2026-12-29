@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "処方量と薬価単位に換算した量を併記",
+  "summary": "処方の入力時や登録前の確認、履歴、紙の原指示との比較で、元の用量と換算後の量を見比べられます。例えば、1容器が250mLのときは「3容器」に「薬価単位 750mL相当」と併記します。",
+  "upgrade": "追加操作は不要です。保存する用量や単位、登録の確認手順は変わりません。",
+  "details": [
+    "登録する用量に単位変換係数を1回だけ掛けます。分割調剤の今回数量や日数は重ねて掛けません。",
+    "紙の原指示に換算先の単位がない場合は係数だけを示します。お薬手帳の調剤結果には処方の換算を適用しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_registration.js"
+  ]
+}

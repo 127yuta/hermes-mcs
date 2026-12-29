@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "事業所や共有MCSアカウントの変更を拒否したのに適用済みと記録する問題を修正",
+  "summary": "この端末に登録した事業所や共有MCSアカウントと設定が一致しない場合、「mcs settings plan」は変更できない理由を表示します。「mcs settings apply」は変更を拒否し、その結果を記録します。",
+  "upgrade": "追加の操作は不要です。過去の操作記録は変更しません。",
+  "details": [
+    "設定を1つのファイルにまとめた場合も提供元ごとに分けた場合も、変更前と変更後の設定を登録内容と照合します。",
+    "保存時にも登録内容を確認します。人による承認の条件は変わりません。"
+  ],
+  "refs": ["mcs/ops/settings_cli.py", "mcs/ops/settings_ops.py", "mcs/ops/setup/config_edit.py"]
+}

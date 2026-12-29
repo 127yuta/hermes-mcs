@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,11 @@ from slack_actions_testkit import _no_modal_wait  # noqa: F401  (used via usefix
 
 ROOT = Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.usefixtures("_no_modal_wait")
+
+
+class RateLimited(Exception):
+    response = SimpleNamespace(status_code=429, data={"error": "ratelimited"},
+                               headers={"Retry-After": "0"})
 
 
 def test_legacy_defer_token_reaches_the_runner_retired_response(tmp_path):
@@ -844,8 +850,74 @@ def test_drug_answers_use_only_verified_card_thread(tmp_path, kind, thread):
         else:
             assert len(app.client.messages) == 1
             assert "thread_ts" not in app.client.messages[0]
+            assert "本文配信が確認できません" in app.client.messages[0]["text"]
             assert "合成薬剤詳細" not in app.client.messages[0]["text"]
         assert not reg.followups()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("thread,page_count,failures,expected", [
+    # Count failed sends and 429 retries. In the expected sequence, None is the card-face note.
+    (TS, 1, {1: TimeoutError}, [1]),
+    (TS, 1, {2: TimeoutError}, [1, None]),
+    (TS, 4, {1: RuntimeError}, [1]),
+    (TS, 4, {2: RuntimeError}, [1, 2]),
+    (None, 4, {2: RuntimeError}, [1, 2]),
+    (TS, 4, {4: TimeoutError}, [1, 2, 3, 4]),
+    (TS, 4, {2: RateLimited}, [1, 2, 2, 3, 4, None]),
+    (TS, 4, {2: RateLimited, 3: RateLimited}, [1, 2, 2]),
+])
+def test_view_answer_stops_at_first_failed_send(tmp_path, thread, page_count, failures, expected):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="meds")
+        pin = {**reg.token(TOKEN), "card_key": "synthetic-card", "kind": "thread",
+               "verified_thread_id": thread, "verified_card_message_id": TS}
+        reg.put_tokens({TOKEN: pin})
+        await actions._action(ack, *click())
+        env = command(dirs)
+        pages = [str(i + 1) * 1800 for i in range(page_count)]
+        nav = "e" * 32
+        result(dirs, env["request_id"], request_id=env["request_id"],
+               outcome="applied", action="body", body="\n".join(pages),
+               token_ctx={nav: {**pin, "actor": "slack:T_SYNTHETIC:U_OPERATOR", "ephemeral": True}},
+               navigation=[{"id": "meds", "ui": "button", "label": "次の5件", "token": nav}])
+        attempts = []
+
+        async def post(**message):
+            attempts.append(message)
+            if failure := failures.get(len(attempts)):
+                raise failure()
+
+        app.client.chat_postEphemeral = post
+        await actions.sweep_followups()
+        assert reg.followup(env["command_id"]) is None
+        await actions.sweep_followups()
+        assert [(m.get("thread_ts"), m["text"].split("\n", 1)[-1]) for m in attempts] == [
+            (thread, pages[i - 1]) if i is not None else (None, "💊 結果をこのカードのスレッドに表示しました。")
+            for i in expected]
+        assert all(m["user"] == "U_OPERATOR" and m["channel"] == SCOPE["channel_id"] for m in attempts)
+        assert [(i, button["value"]) for i, m in enumerate(attempts)
+                for block in m["blocks"] if block["type"] == "actions"
+                for button in block["elements"]] == [(0, nav)]
+        assert reg.token(nav)["verified_thread_id"] == thread
+    asyncio.run(scenario())
+
+
+def test_empty_thread_answer_consumes_only_the_matching_result_without_a_note(tmp_path):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="meds")
+        reg.put_tokens({TOKEN: {**reg.token(TOKEN), "verified_thread_id": TS}})
+        await actions._action(ack, *click())
+        env = command(dirs)
+        result(dirs, env["request_id"], request_id="other", outcome="applied", action="body", body="OTHER")
+        await actions.sweep_followups()
+        assert reg.followup(env["command_id"])["request_id"] == env["request_id"]
+        # An obsolete stamp yields an intentionally empty answer, even with a thread pin.
+        result(dirs, env["request_id"], request_id=env["request_id"],
+               outcome="rejected", stamp_reselect=True, error="source_changed")
+        await actions.sweep_followups()
+        assert reg.followup(env["command_id"]) is None
+        assert not app.client.messages
     asyncio.run(scenario())
 
 
@@ -1509,12 +1581,7 @@ def test_summary_rechecks_route_and_host_before_reading_and_sending(
 
 
 def test_summary_does_not_retry_a_rate_limited_send_after_route_changes(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from adapters.common import summary
-
-    class RateLimited(Exception):
-        response = SimpleNamespace(status_code=429, data={"error": "ratelimited"},
-                                   headers={"Retry-After": "0"})
 
     async def scenario():
         actions, app, _, dirs = fixture(tmp_path)
@@ -1547,12 +1614,7 @@ def test_summary_does_not_retry_a_rate_limited_send_after_route_changes(tmp_path
 @pytest.mark.parametrize("change", ["interactive_off", "epoch_changed", "host_replaced"])
 def test_native_command_stops_sending_after_authority_changes(tmp_path, monkeypatch,
                                                             change_at, change):
-    from types import SimpleNamespace
     from adapters.common import commands
-
-    class RateLimited(Exception):
-        response = SimpleNamespace(status_code=429, data={"error": "ratelimited"},
-                                   headers={"Retry-After": "0"})
 
     async def scenario():
         actions, app, _, dirs = fixture(tmp_path)
@@ -1739,9 +1801,12 @@ def test_plain_ephemeral_body_uses_verbatim_plain_text_blocks(tmp_path):
 
 
 @pytest.mark.parametrize("close_route", [False, True])
-def test_normal_followup_rechecks_route_after_result_read(tmp_path, monkeypatch, close_route):
+@pytest.mark.parametrize("kind", ["body", "meds"])
+def test_normal_followup_rechecks_route_after_result_read(tmp_path, monkeypatch, close_route, kind):
     async def scenario():
-        actions, app, _, dirs = fixture(tmp_path)
+        actions, app, reg, dirs = fixture(tmp_path, kind=kind)
+        if kind == "meds":
+            reg.put_tokens({TOKEN: {**reg.token(TOKEN), "verified_thread_id": TS}})
         await actions._action(ack, *click())
         env = command(dirs)
         result(dirs, env["request_id"], request_id=env["request_id"],

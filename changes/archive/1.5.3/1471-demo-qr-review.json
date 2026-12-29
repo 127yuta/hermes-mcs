@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "体験版でQRの訂正内容と下書きの種類を取り違えないようにしました",
+  "summary": "QRの見本で「訂正」を選んだ後、内容が元のままか空欄の間は「訂正中」と表示します。内容を直すか「採用」「見送り」を選ぶと、確認済みにできます。報告書と計画書を切り替えると、選んだ種類の下書きだけを表示します。",
+  "upgrade": "追加の設定は不要です。体験版だけの変更です。",
+  "details": [
+    "処方箋とお薬手帳の両方のQRを読み取れる版だけに見本を表示します。非対応の版でも処方履歴を確認できます。",
+    "一般公開版の通信量を測るときは、認証付きのプレビューを対象から外します。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/demo.js",
+    "scripts/development/careboard_demo/scenarios.py",
+    "scripts/development/careboard_demo/site_server.mjs"
+  ]
+}

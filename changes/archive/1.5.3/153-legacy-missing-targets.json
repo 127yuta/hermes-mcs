@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "追加指示の対象が見つからない処方をほかの処方から分けて表示",
+  "summary": "旧処方で追加指示や調製の対象の薬が見つからなくても、ほかの処方を履歴や年表、調剤ボードで確認できます。該当する処方の前回Doと調剤の進行、確認表の出力は止めます。",
+  "upgrade": "追加操作は不要です。該当する処方は原本を確認してください。誤登録の場合は従来の権限で取り消せます。",
+  "details": [
+    "行の対応が分からないまま、別の薬に指示を付け替えたり、さらに古い処方を前回Doに選んだりしません。",
+    "明細を確認できない処方は、訂正や服用期間の確認、取消の撤回も止めます。閲覧だけでは保存内容は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_life_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_prep.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_sources.py",
+    "tests/homecare/test_pharmacy_legacy_portion_codes.py"
+  ]
+}

@@ -5,8 +5,14 @@ including when a table is absent, so the numbers and keys on the screens do not 
 """
 from collections import Counter, defaultdict
 from datetime import date
+from functools import wraps
 import json
+import math
 
+import homecare_coverages
+import pharmacy_facility_standards as facility_standards_mod
+import pharmacy_requirements as requirements
+import pharmacy_round_summary
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
@@ -19,6 +25,7 @@ LABELS = {
     "enrollment": "在宅協力薬局の登録",
     "settlement": "協力薬局への依頼と精算",
     "unavailable": "協力薬局の台帳を参照できません。",
+    "doc_missing": "協力薬局の初回文書の交付記録なし",
 }
 
 
@@ -29,8 +36,9 @@ def _scalar(db, sql, params=()):
 
 def cooperation_counts(db):
     """Current enrollment and case states, independent of billing eligibility or payment amounts."""
+    recorded, args = requirements.cooperation_contact_sql(db)
     counts = dict(db.execute(
-        """SELECT count(*) AS coop_total,
+        f"""SELECT count(*) AS coop_total,
                   count(*) FILTER (WHERE status='active') AS coop_active,
                   count(*) FILTER (WHERE status='preparing') AS coop_preparing,
                   count(*) FILTER (WHERE status='suspended') AS coop_suspended,
@@ -38,8 +46,8 @@ def cooperation_counts(db):
                   count(*) FILTER (WHERE status IN ('active','preparing') AND contracted=0) AS coop_contract,
                   count(*) FILTER (WHERE status IN ('active','preparing') AND patient_explained=0) AS coop_patient,
                   count(*) FILTER (WHERE status IN ('active','preparing') AND professions_explained=0) AS coop_team,
-                  count(*) FILTER (WHERE status IN ('active','preparing') AND initial_document_delivered=0) AS coop_doc
-           FROM pharmacy_cooperation_enrollments""").fetchone())
+                  count(*) FILTER (WHERE status IN ('active','preparing') AND NOT {recorded}) AS coop_doc
+           FROM pharmacy_cooperation_enrollments e""", args).fetchone())
     counts.update(db.execute(
         """SELECT count(*) AS cases_total,
                   count(DISTINCT patient_id) AS cases_people,
@@ -64,13 +72,66 @@ def office_counts(db):
     return cooperation_counts(db)
 
 
+def interventions(db, params, ctx):
+    """Only a signed-in performer may request their own period, separately from the office overview."""
+    return pharmacy_round_summary.read(db, params, ctx)
+
+
+def facility_standards(db, *, end_date=None, start_date=None):
+    """Ledger counts and the separate references in force at the end of the period (#1346)."""
+    return facility_standards_mod.evaluate(db, end_date=end_date, start_date=start_date)
+
+
+def legacy_facility_display(result):
+    """旧画面の表だけに合わせる。集計元の items と ledger_rows は変更しない。"""
+    groups = []
+    notes = [result["note"]]
+    for group in result["groups"]:
+        # 旧画面は空の基準にも「回以上」を付ける。未適用の行は表から外して理由を示す。
+        if group["reference_status"] != "verified":
+            since = group["planned_effective_on"]
+            reason = f"新基準の施行前です（{since}施行）。" if since else "この期間の基準は未確認です。"
+            notes.append(f"{group['label']}は{reason}")
+            continue
+        rows = []
+        for item in group["items"]:
+            ratio = item["min_ratio_percent"]
+            if ratio is not None:
+                # 旧画面は割合にも必ず「以上」を付け、未確認の件数には単位を付ける。
+                item = {**item, "label": f"{item['label']}（割合は{ratio}%超）",
+                        "record_kind_label": item["reference_period"], "min_ratio_percent": None,
+                        "ratio_operator": None, "status": "not_recorded"}
+            rows.append(item)
+        groups.append({**group, "items": rows})
+    for row in result["ledger_rows"]:
+        if row["counted"] is None:
+            notes.append(f"{row['label']}は台帳に記録がありません。")
+        else:
+            notes.append(f"{row['label']}は{row['counted']}{row['unit']}。")
+    return {**result, "groups": groups, "note": "".join(notes)}
+
+
+def facility_standards_report(r, db):
+    """Compare the same ledger observations across periods, even when the reference changes."""
+    if r.kind:
+        return
+    from office_report import UNREAD
+    result = facility_standards(db, end_date=r.end.isoformat())
+    # The existing title is also the key for a shared favorite.
+    r.add("体制基準に関わる年間実績（12か月目安）",
+          *((row["label"], UNREAD if row["counted"] is None else row["counted"], row["unit"])
+            for row in result["ledger_rows"]))
+
+
 def overview(db, day, month_start, month_end):
-    """The ledger overview's pharmacy items: patients without today's insurance, and drafts of its documents."""
+    """The ledger overview's pharmacy items: patients without today's insurance, and drafts of its documents.
+
+    ``no_coverage`` stays None while the insurance periods are not yet moved to the core's table: they are unread, not absent."""
     patients = {"no_coverage": None}
-    if table_exists(db, "pharmacy_patient_coverages"):
+    if table_exists(db, "patient_coverages") and not homecare_coverages.migration_pending(db):
         patients["no_coverage"] = _scalar(
             db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' AND NOT EXISTS (SELECT 1 FROM "
-                "pharmacy_patient_coverages c WHERE c.patient_id=p.patient_id "
+                "patient_coverages c WHERE c.patient_id=p.patient_id "
                 "AND c.started_on<=? AND (c.ended_on IS NULL OR c.ended_on='' OR c.ended_on>=?))",
             (day, day))
     records = {}
@@ -99,16 +160,19 @@ def _text_day(value):
 
 
 def coverage_rows(db, day):
-    """``(patient_id, kind)`` of the insurance periods covering ``day``; an absent table raises as the report expects."""
+    """``(patient_id, kind)`` of the insurance periods covering ``day``; an absent table, or periods not yet moved to it,
+    raises as the report expects."""
+    if homecare_coverages.migration_pending(db):
+        raise ValueError("coverage_migration_pending")
     return db.execute(
-        "SELECT patient_id,kind FROM pharmacy_patient_coverages "
+        "SELECT patient_id,kind FROM patient_coverages "
         "WHERE started_on<=? AND (ended_on='' OR ended_on>=?)", (day, day)).fetchall()
 
 
-def expected_next(db, patient_id):
-    """The day the latest prescription runs out plus one, or None."""
+def expected_next(db, patient_ids):
+    """The day the latest prescription runs out plus one, as {patient_id: ISO day}; patients without one are left out."""
     import pharmacy_expected
-    return pharmacy_expected.expected_next(db, patient_id)
+    return {patient: day for patient in patient_ids if (day := pharmacy_expected.expected_next(db, patient))}
 
 
 def confirmed_records_by_staff(db, r, cohort, cohort_args):
@@ -210,11 +274,12 @@ def current_documents(r, db, cohort, args):
 
 def cooperation(r, db):
     from office_report import average, middle, ratio
+    recorded, args = requirements.cooperation_contact_sql(db)
     active, registered, ready = db.execute(
-        """SELECT count(*),count(e.patient_id),
-        count(*) FILTER(WHERE contracted AND patient_explained AND professions_explained AND initial_document_delivered)
+        f"""SELECT count(*),count(e.patient_id),
+        count(*) FILTER(WHERE contracted AND patient_explained AND professions_explained AND {recorded})
         FROM patients p LEFT JOIN pharmacy_cooperation_enrollments e ON e.patient_id=p.patient_id AND e.status='active'
-        WHERE p.status='active'""").fetchone()
+        WHERE p.status='active'""", args).fetchone()
     r.add("協力薬局・現在", ("利用患者の登録率", ratio(registered, active), "%"),
           ("契約・説明・文書が揃う登録", ready, "人"), ("登録のうち手続き完了率", ratio(ready, registered), "%"))
     raw_rows = [dict(row) for row in db.execute(
@@ -250,10 +315,24 @@ def cooperation(r, db):
                 f"WHERE kind='pharmacy.cooperation.case.update' AND entity_id IN ({marks}) ORDER BY event_id",
                 tuple(case_created)):
             old, new = json.loads(before), json.loads(after)
-            if old.get("status") == "requested" and new.get("status") in ("accepted", "reported", "settled") \
-                    and case_created[case_id] <= at:
-                acceptance.append((at - case_created[case_id]) / 3600)
-                case_created.pop(case_id, None)
+            if not isinstance(old, dict):
+                raise ValueError("invalid_cooperation_history")
+            if old.get("status") != "requested":
+                continue
+            if not isinstance(new, dict):
+                raise ValueError("invalid_cooperation_history")
+            if new.get("status") not in ("accepted", "reported", "settled"):
+                continue
+            if not math.isfinite(at):
+                raise ValueError("invalid_cooperation_history")
+            # Count the first eligible update in audit order, even if the case is later reopened.
+            if case_id not in case_created or at < case_created[case_id]:
+                continue
+            seconds = at - case_created[case_id]
+            if not math.isfinite(seconds):
+                raise ValueError("invalid_cooperation_history")
+            acceptance.append(seconds / 3600)
+            del case_created[case_id]
     r.add("協力薬局・受諾までの時間", ("登録から受諾の記録まで・中央値", middle(acceptance), "時間"),
           ("同・90パーセンタイル", None if not acceptance else sorted(acceptance)[int((len(acceptance) - 1) * .9)], "時間"),
           ("時間を計測できた受諾", len(acceptance), "件"))
@@ -317,7 +396,23 @@ def prescriptions(r, db):
           ("患者あたりの異なる薬品名", average([len(v) for v in patients.values()]), "種類"))
 
 
+def _with_tables(hook, db_at=1):
+    """``hook``, answering None (no section, no days) on a ledger where the pharmacy has never been enabled.
+
+    Only the absence of every pharmacy table means that. A ledger missing some of them still raises, so a damaged
+    or unreadable ledger is reported as unread and never as having nothing."""
+    @wraps(hook)
+    def answer(*args):
+        held = args[db_at].execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name GLOB 'pharmacy_*' LIMIT 1")
+        return hook(*args) if held.fetchone() is not None else None
+    return answer
+
+
 # The dated office report's hooks (office_report_homecare): whole sections and the parts of shared sections.
-office_report = {"prescriptions": prescriptions, "documents": documents, "current_documents": current_documents,
-                 "cooperation": cooperation, "coverage_rows": coverage_rows, "expected_next": expected_next,
+# ``coverage_rows`` reads the core's table and must answer without the pharmacy's; ``confirmed_records_by_staff``
+# tells an absent table by itself.
+office_report = {"prescriptions": _with_tables(prescriptions), "documents": _with_tables(documents),
+                 "current_documents": _with_tables(current_documents), "cooperation": _with_tables(cooperation),
+                 "facility_standards": _with_tables(facility_standards_report),
+                 "coverage_rows": coverage_rows, "expected_next": _with_tables(expected_next, db_at=0),
                  "confirmed_records_by_staff": confirmed_records_by_staff}

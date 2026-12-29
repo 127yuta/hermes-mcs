@@ -7,12 +7,12 @@
 
 | 知りたいこと | 開く場所 |
 |---|---|
-| 全体の計画 | ラベル [`roadmap`](https://github.com/127yuta/hermes-mcs/issues?q=is%3Aopen+label%3Aroadmap) の issue |
-| 自分（Yusukeさん）がやること | [`要オーナー対応`](https://github.com/127yuta/hermes-mcs/issues?q=is%3Aopen+label%3A%E8%A6%81%E3%82%AA%E3%83%BC%E3%83%8A%E3%83%BC%E5%AF%BE%E5%BF%9C) |
-| 今すぐ出すもの | [`即時適用`](https://github.com/127yuta/hermes-mcs/issues?q=is%3Aopen+label%3A%E5%8D%B3%E6%99%82%E9%81%A9%E7%94%A8) |
-| 次の版に入るもの | [版ラベルの一覧](https://github.com/127yuta/hermes-mcs/labels)から次の版のラベルで検索（今どの版かは [#926](https://github.com/127yuta/hermes-mcs/issues/926) を確認） |
-| Mac での作業が要るもの | [`要実機作業`](https://github.com/127yuta/hermes-mcs/issues?q=is%3Aopen+label%3A%E8%A6%81%E5%AE%9F%E6%A9%9F%E4%BD%9C%E6%A5%AD) |
-| まだ振り分けていない issue | [`要トリアージ`](https://github.com/127yuta/hermes-mcs/issues?q=is%3Aopen+label%3A%E8%A6%81%E3%83%88%E3%83%AA%E3%82%A2%E3%83%BC%E3%82%B8) |
+| 全体の計画 | ラベル [`roadmap`](https://github.com/127yuta/machisoi/issues?q=is%3Aopen+label%3Aroadmap) の issue |
+| 自分（Yusukeさん）がやること | [`要オーナー対応`](https://github.com/127yuta/machisoi/issues?q=is%3Aopen+label%3A%E8%A6%81%E3%82%AA%E3%83%BC%E3%83%8A%E3%83%BC%E5%AF%BE%E5%BF%9C) |
+| 今すぐ出すもの | [`即時適用`](https://github.com/127yuta/machisoi/issues?q=is%3Aopen+label%3A%E5%8D%B3%E6%99%82%E9%81%A9%E7%94%A8) |
+| 次の版に入るもの | [版ラベルの一覧](https://github.com/127yuta/machisoi/labels)から次の版のラベルで検索（今どの版かは [#926](https://github.com/127yuta/machisoi/issues/926) を確認） |
+| Mac での作業が要るもの | [`要実機作業`](https://github.com/127yuta/machisoi/issues?q=is%3Aopen+label%3A%E8%A6%81%E5%AE%9F%E6%A9%9F%E4%BD%9C%E6%A5%AD) |
+| まだ振り分けていない issue | [`要トリアージ`](https://github.com/127yuta/machisoi/issues?q=is%3Aopen+label%3A%E8%A6%81%E3%83%88%E3%83%AA%E3%82%A2%E3%83%BC%E3%82%B8) |
 
 ## ラベルの種類
 
@@ -32,71 +32,97 @@
 
 - `即時適用`: 期限切れや停止を避けるため、通常の版を待たずに出すもの。例: クラウド料金表の再確認。
 - `v1.2.0`: その版に入れると決めたもの。版のラベルと同名のマイルストーンもあり、完了率を見られます。ただしラベルとマイルストーンの関連付けは自動ではありません。版が決まった issue・PR には両方を個別に設定し、版の変更時も両方を見直します。マイルストーンは計画中の版と、所有者が決めた版にだけ作るため、版ラベルの数とは一致しません。
-- `v1.3.4`〜`v1.13.0`: 版の割当の正本は各 issue のラベルで、実装順は [#926](https://github.com/127yuta/hermes-mcs/issues/926)（全体の実装順と受入判定）を見ます。この範囲の版はラベルだけで管理します。同名のマイルストーンは labels-sync が定義から作りますが、open の issue は紐づけていません。
+- `v1.3.4`〜`v1.13.0`: 版の割当の正本は各 issue のラベルで、実装順は [#926](https://github.com/127yuta/machisoi/issues/926)（全体の実装順と受入判定）を見ます。この範囲の版はラベルだけで管理します。同名のマイルストーンは labels-sync が定義から作りますが、open の issue は紐づけていません。
 - `版未定`: 計画には入っているが、版はまだ決めていないもの。
 
 ラベルを付けても merge・リリース・配備の承認にはなりません。それらは今までどおり Yusukeさんが明示した範囲だけ行います。
 
 ## 作業の流れ
 
+issue の作成・編集やラベルの操作は、許可された範囲で行います。版の実装依頼で進めてよい範囲は下の「実装グループ」で確認してください。
+
 1. **issue を作る**: テンプレート（不具合・機能/改善）を選ぶと `要トリアージ` と仮の種別ラベル（`bug` または `enhancement`）が付きます。患者名・投稿本文・秘密値は記載せず、実データのログ・画面・スクリーンショット・添付ファイルは匿名化したものも含め掲載しません。再現例は完全合成にしてください。白紙の issue は作れません。脆弱性・秘密情報・データ取扱いの問題は issue にせず、非公開の脆弱性報告（`SECURITY.md`「報告」）を使います。
 2. **振り分ける**: `bug` は不具合、`enhancement` は新しい機能、既存機能の改善は `improvement` です。種別が違う場合は現在の種別ラベルだけを外して正しいものに付け替え、他の軸のラベルは残します。版（`版未定`を含め1つ）・領域・必要な対応を選び、分類が終わってから `要トリアージ` を外します。大きな計画は `roadmap` の issue の子 issue（sub-issue）にします。
-3. **PR を出す**　版に向けた実装は下の「実装グループ」で進め、PR は版ごとに1本だけ作ります。それ以外の修正は main 向けの PR にします。テンプレートの「概要・関連・取り込み先・利用者への影響・更新時の操作・検証」を埋めます。default branch 向けで issue 全体を解決する場合だけ本文に `Closes #番号`、補助PR・一部対応は `Related: #番号` を書きます。版のラベルを1つ付けます。領域と size は自動で付きます。
-   push はまとめます。手元で `make lint`・`python3 ci/gates.py` を通し、いま分かっている直しを1つの push に入れてから出します。同じブランチへ続けて push すると前の CI が取り消され、使ったランナー時間が無駄になります（量は [VERSION_MAINTENANCE.md](VERSION_MAINTENANCE.md)「CI の消費を測る」のコマンドで分かります）。
-4. **merge・リリース**: default branch 向けの解決キーワード付きPRをそこへmergeすると、対応するissueが自動で閉じます。別branch向けの補助PRではキーワードが無視され、自動で閉じません。リリースは `release-mcs` skill と [RELEASE_NOTES.md](RELEASE_NOTES.md) の手順に従います。
-5. **配備**: `要実機作業`・`要再起動` の付いた変更は、配備のあとに gateway・LINE WORKS アダプターの再起動まで済んだか確認します。
+3. 版の実装は下の「実装グループ」に従い、完成時に `release/<版>` から既定ブランチの main へ通常の PR を1本だけ出します。下書きにはしません。
+   テンプレートの「概要・関連・取り込み先・利用者への影響・更新時の操作・検証」を埋め、各グループの目的と作業のチェックリスト、変更記録の識別子、検証結果をまとめます。版のラベルは1つです。領域と size は自動で付きます。
+   連続した push で前の CI が取り消されるため、分かっている修正はまとめて push します。消費時間の調べ方は [VERSION_MAINTENANCE.md](VERSION_MAINTENANCE.md)「CI の消費を測る」を参照してください。
+4. main へのマージとリリースはそれぞれ承認を得てから行います。main にマージすると、PR 本文で解決を指定した issue が自動で閉じます。リリースは `release-mcs` skill と [RELEASE_NOTES.md](RELEASE_NOTES.md) の手順に従います。
+5. 配備や再起動にも別の承認が必要です。`要実機作業`・`要再起動` の付いた変更は配備後に必要な gateway・LINE WORKS アダプターの再起動まで済んだか確認します。
 
 版の実装を始める前の整備（リファクタリング・デッドコードの削除・不要なテストの削除）は [版の開始前の整備](VERSION_MAINTENANCE.md) の標準手順に従います。各版の実行計画の issue には、入口の条件としてその版の整備の issue を入れます。
 
 ## 修正済み issue の close
 
-- main に入る PR の本文には、直した issue ごとに `Closes #番号` を書きます。`release/<版>` への合流では自動で close されないため、main 向けの PR でまとめて書きます。
+- main 向けの PR で全体を解決する issue ごとに、本文に `Closes #番号` を繰り返します。版への直接合流や別ブランチへのマージでは自動で閉じません。
+- 補助PR・一部対応には `Related: #番号` を使います。実機作業や再起動が残る issue も開いたままにします。
+- `issue-status` の「グループへ統合済み」は既存の `group/*` 向け PR の表示です。版への直接合流は Git の履歴で確かめます。
 - 手で close するときは、修正の commit と `ファイル:行`、動作を確かめた commit をコメントに書いてから close します。
-- 一部だけ直した issue は開いたままにし、残りをコメントに書きます。残りを新しい issue へ切り出してから close してもかまいません。
+- 一部だけ直した issue には残りをコメントします。実機作業や再起動の待ちがなく、残りを新しい issue へ切り出した場合は元の issue を閉じてもかまいません。
 - 追跡の issue は、子がすべて close されるか、別の issue へ移されたら close します。
-- リリースの前に、その版のラベルで開いている issue が「未修正」か「次の版へ回すと記録したもの」だけになっていることを確かめます。
+- リリース前にその版で開いている issue を照合し、未修正・次の版へ回すと記録済み・実機作業や再起動待ちのどれに当たるか確かめます。
 
 ## 実装グループ（グループごとの worktree とブランチ）
 
-版ごとの実装を `release/<版>` に集めます。すべてのグループが合流したら、main 向けの PR を1本開いて CI を実行します（所有者 2026-12-26）。
+版ごとの実装は `release/<版>` に集め、すべて合流してから main 向けの PR 1本で CI を実行します（所有者 2026-12-26）。
 
-1. **版を決めます。** 指定か計画にある版を使い、どちらもなければ所有者に確認します。`origin/main` から `release/<版>` を1本作ります。
-   初めに、push で起動するワークフローと外部連携を調べます。CI が動く場合は完成まで push を控えます。配備が動く場合は push の前に所有者に確認します。
-2. **作業を分けます。** 同じ目的の作業を1つのグループにまとめます。
-   `release/<版>` からグループごとに `group/<名前>` を切り、別々の worktree で作業します。Mac の例は `~/.mcs-wt/group-notify-ui` です。
-   グループごとの PR は作りません。同じファイルを同時に編集せず、挙動を変える作業ごとに `changes/*.json` を作ります。
-3. **グループの変更を確認します。** 書き手とは別のモデルに別の会話で独立レビューを依頼します。静的検査を通し、画面を変えた場合は合成データを使って変更前後の実画面を比べます。
-   レビューに通った SHA と合流する SHA が一致していることを確かめます。
-4. **版に集めます。** 確認済みのコミットを `release/<版>` へ直接マージします。合流後も `make lint`、`python3 ci/gates.py`、`python3 ci/mine_gates.py --check`、
-   `python3 ci/local_chat_script_manifest.py`、`python3 scripts/development/release_notes.py check` を通してから push します。
-5. **完成後に CI をまとめて1回実行します。** 最新の `main` の変更を取り込み、静的検査を通したら、`release/<版>` から `main` へ PR を1本開きます。下書きにはしません。
-   それまでこの版の CI は「未実行」と報告します。失敗は `release/<版>` で直し、該当項目を再検証します。リリースタグに必要な検査は別途行います。
+**版の実装を依頼されたとき**は、その版のブランチの作成、そこへの合流と push、最後の通常 PR 1本の作成まで進めてかまいません。ローカル限定や commit・push・PR の禁止を優先します。
+main へのマージ、自動マージの予約、tag、Release 公開、配備、常駐サービスの再起動、本番や実データの変更、force push には別の承認が要ります。
 
-実装を依頼された版のブランチ作成、合流、push、最後の PR 作成は追加承認なしで進めます。
-`main` へのマージ、tag、Release、配備、本番変更、force push には個別の明示承認が必要です。
-`main` に取り込むときは merge commit で履歴を残し、作業後に不要になった worktree を片付けます。
+版を待たない緊急修正（`即時適用`）と1本で済む小さな修正は、従来どおり許可を得て main 向けに個別の PR を出します。他者が管理するリポジトリではその手順に従い、調査・レビューだけの依頼は読取りに限ります。
+所有者が `担当:*` で個別に委譲した Issue は `AUTOMATION.md` に従い、その範囲だけ担当用ブランチへ push して main 向けに通常の PR を出します。版内の作業分担には使いません。`release/` に担当ブランチ用の停止や自動修復が働くとは限りません。
 
-版を待たない緊急修正、1本で済む小さな修正、調査やレビューだけの依頼、他者が管理するリポジトリには従来の手順を使います。
+1. 版はユーザーの指定かリポジトリの計画に従い、どちらにもなければ確認します。着手前に `.github/workflows/`、既存の PR、外部連携を調べます。版の push やそれに伴う PR の更新で CI が動くなら完成まで push を控えます。配備が動くなら push せずに確認します。
+2. 最新の `origin/main` から `release/<版>` を1本作ります。同じ版のブランチがあれば再利用します。既存のグループや PR は基点・未統合の差分・担当の進捗・承認範囲を確認し、無断で切り替えたり閉じたり削除したりしません。担当を交代するときは旧担当の実行が終わったことを確かめ、重複した実装を避けます。
+3. 目的と領域ごとに作業を分けます。各グループは `release/<版>` から `group/<名前>` を作り、専用の worktree で作業します。通常は英小文字とハイフンで `group/notify-ui` のように名付け、整備には `group/prep-<版>` を使います。Mac での置き場所は `~/.mcs-wt/group-<名前>` です（`AGENTS.md`「コマンド」）。
+   同時に進めるグループは3本までとし、同じファイルを並行して編集しません。1週間、おおむね2,000行、10作業のいずれかを目安に進捗と分割を見直します。未完成の機能は既定で無効にするなど、挙動が変わらないようにします。途中で main へは入れません。
+4. グループごとに目的と作業のチェックリストを残し、変更を作業単位で commit します。作業別・グループ別の PR は作らず、途中の CI は起動しません。一括 CI までテストは「未実行」と報告します。再現や修正確認に必要な最小限のローカル検証は、実行環境の制約を守り、CI と分けて記録します。
+   各作業の基点と先端の差分を見て、必要な `changes/*.json` が揃っているか照合します。実行時の挙動変更は同じ commit に記録を含めます。`RELEASE_NOTES.md`「開発時の記録」の対象パスではコメントだけの変更にも記録が要ります。版全体の検査だけでは別の作業の記録で欠落が隠れます。
+5. 各グループで静的検査を通し、書き手とは別の会話で先端 SHA と差分を独立にレビューします。画面を変えたら完全合成データで変更前後の実画面を比較します。フロントエンドでは実ブラウザーでのスクリーンショットとデザイントークンの検査も必須です（`AGENTS.md`）。未確認のまま合流しません。
+6. 統合担当がレビュー済みの先端 SHA そのものを1件ずつ `release/<版>` に直接マージします。レビューした SHA と合流後の版の SHA を分けて記録します。中断後は版の履歴を調べ、合流済みの変更を重ねません。
+   追記・差し替え・競合解消で差分が変わったら、新しい SHA で独立レビューと影響箇所の検査をやり直してから合流します。main の取り込みや自動修正で内容が変わったときも同様です。
+7. 版の実装が揃ったら、一括 CI の前に最新の main を取り込みます。衝突はその日のうちに版の worktree で `git merge origin/main` を使って解消し、rebase や force push はしません。
+   版を push する前には必ず、合流後の版で `make lint`、`python3 ci/gates.py`、`python3 ci/mine_gates.py --check`、
+   `python3 ci/local_chat_script_manifest.py`、`python3 scripts/development/release_notes.py check` と、変更に応じて必要な静的検査を通します。
+8. 版の最終 PR で必須 CI をまとめて1回実行します。起動済みの検査は重複して起動しません。失敗は `release/<版>` で直し、手順5の確認と版の静的検査を経て同じ PR に反映し、失敗分と影響範囲を再検証します。リリースタグに必要な検査は別に行います。
+   PR の更新、`full-ci` の追加、main の同期、自動修正、実行環境の障害による再試行で CI が追加で動くことがあります。[`main-sync`](AUTOMATION.md#main-の取り込みと生成表main-sync) には所有者が `main-sync:priority` で指定する場合と、版ラベルなどの条件で自動選定する場合があります。
+   現在の PR の先端 SHA ごとに `ci.yml` の必須6 lane の判定と実際のテスト範囲を記録します。文書だけの `docs` 実行を全体の受入実績には数えません。チェックリストとマージ条件を満たし、所有者の承認を得てから、各 commit が残る merge commit で main に取り込みます。
 
-- **main の自動取り込み**を使うときは、取り込み順が決まった PR に所有者が `main-sync:priority` を付けます。
-  ラベルを付けただけでは同期も CI も始まりません。次の main への push を待つか、所有者が main で [`main-sync`](AUTOMATION.md#main-の取り込みと生成表main-sync) を手動で実行します。
-  同じリポジトリから main に向けて開いた PR のうち、このラベルが付いたものが対象です。下書きは除きます。
-  `main-sync` は1回の実行につき PR 番号の小さい順に最大2件を選びます。
-  そのうち main より遅れているブランチだけに main を取り込み、更新後のコミットで CI を実行します。
+根拠: [DORA: Trunk-based development](https://dora.dev/capabilities/trunk-based-development/)（作業ブランチは短く、同時に開くブランチは3本以下、少なくとも1日1回は統合）、
+[Martin Fowler: Patterns for Managing Source Code Branches](https://martinfowler.com/articles/branching-patterns.html)（統合の間隔が長いほど衝突の解消が重くなる）、
+[pydevtools: Parallel AI coding agents](https://pydevtools.com/handbook/how-to/how-to-run-parallel-ai-coding-agents-on-a-python-project/)（エージェントごとに worktree とブランチを分け、マージ後に片付ける）。2026-11-17確認。
+版に集める間も main との差分を早めに確認し、衝突を見つけます。
+
+この方法では CI の回数が減る代わりに、試験で見つかる不具合が最後に集まります。
+そのため、合流のたびに独立レビューと静的検査を行い、最後の CI の後に修正の期間を見込みます。
+
+### worktree の作成と片付け
+
+```bash
+# version は対象版、group_name は作業名。既存のブランチや worktree は再利用する。
+git fetch origin
+git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" origin/main
+git worktree add -b "group/${group_name:?}" "$HOME/.mcs-wt/group-$group_name" "release/$version"
+# 既存のブランチに worktree がなければ: git worktree add <保存先> <branch>
+git worktree remove "$HOME/.mcs-wt/group-$group_name"  # merge 後。未commit変更があれば止まるので確かめてから
+git worktree prune  # 手で消したフォルダの登録を掃除。対象を確かめてから使う
+```
 
 ## ローカルとリモートの定期統合（consolidation）
 
-作業ごとに作った worktree とブランチは、マージ後に残ると台帳として機能しなくなります。どのブランチが生きているか分からなくなり、ローカルだけに存在する修正（未 push・未 PR）が一台の Mac に埋もれます。そこで、次の統合を定期的に行います。
+未統合の作業と、マージ後に不要になったブランチや worktree を定期的に確認します。版の実装依頼だけでは main へのマージやリモートブランチの削除はできません。
 
-1. **マージ可能な PR を main へ集約する**ときは、`AUTOMATION.md` の手順に従い、1件ずつマージします。
+1. main へのマージが承認された PR は `AUTOMATION.md` に従って1件ずつ扱います。
    直前のマージで main が更新されると、次の PR で main の取り込みと CI の再実行が必要になることがあります。
    各 PR が最新の main を取り込んでいることを確かめ、現在の head で必須チェック、`merge-gate`、レビュー、`merge-ready/<PR番号>` の状態を確認します。
    同じ head でも、別の PR の判定や番号のない旧形式の判定ではマージしません。
    マージ条件を迂回せず、`--match-head-commit` で確認した head を指定します。
-2. **不要になった worktree とブランチを削除する**: `python3 scripts/development/consolidate_local.py` で、マージ済みで残っている worktree・ローカルブランチ・リモートブランチの候補を洗い、必要なら `--apply` で片付けます。スクリプトは既定で dry run で、削除は「内容が `origin/main` にすべて入っている」ものだけに限り、未コミットの変更・open PR のブランチ・`release/`・`group/`・セッション管理（`.t3/`）の worktree は触りません。
-3. **ローカルとリモートを同期する**: 同じスクリプトが、ローカルの `main` が `origin/main` に純粋に遅れているときだけ fast-forward し、進んでいる（未 push の commit がある）ときはその commit を報告します。未 push の作業は報告を受けて push し PR を開き、reset で消すことはしません。
+   `AGENTS.md` などの保護対象を変えると、`merge-gate` が成功しても `merge-ready/<PR番号>` は人の判断が必要なため `failure` になります。自動マージの別経路は最新 main の取り込みを保証しないため、必ず確認します。
+2. `python3 scripts/development/consolidate_local.py` は既定の dry run でも fetch します。通信できる範囲で候補を調べ、リモートの削除を含めて対象と権限を確かめたうえで、必要な場合だけ `--apply` を使います。
+   削除候補は `origin/main` に取り込み済みのものに限ります。未コミットの変更や ignore 対象がある worktree、開いている PR のブランチ、セッション管理下（`.t3/`）の worktree は残します。リモートブランチは PR がマージ済みの場合だけ削除候補になります。
+   `release/` と `group/` は削除候補にも未統合の一覧にも出ません。別に所在と履歴を確かめ、合流済みで不要になった自分の worktree とブランチだけを権限の範囲で片付けます。
+3. 同じスクリプトは適用時に、どの worktree にも取り出していないローカルの main が `origin/main` より遅れているだけなら fast-forward します。先行や分岐があれば固有の commit を報告します。未 push の作業を reset で消しません。
 
-ローカルだけに残っている作業を見つけたら、そのままにせず push して PR にします。意図的に保留したものか分からないときは、PR の本文にその旨を書いて所有者が close できる形にします。
+手元だけの作業を見つけたら、担当・対象の版・未統合の差分・保留理由を先に報告します。版内の作業はその版に集め、版外の作業は承認された範囲で扱います。保留かどうか不明なら、確認が取れるまで push や PR 作成を控えます。
 
 ## 補助PR・検証結果の管理
 

@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "次回処方の見込みを待たずに訪問の準備を開始",
+  "summary": "訪問前の確認と訪問前の1枚では、次回処方の見込みを計算している間に処方の違いと直近の確定記録を確認できます。見込みを取得できなかったときは、その欄だけを読み込み直せます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["訪問前の確認では、残薬を確認した訪問、退院後の薬の照合、症状と頓用の記録も開けます。見込みの読込みをやり直しても他の欄の入力は残ります。閲覧権限が失効したときは、表示済みの内容も消します。", "残薬は手元に残る記録を先に5件まで表示し、6件以上なら台帳から総数だけを別に取得します。続きは必要なときに開けます。総数や見込みを待たずに原文から元の行へ戻れます。確認中に記録が変わったときは残薬の欄だけを更新できます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_previsit.js", "mcs/views/local_chat/patient_sheet.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_residuals.py"]
+}

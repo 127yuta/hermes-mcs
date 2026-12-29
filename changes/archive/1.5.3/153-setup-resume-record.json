@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "質問票から初期設定を再開するときに導入方法を再確認",
+  "summary": "質問票に答えた後で導入記録がなくなったり、実行方法や導入時の選択が変わったりした場合は、初期設定を保存せずに止めます。旧版の記録と現在の設定が食い違う場合も同様です。",
+  "upgrade": "初期設定が済んでいれば追加の操作は不要です。初期設定を延期した方は mcs setup survey install を開き直し、表示された再開用のコマンドをそのまま使ってください。",
+  "details": [
+    "再開用のコマンドには実行方法と導入時の選択から作った照合値を付けます。ログインIDやパスワードは使いません。",
+    "初期設定がすでに済んでいる場合は、変更する項目を mcs update survey で確認するよう案内します。"
+  ],
+  "refs": ["mcs/ops/setup/setup_survey.py", "mcs/ops/setup/setup_config_snapshot.py", "mcs/ops/mcs_setup.py"]
+}

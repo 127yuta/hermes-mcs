@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "投稿の訂正後も支援の変更と通所休業の確認理由を保持",
+  "summary": "訂正前の確認内容は引き継がず、支援の交代と通所休業などの理由を別々に表示します。退院照合に実際の退院日や再入院日を記録すると、服薬管理や介助の見直しを促し、以前の療養期間の基準を使わなくなります。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["同じ日に時刻が不明な観察があり、順番を決められない場合は普段との比較を保留します。", "使っていない部屋の閲覧権限が変わっても、選んだ根拠をすべて閲覧できれば、普段の基準とその履歴を引き続き確認できます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_rechecks.py", "mcs/homecare/pharmacy/pharmacy_state_baselines.py", "mcs/homecare/pharmacy/pharmacy_state_changes.py"]
+}

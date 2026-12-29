@@ -8,6 +8,7 @@ import stat
 from urllib.parse import parse_qs
 
 import homecare_api
+import homecare_auth
 import homecare_files
 import homecare_store
 import local_chat_homecare
@@ -17,6 +18,38 @@ from mcs_util import ATTACH_DIR, strict_json
 MAX_UPLOAD = homecare_files.MAX_SIZE
 MAX_FILE_HEADER = 2048
 MAX_MCS_ATTACHMENT = 64 * 1024 * 1024
+# Permission levels enforced on non-JSON patient-file routes (#457).
+UPLOAD_LEVEL = "nonclinical_write"
+FILE_LEVEL = "read_only"
+
+
+def _actor_context(handler):
+    """Derive the launch/session context from the server alone; the request body never supplies it (#457)."""
+    server = handler.server
+    resident = bool(server.tailnet_host and handler.user is not None)
+    staff_id = handler.user["staff_id"] if resident else None
+    return {"staff_id": staff_id, "resident": resident, "auth_method": "session" if resident else "none"}
+
+
+def upload_file(db, registry, values, content, *, actor, actor_context=None, allowed=None):
+    """Enforce the launch write level and patient scope before registering one patient file (#457)."""
+    level = homecare_api.launch_level(db, registry, actor_context)
+    with homecare_auth.bounded(level):
+        homecare_auth.require_level(UPLOAD_LEVEL)
+        return homecare_files.add(db, values, content, actor=actor, allowed=allowed)
+
+
+def serve_file(db, registry, file_id, *, actor, actor_context=None, allowed=None, required_level=FILE_LEVEL):
+    """Enforce the launch level and patient scope before reading a patient file; hide out-of-scope ids (#457)."""
+    level = homecare_api.launch_level(db, registry, actor_context)
+    with homecare_auth.bounded(level):
+        homecare_auth.require_level(required_level)
+        try:
+            return homecare_files.serve(db, file_id, actor=actor, allowed=allowed)
+        except ValueError as exc:
+            if str(exc) == "project_not_allowed":
+                raise ValueError("not_found") from None
+            raise
 
 
 def _legacy_values(query):
@@ -88,7 +121,11 @@ def upload(handler, query):
     try:
         db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
         try:
-            written = homecare_files.add(db, values, content, actor=handler.user["staff_id"], allowed=server.allowed)
+            written = upload_file(
+                db, server.homecare_registry, values, content,
+                actor=handler.user["staff_id"], actor_context=_actor_context(handler),
+                allowed=server.allowed,
+            )
         except homecare_store.Conflict as exc:
             handler._json(409, homecare_api.error_body(exc))
             return
@@ -102,6 +139,43 @@ def upload(handler, query):
         if db is not None:
             db.close()
     handler._json(200, {"ok": True, "record": written})
+
+
+def file(handler, query):
+    """Serve one registered patient file with resident session, permission level and scope checks (#457)."""
+    server = handler.server
+    if not server.tailnet_host:
+        handler._send(404)
+        return
+    if handler.user is None:
+        handler._send(403)
+        return
+    try:
+        params = parse_qs(query, keep_blank_values=True, max_num_fields=3)
+        file_id = _positive_query_id(params, "id", required=True)
+    except ValueError:
+        handler._error(400, "bad_request")
+        return
+    db = None
+    try:
+        db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
+        try:
+            row, content = serve_file(
+                db, server.homecare_registry, file_id,
+                actor=handler.user["staff_id"], actor_context=_actor_context(handler),
+                allowed=server.allowed,
+            )
+        except ValueError as exc:
+            handler._json(400, homecare_api.error_body(exc))
+            return
+    except (OSError, sqlite3.Error):
+        handler._error(503, "storage_unavailable")
+        return
+    finally:
+        if db is not None:
+            db.close()
+    handler._send(200, content, homecare_files.MIMES[row["format"]],
+                  (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
 
 
 def _positive_query_id(params, key, *, required=False):
@@ -240,9 +314,14 @@ def _require_attachment_context(handler, view, row, context):
         raise ValueError("not_found")
     params = {**params, "actor": handler.user["staff_id"]}
     reader = local_chat_homecare.sheet_reader(server.snapshot, server.allowed, pinned=view)
+    registry = getattr(server, "homecare_registry", None)
     with closing(homecare_store.connect_readonly(server.homecare)) as db:
-        homecare_api.require_sheet_attachment(db, params, allowed=server.allowed, sheet_reader=reader,
-                                              projects=projects, chat=chat)
+        level = (homecare_api.launch_level(db, registry, _actor_context(handler))
+                 if registry is not None else homecare_auth.LEVELS[-1])
+        with homecare_auth.bounded(level):
+            homecare_auth.require_level(FILE_LEVEL)
+            homecare_api.require_sheet_attachment(db, params, allowed=server.allowed, sheet_reader=reader,
+                                                  projects=projects, chat=chat)
 
 
 def mcs_attachment(handler, query):

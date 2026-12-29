@@ -616,6 +616,9 @@ def _act_assign(db, base, card, tok, actor, cfg, now, specs) -> dict:
         # be intentional, from a face that shows the current owner
         return {**base, "outcome": "rejected", "error": "stale_ui",
                 "hint": "refresh"}
+    if card["revoked_at"] is not None:
+        # an uncertain delivery can keep its revocation time: no new owner on it
+        return {**base, "outcome": "rejected", "error": "card_revoked"}
     # unassigned, or another member takes over
     db.execute(
         """INSERT INTO notification_triage(

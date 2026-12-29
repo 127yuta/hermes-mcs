@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "狭い端末で初期設定のコマンド例が途中で切れる問題を修正",
+  "summary": "幅40桁の端末でも、mcs setup init --help に表示される初期設定の例を丸括弧ごとコピーして実行できます。本人が端末で共有MCSログインIDを2回、パスワードを1回入力します。入力内容は表示されず、IDが一致しない場合や空欄がある場合は保存に進みません。",
+  "upgrade": "追加操作は不要です。初期設定済みのMacで入力をやり直す必要はありません。",
+  "details": [
+    "bashとzshで入力や比較のコマンドが途中で切れないように改行位置を調整し、起動パスを導入手順と同じ ~/.local/bin/mcs にそろえました。"
+  ],
+  "refs": ["b0a5edad6", "mcs/ops/mcs_setup.py", "tests/ops/test_setup_japanese.py"]
+}

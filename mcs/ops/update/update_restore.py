@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from contextlib import suppress
 import service_management  # noqa: E402
+import mcs_tenant  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import restore_evidence  # noqa: E402
@@ -28,7 +29,7 @@ import present_slack  # noqa: E402,F401 - restored card presentation
 import present_lineworks  # noqa: E402,F401 - restored card presentation
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
-import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
+import mcs_restore  # noqa: E402
 import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
 from mcs_util import REPO, file_sha256 as _file_sha256  # noqa: E402
 from safe_io import fsync_dir, fdopen_owned  # noqa: E402
@@ -47,11 +48,13 @@ from update_lifecycle_context import (
     _STAGING_KEYS,
     _STAGING_NAME,
     _record_executed,
+    _reinstall_review_steps,
     _report,
     _service_paths,
 )
 from update_preflight import (
     _fresh_rollback_state,
+    _manual_reinstall_command,
     _provider_rollback_preflight,
     _standalone_sdk_rollback_error,
     _standalone_target_supported,
@@ -162,6 +165,10 @@ def _rollback_backup_error(entry: dict) -> str | None:
     if _adopted_marker():
         return "restore_marker_adopted"
     if ledger.valid_mcs_db(path):
+        try:
+            mcs_restore.verify_restore_tenant(Path(DATA).parent, path, "ledger", static=True)
+        except mcs_restore.RestoreConsentError:
+            return "restore_tenant_unverified"
         return None
     return "backup_invalid: " + path
 
@@ -277,8 +284,8 @@ def _recovery_tool_error() -> str | None:
     An older one drops the journal that says where they are. Without a watchdog only this program recovers."""
     if not update_offer.recovery_tool_outdated(REPO, _service_paths().recovery_dir):
         return None
-    return ("recovery_tool_outdated: 復旧ツールがこの版と異なります。./install.sh --no-services を再実行してから、もう一度戻してください。"
-            "導入時に --no-llm や --no-plugin などの省略指定を付けていた場合は、同じ指定も付けてください")
+    return ("recovery_tool_outdated: 復旧ツールがこの版と異なります。設定と更新記録を保持し、"
+            "担当者に導入設定の照合と復旧ツールの更新を依頼してから、もう一度戻してください。")
 
 
 def rollback_outlook(entry: dict) -> dict:
@@ -314,10 +321,10 @@ def _restore_homecare(entry: dict, required: bool) -> str:
     try:
         return update_homecare.restore(entry, _replace_database)
     except UpdateError as error:
-        if required:
-            put_back_homecare()
-            raise
         put_back_homecare()                 # a copy already in place never meets the older program half-restored
+        # An optional copy can be unavailable. An unknown tenant always blocks rollback.
+        if required or str(error).partition(":")[0] == "restore_tenant_unverified":
+            raise
         return f"在宅の記録は更新前の状態に戻せませんでした（{str(error)[:120]}）"
 
 
@@ -374,9 +381,12 @@ def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None, homecar
         # install.sh may have replaced these even when it failed; only install.sh places them.
         # A closed or full stdout must not cut the rollback short before the DB restore.
         with suppress(OSError, ValueError):
-            print("再導入で入れ替えたローカルAIの起動設定と復旧ツールは元に戻していません。"
-                  "更新前の版で ./install.sh --no-services を再実行してください"
-                  "（導入時に付けた --no-llm などの省略指定も付けてください）")
+            installer = _manual_reinstall_command(entry)
+            print("再導入で入れ替えたローカルAIの起動設定と復旧ツールは元に戻していません。")
+            if installer is None:
+                print(*_reinstall_review_steps(), sep="\n")
+            else:
+                print("巻戻しの完了後、利用者の確認を得てから更新前の版で再導入してください。", installer, sep="\n")
     if entry.get("schema_bump") and entry.get("backup_path"):
         expected = expected_rollback
         _restore_db(entry["backup_path"], on_hold=on_hold)
@@ -556,6 +566,7 @@ def _replace_database(backup_path, expected_sha, before_replace, *, database=Non
     copy may need access ends carried across after its hash is checked, before the swap."""
     if prepare_homecare is not None and database is None:
         raise OSError("unexpected_homecare_prepare")
+    kind = "ledger" if database is None else "homecare"
     database = LEDGER if database is None else database
     directory = os.path.dirname(database)
     _settle_staging(directory)
@@ -594,6 +605,7 @@ def _replace_database(backup_path, expected_sha, before_replace, *, database=Non
         try:
             if candidate.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise OSError("backup_integrity_failed")
+            mcs_tenant.verify_database(Path(DATA).parent, candidate, kind)
         finally:
             candidate.close()
         # Preserve committed WAL contents even if the subsequent replace fails.
@@ -601,6 +613,7 @@ def _replace_database(backup_path, expected_sha, before_replace, *, database=Non
         live = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=rw",
                                uri=True, timeout=5)
         try:
+            mcs_tenant.verify_database(Path(DATA).parent, live, kind)
             if live.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
                 raise OSError("live_checkpoint_busy")
             if live.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
@@ -616,6 +629,8 @@ def _replace_database(backup_path, expected_sha, before_replace, *, database=Non
         before_replace()
         os.replace(temporary, database)
         fsync_dir(directory, require_dir=False)
+    except mcs_tenant.TenantError:
+        raise UpdateError("restore_tenant_unverified") from None
     except sqlite3.Error as exc:
         raise OSError("restore_database_unverifiable") from exc
     finally:
@@ -648,6 +663,12 @@ def _restore_db(backup_path: str, on_hold=None) -> None:
     if live_ver is None:
         raise UpdateError("live_db_unreadable")
     back_ver = restore_evidence.database_version(backup_path)
+    try:
+        # Even an equal-version retry may release a delivery hold.
+        mcs_restore.verify_restore_tenant(Path(DATA).parent, LEDGER, "ledger", static=False)
+        mcs_restore.verify_restore_tenant(Path(DATA).parent, backup_path, "ledger", static=True)
+    except mcs_restore.RestoreConsentError:
+        raise UpdateError("restore_tenant_unverified") from None
     if live_ver == back_ver:
         # A remaining restore marker still requires reconciliation. A prior
         # swap may already have restored the backup version; version equality

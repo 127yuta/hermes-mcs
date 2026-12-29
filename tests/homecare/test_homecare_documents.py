@@ -137,6 +137,9 @@ def test_a_period_document_is_opened_once_per_period(world):
     db, actor, pid = world
     june = open_draft(db, actor, pid, period=("2026-06-01", "2026-06-30"))
     assert june["period"] == ["2026-06-01", "2026-06-30"]
+    [listed] = documents.of_patient(db, pid)
+    assert listed["period"] == june["period"]
+    assert listed["visit_date"] is None and listed["visit_created_at"] is None
     assert open_draft(db, actor, pid, period=("2026-06-01", "2026-06-30")) == june
     assert open_draft(db, actor, pid, period=("2026-07-01", "2026-07-31"))["document_id"] != june["document_id"]
 
@@ -427,9 +430,11 @@ def test_the_patients_list_has_no_text(world):
     listed = documents.of_patient(db, pid)
     assert [row["document_id"] for row in listed] == [second["document_id"], first["document_id"]]
     assert not {"values", "evidence", "problems", "items"} & set(listed[0])
-    # 訪問の文書は一覧で訪問日を持ち、訪問のない文書は None。
-    assert listed[0].pop("visit_date") == visits.visit(db, second["visit_id"])["visit_date"]
+    visit = visits.visit(db, second["visit_id"])
+    assert listed[0].pop("visit_date") == visit["visit_date"]
+    assert listed[0].pop("visit_created_at") == visit["created_at"]
     assert listed[1].pop("visit_date") is None
+    assert listed[1].pop("visit_created_at") is None
     assert listed[0] == {key: second[key] for key in listed[0]}
 
 

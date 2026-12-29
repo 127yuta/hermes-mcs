@@ -826,10 +826,17 @@ def source_patient_mentions(db, project_id: int) -> list[dict]:
     return out
 
 
-def current_message_artifact_query(*, facts=False, mid="?", field="content"):
+def current_message_artifact_query(*, facts=False, mid="?", field="content", fixed_kind=None):
     """Build the shared per-message current extraction/fact content read."""
     if field not in ('content', 'artifact_id'):
         raise ValueError('current_artifact_field_invalid')
+    # A bound kind can make SQLite recompile the entire summary SELECT on
+    # each post to check the extract_llm partial indexes. Keep IDs bound.
+    kind = "?"
+    if fixed_kind is not None:
+        if facts or fixed_kind not in ('extract_v1', 'extract_llm'):
+            raise ValueError('bad_kind')
+        kind = "'extract_v1'" if fixed_kind == 'extract_v1' else "'extract_llm'"
     if facts:
         where = (
             f"a.message_id={mid} AND a.kind IN ({FACT_KINDS_SQL}) "
@@ -838,7 +845,7 @@ def current_message_artifact_query(*, facts=False, mid="?", field="content"):
             "json_type(a.content)='object' ELSE 0 END "
             f"{current_fact_pred('a', 'm')}")
     else:
-        where = f"a.kind=? AND a.message_id={mid} {current_extract_pred()}"
+        where = f"a.kind={kind} AND a.message_id={mid} {current_extract_pred()}"
     return (f"SELECT a.{field} FROM artifacts a JOIN messages m "
             "ON m.message_id=a.message_id WHERE " + where +
             " ORDER BY a.artifact_id DESC LIMIT 1")
@@ -871,12 +878,13 @@ def current_summary_inputs(db, mid):
     facts, urgency, flags and the generation with one proof. A failed proof
     never falls back to another document. No decision survives this call.
     """
-    extract = current_message_artifact_query(field='artifact_id')
+    rule_query = current_message_artifact_query(field='artifact_id', fixed_kind='extract_v1')
     facts = current_message_artifact_query(field='artifact_id', facts=True)
+    llm_query = current_message_artifact_query(field='artifact_id', fixed_kind='extract_llm')
     db.execute('SAVEPOINT current_summary_inputs')
     try:
         rule, selected, original = db.execute(
-            f'SELECT ({extract}), ({facts}), ({extract})', ('extract_v1', mid, mid, 'extract_llm', mid)).fetchone()
+            f'SELECT ({rule_query}), ({facts}), ({llm_query})', (mid, mid, mid)).fetchone()
         documents = {}
         version = None
         for aid in dict.fromkeys((rule, selected, original)):
@@ -1305,11 +1313,13 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
 
 def _semantic_summary_config(db, cfg, pid, root):
     """The active semantic config when semantic summaries may be read for this root, else None."""
-    if cfg is None:
+    # Both modes default to assist. Only an explicit pair can pass the send gate,
+    # so other reads, including recheck previews, need not resolve the local model.
+    block = cfg.get("semantic") if isinstance(cfg, dict) else None
+    if not isinstance(block, dict) or block.get("mode") != "enforce" or block.get("summary_mode") != "enforce":
         return None
     import semantic_policy
     import semantic_send_gate
-    # An omitted mode must not resolve credentials during this borrowed read.
     scfg, errors = semantic_policy.semantic_config(cfg)
     if (errors or semantic_send_gate.enforce_block_reason(db, scfg, pid) is not None
             or semantic_send_gate.intake_root_held(db, pid, root)):

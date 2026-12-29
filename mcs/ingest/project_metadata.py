@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in bounded project/group metadata acquisition and local artifact sync.
+"""Bounded project/group metadata acquisition and local artifact sync.
 
 Contract evidence: docs/roadmap/mcs-api-survey.md and official public chunks
 HB7B2UZS / 3X6DIYSL (members), UHQUQDWW / 5QYZEKQD (medication),
@@ -7,9 +7,10 @@ M2MZSSUK (observation services at 23700..25300, value formatter at 180200),
 4WFEVJDT / IGJY24TN (group consultation lists). These are client contracts,
 not proof of server-side read/session preservation.
 
-No publication, extraction, patient-group association or new schema. The only
-scheduled caller is run_check's jobs-only run, which calls sync_clinical_metadata
-when config clinical_metadata is true.
+No publication, extraction or patient-group association. The only
+scheduled caller is run_check's jobs-only run. Clinical reads require explicit
+opt-in. Directory reads default on and require a verified account. The two
+have separate storage and a shared transport budget.
 sync_metadata requires enabled=True and resolves project/karte from the ledger.
 Names require separate owner opt-in; photos/contact fields are never retained.
 CLI: project_metadata.py sync|view --database PATH --project-id ID --dataset NAME
@@ -31,8 +32,10 @@ if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import _mcs_path  # noqa: F401
 
+import member_observations
+import patient_channels
 from mcs_contract import MCSError, SchemaError, valid_id as _valid_id
-from project_metadata_contract import (collection_rows, ARTIFACT_KIND, CLINICAL_DATASETS, DATASETS, FETCH_ERROR_KINDS, JSON, MAX_ROWS, MAX_VALUE_ROWS, MetadataFetch, SCOPED_DATASETS, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows)
+from project_metadata_contract import (collection_rows, ARTIFACT_KIND, CARE_TEAM_DIRECTORY_KIND, CLINICAL_DATASETS, DATASETS, FETCH_ERROR_KINDS, JSON, MAX_ROWS, MAX_VALUE_ROWS, MetadataFetch, SCOPED_DATASETS, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows)
 from mcs_util import loads_dict
 
 # datasets whose bound scope can move under a fetch (reason scope_changed)
@@ -389,35 +392,265 @@ def _clinical_progress(ledger, pid, state):
             ledger.artifact_add_tx(CLINICAL_PROGRESS_KIND, raw, project_id=pid, meta={"turn": turn})
 
 
-def sync_clinical_metadata(ledger, adapter, *, enabled=False, deadline):
-    """Rotate registered medication and all observation items with a cached session and bounded GETs."""
-    stats = {"mode": "off", "requests": 0, "complete": 0, "failed": 0, "limited": 0,
-             "limits": {"value_rows": MAX_VALUE_ROWS, "pages_per_slice": 5}, "held": None}
-    if enabled is not True:
-        return stats
-    stats["mode"] = "on"
-    until = min(deadline - 60, time.monotonic() + 25)
-    if time.monotonic() >= until:
-        stats["held"] = "deadline"
-        return stats
+def _scheduled_client(adapter, stats, until, cap, *, checked_session=None):
+    """Count actual GETs including probes and retries on an isolated, deadline-bound client."""
     client = copy.copy(adapter)
     client._token = adapter._read_cache()
     if not client._token:
         stats["held"] = "cached_session_required"
-        return stats
+        return None
+    if checked_session is not None and (client._token != checked_session or adapter._token != checked_session):
+        stats["held"] = "session_changed"
+        return None
     client.set_deadline(until)
     worker = client._worker
 
     def bounded_worker(request, **kwargs):
-        if stats["requests"] >= CLINICAL_GET_CAP or time.monotonic() >= until:
-            raise _ClinicalHold("budget" if stats["requests"] >= CLINICAL_GET_CAP else "deadline")
+        if stats["requests"] >= cap or time.monotonic() >= until:
+            raise _ClinicalHold("budget" if stats["requests"] >= cap else "deadline")
         if request.get("operation") != "api" or request.get("method") != "GET":
             raise _ClinicalHold("read_only_boundary")
+        # A combined run must not cross an account change between stages
+        # or continue probing or retrying after a rejected clinical GET.
+        if checked_session is not None and (
+                adapter._token != checked_session or adapter._read_cache() != checked_session):
+            raise _ClinicalHold("session_changed")
         stats["requests"] += 1
-        return worker(request, **kwargs)
+        response = worker(request, **kwargs)
+        if checked_session is not None:
+            if response["status"] == 429:
+                adapter._rate_limited += 1
+                raise _ClinicalHold("rate_limited")
+            if response["status"] in (401, 403):
+                raise _ClinicalHold("session_expired")
+        return response
 
     client._worker = bounded_worker
-    while stats["requests"] < CLINICAL_GET_CAP and time.monotonic() < until:
+    return client
+
+
+def _directory_rooms(db, project=None):
+    """Return only current, unambiguous personal rooms and their chart bindings."""
+    identified, _ = patient_channels.charts(patient_channels.rooms(db, None, project=project))
+    return {row["project_id"]: (kid, row["project_type"])
+            for kid, rooms in identified.items() for row in rooms}
+
+
+def _directory_attempts(db, project=None):
+    """Read one indexed head per room in one query. Use the start even after a late result."""
+    where = "" if project is None else "WHERE p.project_id=?"
+    params = (CARE_TEAM_DIRECTORY_KIND,) if project is None else (CARE_TEAM_DIRECTORY_KIND, project)
+    attempts = {}
+    for pid, aid, attempted, created in db.execute(f"""
+            SELECT p.project_id, a.artifact_id, CASE WHEN json_valid(a.content) THEN
+                CASE WHEN json_type(a.content,'$.attempted_at') IN ('integer','real')
+                THEN json_extract(a.content,'$.attempted_at') END END, a.created_at
+            FROM patients p JOIN artifacts a ON a.artifact_id=(
+                SELECT MAX(h.artifact_id) FROM artifacts h WHERE h.kind=?
+                AND h.project_id=p.project_id AND h.message_id IS NULL) {where}""", params):
+        if attempted is None or not math.isfinite(attempted) or attempted < 0:
+            attempted = created if type(created) in (float, int) else math.inf
+        attempts[pid] = aid, attempted
+    return attempts
+
+
+def _directory_walk(ledger, client, pid, binding, guard, account_id=None, remaining=None):
+    """Commit a failed-by-default attempt before the first GET, then append the checked outcome."""
+    db = ledger.db
+
+    def check_room():
+        guard()
+        if _directory_rooms(db, pid).get(pid) != binding:
+            raise _ClinicalHold("scope_changed")
+
+    reported_counts = set()
+
+    def get(path, params, *, extend_session):
+        check_room()
+        raw = client._get(path, params, extend_session=False, retries=0, cached_only=True)
+        for source, key in ((raw, "count"), (raw.get("paginate"), "total_entries")):
+            if isinstance(source, dict) and key in source:
+                value = source[key]
+                if type(value) is not int or value < 0:
+                    raise SchemaError("directory: invalid count")
+                reported_counts.add(value)
+        return raw
+
+    def append():
+        return ledger.artifact_add_tx(CARE_TEAM_DIRECTORY_KIND, json.dumps(
+            payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")), project_id=pid)
+
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        check_room()
+        prior_id, previous = _directory_attempts(db, pid).get(pid, (None, -math.inf))
+        now = time.time()
+        if remaining is not None:
+            remaining.discard(pid)
+        if now - previous < CLINICAL_REFRESH_S:
+            return None
+        payload = {"contract": "project-metadata/1", "dataset": "care_team", "scope": "project",
+                   "entity_id": pid, "item_id": None, "scheduled": True, "attempted_at": now,
+                   "karte_id": binding[0], "project_type": binding[1], "names_retained": False,
+                   "complete": False, "reason": "fetch_error", "rows": [], "pages": 0,
+                   "timestamp": None, "http_status": None, "definition": None}
+        claim = member_observations.start_tx(db, payload, account_id, prior_id, append)
+    result = fetch_metadata(get, "care_team", pid, max_pages=5, per_page=50)
+    if result["complete"] and reported_counts and reported_counts != {len(result["rows"])}:
+        result.update(complete=False, reason="schema_error", rows=[])
+    payload["attempt_finished_at"] = time.time()
+    payload["explicit_zero"] = result["complete"] and reported_counts == {0}
+    # A transport refusal stops both readers, even if the room or deadline
+    # changes before we can append the outcome. The initial claim then stands.
+    stop = None
+    if result["http_status"] == 429:
+        stop = "rate_limited"
+    elif result["http_status"] in (401, 403) or result["reason"] == "session_expired":
+        stop = "session_expired"
+    if result["http_status"] == 403 or result["reason"] == "forbidden":
+        # A cached-only 403 might reflect revoked room access. A changed session
+        # or elapsed deadline must not roll back this invalidation.
+        result["reason"] = "forbidden"
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            member_observations.revoke_tx(db, pid, claim, payload["attempt_finished_at"])
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            check_room()
+            if _directory_attempts(db, pid).get(pid, (None,))[0] != claim:
+                raise _ClinicalHold("superseded")
+            payload.update(result)
+            member_observations.finish_tx(db, payload, claim, append())
+    except _ClinicalHold:
+        if stop is None:
+            raise
+    return result["complete"], stop
+
+
+def _sync_directory(ledger, adapter, checked_session, current, until, cap, account_id=None):
+    """Walk overdue rooms oldest first, reserving enough GETs for every page of a room."""
+    from mcs_adapter import RATE_LIMIT_STOP
+
+    stats = {"requests": 0, "complete": 0, "failed": 0, "held": None}
+    if not checked_session or adapter._token != checked_session:
+        stats["held"] = "account_unverified"
+        return stats
+    if time.monotonic() >= until or cap < 5:
+        stats["held"] = "deadline" if time.monotonic() >= until else "budget"
+        return stats
+    client = _scheduled_client(adapter, stats, until, cap)
+    if client is None:
+        return stats
+
+    def guard():
+        if not current():
+            raise _ClinicalHold("code_changed")
+        if (client._token != checked_session or adapter._token != checked_session
+                or adapter._read_cache() != checked_session):
+            raise _ClinicalHold("session_changed")
+        if time.monotonic() >= until:
+            raise _ClinicalHold("deadline")
+
+    started = time.time()
+    tick = time.monotonic()
+    rooms = {}
+    remaining = set()
+    walked = set()
+    due = []
+    try:
+        guard()
+        attempts = _directory_attempts(ledger.db)
+        rooms = _directory_rooms(ledger.db)
+        for pid, binding in rooms.items():
+            _, previous = attempts.get(pid, (None, -math.inf))
+            if started - previous >= CLINICAL_REFRESH_S:
+                due.append((previous, pid, binding))
+                remaining.add(pid)
+        if time.monotonic() >= until:
+            raise _ClinicalHold("deadline")
+        for _, pid, binding in sorted(due):
+            if cap - stats["requests"] < 5:
+                raise _ClinicalHold("budget")
+            if client._rate_limited >= RATE_LIMIT_STOP:
+                raise _ClinicalHold("rate_limited")
+            outcome = _directory_walk(ledger, client, pid, binding, guard, account_id, remaining)
+            if outcome is None:
+                continue
+            walked.add(pid)
+            complete, stop = outcome
+            stats["complete" if complete else "failed"] += 1
+            if stop is not None:
+                raise _ClinicalHold(stop)
+    except _ClinicalHold as hold:
+        stats["held"] = str(hold)
+    finally:
+        adapter._rate_limited = max(adapter._rate_limited, client._rate_limited)
+    if (due and account_id and not ledger.db.in_transaction
+            and stats["held"] in (None, "budget", "deadline", "rate_limited", "session_expired")):
+        from notify_card_state import mark_snapshot_dirty
+        with ledger.db:
+            ledger.db.execute("BEGIN IMMEDIATE")
+            if walked and _directory_rooms(ledger.db) != rooms:
+                return stats
+            changed = member_observations.record_round_tx(
+                ledger.db, account_id, started, rooms, remaining, stats["held"], time.monotonic() - tick,
+                walked=walked)
+            if changed and not stats["requests"]:
+                # An appended attempt normally changes the publication signature.
+                mark_snapshot_dirty(ledger.db)
+    return stats
+
+
+def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, checked_session, current,
+                            account_id=None, legacy_login_only=False):
+    """Share one transport envelope, reserving a full five-page clinical walk when both are on."""
+    result = {}
+    start = time.monotonic()
+    until = min(deadline - 60, start + 25)
+    remaining = CLINICAL_GET_CAP
+    if members is True:
+        directory = _sync_directory(ledger, adapter, checked_session, current,
+                                    (start + until) / 2 if clinical is True else until,
+                                    remaining - 5 if clinical is True else remaining, account_id)
+        result["care_team_metadata"] = directory
+        remaining -= directory["requests"]
+    if clinical is True and current():
+        hold = result.get("care_team_metadata", {}).get("held")
+        # Missing proof alone cannot distinguish an older login-only setup from
+        # an unsuccessful account check. Keep the directory held in both cases.
+        if (hold == "account_unverified" and legacy_login_only is True
+                and checked_session is None and account_id is None):
+            hold = None
+        if hold in ("account_unverified", "cached_session_required", "session_changed",
+                    "session_expired", "rate_limited", "code_changed", "read_only_boundary"):
+            result["clinical_metadata"] = _clinical_stats(True, hold)
+        else:
+            result["clinical_metadata"] = sync_clinical_metadata(
+                ledger, adapter, enabled=True, deadline=until + 60, request_cap=remaining,
+                checked_session=checked_session)
+    return result
+
+
+def _clinical_stats(enabled, held=None):
+    return {"mode": "on" if enabled is True else "off", "requests": 0, "complete": 0, "failed": 0,
+            "limited": 0, "limits": {"value_rows": MAX_VALUE_ROWS, "pages_per_slice": 5}, "held": held}
+
+
+def sync_clinical_metadata(ledger, adapter, *, enabled=False, deadline, request_cap=None, checked_session=None):
+    """Rotate registered medication and all observation items with a cached session and bounded GETs."""
+    stats = _clinical_stats(enabled)
+    if enabled is not True:
+        return stats
+    until = min(deadline - 60, time.monotonic() + 25)
+    if time.monotonic() >= until:
+        stats["held"] = "deadline"
+        return stats
+    cap = CLINICAL_GET_CAP if request_cap is None else min(request_cap, CLINICAL_GET_CAP)
+    client = _scheduled_client(adapter, stats, until, cap, checked_session=checked_session)
+    if client is None:
+        return stats
+    while stats["requests"] < cap and time.monotonic() < until:
         now = time.time()
         row = ledger.db.execute("""SELECT p.project_id,p.karte_id,s.content
             FROM patients p LEFT JOIN artifacts s ON s.artifact_id=(
@@ -517,8 +750,8 @@ def sync_clinical_metadata(ledger, adapter, *, enabled=False, deadline):
         if fetched.get("reason") == "session_expired":
             stats["held"] = "session_expired"
             break
-    if stats["held"] is None and (stats["requests"] == CLINICAL_GET_CAP or time.monotonic() >= until):
-        stats["held"] = "budget" if stats["requests"] == CLINICAL_GET_CAP else "deadline"
+    if stats["held"] is None and (stats["requests"] == cap or time.monotonic() >= until):
+        stats["held"] = "budget" if stats["requests"] == cap else "deadline"
     return stats
 
 
@@ -561,6 +794,10 @@ def main(argv: list[str] | None = None) -> int:
     store = None
     try:
         if args.command == "sync":
+            import mcs_account
+            if not mcs_account.manual_database_ok(args.database):
+                print(json.dumps({"state": "held", "reason": "tenant_database_mismatch"}))
+                return 1
             lock_fd = acquire_run_lock(os.path.join(
                 os.path.dirname(os.path.abspath(args.database)), "run.lock"))
             if lock_fd is None:
@@ -574,9 +811,14 @@ def main(argv: list[str] | None = None) -> int:
             result = get_project_metadata(store.db, args.project_id, args.dataset,
                                           item_id=args.item_id, show_names=args.show_names)
         else:
+            import mcs_util
             adapter = MCSAdapter(token_cache=args.token_cache)
             adapter._token = adapter._read_cache()
             adapter.set_deadline(time.monotonic() + 25)
+            proof = mcs_account.tenant_session_check(adapter, root=mcs_util.HOME, cached_only=True)
+            if proof not in ("legacy", "matched"):
+                print(json.dumps({"state": "held", "reason": "account_" + proof}))
+                return 1
             result = sync_metadata(store, adapter, args.project_id, args.dataset,
                                    enabled=True, item_id=args.item_id,
                                    retain_names=args.retain_names)

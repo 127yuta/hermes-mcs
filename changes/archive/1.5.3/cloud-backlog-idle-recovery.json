@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "クラウド解析の待機中も設定の変更を確認",
+  "summary": "保存済みの投稿がすべて保留になっている間も、クラウド解析の接続先や対象範囲が変わると、再抽出や意味解析を再開できるか確認します。",
+  "upgrade": "追加操作は不要です。送信条件、費用の上限、再試行の上限は変わりません。",
+  "details": [
+    "対象を選んだときの設定や履歴と照合できない場合は、通常の待ち時間に戻します。最長5分の待ち時間には、待機中に設定や履歴を確認する時間も含めます。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/llm/cloud_backlog.py", "mcs/llm/cloud_history_scope.py", "mcs/extract/llm/extract_llm_selection.py", "mcs/semantic/semantic_due_selection.py"]
+}

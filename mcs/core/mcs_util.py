@@ -1,6 +1,7 @@
 """Share dependency-light bootstrap, text, JSON and guarded-opener contracts."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import html
 import json
@@ -60,41 +61,93 @@ def _read_local(path: str, limit: int) -> bytes:
     return raw
 
 
-def _provider_artifact_present(data_fd):
-    """Find an existing migration remnant without reading its contents."""
+def _scan_provider_names(data_fd, fixed_names, *, stop_at_remnant):
+    """Keep a fixed name even if it disappears before stat. Preserve later scan errors."""
+    present = False
     with os.scandir(data_fd) as entries:
         for index, entry in enumerate(entries):
             if index >= 100000:
                 raise ValueError("provider_artifact_scan_limit")
-            if entry.name.startswith((".provider-settings-backup-", ".provider-settings-stage-")):
-                return True
+            name = entry.name
+            if name.startswith((".provider-settings-backup-", ".provider-settings-stage-")):
+                if stop_at_remnant:
+                    return True
+                present = True
+            elif name in fixed_names:
+                present = True
+    return present
+
+
+def _provider_artifact_present(data_fd, fixed_names=()):
+    """Stop at the first backup or stage entry as in the original migration probe."""
+    return _scan_provider_names(data_fd, fixed_names, stop_at_remnant=True)
+
+
+def _provider_fixed_present(fd, names):
+    for name in names:
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        return True
     return False
 
 
-def _inline_provider_settings(path):
-    # A lost witness must not turn a single-file installation into a legacy edit.
+def _provider_body_conflict(path, expected):
+    # None is an observed absence. Without a sample, retain the original inline probe.
+    if expected is ...:
+        try:
+            document = parse_config(_read_local(path, CONFIG_MAX_BYTES))
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(document, dict) and "provider_settings" in document
     try:
-        document = parse_config(_read_local(path, CONFIG_MAX_BYTES))
-    except (OSError, ValueError, RecursionError):
-        return False
-    return isinstance(document, dict) and "provider_settings" in document
+        return _read_local(path, CONFIG_MAX_BYTES) != expected
+    except FileNotFoundError:
+        return expected is not None
 
 
 def _provider_config_active(path):
-    path = os.path.abspath(path)
-    if os.path.basename(path) != "config.json":
+    """Probe for verified settings without taking a legacy read snapshot."""
+    return _check_provider_config(path, final=False)
+
+
+def _check_provider_config(path, *, final, expected=...):
+    absolute = os.path.abspath(path)
+    if os.path.basename(absolute) != "config.json":
         return False
+    # A link followed by ".." can reach a different parent than abspath().
+    # Compare an observed body and its adjacent data/ using the actual input.
+    if expected is ...:
+        path = absolute
     data = os.path.join(os.path.dirname(path), "data")
-    for name in (".provider-settings-authority.json", ".provider-settings-pending.json", "provider_settings"):
+    fixed = (".provider-settings-authority.json", ".provider-settings-pending.json", "provider_settings")
+    for name in fixed:
         try:
             os.lstat(os.path.join(data, name))
         except FileNotFoundError:
             continue
         except OSError as error:
+            # Even a short relative link/.. can expand past the limit with a marker.
+            # normpath preserves leading "..". Use the spelling only to select the
+            # fd-relative checks below, and open data/ through the original input.
+            if error.errno == errno.ENAMETOOLONG and (
+                    data != os.path.normpath(data) or os.pardir in data.split(os.sep)):
+                break
             raise ProviderSettingsUnreadable("provider_settings_unreadable") from error
         return True
+
     def identity(info):
-        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_mtime_ns, info.st_ctime_ns)
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid)
+
+    def check_directory(fd, before):
+        after = os.fstat(fd)
+        current = os.stat(data, follow_symlinks=False)
+        if not identity(before) == identity(after) == identity(current):
+            raise ValueError("provider_settings_changed")
+        return not (before.st_mtime_ns == after.st_mtime_ns == current.st_mtime_ns
+                    and before.st_ctime_ns == after.st_ctime_ns == current.st_ctime_ns)
+
     retry_identity = None
     for attempt in range(2):
         try:
@@ -105,34 +158,38 @@ def _provider_config_active(path):
                     raise ValueError("provider_settings_changed") from None
                 if os.path.lexists(data):
                     raise ValueError("provider_settings_unreadable") from None
-                return _inline_provider_settings(path)
+                present = _provider_body_conflict(path, expected)
+                if present or not final:
+                    return present
+                try:
+                    os.lstat(data)
+                except FileNotFoundError:
+                    return False
+                raise ValueError("provider_settings_changed")
             try:
                 before = os.fstat(fd)
-                if retry_identity is not None and identity(before)[:4] != retry_identity:
+                if retry_identity is not None and identity(before) != retry_identity:
                     raise ValueError("provider_settings_changed")
-                present = _provider_artifact_present(fd)
-                for name in (".provider-settings-authority.json", ".provider-settings-pending.json", "provider_settings"):
-                    try:
-                        os.stat(name, dir_fd=fd, follow_symlinks=False)
-                    except FileNotFoundError:
-                        continue
-                    present = True
-                    break
-                after = os.fstat(fd)
-                current = os.stat(data, follow_symlinks=False)
-                if identity(before) != identity(after) or identity(after) != identity(current):
-                    # Runtime files also change directory times; never rebaseline ownership or replacement.
-                    if identity(before)[:4] != identity(after)[:4] \
-                            or identity(after)[:4] != identity(current)[:4]:
-                        raise ValueError("provider_settings_changed")
-                    if attempt == 0:
-                        retry_identity = identity(before)[:4]
-                        continue
-                    # device/inode/mode/owner stayed equal through the whole
-                    # scan on one pinned fd: churn elsewhere in data/ moved
-                    # only the directory's times, so the result is consistent.
-                    return present or _inline_provider_settings(path)
-                return present or _inline_provider_settings(path)
+                present = _provider_artifact_present(fd, fixed) if final else _provider_artifact_present(fd)
+                present = _provider_fixed_present(fd, fixed) or present
+                times_changed = check_directory(fd, before)
+                # Runtime writes move the directory times. Retry once, but
+                # never discard positive evidence while confirming a legacy read.
+                if not attempt and times_changed and not (final and present):
+                    retry_identity = identity(before)
+                    continue
+                if present or _provider_body_conflict(path, expected):
+                    return True
+                if not final:
+                    return False
+                # A rollback can remove all traces of a transient body or gap.
+                # We checked pending between samples. Check names again on this
+                # same fd, with pending before authority to catch a completed save.
+                present = _scan_provider_names(fd, fixed, stop_at_remnant=False)
+                authority, pending, providers = fixed
+                present = _provider_fixed_present(fd, (pending, authority, providers)) or present
+                check_directory(fd, before)
+                return present
             finally:
                 os.close(fd)
         except (OSError, ValueError) as error:
@@ -186,48 +243,68 @@ def alert_only_config(path: str = CONF_PATH) -> dict:
 
 
 def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=True):
+    """Apply the same installation check to ordinary and provider-specific configuration views."""
+    import mcs_tenant
+
+    root = os.path.dirname(os.path.abspath(path))
+    try:
+        try:
+            cfg = _config_view(path, allow_provider_unavailable=allow_provider_unavailable,
+                               provider=provider, wait=wait)
+        except FileNotFoundError:
+            if os.path.basename(path) == "config.json" and mcs_tenant.binding_required(root):
+                raise ProviderSettingsUnreadable("tenant_configuration_missing") from None
+            raise
+        except (OSError, ValueError, TypeError, RecursionError):
+            if os.path.basename(path) == "config.json" and mcs_tenant.binding_required(root):
+                raise ProviderSettingsUnreadable("tenant_configuration_unreadable") from None
+            raise
+        if os.path.basename(path) == "config.json":
+            mcs_tenant.validate_config(root, cfg)
+        return cfg
+    except mcs_tenant.TenantError:
+        # load_config normally falls back to defaults after a ValueError. A
+        # changed identity must not become a new installation with defaults.
+        raise ProviderSettingsUnreadable("tenant_configuration_mismatch") from None
+
+
+def _config_view(path, *, allow_provider_unavailable=False, provider=None, wait=True):
     active = _provider_config_active(path)
     if active:
         try:
-            import cloud_policy
-            import provider_settings
-            import semantic_jev
+            import provider_config_loader
 
-            owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-            root = os.path.dirname(os.path.abspath(path))
-            reader = (provider_settings.read_with_verified_common if allow_provider_unavailable
-                      else provider_settings.read)
-            for attempt in range(3):
-                try:
-                    state = reader(root, model_owners=owners, jev_model=semantic_jev.default_model())
-                    break
-                except ValueError as error:
-                    if str(error) not in _TRANSIENT_PROVIDER_READ or attempt == 2 or not wait:
-                        raise
-                    # A commit keeps readers closed for its whole write window:
-                    # wait briefly and re-verify rather than fail on the blip.
-                    time.sleep(0.15)
-            if state["mode"] == "provider_unavailable":
-                return _paid_routes_closed(state["common"])
-            if state["mode"] != "split":
-                raise ValueError("provider_settings_unverified")
-            selected, errors = cloud_policy.resolve_settings(state["common"], root)
-            if cloud_policy.blocking_errors(errors):
-                if allow_provider_unavailable:
-                    # Verified common settings whose only fault is inside cloud_llm: local work goes on.
-                    return _paid_routes_closed(state["common"])
-                raise ValueError("provider_settings_invalid")
-            return provider_settings.execution_view(state["common"], state["providers"],
-                selected_provider=selected["provider"] if provider is None else provider,
-                model_owners=owners, jev_model=semantic_jev.default_model())
+            return provider_config_loader.load_provider_config(
+                path,
+                allow_provider_unavailable=allow_provider_unavailable,
+                provider=provider,
+                wait=wait,
+                transient_errors=_TRANSIENT_PROVIDER_READ,
+                paid_routes_closed=_paid_routes_closed,
+                sleep=time.sleep,
+            )
         except (OSError, ValueError, TypeError, RecursionError) as error:
             raise ProviderSettingsUnreadable("provider_settings_unreadable") from error
+    observed = ...
     try:
-        raw = parse_config(_read_local(path, CONFIG_MAX_BYTES))
+        try:
+            observed = _read_local(path, CONFIG_MAX_BYTES)
+        except FileNotFoundError:
+            observed = None
+            raise
+        raw = parse_config(observed)
     finally:
-        if _provider_config_active(path):
+        # With link/.. the normalized parent can differ. Retain its original
+        # veto as well, without comparing two different files' contents.
+        also_normalized = observed is not ... and os.pardir in os.fsdecode(path).split(os.sep)
+        if (_check_provider_config(path, final=True, expected=observed)
+                or (also_normalized and _check_provider_config(path, final=True))):
             raise ProviderSettingsUnreadable("provider_settings_changed")
     if isinstance(raw, dict) and "provider_settings" in raw:
+        # The initial probe may have read a different file through link/..
+        # so the inline key alone is no evidence of an interrupted save.
+        if not also_normalized and os.path.basename(os.path.abspath(path)) == "config.json":
+            raise ProviderSettingsUnreadable("provider_settings_changed")
         raise ProviderSettingsUnreadable("provider_authority_missing")
     return raw if isinstance(raw, dict) else None
 
@@ -236,9 +313,9 @@ def load_config_checked(path: str = CONF_PATH, *, missing_ok: bool = False,
                         provider: str | None = None, wait: bool = True) -> dict | None:
     """Return validated composite settings, or None when a consistent read fails.
 
-    ``provider`` composes split provider settings for that cloud provider (its
-    own model and profiles) instead of the automatic choice; a single
-    config.json already holds every provider's settings and is returned as is.
+    ``provider`` selects the model and profiles used to compose verified
+    settings in either layout. Legacy config.json is returned unchanged
+    after its contents and the absence of provider settings are rechecked.
     Without ``wait`` a provider-settings update in progress reads as a failure
     at once instead of being waited out."""
     try:

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "職員名簿が変わった後も連絡の下書きを破棄",
+  "summary": "一時保存中に職員名簿が変わった場合も、破棄を選んだ連絡やタスクの下書きが、名簿が元に戻ったときに復元候補に残らないようにしました。",
+  "details": ["同じ入力欄でも別の画面で更新した版は破棄しません。"],
+  "upgrade": "追加設定は不要です。",
+  "refs": ["mcs/views/local_chat/editor_drafts.js", "mcs/views/local_chat/collab_composer.js"]
+}

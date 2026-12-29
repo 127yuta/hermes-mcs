@@ -6,8 +6,26 @@ import pytest
 
 import lifecycle_io
 import mcs_setup
+import mcs_tenant
+import tenant_enrollment
 import setup_wizard
 from test_mcs_setup import _init_env
+
+
+def _assert_tenant_scope(output, *, registered=True):
+    for line in ("1台のMacに登録できるのは1テナントです", "現在のテナント種別は「薬局」のみです",
+                 "登録後はテナント種別・事業所・共有MCSアカウントを変更できません"):
+        assert output.count(line) == 1
+    assert "このMacは1つの薬局専用" not in output
+    assert "事業所も職種も変更できません" not in output
+    if registered:
+        assert output.count("同じ職員の認証情報の更新も職員交代もできます") == 1
+        assert "今回の設定変更では登録しません" not in output
+    else:
+        assert "未登録" in output and "今回の設定変更では登録しません" in output
+        assert "未登録でも共有MCSアカウントは切り替えられません" in output
+        assert "mcs setup init --register-device" in output
+        assert "同じ職員の認証情報の更新も職員交代もできます" not in output
 
 
 @pytest.mark.parametrize("answer,expected", [("", False), ("2", False), ("いいえ", False),
@@ -22,6 +40,7 @@ def test_save_requires_explicit_consent(monkeypatch, capsys, answer, expected):
     monkeypatch.setattr("builtins.input", lambda prompt: answer)
     assert setup_wizard.confirm_save(cfg, plugin_profile="serving-profile") is expected
     output = capsys.readouterr().out
+    _assert_tenant_scope(output)
     for value in ("slack:C12345678", "slack:C87654321", "cards", "C11111111", "serving-profile", "Jev", "101",
                   "Keychain", ".env", "患者名", "投稿本文", "添付", "既読", "スタンプ", "空欄"):
         assert value in output
@@ -59,15 +78,24 @@ def test_disabled_features_and_stamp_conditions_are_not_invented(monkeypatch, ca
            "notify": {"interactive": "off"}, "drug_info_watch": False,
            "stamps": {"enabled": False}}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="unused")
+    setup_wizard.confirm_save(cfg, plugin_profile="unused", key_presence={})
     output = capsys.readouterr().out
-    # 意味解析の summary/loop は未設定でも assist が既定。Jev のキーがない
-    # 新規導入でもローカル解析は有効で、外部Jevは未導入と正直に示す。
-    for value in ("朝のまとめ通知: 無効", "意味解析: 対象プロジェクト 全対象", "外部Jev追加解析: 未導入", "意味解析はこのMacで継続します", "定期的な薬情報更新確認: 無効",
+    for value in ("朝のまとめ通知: 無効", "意味解析: 対象プロジェクト 全対象", "意味解析判定器: local",
+                  "このMacのAIで評価します。TypeSafeへは送りません。", "定期的な薬情報更新確認: 無効",
                   "MCSスタンプ送信: 現在の設定では無効", "独立接続"):
         assert value in output
+    assert "外部Jevは未導入" in output and "意味解析はこのMacで継続します" in output
+    assert "Jev APIへ送ります" not in output
+    assert "外部Jev追加解析:" not in output
     assert "Hermesへの接続設定" not in output
     assert "この確認は個別のスタンプ操作の承認" in output
+
+
+def test_explicit_jev_without_a_key_shows_local_processing_and_no_external_send(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save({"semantic": {"judge": "jev"}}, plugin_profile=None, key_presence={})
+    output = capsys.readouterr().out
+    assert "外部Jev追加解析: 未導入" in output and "意味解析はこのMacで継続します" in output
 
 
 def test_stamp_availability_reuses_existing_gate(monkeypatch, capsys):
@@ -201,6 +229,7 @@ def test_decline_or_interrupt_precedes_all_writers(monkeypatch, tmp_path, answer
     monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *a: pytest.fail("secret write"))
     monkeypatch.setattr(lifecycle_io, "store_keychain", lambda *a: pytest.fail("keychain write"))
     monkeypatch.setattr(lifecycle_io, "write_env", lambda *a: pytest.fail("env write"))
+    monkeypatch.setattr(tenant_enrollment, "enroll", lambda *a: pytest.fail("tenant enrollment"))
     monkeypatch.setattr(mcs_setup, "_init_save_config", lambda *a: pytest.fail("config write"))
     monkeypatch.setattr(mcs_setup, "_apply_plugin_integration", lambda *a: pytest.fail("Hermes write"))
     assert mcs_setup.main(["init"]) == 130
@@ -230,13 +259,143 @@ def test_consent_precedes_dictionary_secrets_config_and_integration(monkeypatch,
     assert json.loads((tmp_path / "c.json").read_text())["trickle_pages"] == 7
 
 
-def test_yes_preserves_no_new_questions_contract(monkeypatch, tmp_path):
+@pytest.mark.parametrize("register", [False, True])
+def test_yes_preserves_no_new_questions_contract(monkeypatch, tmp_path, capsys, register):
     _init_env(monkeypatch, tmp_path, _existing_slack_settings())
     monkeypatch.setattr(setup_wizard, "wizard", lambda *a, **k: pytest.fail("wizard question"))
     monkeypatch.setattr(setup_wizard, "confirm_save", lambda *a, **k: pytest.fail("new consent question"))
     monkeypatch.setattr(setup_wizard, "wizard_drug_map", lambda *a, **k: pytest.fail("dictionary question"))
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("input question"))
-    assert mcs_setup.main(["init", "--yes"]) == 0
+    flags = ["--register-device"] if register else []
+    assert mcs_setup.main(["init", "--yes", *flags]) == 0
+    assert mcs_tenant.binding_required(tmp_path) is register
+    _assert_tenant_scope(capsys.readouterr().out, registered=register)
+
+
+def test_device_registration_cannot_be_abbreviated(capsys):
+    with pytest.raises(SystemExit) as error:
+        mcs_setup.build_parser().parse_args(["init", "--yes", "--register"])
+    assert error.value.code == 2
+    assert "認識できない引数" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("case", ["new", "mismatch", "recover", "wrong-recovery", "legacy", "register"])
+def test_interactive_initial_login_and_legacy_registration(monkeypatch, tmp_path, capsys, case):
+    import api_key_setup
+
+    login = "synthetic-private-login"
+    cfg = {"mcs_login_id": login, "mcs_account_user_id": 434521, "notify_target": "local"}
+    _init_env(monkeypatch, tmp_path, cfg)
+    path = tmp_path / "c.json"
+    if case in ("recover", "wrong-recovery"):
+        tenant_enrollment.enroll(tmp_path, cfg)
+    if case not in ("legacy", "register"):
+        path.unlink()
+    previous = mcs_tenant.tenant_id(tmp_path)
+    prompts, writes = [], []
+
+    def hidden(prompt):
+        assert login not in prompt
+        confirm = "setup.confirm_login_id" in prompt
+        assert confirm or "mcs_login_id" in prompt
+        prompts.append("confirm" if confirm else "login")
+        if case == "wrong-recovery" or case == "mismatch" and confirm:
+            return "synthetic-wrong-login"
+        return "" if case in ("legacy", "register") else login
+
+    def answer(prompt):
+        assert "ログインID" not in prompt and login not in prompt
+        if "setup.save" in prompt:
+            prompts.append("save")
+            return "はい"
+        return ""
+
+    monkeypatch.setattr(mcs_setup.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(mcs_setup.getpass, "getpass", hidden)
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(setup_wizard, "wizard_optional_features", lambda _: None)
+    monkeypatch.setattr(setup_wizard, "wizard_drug_map", lambda *a, **k: writes.append("dictionary"))
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: writes.append("credentials"))
+    monkeypatch.setattr(api_key_setup, "is_terminal", lambda: False)
+    monkeypatch.setattr(mcs_setup, "_offer_browser_sign_in", lambda: None)
+    monkeypatch.setattr(mcs_setup, "_offer_account_flow", lambda cfg: None)
+    flags = ["--register-device"] if case == "register" else []
+    result = mcs_setup.main(["init", "--set", "self_posts=true", *flags])
+    output = capsys.readouterr().out
+    assert not any(private in output for private in (login, "synthetic-wrong-login", "434521"))
+    if case in ("mismatch", "wrong-recovery"):
+        assert result == 1 and not writes and not path.exists()
+        assert "保存していません" in output
+        assert prompts == (["login", "confirm"] if case == "mismatch" else ["login"])
+        assert mcs_tenant.tenant_id(tmp_path) == previous
+        return
+    assert result == 0 and writes == ["dictionary", "credentials"]
+    assert prompts == (["login", "confirm", "save"] if case == "new" else ["login", "save"])
+    saved = json.loads(path.read_text())
+    assert saved["mcs_login_id"] == login and saved["self_posts"] is True
+    assert mcs_tenant.binding_required(tmp_path) is (case != "legacy")
+    _assert_tenant_scope(output, registered=case != "legacy")
+    if case == "recover":
+        assert saved["mcs_account_user_id"] == 434521
+        assert mcs_tenant.tenant_id(tmp_path) == previous
+
+
+@pytest.mark.parametrize("flags", [
+    None,
+    ["--login-id", "synthetic-other-login"],
+    ["--register-device", "--login-id", "synthetic-other-login"],
+    ["--register-device", "--set", "mcs_account_user_id=434522"],
+    ["--set", 'mcs_login_id="synthetic-other-login"'],
+    ["--set", "mcs_login_id=null"],
+    ["--set", "mcs_account_user_id=434522"],
+    ["--set", "mcs_account_user_id=null"],
+])
+def test_init_cannot_replace_or_clear_shared_account(monkeypatch, tmp_path, capsys, flags):
+    cfg = {"mcs_login_id": "synthetic-registered-login", "mcs_account_user_id": 434521,
+           "notify_target": "local"}
+    _init_env(monkeypatch, tmp_path, cfg)
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: pytest.fail("secret write"))
+    monkeypatch.setattr(tenant_enrollment, "enroll", lambda *_: pytest.fail("tenant enrollment"))
+    if flags is None:
+        def answer(prompt):
+            assert "setup.save" not in prompt and cfg["mcs_login_id"] not in prompt
+            return "synthetic-other-login" if "mcs_login_id" in prompt else ""
+
+        monkeypatch.setattr("builtins.input", answer)
+        monkeypatch.setattr(setup_wizard, "wizard_optional_features", lambda *_: None)
+        argv = ["init"]
+    else:
+        argv = ["init", "--yes", *flags]
+    assert mcs_setup.main(argv) == 1
+    assert json.loads((tmp_path / "c.json").read_text()) == cfg
+    output = capsys.readouterr().out
+    assert "保存していません" in output
+    assert all(value not in output for value in ("synthetic-registered-login", "synthetic-other-login",
+                                                 "434521", "434522"))
+
+
+def test_init_checks_original_settings_before_consent_and_writes(monkeypatch, tmp_path, capsys):
+    cfg = {"mcs_login_id": "synthetic-login", "notify_target": "local", "semantic": {"mode": "off"}}
+    _init_env(monkeypatch, tmp_path, cfg)
+
+    def edit(current):
+        current["semantic"]["summary_mode"] = "off"
+        return 1
+
+    def refuse(root, before, after):
+        assert str(root) == str(tmp_path)
+        assert before == cfg and after["semantic"] == {"mode": "off", "summary_mode": "off"}
+        raise mcs_tenant.TenantError("登録済みの事業所を確認できません。")
+
+    monkeypatch.setattr(setup_wizard, "wizard", edit)
+    monkeypatch.setattr(setup_wizard, "wizard_optional_features", lambda *_: None)
+    monkeypatch.setattr(mcs_tenant, "validate_change", refuse)
+    monkeypatch.setattr(setup_wizard, "confirm_save", lambda *a, **k: pytest.fail("save prompt"))
+    monkeypatch.setattr(setup_wizard, "wizard_drug_map", lambda *a, **k: pytest.fail("dictionary write"))
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: pytest.fail("secret write"))
+    assert mcs_setup.main(["init"]) == 1
+    assert json.loads((tmp_path / "c.json").read_text()) == cfg
+    assert "登録済みの事業所を確認できません" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("interruption", [EOFError, KeyboardInterrupt])
@@ -361,27 +520,31 @@ def test_open_backlog_window_is_named_instead_of_saying_no_post_is_sent(monkeypa
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出 2999-01-01T00:00:00+09:00 まで" in output
     assert "API別上限: anthropic 1日 15 USD・1か月 150 USD" in output
     assert "意味解析の滞留分" not in output and "個別の投稿・添付OCR・意味解析の新規送信は行いません" not in output
 
 
-def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(monkeypatch, capsys):
+@pytest.mark.parametrize("jev_key", [True, False])
+def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(monkeypatch, capsys, jev_key):
     block = {"mode": "on", "project_ids": [1], "provider": "anthropic",
              "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": jev_key})
     output = capsys.readouterr().out
-    assert "保存済み投稿の再抽出（期限なし）" in output and "意味解析の滞留分（期限なし）" in output
+    assert "保存済み投稿の再抽出（期限なし）" in output
+    assert ("意味解析の滞留分（期限なし）" in output) is jev_key
+    assert ("意味解析判定器: local" in output) is not jev_key
     assert "個別の投稿・添付OCR・意味解析の新規送信は行いません" not in output
 
 
 @pytest.mark.parametrize("change,reextract,semantic", [
     ("mode_off", False, False), ("no_key", False, False), ("local_judge", True, False),
+    ("no_jev_key", True, False),
     ("semantic_off", True, False), ("semantic_elsewhere", True, False),
     ("context_route_only", False, False), ("no_projects", False, False)])
 def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, change, reextract, semantic):
@@ -400,7 +563,8 @@ def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, c
     if change == "no_projects":
         block["project_ids"] = []
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": change != "no_key"})
+    setup_wizard.confirm_save(cfg, plugin_profile="named",
+                              key_presence={"anthropic": change != "no_key", "jev": change != "no_jev_key"})
     output = capsys.readouterr().out
     assert ("保存済み投稿の再抽出（期限なし）" in output) is reextract
     assert ("意味解析の滞留分（期限なし）" in output) is semantic
@@ -420,7 +584,7 @@ def test_expired_cloud_until_closes_every_backlog_window_in_the_save_preview(mon
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出（期限なし）" not in output
     assert "意味解析の滞留分（期限なし）" not in output
@@ -434,6 +598,6 @@ def test_future_cloud_until_keeps_the_open_backlog_windows(monkeypatch, capsys):
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出（期限なし）" in output and "意味解析の滞留分（期限なし）" in output

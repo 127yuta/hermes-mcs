@@ -29,13 +29,15 @@ BUNDLE_FIELDS = ("id", "confirmed_version", "expected_version", "expected_digest
 # ---- 出力 ----
 
 def output_tx(db, registry, document_id, confirmed_version, *, expected_version, expected_digest, actor, allowed=None,
-              today=None, expected_check=None, checked=None):
+              today=None, expected_check=None, checked=None, bundle=False):
     """確定版1件を紙面へ出す記録を書き、その確定版に output_id を足して返す。前の版も出力できる。"""
     row, _schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     records.require_same_version(row, expected_version)
     found = documents.confirmed_row(db, row, confirmed_version)
     if found is None:
         raise ValueError("not_found")
+    if bundle and (row["status"] != "confirmed" or confirmed_version != row["confirmed_version"]):
+        raise Conflict("version_conflict")
     if found["digest"] != expected_digest:
         raise Conflict("version_conflict")
     schema = registry.document_contract.schema(row["kind"], found["schema_version"])
@@ -45,7 +47,7 @@ def output_tx(db, registry, document_id, confirmed_version, *, expected_version,
     observations = []
     document = documents.version(db, registry, document_id, confirmed_version, allowed=allowed, today=today,
                                  observations=observations)
-    result = review.inspect(db, registry, document, allowed=allowed, observations=observations)
+    result = review.inspect(db, registry, document, allowed=allowed, observations=observations, today=today)
     scope = {"document_id": document_id, "confirmed_version": confirmed_version, "patient_id": row["patient_id"],
              "kind": row["kind"], "digest": found["digest"], "check": review.receipt(result, expected_check, checked)}
     if len(json.dumps(scope, ensure_ascii=False, separators=(",", ":"))) > 1000:
@@ -75,9 +77,11 @@ def output_bundle_tx(db, registry, entries, *, actor, allowed=None, today=None):
     result = []
     for index, entry in enumerate(entries, 1):
         try:
-            result.append(output_tx(db, registry, entry["id"], entry["confirmed_version"],
-                                    expected_version=entry["expected_version"], expected_digest=entry["expected_digest"],
-                                    expected_check=entry.get("expected_check"), actor=actor, allowed=allowed, today=today))
+            document = output_tx(db, registry, entry["id"], entry["confirmed_version"],
+                                 expected_version=entry["expected_version"], expected_digest=entry["expected_digest"],
+                                 expected_check=entry.get("expected_check"), actor=actor, allowed=allowed,
+                                 today=today, bundle=True)
+            result.append(document)
         except ValueError as error:
             # The route checks visibility of the whole bundle before entering this transaction.
             error.batch_index = index
@@ -91,12 +95,10 @@ def _clean(values):
     if not isinstance(values, dict) or records.unknown_fields(values, FIELDS):
         raise records.InvalidFields(["values"])
     bad = []
-    method, provided_on = values.get("method"), values.get("provided_on")
+    method = values.get("method")
     if not isinstance(method, str) or method not in METHODS:
         bad.append("method")
-    # 渡した事実の記録なので、先の日付は受け付けない。日付はサイトの暦（日本時間）で比べる。
-    if not records.calendar_date(provided_on) or provided_on > visits.site_today():
-        bad.append("provided_on")
+    provided_on = records.past_date(values, bad, "provided_on", visits.site_today())
     note = records.text_field(values, bad, "note", NOTE_LIMIT)
     if bad:
         raise records.InvalidFields(bad)
@@ -147,8 +149,7 @@ def provide_tx(db, registry, document_id, confirmed_version, values, *, expected
     records.require_same_version(row, expected_version)
     if row["recipient_organization_id"] is None:
         raise ContextError("recipient_required")
-    if documents.confirmed_row(db, row, confirmed_version) is None:
-        raise ValueError("not_found")
+    edition = documents.version(db, registry, document_id, confirmed_version, allowed=allowed)
     method, provided_on, note = _clean(values)
     same = [held for held in _read(
         db, row, "p.confirmed_version=? AND p.method=? AND p.provided_on=? AND p.reverses IS NULL",
@@ -157,6 +158,7 @@ def provide_tx(db, registry, document_id, confirmed_version, values, *, expected
         if (same[0]["actor"], same[0]["note"]) != (actor, note):
             raise Conflict("already_provided")
         return same[0]
+    review.require_shareable(registry, edition)
     return _insert(db, row, confirmed_version, method, provided_on, note, reverses=None, actor=actor)
 
 
@@ -167,10 +169,7 @@ def reverse_provision_tx(db, registry, provision_id, *, actor, allowed=None):
     # 記録が無いときも、職員の確認を先にしてから not_found で拒む。
     row, _schema = documents.operable(db, registry, found["document_id"] if found else None, actor=actor, allowed=allowed)
     held = _read(db, row, "p.provision_id=?", (provision_id,))[0]
-    if held["reverses"] is not None:
-        raise Conflict("not_reversible")
-    if held["reversed"]:
-        raise Conflict("already_reversed")
+    records.require_reversible(db, "document_provisions", "provision_id", held)
     return _insert(db, row, held["confirmed_version"], held["method"], held["provided_on"],
                    f"記録 {provision_id} の打ち消し", reverses=provision_id, actor=actor)
 

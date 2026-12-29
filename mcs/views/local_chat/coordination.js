@@ -1,18 +1,17 @@
 "use strict";
 // Preferences guide the calendar. A saved preference never reschedules an existing visit.
 function preferenceSection(patient, current, readPart = api) {
-  let turn = 0;
+  const reads = sectionRuntime({turn: 0}, "turn");
   return registerSection("患者の都合", async (box, reload) => {
-    const request = ++turn;
-    const live = () => current() && request === turn;
+    const read = reads.begin(current);
     let prefs;
     try {
       prefs = (await readPart("hc/patient-preferences", {patient: patient.patient_id})).preferences;
     } catch (error) {
-      if (live() && !preserveEditors(box, reload, "患者の都合")) box.replaceChildren(readProblem("患者の都合を読み込めませんでした。", error, reload));
+      if (read.current() && !preserveEditors(box, reload, "患者の都合")) box.replaceChildren(readProblem("患者の都合を読み込めませんでした。", error, reload));
       return;
     }
-    if (!live() || preserveEditors(box, reload, "患者の都合")) return;
+    if (!read.current() || preserveEditors(box, reload, "患者の都合")) return;
     const days = (prefs.preferred_weekdays || "").split(",").filter(Boolean).sort().map(i => WEEKDAY_LABELS[i] + "曜");
     const hours = [prefs.preferred_start && `${prefs.preferred_start}以降`, prefs.preferred_end && `${prefs.preferred_end}より前`].filter(Boolean);
     const has = days.length || hours.length || prefs.avoid_note;
@@ -157,7 +156,7 @@ function accompanyForm(patient, row, org, op, saved) {
 }
 
 function externalEntry(patient, row, data, organizations, reload, visits) {
-  const kind = data.kinds[row.kind] || row.kind;
+  const kind = data.labels?.[row.kind] || data.kinds[row.kind] || "外部の予定";
   const source = organizations.find(item => item.organization_id === row.organization_id);
   const org = source ? organizationLabel(source, organizations) : row.organization_id ? `事業所ID ${row.organization_id}（名称を確認できません）` : "事業所の指定なし";
   const shared = Boolean(row.from_facility);
@@ -173,7 +172,7 @@ function externalEntry(patient, row, data, organizations, reload, visits) {
     if (!past) entry.append(el("p", "起動時に指定した患者の範囲では、施設共通の予定を変更できません。", "hc-quiet"));
     return entry;
   }
-  const actions = recordActions(`${kind}の予定`, reload);
+  const actions = recordActions(`${kind}の操作`, reload);
   const accompany = hc.meta.modules.map(module => hc.modules[module.name]?.accompany).find(Boolean);
   let join;
   if (!shared && row.kind === "house_call" && accompany && !past) {
@@ -194,14 +193,14 @@ function externalEntry(patient, row, data, organizations, reload, visits) {
 
 function externalVisitSection(patient, current, visits, readPart = api) {
   const title = "他の事業所の訪問";
-  let turn = 0;
+  const reads = sectionRuntime({turn: 0}, "turn");
   return registerSection(title, async (box, reload) => {
-    const request = ++turn;
-    const live = () => current() && request === turn && !preserveEditors(box, reload, title);
+    const read = reads.begin(current);
+    if (!box.childElementCount) box.append(el("p", "他の事業所の予定を読み込んでいます…", "hc-quiet", {role: "status"}));
     const [schedule, directory] = await Promise.allSettled([
       readPart("hc/external-visits", {patient: patient.patient_id}), readPart("hc/organizations", {}),
     ]);
-    if (!live()) return;
+    if (!read.current() || preserveEditors(box, reload, title)) return;
     if (schedule.status !== "fulfilled") {
       box.replaceChildren(readProblem("他の事業所の予定を読み込めませんでした。", schedule.reason, reload));
       return;

@@ -7,11 +7,13 @@ import time
 
 import pytest
 
+import mcs_tenant
 import notify_flush
+import notify_homecare
 import notify_periodic_summary as summary
 import summary_schedule
 from notify_testkit import _patient, led
-from periodic_summary_testkit import DAY, ON, T, _post, _records, _text
+from periodic_summary_testkit import DAY, ON, T, _events, _post, _records, _text
 
 __all__ = ["led"]
 
@@ -180,6 +182,41 @@ def test_a_file_that_is_not_a_ledger_does_not_stop_the_summary(led, tmp_path, mo
     path.write_bytes(b"synthetic, not a database" * 100)
     _issue_with_unreadable_ledger(led)
     assert path.read_bytes() == b"synthetic, not a database" * 100
+
+
+@pytest.mark.parametrize("binding", ["foreign", "damaged"])
+def test_foreign_or_damaged_binding_never_supplies_a_place(led, tmp_path, monkeypatch, binding):
+    import tenant_database
+    hc = _homecare_ledger(_site(tmp_path, monkeypatch) / "data")
+    try:
+        _resident(hc, "台帳 花子", "101", link=11, absence="hospital")
+        tenant_database.bind(hc, "homecare", "ab" * 16)
+        if binding == "damaged":
+            hc.execute("UPDATE homecare_settings SET value_json='{' WHERE module='internal'")
+        else:
+            monkeypatch.setattr(mcs_tenant, "tenant_id", lambda _root: "cd" * 16)
+    finally:
+        hc.close()
+    assert notify_homecare.open_readonly() == (None, "unreadable")
+    _issue_with_unreadable_ledger(led)
+    payload = json.loads(_events(led)[-1]["payload"])
+    assert payload["render"]["places"] == {}
+    assert all(value not in payload["text"] for value in ("台帳 花子", "光の苑", "北棟", "入院中"))
+
+
+@pytest.mark.parametrize("error", [ValueError, mcs_tenant.TenantError])
+def test_open_does_not_hide_unrelated_validation_errors(tmp_path, monkeypatch, error):
+    import homecare_store
+    path = _site(tmp_path, monkeypatch) / "data" / "homecare.db"
+    path.parent.mkdir(parents=True)
+    path.touch()
+
+    def invalid(_path):
+        raise error("synthetic")
+
+    monkeypatch.setattr(homecare_store, "connect_readonly", invalid)
+    with pytest.raises(error, match="synthetic"):
+        notify_homecare.open_readonly()
 
 
 def test_minimal_privacy_shows_no_place_so_an_unreadable_ledger_adds_no_note(led, tmp_path, monkeypatch):

@@ -16,9 +16,8 @@ import _mcs_path  # noqa: E402,F401
 import build_request as _build_request  # noqa: E402
 import release_publish_api as _api  # noqa: E402
 from adapters.sdc import release_auto_contract as _contract  # noqa: E402
+from scripts.development.release_tag_checks import LANES  # noqa: E402
 
-LANES = ('lint-test', 'hygiene', 'standalone-sdk', 'incident-gates',
-         'macos', 'hermes-integration')
 ACTOR = 'github-actions-release-acceptance-collector'
 
 
@@ -61,6 +60,7 @@ def build_acceptance(repo, tag, run_id, run_attempt, repository_id,
                      repository_owner_id, policy_sha256, token,
                      *, opener=None, now_ms=None):
     """GitHub APIの成功記録だけからfull_run受入票を組み立てる。"""
+    _build_request.require_central_tag(tag)
     if not (isinstance(policy_sha256, str)
             and len(policy_sha256) == 64
             and all(c in '0123456789abcdef' for c in policy_sha256)):
@@ -174,6 +174,7 @@ def write_json(path, value):
 
 
 def register_acceptance(acceptance, *, opener=None):
+    _build_request.require_central_tag(acceptance['source']['tag'])
     base = _api.api_base()
     body = {'request_id': 'acceptance-registration-' + acceptance['acceptance_id'],
             'acceptance': acceptance}

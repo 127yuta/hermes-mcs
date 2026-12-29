@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "連絡の履歴が多い患者でも訪問前の連絡に追記できるよう修正",
+  "summary": "別の用件の返事待ちが50件以上あっても、単独訪問と巡回のどちらでも前回の連絡を確認して追記できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "記録画面を開く際に、対象の訪問に結び付いた連絡を読み込みます。ほかの職員が先に追記していた場合は保存を止めます。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_contacts.py", "mcs/views/local_chat/contacts.js"]
+}

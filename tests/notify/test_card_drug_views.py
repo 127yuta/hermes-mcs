@@ -163,7 +163,7 @@ def test_thread_drug_views_require_this_cards_delivered_body(led, tmp_path, acti
         assert answer["error"] == "origin_mismatch"
     else:
         assert answer["outcome"] == "applied"
-        assert answer["action"] == ("summary" if action == "summary" else "list")
+        assert answer["action"] == "list"
 
 
 def test_write_action_cannot_use_thread_drug_view_origin(led):

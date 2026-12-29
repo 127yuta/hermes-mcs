@@ -1,5 +1,6 @@
 """構造化薬歴と報告: 下書き・確定の権限・必須・訂正版・提供の記録 — 完全合成。"""
 import json
+import math
 
 import pytest
 
@@ -115,6 +116,111 @@ def test_report_flow_and_provision(world, monkeypatch):
     assert provided["provided_method"] == "fax"
 
 
+def test_report_preview_matches_the_printed_draft_without_writing(world):
+    import homecare_settings
+
+    db, pharmacist, clerk, pid, visit_id = world
+    visit = homecare_visits.visit(db, visit_id)
+    with homecare_store.transaction(db):
+        homecare_settings.update_tx(db, REGISTRY, pharmacist, [
+            {"key": "pharmacy.report.footer_note", "expected_version": 0, "value": "合成の注記"}],
+            admin=True, resident=True, reason="合成変更")
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成 <確認>",
+                                            "leftover_none": 1, "leftover": "合成の補足", "contact_team": "合成の内部連絡"},
+                                        actor=clerk)
+        key = rec["record_id"]
+        records_reports.confirm_tx(db, REGISTRY, key, expected_version=1, actor=pharmacist)
+    changes = db.total_changes
+    with homecare_store.read_snapshot(db):
+        preview = records_reports.preview_report(db, key, patient_id=pid, expected_record_version=2,
+                                                 expected_visit_version=visit["version"], allowed=None)
+    params = {"preview": "1", "actor": str(clerk), "record_id": str(key), "patient_id": str(pid),
+              "record_version": "2", "visit_version": str(visit["version"])}
+    assert homecare_api.read(db, "pharmacy/reports", params, registry=REGISTRY) == {"preview": preview}
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_api.read(db, "pharmacy/reports", params, registry=REGISTRY,
+                          actor_context={"auth_method": "session", "staff_id": pharmacist})
+    with pytest.raises(ValueError, match="auth_required"):
+        homecare_api.read(db, "pharmacy/reports", params, registry=REGISTRY,
+                          actor_context={"auth_method": "none", "resident": False})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "pharmacy/reports", params, registry=REGISTRY, allowed=set())
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        homecare_api.read(db, "pharmacy/reports", {**params, "record_version": "1"}, registry=REGISTRY)
+    assert db.total_changes == changes
+    assert records_reports.reports_of_patient(db, pid) == []
+    with homecare_store.transaction(db):
+        report = records_reports.draft_report_tx(db, REGISTRY, key, "physician", actor=clerk)
+    saved = records_reports.render_report_html(db, report["report_id"])
+    assert preview == {"patient_id": pid, "record_id": key, "record_version": 2, "visit_id": visit_id,
+                       "visit_version": visit["version"], "visit_created_at": visit["created_at"],
+                       "fields": saved["fields"], "watermark": "下書き"}
+    assert preview["fields"][:2] == [("患者", "合成 患者"), ("宛先", "—")]
+    assert ("残薬の状況", "残薬なし　合成の補足") in preview["fields"]
+    assert preview["fields"][-1] == ("事業所からの連絡・注記", "合成の注記")
+    assert "合成の内部連絡" not in str(preview)
+
+
+def test_report_preview_requires_the_selected_confirmed_record_and_current_visit(world):
+    import homecare_settings
+
+    db, pharmacist, clerk, pid, visit_id = world
+    visit = homecare_visits.visit(db, visit_id)
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認"},
+                                        actor=clerk)
+    key = rec["record_id"]
+    selected = dict(patient_id=pid, record_id=key, expected_record_version=2,
+                    expected_visit_version=visit["version"], allowed=None)
+
+    def preview(**changes):
+        return records_reports.preview_report(db, **{**selected, **changes})
+
+    with pytest.raises(homecare_store.Conflict, match="not_confirmed"):
+        preview(expected_record_version=1)
+    with homecare_store.transaction(db):
+        records_reports.confirm_tx(db, REGISTRY, key, expected_version=1, actor=pharmacist)
+    for bad in ({"patient_id": pid + 1}, {"patient_id": True}, {"record_id": True}, {"record_id": key + 1}):
+        with pytest.raises(ValueError, match="not_found"):
+            preview(**bad)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        preview(allowed=set())
+    for field in ("expected_record_version", "expected_visit_version"):
+        for value in (None, True, selected[field] + 1):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                preview(**{field: value})
+    cancelled = homecare_visits.update(db, REGISTRY, visit_id, {"status": "cancelled"},
+                                      expected_version=visit["version"], actor=pharmacist)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        preview()
+    with pytest.raises(homecare_store.Conflict, match="visit_not_done"):
+        preview(expected_visit_version=cancelled["version"])
+    with homecare_store.transaction(db):
+        homecare_settings.update_tx(db, REGISTRY, pharmacist, [
+            {"key": "pharmacy.report.document_form", "expected_version": 0, "value": True}],
+            admin=True, resident=True, reason="合成変更")
+    with pytest.raises(homecare_store.Conflict, match="report_form_replaced"):
+        preview(expected_visit_version=cancelled["version"])
+
+
+def test_report_preview_excludes_recipient_specific_quotes_and_rejects_unsafe_copies(db, monkeypatch):
+    from test_pharmacy_record_disclosure import QUOTE, SAFE, register, setup_record
+    from test_pharmacy_visit_report import World
+
+    w = World(db)
+    visit, key = setup_record(w)
+    register(w, visit, "doctor")
+    w.setting("pharmacy.report.document_form", False)
+    selected = dict(patient_id=w.pid, expected_record_version=2, expected_visit_version=visit["version"], allowed=None)
+    preview = records_reports.preview_report(db, key, **selected)
+    assert ("相談の事項", SAFE) in preview["fields"]
+    assert QUOTE not in str(preview)
+    # Even if the automatic filter misses a quote, a recipient is not authorized by previewing the form.
+    monkeypatch.setattr(records_reports, "report_fields", lambda db, key, source: source)
+    with pytest.raises(homecare_store.Conflict, match="evidence_missing"):
+        records_reports.preview_report(db, key, **selected)
+
+
 def test_report_review_is_bound_to_the_record_and_keeps_the_original_text(world):
     import pharmacy_api
     db, pharmacist, clerk, pid, visit_id = world
@@ -169,6 +275,30 @@ def test_report_review_is_bound_to_the_record_and_keeps_the_original_text(world)
                                                expected_record_version=before["source_version"], actor=pharmacist)
     after = read()
     assert after["source_changed"] and after["source_version"] == 3 and after["fields"] == before["fields"]
+
+
+def test_report_draft_rejects_a_reused_visit_id_at_the_same_versions(world):
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成確認"},
+                                        actor=pharmacist)
+        confirmed = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+    visit = homecare_visits.visit(db, visit_id)
+    body = {"actor": clerk, "record_id": rec["record_id"], "patient_id": pid, "recipient_kind": "physician",
+            "expected_visit_version": visit["version"], "expected_record_version": confirmed["version"]}
+
+    def draft(created_at):
+        return homecare_api.write(db, "pharmacy/report.draft", {**body, "expected_visit_created_at": created_at},
+                                  registry=REGISTRY, allowed=None)["record"]
+
+    # Same IDs and versions, even the smallest representable change in creation time must stop a stale save.
+    current = math.nextafter(visit["created_at"], math.inf)
+    db.execute("UPDATE visits SET created_at=? WHERE visit_id=?", (current, visit_id))
+    for wrong in (visit["created_at"], None, str(current), True, []):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            draft(wrong)
+    assert records_reports.reports_of_patient(db, pid) == []
+    assert draft(current)["record_id"] == rec["record_id"]
 
 
 def test_report_draft_checks_the_count_seen_for_this_record_and_recipient_kind(world):
@@ -496,6 +626,43 @@ def test_report_review_uses_the_live_visit_without_changing_the_document(world):
     assert printed["visit"]["version"] < refreshed["visit"]["version"]
     assert printed["html"] == refreshed["html"] and printed["digest"] == refreshed["digest"]
     assert write("report.provided", refreshed, values=values)["version"] == 3
+
+
+def test_report_confirmation_and_provision_reject_a_reused_visit_at_the_same_version(world):
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        record = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成所見"},
+                                           actor=pharmacist)
+        records_reports.confirm_tx(db, REGISTRY, record["record_id"], expected_version=1, actor=pharmacist)
+        report = records_reports.draft_report_tx(db, REGISTRY, record["record_id"], "physician", actor=clerk)
+
+    def read(version):
+        params = {"id": str(report["report_id"]), "patient_id": str(pid), "version": str(version)}
+        return homecare_api.read(db, "pharmacy/report-document", params, registry=REGISTRY)["document"]
+
+    def write(action, body, created_at):
+        request = {**body, "expected_visit_created_at": created_at}
+        return homecare_api.write(db, "pharmacy/" + action, request, registry=REGISTRY, allowed=None)["record"]
+
+    for action, version in (("report.confirm", 1), ("report.provided", 2)):
+        doc = read(version)
+        visit = doc["visit"]
+        body = {"id": report["report_id"], "expected_version": version, "expected_visit_version": visit["version"]}
+        if action == "report.confirm":
+            body.update(actor=pharmacist, expected_record_version=doc["source_version"], expected_digest=doc["digest"])
+        else:
+            body.update(actor=clerk, values={"provided_method": "hand", "provided_on": "2020-01-01"})
+        # Only the visit's creation time changes. The printed document and its digest still match.
+        current = math.nextafter(visit["created_at"], math.inf)
+        db.execute("UPDATE visits SET created_at=? WHERE visit_id=?", (current, visit_id))
+        assert read(version) == {**doc, "visit": {**visit, "created_at": current}}
+        for invalid in (visit["created_at"], None, True, str(current)):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                write(action, body, invalid)
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            write(action, {**body, "expected_visit_version": None}, None)
+        assert not db.execute("SELECT 1 FROM audit_events WHERE kind=?", (action,)).fetchone()
+        assert write(action, body, current)["version"] == version + 1
 
 
 def test_a_field_added_to_the_record_leaves_old_form_reports_as_they_were(world):

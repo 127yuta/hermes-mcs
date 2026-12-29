@@ -477,18 +477,37 @@ class MCSAuthenticationMixin:
         if state != "login_needed":
             return state
         try:
+            import mcs_tenant
+            fixed_login = None
+            if mcs_tenant.binding_required(HOME):
+                cfg = self._config()
+                mcs_tenant.validate_config(HOME, cfg)
+                fixed_login = cfg["mcs_login_id"].strip()
+                if not fixed_login:
+                    return "manual_required"
             page = self._login_page()
             ws = page["webSocketDebuggerUrl"]
             self._sleep_bounded(3)  # Angular render
-            state = self._cdp_eval(ws, """(() => {
+
+            def form_eval(script, *, filling=False):
+                # Compare inside the same operation that acts on the form.
+                # Only a verified profile may receive a configured identity.
+                expr = f"({script})({json.dumps(fixed_login)})"
+                if filling or fixed_login is not None:
+                    return self._cdp_eval_owned(ws, profile_dir, chrome_bin, expr)
+                return self._cdp_eval(ws, expr)
+
+            state = form_eval("""expected => {
               if (location.origin !== 'https://www.medical-care.net')
                 return 'bad_origin';
               const id = document.querySelector('input[name=loginId]');
               const pw = document.querySelector('input[type=password]');
               if (!pw) return 'no_form';
+              if (expected !== null && (!id || typeof id.value !== 'string' ||
+                  ((id.value || pw.value) && id.value !== expected))) return 'account_unverified';
               if (pw.value) return 'ready';
               return (id && id.value) ? 'need_pw' : 'need_both';
-            })()""")
+            }""")
             if state == "bad_origin":
                 return "failed"
             if state == "no_form":
@@ -498,7 +517,9 @@ class MCSAuthenticationMixin:
                 if self._recover_session():
                     return "ok"
                 return "manual_required:no_form"
-            login_id = self._config().get("mcs_login_id", "")
+            if state not in ("ready", "need_pw", "need_both"):
+                return "manual_required"
+            login_id = fixed_login if fixed_login is not None else self._config().get("mcs_login_id", "")
             if state == "ready":
                 # browser-filled password: only the login id is known
                 blocked, login = self._login_blocked(login_id, "browser")
@@ -515,31 +536,37 @@ class MCSAuthenticationMixin:
                     return "manual_required:backoff"
                 if not self._cdp_peer_owned(ws, profile_dir, chrome_bin):
                     return "failed"
-                fill = self._cdp_eval_owned(ws, profile_dir, chrome_bin, f"""(() => {{
+                fill = form_eval(f"""expected => {{
                   if (location.origin !== 'https://www.medical-care.net')
                     return 'bad_origin';
                   const idEl = document.querySelector('input[name=loginId]');
                   const pwEl = document.querySelector('input[type=password]');
+                  if (expected !== null && (!idEl || !pwEl || typeof idEl.value !== 'string' ||
+                      ((idEl.value || pwEl.value) && idEl.value !== expected))) return 'account_unverified';
                   if (idEl && !idEl.value) {{
                     idEl.value = {json.dumps(login_id)};
                     idEl.dispatchEvent(new Event('input', {{bubbles:true}}));
                   }}
+                  if (expected !== null && document.querySelector('input[name=loginId]')?.value !== expected)
+                    return 'account_unverified';
                   pwEl.value = {json.dumps(pw)};
                   pwEl.dispatchEvent(new Event('input', {{bubbles:true}}));
                   return 'filled';
-                }})()""")
+                }}""", filling=True)
                 if fill != "filled":
                     return "failed"
-            clicked = self._cdp_eval(ws, """(() => {
+            clicked = form_eval("""expected => {
               if (location.origin !== 'https://www.medical-care.net')
                 return 'bad_origin';
+              if (expected !== null && document.querySelector('input[name=loginId]')?.value !== expected)
+                return 'account_unverified';
               const btn = document.querySelector(
                 'button[type=submit],input[type=submit],' +
                 'form button:not([type=button])');
               if (!btn) return 'no_button';
               btn.click();
               return 'clicked';
-            })()""")
+            }""")
             if clicked != "clicked":
                 return "failed"
         except Exception:

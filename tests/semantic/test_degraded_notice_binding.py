@@ -121,6 +121,38 @@ def test_confirmed_origin_delivery_is_stale_or_frozen(world):
         gate.marker_source_gate(db.db, 1, payload, in_progress=True, cfg=cfg)
 
 
+@pytest.mark.parametrize("progress", [None, "{}"])
+def test_edited_body_does_not_reissue_a_held_arrival(world, progress):
+    db, cfg, event, payload = world
+    db.outbox_hold(event["event_id"], "send_outcome_unknown")
+    with db.db:
+        db.db.execute("UPDATE notify_outbox SET attempts=0,progress=? WHERE event_id=?",
+                      (progress, event["event_id"]))
+    db.save_messages([_message(body="完全合成の訂正本文")], project_id=1)
+    scfg = semantic_policy.semantic_config(cfg)[0]
+    assert semantic_notice.emit_degraded(db, scfg) == 0
+    assert db.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_degraded_notice_receipt'").fetchone()[0] == 1
+    later = db.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+    with db.db:
+        db.db.execute("UPDATE notify_outbox SET created_at=0 WHERE event_id=?", (later,))
+    assert semantic_notice.emit_degraded(db, scfg) == 1
+    next_event = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice' AND state='pending'").fetchone()
+    newer = json.loads(next_event["payload"])
+    assert newer["src_event_id"] == later != payload["src_event_id"]
+    gate.semantic_gate(db.db, next_event, newer, cfg)
+    gate.marker_source_gate(db.db, 1, newer, cfg=cfg)
+
+
+def test_hold_after_edit_stops_the_queued_notice_at_both_send_boundaries(world):
+    db, cfg, event, _ = world
+    db.save_messages([_message(body="完全合成の訂正本文")], project_id=1)
+    assert semantic_notice.emit_degraded(db, semantic_policy.semantic_config(cfg)[0]) == 1
+    queued = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice' AND event_id<>?",
+                           (event["event_id"],)).fetchone()
+    db.outbox_hold(event["event_id"], "send_outcome_unknown")
+    _held(db, cfg, queued, json.loads(queued["payload"]), "src_event_unverified")
+
+
 def test_source_change_between_gate_and_marker_is_stale(world):
     db, cfg, event, payload = world
     gate.semantic_gate(db.db, event, payload, cfg)
@@ -305,3 +337,29 @@ def test_marker_gate_decides_summary_readiness_under_the_config_model(world, mon
     with pytest.raises(gate.StaleSend, match="summary_ready"):
         gate.marker_source_gate(db.db, 1, payload, cfg=cfg)
     assert host_reads == []
+
+
+def test_partial_batch_release_retires_a_verified_degraded_notice(tmp_path, monkeypatch):
+    import notify_batch
+    cfg = _cfg("enforce")
+    cfg["notify"] = {"batch": {"enabled": True}}
+    db = _delivery_db(tmp_path, [_message()])
+    try:
+        with db.db:
+            db.db.execute("UPDATE notify_outbox SET state='accepted' WHERE kind='new_messages'")
+            batch = notify_batch.merge_messages(db, db.db, 1, [1, 2], 1800000000, notify_batch.settings(cfg))
+            db.db.execute("UPDATE notify_outbox SET created_at=0 WHERE event_id=?", (batch,))
+        assert semantic_notice.emit_degraded(db, semantic_policy.semantic_config(cfg)[0]) == 1
+        event = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice'").fetchone()
+        payload = json.loads(event["payload"])
+        assert payload["src_event_id"] == batch
+        gate.semantic_gate(db.db, event, payload, cfg)
+        monkeypatch.setattr(notify_batch, "split_immediate", lambda *_: ([1], [2]))
+        assert notify_batch.release_immediate(db, cfg, 1800000001) == 1
+        for started, error in ((False, gate.StaleSend), (True, gate.FreezeSend)):
+            with pytest.raises(error, match="src_event_ineligible"):
+                gate.semantic_gate(db.db, event, payload, cfg, in_progress=started)
+            with pytest.raises(error, match="src_event_ineligible"):
+                gate.marker_source_gate(db.db, 1, payload, cfg=cfg, in_progress=started)
+    finally:
+        db.close()

@@ -1,16 +1,22 @@
 """The declared state tables: only the listed changes are allowed, and every visit edit asks its table (#934)."""
 import itertools
+import json
 
 import pytest
 
 import homecare_catalog
+import homecare_files
+import homecare_handovers
 import homecare_modules
+import homecare_outputs
+import homecare_recipient_schedules
 import homecare_records
 import homecare_states as states
 import homecare_store
 import homecare_suggestions as suggestions
 import homecare_visits as visits
 import pharmacy_care_plans as plans
+import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as reports
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -20,6 +26,8 @@ ALLOWED = {("core.suggestion", "pending", "adopted"), ("core.suggestion", "pendi
            ("core.visit", "cancelled", "planned"), ("core.visit", "cancelled", "done"),
            ("core.document", "draft", "confirmed"), ("core.document", "draft", "discarded"),
            ("core.document", "confirmed", "correcting"), ("core.document", "correcting", "confirmed"),
+           ("core.document_adaptation", "proposed", "approved"), ("core.document_adaptation", "proposed", "dismissed"),
+           ("core.document_adaptation", "proposed", "expired"),
            ("pharmacy.prescription", "effective", "voided"), ("pharmacy.prescription", "voided", "effective"),
            ("pharmacy.visit_record", "draft", "confirmed"), ("pharmacy.report", "draft", "confirmed"),
            ("pharmacy.care_plan", "draft", "confirmed"), ("pharmacy.care_plan", "confirmed", "draft"),
@@ -42,6 +50,21 @@ def test_only_the_listed_changes_are_allowed():
                for current, target in itertools.product((*table, "unknown"), repeat=2)
                if states.allows(table, current, target)}
     assert allowed == ALLOWED
+
+
+def test_the_browser_receives_the_same_changes_and_the_one_set_of_names():
+    described = json.loads(json.dumps(REGISTRY.describe()))
+    assert {(record, current, target) for record, table in described["transitions"].items()
+            for current, targets in table.items() for target in targets} == ALLOWED
+    # Targets follow the table's own order, so the answer does not change between processes.
+    assert described["transitions"]["core.visit"] == {"planned": ["done", "cancelled"], "done": ["planned", "cancelled"],
+                                                      "cancelled": ["planned", "done"]}
+    labels = described["code_labels"]
+    assert tuple(labels["core.visit.status"]) == visits.STATUSES
+    assert labels["core.visit.status"] == homecare_outputs.STATUSES == {"planned": "予定", "done": "実施", "cancelled": "中止"}
+    assert labels["pharmacy.prescription.void_kind"] == prescriptions.VOID_KINDS
+    core_only = homecare_modules.Registry([]).describe()
+    assert set(core_only["transitions"]) == set(states.CORE) and set(core_only["code_labels"]) == {"core.visit.status"}
 
 
 def test_the_suggestion_table_names_the_states_the_screen_shows():
@@ -128,5 +151,61 @@ def test_confirming_and_revising_pharmacy_records_ask_their_table(db, planned, m
     plan = run(plans.create_tx, {"patient_id": patient})["plan_id"]
     refused(plans, "already_confirmed", "care_plan", plans.confirm_tx, REGISTRY, plan, expected_version=1)
     assert run(plans.confirm_tx, REGISTRY, plan, expected_version=1)["status"] == "confirmed"
-    refused(plans, "not_confirmed", "care_plan", plans.revise_tx, plan, {}, expected_version=2)
-    assert run(plans.revise_tx, plan, {}, expected_version=2)["status"] == "draft"
+    revision = {"management": "合成の見直し"}
+    refused(plans, "not_confirmed", "care_plan", plans.revise_tx, plan, revision, expected_version=2)
+    with pytest.raises(homecare_records.InvalidFields):
+        run(plans.revise_tx, plan, {}, expected_version=2)
+    result = run(plans.revise_tx, plan, revision, expected_version=2)
+    assert result["status"] == "draft" and result["management"] == revision["management"]
+
+
+def test_append_only_actions_and_audits_agree_with_the_screen():
+    expected = {
+        ("core.handover", "new", "handover.record"): "handover.record",
+        ("core.handover", "recorded", "handover.reverse"): "handover.record",
+        ("core.output", "new", "output"): "output_events",
+        ("core.output", "issued", "output"): "output_events",
+        ("core.file", "new", "file.upload"): "file.add",
+        ("core.file", "active", "file.withdraw"): "file.withdraw",
+        ("core.file", "active", "file.view"): "file.view",
+    }
+    meta = json.loads(json.dumps(REGISTRY.describe()))["record_actions"]
+    assert meta == homecare_modules.Registry([]).describe()["record_actions"]
+    assert {(record, state, action) for record, table in meta.items()
+            for state, actions in table.items() for action in actions} == set(expected)
+    records = {*meta, "unknown"}
+    statuses = {state for table in meta.values() for state in table} | {"unknown", "reversed", "reversal", "withdrawn"}
+    actions = {key[2] for key in expected} | {"unknown", "output.cancel", "file.restore", "handover.update"}
+    for key in itertools.product(records, statuses, actions):
+        if key in expected:
+            assert states.require_record_action(*key) == expected[key]
+        else:
+            with pytest.raises(ValueError, match="not_found"):
+                states.require_record_action(*key)
+
+
+def test_record_writers_obey_the_shared_rules_inside_the_transaction(db, planned, monkeypatch):
+    actor, visit = planned
+    pid, day = visit["patient_id"], visits.site_today()
+    values = {"recipient_type": "patient", "recipient_id": pid, "month": day[:7], "method": "hand", "handed_on": day}
+    rid = homecare_handovers.record(db, REGISTRY, values, actor=actor)["handover_id"]
+    target = (db, REGISTRY, "patient", pid, day[:7])
+    homecare_recipient_schedules.issue(*target, actor=actor)
+    table = states.RECORD_ACTIONS
+    monkeypatch.delitem(table["core.handover"]["recorded"], "handover.reverse")
+    monkeypatch.delitem(table["core.output"]["issued"], "output")
+    monkeypatch.delitem(table["core.file"]["active"], "file.withdraw")
+    monkeypatch.delitem(table["core.file"]["active"], "file.view")
+    fid = homecare_files.add(db, {"patient_id": pid, "kind": "document", "title": "合成の書類"},
+                             b"%PDF-1.4\n%%EOF", actor=actor)["file_id"]
+    audits = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    for operation, args in [(homecare_handovers.reverse, (db, rid)), (homecare_recipient_schedules.issue, target),
+                            (homecare_files.withdraw, (db, fid)), (homecare_files.serve, (db, fid))]:
+        with pytest.raises(ValueError, match="not_found"):
+            operation(*args, actor=actor)
+        assert not db.in_transaction
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == audits
+    assert db.execute("SELECT count(*) FROM schedule_handovers").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM output_event_chain").fetchone()[0] == 1
+    assert [row["file_id"] for row in homecare_files.of_patient(db, pid)] == [fid]

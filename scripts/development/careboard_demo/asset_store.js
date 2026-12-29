@@ -22,22 +22,38 @@ const quietly = async work => {
 };
 
 // An asset is {url, sha256, bytes, type}. `url` is relative to `root`, `bytes` may be unknown.
-export function assetStore(root, {fetch, caches, locks, subtle,
+export function assetStore(root, {fetch, caches, locks, subtle, preview = false,
     pause = ms => new Promise(resolve => setTimeout(resolve, ms)), expires = ms => AbortSignal.timeout(ms)}) {
-  const address = asset => new URL(asset.url, root).href;
+  const origin = new URL(root).origin;
+  const address = asset => {
+    const resolved = new URL(asset.url, root);
+    if (preview && resolved.origin !== origin) throw new AssetError("integrity");
+    return resolved.href;
+  };
   const valid = async (asset, bytes) => (asset.bytes === undefined || bytes.byteLength === asset.bytes) &&
     hex(await subtle.digest("SHA-256", bytes)) === asset.sha256;
 
   async function reply(asset, cache) {
     let response;
+    const target = address(asset);
     try {
-      response = await fetch(address(asset),
-        {cache, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer"});
+      response = await fetch(target, {
+        cache: preview ? "no-store" : cache,
+        credentials: preview ? "same-origin" : "omit",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+      });
     } catch {
       throw new AssetError("network");
     }
+    if (preview && (response.status === 401 || response.status === 403)) throw new AssetError("auth");
     if (response.status === 404) throw new AssetError("missing");
     if (response.status >= 400) throw new AssetError("network");
+    if (preview) {
+      if (response.redirected || response.type !== "basic") throw new AssetError("auth");
+      const contentType = response.headers?.get?.("content-type")?.toLowerCase() || "";
+      if (contentType.includes("text/html") && asset.type !== "text/html") throw new AssetError("auth");
+    }
     if (response.status !== 200 || response.type !== "basic" || response.redirected) throw new AssetError("integrity");
     return response;
   }
@@ -47,6 +63,7 @@ export function assetStore(root, {fetch, caches, locks, subtle,
       try {
         return await work(cache);
       } catch (error) {
+        if (error.reason === "auth") throw error;
         if (error.reason === "integrity") {
           if (mismatched) throw error;
           mismatched = true;
@@ -81,19 +98,14 @@ export function assetStore(root, {fetch, caches, locks, subtle,
   }
   async function save(store, asset, bytes) {
     const url = address(asset), folder = new URL("./", url).href;
-    const put = () => store.put(url, new Response(bytes, {headers: {"Content-Type": asset.type}}));
-    const older = async () => (await store.keys()).filter(entry => entry.url.startsWith(folder) && entry.url !== url);
-    try {
-      await put();
-    } catch (error) {
-      if (error?.name !== "QuotaExceededError") return;
-      for (const entry of await older()) await store.delete(entry);
-      await put();
-    }
+    // On quota failure another tab may still need the old files. The caller can use the bytes in memory.
+    await store.put(url, new Response(bytes, {headers: {"Content-Type": asset.type}}));
     // Keep the previous one as well, so that a rollback does not download it again.
-    for (const entry of (await older()).slice(0, -1)) await store.delete(entry);
+    const older = (await store.keys()).filter(entry => entry.url.startsWith(folder) && entry.url !== url);
+    for (const entry of older.slice(0, -1)) await store.delete(entry);
   }
   async function kept(asset) {
+    if (preview) return download(asset);
     const store = await quietly(() => caches.open(STORE));
     if (!store) return download(asset);
     const load = async () => {

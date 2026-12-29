@@ -68,6 +68,7 @@ def _work_unit(u):
 def _work_overview(u):
     """Lane A: build the patient's overview from the scanned facts, reusing a current one and auditing it when required."""
     ledger, cfg, pid, snapshot, meta, workday_id, now = u.ledger, u.cfg, u.pid, u.snapshot, u.meta, u.workday_id, u.now
+    u.progress = patient_context_refresh_readiness._reopened(u.progress, cfg)
     generation_plan, quality_required = u.generation_plan, u.quality_required
     u.cloud_wait_unit = patient_context_refresh_readiness._overview_wait_unit(snapshot, u.frozen_scan_sig)
     u.guard_summary_sources()
@@ -110,11 +111,6 @@ def _work_overview(u):
             ledger.db, pid, cfg, old_meta)
         if route_consistent:
             reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
-            if reuse_route is None and finished_overview:
-                # A finished overview whose input still binds is evidence, not work in
-                # progress: a settings-only model, profile or provider change never
-                # reprocesses it. Exact-contract reuse still governs incomplete units.
-                reuse_route = patient_context_refresh_readiness._publication_route(cfg, old_meta)
     same = old.get("facts_sig") == changed and overview_bound and route_consistent and reuse_route is not None and same_backend
     if (same_backend and old_meta.get("quality_audit_key") and overview_bound and route_consistent
             and old_meta.get("scan_sig") == u.frozen_scan_sig
@@ -190,7 +186,16 @@ def _work_overview(u):
             raise patient_context_refresh_state.Deferred(
                 "summary_quality_unavailable:" + (_quality_unavailable_detail(exc) or type(exc).__name__)) from None
         if quality_status not in ("passed", "skipped"):
-            if patient_context_refresh_state.quality_unsettled(quality_status):
+            transient_unknown = False
+            if quality_status == "unknown" and isinstance(quality_result, dict) and "fact_ids" in quality_result:
+                import semantic_runtime
+                try:
+                    transient_unknown = semantic_runtime.patient_summary_request_problem(
+                        ledger.db, pid, quality_result, quality_result["fact_ids"]) is None
+                except (ValueError, KeyError, TypeError):
+                    transient_unknown = False
+            u._summary_quality_transient_unknown = transient_unknown
+            if patient_context_refresh_state.quality_unsettled(quality_status) and not transient_unknown:
                 # Read outside the run lock from the rows this unit read; the save's input recheck
                 # proves the scan rows, the overview row and the source signature unchanged.
                 u.summary_quality_key = patient_context_refresh_sources._summary_quality_state_key(
@@ -327,8 +332,8 @@ def _bind_occurrence(saved, occurrence):
     return saved
 
 
-def _next_unit(u, source, saved, occurrence):
-    """The key of the unit a scan of ``source`` from checkpoint ``saved`` writes next.
+def _next_unit_plan(u, source, saved, occurrence):
+    """The span, key and locality of the unit a scan of ``source`` from checkpoint ``saved`` writes next.
 
     That is the route's fresh unit, or the local unit of a source that already continues
     locally under a cloud route (its replaced cloud units keep their own keys)."""
@@ -336,17 +341,84 @@ def _next_unit(u, source, saved, occurrence):
     planned, planned_cursor, _, _ = context_plan.scan_plan(source, saved)
     planned_span = [sum(map(len, planned[:planned_cursor])), sum(map(len, planned[:planned_cursor + 1]))]
     local_unit = not route["provider"] or saved.get("_source_meta", {}).get("local_fallback") is True
-    return patient_context_refresh_state._unit_key(u.meta["source_sig"], planned_span, u.meta["contract"],
+    unit_key = patient_context_refresh_state._unit_key(u.meta["source_sig"], planned_span, u.meta["contract"],
         route["provider"], route["local_model"] if local_unit else None, occurrence)
+    return planned_span, unit_key, local_unit
+
+
+def _next_unit(u, source, saved, occurrence):
+    """The key of the unit a scan of ``source`` from checkpoint ``saved`` writes next."""
+    return _next_unit_plan(u, source, saved, occurrence)[1]
+
+
+def _stale_local_chunk_ids(db, pid, source, saved, route, occurrence, planned_span, unit_key):
+    """Live local CHUNK artifact ids that cannot belong to the valid prefix before ``planned_span``.
+
+    Includes any row of ``unit_key`` as well as stale local chunks for the same source,
+    signature, contract, occurrence and local backend binding that overlap/lie past the
+    checkpoint or belong to a malformed/incomplete shard set. Paid cloud chunks
+    (``provider`` present) are never selected."""
+    key = context_plan.source_key(source)
+    source_sig = context_plan.source_signature(source)
+    body_size = source.get("body_length", 0)
+    expected_binding = saved.get("_binding")
+    if expected_binding is None:
+        local_prov = {"backend": "local", "model": route["local_model"], "profile": None}
+        expected_binding = context_artifacts.backend_binding({
+            "contract": route["contract"],
+            "provider": None,
+            "route_provider": route["provider"] if saved.get("_source_meta", {}).get("local_fallback") is True else None,
+            "provenance": local_prov,
+        })
+    occ_digest = patient_context_refresh_state._digest(occurrence)
+    stale = set()
+    units = {}
+    rows = db.execute(
+        "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
+        + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_type(meta,'$.provider') IS NULL "
+        "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 ELSE 0 END ORDER BY artifact_id",
+        (patient_context_refresh_state.CHUNK, pid)).fetchall()
+    for artifact_id, raw_content, raw_meta in rows:
+        row_meta = patient_context_refresh_state.loads_dict(raw_meta) or {}
+        if row_meta.get("unit_key") == unit_key:
+            stale.add(artifact_id)
+            continue
+        if (row_meta.get("source_key") != key or row_meta.get("source_sig") != source_sig
+                or row_meta.get("contract") != route["contract"]
+                or context_artifacts.backend_binding(row_meta) != expected_binding
+                or row_meta.get("source_occurrence_version") != 1
+                or patient_context_refresh_state._digest(row_meta.get("source_occurrence")) != occ_digest):
+            continue
+        doc = patient_context_refresh_state.loads_dict(raw_content)
+        span = doc.get("chunk_span") if isinstance(doc, dict) else None
+        part = doc.get("part") if isinstance(doc, dict) else None
+        count = doc.get("parts") if isinstance(doc, dict) else None
+        row_unit = row_meta.get("unit_key")
+        valid_span = (isinstance(span, list) and len(span) == 2
+                      and all(type(n) is int for n in span) and 0 <= span[0] < span[1] <= body_size)
+        valid_part = (isinstance(row_unit, str) and type(part) is int and type(count) is int
+                      and 0 <= part < count <= max(1, body_size))
+        if not valid_span or not valid_part or span[1] > planned_span[0]:
+            stale.add(artifact_id)
+            continue
+        unit = units.setdefault(row_unit, {"span": span, "count": count, "seen": set(), "ids": [], "valid": True})
+        unit["valid"] &= unit["span"] == span and unit["count"] == count and part not in unit["seen"]
+        unit["seen"].add(part)
+        unit["ids"].append(artifact_id)
+    for unit in units.values():
+        if not unit["valid"] or len(unit["seen"]) != unit["count"]:
+            stale.update(unit["ids"])
+    return sorted(stale)
 
 
 def _retire_stray_local_unit(u, unit_key):
-    """Take the local unit ``unit_key``, stored though its checkpoint stops before it, out of every selection.
+    """Take stale local chunks at or past the checkpoint out of every selection.
 
-    Only under a local route: that unit is free to run again, while a cloud unit's stored rows
-    are never a new right to send it. The run lock and one transaction cover the check that the
-    source's checkpoint still stops at that unit and the retirement. Returns the pass's result:
-    the next pass scans the unit again from the checkpoint."""
+    An interrupted fallback that replaced cloud work cannot repeat a stored unit.
+    Recheck the checkpoint and cloud reservations under the same lock and transaction
+    as retirement. A purely local scan can then resume at its checkpoint."""
+    import cloud_request_guard
     ledger, cfg, pid, route = u.ledger, u.cfg, u.pid, u.snapshot["route"]
     if ledger.db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
@@ -365,8 +437,27 @@ def _retire_stray_local_unit(u, unit_key):
                 context_plan.source_key(source), {})
             occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
             saved = _bind_occurrence(dict(patient_context_refresh_readiness._reopened(stored, cfg)), occurrence)
-            if _next_unit(u, source, saved, occurrence) == unit_key:
-                patient_context_refresh_state._retire_local_unit_tx(ledger, pid, unit_key)
+            planned_span, current_unit, local_unit = _next_unit_plan(u, source, saved, occurrence)
+            if local_unit and current_unit == unit_key:
+                stale_ids = _stale_local_chunk_ids(
+                    ledger.db, pid, source, saved, route, occurrence, planned_span, unit_key)
+                if stale_ids:
+                    prior_meta = saved.get("_source_meta", {})
+                    if prior_meta.get("local_fallback") is True and cloud_request_guard.unit_reserved(
+                            ledger, route="patient_context", project_id=pid, message_id=source["message_id"] or None,
+                            unit_key="scan:" + str(context_plan.source_key(source)), source_sig=u.scan_input,
+                            sent_only=True):
+                        # Keep the hold on the same fallback route so a later pass cannot start over.
+                        u.saved_route(prior_meta)
+                        raise ValueError("patient_context_original_unit_unverified")
+                    placeholders = ",".join("?" for _ in stale_ids)
+                    scope = (
+                        f"WHERE artifact_id IN ({placeholders}) AND kind=? AND project_id=? AND "
+                        + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+                        + " AND CASE WHEN json_valid(meta) THEN json_type(meta,'$.provider') IS NULL "
+                        "AND json_extract(meta,'$.invalidated') IS NOT 1 ELSE 0 END")
+                    patient_context_refresh_state._retire_source_tx(
+                        ledger.db, pid, scope, (*stale_ids, patient_context_refresh_state.CHUNK, pid))
             ledger.db.commit()
         except BaseException:
             ledger.db.rollback()
@@ -415,22 +506,24 @@ def _work_scan(u):
                 source_binding=u.selected_occurrence["source_binding"])
     u.scan_input = patient_context_refresh_state._cloud_scan_binding(
         meta["source_sig"], meta["contract"], None, u.selected_occurrence)
-    prior_unit = _next_unit(u, source, saved, u.selected_occurrence)
-    stray_kind = (patient_context_refresh_state.CHUNK_RESCAN if u.rescan
-                  else patient_context_refresh_state.CHUNK)
-    signal_clause = (" AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=?" if u.rescan else "")
-    stray_params = ((stray_kind, pid, prior_unit, u.rescan_signal_key) if u.rescan
-                    else (stray_kind, pid, prior_unit))
-    if ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND "
+    planned_span, prior_unit, local_unit = _next_unit_plan(u, source, saved, u.selected_occurrence)
+    if u.rescan:
+        if ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND "
+                + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+                + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key')=? "
+                " AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
+                " AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 END LIMIT 1",
+                (patient_context_refresh_state.CHUNK_RESCAN, pid, prior_unit, u.rescan_signal_key)).fetchone():
+            return _retire_stray_rescan_unit(u, prior_unit)
+    elif local_unit:
+        if _stale_local_chunk_ids(
+                ledger.db, pid, source, saved, snapshot["route"], u.selected_occurrence, planned_span, prior_unit):
+            return _retire_stray_local_unit(u, prior_unit)
+    elif ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND "
             + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
             + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key')=? "
-            + signal_clause +
             " AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 END LIMIT 1",
-            stray_params).fetchone():
-        if u.rescan:
-            return _retire_stray_rescan_unit(u, prior_unit)
-        if not snapshot["route"]["provider"]:
-            return _retire_stray_local_unit(u, prior_unit)
+            (patient_context_refresh_state.CHUNK, pid, prior_unit)).fetchone():
         # A past equal input is not a new dispatch right. A
         # lost checkpoint cannot infer a completed cursor.
         raise ValueError("patient_context_original_unit_unverified")
@@ -482,6 +575,9 @@ def _work_audit(u):
             audited_ids.append(part["_artifact_id"])
     result["_audited_chunk_ids"] = audited_ids
     if not (u.cloud_requested or patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source')):
+        for key in ("source_quality_state", "quality_state", "quality_hold_key",
+                    "quality_repeats", "quality_reask_at", "quality_refused_sig"):
+            result.pop(key, None)
         return
     try:
         quality_status, quality_result = u.quality_step(
@@ -510,14 +606,17 @@ def _work_audit(u):
             # Only a request outcome that stays unknown waits for a changed input, or until a
             # request of it left without an answer may be asked once more.
             try:
-                u.source_quality_unknown_held = semantic_runtime.patient_summary_request_problem(
+                problem = semantic_runtime.patient_summary_request_problem(
                     ledger.db, pid, quality_result, quality_result["fact_ids"],
-                    purpose="source") is not None
+                    purpose="source")
+                u.source_quality_unknown_held = problem is not None
                 u.source_quality_reask_at = (semantic_runtime.patient_source_reask_at(
                     ledger.db, pid, quality_result, quality_result["fact_ids"])
                     if u.source_quality_unknown_held else None)
+                u._source_quality_transient_unknown = problem is None
             except (ValueError, KeyError, TypeError):
                 u.source_quality_unknown_held = False
+                u._source_quality_transient_unknown = False
         raise patient_context_refresh_state.Deferred("source_quality_" + quality_status)
     u.source_quality_keys = quality_result.pop("_keys")
     u.source_quality_skipped = quality_status == "skipped"

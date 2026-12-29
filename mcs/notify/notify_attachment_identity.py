@@ -297,7 +297,9 @@ def _same_thread_delivered_parts(db, card):
                      AND t.kind='thread' AND t.state='delivered' AND t.remote_id=?)
         ORDER BY r.render_rev,p.idx""", (card["card_id"], card["thread_id"])).fetchall()
     manual = _manual_edit_receipts(db, rows) if card["transport"] == "slack" else {}
-    confirmed = _confirmed_upload_identities(db, card) if card["transport"] == "slack" else ()
+    confirmed = (_confirmed_upload_identities(db, card)
+                 if card["transport"] == "slack" and any(row["kind"] == "attachment_part" for row in rows)
+                 else ())
     for row in rows:
         if not scope_matches(row, stored_scope(card)):
             continue

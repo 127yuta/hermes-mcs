@@ -1,0 +1,144 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {Element, document, sandbox, content, button} = require("../runtime");
+const {rxElectronicLine} = require("../rx_support");
+const {whenPharmacy, collected} = require("../registry");
+
+function visible(node) {
+  for (let n = node; n; n = n.parentNode) if (n.hidden) return false;
+  return true;
+}
+
+async function checkPrescriptionReviewPages() {
+  const {el, reviewAction, rxTable, ResizeObserver} = sandbox, focused = document.activeElement;
+  const {showModal, close} = Element.prototype, observers = new Set();
+  let dialog, capacity = 5, collected = 0, measurements = 0;
+  const resize = size => {
+    capacity = size;
+    for (const run of observers) run();
+  };
+  try {
+    // Measure whole items in this DOM. The Chrome check separately measures wrapped rows in pixels.
+    sandbox.ResizeObserver = class {
+      constructor(run) {this.run = run;}
+      observe() {observers.add(this.run);}
+      disconnect() {observers.delete(this.run);}
+    };
+    Element.prototype.showModal = function() {
+      dialog = this;
+      dialog.open = true;
+      const details = dialog.querySelector(".review-details");
+      Object.defineProperties(details, {
+        clientHeight: {get: () => capacity},
+        scrollHeight: {get() {
+          measurements++;
+          return details.querySelectorAll("dt, li, label, .review-pages").filter(visible).length +
+            details.querySelector("tbody").children.filter(visible).length;
+        }},
+      });
+    };
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    const fields = [["患者", "合成の患者（患者ID 1）"], ["処方日", "2026-12-18"], ["医療機関", "合成医院"]];
+    const lines = Array.from({length: 9}, (_, i) => rxElectronicLine("合成薬" + (i + 1)));
+    const table = rxTable(lines, {rp_numbers: lines.map(() => 1), unverified_products: [5]});
+    const rows = table.querySelector("tbody").children;
+    const carry = el("input", null, "", {name: "carry_prep", type: "checkbox", required: true});
+    carry.checkValidity = () => carry.checked;
+    carry.validity = {valueMissing: true};
+    const note = el("input", null, "", {name: "prep_reason"});
+    const heading = el("h3", "前回との違い");
+    const changes = Array.from({length: 7}, (_, i) => el("li", "合成差分" + (i + 1)));
+    const controls = [el("label", null, "", carry, el("span", "変更後の薬にも適用する")), table, heading,
+      el("ul", null, "rx-differences", ...changes), el("label", null, "", "調剤方法を変えた理由", note)];
+    const opts = {title: "処方の登録を確認", fields, controls, accept: "処方を登録", owner: null,
+      collect: () => {collected++; return note.value;}};
+    const result = reviewAction({...opts, prescriptionPages: true});
+    const form = dialog.querySelector("form"), panel = dialog.querySelector(".review-content");
+    const nav = dialog.querySelector(".review-pages"), back = button(nav, "前へ"), next = button(nav, "次へ");
+    const tabs = () => nav.querySelectorAll(".tab");
+    const selected = () => tabs().find(tab => tab.getAttribute("aria-selected") === "true");
+    const submit = () => form.onsubmit({preventDefault() {}});
+    assert.ok(back.disabled && !next.disabled && tabs().length > 2);
+    assert.equal(back.type, "button");
+    assert.equal(next.type, "button");
+    const bar = nav.querySelector(".tabs"), first = selected();
+    bar.onkeydown({key: "ArrowRight", target: first, preventDefault() {}});
+    assert.equal(document.activeElement, tabs()[1]);
+    assert.equal(selected(), first);
+    const beforeResize = measurements;
+    resize(capacity);
+    assert.equal(selected(), first, "the initial resize notification must not rebuild the tab bar");
+    assert.ok(measurements <= beforeResize + 1, "an unchanged screen only checks the active viewport");
+    document.activeElement.click();
+    assert.equal(selected(), tabs()[1]);
+    back.click();
+    const drugs = [], diffs = [];
+    for (const tab of tabs()) {
+      assert.equal(selected(), tab);
+      assert.equal(panel.getAttribute("aria-labelledby"), tab.id);
+      assert.equal(tab.getAttribute("aria-controls"), panel.id);
+      assert.equal(tabs().filter(t => t.tabIndex === 0).length, 1);
+      assert.equal(visible(dialog.querySelector(".review-subject")), true);
+      const shown = rows.filter(visible);
+      if (shown.length) {
+        assert.equal(shown[0].firstElementChild.textContent, "剤1");
+        assert.match(content(shown[0]), /朝食後/);
+      }
+      drugs.push(...shown.map(row => row.children[1].textContent));
+      assert.equal(visible(heading), changes.some(visible));
+      diffs.push(...changes.filter(visible).map(row => row.textContent));
+      if (!next.disabled) next.click();
+    }
+    assert.equal(next.disabled, true);
+    assert.deepEqual(drugs, lines.map(l => l.drug_name));
+    assert.deepEqual(diffs, changes.map(n => n.textContent));
+    assert.match(content(rows[4]), /薬品未照合/);
+    assert.ok(visible(note) && !visible(carry));
+    note.value = "合成の理由";
+    note.focus();
+    resize(4);
+    assert.ok(visible(note));
+    assert.equal(document.activeElement, note);
+    submit();
+    assert.equal(collected, 0);
+    const problems = form.querySelector(".form-problems");
+    assert.ok(dialog.open && visible(problems) && visible(carry));
+    assert.equal(carry.getAttribute("aria-invalid"), "true");
+    tabs().at(-1).click();
+    assert.equal(visible(carry), false);
+    problems.querySelector("button").click();
+    assert.equal(document.activeElement, carry);
+    assert.equal(visible(carry), true);
+    carry.checked = true;
+    carry.dispatchEvent({type: "input", bubbles: true});
+    assert.equal(problems.hidden, true);
+    resize(100);
+    assert.ok(nav.hidden && rows.every(visible) && changes.every(visible));
+    assert.equal(panel.getAttribute("role"), null);
+    resize(5);
+    assert.equal(nav.hidden, false);
+    assert.equal(collected, 0);
+    submit();
+    assert.equal(await result, "合成の理由");
+    assert.equal(collected, 1);
+    assert.equal(observers.size, 0);
+
+    // Other operations also show an rxTable (void / restore), but retain their existing dialog.
+    for (const prescriptionPages of [false, true]) {
+      const answer = reviewAction({...opts, prescriptionPages, controls: [rxTable(lines)]});
+      assert.equal(Boolean(dialog.querySelector(".review-pages")), prescriptionPages);
+      if (prescriptionPages) button(dialog, "次へ").click();
+      button(dialog, "戻る").click();
+      assert.equal(await answer, null);
+      assert.equal(collected, 1);
+      assert.equal(observers.size, 0);
+    }
+  } finally {
+    if (dialog?.open) dialog.close();
+    Object.assign(Element.prototype, {showModal, close});
+    sandbox.ResizeObserver = ResizeObserver;
+    document.activeElement = focused;
+  }
+}
+
+module.exports = [whenPharmacy(collected("処方の確認ページと必須項目", checkPrescriptionReviewPages))];

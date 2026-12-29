@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の「別の剤へ移す」で使える数字キーだけを表示",
+  "summary": "薬を別の剤へ移すとき、移動先の先頭9件にだけ数字キーの案内を表示します。10件目以降も矢印キーで選んでEnterを押すか、クリックして移せます。",
+  "upgrade": "追加操作は不要です。既定値に変更はありません。",
+  "details": ["移動元の剤を除いた順に1〜9を割り当てます。「新しい剤へ」は引き続きNで選べます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom/suites/rx_reception.js"]
+}

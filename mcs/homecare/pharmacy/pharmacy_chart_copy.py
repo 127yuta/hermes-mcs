@@ -13,6 +13,7 @@ import time
 import homecare_outputs
 import homecare_records as records
 import pharmacy_records_reports as records_reports
+from pharmacy_hearing_evidence import require_record_current
 from pharmacy_staff import PHARMACIST
 from homecare_store import Conflict, audit
 from mcs_util import positive
@@ -38,6 +39,7 @@ def _confirmed(db, record_id):
     row = _record(db, record_id)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
+    require_record_current(db, row)
     return row
 
 

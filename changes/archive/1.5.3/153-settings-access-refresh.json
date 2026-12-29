@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "設定画面を離れた後もスタンプ送信とまとめ配信の利用可否を確認",
+  "summary": "管理者が設定の反映を待たずにほかの画面へ移っても、同じログインでスタンプ送信やまとめ配信の利用可否を確認します。自分の送信権限を解除したときは、古い送信ボタンを残しません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "導入・運用の設定を変更した後、開いていた送信者一覧に戻ると最新の状態を表示します。",
+    "変更依頼を受け付けられなかった場合は再び操作できます。結果が分からない場合は再送せずに確認します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/install_settings.js",
+    "mcs/views/local_chat/settings.js",
+    "mcs/views/local_chat/resident_session.js"
+  ]
+}

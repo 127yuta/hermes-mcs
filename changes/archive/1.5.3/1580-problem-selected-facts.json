@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "課題の経過には投稿のうち採用した事実だけを表示",
+  "summary": "同じ投稿に複数の事実がある場合、別件や保留にした部分を経過の抜粋に含めません。古い事実も採用時の版に照らし、確認できなくなった記録は再確認の対象にします。原文は別に開けます。",
+  "upgrade": "追加操作は不要です。すでに関連付けた投稿にも適用します。",
+  "details": [
+    "課題の経過を開くたびに、採用した事実を元の投稿と照合します。投稿が訂正され、採用時の内容を確認できない場合は、古い抜粋を隠します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_problems.py", "mcs/homecare/pharmacy/pharmacy_problem_candidates.py"]
+}

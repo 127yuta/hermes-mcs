@@ -74,6 +74,9 @@ def test_issue_checks_the_row_and_contents_the_user_selected(world, draft):
     doc = plan_document.render_html(db, REGISTRY, pid, **selection)
     assert "合成 &lt;計画&gt; A" in doc["html"] and other["management"] not in doc["html"]
     assert ["薬剤の管理方法", selected["management"]] in [list(field) for field in doc["fields"]]
+    notice = f"現在の資料で再作成（資料の基準日 {doc['as_of']}）"
+    assert dict(doc["fields"])["書面の作成方法"] == notice
+    assert notice in doc["html"]
     assert bool(doc["watermark"]) is draft
     reviewed = dict(actor=actor, expected_digest=doc["digest"], **selection)
     with pytest.raises(homecare_store.Conflict):

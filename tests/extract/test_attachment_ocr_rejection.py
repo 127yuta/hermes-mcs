@@ -48,6 +48,20 @@ def observed(case, cfg):
         case.db.rollback()
 
 
+def test_unencodable_parent_keeps_exhausted_failure_visible_but_unverified(case):
+    case.doc['input_limits_version'] = ocr.INPUT_LIMITS_VERSION
+    bind(case, reason='input_limits')
+    assert operator.list_failures(case.root)['unacknowledged_exhausted'] == [case.artifact]
+    with case.db:
+        case.db.execute('UPDATE messages SET body_text=? WHERE message_id=1', (b'synthetic',))
+    listing = operator.list_failures(case.root)
+    assert listing['pending_failed_count'] == listing['unverified_count'] == 1
+    assert listing['unacknowledged_exhausted'] == []
+    counts = observed(case, configured())
+    assert counts['pending_failed'] == counts['unacknowledged_pending_failed'] == 1
+    assert counts['acknowledged_exhausted'] == counts['policy_rejected_failed'] == 0
+
+
 @pytest.mark.parametrize("attempts", [1, 2, 3])
 def test_explicit_policy_is_readonly_reversible_and_keeps_original_references(case, attempts):
     bind(case, attempts=attempts)

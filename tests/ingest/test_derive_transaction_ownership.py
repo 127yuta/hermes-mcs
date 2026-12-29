@@ -92,7 +92,7 @@ def test_tick_closes_open_transaction_without_delivery_or_run_commit(tmp_path, m
     monkeypatch.setattr(sys, "argv", ["run_check", "--no-notify"])
     monkeypatch.setattr(run_check, "MCSAdapter", lambda **kw: SimpleNamespace(set_deadline=lambda deadline: None))
     monkeypatch.setattr(notify_spool, "restore_awaiting_consent", lambda *a: None)
-    monkeypatch.setattr(run_check, "_config", lambda: {})
+    monkeypatch.setattr(run_check, "_config", lambda: {"mcs_login_id": "synthetic-login"})
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *a: False)
     monkeypatch.setattr(run_check, "_code_changed", lambda *a: mode == "jobs_code_changed")
     clock = [time.monotonic()]

@@ -1,0 +1,10 @@
+{
+  "category": "added",
+  "title": "入居先に登録した所属名と一致するMCS投稿を表示",
+  "summary": "入居者の「直近の投稿」とタイムラインで、投稿の所属名が施設に登録した名前と一致すると、投稿者の職種のそばに「投稿時の所属が施設の登録と一致」と表示します。",
+  "upgrade": "表示するには、投稿に表示される所属名を施設情報の「MCS上の所属名」に登録してください。未登録の施設では従来の表示のままです。",
+  "details": [
+    "今回の入居期間中の投稿で、本文を取得できたものが対象です。返信は含みません。所属名を複数の施設に登録した場合や、施設全体を閲覧できない場合は一致を表示しません。投稿者の在職や担当関係を推定せず、投稿や名簿の取得回数は変わりません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_facilities.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/app.js"]
+}

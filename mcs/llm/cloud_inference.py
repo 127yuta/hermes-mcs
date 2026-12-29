@@ -432,8 +432,8 @@ class _UnitGuard:
         # A paid answer may still be adopted. Neither reopening the route nor
         # an old reservation authorizes a new prompt under a local judge.
         if self.route == "semantic_backlog" and (
-                cloud_policy.semantic_kept_local(self.unit._profile_cfg)
-                or cloud_policy.semantic_kept_local(live)):
+                self.unit._semantic_send_blocked
+                or cloud_policy.semantic_kept_local(live, root=HOME)):
             raise CloudFallback("cloud_send_blocked")
 
     def current_settings(self, *, reserving=False):
@@ -550,7 +550,7 @@ class CloudInferenceUnit:
                  current, dispatch, message_id=None, owner=None, discard_reason=None,
                  max_attempts=None, on_reserved_tx=None, reserve_dispatch=None, transport=None,
                  purpose=None, selection=None, cache_heads=(), input_binding=None, dispatch_current=None,
-                 changed=None, pin=None, scan_snapshot=None):
+                 changed=None, pin=None, scan_snapshot=None, semantic_send_open=True):
         purpose = purpose or ("patient_context" if route == "patient_context" else "backlog")
         raw_cfg = copy.deepcopy(cfg)
 
@@ -558,6 +558,10 @@ class CloudInferenceUnit:
         self.route, self.project_id, self.unit_key = route, project_id, unit_key
         self.purpose = purpose
         self._profile_cfg = raw_cfg
+        # Preserve the original decision across credential changes. Live settings
+        # are still checked before reserving costs and again before transmission.
+        self._semantic_send_blocked = route == "semantic_backlog" and (
+            not semantic_send_open or cloud_policy.semantic_kept_local(raw_cfg, root=HOME))
         history = None
         if input_binding is not None and ledger is not None and (purpose != "quality_repair" or pin is None):
             # Caller selections describe new work. A matching reservation takes precedence
@@ -885,7 +889,7 @@ class CloudInferenceUnit:
     def effect_started(self):
         return self._effect_started or any(child.effect_started for child in self._children)
 
-    def supersede_local(self, local_admits=None, restart_member=False):
+    def supersede_local(self, local_admits=None, restart_member=False, guard_previous_generations=False):
         """Record the request this unit's last call was refused for as replaced by local work.
 
         For semantic and reextract units after a ``history`` refusal, or a pre-send refusal
@@ -930,7 +934,8 @@ class CloudInferenceUnit:
                 cloud_request_guard.supersede_local_tx(self.ledger, route=self.route,
                     project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                     request_factory=request, ended=ended, local_admits=local_admits,
-                    cloud_lost=terminal_loss is not None, restart_member=restart_member)
+                    cloud_lost=terminal_loss is not None, restart_member=restart_member,
+                    guard_previous_generations=guard_previous_generations)
             return ended
         return self.dispatch(write, result=True)
 
@@ -1010,11 +1015,15 @@ class CloudInferenceUnit:
             self.commit_guard()
             try:
                 judged["cloud_llm"] = self._current_settings()
-                return cloud_policy.request_send_block_reason(self.ledger,
+                reason = cloud_policy.request_send_block_reason(self.ledger,
                     {"cloud_llm": judged["cloud_llm"]}, self._body(*request),
                     route=self.route, project_id=self.project_id, message_id=self.message_id,
                     unit_key=self.unit_key, owner=self.owner, selection=self.selection,
                     input_binding=self._input_binding(), answer_current=self._answer_current)
+                if reason == "pricing_unverified":
+                    # Naming this stop reads the ledger, which only its owner thread may do.
+                    judged["code"] = self._blocked_code(reason, settings=judged["cloud_llm"])
+                return reason
             except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
                 _history_read_error("request_send_block_reason", error, observation=observation)
                 # Only the guard's own classification names the stop; any other
@@ -1029,7 +1038,8 @@ class CloudInferenceUnit:
 
         blocked = self.dispatch(send_block_reason, result=True)
         if blocked:
-            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")), stop=blocked)
+            code = judged.get("code") or self._blocked_code(blocked, settings=judged.get("cloud_llm"))
+            self._refuse("pre_send", code, stop=blocked)
             # Only a history-checked fresh request may use caller local fallback.
             self.commit_guard()
             _send_blocked(blocked)
@@ -1135,7 +1145,7 @@ def _terminal_loss_refusal(refusal):
             and refusal[1] in cloud_request_guard.TERMINAL_LOSS_CODES)
 
 
-def supersede_refused(unit, local_admits=None, restart_member=False):
+def supersede_refused(unit, local_admits=None, restart_member=False, guard_previous_generations=False):
     """Whether the request ``unit``'s last call was refused for is now ended by local replacement.
 
     Only a ``history`` refusal (the unit's own paid history stopped the send), an account
@@ -1152,6 +1162,7 @@ def supersede_refused(unit, local_admits=None, restart_member=False):
         return False
     try:
         ended = unit.supersede_local(local_admits=local_admits,
+                                     **({'guard_previous_generations': True} if guard_previous_generations else {}),
                                      **({'restart_member': True} if restart_member else {}))
     except (cloud_client.CloudError, CloudFallback, ValueError, TypeError, KeyError,
             RuntimeError, sqlite3.Error, OSError, RecursionError, ArithmeticError):

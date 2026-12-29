@@ -17,12 +17,11 @@ from datetime import datetime
 from patient_context import DETAIL_LABELS, LABELS
 import patient_context_status
 from mcs_contract import project_url
-import mcs_queries
 from mcs_queries import JST
 import notify_card_identity
 from notify_card_identity import inline_text, patient_label
 from local_chat_vocabulary import FOLLOWUP_KINDS
-from notify_patient_summary import REGISTERED_NAMES as REGISTERED_NAMES, REGISTERED_STATES as REGISTERED_STATES, REPLY_LABELS as REPLY_LABELS, _UNREAD as _UNREAD, _coverage_line as _coverage_line, _open_task_lines as _open_task_lines, _patient_context_lines as _patient_context_lines, _pharmacy_state_lines as _pharmacy_state_lines, _registered_clinical_lines as _registered_clinical_lines, _request_reply_lines as _request_reply_lines, fetch_reason_ja as fetch_reason_ja, karte_summary_status as karte_summary_status, patient_summary_text as patient_summary_text
+from notify_patient_summary import REGISTERED_NAMES as REGISTERED_NAMES, REGISTERED_STATES as REGISTERED_STATES, REPLY_LABELS as REPLY_LABELS, _UNREAD as _UNREAD, _coverage_line as _coverage_line, _open_task_lines as _open_task_lines, _patient_context_lines as _patient_context_lines, _pharmacy_state_lines as _pharmacy_state_lines, _registered_clinical_lines as _registered_clinical_lines, _request_reply_lines as _request_reply_lines, fetch_reason_ja as fetch_reason_ja, karte_summary_status as karte_summary_status
 from notify_task_views import ARCHIVED_MARK as ARCHIVED_MARK, OCR_SEARCH_SETTINGS_UNREADABLE as OCR_SEARCH_SETTINGS_UNREADABLE, SEARCH_HITS as SEARCH_HITS, SEARCH_SCOPE_UNAVAILABLE as SEARCH_SCOPE_UNAVAILABLE, SOURCE_SCOPE_UNAVAILABLE as SOURCE_SCOPE_UNAVAILABLE, UNACKED_WINDOW_S as UNACKED_WINDOW_S, _snippet as _snippet, assignee_matches as assignee_matches, my_tasks_view as my_tasks_view, patient_search_view as patient_search_view, unacked_view as unacked_view
 from notify_drug_views import _DICTIONARY_STATE as _DICTIONARY_STATE, _candidate_line as _candidate_line, _medication_reference_lines as _medication_reference_lines, attachment_report_view as attachment_report_view, drug_search_available as drug_search_available, drug_search_view as drug_search_view, meds_view as meds_view
 
@@ -114,6 +113,8 @@ _NEXT_RUN_REASONS = {
 def _next_run_line(upcoming, now) -> str:
     """When the generation limits next allow this patient's overview; an unreadable record says so."""
     state = upcoming["state"]
+    if state == "paused":
+        return "次の作成予定: 解析を一時停止中"
     if state == "active":
         return "次の作成予定: 作成中"
     if state == "open":
@@ -159,31 +160,19 @@ def _held_or_failed(ev) -> bool:
 
 
 def _paused(db, project_id) -> bool:
-    """Whether the patient is paused; an unreadable control state reads as paused (no place on a guess).
-
-    ``mcs_queries.paused`` reads its row by column name: a connection without ``sqlite3.Row`` rows
-    raises TypeError, and a Row without the column IndexError. The care board's snapshot reader
-    (``LedgerReader``) sets Row; any other reader fails closed here instead of losing the status."""
-    try:
-        return mcs_queries.paused(db, project_id)
-    except (sqlite3.Error, TypeError, IndexError):
-        return True
+    """An unreadable control state cannot establish that the worker will process this room."""
+    return patient_context_status.pause_state(db, project_id) is not False
 
 
-def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
+def _record_lines(db, project_id, ev, times, now) -> list[str]:
     """The selected patient's last ingest, newest stored overview and publication, and its place in the
-    fair turn while it waits (``upcoming`` is None once generation is stopped). Stored times only:
-    no time is promised for the next overview, and what cannot be read is shown as unknown."""
-    try:
-        times = patient_context_status.recorded_times(db, project_id)
-    except (sqlite3.Error, ValueError):
+    fair turn while it waits. Stored times only, never a promise about the next overview."""
+    if not times["records_known"]:
         return ["直近の記録: 不明"]
     lines = [f"最終取込: {_record_stamp(times['ingested'], now)}"
              f" / 直近の作成: {_record_stamp(times['generated'], now)}"
              f" / 直近の公開: {_record_stamp(times['published'], now)}"]
-    # Only posts an overview can read count: an empty or incomplete post never changes one.
-    newer = times["analysis_ingested"] is not None and (
-        times["generated"] is None or times["analysis_ingested"] > times["generated"])
+    newer = times["new_input"]
     if newer:
         lines.append("直近の作成より後に取り込んだ投稿があります")
     # Waiting: the limits allow an overview now, posts or analysis are not reflected yet, and nothing is
@@ -191,15 +180,15 @@ def _record_lines(db, project_id, ev, upcoming, now) -> list[str]:
     # the turn alone would not move it (the analysis lines name a hold or a failure, but count a source
     # whose quality check failed as not analysed yet). A patient paused by
     # ``control pause`` is not selected until ``resume`` (``mcs_queries.paused``, which fails closed).
-    if (upcoming is not None and upcoming["state"] == "open" and (newer or analysis_incomplete(ev))
-            and not _held_or_failed(ev) and not _paused(db, project_id)):
+    if (times["next_generation"]["state"] == "open" and (newer or analysis_incomplete(ev))
+            and not _held_or_failed(ev)):
         place = patient_context_status.queue_position(db, project_id)
         lines.append("順番待ち: 巡回順で前に最大 " + str(place["ahead_max"]) + "人（ほかの順番で早まることがあります）"
                      if place["state"] == "known" else "順番待ち: 不明")
     return lines
 
 
-def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run=False) -> list[str]:
+def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run=False, freshness=None) -> list[str]:
     """How complete a patient-context reading is: reflection time, the next generation the limits allow
     (``next_run``, the care board only), history acquisition (``history``), analysis and source
     coverage — the status lines every patient-context view ends with."""
@@ -211,12 +200,11 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run
     if next_run:
         import time
 
-        import patient_context_quota
         clock = time.time() if now is None else now
-        stopped = inference.get("status") in ("off", "out_of_scope")
-        upcoming = None if stopped else patient_context_quota.next_generation(db, project_id, now=clock)
-        status.append("次の作成予定: なし" if stopped else _next_run_line(upcoming, clock))
-        status.extend(_record_lines(db, project_id, ev, upcoming, clock))
+        times = freshness if freshness is not None else patient_context_status.freshness(db, project_id, ev, now=clock)
+        upcoming = times["next_generation"]
+        status.append("次の作成予定: なし" if upcoming["state"] == "stopped" else _next_run_line(upcoming, clock))
+        status.extend(_record_lines(db, project_id, ev, times, clock))
     if history:
         status.append(_coverage_line(db, project_id))
     if analysis_incomplete(ev):
@@ -263,7 +251,8 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run
 def patient_context_list(db, project_id, section, *, cfg, since, now, role="", page=0, first_view=False,
                          intervention_history=False, intervention_cursor=None, measurement=None,
                          keep_message_id=False, since_label="前回の表示依頼", evidence=None, talk=None, care=None):
-    """``keep_message_id`` keeps each row's source post id for a reader that links rows to posts; chat cards drop it.
+    """``keep_message_id`` keeps each row's source post id and post time, and adds the counts of all rows (``total``)
+    and of this page (``shown``), for a reader that links rows to posts; chat cards carry none of them.
     ``since_label`` names what ``since`` is in the 前回から変わったこと header. ``evidence`` is this patient's
     ``patient_context_view.evidence`` already read on the same connection and snapshot, for a reader that
     projects several sections from one reading; without it each call reads its own. ``talk`` (the
@@ -397,6 +386,10 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
             return None
         return at.astimezone(JST) if at.tzinfo else at
 
+    def posted_ts(item):
+        at = posted_at(item)
+        return at and (at if at.tzinfo else at.replace(tzinfo=JST)).timestamp()
+
     def when(item):
         at = posted_at(item)
         return stamp(at) if at else (item.get("at") or "投稿日時未確認")
@@ -477,6 +470,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
             else:
                 rows.append({"group": item_group, "project_id": project_id, "message_id": item.get("message_id"),
                              "source_key": item.get("source_key"),
+                             **({"posted_at_ts": posted_ts(item)} if keep_message_id else {}),
                              **{key: item[key] for key in ("parent_message_id", "attachment_id", "page", "source_artifact_id") if key in item},
                              "quotes": quotes, "source": source, "date": date, "source_rest": rest,
                              **({"url": link} if link else {})})
@@ -770,5 +764,6 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                       else "解析が完了していないため、該当する記録の有無は未確認です"
                       if analysis_incomplete(ev) else "この範囲で該当する記録は見つかりません"),
             "page": page, "pages": pages,
+            **({"total": len(rows), "shown": len(shown)} if keep_message_id else {}),
             **({"intervention_next_cursor": view["interventions"]["next_cursor"]}
                if section == "previsit" and intervention_history else {})}

@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "同じ交付日の別処方を登録前に確認",
+  "summary": "手入力・前回Do・QRで、同じ交付日の処方が同じ処方元にあるときは、登録前に既存の処方を確認できます。別の処方として登録するときは、同じ確認画面で理由を1つ選びます。",
+  "upgrade": "画面を更新してから使ってください。確認中に患者情報や処方が変わったときは、入力を残して再確認を求めます。",
+  "details": [
+    "診療科が分からないときは、同じ医療機関の処方も確認の対象です。他の施設で薬だけが一致した場合は参考として表示します。",
+    "同じ原本をもう一度登録することはできません。別処方として登録した場合は、担当職員と理由、確認した対象件数を履歴に残します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_registration.py",
+    "mcs/views/local_chat/pharmacy_registration.js",
+    "tests/views/local_chat_dom/suites/rx_registration.js",
+    "tests/homecare/test_pharmacy_registration.py",
+    "tests/homecare/test_pharmacy_registration_race.py"
+  ]
+}

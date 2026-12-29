@@ -1,11 +1,15 @@
 """An approved local rebuild runs on local inference only, tags its work and its final with the
 approval, is adopted, and never goes back to the cloud (fully synthetic)."""
+from datetime import datetime, timedelta
 import hashlib
 import json
+import time
+from types import SimpleNamespace
 import uuid
 
 import pytest
 
+from anthropic_context_testkit import price_window
 import cloud_inference
 import cloud_policy
 import cloud_profile_contract
@@ -20,14 +24,52 @@ from test_anthropic_runtime import old, real_record_result, real_usage_reserver,
 from test_cloud_response_recovery import legacy_cloud_routes
 
 __all__ = ['routed']
+pytestmark = pytest.mark.usefixtures('rebuild_now')
 _PAID_CFG = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1]}}
+
+
+@pytest.fixture
+def rebuild_now(monkeypatch):
+    """Start each paid rebuild at noon JST on a priced day, before seeding any history."""
+    import cloud_circuit
+    import cloud_history_scope
+    import cloud_request_guard
+    import cloud_usage_accounting
+    import cloud_usage_tally
+    import extract_llm_errors
+    import extract_llm_prepare
+    import extract_llm_runner
+    import extract_llm_selection
+    import extract_llm_source_contract
+    import extract_llm_store
+    import extract_testkit
+    import ledger
+    import ledger_capture
+    import ledger_cloud_usage_guard
+
+    start = datetime.fromisoformat(price_window()[0]).replace(hour=12, tzinfo=cloud_usage_accounting.JST)
+    offset = start.timestamp() - time.monotonic()
+
+    def now():
+        return offset + time.monotonic()
+
+    # Keep elapsed time and deadlines running. Only the rebuild path sees this calendar.
+    clock = SimpleNamespace(time=now, monotonic=time.monotonic)
+    for module in (ledger, ledger_capture, ledger_cloud_usage_guard, mcs_requests,
+                   cloud_policy, cloud_usage_accounting, cloud_usage_tally, cloud_circuit,
+                   cloud_request_guard, cloud_history_scope, local_rebuild, extract_llm_errors,
+                   extract_llm_selection, extract_llm_source_contract, extract_llm_prepare,
+                   extract_llm_store, extract_llm_runner):
+        monkeypatch.setattr(module, 'time', clock)
+    posted_at = (start - timedelta(hours=1)).isoformat()
+    monkeypatch.setattr(extract_testkit, 'recent_posted_at', lambda: posted_at)
+    return now
 
 
 def _paid(ledger, monkeypatch, mid=1, *, result=True):
     """A durable settled HTTP 200 reextract send through the real reserver and recorder
     (test_legacy_negation_paid_proof's seed), then the legacy shape: no input binding, no
     stored answer."""
-    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     selection, errors = cloud_profile_contract.resolve_profile(_PAID_CFG, route='reextract', purpose='backlog')
     assert not errors
     client = worker.openai_client.OpenAIClient('synthetic', model=selection['model'], effort=selection['effort'])
@@ -56,6 +98,10 @@ def _approved(ledger, monkeypatch, mid=1, body=None, before_paid=None):
             meta={"hash": _hash(ledger, mid), "extract_version": worker.EXTRACT_VERSION - 1})
     if before_paid is not None:
         before_paid()
+    return _approve_paid(ledger, monkeypatch, mid)
+
+
+def _approve_paid(ledger, monkeypatch, mid):
     _paid(ledger, monkeypatch, mid)
     plan = local_rebuild.preview(ledger)['plan']
     assert [unit['message_id'] for unit in plan['units']] == [mid]
@@ -68,7 +114,7 @@ def _approved(ledger, monkeypatch, mid=1, body=None, before_paid=None):
 
 
 def _usage(ledger):
-    return ledger.db.execute("SELECT artifact_id,kind,meta,content FROM artifacts WHERE kind LIKE 'cloud_usage_%' "
+    return ledger.db.execute("SELECT * FROM artifacts WHERE kind LIKE 'cloud_usage_%' "
                              "ORDER BY artifact_id").fetchall()
 
 
@@ -194,14 +240,7 @@ def test_a_multi_piece_body_with_a_quality_repair_stays_local_and_tagged(routed,
     for module in (worker, extract_llm_context, extract_llm_engine, extract_llm_prepare,
                    extract_llm_proofs, extract_llm_store):
         monkeypatch.setattr(module, '_CHUNK_SIZE', len(pieces[0]))
-    _paid(ledger, monkeypatch)
-    plan = local_rebuild.preview(ledger)['plan']
-    receipt = mcs_requests.apply_command(ledger, {
-        'version': 1, 'cmd': local_rebuild.COMMAND, 'command_id': str(uuid.uuid4()),
-        'actor': 'synthetic-human', 'human_confirmed': True, 'project_id': None,
-        'reason': '完全合成の確認', 'plan': plan})
-    assert receipt['outcome'] == 'applied'
-    unit = local_rebuild.approved_units(ledger.db)[(1, 1)]
+    unit = _approve_paid(ledger, monkeypatch, 1)
     _no_cloud_unit(monkeypatch)
     kinds, issued = [], []
 
@@ -234,7 +273,7 @@ def test_a_multi_piece_body_with_a_quality_repair_stays_local_and_tagged(routed,
 
 
 
-def test_a_held_head_keeps_a_bounded_claim_and_the_pass_reaches_the_next_row(routed, monkeypatch):
+def test_a_held_head_keeps_a_bounded_claim_and_the_pass_reaches_the_next_row(routed, monkeypatch, rebuild_now):
     """The real local prepare loop (runner refill over prepare refusals): a lapsed approval at the
     head is claimed for the prepare hold and the healthy row behind it is extracted."""
     ledger, *_ = routed
@@ -250,10 +289,9 @@ def test_a_held_head_keeps_a_bounded_claim_and_the_pass_reaches_the_next_row(rou
     report = worker.run_pending(ledger, limit=1, budget_s=180)
     assert report['done'] == 1 and seen
     assert report['defer_reasons'].get(local_rebuild.PROOF_CHANGED) == 1
-    import time
     [next_try] = ledger.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='extract_claim' "
                                    "AND message_id=2").fetchone()
-    assert next_try > time.time() + 5 * 3600                          # PROOF_CHANGED waits the long interval
+    assert next_try > rebuild_now() + 5 * 3600                          # PROOF_CHANGED waits the long interval
 
 
 def test_an_adopted_unit_stays_adopted_when_later_review_evidence_turns_adverse(routed, monkeypatch):
@@ -435,10 +473,9 @@ def test_the_long_hold_needs_the_same_current_approval_and_unverified_keeps_the_
 
 
 @pytest.mark.parametrize('replaced', [False, True])
-def test_the_long_hold_is_decided_inside_the_claims_own_transaction(routed, monkeypatch, replaced):
+def test_the_long_hold_is_decided_inside_the_claims_own_transaction(routed, monkeypatch, replaced, rebuild_now):
     """The real _claim: lease_for runs inside its BEGIN IMMEDIATE, so the approval match and the
     6-hour lease commit together; an approval swapped before that transaction gets the short hold."""
-    import time
     import extract_llm_errors
     import extract_llm_runner
     ledger, *_ = routed
@@ -453,9 +490,9 @@ def test_the_long_hold_is_decided_inside_the_claims_own_transaction(routed, monk
     [next_try] = ledger.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='extract_claim' "
                                    "AND message_id=1").fetchone()
     if replaced:
-        assert next_try < time.time() + 2 * extract_llm_runner._PREPARE_HOLD_S
+        assert next_try < rebuild_now() + 2 * extract_llm_runner._PREPARE_HOLD_S
     else:
-        assert next_try > time.time() + 5 * 3600
+        assert next_try > rebuild_now() + 5 * 3600
 
 
 def test_a_permit_lapsing_after_prepare_stops_every_local_dispatch(routed, monkeypatch):

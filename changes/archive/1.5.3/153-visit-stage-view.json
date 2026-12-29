@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "訪問中は処方と聞き取りを見ながら右の工程へ進めます",
+  "summary": "訪問中の画面では、左側に処方と前回からの変更点をまとめました。広い画面では聞き取り欄も同時に表示し、長い処方はページごとに確認できます。",
+  "upgrade": "新しい設定は不要です。訪問の実績や記録を確定する操作は変わりません。",
+  "details": [
+    "工程の見出しをタブにしました。隣のタブを押して進んだり戻ったりできます。",
+    "処方の行が多い場合は「前」「次」で続きを確認できます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/visit_run.js",
+    "mcs/views/local_chat/pharmacy_visit_run.js",
+    "mcs/views/local_chat/pharmacy_previsit.js",
+    "mcs/views/local_chat/pharmacy_records.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

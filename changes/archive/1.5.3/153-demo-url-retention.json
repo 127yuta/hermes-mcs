@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "体験版で見つからないファイルの応答を長期保存しないよう修正",
+  "summary": "体験版でファイルが見つからなかったとき、ブラウザにその応答を1年間保存するよう指示しなくなります。版情報と出典は開くたびに更新を確認します。",
+  "upgrade": "利用者の追加操作は不要です。体験版の配信設定には、修正を含む配布物を公開した後に反映されます。",
+  "details": [
+    "長期保存の対象を、内容に応じてURLが決まる配布済みのファイルに限定しました。",
+    "旧GitHub Pagesの案内と地図・出典・版情報への直リンクを、保存済みの旧配布物と照合する検査を追加しました。旧配布物を確認できない場合は未確認として扱います。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/site_layout.py",
+    "scripts/development/careboard_demo/http_check.mjs",
+    "scripts/development/careboard_demo/cloudflare/legacy_check.py"
+  ]
+}

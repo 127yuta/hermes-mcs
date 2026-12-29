@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'mcs'))
 import build_request as br  # noqa: E402
 import release_publish_api as api  # noqa: E402
 from adapters.sdc import release_auto_contract as contract  # noqa: E402
+from scripts.development.release_install_only import TAG as INSTALL_ONLY_TAG  # noqa: E402
 
 EXAMPLES = ROOT / 'adapters/sdc/contracts/mcs-auto/v3/examples'
 COMMIT = 'a' * 40
@@ -97,7 +98,7 @@ def _lightweight_routes():
 
 def test_tag_parts():
     assert br._tag_parts('v1.2.3') and br._tag_parts('v0.0.1')
-    for bad in ('1.2.3', 'v01.2.3', 'v1.2', 'v1.2.3.4', 'v1.2.3-rc',
+    for bad in ('1.2.3', 'v01.2.3', 'v1.2', 'v1.2.3.4', 'v1.2.3-rc', 'v１.５.３', 'v1.5.³',
                 'v2147483648.0.0', 'v1.2.3 ' + 'x' * 60, '', None, 1):
         assert not br._tag_parts(bad), bad
 
@@ -125,12 +126,16 @@ def test_main_progress_after_acceptance_does_not_stop_identify(env, monkeypatch)
     assert not any('/git/ref/heads/main' in url for url in calls)
 
 
-def test_request_id_deterministic(env, monkeypatch):
+def test_request_timestamp_is_unix_ms_and_does_not_change_request_id(env, monkeypatch):
+    monkeypatch.setattr(br.time, 'time', lambda: 1700000000.125)
     _resolve(env, monkeypatch, _lightweight_routes())
-    first = json.loads(Path(env['out']).read_text())['request_id']
+    first = json.loads(Path(env['out']).read_text())
+    monkeypatch.setattr(br.time, 'time', lambda: 1700000001.75)
     _resolve(env, monkeypatch, _lightweight_routes())
-    second = json.loads(Path(env['out']).read_text())['request_id']
-    assert first == second
+    second = json.loads(Path(env['out']).read_text())
+    assert first['created_at'] == 1700000000125
+    assert second['created_at'] == 1700000001750
+    assert first['request_id'] == second['request_id']
 
 
 def test_request_id_uses_contract_preimage_without_runner_metadata(env, monkeypatch):
@@ -269,6 +274,27 @@ def test_dispatch_tag_from_acceptance(env, monkeypatch, tmp_path):
     req, _ = _resolve(env, monkeypatch, _lightweight_routes())
     assert req['source']['tag'] == 'v1.2.3'
     assert req['upstream_run_id'] is None
+
+
+@pytest.mark.parametrize('source', ['event', 'hint', 'dispatch'])
+def test_install_only_tag_never_produces_a_build_request(env, monkeypatch, tmp_path, source):
+    calls = []
+    monkeypatch.setattr(api, '_github_call', _fake_github(calls, []))
+    event = json.loads(Path(env['event']).read_text())
+    event['tag'] = INSTALL_ONLY_TAG if source == 'event' else None
+    Path(env['event']).write_text(json.dumps(event))
+    acceptance = _acceptance(tag=INSTALL_ONLY_TAG)
+    Path(env['acc']).write_text(json.dumps(acceptance))
+    hint = None
+    if source == 'hint':
+        hint = tmp_path / 'publication-request.json'
+        hint.write_text(json.dumps({'tag': INSTALL_ONLY_TAG}))
+    with pytest.raises(SystemExit, match='INSTALL_ONLY_TAG'):
+        br.resolve(env['event'], env['policy'], env['acc'], env['out'],
+                   gh_token='tok', hint_path=hint,
+                   expect_acceptance_id=acceptance['acceptance_id'])
+    assert not calls
+    assert not Path(env['out']).exists()
 
 
 def test_expect_ids_match_and_mismatch(env, monkeypatch):

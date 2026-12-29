@@ -38,6 +38,39 @@ def test_revival_skips_unreadable_error_metadata_and_revives_sibling(tmp_path):
         ledger.close()
 
 
+def test_revival_reaches_current_body_after_unusable_prefix(tmp_path):
+    ledger = _ledger(tmp_path)
+    try:
+        ledger.save_messages([_message(mid=i, body=f"SYNTH-{i}") for i in (1, 2, 3)])
+        meta = {VERSION_KEY: CURRENT_VERSION, "extract_version": extract_llm.EXTRACT_VERSION,
+                "hash": _hash(ledger, 1), "error": True, "attempts": 5}
+        prefix = json.dumps(meta)[:-1]
+        # SQLite accepts these objects, but the writer cannot safely round-trip them.
+        bad = [poison(prefix[1:] + ',')] * (extract_llm.REVIVE_MAX * 4)
+        bad += [prefix + ',"attempts":1}', prefix + ',"unused":1e999}',
+                prefix + r',"unused":"\ud800"}', json.dumps(dict(meta, auto_retry=-1)),
+                json.dumps(dict(meta, attempts="5")), json.dumps(dict(meta, hash="previous"))]
+        with ledger.db:
+            ledger.db.executemany(
+                "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                "VALUES ('extract_llm',1,?,'{}',?,0)",
+                [(1, raw) for raw in bad] + [(2, json.dumps(dict(meta, hash=_hash(ledger, 2))))])
+            ledger.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=2")
+        target = ledger.artifact_add(extract_llm.KIND, '{}', project_id=1, message_id=3,
+                                     meta=dict(meta, hash=_hash(ledger, 3)))
+        before = ledger.db.execute("SELECT meta FROM artifacts WHERE artifact_id<? ORDER BY artifact_id",
+                                   (target,)).fetchall()
+        now = time.time() + extract_llm.REVIVE_COOLDOWN_S + 1
+        assert extract_llm.revive_failed(ledger, now) == {"revived": 1, "skipped_cap": 0}
+        assert ledger.db.execute("SELECT meta FROM artifacts WHERE artifact_id<? ORDER BY artifact_id",
+                                 (target,)).fetchall() == before
+        revived = json.loads(ledger.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                                               (target,)).fetchone()[0])
+        assert (revived["attempts"], revived["auto_retry"], revived["next_try"]) == (4, 1, now)
+    finally:
+        ledger.close()
+
+
 def test_unreadable_qc_feedback_is_unavailable(tmp_path):
     ledger = _ledger(tmp_path)
     try:

@@ -11,6 +11,7 @@ from contextlib import suppress
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
 import mcs_config  # noqa: E402
 import mcs_util  # noqa: E402
+import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
 import update_policy  # noqa: E402
@@ -33,6 +34,7 @@ import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
 from mcs_util import HOME, REPO
 
 from update_apply import (
+    ApplyAttempt,
     apply,
     rollback,
 )
@@ -158,7 +160,7 @@ def _settle_unstarted(picked, reason="開始前の確認で止まりました。
         return                          # another updater runs; the approval still ends with its window
     try:
         state = journal_store.load_state(STATE_PATH)
-        if (state.get("_corrupt") or _needs_recovery(state)
+        if (_release_legacy_hold(state) or state.get("_corrupt") or _needs_recovery(state)
                 or picked["command_id"] in state.get("executed", {}) or _restore_hold_active()):
             return
         undo = bool(picked.get("rollback"))
@@ -321,8 +323,9 @@ def cmd_check() -> int:
     if picked and picked.get("rollback"):
         if "not_after" not in picked:
             return rollback(command_id=picked.get("command_id"))
-        rc = rollback(command_id=picked["command_id"], undo=picked)
-        if rc:
+        attempt = journal_store.RollbackAttempt()
+        rc = rollback(command_id=picked["command_id"], undo=picked, attempt=attempt)
+        if rc and attempt.started is None:
             _settle_unstarted(picked)
         return rc
     if picked and "not_after" in picked:
@@ -332,9 +335,10 @@ def cmd_check() -> int:
             if tag and cur_sha:                 # what is public now takes its place
                 _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
             return 1
+        attempt = ApplyAttempt()
         rc = apply(picked["tag"], picked["target_sha"], picked["command_id"], picked["base_sha"],
-                   not_after=picked["not_after"])
-        if rc:
+                   not_after=picked["not_after"], attempt=attempt)
+        if rc and not attempt.post_merge_started:
             _settle_unstarted(picked)
         return rc
     if picked:
@@ -384,13 +388,18 @@ def _v3_status_dto():
 
 
 def cmd_status() -> int:
+    held = settings_migration_receipt.completion_pending(os.path.dirname(STATE_PATH))
     state = journal_store.load_state(STATE_PATH)
     if state.get("_corrupt"):
+        if held:
+            print("更新の後処理を保留しています。")
         print("update_state.jsonを読み取れず、更新状況を確認できません。削除せず管理者に確認してください")
         return 2
     cur_tag, cur_sha = _current_version()
     out = {"current_tag": cur_tag, "current_sha": cur_sha,
            "state": state}
+    if held:
+        out["update_completion_pending"] = True
     v3 = _v3_status_dto()
     if v3 is not None:
         out['v3'] = v3

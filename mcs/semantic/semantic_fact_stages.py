@@ -55,13 +55,13 @@ def _fact_stage(ledger, scfg, member, pid, mid, fp, policy,
     v2_doc = None
     # Older documents, audits and repair receipts may belong to the replaced cloud work.
     restarted_at = semantic_transport.facts_restarted_at(ledger.db, pid, mid)
-    if fact_source != "legacy":
+    if v4.uses_v2_facts(fact_source):
         early, v2_doc, doc_build = _fact_v2_document(
             ledger, member, pid, mid, fp, policy, fact_source,
             jev_client, llm_fn, deadline, shadow_stats=shadow_stats, restarted_at=restarted_at)
         if early is not None:
             return early
-    if fact_source == "canonical":
+    if v4.is_canonical(fact_source):
         early, v2_doc, doc_hash = _fact_canonical_audit(
             ledger, scfg, member, pid, mid, fp, policy, fact_source,
             v2_doc, doc_build, jev_client, llm_fn, deadline, jev_skip=jev_skip,
@@ -118,20 +118,18 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
                         "diagnostic_reason": "fact_cached_rebuild_unverified"}, None, None
             if any(item.get('contract') != execution_contract for item in contracts):
                 prev_v2 = None
-    if fact_source == "canonical":
-        # S0: deterministic prep (extract_v1 hints + atom/chunk
-        # boundaries inside extract_facts_v2) — no model call
-        v4.record_stage(ledger, pid, mid, fp, policy,
+    # S0: deterministic prep (extract_v1 hints + atom/chunk
+    # boundaries inside extract_facts_v2) — no model call
+    v4.record_stage_for(fact_source, ledger, pid, mid, fp, policy,
                         "s0_prep", "done")
     # the hint-merge build of the document this run continues from
     doc_build = None
     if prev_v2 is not None and not coverage_retry:
         v2_doc = prev_v2["content"]
         doc_build = prev_v2["meta"].get("build")
-        if fact_source == "canonical":
-            v4.record_stage(ledger, pid, mid, fp, policy,
+        v4.record_stage_for(fact_source, ledger, pid, mid, fp, policy,
                             "s1_extract", "reused")
-    elif fact_source == "shadow" and _shadow_v2_tried(
+    elif v4.is_shadow(fact_source) and _shadow_v2_tried(
             ledger, mid, fp, policy):
         # this source + policy already ran its shadow comparison and it
         # stayed incomplete (receipt below) — a retry does not re-run it
@@ -140,11 +138,10 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
         if time.monotonic() > deadline - 5:
             return {"outcome": "incomplete", "v2_doc": None,
                     "diagnostic_reason": "fact_extract_deadline"}, None, None
-        if fact_source == "canonical":
-            v4.record_stage(ledger, pid, mid, fp, policy,
+        v4.record_stage_for(fact_source, ledger, pid, mid, fp, policy,
                             "s1_extract", "start")
         started = time.monotonic()
-        shadow = shadow_stats if fact_source == "shadow" else None
+        shadow = shadow_stats if v4.is_shadow(fact_source) else None
         complete = False
         try:
             v2_result = extract_facts_v2(
@@ -158,7 +155,7 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
                 shadow["incomplete"] += 0 if complete else 1
                 shadow["s"] += time.monotonic() - started
         if not v2_result["extraction_complete"]:
-            if fact_source == "canonical":
+            if v4.is_canonical(fact_source):
                 return {"outcome": "retryable"
                         if v2_result["failure_reason"] == "model"
                         else "incomplete", "v2_doc": None,
@@ -227,8 +224,7 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
                 meta["coverage_retry"] = True
                 if v2_doc["coverage"]["status"] != "complete":
                     meta["needs_review"] = True
-            if fact_source == "canonical":
-                v4.record_stage(ledger, pid, mid, fp, policy,
+            v4.record_stage_for(fact_source, ledger, pid, mid, fp, policy,
                                 "s1_extract", "done",
                                 facts=len(v2_doc["facts"]))
             ledger.artifact_add(
@@ -238,7 +234,7 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
                 project_id=pid, message_id=mid,
                 model=semantic_transport.llm_model(),
                 meta={**meta, "inference_requests": semantic_transport.inference_requests()})
-    if fact_source == "canonical" and v2_doc is not None \
+    if v4.is_canonical(fact_source) and v2_doc is not None \
             and v2_doc["coverage"]["status"] != "complete":
         if coverage_retry or spent \
                 or (prev_v2 and prev_v2["meta"].get("coverage_retry")):

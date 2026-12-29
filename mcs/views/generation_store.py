@@ -71,15 +71,20 @@ def get_or_set(generation_id, key, loader):
 
 
 def set_bounded(generation_id, key, value, *, group, limit):
-    """Store ``value`` under ``key`` while keeping at most ``limit`` tuple keys prefixed with ``group``."""
+    """On insertion, evict the oldest tuple keys prefixed with ``group`` to fit a positive integer ``limit``.
+
+    Nonpositive limits disable eviction. Updating a key only moves it to the end.
+    """
     with _LOCK:
         bucket = _bucket(generation_id)
         if key in bucket:
             bucket.pop(key)
             bucket[key] = value
             return value
-        if limit > 0:
-            group_keys = [name for name in bucket if type(name) is tuple and name[:1] == (group,)]
+        if limit > 0 and (type(limit) is not int or limit <= len(bucket)):
+            # Tuple comparison checks identity before equality, even for NaN.
+            group_keys = [name for name in bucket
+                          if type(name) is tuple and name and (name[0] is group or name[0] == group)]
             for old in group_keys[:max(0, len(group_keys) + 1 - limit)]:
                 bucket.pop(old, None)
         bucket[key] = value

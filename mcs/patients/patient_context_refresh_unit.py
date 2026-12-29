@@ -664,7 +664,8 @@ class _Unit:
         or two None when it may be sent.
 
         Reads the same checks the send path makes, without sending or reserving, for a unit that
-        holds no cloud work. ``failover`` asks whether another provider would take the unit over."""
+        holds no cloud work. ``failover`` asks whether another provider would take the unit over;
+        an unverified price reads the ledger either way, to tell damaged records from an expiry."""
         import cloud_policy
         import extract_llm
         ledger, pid, model = self.ledger, self.pid, selection["model"]
@@ -675,7 +676,7 @@ class _Unit:
         if code in cloud_policy.REFINED_CODES:
             code = cloud_policy.refusal_code(self.cfg, code, model=model, root=extract_llm.HOME, settings=settings,
                                              route="patient_context", project_id=pid,
-                                             ledger=ledger if failover else None)
+                                             ledger=ledger if failover or code == "pricing_unverified" else None)
         return self.cloud_stop(("pre_send", code), False, False)[:2] if code else (None, None)
 
     def cloud_wait(self):

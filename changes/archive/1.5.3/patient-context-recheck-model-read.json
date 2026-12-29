@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "患者の再確認で不要なモデル設定の読み取りを省略",
+  "summary": "意味解析の要約を使わない設定では、ローカルの判定モデル名を読み取れなくても、患者の品質確認の保留を解除できます。",
+  "upgrade": "追加操作は不要です。再確認の承認条件と要約の公開条件は変わりません。",
+  "details": [
+    "意味解析と要約の両方が enforce のときだけ、補助要約を使えるか設定と患者の権限を照合します。",
+    "失敗した処理を再確認する際にモデルの変更を調べる必要がある場合は、従来どおりモデル名を照合します。"
+  ],
+  "refs": ["mcs/core/mcs_queries.py", "tests/patients/test_context_summary_sources.py"],
+  "meaning_contract": "unchanged"
+}

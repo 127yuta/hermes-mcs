@@ -8,7 +8,7 @@ import json
 import pytest
 
 from c1_contract import C1_FIELDS, C1ContractError, validate_record as validate_c1_record
-from test_c1_contract import _body, _message
+from test_c1_contract import _body, _message, _profile
 from test_ext_contract import NOW, _auth, _records
 
 
@@ -23,15 +23,35 @@ def test_explicit_c1_grant_still_cannot_enter_legacy_envelope(tmp_path):
         export_contract.build_envelope(_records(), authorization, NOW - 10, now=NOW)
 
 
-@pytest.mark.parametrize("field", ["fields", "patients", "max_snapshot_age_s"])
-def test_c1_requires_explicit_profile_fields_but_legacy_keeps_defaults(tmp_path, field):
-    path = _auth(tmp_path)
+def _omit_grant_field(path, field, *, c1=False):
     raw = json.loads(path.read_text())
+    assert export_delivery.load_authorization(path, NOW, c1=c1) == raw
     del raw[field]
     path.write_text(json.dumps(raw))
+    return raw
+
+
+@pytest.mark.parametrize("field", ["fields", "patients", "max_snapshot_age_s"])
+def test_legacy_keeps_profile_defaults(tmp_path, field):
+    path = _auth(tmp_path)
+    raw = _omit_grant_field(path, field)
     assert export_delivery.load_authorization(path, NOW) == raw
     with pytest.raises(export_contract.ContractError):
         export_delivery.load_authorization(path, NOW, c1=True)
+
+
+@pytest.mark.parametrize("field,reason", [
+    ("fields", "auth_fields_required"),
+    ("patients", "profile_patients_invalid"),
+    ("max_snapshot_age_s", "number_type_invalid"),
+    ("retention_days", "auth_missing:retention_days"),
+])
+def test_c1_requires_explicit_profile_fields(tmp_path, field, reason):
+    path = _auth(tmp_path, **_profile())
+    _omit_grant_field(path, field, c1=True)
+    with pytest.raises(export_contract.ContractError) as exc:
+        export_delivery.load_authorization(path, NOW, c1=True)
+    assert str(exc.value) == reason
 
 
 @pytest.mark.parametrize("override", [

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "名簿を使う台帳で意味解析の保留を記録できるように修正",
+  "summary": "意味解析の受付情報を保存できなかったとき、名簿の更新処理がある台帳でも保留を記録し、復旧前の確認を進められます。",
+  "upgrade": "追加操作は不要です。すでに保留中の記録を自動で解除することはありません。",
+  "details": ["台帳が作成する名簿の更新処理と定義が一致する場合だけ受け入れます。定義が異なる場合や一時的な処理がある場合は復旧を止めます。"],
+  "refs": ["mcs/core/ledger/member_observations.py", "mcs/semantic/semantic_intake_unstored.py", "mcs/semantic/semantic_intake_hold.py"]
+}

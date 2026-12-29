@@ -1,11 +1,14 @@
-"""「システムのお知らせ」: 種類・見える人・文面をここだけで決め、更新の記録と変更履歴から組み立てる。患者の情報は読まない。"""
+"""「システムのお知らせ」: 種類・見える人・文面をここだけで決め、更新の記録・変更履歴・同梱お知らせから組み立てる。患者の情報は読まない。"""
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
+import json
 import os
+import re
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
 import homecare_notifications
 import homecare_staff_login
@@ -23,11 +26,31 @@ from postinstall_watch import REPOSITORY_URL
 HISTORY = 10                    # announcements listed, newest first
 NOTIFY_WITHIN_S = 7 * 86400     # an older event is history, not news for the bell
 CHANGELOG_LIMIT = 64 * 1024 * 1024
+NOTICES_LIMIT = 2 * 1024 * 1024
+NOTICES_RELPATH = os.path.join("mcs", "ops", "local_chat", "system_notices.json")
+JST = timezone(timedelta(hours=9))
 # Results the recovery (update_recovery and mcs_recover) records for an update it returned to the version before.
 # An interrupted undo is recorded under "rollback:<tag>", so it never reads as a failed update.
 RECOVERED = ("merge_aborted", "interrupted_pre_merge", "mixed_tree_reset", "post_merge_reverted")
 # An approved undo that ended with the version still installed.
 UNDO_FAILED = ("rollback_failed", "expired", "interrupted_recovered", update_developers.NOT_REGISTERED)
+
+BUNDLED_KINDS = frozenset({"policy_change", "usage_guide", "maintenance", "office_notice"})
+NOTICE_STATUSES = ("active", "corrected", "retracted")
+NOTICE_SEVERITIES = ("info", "normal", "important")
+_NOTICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+_MODULE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_HOSTNAME_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+_CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
+_TITLE_MAX = 160
+_BODY_MAX = 8000
+_SUMMARY_MAX = 200
+_NOTE_MAX = 300
+_SOURCE_LABEL_MAX = 120
+_URL_MAX = 2048
 
 
 @dataclass(frozen=True)
@@ -64,7 +87,253 @@ KINDS = {
                    everyone=False, severity="important"),
     "rolled_back": Kind("元に戻した", "warn", "{tag} から元の版へ戻しました",
                         "この更新で増えた機能は使えなくなっています。", everyone=True),
+    "policy_change": Kind("制度・運用", "info", "{title}", "{summary}", everyone=True),
+    "usage_guide": Kind("使い方の案内", "info", "{title}", "{summary}", everyone=True),
+    "maintenance": Kind("メンテナンス", "warn", "{title}", "{summary}", everyone=True, severity="important"),
+    "office_notice": Kind("事業所向け", "", "{title}", "{summary}", everyone=True),
 }
+
+
+def safe_https_url(value) -> str | None:
+    """Accept only an https:// URL with a domain host and no credentials, whitespace, or control chars."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > _URL_MAX or _CONTROL_OR_SPACE_RE.search(cleaned):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https" or parsed.username is not None or parsed.password is not None:
+        return None
+    host = parsed.hostname
+    if not host or not _HOSTNAME_RE.fullmatch(host):
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    return cleaned
+
+
+def _parse_iso_date(value) -> tuple[str, date] | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not _ISO_DATE_RE.fullmatch(cleaned):
+        return None
+    try:
+        return cleaned, date.fromisoformat(cleaned)
+    except ValueError:
+        return None
+
+
+def _date_start_ts(day: date) -> float:
+    return datetime(day.year, day.month, day.day, tzinfo=JST).timestamp()
+
+
+def _date_end_ts(day: date) -> float:
+    return (datetime(day.year, day.month, day.day, tzinfo=JST) + timedelta(days=1)).timestamp()
+
+
+def _compact_text(text: str, limit: int) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 1] + "…"
+
+
+def _clean_plain_text(value, *, max_len: int, multiline: bool = False) -> str | None:
+    if not isinstance(value, str) or "\x00" in value:
+        return None
+    cleaned = value.replace("\r\n", "\n").replace("\r", "\n").strip() if multiline else " ".join(value.split())
+    if len(cleaned) > max_len:
+        return None
+    return cleaned
+
+
+def _parse_bundled_notice(raw, *, strict_url: bool = False) -> tuple[dict | None, str | None]:
+    """Validate one bundled notice entry. Body and title stay plain text; HTML is never interpreted."""
+    if not isinstance(raw, dict):
+        return None, "entry_not_object"
+    notice_id = raw.get("id")
+    if not isinstance(notice_id, str) or not _NOTICE_ID_RE.fullmatch(notice_id):
+        return None, "invalid_id"
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or kind not in BUNDLED_KINDS:
+        return None, "invalid_kind"
+    status = raw.get("status", "active")
+    if not isinstance(status, str) or status not in NOTICE_STATUSES:
+        return None, "invalid_status"
+    title = _clean_plain_text(raw.get("title"), max_len=_TITLE_MAX, multiline=False)
+    if not title:
+        return None, "invalid_title"
+    raw_body = raw.get("body", "" if status == "retracted" else None)
+    body = _clean_plain_text(raw_body, max_len=_BODY_MAX, multiline=True)
+    if body is None or (status != "retracted" and not body):
+        return None, "invalid_body"
+    published = _parse_iso_date(raw.get("published_on"))
+    if published is None:
+        return None, "invalid_published_on"
+    published_on, published_date = published
+    effective_on = None
+    if raw.get("effective_on") not in (None, ""):
+        parsed_eff = _parse_iso_date(raw.get("effective_on"))
+        if parsed_eff is None:
+            return None, "invalid_effective_on"
+        effective_on = parsed_eff[0]
+    expires_on, expires_date = None, None
+    if raw.get("expires_on") not in (None, ""):
+        parsed_exp = _parse_iso_date(raw.get("expires_on"))
+        if parsed_exp is None or parsed_exp[1] < published_date:
+            return None, "invalid_expires_on"
+        expires_on, expires_date = parsed_exp
+    updated_date = None
+    if raw.get("updated_on") not in (None, ""):
+        parsed_upd = _parse_iso_date(raw.get("updated_on"))
+        if parsed_upd is None or parsed_upd[1] < published_date:
+            return None, "invalid_updated_on"
+        updated_date = parsed_upd[1]
+    raw_modules = raw.get("modules", [])
+    if raw_modules is None:
+        raw_modules = []
+    if not isinstance(raw_modules, list):
+        return None, "invalid_modules"
+    modules = []
+    for mod in raw_modules:
+        if not isinstance(mod, str) or not _MODULE_NAME_RE.fullmatch(mod):
+            return None, "invalid_modules"
+        if mod not in modules:
+            modules.append(mod)
+    everyone = raw.get("everyone", KINDS[kind].everyone)
+    if type(everyone) is not bool:
+        return None, "invalid_everyone"
+    default_severity = "info" if status == "retracted" else KINDS[kind].severity
+    severity = raw.get("severity") or default_severity
+    if not isinstance(severity, str) or severity not in NOTICE_SEVERITIES:
+        return None, "invalid_severity"
+    status_note = None
+    if raw.get("status_note") not in (None, ""):
+        status_note = _clean_plain_text(raw.get("status_note"), max_len=_NOTE_MAX, multiline=False)
+        if not status_note:
+            return None, "invalid_status_note"
+    source_label = None
+    if raw.get("source_label") not in (None, ""):
+        source_label = _clean_plain_text(raw.get("source_label"), max_len=_SOURCE_LABEL_MAX, multiline=False)
+        if not source_label:
+            return None, "invalid_source_label"
+    source_url = None
+    if raw.get("source_url") not in (None, ""):
+        source_url = safe_https_url(raw.get("source_url"))
+        if source_url is None and strict_url:
+            return None, "invalid_source_url"
+    return {
+        "id": notice_id, "kind": kind, "status": status, "title": title, "body": body,
+        "published_on": published_on, "published_date": published_date,
+        "effective_on": effective_on, "expires_on": expires_on, "expires_date": expires_date,
+        "updated_date": updated_date, "modules": tuple(modules), "everyone": everyone,
+        "severity": severity, "status_note": status_note,
+        "source_url": source_url, "source_label": source_label,
+    }, None
+
+
+def validate_bundled_notices(doc) -> list[str]:
+    """Validate a parsed system_notices.json document; returns a list of errors (empty means valid)."""
+    if not isinstance(doc, dict) or doc.get("format") != 1 or not isinstance(doc.get("notices"), list):
+        return ["invalid_document"]
+    errors = []
+    seen_ids = set()
+    for index, raw in enumerate(doc["notices"]):
+        parsed, err = _parse_bundled_notice(raw, strict_url=True)
+        if err is not None:
+            errors.append(f"notices[{index}]: {err}")
+            continue
+        if parsed["id"] in seen_ids:
+            errors.append(f"notices[{index}]: duplicate_id:{parsed['id']}")
+        seen_ids.add(parsed["id"])
+    return errors
+
+
+@lru_cache(maxsize=4)
+def _read_bundled_notices(path: str, signature) -> tuple[dict, ...]:
+    """Read and validate the bundled notices file once per file signature, without following symlinks."""
+    size = signature[-1]
+    if size > NOTICES_LIMIT:
+        raise ValueError("notices_too_large")
+    raw, opened = safe_io.read_regular_nofollow(path, size, ValueError, with_stat=True)
+    if len(raw) != size or signature != _signature(opened):
+        raise ValueError("notices_changed")
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("format") != 1 or not isinstance(doc.get("notices"), list):
+        raise ValueError("invalid_notices_document")
+    parsed_items = []
+    seen_ids = set()
+    for entry in doc["notices"]:
+        parsed, err = _parse_bundled_notice(entry, strict_url=False)
+        if err is not None or parsed["id"] in seen_ids:
+            continue
+        seen_ids.add(parsed["id"])
+        parsed_items.append(parsed)
+    return tuple(parsed_items)
+
+
+def _enabled_modules(server=None, cfg=None) -> frozenset[str]:
+    """Enabled non-core home-care module names for this installation (e.g. 'pharmacy', 'nursing')."""
+    registry = getattr(server, "homecare_registry", None)
+    if registry is not None:
+        return frozenset(m.name for m in registry.modules if getattr(m, "name", None) and m.name != "core")
+    if cfg is None:
+        cfg = mcs_util.config_read_state()[0]
+    raw = (cfg or {}).get("homecare") if isinstance(cfg, dict) else None
+    if isinstance(raw, dict) and isinstance(raw.get("modules"), list):
+        return frozenset(m for m in raw["modules"] if isinstance(m, str) and m and m != "core")
+    return frozenset({"pharmacy"})
+
+
+def _bundled_items(checkout: str, *, now: float, enabled_modules: frozenset[str],
+                   notices_path: str | None = None) -> list[dict]:
+    """Repository-bundled notices active at ``now`` for ``enabled_modules`` (offline, no central server)."""
+    path = os.fspath(notices_path) if notices_path is not None else os.path.join(checkout, NOTICES_RELPATH)
+    try:
+        entries = _read_bundled_notices(path, _signature(os.stat(path, follow_symlinks=False)))
+    except (OSError, ValueError, TypeError):
+        return []
+    out = []
+    for entry in entries:
+        pub_ts = _date_start_ts(entry["published_date"])
+        if now < pub_ts:
+            continue
+        if entry["expires_date"] is not None and now >= _date_end_ts(entry["expires_date"]):
+            continue
+        if entry["modules"] and not (enabled_modules & frozenset(entry["modules"])):
+            continue
+        at = pub_ts
+        if entry["updated_date"] is not None:
+            upd_ts = _date_start_ts(entry["updated_date"])
+            if upd_ts <= now:
+                at = max(at, upd_ts)
+        status = entry["status"]
+        meta = KINDS[entry["kind"]]
+        key = f"sysnotice:{entry['kind']}:{entry['id']}" + ("" if status == "active" else f":{status}")
+        base_summary = _compact_text(entry["body"], _SUMMARY_MAX) if entry["body"] else ""
+        if status == "retracted":
+            summary = f"【取消】{entry['status_note']}" if entry["status_note"] else "【取消】このお知らせは取り消されました。"
+        elif status == "corrected":
+            prefix = f"【訂正】{entry['status_note']} " if entry["status_note"] else "【訂正】"
+            summary = _compact_text(prefix + base_summary, _SUMMARY_MAX)
+        else:
+            eff_prefix = f"適用日: {entry['effective_on']} " if entry["effective_on"] else ""
+            summary = _compact_text(eff_prefix + base_summary, _SUMMARY_MAX)
+        out.append({
+            "key": key, "kind": entry["kind"], "label": meta.label, "tone": meta.tone,
+            "tag": None, "at": at, "title": entry["title"], "summary": summary,
+            "body": entry["body"], "everyone": entry["everyone"], "severity": entry["severity"],
+            "url": entry["source_url"], "source_url": entry["source_url"], "source_label": entry["source_label"],
+            "notice_id": entry["id"], "published_on": entry["published_on"],
+            "effective_on": entry["effective_on"], "expires_on": entry["expires_on"],
+            "status": status, "status_note": entry["status_note"], "modules": list(entry["modules"]),
+        })
+    return out
 
 
 def _item(kind, tag, at, *, when="", **extra):
@@ -147,8 +416,9 @@ def _candidate_release(checkout, rows, applied):
     return item
 
 
-def _announcements(data_dir, now) -> dict:
+def _announcements(data_dir, now, *, modules=None, notices_path=None) -> dict:
     """``items`` for every reader and before the list is cut to its length."""
+    now_ts = time.time() if now is None else now
     checkout = os.path.dirname(os.path.abspath(data_dir))
     offer = update_offer.read(data_dir, checkout, now=now)
     state = update_journal.load_state(os.path.join(data_dir, "update_state.json"))
@@ -182,8 +452,16 @@ def _announcements(data_dir, now) -> dict:
             if (attempt.get("result") in ("failed", *RECOVERED)
                     and type(attempt.get("at")) in (int, float) and attempt["at"] > done.get(tag, 0)):
                 found.append(_item("failed", tag, attempt["at"]))
+    enabled = (frozenset(m for m in modules if isinstance(m, str) and m and m != "core")
+               if modules is not None else _enabled_modules())
+    found += _bundled_items(checkout, now=now_ts, enabled_modules=enabled, notices_path=notices_path)
     # What can be done next stays first; the rest is history.
-    found.sort(key=lambda item: (item["kind"] not in ("scheduled", "returning", "available"), item["kind"] == "available", -item["at"]))
+    found.sort(key=lambda item: (
+        item["kind"] not in ("scheduled", "returning", "available"),
+        item["kind"] == "available",
+        -item["at"],
+        item["key"],
+    ))
     return {"offer": offer["state"], "checked_at": offer.get("checked_at"), "readable": readable, "items": found}
 
 
@@ -194,10 +472,10 @@ def _listed(found, everyone) -> list[dict]:
     return shared if everyone else [item for place, item in enumerate(found) if place < HISTORY or item in shared]
 
 
-def items(data_dir, *, now=None, everyone=False) -> dict:
-    """{"offer": state, "checked_at", "readable", "items"} from the saved check and update journal.
+def items(data_dir, *, now=None, everyone=False, modules=None, notices_path=None) -> dict:
+    """{"offer": state, "checked_at", "readable", "items"} from the saved check, update journal, and bundled notices.
     ``everyone`` keeps what all staff may see; otherwise the list is the one for those who decide."""
-    answer = _announcements(data_dir, now)
+    answer = _announcements(data_dir, now, modules=modules, notices_path=notices_path)
     return {**answer, "items": _listed(answer["items"], everyone)}
 
 
@@ -263,13 +541,15 @@ def sync(db, server, *, now=None) -> int:
     if data_dir is None or server.allowed is not None:
         return 0
     now = time.time() if now is None else now
-    fresh = [item for item in items(data_dir, now=now)["items"]
+    cfg = mcs_util.config_read_state()[0]
+    modules = _enabled_modules(server, cfg)
+    fresh = [item for item in items(data_dir, now=now, modules=modules)["items"]
              if item.get("latest", True) and now - item["at"] <= NOTIFY_WITHIN_S]
     if not fresh:
         return 0
     # Unreadable settings mean no known developers: announcements go on, developer rights stay closed.
     return homecare_notifications.sync_system_notices(
-        db, fresh, managers=developer_staff(mcs_util.config_read_state()[0], getattr(server, "homecare", None)), now=now)
+        db, fresh, managers=developer_staff(cfg, getattr(server, "homecare", None)), now=now)
 
 
 def read(handler, query):
@@ -286,16 +566,27 @@ def read(handler, query):
         handler._json(200, {"offer": "none", "checked_at": None, "readable": False, "items": []})
         return
     try:
-        developer = user is not None and user["staff_id"] in developer_staff(mcs_util.config_read_state()[0], server.homecare)
+        cfg = mcs_util.config_read_state()[0]
+        modules = _enabled_modules(server, cfg)
+        developer = user is not None and user["staff_id"] in developer_staff(cfg, server.homecare)
         manager = user is None or bool(user.get("admin")) or developer
-        answer = items(data_dir, everyone=not manager)
+        answer = items(data_dir, everyone=not manager, modules=modules)
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "status_unavailable")
         return
-    shown = [{**{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
-              "versions": versions, "rolled_back": item.get("offer", {}).get("rolled_back", False),
-              "manage": developer and item["kind"] in ("available", "scheduled", "returning", "undo_failed")}
-             for item, versions in zip(answer["items"], _versions(answer["items"], data_dir), strict=True)]
+    shown = []
+    for item, versions in zip(answer["items"], _versions(answer["items"], data_dir), strict=True):
+        row = {
+            **{key: item[key] for key in ("key", "kind", "label", "tone", "tag", "at", "title", "summary", "url")},
+            "versions": versions,
+            "rolled_back": item.get("offer", {}).get("rolled_back", False),
+            "manage": developer and item["kind"] in ("available", "scheduled", "returning", "undo_failed"),
+        }
+        if item["kind"] in BUNDLED_KINDS:
+            for key in ("notice_id", "body", "published_on", "effective_on", "expires_on",
+                        "status", "status_note", "modules", "source_url", "source_label"):
+                row[key] = item.get(key)
+        shown.append(row)
     answer = {**answer, "items": shown}
     if not manager:                     # what is on offer is for the people who decide
         answer.update(offer=None, checked_at=None)

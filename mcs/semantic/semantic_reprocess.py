@@ -107,8 +107,10 @@ def _reprocess_proof_generation(ledger, cfg, scfg):
     return mcs_util.payload_hash({
         'contract': _REPROCESS_PROOF_CONTRACT, 'target_classification': 'empty-body-v1',
         'execution': runtime.execution_generation(scfg),
-        'semantic': {key: scfg.get(key) for key in ('mode', 'summary_mode', 'loop_mode',
-                     'extract_qc', 'project_ids', 'candidate_fingerprint')},
+        'semantic': {**{key: scfg.get(key) for key in ('mode', 'summary_mode', 'loop_mode',
+                     'extract_qc', 'project_ids')},
+                     'runtime_meaning_fingerprint': scfg.get('runtime_meaning_fingerprint',
+                                                             scfg.get('candidate_fingerprint'))},
         # Scan and summary contracts keep dependency coverage; the local model
         # only rechecks completion, it never invalidates an artifact.
         'context': {'scan': patient_context_refresh._contract(),
@@ -817,6 +819,26 @@ def _apply_source_changes(run, progress, changed):
                         verify_epochs=dict(run.epochs), proof_generation=run.proof_generation)
 
 
+def reprocess_reuse_summary(counts: dict | None) -> dict:
+    """Separate reused passed-result counts from items requiring re-evaluation (#899)."""
+    counts = counts if isinstance(counts, dict) else {}
+    reused_states = ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'legacy_kept')
+    reeval_states = ('pending', 'repair_required', 'failed')
+    return {
+        'reused_count': sum(counts.get(key, 0) for key in reused_states if type(counts.get(key, 0)) is int),
+        'reeval_required_count': sum(counts.get(key, 0) for key in reeval_states if type(counts.get(key, 0)) is int),
+    }
+
+
+def _with_reuse_counts(report: dict, progress: dict | None = None) -> dict:
+    """Attach separated reused_count and reeval_required_count to a reprocess report."""
+    source = progress if isinstance(progress, dict) else report
+    counts = source.get('counts')
+    if not counts and isinstance(source.get('coverage'), dict):
+        counts = source['coverage'].get('counts')
+    return {**report, **reprocess_reuse_summary(counts)}
+
+
 def _resume_bookmark(run, progress, changed, proof_stale):
     """Answer from a finished or waiting round; None after starting a new round in ``progress``."""
     patient_counts = progress.get('patient_counts')
@@ -835,7 +857,7 @@ def _resume_bookmark(run, progress, changed, proof_stale):
         if not _reprocess_bookmark_sealed(run.ledger, run.old_progress, run.epochs, run.version, run.changes,
                                           run.cfg, run.scfg, run.proof_generation):
             return {'status': 'source_changed', 'complete': False, 'processed': 0}
-        return {'status': progress['phase'], 'processed': 0, **progress}
+        return _with_reuse_counts({'status': progress['phase'], 'processed': 0, **progress}, progress)
     if not changed and not progress['tail_pending'] and progress.get('proof_contract') != _REPROCESS_PROOF_CONTRACT:
         return _downgrade_unproven(run, progress)
     upper = run.ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
@@ -1066,8 +1088,10 @@ def _walk_messages(run, progress, limit, deadline, live):
         sched['inference_reprocess'] = progress
     processed_keys = {(row['project_id'], row['message_id']) for row, _state, _replay in planned}
     processed_keys.update((row['project_id'], row['message_id']) for row, _replay in priority.planned)
-    report = {'status': 'cap_waiting' if backlog_full or cap_state.get('cap_wait_until') else progress['phase'],
-              'processed': len(processed_keys), **progress}
+    report = _with_reuse_counts(
+        {'status': 'cap_waiting' if backlog_full or cap_state.get('cap_wait_until') else progress['phase'],
+         'processed': len(processed_keys), **progress},
+        progress)
     if priority.planned:
         report['priority_processed'] = len(priority.planned)
     return report

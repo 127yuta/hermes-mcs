@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "外部予定の変更後は、元の曜日の担当を未確認と表示",
+  "summary": "通所の曜日や分担の根拠が変わると、元の曜日の分担に「担当未確認」と表示し、再確認を促します。登録時の担当者は「すべての期間と訂正履歴」で確認できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["元の記録が「支援なし」の場合も、支援の有無を確認するように表示します。新しい曜日には分担を自動で移しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_life.py", "mcs/views/local_chat/pharmacy_life.js"]
+}

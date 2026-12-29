@@ -768,6 +768,192 @@ class PatientImportTest(unittest.TestCase):
         self.assertEqual(links.residents_of(self.db, 51), two[1:])
         compare()
 
+    def test_intake_creates_and_links_once_or_rolls_back_both(self):
+        actor = self.staff()
+        rows = [room(11, chart=None)]
+        original = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+        intake = {"project": 11, "expected_room": original["rooms"][0]["revision"],
+                  "expected_intake": original["rooms"][0]["intake_revision"], "reason": "合成確認"}
+        request = {"actor": actor, "request_key": "synthetic-intake-key",
+                   "values": {"name": "合成 花子", "phone": "000", "intake_room": intake}}
+
+        def submit(body=request, allowed=None):
+            return homecare_api.write(self.db, "patient.create", body, registry=REGISTRY,
+                                      allowed=allowed, mcs_patients=lambda: rows)
+
+        self.assertEqual(local_chat_homecare.mcs_subject("POST", "patient.create", "", request, None), (11, [11]))
+        self.assertIsNone(local_chat_homecare.mcs_subject("POST", "patient.create", "", {"values": {}}, None))
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            submit(allowed=set())
+        for changed in (room(11, "group", chart=None), room(11, name="合成 別人", chart=None),
+                        {**room(11, chart=None), "is_archived": 1}):
+            rows[0] = changed
+            with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                submit()
+        rows[0] = room(11, chart=None)
+        with patch.object(links, "link_tx", side_effect=homecare_store.Conflict("already_linked")):
+            with self.assertRaisesRegex(homecare_store.Conflict, "already_linked"):
+                submit()
+        self.assertEqual(records.patient_list(self.db), [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM write_requests").fetchone()[0], 0)
+        answer = submit()
+        self.assertEqual(answer["linked_project"], 11)
+        patient = answer["record"]["patient_id"]
+        self.assertEqual(links.patient_of(self.db, 11), patient)
+        self.assertEqual(submit(), answer)
+        second = {**request, "request_key": "synthetic-second-key"}
+        with self.assertRaises(homecare_store.Conflict):
+            submit(second)
+        links.unlink(self.db, patient, 11, actor=actor)
+        for stale in (request, second):
+            with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                submit(stale)
+        self.assertIsNone(links.patient_of(self.db, 11))
+        self.assertEqual(len(records.patient_list(self.db)), 1)
+
+    def test_intake_pins_reason_and_candidate_set_independently_of_the_room(self):
+        actor = self.staff()
+        rows = [room(11)]
+        first = self.manual(actor, "合成 花子")
+        self.sync(*rows)
+
+        def preview():
+            form = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+            return form["rooms"][0]
+
+        def submit(seen):
+            intake = {"project": 11, "expected_room": seen["revision"], "expected_intake": seen["intake_revision"]}
+            values = {"name": "合成 新規", "phone": "000", "intake_room": intake}
+            with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                homecare_api.write(self.db, "patient.create", {"actor": actor, "values": values}, registry=REGISTRY,
+                                   allowed=None, mcs_patients=lambda: rows)
+            result = homecare_api.write(self.db, "link.bulk", {"actor": actor, "rows": [{**intake, "patient": first}]},
+                                        registry=REGISTRY, allowed=None, mcs_patients=lambda: rows)
+            self.assertEqual(result["results"][0]["error"], "version_conflict")
+            self.assertIsNone(links.patient_of(self.db, 11))
+
+        seen = preview()
+        self.assertEqual(seen["reason"], "same_name")
+        self.manual(actor, "合成 花子")
+        self.assertEqual(preview()["revision"], seen["revision"])
+        submit(seen)
+        seen = preview()
+        with patch.object(homecare_mcs_import, "deferrals", return_value=[{"project_ids": [11], "reason": "no_name"}]):
+            submit(seen)
+        self.assertEqual(len(records.patient_list(self.db)), 2)
+
+    def test_intake_checks_both_rooms_and_rolls_back_if_publication_changes(self):
+        actor = self.staff()
+        self.manual(actor, "合成 花子")
+        rows = [room(11, "patient"), room(22)]
+        self.sync(*rows)
+        form = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+        intake = {"project": 22, "expected_room": form["rooms"][0]["revision"],
+                  "expected_intake": form["rooms"][0]["intake_revision"]}
+        body = {"actor": actor, "values": {"name": "合成 別人", "phone": "000", "intake_room": intake}}
+        server = SimpleNamespace(homecare=self.path, homecare_registry=REGISTRY, snapshot=self.path, allowed={22},
+                                 read_only=False, route_settings=None, tailnet_host="synthetic")
+        with patch.object(local_chat_homecare, "mcs_patients", return_value=rows):
+            with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                local_chat_homecare.answer(server, "POST", "patient.create", body=body)
+            server.allowed = None
+            self.assertEqual(local_chat_homecare._link_subject(server, (22, [22])), (None, [22, 11]))
+            with patch.object(local_chat_homecare, "_snapshot_signature", side_effect=["first", "second"]):
+                with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                    local_chat_homecare.answer(server, "POST", "patient.create", body=body)
+            self.assertEqual(len(records.patient_list(self.db)), 1)
+            self.assertIsNone(links.patient_of(self.db, 22))
+            with patch.object(local_chat_homecare, "_snapshot_signature", return_value="stable"):
+                answer = local_chat_homecare.answer(server, "POST", "patient.create", body=body)
+            self.assertEqual(links.projects_of(self.db, answer["record"]["patient_id"]), [22, 11])
+
+    def test_link_candidates_keep_review_order_visible_fields_and_audit_rooms(self):
+        staff = self.staff()
+        other = self.manual(staff, "合成 別人")
+        values = {"name": "合成 青", "kana": "ゴウセイ アオ", "birth_date": "2001-02-03", "phone": "000"}
+        same = [records.create(self.db, "patient", {**values, "status": status}, actor=staff,
+                               registry=REGISTRY)["patient_id"] for status in ("ended", "active")]
+        links.link(self.db, same[1], 12, actor=staff)
+        links.unlink(self.db, same[1], 12, actor=staff)
+        history = links.history(self.db, same[1])[0]["link_id"]
+        rows = [room(31, name="ごうせい あお"), room(12, chart=91, name="合成 青"),
+                room(50, chart=92, name="合成 候補なし"), room(88, "group", chart=None, name="合成 青")]
+
+        for allowed, shown, matched in ((None, [31, 12, 50], [31, 12]), ({31, 50}, [31, 50], [31]), (set(), [], [])):
+            with self.subTest(allowed=allowed):
+                result = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY,
+                                           allowed=allowed, mcs_patients=lambda: rows)
+                self.assertEqual([r["project_id"] for r in result["rooms"]], shown)
+                subject = local_chat_homecare.mcs_subject("GET", "link-candidates", "", None, result)
+                self.assertEqual(subject, (None, shown) if shown else None)
+                patients = result["patients"]
+                self.assertEqual([p["patient_id"] for p in patients], [*same, other] if matched else [other, *same])
+                for patient in patients:
+                    pid = patient["patient_id"]
+                    expected = {"patient_id", "name", "kana", "birth_date", "expected_patient_version",
+                                "expected_history", "candidates"}
+                    if allowed is None:
+                        expected.add("team")
+                        self.assertEqual(patient["team"], [])
+                    self.assertEqual(set(patient), expected)
+                    self.assertEqual(patient["birth_date"], values["birth_date"] if allowed is None and pid in same else None)
+                    self.assertEqual(patient["expected_patient_version"], 1)
+                    self.assertEqual(patient["expected_history"], history if pid == same[1] else 0)
+                    self.assertEqual([r["project_id"] for r in patient["candidates"]], matched if pid in same else [])
+
+    def test_intake_reads_only_current_teams_once_without_showing_them_in_a_limited_launch(self):
+        import homecare_team
+
+        staff = records.create(self.db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                               actor=None, registry=REGISTRY)["staff_id"]
+        patients = [self.manual(staff, "合成 同名") for _ in range(3)]
+        assignment = homecare_team.assign(self.db, REGISTRY, patients[0], staff, "pharmacy.primary_pharmacist",
+                                          expected_assignments=[], actor=staff)
+        rows = [room(31, name="合成 同名")]
+
+        def read(allowed):
+            statements = []
+            self.db.set_trace_callback(statements.append)
+            try:
+                result = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, allowed=allowed,
+                                           mcs_patients=lambda: rows)
+            finally:
+                self.db.set_trace_callback(None)
+            self.assertEqual(sum("FROM care_team t" in sql for sql in statements), int(allowed is None))
+            return {p["patient_id"]: p for p in result["patients"]}
+
+        full = read(None)
+        self.assertEqual(full[patients[0]]["team"], [{"staff_id": staff, "staff_name": "合成 職員",
+                                                      "assignment_id": assignment, "role": "pharmacy.primary_pharmacist"}])
+        self.assertEqual(full[patients[1]]["team"], [])
+        self.assertTrue(all("team" not in person for person in read({31}).values()))
+        homecare_team.end(self.db, REGISTRY, assignment, actor=staff)
+        self.assertEqual(read(None)[patients[0]]["team"], [])
+
+    def test_link_candidates_read_even_a_later_linked_note_before_matching(self):
+        staff = self.staff()
+        first = self.manual(staff, "合成 01")
+        linked = self.manual(staff, "合成 02")
+        links.link(self.db, linked, 22, actor=staff)
+        rows = [room(11, name="合成 01"), room(22, chart=91, name="合成 02")]
+
+        def read(allowed=None):
+            return homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY,
+                                     allowed=allowed, mcs_patients=lambda: rows)
+
+        self.db.execute("UPDATE patients SET caution_note=CAST(x'80' AS TEXT) WHERE patient_id=?", (linked,))
+        with patch.object(links, "matching_rooms", wraps=links.matching_rooms) as match:
+            for allowed in (None, {11}, set()):
+                with self.subTest(allowed=allowed), self.assertRaises(sqlite3.OperationalError):
+                    read(allowed)
+                self.assertFalse(self.db.in_transaction)
+            match.assert_not_called()
+            self.db.execute("UPDATE patients SET caution_note='' WHERE patient_id=?", (linked,))
+            patient, = read()["patients"]
+            self.assertEqual((patient["patient_id"], [r["project_id"] for r in patient["candidates"]]), (first, [11]))
+            match.assert_called_once()
+            self.assertEqual(set(match.call_args.args[0]), {"patient_id", "name", "kana", "version", "birth_date"})
+
     def test_bulk_name_index_preserves_collisions_kana_and_order_without_repeating_same_room(self):
         staff = self.staff()
         manual = records.create(self.db, "patient", {"name": "合成 青", "kana": "ゴウセイ アオ", "phone": "000"},

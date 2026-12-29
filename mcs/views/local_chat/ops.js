@@ -53,7 +53,7 @@ function renderStampAttempt(box, attempt) {
   heading.replaceChildren();
   if (!heading.hidden) heading.append(el("span", attempt.label));
   if (attempt.state === "confirmed" || attempt.refresh || (attempt.state === "unknown" && !recheck)) {
-    const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプを読み直す"});
+    const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプの表示を更新する"});
     refresh.onclick = () => $("refresh").click();
     status.append(refresh);
   }
@@ -62,6 +62,10 @@ function renderStampAttempt(box, attempt) {
 }
 
 function canManageStampOperators() {
+  return officeAdminOpsAvailable();
+}
+
+function officeAdminOpsAvailable() {
   return opsAvailable() && hc.officeWide === true && hc.staffAdmin === true && !closingSession;
 }
 
@@ -96,7 +100,7 @@ function stampRestriction() {
   if (hc.stamps === "sending_disabled") return {cause: "送信設定を確認", message: canManageStampOperators() ?
     "事業所の設定で送信者とMCSアカウントの設定状況を確認してください。" :
     "スタンプを送信できません。管理者に送信設定とMCSアカウントの確認を依頼してください。"};
-  return {cause: "送信可否が不明", message: "スタンプの送信可否を確認できません。画面を読み直してください。"};
+  return {cause: "送信可否が不明", message: "スタンプの送信可否を確認できません。画面を更新してください。"};
 }
 
 // A permission change replaces just the stamp controls, including on a cached reply when it returns.
@@ -207,7 +211,7 @@ function buildStampControls(row, room) {
   else if (row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
   else if (!row.stamps) problem = "スタンプの取得後に送信できます。";
   else if (row.stamps.own_state === "unknown") problem = "自分のスタンプを特定できません。MCSの元の投稿で確認してください。";
-  else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
+  else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を更新してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
   const box = stampPanel(row), choices = box.querySelector(".stamp-controls");
   const self = row.stamps.self || "";
@@ -448,13 +452,24 @@ const requestErrors = {
 };
 const requestErrorText = error => requestErrors[error.message] || "送信できませんでした。入力と状態を確かめてください。";
 Object.assign(requestErrors, {
+  nothing_to_release: "現在、再確認できる解析保留はありません。",
+  patient_paused: "解析を一時停止しています。運用設定を確認してください。",
+  input_unverified: "原文や部屋の対応を確認できません。画面を更新してから、もう一度確認してください。",
+  patient_context_disabled: "背景情報の作成は無効です。運用設定を確認してください。",
+  patient_out_of_scope: "この部屋の解析は再確認できません。患者と閲覧範囲を確認してください。",
+  generation_active: "背景情報を作成中です。完了を待ってください。",
+  quality_claim_active: "解析結果を照合中です。完了を待ってください。",
+  preview_changed: "対象が変わりました。画面を更新して、保留を確認してください。",
   bad_notify_level: "通知レベルを選び直してください。",
   bad_review_after_days: "再確認までの日数を1から365の間で入力してください。",
   project_not_found: "患者を確認できませんでした。一覧を開き直してください。",
+  notify_level_changed: "一覧に表示した通知レベルが最新ではない部屋があるため、今回は変更していません。すでに変更済みの場合もあります。次にMCSの情報を取得したあとで、一覧を更新してください。",
+  bad_project_ids: "対象の部屋を選び直してください。",
 });
 
 // Per-patient MCS notification level. The setting itself is decided by a person through preview and confirm;
 // the browser never learns the current level (no read model exposes it) and says so instead of guessing.
+const notifyImmediateNotice = "緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知します。";
 const notifyLevelChoices = {all: "すべてすぐに通知", reduced: "控えめにする", digest_only: "まとめのみにする"};
 function notifyLevelLabel(level) {
   return notifyLevelChoices[level] || "指定なし";
@@ -489,16 +504,17 @@ function notifyLevelForm(project, current) {
   const daysField = reviewField("再確認までの日数（1〜365）", days);
   const syncDays = () => {daysField.hidden = level.value === "all";};
   level.addEventListener("change", syncDays);
+  level.dataset.draftChange = "true";
   syncDays();
   const reason = el("textarea");
   reason.required = true; reason.rows = 2; reason.maxLength = 2000;
   reason.oninput = () => reason.setCustomValidity(reason.value.trim() ? "" : "空白以外の文字を入力してください。");
-  const immediateNotice = "緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知します。";
-  const note = el("p", immediateNotice + "まとめ通知が有効な場合、「控えめにする」「まとめのみにする」では、それ以外の投稿をまとめます。再確認までの日数を過ぎると、見直しの確認が今日の一覧に出ます。現在のレベルはこの画面では確認できません。変更は理由と操作者が記録に残ります。", "hc-note");
+  const note = el("p", notifyImmediateNotice + "まとめ通知が有効な場合、「控えめにする」「まとめのみにする」では、それ以外の投稿をまとめます。再確認までの日数を過ぎると、見直しの確認が今日の一覧に出ます。現在のレベルはこの画面では確認できません。変更は理由と操作者が記録に残ります。", "hc-note");
   const submit = el("button", "内容を確認", "button button-primary", {type: "submit"});
   const outcome = el("p", null, "request-outcome", {role: "status"});
   form.append(reviewField("通知レベル", level), daysField, reviewField("理由（必須・記録に残ります）", reason), note, submit, outcome);
   const resetDraft = guardForm(form, "通知レベルの設定");
+  bindEditorDraft(form, ["notifyLevelEdit", project]);
   const live = () => current() && form.isConnected && inCurrentChannel(project);
   const inputs = [level, days, reason];
   const lock = locked => {for (const input of inputs) input.disabled = locked;};
@@ -525,7 +541,7 @@ function notifyLevelForm(project, current) {
         fields.push(["理由", preview.payload?.reason || body.reason]);
         const ok = await reviewAction({
           title: "通知レベルを変更しますか", fields,
-          description: immediateNotice + "理由と操作者が記録に残り、外部への送信やMCSへの直接投稿はありません。",
+          description: notifyImmediateNotice + "理由と操作者が記録に残り、外部への送信やMCSへの直接投稿はありません。",
           accept: "通知レベルを変更",
         });
         if (live()) submit.focus({preventScroll: true});
@@ -582,6 +598,74 @@ function notifyLevelControl(project, current) {
   };
   box.append(toggle, holder);
   return box;
+}
+
+// A recheck targets one room, even when the chart shows two. Reading the chart never requests one.
+function contextRecheckControls(channel, current) {
+  if (!officeAdminOpsAvailable() || !visibleChannel(channel) || state.openPatient?.is_group) return [];
+  const scope = careScopeGuard(), generation = state.generation, ids = channelIds(channel);
+  return ids.map(project => {
+    const label = "背景情報の解析保留を確認" + (ids.length > 1 ? "（MCS ID " + project + "）" : "");
+    const button = el("button", label, "text-button", {type: "button"});
+    const outcome = el("p", null, "request-outcome", {role: "status"});
+    const live = () => button.isConnected && current() && scope() && officeAdminOpsAvailable() &&
+      sameChannel(channel, currentChannel()) && visibleChannel(channel);
+    const fresh = () => generation && generation === state.generation && !pendingSnapshotGeneration;
+    button.onclick = async () => {
+      if (button.disabled || !live()) return;
+      if (!fresh()) {outcome.textContent = "画面を更新してから、確認してください。"; return;}
+      button.disabled = true;
+      outcome.textContent = "保留の対象を確認しています…";
+      let run;
+      try {
+        run = await runOpsCommand("context-recheck", {project_id: project, generation_id: generation}, async preview => {
+          if (!live() || !fresh()) return false;
+          const {payload, released, rows, other_patients, unreadable_rows} = preview;
+          if (payload.cmd !== "ops.patient_context_recheck" || payload.project_id !== project ||
+              preview.generation_id !== generation || other_patients !== 0 || !Number.isSafeInteger(rows) || rows < 1 ||
+              !Number.isSafeInteger(unreadable_rows) || unreadable_rows < 0) throw new Error("bad_preview");
+          const counts = ["scan", "progress"].map(part => ["held", "failed", "quality_held"].map(key => released?.[part]?.[key]));
+          if (!counts.flat().every(n => Number.isSafeInteger(n) && n >= 0) ||
+              counts.flat().reduce((a, b) => a + b, 0) !== rows) throw new Error("bad_preview");
+          const [scan, summary] = counts.map(list => list.reduce((a, b) => a + b, 0));
+          const fields = [["患者", patientIdentity(project)], ["対象", "原資料 " + scan + "件、まとめ " + summary + "件"]];
+          if (unreadable_rows) fields.push(["読み取れず対象外", unreadable_rows + "件"]);
+          const ok = await reviewAction({
+            title: "解析の再確認を依頼しますか", fields, owner: button,
+            description: "この部屋だけ保留を解除します。作成済みの記録は残ります。次の解析は現在の設定と利用上限に従います。",
+            accept: "再確認を依頼",
+          });
+          return ok && live() && fresh();
+        });
+      } catch (error) {
+        if (!live()) return;
+        outcome.textContent = requestErrors[error.message] || "保留を確認できません。画面を更新してください。";
+        button.disabled = false;
+        button.focus({preventScroll: true});
+        return;
+      }
+      if (!live()) return;
+      if (!run) {
+        outcome.textContent = fresh() ? "依頼していません。" : requestErrors.snapshot_changed;
+        button.disabled = false;
+        button.focus({preventScroll: true});
+        return;
+      }
+      outcome.textContent = "受付結果を確認しています…";
+      let result = await run.receipt;
+      if (!live()) return;
+      if (!["applied", "rejected"].includes(result?.outcome)) {
+        outcome.textContent = "結果が分かりません。再送せず、処理結果を確認してください。";
+        result = await checkNotifyLevelReceipt(run, outcome, live);
+      }
+      if (!live() || !result) return;
+      outcome.textContent = result.outcome === "applied" ? "保留を解除しました。解析の完了は「患者の状態」で確認してください。" :
+        (requestErrors[result.error] || "保留を解除できませんでした。画面を更新してください。");
+      outcome.tabIndex = -1;
+      outcome.focus({preventScroll: true});
+    };
+    return el("div", null, "context-recheck", button, outcome);
+  });
 }
 
 function opsAvailable() {
@@ -732,7 +816,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false, tar
   const more = el("button", "さらに表示", "load-more");
   more.setAttribute("aria-label", "依頼をさらに表示");
   let cursor = data.next_cursor;
-  requestPage("依頼一覧", strip, notifyLevelControl(project, current), list, feedback, ...(cursor ? [more] : []));
+  requestPage("依頼一覧", strip, notifyLevelControl(project, current), ...contextRecheckControls(channel, current), list, feedback, ...(cursor ? [more] : []));
   // The list replaces the loading screen. Bind its notification form to the newly displayed page.
   turn = state.mainRequest;
   if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
@@ -851,6 +935,8 @@ function requestFormPanel({mode, project, sourceMessageId = null, sourceHash = n
   check.hidden = true; check.type = "button";
   form.append(submit, outcome, check);
   const resetDraft = guardForm(form, mode === "create" ? "依頼の作成" : "依頼の編集");
+  bindEditorDraft(form, [mode === "create" ? "requestNew" : "requestEdit", project, source, sourceHash || item?.current_source_hash,
+    item?.request_id, item?.revision, loop?.artifact_id]);
   // `unconfirmed` holds a confirmed payload whose answer was lost; only it may be sent again.
   const request = {mode, project, sourceMessageId, sourceHash, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null, resetDraft};
   form.onsubmit = event => {
@@ -994,9 +1080,12 @@ async function submitRequest(request) {
   awaitOpsReceipt(receipt).then(result => showRequestReceipt(request, receipt, result, accepted));
 }
 
-async function readOpsReceipt({command_id, payload_hash}) {
+async function readOpsReceipt({command_id, payload_hash}, onDenied = null) {
   try {return (await api("ops/receipt", {command_id, payload_hash})).receipt || {};}
-  catch {return {};}
+  catch (error) {
+    if (typeof onDenied === "function" && [401, 403].includes(error?.status)) onDenied();
+    return {};
+  }
 }
 // After an uncertain response, a receipt read is safe and leaves any replay bound to the same approval.
 function offerReceiptCheck(request, receipt, accepted) {
@@ -1058,7 +1147,8 @@ async function runOpsCommand(kind, body, approve = null, lookup = readOpsReceipt
   let answer;
   try {
     // A notification's dismissal or error report is confirmed against the notification it was built from.
-    const bound = kind === "notification-retire" ? {notification_id: body.notification_id} : {};
+    const bound = kind === "notification-retire" ? {notification_id: body.notification_id} :
+      kind === "context-recheck" ? {generation_id: body.generation_id} : {};
     answer = await opsPost(`api/ops/${kind}.confirm`, {...bound, payload, payload_hash});
   } catch (error) {
     if (!error.unknown) throw error;

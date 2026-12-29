@@ -121,7 +121,7 @@ async function checkReplyDetailSelection() {
       if (kind === "evidence") return new Promise(resolve => {release = resolve;});
       assert.equal(kind, "thread");
       tries++;
-      if (mode === "threadFailed" && tries === 1) throw new Error("合成の返信取得エラー");
+      if (mode === "threadFailed" && tries <= 2) throw new Error("合成の返信取得エラー");
       return {project_id: mode === "wrongRoom" ? 102 : 101, items: [row(43)]};
     };
     const opening = run("openDetail")(posted);
@@ -133,13 +133,104 @@ async function checkReplyDetailSelection() {
     await opening;
     if (mode === "threadFailed") {
       assert.match(content(detail), /合成の元の投稿[\s\S]*返信を取得できませんでした/);
-      await button(detail, "もう一度読み込む").onclick();
-      assert.equal(tries, 2);
+      const firstRetry = button(detail, "もう一度読み込む");
+      // A short panel can scroll by itself when the error is replaced with a single line and back.
+      const feedback = firstRetry.parentNode.parentNode;
+      const replace = feedback.replaceChildren.bind(feedback);
+      feedback.replaceChildren = (...nodes) => {
+        replace(...nodes);
+        byId("detail").scrollTop = feedback.querySelector("button") ? 320 : 200;
+      };
+      const second = firstRetry.onclick();
+      assert.equal(document.activeElement.textContent, "返信");
+      assert.equal(document.activeElement.tabIndex, 0, "the modal's Tab order includes the focused heading");
+      await second;
+      const retry = button(detail, "もう一度読み込む");
+      assert.notEqual(retry, firstRetry);
+      assert.equal(document.activeElement, retry);
+      await retry.onclick();
+      assert.equal(tries, 3);
+      assert.equal(document.activeElement, detail.querySelector(".thread-reply").firstElementChild);
+      assert.equal(document.activeElement.tabIndex, 0);
+      const last = document.activeElement;
+      await firstRetry.onclick();
+      assert.equal(tries, 3, "a replaced retry cannot fetch the same page again");
+      assert.equal(document.activeElement, last);
     } else assert.equal(tries, 1);
     if (mode === "ok" || mode === "threadFailed") assert.equal(content(detail).split("合成の返信43").length, 2);
     else assert.doesNotMatch(content(detail), /合成の返信43/);
     if (mode === "wrongRoom") assert.match(content(detail), /返信の投稿先を確認できません/);
     run("closeDetail()");
+  }
+
+  // An attachment can move the waiting message after retry. A wheel gesture,
+  // even at the edge of the panel, must stop any automatic adjustment.
+  const panel = byId("detail"), oldRect = panel.getBoundingClientRect;
+  const originalTop = panel.scrollTop, originalHeight = panel.scrollHeight;
+  const oldHeight = sandbox.innerHeight;
+  panel.getBoundingClientRect = () => ({top: 0, bottom: 600, height: 600});
+  sandbox.innerHeight = 600;
+  try {
+    for (const mode of ["post", "selected", "scrolled", "empty", "both"]) {
+      const selected = mode !== "post", scrolled = mode === "scrolled";
+      const empty = mode === "empty" || mode === "both";
+      let files, replies, tries = 0, fileReads = 0;
+      sandbox.api = async kind => {
+        if (kind === "evidence") return {message: root};
+        if (kind === "attachments") {
+          if (++fileReads === 1 && mode === "both") throw new Error("合成の添付取得エラー");
+          return new Promise(resolve => {files = resolve;});
+        }
+        assert.equal(kind, "thread");
+        if (++tries === 1) throw new Error("合成の返信取得エラー");
+        return new Promise(resolve => {replies = resolve;});
+      };
+      const opening = run("openDetail")(selected ? row(41) : root);
+      await tick();
+      const info = byId("message-info");
+      const fileRetry = mode === "both" ? button(info, "もう一度読み込む").onclick() : null;
+      const retry = button(detail, "もう一度読み込む");
+      panel.scrollTop = 100; panel.scrollHeight = 700;
+      const retrying = retry.onclick(), waiting = document.activeElement;
+      assert.equal(content(waiting).trim(), selected ? "返信を読み込んでいます…" : "返信");
+      assert.equal(waiting.tabIndex, 0);
+      if (selected) assert.equal(waiting.getAttribute("role"), "status");
+      if (scrolled) {
+        for (const handler of [...listeners.wheel]) handler({type: "wheel", target: panel});
+      }
+      waiting.getBoundingClientRect = () => {
+        const extra = content(info).includes("合成の添付") ? 180 : 0;
+        const top = 400 + extra - panel.scrollTop;
+        return {top, bottom: top + 22};
+      };
+      if (empty) {
+        replies({items: [row(41)]});
+        await retrying;
+        assert.match(content(waiting), /ほかに保存済みの返信はありません/);
+      }
+      panel.scrollHeight += 180;
+      files({items: [{name: "合成の添付", state: "failed", attachment_id: 7}]});
+      await Promise.all([opening, fileRetry]);
+      assert.equal(fileReads, mode === "both" ? 2 : 1);
+      assert.equal(waiting.getBoundingClientRect().top, scrolled ? 480 : 300, "keep the retry in place until the reader scrolls");
+      if (!empty) {
+        replies({items: [row(41), row(42)]});
+        await retrying;
+      }
+      if (empty) assert.equal(document.activeElement, waiting);
+      else if (scrolled) {
+        assert.equal(document.activeElement, waiting);
+        assert.equal(content(waiting).trim(), "返信の読み込みが終わりました。");
+        assert.equal(panel.scrollTop, 100);
+      } else assert.equal(document.activeElement.textContent, selected ? "返信 42" : "返信 41");
+      run("closeDetail()");
+    }
+  } finally {
+    panel.scrollTop = originalTop;
+    panel.scrollHeight = originalHeight;
+    if (oldRect) panel.getBoundingClientRect = oldRect;
+    else delete panel.getBoundingClientRect;
+    sandbox.innerHeight = oldHeight;
   }
 }
 async function checkDatePagination() {
@@ -349,6 +440,95 @@ async function checkPanel() {
   assert.equal(summary.children[1].textContent, "未完了タスク: なし");
   await checkPanelRetry();
 }
+async function checkStateHistory() {
+  const run = code => vm.runInContext(code, sandbox);
+  const view = document.getElementById("panel-view"), oldApi = sandbox.api, active = document.activeElement;
+  const state = run("state"), hc = run("hc");
+  const initial = {project: state.project, lastProject: state.lastProject, panel: state.panel, panelPage: state.panelPage,
+    observationReader: state.observationReader, openPatient: state.openPatient, countBox: state.countBox, countNotes: state.countNotes};
+  const prior = {actor: hc.actor, scope: hc.scope, assignmentRevision: hc.assignmentRevision, previsitPlace: hc.previsitPlace,
+    mode: hc.mode, patient: hc.patient, infoProject: hc.infoProject, patientSection: hc.patientSection};
+  const originalHash = run("hashParams()");
+  const calls = [];
+  const pain = {item: "pain", group: "痛み", history_count: 3, state: "conflicting", state_label: "相反する報告"};
+  const reports = [{...pain, message_id: 21, quotes: ["合成の痛みなし"]}, {...pain, message_id: 22, quotes: ["合成の痛みあり"]}];
+  const answer = item => {
+    const states = item === "overview" ? reports : [...reports, {...pain, message_id: 23, quotes: ["以前の合成報告"]}];
+    return {project_id: 101, state_item: item, panel: {title: "患者の状態", items: states, states}};
+  };
+  try {
+    Object.assign(state, {project: 101, panel: "states", panelPage: 0});
+    sandbox.api = async (kind, params) => {calls.push([kind, params.state_item]); return answer(params.state_item);};
+    await run("loadPanel()");
+    assert.deepEqual(calls, [["panel", "overview"]]);
+    assert.doesNotMatch(content(view), /以前の合成報告/);
+    assert.equal(view.querySelector(".state-comparison").querySelectorAll(".panel-item").length, 2);
+    assert.equal(view.querySelectorAll("button").filter(node => node.getAttribute("aria-controls") === "detail").length, 2);
+    await button(view, "痛みの経過を見る").onclick();
+    assert.match(content(view), /以前の合成報告/);
+    await button(view, "患者の状態に戻る").onclick();
+    assert.deepEqual(calls, [["panel", "overview"], ["panel", "pain"], ["panel", "overview"]]);
+    assert.equal(document.activeElement, button(view, "痛みの経過を見る"));
+    const oldOpen = sandbox.openDetail, opened = [];
+    try {
+      sandbox.openDetail = row => opened.push(row.message_id);
+      const post = {project_id: 101, message_id: 21, body_state: "full", source_hash: "same", source_revision: 3};
+      sandbox.api = async kind => {assert.equal(kind, "evidence"); return {message: post};};
+      const open = run("openPost");
+      for (const revision of [1, undefined, 3]) {
+        await open(101, 21, {...reports[0], source_revision: revision, content_hash: "same"});
+        if (revision !== 3) {
+          assert.deepEqual(opened, []);
+          assert.match(content(view), /投稿が変わりました/);
+        }
+      }
+      assert.deepEqual(opened, [21]);
+      delete post.source_revision;
+      await open(101, 21, {...reports[0], source_revision: 3, content_hash: "same"});
+      assert.deepEqual(opened, [21]);
+    } finally {sandbox.openDetail = oldOpen;}
+    sandbox.api = async () => answer("overview");
+    await run("loadPanel()");
+    let done;
+    sandbox.api = () => new Promise(resolve => {done = resolve;});
+    const delayed = button(view, "痛みの経過を見る").onclick();
+    await tick();
+    state.project = 102;
+    done(answer("pain"));
+    await delayed;
+    assert.doesNotMatch(content(view), /合成の痛み|以前の合成報告/);
+    for (const change of [{actor: 42}, {scope: "mine"}, {assignmentRevision: 2}]) {
+      Object.assign(state, {project: 101, lastProject: 101, panel: "states", panelPage: 0});
+      Object.assign(hc, {mode: "patients", patient: 7, actor: 1, scope: "all", assignmentRevision: 1, previsitPlace: {}});
+      run('writeScreenHash({patient: 7, project: 101})');
+      hc.previsitPlace.valid = run("careScopeGuard()");
+      sandbox.api = async (kind, params) => {
+        calls.push([kind, params.state_item]);
+        const data = answer(params.state_item);
+        data.panel.head = ["全3件中 1〜3件目"];
+        return data;
+      };
+      await run('loadPanel(true, null, {item: "pain", page: 0})');
+      const back = button(view, "患者の状態に戻る"), n = calls.length;
+      assert.match(content(view), /全3件/);
+      assert.match(content(view), /以前の合成報告/);
+      Object.assign(hc, change);
+      run("updateAccountMenu()");
+      assert.equal(hc.previsitPlace, null);
+      assert.deepEqual([state.project, state.lastProject, hc.patient], [null, null, null]);
+      assert.doesNotMatch(run("hashParams().toString()"), /patient=|project=/);
+      assert.doesNotMatch(content(view), /全3件|合成報告|患者の状態に戻る/);
+      await back.onclick();
+      assert.equal(calls.length, n);
+    }
+  } finally {
+    Object.assign(hc, prior);
+    run("writeHashParams")(originalHash);
+    Object.assign(state, initial);
+    sandbox.api = oldApi;
+    document.activeElement = active;
+  }
+}
 async function checkPanelRetry() {
   const run = code => vm.runInContext(code, sandbox);
   const view = document.getElementById("panel-view"), active = document.activeElement;
@@ -531,6 +711,7 @@ async function checkPostNavigation() {
   sandbox.api = () => new Promise(resolve => answers.push(resolve));
   const closed = go.onclick(); vm.runInContext("closeDetail()", sandbox); answers.shift()({message: {project_id: 101, message_id: 5}}); await closed;
   const moved = go.onclick(); vm.runInContext("state.project = 102", sandbox); answers.shift()({message: {project_id: 101, message_id: 5}}); await moved;
+  assert.equal(go.getAttribute("aria-busy"), null, "the lookup still releases its own button after a patient change");
   vm.runInContext("state.project = 101", sandbox);
   const other = vm.runInContext("renderPanel", sandbox)({title: "合成", items: [{text: "別の項目", message_id: 6}]});
   const first = go.onclick(), second = button(other, "投稿を開く").onclick();
@@ -592,6 +773,57 @@ async function checkDetailCancellation() {
   } finally {
     run("closeDetail()");
     Object.assign(sandbox, previous);
+  }
+}
+async function checkDetailPanelReads() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const saved = {api: sandbox.api, AbortController: sandbox.AbortController};
+  const root = {project_id: 101, message_id: 51, body_state: "full", body_text: "合成の投稿",
+    stored_replies: 1, reply_count: 1, attachments: [], patient_context: []};
+  const reply = {project_id: 101, parent_id: 51, message_id: 52, body_state: "full", body_text: "合成の返信"};
+  const pending = [];
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, {message}, {signal}) => kind === "thread" ? {items: [reply]} :
+      new Promise((resolve, reject) => pending.push({kind, message, signal, resolve, reject}));
+    await run("openDetail")(root, {fromEvidence: true});
+    const [postTools, replyTools] = byId("detail-content").querySelectorAll(".message-tools");
+    const files = button(replyTools, "添付・記録の状態"), meds = button(replyTools, "この返信の薬剤");
+    const first = files.onclick();
+    files.onclick(); // Collapse and reopen the same reply before either part has arrived.
+    const [oldFile, oldContext] = pending.splice(0);
+    assert.ok(oldFile.signal.aborted && oldContext.signal.aborted);
+    const next = files.onclick();
+    const [file, context] = pending.splice(0);
+    const earlier = meds.onclick(), other = button(postTools, "この投稿の薬剤を表示").onclick(), latest = meds.onclick();
+    const [oldMeds, postMeds, replyMeds] = pending.splice(0);
+    assert.deepEqual([file, context, postMeds, replyMeds].map(r => [r.kind, r.message]),
+      [["attachments", 52], ["evidence", 52], ["panel", 51], ["panel", 52]]);
+    assert.ok(oldMeds.signal.aborted);
+    assert.ok([file, context, postMeds, replyMeds].every(read => !read.signal.aborted));
+    replyMeds.resolve({panel: {title: "合成の返信薬", items: []}});
+    postMeds.resolve({panel: {title: "合成の投稿薬", items: []}});
+    file.resolve({items: [{name: "合成の新しい添付", state: "failed"}]});
+    context.resolve({message: {...reply, patient_context: [{text: "合成の新しい背景"}]}});
+    await Promise.all([next, latest, other]);
+    oldMeds.reject(new Error("合成の遅延エラー"));
+    oldFile.resolve({items: [{name: "合成の古い添付"}]});
+    oldContext.reject(new Error("合成の遅延エラー"));
+    await Promise.all([first, earlier]);
+    assert.match(content(postTools), /合成の投稿薬/);
+    assert.match(content(replyTools), /合成の返信薬[\s\S]*合成の新しい添付[\s\S]*合成の新しい背景/);
+    assert.doesNotMatch(content(replyTools), /合成の古い添付|取得できませんでした/);
+    assert.equal(document.activeElement, replyTools.querySelector("h2"));
+    const closing = meds.onclick();
+    const [last] = pending;
+    run("closeDetail()");
+    assert.ok(last.signal.aborted);
+    last.resolve({panel: {title: "合成の閉じた薬剤", items: []}});
+    await closing;
+    assert.doesNotMatch(content(replyTools), /合成の閉じた薬剤/);
+  } finally {
+    run("closeDetail()");
+    Object.assign(sandbox, saved);
   }
 }
 async function checkSearchSteps() {
@@ -781,6 +1013,17 @@ async function checkReviewFixes() {
   restore(); assert.equal(page.scrollTop, 330, "keep an active editor visible");
   assert.deepEqual(reveals.pop(), ["editor", "nearest", "nearest"]);
   field.remove();
+  const order = new Element("button");
+  order.setAttribute("data-reading-row", "true");
+  panel.append(order);
+  document.activeElement = order;
+  order.scrollIntoView = opts => reveals.push(["row", opts.block, opts.inline]);
+  restore();
+  assert.deepEqual(reveals.pop(), ["row", "nearest", "nearest"]);
+  document.querySelector = () => new Element("dialog");
+  restore();
+  assert.equal(reveals.some(([kind]) => kind === "row"), false);
+  order.remove();
   document.activeElement = document.body;
   document.querySelector = () => new Element("dialog");
   restore(); assert.equal(page.scrollTop, 330, "leave an open dialog in control");
@@ -985,12 +1228,16 @@ async function checkDisplayGaps() {
   assert.match(run("postTime")(1700000000), /2023/);
   assert.doesNotMatch(run("postTime")(Date.now() / 1000), new RegExp(String(new Date().getFullYear())));
   // F3: browser errors are worded for the reader.
+  const previousFetch = sandbox.fetch;
   sandbox.api = realApi;
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
   await assert.rejects(run("api")("timeline"), error => error.code === "connection_failed" &&
     error.message === "通信できませんでした。電波やネットワークの状態を確かめてください。");
+  const recovery = run("connection.recovery");
+  assert.ok(recovery);
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
+  assert.equal(run("connection.recovery"), recovery, "a malformed response cannot finish recovery");
   // F3: dates and routine coverage notes live in the background, not above and below each timeline.
   run("state.generation = null");
   sandbox.fetch = async () => ({ok: true, json: async () => ({snapshot: {generation_id: "g", generated_at: Date.now() / 1000 - 600}, warnings: ["history_completeness_unverified", "synthetic_new_warning"], items: []})});
@@ -1002,6 +1249,10 @@ async function checkDisplayGaps() {
   background.append(dataNote);
   byId("patient-context").replaceChildren(background);
   run("snapshotNote()");
+  // This check renders the response directly. Complete the same read as the page,
+  // so its deferred recovery cannot reload a later suite's unrelated screen.
+  run("screenReadSucceeded")(recovery);
+  assert.equal(run("connection.recovery"), null);
   assert.equal(dataNote.textContent, "");
   background.open = true;
   run("snapshotNote()");
@@ -1161,38 +1412,64 @@ async function checkDisplayGaps() {
     assert.equal(run("state.generation"), "g");
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
-  // #1243: a patients-list answer generated before the collection failed can arrive after the probe
-  // that brought the failure. It must not set the collection state back: run_at orders the observations.
-  {
+  // #1243: read both successful lists. An older run_at must preserve the failure and a newer one must clear it.
+  try {
+    const order = [], snapshot = {generation_id: "g", generated_at: 1797000000};
+    const collectedAt = 1796999700;
+    const last = run("fmt")(collectedAt, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+    const assertWarning = phase => {
+      const note = byId("pipeline-band-text");
+      assert.equal(byId("pipeline-band").hidden, false, phase);
+      assert.ok(!note.hidden, phase);
+      assert.match(note.textContent, /MCSの取得に失敗しています/, phase);
+      assert.ok(note.textContent.includes("最終取得 " + last), phase);
+    };
+    const list = run_at => ({ok: true, status: 200, headers: {get: () => null}, json: async () => {
+      order.push("json");
+      return {snapshot, items: [],
+        pipeline: {collection_state: "ok", collected_at: collectedAt, run_state: "ok", run_at, analysis_state: "ok"}};
+    }});
+    const observation = pipeline => [pipeline.collection_state, pipeline.run_state, pipeline.run_at, pipeline.collected_at];
+    const readList = async at => {
+      const answer = await run('api("patients")');
+      order.push("received");
+      assert.ok(Array.isArray(answer?.items), "expected a successful patients list");
+      assert.equal(answer.snapshot?.generation_id, "g");
+      assert.deepEqual(observation(answer.pipeline), ["ok", "ok", at, collectedAt]);
+    };
+    const shown = () => [run("state.generation"), run("pendingSnapshotGeneration"), ...observation(run("state.pipeline"))];
+    const failed = ["g", null, "failed", "failed", 1797000600, collectedAt];
     let releaseList;
     const gate = new Promise(resolve => {releaseList = resolve;});
-    sandbox.fetch = url => {
-      if (url.startsWith("api/generation")) return Promise.resolve({ok: true, status: 200, headers: {get: () => null},
-        json: async () => ({generation_id: "g", generated_at: 1797000000,
-          pipeline: {collection_state: "failed", collected_at: 1797000600, run_state: "failed", run_at: 1797000600, analysis_state: "ok"}})});
-      return gate.then(() => ({ok: true, status: 200, headers: {get: () => null},
-        json: async () => ({snapshot: {generation_id: "g", generated_at: 1797000000}, items: [],
-          pipeline: {collection_state: "ok", collected_at: 1797000000, run_state: "complete", run_at: 1797000000, analysis_state: "ok"}})}));
+    sandbox.fetch = async url => {
+      order.push(url.split("?")[0]);
+      if (url.startsWith("api/generation")) return {ok: true, status: 200, headers: {get: () => null},
+        json: async () => ({...snapshot,
+          pipeline: {collection_state: "failed", collected_at: collectedAt, run_state: "failed", run_at: 1797000600, analysis_state: "ok"}})};
+      await gate;
+      return list(1797000000);
     };
-    run('state.pipeline = {collection_state: "ok", run_state: "complete", run_at: 1797000000, analysis_state: "ok"}; snapshotNote()');
-    const listRead = run('api("patients")').catch(() => {});
+    run("state").pipeline = {collection_state: "ok", collected_at: collectedAt, run_state: "ok", run_at: 1797000000, analysis_state: "ok"};
+    run("snapshotNote()");
+    const listRead = readList(1797000000);
     await run("checkSnapshotGeneration()");
-    assert.equal(byId("pipeline-band").hidden, false, "the probe shows the failure");
+    assert.deepEqual(shown(), failed, "the probe reports the failed collection");
+    assertWarning("the probe shows the failure");
+    order.push("release");
     releaseList();
     await listRead;
-    assert.equal(run("state.pipeline.collection_state"), "failed", "a stale list answer does not erase the failure");
-    assert.equal(byId("pipeline-band").hidden, false, "the band stays after the stale answer");
-    assert.match(byId("pipeline-band-text").textContent, /MCSの取得に失敗しています/);
+    assert.deepEqual(shown(), failed, "a stale list answer does not erase the failure");
+    assertWarning("the band stays after the stale answer");
     // A newer answer (the collection recovered before it was generated) is still adopted.
-    sandbox.fetch = () => Promise.resolve({ok: true, status: 200, headers: {get: () => null},
-      json: async () => ({snapshot: {generation_id: "g", generated_at: 1797000000}, items: [],
-        pipeline: {collection_state: "ok", collected_at: 1797000900, run_state: "complete", run_at: 1797000900, analysis_state: "ok"}})});
-    await run('api("patients")').catch(() => {});
-    assert.equal(run("state.pipeline.collection_state"), "ok", "a newer answer is adopted");
+    sandbox.fetch = async url => {order.push(url.split("?")[0]); return list(1797000900);};
+    await readList(1797000900);
+    assert.deepEqual(order, ["api/patients", "api/generation", "release", "json", "received", "api/patients", "json", "received"]);
+    assert.deepEqual(shown(), ["g", null, "ok", "ok", 1797000900, collectedAt], "a newer answer is adopted");
     assert.equal(byId("pipeline-band").hidden, true, "recovery clears the band");
+  } finally {
+    sandbox.fetch = previousFetch;
     run("state.pipeline = null; shownGenerationTag = null; snapshotNote()");
   }
-  sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");
   sandbox.api = async () => ({sections: [{label: "合成の分類", items: [{subject: "patient", text: "合成の長い記録", posted_at_ts: 1793491200}]}]});
@@ -1406,11 +1683,13 @@ module.exports = [
   direct(checkPatientContext),
   direct(checkSupersededReadsAbort),
   direct(checkPanel),
+  direct(checkStateHistory),
   direct(checkMedsOutOfOrder),
   direct(checkStateChips),
   direct(checkPostSummaryFrame),
   direct(checkPostSummaryZones),
   direct(checkPostNavigation),
+  direct(checkDetailPanelReads),
   direct(checkSearchSteps),
   direct(checkSideStatus),
   direct(checkReviewFixes),

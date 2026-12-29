@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "薬局のMCSアカウントが未設定なら専用Chromeを開く前に初期設定を案内",
+  "summary": "MCSの本人IDが未登録でログインIDも未設定の場合、mcs setup browser は専用Chromeを開かず、初回収集も開始しません。",
+  "upgrade": "両方のIDが未設定なら、先に ~/.local/bin/mcs setup で薬局の共有MCSアカウントのログインIDを設定してください。まちそいの職員IDは使いません。MCSの本人IDを登録済みの端末では、この修正に伴う追加操作は不要です。",
+  "details": [
+    "以前のスタンプ設定にMCSの本人IDを登録した端末でも、そのIDでログイン中のアカウントを照合します。",
+    "設定が読めない場合や、登録した本人IDに食い違いがある場合も、専用Chromeを開く前に停止します。"
+  ],
+  "refs": ["mcs/core/mcs_account.py", "mcs/ops/setup/browser_setup.py"]
+}

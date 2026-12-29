@@ -1,6 +1,7 @@
 name: machisoi-manual
 
-# First publication is a separate, manual operation. Both triggers below only update an existing site.
+# A release event is only a hint forwarded by careboard-demo to main.
+# Only the install-only release can use its verified public receipt instead of registration.
 on:
   workflow_run:
     workflows: [release-publish]
@@ -9,9 +10,13 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 登録に成功した release-publish の実行 ID
+        description: 再開には中央登録に成功した release-publish の実行IDを指定
         type: string
-        required: true
+        required: false
+      release_id:
+        description: GitHub正式公開時の照合用Release ID（実行IDとの併用不可）
+        type: string
+        required: false
 
 permissions: {}
 
@@ -19,6 +24,7 @@ env:
   MACHISOI_MANUAL_PUBLIC: ${{ vars.MACHISOI_MANUAL_PUBLIC }}
   PUBLISHER_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
   PUBLISHER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+  REQUESTED_RELEASE_ID: ${{ inputs.release_id }}
 
 jobs:
   build:
@@ -44,20 +50,22 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
-      - name: Identify the publisher and its only registration record
+      - name: Identify the registration or verify the install-only release
         id: identify
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB scripts/development/manual_site/publish.py identify
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: steps.identify.outputs.artifact_id
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.identify.outputs.run_id }}
           artifact-ids: ${{ steps.identify.outputs.artifact_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/manual-record
-      - name: Match the registration to the latest stable release and select its documents
+      - name: Recheck the latest stable release and select its documents
         id: prepare
+        if: steps.identify.outputs.publisher
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISHER: ${{ steps.identify.outputs.publisher }}

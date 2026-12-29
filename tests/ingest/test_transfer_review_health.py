@@ -80,8 +80,11 @@ def test_an_explicit_route_without_a_key_is_still_reported(db, home, monkeypatch
                    "model": cloud_policy.PROVIDERS["openai"]}},
     {"cloud_llm": {"daily_cost_limit_usd": 2, "provider": "anthropic", "model": cloud_policy.PROVIDERS["openai"]}},
     {}])   # an unreadable config keeps every route off
-def test_a_config_that_keeps_routes_off_raises_no_hold(db, home, cfg):
+def test_a_config_that_keeps_routes_off_raises_no_hold(home, monkeypatch, cfg):
+    import semantic_policy
+    monkeypatch.setattr(semantic_policy.jev, "api_key", lambda root=None: None)
     external_transfer.require(home)
+    assert external_transfer.status()["state"] == "pending"
     assert backlog_health.transfer_review_holds(cfg) == []
 
 

@@ -1,6 +1,7 @@
 """通知 outbox の登録・取り出し・送信結果の記録を借りた台帳接続で扱う。"""
 import time
 
+from ledger_capture import ATTACHMENT_PRIORITY_LIMIT
 from mcs_util import loads_dict
 from notify_outbox_contract import (
     DELIVERY_MATCH_SQL, delivery_params, insert_intent_once_tx, insert_intent_tx, text_progress_json,
@@ -19,9 +20,9 @@ class LedgerOutboxMixin:
         return insert_intent_once_tx(self.db, kind, project_id, payload, dedupe_key,
                                      next_try, route, suppressed=suppressed)
 
-    def pending_notify_message_ids(self) -> list[int]:
-        """message_ids referenced by unsent notify events — their
-        attachments jump the download queue so flush() can attach them."""
+    def pending_notify_message_ids(self, *, for_attachments: bool = False) -> list[int]:
+        """Return all unsent message IDs, or just the prefix used by attachments_due.
+        Count valid IDs in scan order, including repeats within and across events."""
         from mcs_util import positive
         out = []
         for r in self.db.execute("""
@@ -31,8 +32,14 @@ class LedgerOutboxMixin:
         """):
             p = loads_dict(r["payload"])
             ids = p.get("message_ids") if p is not None else None
-            if isinstance(ids, list):
-                out.extend(m for m in ids if positive(m))
+            if not isinstance(ids, list):
+                continue
+            for mid in ids:
+                if not positive(mid):
+                    continue
+                out.append(mid)
+                if for_attachments and len(out) == ATTACHMENT_PRIORITY_LIMIT:
+                    return out
         return out
 
     # ---------- notify outbox ----------

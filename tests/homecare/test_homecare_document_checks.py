@@ -124,6 +124,15 @@ def test_a_value_with_too_many_sentences_for_its_source_is_held(monkeypatch):
     assert excerpt(three + "合成4。", DISCHARGE) == Finding("source_too_large", held=True)
 
 
+def test_text_longer_than_a_purpose_can_send_is_held_not_compared():
+    """推論の用途が渡せる材料（4,000字）までは照合し、それより長い原文と値は保留にする。"""
+    line = "合成" * 1999 + "。"
+    assert len(line) == 3999 and excerpt(line, line) is None
+    too_large = Finding("source_too_large", held=True)
+    assert excerpt(DISCHARGE, DISCHARGE + "合" * 4000) == too_large
+    assert excerpt("合" * 4001, DISCHARGE) == too_large
+
+
 def test_a_value_that_is_not_text_is_held():
     for value in (3, True, {"合成": 1}, ["合成", 1]):
         assert excerpt(value, DISCHARGE) == Finding("unsupported_value", held=True)
@@ -356,6 +365,32 @@ def test_an_overlong_source_is_held_before_any_check_runs():
     assert checks.screen({"nursing.any": lambda value, texts: None}, ("nursing.any",), "合成", (half, half)) is None
     # 検査を名指ししない項目には、保留にする理由が無い。
     assert checks.screen({}, (), "合成", (half, half + "x")) is None
+
+
+@pytest.mark.parametrize("size", [3999, 4000, 4001])
+def test_each_candidate_and_its_sources_have_independent_limits(size):
+    value = "合" * (size - 1) + "1"
+    expected = Finding("source_too_large", held=True) if size > 4000 else None
+    assert figures(value, "1") == figures("1", value) == expected
+    assert figures([value[:-1], "1"], "1") == expected
+    assert excerpt(value, value) == expected
+
+
+def test_excerpt_counts_the_whole_list_before_matching_any_sentence():
+    parts = ["甲" * 1999 + "。", "乙" * 1999 + "。"]
+    assert checks.excerpt(parts, parts) is None
+    over = [parts[0], parts[1] + "乙"]
+    assert checks.excerpt(over, parts) == Finding("source_too_large", held=True)
+    assert excerpt(parts, *over) == Finding("source_too_large", held=True)
+    assert excerpt(parts) == Finding("no_source")
+
+
+def test_overlong_candidate_skips_registered_checks_but_cannot_hide_an_unknown_check():
+    value = "合" * 4001
+    assert checks.screen({"nursing.any": never}, ("nursing.any",), value, ("合",)) == Finding(
+        "source_too_large", held=True)
+    for registry in ({}, {"nursing.any": None}):
+        assert checks.screen(registry, ("nursing.any",), value, (value,)) == Finding("check_error")
 
 
 @pytest.mark.parametrize("check", [

@@ -26,14 +26,17 @@ def setup(tmp_path, monkeypatch):
     db = sqlite3.connect(root / "ledger.db")
     db.row_factory = sqlite3.Row
     db.executescript("""
-        CREATE TABLE messages(message_id INTEGER PRIMARY KEY,project_id INTEGER,body_state TEXT,parent_id INTEGER,body_text TEXT,posted_at_ts INTEGER);
+        CREATE TABLE messages(message_id INTEGER PRIMARY KEY,project_id INTEGER,body_state TEXT,parent_id INTEGER,
+            body_text TEXT,posted_at_ts INTEGER,content_hash TEXT,sender_id INTEGER,sender_name TEXT,
+            sender_type TEXT,profession TEXT,organization TEXT,posted_at TEXT);
+        CREATE TABLE message_revisions(message_id INTEGER,seq INTEGER);
         CREATE TABLE patients(project_id INTEGER PRIMARY KEY,is_archived INTEGER,fetch_state TEXT,fetch_reason TEXT);
         INSERT INTO patients VALUES(20,0,NULL,NULL);
         CREATE TABLE notification_meta(singleton INTEGER PRIMARY KEY,notify_dirty INTEGER);
         CREATE TABLE attachments(attachment_id INTEGER PRIMARY KEY,message_id INTEGER,state TEXT,sha256 TEXT,bytes INTEGER,local_path TEXT,
             downloaded_at REAL GENERATED ALWAYS AS (NULL) VIRTUAL);
         CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY,kind TEXT,project_id INTEGER,message_id INTEGER,content TEXT,model TEXT,meta TEXT,created_at REAL);
-        INSERT INTO messages VALUES(10,20,'full',NULL,'chat stays separate',1);
+        INSERT INTO messages(message_id,project_id,body_state,parent_id,body_text,posted_at_ts) VALUES(10,20,'full',NULL,'chat stays separate',1);
     """)
     db.execute("INSERT INTO attachments VALUES(1,10,'downloaded',?,?,?)",
                (hashlib.sha256(blob).hexdigest(), len(blob), str(path)))
@@ -75,6 +78,7 @@ def test_run_separate_source_deduplicates_and_detail_only(setup):
     assert not Path(calls[0]).exists()
     doc = ocr.current(ledger.db, 1, project_id=20)
     assert doc["pages"] == pages
+    assert doc["input_occurrence"] is None  # no invented acquisition for legacy downloads
     assert (doc["project_id"], doc["message_id"], doc["artifact_id"]) == (20, 10, 1)
     assert ocr.current(ledger.db, 1, project_id=21) is None
     assert "pages" not in ocr.view(ledger.db, 1)
@@ -109,6 +113,34 @@ def test_source_change_during_processing_rejects_result(setup, monkeypatch, muta
     monkeypatch.setattr(ocr, "_runtime", runtime)
     assert ocr.run_pending(ledger, cfg)["deferred"] == 1
     assert ledger.db.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("during", ["read", "runtime"])
+@pytest.mark.parametrize("change", ["revision", "unencodable"])
+def test_legacy_download_checks_parent_before_launch_and_commit(setup, monkeypatch, during, change):
+    from adapters.common import paths
+
+    ledger, cfg, _, calls, _ = setup
+    owner, name = (paths, 'read_verified_attachment') if during == 'read' else (ocr, '_runtime')
+    original = getattr(owner, name)
+
+    def change_parent(*args, **kwargs):
+        value = original(*args, **kwargs)
+        with ledger.db:
+            if change == 'revision':
+                # The parent text is back to its original value after two edits.
+                ledger.db.execute("INSERT INTO message_revisions VALUES(10,2),(10,3)")
+            else:
+                ledger.db.execute("UPDATE messages SET body_text=?", (b'synthetic',))
+        return value
+
+    monkeypatch.setattr(owner, name, change_parent)
+    scan = ocr.OcrScan()
+    result = ocr.run_pending(ledger, cfg, scan=scan)
+    assert result['deferred'] == 1 and not result['failed']
+    assert len(calls) == int(during == 'runtime')
+    assert scan.unbindable == ({1} if change == 'unencodable' else set())
+    assert not ledger.db.execute('SELECT 1 FROM artifacts').fetchone()
 
 
 def _record(ledger, state):
@@ -892,7 +924,8 @@ def test_priority_uses_active_patient_activity_before_archived(setup, monkeypatc
     ledger, cfg, pages, _, _ = setup
     ledger.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=20")
     ledger.db.execute("INSERT INTO patients VALUES(21,0,NULL,NULL)")
-    ledger.db.execute("INSERT INTO messages VALUES(11,21,'full',NULL,'synthetic active',2)")
+    ledger.db.execute("INSERT INTO messages(message_id,project_id,body_state,parent_id,body_text,posted_at_ts) "
+                      "VALUES(11,21,'full',NULL,'synthetic active',2)")
     ledger.db.execute("INSERT INTO attachments SELECT 2,11,state,sha256,bytes,local_path FROM attachments WHERE attachment_id=1")
     ledger.db.commit()
     monkeypatch.setattr(ocr, "_runtime", lambda *args: pages)

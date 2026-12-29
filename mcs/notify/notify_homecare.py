@@ -35,6 +35,7 @@ def common_residency(hc, projects, *, today, mcs_db):
 
 def open_readonly():
     """``(connection, "ok")``, or ``(None, "missing")`` / ``(None, "unreadable")``."""
+    import mcs_tenant
     import mcs_util
     import homecare_store
     path = homecare_store.default_path(mcs_util.HOME)
@@ -42,7 +43,8 @@ def open_readonly():
         return None, "missing"
     try:
         return homecare_store.connect_readonly(path), "ok"
-    except READ_ERRORS:
+    except (*READ_ERRORS, mcs_tenant.TenantDatabaseError):
+        # Only the optional ledger may be unavailable. Installation errors must propagate.
         return None, "unreadable"
 
 

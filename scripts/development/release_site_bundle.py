@@ -13,7 +13,7 @@ from scripts.development.collect_release_acceptance import LANES
 from scripts.development.manual_site import publish as manual
 from scripts.development.manual_site.publish import MIB, load, require
 
-REPO = "127yuta/hermes-mcs"
+REPO = "127yuta/machisoi"
 TAG = demo.LAUNCH_TAG
 POLICY = load((demo.REPO / "deployment/release-publisher/policy.json").read_bytes())
 MAX_ARCHIVE = 128 * MIB

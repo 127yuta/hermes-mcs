@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -276,9 +277,10 @@ def test_init_parent_swap_never_writes_new_parent(tmp_path, monkeypatch, capsys)
 def test_init_reports_uncertain_backup_for_interrupted_phase(tmp_path, monkeypatch, capsys, phase):
     import external_transfer
     setup, path = _init_world(monkeypatch, tmp_path)
-    # The pending facility review precedes the backup with its own directory sync;
-    # writing it first keeps the injected faults on the backup's own syncs.
     assert external_transfer.require(tmp_path)
+    # Keep faults local to the backup. Init also replaces and syncs the member
+    # epoch before archiving an unreadable config, through the shared os module.
+    monkeypatch.setattr(config_backup, 'os', SimpleNamespace(**vars(os)))
     publish, replace, fsync, close = config_backup._publish_backup, os.replace, os.fsync, os.close
     published, directories = [], []
     def publish_fault(fd, name, raw, symlink):

@@ -267,8 +267,9 @@ def quality_credential_tag(cfg):
     import extract_llm
     import semantic_jev
     import semantic_policy
-    policy = semantic_policy.semantic_config(cfg, key_present=False)[0]
-    jev_key = None if semantic_policy.local_judge(policy) else semantic_jev.api_key()
+    raw_jev_key = semantic_jev.api_key()
+    policy = semantic_policy.semantic_config(cfg, key_present=bool(raw_jev_key))[0]
+    jev_key = None if semantic_policy.local_judge(policy) else raw_jev_key
     return _credential_tag(jev_key, cloud_policy.selected_key(extract_llm.HOME, cfg))
 
 
@@ -736,15 +737,50 @@ def _quality_assessment_code(scfg=None):
 def _quality_assessment_code_for_config(cfg):
     """Read the configured judge's quality code without probing provider credentials."""
     import semantic_policy
-    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=True)
     return _quality_assessment_code(scfg)
 
 
 def _quality_assessment_for_config(cfg):
     """Read the configured judge's quality code and policy without probing provider credentials."""
     import semantic_policy
-    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=True)
     return _quality_assessment(scfg)
+
+
+def _receipt_policies(cfg):
+    """Return valid semantic policies for stored quality receipts without probing credentials.
+
+    Automatic selection can produce Jev or local receipts. Pausing that selection
+    must still let readers verify either result without enabling either judge."""
+    import semantic_policy
+    primary, errors = semantic_policy.semantic_config(cfg, key_present=True)
+    if errors:
+        return [], errors
+    block = cfg.get("semantic", {})
+    paused = block.get("mode") == "off"
+    if "judge" in block or ("mode" in block and not paused):
+        return [primary], []
+    if paused:
+        # Reconstruct the actual automatic policy, including its candidate
+        # fingerprint. Pinning judge=local would identify a different candidate.
+        cfg = {**cfg, "semantic": {k: v for k, v in block.items() if k != "mode"}}
+    local_policy, local_errors = semantic_policy.semantic_config(cfg, key_present=False)
+    if local_errors or local_policy["judge"] == primary["judge"]:
+        return [primary], []
+    policies = [primary, local_policy]
+    if paused:
+        # Shadow binds the judge selection rule as well as the actual judge.
+        # The explicit off mode names fixed Jev, while an automatic Jev PASS
+        # carries the pre-pause fingerprint. Canonical uses its approved rule.
+        if primary["fact_source"] == "shadow":
+            automatic_jev, jev_errors = semantic_policy.jev_scope_policy(cfg)
+            if not jev_errors and automatic_jev["candidate_fingerprint"] != primary["candidate_fingerprint"]:
+                policies.append(automatic_jev)
+        for policy in policies[1:]:
+            for key in ("mode", "project_ids", "daily_request_budget"):
+                policy[key] = primary[key]
+    return policies, []
 
 
 def _quality_schedule_key(cfg, assessment=None):
@@ -875,5 +911,6 @@ def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
 def _out_of_scope(snapshot) -> bool:
     """No readable scope, or MCS explicitly refused this patient: not context-refresh work.
     A fetch failure of another kind stays in scope (not counted as nothing to do)."""
-    return not snapshot["scope"] or snapshot["scope"].get("fetch_reason") in (
+    scope = snapshot["scope"]
+    return not scope or scope.get("fetch_state") == "forbidden" or scope.get("fetch_reason") in (
         "forbidden", "permission_denied", "access_revoked")

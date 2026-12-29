@@ -5,8 +5,10 @@
 # cron/launchd stdout only reaches a log — a human hears about these
 # states through health_watch.py (stale/failed/collection_incomplete),
 # which delivers its deduped alerts to notify_system_target.
-# Exit 2 = session expired: the MCS notifier already alerts via
-# notify_system_target (deduped) — silent here to avoid repeating it every 10 minutes.
+# Exit 2 = session expired. A registered Mac without proof of the shared
+# account sends neither patient notifications nor failure notices from that run,
+# including when expiry, a network error or a rate limit prevents verification.
+# Only health_watch can alert then, subject to its first-login wait and dedup.
 set -u
 PATH="$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH

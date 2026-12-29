@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "観察の違いを両方の記録から確認",
+  "summary": "同じ場面で異なる報告があるとき、両方の観察日時、話者、原文を並べて読めます。別の時点や場所の記録、過去の引用、比較条件が足りない場合は分けて表示します。",
+  "upgrade": "追加操作は不要です。薬局の患者情報で確認できます。",
+  "details": ["新しい報告があっても、過去の食い違いをそれだけで解消しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_comparisons.py", "mcs/views/local_chat/pharmacy_state.js"]
+}

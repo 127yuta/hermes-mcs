@@ -37,11 +37,13 @@ import local_chat_assets
 import local_chat_passkeys as passkeys
 from local_chat_assets import ASSETS, FILES
 import local_chat_notifications
+import local_chat_drafts
 import local_chat_files
 import local_chat_pharmacy_read
 import local_chat_requests
 import local_chat_closing
 import local_chat_developer
+import local_chat_install_settings
 import local_chat_rounds
 import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
@@ -110,8 +112,12 @@ REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
                "api/ops/external.confirm": local_chat_requests.confirm,
                "api/ops/notification-retire.preview": local_chat_notifications.preview,
                "api/ops/notification-retire.confirm": local_chat_notifications.confirm,
+               "api/ops/context-recheck.preview": local_chat_requests.context_recheck_preview,
+               "api/ops/context-recheck.confirm": local_chat_requests.context_recheck_confirm,
                "api/ops/notify-level.preview": local_chat_requests.notify_level_preview,
-               "api/ops/notify-level.confirm": local_chat_requests.confirm}
+               "api/ops/notify-level.confirm": local_chat_requests.confirm,
+               "api/ops/notify-level-batch.preview": local_chat_requests.notify_level_batch_preview,
+               "api/ops/notify-level-batch.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
 # How long one patient-list read may run. The list reads only counts built ahead (under a second on a warm
 # generation), so a read still running after this is stuck behind a cold disk or a broken room; answering
@@ -371,7 +377,8 @@ _ONLY_FOR = {
     "replies_cursor": ("chats",), "partial_id": ("patients", "people"), "messages": ("evidence",),
     "badge": ("followups",), "side": ("context",), "days": ("digest",), "limit": ("search-all",),
     "facility": ("facility-board",), "focus": ("patients",), "section": ("panel",), "since": ("brief", "panel"),
-    "id": ("item",), "registered_at": ("registered",)}
+    "state_item": ("panel",),
+    "id": ("item",), "registered_at": ("registered",), "view": ("people",)}
 # Which of the shared parameters (project, message, q, cursor) a view takes. The room views absent here are
 # checked by local_chat_view.read. Any other absent view is unknown.
 _TAKES = {
@@ -404,9 +411,13 @@ def _row_id(raw):
     return _whole(raw, 1, 2**63 - 1)
 
 
-def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
+def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE,
+             homecare_registry=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     if any(name in params and route not in routes for name, routes in _ONLY_FOR.items()):
+        raise ValueError("bad_arguments")
+    directory_view = hc.one_param(params, "view")
+    if directory_view is not None and (directory_view != "chat_links" or params.keys() - {"scope", "actor"}):
         raise ValueError("bad_arguments")
     cursor = hc.one_param(params, "cursor") or None
     registered_at = hc.one_param(params, "registered_at")
@@ -432,6 +443,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         raise ValueError("bad_arguments")
     item = hc.one_param(params, "item")
     section = hc.one_param(params, "section")
+    state_item = hc.one_param(params, "state_item")
     page = int(hc.one_param(params, "page", "0"))
     role = hc.one_param(params, "role", "")
     since = hc.one_param(params, "since")
@@ -533,7 +545,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                 # "allowed" also carries the current display filter. Only the
                 # launch restriction limits access to the ledger itself.
                 inside = None
-                if db is not None and route != "board" and launch_scope is not _NO_LAUNCH_SCOPE:
+                if (db is not None and route != "board" and directory_view is None
+                        and launch_scope is not _NO_LAUNCH_SCOPE):
                     import homecare_links
                     inside = homecare_links.in_scope_patient_ids(db, launch_scope)
                 if route == "facility-board":
@@ -552,9 +565,9 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                     raise ValueError("bad_request")
                 import patient_directory
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
-                                                schedule_patients=inside,
+                                                schedule_patients=inside, chat_links=directory_view == "chat_links",
                                                 partial_id=partial_id == "1", sort=sort, filters=filters,
-                                                station=station)
+                                                station=station, registry=homecare_registry)
         if route == "followups":
             import followup_items
             if badge == "counts":
@@ -603,7 +616,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return local_chat_view.brief(view, allowed, project, since=since)
         if route == "panel":
             return local_chat_view.panel(view, allowed, project, section, page=page, role=role,
-                                         message_id=int(message) if message else None, since=since)
+                                         message_id=int(message) if message else None, since=since, state_item=state_item)
         return local_chat_view.read(view, allowed, route, project, query=text,
                                     cursor=cursor, message_id=int(message) if message else None, side=side == "1")
     finally:
@@ -719,6 +732,9 @@ class ChatServer(ThreadingHTTPServer):
     def __init__(self, snapshot, allowed, port=0, homecare=None, modules=None, route_settings=None,
                  tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None,
                  command_inbox=None, live_ledger=None, read_only=False, viewer_login=None, https_identity=None):
+        fixed_modules = homecare_catalog.configured(None)
+        if modules is not None and modules not in (fixed_modules, list(fixed_modules)):
+            raise ValueError("homecare_modules_invalid")
         resident = tailnet_host is not None
         if read_only and (not resident or any(v is not None for v in
                                              (route_settings, cmd_int, command_inbox, live_ledger))):
@@ -778,8 +794,7 @@ class ChatServer(ThreadingHTTPServer):
         self.denials = DenialRecords()
         self.llm_key_reviews = local_chat_llm_keys.Reviews()
         self.homecare = None if homecare is None else Path(homecare)
-        # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
-        self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
+        self.homecare_registry = homecare_catalog.registry(fixed_modules)
         self.route_settings = route_settings
         self.inference_runs = (homecare_inference_runs.Runs(self.homecare, self.homecare_registry)
                                if self.homecare is not None and not read_only else None)
@@ -1464,6 +1479,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if allowed is not None:
                     session["resume"] = allowed
             self._json(200, session, compress=False)
+        elif route == "api/hc/install-settings":
+            local_chat_install_settings.read(self, query)
         elif route == "api/hc/stamp-operators":
             stamp_operators.read(self, query)
         elif route == "api/hc/stamp-status":
@@ -1603,7 +1620,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             else:
                 result = response(self.server.snapshot, allowed, route, query,
                                   homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
-                                  patient_ids=patients, launch_scope=self.server.allowed)
+                                  patient_ids=patients, launch_scope=self.server.allowed,
+                                  homecare_registry=getattr(self.server, "homecare_registry", None))
             if route == "people" and hasattr(self.server, "patient_import"):
                 result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:
@@ -1691,12 +1709,16 @@ class ChatHandler(BaseHTTPRequestHandler):
             # Pre-authentication by design: the single-use token is the authority here, so
             # no CSRF token exists yet.  Success sets the session cookie and nothing else.
             hc.enroll(self, body)
+        elif route == "api/hc/install-settings":
+            local_chat_install_settings.change(self, _query, body)
         elif route == "api/hc/stamp-operators":
             stamp_operators.change(self, _query, body)
         elif route == "api/hc/stamp":
             local_chat_stamps.queue(self, body)
         elif not self._csrf_ok():
             self._send(403)
+        elif route == local_chat_drafts.ROUTE:
+            local_chat_drafts.handle(self, body)
         else:
             if self.server.tailnet_host and isinstance(body, dict):
                 # A write naming someone other than the signed-in member is refused, not re-attributed (#452).
@@ -1795,7 +1817,7 @@ def resident_argv(cfg, root):
 
 
 def configured_modules():
-    """The modules ``config.json`` enables, for a start without ``--homecare-module``; exits when it cannot be used."""
+    """Validate the saved occupation for a manual ledger start, including one with --homecare-module."""
     import mcs_util
     cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
@@ -1820,7 +1842,8 @@ def _refuse_unfinished_return(ledger=None):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     https_identity = None
-    if argv == ["--resident"]:
+    resident = argv == ["--resident"]
+    if resident:
         # The LaunchAgent form: every setting comes from config.json, so the agent's plist stays fixed.
         import mcs_util
         _refuse_unfinished_return()
@@ -1847,8 +1870,9 @@ def main(argv=None):
     parser.add_argument("--my-devices", action="store_true",
                         help="このMacと同じTailscaleアカウントで閲覧します。通常は --read-only が必要です。"
                              "Tailscale専用HTTPSでの常駐時は、管理者が承認した個人端末や共用PCでも編集できます")
-    parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
-                        help="--homecare-db で有効にする職種。複数指定できます。省略時は config.json の homecare.modules を使います")
+    fixed_modules = homecare_catalog.configured(None)
+    parser.add_argument("--homecare-module", action="append", choices=fixed_modules,
+                        help="初期設定と同じ職種を1回だけ指定できます。起動時に職種は変更できません")
     parser.add_argument("--route-settings", type=Path,
                         help="端末内での訪問ルート計算に使う非公開のJSONファイル（権限600）")
     parser.add_argument("--socket", type=Path,
@@ -1864,6 +1888,10 @@ def main(argv=None):
     parser.add_argument("--live-ledger", type=Path,
                         help="依頼の処理結果を確認する原本の ledger.db を明示します。読み取り専用です")
     args = parser.parse_args(argv)
+    # resident_argv already validated the saved configuration. A viewer without a ledger does not need it.
+    modules = configured_modules() if args.homecare_db and not resident else fixed_modules
+    if args.homecare_module and tuple(args.homecare_module) != modules:
+        parser.guidance_error("--homecare-module は初期設定と同じ職種を1回だけ指定してください。")
     if args.read_only and (not args.tailnet_host or args.cmd_int or args.command_inbox
                            or args.live_ledger or args.route_settings):
         parser.guidance_error("--read-only には --tailnet-host が必要です。操作受付、原本の台帳、訪問ルートは指定できません。")
@@ -1907,19 +1935,17 @@ def main(argv=None):
     if args.route_settings and not args.homecare_db:
         parser.guidance_error("--route-settings には --homecare-db が必要です。")
     try:
-        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings, server=True)
+        routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
     except (OSError, ValueError, SystemExit):
         routes = None
         print("訪問ルートの設定を確認できません。移動時間は手入力してください。", file=sys.stderr)
     if routes is not None and not routes.local:
         print("外部サービス用の設定は無効です。端末内計算用の設定を別に作成してください。", file=sys.stderr)
-    # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
-    modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
     if args.homecare_db:
         _refuse_unfinished_return(args.homecare_db)     # last, right before the ledger is opened and migrated
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
-                            modules=modules, route_settings=routes,
+                            modules=modules if args.homecare_db else None, route_settings=routes,
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
                             socket_path=args.socket, cmd_int=args.cmd_int,
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger,

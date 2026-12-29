@@ -134,10 +134,22 @@ function showHeading(title, identity, display) {
   const position = el("p", identity.textContent, null, {id: "full-identity"});
   const details = el("div", null, "review-details", name, position, {tabIndex: 0});
   const close = el("button", "閉じる", "button", {type: "button"});
+  // The full heading is a copy outside the panel. Retire it together with the detail that supplied it.
+  const signal = title === $("detail-title") ? detailRun?.signal : null;
+  // A later page of the list may add a room number to distinguish two patients with the same name.
+  const changes = signal && typeof MutationObserver === "function" ? new MutationObserver(() => {
+    position.textContent = identity.textContent;
+  }) : null;
+  changes?.observe(identity, {childList: true});
+  const discard = () => {changes?.disconnect(); dialog.close(); dialog.remove();};
+  signal?.addEventListener("abort", discard, {once: true});
   close.onclick = () => dialog.close();
   dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
   dialog.onclose = () => {
+    changes?.disconnect();
+    signal?.removeEventListener("abort", discard);
     dialog.remove();
+    if (signal?.aborted) return;
     if (display.hidden && title.getClientRects().length) title.focus({preventScroll: true});
     else if (display.getClientRects().length) display.focus({preventScroll: true});
   };
@@ -179,15 +191,19 @@ if (globalThis.ResizeObserver) {
   const directoryTools = $("directory-tools"), patientForm = $("patient-form"), patientSearch = $("patient-search");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
+  let previousFont;
   function fitReadingArea() {
     fitPage();
     fitDetail();
     const body = document.body, bar = $("view-bar"), sub = $("page-sub");
-    const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
+    const nav = $("hc-modes"), heading = Math.ceil(pageHeadingHeight());
+    // A menu in the masthead already contributes to the site height. Only
+    // the separate fixed bar covers the bottom of the document.
+    const navHeight = getComputedStyle(nav).position === "fixed" ? nav.offsetHeight : 0;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const tabs = sub.querySelector(".patient-tabs");
     const panel = $("timeline-panel");
-    for (const strip of [tabs, panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
+    for (const strip of [tabs, sub.querySelector(".collab-tabs"), panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
       if (!strip) continue;
       if (strip.scrollWidth > strip.clientWidth) {
         const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
@@ -200,6 +216,9 @@ if (globalThis.ResizeObserver) {
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    // Text-only zoom can move the focused row without a window resize.
+    if (previousFont && font !== previousFont && document.activeElement?.dataset?.readingRow === "true") resizing = true;
+    previousFont = font;
     // Preserve the full accessible label even when only the shorter hint fits beside the search button.
     if (body.dataset.listKind === "unified" && patientSearch.dataset.fullHint && patientSearch.offsetWidth) {
       const hintWidth = (patientSearch.offsetWidth - 60) / font; // 12px + 46px padding and the border.
@@ -213,12 +232,14 @@ if (globalThis.ResizeObserver) {
     // visible screen is left for the record. Count both rows of a wrapped header.
     const site = $("site-header").offsetHeight, tablet = touchTablet?.matches;
     const controls = reading && (compact || tablet) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
-    const height = controls ? controls.offsetHeight - prefix : 0;
+    const besideName = tabs && getComputedStyle(sub).gridColumnStart === "2";
+    const height = besideName ? 0 : controls ? controls.offsetHeight - prefix : 0;
     const viewport = globalThis.visualViewport;
     const visible = viewport?.scale === 1 ? Math.min(innerHeight, viewport.height) : innerHeight;
     const fits = compact && visible - site - heading - height - navHeight >= Math.max(16 * font, visible / 2);
-    const stuck = flow && (tablet || fits) ? site : 0;
-    const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
+    const docked = getComputedStyle($("site-header")).getPropertyValue("--dock-modes").trim() === "1";
+    const stuck = (flow && (tablet || fits) || docked && visible - site - heading >= Math.max(144, 6 * font)) ? site : 0;
+    const pinned = height && visible - navHeight - stuck - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
       if (rootStyle.getPropertyValue(name) === value + "px") return false;
@@ -248,7 +269,7 @@ if (globalThis.ResizeObserver) {
     setHeight("--patient-tabs-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
     const pinTools = toolsHeight && (keyboard ? visible - fixedHeading - toolsHeight >= 44 :
-      innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font));
+      innerHeight - navHeight - stuck - heading - toolsHeight >= Math.max(160, 8 * font));
     body.classList.toggle("pin-directory", Boolean(pinTools));
     const pinChanged = setHeight("--directory-pin", pinTools ? toolsHeight : 0);
     if (keyboard && (insetChanged || pinChanged)) revealDirectorySearch();

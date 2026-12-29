@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問報告書の処方を選ぶ期間と除外を宛先ごとに確認",
+  "summary": "直前の訪問日と、確定した記録のある前回の訪問日が異なるときは、報告書の確定前に薬剤師が処方の対象期間と除外を確認します。両日が一致するときの操作は変わりません。",
+  "upgrade": "画面を更新してください。処方の選定根拠が変わった下書きは、内容を確認して作り直してください。",
+  "details": ["配薬だけの訪問も直前の実施日に含めます。対象期間は確定した記録のある前回の訪問日の翌日から今回の訪問日までです。前回の確定記録や期間内の処方がない場合は、今回の訪問日までの最新の定期処方を1件選びます。", "確定済みの原本を保持し、元の記録が変わったときは出力前に再点検します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_visit_report.py", "mcs/homecare/core/homecare_document_lifecycle.py", "mcs/views/local_chat/pharmacy_documents.js"]
+}

@@ -345,7 +345,195 @@ function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、�
   observer.observe(document.body, {childList: true, subtree: true});
   return observer;
 }
-function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null, owner = reviewOwner()}) {
+// Keep the original table, fields and controls. A page break can fall inside a prescription,
+// but never between a drug and its dose, an item and its value, or a warning and its text.
+function prescriptionReviewItems(content) {
+  const blocks = [], items = [];
+  let heading = null;
+  for (const node of content.children) {
+    if (node.hidden) continue;
+    if (node.matches("h3") && node.nextElementSibling) {heading = node; continue;}
+    const table = node.matches(".rx-table"), differences = node.matches(".rx-differences");
+    const list = table ? node.querySelector("tbody") : node.matches(".kv") || differences ? node : null;
+    const title = table ? "薬剤" : heading || differences ? "前回との違い" :
+      node.matches(".kv") ? "処方情報" : node.querySelector('[name="prep_reason"]') ? "調剤方法" : "確認事項";
+    const start = items.length;
+    let rp;
+    for (const [index, row] of [...(list?.children.length ? list.children : [node])].entries()) {
+      let lead;
+      if (table) {
+        const cell = row.firstElementChild;
+        if (!cell.matches(".hc-none")) rp = cell.textContent;
+        else if (rp) {
+          // The normal table suppresses a repeated RP and its shared instruction.
+          // At the top of a new page the preceding row is no longer visible.
+          const text = cell.textContent, number = rp, repeated = [...row.querySelectorAll(".rx-rp-repeat")];
+          lead = first => {
+            cell.textContent = first ? number : text;
+            cell.classList.toggle("hc-none", !first);
+            for (const td of repeated) td.classList.toggle("rx-rp-repeat", !first);
+          };
+        }
+      }
+      items.push({row, title, number: table || differences ? index + 1 : null, lead, table});
+    }
+    blocks.push({node, heading, start, end: items.length});
+    heading = null;
+  }
+  let leading;
+  const display = (first, end) => {
+    if (leading !== items[first]?.lead) {
+      leading?.(false);
+      leading = items[first]?.lead;
+      leading?.(true);
+    }
+    for (const block of blocks) {
+      const hidden = block.start >= end || block.end <= first;
+      if (block.node.hidden !== hidden) block.node.hidden = hidden;
+      if (block.heading && block.heading.hidden !== hidden) block.heading.hidden = hidden;
+      if (hidden) continue;
+      for (let i = block.start; i < block.end; i++) {
+        const away = i < first || i >= end;
+        if (items[i].row.hidden !== away) items[i].row.hidden = away;
+      }
+    }
+  };
+  return {items, display};
+}
+
+function prescriptionReviewLabel(items) {
+  const titles = new Map();
+  for (const {title, number} of items) {
+    if (!titles.has(title)) titles.set(title, []);
+    if (number) titles.get(title).push(number);
+  }
+  return [...titles].map(([title, numbers]) => {
+    if (!numbers.length) return title;
+    const range = numbers.length === 1 ? numbers[0] : numbers[0] + "〜" + numbers.at(-1);
+    return title + " " + range;
+  }).join("・");
+}
+
+function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
+  // All error links remain available, including those pointing to another page.
+  details.insertBefore(summary, content);
+  const {items, display} = prescriptionReviewItems(content);
+  const nav = el("div", null, "review-pages", {hidden: true});
+  const back = el("button", "前へ", "button", {type: "button"});
+  const next = el("button", "次へ", "button", {type: "button"});
+  const position = el("span", null, "sr-only", {role: "status"});
+  content.id = "review-content-" + seq;
+  details.insertBefore(nav, content);
+  let pages = [], current = 0, strip;
+  function select(index) {
+    const page = pages[index];
+    if (!page) return;
+    current = index;
+    display(page.first, page.end);
+    for (const [i, tab] of [...strip.children].entries()) {
+      tab.setAttribute("aria-selected", String(i === current));
+      tab.tabIndex = i === current ? 0 : -1;
+    }
+    const tab = strip.children[index];
+    content.setAttribute("aria-labelledby", tab.id);
+    position.textContent = (index + 1) + " / " + pages.length + "ページ　" + page.label;
+    const active = document.activeElement;
+    back.disabled = index === 0;
+    next.disabled = index === pages.length - 1;
+    if ((active === back || active === next) && active.disabled) tab.focus({preventScroll: true});
+    details.scrollTop = 0;
+    tab.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  back.onclick = () => select(current - 1);
+  next.onclick = () => select(current + 1);
+  for (const [i, {row}] of items.entries()) {
+    if (row.querySelector("input, textarea, select")) row.revealField = () => select(pages.findIndex(p => p.end > i));
+  }
+  const fits = () => details.scrollHeight <= details.clientHeight;
+  const geometry = () => [details, header, summary].flatMap(node => [node.clientWidth, node.clientHeight]).join("/");
+  let measured;
+  function fit() {
+    if (!dialog.open || !details.clientHeight) return;
+    // The observer also fires for the size we just measured when opening the dialog.
+    if (measured === geometry()) return;
+    const active = document.activeElement, onTab = strip?.contains(active);
+    const field = items.findIndex(item => item.row.contains(active));
+    const anchor = field >= 0 ? field : pages[current]?.first || 0;
+    pages = [];
+    display(0, items.length);
+    nav.hidden = true;
+    dialog.classList.remove("review-paged");
+    content.removeAttribute("role");
+    content.removeAttribute("tabindex");
+    content.removeAttribute("aria-labelledby");
+    if (fits() || items.length < 2) {
+      measured = geometry();
+      if (onTab || active === back || active === next) details.focus({preventScroll: true});
+      return;
+    }
+    dialog.classList.add("review-paged");
+    nav.hidden = false;
+    nav.replaceChildren(back, next, position);
+    // On a short screen just one drug may fill a page. Measure the visible
+    // table once instead of repeatedly laying out the rest of a long prescription.
+    const room = details.clientHeight - header.offsetHeight - nav.offsetHeight;
+    const heights = items.map(item => item.table ? item.row.offsetHeight : 0);
+    // Measure the real rows with the current font, wrapping and viewport. Keep a single
+    // over-height item scrollable rather than clipping a long warning or direction.
+    for (let first = 0; first < items.length;) {
+      let end = first + 1, limit = items.length;
+      if (heights[first]) {
+        let used = heights[first];
+        for (let i = end; i < limit && heights[i]; i++) {
+          used += heights[i];
+          if (used > room) {limit = i; break;}
+        }
+      }
+      while (end < limit) {
+        const middle = Math.ceil((end + limit) / 2);
+        display(first, middle);
+        if (fits()) end = middle;
+        else limit = middle - 1;
+      }
+      // Start a new RP on the next page whenever the first rows would otherwise
+      // be separated. A group that fills a whole page can continue on the next.
+      if (items[end]?.lead) {
+        let start = end;
+        while (start > first && items[start].lead) start--;
+        if (start > first) end = start;
+      }
+      pages.push({first, end, label: prescriptionReviewLabel(items.slice(first, end))});
+      first = end;
+    }
+    current = pages.findIndex(page => page.end > anchor);
+    strip = tabs(pages.map((page, i) => [i, (i + 1) + "　" + page.label]), current, select,
+      {label: "処方の確認ページ", controls: content.id});
+    [...strip.children].forEach((tab, i) => {tab.id = content.id + "-tab-" + i;});
+    nav.replaceChildren(back, strip, next, position);
+    // At a narrow width a partially visible drug range can look like a different number.
+    if ([...strip.children].some(tab => tab.offsetWidth >= strip.clientWidth || tab.scrollWidth > tab.clientWidth)) {
+      strip.classList.add("review-compact-tabs");
+      [...strip.children].forEach((tab, i) => {
+        tab.textContent = (i + 1) + " / " + pages.length + "頁";
+        tab.title = pages[i].label;
+        tab.setAttribute("aria-label", tab.textContent + "　" + pages[i].label);
+      });
+    }
+    content.setAttribute("role", "tabpanel");
+    content.tabIndex = 0;
+    select(current);
+    measured = geometry();
+    if (onTab) strip.children[current].focus({preventScroll: true});
+    else if (field >= 0) active.focus({preventScroll: true});
+  }
+  const observer = new ResizeObserver(fit);
+  for (const node of [details, header, summary]) observer.observe(node);
+  fit();
+  return observer;
+}
+
+function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null,
+  owner = reviewOwner(), prescriptionPages = false, decision = null}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -358,7 +546,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   const header = el("div", null, "review-header", heading);
   const patient = fields[0]?.[0] === "患者" && fields[0][1];
   const medicalId = fields[1]?.[0] === "MCS ID" && fields[1][1];
-  if (typeof patient === "string" && patient && patient.length <= 48) {
+  if (typeof patient === "string" && patient && (patient.length <= 48 || prescriptionPages)) {
     const subject = medicalId ? `${patient}（MCS ID ${medicalId}）` : patient;
     const identity = el("p", subject, "review-subject", {id: `action-review-subject-${seq}`});
     header.append(identity);
@@ -368,6 +556,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   const details = el("div", null, "review-details", {role: "region", "aria-label": "確認内容"}, header);
   const evidence = el("div", null, "review-content");
   details.append(evidence);
+  if (decision) evidence.append(...decision.evidence);
   if (estimate) evidence.append(estimate);
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
@@ -385,20 +574,32 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   cancel.onclick = () => dialog.close();
   details.tabIndex = -1;
   details.autofocus = true;
-  form.append(el("div", null, "review-actions", cancel, send));
+  const actions = el("div", null, "review-actions", cancel, send);
+  if (decision) {
+    cancel.textContent = decision.cancel;
+    decision.bind(send);
+    form.append(el("div", null, "review-actions", decision.field, actions));
+  } else form.append(actions);
   dialog.append(form);
   document.body.append(dialog);
   return new Promise(resolve => {
     let choice = null;
-    dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+    dialog.onkeydown = event => {
+      if (event.key === "Escape") event.stopPropagation();
+      // Holding the shortcut that opened a prescription review cannot accept it.
+      if (prescriptionPages && event.key === "Enter" && (event.repeat || event.ctrlKey || event.metaKey) &&
+          !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) event.preventDefault();
+    };
     form.onsubmit = event => {
       event.preventDefault();
+      if (send.disabled) return;
       if (input) input.oninput();
       // One problem per radio group: every radio of an unanswered group reports itself.
       const refused = [...form.querySelectorAll("input, textarea, select")]
         .filter(control => !control.disabled && control.checkValidity?.() === false)
         .filter((control, index, all) => control.type !== "radio" || all.findIndex(other => other.name === control.name) === index);
       if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
+      if (prescriptionPages && refused.length) revealEditorField(refused[0]);
       if (problems.show(refused.map(control => ({input: control,
         text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
       // A rule that depends on several fields can use the same summary as a single refused control.
@@ -408,10 +609,12 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
     dialog.showModal();
     const viewport = fitReviewViewport(dialog);
+    const pages = prescriptionPages && fitPrescriptionReview(dialog, details, header, evidence, problems.summary, seq);
     const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
     dialog.onclose = () => {
       watch?.disconnect();
       viewport?.abort();
+      if (pages) pages.disconnect();
       observer.disconnect();
       dialog.remove();
       resolve(choice);
@@ -522,24 +725,46 @@ function holdFocus(container) {
 
 // Disabling or replacing a control can return focus to body. Remember any intervening
 // interaction, even if the new target also disappears before the request finishes.
-function watchActionFocus(origin, {reading = false} = {}) {
-  // While reading a page the reader may scroll without moving focus, even when focus is on body.
+function watchActionFocus(origin, {reading = false, owner = null, onCancel = null} = {}) {
+  // A reader may scroll or activate a menu without moving focus.
   const events = reading ? ["focusin", "pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"]
     : ["focusin", "pointerdown"];
-  let moved = false;
-  const changed = event => {
-    if (event.type === "focusin" && event.target === document.body) return;
-    if (reading || !origin.contains(event.target)) moved = true;
-  };
-  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
-  return () => {
+  if (owner) events.push("click");
+  let moved = false, observer;
+  function finish() {
+    observer?.disconnect();
+    if (owner) globalThis.removeEventListener?.("blur", cancel);
     for (const type of events) document.removeEventListener(type, changed, true);
     return !moved && (!reading || !document.hidden) &&
+      (!owner || owner.isConnected && document.hasFocus?.() !== false) &&
       (document.activeElement === origin || document.activeElement === document.body);
-  };
+  }
+  function cancel() {
+    moved = true;
+    if (owner) finish();
+    onCancel?.();
+  }
+  function changed(event) {
+    if (event.type === "focusin" && event.target === document.body) return;
+    if (reading || !origin.contains(event.target)) cancel();
+  }
+  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
+  if (owner) {
+    globalThis.addEventListener?.("blur", cancel);
+    // The new panel may still be detached until the screen is mounted later in this turn.
+    if (typeof MutationObserver === "function") {
+      observer = new MutationObserver(() => {if (!owner.isConnected) cancel();});
+      observer.observe(document.body, {childList: true, subtree: true});
+    }
+  }
+  return finish;
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
+// A patient's tags as the server sent them for this screen. Nothing is drawn without one: no tag is not "none applies".
+function tagChips(tags) {
+  return Array.isArray(tags) && tags.length ? el("span", null, "chips", tags.map(name => chip(name))) : null;
+}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
   const box = el("section", null, ["card", wide && "card-wide", tone && `card-${tone}`].filter(Boolean).join(" "));
   const head = el("div", null, "card-head");
@@ -719,8 +944,37 @@ function bindReadButton(button, read, current = null) {
     }
   };
 }
+// A successful retry removes or hides the pressed button, and the browser then drops the focus on the page. The returned function
+// puts it on the nearest visible part of the same screen. A reader who has moved the focus meanwhile is left alone.
+function holdReadPlace(notice) {
+  const parent = notice.parentNode, places = [];
+  for (let node = parent; node && node !== document.body && node.id !== "panel-view"; node = node.parentNode) places.push(node);
+  const shown = node => !node.hidden && node.offsetHeight !== 0;
+  return () => {
+    const active = document.activeElement, kept = parent?.isConnected && [...parent.children].includes(notice);
+    // A button that was only hidden can keep the focus until the browser draws the page again.
+    if (active !== document.body && !(kept && notice.contains(active))) return;
+    if (kept && shown(notice) && !places.some(node => node.hidden)) return;
+    let target = null;
+    for (const place of places.filter(node => node.isConnected)) {
+      if (shown(place)) {target ||= place; continue;}
+      // An emptied or hidden part hands over to what stands before it, by its heading.
+      let near = place.previousElementSibling;
+      while (near && !shown(near)) near = near.previousElementSibling;
+      target = near && (near.querySelector("h2, h3, h4") || near);
+    }
+    if (!target) return;
+    // Failed again: the new button is where the reader was. A list drawn anew holds it in a new part, known by the same words.
+    const problems = [...target.querySelectorAll(".read-problem")].filter(node => node !== notice);
+    const problem = problems.find(node => node.problemLabel?.textContent === notice.problemLabel.textContent) ||
+      (target === parent ? problems[0] : null);
+    const again = problem?.querySelector("button");
+    if (!again && target.getAttribute("tabindex") == null) target.tabIndex = -1;
+    (again || target).focus({preventScroll: true});
+  };
+}
 // A failed read can be repeated in place. Writes have their own result / unknown-state handling.
-function readProblem(label, error, retry) {
+function readProblem(label, error, retry, current = null) {
   const notice = el("div", null, "read-problem"), message = el("div");
   message.setAttribute("role", "alert");
   notice.problemLabel = el("p", label);
@@ -729,12 +983,16 @@ function readProblem(label, error, retry) {
   notice.append(message);
   if (retry) {
     const button = el("button", "もう一度読み込む", "text-button");
-    bindReadButton(button, () => retry());
+    bindReadButton(button, async () => {
+      const resume = holdReadPlace(notice);
+      await retry();
+      resume();
+    }, current);
     notice.append(button);
   }
   return notice;
 }
-function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押して読み直してください。"; $("error").hidden = false;}
+function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押してください。"; $("error").hidden = false;}
 function clearPageError() {
   const banner = $("error");
   banner.hidden = true;
@@ -793,30 +1051,49 @@ async function workspaceFetch(route, options = {}) {
     mode: read ? "same-origin" : "cors", redirect: "error",
     headers: scoped && read ? {...options.headers, "X-MCS-CSRF": hc.csrf} : options.headers
   });
-  const signal = reply => reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
-  let reply = await reachServer(send, read);
-  if (scoped && signal(reply) === "refresh") {
-    if (await checkResidentSession() && read) reply = await reachServer(send, read);
+  const readSignal = read ? options.signal : null;
+  const request = () => reachServer(send, read, readSignal);
+  const session = reply => {
+    requireActiveRead(readSignal);
+    return reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
+  };
+  let reply = await request();
+  if (scoped && session(reply) === "refresh") {
+    if (await checkResidentSession() && read) reply = await request();
   }
   // A refusal for a single record or action must not discard the reader's other work.
   // Only this answer ends the login; a shared PC also drops its local unlock value.
-  if (signal(reply) === "required") endResidentSession();
+  if (session(reply) === "required") endResidentSession();
   return reply;
 }
 
 // One connection state for every request. An update restart or a dropped network is said once, in a band
 // that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
-const connection = {recovery: null, lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
+const connection = {recovery: null, lost: false, outages: 0, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
 const connectionRetryMs = 5000, connectionMaxRetryMs = 20000;
 function scheduleReconnect() {
   if (!connection.lost || closingSession || connection.timer || document.hidden) return;
   connection.timer = setTimeout(reconnect, connection.delay || connectionRetryMs);
 }
-async function reachServer(send, read) {
+// A proxy in front answers 502/504 while the board itself is stopped.
+function workspaceProxyUnavailable(status) {
+  return status === 502 || status === 504;
+}
+// A cancelled GET can still settle before fetch observes the abort. Its result belongs
+// to the old screen, including any connection or session signal on the response.
+function requireActiveRead(signal) {
+  // A deadline on the current screen still counts toward the connection retry.
+  if (signal?.aborted && signal.reason?.name !== "TimeoutError") {
+    throw signal.reason || new DOMException("Read cancelled", "AbortError");
+  }
+}
+async function reachServer(send, read, readSignal) {
+  requireActiveRead(readSignal);
   const recovery = connection.recovery;
   let reply;
   try {reply = await send();}
   catch (error) {
+    requireActiveRead(readSignal);
     if (error?.name === "TimeoutError") {
       connection.timeouts += 1;
       if (connection.timeouts >= 2) connectionFailed(read);
@@ -826,9 +1103,9 @@ async function reachServer(send, read) {
     }
     throw error;
   }
+  requireActiveRead(readSignal);
   connection.timeouts = 0;
-  // A proxy in front answers 502/504 while the board itself is stopped.
-  if (reply.status === 502 || reply.status === 504) connectionFailed(read);
+  if (workspaceProxyUnavailable(reply.status)) connectionFailed(read);
   else if (recovery === connection.recovery) connectionRestored();
   return reply;
 }
@@ -852,8 +1129,8 @@ function waitingBand() {
   const offline = globalThis.navigator?.onLine === false;
   const retry = el("button", "今すぐ再試行", "button", {type: "button"});
   retry.onclick = () => retryConnection(retry);
-  connectionBand(offline ? "この端末がオフラインです。電波やWi-Fiを確認してください。つながると自動で読み直します。"
-    : "接続を待っています。つながると自動で読み直します。", retry);
+  connectionBand(offline ? "この端末がオフラインです。電波やWi-Fiを確認してください。"
+    : "接続を待っています。自動で再接続を試みます。", retry);
 }
 async function retryConnection(button) {
   if (!connection.lost || closingSession || button.disabled) return;
@@ -870,6 +1147,7 @@ function connectionFailed(read) {
   if (read) connection.missedRead = true;
   if (connection.lost) return;
   connection.lost = true;
+  connection.outages++;
   connection.recovery = {};
   connection.delay = connectionRetryMs;
   waitingBand();
@@ -927,7 +1205,8 @@ function afterReconnect(missed) {
   if (!missed || connection.newer) return screenReadSucceeded(connection.recovery);
   // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
   const editing = hasEditors(document.body) || pageDrafts.size;
-  const automatic = !editing && !readingSnapshot();
+  const directory = () => $("staff-workspace-body")?.retryDirectory;
+  const automatic = !editing && !directory() && !readingSnapshot();
   // The chat deck re-reads in place: a full screen re-read would drop the columns' windows.
   if (automatic && hc.mode !== "chats") {
     hideConnectionBand();
@@ -939,6 +1218,12 @@ function afterReconnect(missed) {
     const view = hc.view;
     const current = () => view === hc.view && recovery === connection.recovery &&
       !connection.lost && !closingSession && !connection.newer;
+    if (!current() || !again.isConnected) return;
+    // A directory retry owns its pending read and cannot retire other missed reads.
+    const retry = directory();
+    if (retry) return retry(current).catch(fail);
+    const canReload = todayReloadGuard(hc.mode);
+    if (!canReload()) return;
     return leaveEditors(document.body, async () => {
       // Queued deck reads and handled timeline failures resolve without confirming a render.
       if (hc.mode === "chats") return retryChatAfterReconnect(current);
@@ -947,7 +1232,7 @@ function afterReconnect(missed) {
       const timeline = hc.mode === "patients" && hc.patientView === "mcs" && !state.panel && !state.query;
       await reading;
       if (!timeline && restoredView === hc.view) screenReadSucceeded(recovery);
-    }, {current}).catch(fail);
+    }, {current: () => current() && canReload()}).catch(fail);
   };
   connectionBand(editing ? "接続が戻りました。入力中の内容はそのまま残しています。" : "接続が戻りました。", again);
   // readingSnapshot cannot see a chat column's own scroll position. The deck's periodic check can:

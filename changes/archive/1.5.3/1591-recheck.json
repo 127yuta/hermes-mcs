@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "支援の変更で見直す内容を理由ごとに確認",
+  "summary": "通所休業時の持参先や支援者の変更など、影響する項目だけに理由と対象日を表示します。一つを確認しても、ほかの理由は残ります。",
+  "upgrade": "追加操作は不要です。薬局の患者情報で、確認範囲と生活の変更が一致すると表示されます。",
+  "details": ["取り消した予定は対象から外れます。予定日を過ぎても、実施を確認したことにはしません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_rechecks.py", "mcs/views/local_chat/pharmacy_state.js"]
+}

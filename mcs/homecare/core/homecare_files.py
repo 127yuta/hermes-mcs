@@ -9,6 +9,7 @@ from pathlib import Path
 
 import homecare_links
 import homecare_settings
+import homecare_states
 from homecare_content import MAX_SIZE, read_verified
 from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
 from homecare_store import audit
@@ -237,6 +238,7 @@ def add_tx(db, values, content, *, actor, _prepared=None):
             (patient_id,)).fetchone()["n"]
         if live >= MAX_PER_PATIENT:
             raise ValueError("too_many_files")
+    event = homecare_states.require_record_action("core.file", "new", "file.upload")
     floor = homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, "core.security.upload_free_floor_mb")
     if floor is None:
         raise ValueError("upload_floor_invalid")
@@ -249,7 +251,7 @@ def add_tx(db, values, content, *, actor, _prepared=None):
         "INSERT INTO patient_files(patient_id,kind,title,taken_on,format,size,sha256,orientation,added_by,added_at)"
         " VALUES(?,?,?,?,?,?,?,?,?,?)",
         (patient_id, kind, title, taken_on, fmt, len(cleaned), digest, orientation, actor, now)).lastrowid
-    audit(db, actor, "file.add", file_id, None,
+    audit(db, actor, event, file_id, None,
           {"patient_id": patient_id, "kind": kind, "title": title, "format": fmt, "size": len(cleaned), "sha256": digest})
     return {"file_id": file_id, "format": fmt, "size": len(cleaned), "sha256": digest, "orientation": orientation}
 
@@ -296,6 +298,14 @@ def of_patient(db, patient_id, *, include_withdrawn=False):
     return [dict(row) for row in db.execute(sql + " ORDER BY file_id DESC", (patient_id,)).fetchall()]
 
 
+def _file_action(db, file_id, action):
+    row = db.execute("SELECT * FROM patient_files WHERE file_id=?", (file_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    state = "withdrawn" if row["withdrawn_at"] is not None else "active"
+    return row, homecare_states.require_record_action("core.file", state, action)
+
+
 def withdraw_tx(db, file_id, *, actor):
     """The checked withdrawal inside a caller's transaction; the row stays, the screen drops it."""
     if not db.in_transaction:
@@ -303,12 +313,10 @@ def withdraw_tx(db, file_id, *, actor):
     require_actor(db, actor)
     if not positive(file_id):
         raise InvalidFields(["file_id"])
-    row = db.execute("SELECT * FROM patient_files WHERE file_id=?", (file_id,)).fetchone()
-    if row is None or row["withdrawn_at"] is not None:
-        raise ValueError("not_found")
+    row, event = _file_action(db, file_id, "file.withdraw")
     db.execute("UPDATE patient_files SET withdrawn_by=?, withdrawn_at=? WHERE file_id=?",
                (actor, time.time(), file_id))
-    audit(db, actor, "file.withdraw", file_id, dict(row), None)
+    audit(db, actor, event, file_id, dict(row), None)
     return {"file_id": file_id}
 
 
@@ -321,9 +329,7 @@ def withdraw(db, file_id, *, actor):
 def serve(db, file_id, *, actor, allowed=None):
     """``(row, bytes)`` of one file with its view recorded; content is read and verified outside the write lock."""
     require_actor(db, actor)
-    row = db.execute("SELECT * FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
+    row, _ = _file_action(db, file_id, "file.view")
     homecare_links.require_patient_scope(db, row["patient_id"], allowed)
     content = read_verified(root_for(db), row["sha256"], row["size"])
     with transaction(db):
@@ -337,11 +343,9 @@ def serve_tx(db, file_id, *, actor, _content=None):
     if not db.in_transaction:
         raise RuntimeError("file read outside transaction")
     require_actor(db, actor)
-    row = db.execute("SELECT * FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
+    row, event = _file_action(db, file_id, "file.view")
     content = read_verified(root_for(db), row["sha256"], row["size"]) if _content is None else _content
-    audit(db, actor, "file.view", file_id, None, {"patient_id": row["patient_id"]})
+    audit(db, actor, event, file_id, None, {"patient_id": row["patient_id"]})
     return dict(row), content
 
 

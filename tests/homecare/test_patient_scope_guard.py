@@ -266,6 +266,7 @@ def test_indirect_id_reads_follow_the_same_rule(db, linked):
         ("pharmacy/prescription-copy", {"id": str(rx["prescription_id"]), "format": "full"}),
         ("pharmacy/visit-candidates", {"prescription_id": str(rx["prescription_id"])}),
         ("pharmacy/episodes", {"visit": str(visit["visit_id"])}),
+        ("visit-carryovers", {"patient": str(linked["inside"]), "target": str(visit["visit_id"])}),
         ("history/visit", {"id": str(visit["visit_id"])}),
         ("visit-move-preview", {"id": str(visit["visit_id"])}),
         ("visit-move-slots", {"id": str(visit["visit_id"])}),

@@ -70,7 +70,7 @@ function usagePresetsPanel(current, readPart = api) {
   const readError = el("div", null, "", {hidden: true});
   adder.hidden = true; review.hidden = true;
   const scopeNote = hc.officeWide ? "" : "「同じ記載」は、起動時に指定した部屋の患者の処方だけを数えます。";
-  box.append(el("p", "処方入力で番号やかなを使って公式の用法を検索できます。" + scopeNote, "hc-quiet"),
+  box.append(el("p", "処方入力で番号やかなを使って公式の用法を検索できます。番号を入力してEnterを押すと、正式名と剤形が一致する用法が1件だけなら確定します。" + scopeNote, "hc-quiet"),
     tools, file, importStatus, message, adder, review, readError, list);
   let data = null, showRemoved = false, editing = null, focusId = null, busy = false, syncReview = null;
   // The open correction is kept across redraws (a toggle, another row moved), so what is typed in it stays.
@@ -85,7 +85,7 @@ function usagePresetsPanel(current, readPart = api) {
   };
 
   const failure = (error, body) => error.code === "not_qualified" ? RX_PRESET_EDITORS :
-    error.code === "version_conflict" ? "ほかの人が先に用法の候補を変えました。読み直した一覧を確かめて、もう一度お試しください。" :
+    error.code === "version_conflict" ? "ほかの人が先に用法の候補を変えました。更新した一覧を確かめて、もう一度お試しください。" :
       error.code === "invalid_fields" && error.fields?.includes("number") && body?.number != null ? `番号 ${body.number} はほかの用法で使っています。` :
         error.code === "invalid_fields" ? `内容を確認できませんでした。番号は1〜${RX_PRESET_MAX_NUMBER} の番号、用法は必須です。` : error.message;
   // An import reports its result separately: another file may already be under review.
@@ -148,6 +148,8 @@ function usagePresetsPanel(current, readPart = api) {
     const mark = () => trackEditor(form, JSON.stringify(own.read()) !== baseline, "用法の訂正");
     form.tabIndex = -1;
     for (const type of ["input", "change"]) form.addEventListener(type, mark);
+    const bindPreset = () => bindEditorDraft(form, ["usagePreset", "edit", base.preset_id, base.version]);
+    bindPreset();
     form.onsubmit = async event => {
       event?.preventDefault?.();
       if (submit.disabled) return null;
@@ -158,6 +160,10 @@ function usagePresetsPanel(current, readPart = api) {
       const result = await write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: base.version, ...body}, record => {
         if (record.preset_id === row.preset_id) base = record;
         baseline = JSON.stringify(body);
+        if (!typedOn()) {
+          clearEditorDraft(form);
+          bindPreset();
+        }
         if (form.isConnected) mark();
         return `「${body.text}」を保存しました。`;
       }, {note, form, keep: typedOn});
@@ -174,7 +180,10 @@ function usagePresetsPanel(current, readPart = api) {
       if (latest.version < base.version) latest = base;
       // A move changes the version but no editable field. A changed value needs a deliberate review.
       const same = RX_PRESET_EDITED.every(key => JSON.stringify(latest[key]) === JSON.stringify(base[key]));
-      if (same) base = latest;
+      if (same && base.version !== latest.version) {
+        base = latest;
+        bindPreset();
+      }
       submit.disabled = !same || !latest.active;
       comparison.hidden = !submit.disabled;
       if (!submit.disabled) {comparison.replaceChildren(); return;}
@@ -185,6 +194,7 @@ function usagePresetsPanel(current, readPart = api) {
       if (latest.active) comparison.append(el("button", "最新の内容を確認した", "button", {type: "button", onclick: () => {
         base = latest;
         tr.compareWith(latest);
+        bindPreset();
         note.textContent = "「保存する」を押すと、下書きで最新の内容を上書きします。";
       }}));
     };
@@ -279,6 +289,7 @@ function usagePresetsPanel(current, readPart = api) {
   adder.append(el("h3", "検索語を追加"), fields.node, addNote, el("div", null, "rx-preset-form-actions",
     el("button", "閉じる", "button", {type: "button", onclick: () => toggleAdder(false)}), save));
   const resetAdd = guardForm(adder, "用法の追加");
+  bindEditorDraft(adder, ["usagePreset", "create"]);
   adder.revealField = () => {if (adder.hidden) toggleAdder(true);};
   adder.onsubmit = async event => {
     event?.preventDefault?.();

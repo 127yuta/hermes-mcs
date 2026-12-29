@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "前回の処方で対象薬が分からないときも新しい処方を入力",
+  "summary": "前回の処方で指示の対象の薬を特定できなくても、原本を確かめながら新しい処方を入力できます。「差分・確認」と登録前の画面に、前回と比べていない理由を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "古い処方を代わりに選んだり、対象が分からない指示を写したりしません。登録前に比較の相手が変わった場合は、もう一度確認が必要です。",
+    "同日の別の処方との照合、前回Doの転記元の確認、登録済みの処方を訂正するときの確認は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/homecare/test_pharmacy_missing_target_prep.py",
+    "tests/views/local_chat_dom/suites/rx_registration.js"
+  ]
+}

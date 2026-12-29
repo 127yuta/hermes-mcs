@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "追跡を終了した課題の確認予定を非表示に",
+  "summary": "薬学的課題の追跡を終了すると、次回の確認事項と未解決件数を表示しなくなります。",
+  "details": ["評価履歴と申し送りの原文は引き続き読めます。", "追跡中は、この患者の直近の確定計画を必要なときだけ参照できます。", "計画の改訂や課題への自動転記は行いません。"],
+  "upgrade": "追加の設定は不要です。根拠との関連付けを解除しても原文は残ります。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_problems.py", "mcs/views/local_chat/pharmacy_problems.js"]
+}

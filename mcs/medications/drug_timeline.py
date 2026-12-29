@@ -255,7 +255,7 @@ def matches(med, ref, *, names=(), identities=frozenset()):
     return (ref or {}).get("status") == "resolved" and bool(set(identities) & codes)
 
 
-def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, cursor=None, cfg=None):
+def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, cursor=None, cfg=None, page_only=False):
     """Page stored posts, preserving every medication mention and explicit coverage gaps."""
     if type(project_id) is not int or project_id <= 0:
         raise ValueError("bad_project")
@@ -273,8 +273,12 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
             params.append(value)
     if since is not None and until is not None and since > until:
         raise ValueError("bad_period")
-    all_rows = view.db.execute(sql, params).fetchall()
-    incomplete = sum(r["body_state"] != "full" for r in all_rows)
+    from mcs_queries import UNKNOWN_TIME
+    page = view._page(sql, list(params), [f"COALESCE(m.posted_at_ts,{UNKNOWN_TIME})", "m.message_id"],
+                      ["drug_timeline", project_id, name, since, until], limit, cursor)
+    # A bounded comparison reports omitted pages as gaps. Full timelines keep period-wide extraction counts.
+    covered_rows = page["items"] if page_only else view.db.execute(sql, params).fetchall()
+    incomplete = sum(r["body_state"] != "full" for r in covered_rows)
     withdrawn = view.db.execute(deleted_sql, params).fetchone()[0]
     # Unknown times are included in withdrawn only when no period is requested.
     withdrawn_time_unknown = view.db.execute(
@@ -288,14 +292,11 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
                              (project_id,)).fetchone()[0]
     dictionary, progress, active, active_state = dictionary_state(view.db, cfg)
     query_codes = query_identities(active, name) if name is not None else set()
-    from mcs_queries import UNKNOWN_TIME
-    page = view._page(sql, params, [f"COALESCE(m.posted_at_ts,{UNKNOWN_TIME})", "m.message_id"],
-                      ["drug_timeline", project_id, name, since, until], limit, cursor)
     # One read per stored full post, in stored order, after the page is known so only
     # page rows keep their payload; a cached None (unextracted) is a hit, not a miss.
     on_page = {row["message_id"] for row in page["items"]}
     memo, missing = {}, 0
-    for r in all_rows:
+    for r in covered_rows:
         if r["body_state"] == "full":
             result = mentions(view.reader, r["message_id"], cfg=cfg)
             missing += result is None
@@ -333,7 +334,7 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
                           "source": provenance})
     replies = incomplete_reply_roots(view.db, project_id)
     coverage = {"period": {"since": since, "until": until},
-                "stored_posts": len(all_rows), "incomplete_bodies": incomplete,
+                "stored_posts": len(covered_rows), "incomplete_bodies": incomplete,
                 "withdrawn_posts": withdrawn,
                 "withdrawn_time_unknown": withdrawn_time_unknown,
                 "incomplete_reply_roots": replies, "no_current_extraction": missing,
@@ -344,6 +345,8 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
                 "active_dictionary_state": active_state,
                 "matching_pending_on_page": matching_pending,
                 "snapshot": view.meta, "gapless_verified": False}
+    if page_only:
+        coverage['extraction_scope'] = 'page'
     if ocr_enabled:
         import mcs_queries
         coverage['attachments'] = 'included_current_ocr'

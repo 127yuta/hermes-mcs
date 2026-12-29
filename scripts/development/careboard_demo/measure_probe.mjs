@@ -1,9 +1,22 @@
+import assert from "node:assert/strict";
+
+// Check the actual execution contexts, including a worker served from the browser cache.
+// A short inflation or an unavailable memory API may still leave the peak unmeasured.
+export async function verifyIsolation(page, workerURL, sample) {
+  const isolated = () => globalThis.crossOriginIsolated === true;
+  assert(await page.evaluate(isolated), "measurement page is not cross-origin isolated");
+  const worker = page.workers().find(item => item.url() === workerURL);
+  assert(worker && await worker.evaluate(isolated), "measurement worker is missing or not cross-origin isolated");
+  assert(sample.mapInflateObserved, "isolated worker did not report map inflation");
+}
+
 // Installed through Playwright only. Observe the existing message channel, never its payloads or headers.
-export function observeStartup() {
+export function observeStartup(workerURL) {
   const sample = {
     startedAt: new Date(performance.timeOrigin).toISOString(), startMs: 0,
     workerReadyMs: null, chatsMs: null, interactiveMs: null, mapMs: null,
     startup: "pending", map: "pending", failureMs: null,
+    estimatedRoom: null, mapInflateObserved: false, mapPeakMemoryBytes: null, mapMemorySamples: 0,
   };
   const now = () => Math.round(performance.now());
   const fail = reason => {
@@ -11,23 +24,68 @@ export function observeStartup() {
     sample.startup = reason;
     sample.failureMs = now();
   };
-  let mapStart;
+  // Use worker-inclusive readings. A slow or unsupported measurement must not stall an observation.
+  const memory = async () => {
+    let timeout;
+    try {
+      if (!crossOriginIsolated || !performance.measureUserAgentSpecificMemory) return null;
+      const result = await Promise.race([
+        performance.measureUserAgentSpecificMemory(),
+        new Promise(resolve => { timeout = setTimeout(resolve, 2000); }),
+      ]);
+      return Number.isSafeInteger(result?.bytes) && result.bytes >= 0 ? result.bytes : null;
+    } catch { return null; }
+    finally { clearTimeout(timeout); }
+  };
+  let mapStart, sampling, timer;
+  const stop = () => {
+    sampling = null;
+    clearTimeout(timer);
+  };
+  const sampleInflation = () => {
+    stop();
+    // No overlapping polls. Results arriving after ready, failure or a retry cannot describe this load.
+    const poll = async () => {
+      const bytes = await memory();
+      if (sampling !== poll || bytes === null) return;
+      sample.mapPeakMemoryBytes = Math.max(sample.mapPeakMemoryBytes ?? 0, bytes);
+      sample.mapMemorySamples++;
+      timer = setTimeout(poll, 50);
+    };
+    sampling = poll;
+    void poll();
+  };
+  window.__boardMemory = {stop, memory};
   window.__boardSample = sample;
   window.Worker = class extends Worker {
     #requests;
 
     constructor(...args) {
       super(...args);
-      if (!/\/assets\/worker\/[0-9a-f]{64}\/worker\.js$/.test(new URL(args[0], location.href).pathname)) return;
+      if (new URL(args[0], location.href).href !== workerURL) return;
       this.#requests = new Set();
-      this.addEventListener("error", () => fail("worker_failed"));
+      this.addEventListener("error", () => { stop(); fail("worker_failed"); });
       this.addEventListener("message", ({data}) => {
-        if (data?.type === "ready") sample.workerReadyMs ??= now();
+        if (data?.type === "ready") {
+          sample.workerReadyMs ??= now();
+          if (typeof data.estimatedRoom === "boolean") sample.estimatedRoom = data.estimatedRoom;
+        }
         if (data?.type === "failed") fail("worker_failed");
+        if (data?.type === "map-inflate" && mapStart !== undefined && sample.map === "pending") {
+          sample.mapInflateObserved = true;
+          sampleInflation();
+        }
         if (data?.type === "map") {
           // The map is fetched when a visitor first needs it, so time the fetch and not the page.
-          if (data.state === "loading") mapStart = performance.now();
-          else {
+          if (data.state === "loading") {
+            stop();
+            mapStart = performance.now();
+            sample.map = "pending";
+            sample.mapInflateObserved = false;
+            sample.mapMs = sample.mapPeakMemoryBytes = null;
+            sample.mapMemorySamples = 0;
+          } else {
+            stop();
             sample.map = data.state;
             if (data.state === "ready") sample.mapMs = Math.round(performance.now() - mapStart);
           }
@@ -69,7 +127,7 @@ export async function navigateAndObserve(page, navigate, useMap) {
       startedAt: new Date(start).toISOString(), startMs: 0, failureMs: Date.now() - start,
       startup: error.name === "TimeoutError" ? "navigation_timeout" : "navigation_failed",
       map: "unobserved", workerReadyMs: null, chatsMs: null, interactiveMs: null,
-      mapMs: null, memoryBytes: null,
+      mapMs: null, memoryBytes: null, estimatedRoom: null, mapInflateObserved: false, mapPeakMemoryBytes: null, mapMemorySamples: 0,
     };
   }
   return observation(page, useMap);
@@ -79,17 +137,16 @@ export async function observation(page, useMap) {
   // A slow connection may take longer than the 90 s after which the demo offers a reload.
   await page.waitForFunction(() => window.__boardSample && window.__boardSample.startup !== "pending", undefined, {timeout: 120000})
     .catch(error => {if (error.name !== "TimeoutError") throw error;});
-  if (await page.evaluate(() => window.__boardSample?.startup === "ready")) await useMap();
+  if (await page.evaluate(() => window.__boardSample?.startup === "ready")) {
+    try { await useMap(); }
+    finally { await page.evaluate(() => window.__boardMemory?.stop()); }
+  }
   return page.evaluate(async () => {
     const sample = {...window.__boardSample};
     if (!sample.startup || sample.startup === "pending") sample.startup = "observer_timeout";
     if (sample.map === "pending") sample.map = sample.startup === "ready" ? "map_timeout" : "unobserved";
-    sample.memoryBytes = null;
-    if (crossOriginIsolated && performance.measureUserAgentSpecificMemory) {
-      try {
-        sample.memoryBytes = (await performance.measureUserAgentSpecificMemory()).bytes;
-      } catch { /* No comparable worker-inclusive measurement here. */ }
-    }
+    // Retain the original post-open measurement separately, even when the map loaded too fast to sample.
+    sample.memoryBytes = await window.__boardMemory?.memory() ?? null;
     return sample;
   });
 }

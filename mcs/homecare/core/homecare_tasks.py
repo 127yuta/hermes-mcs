@@ -10,7 +10,7 @@ import time
 import homecare_links
 import homecare_notifications as notifications
 import homecare_records as records
-from homecare_store import Conflict, audit, escape_like, in_values, transaction
+from homecare_store import Conflict, audit, escape_like, in_values, read_snapshot, transaction
 from homecare_visits import SITE_TIME, site_today
 from mcs_util import positive, strict_json
 
@@ -187,36 +187,63 @@ def _emit_unassigned_overdue_tx(db, row, actor, now, *, recipients, today):
         dedupe_key=f"task_overdue:{row['task_id']}:{today}")
 
 
+def _pending_unassigned_sql(fallback, today, now_hhmm, *, probe):
+    """Use the same recipient and daily key checks for the probe and the locked selection."""
+    marks, params = in_values(fallback)
+    pending = f"""
+        FROM staff s LEFT JOIN staff_notification_prefs pref USING(staff_id)
+        WHERE (s.staff_id=t.created_by OR s.staff_id IN ({marks}))
+          AND s.staff_id>0 AND s.active=1 AND COALESCE(pref.task_overdue, ?)
+          AND NOT EXISTS (
+              SELECT 1 FROM staff_notifications n
+              WHERE n.recipient_staff_id=s.staff_id
+                AND n.dedupe_key='task_overdue:' || t.task_id || ':' || ?
+          )
+    """
+    recipient_args = (*params, notifications.DEFAULT_PREFS["task_overdue"], today)
+    where = f"""
+        WHERE t.status IN ('open', 'in_progress') AND t.assignee_staff_id IS NULL
+          AND t.due_date IS NOT NULL AND {OVERDUE_SQL}
+          AND EXISTS (SELECT 1 {pending})
+    """
+    args = (today, today, now_hhmm, *recipient_args)
+    if probe:
+        return f"SELECT 1 FROM tenant_tasks t {where} LIMIT 1", args
+    return f"""
+        SELECT t.task_id, t.created_by, t.due_date, t.due_time, t.priority, t.title,
+               t.patient_id, t.project_id, t.mcs_message_id, p.name AS patient_name,
+               (SELECT json_group_array(s.staff_id) {pending}) AS pending_staff
+        FROM tenant_tasks t LEFT JOIN patients p ON p.patient_id=t.patient_id
+        {where}
+    """, (*recipient_args, *args)
+
+
 def sync_overdue_unassigned(db, *, today=None, now_hhmm=None):
-    """Emit at-most-once-per-day overdue notifications for unassigned tasks to on-duty staff or admins."""
+    """Notify on-duty staff (or active admins) and the creator once per overdue unassigned task per day."""
     today, now_hhmm = site_reference(today, now_hhmm)
     now = time.time()
-    fallback = overdue_fallback_recipients(db, now=now)
-    if not fallback:
-        return 0
-    # A cheap outside probe first: this poll runs on a timer and must never queue behind
-    # another writer when there is nothing to notify. Reads do not wait on a writer's lock;
-    # the transaction below does, so it is entered only when there is work.
-    probe = db.execute(
-        f"SELECT 1 FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') "
-        f"AND t.assignee_staff_id IS NULL AND t.due_date IS NOT NULL AND {OVERDUE_SQL} LIMIT 1",
-        (today, today, now_hhmm),
-    ).fetchone()
-    if probe is None:
-        return 0
+    if not db.in_transaction:
+        # A duty change between two independent reads could hide both the old and new
+        # recipients. A consistent empty result can wait for the next poll without a writer lock.
+        with read_snapshot(db):
+            fallback = overdue_fallback_recipients(db, now=now)
+            if not fallback:
+                return 0
+            sql, args = _pending_unassigned_sql(fallback, today, now_hhmm, probe=True)
+            if db.execute(sql, args).fetchone() is None:
+                return 0
+
     total = 0
+    # Release the read snapshot first. Recheck duties, tasks and delivery under the write lock.
     with transaction(db):
-        # The selection belongs to the same transaction as the emission: a task completed or
-        # assigned after the probe would otherwise still notify as waiting for assignment.
-        rows = db.execute(
-            f"SELECT t.*, p.name AS patient_name FROM tenant_tasks t "
-            f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
-            f"WHERE t.status IN ('open', 'in_progress') AND t.assignee_staff_id IS NULL "
-            f"AND t.due_date IS NOT NULL AND {OVERDUE_SQL}",
-            (today, today, now_hhmm),
-        ).fetchall()
-        for row in rows:
-            targets = [*fallback, row["created_by"]]
+        fallback = overdue_fallback_recipients(db, now=now)
+        if not fallback:
+            return 0
+        sql, args = _pending_unassigned_sql(fallback, today, now_hhmm, probe=False)
+        for row in db.execute(sql, args).fetchall():
+            # Preserve the original delivery order, independent of SQLite aggregate order.
+            pending = set(json.loads(row["pending_staff"]))
+            targets = [sid for sid in (*fallback, row["created_by"]) if sid in pending]
             total += len(_emit_unassigned_overdue_tx(db, row, None, now, recipients=targets, today=today))
     return total
 

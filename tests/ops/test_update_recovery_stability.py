@@ -59,7 +59,7 @@ def test_corrupt_live_db_recovery_retains_restore_hold_without_empty_consent(
     damaged = b"synthetic damaged sqlite header"
     Path(live).write_bytes(damaged)
     state = updater.journal_store.load_state(updater.STATE_PATH)
-    state["applying"] = {"tag": "v1.1.0", "sha": before, "prev_sha": after,
+    state["applying"] = {"tag": "rollback:v1.1.0", "sha": before, "prev_sha": after,
                          "rollback": True, "backup_path": back,
                          "command_id": "synthetic-unreadable"}
     state["stages"] = [{"stage": "rollback", "at": 1}]

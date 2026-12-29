@@ -188,6 +188,86 @@ def _synthetic_promotion(tmp_path, monkeypatch):
     return conf, evidence, initial
 
 
+@pytest.mark.parametrize("rule, other", [
+    ({}, {"mode": "assist", "project_ids": [1]}),
+    ({"judge": "local"}, {"judge": "jev"}),
+    ({"judge": "jev"}, {}),
+    ({"mode": "assist", "project_ids": [1]}, {"judge": "local"}),
+], ids=["auto", "local", "jev", "explicit-mode"])
+def test_canonical_pause_keeps_only_the_approved_rule(tmp_path, monkeypatch, rule, other):
+    import mcs_config
+    import semantic_candidate
+    import semantic_policy
+    import settings_ops
+    from candidate_testkit import approved_config
+
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    cfg = approved_config({"mcs_login_id": "synthetic", "notify_target": "slack",
+                           "semantic": {"fact_source": "canonical", "daily_request_budget": 8, **rule}})
+    paused = settings_ops.edit_copy(cfg, {"semantic.mode": "off"})
+    assert not mcs_config.validate_config(paused)[0]
+    for present in (False, True):
+        stopped, errors = semantic_config(paused, key_present=present)
+        assert not errors and stopped["mode"] == "off" and stopped["fact_source"] == "canonical"
+        assert stopped["daily_request_budget"] == 8
+        assert not semantic_policy.judge_available(stopped, present)
+        assert stopped["candidate_fingerprint"] == semantic_candidate.evaluation_fingerprint(cfg)
+        assert stopped["runtime_meaning_fingerprint"] == semantic_candidate.runtime_meaning_fingerprint(cfg)
+    resumed = settings_ops.edit_copy(paused, {"semantic.mode": rule.get("mode")})
+    assert resumed == cfg and not mcs_config.validate_config(resumed)[0]
+    running, errors = semantic_config(resumed)
+    assert not errors and running["mode"] == "assist" and running["fact_source"] == "canonical"
+
+    evidence = {k: v for k, v in paused["semantic"].items() if k.startswith("fact_source")}
+    changed = {**paused, "semantic": {**evidence, **other}}
+    refused, errors = semantic_config(changed)
+    assert errors == ["config: semantic_fact_source_evidence_mismatch"]
+    assert refused["mode"] == "off" and refused["fact_source"] == "legacy"
+    assert semantic_candidate.reuse_disposition(stopped, changed) == "reeval_required"
+
+
+@pytest.mark.parametrize("change", ["judge", "meaning", "gate", "report", "receipt", "receipt-file"])
+def test_paused_automatic_candidate_still_requires_all_approval_checks(tmp_path, monkeypatch, change):
+    import semantic_candidate
+    import settings_ops
+    from candidate_testkit import approved_config
+
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    cfg = approved_config({"semantic": {"fact_source": "canonical"}})
+    paused = settings_ops.edit_copy(cfg, {"semantic.mode": "off"})
+    block = paused["semantic"]
+    if change == "judge":
+        block["judge"] = "jev"
+    elif change == "meaning":
+        paused["extract"] = {"patient_state_context": True}
+    elif change == "gate":
+        block["fact_source_gate"] = semantic_candidate.token(paused, block["fact_source_evidence"])
+    elif change == "report":
+        # Recomputing the editable gate cannot update the separate human receipt.
+        block["fact_source_evidence"]["run"]["snapshot_sha256"] = "d" * 64
+        block["fact_source_gate"] = semantic_candidate.token(cfg, block["fact_source_evidence"])
+    elif change == "receipt":
+        block["fact_source_approval"] = "0" * 64
+    else:
+        receipt = tmp_path / "data/semantic_approvals" / (block["fact_source_approval"] + ".json")
+        receipt.write_text("{}")
+    out, errors = semantic_config(paused)
+    assert errors == ["config: semantic_fact_source_evidence_mismatch"]
+    assert out["mode"] == "off" and out["fact_source"] == "legacy"
+    assert "candidate_fingerprint" not in out and "runtime_meaning_fingerprint" not in out
+
+
+@pytest.mark.parametrize("rule", [{"mode": "off"}, {"mode": "assist", "project_ids": [1]},
+                                  {"judge": "local"}, {"judge": "jev"}])
+def test_automatic_report_cannot_promote_another_rule_even_while_paused(tmp_path, monkeypatch, rule):
+    conf, evidence, initial = _synthetic_promotion(tmp_path, monkeypatch)
+    initial["semantic"].update(rule)
+    conf.write_text(json.dumps(initial))
+    assert mcs_setup.cmd_fact_source(_Args("canonical", str(evidence))) == 1
+    assert json.loads(conf.read_text()) == initial
+    assert not (Path(mcs_util.HOME) / "data/semantic_approvals").exists()
+
+
 def test_fact_source_concurrent_change_before_approval_preserves_both(tmp_path, monkeypatch, capsys):
     import semantic_candidate
     conf, evidence, initial = _synthetic_promotion(tmp_path, monkeypatch)

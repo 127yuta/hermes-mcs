@@ -238,14 +238,22 @@ def test_unknown_room_count_does_not_claim_unique_patient_count(probe_module):
     assert [path for path, _ in calls].count("/kartes/80001/medication_periods") == 1
 
 
-def test_cli_missing_patient_identity_is_unconfirmed(probe_module, monkeypatch, capsys):
-    adapter, calls = usage_adapter([inventory_page([{"id": 90001, "type": "medical"}])])
+@pytest.mark.parametrize("unknown_type", [False, True])
+def test_cli_missing_patient_identity_is_unconfirmed(probe_module, monkeypatch, capsys, unknown_type):
+    projects = [{"id": 90001, "type": "medical"}]
+    if unknown_type:
+        projects[0]["karte"] = {"name": "synthetic-name"}
+        projects.append({"id": 90002, "type": "synthetic-kind"})
+    adapter, calls = usage_adapter([inventory_page(projects)])
     adapter.set_deadline = lambda value: None
     adapter._read_cache = lambda: "synthetic-session"
     monkeypatch.setattr(probe_module, "MCSAdapter", lambda **kwargs: adapter)
     monkeypatch.setattr(sys, "argv", ["probe", "--read-only-target", "--usage-counts"])
     assert probe_module.main() == 2
-    report = json.loads(capsys.readouterr().out)
+    out, err = capsys.readouterr()
+    assert not any(value in out + err for value in ("90001", "90002", "synthetic-name", "synthetic-kind"))
+    report = json.loads(out)
+    assert report["projects_with_unknown_type"] == int(unknown_type)
     assert report["medical_projects_with_unknown_karte"] == 1
     assert not report["datasets"]["medication_periods"]["complete"]
     assert len(calls) == 1

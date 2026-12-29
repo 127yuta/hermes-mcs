@@ -161,7 +161,8 @@ def create_tx(db, registry, values, *, actor):
 
 def update_tx(db, registry, series_id, values, *, expected_version, actor):
     """Move untouched future plans with the rule. Only a cancellation by this rule edit path can be
-    undone here. Past, done, hand-edited or independently cancelled visits never change (#441)."""
+    undone here. Past, done, hand-edited or independently cancelled visits never change (#441).
+    Visits already under way stay as they are; ``under_way`` names those the new rule would have changed."""
     if not db.in_transaction:
         raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
@@ -195,13 +196,13 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
             db.execute("INSERT INTO visit_series_exceptions(series_id,exception_date) VALUES(?,?)", (series_id, day))
     audit(db, actor, "series.update", series_id, before, {**cleaned, "staff_id": staff_id, "kind": kind})
     if values.get("new_visits_only"):
-        return {"moved": 0}
+        return {"moved": 0, "under_way": []}
     # move the untouched future planned visits onto the new rule's shape
     today = visits.site_today()
     operations = []
     future = _future(db, row, today, untouched=True)
     if not future:
-        return {"moved": 0}
+        return {"moved": 0, "under_way": []}
     # Include previously generated visits even if the generation horizon has since shrunk.
     last = future[-1]["visit_date"]
     valid = set(expand(cleaned["rule"], cleaned["weekday"], cleaned["start_date"],
@@ -223,10 +224,17 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
             continue
         operations.append({"op": "update", "visit_id": visit_row["visit_id"], "expected_version": visit_row["version"],
                            "values": fields})
+    planned = {v["visit_id"] for v in future if v["status"] == "planned"}
+    # Resolve the full edit before splitting it into batches. All batches share this write transaction.
+    affected = [op["visit_id"] for op in operations]
+    checked = dict.fromkeys(affected)  # no module tracks some visit kinds
+    checked.update(visits.progress(db, registry, affected))
+    held = {vid for vid in planned if visits.under_way(checked.get(vid))}
+    operations = [operation for operation in operations if operation["visit_id"] not in held]
     for start in range(0, len(operations), batches.MAX_OPERATIONS):
         batches.apply_tx(db, registry, "core.series", operations[start:start + batches.MAX_OPERATIONS],
-                         actor=actor, source={"series_id": series_id, "rule_edit": True})
-    return {"moved": len(operations)}
+                         actor=actor, source={"series_id": series_id, "rule_edit": True}, checked_progress=checked)
+    return {"moved": len(operations), "under_way": sorted(held)}
 
 
 def _future(db, rule, today, *, untouched=False):
@@ -251,6 +259,13 @@ def _future(db, rule, today, *, untouched=False):
     return [dict(row) for row in db.execute(
         f"SELECT {fields} FROM visits v WHERE series_id=? AND patient_id=? AND visit_date>=? AND ({eligible}) "
         "ORDER BY visit_date,start_time,visit_id", (rule["series_id"], rule["patient_id"], today))]
+
+
+def _stoppable(db, registry, rule, today):
+    """The future planned visits that end with the rule, and those already under way, which stay."""
+    future = _future(db, rule, today)
+    held = visits.under_way_ids(db, registry, [v["visit_id"] for v in future])
+    return [v for v in future if v["visit_id"] not in held], [v for v in future if v["visit_id"] in held]
 
 
 def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days=None):
@@ -343,8 +358,9 @@ def preview(db, registry, patient_id, params):
         if rule is None or rule["stopped_at"] is not None:
             raise ValueError("not_found")
         if params.get("action") == "stop":
-            future = _future(db, rule, today)
-            return {"today": today, "version": rule["version"], "future": future, "digest": batches.review_digest(future)}
+            future, under_way = _stoppable(db, registry, rule, today)
+            return {"today": today, "version": rule["version"], "future": future, "under_way": under_way,
+                    "digest": batches.review_digest(future)}
         if params.get("action") != "generate":
             raise ValueError("bad_request")
     else:
@@ -360,7 +376,7 @@ def preview(db, registry, patient_id, params):
 
 def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=True, expected_digest=None):
     """Stop the series; the past stays exactly as it happened. Future planned visits are cancelled
-    in one transaction by default, even when more than one batch is needed."""
+    in one transaction by default, even when more than one batch is needed. Visits already under way stay."""
     if not db.in_transaction:
         raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
@@ -370,7 +386,7 @@ def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=T
     records.require_same_version(row, expected_version)
     if row["stopped_at"] is not None:
         raise Conflict("already_ended")
-    future = _future(db, row, visits.site_today()) if cancel_future else []
+    future, under_way = _stoppable(db, registry, row, visits.site_today()) if cancel_future else ([], [])
     if expected_digest is not None and expected_digest != batches.review_digest(future):
         raise Conflict("batch_stale")
     stopped = time.time()
@@ -381,7 +397,7 @@ def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=T
                        "values": {"status": "cancelled"}} for v in future[start:start + batches.MAX_OPERATIONS]]
         batches.apply_tx(db, registry, "core.series", operations, actor=actor,
                          source={"series_id": series_id, "stopped": True})
-    return {"cancelled": len(future)}
+    return {"cancelled": len(future), "under_way": [v["visit_id"] for v in under_way]}
 
 
 def generate_tx(db, registry, series_id, *, actor, horizon_days=None, expected_version=None, expected_days=None):

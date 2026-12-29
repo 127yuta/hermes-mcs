@@ -830,7 +830,7 @@ def test_main_gate_failure_writes_nothing_terminal(tmp_path, monkeypatch, capsys
     every correction — no finish_run rewrite, health, outbox, marker,
     dirty-CAS or snapshot rename."""
     data = _point_run_check_at(tmp_path, monkeypatch)
-    monkeypatch.setattr(run_check, "_config", lambda: {})
+    monkeypatch.setattr(run_check, "_config", lambda: {"mcs_login_id": "synthetic-login"})
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *args: False)
     monkeypatch.setattr(run_check, "_code_changed", lambda *args: False)
     monkeypatch.setattr(run_check, "MCSAdapter",

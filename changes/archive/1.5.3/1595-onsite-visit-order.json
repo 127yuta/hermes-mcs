@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "複数の訪問で確認した申し送りを、実績の順序に合わせて完了",
+  "summary": "同じ日の別々の訪問で薬を使った回ごとに確認を済ませた場合、両方の実績を保存して順序が分かれば、後の訪問で理由を添えて申し送り全体を確認済みにできます。個別の確認をやり直す必要はありません。",
+  "upgrade": "更新時に、複数の訪問にまたがる確認済みの申し送りを点検します。実績が重なるなど、訪問の順序を確かめられないものは履歴を残して再確認に戻します。",
+  "details": [
+    "先の訪問が翌日に及び、終了が次の訪問の開始と同時か、それより遅い場合も再確認が必要です。",
+    "書類回収などを記録してから訪問を完了しても、先に確認した回の結果は同じ訪問と次の訪問に残ります。更新前の記録で変更の経緯を確かめられない場合は、再確認が必要です。"
+  ],
+  "refs": ["#927", "#1595", "#435", "mcs/homecare/pharmacy/migrations/0075_onsite_visit_order.sql", "mcs/homecare/pharmacy/pharmacy_onsite_checks.py", "mcs/homecare/pharmacy/pharmacy_onsite_answers.py", "mcs/homecare/pharmacy/pharmacy_visit_tasks.py", "tests/homecare/test_pharmacy_onsite_completion.py"]
+}

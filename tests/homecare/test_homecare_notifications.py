@@ -419,6 +419,87 @@ def test_notifications_poll_etag_304_and_invalidation(tmp_path):
         conn.close()
 
 
+def _notification_aggregates(db, read):
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        result = read()
+    finally:
+        db.set_trace_callback(None)
+    aggregates = ["max" if "MAX(notification_id)" in sql else "count"
+                  for sql in statements if "FROM staff_notifications " in sql
+                  and ("MAX(notification_id)" in sql or "COUNT(*)" in sql)]
+    return result, aggregates
+
+
+def test_empty_notification_snapshot_skips_only_counts_not_dismissed_items(db):
+    actor, *_ = _setup_tenant(db)
+
+    def read(route="notifications", **params):
+        return _notification_aggregates(db, lambda: homecare_api.read(
+            db, route, {"actor": str(actor), **params}, registry=REGISTRY))
+
+    nid, = _saved(homecare_notifications.emit_tx, db, recipients=[actor], category="mcs_urgent",
+                  title="合成通知", entity_type="mcs_message", entity_id=1, dedupe_key="synthetic:1")
+    filtered, queries = read(q="該当なし")
+    assert not filtered["items"] and filtered["unread_total"] == 1
+    assert queries == ["max", "count", "count", "count"]
+
+    homecare_notifications.dismiss(db, nid, actor=actor)
+    hidden, queries = read(dismissed="1")
+    assert [row["notification_id"] for row in hidden["items"]] == [nid]
+    assert hidden["latest_id"] == hidden["unread_total"] == 0 and queries == ["max"]
+    poll, queries = read("notifications.poll")
+    assert poll["dismissal_revision"] and not poll["new_items"] and queries == ["max"]
+
+    # A zero INTEGER PRIMARY KEY still names a visible row. Only NULL proves absence.
+    homecare_notifications.undismiss(db, nid, actor=actor)
+    db.execute("UPDATE staff_notifications SET notification_id=0 WHERE notification_id=?", (nid,))
+    visible, queries = read()
+    assert visible["latest_id"] == 0 and visible["unread_total"] == 1
+    assert queries == ["max", "count", "count", "count"]
+
+
+def test_direct_notification_reads_keep_latest_id_last_even_in_a_borrowed_transaction(db):
+    actor, *_ = _setup_tenant(db)
+
+    def check():
+        for read in (homecare_notifications.unread_counts, homecare_notifications.poll, homecare_notifications.listing):
+            _, queries = _notification_aggregates(db, lambda read=read: read(db, actor=actor))
+            assert queries == ["count", "count", "count", "max"]
+
+    check()
+    with homecare_store.read_snapshot(db):
+        check()
+
+
+def test_first_arrival_during_notification_snapshot_is_delivered_on_the_next_poll(db, tmp_path):
+    actor, *_ = _setup_tenant(db)
+
+    def poll():
+        return homecare_api.read(db, "notifications.poll", {"actor": str(actor)}, registry=REGISTRY)
+
+    inserted = []
+    writer = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+
+    def arrive(sql):
+        if not inserted and "MAX(notification_id)" in sql:
+            inserted.extend(_saved(homecare_notifications.emit_tx, writer, recipients=[actor], category="mcs_urgent",
+                                   title="合成通知", entity_type="mcs_message", entity_id=1, dedupe_key="synthetic:1"))
+
+    db.set_trace_callback(arrive)
+    try:
+        before = poll()
+    finally:
+        db.set_trace_callback(None)
+        writer.close()
+    assert len(inserted) == 1
+    assert before["latest_id"] == before["unread_total"] == 0 and not before["new_items"]
+    after = poll()
+    assert after["latest_id"] == inserted[0] and after["unread_total"] == 1
+    assert [row["notification_id"] for row in after["new_items"]] == inserted
+
+
 def test_poll_first_notification_from_zero_and_scoped_mark_all_read(db):
     s1, s2, _s3, _p1 = _setup_tenant(db)
     # Empty initial poll returns no historical new_items

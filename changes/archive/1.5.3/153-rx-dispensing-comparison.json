@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "処方と調剤資料の明細を照合する仕組み",
+  "summary": "処方と自局のお薬手帳の明細を、薬の規格・用法・量・日数などに分けて照合できるようにしました。同じ薬が複数行にある場合や分割調剤でも、行の順番だけで対応を決めません。",
+  "upgrade": "照合だけでは、登録済みの処方や調剤の記録は変わりません。",
+  "details": [
+    "片側に記載がない薬や、単位が異なり換算できない量は、差がない場合と区別します。",
+    "調剤日数が短くても、残薬を使ったとは判断しません。",
+    "手帳の用法補足や薬の規格を正確に比べられない場合は、一致と表示しません。用法の正式名称は候補を探す手掛かりに限り、薬の対応付けは確定しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_read_context.py",
+    "tests/homecare/test_pharmacy_read_supplement_match.py"
+  ]
+}

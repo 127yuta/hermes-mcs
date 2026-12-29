@@ -39,7 +39,7 @@ def test_attachment_destination_uses_ledger_identity(tmp_path, monkeypatch):
         ],
         attachment_saved=lambda *a, **kw: None,
         attachment_failed=lambda *a, **kw: None,
-        pending_notify_message_ids=lambda: [],
+        pending_notify_message_ids=lambda *, for_attachments: [],
         db=None,
     )
     monkeypatch.setattr(collection_stages.attachment_refetch, 'due_candidate', lambda conn: None)
@@ -99,20 +99,21 @@ def test_notify_pending_attachments_jump_download_queue(tmp_path,
     without files and an accepted event never re-sends them."""
     db = _ledger(tmp_path)
     db.upsert_patient_info(_unread_patient(1))
-    db.save_messages([_message(mid) for mid in [*range(100, 110), 999]])
-    # deep backlog of older pending attachments
-    for i in range(10):
+    db.save_messages([_message(mid) for mid in [*range(100, 132), 999]])
+    # More older files than the stage can download in one tick.
+    for i in range(32):
         db.db.execute(
             "INSERT INTO attachments(message_id,file_id,name,url,"
             "created_at) VALUES(?,?,?,?,?)",
-            (100 + i, f"old{i}", "old.bin", "u_old", time.time()))
+            (100 + i, f"old{i}", "old.bin", f"u_old{i}", time.time()))
     # the newly-notified message's attachment sits at the back (FIFO)
     db.db.execute(
         "INSERT INTO attachments(message_id,file_id,name,url,"
         "created_at) VALUES(?,?,?,?,?)",
         (999, "new", "new.bin", "u_new", time.time()))
     db.db.commit()
-    db.outbox_add("new_messages", 1, {"message_ids": [999]})
+    # The 501st valid ID must not promote its file, even after 500 duplicates.
+    db.outbox_add("new_messages", 1, {"message_ids": [999] * 500 + [131]})
 
     # priority ordering: the notify-referenced attachment comes first
     due = db.attachments_due(
@@ -137,7 +138,7 @@ def test_notify_pending_attachments_jump_download_queue(tmp_path,
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(tmp_path))
     collection_stages.stage_attachments(adapter, db, {"errors": []},
                                 time.monotonic() + 60)
-    assert seen[0] == "u_new"
+    assert seen == ["u_new", *(f"u_old{i}" for i in range(29))]
     db.close()
 
 
