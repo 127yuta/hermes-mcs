@@ -361,6 +361,99 @@ async function residualSchedule() {
 }
 module.exports.push(whenPharmacy(collected("1758 residual day eligibility", residualSchedule)));
 
+async function residualEvidenceScope() {
+  const {document} = require("../runtime");
+  const hc = require("node:vm").runInContext("hc", sandbox);
+  const before = {actor: hc.actor, patient: hc.patient, scope: hc.scope};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const pending = [], calls = [], posts = [], host = document.createElement("div");
+  document.body.append(host);
+  try {
+    Object.assign(hc, {patient: 7, actor: 1, scope: "all"});
+    const row = {patient_id: 7, drug_name: "合成薬A", item_key: 11, version: 3, remaining: 6, unit: "錠"};
+    const rx = {patient_id: 7, prescription_id: 2, version: 4, issued_on: "2026-01-05",
+      instructions: [], lines: [{drug_name: row.drug_name, quantity_unit: "錠"}], residual_day_reasons: [""]};
+    const data = {patient_id: 7, prescription_id: 2, version: 4, places: [
+      {source: "self", result: "set", visit_date: "2026-01-08", current: true, targets: [{item_key: 11}]},
+      {source: "family", current: true, targets: [{item_key: 99}]}
+    ], counts: [{...row, candidate_lines: [1], reasons: ["in_use"], quantity: 9,
+      uses: [{used_quantity: 3, scope: "other_source"}, {used_quantity: 2, cancelled_at: 1}]}],
+      supply: {adjustments: [{kind: "runout", active: true, adjusted_on: "2026-01-26", period_conflict: true}],
+        forecast: {dates: {runout: {correction: {observation_state: "recounted"}}},
+        observed: {visit_date: "2026-01-08", covers: "previous",
+        includes_visit_day: false, remaining_days: 5, dates: {runout: "2026-01-28"}}}}};
+    sandbox.hcPost = async op => {posts.push(op);};
+    sandbox.api = async (path, params) => {
+      if (path === "hc/pharmacy/prescriptions") return {items: [rx, {...rx, prescription_id: 3}]};
+      calls.push([path, params.part, params.patient, params.prescription]);
+      return new Promise(resolve => pending.push(resolve));
+    };
+    const form = await sandbox.residualUseForm(row, () => {});
+    host.append(form);
+    const selection = form.querySelector('[name="prescription"]');
+    const select = value => {
+      selection.value = value;
+      selection.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    };
+    select("3:1");
+    select("2:1");
+    assert.deepEqual(calls, [3, 2].map(id => ["hc/pharmacy/residuals", "evidence", 7, id]));
+    pending.pop()(data);
+    await settle();
+    pending.pop()({...data, prescription_id: 3, supply: {adjustments: [], forecast: null}});
+    await settle();
+    assert.match(content(form), /9錠.*別の処方元で活用 3錠.*残り 6錠/);
+    assert.match(content(form), /本人の申告/);
+    assert.match(content(form), /処方元全体.*5日分.*前回分のみ.*当日を除く/);
+    assert.match(content(form), /残薬からの計算日.*1月28日/);
+    assert.doesNotMatch(content(form), /確定待ち/);
+    assert.doesNotMatch(content(form), /2錠|家族の申告/);
+    assert.match(content(form), /1月26日.*再確認.*服用期間と合いません/);
+    select("2:1");
+    pending.pop()({...data, supply: {adjustments: [], forecast: {...data.supply.forecast,
+      dates: {runout: {calculated: "2026-01-19", correction: null}}}}});
+    await settle();
+    assert.match(content(form), /1月28日.*残薬から・確定待ち/);
+    assert.match(content(form), /いまの計算日.*1月19日/);
+    const places = ["morning", "evening", "unknown"].map((timing, index) => ({
+      source: "direct", timing, result: ["set", "empty", "unclear"][index], current: true, witnessed: index < 2,
+      visit_date: "2026-01-08", observed_at: "2026-01-07T09:30", targets: [{item_key: 11}],
+      starts_on: index < 2 ? "2026-01-09" : null, ends_on: index < 2 ? "2026-01-09" : null,
+    }));
+    select("2:1");
+    pending.pop()({...data, places, supply: {...data.supply, forecast: {}}});
+    await settle();
+    assert.match(content(form), /2026-01-09 ・ 朝 ・ 職員が現認 ・ セットあり ・ 確認 2026-01-07 09:30/);
+    assert.match(content(form), /2026-01-09 ・ 夕 ・ 職員が現認 ・ 空/);
+    assert.match(content(form), /対象日不明.*現物の範囲未確認/);
+    assert.match(content(form), /処方元全体.*薬が切れる日の補正/);
+    select("");
+    assert.doesNotMatch(content(form), /9錠|本人の申告/);
+    for (const invalid of [{patient_id: 8}, {prescription_id: 3}, {version: 5}, {counts: [{...row, version: 5}]}]) {
+      select("2:1");
+      pending.pop()({...data, ...invalid});
+      await settle();
+      assert.doesNotMatch(content(form), /9錠|本人の申告/);
+      assert.match(content(form), /読み込めません|照合できません/);
+    }
+    for (const key of ["patient", "actor", "scope"]) {
+      const old = hc[key];
+      select("2:1");
+      hc[key] = key === "scope" ? "mine" : 8;
+      pending.pop()(data);
+      await settle();
+      assert.doesNotMatch(content(form), /9錠|本人の申告/);
+      hc[key] = old;
+    }
+    assert.deepEqual(posts, []);
+  } finally {
+    host.remove();
+    Object.assign(hc, before);
+    Object.assign(sandbox, saved);
+  }
+}
+module.exports.push(whenPharmacy(collected("1759 residual evidence scope", residualEvidenceScope)));
+
 async function visitPaperInputs() {
   const {document} = require("../runtime");
   const hc = require("node:vm").runInContext("hc", sandbox);
