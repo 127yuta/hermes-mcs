@@ -758,17 +758,36 @@ class TestPaperTrace(TestCase):
         self.assertEqual((registered["origin_position"], registered["split_current"], registered["change_restrictions"]),
                          (2, 10, []))
 
+    def _linked_split(self, row_ids, excluded, *, count=3, candidates=True, usage="１日２回朝夕食前　服用"):
+        # 辞書があれば1・2は先発品、4行の例の3・4は後発品に決まる。2・3は共通のHOTコード。
+        first, second = "合成先発錠５ｍｇ", "合成後発錠５ｍｇ"
+        drugs = [f"2,690000011,{first}", f"6,999000001,{first}"]
+        if count == 3:
+            drugs.append("6,999000001,合成先発５ｍｇ錠")
+        if count == 4:
+            drugs.extend((f"6,999000001,{second}", f"6,999000002,{second}"))
+
+        def rp(i, drug):
+            days, text = (10, usage) if i == count else (14, origin.USAGE)
+            rows = [f"101,{i},1,,{days * 2}", f"102,{i},{days},{days * 2}", f"111,{i},1,,{text},2",
+                    f"201,{i},1,1,{drug},2,1,錠"]
+            if i != count:
+                rows.append(f"281,{i},1,1,3,後発品変更不可,")
+            return rows
+
+        self._split_case(*(row for i, drug in enumerate(drugs[1:], 2) for row in rp(i, drug)), first=rp(1, drugs[0]))
+        names = {first: _candidate("690000011"), second: _candidate("690000012")} if candidates else {}
+        with patch.object(session, "_candidate_lookup", return_value={"name": names}):
+            body = self.request("split", row_ids=row_ids, excluded=excluded)
+        last = body["values"]["lines"][row_ids.index(count)]
+        last.pop("selection_digest", None)
+        last.update(code_system="yj", drug_code="9990000F1002", drug_name="合成先発５ｍｇ錠")
+        return body
+
     def test_excluded_row_connects_a_confirmed_receipt_to_another_rows_original_code(self):
-        name = "合成先発錠５ｍｇ"
-        # 1・2行目は同じ製品で指示も同じ。2・3行目は原コードだけが一致する。
-        self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,28", "102,2,14,28",
-                         f"111,2,1,,{origin.USAGE},2", f"201,2,1,1,6,999000001,{name},2,1,錠",
-                         "281,2,1,1,3,後発品変更不可,", "101,3,1,,20", "102,3,10,20",
-                         "111,3,1,,１日２回朝夕食前　服用,2", "201,3,1,1,6,999000001,合成先発５ｍｇ錠,2,1,錠")
-        with patch.object(session, "_candidate_lookup", return_value={"name": {name: _candidate("690000011")}}):
-            body = self.request("split", row_ids=(3,), excluded=(1, 2))
+        body = self._linked_split((3,), (1, 2))
         row, = body["values"]["lines"]
-        row.update(code_system="yj", drug_code="9990000F1001", drug_name=name)
+        row.update(drug_code="9990000F1001", drug_name="合成先発錠５ｍｇ")
         shown = self.write("preview", body)
         for kept in (1, 2):
             wrong = deepcopy(body)
@@ -776,6 +795,139 @@ class TestPaperTrace(TestCase):
             self._reject_paper_assignment(wrong, shown["digest"])
         saved = self.save(body, expected_digest=shown["digest"])
         self.assertEqual(saved["paper_origin"]["trace"], {"row_ids": [3], "excluded": [1, 2]})
+
+    def _linked_edit(self, saved, ids):
+        paper_origin = saved["paper_origin"]
+        by_id = dict(zip(paper_origin["trace"]["row_ids"], saved["lines"], strict=True))
+        lines = [{**by_id[pos], "rp_no": i} for i, pos in enumerate(ids, 1)]
+        excluded = [i for i in range(1, len(paper_origin["lines"]) + 1) if i not in ids]
+        snap = {**paper_origin, "trace": {"row_ids": list(ids), "excluded": excluded}}
+        return {"id": saved["prescription_id"], "expected_version": saved["version"], "values": {
+            "lines": lines, "prep_groups": [], "mixes": [], "paper_origin": snap}}
+
+    def _check_linked_edit(self, saved, *, days=10):
+        key = saved["prescription_id"]
+        kept = len(saved["paper_origin"]["lines"])
+        edit = self._linked_edit(saved, [kept])
+        edit["values"]["lines"][0].update(drug_code="9990000F1001", drug_name="合成先発錠５ｍｇ", days=days)
+        # 読取セッションも辞書もない。第1版の原行と直前版の明細だけを参照する。
+        with (patch.object(session, "STORE", session.Store()),
+              patch.object(session, "_candidate_lookup", side_effect=AssertionError),
+              patch.object(products, "_lookup", return_value={})):
+            shown = self.write("preview", edit)
+            wrong = self._linked_edit(saved, [1])
+            wrong["values"]["lines"] = edit["values"]["lines"]
+            self._reject_paper_assignment(wrong, shown["digest"])
+            self.assertEqual(self.history(key)["version"], saved["version"])
+            self.save(edit, expected_digest=shown["digest"])
+        for record in (shown, self.history(key)):
+            self.assertNotIn("read_products", json.dumps(record))
+            row, = record["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((row["origin_position"], row["days"], row["split_current"], row["change_restrictions"]),
+                             (kept, days, 10, []))
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        dose, = previous["fill_basis"]["doses"]
+        self.assertEqual((dose["original"], dose["days"]), (kept, days))
+        again = self.scan("split")
+        self.assertEqual(again["fill"], previous["fill_basis"]["paper"])
+        portion, = again["fill"]["portions"]
+        self.assertEqual((portion["positions"], portion["current"]), ([kept], 10))
+
+    def test_correction_after_excluding_the_link_between_a_receipt_and_a_hot_code(self):
+        body = self._linked_split((1, 3), (2,))
+        forged = deepcopy(body)
+        forged["read"]["read_products"] = []
+        self._reject_paper_assignment(forged, "0" * 64, "read")
+        saved = self.save(body)
+        forged = self._linked_edit(saved, [1, 3])
+        forged["values"]["paper_origin"]["read_products"] = []
+        self._reject_paper_assignment(forged, "0" * 64)
+        self._check_linked_edit(saved)
+        self.assertEqual(paper.original_paper_origin(self.db, saved["prescription_id"]), saved["paper_origin"])
+
+    def test_correction_keeps_the_read_product_when_both_rows_were_registered_with_different_codes(self):
+        self._check_linked_edit(self.save(self._linked_split((2, 1), (), count=2)), days=9)
+
+    def test_unresolved_excluded_name_still_checks_the_other_row_with_the_same_hot_code(self):
+        self._check_linked_edit(self.save(self._linked_split((3, 1), (2,), candidates=False)))
+
+    def test_original_without_read_products_uses_its_excluded_codes_and_names_only_for_comparison(self):
+        body = self._linked_split((1, 3), (2,))
+        snap = self.write("preview", body)["paper_origin"]
+        saved = prescriptions.create(self.db, body["values"], actor=self.actor)
+        key = saved["prescription_id"]
+        with transaction(self.db):
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, snap)
+        saved = self.history(key)
+        correct = self._linked_edit(saved, [3])
+        correct["values"]["lines"][0].update(drug_code="9990000F1001", drug_name="合成先発錠５ｍｇ")
+        shown = self.write("preview", correct)
+        wrong = self._linked_edit(saved, [1])
+        wrong["values"]["lines"] = correct["values"]["lines"]
+        self._reject_paper_assignment(wrong, shown["digest"])
+        self.save(correct, expected_digest=shown["digest"])
+        self.assertEqual(self.history(key)["paper_origin"]["trace"]["row_ids"], [3])
+
+    def test_different_confirmed_products_with_the_same_name_and_usage_can_change_days(self):
+        name = "合成先発錠５ｍｇ"
+        item = {**_candidate("690000011")[1], "code": "690000015"}
+
+        def lookup(codes):
+            return {**origin.lookup(codes), **({"690000015": item} if "690000015" in codes else {})}
+
+        with (patch.object(products, "_lookup", lookup),
+              patch.object(session, "_candidate_lookup", return_value={"name": {name: ("690000015", item)}})):
+            body = self._pending_pair(f"2,690000011,{name}", f"6,999000001,{name}",
+                                      usage=origin.USAGE, row_ids=(1, 2), excluded=())
+            saved = self.save(body)
+        edit = self._linked_edit(saved, [2])
+        edit["values"]["lines"][0]["days"] = 9
+        after = self.save(edit)
+        row, = self.history(after["prescription_id"])["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual((row["drug_code"], row["days"], row["split_current"], row["change_restrictions"]),
+                         ("690000015", 9, 10, []))
+
+    def test_one_excluded_makerless_name_does_not_join_different_products(self):
+        name = "合成先発錠５ｍｇ"
+        self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,28", "102,2,14,28",
+                         f"111,2,1,,{origin.USAGE},2", f"201,2,1,1,1,,{name},2,1,錠",
+                         "281,2,1,1,3,後発品変更不可,", "101,3,1,,20", "102,3,10,20",
+                         f"111,3,1,,{origin.USAGE},2", f"201,3,1,1,4,9990000F1002,{name}「乙」,2,1,錠",
+                         first=["101,1,1,,28", "102,1,14,28", f"111,1,1,,{origin.USAGE},2",
+                                f"201,1,1,1,4,9990000F1001,{name}「甲」,2,1,錠"])
+        body = self.request("split", row_ids=(3, 1), excluded=(2,))
+        for row, code, maker in zip(body["values"]["lines"], ("9990000F1002", "9990000F1001"), ("乙", "甲"), strict=True):
+            row.update(code_system="yj", drug_code=code, drug_name=f"{name}「{maker}」")
+        edit = self._linked_edit(self.save(body), [3])
+        edit["values"]["lines"][0]["days"] = 9
+        saved = self.save(edit)
+        self.assertEqual(saved["paper_origin"]["trace"]["row_ids"], [3])
+
+    def test_two_excluded_rows_connect_different_hot_codes_through_their_read_products(self):
+        self._check_linked_edit(self.save(self._linked_split((4, 1), (3, 2), count=4)))
+
+    def test_two_unresolved_names_on_the_same_hot_code_still_connect_the_outer_rows(self):
+        self._check_linked_edit(self.save(self._linked_split((1, 4), (2, 3), count=4, candidates=False)))
+
+    def test_reordering_and_excluding_links_in_later_editions_preserves_the_first_edition(self):
+        saved = self.save(self._linked_split((1, 2, 3, 4), (), count=4))
+        for removed_id, ids in ((3, [4, 1, 2]), (2, [1, 4])):
+            edit = self._linked_edit(saved, ids)
+            # 訂正した紙の原コードや薬名からは、除外した2行を介する関係を復元できない。
+            removed = edit["values"]["paper_origin"]["lines"][removed_id - 1]
+            removed.update(drug_code=f"99900001{removed_id}", drug_name="合成別薬")
+            saved = self.save(edit)
+        self._check_linked_edit(saved, days=9)
+
+    def test_ambiguous_days_cannot_decide_between_restrictions_across_an_excluded_row(self):
+        saved = self.save(self._linked_split((3, 1), (2,), usage=origin.USAGE))
+        for kept in (1, 3):
+            edit = self._linked_edit(saved, [kept])
+            edit["values"]["lines"][0].update(code_system="yj", drug_code="9990000F1001",
+                                                drug_name="合成先発錠５ｍｇ", days=9)
+            self._reject_paper_assignment(edit, "0" * 64)
+        self.assertEqual(self.history(saved["prescription_id"])["version"], 1)
 
     def test_same_source_code_checks_both_courses_regardless_of_which_names_resolve(self):
         first, second = "合成先発錠５ｍｇ", "合成後発錠５ｍｇ"
