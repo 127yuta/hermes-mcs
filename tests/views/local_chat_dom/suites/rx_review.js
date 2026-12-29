@@ -752,6 +752,13 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
       await pending; await settle();
       h.model[key] = previous;
       assert.equal(h.reviews.length, before + 1, "no stale conflict dialog after changing " + key);
+      await retry.onclick();
+      assert.equal(h.reviews.length, before + 1, "restoring the scope alone cannot revive the refused edition");
+      assert.equal(retry.getAttribute("aria-disabled"), "true");
+      h.answers["hc/pharmacy/prescriptions"] = {items: [waiting]};
+      stale.entryVisibility(true);
+      await stale.entryVisibility(false);
+      assert.equal(retry.getAttribute("aria-disabled"), null, "the same edition has been verified on return");
     }
     h.answers["hc/pharmacy/prescriptions"] = {items: [latest]};
     h.writes["pharmacy/prescription.update"] = rejected;

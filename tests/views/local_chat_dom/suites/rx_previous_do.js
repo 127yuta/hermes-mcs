@@ -949,6 +949,49 @@ async function checkInterruptedList(outcome, timing) {
   }
 }
 
+async function checkPreviousBeforeDetail(step) {
+  const h = rxWorkspaceHarness(), hidden = document.hidden, record = rxPreviousRecord();
+  const page = {items: [record], previous: [sourceOf(record)]};
+  const prompt = step === "replace";
+  h.answers[route] = prompt ? page : null;
+  const form = h.run("rxForm")(1, null, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    form.grid.load([rxElectronicLine("合成の手入力錠")], [], [], [1]);
+    h.type(form, "2026-12-24", form.querySelector('[name="issued_on"]'));
+    let finish;
+    if (prompt) h.review(() => new Promise(resolve => {finish = () => resolve(false);}));
+    else h.answers[route] = () => new Promise(resolve => {finish = () => resolve(step === "failed" ? null : page);});
+    const copying = form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.equal(typeof finish, "function");
+    const fresh = {...h.patient, allergies_digest: "e".repeat(64),
+      allergies: {items: [{kind: "allergy", cause: "更新後の合成原因"}], none: {}}};
+    const start = h.reads.length;
+    document.hidden = true;
+    form.entryVisibility(true);
+    h.answers["hc/patient"] = {patient: fresh};
+    document.hidden = false;
+    await form.entryVisibility(false);
+    finish();
+    await copying;
+    assert.equal(h.created().length, 0);
+    h.review(options => options.collect());
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.equal(body.values.lines[0].drug_name, "合成の手入力錠");
+    assert.equal(body.expected_allergies_digest, fresh.allergies_digest);
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /更新後の合成原因/);
+    assert.equal(h.reads.slice(start).filter(([name]) => name === "hc/patient").length, 1);
+  } finally {
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkInterruptedPatient(order, change) {
   const h = rxWorkspaceHarness(), hidden = document.hidden;
   const record = rxPreviousRecord({effective_source_id: 17});
@@ -1136,4 +1179,5 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
   whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, newerChoices, pendingTargets,
-    interruptedPatients, interruptedLists);
+    interruptedPatients, interruptedLists, ["retry", "failed", "replace"].map(step =>
+      whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));
