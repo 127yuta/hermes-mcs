@@ -847,6 +847,7 @@ async function checkDirectoryPublication() {
   const station = byId("patient-station"), previousStation = station.value;
   const saved = {hc: {...hc}, state: {...state}, directory: document.body.dataset.directory,
     pending: run("pendingSnapshotGeneration"), search: search.value, badges: run("hcNav").refreshNavBadges,
+    hidden: document.hidden, schema: run("hcNav").loadProfileFields,
     api: sandbox.api, fetch: sandbox.workspaceFetch};
   const snapshot = generation_id => ({generation_id, generated_at: 1793491200});
   const mismatch = "cursor_scope_or_generation_changed";
@@ -911,6 +912,14 @@ async function checkDirectoryPublication() {
     assert.equal(unchanged.length, 1);
     assert.match(content(list), /合成4/);
     let send;
+    const firstRead = exercise(n => n === 1 ? new Promise(resolve => {send = resolve;}) : people(5));
+    state.generation = null;
+    const startup = load();
+    state.generation = "old";  // The counts arrived while the directory was pending.
+    send(people(3));
+    assert.equal(await startup, true);
+    assert.equal(firstRead.length, 3);
+    assert.match(content(list), /合成5/);
     const stale = exercise(() => people(5), () => new Promise(resolve => {send = resolve;}));
     const previous = load();
     await settle();
@@ -948,8 +957,9 @@ async function checkDirectoryPublication() {
     const submit = async (delayed, probe) => {
       const calls = exercise(n => n === 1 ? people(1) : delayed && n === 3 ?
         new Promise(resolve => {send = resolve;}) : people(8), probe);
-      hc.people = people(7, "old").items;
+      hc.people = [...people(7, "old").items, room(4)];
       run("renderHcPatients")(hc.people, true, "");
+      byId("directory-filter").querySelectorAll("button").find(b => b.dataset.link === "ledger").onclick();
       search.value = "合成";
       await search.oninput();
       const done = load({searchMode: "submit"});
@@ -975,6 +985,7 @@ async function checkDirectoryPublication() {
       await search.oninput();
       send(phase === "probe" ? snapshot("new") : people(8));
       await done;
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger", phase);
       search.value = "";
       await search.oninput();
       assert.equal(state.generation, "new");
@@ -1003,7 +1014,38 @@ async function checkDirectoryPublication() {
     assert.deepEqual(Array.from(hc.people, row => row.patient_id), [9]);
     assert.match(content(list), /合成9/);
     assert.doesNotMatch(content(list), /読み込めません/);
+    document.body.dataset.directory = "true";
+    exercise(() => new Promise(resolve => {send = resolve;}));
+    hc.people = people(7, "old").items;
+    run("renderHcPatients")(hc.people, true, "");
+    search.value = "合成";
+    await search.oninput();
+    const suspended = load({searchMode: "submit"});
+    search.value = "合成8";
+    await search.oninput();
+    document.hidden = true;
+    send(people(8));
+    await suspended;
+    document.hidden = false;
+    assert.equal(hc.people.length, 0);
+    assert.equal(list.querySelector(".directory-feedback"), null);
+    assert.match(content(list), /表示内容が変わりました/);
+    run("hcNav").loadProfileFields = async () => null;
+    for (const phase of ["probe", "retry"]) {
+      document.body.dataset.directory = "true";
+      const {done} = await submit(phase === "retry", phase === "probe" ?
+        () => new Promise(resolve => {send = resolve;}) : undefined);
+      await run("openNewHcPatient")();
+      send(phase === "probe" ? snapshot("new") : people(8));
+      await done;
+      assert.equal(list.getAttribute("aria-busy"), null);
+      assert.doesNotMatch(content(list), /読み込んでいます/);
+      assert.match(content(list), /もう一度読み込む/);
+      assert.equal(byId("patient-name").textContent, "新しい患者");
+    }
   } finally {
+    document.hidden = saved.hidden;
+    run("hcNav").loadProfileFields = saved.schema;
     station.value = previousStation;
     Object.assign(hc, saved.hc);
     Object.assign(state, saved.state);

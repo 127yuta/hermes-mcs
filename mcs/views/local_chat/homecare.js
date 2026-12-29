@@ -706,13 +706,13 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
   let confirming = searchMode === "submit" && q && directory?.matches(q);
   const request = ++hc.request;
   const view = hc.view;
-  // The normal sidebar read belongs to the request, even as the chart opens.
-  // Only recovery belongs to the full directory view that started it.
-  let recovering = false;
-  const current = () => request === hc.request && (!recovering || view === hc.view);
+  // A chart can keep the sidebar and its request. Only replace our own placeholder.
+  let loading;
+  const current = () => request === hc.request && (!loading || $("patients").firstChild === loading);
   clearSearchError(search);
   function showLoading() {
-    $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
+    loading = el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"});
+    $("patients").replaceChildren(loading);
     $("patient-count").textContent = "";
     $("directory-filter").replaceChildren();
     $("directory-count").classList.remove("has-undated");
@@ -746,23 +746,24 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
       onOutlookUnavailable: labels => {undated = labels;}});
     // Only the full directory may advance to another publication. A sidebar shares
     // its snapshot with the open chart, and an HTTP refusal is not a late success.
-    const {generation} = state, reader = careScopeGuard();
+    const requestedGeneration = state.generation, reader = careScopeGuard();
     // setScreen mounts the directory just after starting this read.
     const currentDirectory = () => current() && view === hc.view && reader() && hc.mode === "patients" &&
       hc.patientView === "unified" && document.body.dataset.directory;
-    const canRefresh = () => currentDirectory() && generation === state.generation &&
-      !document.hidden && !hasEditors(document.body) &&
-      !document.querySelector?.(".action-review");
     const reading = unified ? read().catch(async error => {
       if (error?.code !== "cursor_scope_or_generation_changed" || error.status != null ||
-          !generation || !canRefresh()) throw error;
-      // Discard the stale index even if the probe fails or the search term changes.
-      recovering = true;
+          !current()) throw error;
+      // A hidden tab or a failed probe must not leave stale search results selectable.
       hc.people = [];
       if (confirming) {
         confirming = false;
         showLoading();
       }
+      // A concurrent first read (e.g. the counts) may have established the page generation.
+      const generation = requestedGeneration || state.generation;
+      const canRefresh = () => currentDirectory() && generation === state.generation &&
+        !document.hidden && !hasEditors(document.body) && !document.querySelector?.(".action-review");
+      if (!generation || !canRefresh()) throw error;
       const pending = pendingSnapshotGeneration;
       const latest = await generationProbe({readOnly: true}).catch(() => null);
       if (!canRefresh() || !latest || latest.generation_id === generation ||
@@ -779,7 +780,11 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
     const rows = await reading;
     if (!current()) return;
     const typed = search.value.trim();
-    if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input", appliedFilters: filters});
+    if (q && queryChanged()) {
+      if (confirming) return false;
+      return loadHcPatients({searchMode: "input", appliedFilters: filters,
+        position: {indexed: true, filter: directory?.filter() || position?.filter}});
+    }
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows, undated.length > 0)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
