@@ -17,7 +17,9 @@ _STATES = {"blank": "空欄", "unfetched": "未取得", "unconfirmed": "未確�
 _SHOWN = ("recorded", "explicit_zero")
 # 今回分の根拠。別の処方・版・処方元のものは要約に使わない。
 _CURRENT = ("paper_qr", "original", "effective", "draft", "saved", "proposal", "actual", "notebook_actual")
-_UNUSABLE = ("cancelled", "same_day_cancelled", "other_source", "other_prescription")
+# 取消・別の処方や版・別の処方元。これらでない照会後指示があれば、原指示で代用しない。
+_SET_ASIDE = ("cancelled", "same_day_cancelled", "other_source", "other_prescription")
+_UNUSABLE = (*_SET_ASIDE, "unidentified")
 # #1855 の evaluate が根拠に出す項目。これ以外は写さない。
 _BASIS = ("adjustment_id", "version", "prescription_id", "prescription_version", "inquiry_id", "inquiry_version",
           "outcome")
@@ -66,7 +68,8 @@ def _check_rows(rows):
             _require(isinstance(entry.get("field"), str) and entry["field"], "rows.entries.field")
             value = entry.get("value")
             _require(type(value) in (type(None), str, int, float)
-                     and (type(value) is not float or math.isfinite(value)), "rows.entries.value")
+                     and (type(value) is not float or math.isfinite(value))
+                     and (not isinstance(value, str) or not value or value.strip()), "rows.entries.value")
             _require(_date(entry.get("issued_on")), "rows.entries.issued_on")
             _require(type(entry.get("unit")) in (type(None), str), "rows.entries.unit")
             for key in ("fetched", "confirmed", "cancelled"):
@@ -100,10 +103,14 @@ def _flags(entry, context, entries):
     source = entry.get("source_key")
     if source is not None and context.get("source_key") is not None and source != context["source_key"]:
         flags.append("other_source")
-    if entry["role"] in _CURRENT and any(
-            entry.get(key) not in (None, context[current])
-            for key, current in (("prescription_id", "prescription_id"), ("prescription_version", "version"))):
-        flags.append("other_prescription")
+    if entry["role"] in _CURRENT:
+        ids = ((entry.get("prescription_id"), context["prescription_id"]),
+               (entry.get("prescription_version"), context["version"]))
+        if any(mine is not None and mine != current for mine, current in ids):
+            flags.append("other_prescription")
+        # 処方ID・版がないか、処方元を照合できない根拠は今回分とみなさない。
+        if any(mine is None for mine, _ in ids) or (source is not None and context.get("source_key") is None):
+            flags.append("unidentified")
     if entry["role"] == "do_source":
         mine = entry.get("issued_on")
         days = [e.get("issued_on") for e in entries
@@ -154,18 +161,26 @@ def _text(item):
     return _STATES.get(item["state"]) or f"{item['value']}{item['unit'] or ''}"
 
 
-def _summary(evidence):
+def _summary(evidence, reflected):
     """変更した項目を単位付きで1行にし、比較できなかった項目と分ける。実績がない量を交付済みとは表さない。"""
     changes, held, compared = [], [], 0
     for field in dict.fromkeys(item["field"] for item in evidence
                                if item["role"] in ("effective", "original", "draft", "saved")):
-        base, base_reason = _pick(evidence, field, ("effective", "original"), _SHOWN, fallback=True)
+        instructed = reflected and any(
+            item["role"] == "effective" and item["field"] == field and not set(item["flags"]) & set(_SET_ASIDE)
+            for item in evidence)
+        base, base_reason = _pick(evidence, field, ("effective",) if instructed else ("effective", "original"),
+                                  _SHOWN, fallback=True)
         # 画面の入力が未取得・未確認なら、保存版で代わりに「一致」と言わない。
         now, now_reason = _pick(evidence, field, ("draft", "saved"), (*_SHOWN, "blank"), fallback=False)
         if not base or not now:
             reason = ("value_conflict" if "value_conflict" in (base_reason, now_reason)
                       else "no_base" if not base else "no_input")
             held.append({"field": field, "reason": reason})
+            continue
+        # 文字列と数は同じ量か判断できないので、変更とも一致とも言わない。
+        if now["state"] in _SHOWN and isinstance(base["value"], str) != isinstance(now["value"], str):
+            held.append({"field": field, "reason": "type_mismatch"})
             continue
         compared += 1
         if (base["value"], base["unit"]) == (now["value"], now["unit"]):
@@ -186,11 +201,12 @@ def _input_path(evidence):
 
 def _row(row, context):
     evidence, foreign = _evidence(row, context)
-    summary, status, held = _summary(evidence)
+    summary, status, held = _summary(evidence, context.get("inquiry_status") == "reflected")
     target = {"prescription_id": context["prescription_id"], "version": context["version"],
               "old_line": row["line_no"]} if summary else None
     return {"line_no": row["line_no"], "drug_name": row.get("drug_name"), "summary": summary,
-            "summary_status": status, "not_compared": held, "input_path": _input_path(evidence), "evidence": evidence, "excluded_entries": foreign,
+            "summary_status": status, "not_compared": held, "input_path": _input_path(evidence),
+            "evidence": evidence, "excluded_entries": foreign,
             "manual": deepcopy(row.get("manual", {})), "return_ref": target}
 
 
@@ -207,7 +223,8 @@ def _unlisted(followups, context):
         for found in followups["candidates"]:
             basis = [{key: deepcopy(e[key]) for key in _BASIS if key in e} for e in found["evidence"]]
             previous = dict.fromkeys((e["prescription_id"], e["prescription_version"]) for e in basis)
-            items.append({"previous_regular": [{"prescription_id": i, "version": v} for i, v in previous],
+            prescriptions = [{"prescription_id": i, "version": v} for i, v in previous]
+            items.append({"non_dispensed_prescription": prescriptions,
                           "non_dispensed_basis": basis, "current_listing": "not_listed",
                           "source": {key: found[key] for key in
                                      ("source_prescription_id", "source_prescription_version", "source_position")},
@@ -221,6 +238,7 @@ def build(context, expected, rows, *, followups=None):
     """context は現在の画面、expected は根拠を読んだ時点。失効時は当回の手入力だけを返す。"""
     _require(isinstance(context, dict) and all(_positive(context.get(k)) for k in _IDS), "context")
     _require(_date(context.get("issued_on")) and _number(context.get("source_key")), "context")
+    _require(all(type(context.get(key)) in (type(None), bool) for key in ("allowed", "disabled")), "context")
     _require(isinstance(expected, dict), "expected")
     _require(followups is None or isinstance(followups, dict), "followups")
     _check_rows(rows)
@@ -228,7 +246,8 @@ def build(context, expected, rows, *, followups=None):
     status, unlisted, held = ("stale", [], None) if reasons else _unlisted(followups, context)
     if reasons:
         shown = [{"line_no": row["line_no"], "drug_name": None, "summary": None, "input_path": None,
-                  "summary_status": "not_compared", "not_compared": [], "evidence": [], "excluded_entries": 0, "manual": deepcopy(row.get("manual", {})),
+                  "summary_status": "not_compared", "not_compared": [], "evidence": [], "excluded_entries": 0,
+                  "manual": deepcopy(row.get("manual", {})),
                   "return_ref": None} for row in rows]
     else:
         shown = [_row(row, context) for row in rows]

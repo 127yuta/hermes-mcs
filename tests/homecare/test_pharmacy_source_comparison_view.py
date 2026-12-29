@@ -18,7 +18,8 @@ CONTEXT = {"patient_id": 10, "prescription_id": 300, "version": 2, "allowed": Tr
 
 
 def entry(role, value, unit="日", **extra):
-    return {"patient_id": 10, "line_no": 1, "role": role, "field": "days", "value": value, "unit": unit, **extra}
+    return {"patient_id": 10, "line_no": 1, "role": role, "field": "days", "value": value, "unit": unit,
+            "prescription_id": 300, "prescription_version": 2, **extra}
 
 
 def row(*entries, **extra):
@@ -45,8 +46,7 @@ def zero_dispense_result():
                 "category": "residual", "outcome": "not_dispensed", "scope": "linked", "role": "continue",
                 "prescription_id": 200, "prescription_version": 1, "source_prescription_id": 100,
                 "source_prescription_version": 1, "source_position": 1}
-    found = zero.evaluate(10, 300, prescriptions=papers, adjustments=[residual], decisions=[], confirmations=[])
-    return found
+    return zero.evaluate(10, 300, prescriptions=papers, adjustments=[residual], decisions=[], confirmations=[])
 
 
 class SourceComparisonViewTest(unittest.TestCase):
@@ -73,8 +73,8 @@ class SourceComparisonViewTest(unittest.TestCase):
         result = build(row(), followups=found)
         self.assertEqual(("ok", 1, 0), (result["unlisted_status"], result["row_count"], result["unlisted_held"]))
         item, = result["unlisted"]
-        self.assertEqual(["previous_regular", "non_dispensed_basis", "current_listing"], list(item)[:3])
-        self.assertEqual([{"prescription_id": 200, "version": 1}], item["previous_regular"])
+        self.assertEqual(["non_dispensed_prescription", "non_dispensed_basis", "current_listing"], list(item)[:3])
+        self.assertEqual([{"prescription_id": 200, "version": 1}], item["non_dispensed_prescription"])
         self.assertEqual(("not_listed", None), (item["current_listing"], item["return_ref"]))
         for word in ("中止", "再開", "resume", "stop"):
             self.assertNotIn(word, str(result))
@@ -158,16 +158,21 @@ class SourceComparisonViewTest(unittest.TestCase):
     def test_rejects_untyped_values_instead_of_ignoring_them(self):
         for key, bad in (("fetched", 0), ("confirmed", 0), ("cancelled", 1), ("cancelled", "true"), ("unit", 5),
                          ("prescription_id", True), ("prescription_version", "2"), ("source_key", True),
-                         ("value", float("nan")), ("value", float("inf")), ("issued_on", "zzz")):
+                         ("value", float("nan")), ("value", float("inf")), ("value", "　 "), ("issued_on", "zzz")):
             with self.subTest(key=key, bad=bad):
                 self.assert_rejected(f"rows.entries.{key}", [row(dict(entry("draft", 1), **{key: bad}))])
         self.assert_rejected("rows.drug_name", [row(drug_name=5)])
         for key, bad in (("issued_on", "zzz"), ("source_key", True)):
             self.assert_rejected("context", [], dict(CONTEXT, **{key: bad}))
+        for key, bad in (("disabled", "yes"), ("disabled", 1), ("allowed", "yes"), ("allowed", 1)):
+            with self.subTest(key=key, bad=bad):
+                self.assert_rejected("context", [], dict(CONTEXT, **{key: bad}))
 
     def test_other_prescription_or_source_is_not_used_for_summary(self):
-        for extra in ({"prescription_id": 999}, {"prescription_version": 1}, {"source_key": 8}):
-            flag = "other_source" if "source_key" in extra else "other_prescription"
+        for extra, flag in (({"prescription_id": 999}, "other_prescription"),
+                            ({"prescription_version": 1}, "other_prescription"), ({"source_key": 8}, "other_source"),
+                            ({"prescription_id": None}, "unidentified"),
+                            ({"prescription_version": None}, "unidentified")):
             with self.subTest(extra=extra):
                 result = shown(entry("original", 28, **extra), entry("draft", 21))
                 self.assertEqual((None, None, "not_compared"),
@@ -178,8 +183,43 @@ class SourceComparisonViewTest(unittest.TestCase):
                 self.assertEqual([{"field": "days", "reason": "no_input"}], other_input["not_compared"])
                 actual = shown(entry("original", 28), entry("draft", 21), entry("actual", 20, **extra))
                 self.assertIn("実績記録なし", actual["summary"])
-        same = {"prescription_id": 300, "prescription_version": 2, "source_key": 7}
+        same = {"source_key": 7}
         self.assertIsNotNone(shown(entry("original", 28, **same), entry("draft", 21, **same))["summary"])
+        unsourced = {key: value for key, value in CONTEXT.items() if key != "source_key"}
+        result = build(row(entry("original", 28, **same), entry("draft", 21)), context=unsourced)["rows"][0]
+        self.assertEqual((None, ["unidentified"]), (result["summary"], result["evidence"][0]["flags"]))
+
+    def test_reflected_instruction_without_usable_value_is_not_replaced_by_original(self):
+        reflected = dict(CONTEXT, inquiry_status="reflected")
+
+        def compare(effective, draft=28, context=reflected):
+            entries = [entry("original", 28), entry("draft", draft)] + ([effective] if effective else [])
+            result = build(row(*entries), context=context)["rows"][0]
+            return result["summary_status"], result["summary"], result["return_ref"], result["not_compared"]
+
+        held = ("not_compared", None, None, [{"field": "days", "reason": "no_base"}])
+        unusable = (entry("effective", 14, fetched=False), entry("effective", None),
+                    entry("effective", 14, confirmed=False), entry("effective", 14, prescription_id=None))
+        for effective in unusable:
+            for draft in (28, 21):
+                with self.subTest(effective=effective, draft=draft):
+                    self.assertEqual(held, compare(effective, draft))
+        # 照会が未反映、反映済みでも照会後指示がないか取消・別処方・別処方元なら、原指示を基準にする。
+        for effective, context in ((unusable[0], CONTEXT), (None, reflected),
+                                   (entry("effective", 14, cancelled=True), reflected),
+                                   (entry("effective", 14, prescription_id=999), reflected),
+                                   (entry("effective", 14, source_key=8), reflected)):
+            with self.subTest(effective=effective, status=context.get("inquiry_status")):
+                self.assertEqual("unchanged", compare(effective, context=context)[0])
+                self.assertIn("原指示28日→入力21日", compare(effective, 21, context)[1])
+
+    def test_values_of_different_types_are_not_compared_as_values(self):
+        for base, now in (("28", 28), (28, "28")):
+            with self.subTest(base=base, now=now):
+                result = shown(entry("original", base), entry("draft", now))
+                self.assertEqual((None, "not_compared", [{"field": "days", "reason": "type_mismatch"}]),
+                                 (result["summary"], result["summary_status"], result["not_compared"]))
+        self.assertEqual("unchanged", shown(entry("original", 28), entry("draft", 28.0))["summary_status"])
 
     def test_conflicting_values_are_not_resolved_by_order(self):
         for first, second, field_rows in (("original", "original", [entry("draft", 21)]),
@@ -228,7 +268,8 @@ class SourceComparisonViewTest(unittest.TestCase):
         self.assertFalse({"action", "save", "adopt"} & set(result["rows"][0]))
 
     def test_invalid_input_is_rejected(self):
-        for bad in ([row(entry("draft", True))], [row(entry("draft", 1, issued_on=1))], [row(entry("unknown", 1))], [row(), row()], [{"line_no": True}]):
+        for bad in ([row(entry("draft", True))], [row(entry("draft", 1, issued_on=1))], [row(entry("unknown", 1))],
+                    [row(), row()], [{"line_no": True}]):
             with self.subTest(bad=bad), self.assertRaises(InvalidFields):
                 view.build(CONTEXT, CONTEXT, bad)
         with self.assertRaises(InvalidFields):
