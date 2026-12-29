@@ -387,6 +387,14 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
 function rxDayCandidates(form, plan) {
   const {grid} = form, source = grid.viewSource?.() || grid.record;
   const kind = form.querySelector('[name="prescription_kind"]').value;
+  const saved = Boolean(source?.prescription_id);
+  const regular = saved && source.prescription_kind === "regular" && kind === "regular";
+  const hasDecisions = Boolean(source?.medication_changes?.length);
+  const sameDrug = row => {
+    const line = source?.lines?.[row.loadedPosition - 1];
+    return line?.line_kind === "regular" && line.drug_code && line.drug_code === row.inputs.drug_code.value.trim() &&
+      line.code_system === row.inputs.code_system.value && line.drug_name === row.inputs.drug_name.value.trim();
+  };
   const groups = new Map();
   const items = plan.map(item => {
     const {rp, rows, input, before} = item;
@@ -414,21 +422,33 @@ function rxDayCandidates(form, plan) {
       else if (start.validity?.badInput || end.validity?.badInput) reason = "日付を入力途中";
       else if (rows.some(row => !row.inputs.drug_name.value.trim())) reason = "薬剤名未入力";
     }
-    // Splitting a course or restoring its draft can replace the input, but not its source rows.
-    const entered = rows.some(row => row.loadedPosition && row.rxDaysEntered);
-    const individual = entered || rows.some(row => row.loadedPosition &&
+    // A split keeps the drug rows, including new ones without a source position.
+    const entered = rows.some(row => row.rxDaysEntered);
+    const changed = rows.some(row => row.loadedPosition &&
       (row.rxBatchDays ?? String(source?.lines?.[row.loadedPosition - 1]?.days ?? "")) !== before);
+    const added = positions.length !== rows.length;
+    // A regular source without per-drug decisions keeps its original defaults. When
+    // decisions exist, every drug in the course needs its own confirmed continuation.
+    const continuing = !hasDecisions || (changes.every(c => c.role === "continue" && c.evidence === "prescription") &&
+      positions.every(n => changes.some(c => c.position === n)));
+    const edited = entered || changed || added;
+    const preselect = !reason && !edited && regular && continuing && rows.every(sameDrug);
+    // The direct input remains available for uniform manual and unedited scanned prescriptions.
+    const needsChoice = !reason && !preselect && (saved || hasDecisions || source != null && edited);
+    const note = entered ? "日数を個別に入力済み" : changed ? "日数を変更済み" :
+      added && source ? "今回追加した薬あり" : changes.some(c => c.role === "new") ? "読み込み元に新規薬あり" :
+      "定期継続を確認できず";
     const origin = previous.some(n => String(n) !== before) ?
       (source === grid.record ? "読込時" : "前回") + previous.join("・") + "日" : "";
     const labels = [before && before + "日分", start.value ? start.value + "開始" : "開始日未入力",
       endCleared ? "終了日を消去済み" : end.value && !endDerived ? end.value + "終了（個別入力）" : "",
-      origin, entered ? "日数を個別に入力済み" : individual && "日数を変更済み"];
+      origin, !reason && !preselect && note];
     const names = rows.map(row => row.inputs.drug_name.value || "薬名未入力").join("、");
     const number = "剤" + rp.number + (numbers.some(n => n !== rp.number) ? "（元の剤" + numbers.join("・") + "）" : "");
     const label = number + "　" + names, detail = labels.filter(Boolean).join("　");
-    const stamp = JSON.stringify([rp.number, evidence, individual, input.rxIndividualEdit, input.value, reason,
+    const stamp = JSON.stringify([rp.number, evidence, kind, preselect, needsChoice, input.rxIndividualEdit, input.value, reason,
       rxBatchState(grid, rp, plan.facts)]);
-    const entry = {...item, reason, label, detail, individual, stamp};
+    const entry = {...item, reason, label, detail, preselect, needsChoice, stamp};
     if (!reason) {
       if (!groups.has(before)) groups.set(before, []);
       groups.get(before).push(entry);
@@ -436,7 +456,7 @@ function rxDayCandidates(form, plan) {
     return entry;
   });
   const mixed = groups.size !== 1 || items.some((entry, i) =>
-    entry.reason !== plan[i].reason || !entry.reason && entry.individual);
+    entry.reason !== plan[i].reason || entry.needsChoice);
   return {items, groups, mixed, kind};
 }
 
@@ -445,7 +465,7 @@ function rxDayCandidates(form, plan) {
 function rxDaySelection(candidates, prior, {input, accept, edit}) {
   const {items, groups} = candidates;
   let from = prior?.from || "";
-  const omitted = prior?.omitted || new Set(items.filter(item => item.individual).map(item => item.rp));
+  const omitted = prior?.omitted || new Set(items.filter(item => !item.preselect).map(item => item.rp));
   const checks = new Map(), radios = [];
   const choices = el("div", null, "hc-inline", {role: "radiogroup", "aria-label": "現在の処方日数"});
   const rows = el("div", null, "rx-day-rows");

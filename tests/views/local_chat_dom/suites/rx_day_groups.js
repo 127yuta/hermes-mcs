@@ -23,7 +23,8 @@ const select = (day = "14") => {
   for (const option of radios()) option.checked = option.value === day;
   radios().find(option => option.checked).listeners.change();
 };
-const omit = i => {const box = boxes()[i]; box.checked = false; box.listeners.change();};
+const mark = (i, checked = true) => {const box = boxes()[i]; box.checked = checked; box.listeners.change();};
+const omit = i => mark(i, false);
 const checks = () => boxes().map(box => box.checked);
 const enter = (h, value = "28") => h.type(dialog(), value, dialog().querySelector('[name="bulk_days"]'));
 const find = (form, name = "") => {
@@ -40,6 +41,15 @@ async function copy(h, old = record(sample())) {
   await form.querySelector(".rx-do").onclick();
   h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
   return form;
+}
+async function restoreRows(h, saved, old) {
+  const restored = await copy(h, old);
+  h.run("rxDraftRows")(restored, restored.grid);
+  const field = restored.querySelector('[name="rx_rows"]');
+  assert.ok(field.draftAccept(saved));
+  field.value = saved;
+  field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+  return restored;
 }
 async function withDialogs(check) {
   const h = rxWorkspaceHarness(), active = document.activeElement;
@@ -282,20 +292,125 @@ async function checkSplitAndRestoredDays(h) {
     select();
     assert.deepEqual(checks(), [true, true, true, true]);
     select("21");
-    const box = boxes()[0];
-    box.checked = true;
-    box.listeners.change();
+    mark(0);
     accept().click();
     assert.deepEqual(days(current), ["7", "28", "21", "14", "14", "14", "14", "28"]);
   };
   check(form);
-  const restored = await copy(h);
-  h.run("rxDraftRows")(restored, restored.grid);
-  const field = restored.querySelector('[name="rx_rows"]');
-  assert.ok(field.draftAccept(saved));
-  field.value = saved;
-  field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
-  check(restored);
+  check(await restoreRows(h, saved));
+}
+
+async function checkSubmittedDays(h, form, expected) {
+  h.flush();
+  await settle();
+  const sent = ([, body]) => body.values.lines.map(line => line.days);
+  assert.deepEqual(sent(h.posts.filter(([path]) => path.endsWith("prescription.preview")).at(-1)), expected);
+  await form.onsubmit({preventDefault() {}});
+  await settle();
+  assert.equal(h.created().length, 1);
+  assert.deepEqual(sent(h.created()[0]), expected);
+}
+
+async function checkAddedDrugSplit(h) {
+  const old = record([rxElectronicLine("合成元錠", {days: 14}), rxElectronicLine("合成別錠", {rp_no: 2, drug_code: "690000002"})]);
+  const form = await copy(h, old), {grid} = form, [first] = grid.rps();
+  const snapshot = h.run("rxDraftRows")(form, grid);
+  const added = grid.insertRow(first, null, null, rxElectronicLine("合成追加錠", {drug_code: "690000003"}));
+  assert.equal(added.loadedPosition, undefined);
+  h.type(form, "21", first.inputs.days);
+  grid.split(added);
+  snapshot.sync();
+  const saved = form.querySelector('[name="rx_rows"]').value;
+  open(form);
+  select("21");
+  assert.deepEqual(checks(), [false, false]);
+  assert.match(content(dialog()), /合成追加錠.*日数を個別に入力済み/s);
+  enter(h);
+  assert.ok(accept().disabled);
+  accept().click();
+  assert.deepEqual(days(form), ["21", "21", "7"]);
+  mark(0);
+  select("7");
+  select("21");
+  assert.deepEqual(checks(), [true, false]);
+  assert.match(content(dialog()), /1剤1薬　21日 → 28日/);
+  accept().click();
+  await checkSubmittedDays(h, form, [28, 21, 7]);
+
+  const restored = await restoreRows(h, saved, old);
+  open(restored);
+  select("21");
+  assert.deepEqual(checks(), [false, false]);
+  mark(1);
+  enter(h);
+  accept().click();
+  assert.deepEqual(days(restored), ["21", "28", "7"]);
+}
+
+async function checkNewDrugSelection(h) {
+  const lines = [14, 14, 7].map((days, i) => rxElectronicLine("合成錠" + i, {days, rp_no: i + 1, drug_code: String(690000010 + i)}));
+  const form = await copy(h, {...record(lines), medication_changes: [continuation(1), {...continuation(2), role: "new"}]});
+  open(form);
+  select();
+  assert.deepEqual(checks(), [true, false]);
+  enter(h);
+  assert.match(content(dialog()), /1剤1薬　14日 → 28日/);
+  mark(1);
+  select("7");
+  select();
+  assert.deepEqual(checks(), [true, true]);
+  omit(1);
+  accept().click();
+  await checkSubmittedDays(h, form, [28, 14, 7]);
+}
+
+async function checkContinuationBasis(h) {
+  const lines = [1, 2, 2, 3, 4, 5].map((rp_no, i) =>
+    rxElectronicLine("合成薬" + i, {days: 14, rp_no, drug_code: String(690000010 + i)}));
+  const changes = [continuation(1), continuation(2), {...continuation(3), role: "new"}, continuation(5),
+    {previous: {position: 6}, relation: "stop", confirmation: "confirmed", evidence: "prescription", starts_on: "2026-11-20"}];
+  const form = await copy(h, {...record(lines), medication_changes: changes});
+  open(form);
+  select();
+  assert.deepEqual(checks(), [true, false, false, true]);
+  assert.match(content(dialog()), /剤2.*新規薬あり.*剤3.*定期継続を確認できず.*剤5.*薬ごとの変更あり/s);
+  mark(1);
+  enter(h);
+  button(dialog(), "個別に直す").click();
+  changes[3] = {...continuation(5), role: "new"};
+  button(form, "日数の変更に戻る").click();
+  assert.deepEqual(checks(), [true, true, false]);
+  assert.match(content(dialog()), /2剤3薬　14日 → 28日/);
+  accept().click();
+  assert.deepEqual(days(form), ["28", "28", "14", "14", "14"]);
+}
+
+async function checkUniformDrugSelection(h) {
+  const lines = [1, 2].map(rp_no => rxElectronicLine("合成薬" + rp_no, {rp_no, days: 14, drug_code: String(690000010 + rp_no)}));
+  const changes = [continuation(1), continuation(2)];
+  const form = await copy(h, {...record(lines), medication_changes: changes});
+  open(form);
+  assert.ok(!dialog() && form.grid.bulkDays.value === "14");
+  button(form, "一括入力をやめる").click();
+  changes[1] = {...continuation(2), role: "new"};
+  open(form);
+  select();
+  assert.deepEqual(checks(), [true, false]);
+  enter(h);
+  accept().click();
+  assert.deepEqual(days(form), ["28", "14"]);
+
+  const replacement = await copy(h, record(lines));
+  h.type(replacement, "690000090", replacement.grid.rows()[1].inputs.drug_code);
+  open(replacement);
+  select();
+  assert.deepEqual(checks(), [true, false]);
+  cancel();
+  h.type(replacement, "", replacement.querySelector('[name="prescription_kind"]'));
+  open(replacement);
+  select();
+  assert.deepEqual(checks(), [false, false]);
+  cancel();
 }
 
 async function checkRepeatedBulkDays(h) {
@@ -373,6 +488,9 @@ async function checkUndoDayAdjustments(h) {
   grid.dayAdjustment = row => adjusted.get(row.loadedPosition);
   open(form);
   select();
+  // Only one drug of the last course has a decision. Opt in to all four before testing undo.
+  assert.deepEqual(checks(), [false, false, false, false]);
+  for (const i of [0, 1, 2, 3]) mark(i);
   enter(h);
   accept().click();
   adjusted.set(3, {kind: "prescription", days: 28});
@@ -401,9 +519,15 @@ async function checkManualAndReadDays(h) {
   await rxFillLine(h, manual, line, row);
   find(manual);
   select();
+  assert.deepEqual(checks(), [false]);
+  mark(0);
   enter(h);
   accept().click();
   assert.deepEqual(days(manual), ["7", "28"]);
+  h.type(manual, "28", manual.grid.rps()[0].inputs.days);
+  find(manual);
+  assert.ok(!dialog() && manual.grid.bulkDays.value === "28");
+  button(manual, "一括入力をやめる").click();
 
   const lines = sample(), area = new Element("div");
   lines.forEach((item, i) => {
@@ -423,6 +547,8 @@ async function checkManualAndReadDays(h) {
   assert.match(content(dialog()), /絞り込み外/);
   select();
   assert.equal(boxes().length, 1);
+  assert.deepEqual(checks(), [false]);
+  mark(0);
   enter(h);
   accept().click();
   assert.deepEqual(days(form), ["7", "14", "28", "14", "14", "28"]);
@@ -534,7 +660,8 @@ async function checkCurrentDaysAndScope(h) {
 }
 
 module.exports = [checkMixedDays, checkChoiceAndBounds, checkResumeDays, checkBlockedResume, checkReplacedDuringResume,
-  checkSplitAndRestoredDays, checkRepeatedBulkDays,
+  checkSplitAndRestoredDays, checkAddedDrugSplit, checkNewDrugSelection, checkContinuationBasis, checkUniformDrugSelection,
+  checkRepeatedBulkDays,
   checkDayExclusions, checkMedicationLimits, checkUndoDayAdjustments,
   checkManualAndReadDays, checkProtectedPeriods, checkChangedRows, checkCurrentDaysAndScope].map(check =>
   whenPharmacy(collected("1737 " + check.name, () => withDialogs(check))));
