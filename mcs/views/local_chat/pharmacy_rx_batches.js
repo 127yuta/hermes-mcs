@@ -7,7 +7,7 @@ const RX_BATCH_SCHED_REASONS = {
 
 function rxBatchInstructionFacts(grid) {
   const rps = grid.rps(), byRp = new Map(rps.map(rp => [rp, {schedules: [], daysBlocker: null, continueBlocker: null}]));
-  const globalBlockers = [], rx = grid.displayRx?.();
+  const globalBlockers = [], rx = grid.displayRx?.({liveGroups: true});
   if (!rx) return {byRp, globalBlockers, model: null};
   const model = rxDoseProjection(rx);
   const rpByNumber = new Map(rps.map(rp => [rp.number, rp]));
@@ -23,9 +23,13 @@ function rxBatchInstructionFacts(grid) {
         .flatMap(m => grid.rows().filter(r => r.line.mix_no === m.mix_no).map(r => r.dataset.key)) : [];
     return [...new Set(keys.filter(key => liveKeys.has(key)))];
   };
-  const overlap = (a, b) => !a?.length || !b?.length || a.some(t => b.includes(t));
+  const overlap = (a, b) => rxPeriodsOverlap(a, b) &&
+    (!a.timings?.length || !b.timings?.length || a.timings.some(t => b.timings.includes(t)));
   const ixFix = n => () => grid.instructionTarget?.(n) || grid.instructionPanel?.querySelector("button") || null;
-  const grpFix = n => () => grid.prepTarget?.("prep_groups", n) || grid.legend?.querySelector("button") || null;
+  const grpFix = group => () => {
+    const position = grid.prepPositions?.().get(group.source);
+    return position ? grid.prepTarget(...position.split(".")) : null;
+  };
   const record = (rp, blocker, channel, force = false) => {
     const slot = byRp.get(rp);
     if (slot && (force || !slot[channel])) slot[channel] = blocker;
@@ -52,10 +56,9 @@ function rxBatchInstructionFacts(grid) {
       (item.kind === "packing" && item.status === "confirmed" && (raw?._scope === "mix" ||
         (raw?._scope === "group" && (raw._preps || []).some(g => g && g.kind !== value?.method)))) ||
       (raw?._scope === "group" && item.timings?.length && (raw._preps || []).some(g => g?.timings?.length && !item.timings.some(t => g.timings.includes(t))));
-    const relevant = dateRelated || item.status === "conflict" || item.status === "unknown" || unsupported || scopeBad;
     let daysReason = "", continueReason = "";
     if (entry.stale === "target") {
-      if (relevant) daysReason = continueReason = isSched ? "日程の対象を再確認" : "対象不明の追加指示";
+      daysReason = continueReason = isSched ? "日程の対象を再確認" : "対象不明の追加指示";
     } else if (unsupported) daysReason = continueReason = "追加指示を再確認";
     else if (item.status === "conflict") daysReason = continueReason = "範囲衝突";
     else if (scopeBad) daysReason = continueReason = inverted ? "範囲衝突" : "用法・期間を再確認";
@@ -79,18 +82,25 @@ function rxBatchInstructionFacts(grid) {
     else if (item.kind === "packing") {
       if (!inactive && hasPeriod) daysReason = continueReason = "期間限定包装";
     } else if (!inactive && hasPeriod) daysReason = continueReason = "期間指定の追加指示";
-    return {kind: item.kind, pattern, startBasis, timings: item.timings || [],
+    return {kind: item.kind, method: value?.method, pattern, startBasis, timings: item.timings || [],
       starts_on: item.starts_on || "", ends_on: item.ends_on || "", daysReason, continueReason};
   };
   if (rx.unreadable_targets) {
     globalBlockers.push({reason: "対象不明の追加指示", source: "追加指示", fix: ixFix(1), fixLabel: "追加指示を確認"});
   }
-  const rawList = grid.instructions || [];
+  const rawList = grid.instructions || [], methodsByKey = new Map();
   model.instructions.forEach((entry, index) => {
     const raw = rawList[index], info = classify(entry.item, raw, entry);
     const source = "追加指示" + entry.number, fix = ixFix(entry.number), fixLabel = "追加指示を確認";
     const resolved = [...new Set([...entry.positions].map(pos => rpByNumber.get(model.rows[pos - 1]?.rp)).filter(Boolean))];
     const targets = resolved.length ? resolved : candidateRps(raw);
+    if (entry.item.status === "confirmed" && ["packing", "processing"].includes(info.kind)) {
+      const instruction = {kind: "instruction", method: info.method, rule: entry.item, source, fix, fixLabel};
+      for (const key of entry.stale ? rawRowKeys(raw) : entry.keys) {
+        if (!methodsByKey.has(key)) methodsByKey.set(key, {packing: [], processing: []});
+        methodsByKey.get(key)[info.kind].push(instruction);
+      }
+    }
     if (info.kind === "schedule" || info.starts_on || info.ends_on) {
       for (const rp of targets) {
         byRp.get(rp)?.schedules.push({number: entry.number, kind: info.kind, pattern: info.pattern,
@@ -108,49 +118,43 @@ function rxBatchInstructionFacts(grid) {
   for (const group of model.groups) {
     if (!group.starts_on && !group.ends_on) continue;
     const reason = group.starts_on && group.ends_on && group.starts_on > group.ends_on ? "範囲衝突" : "期間限定包装";
-    const blocker = {reason, source: rxGroupName(group), fix: grpFix(group.group_no), fixLabel: "調剤欄を確認"};
+    const blocker = {reason, source: rxGroupName(group), fix: grpFix(group), fixLabel: "調剤欄を確認"};
     const groupRps = [...new Set((group.positions || []).map(pos => rpByNumber.get(model.rows[pos - 1]?.rp)).filter(Boolean))];
     if (!groupRps.length) {globalBlockers.push(blocker); continue;}
     for (const rp of groupRps) {
       record(rp, blocker, "daysBlocker"); record(rp, blocker, "continueBlocker");
     }
   }
-  const packIxByKey = new Map();
-  model.instructions.forEach((entry, index) => {
-    const raw = rawList[index];
-    if (entry.item.kind !== "packing" || entry.item.status !== "confirmed") return;
-    const keys = entry.stale ? rawRowKeys(raw) :
-      [...entry.positions].map(pos => model.rows[pos - 1]?.source?.dataset?.key).filter(Boolean);
-    const method = entry.stale ? raw?.value?.method : entry.item.value?.method;
-    const pack = {kind: "instruction", method, rule: entry.item, groupNo: null,
-      source: "追加指示" + entry.number, fix: ixFix(entry.number), fixLabel: "追加指示を確認"};
-    for (const key of keys) {
-      if (!packIxByKey.has(key)) packIxByKey.set(key, []);
-      packIxByKey.get(key).push(pack);
-    }
-  });
   for (const row of model.rows) {
     const rp = rpByNumber.get(row.rp);
     if (!rp) continue;
     const active = row.instructions.filter(({item, stale}) => !stale && !["not_applicable", "omitted", "none"].includes(item.status));
     const scheds = active.filter(({item}) => item.kind === "schedule");
+    const {packing = [], processing = []} = methodsByKey.get(row.key) || {};
     const conflict = (source, fix, fixLabel) => {
       const blocker = {reason: "範囲衝突", source, fix, fixLabel};
       record(rp, blocker, "daysBlocker", true); record(rp, blocker, "continueBlocker", true);
     };
     for (let i = 0; i < scheds.length; i++) {
       for (let j = i + 1; j < scheds.length; j++) {
-        if (rxPeriodsOverlap(scheds[i].item, scheds[j].item) && overlap(scheds[i].item.timings, scheds[j].item.timings)) {
+        if (overlap(scheds[i].item, scheds[j].item)) {
           conflict("追加指示" + scheds[i].number, ixFix(scheds[i].number), "追加指示を確認");
         }
+      }
+    }
+    // Registration rejects the same processing method on overlapping scopes.
+    for (const [i, a] of processing.entries()) {
+      if (processing.some((b, j) => j > i && a.method === b.method && overlap(a.rule, b.rule))) {
+        conflict(a.source, a.fix, a.fixLabel);
+        break;
       }
     }
     const packs = [
       ...(row.line.pack_exclusion ? [{kind: "exclusion", method: "excluded", rule: {}, groupNo: null, source: "包外", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
       ...(row.standalonePack ? [{kind: "standalone", method: "one_pack", rule: {}, groupNo: null, source: "一包化", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
       ...row.groups.filter(g => g.kind === "one_pack" || g.kind === "separate").map(g => ({
-        kind: "group", method: g.kind, rule: g, groupNo: g.group_no, source: rxGroupName(g), fix: grpFix(g.group_no), fixLabel: "調剤欄を確認"})),
-      ...(packIxByKey.get(row.source?.dataset?.key) || []),
+        kind: "group", method: g.kind, rule: g, groupNo: g.group_no, source: rxGroupName(g), fix: grpFix(g), fixLabel: "調剤欄を確認"})),
+      ...packing,
     ];
     for (let i = 0; i < packs.length; i++) {
       for (let j = i + 1; j < packs.length; j++) {
@@ -161,8 +165,7 @@ function rxBatchInstructionFacts(grid) {
             b.kind === "instruction" && b.method === "excluded");
         const datedConflict = (a.rule.starts_on || a.rule.ends_on || b.rule.starts_on || b.rule.ends_on) &&
           (a.method !== b.method || (a.groupNo && b.groupNo));
-        if ((bothIx || exclConflict || datedConflict) &&
-            rxPeriodsOverlap(a.rule, b.rule) && overlap(a.rule.timings, b.rule.timings)) {
+        if ((bothIx || exclConflict || datedConflict) && overlap(a.rule, b.rule)) {
           const target = exclConflict && a.kind === "standalone" ? b : a;
           conflict(target.source, target.fix, target.fixLabel);
         }
@@ -192,15 +195,14 @@ function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
       const raw = rawList[index];
       if (forUndo) {
         const allKeys = rawRowKeys(raw), rpKeys = allKeys.filter(key => rowKeys.has(key));
-        const candidates = rpKeys.length ? [rp] : candidateRps(raw);
-        if (!rpKeys.length && candidates.length && !candidates.includes(rp)) return;
+        if (!rpKeys.length && raw && !raw._missingTarget && !candidateRps(raw).includes(rp)) return;
         const scopeTargets = raw?._scope === "line" ? raw._keys || [] :
-          raw?._scope === "rp" ? (raw._rps || []).map(target => grid.table.contains(target) ? target.number : -1) :
+          raw?._scope === "rp" ? (raw._rps || []).includes(rp) :
           raw?._scope === "group" ? (raw._preps || []).map(g => (grid.prep?.groups || []).includes(g) ? g.group_no : -1) :
           raw?._scope === "mix" ? (raw._preps || []).map(m => (grid.prep?.mixes || []).includes(m) ? m.mix_no : -1) : [];
         const bound = (raw?._binding?.drugs || []).flatMap((drug, i) =>
           rowKeys.has(drug.key) ? [[drug, raw._binding.courses?.[i] || null]] : []);
-        items.push([index, entry.item.kind, entry.item.status, entry.item.timings || [],
+        items.push([entry.item.kind, entry.item.status, entry.item.timings || [],
           entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
           raw?._scope || "", Boolean(raw?._missingTarget), scopeTargets, rpKeys, bound, raw?.value ?? null]);
       } else {
@@ -216,7 +218,9 @@ function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
       .map(g => [g.group_no, g.kind, g.timings || [], g.starts_on || "", g.ends_on || "", g.keys || []]);
     const mixes = (grid.prep?.mixes || []).filter(m => grid.rowsOf(rp).some(row => row.line.mix_no === m.mix_no))
       .map(m => [m.mix_no, m.ratio_text || ""]);
-    extra = [rp.number, Boolean(model.rx.unreadable_targets), items, groups, mixes, ...extra];
+    // Undo already holds the RP node and its row keys. Only the forward plan
+    // must be invalidated when a preceding RP disappears and numbers shift.
+    extra = [forUndo ? null : rp.number, Boolean(model.rx.unreadable_targets), items, groups, mixes, ...extra];
   }
   return JSON.stringify([shared, rows, !!startFromBand, endCleared, partial, extra]);
 }
@@ -374,6 +378,7 @@ function rxRememberDates(grid, targets, summary, action, restoreBand) {
     ]));
     const kept = [], restored = [];
     for (const {rp, original, input, after} of records) {
+      if (states.get(rp) === null) continue;
       if (states.get(rp) !== after) {
         kept.push("剤" + rp.number);
         continue;

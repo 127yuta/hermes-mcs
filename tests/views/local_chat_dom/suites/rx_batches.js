@@ -11,8 +11,12 @@ const line = (i, extra = {}) => rxElectronicLine("合成錠" + i + " 5mg", {rp_n
 const twelve = () => record([line(1), line(2), line(3), line(4), line(5, {interval_days: 2}), line(6, {interval_days: 2}),
   line(7, {form: "2"}), line(8, {form: "2"}), line(9, {form: "3"}), line(10, {form: "3"}),
   line(11, {supplements: [{kind: "1", text: "合成指示"}]}), line(12, {supplements: [{kind: "1", text: "合成指示"}]})]);
-async function copy(h) {
-  const old = twelve();
+const three = () => record([1, 2, 3].map(i => line(i, {rp_no: i})));
+const pk = (targets, extra = {}) => ({kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets,
+  value: {method: "one_pack"}, ...extra});
+const morningPack = (group_no, ...positions) => ({group_no, kind: "one_pack", timings: ["morning"], positions});
+const excluded = number => pk([{scope: "line", number}], {timings: ["morning"], value: {method: "excluded", exclusion_reason: "light"}});
+async function copy(h, old = twelve()) {
   h.answers["hc/pharmacy/prescriptions"] = {items: [old], previous: [old], more: false};
   const form = h.run("rxForm")(1, null, () => {});
   await settle();
@@ -289,7 +293,6 @@ async function checkInstructionRules() {
     Element.prototype.showModal = function() {dialog = this; this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
     const mk = (extra = {}) => ({kind: "schedule", status: "confirmed", origin: {kind: "manual"}, timings: ["morning"], ...extra});
-    const pk = (targets, extra = {}) => ({kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets, value: {method: "one_pack"}, ...extra});
     const reasons = grid => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
     const old = record([line(1, {rp_no: 1}), line(2, {rp_no: 1}), line(3, {rp_no: 1}), line(4, {rp_no: 2}),
       line(5, {rp_no: 3}), line(6, {rp_no: 4}), line(7, {rp_no: 5, one_pack: true, supplements: [{kind: "5", text: "手帳補足メモ"}]}), line(8, {rp_no: 6})]);
@@ -499,5 +502,110 @@ async function checkInstructionRules() {
   }
 }
 
+async function checkRenumberedUndo() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, three()), grid = form.grid;
+    const [first, second, third] = grid.rps();
+    grid.loadInstructions([pk([{scope: "line", number: 1}]), pk([{scope: "rp", number: 2}])]);
+    setDays(h, form);
+    grid.removeRow(grid.rows()[0]);
+    button(form, "日数を戻す").click();
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7]);
+    assert.ok(grid.history.bar.hidden, "a deleted RP must not be reported under a reused number");
+    grid.undo();
+    assert.equal(first.inputs.days.value, "14");
+    grid.loadInstructions([]);
+    h.type(form, "2026-12-23", form.querySelector('[name="start_all"]'));
+    await settle();
+    grid.removeRow(grid.rows()[0]);
+    h.type(form, "2026-12-24", third.inputs.started_on);
+    button(form, "開始日を戻す").click();
+    assert.equal(second.inputs.started_on.value, "");
+    assert.equal(third.inputs.started_on.value, "2026-12-24");
+    assert.match(content(grid.history.bar), /剤2は個別の変更を残しました/);
+  } finally {h.restore();}
+}
+
+async function checkRemainingPackMember() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = three();
+    old.prep_groups = [morningPack(1, 1, 2)];
+    const form = await copy(h, old), grid = form.grid;
+    grid.loadInstructions([excluded(2)]);
+    grid.removeRow(grid.rows()[0]);
+    assert.deepEqual([...grid.collect().prep_groups[0].positions], [1]);
+    assert.equal(h.run("rxBatchPlan")(grid, "days")[0].reason, "範囲衝突");
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14]);
+    grid.undo();
+    assert.deepEqual([...grid.collect().prep_groups[0].positions], [1, 2]);
+  } finally {h.restore();}
+}
+
+async function checkLostPackTarget() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, three()), grid = form.grid;
+    grid.loadInstructions([pk([{scope: "line", number: 1}])]);
+    grid.removeRow(grid.rows()[0]);
+    button(form, "日数だけ違う").click();
+    assert.ok(!grid.bulkDays && document.activeElement === grid.instructionTarget(1));
+    assert.match(content(form), /対象を特定できない追加指示/);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7]);
+    grid.undo();
+    grid.loadInstructions([pk([{scope: "line", number: 1}, {scope: "line", number: 2}])]);
+    grid.removeRow(grid.rows()[0]);
+    const plan = h.run("rxBatchPlan")(grid, "days");
+    assert.equal(plan.blocked, null);
+    assert.deepEqual(Array.from(plan, p => p.reason), ["対象不明の追加指示", ""]);
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14]);
+  } finally {h.restore();}
+}
+
+async function checkPackDestination() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = three();
+    old.prep_groups = [1, 2, 3].map(n => morningPack(n, n));
+    const form = await copy(h, old), grid = form.grid;
+    grid.loadInstructions([excluded(2)]);
+    grid.removeRow(grid.rows()[0]);
+    const [blocked] = h.run("rxBatchPlan")(grid, "days");
+    assert.equal(blocked.source, "一包化2");
+    assert.ok(blocked.fix() === grid.prepTarget("prep_groups", 1));
+    assert.ok(blocked.fix().prepItem === grid.prep.groups[1]);
+    grid.undo();
+    assert.ok(blocked.fix() === grid.prepTarget("prep_groups", 2));
+  } finally {h.restore();}
+}
+
+async function checkProcessingConflicts() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, three()), grid = form.grid;
+    const processing = (scope, number, method = "crush", timings = ["morning"]) => ({
+      kind: "processing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope, number}], timings,
+      value: {method, confirmation: {status: "unconfirmed"}},
+    });
+    const rules = [processing("line", 1), processing("rp", 1), processing("line", 2), processing("rp", 2, "divide"),
+      processing("line", 3), processing("rp", 3, "crush", ["evening"])];
+    grid.loadInstructions(rules);
+    const reasons = () => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
+    assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
+    h.type(form, "2026-12-23", grid.rps()[0].inputs.started_on);
+    assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
+    grid.loadInstructions([{...rules[0], ends_on: "2026-12-24"}, {...rules[1], starts_on: "2026-12-25"}]);
+    assert.equal(reasons()[0], "期間指定の追加指示");
+    grid.loadInstructions([{...rules[0], ends_on: "2026-12-25"}, {...rules[1], starts_on: "2026-12-25"}]);
+    assert.equal(reasons()[0], "範囲衝突");
+  } finally {h.restore();}
+}
+
 module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
-  checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)));
+  checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
+  checkProcessingConflicts].map(check => whenPharmacy(collected("1654 " + check.name, check)));
