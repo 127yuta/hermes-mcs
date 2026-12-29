@@ -9701,6 +9701,7 @@
     "followupSelect",
     "followupSummarySeq",
     "followupTextarea",
+    "hearingReuseProblem",
     "pharmacyTranscriptNextQuestionsPanel",
     "pharmacyTranscriptPromisePanel",
     "pharmacyTranscriptReconfirmationPanel",
@@ -10104,6 +10105,7 @@
      "rxChangeImpact"
     ],
     "pharmacy_transcript_followup.js": [
+     "hearingReuseProblem",
      "pharmacyTranscriptPromisePanel",
      "pharmacyTranscriptReconfirmationPanel",
      "pharmacyTranscriptSelectiveReusePanel"

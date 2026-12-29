@@ -380,6 +380,43 @@ def test_hearing_shows_current_text_but_reports_exclude_reverted_quotes(tmp_path
         db.close()
 
 
+def test_reverted_correction_blocks_existing_report_quote_until_replaced(db, monkeypatch):
+    import homecare_documents
+    import homecare_transcript_curation as curation
+    from homecare_document_context import ContextError
+    from test_pharmacy_reuse import BODY, choice, reports, save
+
+    world, args, docs = reports(db, monkeypatch)
+    actor, patient, visit, _ = args
+    original = "合成の予定"
+    audio_id = _seed_transcript(db, actor, patient, visit, original)
+    end = BODY.index("、")
+    use = save(db, choice(db, args, "doctor", end=end))
+    draft = world.get(docs[0])
+    assert not draft["problems"] and draft["values"]["key_message"] == BODY[:end]
+
+    def change(version, action, **values):
+        with homecare_store.transaction(db):
+            return curation.add_correction_tx(
+                db, actor_context={"staff_id": actor, "auth_method": "session"}, actor=actor, patient_id=patient,
+                visit_id=visit, audio_id=audio_id, transcript_version=1, segment_n=0, char_start=0, char_end=len(original),
+                expected_version=version, operation_id=f"synthetic-report-{version}", action=action, **values,
+            )
+
+    corrected = change(0, "correct", corrected_text=BODY[:end])
+    assert "evidence_missing" in world.get(draft)["problems"]
+    change(1, "revert", reverts_correction_id=corrected["correction_id"])
+    stale = world.get(draft)
+    assert "evidence_missing" in stale["problems"] and stale["status"] == "draft"
+    with pytest.raises(ContextError, match="evidence_missing"):
+        world.confirm(stale)
+    with homecare_store.transaction(db):
+        homecare_documents.save_draft_tx(db, kit.REGISTRY, draft["document_id"], {"key_message": ""}, actor=actor,
+                                         expected_version=stale["version"], removed_hearing_uses=[use["use_id"]])
+    save(db, choice(db, args, "doctor", start=BODY.index("来月")))
+    assert world.confirm(world.get(draft))["status"] == "confirmed"
+
+
 def test_a_confirmed_speaker_is_offered_for_the_chosen_words(tmp_path):
     import homecare_transcript_curation as curation
 
