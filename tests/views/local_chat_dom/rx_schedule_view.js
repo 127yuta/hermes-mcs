@@ -395,6 +395,62 @@ function checkRxSchedulePeriodConflict() {
   } finally {h.restore();}
 }
 
+function checkRxSchedulePendingAfterCourse() {
+  const h = rxWorkspaceHarness();
+  try {
+    const read = scheduleReader(h), start = "2028-03-01", last = "2028-03-02", next = "2028-03-03";
+    const day = "2028-03-05", end = "2028-03-07", morning = ["morning"];
+    const line = drug({timings: ["morning", "evening"], per_day: 2, started_on: start, ended_on: end});
+    const daily = instruction({pattern: "daily", quantity: quantity("1/2", "single"), dose_days: 2},
+      {timings: morning, starts_on: start, ends_on: last});
+    const pending = instruction(undefined, {status: "conflict", timings: morning, starts_on: next, ends_on: day});
+    for (const status of ["conflict", "unknown", "omitted"]) {
+      const plan = read([{...pending, status}, daily], line);
+      for (const d of plan.dates) {
+        const items = plan.byDate.get(d), checks = items.filter(item => item.kind === "check");
+        assert.ok(items.some(item => item.kind === "dose" && item.timings.join() === "evening"));
+        assert.equal(checks.length, Number(next <= d && d <= day));
+        if (checks.length) {
+          assert.equal(checks[0].check.number, 1);
+          assert.equal(checks[0].timings.join(), "morning");
+          assert.ok(!checks[0].quantity && !checks[0].perDay);
+        }
+        assert.equal(items.some(item => item.kind === "dose" && item.timings.includes("morning")), d <= last);
+      }
+    }
+    // A pending date alone cannot extend the calendar, even between two confirmed periods.
+    const later = {...daily, starts_on: "2028-03-06", ends_on: end};
+    const only = read([daily, pending, later], {...line, timings: morning, per_day: 1});
+    assert.deepEqual(Array.from(only.dates), [start, last, "2028-03-06", end]);
+    const combined = read([daily, {...pending, timings: []}], line).byDate.get(day);
+    assert.deepEqual(Array.from(combined, item => item.timings.join()).sort(), ["evening", "morning"]);
+    assert.ok(combined.every(item => item.kind === "check"));
+    const record = {lines: [line], instructions: [daily, pending]}, original = structuredClone(record);
+    const root = document.createElement("div"), jumps = [];
+    h.run("rxDrawDoseView")(root, record, "dose", ref => jumps.push(ref));
+    const detail = root.querySelector(".rx-schedule-days");
+    detail.open = true; detail.ontoggle();
+    const buttonOn = date => detail.querySelector('[data-date="' + date + '"]');
+    const selected = detail.querySelector(".rx-schedule-selection");
+    assert.match(content(buttonOn(day).closest(".rx-pack-member")), /朝.*期間要確認.*矛盾あり/s);
+    buttonOn(day).click();
+    assert.match(content(selected), /追加指示2.*朝.*期間要確認.*矛盾あり/s);
+    assert.match(content(selected), /処方行.*夕/s);
+    assert.doesNotMatch(content(selected), /追加指示1|1\/2錠/);
+    assert.equal(selected.querySelectorAll("button").length, 2);
+    button(selected, "追加指示2").click();
+    button(selected, "処方行").click();
+    assert.equal(jumps[0].number, 2);
+    assert.equal(jumps[1].row.position, 1);
+    buttonOn(last).click();
+    assert.match(content(selected), /追加指示1.*朝.*1\/2錠/s);
+    buttonOn(end).click();
+    assert.doesNotMatch(content(selected), /朝|期間要確認|追加指示/);
+    assert.deepEqual(record, original);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 function checkRxScheduleBoundaries() {
   const h = rxWorkspaceHarness();
   try {
@@ -617,6 +673,7 @@ module.exports = [
   whenPharmacy(collected("1727 共有指示を薬と段階の時点に絞り、共通の指示量と回数を割り当てない", checkRxScheduleAllocation)),
   whenPharmacy(collected("1727 朝だけの指定日を処方全体に追加しても夕の隔日指示を保つ", checkRxScheduleUncoveredInterval)),
   whenPharmacy(collected("1727 矛盾する日と時点だけを期間要確認にし、他の指示量を保つ", checkRxSchedulePeriodConflict)),
+  whenPharmacy(collected("1727 朝の確定期間が終わっても表示中の日の未確認指示を残し、日を増やさない", checkRxSchedulePendingAfterCourse)),
   whenPharmacy(collected("1727 段階の暦日数と隔日補足を守り、朝の空白と毎夕を区別する", checkRxScheduleBoundaries)),
   whenPharmacy(collected("1727 行の削除・訂正・取消で日程の対象を差し替えない", checkRxScheduleScope)),
   whenPharmacy(collected("1727 合成G01〜G06で日程と不均等量の時点コードを混同しない", checkRxMixedSchedule)),

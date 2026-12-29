@@ -16,8 +16,9 @@ function rxDrawDoseView(body, rx, view, jump) {
   }
   if (view === "prep") rxViewGroups(body, model, activate);
   else {
-    rxViewTiming(body, model, activate);
-    rxViewSchedule(body, model, activate);
+    const schedules = new Map(model.rows.map(row => [row, rxSchedulePeriods(row)]));
+    rxViewTiming(body, model, activate, schedules);
+    rxViewSchedule(body, model, activate, schedules);
   }
   if (model.instructions.length) body.append(rxViewInstructions(model, activate));
   if (!model.rows.length) body.append(el("p", "薬品名を入力すると、ここに表示します。", "hc-quiet"));

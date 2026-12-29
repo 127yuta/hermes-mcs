@@ -7436,6 +7436,7 @@
     "rxAsNeeded",
     "rxDisplayIndex",
     "rxDose",
+    "rxDoseAllocation",
     "rxDoseCell",
     "rxDoseCellQuantity",
     "rxDoseDayCheck",
@@ -7449,6 +7450,7 @@
     "rxDosePeriodState",
     "rxDosePeriods",
     "rxDoseProjection",
+    "rxDoseRemaining",
     "rxDoseSlots",
     "rxDoseValidDay",
     "rxDrugCaption",
@@ -7527,15 +7529,17 @@
   {
    "name": "pharmacy_schedule_view.js",
    "provides": [
-    "rxScheduleBounds",
     "rxScheduleCount",
     "rxScheduleCourse",
-    "rxScheduleDate",
     "rxScheduleDayText",
     "rxScheduleDetails",
     "rxScheduleForRow",
+    "rxScheduleIssue",
     "rxScheduleLabel",
+    "rxSchedulePeriod",
+    "rxSchedulePeriods",
     "rxScheduleSpan",
+    "rxScheduleTimes",
     "rxViewSchedule"
    ],
    "needs": {
@@ -7549,9 +7553,6 @@
      "longDay",
      "shiftDay"
     ],
-    "pharmacy_parts.js": [
-     "isDayValue"
-    ],
     "pharmacy_lines.js": [
      "RX_IX_BASES",
      "RX_IX_SCHED_PATTERNS",
@@ -7564,8 +7565,11 @@
     ],
     "pharmacy_dose_view.js": [
      "rxAsNeeded",
+     "rxDoseAllocation",
+     "rxDoseOnDay",
      "rxDoseParts",
-     "rxDoseSlots",
+     "rxDoseRemaining",
+     "rxDoseValidDay",
      "rxKnownTimings",
      "rxViewAction",
      "rxViewDrug"
@@ -7595,6 +7599,7 @@
      "rxViewTiming"
     ],
     "pharmacy_schedule_view.js": [
+     "rxSchedulePeriods",
      "rxViewSchedule"
     ]
    },
