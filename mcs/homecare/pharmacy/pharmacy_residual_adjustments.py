@@ -7,7 +7,7 @@ import json
 import re
 
 import homecare_links
-from homecare_records import record_id
+from homecare_records import InvalidFields, record_id
 from homecare_store import read_snapshot
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as dispensing_sources
@@ -29,10 +29,8 @@ _INQ_SQL = _INQ_SELECT + "WHERE i.patient_id=? AND (i.prescription_id=? OR i.ref
 
 
 def _same_drug(a, b):
-    ac, bc = a.get("drug_code") or "", b.get("drug_code") or ""
-    if ac or bc:
-        return bool(ac and bc and ac == bc) and not ((a.get("code_system") or "") and (b.get("code_system") or "") and a["code_system"] != b["code_system"])
-    return bool(a.get("drug_name")) and a.get("drug_name") == b.get("drug_name")
+    """製品名・規格も確かめる。照会では片側だけのコードを補完しない。"""
+    return prescriptions._product_compatible(a, b) and prescriptions._product_compatible(b, a)
 
 
 def _potency(raw):
@@ -102,31 +100,43 @@ def _rx_rows(rx, *, positions):
     return rows, clean, meta
 
 
+def _include_untyped_paper_rows(rx_lines, plines, targets):
+    """コード体系が欠けた原行も候補に含め、薬名とコードが双方で一意な場合だけ対応させる。"""
+    candidates = []
+    for r, target in zip(rx_lines, targets, strict=True):
+        matches = [p for p in plines if r.get("drug_name") and r["drug_name"] == p.get("drug_name")
+                   and (r.get("drug_code") or "") == (p.get("drug_code") or "")]
+        if all(p.get("code_system") for p in matches):
+            matches = []
+        if target and target not in matches:
+            matches.append(target)
+        candidates.append(matches)
+    return paper_lifecycle._unique_targets(candidates)
+
+
 def _match_paper(rx_lines, origin):
-    plines = list((origin or {}).get("lines") or ())
+    """現行版の対応表を優先し、旧版は登録時と同じ用法・用量で原行を特定する。"""
+    plines = (origin or {}).get("lines")
     if not plines:
         return [(None, "none")] * len(rx_lines)
-
-    def pack(e, basis):
-        return ({"origin_key": e.get("origin_key"), "origin_position": e.get("origin_position"), "rp_no": e.get("rp_no"),
-                 "drug_name": e.get("drug_name") or "", "drug_code": e.get("drug_code") or "", "code_system": e.get("code_system") or "",
-                 "amount": e.get("amount") or None, "unit": e.get("unit") or None, "potency": _potency(e.get("potency")),
-                 "days": e.get("days"), "times": e.get("times"), "match_basis": basis}, basis)
-
-    trace = (origin or {}).get("trace")
-    if isinstance(trace, dict) and isinstance(trace.get("row_ids"), list) and len(trace["row_ids"]) == len(rx_lines):
-        return [pack(plines[p - 1], "trace") if type(p) is int and 1 <= p <= len(plines) else (None, "trace_unmapped") for p in trace["row_ids"]]
-    used, out = set(), [(None, "unmatched")] * len(rx_lines)
-    by_pos = {(p.get("origin_position") or p.get("position")): i for i, p in enumerate(plines)}
-    for i, r in enumerate(rx_lines):
-        if (pi := by_pos.get(r["position"])) is not None and pi not in used and _same_drug(r, plines[pi]):
-            used.add(pi)
-            out[i] = pack(plines[pi], "position")
-    for i, r in enumerate(rx_lines):
-        if out[i][0] is None and len(pc := [k for k, p in enumerate(plines) if k not in used and _same_drug(r, p)]) == 1:
-            if len([j for j, x in enumerate(rx_lines) if out[j][0] is None and _same_drug(r, x)]) == 1:
-                used.add(pc[0])
-                out[i] = pack(plines[pc[0]], "unique_drug")
+    traced = "trace" in origin
+    try:
+        targets = paper_lifecycle._paper_targets(origin, rx_lines)
+    except InvalidFields:
+        return [(None, "trace_unmapped")] * len(rx_lines)
+    if not traced and any(not p.get("code_system") for p in plines):
+        targets = _include_untyped_paper_rows(rx_lines, plines, targets)
+    out = []
+    for r, p in zip(rx_lines, targets, strict=True):
+        if p is None:
+            out.append((None, "trace_unmapped" if traced else "unmatched"))
+            continue
+        same_position = r["position"] == (p.get("origin_position") or p.get("position"))
+        basis = "trace" if traced else "position" if same_position else "unique_drug"
+        out.append(({"origin_key": p.get("origin_key"), "origin_position": p.get("origin_position"), "rp_no": p.get("rp_no"),
+                     "drug_name": p.get("drug_name") or "", "drug_code": p.get("drug_code") or "", "code_system": p.get("code_system") or "",
+                     "amount": p.get("amount") or None, "unit": p.get("unit") or None, "potency": _potency(p.get("potency")),
+                     "days": p.get("days"), "times": p.get("times"), "match_basis": basis}, basis))
     return out
 
 
@@ -268,8 +278,6 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
 
 
 def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
-    if len(before_rows) == 1 and len(after_rows) == 1:
-        return after_rows[0], None
     same_b, same_a = [x for x in before_rows if _same_drug(b, x)], [a for a in after_rows if _same_drug(b, a)]
     if not same_a or len(same_b) != len(same_a):
         return None, "drug_mismatch" if not same_a else "ambiguous_target"
@@ -324,8 +332,7 @@ def _evaluate(db, patient, rx, row, cache):
     for b in scoped:
         a, perr = _pair_after(b, before_rows, ref_rows, before_meta, ref_meta)
         bad_days = ((b["days"] is not None and (type(a["days"]) is not int or a["days"] <= 0)) or (a["days"] is not None and (type(a["days"]) is not int or a["days"] <= 0))) if a else False
-        cerr = perr or ("drug_mismatch" if not _same_drug(b, a) else
-                        "unit_mismatch" if (not b["unit"] or not a["unit"] or b["unit"] != a["unit"]) else
+        cerr = perr or ("unit_mismatch" if (not b["unit"] or not a["unit"] or b["unit"] != a["unit"]) else
                         "potency_mismatch" if (b["potency"] is None or a["potency"] is None or b["potency"] != a["potency"]) else
                         "invalid_quantity" if bad_days else None)
         if cerr:
@@ -448,8 +455,6 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             orig_rp, orig_days = before["rp_no"], before["days"]
             dest = (inq["reflected_prescription_id"], after["rp_no"])
             raw = update["after_meta"][after["line_key"]]["raw_line"]
-            if not raw.get("started_on") and not _schedule_sig(raw):
-                raw = {**raw, "started_on": orig["started_on"]}
             inq_id, reason = inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
         period = _effective_period(raw)
         group = _rp_key(dest, raw, period, compare_schedules)
@@ -478,6 +483,9 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             orig_groups.setdefault(og, set()).add(group)
     for ln in lines:
         ln["split_from_original_rp"] = next((og[1] for og in origins.get(ln["line_key"], ()) if len(orig_groups[og]) > 1), None)
+    if applied:
+        # 有効剤ごとにまとめる。剤内の順序と原処方の行キー・実位置は変えない。
+        lines.sort(key=lambda ln: ln["rp_no"])
     for ev in evals:
         ev.pop("updates", None)
     return {"prescription_id": queried_id, "applied_inquiry_ids": sorted(applied), "conflicts": conflicts, "lines": lines}
@@ -492,9 +500,11 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
         if meta is None or meta["patient_id"] != patient or meta["void_kind"] == "wrong_patient":
             raise ValueError("not_found")
         rx = prescriptions.prescription(db, pid, for_review=True, positions=True)
-        origin = rx.get("paper_origin") or paper_lifecycle.original_paper_origin(db, pid)
+        current_paper = rx.get("paper_origin")
+        original_paper = (paper_lifecycle.original_paper_origin(db, pid)
+                          if current_paper and current_paper["version"] != 1 else current_paper)
         orig_rows, clean_rx, orig_meta = _rx_rows(rx, positions=True)
-        for r, (pl, basis) in zip(orig_rows, _match_paper(orig_rows, origin), strict=True):
+        for r, (pl, basis) in zip(orig_rows, _match_paper(rx["lines"], current_paper), strict=True):
             r["paper_origin_line"], r["paper_match_basis"] = pl, basis
         original = {"prescription_id": pid, "version": rx["version"], "issued_on": rx["issued_on"],
                     "prescription_kind": rx.get("prescription_kind") or "", "voided": rx["voided_at"] is not None,
@@ -504,7 +514,7 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
         evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
         competing = _competing_evals(db, patient, rx, rows, evals, cache)
         data = {"patient_id": patient, "prescription_id": pid, "original_prescription": original,
-                "original_instructions": _instructions(db, patient, pid, origin, paper_source, techo_parsed, techo_drafts),
+                "original_instructions": _instructions(db, patient, pid, original_paper, paper_source, techo_parsed, techo_drafts),
                 "inquiries": {"unanswered_count": sum(1 for r in rows if r["status"] == "sent" and r["answered_at"] is None and r["target_voided_at"] is None),
                               "undecided_count": sum(1 for r in rows if r["status"] == "sent" and r["answered_at"] is not None and r["target_voided_at"] is None),
                               "items": evals},

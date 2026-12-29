@@ -552,3 +552,103 @@ def test_rp_merge_excludes_unconfirmed_siblings(world):
     lines = _ro(db, patient, source["prescription_id"])["effective_prescription"]["lines"]
     assert [(ln["rp_no"], ln["split_from_original_rp"], ln["applied_inquiry_id"]) for ln in lines] == [
         (1, 1, None), (2, 1, b), (2, 2, c), (3, 2, None)]
+
+
+def _save_original_paper(world, rec, drugs, **fields):
+    db, pharm, _, patient, _ = world
+    paper = {"issued_on": rec["issued_on"], "lines": [
+        {"origin_key": f"1:{i}", "origin_position": i, "rp_no": 1, "drug_name": drug["drug_name"],
+         "drug_code": drug["drug_code"], "code_system": drug["code_system"], "usage": drug["usage"],
+         "days": drug["days"], "amount": drug["dosage"]["amount"], "unit": "錠", "potency": "1"}
+        for i, drug in enumerate(drugs, 1)], **fields}
+    with transaction(db):
+        paper_lifecycle.save_paper_origin_tx(db, rec["prescription_id"], 1, patient, pharm, paper)
+    return paper
+
+
+def test_legacy_paper_same_drug_uses_dose_and_refuses_ambiguous_rows(world):
+    db, pharm, _, patient, _ = world
+    for amounts, expected in [(("1", "2"), [("1:2", "2"), ("1:1", "1")]), (("1", "1"), [None, None])]:
+        drugs = [line("合成薬A", amount=n, days=28) for n in amounts]
+        rec = _rx(db, pharm, patient, drugs[::-1])
+        _save_original_paper(world, rec, drugs)
+        rows = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+        matched = [r["paper_origin_line"] for r in rows]
+        assert [p and (p["origin_key"], p["amount"]) for p in matched] == expected
+        assert [r["amount"] for r in rows] == list(reversed(amounts))
+
+    # 一部だけコード体系が欠けた原本で、体系が分かる1錠の行に2錠の登録を結び付けない。
+    two = line("合成薬A", amount="2", days=28)
+    rec = _rx(db, pharm, patient, [two])
+    _save_original_paper(world, rec, [line("合成薬A", days=28), {**two, "code_system": ""}])
+    row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+    assert row["paper_origin_line"] is None and row["paper_match_basis"] == "unmatched"
+
+
+def test_paper_62_uses_first_edition_but_rows_follow_current_trace(world):
+    db, pharm, _, patient, _ = world
+    drugs = [_d("合成薬A", 1, "690000001", 28), _d("合成薬B", 1, "690000002", 28)]
+    rec = _rx(db, pharm, patient, drugs)
+    pid = rec["prescription_id"]
+    paper = _save_original_paper(world, rec, drugs, residual_instruction="inquiry", trace={"row_ids": [1, 2], "excluded": []})
+    edit = {"lines": drugs[::-1], "prep_groups": [], "mixes": [], "paper_origin": {
+        **paper, "residual_instruction": "reduce_inform", "trace": {"row_ids": [2, 1], "excluded": []}}}
+    preview = rx.draft(db, edit, prescription_id=pid, expected_version=1)
+    rx.update(db, pid, edit, expected_version=1, expected_digest=preview["digest"], actor=pharm)
+    with transaction(db):
+        receipt = receipts.record_tx(db, {"patient_id": patient, "channel": "fax", "received_at": "2027-01-04T08:30",
+                                          "residual_instruction": "inquiry"}, actor=pharm)
+        receipts.link_tx(db, receipt["receipt_id"], pid, expected_version=1, actor=pharm)
+    result = _ro(db, patient, pid)
+    instructions = result["original_instructions"]
+    assert instructions["paper_62"] == [{"source": "paper_origin", "raw": "inquiry", "instruction": "inquiry"}]
+    assert instructions["receipts"][0]["instruction"] == instructions["status"] == "inquiry"
+    assert not instructions["conflict"]
+    assert [(r["drug_name"], r["paper_origin_line"]["origin_key"]) for r in result["original_prescription"]["lines"]] == [
+        ("合成薬B", "1:2"), ("合成薬A", "1:1")]
+
+
+def test_reflection_never_inherits_the_source_start(world):
+    db, pharm, _, patient, _ = world
+    for end in ("2027-01-10", None):
+        source = _rx(db, pharm, patient, [line("合成薬A", days=28, started_on="2027-01-15")])
+        target = _rx(db, pharm, patient, [line("合成薬A", days=7, ended_on=end)])
+        inquiry = _partial(world, source, target, "合成薬A")
+        for rec in (source, target):
+            row, = _ro(db, patient, rec["prescription_id"])["effective_prescription"]["lines"]
+            assert (row["applied_inquiry_id"], row["started_on"], row["ended_on"], row["days"]) == (inquiry, None, end, 7)
+
+
+def test_inquiry_same_code_different_strength_or_name_is_unapplied(world):
+    db, pharm, _, patient, _ = world
+    for name in ("合成薬A10mg", "合成薬B5mg"):
+        source = _rx(db, pharm, patient, [line("合成薬A5mg", days=28)])
+        target = _rx(db, pharm, patient, [line(name, days=21)])
+        _partial(world, source, target, "合成薬A5mg")
+        for rec, days in ((source, 28), (target, 21)):
+            result = _ro(db, patient, rec["prescription_id"])
+            item, = result["inquiries"]["items"]
+            assert (item["resolution"], item["reason"]) == ("unapplied", "drug_mismatch")
+            assert result["effective_prescription"]["applied_inquiry_ids"] == []
+            row, = result["effective_prescription"]["lines"]
+            assert (row["days"], row["applied_inquiry_id"]) == (days, None)
+
+
+def test_effective_rp_keeps_nonadjacent_members_together_with_their_line_keys(world):
+    db, pharm, _, patient, _ = world
+    a, b, c = [_d(f"合成薬{name}", 1, f"69000000{i}", 28) for i, name in enumerate("ABC", 1)]
+    source = _rx(db, pharm, patient, [a, b, c])
+    target = _rx(db, pharm, patient, [{**a, "days": 21}, {**c, "days": 21}, {**b, "rp_no": 2}])
+    inquiry = _inq(db, pharm, "resolve", _answered(db, pharm, patient, source["prescription_id"]), status="partial",
+                   reflected_prescription_id=target["prescription_id"], reflected_scope="pos:1,pos:3")["inquiry_id"]
+    for rec, positions in ((source, [1, 3, 2]), (target, [1, 2, 3])):
+        pid = rec["prescription_id"]
+        result = _ro(db, patient, pid)
+        original = result["original_prescription"]["lines"]
+        assert [r["position"] for r in original] == [1, 2, 3]
+        rows = result["effective_prescription"]["lines"]
+        assert rx.rp.rp_errors(rows) == []
+        assert [(r["line_key"], r["position"]) for r in rows] == [(original[p - 1]["line_key"], p) for p in positions]
+        assert [(r["drug_name"], r["rp_no"], r["days"], r["applied_inquiry_id"]) for r in rows] == [
+            ("合成薬A", 1, 21, inquiry), ("合成薬C", 1, 21, inquiry), ("合成薬B", 2, 28, None)]
+        assert all(r["original_rp_no"] == r["split_from_original_rp"] == 1 and r["original_days"] == 28 for r in rows)
