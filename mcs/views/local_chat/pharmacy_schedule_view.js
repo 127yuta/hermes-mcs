@@ -20,7 +20,6 @@ function rxScheduleBounds(course, line) {
       value.start_basis === "specified_date" && !item.starts_on ||
       value.start_basis === "unknown" && item.starts_on) return "開始日と終了日を確認してください";
   if (!entry && !line.direction && line.usage_read !== "manual") return "用法の原文と間隔を確認してください";
-  if (item.timings?.length && !course.timings.length) return "この薬の服用時点は指示の対象外です";
   const alternate = line.direction?.supplements?.some(s => s.kind === "3");
   if (alternate && line.interval_days != null && line.interval_days !== 2) return "隔日の補足と服用間隔を照合してください";
   const interval = alternate ? 2 : line.interval_days;
@@ -52,7 +51,7 @@ function rxScheduleCourse(line, entry, slots) {
     return scope.length ? times.filter(t => scope.includes(t)) : times;
   }
   const timings = select(item.timings, slots);
-  const narrowed = item.timings?.length ? timings.length !== item.timings.length : entry?.keys.size > 1;
+  const shared = entry?.keys.size > 1;
   const course = {entry, pattern, start, end, startSource: item.starts_on ? "適用開始" : "服用開始",
     endSource: item.ends_on ? "適用終了" : "服用終了", timings, steps: [], days: [], reasons: []};
   const warn = reason => {if (!course.reasons.includes(reason)) course.reasons.push(reason);};
@@ -60,19 +59,20 @@ function rxScheduleCourse(line, entry, slots) {
   const issue = rxScheduleBounds(course, line);
   if (issue) return stop(issue);
   const {calendar_days: calendar, dose_days: count} = value;
-  // Match pharmacy_drug_timeline._line_schedule. A step with its own timings
-  // has its own scope. Only a single dose survives a narrower projection.
+  // A timing selects a dose or stage, never the recipient of a shared amount.
+  // For one drug, an explicit single dose still applies to a subset of its times.
   function part(rule, step) {
     let times = select(rule.timings, timings);
     if (rule.timings?.length && !times.length) return {entry, step, kind: "excluded"};
-    const partial = rule.timings?.length && timings.length ? times.length !== rule.timings.length : narrowed;
-    const perDay = partial ? undefined : rule.per_day;
+    const specified = rule.timings?.length ? rule.timings : item.timings;
+    const partial = specified?.length && times.length !== specified.length;
+    const perDay = shared || partial ? undefined : rule.per_day;
     if (perDay != null && perDay !== times.length) times = [];
     if (!times.length) warn("服用時点を特定できません");
     const q = rule.quantity;
     if ((step || q) && (!q?.amount || !q.unit || !Object.hasOwn(RX_IX_BASES, q.basis) ||
         !["single", "day", "total"].includes(q.meaning))) warn("指示量と量の基準を確認してください");
-    const quantity = partial && q?.meaning !== "single" ? undefined : q;
+    const quantity = shared || partial && q?.meaning !== "single" ? undefined : q;
     const unassigned = [q && !quantity && "用量", rule.per_day != null && perDay == null && "回数"].filter(Boolean);
     const doseNote = unassigned.length ? "この薬の" + unassigned.join("・") + "は原本で確認" : "";
     return {entry, step, kind: "dose", timings: times, quantity, perDay, doseNote, usesLineTimes: times === slots};
@@ -182,21 +182,25 @@ function rxScheduleForRow(model, row) {
   const master = line.direction_master || model.rx.direction_masters?.[line.direction?.code];
   const {slots = [], fromCode} = rxDoseSlots({...line, interval_days: null,
     direction: line.direction && {...line.direction, supplements: []}}, master);
+  const applicable = rules.filter(({item}) => !slots.length || !item.timings?.length ||
+    item.timings.some(t => slots.includes(t)));
   const courses = [];
   const preview = !model.rx.prescription_id && !model.rx.instruction_state && (model.rx.header || model.rx.rows);
   if (model.index.state === "unreadable" || model.index.state === "unavailable" && !preview) {
     warn("追加指示を確認できません");
   } else if (notes.length && !interval && !special) {
     warn(notes.some(s => s.kind === "3") ? "隔日の補足と服用間隔を照合してください" : "補足だけでは日程を特定できません");
-  } else if (rules.length) {
-    for (const rule of rules) courses.push(rxScheduleCourse(line, rule, slots));
+  } else if (applicable.length) {
+    for (const rule of applicable) courses.push(rxScheduleCourse(line, rule, slots));
     // As in pharmacy_expected._schedule_period, a scoped instruction says
     // nothing about the other times. Only their own explicit bounds apply.
-    const remaining = slots.filter(t => rules.every(({item}) => item.timings?.length && !item.timings.includes(t)));
-    if (remaining.length && rules.some(({item}) => item.timings.some(t => slots.includes(t)))) {
+    const remaining = slots.filter(t => !courses.some(course => course.timings.includes(t)));
+    if (remaining.length) {
       if (notes.length && !interval) warn(rxTimings(remaining) + "の日程を補足だけでは特定できません");
       else courses.push(rxScheduleCourse(line, null, remaining));
     }
+  } else if (rules.length && !interval) {
+    warn("この薬の服用時点は指示の対象外です");
   } else {
     if (model.instructions.some(({item, stale}) => item.kind === "schedule" && stale)) warn("追加指示の対象を再確認してください");
     else courses.push(rxScheduleCourse(line, null, slots));

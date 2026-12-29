@@ -170,11 +170,35 @@ function checkRxScheduleAllocation() {
     };
     const first = plan => plan.byDate.get(a)[0];
     const total = quantity("6", "total"), single = quantity("1/2", "single", "potency");
-    const sameRp = instruction({pattern: "specific_dates", dates: [a], quantity: total},
-      {targets: [{scope: "rp", number: 1}]});
-    for (const plan of plans(sameRp, [drug(), drug({drug_code: "690000002"})])) {
-      assert.equal(first(plan).quantity, undefined);
-      assert.equal(first(plan).doseNote, "この薬の用量は原本で確認");
+    function checkSharedTotal(item, drugs, note) {
+      const root = document.createElement("div");
+      draw(root, {lines: drugs, instructions: [item]}, "dose");
+      const view = root.querySelector(".rx-schedule-view");
+      const details = view.querySelectorAll(".rx-schedule-days");
+      assert.equal(details.length, 2);
+      for (const detail of details) {
+        detail.open = true; detail.ontoggle();
+        assert.match(content(detail), note);
+        button(detail, "次の月").click();
+        detail.querySelector('[data-date="' + c + '"]').click();
+        assert.match(content(detail.querySelector(".rx-schedule-selection")), note);
+      }
+      assert.doesNotMatch(content(view), /6錠|1日2回|処方行の記載|時点未定/);
+      assert.match(content(root.querySelector(".rx-view-rule")), /全量 製剤量 6錠/, "the original remains visible");
+    }
+    const sameRp = [drug(), drug({drug_code: "690000002"})];
+    for (const timings of [undefined, ["morning"]]) {
+      const item = instruction({pattern: "specific_dates", dates: [a, c], quantity: total},
+        {targets: [{scope: "rp", number: 1}], timings});
+      for (const plan of plans(item, sameRp)) {
+        assert.deepEqual(doseDates(plan), [a, c]);
+        for (const date of plan.dates) {
+          const [day] = plan.byDate.get(date);
+          assert.equal(day.quantity, undefined);
+          assert.equal(day.doseNote, "この薬の用量は原本で確認");
+        }
+      }
+      checkSharedTotal(item, sameRp, /朝.*この薬の用量は原本で確認/s);
     }
     for (const scope of ["prescription", "rp", "line"]) {
       const refs = scope === "prescription" ? targets : [1, 2].map(number => ({scope, number}));
@@ -184,8 +208,8 @@ function checkRxScheduleAllocation() {
           assert.deepEqual(doseDates(plan), [a, c]);
           assert.equal(first(plan).timings.join(), both[i]);
           assert.equal(first(plan).perDay, undefined);
-          assert.equal(first(plan).quantity, q === single ? q : undefined);
-          assert.match(first(plan).doseNote, q === single ? /この薬の回数/ : /用量・回数/);
+          assert.equal(first(plan).quantity, undefined);
+          assert.match(first(plan).doseNote, /用量・回数/);
         }
       }
     }
@@ -194,24 +218,15 @@ function checkRxScheduleAllocation() {
       const [only] = plans(item, [drug({timings: both, per_day: 2})]);
       assert.equal(first(only).quantity, total);
       assert.equal(first(only).perDay, 2);
-      const root = document.createElement("div");
-      draw(root, {lines, instructions: [item]}, "dose");
-      const view = root.querySelector(".rx-schedule-view");
-      const details = view.querySelectorAll(".rx-schedule-days");
-      assert.equal(details.length, 2);
-      for (const detail of details) {
-        detail.open = true; detail.ontoggle();
-        button(detail, "次の月").click();
-        detail.querySelector('[data-date="' + c + '"]').click();
-        assert.match(content(detail.querySelector(".rx-schedule-selection")), /用量・回数は原本で確認/);
-      }
-      assert.doesNotMatch(content(view), /6錠|1日2回|処方行の記載|時点未定/);
-      assert.match(content(root.querySelector(".rx-view-rule")), /全量 製剤量 6錠/, "the original remains visible");
+      checkSharedTotal(item, lines, /用量・回数は原本で確認/);
     }
     const shared = {timings: both, per_day: 2, quantity: quantity("3")};
     const evening = {timings: ["evening"], per_day: 1, quantity: quantity("0.5", "single")};
     const alternating = instruction({pattern: "alternating", steps: [shared, evening], dose_days: 3},
       {starts_on: a, ends_on: c, targets});
+    const morning = {timings: ["morning"], per_day: 1, quantity: total};
+    checkSharedTotal({...alternating, value: {...alternating.value, steps: [morning, evening]}},
+      sameRp, /第1段階.*朝.*用量・回数は原本で確認/s);
     const [am, pm] = plans(alternating);
     assert.deepEqual([am.first, am.change, am.next], [a, b, c]);
     assert.deepEqual(doseDates(am), [a, c]);
@@ -220,8 +235,11 @@ function checkRxScheduleAllocation() {
     assert.equal(first(am).perDay, undefined);
     const excluded = am.byDate.get(b)[0];
     assert.deepEqual([excluded.kind, excluded.step, excluded.quantity, excluded.perDay], ["excluded", 2, undefined, undefined]);
-    assert.equal(pm.byDate.get(b)[0].quantity, evening.quantity);
-    assert.equal(pm.byDate.get(b)[0].perDay, 1);
+    assert.equal(pm.byDate.get(b)[0].quantity, undefined);
+    assert.equal(pm.byDate.get(b)[0].perDay, undefined);
+    const [onlyEvening] = plans(alternating, [lines[1]]);
+    assert.equal(onlyEvening.byDate.get(b)[0].quantity, evening.quantity);
+    assert.equal(onlyEvening.byDate.get(b)[0].perDay, 1);
     const reversed = {...alternating, value: {...alternating.value, steps: [evening, shared]}};
     const [secondOnly] = plans(reversed);
     assert.deepEqual(doseDates(secondOnly), [b]);
@@ -243,15 +261,71 @@ function checkRxScheduleAllocation() {
       {starts_on: a, ends_on: a, quantity: single, per_day: 2},
       {starts_on: c, ends_on: c, quantity: total, per_day: 2},
     ]}, {targets, timings: both});
-    const [limited, full] = plans(taper, [lines[0], drug({timings: both, per_day: 2, rp_no: 2})]);
+    const full = drug({timings: both, per_day: 2, rp_no: 2});
+    for (const plan of plans(taper, [lines[0], full])) {
+      assert.equal(first(plan).quantity, undefined);
+      assert.equal(first(plan).perDay, undefined);
+      assert.equal(plan.byDate.get(c)[0].quantity, undefined);
+      assert.match(plan.byDate.get(c)[0].doseNote, /用量・回数/);
+    }
+    const [limited] = plans(taper, [lines[0]]), [complete] = plans(taper, [full]);
     assert.equal(first(limited).quantity, single);
     assert.equal(first(limited).perDay, undefined);
     assert.equal(limited.byDate.get(c)[0].quantity, undefined);
-    assert.equal(full.byDate.get(c)[0].quantity, total);
-    assert.equal(first(full).perDay, 2);
+    assert.equal(complete.byDate.get(c)[0].quantity, total);
+    assert.equal(first(complete).perDay, 2);
     const [untimed] = plans({...taper, timings: undefined}, [drug({timings: []}), lines[1]]);
-    assert.equal(first(untimed).quantity, single);
+    assert.equal(first(untimed).quantity, undefined);
     assert.equal(untimed.byDate.get(c)[0].quantity, undefined);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkRxScheduleUncoveredInterval() {
+  const h = rxWorkspaceHarness();
+  try {
+    const project = h.run("rxDoseProjection"), resolve = h.run("rxScheduleForRow"), draw = h.run("rxDrawDoseView");
+    const start = "2028-03-01", next = "2028-03-03", end = "2028-03-05", other = "2028-03-02";
+    const pm = drug({rp_no: 2, timings: ["evening"], direction: null, usage: "夕食後", usage_read: "manual",
+      started_on: start, ended_on: end, interval_days: 2});
+    const lines = [drug(), pm];
+    const am = instruction({pattern: "specific_dates", dates: [other], quantity: quantity("6", "total")},
+      {targets: [{scope: "prescription"}], timings: ["morning"], starts_on: other, ends_on: other});
+    const record = {lines, instructions: [am]}, original = structuredClone(record);
+    const model = project(record);
+    const morning = resolve(model, model.rows[0]), evening = resolve(model, model.rows[1]);
+    assert.deepEqual(doseDates(morning), [other]);
+    assert.deepEqual(doseDates(evening), [start, next, end]);
+    assert.equal(morning.byDate.get(other)[0].quantity, undefined, "timing does not narrow the original target list");
+    assert.deepEqual([evening.first, evening.next, evening.last], [start, next, end]);
+    assert.equal(evening.reasons.length, 0);
+    assert.equal(evening.courses.length, 1);
+    for (const date of evening.dates) {
+      const [day] = evening.byDate.get(date);
+      assert.equal(day.entry, null);
+      assert.equal(day.timings.join(), "evening");
+      assert.equal(day.quantity, undefined);
+    }
+    const root = document.createElement("div");
+    draw(root, record, "dose");
+    const row = root.querySelector(".rx-schedule-view").lastElementChild;
+    assert.match(content(row), /2日ごと.*夕.*2028-03-01.*2028-03-05/s);
+    assert.doesNotMatch(content(row), /追加指示|朝|指示の対象外|6錠/);
+    const detail = row.querySelector(".rx-schedule-days");
+    detail.open = true; detail.ontoggle();
+    detail.querySelector('[data-date="' + next + '"]').click();
+    assert.match(content(detail.querySelector(".rx-schedule-selection")), /3月3日.*処方行.*夕.*処方行の記載/s);
+    assert.doesNotMatch(content(detail), /追加指示|朝|6錠/);
+    assert.deepEqual(record, original);
+    const read = scheduleReader(h);
+    for (const timings of [undefined, ["evening"], ["morning", "evening"]]) {
+      const conflict = read([{...am, timings}], pm);
+      assert.equal(conflict.dates.length, 0);
+      assert.match(conflict.reasons.join(), /間隔と追加指示/);
+    }
+    const missing = read([am], {...pm, ended_on: null});
+    assert.equal(missing.dates.length, 0);
+    assert.match(missing.reasons.join(), /終了日/);
     assert.equal(h.reads.length + h.posts.length, 0);
   } finally {h.restore();}
 }
@@ -475,7 +549,8 @@ async function checkRxScheduleView() {
 module.exports = [
   whenPharmacy(collected("1727 隔日・曜日・指定日・休薬を暦日と照合し、未定の日付を補わない", checkRxScheduleDates)),
   whenPharmacy(collected("1727 段階と時点の重なり・空白・数量基準を保つ", checkRxScheduleStages)),
-  whenPharmacy(collected("1727 共有指示を薬と段階の時点に絞り、全量・1日量・回数を割り当てない", checkRxScheduleAllocation)),
+  whenPharmacy(collected("1727 共有指示を薬と段階の時点に絞り、共通の指示量と回数を割り当てない", checkRxScheduleAllocation)),
+  whenPharmacy(collected("1727 朝だけの指定日を処方全体に追加しても夕の隔日指示を保つ", checkRxScheduleUncoveredInterval)),
   whenPharmacy(collected("1727 段階の暦日数と隔日補足を守り、朝の空白と毎夕を区別する", checkRxScheduleBoundaries)),
   whenPharmacy(collected("1727 行の削除・訂正・取消で日程の対象を差し替えない", checkRxScheduleScope)),
   whenPharmacy(collected("1727 合成G01〜G06で日程と不均等量の時点コードを混同しない", checkRxMixedSchedule)),
