@@ -394,6 +394,38 @@ def resolve_selection(cfg, root=None, *, available_providers=None, pinned=None):
     return select_settings(cfg, key_present, lambda: external_transfer.status(root), pinned=pinned)
 
 
+def diagnostic_provider(cfg, settings, root=None):
+    """Name the registered candidate to diagnose when no runtime key is available.
+
+    Keep actual dispatch and cost settings untouched. Auto may have fallen
+    back to the first, unregistered entry after the user switched off another.
+    """
+    import external_transfer
+    current = settings["provider"]
+    configured, errors = cloud_config(cfg)
+    if errors or configured["provider"] != "auto":
+        return current
+
+    def registered(name):
+        env_key = provider_registry.PROVIDER_MODULES[name].KEY_ENV
+        return private_env_problem(env_key, root, stored=True) is None
+
+    offered = offered_providers(cfg, registered, lambda: external_transfer.status(root))
+    return offered[0] if offered else current
+
+
+def diagnostic_selection(cfg, root=None):
+    """Mirror live selection while naming an approved but disabled fallback for diagnostics only."""
+    settings, errors, held = resolve_selection(cfg, root)
+    key = bool(provider_key(settings["provider"], root))
+    if not key and not errors:
+        provider = diagnostic_provider(cfg, settings, root)
+        if provider != settings["provider"]:
+            # A registered key may explain a hold but must never count as available here.
+            settings, errors, held = resolve_selection(cfg, root, available_providers=(), pinned=provider)
+    return settings, errors, key, held
+
+
 def select_settings(cfg, key_present, transfer_status, *, pinned=None):
     """Pick the provider and mode from a key-presence check and the facility review.
 
@@ -953,7 +985,8 @@ def pause_for_restore(db, restored_at, cfg, now=None) -> bool:
     # A dispatch switch or a facility hold can hide a registered key
     # from selection. Either can change after the restore marker is gone.
     if (isinstance(cfg, dict) and "cloud_llm" not in cfg and resolve_settings(cfg)[0]["mode"] == "off"
-            and not db.execute("SELECT 1 FROM artifacts WHERE kind=? LIMIT 1", (KINDS[0],)).fetchone()
+            and not db.execute("SELECT 1 FROM artifacts WHERE kind IN (?, 'semantic_usage') LIMIT 1",
+                               (KINDS[0],)).fetchone()
             and not any(private_env_problem(key, stored=True) is None for key in provider_switches())):
         return False
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",

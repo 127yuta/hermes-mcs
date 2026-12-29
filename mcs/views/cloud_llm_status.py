@@ -172,6 +172,8 @@ def stops(db):
     for name in PROVIDERS:
         reason = cloud_policy.global_block_reason(ledger, model=cloud_policy.PROVIDERS[name])
         if reason:
+            if reason == "paused":
+                result["jev"] = reason
             result[name] = reason if reason in ("paused", "auth_error", "payment_required", "account_suspected",
                                                  "pricing_unverified") else "circuit_open"
     return result

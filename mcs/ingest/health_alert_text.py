@@ -12,8 +12,8 @@ from health_policy import CARD_STALL_S, CMD_INT_STALL_S
 from mcs_queries import JST
 from stats_math import finite_number
 from health_watch import (CONFIG_BLOCKED, STREAK_ALERT, _BACKUP_FAILURE_JA, _DELIVERY_UNVERIFIED,
-                          _RECORDED_DELIVERY_JA, _WORKER_OBSERVATION_JA, _count, _delivery_snapshot,
-                          _hours, _part_breakdown)
+                          _RECORDED_DELIVERY_JA, _WORKER_OBSERVATION_JA, _cloud_provider_reason, _count,
+                          _delivery_snapshot, _hours, _part_breakdown)
 
 
 _STATUS_JA = {"degraded": "一部に異常があります", "failed": "収集が失敗しました",
@@ -472,7 +472,7 @@ _CLOUD_REASON_JA = {
                                            f"{_DOCTOR} pipelines で止まっている利用先を確認し、契約と残高を確認してください。{_CLOUD_RESUME}"),
     "cloud_llm_pricing_unverified": ("外部AIの料金または使用量を確認できず、処理を停止しました",
                                      f"{_DOCTOR} で料金表と使用量を確認し、問題を解消してください。{_CLOUD_RESUME}"),
-    "cloud_llm_restore_paused": ("DBを復元したため、外部AIの新しい送信を止めています",
+    "cloud_llm_restore_paused": ("DBを復元したため、Jevを含む外部AIへの新しい送信を止めています",
                                  "復元時点より後の送信と課金の記録は、復元後のDBにありません。再開すると同じ内容を"
                                  "再び送ることがあり、その分は上限の集計にも入りません。先に提供元の利用明細を確認してください。"
                                  f"{_CLOUD_RESUME}"),
@@ -755,7 +755,7 @@ def _reason_rows(report: dict, reasons) -> list[str]:
             extra += "（" + " / ".join(details) + "）"
             if base == "stage_errors":
                 guide = guidance(report.get("collection_diagnostics"))
-        if base in _CLOUD_REASON_JA:
+        if base in _CLOUD_REASON_JA and _cloud_provider_reason(base):
             action = _cloud_action(base, action, report.get("cloud_selection"))
         if guide:
             # one fixed cause and next step per observed category, most frequent first

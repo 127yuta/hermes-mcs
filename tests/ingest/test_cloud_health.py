@@ -5,6 +5,7 @@ import time
 import pytest
 
 import cloud_policy
+import external_transfer
 import health_report
 import backlog_health
 import health_alert_text
@@ -130,6 +131,47 @@ def test_provider_switch_is_an_intentional_stop_only_for_the_selected_provider(
     assert db.db.total_changes == before
 
 
+@pytest.mark.parametrize("first,second", [("openai", "anthropic"), ("anthropic", "openai")])
+@pytest.mark.parametrize("switch,state,reasons", [
+    ("off", "off", []),
+    ("invalid", "config_invalid", ["cloud_llm_provider_switch_invalid"]),
+])
+def test_auto_diagnoses_the_registered_candidate_without_enabling_it(
+        db, monkeypatch, tmp_path, first, second, switch, state, reasons):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    key = provider_registry.PROVIDER_MODULES[second].KEY_ENV
+    env = tmp_path / ".env"
+    env.write_text(f"{key}=synthetic-key\n{mcs_util.provider_switches()[key]}={switch}\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider": "auto", "provider_order": [first, second], "project_ids": [1]}}
+    before = db.db.total_changes
+    assert backlog_health.cloud_route_state(db.db, cfg) == state
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == reasons
+    assert cloud_policy.resolve_settings(cfg)[0]["provider"] == first
+    assert cloud_policy.provider_key(second) is None
+    assert db.db.total_changes == before
+
+
+def test_only_configured_and_approved_candidates_count_for_diagnosis(db, monkeypatch, tmp_path):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    env.write_text("MCS_OPENAI_API_KEY=synthetic-key\nMCS_OPENAI_ENABLED=off\n")
+    env.chmod(0o600)
+    block = {"mode": "on", "project_ids": [1]}
+    caps = {"daily_cost_limit_usd": 2, "monthly_cost_limit_usd": 20}
+    for selection in ({"provider": "anthropic"}, {"provider_order": ["anthropic"]},
+                      {"provider_budgets": {"anthropic": caps}}):
+        assert backlog_health.cloud_route_state(db.db, {"cloud_llm": {**block, **selection}}) == "no_api_key"
+    external_transfer.require(tmp_path)
+    external_transfer.acknowledge(by="管理者", reason="合成の確認", services=["anthropic"],
+                                  confirm_human=True, root=tmp_path)
+    assert backlog_health.cloud_route_state(db.db, {"cloud_llm": block}) == "no_api_key"
+    # When only the second provider is approved, the first provider's hold is irrelevant.
+    external_transfer.acknowledge(by="管理者", reason="合成の確認", services=["openai"],
+                                  confirm_human=True, root=tmp_path)
+    assert health_report.backlog_stalls(db.db, {"cloud_llm": block}, time.time()) == []
+
+
 @pytest.mark.parametrize("kind", ["no_api_key", "payment_required", "budget_exceeded", "auth_error"])
 def test_jev_switch_suppresses_only_the_unavailable_key_alarm(db, monkeypatch, tmp_path, kind):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
@@ -200,6 +242,24 @@ def test_database_restore_stops_cloud_sends_once_until_a_human_resumes(db, monke
         assert cloud_policy.pause_for_restore(db.db, restored_at + 60, CFG) is True
     cloud_policy.stop(db)   # a human stop on top is intended, not an alarm
     assert backlog_health.cloud_stop_reason(db.db, CFG) is None
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_restore_pause_is_visible_with_only_jev_registered(db, monkeypatch, tmp_path, switch):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    env.write_text(f"TYPESAFE_API_KEY=synthetic-key\nMCS_JEV_ENABLED={switch}\n")
+    env.chmod(0o600)
+    cfg = {"semantic": {"judge": "jev"}}
+    with db.db:
+        assert cloud_policy.pause_for_restore(db.db, 1_790_000_000, cfg)
+    before = db.db.total_changes
+    assert backlog_health.cloud_route_state(db.db, cfg) == "restore_paused"
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == ["cloud_llm_restore_paused"]
+    assert db.db.total_changes == before
+    cloud_policy.resume(db)
+    assert backlog_health.cloud_route_state(db.db, cfg) == "off"
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == []
 
 
 @pytest.mark.parametrize(("cfg", "key", "reserved", "paused"), [

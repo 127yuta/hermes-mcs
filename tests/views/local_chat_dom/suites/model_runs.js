@@ -607,7 +607,7 @@ async function checkJevSettings() {
   try {
     residentSession();
     Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true, csrf: "test-only"});
-    sandbox.api = async () => ({keys: {jev: saved ? "saved" : "missing"}, enabled: {jev: enabled}, policy});
+    sandbox.api = async () => ({keys: {jev: saved ? "saved" : "missing"}, enabled: {jev: enabled}, stops: enabled ? {jev: "paused"} : {}, policy});
     sandbox.reviewAction = async review => {
       const controls = review.controls.at(-1), confirm = find(controls, input => input.type === "checkbox");
       assert.ok(confirm.required);
@@ -675,6 +675,8 @@ async function checkJevSettings() {
     await load();
     assert.ok(!button(box, "送信をオフにする").hidden);
     assert.match(content(box), /保存時の設定と一致しません/);
+    assert.match(content(box), /個別設定はオン/);
+    assert.match(content(box), /外部AIへの送信は一括停止中/);
     assert.doesNotMatch(content(box), /送信はオフです/);
     enabled = false;
     await load();

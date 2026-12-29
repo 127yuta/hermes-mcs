@@ -1143,10 +1143,10 @@ class _QualityStep:
             return self.refused("cloud_stopped")
         name, key = cloud_policy.selected_credential(extract_llm.HOME, live)
         if key != self.cloud_key or key and name != self.cloud_key_name:
-            # A higher-priority provider may have been re-enabled while Jev
-            # was answering. Only the original provider can vouch for that
-            # reserved result. A new send still needs the live selection.
-            if not (settling and self.cloud_key and saved_provider_key_matches(
+            # Settle the original Jev request even if a provider became
+            # available in the meantime. Local generation had no key to
+            # verify. A new send still needs the live selection.
+            if not settling or (self.cloud_key and not saved_provider_key_matches(
                     self.cloud_key_name, extract_llm.HOME, self.cloud_key)):
                 return self.refused("cloud_key_changed")
         if patient_context_refresh_state._quality_assessment(live_semantic) != self.assessment:

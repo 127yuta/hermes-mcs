@@ -187,6 +187,43 @@ def test_models_get_consumes_same_shared_reservation(home, monkeypatch):
     assert _used(home) == 1
 
 
+@pytest.mark.parametrize("restore", [False, True])
+def test_standing_stop_blocks_manual_and_scheduled_jev_without_reserving(home, monkeypatch, restore):
+    import cloud_policy
+    from extract_testkit import _message
+
+    env = home / ".env"
+    env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=off\n")
+    env.chmod(0o600)
+    with closing(Ledger(str(home / "data" / "ledger.db"))) as db:
+        if restore:
+            with db.db:
+                assert cloud_policy.pause_for_restore(db.db, 1790000000, {})
+        else:
+            db.artifact_add("cloud_control", "paused")
+        env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=on\n")
+        db.save_messages([_message(1, body="synthetic stopped source")], project_id=1)
+        db.job_add("semantic", 1, 1, payload={"generation": "synthetic",
+                   inference_version.VERSION_KEY: inference_version.CURRENT_VERSION})
+        token = runtime.JobToken.from_row(db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+        reserve = runtime.usage_reserver(db, token, kind="semantic_usage", model=jev.default_model(),
+                                         project_id=1, message_id=1, config_path=home / "config.json")
+        with pytest.raises(jev.JevError) as blocked:
+            reserve({}, 1)
+        assert blocked.value.detail == "cloud_stopped"
+
+    def refused(*args, **kwargs):
+        pytest.fail("an installation-wide stop forbids every HTTP request")
+
+    with jev.live_client("synthetic", operation="jev_value", root=str(home), post_fn=refused) as client:
+        monkeypatch.setattr(client._client, "request", refused)
+        for action in (client.models, lambda: _evaluate(client)):
+            with pytest.raises(jev.JevError) as blocked:
+                action()
+            assert blocked.value.detail == "cloud_stopped"
+    assert _used(home) == 0
+
+
 def test_scheduled_and_manual_reservations_do_not_double_count(home):
     with closing(Ledger(str(home / "data" / "ledger.db"))) as db:
         from extract_testkit import _message

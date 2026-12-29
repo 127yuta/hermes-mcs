@@ -49,6 +49,16 @@ def _read(handler):
     return result
 
 
+def test_global_pause_is_visible_on_jev_alongside_the_individual_switch(office):
+    handler, view, root = office
+    env = root / ".env"
+    env.write_text("TYPESAFE_API_KEY=" + PRIVATE + "\nMCS_JEV_ENABLED=on\n")
+    env.chmod(0o600)
+    view.db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('cloud_control','paused',?)", (NOW,))
+    result = _read(handler)
+    assert result["enabled"]["jev"] is True and result["stops"]["jev"] == "paused"
+
+
 def test_status_distinguishes_response_current_key_and_provider_stop(office):
     handler, view, root = office
     env = root / ".env"

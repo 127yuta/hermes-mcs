@@ -75,11 +75,13 @@ function buildLlmStatusPanel(current, {
     const line = el("div", null, "llm-provider", tags);
     const enabled = data.enabled?.[name];
     if (key === "saved") {
-      const label = enabled === true ? "送信オン" : enabled === false ? "送信オフ" : "送信設定は未取得";
+      const label = typeof enabled !== "boolean" ? "送信設定は未取得" :
+        (stop === "paused" ? "個別設定は" : "送信") + (enabled ? "オン" : "オフ");
       tags.append(chip(label, typeof enabled === "boolean" ? "" : "warn"));
     }
     if (name === "jev") {
       line.append(el("div", "投稿や要約の意味チェックに使います。上の通信集計には含まれません。", "hc-quiet"));
+      if (stop === "paused") line.append(chip("外部AIへの送信は一括停止中", "warn"));
     } else {
       if (!data.stops) line.append(chip("停止状況を確認できません", "warn"));
       else if (stop) line.append(chip(LLM_CLOUD_STOPS.get(stop) || "停止を確認", "warn"));
@@ -105,6 +107,7 @@ function buildLlmStatusPanel(current, {
     const state = LLM_CLOUD_STATES.get(data.policy?.state);
     const stopped = [...LLM_PROVIDERS.keys()].filter(name => data.stops?.[name]).length;
     if (!data.stops) summary.append(chip("クラウドLLMの停止状況は未取得", "warn"));
+    else if (data.stops.jev === "paused") summary.append(chip("外部AIへの送信は一括停止中", "warn"));
     else if (stopped) summary.append(chip("クラウドLLM " + stopped + "社で停止", "warn"));
     else summary.append(chip("クラウドLLM " + (state || acquisitionLabel("not_fetched")), state ? "" : "warn"));
     if (data.policy?.continuing?.length) summary.append(chip("継続先あり"));

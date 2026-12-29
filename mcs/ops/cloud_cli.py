@@ -67,9 +67,7 @@ def _settings(cfg, root=None):
 
 def _selection(cfg, root=None):
     # an unreadable config arrives as {}: fail closed like the runtime, never auto-enable
-    settings, errors, held = policy.resolve_selection(cfg if cfg else {"cloud_llm": {"mode": "off"}}, root)
-    key = bool(policy.provider_key(settings["provider"], root))
-    return settings, errors, key, held
+    return policy.diagnostic_selection(cfg if cfg else {"cloud_llm": {"mode": "off"}}, root)
 
 
 def _key_diagnostics(provider, available, root):
@@ -289,7 +287,11 @@ def diagnostics(cfg, *, root=None, probe=False):
             try:
                 from semantic_store import jev_usage_today
                 with _reader(root) as (db, _deadline):
-                    used = jev_usage_today(SimpleNamespace(db=db))
+                    borrowed = SimpleNamespace(db=db)
+                    used = jev_usage_today(borrowed)
+                    if (jev_key and not local_judge(semantic) and not out["jev"].get("block_reason")
+                            and policy.stopped(borrowed)):
+                        out["jev"].update(status="local", block_reason="paused")
                 limit = semantic["daily_request_budget"]
                 backlog_limit = jev_lane_cap(limit, "backlog")
                 reserved = limit - backlog_limit
@@ -998,13 +1000,20 @@ def apply_control_tx(db, req, now):
         if errors or policy.blocking_errors(cloud_errors):
             return "cloud_config_invalid", {}
         if not key:
-            return "no_api_key", {}
+            # Jev-only installations share the standing stop. A disabled
+            # or unreadable cloud key must not bypass the usual resume checks.
+            if (not policy.stopped(SimpleNamespace(db=db)) or not jev.api_key()
+                    or any(mcs_util.private_env_problem(module.KEY_ENV, stored=True) != "key_missing"
+                           for module in provider_registry.PROVIDER_MODULES.values())):
+                return "no_api_key", {}
         if (not all(policy.pricing_valid(model=model) for model in cloud_profile_contract.configured_models(cfg, settings))
                 or cloud_usage_tally.usage_report(SimpleNamespace(db=db))["pricing_unverified"]):
             return "pricing_unverified", {}
-        policy.capture_history_tx(db, req["command_id"], now, continuous=True)
-        from cloud_circuit import reset_cloud_circuits_tx
-        reset_cloud_circuits_tx(db, policy.PROVIDERS, now)
+        if key:
+            # Jev has no cloud history scope and cannot clear a provider's billing stop.
+            policy.capture_history_tx(db, req["command_id"], now, continuous=True)
+            from cloud_circuit import reset_cloud_circuits_tx
+            reset_cloud_circuits_tx(db, policy.PROVIDERS, now)
     content = "paused" if req["cmd"] == "ops.cloud_stop" else "running"
     meta = {"command_id": req["command_id"], "actor": req["actor"], "reason": req["reason"]}
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",

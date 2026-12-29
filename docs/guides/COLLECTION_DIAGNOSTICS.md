@@ -152,7 +152,7 @@
 | 処理 | 進んでいる | 失敗が多い | 停滞 | 残りなし | 未確定 |
 |---|---|---|---|---|---|
 | 患者コンテキスト | 成果物が1件以上あり、失敗が成果物以下（`outputs_written`） | 成果物が1件以上あり、失敗が成果物より多い（`outputs_failing`） | 成果物の有無にかかわらず、どの担当も80分以上処理を記録していない（`no_activity`） | 判定しない | 成果物が0件で、担当が処理を記録している（`remaining_not_counted`）。ログが80分前まで残っていない（`log_window_truncated`） |
-| クラウドLLM | 200の応答があり、失敗が成功以下（`sends_succeeding`） | 200の応答があり、失敗が成功より多い（`sends_failing`） | 送信したのに200が0件（`no_completions`）。送る設定で、支払い停止・認証エラー・料金表の未確認・回路遮断・鍵なし・DB復元後の停止で止まっている（その理由コード） | 判定しない | 送信がない（`no_sends`） |
+| クラウドLLM | 200の応答があり、失敗が成功以下（`sends_succeeding`） | 200の応答があり、失敗が成功より多い（`sends_failing`） | 送信したのに200が0件（`no_completions`）。送信の設定が有効でも、支払い・認証・料金表の未確認・回路遮断・キー未登録で停止中（各理由コード）。DB復元による一括停止（`restore_paused`）はJevだけを使う環境でも表示 | 判定しない | 送信がない（`no_sends`） |
 | Jev | 待ち行列が減り、完了がある（`remaining_decreased`）。除外した待ちがあり、完了がある（`completions_only`）。再試行待ちだけで、完了がある（`retry_waiting_only`） | 判定しない | 完了がない（`no_completions`）。待ち行列が減っていない（`not_decreasing`）。支払いの確認待ち（`payment_required`）。その他の一時停止（`circuit_open`） | 待ち行列が空（`nothing_left`） | 観測が足りない（`too_few_observations`） |
 | ローカルLLM | 待ち件数が減り、完了がある（`remaining_decreased`） | 判定しない | 完了がない（`no_completions`）。待ち件数が減っていない（`not_decreasing`） | 最後の待ち件数が0（`nothing_left`） | 観測が足りない（`too_few_observations`） |
 
