@@ -61,8 +61,7 @@ class PackReviewScope(TestCase):
             for r in result:
                 companions = ["B"] if r["reference"].moment[1] == PM else ["B", "D"]
                 self.assertEqual(_names(r), dict(changed=["A"], pending=[], planned_companions=companions))
-                self.assertTrue(r["observed_set"])
-                self.assertEqual(r["handling"], {})
+                self.assertEqual((r["observed_set"], r["handling"]), (True, {}))
                 self.assertFalse({"packets", "packet_count", "packets_per_dose", "received", "taken"} & r.keys())
         self.assertEqual(content_digest(old), before)
 
@@ -91,6 +90,15 @@ class PackReviewScope(TestCase):
         self.assertFalse(row["changed"])
         self.assertIn("schedule_unknown", row["reasons"])
         self.assertFalse(review_scope(old, [_change(_stop(timings=[]))], [_seen(timing=AM, ends_on=START)]))
+
+    def test_uncertain_schedule_still_has_bounds(self):
+        for fields in (dict(interval_days=2), dict(started_on=None)):
+            old = _old()
+            old["lines"][0].update(ended_on="2027-01-09", **fields)
+            self.assertFalse(review_scope(old, [_change(_stop())], [_seen(starts_on=END)]))
+            old["lines"][0]["ended_on"] = START
+            row, = review_scope(old, [_change(_stop())], [_seen()])
+            self.assertEqual((row["reference"].moment, _names(row)["pending"]), ((START, PM), ["A"]))
 
     def test_handling_is_local_to_the_reference(self):
         rows = [_seen(2, place="施設", ends_on="2027-01-12"), _seen()]
@@ -125,9 +133,7 @@ class PackReviewScope(TestCase):
             row = _seen(starts_on=END, **fields)
             result, = review_scope(_old(), [_change(_stop())], [row])
             self.assertEqual(result["group"], "unknown" if row["current"] else "history")
-            self.assertFalse(result["observed_set"])
-            self.assertEqual(result["handling"], {})
-            self.assertEqual(result["result"], row["result"])
+            self.assertEqual((result["observed_set"], result["handling"], result["result"]), (False, {}, row["result"]))
 
     def test_corrected_line_must_map_back_to_one_old_course(self):
         old, rows = _old(), [_seen()]
@@ -173,18 +179,20 @@ class PackReviewScope(TestCase):
         self.assertIn("target_unknown", row["reasons"])
 
     def test_pending_does_not_become_a_change_or_companion(self):
-        for status in ("pending", "conflict"):
-            item = _stop(2, confirmation=status, pending_reason="relation")
-            row, = review_scope(_old(), [_change(_stop(), item)], [_seen(starts_on=END)])
-            self.assertEqual(_names(row), dict(changed=["A"], pending=["B"], planned_companions=[]))
-            self.assertEqual(row["group"], "unknown")
-            del item["starts_on"], item["first_timing"]
-            facts = {row["reference"]: {"collection": "collected"}}
-            unknown, dated = review_scope(_old(), [_change(_stop(), item)], [_seen(starts_on=END)], handling=facts)
-            self.assertEqual((unknown["reference"].moment, _names(unknown)["pending"]), ((None, PM), ["B"]))
-            self.assertEqual(_names(dated), dict(changed=["A"], pending=[], planned_companions=[]))
-            self.assertEqual(dated["group"], "unknown")
-            self.assertIn("change_unknown", dated["reasons"])
+        for number, drug, relation in ((2, "B", "stop"), (1, "A", "hold")):
+            for status in ("pending", "conflict"):
+                item = _stop(number, relation=relation, confirmation=status, pending_reason="relation")
+                changes = [_change(_stop(), item)]
+                row, = review_scope(_old(), changes, [_seen(starts_on=END)])
+                self.assertEqual(_names(row), dict(changed=["A"] if number == 2 else [], pending=[drug], planned_companions=[]))
+                self.assertEqual(row["group"], "unknown")
+                del item["starts_on"], item["first_timing"]
+                facts = {row["reference"]: {"collection": "collected"}}
+                unknown, dated = review_scope(_old(), changes, [_seen(starts_on=END)], handling=facts)
+                self.assertEqual((unknown["reference"].moment, _names(unknown)["pending"]), ((None, PM), [drug]))
+                self.assertEqual(_names(dated), dict(changed=["A"], pending=[], planned_companions=["B"] if number == 1 else []))
+                self.assertEqual(dated["group"], "unknown")
+                self.assertIn("change_unknown", dated["reasons"])
 
     def test_replacement_stays_on_the_previous_drug_and_never_expands_a_packet(self):
         old = _old()
@@ -194,11 +202,9 @@ class PackReviewScope(TestCase):
         item = _stop(relation="replace", position=2, role="temporary", ends_on=END, last_timing=PM)
         row, = review_scope(old, [_change(item, key=22)], [seen])
         self.assertEqual(_names(row), dict(changed=["A"], pending=[], planned_companions=["B"]))
-        self.assertNotIn("packet", row)
-        self.assertNotIn("packets_per_dose", row)
+        self.assertFalse({"packet", "packets_per_dose"} & row.keys())
         self.assertEqual(row["handling"], {})
-        added = dict(item, relation="add")
-        self.assertFalse(review_scope(old, [_change(added, key=22)], [seen]))
+        self.assertFalse(review_scope(old, [_change(dict(item, relation="add"), key=22)], [seen]))
 
     def test_replay_restoration_withdrawal_and_late_observation_keep_the_original(self):
         old, seen = _old(), _seen(starts_on=END)
