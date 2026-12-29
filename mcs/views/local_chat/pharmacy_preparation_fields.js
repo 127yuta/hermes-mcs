@@ -121,7 +121,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   function injection() {
     const main = common("投与方法", "ix_inj_");
     main.pick("route", "投与経路", RX_ROUTES);
-    main.pick("technique", "手技", {single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"});
+    main.pick("technique", "手技", RX_INJECTION_TECHNIQUES);
     main.pick("device", "器具", {pen: "ペン", cartridge: "カートリッジ", vial: "バイアル", ampoule: "アンプル",
       syringe: "シリンジ", bag: "バッグ", pump: "ポンプ", other: "その他"});
     main.pick("administrator", "投与者", {patient: "本人", family: "家族", nurse: "看護師", physician: "医師", unknown: "不明"});
@@ -185,10 +185,8 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     const injection = kind === "injection_mix", topical = kind === "topical_mix", mixing = kind === "mixing";
     const main = common(injection ? "調製単位" : "混合方法", injection ? "ix_imix_" : topical ? "ix_top_" : mixing ? "ix_mix_" : "ix_pl_");
     if (injection) {
-      main.pick("prep_mode", "調製方法", {admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
-        dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"});
-      main.pick("container", "容器", {bag: "バッグ", syringe: "シリンジ", cassette: "カセット",
-        pump_reservoir: "ポンプ用容器", bottle: "ボトル", other: "その他"});
+      main.pick("prep_mode", "調製方法", RX_INJECTION_MODES);
+      main.pick("container", "容器", RX_INJECTION_CONTAINERS);
       main.integer("bags", "調製個数");
       main.quantity("total_volume", "仕上がり液量", "mL", "product", "preparation container");
     } else {

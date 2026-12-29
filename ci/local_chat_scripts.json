@@ -6996,6 +6996,9 @@
     "RX_EP_FORMS",
     "RX_EP_KINDS",
     "RX_EP_SUPPLEMENTS",
+    "RX_INJECTION_CONTAINERS",
+    "RX_INJECTION_MODES",
+    "RX_INJECTION_TECHNIQUES",
     "RX_INPUT",
     "RX_IX_AXES",
     "RX_IX_BASES",
@@ -7030,16 +7033,19 @@
     "rxEnter",
     "rxEqual",
     "rxEquivalentQuantity",
+    "rxInjectionParts",
+    "rxInjectionUseFields",
     "rxInput",
+    "rxInstructionAdditionFields",
     "rxInstructionAxes",
-    "rxInstructionComponent",
+    "rxInstructionComponentFields",
     "rxInstructionConfirmation",
     "rxInstructionDose",
     "rxInstructionFlag",
     "rxInstructionInfusion",
-    "rxInstructionInjection",
     "rxInstructionLine",
     "rxInstructionMixture",
+    "rxInstructionOrigin",
     "rxInstructionRateLabel",
     "rxInstructionSchedule",
     "rxInstructionSummary",
@@ -7409,6 +7415,9 @@
      "recordControlId"
     ],
     "pharmacy_lines.js": [
+     "RX_INJECTION_CONTAINERS",
+     "RX_INJECTION_MODES",
+     "RX_INJECTION_TECHNIQUES",
      "RX_ROUTES",
      "rxDoseRatio",
      "rxDoseUnits",
@@ -7424,6 +7433,49 @@
     ],
     "pharmacy_infusion_fields.js": [
      "rxInfusionFields"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_injection_view.js",
+   "provides": [
+    "rxInjectionDose",
+    "rxInjectionFacts",
+    "rxInjectionLine",
+    "rxInjectionMix",
+    "rxInjectionNotice",
+    "rxInjectionRouteProblem",
+    "rxInjectionSupplyProblem",
+    "rxInjectionView",
+    "rxInjectionVolumeProblem"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDisclosureEscape",
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_INJECTION_CONTAINERS",
+     "RX_INJECTION_MODES",
+     "RX_INJECTION_TECHNIQUES",
+     "RX_IX_KINDS",
+     "RX_IX_STATES",
+     "RX_ROUTES",
+     "rxDoseRatio",
+     "rxInjectionParts",
+     "rxInjectionUseFields",
+     "rxInstructionAdditionFields",
+     "rxInstructionComponentFields",
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxInstructionOrigin",
+     "rxTargetLines",
+     "rxTimings"
+    ],
+    "pharmacy_directions.js": [
+     "RX_EP_DUMMY",
+     "RX_EP_EDITION"
     ]
    },
    "needs_at_load": {}
@@ -7514,6 +7566,10 @@
     "pharmacy_directions.js": [
      "RX_EP_DUMMY",
      "RX_EP_EDITION"
+    ],
+    "pharmacy_injection_view.js": [
+     "rxInjectionLine",
+     "rxInjectionView"
     ]
    },
    "needs_at_load": {}
