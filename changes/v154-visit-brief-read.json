@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "訪問前の資料を画面と夜間処理で同じ手順で確認",
+  "summary": "訪問前に確認できる患者、部屋、前回の指導記録は変わりません。夜間の準備でも画面と同じ方法で資料を読み、途中で公開版が変わった場合は結果を使いません。",
+  "upgrade": "追加の操作や設定変更は不要です。",
+  "details": [
+    "画面と夜間処理が使う読取り処理をまとめ、夜間の準備から画面の受付処理への依存をなくしました。書込み権限、推論の開始条件、保存する内容は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_sheet.py",
+    "mcs/homecare/core/homecare_scope.py",
+    "mcs/homecare/core/homecare_settings.py",
+    "mcs/homecare/pharmacy/pharmacy_brief_night.py",
+    "mcs/ops/local_chat/local_chat_homecare_sources.py",
+    "tests/homecare/test_pharmacy_brief_digest.py"
+  ]
+}

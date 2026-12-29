@@ -4,13 +4,56 @@ from contextlib import ExitStack, nullcontext
 from datetime import date
 from inspect import Parameter, signature
 
+import homecare_auth
 import homecare_facilities as facilities
 import homecare_links
 import homecare_records
 import homecare_registry
+import homecare_settings
 from homecare_store import read_snapshot, transaction
 import homecare_visits as visits
 from mcs_util import positive
+
+
+def ledger_scope(params):
+    scope = params.get("scope", "all")
+    actor = params.get("actor")
+    return scope, None if actor in (None, "") else homecare_records.record_id(actor)
+
+
+def no_items(_ids):
+    """Without an MCS snapshot no follow-up item is known, so marks are neither written nor returned."""
+    return ()
+
+
+def empty_list(*_args, **_kwargs):
+    return []
+
+
+def require_read_level(db, registry, entry, actor_context):
+    """Only a read above the lowest level needs the office setting. Dispatch rejects unknown routes."""
+    if entry is None or entry["level"] == homecare_auth.LEVELS[0]:
+        return
+    with homecare_auth.bounded(homecare_settings.launch_level(db, registry, actor_context)):
+        homecare_auth.require_level(entry["level"])
+
+
+def read_core(spec, db, params, *, registry, allowed, actor_context=None, mcs_patients=empty_list,
+              identity_candidates=empty_list, followup_items=no_items, mcs_activity=empty_list,
+              due_snoozes=None, professional_posts=None, sheet_reader=None, map_downloads=None,
+              inference_runs=None, care_events=None):
+    """Read a registered core route on one ledger snapshot, for interactive and background callers."""
+    require_read_level(db, registry, spec, actor_context)
+    with read_snapshot(db):
+        if spec["subject"] != "self":
+            homecare_links.require_params_in_scope(db, allowed, params)
+        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients,
+                                        map_downloads=map_downloads, inference_runs=inference_runs,
+                                        identity_candidates=identity_candidates, followup_items=followup_items,
+                                        mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
+                                        professional_posts=professional_posts, sheet_reader=sheet_reader,
+                                        actor_context=actor_context, care_events=care_events)
+        return spec["handler"](db, params, ctx)
 
 
 def read_module(routes: homecare_registry.ModuleRoutes, db, route, params, *, allowed, **values):

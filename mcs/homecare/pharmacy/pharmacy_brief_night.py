@@ -10,6 +10,8 @@ import homecare_inference as inference
 import homecare_inference_contract as contract
 import homecare_inference_runs as runs
 import homecare_links as links
+import homecare_scope
+import homecare_sheet
 import homecare_store as store
 import pharmacy_inference_lease as lease
 from pharmacy_inference_lease import LEASE
@@ -24,16 +26,15 @@ READ_ERRORS = (KeyError, ValueError, TypeError, OSError, RuntimeError, sqlite3.E
 
 
 def _fence(db, root):
-    import local_chat_homecare as chat
+    import local_chat_homecare_sources as sources
 
     return (db.execute("PRAGMA data_version").fetchone()[0],
-            chat._snapshot_signature(root / "data/snapshots/ledger-snapshot.db", None))
+            sources.snapshot_signature(root / "data/snapshots/ledger-snapshot.db", None))
 
 
 def _read(db, registry, root, visit, target):
     """Use the exact snapshot and visit comparison of the interactive sheet. No conversation or document inputs."""
-    import homecare_api
-    import local_chat_homecare as chat
+    import local_chat_homecare_sources as sources
 
     patient = visit["patient_id"]
     projects = links.projects_of(db, patient)
@@ -42,9 +43,10 @@ def _read(db, registry, root, visit, target):
     snapshot = root / "data/snapshots/ledger-snapshot.db"
     signature = _fence(db, root)
     params = {"patient": patient, "project": projects[0], "compare": "guidance", "visit": visit["visit_id"]}
-    answer = homecare_api.read(db, "sheet-brief", params, registry=registry, sheet_reader=chat.sheet_reader(snapshot, None))
+    answer = homecare_scope.read_core(homecare_sheet.BRIEF, db, params, registry=registry, allowed=None,
+                                      sheet_reader=sources.sheet_reader(snapshot, None))
     result = digest.material(db, patient, visit, answer["mcs"], answer["data"],
-                             chat.care_event_reader(db, snapshot, None), target)
+                             sources.care_event_reader(db, snapshot, None), target)
     if signature != _fence(db, root):
         raise RuntimeError("snapshot_changed")
     return result

@@ -445,14 +445,14 @@ def _read_report_document(db, params, ctx):
 
 def _document_action_actor(db, ctx, selected, action):
     """Check the corresponding action's launch ceiling and operator on the paper's read snapshot."""
-    import homecare_api
     import homecare_auth
+    import homecare_settings
 
     actor = _id(selected)
     session = ctx.actor_context or {}
     if session.get("auth_method") == "session" and session.get("staff_id") != actor:
         raise ValueError("actor_required")
-    with homecare_auth.bounded(homecare_api.launch_level(db, ctx.registry, ctx.actor_context)):
+    with homecare_auth.bounded(homecare_settings.launch_level(db, ctx.registry, ctx.actor_context)):
         homecare_auth.require_level(WRITES[action]["level"])
     require_actor(db, actor)
     return actor
