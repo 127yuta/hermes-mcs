@@ -56,6 +56,7 @@ import pharmacy_state_review
 import pharmacy_statistics
 import pharmacy_wishes
 import pharmacy_discharge
+import pharmacy_care_transitions
 import pharmacy_symptoms
 import pharmacy_matching
 import pharmacy_brief_digest
@@ -592,6 +593,14 @@ def _office_list(rows):
     return rows[:OFFICE_LIST_LIMIT], len(rows) > OFFICE_LIST_LIMIT
 
 
+def _read_discharge(db, params, ctx):
+    if params.get("part") == "care-transitions":
+        return pharmacy_care_transitions.read(db, params, ctx)
+    if {"part", "prescription", "position", "through", "current", "current_version", "revision"} & params.keys():
+        raise ValueError("bad_request")
+    return pharmacy_discharge.read(db, params, ctx)
+
+
 def _read_residuals(db, params, ctx):
     visit = _optional_id(params.get("visit"))
     patient = _id(params.get("patient"))
@@ -1072,7 +1081,8 @@ READS = {
     "wish-goals": homecare_registry.read(pharmacy_goals.read, subject="patient"),
     **pharmacy_matching.READS,
     "symptoms": homecare_registry.read(pharmacy_symptoms.read, subject="patient"),
-    "discharge": homecare_registry.read(pharmacy_discharge.read, subject="patient"),
+    "discharge": homecare_registry.read(_read_discharge, subject="patient",
+        row_refs=(*_PAPER_RX, ("current", "pharmacy_prescriptions", "prescription_id", False))),
     "outcomes": homecare_registry.read(pharmacy_outcomes.read, subject="patient"),
     "problems": homecare_registry.read(problems.list_problems, subject="patient"),
     "problem": homecare_registry.read(problems.detail, subject="patient"),
