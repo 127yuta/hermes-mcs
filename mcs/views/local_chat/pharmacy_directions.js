@@ -284,7 +284,7 @@ function rxSupplementFields(saved, changed) {
   return {panel, fields, values, required, relabel, at, refresh, replace};
 }
 
-function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
+function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOneDrug}) {
   const dir = first.direction;
   const entry = first.direction_master;
   const official = dir?.edition === RX_EP_EDITION && dir.code !== RX_EP_DUMMY && entry?.code === dir.code &&
@@ -307,6 +307,38 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const shortcut = el("span", "", "rx-usage-number");
   const countConflict = () => perDay.value && (selected?.per_day && Number(perDay.value) !== selected.per_day ||
     selected?.variable || selected?.as_needed);
+  const countProblem = () => {
+    if (countConflict()) return RX_EP_ERRORS.per_day;
+    if (selected?.specify_count && !(Number(perDay.value) >= 11)) {
+      return "○回の用法には11〜99回を記入します。1〜10回は回数別の用法を選んでください。";
+    }
+    return perDay.validity?.valid === false ? "1日の回数は1〜99の整数で入力してください。" : "";
+  };
+  // Keep each standalone 181 count attached to its own input (_declared_counts).
+  const conflictingSupplements = (readCount = 0, matchesDose = null) => {
+    const declared = [];
+    supplements.fields.forEach(({kind, input}, index) => {
+      if (kind.value !== "5") return;
+      const match = rxUsageKey(input.value).match(/^(1日)?(\d{1,2})回$/);
+      if (match && (match[1] || selected?.specify_count)) declared.push({input, index, value: Number(match[2])});
+    });
+    if (!declared.length) return [];
+    const shared = !readCount && !hasOneDrug();
+    // A new usage can itself be the field that disagrees with the scan.
+    const expected = readCount || selected?.per_day || Number(perDay.value);
+    let matches = value => value === expected;
+    // When an unlisted 111 omits the count, check each 181 against one drug's
+    // validated dose. Never use that comparison to fill in the frequency.
+    if (!expected && (!selected || selected.code === RX_EP_DUMMY)) {
+      if (!shared && matchesDose) matches = matchesDose;
+      else {
+        const counts = new Set(declared.map(item => item.value).filter(Boolean));
+        matches = () => counts.size === 1;
+      }
+    }
+    return declared.filter(item => !item.value || !matches(item.value)).map(({input, index}) =>
+      ({input, shared, text: "補足" + (index + 1) + "の回数を確認してください。"}));
+  };
   const hint = () => {
     const item = selected;
     const conflict = rxDirectionFormConflict(item, form.value);
@@ -316,7 +348,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (shortcut.textContent) usage.setAttribute("aria-description", shortcut.textContent);
     else usage.removeAttribute("aria-description");
     warn.textContent = conflict ? "用法と剤形が一致しません。用法か剤形を選び直してください。" :
-      countConflict() ? "1日の回数を確認してください。" : "";
+      countConflict() ? "用法と1日の回数を確認してください。" : "";
     status.textContent = "";
     perDay.readOnly = fixed;
   };
@@ -396,7 +428,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    composing: () => composing, choosing: picker.choosing, countConflict, checkForm,
+    composing: () => composing, choosing: picker.choosing, countProblem, conflictingSupplements, checkForm,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
     save: () => ({selected, fixed, selectedForm}), restore: state => {
       chosenFor = null;

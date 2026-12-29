@@ -1,7 +1,7 @@
 "use strict";
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
-const {StubEvent, button, content, document, settle} = require("../runtime");
+const {StubEvent, button, content, document, sandbox, settle} = require("../runtime");
 const {rxElectronicLine, rxPreviousRecord, rxSplitFill, rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -563,6 +563,291 @@ async function checkInterruptedReplacement() {
   }
 }
 
+function replacementRecords() {
+  return ["A", "B", "C"].map((name, i) => rxPreviousRecord({
+    prescription_id: 7 + i, version: 3 + i, effective_source_id: 17 + i, institution: "合成医院" + name,
+    lines: [rxElectronicLine("合成錠" + name, {started_on: "2026-11-20", ended_on: "2026-11-26"})],
+    prep_groups: [], mixes: [], rp_numbers: [1],
+  }));
+}
+
+async function withPendingReplacement(check) {
+  const h = rxWorkspaceHarness(), hidden = document.hidden;
+  const user = h.model.user;
+  h.model.user = h.model.staff[0];
+  h.model.meta.write_level = "nonclinical_write";
+  const records = replacementRecords(), previous = records.map(sourceOf);
+  const page = ({id}) => ({items: records.filter(row => row.prescription_id === id), previous});
+  h.answers[route] = page;
+  const form = h.run("rxForm")(1, null, () => {}, {doFrom: previous[0]});
+  document.body.append(form);
+  try {
+    await settle();
+    const issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "2026-12-23", issued);
+    const note = form.querySelector('[name="note"]');
+    h.type(form, "残す合成メモ", note);
+    const pending = new Map();
+    h.answers[route] = params => new Promise(resolve => pending.set(params.id, () => resolve(page(params))));
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.hidden = false;
+    form.entryVisibility(false);
+    button(form, "受付・処方元").click();
+    await form.querySelector(".rx-do").onclick();
+    form.querySelector(".rx-do-menu").querySelectorAll("button")[0].click();
+    await settle();
+    assert.equal(h.reviews[0].accept, "置き換える");
+    assert.deepEqual([...pending.keys()], [7, 8]);
+    h.answers[route] = page;
+    await check({h, form, issued, note, pending, page});
+  } finally {
+    h.model.user = user;
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
+async function checkReplacementStaff(change, timing) {
+  await withPendingReplacement(async ({h, form, issued, pending}) => {
+    if (timing !== "reading") {
+      document.hidden = true;
+      form.entryVisibility(true);
+    }
+    if (change === "inactive") h.model.staff[0].active = false;
+    if (change === "missing") h.model.staff = [];
+    if (change === "unqualified") h.model.staff[0].qualifications = [];
+    if (timing === "returned") {
+      document.hidden = false;
+      await form.entryVisibility(false);
+    }
+    pending.get(8)();
+    await settle();
+    if (timing === "hidden") {
+      document.hidden = false;
+      await form.entryVisibility(false);
+    }
+    pending.get(7)();
+    await settle();
+    const allowed = change === "unqualified";
+    assert.equal(form.grid.viewSource().prescription_id, allowed ? 8 : 7);
+    assert.equal(form.grid.collect().lines[0].drug_name, allowed ? "合成錠B" : "合成錠A");
+    assert.equal(issued.value, allowed ? "" : "2026-12-23");
+    const suggestion = form.querySelector(".rx-start-suggestion");
+    assert.equal(Boolean(suggestion.disabled), !allowed);
+    assert.equal(Boolean(suggestion.hidden), !allowed);
+    assert.equal(h.created().length, 0);
+    if (allowed) h.type(form, "2026-12-24", issued);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, Number(allowed));
+    if (allowed) assert.equal(h.created()[0][1].values.copied_from, 8);
+  });
+}
+
+async function checkReplacementRecovery(change, timing) {
+  await withPendingReplacement(async ({h, form, issued, note, pending, page}) => {
+    const staff = h.model.staff, install = h.run("installStaff");
+    const suggestion = form.querySelector(".rx-start-suggestion");
+    const details = [];
+    h.answers[route] = params => {details.push(params.id); return page(params);};
+    document.hidden = true;
+    form.entryVisibility(true);
+    const loseStaff = () => install(change === "missing" ? [] : [{...staff[0], active: false}]);
+    if (timing === "hidden") {pending.get(8)(); await settle();}
+    if (change === "patient") h.answers["hc/patient"] = null;
+    else if (timing === "hidden") loseStaff();
+    document.hidden = false;
+    await form.entryVisibility(false);
+    if (timing !== "hidden") {
+      if (change === "patient") h.answers["hc/patient"] = {patient: h.patient};
+      else {
+        assert.ok(!suggestion.hidden && !suggestion.disabled);
+        if (timing === "press") {
+          // Also guard the handler itself, without the roster refresh notification.
+          h.model.staff = [];
+          suggestion.click();
+        } else loseStaff();
+        if (timing === "early") install(staff);
+      }
+      pending.get(8)();
+      await settle();
+    }
+    pending.get(7)();
+    await settle();
+    assert.equal(form.grid.collect().lines[0].started_on, null);
+    assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
+    assert.equal(h.created().length, 0);
+    const seen = details.length;
+    if (change === "patient") {
+      h.answers["hc/patient"] = {patient: h.patient};
+      assert.ok(!form.querySelector(".rx-entry-return").hidden);
+      await button(form.querySelector(".rx-entry-return"), "もう一度確認").onclick();
+    } else {
+      install(staff);
+      button(form, "差分・確認").click();
+      button(form, "入力に戻る").click();
+    }
+    await settle();
+    assert.equal(issued.value, "2026-12-23");
+    assert.equal(note.value, "残す合成メモ");
+    assert.equal(form.grid.viewSource().prescription_id, 7);
+    assert.deepEqual(details.slice(seen), [7], "retry checks only the copy still in the editor");
+    assert.equal(form.dataset.unsaved, "true");
+    assert.ok(form.entryResume.ready() && !suggestion.disabled && !suggestion.hidden);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 0);
+    assert.ok(!h.posts.some(([path]) => path.endsWith("/editor-draft")));
+    // Only a new decision can replace A, even for the same operator.
+    await form.querySelector(".rx-do").onclick();
+    form.querySelector(".rx-do-menu").querySelectorAll("button")[0].click();
+    await settle();
+    assert.equal(h.reviews.length, 2);
+    assert.equal(form.grid.viewSource().prescription_id, 8);
+    assert.equal(issued.value, "");
+  });
+}
+
+async function checkStaffDraft() {
+  const h = rxWorkspaceHarness(), {user, staff, editorDrafts} = h.model, crypto = sandbox.crypto;
+  const install = h.run("installStaff"), record = rxPreviousRecord();
+  h.model.user = staff[0];
+  h.model.editorDrafts = true;
+  sandbox.crypto = {subtle: {digest: async () => new Uint8Array(32)}};
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  try {
+    h.answers[route] = {items: [record]};
+    const drafts = [];
+    h.writes["editor-draft"] = ({op, value}) => {
+      drafts.push(op);
+      return {ok: true, data: {value: value ?? null, version: "a".repeat(64)}};
+    };
+    // The synthetic DOM does not handle the draft field selector or attribute presence.
+    const note = form.querySelector('[name="note"]'), query = form.querySelectorAll.bind(form), matches = form.matches.bind(form);
+    form.querySelectorAll = selector => selector.includes("select:not([multiple])") ? [note] : query(selector);
+    form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(selector);
+    note.hasAttribute = name => note.getAttribute(name) !== null;
+    note.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    await settle();
+    h.type(form, "残す合成メモ", note);
+    install([]);
+    h.flush();
+    await settle();
+    assert.deepEqual(drafts, ["read"]);
+    install(staff);
+    form.focusEntry();
+    await settle();
+    h.flush();
+    await settle();
+    assert.deepEqual(drafts, ["read", "save"]);
+    assert.equal(note.value, "残す合成メモ");
+    assert.equal(h.updated().length, 0);
+  } finally {
+    form.remove();
+    Object.assign(h.model, {user, editorDrafts});
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+
+async function checkReplaceUnverifiedCopy(result, timing = "settled") {
+  const h = rxWorkspaceHarness(), hidden = document.hidden;
+  const records = replacementRecords(), [first, next] = records;
+  const previous = records.map(sourceOf);
+  h.answers[route] = {items: [first], previous};
+  const form = h.run("rxForm")(1, null, () => {}, {doFrom: previous[0]});
+  document.body.append(form);
+  try {
+    await settle();
+    const day = form.querySelector('[name="issued_on"]'), suggestion = form.querySelector(".rx-start-suggestion");
+    h.type(form, "2026-12-23", day);
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const details = [];
+    let release, decide, deliver;
+    const delay = data => new Promise(resolve => {release = () => resolve(data);});
+    h.answers[route] = ({id}) => {
+      details.push(id);
+      if (id === first.prescription_id) {
+        const data = result === "failed" ? null : {items: [{...first, version: 4}], previous};
+        return ["pending", "prompt", "reading"].includes(timing) ? delay(data) : data;
+      }
+      const data = {items: [result === "stale" ? {...next, version: 5} : next], previous};
+      return timing === "reading" ? new Promise(resolve => {deliver = () => resolve(data);}) : data;
+    };
+    if (timing === "patient") h.answers["hc/patient"] = () => delay({patient: h.patient});
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.hidden = false;
+    const returning = form.entryVisibility(false);
+    if (timing === "settled") await returning;
+    else await settle();
+    await submit();
+    assert.equal(h.reviews.length, 0);
+    assert.ok(suggestion.disabled && suggestion.hidden && !form.entryResume.ready());
+    const patient = {...h.patient, version: 5, allergies_digest: "e".repeat(64)};
+    h.answers["hc/patient"] = result === "patient" ? null : {patient};
+    h.review(options => {
+      if (options.accept !== "置き換える") return options.collect();
+      if (timing === "prompt") return new Promise(resolve => {decide = resolve;});
+      return result !== "cancel";
+    });
+    button(form, "受付・処方元").click();
+    await form.querySelector(".rx-do").onclick();
+    form.querySelector(".rx-do-menu").querySelectorAll("button")[0].click();
+    await settle();
+    assert.equal(h.reviews[0].accept, "置き換える");
+    if (timing === "prompt") {
+      release();
+      await settle();
+      assert.ok(!h.reviews[0].signal.aborted, "the old source cannot dismiss the new decision");
+      decide(result !== "cancel");
+      await settle();
+    } else if (timing === "reading") {
+      assert.deepEqual(details, [7, 8]);
+      release();
+      await settle();
+      await submit();
+      assert.equal(h.reviews.length, 1, "the retained draft cannot be submitted while the new source loads");
+      assert.equal(h.created().length, 0);
+      deliver();
+      await settle();
+    } else if (timing !== "settled") {
+      if (result !== "cancel") assert.deepEqual(details, [7, 8], "the new choice does not wait for the retained source");
+      if (["newer", "failed"].includes(result)) assert.equal(form.grid.viewSource().prescription_id, next.prescription_id);
+      release();
+      await settle();
+    }
+    await returning;
+    assert.deepEqual(details, result === "cancel" ? [7] : [7, 8]);
+    assert.equal(h.created().length, 0);
+    if (["cancel", "stale", "patient"].includes(result)) {
+      assert.equal(form.grid.viewSource().prescription_id, first.prescription_id);
+      assert.equal(day.value, "2026-12-23");
+      assert.ok(suggestion.disabled && suggestion.hidden && !form.entryResume.ready());
+      await submit();
+      assert.equal(h.created().length, 0);
+      return;
+    }
+    assert.ok(form.entryResume.ready());
+    assert.equal(form.grid.viewSource().prescription_id, next.prescription_id);
+    assert.equal(form.grid.collect().lines[0].drug_name, "合成錠B");
+    h.type(form, "2026-12-24", day);
+    await submit();
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.equal(body.values.copied_from, next.prescription_id);
+    assert.equal(body.expected_source_version, next.version);
+    assert.equal(body.expected_previous_key, "source:18");
+    assert.equal(body.expected_patient_version, patient.version);
+    assert.equal(body.expected_allergies_digest, patient.allergies_digest);
+  } finally {
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkNewerChoice(order) {
   const h = rxWorkspaceHarness(), retained = order === "retained";
   const [first, second, kept] = ["A", "B", "C"].map((key, i) => rxPreviousRecord({
@@ -949,6 +1234,49 @@ async function checkInterruptedList(outcome, timing) {
   }
 }
 
+async function checkPreviousBeforeDetail(step) {
+  const h = rxWorkspaceHarness(), hidden = document.hidden, record = rxPreviousRecord();
+  const page = {items: [record], previous: [sourceOf(record)]};
+  const prompt = step === "replace";
+  h.answers[route] = prompt ? page : null;
+  const form = h.run("rxForm")(1, null, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    form.grid.load([rxElectronicLine("合成の手入力錠")], [], [], [1]);
+    h.type(form, "2026-12-24", form.querySelector('[name="issued_on"]'));
+    let finish;
+    if (prompt) h.review(() => new Promise(resolve => {finish = () => resolve(false);}));
+    else h.answers[route] = () => new Promise(resolve => {finish = () => resolve(step === "failed" ? null : page);});
+    const copying = form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.equal(typeof finish, "function");
+    const fresh = {...h.patient, allergies_digest: "e".repeat(64),
+      allergies: {items: [{kind: "allergy", cause: "更新後の合成原因"}], none: {}}};
+    const start = h.reads.length;
+    document.hidden = true;
+    form.entryVisibility(true);
+    h.answers["hc/patient"] = {patient: fresh};
+    document.hidden = false;
+    await form.entryVisibility(false);
+    finish();
+    await copying;
+    assert.equal(h.created().length, 0);
+    h.review(options => options.collect());
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.equal(body.values.lines[0].drug_name, "合成の手入力錠");
+    assert.equal(body.expected_allergies_digest, fresh.allergies_digest);
+    assert.match(JSON.stringify(h.reviews.at(-1).fields), /更新後の合成原因/);
+    assert.equal(h.reads.slice(start).filter(([name]) => name === "hc/patient").length, 1);
+  } finally {
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkInterruptedPatient(order, change) {
   const h = rxWorkspaceHarness(), hidden = document.hidden;
   const record = rxPreviousRecord({effective_source_id: 17});
@@ -1128,6 +1456,16 @@ const pendingCopies = ["patient", "clinical", "early", "added", "omitted", "empt
   whenPharmacy(collected("1720 pending copy " + result, () => checkPendingCopy(result))));
 const retainedCopies = [true, false].map(changed =>
   whenPharmacy(collected("1720 retained copy " + (changed ? "changed" : "same"), () => checkRetainedCopy(changed))));
+const recovery = ["inactive", "missing"].flatMap(change =>
+  ["hidden", "first", "early"].map(timing => [change, timing])).concat([["missing", "press"], ["patient", "hidden"], ["patient", "first"]])
+  .map(([change, timing]) => whenPharmacy(collected("1720 recovery " + change + " " + timing,
+    () => checkReplacementRecovery(change, timing))));
+const replacementStaff = ["reading", "hidden", "returned"].flatMap(timing =>
+  ["inactive", "missing", "unqualified"].map(change =>
+    whenPharmacy(collected("1720 replacement staff " + timing + " " + change, () => checkReplacementStaff(change, timing)))));
+const unverifiedCopies = ["settled", "pending", "prompt", "patient", "reading"].flatMap(timing =>
+  (timing === "reading" ? ["newer", "failed", "stale"] : ["newer", "failed", "cancel", "stale", "patient"]).map(result =>
+    whenPharmacy(collected("1720 replace unverified copy " + timing + " " + result, () => checkReplaceUnverifiedCopy(result, timing)))));
 const newerChoices = ["first", "last", "never", "review", "cancel", "failed", "retained", "again", "actor", "edit"].map(order =>
   whenPharmacy(collected("1720 newer choice " + order, () => checkNewerChoice(order))));
 const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>
@@ -1135,5 +1473,7 @@ const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
-  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, newerChoices, pendingTargets,
-    interruptedPatients, interruptedLists);
+  whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
+    replacementStaff, recovery, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
+    ["retry", "failed", "replace"].map(step =>
+      whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));

@@ -691,6 +691,11 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   const details = rxHistoryDetails(rx, current, item);
   // A patient refresh or a change of panel cannot revive a refused prescription edition.
   const period = {};
+  // The row survives tasks without a confirmation panel. Keep the hold, but
+  // never let a read from before another interruption release it.
+  item.entryVisibility = covered => {
+    if (covered && period.check) period.check = {...period.check, reading: null};
+  };
   item.ontoggle = showContent;
   function showContent() {
     if (!item.open) {details.interruptEdit(); content.querySelector(".rx-copy")?.clearCopy(); return;}
@@ -721,6 +726,18 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
+      // A period confirmation owns its safety band. Reference-only rows can
+      // share the note already checked in the active handbook, including a deletion.
+      if (!view.reviewPatient) {
+        view.refreshCaution = () => {
+          const previous = view.querySelector(".rx-patient-caution");
+          const note = item.closest(".rx-register")?.querySelector(".rx-read-queue")?.patientCaution?.(previous);
+          if (!note || note === previous) return;
+          previous?.remove();
+          view.prepend(note);
+        };
+        view.refreshCaution();
+      }
       return view;
     })]]);
     if (correctable && !rx.voided_at) panels.set("edit", ["直す", (_, deselect) =>

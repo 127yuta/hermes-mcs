@@ -548,6 +548,8 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   }
   // Reuse this chart's history and its paging and return controls. Do not
   // create an editor or infer a new prescription from a dispensing date.
+  list.patientCaution = previous => fromHistory && live(fromHistory) && available(fromHistory) ?
+    fromHistory.form?.patientCaution(null, previous) : null;
   function history(entry) {
     if (!live(entry) || current || deciding || document.hidden || !available(entry)) return;
     const target = area.closest(".rx-register")?.querySelector(".rx-history");
@@ -556,6 +558,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       return;
     }
     fromHistory = entry;
+    for (const view of target.querySelectorAll(".rx-read")) view.refreshCaution?.();
     summary.textContent = "処方履歴は参照のみです。お薬手帳の内容は登録していません。";
     focusHistory(target);
   }
