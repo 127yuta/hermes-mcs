@@ -35,6 +35,7 @@ import pharmacy_supply
 import pharmacy_supply_observations as supply_observations
 import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
+import pharmacy_residual_evidence
 import pharmacy_inquiries as inquiries
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
 import pharmacy_change_impact
@@ -594,6 +595,10 @@ def _office_list(rows):
 def _read_residuals(db, params, ctx):
     visit = _optional_id(params.get("visit"))
     patient = _id(params.get("patient"))
+    if params.get("part") == "evidence":
+        if set(params) - {"part", "patient", "prescription"}:
+            raise ValueError("bad_request")
+        return pharmacy_residual_evidence.read(db, patient, _id(params.get("prescription")))
     result = residuals.listing(db, patient, visit, params)
     if visit is not None and "supply" in params:
         result["supply"] = supply_observations.of_visit(db, patient, visit)
@@ -785,14 +790,16 @@ def _write_prep_default(db, body, op, ctx):
 
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
+    residual = params.get("residual") == "1"
     if "id" in params:
-        record = prescriptions.prescription(db, _id(params["id"]), for_review=True)
+        record = prescriptions.prescription(db, _id(params["id"]), for_review=True,
+                                             include_empty_instructions=residual)
         if record["patient_id"] != patient_id:
             raise ValueError("not_found")
         result = {"items": [record], "more": False}
     else:
-        result = page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
-                      params, size=20)
+        result = page(lambda limit, offset: prescriptions.for_patient(
+            db, patient_id, limit=limit, offset=offset, include_empty_instructions=residual), params, size=20)
     if "id" not in params or params.get("revision") == "1":
         # Corrections and voids increment the version. Prescriptions are never moved
         # between patients or deleted. Read the revision in the same snapshot as the page.
@@ -804,6 +811,8 @@ def _read_prescriptions(db, params, ctx):
     rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
     for record in result["items"]:
+        if residual:
+            record["residual_day_reasons"] = residuals.day_reasons(record)
         masters = usage_master.direction_masters(record["lines"])
         if masters:
             record["direction_masters"] = masters

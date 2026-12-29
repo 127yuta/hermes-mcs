@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 
 from homecare_document_context import ContextError
-from homecare_records import page, page_offset, record_id
+from homecare_records import calendar_date, page, page_offset, record_id
 from homecare_store import Conflict
 from mcs_util import loads_dict, payload_hash
 import pharmacy_change_documents as documents
@@ -307,6 +308,40 @@ def archived_prescriptions(db, rx, version=None):
                 and all(isinstance(line, dict) and line.get("drug_name") for line in lines)):
             editions[v] = record
     return editions
+
+
+def archived_course(record):
+    """処方変更の確認と残薬照合で、旧版を保存当時の行順で参照する。"""
+    if record.get("voided_at") is not None or not calendar_date(record.get("issued_on")):
+        return None
+    lines = [dict(line, position=index) for index, line in enumerate(record["lines"], 1)]
+    return dict(record, lines=lines, institution=record.get("institution") or "")
+
+
+def course_at(db, rx, recorded_at):
+    """Return the edition in effect when the source was recorded, or None if it cannot be established."""
+    def timestamp(value):
+        return type(value) in (int, float) and 0 < value < math.inf
+
+    created, changed = rx["created_at"], rx["updated_at"]
+    if (not all(map(timestamp, (created, changed, recorded_at))) or created > changed
+            or created >= recorded_at or changed == recorded_at or rx["voided_at"] is not None):
+        return None
+    if changed < recorded_at:
+        return rx
+    # A missing, duplicated or out-of-order edition might cover the recording. Never jump over it.
+    history = archived_prescriptions(db, rx)
+    for version in range(rx["version"] - 1, 0, -1):
+        record = history.get(version)
+        if not record or record.get("created_at") != created:
+            return None
+        earlier = record.get("updated_at")
+        if not timestamp(earlier) or not created <= earlier < changed or earlier == recorded_at:
+            return None
+        if earlier < recorded_at:
+            return archived_course(record)
+        changed = earlier
+    return None
 
 
 def _saved_prescription(db, rx, version):

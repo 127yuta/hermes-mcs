@@ -442,6 +442,9 @@ _PROVIDER_ROLLBACK_SOURCE_WITNESSES = frozenset({
     # v1.3.3 release runtime source tree. The rollback verifier still requires
     # the settings reader files to match exactly before accepting a witness.
     "df1655bfc3f00be0da30a5ca8b3125efa16935c4bebd1379fb0d54d54320c028",  # v1.3.3
+    # Reviewed v1.5.3 pre-release deployment dc5a59bd4. Rollback only,
+    # subject to exact identity of all six provider settings readers.
+    "4acce57db77eb1135b3861c73a3173c0bf6abfd284c560f0b5e01acbfc2d67bc",
 })
 
 

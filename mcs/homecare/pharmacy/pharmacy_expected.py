@@ -4,6 +4,7 @@
 差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
 from collections import Counter
+from functools import partial
 import datetime
 import json
 import statistics
@@ -615,13 +616,15 @@ def _correction(row, observed):
     return shown
 
 
-def _correctable(prescriptions, adjustments, observations):
+def _correctable(prescriptions, adjustments, observations, *, for_evidence=False):
     import pharmacy_supply_observations  # deferred: it counts with this module's rules
     live = {(row["basis_prescription_id"], row["kind"]): row for row in _live_adjustments(adjustments, prescriptions)}
     out = []
     for key, rows in _source_groups(prescriptions):
         newest = rows[-1]
-        if expected_after(newest["lines"], newest["issued_on"]) is None:
+        # Corrections require a countable last paper. Observations belong to the source's entire last day,
+        # even when the last paper alone only contains as-needed drugs. _live_adjustments still checks eligibility.
+        if not for_evidence and expected_after(newest["lines"], newest["issued_on"]) is None:
             continue
         reading = _with_width(rows, split=False)
         calculated = {"next": reading["expected"], "runout": reading["first_runout"]["date"]} if reading else {}
@@ -631,6 +634,13 @@ def _correctable(prescriptions, adjustments, observations):
         dates = {kind: {"calculated": calculated.get(kind),
                         "correction": _correction(live.get((newest["prescription_id"], kind)), counted.get("observed"))}
                  for kind in ("next", "runout")}
+        if for_evidence:
+            # Reconciliation needs the very same day's first counted line, which can belong to a sibling paper.
+            first = reading and reading["first_runout"]
+            if first:
+                source["runout_basis"] = {**first, "recorded": first["derivation"] in _RECORDED_ENDS}
+            source["issue_versions"] = [[r["prescription_id"], r["version"]] for r in rows
+                                        if r["issued_on"] == newest["issued_on"]]
         out.append({"key": key, **source, "dates": dates, **counted})
     return out
 
@@ -658,13 +668,14 @@ def forecast_details(db, patient_id):
     return _read_many(db, [patient_id], assemble, observations)[patient_id]
 
 
-def correctable_many(db, patient_ids):
+def correctable_many(db, patient_ids, *, for_evidence=False):
     """The same for many patients in a constant number of queries.
 
     Only this reading carries the days counted at a visit (#638), beside the calculated dates and never in them:
     until a pharmacist corrects a date from them, no list, notice, calendar mark or route suggestion can see them."""
     import pharmacy_supply_observations
-    return _read_many(db, patient_ids, _correctable, pharmacy_supply_observations.done_many(db, patient_ids))
+    return _read_many(db, patient_ids, partial(_correctable, for_evidence=for_evidence),
+                      pharmacy_supply_observations.done_many(db, patient_ids))
 
 
 def leading_date(expectation):

@@ -25,6 +25,7 @@ from homecare_store import Conflict, audit, read_snapshot, transaction
 import homecare_transcript_curation as curation
 from homecare_visits import CARE_VISITS
 from mcs_util import positive
+from pharmacy_change_impact import course_at
 import pharmacy_hearing_origins as origins
 import pharmacy_hearings as hearings
 import pharmacy_home_observations as home_observations
@@ -1277,7 +1278,7 @@ def link_leftover_claim_to_prescription(
 ) -> dict:
     """残薬申告を、訪問日以前に交付された処方・現物残薬確認行・セット範囲と分離照合して返す。
 
-    処方は現在の登録内容（現行版）で、訪問後に訂正されていれば訂正後の内容になる。訪問時の版は復元しない。
+    出典の記録時点（訪問録音は録音開始時点）の版だけを照合し、履歴が不明なら候補にしない。
 
     申告だけで残数・処方を変更せず、包数から錠数/日数を逆算しない。
     """
@@ -1292,12 +1293,13 @@ def link_leftover_claim_to_prescription(
         )
         quote = fact["quote"]
         quote_norm = _norm_drug_text(quote)
+        recorded_at = fact.get("recorded_at")
 
         if prescription_id is not None:
             rx_id = record_id(prescription_id)
             links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", rx_id, allowed)
             rx_row = db.execute(
-                "SELECT prescription_id,patient_id,issued_on,voided_at,version FROM pharmacy_prescriptions "
+                "SELECT voided_at FROM pharmacy_prescriptions "
                 "WHERE prescription_id=? AND patient_id=?",
                 (rx_id, patient_id),
             ).fetchone()
@@ -1305,17 +1307,15 @@ def link_leftover_claim_to_prescription(
                 raise ValueError("not_found")
             if rx_row["voided_at"] is not None:
                 raise ValueError("prescription_voided")
-            if rx_row["issued_on"] > visit_date:
-                raise InvalidFields(["prescription_id"])
             rx_ids = [rx_id]
         else:
             rx_ids = [
                 r["prescription_id"]
                 for r in db.execute(
                     f"SELECT prescription_id FROM pharmacy_prescriptions "
-                    f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND issued_on<=? "
-                    "ORDER BY issued_on DESC, prescription_id DESC",
-                    (patient_id, visit_date),
+                    f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND "
+                    "(issued_on<=? OR (version>1 AND created_at<? AND updated_at>=?))",
+                    (patient_id, visit_date, recorded_at, recorded_at),
                 ).fetchall()
             ]
 
@@ -1324,25 +1324,40 @@ def link_leftover_claim_to_prescription(
         matched_lines: list[dict] = []
 
         for rx_id in rx_ids:
-            rx = courses.get(rx_id)
+            current = courses.get(rx_id)
+            if current is None:
+                continue
+            rx = course_at(db, current, recorded_at)
+            # The issue date itself can have been corrected after the visit.
+            if (rx is not None and rx["issued_on"] > visit_date) or (
+                rx is None and prescription_id is not None and current["issued_on"] > visit_date
+            ):
+                if prescription_id is not None:
+                    raise InvalidFields(["prescription_id"])
+                continue
             if rx is None:
+                prescriptions_at_visit.append({
+                    "prescription_id": rx_id, "edition_status": "unavailable", "version": None,
+                    "issued_on": None, "institution": "", "line_count": None, "matched_lines": [],
+                })
                 continue
             pack_pos = _one_pack_positions(rx)
             mix_pos = _mix_positions(rx)
             rx_matched = []
-            for line in rx.get("lines") or ():
+            # Preparation groups refer to the displayed order even when legacy storage keys have gaps.
+            for line_no, line in enumerate(rx.get("lines") or (), 1):
                 if not _line_matches_quote(line, quote_norm):
                     continue
-                pos = line.get("position")
-                is_one_pack = bool(line.get("one_pack") or (pos in pack_pos))
-                is_mixing = bool(line.get("mixing") or line.get("mix_no") or (pos in mix_pos))
+                is_one_pack = bool(line.get("one_pack") or line_no in pack_pos)
+                is_mixing = bool(line.get("mixing") or line.get("mix_no") or line_no in mix_pos)
                 is_prn = line.get("line_kind") == "prn"
                 entry = {
                     "prescription_id": rx["prescription_id"],
                     "prescription_version": rx["version"],
                     "issued_on": rx["issued_on"],
                     "institution": rx["institution"],
-                    "position": pos,
+                    "position": line.get("position"),
+                    "line_no": line_no,
                     "rp_no": line.get("rp_no"),
                     "drug_name": line["drug_name"],
                     "code_system": line.get("code_system") or "",
@@ -1362,12 +1377,16 @@ def link_leftover_claim_to_prescription(
                 matched_lines.append(entry)
             prescriptions_at_visit.append({
                 "prescription_id": rx["prescription_id"],
+                "edition_status": "current" if rx["version"] == current["version"] else "archived",
                 "version": rx["version"],
                 "issued_on": rx["issued_on"],
                 "institution": rx["institution"],
                 "line_count": len(rx.get("lines") or ()),
                 "matched_lines": rx_matched,
             })
+
+        prescriptions_at_visit.sort(key=lambda r: (r["issued_on"] or "", r["prescription_id"]), reverse=True)
+        matched_lines.sort(key=lambda line: (line["issued_on"], line["prescription_id"]), reverse=True)
 
         # 現物残薬確認行・訪問確認状態・居宅での現物セット範囲（すべて職員確認側の正本として分離返却）。
         visit_check = residuals.check(db, patient_id, visit_id)
@@ -1417,8 +1436,12 @@ def link_leftover_claim_to_prescription(
             if code not in ambiguity_reasons:
                 ambiguity_reasons.append(code)
 
-        if not matched_lines:
+        if any(r["edition_status"] == "unavailable" for r in prescriptions_at_visit):
+            _add_reason("edition_unavailable")
+        if not matched_lines and not ambiguity_reasons:
             _add_reason("no_matching_prescription")
+        elif len(matched_lines) == 1 and _norm_drug_text(matched_lines[0]["drug_name"]) not in quote_norm:
+            _add_reason("strength_unconfirmed")
         elif len(matched_lines) > 1:
             by_base: dict[str, set[tuple[str, str, str, str]]] = {}
             for ml in matched_lines:
@@ -1498,6 +1521,7 @@ def link_leftover_claim_to_prescription(
                 "derived_from_claim": False,
             },
             "prescriptions_at_visit": prescriptions_at_visit,
+            "prescription_as_of": "recording" if fact["source_kind"] == "transcript" else "source",
             "matched_lines": matched_lines,
             "pack_conversion_performed": False,
             "derived_tablets": None,

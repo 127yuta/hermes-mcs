@@ -23,6 +23,8 @@ async function checkPreviousChoice() {
       department: "外科", prescription_kind: "temporary", dispensed_on: null};
     const third = {...other, institution: "合成乙医院", prescription_id: 9, effective_source_id: 22, department: ""};
     const previous = [source, other, third];
+    h.answers["hc/pharmacy/prep-defaults"] = {items: [{revision: 3, effective_on: "2026-11-20",
+      values: {packs: [], drugs: [], print: [], crush_all: false, note: "", holder: ""}}]};
     // None of the choices needs to be on the first page. Only the selected version is read in full.
     h.answers[route] = params => ({items: params.id ? [old] : [], more: false, previous});
     const form = h.run("rxForm")(1, null, () => {});
@@ -81,6 +83,13 @@ async function checkPreviousChoice() {
     assert.equal(body.expected_source_version, 3);
     assert.equal(body.values.copied_from, 7);
     assert.ok(!body.read && !body.confirm_periods);
+    assert.match(JSON.stringify(h.reviews[0].fields), /前回の参考情報.*合成のメモ/);
+    assert.ok(!body.values.note);
+    assert.equal(body.values.prep_groups[0].label, "包A");
+    assert.deepEqual(Array.from(body.values.prep_groups[0].positions), [1, 2]);
+    assert.equal(body.values.mixes.length, 1);
+    assert.equal(form.grid.collect().prep_groups[0].label, "包A");
+    assert.equal(form.grid.collect().lines[0].one_pack, true);
     for (const key of ["period_confirmed_at", "period_confirmed_by", "dispensed_on", "prescription_id", "read_source_kind"]) {
       assert.equal(body.values[key], undefined);
     }

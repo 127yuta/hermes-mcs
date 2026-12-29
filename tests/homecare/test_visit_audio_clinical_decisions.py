@@ -380,6 +380,125 @@ def test_hearing_shows_current_text_but_reports_exclude_reverted_quotes(tmp_path
         db.close()
 
 
+def test_reports_recheck_automatic_copies_when_a_transcript_becomes_available(db, monkeypatch):
+    import json
+
+    import pharmacy_cloud_sources
+    import pharmacy_hearing_evidence as evidence
+    import pharmacy_records_reports as reports
+    import pharmacy_report_shorten as shorten
+    from homecare_document_context import ContextError
+    from test_pharmacy_visit_report import World, copying, report_review
+
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    monkeypatch.setattr(report_review.pharmacy_drug_search, "config", lambda: {})
+    world = World(db)
+    world.setting("core.office.name", "合成 薬局")
+    world.coverage()
+    visit = world.visit()
+    quote = "合成の日程が変わり朝は不在です。"
+    clean = "次回は書類を確認します。"
+    key = world.record(visit, guidance=quote, consultation=clean + quote, points=clean)["record_id"]
+
+    def old_form():
+        world.setting("pharmacy.report.document_form", False)
+        with homecare_store.transaction(db):
+            result = reports.draft_report_tx(db, kit.REGISTRY, key, "physician", recipient="合成医院",
+                                             patient_id=world.pid, actor=world.pharmacist)
+        return result["report_id"]
+
+    def snapshot(report):
+        return db.execute("SELECT snapshot_json FROM pharmacy_reports WHERE report_id=?", (report,)).fetchone()[0]
+
+    old = old_form()
+    frozen = snapshot(old)
+    world.setting("pharmacy.report.document_form", True)
+    first = world.generate(world.open(visit))
+    assert json.loads(frozen)["guidance"] == first["values"]["guidance"] == quote
+    body = "別の発言です。" + quote
+    audio_id = _seed_transcript(db, world.pharmacist, world.pid, visit["visit_id"], body)
+    before = db.total_changes
+    expected = {"guidance": "", "consultation": "", "points": clean}
+    assert shorten.collect(db, {"id": key})[0] == expected
+    assert pharmacy_cloud_sources.report(db, world.pid, key) == expected
+    assert not evidence.shareable(db, key, world.pid, "physician", {"guidance_excerpt": quote})
+    assert not evidence.shareable(db, key, world.pid, "caremanager", {"key_message": quote})
+    assert evidence.shareable(db, key, world.pid, "physician", {"guidance": clean})
+    assert "evidence_missing" in world.get(first)["problems"]
+    with pytest.raises(homecare_store.Conflict, match="evidence_missing"):
+        reports.render_report_html(db, old, patient_id=world.pid)
+    assert db.total_changes == before
+    with pytest.raises(ContextError, match="evidence_missing"):
+        world.confirm(first)
+    _save_fact(db, actor=world.pharmacist, actor_ctx={"staff_id": world.pharmacist, "auth_method": "session"},
+               patient=world.pid, visit=visit["visit_id"], visit_version=visit["version"], audio_id=audio_id, body=body,
+               start=body.index(quote))
+    assert shorten.collect(db, {"id": key})[0] == expected
+    second = world.generate(world.open(visit, "caremanager"))
+    assert {field: second["values"].get(field, "") for field in expected} == expected
+    newer = json.loads(snapshot(old_form()))
+    assert {field: newer[field] for field in expected} == expected
+    assert snapshot(old) == frozen
+    other = world.visit("2026-12-11")
+    other_key = world.record(other, guidance=quote)["record_id"]
+    assert shorten.collect(db, {"id": other_key})[0]["guidance"] == quote
+
+
+def test_automatic_copy_checks_the_untrimmed_field_but_not_unrelated_sentence_endings(db):
+    import pharmacy_hearing_evidence as evidence
+    from test_pharmacy_hearings import post, select, sources
+    from test_pharmacy_visit_report import World
+
+    world = World(db)
+    visit = world.visit()
+    actor, patient, key = world.pharmacist, world.pid, visit["visit_id"]
+    clean, quote, caution = "書類を確認します。", "朝は不在です。", "玄関の段差で転倒しそうです。"
+    record = world.record(visit, guidance=clean + quote, points=clean, consultation=caution)
+    field = next(s for s in sources(db, patient, key)["sources"]
+                 if s["source_kind"] == "record" and s["field"] == "guidance")
+    post(db, actor, patient, key, version=visit["version"], facts=[select(field, len(clean), len(clean + quote))])
+    values = {"patient_id": patient, "guidance": clean + quote, "points": clean, "consultation": caution}
+    assert evidence.report_fields(db, record["record_id"], values)["guidance"] == clean
+    _seed_transcript(db, actor, patient, key, "はい。そうです。" + quote)
+    assert evidence.report_fields(db, record["record_id"], values) == {**values, "guidance": ""}
+    assert evidence.shareable(db, record["record_id"], patient, "physician", {"consultation": caution})
+    assert not evidence.shareable(db, record["record_id"], patient, "physician", {"consultation": "そうです。"})
+
+
+@pytest.mark.parametrize("body,statement,flag,blocked", [
+    ("はい。", "はい。", 1, True),
+    ("「痛い。」", "痛い。", 1, True),
+    ("返答は｢痛い。｣でした。", "痛い。", 1, True),
+    ("", "残薬なし", 1, False),
+    ("残薬なし", "残薬なし", 0, True),
+])
+def test_generated_leftover_label_is_not_a_recorded_statement(db, monkeypatch, body, statement, flag, blocked):
+    import pharmacy_records_reports as reports
+    from test_pharmacy_visit_report import RECORD, World, copying, report_review
+
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    monkeypatch.setattr(report_review.pharmacy_drug_search, "config", lambda: {})
+    world = World(db)
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    world.coverage()
+    visit = world.visit()
+    record = world.record(visit, leftover=body, leftover_none=flag)
+    document = world.generate(world.open(visit))
+    expected = "残薬なし　" + body if flag and body else "残薬なし"
+    assert document["values"]["leftover"] == expected
+    aid = _seed_transcript(db, world.pharmacist, world.pid, visit["visit_id"], statement)
+    if not body:
+        _save_fact(db, actor=world.pharmacist, actor_ctx={"staff_id": world.pharmacist, "auth_method": "session"},
+                   patient=world.pid, visit=visit["visit_id"], visit_version=visit["version"], audio_id=aid, body=statement)
+    assert ("evidence_missing" in world.get(document)["problems"]) is blocked
+    # The saved document is still based on the original version, even when its checkbox has since changed.
+    with homecare_store.transaction(db):
+        reports.correct_tx(db, record["record_id"], {**RECORD, "leftover": "別の確認内容", "leftover_none": 1 - flag},
+                           reason="合成の訂正", expected_version=record["version"], actor=world.pharmacist)
+    assert ("evidence_missing" in world.get(document)["problems"]) is blocked
+
+
 def test_reverted_correction_blocks_existing_report_quote_until_replaced(db, monkeypatch):
     import homecare_documents
     import homecare_transcript_curation as curation

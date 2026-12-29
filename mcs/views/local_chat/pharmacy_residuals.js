@@ -2,6 +2,7 @@
 Object.assign(HC_ERRORS, {
   residual_conflict: "同じ訪問に「残薬なし」と残薬の明細があります。薬歴と薬ごとの数量を確認してください。",
   residual_duplicate: "この薬はすでに記録されています。残薬の記録と活用先を確認してください。",
+  residual_days_unavailable: "服用日程から日数に換算できません。使った数量を確認してください。",
   residual_recounted: "新しい残薬の記録があります。最新の数量を確認してください。"
 });
 const RESIDUAL_ACTIONS = {unknown: "未定", continue: "継続使用", adjust: "調整", return: "返納",
@@ -352,8 +353,88 @@ function residualPeriod(plan) {
   return plan.suggested_days + "日分" + (plan.suggested_end ? "（" + plan.started_on + "〜" + plan.suggested_end + "）" : "");
 }
 
+function residualEvidenceText(data, item) {
+  const parts = ["記録した数量 " + item.quantity + item.unit];
+  const active = item.uses.filter(use => use.cancelled_at == null);
+  for (const use of active) {
+    parts.push((use.scope === "other_source" ? "別の処方元で活用 " : "活用済み ") + use.used_quantity + item.unit);
+  }
+  parts.push("残り " + item.remaining + item.unit);
+  const places = data.places.filter(p => p.current && !p.stale && p.targets.some(t => t.item_key === item.item_key));
+  const lines = [parts.join("、")];
+  for (const p of places) {
+    const checked = "確認 " + (p.observed_at?.replace("T", " ") || "日時不明");
+    const scope = p.source === "direct" && !p.witnessed ? "現物の範囲未確認" : "";
+    lines.push([homeObservationText(p), checked, scope].filter(Boolean).join(" ・ "));
+  }
+  if (item.reasons.includes("name_only")) lines.push("薬剤名だけが一致しています。規格を確認してください。");
+  if (item.reasons.includes("old_version")) lines.push("活用先の処方が変わっています。");
+  const {forecast, adjustments} = data.supply;
+  const observed = forecast?.observed;
+  if (observed) {
+    const scope = observed.covers === "all" ? "手元全部" : "前回分のみ";
+    const day = observed.includes_visit_day ? "当日を含む" : "当日を除く";
+    lines.push("処方元全体　" + longDay(observed.visit_date) + "に残り" + observed.remaining_days + "日分（" + scope + "、" + day + "）");
+    const runout = observed.dates?.runout, calculated = forecast.dates?.runout?.calculated;
+    if (!runout) lines.push("残薬から薬が切れる日は算出できません。");
+    else if (adjustments.some(a => a.active && a.kind === "runout")) {
+      lines.push("残薬からの計算日　" + longDay(runout));
+    } else {
+      lines.push("薬が切れる見込み　" + longDay(runout) + "（残薬から・確定待ち）",
+        "いまの計算日　" + (calculated ? longDay(calculated) : "算出できません"));
+    }
+  }
+  for (const adj of adjustments.filter(a => a.active)) {
+    const changed = forecast?.dates?.[adj.kind]?.correction?.observation_state;
+    const label = adj.kind === "next" ? "次回処方日の補正 " : "薬が切れる日の補正 ";
+    lines.push("処方元全体　" + label + longDay(adj.adjusted_on) +
+      (changed ? "。補正に使った残りの日数を再確認してください。" : "") +
+      (adj.period_conflict ? "。入力済みの服用期間と合いません。" : ""));
+  }
+  return lines;
+}
+
+function residualEvidence(selection, records, row) {
+  const area = el("div", null, "hc-quiet", {id: selection.id + "-evidence", role: "status"});
+  const field = selection.closest(".hc-field");
+  field.classList.add("card-wide");
+  area.classList.add("card-wide");
+  area.hidden = true;
+  field.after(area);
+  selection.setAttribute("aria-describedby", [selection.getAttribute("aria-describedby"), area.id].filter(Boolean).join(" "));
+  const reads = sectionRuntime({turn: 0}, "turn"), patient = row.patient_id;
+  selection.addEventListener("input", async () => {
+    area.replaceChildren();
+    area.hidden = true;
+    const key = selection.value, [prescription, line] = key.split(":").map(Number);
+    const guard = rxPaperReadGuard();
+    const read = reads.begin(() => area.isConnected && selection.value === key && guard() &&
+      hc.patient === patient && scopeAllowsPatient(patient));
+    if (!read.current() || !records.has(prescription)) return;
+    try {
+      const data = await api("hc/pharmacy/residuals", {patient, prescription, part: "evidence"}, {signal: read.signal});
+      if (!read.current()) return;
+      area.hidden = false;
+      if (data.patient_id !== patient || data.prescription_id !== prescription) throw new Error();
+      const item = data.counts.find(c => c.item_key === row.item_key);
+      if (data.version !== records.get(prescription).version || item?.version !== row.version ||
+          !item.candidate_lines.includes(line) || item.remaining == null || item.remaining !== row.remaining ||
+          item.unit !== row.unit) {
+        area.append(el("p", "処方か残薬の数量を照合できません。画面を更新してください。", "hc-caution"));
+        return;
+      }
+      area.append(...residualEvidenceText(data, item).map(text => el("p", text)));
+    } catch {
+      if (!read.current()) return;
+      area.hidden = false;
+      area.replaceChildren(el("p", "残薬の記録を読み込めませんでした。", "hc-caution"));
+    }
+  });
+}
+
 async function residualUseForm(row, reload) {
   const records = new Map();
+  const reasons = new Map();
   const choices = await rxPaperChoices(row.patient_id, false, (options, rx, label) => {
     const id = rx.prescription_id;
     records.set(id, rx);
@@ -361,16 +442,40 @@ async function residualUseForm(row, reload) {
       const matches = row.drug_code ? row.code_system === line.code_system && row.drug_code === line.drug_code :
         row.drug_name === line.drug_name;
       if (!matches) return;
-      options[id + ":" + (index + 1)] = [label, line.rp_no && "Rp." + line.rp_no,
+      const key = id + ":" + (index + 1);
+      const unit = line.quantity_unit || line.total_unit;
+      const reasonsByLine = rx.residual_day_reasons;
+      const reason = Array.isArray(rx.instructions) && Array.isArray(reasonsByLine) && reasonsByLine.length === rx.lines.length ?
+        reasonsByLine[index] : null;
+      reasons.set(key, unit && unit !== row.unit ? "unit" : reason);
+      options[key] = [label, line.rp_no && "Rp." + line.rp_no,
         (index + 1) + "行目", line.drug_name, line.usage, line.started_on].filter(Boolean).join(" ・ ");
     });
-  });
+  }, {residual: "1"});
   if (Object.keys(choices).length === 1 && !rxChoicePages.has(choices)) return el("p", "処方にこの薬の行が見つかりません。");
+  const why = key => {
+    const reason = reasons.get(key);
+    if (!key || reason === "") return "";
+    if (reason === "unit") return "残薬と処方の単位が異なります。処方と薬の行を確認してください。";
+    if (reason === "schedule") return "服用日程から日数に換算できません。";
+    if (reason === "quantity") return "単位と1日量が分かる定期内服だけ、日数を入力できます。";
+    return "服用日程を確認できないため、日数に換算できません。";
+  };
   const form = rxPaperForm("活用を記録", "residual.use", [
     ["prescription", "反映した処方と薬の行（必須）", "select", choices],
     ["measure", "入力単位", "select", {quantity: row.unit, days: "日分"}],
     ["amount", "使った量（必須）", "number"]
   ], {measure: "quantity"}, reload, values => {
+    if (!reasons.has(values.prescription)) return "処方と薬の行を選び直してください。";
+    if (!["days", "quantity"].includes(values.measure)) return "入力単位を選び直してください。";
+    if (reasons.get(values.prescription) === "unit") {
+      selection.focus();
+      return why(values.prescription);
+    }
+    if (values.measure === "days" && why(values.prescription)) {
+      measure.focus();
+      return "入力単位を「" + row.unit + "」に変更し、使った数量を入力してください。";
+    }
     const [prescription, line_no] = values.prescription.split(":").map(Number);
     return {...residualBase(row), prescription, line_no, prescription_version: records.get(prescription).version,
       [values.measure === "days" ? "days" : "used_quantity"]: Number(values.amount)};
@@ -381,7 +486,34 @@ async function residualUseForm(row, reload) {
     return [["差し引く数量", plan.used_quantity + row.unit], ["残薬分の服用期間案", residualPeriod(plan)],
       ["処方の扱い", "処方は変更しません。服用期間は処方の画面で確認してください。"]];
   }});
-  form.querySelector('[name="amount"]').step = "any";
+  const selection = form.querySelector('[name="prescription"]'), measure = form.querySelector('[name="measure"]');
+  const amount = form.querySelector('[name="amount"]');
+  const days = [...measure.querySelectorAll("option")].find(o => o.value === "days");
+  measure.draftDynamicOption = days;
+  amount.step = "any";
+  const note = el("p", "", "hc-quiet", {id: measure.id + "-reason", role: "status"});
+  measure.setAttribute("aria-describedby", note.id);
+  measure.closest(".hc-field").append(note);
+  const update = () => {
+    const reason = why(selection.value);
+    // Keep a restored day count selected until the operator explicitly changes its unit.
+    const invalid = !!reason && measure.value === "days";
+    days.disabled = !!reason && !invalid;
+    measure.setAttribute("aria-invalid", String(invalid));
+    const help = invalid ? "入力単位を「" + row.unit + "」に変更し、使った数量を入力してください。" :
+      "使った数量を「" + row.unit + "」で入力してください。";
+    note.textContent = !reason || reasons.get(selection.value) === "unit" ? reason : reason + help;
+    note.hidden = !reason;
+  };
+  selection.addEventListener("input", update);
+  residualEvidence(selection, records, row);
+  let previousUnit = measure.value;
+  measure.addEventListener("input", event => {
+    if (!event.draftRestored && previousUnit !== measure.value) amount.value = "";
+    previousUnit = measure.value;
+    update();
+  });
+  update();
   return form;
 }
 

@@ -8,7 +8,7 @@ from homecare_records import (InvalidFields, calendar_date, record_id, require_s
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
-from pharmacy_change_impact import archived_prescriptions, prescription_for
+from pharmacy_change_impact import archived_course, archived_prescriptions, prescription_for
 import pharmacy_outcomes
 import pharmacy_prescriptions as prescriptions
 from pharmacy_staff import require_pharmacist
@@ -58,10 +58,8 @@ def _line(rx, position):
 def _prior_editions(db, rx, version=None):
     editions = {}
     for number, record in archived_prescriptions(db, rx, version).items():
-        if record.get("voided_at") is not None or not calendar_date(record.get("issued_on")):
-            continue
-        lines = [dict(line, position=index) for index, line in enumerate(record["lines"], 1)]
-        editions[number] = dict(record, lines=lines, institution=record.get("institution") or "")
+        if course := archived_course(record):
+            editions[number] = course
     return editions
 
 

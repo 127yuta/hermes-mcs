@@ -142,6 +142,32 @@ def test_a_quote_added_to_a_field_is_removed_without_the_staff_words_around_it(t
         db.close()
 
 
+def test_unmarked_copies_are_filtered_for_every_deny_destination(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient, visit, cid = _setup_visit(db)
+        quote = "合成の日程が変わり朝は不在です。"
+        _seed_audio_segment(db, actor, patient, visit, cid, "別の発言です。" + quote + "はい。")
+        clean = "薬の説明書を確認しました。"
+        fields = {"guidance": clean, "points": clean + quote, "consultation": "はい。",
+                  "support": "話者1：合成の連絡", "storage": "seg:0:c:0 参照"}
+        record = _confirm_record(db, actor, patient, visit, fields)
+        before = db.total_changes
+        for destination in DENY_DESTINATIONS:
+            result = ts.filter_for_cloud_or_share(db, record, fields, destination=destination)
+            assert result["fields"] == {"guidance": clean, "points": "", "consultation": "", "support": "", "storage": ""}
+            assert result["excluded_count"] == 4
+            assert result["has_transcript_provenance"]
+            assert not ts.filter_for_cloud_or_share(db, record, {"points": quote}, destination=destination)["allowed"]
+            for quoted in ("「はい。」", "｢はい｡｣", "【はい】", "“はい”", f"「{quote}はい。」", f"｢{quote}\nはい｡｣"):
+                assert not ts.filter_for_cloud_or_share(
+                    db, record, {"guidance": f"返答は{quoted}でした。"}, destination=destination,
+                )["allowed"]
+        assert db.total_changes == before
+    finally:
+        db.close()
+
+
 def test_destination_policy_table_and_unknown_destination_fail_closed(tmp_path):
     for dest in DENY_DESTINATIONS:
         assert ts.DESTINATION_POLICY[dest]["allowed"] is False
@@ -368,6 +394,14 @@ def test_manual_confirmed_record_reselect_conditional_allow_and_artifact_rejecti
         assert clean["allowed"] is True
         assert clean["excluded_count"] == 0
         assert clean["fields"] == {"guidance": "起立時の注意点を説明した。"}
+        for text in ("確認済み。話者A：合成の連絡", "Ｓ１：合成の連絡", "ＳＥＧ：０：Ｃ：０",
+                     "確認済み。仮話者１：合成の連絡", "話者不明：確認済み", "重複発話：確認済み", "Ｓ１錠の数量確認"):
+            permitted = text.endswith("数量確認")
+            fact = {"field": "guidance", "quote": text, "source_kind": "record", "visit_id": visit}
+            assert ts.report_excerpt_allowed(db, fact, 0, len(text)) is permitted
+            for destination in DENY_DESTINATIONS:
+                result = ts.filter_for_cloud_or_share(db, rec, {"guidance": text}, destination=destination)
+                assert result["allowed"] is permitted
     finally:
         db.close()
 

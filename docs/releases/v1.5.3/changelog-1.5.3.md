@@ -143,6 +143,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 公開前に導入した版への巻戻し
+
+- 戻り先の実行ファイル一式を照合し、提供元設定を読む6ファイルが現在の版とすべて一致する場合に限り、この版を巻戻し先として認めます。設定の移行には使いません。
+- 根拠: mcs/ops/update/update_lifecycle_context.py、tests/ops/test_provider_rollback_source_witness.py
+
 #### Slackの共有記録が容量上限に達したときの送信保留
 
 - 記録が読取り上限の65,536バイトを超える場合は上書きせず、前の記録と新しい保留の印を残します。

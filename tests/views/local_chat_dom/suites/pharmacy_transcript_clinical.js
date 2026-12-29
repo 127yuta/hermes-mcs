@@ -176,7 +176,8 @@ async function checkLeftoverLinkCardSeparation() {
     visit_id: 41,
     visit_date: "2026-12-10",
     target_status: "undetermined",
-    ambiguity_reasons: ["same_drug_different_strength", "one_pack", "pack_unit_unconvertible", "storage_unconfirmed"],
+    prescription_as_of: "recording",
+    ambiguity_reasons: ["same_drug_different_strength", "one_pack", "pack_unit_unconvertible", "storage_unconfirmed", "edition_unavailable"],
     speaker_claim: {
       fact_id: 20, speaker: "family", speaker_name: "長男", certainty: "reported",
       observed_on: "", quote: "合成薬AAが5包余っています", storage_location_mentioned: "",
@@ -188,9 +189,10 @@ async function checkLeftoverLinkCardSeparation() {
     },
     prescriptions_at_visit: [
       {
-        prescription_id: 3, version: 1, issued_on: "2026-12-01", institution: "合成在宅クリニック",
-        matched_lines: [{drug_name: "合成薬AA 5mg", dose: "1錠", usage: "朝食後", one_pack: true, mixing: false, prn: false}],
+        prescription_id: 3, version: 1, issued_on: "2026-12-01", institution: "合成在宅クリニック", edition_status: "archived",
+        matched_lines: [{position: 3, line_no: 2, drug_name: "合成薬AA 5mg", dose: "1錠", usage: "朝食後", one_pack: true, mixing: false, prn: false}],
       },
+      {prescription_id: 4, version: null, edition_status: "unavailable", matched_lines: []},
     ],
     carryover_ref: {kind: "carryover", patient_id: 7, visit_id: 41, fact_id: 20, unconfirmed_storage: true},
   }, {onCarryover: ref => carryovers.push(ref)});
@@ -204,6 +206,11 @@ async function checkLeftoverLinkCardSeparation() {
     assert.match(content(claimSide), /合成薬AAが5包余っています/);
     assert.match(content(staffSide), /職員の現認・保存値/);
     assert.match(content(staffSide), /合成薬AA 5mg：3錠/);
+    assert.match(content(staffSide), /録音開始時点の処方/);
+    assert.match(content(staffSide), /第1版/);
+    assert.match(content(staffSide), /2行目.*合成薬AA 5mg/);
+    assert.match(content(staffSide), /1件は当時の版を確認できません/);
+    assert.doesNotMatch(content(staffSide), /第null版|現在の登録内容|訂正後の内容/);
     assert.match(content(card), /包数の申告は錠数・日数へ逆算しません/);
     assert.match(content(card), /残数・処方は自動変更しません/);
     button(card, "未確認場所を次回確認へ渡す").onclick();
