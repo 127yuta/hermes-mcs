@@ -484,7 +484,7 @@ async function focusDraft(form) {
   return form;
 }
 
-async function draftCase(check) {
+async function draftCase(check, prepare) {
   const crypto = sandbox.crypto;
   try {
     sandbox.crypto = {subtle: {digest: async (_, bytes) => require("node:crypto").createHash("sha256").update(bytes).digest()}};
@@ -505,8 +505,9 @@ async function draftCase(check) {
         if (!replies.has(body.request_key)) replies.set(body.request_key, record(body));
         return replies.get(body.request_key);
       };
+      const options = prepare?.(data);
       const fresh = async () => {
-        const panel = await open(), form = await focusDraft(await edit(panel));
+        const panel = await open(options), form = await focusDraft(await edit(panel));
         return {panel, form};
       };
       const restore = async () => {
@@ -521,11 +522,90 @@ async function draftCase(check) {
         await settle();
       };
       const {panel, form} = await fresh();
-      fillObserved(form);
-      selectPair(form);
+      if (!prepare) {
+        fillObserved(form);
+        selectPair(form);
+      }
       await check({h, data, form, panel, draft, fresh, restore, flush, writes, ops});
     });
   } finally {sandbox.crypto = crypto;}
+}
+
+async function packetRetryEdits() {
+  for (const edit of ["undo", "width", "one-day", "changed"]) {
+    await draftCase(async ({h, data, form, draft, flush, restore, writes}) => {
+      await flush(form);
+      const saveOnce = h.writes[save];
+      h.writes[save] = body => {saveOnce(body); return {unknown: true};};
+      await submit(form);
+      const resumed = await restore();
+      if (edit === "undo") {
+        fill(resumed, {note: "合成の補足"});
+        await flush(resumed);
+        fill(resumed, {note: ""});
+      } else if (edit === "one-day") fill(resumed, {packet_end: "2026-06-21"});
+      else fill(resumed, {packets_per_dose: edit === "width" ? "１" : "2"});
+      await flush(resumed);
+      const stored = JSON.parse(draft.value);
+      assert.deepEqual(Object.keys(stored).sort(), ["entries", "request_key"]);
+      h.writes[save] = saveOnce;
+      await submit(await restore());
+      const [first, second] = writes();
+      assert.equal(second.request_key, stored.request_key);
+      if (edit === "changed") {
+        assert.notEqual(second.request_key, first.request_key);
+        assert.equal(data.items[0].packet.packets_per_dose, 2);
+        assert.equal(data.items.length, 2);
+      } else {
+        assert.deepEqual(second, first, edit);
+        assert.equal(data.items.length, 1, edit);
+      }
+    });
+  }
+}
+
+async function ordinaryTargetDraft() {
+  for (const residual of [true, false]) {
+    await draftCase(async ({h, form, draft, flush, restore, writes, data}) => {
+      assert.equal(packetDetail(form), undefined);
+      assert.deepEqual(byName(form, "target").map(t => t.checked), [true, false]);
+      fill(form, {...observation, source: "family"});
+      await flush(form);
+      const saveOnce = h.writes[save];
+      h.writes[save] = body => {saveOnce(body); return {unknown: true};};
+      await submit(form);
+      const other = await restore();
+      change(byName(other, "target")[0], false);
+      change(byName(other, "target")[1], true);
+      await flush(other);
+      const resumed = await restore();
+      assert.deepEqual(byName(resumed, "target").map(t => t.checked), [false, true]);
+      await submit(resumed);
+      const [first, second] = writes();
+      assert.notEqual(second.request_key, first.request_key);
+      assert.equal(second.values.targets[0].digest, data.targets[1].digest);
+      assert.equal(second.request_key, JSON.parse(draft.value).request_key);
+      const unknown = await restore();
+      change(byName(unknown, "target")[1], false);
+      fill(unknown, {unidentified: true});
+      await flush(unknown);
+      const final = await restore();
+      assert.ok(byName(final, "unidentified")[0].checked);
+      assert.ok(byName(final, "target").every(t => !t.checked));
+      await submit(final);
+      assert.deepEqual(writes()[2].values.targets, []);
+      assert.notEqual(writes()[2].request_key, second.request_key);
+    }, data => {
+      if (residual) {
+        const first = data.targets.at(-1);
+        data.targets.splice(0, data.targets.length, first, {...first, item_key: 2, digest: "2".repeat(64)});
+        return {visit: data.visits[0], target: {item_key: 1, version: 1}};
+      }
+      data.targets.splice(2);
+      for (const t of data.targets) delete t.instruction_version;
+      return {visit: data.visits[0], target: {prescription_id: 7, version: 4, position: 2}};
+    });
+  }
 }
 
 async function packetSubmissionDraft() {
@@ -665,8 +745,8 @@ async function packetSiblingReadBack() {
 }
 
 async function packetCollapsedDraft() {
-  for (const change of ["reopen", "patient", "actor"]) {
-    await draftCase(async ({h, form, panel, flush, restore, ops}) => {
+  for (const change of ["reopen", "patient", "actor", "before-toggle", "other-tab"]) {
+    await draftCase(async ({h, form, panel, flush, restore, ops, draft}) => {
       const apply = h.writes["editor-draft"];
       let answer;
       h.writes["editor-draft"] = body => {
@@ -676,17 +756,41 @@ async function packetCollapsedDraft() {
       };
       await flush(form);
       fill(form, {source: "family"});
+      const early = change === "before-toggle" || change === "other-tab";
+      if (early) await flush(form); // Focus leaves the form before the disclosure toggles.
       panel.open = false;
+      if (early) {
+        answer();
+        await settle();
+        assert.deepEqual(ops(), ["read", "save"], "no writes while collapsed");
+      }
       await panel.ontoggle();
-      if (change !== "reopen") h.model[change]++;
-      answer();
-      await settle();
+      const moved = change === "patient" || change === "actor";
+      if (moved) h.model[change]++;
+      if (!early) {
+        answer();
+        await settle();
+      }
+      if (change === "other-tab") {
+        const other = await restore();
+        fill(other, {source: "self", note: "合成の別画面"});
+        await flush(other);
+      }
+      const saved = {...draft};
       panel.open = true;
       await panel.ontoggle();
       h.flush();
       await settle();
-      if (change !== "reopen") return assert.deepEqual(ops(), ["read", "save"]);
+      if (moved) return assert.deepEqual(ops(), ["read", "save"]);
+      if (change === "other-tab") {
+        assert.match(content(form), /下書きの状態を確認できません/);
+        assert.deepEqual(draft, saved);
+        assert.equal(byName(form, "source")[0].value, "family");
+        assert.equal(byName(await restore(), "source")[0].value, "self");
+        return;
+      }
       assert.deepEqual(ops(), ["read", "save", "save"]);
+      assert.doesNotMatch(draft.value, /direct|2026-06-21/);
       const recovered = await restore();
       assert.equal(byName(recovered, "source")[0].value, "family");
       assert.equal(byName(recovered, "packets_per_dose")[0].value, "");
@@ -694,6 +798,38 @@ async function packetCollapsedDraft() {
       assert.ok(packetDetail(recovered).hidden);
     });
   }
+}
+
+async function packetSelectedHistory() {
+  await packetCase(async ({h, open, edit, visit}) => {
+    const panel = await open(), original = await edit(panel);
+    fillObserved(original);
+    selectPair(original);
+    await submit(original);
+    const other = await edit(panel);
+    fillObserved(other);
+    change(byName(other, "packet_member")[1], true);
+    fill(other, {packet_start: "2026-06-21", packets_per_dose: "3", note: "合成の別包"});
+    await submit(other);
+    const specific = await open({visit, observation: 1});
+    const amendment = await edit(specific, "この観察を訂正");
+    fill(amendment, {packets_per_dose: "2", reason: "合成の数え直し"});
+    await submit(amendment);
+    assert.match(content(specific), /保存しました.*訂正後・第2版.*2包／回.*訂正前.*1包／回/s);
+    assert.doesNotMatch(content(specific), /現時点の確認記録はありません|合成の別包|3包／回/);
+    const cancellation = await edit(specific, "観察を取り消す");
+    fill(cancellation, {reason: "合成の取消理由"});
+    await submit(cancellation);
+    assert.equal(h.posts.at(-1)[1].supersedes, 3);
+    for (const id of [1, 3, 4]) {
+      const history = await open({observation: id});
+      assert.match(content(history), /現時点の確認記録はありません.*取消.*第3版.*2包／回.*訂正前.*第2版.*2包／回.*訂正前.*1包／回/s);
+      assert.doesNotMatch(content(history), /訂正後|この観察を訂正|合成の別包|3包／回/);
+    }
+    const unrelated = await open({observation: 2});
+    assert.match(content(unrelated), /3包／回.*合成の別包/s);
+    assert.doesNotMatch(content(unrelated), /訂正前|1包／回|2包／回|合成の取消理由/);
+  });
 }
 
 module.exports = [whenPharmacy(collected("1585 separate observation editions, visits and operators", observations)),
@@ -704,5 +840,8 @@ module.exports = [whenPharmacy(collected("1585 separate observation editions, vi
   whenPharmacy(collected("1778 refused or unverified writes never drop or resend a packet silently", packetFailures)),
   whenPharmacy(collected("1778 a review cannot outlive its patient, staff, visit, edition or scope", packetOwnership)),
   whenPharmacy(collected("1778 retire only the submitted draft and reuse its receipt after an uncertain reply", packetSubmissionDraft)),
+  whenPharmacy(collected("1778 retries use the normalized submission after an edit and a second restore", packetRetryEdits)),
+  whenPharmacy(collected("1778 residual and legacy observations restore only the selected targets", ordinaryTargetDraft)),
+  whenPharmacy(collected("1778 a single observation shows only its linked corrections and cancellation", packetSelectedHistory)),
   whenPharmacy(collected("1778 verify each correction while retaining a separate observation in progress", packetSiblingReadBack)),
   whenPharmacy(collected("1778 collapsing an editor never revives a superseded witnessed packet", packetCollapsedDraft))];

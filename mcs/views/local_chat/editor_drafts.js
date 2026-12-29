@@ -1,7 +1,7 @@
 "use strict";
 // One form, one owner, one ordered stream of conditional writes. No persistent browser storage.
 // A restored draft is never replaced until the caller chooses "restore" or "replace" explicitly.
-function editorDraftTransport({request, status, live, restored, audience = false}) {
+function editorDraftTransport({request, status, live, restored, beforeSave, audience = false}) {
   let opening, tail, stored, desired, idle, limit, state, uncertainSave, version = "";
   let revision = 0, stopped = false, held = false, retireOnly = false, needsRead = false;
   let queuedEdit, sending;
@@ -112,6 +112,9 @@ function editorDraftTransport({request, status, live, restored, audience = false
       if (desired !== stored) {
         show("saving");
         if (!current() || revision !== at) return false;
+        // The panel can close while this edit is waiting behind an earlier save.
+        // A local pause must not consume the previous acknowledgement's version.
+        if (desired !== null && beforeSave?.() === false) return false;
         sending = desired;
         try {
           if (!await send(sending === null ? "drop" : "save", sending)) return false;
@@ -438,8 +441,6 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       // change in the same turn as its final ownership check.
       id ??= await key;
       if (!sameOwner()) throw new Error();
-      // An obsolete version may still need an explicit read and drop of its own draft.
-      if (body.op === "save" && !editable()) throw Object.assign(new Error(), {code: "version_conflict"});
       const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
@@ -450,17 +451,11 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
     });
     const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
-    // Only editors with idempotent submissions opt in. Bind the key to this exact
-    // sparse input, never to the reusable editor identity or an unchosen draft.
-    let keyedInput;
+    // The editor knows which inputs produce the same submission. Persist only
+    // the key it chose and the existing allow-listed, sparse draft.
     function encode(values) {
-      const input = JSON.stringify(values);
-      if (!receipt) return input;
-      if (input !== keyedInput) {
-        receipt.key = receipt.create();
-        keyedInput = input;
-      }
-      return receipt.key ? JSON.stringify({entries: values, request_key: receipt.key}) : input;
+      const key = receipt?.();
+      return JSON.stringify(key ? {entries: values, request_key: key} : values);
     }
     function restored(value, choose) {
       let entries, requestKey;
@@ -513,11 +508,8 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
           refused = !values || !applyDraftValues(form, values, sameOwner, applicable, choose);
         } finally {applying = false;}
         if (refused) return refresh();
-        if (receipt) {
-          keyedInput = requestKey && JSON.stringify(entries);
-          receipt.key = requestKey;
-          if (!requestKey) active.edit(); // Upgrade an explicitly restored legacy draft.
-        }
+        if (requestKey) receipt(requestKey);
+        else if (receipt) active.edit(); // Upgrade an explicitly restored legacy draft.
         if (sameOwner()) fields[entries[0][0]].focus();
       };
       discard.onclick = () => {
@@ -534,7 +526,12 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       refresh();
       display(message, el("div", null, "editor-draft-actions", restore, discard));
     }
-    const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => {
+    function beforeSave() {
+      if (editable()) return true;
+      deferEdit();
+      return false;
+    }
+    const stream = editorDraftTransport({request, live: sameOwner, restored, beforeSave, audience: audience.audience, status: code => {
       if (code === "cleared") {
         if (pendingRemoval) form.retainDraftRemoval?.(false);
         pendingRemoval = false;
@@ -559,10 +556,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       refreshChoice?.();
     }
     function edit() {
-      if (!editable()) {
-        deferEdit();
-        return false;
-      }
+      if (!beforeSave()) return false;
       deferred = false;
       if (!structure()) {
         stream.stop();
@@ -574,10 +568,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (invalid) {stream.pause(); return false;}
       retainRemoval(!values.length);
       if (values.length) stream.change(encode(values));
-      else {
-        if (receipt) receipt.key = keyedInput = undefined;
-        stream.clear({automatic: true});
-      }
+      else stream.clear({automatic: true});
       return true;
     }
     active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
