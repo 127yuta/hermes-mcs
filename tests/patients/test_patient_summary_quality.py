@@ -1380,6 +1380,97 @@ def test_unsent_reservation_is_not_rewritten_once_the_writer_generation_expires(
     assert len(led.artifacts('semantic_usage')) == 1
 
 
+@pytest.mark.parametrize(("switch", "enabled", "other"), [
+    ("MCS_JEV_ENABLED", False, False), ("MCS_ANTHROPIC_ENABLED", False, False),
+    ("MCS_ANTHROPIC_ENABLED", True, True), ("MCS_ANTHROPIC_ENABLED", True, False),
+])
+def test_switch_after_post_keeps_answer_for_original_request(quality_owner, tmp_path, monkeypatch, switch, enabled, other):
+    import mcs_util
+
+    led, clock, cfg, doc, sends, _ = quality_owner
+    env = tmp_path / ".env"
+    initial = "TYPESAFE_API_KEY=synthetic-jev-key\nMCS_ANTHROPIC_API_KEY=synthetic-anthropic-key\n"
+    if other:
+        initial += "MCS_OPENAI_API_KEY=synthetic-second-key\n"
+    before = initial + (f"{switch}=off\n" if enabled else "")
+    env.write_text(before)
+    env.chmod(0o600)
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(worker, "HOME", str(tmp_path))
+    monkeypatch.setattr(semantic_jev, "api_key", lambda *_: mcs_util.private_env_value("TYPESAFE_API_KEY"))
+    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *_: mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY"))
+    if enabled:
+        name, key = worker.cloud_policy.selected_credential(worker.HOME, cfg)
+        assert (name == "MCS_OPENAI_API_KEY" and key) if other else key is None
+    original = semantic_jev.JevClient
+
+    def client(**kwargs):
+        instance = original(**kwargs)
+        post = instance._post_fn
+
+        def toggle(body, timeout):
+            env.write_text(initial + switch + ("=on\n" if enabled else "=off\n"))
+            return post(body, timeout)
+        instance._post_fn = toggle
+        return instance
+
+    _, local_meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
+    meta = local_meta if enabled and not other else None
+
+    def check():
+        return patient_context_quality_controller._quality_step(
+            led, 1, cfg, "2026-10-17", doc, clock.mono + 600, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, "patient_context", 1), base_meta=meta)
+
+    monkeypatch.setattr(semantic_jev, "JevClient", client)
+    status, identity = check()
+    assert status == "pending" and len(sends) == 1
+    reservation, = [json.loads(row["meta"]) for row in led.artifacts("semantic_usage")]
+    assert semantic_runtime.patient_summary_usage_resolved(led.db, 1, reservation)
+    assert not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+    env.write_text(before)
+    status, identity = check()
+    assert status == "passed" and len(sends) == 1
+    assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+
+
+def test_global_stop_after_post_settles_only_the_reserved_answer(quality_owner, monkeypatch):
+    import cloud_policy
+
+    led, clock, cfg, doc, sends, _ = quality_owner
+    original = semantic_jev.JevClient
+
+    def client(**kwargs):
+        instance = original(**kwargs)
+        post = instance._post_fn
+
+        def stop_during_call(body, timeout):
+            answer = post(body, timeout)
+            cloud_policy.stop(led)
+            return answer
+
+        instance._post_fn = stop_during_call
+        return instance
+
+    def check():
+        return patient_context_quality_controller._quality_step(
+            led, 1, cfg, "2026-10-17", doc, clock.mono + 600, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, "patient_context", 1))
+
+    monkeypatch.setattr(semantic_jev, "JevClient", client)
+    status, identity = check()
+    assert status == "pending" and len(sends) == 1
+    reservation, = [json.loads(row["meta"]) for row in led.artifacts("semantic_usage")]
+    assert semantic_runtime.patient_summary_usage_resolved(led.db, 1, reservation)
+    assert not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+    with patient_context_refresh_state.capture_quality_detail() as detail:
+        assert check()[0] == "deferred" and detail["code"] == "cloud_stopped"
+    assert len(sends) == 1 and not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+    cloud_policy.resume(led)
+    assert check()[0] == "passed" and len(sends) == 1
+    assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+
+
 def test_answer_received_after_the_deadline_is_kept_and_reused(quality_owner, monkeypatch):
     led, clock, cfg, doc, sends, _ = quality_owner
     post = semantic_jev.JevClient

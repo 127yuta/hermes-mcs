@@ -256,7 +256,7 @@ def _backlog_pass_observation(result, *, extract, exit_settle):
         record["fallback_codes"] = codes
     # the pool admitted this pass; these are the send check's own reasons for refusing it
     stops = result.get("send_stops")
-    stops = _known_counts(stops, cloud_send_admission.PRE_SEND_VERDICTS) if isinstance(stops, dict) else {}
+    stops = _known_counts(stops, cloud_send_admission.pre_send_verdicts()) if isinstance(stops, dict) else {}
     if stops:
         record["send_stops"] = stops
     for key in ("stops_held", "cloud_held"):

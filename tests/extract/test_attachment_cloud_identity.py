@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -285,22 +286,19 @@ def test_pre_cache_envelope_recovers_by_logical_prompt_after_contract_upgrade(pa
     cfg['cloud_llm']['mode'] = 'on'
     with monkeypatch.context() as old:
         old.setattr(worker, '_input_binding', _legacy)
+        # Issue the original plain-text request so its sender proof covers the old envelope.
+        old.setattr(worker, '_CLOUD_CACHE_HEADS', ())
         with legacy_cloud_routes():
             assert run(ledger, cfg, 'cloud')['done'] == 1
-    body = json.loads(json.dumps(cloud_calls[0]))
-    content = body['messages'][0]['content']
-    assert isinstance(content, list)
-    body['messages'][0]['content'] = ''.join(part['text'] for part in content)
-    old_fp = payload_hash(body)
-    with ledger.db:
-        for row in ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind IN "
-                                     "('cloud_usage_reserve','cloud_usage_result')").fetchall():
-            meta = json.loads(row['meta'])
-            meta['request_fp'] = old_fp
-            ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?',
-                              (json.dumps(meta), row['artifact_id']))
+    content = cloud_calls[0]['messages'][0]['content']
+    assert isinstance(content, str) and content.startswith(worker.extract_llm._PROMPT_HEAD)
+    paid = _financial(ledger)
     generation[0] = 'b' * 64
     assert run(ledger, cfg, 'local')['done'] == 1
-    sent = len(cloud_calls)
-    assert run(ledger, cfg, 'cloud')['done'] == 1
-    assert len(cloud_calls) == sent and worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+    with patch.object(cloud_usage_record, 'recover_response', wraps=cloud_usage_record.recover_response) as recover:
+        assert run(ledger, cfg, 'cloud')['done'] == 1
+    request = recover.call_args.kwargs
+    assert request['request_fp'] != payload_hash(cloud_calls[0])
+    assert request['logical_request_fp'] == cloud_request_guard._logical_request_fp(cloud_calls[0])
+    assert len(cloud_calls) == 1 and _financial(ledger) == paid
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
