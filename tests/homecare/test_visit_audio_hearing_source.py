@@ -129,7 +129,7 @@ def test_resolve_with_stub_3c_and_same_day_visit_isolation(tmp_path):
         _seed_transcript(db, actor, patient, visit_pm, "午後は飲み忘れありませんでした。")
         actor_ctx = {"staff_id": actor, "auth_method": "session"}
 
-        # ローカルフォールバックで同日の午前・午後訪問を厳密区別する。
+        # 録音の出典照合で同日の午前・午後の訪問を区別する。
         d_am = ts.transcript_source_digest(aid_am, 1, 0, 0, BODY_V0)
         ok_am = ts.resolve_hearing_transcript_source(
             db, patient_id=patient, visit_id=visit_am, audio_id=aid_am, transcript_version=1,

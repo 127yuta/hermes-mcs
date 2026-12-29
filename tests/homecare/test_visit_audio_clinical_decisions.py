@@ -1,7 +1,6 @@
 """完全合成データで VA40-VA43（使い道分離・申告並列比較・残薬処方照合・夜間頓用時系列）を検証する。"""
 from __future__ import annotations
 
-from dataclasses import replace
 import hashlib
 import secrets
 import sqlite3
@@ -158,21 +157,9 @@ def test_migration_0083_append_only_and_schema_contract(tmp_path):
     try:
         assert schema_contract.lint_migration_files(kit.REGISTRY.modules) == []
 
-        # 親統合で pharmacy_tables.TABLES へ追加される想定の 2 テーブル定義でスキーマ契約を検証する。
-        updated_modules = tuple(
-            replace(
-                mod,
-                tables={
-                    **pharmacy_tables.TABLES,
-                    "pharmacy_transcript_claim_resolutions": schema_contract.Table(schema_contract.APPEND_ONLY),
-                    "pharmacy_transcript_night_links": schema_contract.Table(schema_contract.APPEND_ONLY),
-                },
-            )
-            if mod.name == "pharmacy"
-            else mod
-            for mod in kit.REGISTRY.modules
-        )
-        assert schema_contract.lint_tables(db, updated_modules) == []
+        for table in ("pharmacy_transcript_claim_resolutions", "pharmacy_transcript_night_links"):
+            assert pharmacy_tables.TABLES[table] == schema_contract.Table(schema_contract.APPEND_ONLY)
+        assert schema_contract.lint_tables(db, kit.REGISTRY.modules) == []
 
         actor, patient = kit.staff_and_patient(db)
         visit = homecare_visits.create(
@@ -358,12 +345,19 @@ def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
         saved = change(0, "correct", corrected_text="朝の")
         assert sources(ctx) == [corrected]
         assert not sources(None)
-        for text in (original, corrected):
+
+        def allowed(text):
             fact = {"visit_id": visit, "source_kind": "transcript", "quote": text}
-            assert not ts.report_excerpt_allowed(db, fact, 0, len(text))
+            return ts.report_excerpt_allowed(db, fact, 0, len(text))
+
+        unrelated = "次回は書類をお持ちください。"
+        assert allowed(unrelated)
+        assert not allowed(original) and not allowed(corrected)
         change(1, "revert", reverts_correction_id=saved["correction_id"])
         assert sources(ctx) == [original]
         assert not sources(None)
+        assert allowed(unrelated)
+        assert not allowed(original)
     finally:
         db.close()
 
@@ -766,6 +760,66 @@ def test_the_small_hours_follow_the_evening_of_the_same_night():
     evening, small, morning, next_evening = (
         ("2026-12-01", "23時"), ("2026-12-02", "2時"), ("2026-12-02", "朝7時"), ("2026-12-02", "22時"))
     assert _clock_order(next_evening, morning, small, evening) == [evening, small, morning, next_evening]
+
+
+def test_va43_night_usage_only_counts_the_visit_that_supplied_each_fact(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        facts = []
+        for start in ("09:00", "16:00"):
+            visit = homecare_visits.create(
+                db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                   "visit_date": DAY, "start_time": start}, actor=actor,
+            )
+            body = "夜中に合成薬BBを使いました。"
+            aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+            fid = _save_fact(db, actor=actor, actor_ctx=ctx, patient=patient, visit=visit["visit_id"],
+                             visit_version=visit["version"], audio_id=aid, body=body)
+            facts.append((visit["visit_id"], fid))
+        (morning, first), (evening, second) = facts
+
+        def read():
+            route = "pharmacy/transcript-night-prn"
+            query = urlencode({"patient": patient, "visit": morning, "fact_ids": f"{second},{first}"})
+            return homecare_api.read(db, route, local_chat_homecare._read_params(route, query),
+                                     registry=kit.REGISTRY, actor_context=ctx)
+
+        def save(fact, op, event_key="event"):
+            data = {"actor": actor, "patient": patient, "visit": morning, "fact_id": fact, "operation_id": op,
+                    "category": "usage_report", "link_state": "linked", "event_key": event_key, "expected_link_id": None}
+            return homecare_api.write(db, "pharmacy/transcript-night-link.save", data, registry=kit.REGISTRY,
+                                      allowed=None, actor_context={"resident": True, **ctx})["record"]
+
+        before = db.total_changes
+        with pytest.raises(ValueError, match="not_found"):
+            save(second, "op-wrong-visit-001")
+        assert db.total_changes == before
+        saved = save(first, "op-same-visit-001")
+        assert save(first, "op-same-visit-001") == {**saved, "idempotent": True}
+        # 修正前の関連付けが残っていても、表示・集計・再送から除く。履歴は削除しない。
+        with homecare_store.transaction(db):
+            db.execute(
+                "INSERT INTO pharmacy_transcript_night_links("
+                "patient_id,visit_id,fact_id,category,link_state,event_key,operation_id,actor,created_at) "
+                "VALUES(?,?,?,'usage_report','linked','another','op-old-visit-001',?,?)",
+                (patient, morning, second, actor, time.time()),
+            )
+        before = db.total_changes
+        with pytest.raises(ValueError, match="not_found"):
+            save(second, "op-old-visit-001", "another")
+        result = read()
+        assert [row["fact_id"] for row in result["timeline"]] == [first]
+        assert result["unavailable"] == [{"fact_id": second, "reason": "not_found"}]
+        assert result["usage_summary"]["reported_usage_count"] == 1
+        assert db.total_changes == before
+        claims = tc.compare_conflicting_claims(
+            db, patient_id=patient, visit_id=morning, fact_ids=[first, second], actor_context=ctx, allowed=None
+        )
+        assert [row["visit_id"] for row in claims["claims"]] == [morning, evening]
+    finally:
+        db.close()
 
 
 def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path):
