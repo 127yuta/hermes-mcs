@@ -414,11 +414,11 @@ function rxReadNotes(form, draft) {
   // Expose only read-only per-Rp QR usage context for the same draft so intra-prescription
   // reuse stays within one scan and never overrides an existing #1605 mapping.
   form.readUsageInfo = {
-    readId: draft.read_id,
+    readId: draft.read_id || "",
     contextOf: rp => {
       const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
       if (!origRows.length) return {isRead: false};
-      if (origRows.length !== rows.length) return {isRead: true, eligible: false};
+      if (!draft.read_id || origRows.length !== rows.length) return {isRead: true, eligible: false};
       const rpNos = new Set(origRows.map(row => lines[ids.get(row) - 1]?.rp_no));
       if (rpNos.size !== 1) return {isRead: true, eligible: false};
       const [srcRpNo] = rpNos;
@@ -430,7 +430,7 @@ function rxReadNotes(form, draft) {
       const firstLine = lines[ids.get(origRows[0]) - 1];
       const readForm = firstLine?.direction?.form || "";
       const readPerDay = check.per_day ?? firstLine?.per_day ?? null;
-      if (!readText || !readForm) return {isRead: true, eligible: false};
+      if (!readText || !readForm || check.reason) return {isRead: true, eligible: false};
       return {isRead: true, eligible: true, readId: draft.read_id, read: readText, form: readForm,
         perDay: readPerDay, decidedByMapping: Boolean(check.source)};
     },

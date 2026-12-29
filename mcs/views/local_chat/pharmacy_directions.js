@@ -28,9 +28,10 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
   const menu = el("div", null, "rx-usage-choices", {id, role: "listbox", "aria-label": "用法の候補"});
   const retry = el("button", "再検索", "text-button rx-usage-retry", {type: "button", hidden: true});
   usage.setAttribute("aria-controls", id);
-  let timer, request, active = -1, composing = false, serial = 0;
+  let timer, request, active = -1, composing = false, passive = false, serial = 0;
   const close = () => {
     serial++;
+    passive = false;
     if (timer) clearTimeout(timer);
     timer = null;
     if (request) status.textContent = "";
@@ -44,6 +45,7 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
   const select = index => {
     const options = menu.children;
     if (!options[index]) return;
+    passive = false;
     options[active]?.setAttribute("aria-selected", "false");
     active = index;
     options[active].setAttribute("aria-selected", "true");
@@ -77,6 +79,7 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
       if (data.master?.edition && data.master.edition !== RX_EP_EDITION) {
         const host = usage.closest("form");
         if (host?.dataset) host.dataset.rxMasterGen = String(Number(host.dataset.rxMasterGen || 0) + 1);
+        for (const other of host?.grid?.rps?.() || []) if (other !== usage.closest(".rx-rp")) other.directions?.close?.();
       }
       if (data.master?.edition !== RX_EP_EDITION || !Array.isArray(data.master.items) || !Array.isArray(data.items) ||
           !data.master.items.every(entry => /^[0-9A-Z]{16}$/.test(entry.code) && entry.code !== RX_EP_DUMMY &&
@@ -113,13 +116,15 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
       const key = rxUsageKey(query);
       const exactCode = /^[0-9A-Z]{16}$/.test(key);
       const entries = data.master.items;
+      const ambiguousName = entry => new Set(entries.filter(other => rxUsageKey(other.name) === rxUsageKey(entry.name))
+        .map(other => other.code)).size > 1;
       const candidates = entries.filter(entry => exactCode ? entry.code === key : preset && rxUsageKey(entry.name) === key);
       const direct = candidates.length === 1 && candidates[0];
       // A shortcut chosen via kana or a partial word is only a new search.
       const confirm = enter && (!preset || rxUsageNumber(draft.trim()) === preset.number);
       if (confirm && ofForm && direct && direct.forms.includes(ofForm)) {
         close();
-        choose(direct, preset?.number);
+        choose(direct, preset?.number, ambiguousName(direct));
         return;
       }
       const compatible = entries.some(entry => !ofForm || entry.forms.includes(ofForm));
@@ -132,7 +137,7 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
         const forms = ofForm && !mismatch ? RX_EP_FORMS[ofForm] :
           entry.forms.map(value => RX_EP_FORMS[value]).join("・");
         const hint = [mismatch && "剤形が異なります", forms, rxUsageHints(entry), entry.code].filter(Boolean).join("　");
-        const pick = () => choose(entry, preset?.number);
+        const pick = () => choose(entry, preset?.number, ambiguousName(entry));
         const option = append(entry.name, hint, mismatch ? null : pick);
         if (ofForm && entry === direct && !mismatch && exactCode) option.dataset.usageCode = entry.code;
       }
@@ -188,6 +193,7 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
       options.push(option);
     }
     menu.replaceChildren(...options);
+    passive = true;
     usage.setAttribute("aria-expanded", "true");
   };
   const edit = () => {
@@ -235,7 +241,8 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
       }
     }
   });
-  return {menu, close, retry, choosing: () => Boolean(composing || timer || request || menu.children.length)};
+  return {menu, close, retry,
+    choosing: () => Boolean(composing || timer || request || (menu.children.length && (!passive || active >= 0)))};
 }
 
 // One ordered list of 181 supplements. Blank rows remain visible until explicitly
@@ -352,44 +359,79 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     status.textContent = "";
     perDay.readOnly = fixed;
   };
+  let dropPick = null;
+  const clearPick = () => {
+    picked = null;
+    dropPick?.();
+    dropPick = null;
+  };
   const capturePickContext = () => {
-    const host = usage.closest("form");
+    clearPick();
+    const host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
+    const review = host?.reviewPatient ? host.reviewPatient() : null;
+    if (host?.reviewPatient && !review) return null;
+    const watched = ["received_at"].map(n => host?.querySelector?.(`[name="${n}"]`)).filter(Boolean);
+    const onChange = () => clearPick();
+    for (const field of watched) {field.addEventListener("input", onChange); field.addEventListener("change", onChange);}
+    dropPick = () => {for (const field of watched) {field.removeEventListener("input", onChange); field.removeEventListener("change", onChange);}};
     return {host, scope: host?.grid?.changeScope?.() || host?.usageSearchScope?.() || null, form: form.value,
-      receivedAt: host?.querySelector?.('[name="received_at"]')?.value ?? "", readId: host?.readUsageInfo?.readId ?? null,
-      recordId: host?.grid?.record?.prescription_id ?? null, recordVersion: host?.grid?.record?.version ?? null,
-      masterGen: host?.dataset?.rxMasterGen || "0", review: host?.reviewPatient ? JSON.stringify(host.reviewPatient()) : ""};
+      receivedAt: host?.querySelector?.('[name="received_at"]')?.value ?? "",
+      readId: host?.readUsageInfo?.readId ?? null,
+      recordId: src?.prescription_id ?? null, recordVersion: src?.version ?? null,
+      masterGen: host?.dataset?.rxMasterGen || "0", review: review ? JSON.stringify(review) : null};
   };
   const pickContextValid = ctx => {
-    const host = usage.closest("form");
+    const host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
+    const review = host?.reviewPatient ? host.reviewPatient() : null;
     return Boolean(ctx && host && ctx.host === host && host.isConnected && (!ctx.scope || ctx.scope()) &&
       ctx.form === form.value && (host.querySelector?.('[name="received_at"]')?.value ?? "") === ctx.receivedAt &&
-      (host.readUsageInfo?.readId ?? null) === ctx.readId && (host.grid?.record?.prescription_id ?? null) === ctx.recordId &&
-      (host.grid?.record?.version ?? null) === ctx.recordVersion && (host.dataset?.rxMasterGen || "0") === ctx.masterGen &&
-      (!host.reviewPatient || ctx.review === "null" || JSON.stringify(host.reviewPatient()) === ctx.review));
+      (host.readUsageInfo?.readId ?? null) === ctx.readId && (src?.prescription_id ?? null) === ctx.recordId &&
+      (src?.version ?? null) === ctx.recordVersion && (host.dataset?.rxMasterGen || "0") === ctx.masterGen &&
+      (!host.reviewPatient || (review && JSON.stringify(review) === ctx.review)));
   };
   const hasSpecialDependency = (grid, rp) => {
     if (!rp || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim() || rp.directions?.supplements?.fields?.length) return true;
     const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...rp.querySelectorAll(".rx-drug")];
     const keys = new Set(rows.map(r => r.dataset?.key).filter(Boolean));
     const mixNos = new Set(rows.map(r => r.line?.mix_no).filter(Boolean));
-    const blocking = new Set(["schedule", "injection", "injection_mix", "continuous_infusion", "narcotic_pca"]);
-    return (grid?.instructions || []).some(item => item && blocking.has(item.kind) && (
+    const safeKinds = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
+    return (grid?.instructions || []).some(item => item && !safeKinds.has(item.kind) && (
       item._scope === "prescription" || (item._scope === "rp" && item._rps?.includes(rp)) ||
       (item._scope === "line" && item._keys?.some(k => keys.has(k))) ||
-      (item._scope === "group" && item._preps?.some(g => g.keys?.some(k => keys.has(k)))) ||
-      (item._scope === "mix" && item._preps?.some(m => mixNos.has(m.mix_no))) ||
+      (item._scope === "group" && item._preps?.some(g => g?.keys?.some(k => keys.has(k)))) ||
+      (item._scope === "mix" && item._preps?.some(m => m && mixNos.has(m.mix_no))) ||
       (!item._scope && (item.targets || []).some(t => t.scope === "prescription" || (t.scope === "rp" && t.number === rp.number)))));
+  };
+  const entryFitsRp = (item, rp, grid) => {
+    const route = rp.inputs?.route?.value;
+    if (route && ((item.routes?.length && !item.routes.includes(route)) || item.forbidden_routes?.includes(route))) return false;
+    const checkedTimings = (rp.timingBoxes || []).filter(box => box.checked).map(box => box.name.slice(7));
+    if (checkedTimings.length) {
+      if (item.timings?.length) {if (checkedTimings.some(t => !item.timings.includes(t))) return false;}
+      else if (!item.per_day || checkedTimings.length > item.per_day) return false;
+    }
+    const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...rp.querySelectorAll(".rx-drug")];
+    for (const row of rows) {
+      const filled = (row.portions || []).filter(p => p.value.trim()).length;
+      if (filled && (!item.per_day || filled !== item.per_day)) return false;
+    }
+    return true;
   };
   const isReusableEntry = (item, ofForm) => Boolean(
     item && ofForm && ofForm !== "2" && item.edition === RX_EP_EDITION &&
     /^[0-9A-Z]{16}$/.test(item.code) && item.code !== RX_EP_DUMMY && item.name?.trim() &&
     item.active !== false && item.active !== 0 && !item.abolished && !item.retired && !item.deprecated &&
+    (!item.end || item.end === "99999999") &&
     Array.isArray(item.forms) && item.forms.includes(ofForm) && !item.as_needed && item.code[2] !== "5" &&
     !item.variable && !rxExtraLabels(item).length && !(item.site >= 2));
   const reusableCandidate = () => {
-    const rp = usage.closest(".rx-rp"), host = usage.closest("form");
-    if (!picked || !selected || !rp?.isConnected || usage.value !== selected.name || !pickContextValid(picked) ||
-        countConflict() || !isReusableEntry(selected, form.value) || hasSpecialDependency(host?.grid, rp)) return null;
+    const rp = usage.closest(".rx-rp"), host = usage.closest("form"), grid = host?.grid;
+    if (!picked) return null;
+    if (!pickContextValid(picked)) {clearPick(); return null;}
+    const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...(rp?.querySelectorAll?.(".rx-drug") || [])];
+    if (!selected || !rp?.isConnected || usage.value !== selected.name || rp.pendingInstructions?.() ||
+        !rows.some(r => r.inputs?.drug_name?.value?.trim()) || countConflict() ||
+        !isReusableEntry(selected, form.value) || hasSpecialDependency(grid, rp) || !entryFitsRp(selected, rp, grid)) return null;
     return {...selected};
   };
   const sameChoices = () => {
@@ -408,16 +450,29 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       nameCodes.get(key).add(otherSel.code);
     }
     for (const other of grid.rps()) {
-      if (other === rp || !other.isConnected || other.inputs?.form?.value !== ofForm) continue;
+      if (other === rp || !other.isConnected) continue;
+      const srcRead = readInfo ? readInfo.contextOf(other) : null;
+      const sameQr = Boolean(targetRead?.isRead && srcRead?.isRead && srcRead.eligible &&
+        srcRead.readId === targetRead.readId && srcRead.read === targetRead.read &&
+        srcRead.form === targetRead.form && srcRead.perDay === targetRead.perDay);
+      if (other.inputs?.form?.value !== ofForm) {
+        if (sameQr && (other.directions?.selected?.() || other.inputs?.usage?.value?.trim())) return [];
+        continue;
+      }
       const candidate = other.directions?.reusableCandidate?.();
-      if (!candidate || !isReusableEntry(candidate, ofForm) || (nameCodes.get(rxUsageKey(candidate.name))?.size || 0) > 1) continue;
-      if (targetPerDay && (!candidate.per_day || Number(targetPerDay) !== candidate.per_day)) continue;
+      if (!candidate) {
+        if (sameQr && (other.directions?.selected?.() || other.inputs?.usage?.value?.trim())) return [];
+        continue;
+      }
+      if (!isReusableEntry(candidate, ofForm) || (nameCodes.get(rxUsageKey(candidate.name))?.size || 0) > 1 ||
+          !entryFitsRp(candidate, rp, grid) ||
+          (targetPerDay && (!candidate.per_day || Number(targetPerDay) !== candidate.per_day))) {
+        if (sameQr) return [];
+        continue;
+      }
       if (readInfo) {
-        const srcRead = readInfo.contextOf(other);
         if (targetRead.isRead) {
-          if (!srcRead.isRead || !srcRead.eligible || srcRead.readId !== targetRead.readId || srcRead.read !== targetRead.read ||
-              srcRead.form !== targetRead.form || srcRead.perDay !== targetRead.perDay ||
-              (targetRead.perDay != null && candidate.per_day !== targetRead.perDay)) continue;
+          if (!sameQr || (targetRead.perDay != null && candidate.per_day !== targetRead.perDay)) continue;
         } else if (srcRead.isRead) continue;
       }
       const existing = byCode.get(candidate.code);
@@ -434,17 +489,18 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     selected = null;
     shortcut.textContent = "";
     chosenFor = null;
-    picked = null;
+    clearPick();
     if (fixed) perDay.value = "";
     fixed = false;
     hint();
   };
-  const choose = (entry, number) => {
+  const choose = (entry, number, ambiguous = false) => {
     shortcut.textContent = number ? "番号 " + number : "";
     const hadFixed = fixed;
     selected = {...entry, edition: RX_EP_EDITION};
     chosenFor = entry.code === RX_EP_DUMMY ? null : new WeakSet(usage.closest(".rx-rp")?.querySelectorAll(".rx-drug"));
-    picked = entry.code === RX_EP_DUMMY ? null : capturePickContext();
+    if (entry.code === RX_EP_DUMMY || ambiguous) clearPick();
+    else picked = capturePickContext();
     usage.value = entry.name;
     fixed = hadFixed ? Boolean(entry.per_day) : canFix(entry);
     if (fixed || hadFixed) perDay.value = String(entry.per_day || "");
@@ -487,7 +543,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!selected && usage.value.trim() && !status.textContent) status.textContent = "用法の候補を選んでください。";
   });
   form.addEventListener("input", () => {
-    picked = null;
+    clearPick();
     hint();
     picker.retry.hidden = Boolean(selected || !usage.value.trim());
     if (!picker.retry.hidden) status.textContent = "剤形を変更しました。用法を再検索してください。";
@@ -501,5 +557,5 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
     composing: () => composing, choosing: picker.choosing, countConflict, reusableCandidate,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
-    save: () => ({selected, fixed}), restore: state => {chosenFor = null; picked = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
+    save: () => ({selected, fixed}), restore: state => {chosenFor = null; clearPick(); shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }
