@@ -62,13 +62,19 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         write_channel_kinds(self.root, {MAIN: "external_shared"})
 
     async def test_lookup_across_clock_rollback_cannot_release_a_newer_hold(self):
+        for finish in (900, 1005):
+            with self.subTest(finish=finish):
+                await self._check_rollback(finish)
+
+    async def _check_rollback(self, finish):
         clock = SimpleNamespace(time=lambda: 1000)
         private = {"ok": True, "channel": {"is_private": True}}
+        self.client.chat_postMessage.reset_mock()
 
         async def old_lookup(channel):
             clock.time = lambda: 1010
             write_channel_kinds(self.root, {channel: "external_shared", "C_NEW": "external_shared"})
-            clock.time = lambda: 900
+            clock.time = lambda: finish
             return private
 
         with patch.object(channel_kind, "time", clock), patch.object(channel_kind_store, "time", clock):
@@ -209,6 +215,16 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(known_holds(root, [MAIN]))
         self.assertFalse(setup_check_warnings._slack_channel_warnings(cfg, home=home))
 
+    async def test_unreadable_initial_snapshot_cannot_authorize_releasing_an_existing_hold(self):
+        self.hold()
+        private = {"ok": True, "channel": {"is_private": True}}
+        self.client.conversations_info.side_effect = [private, private]
+        with patch.object(channel_kind, "hold_versions", side_effect=OSError):
+            self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "external_shared"})
+        self.assertEqual(known_holds(self.root, [MAIN]), {MAIN})
+        self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "private"})
+        self.assertFalse(known_holds(self.root, [MAIN]))
+
     async def test_summary_hold_precedes_writer_lock_and_snapshot_read(self):
         self.client.chat_postMessage.return_value = {"ok": True, "channel": OTHER, "ts": STAMP}
         for stage in ("_locked", "_read"):
@@ -217,11 +233,12 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
                 self.client.conversations_info.side_effect = [
                     {"ok": True, "channel": {"is_shared": True}}, TimeoutError()]
                 original = getattr(channel_kind_store, stage)
+                before_lookup = self.client.conversations_info.await_count
                 failed = False
 
                 def fail_once(*args, **kwargs):
                     nonlocal failed
-                    if not failed:
+                    if not failed and self.client.conversations_info.await_count > before_lookup:
                         failed = True
                         raise OSError
                     return original(*args, **kwargs)

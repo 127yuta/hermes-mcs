@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの照会中に追加された送信保留を維持",
+  "summary": "Slackの照会中に時計が少し戻った場合も、新たに確認した外部共有の保留を古い照会結果で解除しません。",
+  "upgrade": "追加の設定は不要です。共有を解除した後、カード通知は常駐サービスまたはHermesのgatewayを再起動してください。",
+  "details": ["照会を始める前の共有記録と保留の印を、保存時に照合します。照会前の記録を読めなかった場合や、新しい保留が増えた場合は、該当する送り先の保留を維持します。"],
+  "refs": ["adapters/slack/channel_kind.py", "adapters/slack/channel_kind_store.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}

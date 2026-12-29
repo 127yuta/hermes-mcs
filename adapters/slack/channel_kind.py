@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from .channel_kind_store import is_channel_id, known_holds, pending_channels, write_channel_kinds
+from .channel_kind_store import hold_versions, is_channel_id, known_holds, pending_channels, write_channel_kinds
 
 
 def _payload(value):
@@ -45,10 +45,14 @@ async def classify_channels(client, root, channel_ids, *, log=None, configured=N
     ids = sorted({cid for cid in (channel_ids or ()) if is_channel_id(cid)})
     if not ids:
         return {}
-    started = time.time()
     kinds = {}
     if current is not None:
         current()
+    try:
+        before = hold_versions(root, ids)
+    except OSError:
+        before = {}  # no evidence for releasing a hold on this pass
+    started = time.time()
     for channel_id in ids:
         kind = "unverified" if client is None else await conversation_kind(client, channel_id)
         # The next lookup can stall or be cancelled. Stop this worker first,
@@ -59,7 +63,7 @@ async def classify_channels(client, root, channel_ids, *, log=None, configured=N
             current()
         try:
             held = write_channel_kinds(root, {channel_id: kind}, configured=configured,
-                                       started=started, only_missing=recovering)
+                                       started=started, only_missing=recovering, before=before)
         except OSError:
             held = known_holds(root, (channel_id,))
         if channel_id in held:

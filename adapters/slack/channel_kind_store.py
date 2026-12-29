@@ -148,17 +148,27 @@ def _publish_shared(root, ids):
                 _UNPUBLISHED[name] = time.time()
 
 
+def _hold_versions(pending, entries):
+    """Keep both observations: a marker may supersede an older saved hold."""
+    saved = {cid: item["observed_at"] for cid, item in entries.items() if item["kind"] == "external_shared"}
+    return {cid: (saved.get(cid), pending.get(cid)) for cid in saved.keys() | pending.keys()}
+
+
+def hold_versions(root, ids):
+    """Capture the holds a lookup can confirm or release, without holding a lock over HTTP."""
+    if not isinstance(root, str) or not root.strip() or "\x00" in root:
+        return {}
+    path = os.path.join(root, "slack_state", FILE_NAME)
+    return _hold_versions(*read_channel_snapshot(path, ids, _read))
+
+
 def known_holds(root, ids):
     """Use the last atomic snapshot if a fresh observation cannot be saved."""
-    if not isinstance(root, str) or not root.strip() or "\x00" in root:
-        return set()
-    path = os.path.join(root, "slack_state", FILE_NAME)
     ids = set(ids)
     try:
-        pending, entries = read_channel_snapshot(path, ids, _read)
+        return ids.intersection(hold_versions(root, ids))
     except OSError:
         return ids  # cannot establish whether a local hold exists
-    return set(pending) | {cid for cid in ids if entries.get(cid, {}).get("kind") == "external_shared"}
 
 
 def send_held(root, cid, *, live_kind=None, on_hold=None):
@@ -213,7 +223,7 @@ def pending_channels(root, ids):
         yield pending, {cid: known[cid]["kind"] for cid in ids if cid in known}
 
 
-def write_channel_kinds(root, kinds, *, configured=None, started=None, only_missing=False) -> set[str]:
+def write_channel_kinds(root, kinds, *, configured=None, started=None, only_missing=False, before=None) -> set[str]:
     """Merge observations under lock. A failed lookup cannot clear a known hold."""
     if not isinstance(root, str) or not root.strip() or "\x00" in root:
         return set()
@@ -226,16 +236,19 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
     with _locked(root, ".lock") as path:
         original = _read(path)
         pending = _pending_holds(path, kinds, claim=True)
+        holds = _hold_versions(pending, original)
         now = time.time()
 
-        def keep_observation(stamp):
-            # A lookup that straddled a clock rollback cannot establish order.
-            # A fresh bind after the step can still replace a future timestamp.
+        def keep_observation(cid, stamp):
+            # A partial rollback can leave a concurrent hold dated in the
+            # future. Only a hold seen before the lookup may be released.
+            if before is not None and cid in holds and holds[cid] != before.get(cid):
+                return True
             return started is not None and (now < started or started < stamp <= now)
 
         channels = {cid: item for cid, item in original.items()
                     if configured is None or cid in configured
-                    or keep_observation(item["observed_at"])}
+                    or keep_observation(cid, item["observed_at"])}
         held = set()
         for cid, kind in kinds.items():
             previous = channels.get(cid)
@@ -247,7 +260,7 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
                 # if a different sender observed it just before this lookup.
                 if kind != "external_shared" and (
                         (only_missing and previous["kind"] != "unverified")
-                        or keep_observation(previous["observed_at"])):
+                        or keep_observation(cid, previous["observed_at"])):
                     if previous["kind"] == "external_shared":
                         held.add(cid)
                     continue
