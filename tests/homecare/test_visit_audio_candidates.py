@@ -335,6 +335,20 @@ def test_mention_of_another_medicine_does_not_retract_the_previous_promise():
     _assert_promise_resolution("朝の薬の件で電話します。", ["違う薬の件もあります。"], False)
 
 
+@pytest.mark.parametrize("separate", [True, False])
+def test_a_split_between_an_adjective_and_the_medicine_does_not_retract_a_promise(separate):
+    promise, next_part = "朝の薬の件で電話します。", "すみません、違う"
+    texts = [promise, next_part] if separate else [promise + next_part]
+    segments = [{"n": n, "text": text} for n, text in enumerate([*texts, "薬の袋も見せてください。"])]
+    result = tc.extract_rule_candidates_from_segments(segments)
+    assert [c["quote"] for c in result["candidates"]] == [texts[0]]
+    answer = {"candidates": [{
+        "candidate_kind": "promise", "segment_n": 0, "char_start": 0, "char_end": len(promise), "quote": promise,
+        "existing_target_kind": "", "existing_target_id": 0, "hold_reason": "",
+    }]}
+    assert tc.PURPOSE.accept(tc._material(segments), answer) == answer
+
+
 @pytest.mark.parametrize("split", [True, False])
 def test_only_the_last_sentence_is_replaced_when_the_next_utterance_corrects_it(split):
     promise = "朝の薬の件で電話します。"

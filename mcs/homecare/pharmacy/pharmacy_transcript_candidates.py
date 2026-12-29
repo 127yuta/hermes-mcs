@@ -114,9 +114,11 @@ _CANCEL_NEGATE_RE = re.compile(
 )
 _CORRECTION_PHRASE = r"(?:訂正します|訂正いたします|訂正です|間違い(?:です|でした|だった)|間違えました)"
 _CORRECTION_LEAD = r"(?:(?:いや|いえ|すみません|あ)[。、,\s]*)?(?:(?:さっき|先ほど|今)の(?:は)?[、,\s]*)?"
+# 「違う｜薬」のように名詞の直前で発言が切れることがある。発言の終わりだけを語の区切りにしない。
+_CORRECTION_REPLY = r"(?:違います|違いました|(?:違う|違った)(?=[。！？!?、,]|\s+\S))"
 _SELF_CORRECTION_PREFIX_RE = re.compile(
     rf"^\s*{_CORRECTION_LEAD}(?:{_CORRECTION_PHRASE}|間違いで|"
-    r"(?:間違い|訂正|違います|違いました|違う|違った|違って)(?=[。！？!?、,\s]|$))[^。！？]*[。！？]?\s*"
+    rf"(?:間違い|訂正|{_CORRECTION_REPLY}|違って)(?=[。！？!?、,\s]|$))[^。！？]*[。！？]?\s*"
 )
 _SELF_CORRECTION_SPLIT_RE = re.compile(
     rf"(?:{_CORRECTION_PHRASE}|ではなく|じゃなく(?:て)?)[。、,\s]*"
@@ -125,7 +127,7 @@ _SELF_CORRECTION_SPLIT_RE = re.compile(
 _MID_CORRECTION_RE = re.compile(
     rf"(?:(?<=[。！？!?])\s*{_CORRECTION_LEAD}{_CORRECTION_PHRASE}"
     r"|(?<=[。！？!?、,])\s*(?:いや|いえ|すみません)[、,\s]*(?:(?:さっき|先ほど|今)のは[、,\s]*)?"
-    rf"(?:{_CORRECTION_PHRASE}|違います|違いました|違う|違った))"
+    rf"(?:{_CORRECTION_PHRASE}|{_CORRECTION_REPLY}))"
     r"(?:[。、,！!\s]+|$)"
 )
 _EXPLICIT_CORRECTION_RE = re.compile(r"訂正|間違えました|間違い(?:です|でした|だった)")
