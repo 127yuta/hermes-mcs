@@ -5,6 +5,8 @@ const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = requ
 const {whenPharmacy, collected} = require("../registry");
 const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
   checkPrepRenumbering} = require("../rx_prep_plan");
+const {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
+  checkPrepBatchConfirmation, checkPrepBatchRegister} = require("../rx_prep_batch");
 const {checkInstructionTargets, checkInstructionDiluent, checkInstructionStaleTargets} = require("../rx_instruction_targets");
 
 function workspace(h, record) {
@@ -1182,6 +1184,12 @@ async function checkPreparationTargetChanges() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1724 checkPrepBatchEntry", checkPrepBatchEntry)),
+  whenPharmacy(collected("1724 checkPrepBatchRange", checkPrepBatchRange)),
+  whenPharmacy(collected("1724 checkPrepBatchBindings", checkPrepBatchBindings)),
+  whenPharmacy(collected("1724 checkPrepBatchStale", checkPrepBatchStale)),
+  whenPharmacy(collected("1724 checkPrepBatchConfirmation", checkPrepBatchConfirmation)),
+  whenPharmacy(collected("1724 checkPrepBatchRegister", checkPrepBatchRegister)),
   whenPharmacy(collected("1739 checkInstructionTargets", checkInstructionTargets)),
   whenPharmacy(collected("1739 checkInstructionDiluent", checkInstructionDiluent)),
   whenPharmacy(collected("1739 checkInstructionStaleTargets", checkInstructionStaleTargets)),
