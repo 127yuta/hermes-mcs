@@ -76,6 +76,12 @@ def _eff_shared_key(raw_line, days, started_on):
     return json.dumps({f: eff.get(f) for f in prescriptions.rp.RP_SHARED}, sort_keys=True, ensure_ascii=False)
 
 
+def _schedule_sig(raw_line):
+    return tuple(sorted(
+        json.dumps({k: inst.get(k) for k in ("status", "starts_on", "ends_on", "timings", "value")}, sort_keys=True, ensure_ascii=False)
+        for inst in (raw_line.get("schedule_instructions") or ()) if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")))
+
+
 def _rx_rows(rx, *, positions):
     clean = {**rx, "lines": [{k: v for k, v in ln.items() if k != "position"} for ln in rx["lines"]]} if positions else rx
     rps = rx.get("rp_numbers") or prescriptions.rp.rp_numbers(clean["lines"])
@@ -401,7 +407,8 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
                 pr = None
                 if ref_pid != queried_id and p is not None:
                     p_st = p["started_on"] if p["started_on"] is not None else m["started_on"]
-                    pr = (ref_pid, p["rp_no"], _effective_end(u0["after_meta"][p["line_key"]]["raw_line"], p_st))
+                    p_raw = u0["after_meta"][p["line_key"]]["raw_line"]
+                    pr = (ref_pid, p["rp_no"], _effective_end(p_raw, p_st), _schedule_sig(p_raw))
                 unapplied_orig.setdefault(lk, []).append(((src_pid, m["rp_no"]), m["rp_no"], pr))
     lines, memberships, orig_groups = [], [], {}
     for idx, orig in enumerate(original["lines"]):
@@ -434,10 +441,10 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
                       "days": dy, "original_days": orig_dy, "started_on": st, "ended_on": en,
                       "applied_inquiry_id": inq_id, "reason": reason, "conflict": bool(c_ids), "conflicting_inquiry_ids": list(c_ids)})
         memberships.append([group_key, (orig["rp_no"], idx), line_ogs, paired_refs,
-                            _eff_shared_key(eff_raw, dy, st) if group_key[0] == "orig" and paired_refs else None, en])
+                            _eff_shared_key(eff_raw, dy, st) if group_key[0] == "orig" and paired_refs else None, en, _schedule_sig(eff_raw)])
     for item in memberships:
-        gk, _, ogs, prs, shared, line_en = item
-        if shared is not None and len(set(prs)) == 1 and prs[0][2] == line_en:
+        gk, _, ogs, prs, shared, line_en, line_sch = item
+        if shared is not None and len(set(prs)) == 1 and prs[0][2] == line_en and prs[0][3] == line_sch:
             cand_gk = ("ref", prs[0][0], prs[0][1], shared)
             if any(cand_gk in applied_gks.get(og, ()) for og in ogs):
                 item[0] = gk = cand_gk
