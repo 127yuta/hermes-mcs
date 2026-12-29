@@ -56,8 +56,9 @@ def _clean_unreleased():
 
 def _configuration(*, method="whisper_cpp", segmentation=None, diarizer="none", rule="asr_only", params=None):
     """登録時と同じ正規化を通した構成の各項目。"""
+    spec = audio_asr.ASR_CANDIDATE_SPECS.get(method)
     asr, asr_error = registry._normalize_asr({
-        "method": method, "runtime_version": "1.0", "quantization": "q4",
+        "method": method, "runtime_version": "1.0", "quantization": spec.quantization if spec else "q4",
         "segmentation": segmentation or {}, "thresholds": {"no_speech": 0.6}})
     aligner, _ = registry._normalize_aligner({
         "method": "mlx_aligner", "runtime_version": "1.0", "dictionary": "ja-v1", "thresholds": {"min_conf": 0.5}})
@@ -153,22 +154,24 @@ def test_the_approved_settings_reach_every_stage(tmp_path, stage_log):
         "start_sample": 0, "max_samples": 300 * RATE, "pad_samples": RATE // 4}
 
 
-def test_the_registered_window_length_splits_the_recognition_input(tmp_path, stage_log):
-    method = next(iter(audio_asr.ASR_CANDIDATE_SPECS))
+@pytest.mark.parametrize("method", [
+    audio_asr.BASELINE_CANDIDATE_ID, audio_asr.EIGHTBIT_CANDIDATE_ID, audio_asr.LIGHTWEIGHT_CANDIDATE_ID,
+])
+def test_the_registered_window_length_splits_the_recognition_input(tmp_path, stage_log, method):
     candidate = _candidate(tmp_path, method=method, segmentation={"window_sec": 4})
     budget = isolation.StageBudget.start()
     output = pipeline.run_candidate_stage(
         tmp_path, "asr", candidate, total_samples=10 * RATE, budget=budget, temp_root=None,
         pcm_source=b"\x05\x00" * (10 * RATE))
     assert budget.output_left == isolation.TOTAL_OUTPUT_LIMIT - output.output_bytes
-    lengths = [head["total_samples"] for head in stage_log()]
+    headers = stage_log()
+    lengths = [head["total_samples"] for head in headers]
     assert len(lengths) >= 3 and max(lengths) <= 4 * RATE
+    assert all(head["settings"]["quantization"] == audio_asr.ASR_CANDIDATE_SPECS[method].quantization for head in headers)
     assert output.rows[-1]["end_sample"] == 10 * RATE and output.output_bytes > 0
     # 使えない分割長は登録の前に断る。
     for bad in (0, 1, 301, True, "30", float("nan")):
-        assert registry._normalize_asr({
-            "method": method, "runtime_version": "1.0", "quantization": "q4", "segmentation": {"window_sec": bad},
-        })[1] == "invalid_segmentation"
+        assert registry._normalize_asr({**candidate.asr, "segmentation": {"window_sec": bad}})[1] == "invalid_segmentation"
 
 
 def test_a_long_recording_is_aligned_in_windows_and_returns_to_recording_positions(tmp_path, stage_log):
