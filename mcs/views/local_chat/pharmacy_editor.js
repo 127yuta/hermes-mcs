@@ -585,10 +585,11 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       }
       period.expiredVersion = null;
       confirm.removeAttribute("aria-disabled");
-      label.textContent = "";
+      label.textContent = period.failure?.version === record.version ? period.failure.text : "";
     },
   };
   if (held()) showHeld();
+  else if (period.failure?.version === record.version) label.textContent = period.failure.text;
   if (checking() && !rxEntryCovered()) {
     const check = period.check;
     // A return via another task has no editor to restart the check. This
@@ -670,6 +671,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       return;
     }
     const receive = form.entryResume?.beginEdition();
+    period.failure = null;
     confirm.disabled = true;
     lock?.(true);
     try {
@@ -678,6 +680,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
           item?.prescription_id === record.prescription_id && item.patient_id === patientId &&
           Number.isSafeInteger(item.version) && item.version === record.version + 1 && rxPeriodConfirmed(item, actor) &&
           rxSameInstructions(item.medication_changes, record.medication_changes)}));
+      period.failure = null;
       label.textContent = "服用期間を確定しました。";
       if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved, receive));
     } catch (error) {
@@ -688,14 +691,14 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       if (conflict) {
         period.expiredVersion = record.version;
         period.reason = error.code === "prescription_voided" ? "処方が取り消されました。" : "";
+        period.failure = null;
       }
       if (!scope.current() || turn !== form.actorTurn) {confirm.disabled = error.code === "outcome_unknown"; return;}
-      if (medConflict) {
-        const field = ref[2] === "previous" ? "旧指示" : "変更理由";
-        label.textContent = `薬の変更${ref[1]}の${field}を確認できないため、服用期間を確定できません。処方を訂正して${field}を選び直してください。`;
-      } else {
-        label.textContent = conflict ? refused : error.message;
-      }
+      const notice = medConflict ?
+        `薬の変更${ref[1]}の${ref[2] === "previous" ? "旧指示" : "変更理由"}を確認できないため、服用期間を確定できません。処方を訂正して${ref[2] === "previous" ? "旧指示" : "変更理由"}を選び直してください。` :
+        (conflict ? refused : error.message);
+      if (!conflict) period.failure = {version: record.version, text: notice};
+      label.textContent = notice;
       if (conflict) {
         // A history panel has no editor to recheck a refused edition on return.
         if (history) form.invalidatePatient(true);
@@ -1096,16 +1099,17 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
         !["input", "textarea", "select"].includes(rxTag(field))) return;
     clear();
     const pending = field.closest(".rx-prep-editor") ? grid.prepInput :
-      field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
+      field.closest(".rx-instruction-editor") ? grid.instructionInput :
+      field.closest(".rx-med-editor") ? grid.medication.editing : null;
     // The opening row may no longer be selected. Name only the position shared by all current targets.
-    const targets = pending?.rxTargets();
+    const targets = pending?.rxTargets?.();
     const row = targets ? targets[0] : rxDrugForField(field);
     const rp = row ? grid.rpOf(row) : !targets && field.closest(".rx-rp");
     const shared = rp?.number && (!targets || targets.every(drug => grid.rpOf(drug) === rp));
     const index = shared && row && (!targets || targets.length === 1) ? grid.rowsOf(rp).indexOf(row) : -1;
     const position = shared ? `剤${rp.number}` + (index >= 0 ? `・${index + 1}薬目` : "") : "";
     const kind = grid.instructionPanel?.querySelector('[name="ix_kind"]')?.value;
-    const label = pending?.rxLabel || RX_IX_KINDS[kind]?.split("（")[0];
+    const label = pending?.rxLabel || (field.closest(".rx-med-editor") ? "薬の変更" : RX_IX_KINDS[kind]?.split("（")[0]);
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
       form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
     point = {field, note, current: interrupted.canReturn, value: field.value, checked: field.checked,
