@@ -276,6 +276,18 @@ function homeRequestKeys() {
       .then(([first, current]) => current === first ? key : key + "_" + first + "_" + current);
   };
 }
+// History is checked without the panel's medicine filter. A previous save
+// can be outside that filter, already corrected, or followed by a cancellation.
+function homeRestartReview(owner, fields, rows) {
+  const history = el("div", null, "previsit-lines", el("h3", "この訪問の観察履歴"));
+  if (!rows.length) history.append(el("p", "この訪問の観察記録は見つかりませんでした。"));
+  for (const row of rows) {
+    history.append(el("details", null, "hc-details", el("summary", homeObservationText(row)), homeObservationBasis(row, true)));
+  }
+  return reviewAction({owner, title: "同じ観察がないか確認", fields, controls: [history],
+    description: "同じ観察がある場合や、登録済みか分からない場合は「戻る」を選んでください。ここでは登録しません。",
+    accept: "未登録を確認して再開"});
+}
 function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = false) {
   const patient = data.patient_id;
   const visitId = visit?.visit_id, visitVersion = visit?.version;
@@ -358,11 +370,11 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
       const body = {values, supersedes: old?.observation_id || null, expected_version: old?.version || 0, reason: reason || "", cancelled: cancel};
       return {id, day, time, v, chosen, body};
     }
-    const requestKey = homeRequestKeys();
+    const receipt = {read: () => readRequest().body, key: homeRequestKeys(), locked: () => actions.controls.disabled};
+    let restart = false;
     form.draftRestoredNote = "下書きを復元しました。登録する前に、同じ観察が履歴にないか確認してください。";
-    bindEditorDraft(form, ["homeObservation", patient, visits.map(v => [v.visit_id, v.version]),
-      target || null, old?.observation_id || null, old?.version || 0, cancel], owner, live,
-      {read: () => readRequest().body, key: requestKey, locked: () => actions.controls.disabled});
+    const prepareReceipt = bindEditorDraft(form, ["homeObservation", patient, visits.map(v => [v.visit_id, v.version]),
+      target || null, old?.observation_id || null, old?.version || 0, cancel], owner, live, receipt);
     form.onsubmit = event => {
       event.preventDefault();
       if (actions.controls.disabled) return;
@@ -391,14 +403,57 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
       }
       const reviewed = revision;
       let sent = false;
+      function blocked() {
+        if (!live()) return WRITE_GUARD_MOVED;
+        if (reviewed !== revision || v.version !== values.visit_version || read().visit !== id)
+          return "確認中に入力や訪問が変わりました。保存する内容をもう一度確認してください。";
+      }
+      const noKey = "受付番号を作れません。画面を更新してからお試しください。";
+      // A rejected receipt may already have been used in another tab. Neither
+      // editing nor rereading history grants permission to submit a new one.
+      if (restart) return actions.submit(async () => {
+        const conflict = "下書きの状態を確認できません。入力は残っています。別の画面で下書きや記録が更新されていないか確認してください。";
+        const save = await prepareReceipt?.();
+        if (prepareReceipt && !save) return {notice: conflict};
+        const latest = await refresh();
+        const changed = blocked();
+        if (changed) return {notice: changed};
+        if (!latest) return {notice: "観察履歴を確認できませんでした。入力を残しています。もう一度お試しください。"};
+        const rows = latest.items.filter(row => row.visit_id === v.visit_id);
+        if (!latest.visits.some(row => row.visit_id === v.visit_id && row.version === v.version && row.staff_id === hc.actor) ||
+            old && !rows.some(row => row.observation_id === old.observation_id && row.current && row.version === old.version))
+          return {notice: "訪問または観察が変わりました。入力を残しています。最新の記録を確認してください。"};
+        if (!await homeRestartReview(actions.box, review, rows))
+          return {notice: "入力を残しています。登録済みの観察はもう一度登録しないでください。"};
+        const moved = blocked();
+        if (moved) return {notice: moved};
+        const next = homeRequestKeys(), key = next(body);
+        if (!key) return {notice: noKey};
+        if (save && !await save(key)) return {notice: conflict};
+        receipt.key = next;
+        restart = false;
+        submit.textContent = title;
+        return {notice: "入力を残して再開しました。内容を確かめて「" + title + "」を押してください。"};
+      }, {guard: live});
+      let key;
       const decision = {
         op: "pharmacy/home-observation.save",
         review: {title: "手元の薬の確認", fields: review, accept: title},
         hold: () => {sent = true;},
-        blocked: () => (reviewed !== revision || v.version !== values.visit_version || read().visit !== id) &&
-          "確認中に入力や訪問が変わりました。保存する内容をもう一度確認してください。",
+        blocked,
         isStale: error => error.code === "stale_client",
-        failure: error => error.fields?.includes("packet") ? "包の内訳を保存できませんでした。対象の薬・場所・期間・包数を確認してください。" : error.message,
+        failure: error => {
+          if (error.code === "invalid_fields" && error.fields.includes("request_key")) {
+            // Always try the original key first. Stored answers can still be
+            // replayed after the server stops accepting unused keys of this age.
+            if (Date.now() - Number(key.slice(0, 13)) < RESEND_WINDOW_MS)
+              return "受付番号を確認できません。端末の日時と観察履歴を確認してください。";
+            restart = true;
+            submit.textContent = "履歴を確認して再開";
+            return "以前の受付番号は使えません。画面を閉じずに、同じ観察が登録済みか履歴で確認してください。";
+          }
+          return error.fields?.includes("packet") ? "包の内訳を保存できませんでした。対象の薬・場所・期間・包数を確認してください。" : error.message;
+        },
         verify: ({record}) => record?.patient_id === patient && Number.isSafeInteger(record.observation_id) &&
           record.observation_id > 0 && record.version === (old?.version || 0) + 1,
         onResult: async ({record}) => {
@@ -413,8 +468,8 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
             visitId: values.visit_id, visitVersion: values.visit_version, retired});
         }};
       return actions.submit(async () => {
-        const key = await requestKey(body);
-        if (!key) return {notice: "受付番号を作れません。画面を更新してからお試しください。"};
+        key = await receipt.key(body);
+        if (!key) return {notice: noKey};
         return {...decision, body: {...body, request_key: key}};
       }, {guard: () => sent ? owner() : live()});
     };
@@ -504,7 +559,9 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       status.textContent = "最新の記録を確認しています…";
       const updated = await read(() => refresh(), now);
       if (updated && valid() && now === turn) render(updated);
-      if (valid() && now === turn && !status.hidden && document.activeElement === document.body) status.focus();
+      if (!valid() || now !== turn) return;
+      if (!status.hidden && document.activeElement === document.body) status.focus();
+      return updated;
     };
     const shown = target ? data.targets.filter(t => homeMatches(t, target)) : [];
     if (target) result.append(el("p", shown.length ? "絞り込み　" + shown.map(homeTargetText).join(" ／ ") :
