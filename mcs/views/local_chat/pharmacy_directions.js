@@ -8,6 +8,9 @@ const rxUsageNumber = value => /^[0-9０-９]{1,3}$/.test(value) ? Number(rxUsag
 function rxDirectionFormConflict(entry, form) {
   return Boolean(form && entry?.forms?.length && !entry.forms.includes(form));
 }
+function rxDirectionFormWarning(editing) {
+  return "用法と剤形が一致しません。" + (editing ? "用法か剤形を選び直してください。" : "原本を確認してください。");
+}
 function rxExtraLabels(entry) {
   if (!entry) return [];
   const extra = [];
@@ -315,7 +318,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     code.textContent = text;
     if (shortcut.textContent) usage.setAttribute("aria-description", shortcut.textContent);
     else usage.removeAttribute("aria-description");
-    warn.textContent = conflict ? "用法と剤形が一致しません。用法か剤形を選び直してください。" :
+    warn.textContent = conflict ? rxDirectionFormWarning(true) :
       countConflict() ? "1日の回数を確認してください。" : "";
     status.textContent = "";
     perDay.readOnly = fixed;

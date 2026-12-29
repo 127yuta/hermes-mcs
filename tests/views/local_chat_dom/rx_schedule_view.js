@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {button, content, document, settle} = require("./runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, RX_TEST_AM} = require("./rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, RX_TEST_AM, RX_TEST_PRN} = require("./rx_support");
 const {collected, whenPharmacy} = require("./registry");
 const timeline = require("../../fixtures/rx_timeline_cases_e_h.json");
 
@@ -92,6 +92,57 @@ function checkRxScheduleDates() {
       assert.equal(listed(invalid).dates.length, 0);
     }
   } finally {h.restore();}
+}
+
+async function checkRxScheduleFormConflict() {
+  const h = rxWorkspaceHarness(), start = "2028-01-01", end = "2028-01-05";
+  const record = rxPreviousRecord({lines: [drug({form: "2", timings: []})], rp_numbers: [1], prep_groups: [], mixes: [],
+    instructions: [], direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN}});
+  const form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, [rp] = grid.rps(), {usage} = rp.inputs;
+    for (const [key, value] of Object.entries({form: "1", times: "", days: "3", interval_days: "2", started_on: start, ended_on: end})) {
+      h.type(form, value, rp.inputs[key]);
+    }
+    rp.querySelector('[name="timing-morning"]').checked = true;
+    const show = () => {
+      form.querySelector('[data-rx-view="dose"]').click();
+      return form.querySelector(".rx-view-body").querySelector(".rx-schedule-view");
+    };
+    const model = h.run("rxDoseProjection")(grid.displayRx());
+    assert.equal(model.rows[0].formConflict, true);
+    assert.ok(h.run("rxProblems")(form).some(problem => problem.input === rp.inputs.form));
+    const before = JSON.stringify(grid.collect()), view = show();
+    assert.match(content(view), /用法と剤形が一致しません。用法か剤形を選び直してください/);
+    assert.doesNotMatch(content(view), /最初の指定|次の指定|最初の切替/);
+    assert.equal(view.querySelector(".rx-schedule-days"), null);
+    assert.equal(h.run("rxScheduleForRow")(model, model.rows[0]).dates.length, 0);
+    view.querySelector(".rx-view-drug").click();
+    assert.equal(document.activeElement, grid.rows()[0].inputs.drug_name);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    h.type(form, RX_TEST_AM.name, usage);
+    const draft = show();
+    assert.equal(draft.querySelector(".rx-schedule-days"), null);
+    draft.querySelector(".rx-view-drug").click();
+    usage.focus();
+    h.type(form, RX_TEST_AM.code);
+    h.press(form, "Enter");
+    await settle();
+    assert.equal(rp.values().direction.code, RX_TEST_AM.code);
+    const corrected = show();
+    assert.match(content(corrected), /最初の指定.*2028-01-01.*朝.*次の指定.*2028-01-03.*朝/s);
+    const details = corrected.querySelector(".rx-schedule-days");
+    details.open = true; details.ontoggle();
+    details.querySelector('[data-date="2028-01-03"]').click();
+    assert.match(content(details.querySelector(".rx-schedule-selection")), /処方行の記載.*1錠/s);
+    const listed = scheduleReader(h)([instruction({pattern: "specific_dates", dates: [start]})],
+      {entry: RX_TEST_PRN}, {direction_masters: record.direction_masters});
+    assert.equal(listed.dates.length, 0);
+    assert.match(listed.reasons.join(), /用法と剤形が一致しません。原本を確認してください/);
+    assert.equal(h.posts.length, 0);
+  } finally {form.remove(); h.restore();}
 }
 
 function checkRxScheduleStages() {
@@ -669,6 +720,7 @@ async function checkRxScheduleView() {
 
 module.exports = [
   whenPharmacy(collected("1727 隔日・曜日・指定日・休薬を暦日と照合し、未定の日付を補わない", checkRxScheduleDates)),
+  whenPharmacy(collected("1727 頓服から内服に変えたら用法を選び直すまで日程と日別の量を表示しない", checkRxScheduleFormConflict)),
   whenPharmacy(collected("1727 段階と時点の重なり・空白・数量基準を保つ", checkRxScheduleStages)),
   whenPharmacy(collected("1727 共有指示を薬と段階の時点に絞り、共通の指示量と回数を割り当てない", checkRxScheduleAllocation)),
   whenPharmacy(collected("1727 朝だけの指定日を処方全体に追加しても夕の隔日指示を保つ", checkRxScheduleUncoveredInterval)),

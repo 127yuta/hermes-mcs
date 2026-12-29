@@ -7226,6 +7226,7 @@
     "RX_EP_EDITION",
     "rxDirectionFields",
     "rxDirectionFormConflict",
+    "rxDirectionFormWarning",
     "rxExtraLabels",
     "rxSupplementFields",
     "rxUsageHints",
@@ -7461,6 +7462,9 @@
      "rxPeriodText",
      "rxRecordedQuantity",
      "rxTimings"
+    ],
+    "pharmacy_directions.js": [
+     "rxDirectionFormWarning"
     ]
    },
    "needs_at_load": {}
@@ -7604,6 +7608,9 @@
      "rxInstructionLine",
      "rxSupplementText",
      "rxTimings"
+    ],
+    "pharmacy_directions.js": [
+     "rxDirectionFormWarning"
     ],
     "pharmacy_dose_view.js": [
      "rxAsNeeded",

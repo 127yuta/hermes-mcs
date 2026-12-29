@@ -107,7 +107,7 @@ function rxViewPrn(entry, row, model, jump) {
   const blocks = [];
   const unselected = (row.retypedUsage || !unreadable_direction && usage) && line.direction && !line.direction.code;
   const mismatch = !unreadable_direction && line.direction?.code && row.formConflict;
-  const usageWarning = mismatch ? "用法と剤形が一致しません。" + (row.source ? "用法か剤形を選び直してください。" : "原本を確認してください。") :
+  const usageWarning = mismatch ? rxDirectionFormWarning(row.source) :
     unselected && (row.source ? "用法を候補から選んでください。" : "用法を原本で確認してください。");
   // No individual period's condition represents the full set of instructions.
   let heading = mismatch ? "頓服・用法要確認" : unselected ? "頓服・用法未選択" :

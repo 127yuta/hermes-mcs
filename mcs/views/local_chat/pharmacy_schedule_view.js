@@ -32,6 +32,11 @@ function rxSchedulePeriod(row, entry, timings) {
       item.status === "omitted" ? "記載なし。服用日程を確認" : RX_IX_STATES[item.status] || "日程が未確認です";
     return {...period, pending: true, check};
   }
+  if (row.formConflict) return invalid(rxDirectionFormWarning(row.source));
+  // Typing clears the conflicting selection before the replacement has been chosen.
+  if (row.source && line.direction?.form === "1" && !line.direction.code && !line.unreadable_direction) {
+    return invalid("用法を候補から選んでください。");
+  }
   if (entry && !Object.hasOwn(RX_IX_SCHED_PATTERNS, pattern)) return invalid("服用パターンを確認してください");
   if (start && !period.starts_on || end && !period.ends_on || reversed ||
       value.start_basis === "specified_date" && !item.starts_on ||

@@ -1282,6 +1282,37 @@ function checkDoseMissingStartPacking() {
   });
 }
 
+function checkDoseExcludedSource() {
+  const notes = ["合成の行補足", "合成の共通補足", "合成の期間あり"];
+  const lines = notes.map((pack_exclusion_note, i) => rxElectronicLine("合成包外錠", {
+    rp_no: i + 1, drug_code: "69000000" + (i + 1), timings: ["morning"], pack_exclusion: "other", pack_exclusion_note,
+    ...(i === 2 ? {started_on: "2028-03-01", ended_on: "2028-03-07"} : {}),
+  }));
+  const instructions = notes.map((note, i) => ({
+    kind: "packing", status: "confirmed", targets: [{scope: "line", number: i + 1}], origin: {kind: "manual"},
+    value: {method: "excluded", exclusion_reason: "other", exclusion_note: i ? note : "合成の指示補足"},
+  }));
+  const rx = rxPreviousRecord({lines, instructions, rp_numbers: [1, 2, 3], prep_groups: [], mixes: []});
+  return checkSavedDoseViews(rx, (panel, cell) => {
+    for (const [i, item] of instructions.entries()) {
+      const morning = cell(i, "朝"), label = content(morning);
+      assert.equal(label.match(/包外（その他）・全時点/g)?.length, 1);
+      assert.ok(label.includes(notes[i]));
+      const sources = morning.querySelectorAll(".rx-dose-source");
+      assert.equal(sources.length, 1, "the combined label still opens the original instruction");
+      const summary = sources[0].querySelector("summary");
+      assert.ok(content(summary).includes("追加指示" + (i + 1)));
+      assert.equal(content(summary).includes("服用期間を確認"), i !== 2);
+      assert.equal(summary.className.includes("hc-caution"), i !== 2);
+      const source = openDoseSource(morning);
+      assert.ok(content(source).includes("包外の補足 " + item.value.exclusion_note));
+      if (panel.querySelector(".rx-view-drug")) {
+        assert.ok(content(source.querySelector("button")).includes("追加指示" + (i + 1) + "全体を開く"));
+      } else assert.equal(source.querySelector("button"), null);
+    }
+  });
+}
+
 function checkDoseOpenBounds() {
   const h = rxWorkspaceHarness();
   try {
@@ -2307,6 +2338,7 @@ module.exports = [
   whenPharmacy(collected("1722・1727 処方行で補うと逆転する期間は明記された側を保ち、朝夕の共通量を割り当てない", checkDoseInferredBounds)),
   whenPharmacy(collected("1722 未確認期間だけの別包と確定期間の末日を含む加工を区別する", checkDosePendingPacking)),
   whenPharmacy(collected("1722 開始日が不明な期間だけの別包と確定期間の初日を含む加工を区別する", checkDoseMissingStartPacking)),
+  whenPharmacy(collected("1722 同じ理由の包外をまとめても行と追加指示の補足、指示番号、期間の警告を残す", checkDoseExcludedSource)),
   whenPharmacy(collected("1722・1727 終了日や両端が不明な期間は用量を保留し、別包を裏付ける期間にしない", checkDoseOpenBounds)),
   whenPharmacy(collected("1722 朝だけの指定日を保ち、夕しか服用しない薬の夕だけを別包にする", checkDoseCellSchedule)),
   whenPharmacy(collected("1722 一包化の内訳で該当する薬だけ日ごとの指示の確認を促す", checkDoseGroupSchedules)),

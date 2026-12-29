@@ -363,8 +363,11 @@ function rxDoseEntries(row, timing, day) {
   const applies = rule => (!timing || !rule.timings?.length || rule.timings.includes(timing)) && rxDoseOnDay(rule, day);
   const groupMark = group => [rxGroupName(group), !timing && rxScopeText(group)].filter(Boolean).join(" ");
   const parts = [], packing = [], grouped = new Map();
-  if (line.pack_exclusion) {
-    parts.push({text: rxExclusionText(line.pack_exclusion) + "・全時点", kind: "packing", note: line.pack_exclusion_note});
+  const exclusion = line.pack_exclusion && {
+    text: rxExclusionText(line.pack_exclusion) + "・全時点", kind: "packing", note: line.pack_exclusion_note,
+  };
+  if (exclusion) {
+    parts.push(exclusion);
     packing.push({method: "excluded", rule: {}});
   }
   if (row.standalonePack) {
@@ -398,10 +401,11 @@ function rxDoseEntries(row, timing, day) {
         rxEqual([...(g.timings || [])].sort(), [...(item.timings || [])].sort()) && !g.starts_on && !g.ends_on);
       if (same.length === 1) scoped = same;
     }
-    // Avoid duplicating an identical full-timing line pack exclusion chip.
-    if (!groupTargets.length && scopeKind === "line" && item.kind === "packing" && item.status === "confirmed" &&
+    // Share only the label. The source still needs its period check and original instruction.
+    if (exclusion && !exclusion.entry && scopeKind === "line" && item.kind === "packing" && item.status === "confirmed" &&
         item.value?.method === "excluded" && !item.timings?.length && !item.starts_on && !item.ends_on &&
-        !item._needsReconfirm && line.pack_exclusion && item.value?.exclusion_reason === line.pack_exclusion) {
+        !item._needsReconfirm && item.value.exclusion_reason === line.pack_exclusion) {
+      exclusion.entry = entry;
       continue;
     }
     if (item.kind === "packing" && item.status === "confirmed" && !item._needsReconfirm) {
@@ -588,9 +592,10 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
   const {item, number} = entry || {};
   const mismatch = item && !rxDoseOverlapsCourse(periods, item, {requireBounds: true});
   const warn = mismatch || /未確認|再確認|要確認|範囲を確認|実施不可|不明/.test(text);
-  const label = [text, number && "追加指示" + number, mismatch && "服用期間を確認"].filter(Boolean).join("　");
   const cls = warn ? "hc-caution" : "";
   if (!entry && !group) return el("span", [text, note].filter(Boolean).join("　"), cls);
+  const label = [text, number && "追加指示" + number, mismatch && "服用期間を確認",
+    note && "処方行の補足 " + note].filter(Boolean).join("　");
   // Expand on demand. A prescription-wide instruction can cover 60 medicines.
   const details = el("details", null, "rx-dose-source", el("summary", label, cls));
   details.ontoggle = () => {
