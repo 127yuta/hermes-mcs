@@ -844,6 +844,7 @@ async function checkPatientDirectory() {
 async function checkDirectoryPublication() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const hc = run("hc"), state = run("state"), list = byId("patients"), search = byId("patient-search");
+  const station = byId("patient-station"), previousStation = station.value;
   const saved = {hc: {...hc}, state: {...state}, directory: document.body.dataset.directory,
     pending: run("pendingSnapshotGeneration"), search: search.value, badges: run("hcNav").refreshNavBadges,
     api: sandbox.api, fetch: sandbox.workspaceFetch};
@@ -872,7 +873,10 @@ async function checkDirectoryPublication() {
     const people = (id, gen = "new") => ({snapshot: snapshot(gen),
       items: [{patient_id: id, name: "合成" + id, project_id: null}]});
     const calls = exercise(n => people(n));
-    assert.equal(await load(), true, "the directory can advance once to a newly published snapshot");
+    delete document.body.dataset.directory;
+    const initial = load();
+    document.body.dataset.directory = "true"; // setScreen starts the request before mounting the list.
+    assert.equal(await initial, true, "the directory can advance once to a newly published snapshot");
     assert.deepEqual(calls.map(([kind]) => kind), ["people", "generation", "people"]);
     assert.equal(calls[0][1], calls[2][1]);
     assert.equal(new URLSearchParams(calls[2][1]).get("q"), "合成");
@@ -926,7 +930,52 @@ async function checkDirectoryPublication() {
     await changing;
     assert.equal(hc.people.length, 0);
     assert.doesNotMatch(content(list), /合成6/);
+    // A submit can keep the old index on screen until the publication changes.
+    const submit = async (delayed, probe) => {
+      const calls = exercise(n => n === 1 ? people(1) : delayed && n === 3 ?
+        new Promise(resolve => {send = resolve;}) : people(8), probe);
+      hc.people = people(7, "old").items;
+      run("renderHcPatients")(hc.people, true, "");
+      search.value = "合成";
+      await search.oninput();
+      const done = load({searchMode: "submit"});
+      await settle();
+      return {done, calls};
+    };
+    for (const phase of ["probe", "retry"]) {
+      const {done} = await submit(phase === "retry", phase === "probe" ?
+        () => new Promise(resolve => {send = resolve;}) : undefined);
+      search.value = "合成8";
+      await search.oninput();
+      send(phase === "probe" ? snapshot("new") : people(8));
+      await done;
+      search.value = "";
+      await search.oninput();
+      assert.equal(state.generation, "new");
+      assert.deepEqual(Array.from(hc.people, row => row.patient_id), [8], phase);
+      assert.doesNotMatch(content(list), /合成7/);
+      assert.match(content(list), /合成8/);
+    }
+    station.value = "確定済み";
+    const editing = await submit(false, () => new Promise(resolve => {send = resolve;}));
+    station.value = "編集中";
+    send(snapshot("new"));
+    await editing.done;
+    assert.equal(editing.calls.length, 3);
+    assert.equal(editing.calls[0][1], editing.calls[2][1]);
+    const leaving = await submit(true);
+    assert.doesNotMatch(content(list), /合成7/, "the old patient cannot open during recovery");
+    hc.view = {};
+    delete document.body.dataset.directory;
+    hc.people = people(9).items;
+    run("renderHcPatients")(hc.people, true, "");
+    send(people(8));
+    await leaving.done;
+    assert.deepEqual(Array.from(hc.people, row => row.patient_id), [9]);
+    assert.match(content(list), /合成9/);
+    assert.doesNotMatch(content(list), /読み込めません/);
   } finally {
+    station.value = previousStation;
     Object.assign(hc, saved.hc);
     Object.assign(state, saved.state);
     run("pendingSnapshot")(saved.pending);

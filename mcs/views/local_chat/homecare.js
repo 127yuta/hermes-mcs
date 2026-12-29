@@ -703,18 +703,25 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
   const active = searchMode && $("patients").querySelector(".directory-feedback")?.directory;
   const directory = active?.unified === unified && active.current() ? active : null;
   // Keep matching rows on screen during an explicit submit. Other reads discard them immediately.
-  const confirming = searchMode === "submit" && q && directory?.matches(q);
+  let confirming = searchMode === "submit" && q && directory?.matches(q);
   const request = ++hc.request;
+  const view = hc.view;
+  const current = () => request === hc.request && (!unified || view === hc.view);
   clearSearchError(search);
-  if (confirming) directory.request = request;
-  else {
+  function showLoading() {
     $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty is-loading", {role: "status"}));
     $("patient-count").textContent = "";
     $("directory-filter").replaceChildren();
     $("directory-count").classList.remove("has-undated");
+    $("directory-count").textContent = "読み込み中…";
+  }
+  if (confirming) {
+    directory.request = request;
+    $("directory-count").textContent = "検索中…";
+  } else {
+    showLoading();
   }
   $("patients").setAttribute("aria-busy", "true");
-  $("directory-count").textContent = confirming ? "検索中…" : "読み込み中…";
   $("more-patients").hidden = true;
   try {
     // Switching from MCS or the combined list changes maxlength without
@@ -730,14 +737,16 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
       return false;
     }
     let imported, mcsUnavailable = false, undated = [];
-    const read = () => readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
+    const filters = unified ? patientFilters() : null;
+    const read = () => readPatientRows({unified, q, partialId, filters,
       onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;},
       onOutlookUnavailable: labels => {undated = labels;}});
     // Only the full directory may advance to another publication. A sidebar shares
     // its snapshot with the open chart, and an HTTP refusal is not a late success.
-    const {generation} = state, view = hc.view, reader = careScopeGuard();
-    const currentDirectory = () => request === hc.request && reader() && view === hc.view &&
-      hc.mode === "patients" && hc.patientView === "unified" && document.body.dataset.directory;
+    const {generation} = state, reader = careScopeGuard();
+    // setScreen mounts the directory just after starting this read.
+    const currentDirectory = () => current() && reader() && hc.mode === "patients" &&
+      hc.patientView === "unified" && document.body.dataset.directory;
     const canRefresh = () => currentDirectory() && generation === state.generation &&
       !document.hidden && !hasEditors(document.body) &&
       !document.querySelector?.(".action-review");
@@ -748,6 +757,12 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
       const latest = await generationProbe({readOnly: true}).catch(() => null);
       if (!canRefresh() || !latest || latest.generation_id === generation ||
           (pendingSnapshotGeneration !== pending && pendingSnapshotGeneration?.generation_id !== latest.generation_id)) throw error;
+      // No row or local search index from the old publication may remain selectable.
+      hc.people = [];
+      if (confirming) {
+        confirming = false;
+        showLoading();
+      }
       pendingSnapshot(latest);
       invalidateNavBadges();
       usePendingSnapshot();
@@ -758,7 +773,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
     }) : read();
     if (unified) hc.peopleRead = reading;
     const rows = await reading;
-    if (request !== hc.request) return;
+    if (!current()) return;
     const typed = search.value.trim();
     if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows, undated.length > 0)) {
@@ -785,7 +800,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
     }
     return true;
   } catch (error) {
-    if (request !== hc.request) return;
+    if (!current()) return;
     if (confirming && directory.current() && (queryChanged() || !directory.matches(q))) return false;
     if (unified) hc.people = [];
     else hc.patients = [];
