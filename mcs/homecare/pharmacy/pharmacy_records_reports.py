@@ -178,6 +178,7 @@ def _draft_reference(db, actor, visit_id, request):
 
 def _record_transcript_provenance_tx(db, *, patient_id, visit_id, record_id, target_version, actor,
                                      event_kind, reference=None, transcript_refs=()):
+    import homecare_transcript_curation as curation
     import pharmacy_transcript_sources as transcript_sources
 
     ref = reference or {}
@@ -190,6 +191,22 @@ def _record_transcript_provenance_tx(db, *, patient_id, visit_id, record_id, tar
         if db.execute("SELECT 1 FROM visit_audio WHERE audio_id=? AND patient_id=? AND visit_id=?",
                       (audio_id, patient_id, visit_id)).fetchone() is None:
             raise ValueError("not_found")
+    # 採用してから保存するまでに訂正された場合も、見ていない版を確認済みとして扱わない。
+    for entry in inserted_entries:
+        version = entry.get("correction_version")
+        if version is None:
+            if entry.get("origin_kind") != "transcript_direct" or entry.get("segment_n") is None:
+                continue
+            version = 0  # 版を送らない旧画面は認識原文だけを受け付ける。
+        view = curation.confirmed_segment_view(
+            db, patient_id=patient_id, visit_id=visit_id, audio_id=entry.get("audio_id"),
+            transcript_version=entry.get("transcript_version"), segment_n=entry.get("segment_n"),
+            internal_check=True,
+        )
+        excerpt = entry.get("excerpt")
+        if (type(version) is not int or version != view["correction_version"]
+                or not isinstance(excerpt, str) or not excerpt or excerpt not in view["confirmed_text"]):
+            raise Conflict("version_conflict")
     # 会話推論由来・手動引用・既存由来台帳のいずれかがあるときだけ同一取引で由来を継承する。
     has_conv_req = any(
         (r := db.execute(

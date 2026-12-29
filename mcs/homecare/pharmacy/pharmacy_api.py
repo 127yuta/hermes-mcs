@@ -1472,6 +1472,9 @@ def _clean_transcript_refs(raw):
         segment_n = entry.get("segment_n")
         if segment_n is not None and (type(segment_n) is not int or segment_n < 0):
             raise InvalidFields(["transcript_refs"])
+        correction_version = entry.get("correction_version")
+        if "correction_version" in entry and (type(correction_version) is not int or correction_version < 0):
+            raise InvalidFields(["transcript_refs"])
         span_start = entry.get("span_start")
         span_end = entry.get("span_end")
         if span_start is not None and (type(span_start) is not int or span_start < 0):
@@ -1487,6 +1490,7 @@ def _clean_transcript_refs(raw):
             "audio_id": audio_id,
             "transcript_version": transcript_version,
             "segment_n": segment_n,
+            "correction_version": correction_version,
             "span_start": span_start,
             "span_end": span_end,
             "excerpt": excerpt,

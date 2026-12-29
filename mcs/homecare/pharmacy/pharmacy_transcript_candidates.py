@@ -147,8 +147,13 @@ _QUESTION_RE = re.compile(
     r"[？?]|(?:でしょうか|ますか|ですか|ですかね|いいですか|大丈夫ですか|飲めますか|教えて(?:ください|もらえますか)?|どうしたら)"
 )
 _PROMISE_RE = re.compile(
-    r"(?:電話|連絡|確認|相談|お届け|持参|用意|調査|折り返し|共有|報告|手配)(?:します|いたします|しておきます|しておいて|してください|お願いします|してもらえますか|届けます|持ってきます)"
-    r"|(?:確認|相談|連絡|手配|対応)(?:する(?!か)|します|しておく|しておきます|お願い(?:します)?|ください)"
+    r"(電話|連絡|確認|相談|お届け|持参|用意|調査|折り返し|共有|報告|手配)(?:します|いたします|しておきます|しておいて|してください|お願いします|してもらえますか|届けます|持ってきます)"
+    r"|(確認|相談|連絡|手配|対応)(?:する(?!か)|します|しておく|しておきます|お願い(?:します)?|ください)"
+)
+_PROMISE_END = (
+    r"(?:を|は|も|が)?(?:もう|すでに|既に)?(?:しました|いたしました|しておきました|した|済ませました"
+    r"|(?:済み|完了|不要|中止|取り消し|キャンセル)(?:です|しました|になりました|になった)?|必要ありません|いりません"
+    r"|しなくて(?:いい|大丈夫)です|取り消します|取り消しました|キャンセルします)\s*[。！!]?\s*$"
 )
 _CHECK_ITEM_RE = re.compile(
     r"(?:あとで|後で|念のため)(?:確認|共有|見直|確かめ)|保管場所|飲みやすさ|飲み忘れ|副作用|体調変化|一包化|粉砕"
@@ -234,6 +239,7 @@ def compute_candidate_digest(
     char_start: int,
     char_end: int,
     quote: str,
+    correction_version: int = 0,
 ) -> str:
     """候補の位置・種別・引用本文を固定した 64 文字ダイジェストを算出する。"""
     if (
@@ -241,6 +247,7 @@ def compute_candidate_digest(
         or not positive(visit_id)
         or not positive(audio_id)
         or not positive(transcript_version)
+        or not _is_nonneg_int(correction_version)
         or candidate_kind not in CANDIDATE_KINDS
         or not _is_nonneg_int(segment_n)
         or not _is_nonneg_int(char_start)
@@ -261,6 +268,8 @@ def compute_candidate_digest(
         char_start,
         char_end,
         _sha256_text(quote),
+        # 原文の識別子は維持し、訂正前の引用範囲や採否を別の確認版へ引き継がない。
+        *([correction_version] if correction_version else []),
     ])
 
 
@@ -285,7 +294,10 @@ def _normalize_segments(raw_segments) -> list[dict]:
         if not _is_nonneg_int(n) or n in seen or not isinstance(text, str):
             raise ValueError("invalid_fields")
         seen.add(n)
-        row = {"n": n, "text": text}
+        version = seg.get("correction_version", 0)
+        if not _is_nonneg_int(version):
+            raise ValueError("invalid_fields")
+        row = {"n": n, "text": text, "correction_version": version}
         if _is_nonneg_int(seg.get("start_sample")):
             row["start_sample"] = seg["start_sample"]
         if _is_nonneg_int(seg.get("end_sample")):
@@ -382,9 +394,34 @@ def _match_existing_target(quote: str, unresolved: list[dict], drugs=()) -> tupl
     return best["kind"], best["id"]
 
 
-def _is_resolved_by_later_segment(index: int, segments: list[dict], drugs=()) -> bool:
-    current = segments[index]["text"]
-    current_words = _topic_keywords(current, drugs)
+def _promise_resolved(quote: str, later: list[dict], drugs) -> bool:
+    """約束と同じ対象・行為の完了か取消しが明示された場合だけ、候補から外す。"""
+    promises = list(_PROMISE_RE.finditer(quote))
+    if len(promises) != 1:
+        return False
+    promise = promises[0]
+    action = promise[1] or promise[2]
+    completed = re.compile(re.escape(action) + _PROMISE_END)
+    # 「電話」「明日」など行為や時期だけの一致で、別の薬の話を結び付けない。
+    timing = {"今日", "明日", "明後日", "次回", "今度", "後日", "後程"}
+    topics = _topic_keywords(quote[:promise.start()], drugs) - timing
+    for seg in later:
+        if action not in seg["text"]:
+            continue
+        for sentence in re.split(r"(?<=[。！？!?])", seg["text"]):
+            match = completed.search(sentence)
+            if not match or _THIRD_PARTY_RE.search(sentence) or _INJECTION_RE.search(sentence):
+                continue
+            later_topics = _topic_keywords(sentence[:match.start()], drugs) - timing
+            if topics == later_topics:
+                return True
+    return False
+
+
+def _is_resolved_by_later_segment(index: int, segments: list[dict], drugs, *, quote: str, kind: str) -> bool:
+    if kind == "promise" or (_PROMISE_RE.search(quote) and not _QUESTION_RE.search(quote)):
+        return _promise_resolved(quote, segments[index + 1:], drugs)
+    current_words = _topic_keywords(quote, drugs)
     for later in segments[index + 1:]:
         later_text = later["text"]
         if not _RESOLVED_LATER_RE.search(later_text):
@@ -568,8 +605,13 @@ def extract_rule_candidates_from_segments(
                 })
                 continue
 
-            # 6. 後続発言で解決済みの依頼・質問は除外する。
-            if _is_resolved_by_later_segment(idx, norm_segments, drugs):
+            marked = _segment_has_mark(seg, norm_marks)
+            target_kind, target_id = _match_existing_target(quote, norm_unresolved, drugs)
+            kind, signals = _classify_span(quote, marked=marked, has_existing=target_id is not None, drugs=drugs)
+            if kind is None:
+                continue
+            # 6. 約束の履行や取消しと、質問への回答を区別する。
+            if _is_resolved_by_later_segment(idx, norm_segments, drugs, quote=quote, kind=kind):
                 excluded.append({
                     "segment_n": seg_n,
                     "char_start": span_start,
@@ -579,11 +621,6 @@ def extract_rule_candidates_from_segments(
                 })
                 continue
 
-            marked = _segment_has_mark(seg, norm_marks)
-            target_kind, target_id = _match_existing_target(quote, norm_unresolved, drugs)
-            kind, signals = _classify_span(quote, marked=marked, has_existing=target_id is not None, drugs=drugs)
-            if kind is None:
-                continue
             if had_self_correction:
                 signals.append("post_correction")
 
@@ -603,12 +640,15 @@ def extract_rule_candidates_from_segments(
                 char_start=span_start,
                 char_end=span_end,
                 quote=quote,
+                correction_version=seg["correction_version"],
             )
             candidates.append({
                 "candidate_digest": digest,
                 "candidate_kind": kind,
                 "candidate_kind_label": CANDIDATE_KIND_LABELS[kind],
                 "segment_n": seg_n,
+                "segment_length": len(text),
+                "correction_version": seg["correction_version"],
                 "char_start": span_start,
                 "char_end": span_end,
                 "quote": quote,
@@ -705,7 +745,7 @@ def _load_segments_and_marks(
                     now=now,
                     internal_check=(actor_context is None),
                 )
-                confirmed.append({**seg, "text": view["confirmed_text"]})
+                confirmed.append({**seg, "text": view["confirmed_text"], "correction_version": view["correction_version"]})
             raw_segments = confirmed
     now_val = time.time() if now is None else float(now)
     if audio_row is None:
@@ -980,7 +1020,7 @@ def accept(material: dict, answer) -> dict | None:
         idx = seg_index[seg_n]
         if _is_retracted_by_next_segment(idx, segments):
             return None
-        if _is_resolved_by_later_segment(idx, segments, drugs):
+        if _is_resolved_by_later_segment(idx, segments, drugs, quote=text[span[0]:span[1]], kind=kind):
             return None
 
         # 曖昧時期・担当未定・伝聞は根拠のない補完を禁じ、必ず保留理由を伴わせる。
@@ -1114,6 +1154,7 @@ def decide_candidate_tx(
     decision: str,
     operation_id: str,
     actor: int,
+    correction_version: int = 0,
     actor_context: dict | None = None,
     allowed=None,
     adjusted_start: int | None = None,
@@ -1147,6 +1188,8 @@ def decide_candidate_tx(
         bad.append("candidate_kind")
     if not _is_nonneg_int(segment_n):
         bad.append("segment_n")
+    if not _is_nonneg_int(correction_version):
+        bad.append("correction_version")
     if not _is_nonneg_int(char_start):
         bad.append("char_start")
     if not _is_int(char_end) or (isinstance(char_start, int) and char_end <= char_start):
@@ -1191,6 +1234,8 @@ def decide_candidate_tx(
     seg = next((row for row in segments if row["n"] == segment_n), None)
     if seg is None:
         raise ValueError("not_found")
+    if seg.get("correction_version", 0) != correction_version:
+        raise Conflict("version_conflict")
     seg_len = len(seg["text"])
     if char_end > seg_len:
         raise records.InvalidFields(["char_end"])
@@ -1206,6 +1251,7 @@ def decide_candidate_tx(
         char_start=char_start,
         char_end=char_end,
         quote=seg["text"][char_start:char_end],
+        correction_version=correction_version,
     )
     if candidate_digest != expected_digest:
         raise Conflict("version_conflict")
@@ -1318,6 +1364,7 @@ def write(db, body, op, ctx) -> dict:
         "audio",
         "audio_id",
         "transcript_version",
+        "correction_version",
         "candidate_digest",
         "candidate_kind",
         "segment_n",
@@ -1354,6 +1401,7 @@ def write(db, body, op, ctx) -> dict:
             visit_id=visit_id,
             audio_id=audio_id,
             transcript_version=transcript_version,
+            correction_version=body.get("correction_version", 0),
             candidate_digest=body.get("candidate_digest"),
             candidate_kind=body.get("candidate_kind"),
             segment_n=body.get("segment_n"),

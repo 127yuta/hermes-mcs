@@ -1,6 +1,7 @@
 """完全合成データで訪問会話の確認候補抽出・独立推論契約・採否管理・鮮度失効・独立採点を検証する（#1707）。"""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 import secrets
@@ -10,6 +11,7 @@ import time
 
 import pytest
 
+import homecare_api as api
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_inference_bench as bench
@@ -17,11 +19,13 @@ import homecare_schema_contract as schema_contract
 import homecare_store
 import homecare_testkit as kit
 import homecare_transcript_candidates_score as scorer
+import homecare_transcript_curation as curation
 import homecare_visits
 from mcs_util import canonical, strict_json
 import pharmacy_conversation
 import pharmacy_module
 import pharmacy_transcript_candidates as tc
+import pharmacy_transcript_followup as followup
 
 DAY = "2026-12-12"
 MIGRATION_0085 = Path(__file__).resolve().parents[2] / "mcs/homecare/pharmacy/migrations/0085_transcript_candidates.sql"
@@ -277,6 +281,32 @@ def test_an_answer_is_checked_in_the_statement_around_its_quote(text, quote, tak
     assert tc.PURPOSE.accept(material, {"candidates": [item]}) == ({"candidates": [item]} if taken else None)
 
 
+@pytest.mark.parametrize("reply,resolved", [
+    ("分かりました。", False),
+    ("助かりました。", False),
+    ("合成薬BBの件はもう解決しました。", False),
+    ("合成薬AAのことは分かりました。", False),
+    ("合成薬AAは確認済みです。", False),
+    ("合成薬BBの件で電話しました。", False),
+    ("合成薬AAは保留です。合成薬BBの電話は不要です。", False),
+    ("合成薬AAは保留ですが、合成薬BBの電話は不要です。", False),
+    ("合成薬AAの件で電話しましたか？", False),
+    ("合成薬AAの件で電話しました。", True),
+    ("合成薬AAの電話は不要になりました。", True),
+])
+@pytest.mark.parametrize("drugs", [[], ["合成薬AA", "合成薬BB"]])
+def test_a_promise_requires_completion_or_cancellation_of_that_specific_action(reply, resolved, drugs):
+    quote = "明日、合成薬AAの件で電話します。"
+    segments = [{"n": 0, "text": quote}, {"n": 1, "text": reply}]
+    result = tc.extract_rule_candidates_from_segments(segments, drugs=drugs)
+    assert [c["quote"] for c in result["candidates"] if c["segment_n"] == 0] == ([] if resolved else [quote])
+    answer = {"candidates": [{
+        "candidate_kind": "promise", "segment_n": 0, "char_start": 0, "char_end": len(quote), "quote": quote,
+        "existing_target_kind": "", "existing_target_id": 0, "hold_reason": "",
+    }]}
+    assert tc.PURPOSE.accept(tc._material(segments, drugs=drugs), answer) == (None if resolved else answer)
+
+
 def test_purpose_accept_strictly_rejects_unsafe_outputs():
     base_material = {
         "segments": canonical([
@@ -352,6 +382,81 @@ def test_purpose_accept_strictly_rejects_unsafe_outputs():
     }
     accepted = tc.PURPOSE.accept(base_material, {"candidates": [dup_item, dict(dup_item)]})
     assert accepted == {"candidates": [dup_item]}
+
+
+def test_adopting_a_corrected_candidate_preserves_its_own_revision_through_record_save(tmp_path):
+    with closing(kit.connect(tmp_path / "homecare.db")) as db:
+        actor, patient = kit.staff_and_patient(db)
+        lines = ["今日、合成薬AAの件で電話します。", "今日、合成薬BBを確認します。", "合成薬CCを手配します。"]
+        visit, audio_id = _seed_visit_transcript(db, actor, patient, lines)
+        ctx = {"staff_id": actor, "auth_method": "session", "resident": True}
+        caller = {"registry": kit.REGISTRY, "allowed": None, "actor_context": ctx}
+        scope = {"patient_id": patient, "visit_id": visit, "audio_id": audio_id}
+
+        def correct(n, old, new, version):
+            start = lines[n].index(old)
+            with homecare_store.transaction(db):
+                curation.add_correction_tx(
+                    db, **scope, transcript_version=1, segment_n=n, char_start=start, char_end=start + len(old),
+                    action="correct", corrected_text=new, expected_version=version,
+                    operation_id=f"op-correction-{n}-{version}", actor=actor, actor_context=ctx,
+                )
+
+        correct(0, "今日", "明後日", 0)
+        correct(1, "今日", "明日", 0)
+        correct(1, "BB", "DD", 1)
+        shown = api.read(db, "pharmacy/transcript-candidates", {
+            "patient": patient, "visit": visit, "audio": audio_id, "transcript_version": 1,
+        }, **caller)
+        assert shown["correction_version"] == 2
+        assert [item["correction_version"] for item in shown["candidates"]] == [1, 2, 0]
+        candidate = shown["candidates"][0]
+        quote = lines[0].replace("今日", "明後日")
+        assert (candidate["quote"], candidate["segment_length"]) == (quote, len(quote))
+        decision = {key: candidate[key] for key in (
+            "transcript_version", "candidate_digest", "candidate_kind", "segment_n", "char_start", "char_end",
+        )}
+        decision.update(scope, actor=actor, decision="adopt", operation_id="op-candidate-adopt")
+        ref = dict(field="points", origin_kind="transcript_direct", audio_id=audio_id, transcript_version=1,
+                   segment_n=0, span_start=0, span_end=len(quote), excerpt=quote)
+
+        def adopt(**overrides):
+            return api.write(db, "pharmacy/transcript_candidate.decide", decision | overrides, **caller)
+
+        def save(**overrides):
+            return api.write(db, "pharmacy/visit-record.create", {
+                "actor": actor, "values": {"patient_id": patient, "visit_id": visit, "points": quote},
+                "transcript_refs": [ref | overrides],
+            }, **caller)
+
+        for invalid in ({}, {"correction_version": 0}, {"correction_version": 2}):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                adopt(**invalid)
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                save(**invalid)
+        for invalid in (True, -1, "1", None):
+            with pytest.raises(ValueError, match="invalid_fields"):
+                adopt(correction_version=invalid)
+            with pytest.raises(ValueError, match="invalid_fields"):
+                save(correction_version=invalid)
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            save(correction_version=1, excerpt=lines[0])
+        assert db.execute("SELECT COUNT(*) FROM pharmacy_visit_records").fetchone()[0] == 0
+        version = candidate["correction_version"]
+        assert adopt(correction_version=version)["idempotent_replay"] is False
+        saved = save(correction_version=version)["record"]
+        assert db.execute("SELECT correction_version FROM pharmacy_transcript_provenance "
+                          "WHERE target_kind='record' AND target_id=?", (saved["record_id"],)).fetchone()[0] == version
+
+        def rechecks():
+            return followup.compute_change_reconfirmations(db, **scope, actor_context=ctx)["items"]
+
+        assert rechecks() == []
+        correct(0, "AA", "EE", 1)
+        [changed] = rechecks()
+        assert (changed["target_id"], changed["target_field"]) == (saved["record_id"], "points")
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            adopt(correction_version=version)
 
 
 def test_db_rule_extraction_decisions_idempotency_and_freshness(tmp_path):
