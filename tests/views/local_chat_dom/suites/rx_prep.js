@@ -1172,6 +1172,100 @@ async function checkPreparationTargetChanges() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkFirstDoseScope1719() {
+  const h = rxWorkspaceHarness();
+  const lines = [1, 2, 3].map(n => rxElectronicLine("合成錠" + n, {rp_no: n, drug_code: "69000000" + n,
+    usage: "朝夕食後", per_day: 2, timings: ["morning", "evening"]}));
+  const {form, grid} = workspace(h, rxPreviousRecord({lines: lines.slice(0, 2), rp_numbers: [1, 2], prep_groups: [], mixes: []}));
+  const first = (targets, time = "evening") => ({kind: "schedule", status: "confirmed", origin: {kind: "manual"},
+    targets, timings: [time], value: {pattern: "daily", start_basis: "first_dose"}});
+  const show = (changed, items = []) => {
+    grid.setComparison({previous: {prescription_id: 300, version: 1}, comparison_state: "ok",
+      line_pairs: grid.rows().map((row, i) => [i + 1, i + 1]),
+      marks: {lines: changed.map(position => ({position, state: "changed", fields: [{key: "dose"}]}))},
+      instruction_comparison: {items}});
+    return Array.from(grid.rps(), rp => rp.head.querySelector(".rx-rp-head-methods")?.textContent || "");
+  };
+  try {
+    await settle();
+    grid.loadInstructions([first([{scope: "prescription"}])]);
+    assert.deepEqual(show([1]), ["処方全体・初回は夕", "処方全体・初回は夕"]);
+    assert.deepEqual(show([1, 2]), ["処方全体・夕から変更", "処方全体・夕から変更"]);
+    const unknown = {kind: "schedule", status: "uncomparable", current_positions: [2], uncomparable_axes: ["timings"]};
+    assert.deepEqual(show([1, 2], [unknown]), ["処方全体・初回は夕", "処方全体・初回は夕"]);
+
+    // The third drug is outside these instructions. Its changes cannot help or veto either target.
+    grid.load(lines, [{group_no: 1, kind: "one_pack", timings: ["evening"], positions: [1, 2]}], [], [1, 2, 3]);
+    for (const scope of ["line", "rp", "group"]) {
+      const targets = (scope === "group" ? [1] : [1, 2]).map(number => ({scope, number}));
+      grid.loadInstructions([first(targets)]);
+      const partial = show([1, 3]), complete = show([1, 2]);
+      for (const i of [0, 1]) {
+        assert.match(partial[i], /初回は夕/);
+        assert.doesNotMatch(partial[i], /夕から変更/);
+        assert.match(complete[i], /夕から変更/);
+      }
+      assert.doesNotMatch(partial[2] + complete[2], /初回は夕|夕から変更/);
+    }
+    const row = number => [{scope: "line", number}];
+    grid.loadInstructions([first(row(1), "morning"), first(row(2))]);
+    const separate = show([1]);
+    assert.match(separate[0], /朝から変更/);
+    assert.match(separate[1], /初回は夕/);
+    grid.loadInstructions([first(row(1), "morning"), first([...row(1), ...row(2)])]);
+    const overlap = show([], [{kind: "schedule", status: "different", current_positions: [1, 2],
+      previous_positions: [1, 2], changed_axes: ["quantity"]}]);
+    assert.match(overlap[0], /初回は朝.*夕から変更/);
+    assert.match(overlap[1], /夕から変更/);
+    assert.doesNotMatch(overlap[2], /初回は|から変更/);
+    // The comparison exposes positions, not which of two timings on the same drug changed.
+    grid.loadInstructions([first(row(1), "morning"), first(row(1))]);
+    const sameDrug = show([], [{kind: "schedule", status: "different", current_positions: [1], previous_positions: [1],
+      changed_axes: ["quantity"]}, {kind: "schedule", status: "same", current_positions: [1], previous_positions: [1]}]);
+    assert.match(sameDrug[0], /初回は朝.*初回は夕/);
+    assert.doesNotMatch(sameDrug[0], /から変更/);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkReceiptDays1719() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  const drug = rxElectronicLine("合成錠Ａ", {days: 21});
+  const paper = {origin_position: 1, drug_name: "", drug_code: drug.drug_code, code_system: drug.code_system,
+    code_type: "receipt", days: 28};
+  const trace = {row_ids: [1], excluded: []};
+  const record = rxPreviousRecord({lines: [drug], rp_numbers: [1], prep_groups: [], mixes: [], instructions: [],
+    paper_origin: {lines: [paper], trace}});
+  const {form, grid} = workspace(h, record);
+  try {
+    await settle();
+    const [rp] = grid.rps();
+    assert.match(content(rp.head), /処方21日分（原本28日分）/);
+    h.type(form, "18", rp.inputs.days);
+    assert.match(content(rp.head), /原処方28日分／入力中18日分/);
+    const preview = (original, adopted = trace, registered = {}) => {
+      grid.setComparison({three_layer: {layers: {
+        paper_origin: {present: true, lines: [original]},
+        registered: {present: true, trace: adopted, lines: [{...drug, days: 18, code_type: "receipt", ...registered}]},
+      }}});
+      return content(rp.head);
+    };
+    assert.match(preview(paper), /原処方28日分／入力中18日分/);
+    for (const invalid of [{drug_code: ""}, {drug_code: "690000002"}, {code_type: "yj"}, {code_type: ""},
+      {code_system: ""}, {code_system: "yj"}, {origin_position: 2}, {drug_name: "合成別薬"}, {drug_name: " "}]) {
+      assert.doesNotMatch(preview({...paper, ...invalid}), /原本|原処方/);
+    }
+    assert.doesNotMatch(preview(paper, null), /原本|原処方/);
+    assert.doesNotMatch(preview(paper, {row_ids: [null], excluded: [1]}), /原本|原処方/);
+    for (const invalid of [{code_type: "yj"}, {origin_position: 2}, {drug_code: ""}, {code_system: ""}]) {
+      assert.doesNotMatch(preview(paper, trace, invalid), /原本|原処方/);
+    }
+    grid.setComparison(null);
+    h.type(form, "21", rp.inputs.days);
+    assert.match(content(rp.head), /処方21日分（原本28日分）/);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkRpHeadAndComparison1719() {
   const {content, StubEvent} = require("../runtime");
   const h = rxWorkspaceHarness();
@@ -1734,6 +1828,8 @@ module.exports = [
   whenPharmacy(collected("1723 checkPrepRenumbering", checkPrepRenumbering)),
   whenPharmacy(collected("1718 checkPrepRemovalTargets", checkPrepRemovalTargets)),
   whenPharmacy(collected("1719 checkMethodLabels", checkMethodLabels)),
+  whenPharmacy(collected("1719 checkFirstDoseScope1719", checkFirstDoseScope1719)),
+  whenPharmacy(collected("1719 checkReceiptDays1719", checkReceiptDays1719)),
   whenPharmacy(collected("1719 checkRpHeadAndComparison1719", checkRpHeadAndComparison1719)),
   whenPharmacy(collected("x12 checkPcaReconfirmation", checkPcaReconfirmation)),
   whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),

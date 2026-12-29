@@ -482,12 +482,18 @@ function rxPrepEditor(grid, unmark) {
   };
   const itemMatchesRp = (item, rp) => itemRowsInRp(item, rp).length > 0;
 
+  // The comparison identifies a schedule by drug positions only. Two timings
+  // for the same set of drugs cannot be distinguished by their order.
+  grid.scheduleForKeys = keys => {
+    const matches = grid.instructions.filter(item => item.kind === "schedule" &&
+      item._binding.drugs.length === keys.size && item._binding.drugs.every(drug => keys.has(drug.key)));
+    return matches.length === 1 ? matches[0] : null;
+  };
   grid.instructionNeedsCheck = number => rxIxNeedsConfirm(grid.instructions[number - 1]);
   grid.instructionSummaryForRp = rp => {
     const out = [], seen = new Set();
     for (const item of grid.instructions) {
-      const targetRows = itemRowsInRp(item, rp);
-      if (!targetRows.length) continue;
+      if (!itemMatchesRp(item, rp)) continue;
       const needs = rxIxNeedsConfirm(item), stale = flaggedTargets.get(item)?.problem;
       const kind = (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
       if (!needs && ["processing", "packing"].includes(item.kind)) continue;
@@ -501,7 +507,10 @@ function rxPrepEditor(grid, unmark) {
       } else if (!needs && item.status === "confirmed" && item.kind === "schedule" &&
         item.value?.start_basis === "first_dose" && item.timings?.length === 1 && RX_TIMINGS[item.timings[0]]) {
         const first = RX_TIMINGS[item.timings[0]];
-        label = targetRows.every(row => grid.hasPriorRegimenChange?.(row)) ? first + "から変更" : "初回は" + first;
+        // Each RP displays the same instruction. Its checked binding covers all targeted drugs.
+        const drugs = item._binding.drugs;
+        const changed = drugs.length && drugs.every(drug => grid.hasPriorRegimenChange?.(drug.key, item));
+        label = changed ? first + "から変更" : "初回は" + first;
       }
       label = origin + label;
       const key = (needs ? "1:" : "0:") + label;
