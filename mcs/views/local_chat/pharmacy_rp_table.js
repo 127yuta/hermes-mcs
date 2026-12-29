@@ -671,12 +671,20 @@ function rxGrid(record, options = {}) {
     });
     rp.hasSpacing = () => Number(interval.value) > 1 || supplements.fields.some(field => field.kind.value === "3");
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
-    let derived = false, endCleared = false, periodRequest;
+    let derived = false, endCleared = false, periodRequest, periodPaused = false;
     rp.cancelPeriod = () => {
       periodRequest?.cancel();
       periodRequest = null;
       rp.periodRead = null;
+      periodPaused = false;
     };
+    rp.pausePeriod = () => {
+      if (!rp.periodRead) return;
+      const pending = Boolean(periodRequest && !ended.value);
+      rp.cancelPeriod();
+      periodPaused = pending;
+    };
+    rp.resumePeriod = () => {if (periodPaused) rp.refreshPeriod(true);};
     rp.refreshPeriod = (onlyDerived = false) => {
       const count = rxNumber(days.value);
       const eligible = form.value === "1" && !rp.hasSpacing() && started.value && Number.isInteger(count) &&

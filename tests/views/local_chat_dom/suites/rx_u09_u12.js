@@ -1043,16 +1043,98 @@ async function checkReviewAcrossQr() {
   }
 }
 
+async function checkConflictAfterReturn() {
+  for (const op of ["update", "confirm-periods", "preview"]) {
+    const h = rxWorkspaceHarness({pharmacist: true}), route = "hc/pharmacy/prescriptions";
+    const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.answers[route] = {items: [record], previous: [record], more: false};
+    const card = h.run("rxHistory")(1, () => true, () => {});
+    document.body.append(card);
+    try {
+      await settle();
+      const row = card.querySelector(".rx-record");
+      row.open = true;
+      row.ontoggle();
+      await button(row, "直す").onclick();
+      await settle();
+      const form = card.querySelector(".rx-workspace"), reads = [];
+      h.answers[route] = () => new Promise(resolve => reads.push(resolve));
+      h.writes["pharmacy/prescription." + op] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+      if (op !== "confirm-periods") h.type(form, "未保存の合成メモ", form.querySelector('[name="note"]'));
+      const action = op === "confirm-periods" ? button(form, "服用期間を確定する（薬剤師）").onclick() :
+        form.onsubmit({preventDefault() {}});
+      let finished = false;
+      action.then(() => {finished = true;});
+      await settle();
+      assert.equal(reads.length, 1, op);
+      const reviews = h.reviews.length;
+      button(card, "別の処方をQRで撮る").click();
+      card.querySelector(".rx-parked-resume").click();
+      await settle();
+      assert.ok(finished && !form.querySelector(".rx-main-area").inert, op);
+      assert.equal(reads.length, 2);
+      reads[1]({items: [{...record, version: 5}]});
+      await settle();
+      reads[0]({items: [{...record, version: 4}]});
+      await settle();
+      assert.equal(h.reviews.length, reviews, "the older edition cannot be offered as latest");
+      assert.ok(card.contains(form) && !form.entryResume.ready() && !form.querySelector(".rx-entry-return").hidden);
+      assert.equal(h.posts.filter(([path]) => /prescription\.(update|confirm-periods)$/.test(path)).length, Number(op !== "preview"));
+    } finally {
+      card.querySelector(".rx-scan")?.leave();
+      card.remove();
+      h.restore();
+    }
+  }
+}
+
+async function checkFirstOperatorAfterFailure() {
+  const h = rxWorkspaceHarness(), record = rxPreviousRecord();
+  h.model.resident = false;
+  h.model.actor = null;
+  h.model.meta.write_level = "nonclinical_write";
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const route = "hc/pharmacy/prescriptions", submit = () => form.onsubmit({preventDefault() {}});
+    h.type(form, "未保存の合成メモ", form.querySelector('[name="note"]'));
+    h.answers[route] = null;
+    form.entryVisibility(true);
+    await form.entryVisibility(false);
+    assert.ok(!form.entryResume.ready());
+    h.model.actor = 1;
+    form.refreshActor();
+    await settle();
+    await submit();
+    await settle();
+    assert.equal(h.reviews.length + h.updated().length, 0);
+    assert.ok(!form.entryResume.ready() && !form.querySelector(".rx-entry-return").hidden);
+    h.answers[route] = {items: [record]};
+    await button(form, "もう一度確認").onclick();
+    assert.ok(form.entryResume.ready());
+    await submit();
+    assert.equal(h.updated().length, 1);
+    assert.equal(h.updated()[0][1].values.note, "未保存の合成メモ");
+  } finally {
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkParkedBeforeWrite() {
   for (const [phase, order] of [
     ["preview", "first"], ["preview", "last"], ["preview", "failed"], ["preview", "never"],
     ["preview", "again"], ["preview", "actor"], ["preview", "patient"],
-    ["dates", "last"], ["review", "last"], ["review", "never"], ["period", "last"],
+    ["dates", "last"], ["dates", "never"], ["review", "last"], ["review", "never"], ["period", "last"],
+    ["end", "last"], ["end", "never"],
   ]) {
     const h = rxWorkspaceHarness({pharmacist: true}), route = "hc/pharmacy/prescriptions";
     const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null,
       lines: [rxElectronicLine("見本錠A", {days: 28, started_on: "2026-11-20", ended_on: "2026-12-17"})],
       rp_numbers: [1], prep_groups: [], mixes: []});
+    if (phase === "end") record.lines[0].ended_on = null;
     h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
     h.answers[route] = {items: [record], previous: [record], more: false};
     const card = h.run("rxHistory")(1, () => true, () => {});
@@ -1072,6 +1154,10 @@ async function checkParkedBeforeWrite() {
         release = () => order === "failed" ? reject(new Error("offline")) : resolve(value);
       });
       if (phase === "dates") form.grid.rps()[0].periodRead = hold();
+      if (phase === "end") {
+        h.answers["hc/pharmacy/period-end"] = () => hold({ended_on: "2026-12-30"});
+        h.type(form, "2026-11-21", form.grid.rps()[0].inputs.started_on);
+      }
       if (phase === "preview") h.writes["pharmacy/prescription.preview"] = body => hold(rxChecked(body));
       if (phase === "review" || phase === "period") h.review(options => hold(options.collect ? options.collect() : true));
       if (phase !== "period") h.type(form, "2", field);
@@ -1080,6 +1166,8 @@ async function checkParkedBeforeWrite() {
       await settle();
       assert.equal(typeof release, "function", phase);
       const reviews = h.reviews.length;
+      let freshEnd;
+      if (phase === "end") h.answers["hc/pharmacy/period-end"] = () => new Promise(resolve => {freshEnd = resolve;});
       h.answers[route] = ({id}) => new Promise(resolve => {
         assert.equal(id, record.prescription_id);
         checks.push(() => resolve({items: [record]}));
@@ -1120,11 +1208,25 @@ async function checkParkedBeforeWrite() {
         assert.match(content(form.querySelector(".rx-outlook")), /合成の再比較/);
         h.type(form, "3", field);
       }
+      if (phase === "end") {
+        assert.ok(document.activeElement === elsewhere);
+        h.review(() => false);
+        submit();
+        await settle();
+        assert.equal(h.reviews.length, 0, "only the fresh calculation may hold the review");
+        assert.equal(typeof freshEnd, "function");
+        freshEnd({ended_on: "2026-12-18"});
+        await settle();
+        assert.ok(!form.querySelector(".rx-main-area").inert, "a second review cannot wait for the retired end date");
+        assert.equal(h.reviews.length, 1);
+        assert.equal(form.grid.rps()[0].inputs.ended_on.value, "2026-12-18");
+      }
       if (!["first", "never"].includes(order)) release();
       await settle();
       assert.equal(field.value, expired ? "2" : "3");
-      assert.ok(document.activeElement === elsewhere);
-      assert.equal(h.reviews.length, reviews);
+      if (phase === "end") assert.equal(form.grid.rps()[0].inputs.ended_on.value, "2026-12-18");
+      else assert.ok(document.activeElement === elsewhere);
+      assert.equal(h.reviews.length, reviews + Number(phase === "end"));
       assert.equal(h.posts.filter(([path]) => /prescription\.(confirm-periods|create|update)$/.test(path)).length, 0);
       if (order === "never") {
         h.review(options => options.collect());
@@ -1341,6 +1443,8 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  whenPharmacy(collected("u09_conflict_after_return", checkConflictAfterReturn)),
+  whenPharmacy(collected("u09_first_operator_after_failure", checkFirstOperatorAfterFailure)),
   whenPharmacy(collected("u09_interrupt_review", checkInterruptionInReview)),
   whenPharmacy(collected("u09_interrupt_park", checkReviewAcrossQr)),
   whenPharmacy(collected("u09_before_write_parked", checkParkedBeforeWrite)),

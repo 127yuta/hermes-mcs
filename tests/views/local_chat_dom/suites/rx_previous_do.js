@@ -435,6 +435,77 @@ async function copyWhileParked(last, result = "changed") {
   }
 }
 
+async function checkInterruptedReplacement() {
+  for (const result of ["changed", "failed", "same", "edited", "parked"]) {
+    const h = rxWorkspaceHarness(), record = rxPreviousRecord({effective_source_id: 17});
+    const page = {items: [record], previous: [sourceOf(record)], more: false};
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.answers[route] = page;
+    const card = h.run("rxHistory")(1, () => true, () => {});
+    document.body.append(card);
+    try {
+      await settle();
+      button(card, "手入力").click();
+      await settle();
+      const form = card.querySelector(".rx-workspace"), row = form.grid.rows()[0];
+      const issued = form.querySelector('[name="issued_on"]');
+      h.type(form, "2026-12-23", issued);
+      h.type(form, "合成手入力錠", row.inputs.drug_name);
+      form.grid.openPrep("group", row);
+      const label = form.querySelector('[name="prep_label"]');
+      h.type(form, "未反映の合成指示", label);
+      const unchanged = () => {
+        assert.ok(form.grid.rows()[0] === row && form.contains(label), result);
+        assert.equal(issued.value, "2026-12-23");
+        assert.equal(row.inputs.drug_name.value, "合成手入力錠");
+        assert.equal(label.value, "未反映の合成指示");
+        assert.ok(form.draftRestoreBlock());
+        assert.ok(!form.querySelector(".rx-start-suggestion"));
+      };
+      let patient, verify;
+      h.answers["hc/patient"] = () => new Promise(resolve => {patient = resolve;});
+      const copying = form.querySelector(".rx-do").onclick();
+      await settle();
+      assert.equal(h.reviews[0].accept, "置き換える");
+      h.answers[route] = params => params.id ? new Promise(resolve => {verify = resolve;}) : page;
+      button(card, "別の処方をQRで撮る").click();
+      if (result === "parked") {
+        patient({patient: h.patient});
+        await settle();
+        unchanged();
+        assert.equal(verify, undefined);
+      }
+      card.querySelector(".rx-parked-resume").click();
+      const elsewhere = card.querySelector(".rx-parked-scan-resume");
+      elsewhere.focus();
+      if (result !== "parked") patient({patient: h.patient});
+      await settle();
+      unchanged();
+      assert.equal(typeof verify, "function");
+      if (result === "edited") h.type(form, "訂正した指示", label);
+      verify(result === "failed" ? null : result === "changed" ? {...page, items: [{...record, version: 4}]} : page);
+      await copying;
+      await settle();
+      if (result === "same" || result === "parked") {
+        assert.equal(form.grid.collect().lines[0].drug_name, record.lines[0].drug_name);
+        assert.equal(issued.value, "");
+        assert.ok(form.entryResume.ready() && !form.querySelector(".rx-start-suggestion").hidden);
+      } else if (result === "edited") {
+        assert.ok(form.contains(label) && label.value === "訂正した指示");
+      } else {
+        unchanged();
+        assert.match(content(form), /更新された|確認できません/);
+      }
+      assert.ok(document.activeElement === elsewhere);
+      assert.equal(h.created().length + h.updated().length, 0);
+    } finally {
+      card.querySelector(".rx-scan")?.leave();
+      card.remove();
+      h.restore();
+    }
+  }
+}
+
 async function checkUnreadableTargets() {
   const h = rxWorkspaceHarness();
   try {
@@ -522,5 +593,5 @@ async function checkRecheckAfterInterruption() {
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
-  checkCopyApprovalAfterUnlock, checkCopyWhileParked].map(test =>
+  checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));
