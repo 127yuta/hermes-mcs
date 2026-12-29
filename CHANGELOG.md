@@ -151,6 +151,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### Slackの共有記録が容量上限に達したときの送信保留
+
+- 記録が読取り上限の65,536バイトを超える場合は上書きせず、前の記録と新しい保留の印を残します。
+- 根拠: adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py
+
 #### Slackの外部共有を再確認したときの送信保留
 
 - メモリとファイルに残した保留を別々に照合します。保存済みの共有記録には確認ごとに識別子を付け、以前の記録も引き続き読み取れます。
