@@ -477,14 +477,25 @@ function rxReadNotes(form, draft) {
     }
     return related;
   };
-  // Expose only read-only per-Rp QR usage context for the same draft so intra-prescription
-  // reuse stays within one scan and never overrides an existing #1605 mapping.
+  // Joining Rps changes which drugs share a field, not which QR readings it must agree with.
+  const usageOrigin = no => {
+    const line = lines[no - 1], srcRpNo = line?.rp_no;
+    const checks = usageChecks.get(srcRpNo) || [], [check] = checks;
+    const read = typeof check?.read === "string" ? check.read.trim() : "";
+    const form = line?.direction?.form || "", rawPerDay = check?.per_day ?? line?.per_day;
+    const perDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
+    const code = typeof check?.code === "string" ? check.code.trim() : "";
+    const matchKey = draft.read_id && srcRpNo && !formUnresolved.has(srcRpNo) && checks.length === 1 && read && form && perDay
+      ? JSON.stringify([draft.read_id, read, form, perDay, code]) : null;
+    return {srcRpNo, read, form, perDay, code, matchKey, reason: check?.reason, decidedByMapping: Boolean(check?.source)};
+  };
   form.readUsageInfo = {
     readId: draft.read_id || "",
     contextOf: (rp, entry) => {
       const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
       const origLineNos = origRows.map(row => ids.get(row));
-      const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
+      const origins = origLineNos.map(usageOrigin);
+      const rpNos = new Set(origins.map(origin => origin.srcRpNo));
       const [srcRpNo] = rpNos;
       const row = rows.length === 1 ? onlyDrug.get(srcRpNo) : null;
       const instructions = instructionsFor(origLineNos);
@@ -496,19 +507,15 @@ function rxReadNotes(form, draft) {
         rxUsageHasSchedule(c.read, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
       const restricted = perDay => specialPrescription || specialDraft(perDay) || specialNote(perDay);
       if (!origRows.length) return {isRead: false, hasSpecial: restricted(null)};
-      const checks = usageChecks.get(srcRpNo) || [], [check] = checks;
-      const firstLine = lines[origLineNos[0] - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
-      const readForm = firstLine?.direction?.form || "";
-      const rawPerDay = check?.per_day ?? firstLine?.per_day ?? null;
-      const readPerDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
-      const readCode = typeof check?.code === "string" ? check.code.trim() : "";
-      const hasSpecial = restricted(readPerDay) ||
-        rxUsageHasSchedule(readText, readPerDay, entry, {original: true, row}) ||
+      const [origin] = origins;
+      const hasSpecial = restricted(origin.perDay) ||
+        rxUsageHasSchedule(origin.read, origin.perDay, entry, {original: true, row}) ||
         origLineNos.some(no => specialLines.has(no)) || [...rpNos].some(no => specialRps.has(no));
-      const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
-        !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);
-      if (!identified) return {isRead: true, eligible: false, hasSpecial};
-      const corresponds = origRows.length === rows.length && !check.reason && instructions !== null;
+      // Only one unambiguous source can supply a suggestion. Keep every origin for conflict checks.
+      if (rpNos.size !== 1 || !origin.matchKey || origins.some(o => o.matchKey !== origin.matchKey)) {
+        return {isRead: true, eligible: false, hasSpecial, origins};
+      }
+      const corresponds = origRows.length === rows.length && !origin.reason && instructions !== null;
       const eligible = corresponds && !hasSpecial && !origRows.some(pendingProduct);
       // A 281 can be the only evidence for a rule. Keep its original row even
       // when the rule conflicts with the pick and currently prevents reuse.
@@ -518,8 +525,7 @@ function rxReadNotes(form, draft) {
         else for (const target of note.rp ? origRows : originals) instructionTargets.add(target);
       }
       for (const no of origLineNos) if (specialLines.has(no)) instructionTargets.add(originals[no - 1]);
-      return {isRead: true, corresponds, eligible, hasSpecial, instructionTargets, readId: draft.read_id, srcRpNo, read: readText,
-        form: readForm, perDay: readPerDay, code: readCode, decidedByMapping: Boolean(check.source)};
+      return {isRead: true, corresponds, eligible, hasSpecial, instructionTargets, readId: draft.read_id, origins, ...origin};
     },
   };
   const remove = () => {

@@ -501,35 +501,33 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     dropPick?.();
     dropPick = null;
   };
-  const readSignature = (info, ctx) => {
-    if (!info) return "none";
-    if (!ctx?.isRead) return "manual:" + (info.readId || "");
-    // Live drug and dose checks gate each offer and pick, not the identity of the scan.
-    if (!ctx.corresponds) return "read-ineligible:" + (info.readId || "");
-    return JSON.stringify([info.readId || "", ctx.srcRpNo, ctx.read, ctx.form, ctx.perDay, ctx.code || ""]);
-  };
   const capturePickContext = () => {
     clearPick();
     const rp = usage.closest(".rx-rp"), host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
     const review = host?.reviewPatient ? host.reviewPatient() : null;
     if (host?.reviewPatient && !review) return null;
     const info = host?.readUsageInfo, read = rp && info?.contextOf(rp);
+    if (read?.isRead && !read.corresponds) return null;
     const watched = ["received_at"].map(n => host?.querySelector?.(`[name="${n}"]`)).filter(Boolean);
     const onChange = () => clearPick();
     for (const field of watched) {field.addEventListener("input", onChange); field.addEventListener("change", onChange);}
     dropPick = () => {for (const field of watched) {field.removeEventListener("input", onChange); field.removeEventListener("change", onChange);}};
     return {host, scope: host?.grid?.changeScope?.() || host?.usageSearchScope?.() || null, form: form.value,
       receivedAt: host?.querySelector?.('[name="received_at"]')?.value ?? "",
-      readId: info?.readId ?? null, readSig: readSignature(info, read), instructionTargets: read?.instructionTargets,
+      readId: info?.readId ?? null, origin: read?.origins?.[0], instructionTargets: read?.instructionTargets,
       recordId: src?.prescription_id ?? null, recordVersion: src?.version ?? null,
       masterGen: host?.dataset?.rxMasterGen || "0", review: review ? JSON.stringify(review) : null};
   };
   const pickContextValid = (ctx, read) => {
     const host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
     const review = host?.reviewPatient ? host.reviewPatient() : null;
-    return Boolean(ctx && host && ctx.host === host && host.isConnected && (!ctx.scope || ctx.scope()) &&
+    // Incoming rows can temporarily prevent reuse. Only check the original pick's
+    // identity here; the live rows decide whether it can be offered below.
+    const sameOrigin = !ctx.origin || read?.origins?.some(o => !o.reason &&
+      o.srcRpNo === ctx.origin.srcRpNo && o.matchKey === ctx.origin.matchKey);
+    return Boolean(sameOrigin && host && ctx.host === host && host.isConnected && (!ctx.scope || ctx.scope()) &&
       ctx.form === form.value && (host.querySelector?.('[name="received_at"]')?.value ?? "") === ctx.receivedAt &&
-      (host.readUsageInfo?.readId ?? null) === ctx.readId && readSignature(host.readUsageInfo, read) === ctx.readSig &&
+      (host.readUsageInfo?.readId ?? null) === ctx.readId &&
       (src?.prescription_id ?? null) === ctx.recordId &&
       (src?.version ?? null) === ctx.recordVersion && (host.dataset?.rxMasterGen || "0") === ctx.masterGen &&
       (!host.reviewPatient || (review && JSON.stringify(review) === ctx.review)));
@@ -580,7 +578,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!pickContextValid(picked, readCtx)) {clearPick(); return null;}
     const rows = rpRows(grid, rp);
     if (!selected || !rp?.isConnected || rp.pendingInstructions?.() ||
-        (readCtx?.isRead && !readCtx.eligible) ||
+        (readCtx?.isRead && (!picked.origin || !readCtx.eligible)) ||
         !rows.some(r => chosenForRow(r) && r.inputs?.drug_name?.value?.trim()) || countConflict() ||
         !isReusableEntry(selected, form.value) || !entryFitsRp(selected, rp, grid, readCtx)) return null;
     return {...selected};
@@ -604,10 +602,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     for (const other of grid.rps()) {
       if (other === rp || !other.isConnected) continue;
       const srcRead = readInfo ? readInfo.contextOf(other) : null;
-      const sameQr = Boolean(targetRead?.isRead && srcRead?.isRead && srcRead.readId &&
-        srcRead.readId === targetRead.readId && srcRead.read === targetRead.read &&
-        srcRead.form === targetRead.form && Number.isInteger(targetRead.perDay) && targetRead.perDay > 0 &&
-        srcRead.perDay === targetRead.perDay && (srcRead.code || "") === (targetRead.code || ""));
+      const sameQr = targetRead?.matchKey && srcRead?.origins?.some(origin => origin.matchKey === targetRead.matchKey);
       const otherSel = other.directions?.selected?.();
       if (other.inputs?.form?.value !== ofForm) {
         if (sameQr && (otherSel || other.inputs?.usage?.value?.trim())) return [];

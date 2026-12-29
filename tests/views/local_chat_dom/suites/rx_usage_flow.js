@@ -586,10 +586,10 @@ async function checkQrUsageRowChanges(h, open, packing, print) {
       assert.ok(to.querySelector(".rx-usage-same"), "a new selection applies to the remaining drug");
     }
   }
-  const openPrinted = () => open({extraDrug: true, scope: {line: 3}, instruction: print});
-  for (const join of [false, true]) {
-    const {form, pairs: [[dest, from]]} = await openPrinted();
-    const {grid} = form, [, kept, moved] = grid.rows();
+  const printed = {scope: {line: 3}, instruction: print};
+  for (const rule of [printed, {drafts: [packing]}]) for (const join of [false, true]) {
+    const {form, pairs: [[dest, from]]} = await open({extraDrug: true, rpCount: 3, ...rule});
+    const {grid} = form, [, kept, moved] = grid.rows(), blank = grid.rps()[2];
     await pick(form, from);
     grid.moveRow(moved, dest); // Incompatible until the destination has the same usage.
     assert.equal(grid.rpOf(moved), from);
@@ -599,13 +599,20 @@ async function checkQrUsageRowChanges(h, open, packing, print) {
     else grid.moveRow(moved, dest);
     assert.equal(grid.rpOf(moved), dest);
     assert.ok(!dest.directions.chosenFor(moved));
+    focusUsage(blank);
+    assert.ok(!blank.querySelector(".rx-usage-same"), "mixed QR rows cannot supply a choice");
     button(form, "行の操作を戻す").click();
     assert.ok(grid.rpOf(moved) === from && grid.rpOf(kept) === from);
     assert.ok(from.directions.chosenFor(moved) && from.directions.chosenFor(kept));
     assert.equal(from.directions.reusableCandidate(), null, "undo restores the rows without reviving reuse");
     assert.ok(dest.directions.reusableCandidate(), "the destination's independent pick survives undo");
+    focusUsage(blank);
+    const choice = blank.querySelector(".rx-usage-same");
+    assert.match(content(choice), /剤1　この処方内/);
+    choice.onclick();
+    assert.equal(blank.values().direction.code, RX_TEST_AM.code);
   }
-  const {form, pairs: [[to, from]]} = await openPrinted();
+  const {form, pairs: [[to, from]]} = await open({extraDrug: true, ...printed});
   const {grid} = form, [, kept, moved] = grid.rows();
   await pick(form, from);
   h.type(form, "", moved.inputs.drug_name);
@@ -633,20 +640,85 @@ async function checkQrUsageRowChanges(h, open, packing, print) {
   assert.equal(other.directions.reusableCandidate(), null, "undo moves the shared target again");
 }
 
+async function checkMixedUsageUndo(h, open, packing) {
+  const {form, pairs: [[qrBlank, from]]} = await open({extraDrug: true, drafts: [packing]});
+  const {grid} = form, moved = grid.rows()[2];
+  const addManual = name => {
+    const row = grid.pendingRow();
+    h.type(form, name, row.inputs.drug_name);
+    row.closeDrugPicker();
+    const rp = grid.rpOf(row);
+    h.type(form, "1", rp.inputs.form);
+    h.type(form, "7", rp.inputs.days);
+    return rp;
+  };
+  const dest = addManual("合成手入力A"), blank = addManual("合成手入力B");
+  for (const rp of [from, dest]) await typed(h, form, rp.inputs.usage, RX_TEST_AM.code);
+  grid.moveRow(moved, dest);
+  assert.ok(grid.rpOf(moved) === dest);
+  for (const target of [blank, qrBlank]) {
+    focusUsage(target);
+    assert.ok(!target.querySelector(".rx-usage-same"), "mixed manual and QR drugs cannot supply a choice");
+  }
+  button(form, "行の操作を戻す").click();
+  assert.ok(grid.rpOf(moved) === from);
+  focusUsage(qrBlank);
+  assert.ok(!qrBlank.querySelector(".rx-usage-same"), "the manual choice cannot cross into a QR field");
+  focusUsage(blank);
+  assert.ok(blank.querySelector(".rx-usage-same"), "the manual destination keeps its own pick after undo");
+}
+
+async function checkQrUsageMergeConflicts(h, open) {
+  const evening = {...RX_TEST_AM, code: "1011040000000000", name: "１日１回夕食後　服用"};
+  for (const join of [false, true]) {
+    const {form, checks} = await open({usage: "1日1回", rpCount: 4});
+    const {grid} = form, [morning, dest, from, blank] = grid.rps(), row = grid.rowsOf(from)[0];
+    await typed(h, form, morning.inputs.usage, RX_TEST_AM.code);
+    h.answers[candidates] = rxOfficial([evening]);
+    for (const rp of [dest, from]) await typed(h, form, rp.inputs.usage, evening.code);
+    const choice = () => {
+      focusUsage(blank);
+      return blank.querySelector(".rx-usage-same");
+    };
+    assert.ok(!choice());
+    if (join) assert.ok(grid.joinPrevious(from));
+    else grid.moveRow(row, dest);
+    assert.equal(grid.rpOf(row), dest);
+    assert.ok(!choice(), "merging the evening rows must not hide a conflict with the morning pick");
+    assert.equal(dest.directions.reusableCandidate(), null);
+    // A match on either original row counts, even if the other has a different reading.
+    checks[1].read = "別の原文";
+    assert.ok(!choice());
+    checks[2].read = "別の原文";
+    const shown = choice();
+    assert.ok(shown, "unrelated readings must not block the morning pick");
+    checks[1].read = "1日1回";
+    shown.onclick();
+    assert.equal(blank.values().direction.code, "", "recheck all origins before accepting an open option");
+    assert.ok(!blank.directions.chosenFor(grid.rowsOf(blank)[0]));
+    assert.ok(!choice());
+    checks[2].read = "1日1回";
+    button(form, "行の操作を戻す").click();
+    assert.equal(grid.rpOf(row), from);
+    assert.ok(!choice());
+  }
+}
+
 async function checkQrPackingScheduleUsageReuse() {
   const h = rxWorkspaceHarness();
   try {
     const open = async ({instruction, scope = {rp: 2}, usage = "合成略称", supplement, entry = RX_TEST_AM,
-      amount = "1", secondDose, extraDrug = false, drafts = []}) => {
+      amount = "1", secondDose, extraDrug = false, drafts = [], rpCount = 2}) => {
       const {per_day} = entry;
+      const numbers = Array.from({length: rpCount}, (_, i) => i + 1);
       const record = {issued_on: "2026-12-20", product_units: {1: "錠", 2: secondDose?.unit ?? "錠"}, instruction_drafts: drafts,
-        lines: [1, 2].map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, entry: {name: "", code: "", per_day},
+        lines: numbers.map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, entry: {name: "", code: "", per_day},
           amount, ...(rp_no === 2 ? secondDose : {}),
           supplements: supplement && rp_no === 2 ? [supplement] : []}))};
-      if (extraDrug) record.lines.push(rxElectronicLine("合成錠3", {rp_no: 2, entry: {name: "", code: "", per_day}}));
+      if (extraDrug) record.lines.splice(2, 0, rxElectronicLine("合成錠追加", {rp_no: 2, entry: {name: "", code: "", per_day}}));
       // A resolved QR medicine includes the selection evidence required for preview.
       if (!supplement) for (const line of record.lines) line.selection_digest = "d".repeat(64);
-      const checks = [1, 2].map(rp => ({kind: "usage", rp, read: usage, source: null, per_day}));
+      const checks = numbers.map(rp => ({kind: "usage", rp, read: usage, source: null, per_day}));
       const detail = {kind: "instruction", ...scope, read: instruction};
       if (instruction) checks.push(detail);
       const draft = {source_kind: "rx", read_id: "scan-packing", record, checks};
@@ -657,7 +729,7 @@ async function checkQrPackingScheduleUsageReuse() {
       const note = instruction ? (scope.line ? "281 " : scope.rp ? "181 " : "prescription ") + instruction :
         supplement ? "manual " + supplement.text : "111 " + usage;
       h.answers[candidates] = rxOfficial([entry]);
-      return {form, note, detail, entry, pairs: [[first, second], [second, first]]};
+      return {form, note, detail, entry, checks, pairs: [[first, second], [second, first]]};
     };
     const check = async (options, reusable) => {
       const {form, note, pairs, entry} = await open(options), {supplement} = options;
@@ -885,6 +957,8 @@ async function checkQrPackingScheduleUsageReuse() {
     await typed(h, form, target.inputs.usage, RX_TEST_AM.code);
     assert.ok(target.directions.reusableCandidate(), "the restored source can be picked again");
     await checkQrUsageRowChanges(h, open, packing, print);
+    await checkQrUsageMergeConflicts(h, open);
+    await checkMixedUsageUndo(h, open, packing);
     const crossRp = [{scope: "line", number: 1}, ...draft.targets];
     for (const [targets, sourceRp] of [[packing.targets, 2], [draft.targets, 2], [crossRp, 1]]) {
       const {form, pairs} = await open({extraDrug: true, drafts: [{...packing, targets}]});
