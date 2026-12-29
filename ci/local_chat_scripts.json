@@ -6829,6 +6829,8 @@
     "homePacketText",
     "homePreviousEditions",
     "homeReference",
+    "homeRequestKeys",
+    "homeTargetEdition",
     "homeTargetText",
     "homeTiming",
     "pharmacyHomeObservations",
@@ -6844,8 +6846,6 @@
      "readProblem"
     ],
     "homecare_registry.js": [
-     "WRITE_GUARD_MOVED",
-     "careScopeGuard",
      "hc",
      "patientWriteGuard",
      "recordActions",
@@ -6853,6 +6853,7 @@
     ],
     "editor_drafts.js": [
      "bindEditorDraft",
+     "draftDigest",
      "retireEditorDraft"
     ],
     "record_forms.js": [
@@ -6864,7 +6865,8 @@
      "hasEditors",
      "leaveEditors",
      "newRequestKey",
-     "preserveEditors"
+     "preserveEditors",
+     "trackEditor"
     ],
     "patient_visits.js": [
      "nextCarryoverForm"
