@@ -498,10 +498,10 @@ function rxPrepEditor(grid, unmark) {
       else if (item._needsReconfirm || unsupported(item)) label = kind + "を再確認";
       else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
         label += "・体重未記載のため流量比較不可";
-      } else if (item.status === "confirmed" && item.kind === "schedule" &&
-        item.value?.start_basis === "first_dose" && item.timings?.length === 1 && RX_TIMINGS[item.timings[0]] &&
-        targetRows.some(row => grid.hasPriorRegimenChange?.(row))) {
-        label = RX_TIMINGS[item.timings[0]] + "から変更";
+      } else if (!needs && item.status === "confirmed" && item.kind === "schedule" &&
+        item.value?.start_basis === "first_dose" && item.timings?.length === 1 && RX_TIMINGS[item.timings[0]]) {
+        const first = RX_TIMINGS[item.timings[0]];
+        label = targetRows.every(row => grid.hasPriorRegimenChange?.(row)) ? first + "から変更" : "初回は" + first;
       }
       label = origin + label;
       const key = (needs ? "1:" : "0:") + label;

@@ -252,14 +252,11 @@ function rxGrid(record, options = {}) {
   };
   const requiredByRp = new Map(), requiredInputs = new Set();
   let comparisonData = null, comparisonRows = null, originRecord = null;
-  const rowPositions = () => {
-    const named = allRows().filter(r => r.inputs.drug_name.value.trim());
-    return {count: named.length, posByKey: new Map(named.map((r, i) => [r.dataset.key, i + 1]))};
-  };
   const comparisonByRp = new Map(), comparisonByKey = new Map(), confirmedPriorChangedKeys = new Set(), rowDaysChips = new Map();
   const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable", "pending_read", "reading"]);
   const METHOD_IX_KINDS = new Set(["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"]);
-  const NON_REGIMEN_LINE_FIELDS = new Set(["pack_exclusion", "drug_code", "days", "times", "total"]);
+  const REGIMEN_FIELDS = new Set(["dose", "daily", "portions", "usage", "timings", "per_day", "interval_days", "route", "administration"]);
+  const SCHEDULE_AXES = new Set(["timings", "pattern", "start_basis", "per_day", "quantity", "weekdays", "dates", "cycle", "steps", "direction"]);
   const prevPeriodConfirmed = data => Boolean(data?.previous_period_confirmed ??
     data?.previous?.period_confirmed ?? (data?.previous?.period_confirmed_by != null || data?.previous?.period_confirmed_at != null));
   const syncRowDaysChips = row => {
@@ -280,6 +277,21 @@ function rxGrid(record, options = {}) {
     grid.diffNodes = [];
   };
   const rpSummaryInit = () => ({changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0, instructionDiffs: 0, instructionUncomparable: false});
+  // A previous line can appear both in the marks and in the list for review.
+  // An uncertain match takes precedence over a claim that the line is absent.
+  const omittedCounts = () => {
+    const absent = new Set(), uncertain = new Set();
+    const add = (item, state) => {
+      const id = item.prescription_id ?? comparisonData.previous?.prescription_id;
+      if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(item.position) || item.position < 1) return;
+      const key = id + "/" + item.position;
+      (state === "missing" ? absent : uncertain).add(key);
+    };
+    for (const item of comparisonData?.omitted_candidates || []) add(item, item.state ?? "missing");
+    for (const item of comparisonData?.marks?.missing || []) add(item, item.state);
+    for (const key of uncertain) absent.delete(key);
+    return {omittedCandidateCount: absent.size, uncertainCandidateCount: uncertain.size};
+  };
   const rebuildComparison = () => {
     comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChangedKeys.clear();
     const data = comparisonData;
@@ -313,10 +325,7 @@ function rxGrid(record, options = {}) {
       info.fields = (mark.fields || []).map(f => f.key);
       if (mark.state === "uncertain") info.uncomparable = true;
       else if (mark.state === "changed" || mark.state === "added") info.anyChanged = true;
-      if (hasPrev && mark.state === "changed" && info.fields.some(k => !NON_REGIMEN_LINE_FIELDS.has(k))) {
-        const row = named[mark.position - 1];
-        if (row) confirmedPriorChangedKeys.add(row.dataset.key);
-      }
+      if (mark.state === "changed" && info.fields.some(k => REGIMEN_FIELDS.has(k))) info.regimenChanged = true;
       if (info.fields.includes("pack_exclusion")) info.methodChanged = true;
       if (Number.isInteger(mark.previous_position)) addPair(mark.previous_position, mark.position);
     }
@@ -367,13 +376,14 @@ function rxGrid(record, options = {}) {
         const info = touch(pos);
         info.ixDiff = true;
         if (uncomp) info.uncomparable = true;
+        if (entry.kind === "schedule") {
+          if (uncomp) info.scheduleUncertain = true;
+          if (entry.current_positions?.length && entry.previous_positions?.some(prev => uniquePrevToCurr.get(prev) === pos) &&
+              entry.changed_axes?.some(axis => SCHEDULE_AXES.has(axis))) info.regimenChanged = true;
+        }
         if (changed) {
           info.anyChanged = true;
           if (isMethod) info.methodChanged = true;
-          if (hasPrev && entry.kind === "schedule" && entry.current_positions?.length &&
-            (!entry.changed_axes?.length || entry.changed_axes.some(a => a !== "note"))) {
-            confirmedPriorChangedKeys.add(row.dataset.key);
-          }
         }
         const rp = grid.rpOf(row);
         if (rp) touchedRps.add(rp);
@@ -391,6 +401,9 @@ function rxGrid(record, options = {}) {
       const added = !uncomparable && info?.state === "added";
       const methodChanged = !uncomparable && Boolean(info?.methodChanged);
       const anyChanged = !globalUncomparable && Boolean(info?.anyChanged);
+      // An unrelated packing question does not invalidate a known dose change.
+      if (hasPrev && currPaired.has(pos) && info?.regimenChanged && !info.scheduleUncertain &&
+          info.state !== "uncertain" && info.state !== "added") confirmedPriorChangedKeys.add(row.dataset.key);
       const daysOnlyDiff = Boolean(hasPrev && !uncomparable && !methodChanged && !info?.ixDiff &&
         info?.state === "changed" && info.fields.length && info.fields.every(k => k === "days" || k === "times"));
       const methodComparison = uncomparable ? "uncomparable" : !hasPrev ? "none" : added ? "added" : methodChanged ? "changed" : "same";
@@ -413,13 +426,65 @@ function rxGrid(record, options = {}) {
       comparisonByRp.set(rp, sum);
     }
   };
-  const keepOrigin = (rec, {copied = false} = {}) => {
-    if (!rec) return null;
-    const next = {};
-    if (!copied && rec.paper_origin) next.paper_origin = rec.paper_origin;
-    if (!copied && rec.three_layer) next.three_layer = rec.three_layer;
-    if (rec.prescription_kind) next.prescription_kind = rec.prescription_kind;
-    return Object.keys(next).length ? {...next, ...rowPositions()} : null;
+  const dayProduct = row => ({...grid.mixMember(row), usage: grid.rpOf(row).inputs.usage.value.trim()});
+  const sameProduct = (line, product) => Boolean(line?.drug_name?.trim() && line.drug_name.trim() === product.name &&
+    (!line.drug_code || line.drug_code === product.code) && (!line.code_system || line.code_system === product.system));
+  const sameCourse = (line, product) => sameProduct(line, product) && (!line.usage || line.usage === product.usage);
+  // The input order belongs to this one read. Keep only the resulting facts on stable row keys.
+  const daySources = (rec, saved = false) => {
+    if (!rec || (!saved && !rec.three_layer && !rec.paper_origin)) return null;
+    const view = rec.three_layer, layers = view?.layers;
+    const paper = layers?.paper_origin?.present ? layers.paper_origin : rec.paper_origin;
+    const registered = layers?.registered, trace = registered?.trace ?? rec.paper_origin?.trace ?? paper?.trace;
+    const products = allRows().map(dayProduct).filter(product => product.name);
+    const originalIds = trace ? trace.row_ids : registered?.lines?.map(line => line.origin_position);
+    const mapped = trace || originalIds?.some(id => id != null);
+    const paperLine = (product, index) => {
+      if (!paper?.lines?.length) return null;
+      if (mapped) {
+        if (!Array.isArray(originalIds) || originalIds.length !== products.length) return null;
+        const id = originalIds[index];
+        if (!Number.isSafeInteger(id) || id < 1 || originalIds.indexOf(id) !== originalIds.lastIndexOf(id) ||
+            trace?.excluded?.includes(id)) return null;
+        const line = paper.lines[id - 1];
+        if (line?.origin_position != null && line.origin_position !== id) return null;
+        return sameProduct(line, product) ? line : null;
+      }
+      // Older records without a trace need a unique match in both directions.
+      const matches = (line, drug) => line.drug_code && line.code_system && sameCourse(line, drug);
+      const candidates = paper.lines.filter(line => matches(line, product));
+      if (candidates.length !== 1 || products.filter(drug => matches(candidates[0], drug)).length !== 1) return null;
+      return candidates[0];
+    };
+    // Only checked one-to-one pairs identify a dispensing result. A legacy index is positional.
+    const pairs = view?.comparisons?.registered_vs_dispensed?.rows || [];
+    const dispensedLine = (position, product) => {
+      if (!registered?.present || !registered.lines || !layers?.dispensed?.present || view.recheck_dispensing) return null;
+      const matches = pairs.filter(pair => pair.prescription_position === position);
+      if (matches.length !== 1) return null;
+      const pair = matches[0], source = pair.source_position;
+      if (!Number.isSafeInteger(source) || source < 1 || pairs.filter(p => p.source_position === source).length !== 1 ||
+          !["same", "different"].includes(pair.status) ||
+          pair.changed_fields?.some(key => ["drug", "ingredient", "strength", "form"].includes(key))) return null;
+      const line = layers.dispensed.lines?.[source - 1];
+      return pair.changed_fields?.includes("brand") || sameProduct(line, product) ? line : null;
+    };
+    const byKey = new Map();
+    products.forEach((product, i) => {
+      if (registered?.lines && (registered.lines.length !== products.length || !sameCourse(registered.lines[i], product))) return;
+      const source = rec.lines?.[i];
+      if (rec.lines && (rec.lines.length !== products.length || !sameCourse(source, product))) return;
+      byKey.set(product.key, {product, saved: saved ? source?.days : null, paper: paperLine(product, i)?.days,
+        dispensed: dispensedLine(i + 1, product)?.days});
+    });
+    return {byKey, hasPaper: Boolean(paper)};
+  };
+  const keepOrigin = (rec, {copied = false} = {}) => rec && ({
+    prescription_kind: rec.prescription_kind, days: copied ? null : daySources(rec, Boolean(rec.prescription_id)),
+  });
+  const currentDays = (snapshot, product) => {
+    const facts = snapshot?.byKey.get(product.key);
+    return facts && rxEqual(facts.product, product) ? facts : null;
   };
   const rxKind = () => {
     const live = grid.prescriptionKind?.() ?? table.closest("form")?.querySelector('[name="prescription_kind"]')?.value;
@@ -433,67 +498,22 @@ function rxGrid(record, options = {}) {
       for (const row of drugs) {rowDaysChips.delete(row); syncRowDaysChips(row);}
     };
     if (!daysVal) {clearNotes(); return "";}
-    const cmpThreeLayer = comparisonData?.three_layer || null;
-    const threeLayer = cmpThreeLayer || originRecord?.three_layer || null;
-    const cmpPaper = cmpThreeLayer?.layers?.paper_origin?.present ? cmpThreeLayer.layers.paper_origin : null;
-    const paperOrigin = cmpPaper || (originRecord?.three_layer?.layers?.paper_origin?.present ? originRecord.three_layer.layers.paper_origin : (originRecord?.paper_origin || null));
-    const paperSrc = cmpPaper ? comparisonRows : originRecord;
-    const dispSrc = cmpThreeLayer ? comparisonRows : originRecord;
-    const paperLines = Array.isArray(paperOrigin?.lines) ? paperOrigin.lines : null;
-    const rowIds = (cmpPaper ? cmpThreeLayer : originRecord?.three_layer)?.layers?.registered?.trace?.row_ids || paperOrigin?.trace?.row_ids;
-    const hasTrace = Boolean(paperSrc) && Array.isArray(rowIds) && rowIds.length === paperSrc.count;
-    const dispLines = threeLayer?.layers?.dispensed?.present && Array.isArray(threeLayer.layers.dispensed.lines) ? threeLayer.layers.dispensed.lines : null;
-    const regLines = Array.isArray(threeLayer?.layers?.registered?.lines) ? threeLayer.layers.registered.lines : null;
-    const cmpRows = Array.isArray(threeLayer?.comparisons?.registered_vs_dispensed?.rows) ? threeLayer.comparisons.registered_vs_dispensed.rows : null;
-    const sameDrug = (line, row) => {
-      if (!line) return false;
-      if (line.drug_code && row.dataset.code && line.drug_code !== row.dataset.code) return false;
-      const sameCode = Boolean(line.drug_code && row.dataset.code && line.drug_code === row.dataset.code);
-      const sameName = Boolean(line.drug_name?.trim()) && line.drug_name.trim() === row.inputs.drug_name.value.trim();
-      return sameCode || sameName;
-    };
-    const sourceCount = new Map(), rxCount = new Map();
-    if (cmpRows) {
-      for (const r of cmpRows) {
-        if (r.status === "dispensed_only" || r.status === "not_in_dispensed") continue;
-        if (Number.isInteger(r.source_position)) sourceCount.set(r.source_position, (sourceCount.get(r.source_position) || 0) + 1);
-        if (Number.isInteger(r.prescription_position) && Number.isInteger(r.source_position)) {
-          rxCount.set(r.prescription_position, (rxCount.get(r.prescription_position) || 0) + 1);
-        }
-      }
-    }
     const paperDiffs = [], dispDiffs = [];
+    const differs = days => days != null && String(days) !== "" && String(days) !== String(daysVal);
+    let editing = false;
     for (const row of drugs) {
-      if (!row.inputs.drug_name.value.trim()) continue;
-      const pPos = paperSrc?.posByKey.get(row.dataset.key);
-      if (pPos && paperLines && (hasTrace || paperLines.length === paperSrc.count)) {
-        const originPos = hasTrace ? rowIds[pPos - 1] : pPos;
-        const paperLine = Number.isInteger(originPos) && originPos >= 1 ? paperLines[originPos - 1] : null;
-        if (paperLine && paperLine.days != null && String(paperLine.days) !== "" && String(paperLine.days) !== String(daysVal) && sameDrug(paperLine, row)) {
-          paperDiffs.push({row, days: String(paperLine.days)});
-        }
-      }
-      const dPos = dispSrc?.posByKey.get(row.dataset.key);
-      if (dPos && dispLines && cmpRows && (!regLines || (regLines.length === dispSrc.count && sameDrug(regLines[dPos - 1], row)))) {
-        const matches = cmpRows.filter(r =>
-          r.status !== "unknown" && r.status !== "dispensed_only" && r.status !== "not_in_dispensed" &&
-          !r.changed_fields?.some(f => f === "drug" || f === "ingredient") &&
-          ((r.prescription_position === dPos && Number.isInteger(r.source_position)) || (r.index === dPos && r.dispensed)));
-        if (matches.length === 1) {
-          const match = matches[0];
-          const srcPos = match.source_position;
-          if (!Number.isInteger(srcPos) || (sourceCount.get(srcPos) === 1 && rxCount.get(dPos) === 1)) {
-            const dispLine = Number.isInteger(srcPos) ? dispLines[srcPos - 1] : match.dispensed;
-            const ok = regLines ? (Number.isInteger(srcPos) || sameDrug(match.prescribed || dispLine, row)) : sameDrug(match.prescribed || dispLine, row);
-            const dispDays = dispLine?.days;
-            if (ok && dispDays != null && String(dispDays) !== "" && String(dispDays) !== String(daysVal)) {
-              dispDiffs.push({row, days: String(dispDays)});
-            }
-          }
-        }
-      }
+      const product = dayProduct(row);
+      if (!product.name) continue;
+      const stored = currentDays(originRecord?.days, product), preview = currentDays(comparisonRows, product);
+      const paper = (comparisonRows?.hasPaper ? preview : stored)?.paper;
+      const dispensed = (comparisonData?.three_layer ? preview : stored)?.dispensed;
+      const paperDiff = differs(paper), dispDiff = differs(dispensed);
+      if (paperDiff) paperDiffs.push({row, days: String(paper)});
+      if (dispDiff) dispDiffs.push({row, days: String(dispensed)});
+      // A preview also has a "registered" layer. Only a saved line establishes the effective days.
+      if (stored?.saved == null ? paperDiff || dispDiff : differs(stored.saved)) editing = true;
     }
-    if (!paperDiffs.length && !dispDiffs.length) {clearNotes(); return daysVal + daysUnit;}
+    if (!paperDiffs.length && !dispDiffs.length) {clearNotes(); return (editing ? "入力中" : "") + daysVal + daysUnit;}
     const notesByRow = new Map();
     const addNote = (row, text, tone) => {
       const list = notesByRow.get(row) || [];
@@ -504,8 +524,8 @@ function rxGrid(record, options = {}) {
     const dispVals = [...new Set(dispDiffs.map(d => d.days))];
     const paperUniform = paperDiffs.length > 0 && paperDiffs.length === drugs.length && paperVals.length === 1;
     const dispUniform = dispDiffs.length > 0 && dispDiffs.length === drugs.length && dispVals.length === 1;
-    let text = `処方${daysVal}${daysUnit}`;
-    if (paperUniform) text += `（原本${paperVals[0]}${daysUnit}）`;
+    let text = (editing ? "入力中" : "処方") + daysVal + daysUnit;
+    if (paperUniform) text = editing ? `原処方${paperVals[0]}${daysUnit}／${text}` : `${text}（原本${paperVals[0]}${daysUnit}）`;
     else if (paperDiffs.length) {
       text += `・原本差${paperDiffs.length}薬`;
       for (const {row, days: d} of paperDiffs) addNote(row, `原本${d}${daysUnit}`, "info");
@@ -524,7 +544,12 @@ function rxGrid(record, options = {}) {
     return text;
   };
   grid.hasPriorRegimenChange = row => Boolean(row && confirmedPriorChangedKeys.has(row.dataset.key));
-  grid.setComparison = data => {comparisonData = data || null; comparisonRows = comparisonData ? rowPositions() : null; rebuildComparison(); for (const rp of rps()) rp.refreshHead();};
+  grid.setComparison = data => {
+    comparisonData = data || null;
+    comparisonRows = daySources(data);
+    rebuildComparison();
+    for (const rp of rps()) rp.refreshHead();
+  };
   grid.dispensingSummary = () => {
     rebuildComparison();
     const prevConfirmed = prevPeriodConfirmed(comparisonData);
@@ -546,8 +571,7 @@ function rxGrid(record, options = {}) {
         sameDrugCount: cmp.sameDrugs, instructionDiffCount: cmp.instructionDiffs,
         sharedPack: rp.sharedPack || "", periodText: shortPeriod(rp.inputs.started_on.value, rp.inputs.ended_on.value)};
     });
-    const omittedCandidateCount = (comparisonData?.omitted_candidates?.length || 0) + (comparisonData?.marks?.missing?.length || 0);
-    return {rps: rpSummaries, drugs, omittedCandidateCount};
+    return {rps: rpSummaries, drugs, ...omittedCounts()};
   };
   grid.refreshHeads = issues => {
     // Redraw the live legend only on a change of review state, including a restored dose or period.
