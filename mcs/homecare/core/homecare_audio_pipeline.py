@@ -289,8 +289,7 @@ _INTAKE_CHECKS = ContextVar("audio_intake_checks", default=None)
 @contextmanager
 def prepare_intake(db, *, root=HOME, criteria_path=None, now=None, macos_version=None, arch=None):
     """録音の書込み要求1件に限り、現行構成と代替構成の大きなファイルを取引前に照合する。"""
-    if (db.in_transaction or not audio.recording_enabled(db)
-            or settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True or not _has_jobs_table(db)):
+    if db.in_transaction:
         yield
         return
     root = Path(root)
@@ -302,11 +301,14 @@ def prepare_intake(db, *, root=HOME, criteria_path=None, now=None, macos_version
             checks[key] = _prepare_model_check(db, *key, macos_version=macos_version, arch=arch)
         return checks[key] is not None
 
-    active = approval.check_v2_readiness(root, criteria_path=criteria_path, now=now)
-    if active.ready and prepare(active) and active.diarizer_mode != "none":
-        for fallback in _approved_fallbacks(root, criteria_path=criteria_path, now=now):
-            if prepare(fallback):
-                break
+    if (audio.recording_enabled(db) and settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is True
+            and _has_jobs_table(db)):
+        active = approval.check_v2_readiness(root, criteria_path=criteria_path, now=now)
+        if active.ready and prepare(active) and active.diarizer_mode != "none":
+            for fallback in _approved_fallbacks(root, criteria_path=criteria_path, now=now):
+                if prepare(fallback):
+                    break
+    # 録音が無効なら空の照合結果を渡す。取引内で設定が変わっても未照合の構成を使わない。
     token = _INTAKE_CHECKS.set(checks)
     try:
         yield
@@ -318,6 +320,8 @@ def _intake_entity(root, choice, *, macos_version, arch):
     """承認と同意は毎回読む。照合後に切り替わった構成や、変更された実体には受付しない。"""
     key = (root, choice.config_digest, choice.diarizer_mode)
     checks = _INTAKE_CHECKS.get()
+    if checks is not None and key not in checks:
+        return None
     candidate = _verify_entity(*key, macos_version=macos_version, arch=arch, verify_hashes=checks is None)
     if checks is not None and not _unchanged(checks.get(key)):
         return None

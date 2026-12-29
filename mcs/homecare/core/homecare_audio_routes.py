@@ -165,15 +165,17 @@ def write_piece(db, body, op, ctx):
 
 
 def write_stop(db, body, op, ctx):
+    received_at = ctx.stop_received_at
     if _is_meeting_request(body):
         with transaction(db):
             return {"segment": audio.stop_meeting_tx(
                 db, _meeting_id(db, body, ctx), _id(body.get("audio")), body.get("last_seq"),
                 actor=body.get("actor"), actor_context=ctx.actor_context, reason=body.get("reason", "stopped"),
+                received_at=received_at,
             )}
     with transaction(db):
         return {"segment": audio.stop_tx(db, _visit_id(db, body, ctx), _id(body.get("audio")), body.get("last_seq"),
-                                         actor=body.get("actor"), reason=body.get("reason"))}
+                                         actor=body.get("actor"), reason=body.get("reason"), received_at=received_at)}
 
 
 def write_refuse(db, body, op, ctx):

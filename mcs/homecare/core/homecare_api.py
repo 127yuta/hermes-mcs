@@ -10,6 +10,7 @@ import hashlib
 from itertools import islice
 import json
 import sqlite3
+import time
 
 import homecare_auth
 import homecare_locations
@@ -1833,6 +1834,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
         with homecare_auth.bounded(level), ExitStack() as preparation:
             homecare_auth.require_level(spec["level"])
             if op in ("audio.start", "audio.stop", "audio.transcribe"):
+                if op == "audio.stop":
+                    ctx.stop_received_at = time.time()
                 # 制限起動の取引を開く前にモデルの照合を済ませ、書込み時は handle で範囲を再確認する。
                 if scoped:
                     _require_write_scope(db, op, body, allowed)

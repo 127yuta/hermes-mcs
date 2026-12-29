@@ -435,9 +435,10 @@ def _meeting_samples(db, meeting_id):
                       (meeting_id,)).fetchone()[0]
 
 
-def _live(row, now):
-    """A recording segment counts as live only while pieces keep arriving and its keeping period has not passed."""
-    return row["state"] == "recording" and now - row["updated_at"] <= IDLE_SECONDS and row["delete_after"] > now
+def _live(row, now, *, received_at=None):
+    """Measure the idle gap at receipt, before model checks. The retention deadline still applies at write time."""
+    gap_at = now if received_at is None else received_at
+    return row["state"] == "recording" and gap_at - row["updated_at"] <= IDLE_SECONDS and row["delete_after"] > now
 
 
 def _project_segments(rows, now):
@@ -866,9 +867,10 @@ def piece_meeting_tx(db, meeting_id, audio_id, seq, pcm_b64, *, actor, actor_con
     return _commit_piece_tx(db, row, audio_id, seq, data, refusal, {"meeting_id": meeting_id}, actor=actor, now=now)
 
 
-def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, reason, audit_context, now):
+def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, reason, audit_context, now, received_at):
     if row["state"] == "recording":
-        whole = reason != "interrupted" and last_seq == row["next_seq"] - 1 and _live(row, now)
+        whole = (reason != "interrupted" and last_seq == row["next_seq"] - 1
+                 and _live(row, now, received_at=received_at))
         _close(db, "audio_id=?", (audio_id,), whole=whole, now=now)
         audit(db, actor, "audio.stop", audio_id, None, {
             **audit_context, "state": "sealed" if whole else "interrupted",
@@ -876,7 +878,7 @@ def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, reason, audit_contex
         })
 
 
-def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None):
+def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None, received_at=None):
     """Close a segment. It is whole only when a person stopped it or closed its screen (``reason``) and the device's
     last piece is the last one received; anything else keeps a gap. Stopping is always allowed."""
     if not db.in_transaction:
@@ -889,11 +891,12 @@ def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None):
         raise InvalidFields(["reason"])
     row = _row(db, visit_id, audio_id)
     _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, reason=reason,
-                     audit_context={"visit_id": visit_id}, now=now)
+                     audit_context={"visit_id": visit_id}, now=now, received_at=received_at)
     return public(_row(db, visit_id, audio_id))
 
 
-def stop_meeting_tx(db, meeting_id, audio_id, last_seq, *, actor, actor_context=None, reason="stopped", now=None):
+def stop_meeting_tx(db, meeting_id, audio_id, last_seq, *, actor, actor_context=None, reason="stopped", now=None,
+                    received_at=None):
     """Close a conference/meeting recording segment cleanly."""
     if not db.in_transaction:
         raise RuntimeError("audio write outside transaction")
@@ -907,7 +910,7 @@ def stop_meeting_tx(db, meeting_id, audio_id, last_seq, *, actor, actor_context=
         raise InvalidFields(["reason"])
     row = _meeting_row(db, meeting_id, audio_id)
     _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, reason=reason,
-                     audit_context={"meeting_id": meeting_id}, now=now)
+                     audit_context={"meeting_id": meeting_id}, now=now, received_at=received_at)
     return public(_meeting_row(db, meeting_id, audio_id))
 
 

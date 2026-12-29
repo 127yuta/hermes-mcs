@@ -1191,8 +1191,9 @@ def test_unreadable_receipt_directory_does_not_authorize_an_unverified_fallback(
 def test_api_intake_verifies_once_before_its_write_and_rejects_a_changed_model(env, monkeypatch, allowed):
     db, root, actor = env["db"], env["root"], env["actor"]
     visit = _new_visit(db, actor, env["patient"])
-    clock = SimpleNamespace(time=lambda: NOW_BASE + 10)
-    for module in (approval, audio, pipeline):
+    now = NOW_BASE + 10
+    clock = SimpleNamespace(time=lambda: now)
+    for module in (approval, audio, pipeline, homecare_api):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
     monkeypatch.setattr(transcription, "ready", lambda *a, **kw: _READY(*a, root=root, **kw))
@@ -1209,7 +1210,9 @@ def test_api_intake_verifies_once_before_its_write_and_rejects_a_changed_model(e
 
     @contextmanager
     def prepare_request(conn):
+        nonlocal now
         with prepare(conn, root=root):
+            now += 2
             if replace:
                 replace_weights(b"*" * len(original))
             yield
@@ -1245,6 +1248,8 @@ def test_api_intake_verifies_once_before_its_write_and_rejects_a_changed_model(e
     replace = False
     aid = request("audio.start", **start)["segment"]["audio_id"]
     request("audio.piece", audio=aid, seq=0, pcm=base64.b64encode(b"\x05" * 32000).decode())
+    # 14秒で届いた停止要求は、事前照合に2秒かかっても通信の途切れにしない。
+    now += audio.IDLE_SECONDS - 1
     replace = True
     assert request("audio.stop", audio=aid, last_seq=0, reason="stopped")["segment"]["state"] == "sealed"
     assert db.execute("SELECT 1 FROM visit_transcripts WHERE audio_id=?", (aid,)).fetchone() is None
@@ -1253,6 +1258,27 @@ def test_api_intake_verifies_once_before_its_write_and_rejects_a_changed_model(e
     assert request("audio.transcribe", audio=aid, expected_version=None)["queued"]
     job = db.execute("SELECT * FROM visit_transcript_jobs WHERE audio_id=?", (aid,)).fetchone()
     assert (job["config_digest"], job["fallback_none_config_digest"]) == (env["digest_diar"], env["digest_none"])
+
+
+def test_switching_off_recording_does_not_hash_models_when_stopping(env, monkeypatch):
+    db, root, actor = env["db"], env["root"], env["actor"]
+    visit = _new_visit(db, actor, env["patient"])
+    aid = _record_audio(db, actor, visit, stop_reason=None)
+    _set_flag(db, audio.ENABLED_KEY, False, actor)
+    clock = SimpleNamespace(time=lambda: NOW_BASE + 5)
+    for module in (approval, audio, pipeline, homecare_api):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
+    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: _ENQUEUE(*a, root=root, **kw))
+    prepare = pipeline.prepare_intake
+    monkeypatch.setattr(pipeline, "prepare_intake", lambda conn: prepare(conn, root=root))
+    monkeypatch.setattr(reg, "_stream_sha256_nofollow", lambda path: pytest.fail("unexpected artifact read"))
+    result = homecare_api.write(
+        db, "audio.stop", {"actor": actor, "visit": visit, "audio": aid, "last_seq": 1, "reason": "stopped"},
+        registry=REGISTRY, allowed={11}, actor_context=_session(actor),
+    )
+    assert result["segment"]["state"] == "sealed"
+    assert db.execute("SELECT 1 FROM visit_transcripts WHERE audio_id=?", (aid,)).fetchone() is None
 
 
 @pytest.mark.parametrize("silent", [True, False])
