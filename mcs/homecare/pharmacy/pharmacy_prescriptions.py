@@ -664,7 +664,7 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
     return origin
 
 
-def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
+def _bind_portion_codes(values, lines, prep, *, before=None, copied=None, read=None):
     """Only a reviewed paper or an explicit row of the previous prescription can supply timing codes."""
     paper = prep.get("paper_origin")
     source = copied or (before if before and not before.get("paper_origin") else None)
@@ -672,7 +672,8 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
     if paper:
         if any(map(any, codes)):
             raise InvalidFields(["paper_origin"])
-        paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values)
+        paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values,
+                                          read_products=read["terms"].get("paper_products") if read else None)
     elif any(map(any, codes)):
         if "lines" in values:
             if "copy_row_ids" not in values:
@@ -704,7 +705,7 @@ def _instruction_lines(lines, prep, row_ids):
 
 def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=None, copied=None, read=None):
     """Validate retained sources, qualifications and confirmations against the same finalized targets."""
-    _bind_portion_codes(values, lines, prep, before=before, copied=copied)
+    _bind_portion_codes(values, lines, prep, before=before, copied=copied, read=read)
     prior = before or copied
     if prior and (prior.get("instructions") or prior.get("medication_changes")) and (before or "copy_row_ids" in prep):
         # A copy names positions in its immediate source. Paper corrections use each edition's own trace.

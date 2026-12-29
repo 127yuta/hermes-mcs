@@ -396,16 +396,20 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
                          if check["kind"] == "prep" and check.get("scope") == "rx")
     origin_json = (json.dumps(paper_origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                    if paper_origin is not None else None)
+    # 211 の単位換算まで終えた下書きから、除外前の全行について確定した製品だけを残す。
+    lines = draft["record"]["lines"]
+    paper_products = (tuple(products.product_key(row["code_system"], row["drug_code"]) for row in lines)
+                      if paper_origin is not None else ())
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
                 scan_id=scan_id, read_key=key, source_kind=parsed.get("format", "techo"), source_version=parsed["version"],
                 source_position=index + 1, dispensing_no=rx.get("dispensing_no"), source_issued_on=rx.get("issued_on"),
                 dispensed_on=draft["dispensed_on"], patient_match=match,
                 source_institution=(rx["institution"] or {}).get("name") or None, source_department=rx["department"] or None,
                 source_institution_code=context.institution_code(parsed, rx), source_lines=context.source_lines(parsed, rx, draft),
-                line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages, usage_rules=rules,
+                line_rps=tuple(line["rp_no"] for line in lines), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires,
                 read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json,
-                pending_prep=pending_prep)
+                pending_prep=pending_prep, paper_products=paper_products)
 
 
 def _parts(scan, symbols, result, failures):
@@ -1081,6 +1085,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
         terms.update(institution_code=held.source_institution_code,
                      read_key_version=held.read_key_version,
                      legacy_read_key=held.legacy_read_key,
+                     paper_products=held.paper_products,
                      source_lines=[(row.form, row.quantity, row.usage_code_type, row.usage_code,
                                     row.form_unresolved, row.conversion_unresolved, row.portions_unresolved)
                                    for row in held.source_lines])

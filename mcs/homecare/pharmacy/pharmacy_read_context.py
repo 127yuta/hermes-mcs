@@ -79,6 +79,7 @@ class Read:
     legacy_read_key: str | None = None
     paper_origin_json: str | None = None
     pending_prep: tuple[str, ...] = ()  # 81 で対象を特定できなかった一包化・粉砕の種別だけ。
+    paper_products: tuple[tuple[str, str] | None, ...] = ()  # 原行順の読取時の製品。原本のコードとは別に保持する。
 
     @property
     def patient_version(self):

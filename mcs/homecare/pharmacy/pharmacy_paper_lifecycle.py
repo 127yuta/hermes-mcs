@@ -1256,19 +1256,36 @@ def _paper_row_id(target):
     return (target["origin_key"], target.get("origin_position")) if target else None
 
 
+def _read_product_keys(originals, read_products, lines):
+    """初回の照合だけ、原本と登録の製品を読取時のコードにそろえる。原本や登録値は書き換えない。"""
+    if len(originals) != len(read_products):
+        raise InvalidFields(["paper_origin"])
+    keys, aliases = [], {}
+    for row, selected in zip(originals, read_products, strict=True):
+        # 原本の有効なコードを直接入力した場合も、同じ原行で特定した製品と照合する。
+        direct = product_key(row["code_system"] or row["code_type"], row["drug_code"])
+        keys.append(selected or direct)
+        if direct and selected:
+            aliases[direct] = selected
+    return keys, [aliases.get(key, key) for key in map(_line_product, lines)]
+
+
 class _PaperBindings:
     """採用した原行、同じ製品の別明細、対応のない追加行を同じ版の中で照合する。"""
 
-    def __init__(self, lines, targets):
+    def __init__(self, lines, targets, *, products=None):
         self.lines = lines
         self.by_origin = {}
+        self.origin_products = {}
         self.by_product = {}
         self.groups = {}
-        for index, (row, target) in enumerate(zip(lines, targets, strict=True), 1):
-            product, origin = _line_product(row), _paper_row_id(target)
+        keys = map(_line_product, lines) if products is None else products
+        for index, (row, target, product) in enumerate(zip(lines, targets, keys, strict=True), 1):
+            origin = _paper_row_id(target)
             entry = (index, row, target)
             if origin:
                 self.by_origin[origin] = entry
+                self.origin_products[origin] = product
             self.by_product.setdefault(product, []).append(row)
             self.groups.setdefault((product, origin), []).append(entry)
 
@@ -1308,7 +1325,7 @@ def _paper_sources(previous, current, *, prior, trace):
         _, source, _ = previous.by_origin[origin]
         if prior:
             sources[origin] = source
-        product, replacement = _line_product(source), _line_product(line)
+        product, replacement = previous.origin_products[origin], current.origin_products[origin]
         if product != replacement:
             # 他の行と入れ替わらない製品の選び直しは許可する。
             if not trace or product in moved or replacement in moved:
@@ -1360,7 +1377,7 @@ def _bind_legacy_correction(saved, current):
                 line["portion_codes"] = checked
 
 
-def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
+def bind_paper_lines(origin, lines, *, before=None, editing_lines=False, read_products=None):
     """原本の行識別を固定し、採用した行の時点だけを登録処方へ渡す。"""
     prior = (before or {}).get("paper_origin") or {}
     trace = origin.get("trace")
@@ -1381,13 +1398,16 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
             if codes := saved.get("portion_codes"):
                 line["portion_codes"] = _checked_codes(line, index, codes, saved)
         return
-    current = _PaperBindings(lines, _paper_targets(origin, lines))
+    original_keys = registered_keys = None
+    if read_products is not None:
+        original_keys, registered_keys = _read_product_keys(origin["lines"], read_products, lines)
+    current = _PaperBindings(lines, _paper_targets(origin, lines), products=registered_keys)
     if prior:
         saved = before["lines"]
         previous = _PaperBindings(saved, _paper_targets(prior, saved))
     else:
         # 初回は除外した原行の薬や用法が、採用した別の行に移っていないかも調べる。
-        previous = _PaperBindings(origin["lines"], origin["lines"])
+        previous = _PaperBindings(origin["lines"], origin["lines"], products=original_keys)
     sources = _paper_sources(previous, current, prior=prior, trace=trace)
     if prior and not old:
         _bind_legacy_correction(previous, current)

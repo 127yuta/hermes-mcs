@@ -33,6 +33,10 @@ def _raw(rows):
     return ("\r\n".join(rows) + "\r\n\x1a").encode("shift_jis")
 
 
+def _candidate(code):
+    return code, origin.lookup({code})[code]
+
+
 def _packing(method):
     return {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
             "targets": [{"scope": "line", "number": 1}], "value": {"method": method}}
@@ -361,9 +365,9 @@ class TestPaperTrace(TestCase):
         self.assertEqual(again["fill"]["original"]["portions"], again["scanned_fill"]["portions"])
         self.assertEqual(again["fill"]["registered"], [{"position": 1, "days": 14, "times": None}])
 
-    def _two_split_products(self, *extra, second_usage=origin.USAGE):
+    def _two_split_products(self, *extra, second_usage=origin.USAGE, second_drug="2,690000012,合成後発錠５ｍｇ"):
         self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,20", "102,2,10,20", f"111,2,1,,{second_usage},2",
-                         "201,2,1,1,2,690000012,合成後発錠５ｍｇ,2,1,錠", *extra)
+                         f"201,2,1,1,{second_drug},2,1,錠", *extra)
 
     def _reject_paper_assignment(self, body, digest, field="paper_origin"):
         with self.assertRaises(InvalidFields) as preview:
@@ -398,9 +402,7 @@ class TestPaperTrace(TestCase):
         saved = self.save(correct, expected_digest=shown["digest"])
         self._assert_reordered_split(shown, saved["prescription_id"])
 
-    def test_initial_qr_registration_cannot_give_an_excluded_product_another_rows_split(self):
-        self._two_split_products()
-        correct = self.request("split", row_ids=(2,), excluded=(1,))
+    def _check_second_product_only(self, correct):
         shown = self.write("preview", correct)
         wrong = deepcopy(correct)
         wrong["read"].update(row_ids=[1], excluded=[2])
@@ -418,6 +420,97 @@ class TestPaperTrace(TestCase):
         previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
                                       registry=REGISTRY)["previous"]
         self.assertEqual([r["original"] for r in previous["fill_basis"]["doses"]], [2])
+        portion, = previous["fill_basis"]["paper"]["portions"]
+        self.assertEqual((portion["positions"], portion["current"]), ([2], 10))
+        return saved
+
+    def test_initial_qr_registration_cannot_give_an_excluded_product_another_rows_split(self):
+        self._two_split_products()
+        self._check_second_product_only(self.request("split", row_ids=(2,), excluded=(1,)))
+
+    def test_yj_product_is_checked_even_when_excluded_without_overwriting_the_paper(self):
+        self._two_split_products(second_drug="4,9990000F1001,合成後発錠５ｍｇ")
+        with patch.object(session, "_candidate_lookup", return_value={"code": {"9990000F1001": _candidate("690000012")}}):
+            correct = self.request("split", row_ids=(2,), excluded=(1,))
+        # 確認・保存では検索結果を取り直せない。撮影時の製品と、現在の選択の両方を検証する。
+        forged = deepcopy(correct)
+        forged["read"].update(row_ids=[1], excluded=[2], paper_products=[None, None])
+        self._reject_paper_assignment(forged, "0" * 64, "read")
+        forged = deepcopy(correct)
+        forged["values"]["lines"][0]["selection_digest"] = "0" * 64
+        self._reject_paper_assignment(forged, "0" * 64, "lines.1.drug_name.selection")
+        saved = self._check_second_product_only(correct)
+        for record in (saved, self.history(saved["prescription_id"])):
+            original = record["paper_origin"]["lines"][1]
+            self.assertEqual((original["code_type"], original["code_system"], original["drug_code"]),
+                             ("yj", "", "9990000F1001"))
+            self.assertNotIn("paper_products", record["paper_origin"])
+        again = self.scan("split")
+        self.assertEqual(again["duplicate"]["prescription_id"], saved["prescription_id"])
+        self.assertEqual([p["current"] for p in again["fill"]["portions"]], [10])
+
+    def test_code_and_name_candidates_keep_strengths_and_dose_times_across_reorder_and_insertion(self):
+        self._two_split_products("221,2,1,1.5,0.5,,,,C3,C4,,,", "101,3,1,,18", "102,3,9,18",
+                                 f"111,3,1,,{origin.USAGE},2", "201,3,1,1,1,,合成後発錠１０ｍｇ,2,1,包",
+                                 "211,3,1,2", "221,3,1,1.5,0.5,,,,C5,C6,,,", second_drug="3,9990000F1001,合成後発錠５ｍｇ")
+        candidates = {"code": {"9990000F1001": _candidate("690000012")},
+                      "name": {"合成後発錠１０ｍｇ": _candidate("690000014")}}
+        with patch.object(session, "_candidate_lookup", return_value=candidates):
+            correct = self.request("split", timed=True, row_ids=(3, None, 2), excluded=(1,))
+        shown = self.write("preview", correct)
+        for ids, excluded in (([2, None, 3], [1]), ([1, None, 2], [3]), ([3, None, 1], [2])):
+            with self.subTest(ids=ids):
+                wrong = deepcopy(correct)
+                wrong["read"].update(row_ids=ids, excluded=excluded)
+                wrong["values"]["lines"][0]["days"] = 8
+                self._reject_paper_assignment(wrong, shown["digest"])
+        saved = self.save(correct, expected_digest=shown["digest"])
+        for record in (shown, self.history(saved["prescription_id"])):
+            rows = record["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual((rows[0]["unit"], rows[0]["standard_unit"], rows[0]["conversion"]), ("包", "錠", "2"))
+            self.assertEqual([(r["drug_code"], r["origin_position"], r["split_current"], r["portion_codes"])
+                              for r in rows], [("690000014", 3, 9, ["C5", "C6"]), ("690000002", None, None, []),
+                                               ("690000012", 2, 10, ["C3", "C4"])])
+
+    def test_name_and_receipt_for_the_same_product_keep_their_different_courses(self):
+        usage = "１日２回朝夕食前　服用"
+        self._split_case("281,1,1,1,3,後発品変更不可,", "101,2,1,,28", "102,2,14,28", f"111,2,1,,{usage},2",
+                         "201,2,1,1,6,999000001,合成先発錠５ｍｇ,2,1,錠")
+        with patch.object(session, "_candidate_lookup", return_value={"name": {"合成先発錠５ｍｇ": _candidate("690000011")}}):
+            correct = self.request("split", row_ids=(2,), excluded=(1,))
+        shown = self.write("preview", correct)
+        wrong = deepcopy(correct)
+        wrong["read"].update(row_ids=[1], excluded=[2])
+        self._reject_paper_assignment(wrong, shown["digest"])
+        saved = self.save(correct, expected_digest=shown["digest"])
+        row, = self.history(saved["prescription_id"])["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual((row["usage"], row["origin_position"], row["change_restrictions"]), (usage, 2, []))
+
+    def test_unresolved_and_selected_yj_allow_reselection_but_never_move_the_direct_code(self):
+        self._two_split_products(second_drug="4,9990000F1001,合成後発錠５ｍｇ")
+        unresolved = self.request("split", row_ids=(2,), excluded=(1,))
+        self.assertFalse(unresolved["values"]["lines"][0]["drug_code"])
+        with patch.object(session, "_candidate_lookup", return_value={"code": {"9990000F1001": _candidate("690000012")}}):
+            selected = self.request("split", row_ids=(2,), excluded=(1,))
+        code, replacement = _candidate("690000014")
+        for body in (unresolved, selected):
+            direct = deepcopy(body)
+            row, = direct["values"]["lines"]
+            row.pop("selection_digest", None)
+            row.update(code_system="yj", drug_code="9990000F1001", drug_name="合成後発錠５ｍｇ")
+            shown = self.write("preview", direct)
+            direct["read"].update(row_ids=[1], excluded=[2])
+            self._reject_paper_assignment(direct, shown["digest"])
+            body["values"]["lines"][0].update(code_system="mhlw_medicine", drug_code=code, drug_name=replacement["name"],
+                                              selection_digest=products.selection_digest("mhlw_medicine", code, replacement))
+        stale = self.write("preview", unresolved)
+        shown = self.write("preview", selected)
+        with self.assertRaises(InvalidFields) as error:
+            self.save(selected, expected_digest=stale["digest"])
+        self.assertEqual(error.exception.fields, ["expected_digest"])
+        saved = self.save(selected, expected_digest=shown["digest"])
+        row, = self.history(saved["prescription_id"])["three_layer"]["layers"]["registered"]["lines"]
+        self.assertEqual((row["drug_code"], row["origin_position"], row["split_current"]), (code, 2, 10))
 
     def test_initial_qr_registration_checks_the_excluded_course_of_the_same_product(self):
         correct = self.request("repeated_paper", row_ids=(3,), excluded=(1, 2))
