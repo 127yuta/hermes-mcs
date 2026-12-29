@@ -193,8 +193,11 @@ function checkInjectionPreparation() {
       dilute_add: "希釈液追加", dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"})) {
       v.prep_mode = mode;
       assert.ok(h.run("rxInstructionSummary")(ix).startsWith(label + "　"), label);
+      assert.equal(h.run("rxMethodLabel")(ix), label, "RP heading and instruction must agree");
       assert.ok(collapsed().includes(label), label);
     }
+    v.prep_mode = "unknown";
+    assert.equal(h.run("rxMethodLabel")(ix), "調製方法を要確認");
     v.prep_mode = "reconstitute_partial";
     v.note = "合成記載　溶解前20mg、溶解後10mLから一部採取";
     assert.match(collapsed(), /溶解前の規格と溶解後の全量.*溶解前20mg、溶解後10mL/);
@@ -310,6 +313,7 @@ async function checkDiluentCorrection() {
   try {
     await settle();
     const {grid} = form, [main, liquid] = grid.rows(), panel = form.querySelector(".rx-view-body");
+    assert.match(text(grid.rps()[0].querySelector(".rx-rp-head")), /希釈液追加/);
     const dose = () => form.querySelector('[data-rx-view="dose"]').click();
     const snapshot = () => JSON.stringify([grid.collect(), grid.collectInstructions(), form.dataset.unsaved, h.posts.length]);
     const before = snapshot();

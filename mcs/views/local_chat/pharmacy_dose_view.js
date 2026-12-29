@@ -307,6 +307,7 @@ function rxMethodLabel(item) {
     if (v.method === "excluded") return rxExclusionText(v.exclusion_reason);
     return [({one_pack: "一包化", separate: "別包"})[v.method] || "包装を確認", v.group_label].filter(Boolean).join(" ");
   }
+  if (item.kind === "injection_mix") return rxInjectionModeLabel(v.prep_mode);
   if (item.kind === "processing") return (RX_IX_PROC_METHODS[v.method] || "加工") + "・" + rxProcessingCheckLabel(item);
   return name;
 }

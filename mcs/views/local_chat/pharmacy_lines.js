@@ -101,6 +101,9 @@ const RX_INJECTION_TECHNIQUES = {single: "単回", intermittent: "間欠", drip:
 const RX_INJECTION_INGREDIENT_UNITS = ["mg", "μg", "g", "単位", "mEq"];
 const RX_INJECTION_MODES = {admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
   dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"};
+function rxInjectionModeLabel(mode) {
+  return Object.hasOwn(RX_INJECTION_MODES, mode) ? RX_INJECTION_MODES[mode] : "調製方法を要確認";
+}
 const RX_INJECTION_CONTAINERS = {bag: "バッグ", syringe: "シリンジ", cassette: "カセット",
   pump_reservoir: "ポンプ用容器", bottle: "ボトル", other: "その他の容器"};
 const RX_IX_MEANINGS = {single: "1回", day: "1日", total: "全量", preparation: "1調製", container: "1容器"};
@@ -350,7 +353,7 @@ function rxInstructionSummary(item, rx) {
     parts.push(route, technique, ...delivery, dose || "投与量の記載なし");
     if (rx) details.push(rxInstructionLine(...rxInjectionUseFields(v)));
   } else if (item.kind === "injection_mix") {
-    const mode = RX_INJECTION_MODES[v.prep_mode] || "調製方法を要確認";
+    const mode = rxInjectionModeLabel(v.prep_mode);
     if (!rx) parts[0] = mode;
     else if (v.prep_mode !== "admixture") parts.push(mode);
     if (v.bags) parts.push(`調製${v.bags}個`);

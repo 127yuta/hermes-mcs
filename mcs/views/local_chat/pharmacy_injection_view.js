@@ -102,10 +102,10 @@ function rxInjectionDose(body, model, entry, targets, overlaps) {
 
 function rxInjectionMix(body, entry, targets, drug) {
   const {item, number} = entry, v = item.value, components = v.components || [], diluent = v.diluent;
-  const mode = RX_INJECTION_MODES[v.prep_mode], container = RX_INJECTION_CONTAINERS[v.container];
+  const container = RX_INJECTION_CONTAINERS[v.container];
   const unit = v.container === "other" ? "個（その他の容器）" : container || "個";
   body.append(rxInjectionFacts([v.bags ? "調製数 " + v.bags + unit : "調製数を要確認",
-    v.total_volume ? "仕上がり " + rxInstructionDose(v.total_volume) : "仕上がり液量の記載なし"], mode || "調製方法を要確認"));
+    v.total_volume ? "仕上がり " + rxInstructionDose(v.total_volume) : "仕上がり液量の記載なし"], rxInjectionModeLabel(v.prep_mode)));
   const members = new Map(targets.map(row => [row.position, row]));
   const numbers = components.map(c => c.line_no);
   if (diluent?.line_no != null) numbers.push(diluent.line_no);
