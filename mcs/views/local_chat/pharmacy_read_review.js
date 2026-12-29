@@ -436,7 +436,8 @@ function rxReadNotes(form, draft) {
     else if (rpNo) specialRps.add(rpNo);
     else if (lineNo) specialLines.add(lineNo);
   };
-  const specialInstructionPattern = /(?:^|、)(?:漸減|隔日|用法の続き|部位|1回使用量|補足用法|補足)(?:：|$|、)|休薬|1日おき|おきに|曜日/;
+  const specialInstructionLabel = /(?:^|、)(?:漸減|隔日|用法の続き|部位|1回使用量|補足用法|補足)(?:：|$|、)/;
+  const specialScheduleText = /休薬|1日おき|おきに|隔日|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)|(?:[日月火水木金土]曜(?:日)?|[日月火水木金土](?:[・、][日月火水木金土])+)(?:のみ|だけ|ごと|に(?:服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射)|(?:服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射))/;
   for (const c of draft.checks || []) {
     if (c.kind === "usage" && c.rp) {
       if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
@@ -445,7 +446,8 @@ function rxReadNotes(form, draft) {
     } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
     else if (c.kind === "instruction_unresolved" && !safeKinds.has(c.instruction_kind)) {
       markSpecialTarget(c.scope, c.rp, c.line);
-    } else if (c.kind === "instruction" && typeof c.read === "string" && specialInstructionPattern.test(c.read)) {
+    } else if (c.kind === "instruction" && typeof c.read === "string" &&
+        (specialInstructionLabel.test(c.read) || specialScheduleText.test(c.read))) {
       markSpecialTarget(c.rp ? "rp" : c.line ? "line" : "prescription", c.rp, c.line);
     }
   }
@@ -481,12 +483,11 @@ function rxReadNotes(form, draft) {
       const readCode = typeof check?.code === "string" ? check.code.trim() : "";
       const hasSpecial = specialPrescription || origLineNos.some(no => specialLines.has(no)) ||
         [...rpNos].some(no => specialRps.has(no));
-      if (!draft.read_id || origRows.length !== rows.length || rpNos.size !== 1 || !srcRpNo ||
-          formUnresolved.has(srcRpNo) || checks.length !== 1 || !readText || !readForm ||
-          check.reason || hasSpecial || readPerDay === null) {
-        return {isRead: true, eligible: false, hasSpecial};
-      }
-      return {isRead: true, eligible: true, hasSpecial: false, readId: draft.read_id, srcRpNo, read: readText,
+      const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
+        !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);
+      if (!identified) return {isRead: true, eligible: false, hasSpecial};
+      const eligible = Boolean(origRows.length === rows.length && !check.reason && !hasSpecial);
+      return {isRead: true, eligible, hasSpecial, readId: draft.read_id, srcRpNo, read: readText,
         form: readForm, perDay: readPerDay, code: readCode, decidedByMapping: Boolean(check.source)};
     },
   };

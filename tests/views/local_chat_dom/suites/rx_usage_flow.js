@@ -569,26 +569,47 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
     focusUsage(c5); assert.equal(c5.querySelectorAll(".rx-usage-same").length, 1, "safe packing draft keeps reuse");
     h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, codeForm, c4.inputs.usage, RX_TEST_AM.code);
     assert.equal(c4.directions.reusableCandidate(), null, "paper schedule draft excludes source");
-    // 181/281 supplements (休薬・補足用法 1日おき) and instruction checks exclude both source and target; safe 一包化 keeps reuse.
-    const suppRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠"},
-      lines: [blank("合成通常薬1", 1, 1), blank("合成休薬薬2", 2, 1), blank("合成補足薬3", 3, 1), blank("合成一包化薬4", 4, 1)]};
+    // 181/281 supplements (休薬・補足用法 1日おき) and weekday dosing exclude both source and target;
+    // safe packing instructions (including bag weekday printing) keep reuse, while conflicting choices on
+    // supplement-bearing same-QR RPs still break QR uniqueness.
+    const suppRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠", 5: "錠", 6: "錠"},
+      lines: [blank("合成通常薬1", 1, 1), blank("合成休薬薬2", 2, 1), blank("合成補足薬3", 3, 1),
+        blank("合成一包化印字薬4", 4, 1), blank("合成曜日服用薬5", 5, 1), blank("合成通常薬6", 6, 1)]};
     const suppForm = h.run("rxForm")(1, suppRecord, () => {});
     h.run("rxReadNotes")(suppForm, {read_id: "scan-5", record: suppRecord, checks: [
       {kind: "usage", rp: 1, read: "合成略称", source: null, per_day: 1},
       {kind: "usage", rp: 2, read: "合成略称", source: null, per_day: 1, has_special_supplement: true},
       {kind: "usage", rp: 3, read: "合成略称", source: null, per_day: 1},
       {kind: "usage", rp: 4, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 5, read: "合成略称", source: null, per_day: 1},
+      {kind: "usage", rp: 6, read: "合成略称", source: null, per_day: 1},
       {kind: "instruction", rp: 2, read: "用法の続き：2週間服用1週間休薬"},
       {kind: "instruction", line: 3, read: "補足用法：1日おき"},
-      {kind: "instruction", rp: 4, read: "一包化"}]});
+      {kind: "instruction", rp: 4, read: "一包化：袋に曜日を印字"},
+      {kind: "instruction", rp: 5, read: "月曜日のみ服用"}]});
     await settle();
-    const [s1, s2, s3, s4] = suppForm.grid.rps();
+    const [s1, s2, s3, s4, s5, s6] = suppForm.grid.rps();
     h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s1.inputs.usage, RX_TEST_AM.code);
     focusUsage(s2); assert.equal(s2.querySelectorAll(".rx-usage-same").length, 0, "181 rest-period supplement excludes target");
     focusUsage(s3); assert.equal(s3.querySelectorAll(".rx-usage-same").length, 0, "281 supplementary usage excludes target");
-    focusUsage(s4); assert.equal(s4.querySelectorAll(".rx-usage-same").length, 1, "safe packing instruction keeps reuse");
-    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s2.inputs.usage, RX_TEST_AM.code);
+    focusUsage(s5); assert.equal(s5.querySelectorAll(".rx-usage-same").length, 0, "weekday dosing text excludes target");
+    focusUsage(s4); assert.equal(s4.querySelectorAll(".rx-usage-same").length, 1, "packing weekday print keeps reuse as target");
+    // Conflicting official usage on supplement-bearing RP breaks uniqueness for other same-QR RPs.
+    h.answers[candidates] = rxOfficial([bedUsage]); await typed(h, suppForm, s2.inputs.usage, bedUsage.code);
     assert.equal(s2.directions.reusableCandidate(), null, "181 rest-period supplement excludes source");
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 0, "conflicting choice on special-supplement RP blocks reuse");
+    // Switching s2 to the same official usage restores s1's reuse while keeping s2 itself ineligible as a source.
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s2.inputs.usage, RX_TEST_AM.code);
+    assert.equal(s2.directions.reusableCandidate(), null, "rest-period RP remains excluded as source");
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 1, "same official choice on special-supplement RP keeps unique reuse");
+    // Clearing s1 proves s2 alone never acts as a source, while s4 (packing weekday print) can act as a source.
+    h.type(suppForm, "", s1.inputs.usage);
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 0, "special-supplement RP alone never acts as source");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s4.inputs.usage, RX_TEST_AM.code);
+    assert.ok(s4.directions.reusableCandidate(), "packing weekday print keeps reuse as source");
+    focusUsage(s6); assert.equal(s6.querySelectorAll(".rx-usage-same").length, 1, "packing weekday print supplies reuse to sibling RP");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, suppForm, s5.inputs.usage, RX_TEST_AM.code);
+    assert.equal(s5.directions.reusableCandidate(), null, "weekday dosing text excludes source");
     // Losing original QR correspondence on an RP discards its QR-picked candidate instead of leaking to manual RPs.
     const lostRecord = {issued_on: "2026-12-20", product_units: {1: "錠"}, lines: [blank("合成QR元薬", 1, 1)]};
     const lostForm = h.run("rxForm")(1, lostRecord, () => {});

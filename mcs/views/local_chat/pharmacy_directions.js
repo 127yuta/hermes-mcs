@@ -462,8 +462,9 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const rp = usage.closest(".rx-rp"), host = usage.closest("form"), grid = host?.grid;
     if (!picked) return null;
     if (!pickContextValid(picked)) {clearPick(); return null;}
-    const rows = rpRows(grid, rp);
+    const rows = rpRows(grid, rp), readCtx = host?.readUsageInfo?.contextOf?.(rp);
     if (!selected || !rp?.isConnected || usage.value !== selected.name || rp.pendingInstructions?.() ||
+        (readCtx?.isRead && !readCtx.eligible) ||
         !rows.some(r => r.inputs?.drug_name?.value?.trim()) || countConflict() ||
         !isReusableEntry(selected, form.value) || hasSpecialDependency(grid, rp, host) || !entryFitsRp(selected, rp, grid)) return null;
     return {...selected};
@@ -487,7 +488,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     for (const other of grid.rps()) {
       if (other === rp || !other.isConnected) continue;
       const srcRead = readInfo ? readInfo.contextOf(other) : null;
-      const sameQr = Boolean(targetRead?.isRead && srcRead?.isRead && srcRead.eligible &&
+      const sameQr = Boolean(targetRead?.isRead && srcRead?.isRead && srcRead.readId &&
         srcRead.readId === targetRead.readId && srcRead.read === targetRead.read &&
         srcRead.form === targetRead.form && Number.isInteger(targetRead.perDay) && targetRead.perDay > 0 &&
         srcRead.perDay === targetRead.perDay && (srcRead.code || "") === (targetRead.code || ""));
@@ -499,9 +500,11 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       const candidate = other.directions?.reusableCandidate?.();
       if (!candidate) {
         if (sameQr && (otherSel || other.inputs?.usage?.value?.trim())) {
+          const otherPerDay = other.inputs?.per_day?.value?.trim();
           if (otherSel && other.inputs?.usage?.value === otherSel.name &&
-              isReusableEntry(otherSel, ofForm) && !hasSpecialDependency(grid, other, host) &&
+              isReusableEntry(otherSel, ofForm) &&
               otherSel.per_day === targetRead.perDay &&
+              (!otherPerDay || Number(otherPerDay) === otherSel.per_day) &&
               (!targetRead.code || otherSel.code === targetRead.code)) qrCodes.add(otherSel.code);
           else return [];
         }
@@ -515,7 +518,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       }
       if (readInfo) {
         if (targetRead.isRead) {
-          if (!sameQr) continue;
+          if (!sameQr || !srcRead.eligible) continue;
           if (candidate.per_day !== targetRead.perDay) return [];
           if (targetRead.code && candidate.code !== targetRead.code) return [];
           qrCodes.add(candidate.code);
