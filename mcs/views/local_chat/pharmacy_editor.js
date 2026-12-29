@@ -1517,20 +1517,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
       defaults.invalidate();
       issued.value = "";
       clearResume();
+      // The grid reads the source while restoring dated instructions. Bind the whole edition first.
       copySource = previous;
+      copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
+        dispensed_on: previous.dispensed_on || null, patient};
+      selectedSource = latest;
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       const references = previous.note ? ["前回のメモ　" + previous.note] : [];
       grid.loadInstructions?.(previous.instructions, {mode: "copy", previous: references,
-        source: {id: previous.prescription_id, version: previous.version}});
+        source: {id: copiedFrom.id, version: copiedFrom.version}});
       priorNotes.hidden = !references.length;
       priorNotes.open = false;
       priorNotes.replaceChildren(el("summary", "前回のメモ・期間指定（参考）"),
         ...references.map(text => el("p", text, "hc-note")));
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       receipt?.remove();
-      copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
-        dispensed_on: previous.dispensed_on || null, patient};
-      selectedSource = latest;
       counter?.previous(options.fromList && sameDoSource(source, options.doFrom));
       // Offer the day after the previous regular course ends as an explicit suggestion (design 3.6, #1655).
       const ends = previous.lines.filter(line => line.line_kind === "regular" && line.ended_on).map(line => line.ended_on).sort();
