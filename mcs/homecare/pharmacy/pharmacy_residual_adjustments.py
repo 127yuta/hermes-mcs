@@ -16,6 +16,7 @@ import pharmacy_expected as expected_mod
 import pharmacy_inquiries as inquiries_mod
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
+from pharmacy_read_draft import drug_name_conflict
 
 _POS_TOKEN_RE = re.compile(r"(?:pos(?:ition)?\s*[:=]\s*|行\s*)([1-9][0-9]*)(?:のみ|だけ)?")
 _SUFFIX_RE = re.compile(r"(?:のみ|だけ)$")
@@ -114,20 +115,35 @@ def _include_untyped_paper_rows(rx_lines, plines, targets):
     return paper_lifecycle._unique_targets(candidates)
 
 
-def _match_paper(rx_lines, origin):
-    """現行版の対応表を優先し、旧版は登録時と同じ用法・用量で原行を特定する。"""
-    plines = (origin or {}).get("lines")
+def _legacy_product_matches(line, paper):
+    """対応表がない場合は、用法・用量で絞った行でも薬名や規格が矛盾すれば使わない。"""
+    return ((line.get("drug_code") or "") == (paper.get("drug_code") or "")
+            and (not paper.get("code_system") or line.get("code_system") == paper["code_system"])
+            and (not paper.get("drug_name") or not drug_name_conflict(line.get("drug_name"), paper["drug_name"])))
+
+
+def _match_paper(rx_lines, current, original):
+    """現行版で原行を特定し、同じ行の第1版から紙の指示を読む。"""
+    plines = (current or {}).get("lines")
     if not plines:
         return [(None, "none")] * len(rx_lines)
-    traced = "trace" in origin
+    traced = "trace" in current
     try:
-        targets = paper_lifecycle._paper_targets(origin, rx_lines)
+        targets = paper_lifecycle._paper_targets(current, rx_lines)
     except InvalidFields:
         return [(None, "trace_unmapped")] * len(rx_lines)
     if not traced and any(not p.get("code_system") for p in plines):
         targets = _include_untyped_paper_rows(rx_lines, plines, targets)
+    originals = {}
+    for line in (original or {}).get("lines", ()):
+        row_id = paper_lifecycle._paper_row_id(line)
+        originals[row_id] = line if row_id not in originals else None
     out = []
-    for r, p in zip(rx_lines, targets, strict=True):
+    for r, target in zip(rx_lines, targets, strict=True):
+        p = originals.get(paper_lifecycle._paper_row_id(target))
+        if p and not traced and (not _legacy_product_matches(r, target)
+                                 or (p is not target and not _legacy_product_matches(r, p))):
+            p = None
         if p is None:
             out.append((None, "trace_unmapped" if traced else "unmatched"))
             continue
@@ -178,6 +194,14 @@ def _instructions(db, patient, pid, origin, paper_src, techo_parsed, techo_draft
             "techo_421": {"present": c421 > 0, "count": c421, "converted_to_measured": False}}
 
 
+def _audited_digest(edition):
+    """調剤指図の指紋に必要な項目が旧版の監査記録にないときは補完しない。"""
+    try:
+        return dispensing.content_digest(edition)
+    except KeyError:
+        return None
+
+
 def _is_receipt_reception_update(db, patient, pid, ev):
     try:
         before = json.loads(ev["before_json"] or "")
@@ -196,10 +220,8 @@ def _is_receipt_reception_update(db, patient, pid, ev):
         return False
     if [dispensing_sources.line_digest(ln) for ln in b_lines] != [dispensing_sources.line_digest(ln) for ln in a_lines]:
         return False
-    try:
-        if dispensing.content_digest({**before, "paper_origin": None}) != dispensing.content_digest({**after, "paper_origin": None}):
-            return False
-    except KeyError:
+    before_digest = _audited_digest({**before, "paper_origin": None})
+    if before_digest is None or before_digest != _audited_digest({**after, "paper_origin": None}):
         return False
     updated_at = after.get("updated_at")
     if updated_at is None:
@@ -293,7 +315,7 @@ def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
 def _evaluate(db, patient, rx, row, cache):
     st, pid = row["status"], rx["prescription_id"]
     rel = "both" if row["prescription_id"] == pid == row["reflected_prescription_id"] else ("reflected" if row["reflected_prescription_id"] == pid else "source")
-    base = {k: row[k] for k in ("inquiry_id", "prescription_id", "reflected_prescription_id", "sent_prescription_version",
+    base = {k: row[k] for k in ("inquiry_id", "version", "prescription_id", "reflected_prescription_id", "sent_prescription_version",
                                 "reflected_version", "target_drug", "reflected_scope", "rationale", "answered_at")}
     base.update(status=st, relation=rel, display_state="answered" if st == "sent" and row["answered_at"] else st, resolution="not_applicable", reason=None, updates=[])
     if st not in ("reflected", "partial") or not row["reflected_prescription_id"]:
@@ -304,7 +326,8 @@ def _evaluate(db, patient, rx, row, cache):
         return {**base, "resolution": "source_version_unknown", "reason": "missing_version_or_digest"}
     if row["current_version"] is None or row["target_current_version"] is None:
         return {**base, "resolution": "source_stale", "reason": "reflected_unavailable"}
-    if (sent_rx := inquiries_mod._sent_prescription(db, row)) is None:
+    sent_rx = inquiries_mod._sent_prescription(db, row)
+    if sent_rx is None or (sent_dig := _audited_digest(sent_rx)) is None:
         return {**base, "resolution": "source_version_unknown", "reason": "sent_edition_unavailable"}
     ref_id = row["reflected_prescription_id"]
     ref_rx = cache[ref_id] if ref_id in cache else cache.setdefault(ref_id, prescriptions.prescription(db, ref_id, for_review=True, positions=True))
@@ -318,7 +341,6 @@ def _evaluate(db, patient, rx, row, cache):
         src_id = row["prescription_id"]
         src_rx = cache[src_id] if src_id in cache else cache.setdefault(src_id, prescriptions.prescription(db, src_id, for_review=True, positions=True))
         src_rows, src_clean, src_meta = _rx_rows(src_rx, positions=True)
-        sent_dig = dispensing.content_digest(sent_rx)
         if src_rx.get("unreadable_targets") or (src_id, row["sent_prescription_version"], sent_dig) in dispensing.compare_work(db, {src_id: src_clean}, [(src_id, row["sent_prescription_version"], sent_dig)])[1]:
             return {**base, "resolution": "source_stale", "reason": "source_content_changed"}
         before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, src_id, sent_rx, row["sent_prescription_version"], src_rx, src_rows, src_meta)
@@ -447,12 +469,12 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         dest = (queried_id, orig["rp_no"])
         groups = origins.get(key, ())
         orig_rp = groups[0][1] if groups else orig["rp_no"]
-        orig_days, inq_id, reason = orig["days"], None, None
+        before, inq_id, reason = orig, None, None
         updates = [u for ev, u in by_target.get(key, ()) if ev["resolution"] == "applied"]
         if len(updates) == 1 and not c_ids:
             update = updates[0]
             before, after, inq = update["before"], update["after"], update["inquiry"]
-            orig_rp, orig_days = before["rp_no"], before["days"]
+            orig_rp = before["rp_no"]
             dest = (inq["reflected_prescription_id"], after["rp_no"])
             raw = update["after_meta"][after["line_key"]]["raw_line"]
             inq_id, reason = inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
@@ -468,7 +490,9 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         memberships[key] = group, sibling
         lines.append({"line_key": key, "position": orig["position"], "drug_name": orig["drug_name"],
                       "rp_no": orig["rp_no"], "original_rp_no": orig_rp, "split_from_original_rp": None,
-                      "days": raw.get("days"), "original_days": orig_days, "started_on": period[0], "ended_on": period[1],
+                      "days": raw.get("days"), "started_on": period[0], "ended_on": period[1],
+                      "original_days": before["days"], "original_amount": before["amount"], "original_unit": before["unit"],
+                      "original_potency": before["potency"], "original_line_digest": before["line_digest"],
                       "applied_inquiry_id": inq_id, "reason": reason, "conflict": bool(c_ids), "conflicting_inquiry_ids": list(c_ids)})
     # 対象外の行は元剤の中でのみ同じ剤に残せる。分割の有無によらず有効な所属順に採番する。
     numbers, orig_groups = {}, {}
@@ -504,7 +528,7 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
         original_paper = (paper_lifecycle.original_paper_origin(db, pid)
                           if current_paper and current_paper["version"] != 1 else current_paper)
         orig_rows, clean_rx, orig_meta = _rx_rows(rx, positions=True)
-        for r, (pl, basis) in zip(orig_rows, _match_paper(rx["lines"], current_paper), strict=True):
+        for r, (pl, basis) in zip(orig_rows, _match_paper(rx["lines"], current_paper, original_paper), strict=True):
             r["paper_origin_line"], r["paper_match_basis"] = pl, basis
         original = {"prescription_id": pid, "version": rx["version"], "issued_on": rx["issued_on"],
                     "prescription_kind": rx.get("prescription_kind") or "", "voided": rx["voided_at"] is not None,

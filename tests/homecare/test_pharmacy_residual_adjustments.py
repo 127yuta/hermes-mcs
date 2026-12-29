@@ -15,7 +15,7 @@ import pharmacy_read_draft as read_draft
 import pharmacy_receipts as receipts
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_techo as techo
-from homecare_store import transaction
+from homecare_store import audit, transaction
 from rx_testkit import historical, line
 from techo_testkit import encode, example, oral_rp
 
@@ -41,7 +41,8 @@ def world(tmp_path):
 
 def _rx(db, actor, patient, lines, **extra):
     vals = {"patient_id": patient, "issued_on": "2027-01-04", "lines": lines, **extra}
-    return rx.create(db, vals, actor=actor, **({"expected_digest": rx.draft(db, vals)["digest"]} if "instructions" in extra else {}))
+    review = {"expected_digest": rx.draft(db, vals)["digest"]} if "instructions" in extra or "paper_origin" in extra else {}
+    return rx.create(db, vals, actor=actor, **review)
 
 
 def _inq(db, actor, op, row=None, **body):
@@ -151,8 +152,14 @@ def test_inquiry_lifecycle_confirm_periods_digest_mismatch_conflict_and_guards(w
     r1 = _rx(db, pharm, p1, [line("合成薬A", days=28, started_on="2027-01-04", potency="1")])
     s = _inq(db, pharm, "send", _inq(db, clerk, "save", values={"patient_id": p1, "prescription_id": r1["prescription_id"], "kind": "inquiry", "category": "residual", "target_drug": "合成薬A", "content": "確認", "rationale": "理由", "to_whom": "合成医", "channel": "phone"}), sent_at=SENT)
     assert _ro(db, p1, r1["prescription_id"])["inquiries"]["unanswered_count"] == 1
-    a2 = _inq(db, clerk, "answer", _inq(db, clerk, "answer", s, **ANS), **{**ANS, "answer": "訂正回答"}, reason="再確認")
-    mid = _ro(db, p1, r1["prescription_id"])["inquiries"]
+    a1 = _inq(db, clerk, "answer", s, **ANS)
+    first = _ro(db, p1, r1["prescription_id"])
+    a2 = _inq(db, clerk, "answer", a1, **{**ANS, "answer": "訂正回答"}, reason="再確認")
+    corrected = _ro(db, p1, r1["prescription_id"])
+    mid = corrected["inquiries"]
+    assert first["inquiries"]["items"][0]["answered_at"] == mid["items"][0]["answered_at"] == ANS["answered_at"]
+    assert (first["inquiries"]["items"][0]["version"], mid["items"][0]["version"]) == (a1["version"], a2["version"])
+    assert first["revision"] != corrected["revision"] and corrected == _ro(db, p1, r1["prescription_id"])
     assert (mid["unanswered_count"], mid["undecided_count"], mid["items"][0]["display_state"]) == (0, 1, "answered")
     _inq(db, pharm, "withdraw", a2, reason="取り下げ")
     assert _ro(db, p1, r1["prescription_id"])["effective_prescription"]["applied_inquiry_ids"] == []
@@ -554,13 +561,17 @@ def test_rp_merge_excludes_unconfirmed_siblings(world):
         (1, 1, None), (2, 1, b), (2, 2, c), (3, 2, None)]
 
 
-def _save_original_paper(world, rec, drugs, **fields):
-    db, pharm, _, patient, _ = world
-    paper = {"issued_on": rec["issued_on"], "lines": [
+def _paper(drugs, **fields):
+    return {"issued_on": "2027-01-04", "lines": [
         {"origin_key": f"1:{i}", "origin_position": i, "rp_no": 1, "drug_name": drug["drug_name"],
          "drug_code": drug["drug_code"], "code_system": drug["code_system"], "usage": drug["usage"],
          "days": drug["days"], "amount": drug["dosage"]["amount"], "unit": "錠", "potency": "1"}
         for i, drug in enumerate(drugs, 1)], **fields}
+
+
+def _save_original_paper(world, rec, drugs, **fields):
+    db, pharm, _, patient, _ = world
+    paper = _paper(drugs, issued_on=rec["issued_on"], **fields)
     with transaction(db):
         paper_lifecycle.save_paper_origin_tx(db, rec["prescription_id"], 1, patient, pharm, paper)
     return paper
@@ -585,7 +596,24 @@ def test_legacy_paper_same_drug_uses_dose_and_refuses_ambiguous_rows(world):
     assert row["paper_origin_line"] is None and row["paper_match_basis"] == "unmatched"
 
 
-def test_paper_62_uses_first_edition_but_rows_follow_current_trace(world):
+def test_legacy_paper_rejects_conflicting_names_and_strengths_even_if_code_and_dose_match(world):
+    db, pharm, _, patient, _ = world
+    for other in ("合成薬A10mg", "合成薬B5mg"):
+        drugs = [line("合成薬A5mg", days=28), line(other, amount="2", days=28)]
+        registered = [line("合成薬A5mg", amount="2", days=28), line(other, days=28)]
+        rec = _rx(db, pharm, patient, registered, paper_origin=_paper(drugs))
+        rows = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+        assert [(r["paper_origin_line"], r["paper_match_basis"]) for r in rows] == [(None, "unmatched")] * 2
+
+    # 表記の違いと片側だけの屋号は規格の違いにしない。
+    rec = _rx(db, pharm, patient, [line("合成薬A5mg「合成」", days=28)],
+              paper_origin=_paper([line("合成薬Ａ５ｍｇ", days=28)]))
+    row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+    assert row["paper_origin_line"]["drug_name"] == "合成薬Ａ５ｍｇ"
+
+
+@pytest.mark.parametrize("revise_dose", [False, True])
+def test_paper_62_uses_first_edition_but_rows_follow_current_trace(world, revise_dose):
     db, pharm, _, patient, _ = world
     drugs = [_d("合成薬A", 1, "690000001", 28), _d("合成薬B", 1, "690000002", 28)]
     rec = _rx(db, pharm, patient, drugs)
@@ -593,6 +621,9 @@ def test_paper_62_uses_first_edition_but_rows_follow_current_trace(world):
     paper = _save_original_paper(world, rec, drugs, residual_instruction="inquiry", trace={"row_ids": [1, 2], "excluded": []})
     edit = {"lines": drugs[::-1], "prep_groups": [], "mixes": [], "paper_origin": {
         **paper, "residual_instruction": "reduce_inform", "trace": {"row_ids": [2, 1], "excluded": []}}}
+    if revise_dose:
+        edit["lines"][1] = line("合成薬A", rp_no=2, days=14, amount="2", started_on="2027-01-04")
+        edit["paper_origin"]["lines"] = [{**paper["lines"][0], "amount": "2", "days": 14}, paper["lines"][1]]
     preview = rx.draft(db, edit, prescription_id=pid, expected_version=1)
     rx.update(db, pid, edit, expected_version=1, expected_digest=preview["digest"], actor=pharm)
     with transaction(db):
@@ -606,6 +637,52 @@ def test_paper_62_uses_first_edition_but_rows_follow_current_trace(world):
     assert not instructions["conflict"]
     assert [(r["drug_name"], r["paper_origin_line"]["origin_key"]) for r in result["original_prescription"]["lines"]] == [
         ("合成薬B", "1:2"), ("合成薬A", "1:1")]
+    current = result["original_prescription"]["lines"][1]
+    original = current["paper_origin_line"]
+    assert current["paper_match_basis"] == "trace"
+    assert (current["amount"], current["days"]) == (("2", 14) if revise_dose else ("1", 28))
+    assert (original["amount"], original["days"]) == ("1", 28)
+
+
+def test_incomplete_sent_audit_does_not_block_other_inquiries(world):
+    db, pharm, _, patient, _ = world
+    legacy = historical(db, {"patient_id": patient, "issued_on": "2027-01-04",
+                             "lines": [{"drug_name": "合成薬A", "days": 28}]}, actor=pharm)
+    with transaction(db):
+        audit(db, pharm, "pharmacy.prescription.create", legacy["prescription_id"], None,
+              {k: v for k, v in legacy.items() if k not in ("prep_groups", "mixes")})
+    target = _rx(db, pharm, patient, [line(days=21)])
+    old = _partial(world, legacy, target, "合成薬A")
+    valid = _partial(world, _rx(db, pharm, patient, [line(days=28)]), target, "合成薬A")
+    for rec, applied in ((legacy, []), (target, [valid])):
+        result = _ro(db, patient, rec["prescription_id"])
+        items = {it["inquiry_id"]: it for it in result["inquiries"]["items"]}
+        assert items[old]["resolution"] == "source_version_unknown"
+        assert result["effective_prescription"]["applied_inquiry_ids"] == applied
+
+
+@pytest.mark.parametrize("same_prescription", [True, False])
+def test_applied_row_keeps_sent_dose_and_fingerprint(world, same_prescription):
+    db, pharm, _, patient, _ = world
+    source = _rx(db, pharm, patient, [line(amount="1", days=28)])
+    pid = source["prescription_id"]
+    digest = dispensing_sources.prescription_lines(db, source)[1]
+    answer = _answered(db, pharm, patient, pid)
+    revised = [line(amount="2", days=21)]
+    if same_prescription:
+        target = rx.update(db, pid, {"lines": revised, "prep_groups": [], "mixes": []}, expected_version=1, actor=pharm)
+    else:
+        target = _rx(db, pharm, patient, revised)
+    tid = target["prescription_id"]
+    _inq(db, pharm, "resolve", answer, status="reflected", reflected_prescription_id=tid, prescription_version=target["version"])
+    for qid in {pid, tid}:
+        result = _ro(db, patient, qid)
+        row, = result["effective_prescription"]["lines"]
+        assert (row["original_amount"], row["original_unit"], row["original_potency"], row["original_days"]) == ("1", "錠", "1", 28)
+        assert row["original_line_digest"] == digest and row["days"] == 21
+        if qid == tid:
+            current, = result["original_prescription"]["lines"]
+            assert (current["amount"], current["days"]) == ("2", 21) and current["line_digest"] != digest
 
 
 def test_reflection_never_inherits_the_source_start(world):
