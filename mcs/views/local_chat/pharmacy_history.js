@@ -602,7 +602,7 @@ function rxMedicationHistory(rx) {
     superseded: "後の指示に変更済み", pending: "未確認", conflict: "矛盾", unavailable: "参照不能"};
   const applies = {before: "旧指示", after: "今回", both: "旧指示と今回", none: "該当なし", review: "要確認"};
   const issues = {previous_changed: "旧指示の版が変わりました", missing_row: "対象の行を参照できません",
-    unreadable_direction: "旧指示の用法を読み取れません", reason_unavailable: "変更理由を再確認してください", voided: "取消済みの処方です"};
+    unreadable_direction: "旧指示の用法や服用時点を読み取れません", reason_unavailable: "変更理由を再確認してください", voided: "取消済みの処方です"};
   return pharmacyReadPanel(rx.patient_id, "薬ごとの変更と服用時点を照合", async (reload, valid, summary) => {
     const date = el("input", null, "", {type: "date", value: on});
     const edition = el("input", null, "", {type: "number", min: "1", max: String(rx.version), value: String(version)});
@@ -679,7 +679,7 @@ async function rxPeriodReferences(rx, checks) {
     if (!Array.isArray(issues)) {
       status.textContent = label + "を照合できません。処方履歴を更新してください。";
     } else if (unreadable || issues.includes("previous_changed") || issues.includes("missing_row")) {
-      const problem = unreadable ? "旧指示の用法を読み取れない" : "旧指示を確認できない";
+      const problem = unreadable ? "旧指示の用法や服用時点を読み取れない" : "旧指示を確認できない";
       status.textContent = `薬の変更${number}　現在は要確認です。${problem}ため、服用期間を確定できません。処方を訂正してください。`;
     } else if (issues.includes("reason_unavailable")) {
       status.textContent = "現在は要確認です。変更理由を参照できないため、服用期間を確定できません。処方を訂正してください。";
@@ -702,8 +702,8 @@ function rxSavedDoseTables(read, {history = false} = {}) {
         `旧指示　処方${previous.prescription_id}・第${previous.version}版・${previous.position}行目` :
         [!position && "旧指示", pos + "行目", rx.lines[pos - 1]?.drug_name || "対象を参照できません"].filter(Boolean).join("　");
       const note = el("p", null, item.confirmation === "confirmed" ? "rx-med-note hc-note" : "rx-med-note hc-caution");
-      if (!history && (item.reason_id || previous?.prescription_id)) {
-        const label = [previous?.prescription_id && "旧指示", item.reason_id && "変更理由"].filter(Boolean).join("と");
+      if (!history && (item.reason_id || previous)) {
+        const label = [previous && "旧指示", item.reason_id && "変更理由"].filter(Boolean).join("と");
         const status = el("strong", label + "を照合中です。", "hc-caution", {role: "status"});
         checks.push({number: index + 1, status, label});
         note.append(status, "　");

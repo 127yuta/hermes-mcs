@@ -12,9 +12,9 @@ from mcs_util import payload_hash, positive
 from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
-from pharmacy_expected import line_timings
+from pharmacy_expected import line_timings, resolve_line_timings
 from pharmacy_instructions import course_line_keys
-from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions
+from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
 from pharmacy_paper_lifecycle import traced_lines
 import pharmacy_regular_history as history
 import pharmacy_sources as sources
@@ -76,13 +76,13 @@ def _events(db, patient, courses, fields=_LINE_FIELDS):
             before = _line(source, previous["position"], fields)
             if not before:
                 issues.append("missing_row")
-            elif before["line"].get("unreadable_direction"):
-                issues.append("unreadable_direction")
+        after = _line(rx, item.get("position"), fields)
+        resolved = {side: resolve_line_timings(ref["line"]) for side, ref in (("before", before), ("after", after)) if ref}
+        if before and (resolved["before"] is None or not timings_match(item, resolved.values())):
+            issues.append("unreadable_direction")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:
             issues.append("reason_unavailable")
-        after = _line(rx, item.get("position"), fields)
-        slots = {side: sorted(line_timings(ref["line"]), key=SLOTS.index) if ref else []
-                 for side, ref in (("before", before), ("after", after))}
+        slots = {side: sorted(resolved.get(side) or (), key=SLOTS.index) for side in ("before", "after")}
         events.append({"prescription_id": key, "version": rx["version"], "number": number, "item": item,
                        "before": before, "after": after, "issues": issues, "slots": slots})
     return sorted(events, key=_start), editions
