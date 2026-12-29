@@ -39,7 +39,9 @@ def _started_positions(result):
 
 def _schedule(start, end, dates=None, *, timing="morning", position=1):
     rule = {"kind": "schedule", "status": "unknown", "origin": {"kind": "manual"},
-            "targets": [{"scope": "line", "number": position}], "timings": [timing]}
+            "targets": [{"scope": "line", "number": position}]}
+    if timing:
+        rule["timings"] = [timing]
     if start:
         rule["starts_on"] = f"2027-01-{start:02}"
     if end:
@@ -469,6 +471,107 @@ class CareTransitions(TestCase):
         later = _with(self.read(prior, through="2027-01-20", **params), "discharged")
         first, = [item["reference"] for item in later if item["reference"]["position"] == 1]
         self.assertEqual(first["current_starts"], [{"starts_on": "2027-01-20", "timings": ["morning"]}])
+
+    def test_continuation_needs_a_confirmed_schedule_for_each_slot(self):
+        prior = self.issue(_drug())
+        start, end = "2027-01-16", "2027-01-29"
+        continuation = [{"kind": "5", "text": "月曜日のみ服用"}]
+        new = self.issue(
+            _drug(start=start, end=end, supplements=continuation),
+            _drug(2, start=start, end=end, supplements=continuation, timings=["morning", "evening"],
+                  per_day=2, amount="2"),
+            _drug(3, start=start, end=end, supplements=[{"kind": "5", "text": "合成別紙を参照"}]),
+            _drug(4, start=start, end=end, supplements=[{"kind": "2", "text": "一包化"}]),
+            _drug(5, start=start, end=end, supplements=[{"kind": "1", "text": "合成漸減"}]),
+            _drug(6, start=start, end=end, supplements=[{"kind": "3", "text": "合成隔日"}]),
+            _drug(7, start=start, end=end, interval_days=2),
+            issued_on="2027-01-15", instructions=[_schedule(16, 29, [18, 25], position=2),
+                                                   _daily(16, 29, timing="evening", position=3)])
+        header = self.header(discharged_on="2027-01-15")
+        for position in range(1, 8):
+            self.confirmed(header, new, position)
+        seen = self.observe(new, starts_on=start, ends_on=start)
+        self.confirmed(header, None, seen=seen)
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        result = self.read(prior, **params)
+        rows = _with(result, "discharged")
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(r["hold"] for r in rows))
+        self.assertEqual(_started_positions(result), [2, 4])
+        starts = {r["reference"]["position"]: r["reference"].get("current_starts") for r in rows}
+        self.assertEqual(starts[2], [{"starts_on": "2027-01-18", "timings": ["morning"]}])
+        self.assertEqual(starts[4], [{"starts_on": start, "timings": ["morning"]}])
+        self.assertEqual(_started_positions(self.read(prior, through="2027-01-17", **params)), [4])
+        self.assertNotIn(continuation[0]["text"], json.dumps(result, ensure_ascii=False))
+
+    def test_whole_line_count_is_checked_before_a_pack_narrows_the_slots(self):
+        prior = self.issue(_drug())
+        start, end = "2027-01-16", "2027-01-29"
+        slots = ["morning", "evening"]
+        once = _daily(16, 29, timing=None)
+        once["value"]["per_day"] = 1
+        twice = _daily(16, 29, timing=None, position=2)
+        twice["value"]["per_day"] = 2
+        dates = _schedule(16, 29, [16, 20], timing=None, position=3)
+        dates["value"]["per_day"] = 1
+        new = self.issue(*(_drug(n, start=start, end=end, timings=slots, per_day=2, amount="2") for n in (1, 2, 3)),
+                         issued_on="2027-01-15", instructions=[once, twice, dates])
+        header = self.header(discharged_on="2027-01-15")
+        for n in (1, 2, 3):
+            self.confirmed(header, new, n)
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        before = self.read(prior, **params)
+        self.assertEqual(_started_positions(before), [2])
+        for slot, direct in (("morning", new), ("evening", None)):
+            for n in (1, 2):
+                seen = self.observe(new, positions=(n,), timing=slot, starts_on=start, ends_on=start)
+                self.confirmed(header, direct, n, seen=seen)
+        result = self.read(prior, **params)
+        rows = _with(result, "discharged")
+        self.assertEqual(len(rows), 7)
+        self.assertTrue(all(r["hold"] for r in rows))
+        self.assertEqual(_started_positions(result), [2, 2, 2])
+        self.assertCountEqual([r["reference"]["current_starts"] for r in rows if r["reference"]["position"] == 2],
+                              [[{"starts_on": start, "timings": group}] for group in (sorted(slots), ["morning"], ["evening"])])
+
+    def test_timing_specific_count_does_not_change_the_other_slot(self):
+        prior = self.issue(_drug())
+        start, end = "2027-01-16", "2027-01-29"
+        slots = ["morning", "evening"]
+        rules = [_daily(17, 29, position=n) for n in (1, 2, 3, 4)]
+        for rule, count in zip(rules, (1, 2, 1, 2)):
+            rule["value"]["per_day"] = count
+        for rule in rules[2:]:
+            rule["timings"] = slots
+        new = self.issue(*(_drug(n, start=start, end=end, timings=slots, per_day=2, amount="2") for n in range(1, 5)),
+                         issued_on="2027-01-15", instructions=rules)
+        header = self.header(discharged_on="2027-01-15")
+        for n in range(1, 5):
+            self.confirmed(header, new, n)
+        result = self.read(prior, current=new["prescription_id"], current_version=new["version"])
+        refs = {r["reference"]["position"]: r["reference"] for r in _with(result, "discharged")}
+        morning = {"starts_on": "2027-01-17", "timings": ["morning"]}
+        evening = {"starts_on": start, "timings": ["evening"]}
+        self.assertCountEqual(refs[1]["current_starts"], [morning, evening])
+        self.assertEqual(refs[2]["current_starts"], [evening])
+        self.assertNotIn("current_starts", refs[3])
+        self.assertCountEqual(refs[4]["current_starts"], [morning, {**evening, "starts_on": "2027-01-17"}])
+
+    def test_dose_breakdown_must_fit_the_recorded_slots_even_without_a_count(self):
+        prior = self.issue(_drug())
+        start, end = "2027-01-16", "2027-01-29"
+        new = self.issue(_drug(start=start, end=end, amount="2", single="1"),
+                         _drug(2, start=start, end=end, amount="3", portions=["1", "2"]),
+                         _drug(3, start=start, end=end, amount="3", portions=["1", "2"], timings=["morning", "evening"]),
+                         issued_on="2027-01-15")
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        planned = self.header(planned_on="2027-01-14")
+        self.confirmed(planned, new, 3)
+        self.assertNotIn("current_starts", json.dumps(self.read(prior, **params)))
+        actual = self.header(discharged_on="2027-01-15")
+        for n in (1, 2, 3):
+            self.confirmed(actual, new, n)
+        self.assertEqual(_started_positions(self.read(prior, through=start, **params)), [3])
 
     def test_indirect_current_link_preserves_the_hold_and_expires_on_line_change(self):
         prior = self.issue(_drug(timings=["evening"]), _drug(2))

@@ -11,6 +11,7 @@ from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash
 import pharmacy_directions
 import pharmacy_discharge as discharge
+import pharmacy_dosage
 import pharmacy_expected as expected
 import pharmacy_home_observations as observations
 import pharmacy_prescriptions as prescriptions
@@ -81,10 +82,26 @@ def _days(start, end):
     return (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
 
 
-def _first_dose(line, rules, start, end):
-    """Only an unambiguous initial dose may be shown on the new prescription."""
-    if any(pharmacy_directions.spacing(line)) or any(r["value"].get("start_basis") == "unknown" for r in rules):
+def _first_dose(line, slots, rules, start, end):
+    """Require a dosing day for this course before a discharge observation can narrow its slots."""
+    if not slots or any(pharmacy_directions.spacing(line)):
         return None
+    if line.get("direction") and line.get("dosage") and pharmacy_dosage.count_conflicts(line, len(slots)):
+        return None
+    if not rules:
+        # A taper or free-text continuation can change the days. Only a confirmed
+        # schedule for this slot can resolve it, never the contents of the note.
+        supplements = (line.get("direction") or {}).get("supplements", ())
+        return None if any(item["kind"] in ("1", "5") for item in supplements) else start
+
+    for rule in rules:
+        # Count the original scope, not the one slot being examined or the pack's slot.
+        scope = rule.get("timings") or slots
+        value = rule["value"]
+        count = value.get("per_day")
+        if value.get("start_basis") == "unknown" or (
+                count is not None and (count != len(scope) or not set(scope).issubset(slots))):
+            return None
     if all(r["value"]["pattern"] == "daily" for r in rules):
         return start
     if len(rules) == 1 and rules[0]["value"]["pattern"] == "specific_dates" and (dates := rules[0]["value"].get("dates")):
@@ -128,7 +145,7 @@ def _courses(rx):
                              and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
             end = end.isoformat() if end else None
-            first = _first_dose(line, known, start, end) if confirmed and not pending else None
+            first = _first_dose(line, slots, known, start, end) if confirmed and not pending else None
             yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
 
 
