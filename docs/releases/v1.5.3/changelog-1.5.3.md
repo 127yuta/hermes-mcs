@@ -143,6 +143,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### Slackの保留解除中に再検知した共有を保持
+
+- 各処理が引き取った保留の印だけを片付け、新しく届いた保留は次の処理に残します。
+- 根拠: adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py
+
 #### 話者を訂正した後も、希望の引用を検索結果から除外
 
 - 訪問ごとに発言の訂正履歴をたどり、連絡記録からの引用や、メモの追記前にプロフィール・計画書に写した内容も照合します。
