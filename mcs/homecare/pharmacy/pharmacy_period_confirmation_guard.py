@@ -57,22 +57,27 @@ class Decision:
         return self.verb == "register_and_confirm"
 
 
-def _bindings(values, periods):
-    """追加指示ごとに、その版で解決した対象と開始日の根拠を照合する。"""
-    items = values.get("instructions", ())
-    if items is None or any("targets" not in item for item in items):
-        return None
-    if not items:
-        return ()
-    lines, groups, mixes = values["lines"], values["prep_groups"], values["mixes"]
+def _course(values, periods):
+    """複製と指示の照合用に、時点コードを残してプレビューと同じ規則で整える。"""
+    lines, items, bad = values["lines"], values.get("instructions", []), []
+    if items or "regular_copy" in values:
+        lines = [line | _clean_line(line, bad, f"lines.{i}") for i, line in enumerate(lines, 1)]
+    refs = [{k: line.get(k) for k in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
+    groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), refs, bad)
+    if bad or not isinstance(items, list) or any(not isinstance(i, dict) or "targets" not in i for i in items):
+        return values, None
     try:
+        items = [item | instructions._period(item) for item in items]
         for item in items:
             _check_targets(item, lines, groups, mixes)
     except FieldValueError:
-        return None
+        return values, None
+    course = dict(values, lines=lines, prep_groups=groups, mixes=mixes, instructions=items)
+    if not items:
+        return course, ()
     keys = [payload_hash([key, p.origin, p.previous_end, p.basis])
             for key, p in zip(instructions.course_line_keys(lines), periods, strict=True)]
-    return tuple(payload_hash(instructions._signature(item, lines, groups, mixes, keys)) for item in items)
+    return course, tuple(payload_hash(instructions._signature(item, lines, groups, mixes, keys)) for item in items)
 
 
 def _period(number, line, source):
@@ -100,25 +105,23 @@ def _rights(context):
 
 def _fresh(request, values, source, context, pharmacist):
     """過去の確定・調製結果を登録欄に受け取らず、今回の指示だけを既存の複製規則で調べる。"""
-    if values.keys() - {*FIELDS, *medication.INPUTS, "copied_from", "copy_row_ids", "instructions", "paper_origin"}:
-        return False
+    allowed = {*FIELDS, *medication.INPUTS, "copied_from", "copy_row_ids", "instructions", "paper_origin"}
     fields = {*LINE_FIELDS, "selection_digest", "portion_codes"}
-    if any(line.keys() - fields for line in values["lines"]):
+    if values.keys() - allowed or any(line.keys() - fields for line in values["lines"]):
         return False
     if "actor" in request and (not positive(request["actor"]) or request["actor"] != context["actor"]):
         return False
-    items = values.get("instructions", ())
+    items = values["instructions"]
     if not pharmacist and (request.get("dispensing_link") is not None or medication._clinical(values)
                            or any(item.get("value", {}).get("confirmation", {}).get("confirmed_by") for item in items)):
         return False
     copied, version = values.get("copied_from"), request.get("expected_source_version")
-    if source is None and (copied is not None or version is not None or request.get("expected_previous_key") is not None):
+    if source is None and (copied is not None or version is not None or request.get("expected_previous_key") is not None
+                           or any(item["origin"]["kind"] == "prescription" for item in items)):
         return False
     if source is not None and (not positive(copied) or source.get("prescription_id") != copied
                                or source.get("patient_id") != values["patient_id"] or source.get("void_kind") == "wrong_patient"
                                or version is not None and (not positive(version) or source.get("version") != version)):
-        return False
-    if source is None and any(item["origin"]["kind"] == "prescription" for item in items):
         return False
     try:
         if source is not None:
@@ -135,20 +138,11 @@ def _digest(request, origins, context, source):
 
 def review(request, origins, context, *, source=None):
     """通常確認の一時スナップショット。受付キーと確定選択は承認時だけに受け取る。"""
-    values = request["values"]
-    lines = values["lines"]
-    periods = tuple(_period(no, line, origin) for no, line, origin in
-                    zip(rp.rp_numbers(lines), lines, origins, strict=True))
+    lines = request["values"]["lines"]
+    periods = tuple(_period(*row) for row in zip(rp.rp_numbers(lines), lines, origins, strict=True))
     previous = {p.rp_no for p in periods if p.started_on and p.origin in ("auto", "batch_reference")}
     individual = {p.rp_no for p in periods if p.started_on and p.origin in ("manual", "manual_retype_auto")}
-    # 追加指示の照合だけにプレビューと同じ明細を使う。時点コードと再送用の原文を保つ。
-    bad = []
-    if values.get("instructions"):
-        lines = [line | _clean_line(line, bad, f"lines.{i}") for i, line in enumerate(lines, 1)]
-    refs = [{k: line.get(k) for k in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
-    groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), refs, bad)
-    values = dict(values, lines=lines, prep_groups=groups, mixes=mixes)
-    bindings = None if bad else _bindings(values, periods)
+    values, bindings = _course(request["values"], periods)
     writable, pharmacist = _rights(context)
     register = (context.get("operation") == "create" and context.get("state") == "ready"
                 and positive(context.get("generation")) and positive(values.get("patient_id"))

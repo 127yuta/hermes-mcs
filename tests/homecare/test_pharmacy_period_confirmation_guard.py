@@ -171,20 +171,29 @@ def copied_form():
 
 
 def test_copied_schedule_matches_normalized_lines_but_resends_only_original():
-    body, origins, previous = copied_form()
-    previous["instructions"] = [instruction()]
-    body["values"]["instructions"] = [dict(instruction(), origin=dict(kind="prescription", id=8, version=1))]
-    full = review(body, origins, STAFF, source=previous)
-    raw = deepcopy(body)
-    row = raw["values"]["lines"][0]
-    row["dosage"] = dict(amount="1.00", unit="錠", potency="1")
-    del row["direction"]["form_name"], row["direction"]["supplements"]
-    compact = review(raw, origins, STAFF, source=previous)
-    assert full.can_confirm and compact.can_confirm and full.bindings == compact.bindings
-    approved = decide(compact, compact, checked=False, request_key=KEY)
     retry = dict(STAFF, operation="resend", state="outcome_unknown")
-    for sent, allowed in ((raw, True), (body, False)):
-        assert can_resend(approved, dict(sent, request_key=KEY), origins, retry, source=previous, elapsed_ms=25) is allowed
+    modes = ({}, dict(regular_copy=dict(positions=[1])))
+    for copy, orders in product(modes, (None, [], [instruction()], [dict(instruction(), timings=["evening", "morning"])])):
+        body, origins, previous = copied_form()
+        body["values"].update(copy)
+        if orders is None:
+            del body["values"]["instructions"]
+        else:
+            previous["instructions"] = orders
+            body["values"]["instructions"] = [dict(i, origin=dict(kind="prescription", id=8, version=1)) for i in orders]
+        full = review(body, origins, STAFF, source=previous)
+        raw = deepcopy(body)
+        if orders and "timings" in orders[0]:
+            raw["values"]["instructions"][0]["timings"].reverse()
+        else:
+            row = raw["values"]["lines"][0]
+            row["dosage"] = dict(amount="1.00", unit="錠", potency="1")
+            del row["direction"]["form_name"], row["direction"]["supplements"]
+        compact = review(raw, origins, STAFF, source=previous)
+        assert full.can_confirm and compact.can_confirm and full.bindings == compact.bindings
+        approved = decide(compact, compact, checked=False, request_key=KEY)
+        for sent, allowed in ((raw, True), (body, False)):
+            assert can_resend(approved, dict(sent, request_key=KEY), origins, retry, source=previous, elapsed_ms=25) is allowed
 
 
 def test_previous_judgements_cannot_authorize_this_prescription():
