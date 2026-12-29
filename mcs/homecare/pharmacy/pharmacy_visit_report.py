@@ -14,7 +14,6 @@ import homecare_settings
 import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
-import pharmacy_directions as directions
 from pharmacy_hearing_evidence import HEARING, NO_LEFTOVER, report_fields, shareable
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
@@ -390,12 +389,13 @@ def _instruction_report_lines(previous, rx):
 def _prescription_lines(db, reading, prescription_id, items, skip=()):
     """選んだ処方1件の (前回との違いの行, 一覧の行, 内容を載せたか)。違いを載せるときは、比べた前回の処方も根拠に
     固定する。skip は薬剤師が外した処方で、比べる相手にも同じ日の件数にも入れない。"""
-    issued_on = db.execute("SELECT issued_on FROM pharmacy_prescriptions WHERE prescription_id=?",
-                           (prescription_id,)).fetchone()["issued_on"]
-    try:
-        rx = prescriptions.prescription(db, prescription_id)
-    except directions.UnreadableDirection:
-        unreadable = [f"処方日 {issued_on} の処方は、用法を読めない行があるため載せていません。"]
+    rx = prescriptions.prescription(db, prescription_id, for_review=True)
+    issued_on = rx["issued_on"]
+    if problem := copying.comparison_problem(rx):
+        if problem == "unreadable_targets":
+            unreadable = [f"処方日 {issued_on} の処方は、指示の対象薬を特定できないため載せていません。原本を確認してください。"]
+        else:
+            unreadable = [f"処方日 {issued_on} の処方は、用法を読めない行があるため載せていません。"]
         return unreadable, unreadable, False
     listed = copying.document_lines(rx)
     head = f"処方日 {issued_on} の前回との違い"
@@ -408,20 +408,16 @@ def _prescription_lines(db, reading, prescription_id, items, skip=()):
         inst_notes = _instruction_report_lines(None, rx)
         return ([head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。", *inst_notes],
                 listed, True)
-    try:
-        selection = copying.select_comparison(db, rx, skip=skip)
-        changes = copying.diff_lines(rx, selection)
-    except directions.UnreadableDirection:
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。", *inst_notes], listed, True
+    selection = copying.select_comparison(db, rx, skip=skip)
+    changes = copying.diff_lines(rx, selection)
+    if "prescription_changes" in items and (partner := copying.partner_reference(selection)):
+        reading.pin(PRESCRIPTION, partner["prescription_id"], items=("prescription_changes",))
     previous = selection["previous"]
     if previous is None:
         inst_notes = _instruction_report_lines(None, rx)
         if inst_notes:
             changes = [text for text in changes if text != NO_CHANGE] + inst_notes
         return changes, listed, True
-    if "prescription_changes" in items:
-        reading.pin(PRESCRIPTION, previous["prescription_id"], items=("prescription_changes",))
     before = f"比べる前回の処方（処方日 {previous['issued_on']}）"
     if previous["prescription_kind"] != "regular":
         inst_notes = _instruction_report_lines(None, rx)

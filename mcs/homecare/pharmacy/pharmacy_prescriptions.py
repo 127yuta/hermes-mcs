@@ -15,6 +15,7 @@ from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import canonical, loads_dict, positive
 import pharmacy_directions as directions
 import pharmacy_episodes as episodes
+from pharmacy_instruction_fields import FieldValueError, check_stored_rps, clean_targets
 import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instructions
 import pharmacy_medication_changes as medication
@@ -255,9 +256,26 @@ def _attach_copy_origins(db, rows):
             row["copy_origin"] = saved["copy_origin"]
 
 
-def index_course_members(lines, groups, orders=()):
+def _check_targets(item, lines, groups, mixes):
+    """Check every reference before resolving their union. A surviving target cannot stand in for a lost one."""
+    targets = clean_targets(item["targets"], lines, groups, mixes)
+    value = item.get("value", {})
+    if targets[0]["scope"] == "group" and "method" in value:
+        if any(groups[ref["number"] - 1]["kind"] != value["method"] for ref in targets):
+            raise FieldValueError("targets")
+    # Even an existing component or diluent may now belong to a different RP or mix.
+    # Older seals can describe a subset of the mixture. Dispensing checks the full recipe.
+    members = {part.get("line_no") for part in value.get("components", ())}
+    if (diluent := value.get("diluent", {}).get("line_no")) is not None:
+        members.add(diluent)
+    if members and not members <= instructions.positions(targets, lines, groups):
+        raise FieldValueError("targets")
+
+
+def index_course_members(lines, groups, orders=(), *, mixes=()):
     """Use row numbers for both preparation and additional instructions in a freshly read course."""
-    if not groups and not orders:
+    has_prep = bool(groups or mixes) or any(line.get("mix_no") is not None for line in lines)
+    if not has_prep and not orders:
         return
     numbers = {line["position"]: index for index, line in enumerate(lines, 1)}
     for group in groups:
@@ -266,33 +284,78 @@ def index_course_members(lines, groups, orders=()):
         except KeyError:
             # A missing member must never select a different drug at the same ordinal.
             raise InvalidFields([f"prep_groups.{group['group_no']}.positions"]) from None
+    # The save validator sets preparation marks. Give it only the ordered reference fields,
+    # without the (possibly sparse) stored positions or any marks that could leak into history.
+    refs = [{name: line.get(name) for name in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
+    if has_prep:
+        bad = []
+        rp.clean_prep(groups, mixes or [], refs, bad)
+        # The writer always marks members. The converse is false: a standalone mark is valid.
+        for pos, (line, ref) in enumerate(zip(lines, refs, strict=True), 1):
+            bad.extend(f"lines.{pos}.{mark}" for mark in ("one_pack", "mixing") if ref.get(mark) and not line.get(mark))
+        if bad:
+            raise InvalidFields(bad)
     if orders:
-        return instructions.ordered_targets(orders, numbers)
+        ordered = instructions.ordered_targets(orders, numbers)
+        for index, item in enumerate(ordered, 1):
+            try:
+                _check_targets(item, refs, groups, mixes)
+            except FieldValueError:
+                raise InvalidFields([f"instructions.{index}.targets"]) from None
+    # Loading the RP editor must preserve the ordinal even for line and group targets.
+    try:
+        check_stored_rps(refs)
+    except FieldValueError:
+        raise InvalidFields(["lines.rp_no"]) from None
+    return ordered if orders else None
 
 
 def bind_course_members(record, lines, groups, *, for_review):
     """Keep a broken reference local to its course. Never show a partial mapping as a usable instruction."""
+    mixes = record.get("mixes", [])
     try:
-        orders = index_course_members(lines, groups, record.get("instructions"))
+        orders = index_course_members(lines, groups, record.get("instructions"), mixes=mixes)
     except InvalidFields as error:
         if not for_review:
             raise
         record["unreadable_targets"] = error.fields
         record.pop("instructions", None)
         groups.clear()
+        mixes.clear()
     else:
         if orders:
             record["instructions"] = orders
 
 
-def _with_lines(db, rows, *, for_review=False, positions=False, include_empty_instructions=False):
+def _attach_instruction_state(record, empty_state, *, include_empty):
+    """Use the pointer's meaning only after an empty list was read and the targets were checked."""
+    if record.get("unreadable_targets"):
+        state = "unreadable"
+    elif record.get("instructions"):
+        state = "present"
+    elif record.get("instructions") == []:
+        state = empty_state
+        if not include_empty:
+            del record["instructions"]
+    else:
+        state = "unavailable"
+    record["instruction_state"] = state
+
+
+def _with_lines(db, rows, *, for_review=False, positions=False, include_empty_instructions=False,
+                include_instruction_state=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
     ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back.
     ``positions`` also exposes the stored key for links and timeline bars. Preparation groups always index
     the ordered lines, including in prescriptions with gaps in their stored keys."""
     rows = [dict(row) for row in rows]
-    instruction_store.attach(db, "prescription", rows, include_empty=include_empty_instructions)
+    if include_instruction_state:
+        # attach consumes the pointer. A missing column is not a checked null.
+        empty_states = {row["prescription_id"]: "empty" if row["instruction_version"] is None else "cleared"
+                        for row in rows if "instruction_version" in row}
+    instruction_store.attach(db, "prescription", rows,
+                             include_empty=include_empty_instructions or include_instruction_state)
     paper_lifecycle.attach_paper_origins(db, rows)
     _attach_copy_origins(db, rows)
     rows = [public_record(row) for row in rows]
@@ -304,11 +367,15 @@ def _with_lines(db, rows, *, for_review=False, positions=False, include_empty_in
         lines[decoded.pop("prescription_id")].append(decoded)
     for record, key in zip(rows, ids, strict=True):
         course = lines[key]
+        record["mixes"] = mixes[key]
         bind_course_members(record, course, groups[key], for_review=for_review)
+        if include_instruction_state:
+            _attach_instruction_state(record, empty_states.get(key, "unavailable"),
+                                      include_empty=include_empty_instructions)
         if not positions:
             for line in course:
                 del line["position"]
-    return [{**row, "lines": lines[key], "prep_groups": groups[key], "mixes": mixes[key],
+    return [{**row, "lines": lines[key], "prep_groups": groups[key],
              "rp_numbers": rp.rp_numbers(lines[key])} for row, key in zip(rows, ids)]
 
 
@@ -317,28 +384,70 @@ def stored_course_parts(db, ids, *, positions=False):
 
     Internal use only. Keep the selected columns and ordering identical for review and display.
     """
+    groups, mixes = _stored_preparations(db, ids)
+    if not ids:
+        return (), groups, mixes
+    marks, args = in_values(ids)
+    columns = ("position",) + LINE_FIELDS if positions else LINE_FIELDS
+    stored = db.execute(f"SELECT prescription_id,{','.join(columns)} FROM pharmacy_prescription_lines "
+                        f"WHERE prescription_id IN ({marks}) ORDER BY prescription_id, position", args)
+    return stored, groups, mixes
+
+
+def _stored_preparations(db, ids):
     groups = {key: [] for key in ids}
     mixes = {key: [] for key in ids}
     if not ids:
-        return (), groups, mixes
-    where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
-    columns = ("position",) + LINE_FIELDS if positions else LINE_FIELDS
-    stored = db.execute(f"SELECT prescription_id,{','.join(columns)} FROM pharmacy_prescription_lines "
-                        f"{where}, position", ids)
+        return groups, mixes
+    marks, args = in_values(ids)
+    where = f"WHERE prescription_id IN ({marks}) ORDER BY prescription_id"
     by_number = {}
     for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
-                            f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
+                            f"FROM pharmacy_prescription_prep_groups {where}, group_no", args):
+        try:
+            timings = json.loads(group["timings"])
+        except (TypeError, ValueError):
+            timings = None  # Let clean_prep reject just this course, never silently drop a timing restriction.
         shown = {"group_no": group["group_no"], "kind": group["kind"], "label": group["label"],
-                 "timings": json.loads(group["timings"]), "note": group["note"], "positions": []}
+                 "timings": timings, "note": group["note"], "positions": []}
         by_number[group["prescription_id"], group["group_no"]] = shown
         groups[group["prescription_id"]].append(shown)
     for member in db.execute("SELECT prescription_id,group_no,position FROM pharmacy_prescription_prep_members "
-                             f"{where}, group_no, position", ids):
-        by_number[member["prescription_id"], member["group_no"]]["positions"].append(member["position"])
+                             f"{where}, group_no, position", args):
+        key, number = member["prescription_id"], member["group_no"]
+        if (key, number) not in by_number:
+            # There is no foreign key to the group. Retain a missing header as an invalid group.
+            by_number[key, number] = {"group_no": number, "positions": []}
+            groups[key].append(by_number[key, number])
+        by_number[key, number]["positions"].append(member["position"])
     for mix in db.execute(f"SELECT prescription_id,mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes "
-                          f"{where}, mix_no", ids):
+                          f"{where}, mix_no", args):
         mixes[mix["prescription_id"]].append({key: mix[key] for key in ("mix_no", "rp_no", "ratio_text", "note")})
-    return stored, groups, mixes
+    return groups, mixes
+
+
+def unreadable_course_ids(db, rows):
+    """Check selected seals and preparations in one batch without loading drug names, doses or directions."""
+    orders = {row["prescription_id"]: row.get("instructions") for row in rows}
+    if not orders:
+        return set()
+    groups, mixes = _stored_preparations(db, orders)
+    # A plain edition can still contain a dangling mix number, even if its header was lost.
+    check_lines = {key: bool(orders[key] or groups[key] or mixes[key]) for key in orders}
+    lines = {key: [] for key in orders}
+    for row in db.execute("""
+            SELECT l.prescription_id,l.position,l.rp_no,l.mix_no,l.pack_exclusion,l.one_pack,l.mixing
+            FROM json_each(?) selected JOIN pharmacy_prescription_lines l ON l.prescription_id=selected.key
+            WHERE selected.value OR l.mix_no IS NOT NULL
+            ORDER BY l.prescription_id,l.position""", (json.dumps(check_lines),)):
+        lines[row["prescription_id"]].append(dict(row))
+    unreadable = set()
+    for key, items in orders.items():
+        try:
+            index_course_members(lines[key], groups[key], items, mixes=mixes[key])
+        except InvalidFields:
+            unreadable.add(key)
+    return unreadable
 
 
 def course_counts(db, ids):
@@ -378,13 +487,15 @@ def for_ids(db, ids):
     return result
 
 
-def prescription(db, prescription_id, *, for_review=False, positions=False, include_empty_instructions=False):
+def prescription(db, prescription_id, *, for_review=False, positions=False, include_empty_instructions=False,
+                 include_instruction_state=False):
     """Only history and correction may read an explicitly flagged, unusable direction."""
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
     return _with_lines(db, [row], for_review=for_review, positions=positions,
-                       include_empty_instructions=include_empty_instructions)[0]
+                       include_empty_instructions=include_empty_instructions,
+                       include_instruction_state=include_instruction_state)[0]
 
 
 # Earlier clients omit the check. A supplied null must not bypass it.
@@ -399,7 +510,7 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     if source_id is None and sources.fold_of(row["institution"], row["department"]):
         source_id = -1
     subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
-    selection = pharmacy_copy.select_comparison(db, subject, new_entry=prescription_id is None)
+    selection = pharmacy_copy.select_comparison(db, subject)
     previous = selection["previous"]
     selection.update(pharmacy_copy.course_details(
         previous, {"patient_id": row["patient_id"], "lines": lines, "mixes": prep["mixes"],
@@ -1143,13 +1254,14 @@ def update(db, prescription_id, values, *, expected_version, actor,
                          expected_allergies_digest=expected_allergies_digest, expected_digest=expected_digest)
 
 
-def for_patient(db, patient_id, *, limit=20, offset=0, include_empty_instructions=False):
+def for_patient(db, patient_id, *, limit=20, offset=0, include_empty_instructions=False, include_instruction_state=False):
     """A patient's prescriptions, newest first, with their lines."""
     get(db, "patient", patient_id)
     return _with_lines(db, db.execute(
         "SELECT * FROM pharmacy_prescriptions WHERE patient_id=? "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)),
-        for_review=True, include_empty_instructions=include_empty_instructions)
+        for_review=True, include_empty_instructions=include_empty_instructions,
+        include_instruction_state=include_instruction_state)
 
 
 def effective_for_patient(db, patient_id, *, limit=20, offset=0):

@@ -2019,6 +2019,23 @@ async function checkCarePlanReferencesAndPreview() {
         assert.equal(button(entry, draft ? "下書きを編集" : "見直す"), null);
         const sources = await expand(entry, "処方の違いと訪問記録を参照");
         assert.match(content(sources), /合成の処方比較[\s\S]*合成の訪問要点/);
+        const originalReview = h.routes["hc/pharmacy/care-plan-review"];
+        for (const [state, reason] of [
+          ["unreadable_targets", "前回の処方で指示の対象の薬を特定できません。原本を確認してください。"],
+          ["unreadable_direction", "今回の処方に読めない行があります。原本を確認してください。"],
+          ["first", "比べる前回の処方はありません。"],
+        ]) {
+          h.routes["hc/pharmacy/care-plan-review"] = params => ({...originalReview(params),
+            prescription: {issued_on: "2026-12-04", institution: "合成診療所"}, previous: null,
+            comparison_state: state, prescription_diff: reason});
+          sources.open = false;
+          await sources.ontoggle();
+          await expand(entry, "処方の違いと訪問記録を参照");
+          assert.ok(content(sources).includes("合成診療所") && content(sources).includes(reason));
+          if (state === "first") assert.match(content(sources), /比較元/);
+          else assert.doesNotMatch(content(sources), /比べる前回の処方はありません|比較元/);
+        }
+        h.routes["hc/pharmacy/care-plan-review"] = originalReview;
         const changes = await expand(entry, "調剤方法の変更（日付・理由）");
         assert.match(content(changes), /2026-12-06.*合成の調剤変更.*合成の理由/);
         assert.equal(button(changes, "管理方法に追記"), null);

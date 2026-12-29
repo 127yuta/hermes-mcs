@@ -619,7 +619,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   function draw(key) {
     const current = ++turn, visible = grid.changeScope();
     rxDrawDoseView(body, grid.displayRx(), key, ref => {
-      if (current === turn && visible()) jump(ref);
+      if (current === turn && visible() && rxCanEnter(hc.patient)) jump(ref);
     });
     const matches = [...body.querySelectorAll(".rx-view-drug")].filter(button => row && button.rxSource === row);
     for (const button of matches) {
@@ -727,6 +727,8 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
 // prescription; origin {kind, label} for a draft read from elsewhere; doFrom, a source of 前回Do to start with;
 // used, the source keys and prescription IDs already saved in this sitting.
 function rxForm(patientId, record, onSaved, options = {}) {
+  record = rxCheckedTargets(record);
+  if (record?.unreadable_targets) return el("p", RX_MISSING_TARGET_NOTICE, "hc-caution", {role: "status"});
   let copiedFrom = options.copiedFrom || null;
   const form = el("form", null, "rx-form rx-workspace actor-restricted", {noValidate: true});
   form.actorTurn = 0;
@@ -745,8 +747,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
-  grid.viewSource = () => current || (copySource && copiedFrom && !copySource.prescription_id
-    ? {...copySource, prescription_id: copiedFrom.id} : copySource);
+  grid.viewSource = () => {
+    if (current || !copySource || !copiedFrom) return current || copySource;
+    const edition = {patient_id: patientId, prescription_id: copiedFrom.id, version: copiedFrom.version};
+    if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
+    return {...copySource, ...edition};
+  };
   grid.actorInfo = () => ({actor: hc.actor, isPharmacist: rxProfession()});
   grid.missing = el("div", null, "rx-missing", {"aria-live": "polite"});
   const menu = rxMenu(form);
@@ -1272,6 +1278,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }}));
   function changed(checked = false, initial = false) {
     if (!ready) return;
+    // The displayed table follows the refreshed values. A trailing blur
+    // change after input must not retire the buttons just drawn for them.
+    grid.invalidateDisplay();
     if (entryPhase === "invalid" || entryPhase === "conflict" || entryPhase === "saved_history_failed") {
       entryPhase = "";
       showState();
@@ -1489,7 +1498,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           previous.version !== source.version || previous.voided_at) {
         message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice(); return;
       }
-      if (previous.unreadable_targets) {
+      if (rxCheckedTargets(previous).unreadable_targets) {
         message.textContent = "指示の対象の薬を特定できないため写していません。原本を確認してください。";
         if (document.activeElement === doButton) message.scrollIntoView?.({block: "nearest"});
         return;
@@ -1508,20 +1517,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
       defaults.invalidate();
       issued.value = "";
       clearResume();
+      // The grid reads the source while restoring dated instructions. Bind the whole edition first.
       copySource = previous;
+      copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
+        dispensed_on: previous.dispensed_on || null, patient};
+      selectedSource = latest;
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       const references = previous.note ? ["前回のメモ　" + previous.note] : [];
       grid.loadInstructions?.(previous.instructions, {mode: "copy", previous: references,
-        source: {id: previous.prescription_id, version: previous.version}});
+        source: {id: copiedFrom.id, version: copiedFrom.version}});
       priorNotes.hidden = !references.length;
       priorNotes.open = false;
       priorNotes.replaceChildren(el("summary", "前回のメモ・期間指定（参考）"),
         ...references.map(text => el("p", text, "hc-note")));
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       receipt?.remove();
-      copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
-        dispensed_on: previous.dispensed_on || null, patient};
-      selectedSource = latest;
       counter?.previous(options.fromList && sameDoSource(source, options.doFrom));
       // Offer the day after the previous regular course ends as an explicit suggestion (design 3.6, #1655).
       const ends = previous.lines.filter(line => line.line_kind === "regular" && line.ended_on).map(line => line.ended_on).sort();
@@ -1828,6 +1838,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     current = confirmed;
     showState();
     bindPrescription();
+    views.refresh();
     return onSaved(current, {remaining});
   }, form, lock, openLatest);
   if (current) {
@@ -2290,6 +2301,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     correcting = false;
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
+    // Loading the instructions retires the view drawn when the rows were replaced.
+    views.refresh();
     rowDraft?.reset();
     saved();
     delete received.dataset.draftClock;

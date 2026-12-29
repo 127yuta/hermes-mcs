@@ -1044,7 +1044,7 @@ async function checkPrescriptionPrepFollows() {
     for (const copy of [false, true]) {
       const source = rxPreviousRecord({period_confirmed_at: null, prescription_kind: "temporary",
         lines: [rxElectronicLine("合成別錠"), rxElectronicLine("合成同名錠", {drug_code: "690000002",
-          comment: copy ? "" : "合成指示"})], rp_numbers: [1], prep_groups: [], mixes: []});
+          comment: copy ? "" : "合成指示"})], rp_numbers: [1, 1], prep_groups: [], mixes: []});
       const edit = h.run("rxForm")(1, source, () => {}, copy ? {copiedFrom: {id: 7, version: 3,
         issued_on: source.issued_on, patient: {patient_id: 1, name: "合成 患者", version: 1}}} : {});
       const row = edit.grid.rows()[1];

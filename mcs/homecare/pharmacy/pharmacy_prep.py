@@ -184,7 +184,8 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     for row in stored:
         key = row["prescription_id"]
         lines[key].append(row)
-        if row["pack_exclusion"] or row["pack_exclusion_note"]:
+        # A surviving mix number needs the same membership check even if its definition was lost.
+        if row["mix_no"] is not None or row["pack_exclusion"] or row["pack_exclusion_note"]:
             marked.add(key)
     relevant = [(key, prior) for key, prior in pairs if key in marked or prior in marked]
     # A missing target counts even if neither neighbour has a preparation change to display.
@@ -231,8 +232,7 @@ def changes_for_pairs(db, patient_id, pairs, courses, limit, *, start, end):
     items = [{"kind": "default", "date": row["effective_on"], "revision": row["revision"],
               "text": _default_text(row["values"]), "reason": row["reason"] or missing}
              for row in defaults(db, patient_id, limit + 1, start=start, end=end)]
-    unreadable = {key for key, rx in courses.items()
-                  if rx.get("unreadable_targets") or not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
+    unreadable = {key for key, rx in courses.items() if copying.comparison_problem(rx)}
     generics = None
     resolved = False
     count = 0
