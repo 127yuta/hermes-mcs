@@ -6822,34 +6822,55 @@
     "homeObservationBasis",
     "homeObservationSummary",
     "homeObservationText",
+    "homePacketEditor",
+    "homePacketMatches",
+    "homePacketMember",
+    "homePacketScope",
+    "homePacketText",
     "homePreviousEditions",
     "homeReference",
+    "homeRequestKeys",
+    "homeRestartReview",
+    "homeTargetEdition",
     "homeTargetText",
     "homeTiming",
-    "pharmacyHomeObservations"
+    "pharmacyHomeObservations",
+    "sameHomeMember"
    ],
    "needs": {
     "ui_kit.js": [
+     "actionHelp",
+     "bindDisclosureEscape",
      "el",
      "fmt",
-     "kv"
+     "kv",
+     "readProblem",
+     "reviewAction"
     ],
     "homecare_registry.js": [
      "WRITE_GUARD_MOVED",
-     "careScopeGuard",
      "hc",
      "patientWriteGuard",
-     "recordActions"
+     "recordActions",
+     "siteDateTime"
     ],
     "editor_drafts.js": [
-     "bindEditorDraft"
+     "bindEditorDraft",
+     "draftDigest",
+     "retireEditorDraft"
     ],
     "record_forms.js": [
+     "RESEND_WINDOW_MS",
      "canWriteNonclinical",
+     "formProblems",
      "formValues",
      "guardForm",
+     "halfWidthNumber",
+     "hasEditors",
      "leaveEditors",
-     "newRequestKey"
+     "newRequestKey",
+     "preserveEditors",
+     "trackEditor"
     ],
     "patient_visits.js": [
      "nextCarryoverForm"

@@ -144,7 +144,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
   const panel = el("details", null, className + " actor-restricted", summary, body);
   // A reference inside a still-current visit must deliver its parent's denial even after closing.
   const reads = pharmacyPanelReads(panel, cancelReads ? current.signal : null);
-  const clear = () => {reads.cancel(); body.replaceChildren();};
+  const clear = () => {reads.cancel(); delete panel.resumeRead; body.replaceChildren();};
   panel.refreshActorRead = panel.refreshActor = () => {
     clear();
     summary.textContent = label;
@@ -153,7 +153,14 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
   const reload = async () => {
     if (hasEditors(panel)) {
       for (const form of panel.querySelectorAll("form")) form.refreshDraftAvailability?.();
-      return;
+      if (!panel.open) return;
+      // Opening a parent does not fire toggle on its already-open descendants.
+      // Only panels that suspended a read have anything to resume.
+      const pending = [];
+      for (const child of [panel, ...body.querySelectorAll("details[open]")]) {
+        if (child.resumeRead) pending.push(child.resumeRead());
+      }
+      return Promise.all(pending);
     }
     clear();
     if (!panel.open) return;
@@ -177,6 +184,14 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     const ownsWrite = () => attached() && (owner ? owner === panel.writeOwner && owner.current() :
       (current.ownsWrite || current)());
     valid.ownsWrite = refresh.ownsPanel = ownsWrite;
+    refresh.deferRead = retry => {
+      if (!ownsWrite()) return;
+      panel.resumeRead = () => {
+        if (!valid()) return;
+        delete panel.resumeRead;
+        return retry();
+      };
+    };
     refresh.hold = (message, retry = reload) => {
       if (!ownsWrite() || preserveEditors(body, retry, label, false, message)) return;
       const focus = body.contains(document.activeElement);
@@ -211,7 +226,9 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {
-        if (valid() && !refresh.onDenied(error) && error?.code === "version_conflict") {
+        // A collapsed panel can still own a draft and its pending read.
+        // A denial retires that owner even while hidden, never a replacement.
+        if (!refresh.onDenied(error) && valid() && error?.code === "version_conflict") {
           panel.onReferenceInvalid?.(error);
           if (valid()) {summary.focus(); await reload();}
         }
