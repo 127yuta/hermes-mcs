@@ -25,10 +25,11 @@ import pharmacy_sources as sources
 READ_ERRORS = (sqlite3.DatabaseError, json.JSONDecodeError, RecursionError, RuntimeError)
 
 
-def line_keys(rx):
-    """#1748 と同じく、日数・日付・並びを識別子にしない。重複する行は対応を認めない。"""
-    return [(*key, row.get("daily_quantity"), row.get("quantity_unit")) if key else None
-            for key, row in zip(history.correction_keys(rx), rx["lines"], strict=True)]
+def line_keys(rx, *, same_prescription=False):
+    """原本の行番号は同じ処方の訂正前後にだけ使う。重複で一意に決まらない行は対応させない。"""
+    return [(key, origin if same_prescription else None, row.get("daily_quantity"), row.get("quantity_unit"))
+            if key else None
+            for (key, origin), row in zip(history.correction_keys(rx), rx["lines"], strict=True)]
 
 
 def packing_references(db, current, matches):
@@ -156,7 +157,7 @@ class Evidence:
         if not rx["period_confirmed_at"]:
             return
         archived = archived_prescriptions(db, rx)
-        keys = line_keys(rx)
+        keys = line_keys(rx, same_prescription=True)
         for number in range(rx["version"] - 1, 0, -1):
             prior = archived.get(number)
             if not prior:
@@ -166,7 +167,7 @@ class Evidence:
                 break
             if prior.get("period_confirmed_at") != rx["period_confirmed_at"]:
                 break
-            before = line_keys(prior)
+            before = line_keys(prior, same_prescription=True)
             changed = [pos for old, pos in self.links.items() if not keys[old - 1] or keys[old - 1] not in before]
             self.add(changed, "correction", _edition(prior), ["corrected_course"], packing=True)
 

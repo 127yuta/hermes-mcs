@@ -122,20 +122,31 @@ def read_period_line(row):
 
 def line_timings(line):
     """Use the line's explicit timings or the exact current usage entry, never a guess from free text."""
+    return resolve_line_timings(line) or []
+
+
+def resolve_line_timings(line):
+    """時点の指定がない行は []、明細や用法から時点を安全に読み取れない行は None を返す。"""
     if line.get("unreadable_direction"):
-        return []
+        return None
     direction = line.get("direction") or {}
-    slots = line.get("timings") if direction or line.get("usage_read", "manual") == "manual" else None
+    slots = line.get("timings")
+    if slots and not direction and line.get("usage_read", "manual") != "manual":
+        return None
     code = direction.get("code")
     if not slots and isinstance(code, str) and code != usage.DUMMY_CODE:
         entry = usage.direction_masters([line]).get(code)
-        if entry and (not entry["forms"] or direction["form"] in entry["forms"]):
-            slots = entry["timings"]
-            if not slots or entry["per_day"] != len(slots):
-                return []
-    if (not slots or not all(isinstance(s, str) and s in pharmacy_usage.TIMING_WORDS for s in slots)
-            or len(set(slots)) != len(slots) or line.get("per_day") not in (None, len(slots))):
+        if not entry or entry["forms"] and direction["form"] not in entry["forms"]:
+            return None
+        slots = entry["timings"]
+        if slots and entry["per_day"] != len(slots):
+            return None
+    if not slots:
         return []
+    count = line.get("per_day")
+    if (not all(isinstance(s, str) and s in pharmacy_usage.TIMING_WORDS for s in slots)
+            or len(set(slots)) != len(slots) or count is not None and (type(count) is not int or count != len(slots))):
+        return None
     return list(slots)
 
 

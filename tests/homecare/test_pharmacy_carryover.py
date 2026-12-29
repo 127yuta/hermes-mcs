@@ -1192,6 +1192,13 @@ class TestCarryover(TestCase):
         with self.assertRaises(Conflict):
             self.read(old, draft, "A", [1])
 
+    def test_duplicate_rows_without_a_unique_key_cannot_bind_even_with_an_explicit_pair(self):
+        old = self.previous([_drug("A", days=14), _drug("A", 2, days=14)])
+        draft = self.draft([_drug("A"), _drug("A", 2)])
+        for row in self.read(old, draft, "AB", [1, 2])["rows"]:
+            self.assertIsNone(row["source"])
+            self.assertFalse(row["period"]["eligible"])
+
     def test_both_qr_readers_use_the_verified_reversed_order_before_registration(self):
         import homecare_settings
         from homecare_store import transaction
@@ -1235,6 +1242,9 @@ class TestCarryover(TestCase):
                 self.assertEqual([rows[k]["period"]["eligible"] for k in "MBA"], [False, True, False])
                 self.assertTrue(all(row["quantity"]["origin"] == "original" for row in rows.values()))
                 if name == "repeated_paper":
+                    self.assertEqual(carry.line_keys(draft), list(reversed(carry.line_keys(old))))
+                    self.assertNotEqual(carry.line_keys(draft, same_prescription=True),
+                                        list(reversed(carry.line_keys(old, same_prescription=True))))
                     self.assertEqual(rows["M"]["quantity"]["original"]["origin_position"], 3)
                 self.assertTrue(rows["B"]["packing"][0]["eligible"])
                 self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions WHERE patient_id=?",

@@ -127,10 +127,10 @@ def clean_timings(timings, errors):
     return sorted(set(timings))
 
 
-def read_stored_timings(raw):
+def read_stored_timings(raw, *, decoded=False):
     """薬品明細と調剤グループの時点を保存順で返す。指定なしは []、不明な値や重複を含む場合は None。"""
     try:
-        timings = json.loads(raw)
+        timings = raw if decoded else json.loads(raw)
     except (TypeError, ValueError, RecursionError):
         return None
     errors = []
