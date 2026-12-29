@@ -11,23 +11,33 @@ from pharmacy_usage import TIMING_WORDS
 _SLOT_RANK = {slot: i for i, slot in enumerate(SLOTS)}
 _WORD_TO_SLOT = {w: k for k, w in TIMING_WORDS.items()}
 _EMPTY_TIMING = frozenset({"", "（空）", "なし"})
-_FETCH = {**dict.fromkeys(("not_fetched", "unfetched", "not_acquired", "pending_read"), "not_fetched"),
-          **dict.fromkeys(("loading", "reading", "fetching"), "loading"), **dict.fromkeys(("failed", "error", "fetch_failed", "unavailable"), "failed")}
-_OMIT = {**dict.fromkeys(("new_patient", "no_previous", "first_visit", "first"), "new_patient"),
-         **dict.fromkeys(("temporary", "temporary_only"), "temporary_only"),
-         **dict.fromkeys(("unlinked", "no_same_source", "no_comparison"), "no_comparison")}
+_FETCH = {"not_fetched": "not_fetched", "pending_read": "not_fetched", "loading": "loading", "reading": "loading",
+          "failed": "failed", "unavailable": "failed"}
+_OMIT = {"first": "new_patient", "temporary": "temporary_only", "unlinked": "no_comparison",
+         "no_same_source": "no_comparison"}
+_MARK_STATES = frozenset({"same", "changed", "added", "uncertain"})
 _GLOBAL_UNCOMP = frozenset({"unreadable_direction", "unreadable_targets", "ambiguous"})
-_METHOD_FIELDS = frozenset({"pack_exclusion", "one_pack", "separate_pack", "mixing", "mix_no", "crush", "processing", "packaging", "prep_group", "method", "dispensing_method"})
-_DAYS_FIELDS, _RES_FIELDS = frozenset({"days", "times", "total"}), frozenset({"residual_adjustment", "residual", "on_hand_days", "dispensed_days"})
-_METHOD_IX, _RES_IX = frozenset({"packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"}), frozenset({"residual_adjustment", "residual"})
-_CARRY_UNCOMP = frozenset({"history_unchecked", "packing_unconfirmed", "composition_changed", "shared_packing", "limited_packing", "no_source", "processing_review", "mix_unknown", "packing_conflict"})
+_METHOD_FIELDS = frozenset({"pack_exclusion", "one_pack", "separate_pack", "mixing", "mix_no", "crush", "processing",
+                            "packaging", "prep_group", "method", "dispensing_method"})
+_DAYS_FIELDS = frozenset({"days", "times", "total"})
+_RES_FIELDS = frozenset({"residual_adjustment", "residual", "on_hand_days", "dispensed_days"})
+_METHOD_IX = frozenset({"packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"})
+_RES_IX = frozenset({"residual_adjustment", "residual"})
+_CARRY_UNCOMP = frozenset({"history_unchecked", "packing_unconfirmed", "composition_changed", "shared_packing",
+                           "limited_packing", "no_source", "processing_review", "mix_unknown", "packing_conflict"})
 _CARRY_BENIGN = frozenset({"packing_unspecified", "current_packing"})
-_EXCL_KINDS, _EXCL_REASONS = frozenset({"prn", "topical", "injection", "2", "3", "5"}), frozenset({"prn_not_eligible", "topical_not_eligible", "injection_not_eligible"})
-_TEMP_ROLES, _TEMP_REASONS = frozenset({"temporary", "bridge"}), frozenset({"temporary_prescription", "non_continuable_role"})
-_NEW_ROLES, _MANUAL = frozenset({"new", "added"}), frozenset({"existing_start_preserved", "existing_end_preserved", "individual_edit_preserved", "current_period"})
-_UNDECIDED = frozenset({"period_unconfirmed", "previous_period_missing", "previous_period_unknown", "period_unknown", "history_unchecked", "issued_on_missing", "invalid_current_days", "unreadable_direction", "role_unconfirmed", "match_unconfirmed", "prescription_kind_not_regular"})
-_REFS = ("dispensing_same", "dispensing_changed", "new_only", "dispensing_uncomparable", "residual_adjustment", "previous_only_omitted", "previous_only_uncertain",
-         "missing_inputs", "reconfirm", "admin_continuable", "admin_individual", "admin_temporary", "admin_undecided", "admin_excluded")
+_EXCL_KINDS = frozenset({"prn", "topical", "injection", "2", "3", "5"})
+_EXCL_REASONS = frozenset({"prn_not_eligible", "topical_not_eligible", "injection_not_eligible"})
+_TEMP_ROLES = frozenset({"temporary", "bridge"})
+_TEMP_REASONS = frozenset({"temporary_prescription", "non_continuable_role"})
+_NEW_ROLES = frozenset({"new", "added"})
+_MANUAL = frozenset({"existing_start_preserved", "existing_end_preserved", "individual_edit_preserved", "current_period"})
+_UNDECIDED = frozenset({"period_unconfirmed", "previous_period_missing", "previous_period_unknown", "period_unknown",
+                        "history_unchecked", "issued_on_missing", "invalid_current_days", "unreadable_direction",
+                        "role_unconfirmed", "match_unconfirmed", "prescription_kind_not_regular"})
+_REFS = ("dispensing_same", "dispensing_changed", "new_only", "dispensing_uncomparable", "residual_adjustment",
+         "previous_only_omitted", "previous_only_uncertain", "missing_inputs", "reconfirm", "admin_continuable",
+         "admin_individual", "admin_temporary", "admin_undecided", "admin_excluded")
 
 def _pos(v):
     return type(v) is int and v > 0
@@ -64,7 +74,8 @@ def _str_set(v, field):
 
 def _timings(raw):
     seq = (raw,) if isinstance(raw, str) else (raw if isinstance(raw, (list, tuple, set, frozenset)) else ())
-    toks = {_WORD_TO_SLOT.get(t, t) for s in seq if isinstance(s, str) for p in s.replace("、", "・").replace(",", "・").split("・") if (t := p.strip()) and t not in _EMPTY_TIMING}
+    words = (p.strip() for s in seq if isinstance(s, str) for p in s.replace("、", "・").replace(",", "・").split("・"))
+    toks = {_WORD_TO_SLOT.get(t, t) for t in words if t and t not in _EMPTY_TIMING}
     return sorted(toks, key=lambda t: (_SLOT_RANK.get(t, 99), t))
 
 def _mark_meta(m):
@@ -85,6 +96,10 @@ def _ref(bucket, *, pos=None, rp_no=None, row_key=None, drug_name=None, timings=
     return {"bucket": bucket, "position": pos, "rp_no": rp_no, "row_key": row_key, "drug_name": drug_name,
             "timings": _timings(timings), "basis_kinds": sorted(set(bases)), "source": source, **extra}
 
+def _row_ref(bucket, row, **kw):
+    """内部の照合番号ではなく、行が持つ保存位置を参照へ出す。"""
+    return _ref(bucket, pos=row["position"], rp_no=row["rp_no"], row_key=row["row_key"], drug_name=row["drug_name"], **kw)
+
 def _add_res(res_map, by_pos, pos, basis, ts=()):
     if pos in by_pos:
         slot = res_map.setdefault(pos, {"bases": set(), "timings": set()})
@@ -97,26 +112,28 @@ def _mark_drug(info, flag, bases, timings=()):
     info["timings"].update(_timings(timings))
 
 def _cmp_state(cmp_d):
-    vals = [_str_opt(cmp_d.get(k), "comparison") for k in ("comparison_state", "status", "state")]
-    return next((v.strip() for v in vals if v and v.strip()), "")
+    raw = [_str_opt(cmp_d.get(k), "comparison") for k in ("comparison_state", "status", "state")]
+    vals = [v.strip() for v in raw if v and v.strip()]
+    return next((v for v in vals if _FETCH.get(v) == "failed"), vals[0] if vals else "")
 
 def _source(src, *, prev_rx=None):
     s, p = (src if isinstance(src, dict) else {}), (prev_rx if isinstance(prev_rx, dict) else {})
-    pid = next((v for v in (s.get("prescription_id"), s.get("previous_prescription_id"), p.get("prescription_id")) if _vid(v)), None)
-    pos = s.get("position") if _pos(s.get("position")) else s.get("previous_position")
+    pid = s.get("prescription_id", s.get("previous_prescription_id")) or p.get("prescription_id")
+    pos = s.get("position", s.get("previous_position"))
     if not _vid(pid) or not _pos(pos):
         return None
-    ver = next((v for v in (s.get("version"), s.get("prescription_version"), s.get("previous_version")) if _pos(v)), None)
-    if ver is None and p.get("prescription_id") == pid and _pos(p.get("version")):
-        ver = p["version"]
-    return {"prescription_id": pid, "version": ver, "position": pos, "stored_position": next((v for v in (s.get("stored_position"), s.get("previous_stored_position")) if _pos(v)), None)}
+    ver = s.get("version", s.get("previous_version"))
+    if not _pos(ver):
+        ver = p["version"] if p.get("prescription_id") == pid and _pos(p.get("version")) else None
+    stored = s.get("stored_position", s.get("previous_stored_position"))
+    return {"prescription_id": pid, "version": ver, "position": pos, "stored_position": stored if _pos(stored) else None}
 
 def _active_lines(current):
     _str_opt(current.get("prescription_kind"), "current")
     _str_opt(current.get("issued_on"), "current")
     _chk(current.get("is_new_patient") is None or type(current.get("is_new_patient")) is bool, "current")
-    by_pos = {}
-    for idx, line in enumerate(_seq(current.get("lines"), "lines"), 1):
+    by_pos, stored = {}, set()
+    for raw_no, line in enumerate(_seq(current.get("lines"), "lines"), 1):
         name = _str_opt(line.get("drug_name"), "lines")
         for k in ("role", "line_kind", "form"):
             _str_opt(line.get(k), "lines")
@@ -124,20 +141,24 @@ def _active_lines(current):
         _pos_opt(line.get("mix_no"), "lines")
         if line.get("deleted") is True or (isinstance(name, str) and not name.strip()):
             continue
-        pos, rp_no = _chk(_pos(p := line.get("position", idx)) and p not in by_pos, "lines", p), _pos_opt(line.get("rp_no"), "lines")
-        by_pos[pos] = {"position": pos, "rp_no": rp_no, "row_key": line.get("row_key", pos), "drug_name": name.strip() if isinstance(name, str) else None, "line": line}
-    return [by_pos[p] for p in sorted(by_pos)], by_pos
+        p, rp_no = line.get("position", raw_no), _pos_opt(line.get("rp_no"), "lines")
+        _chk(_pos(p) and p not in stored, "lines")
+        stored.add(p)
+        # idx は作る側（比較・引継ぎ・継続計画）の行番号、position は参照の出力用の保存位置。
+        idx = len(by_pos) + 1
+        by_pos[idx] = {"idx": idx, "position": p, "rp_no": rp_no, "row_key": line.get("row_key", p),
+                       "drug_name": name.strip() if isinstance(name, str) else None, "line": line}
+    return list(by_pos.values()), by_pos
 
 def _line_pairs(cmp_d, active_pos):
-    p2c, c2p, pairs, raw = {}, {}, cmp_d.get("line_pairs"), []
+    p2c, c2p, raw, pairs = {}, {}, [], cmp_d.get("line_pairs")
     if isinstance(pairs, dict):
-        for k, v in pairs.items():
-            pk = int(k) if isinstance(k, str) and k.isdigit() else k
-            raw.append((_chk(_pos(pk) and _pos(v), "comparison", pk), v))
-    elif pairs is not None:
-        for p in _seq(pairs, "comparison", None):
-            a, b = (p[0], p[1]) if isinstance(p, (list, tuple)) and len(p) == 2 else (p.get("previous_position", p.get("prev")), p.get("position", p.get("curr"))) if isinstance(p, dict) else (None, None)
-            raw.append((_chk(_pos(a) and _pos(b), "comparison", a), b))
+        items = [(int(k) if isinstance(k, str) and k.isdigit() else k, v) for k, v in pairs.items()]
+    else:
+        items = _seq(pairs, "comparison", (list, tuple))
+    for item in items:
+        _chk(len(item) == 2 and _pos(item[0]) and _pos(item[1]), "comparison")
+        raw.append(tuple(item))
     for m in _seq(_dict_opt(cmp_d.get("marks"), "marks").get("lines"), "marks"):
         pp, cp = _pos_opt(m.get("previous_position"), "marks"), _pos_opt(m.get("position"), "marks")
         if pp is not None and cp is not None:
@@ -150,13 +171,15 @@ def _line_pairs(cmp_d, active_pos):
 
 def _resolve_status(current, active, comparison, carryover):
     cmp_d, carry_d = _dict_opt(comparison, "comparison"), _dict_opt(carryover, "carryover")
-    st, prev, hist = _cmp_state(cmp_d), _dict_opt(cmp_d.get("previous"), "comparison"), _dict_opt(carry_d.get("history"), "carryover")
+    st, prev = _cmp_state(cmp_d), _dict_opt(cmp_d.get("previous"), "comparison")
+    hist = _dict_opt(carry_d.get("history"), "carryover")
     _seq(carry_d.get("rows"), "carryover")
     if st in _FETCH:
         return _FETCH[st]
     if any(v == "failed" for v in hist.values()):
         return "failed"
-    if current.get("prescription_kind") == "temporary" or _OMIT.get(st) == "temporary_only" or (active and all(r["line"].get("role") in _TEMP_ROLES or r["line"].get("line_kind") == "temporary" for r in active)):
+    temp = active and all(r["line"].get("role") in _TEMP_ROLES or r["line"].get("line_kind") == "temporary" for r in active)
+    if current.get("prescription_kind") == "temporary" or _OMIT.get(st) == "temporary_only" or temp:
         return "temporary_only"
     if current.get("is_new_patient") is True or _OMIT.get(st) == "new_patient":
         return "new_patient"
@@ -168,16 +191,21 @@ def _resolve_status(current, active, comparison, carryover):
 
 def _previous_only(comparison):
     cmp_d = _dict_opt(comparison, "comparison")
-    prev_rx, marks, entries, by_base = _dict_opt(cmp_d.get("previous"), "comparison"), _dict_opt(cmp_d.get("marks"), "marks"), {}, {}
-    for raw_list, field, basis in ((cmp_d.get("omitted_candidates"), "omitted_candidates", "omitted_candidate"), (marks.get("missing"), "marks", "marks_missing")):
+    prev_rx, marks = _dict_opt(cmp_d.get("previous"), "comparison"), _dict_opt(cmp_d.get("marks"), "marks")
+    entries, by_base = {}, {}
+    for raw_list, field, basis in ((cmp_d.get("omitted_candidates"), "omitted_candidates", "omitted_candidate"),
+                                   (marks.get("missing"), "marks", "marks_missing")):
         for item in _seq(raw_list, field):
-            st_raw, name = _str_opt(item.get("state"), field), _str_opt(item.get("drug_name"), field) or _str_opt(item.get("text"), field)
-            for pk in ("position", "previous_position", "stored_position", "previous_stored_position"):
+            st_raw = _str_opt(item.get("state"), field)
+            name = _str_opt(item.get("drug_name"), field) or _str_opt(item.get("text"), field)
+            for pk in ("position", "stored_position"):
                 _pos_opt(item.get(pk), field)
             if not (src := _source(item, prev_rx=prev_rx)):
                 continue
-            st, base = ("missing" if (st_raw or "missing") == "missing" else "uncertain"), (str(src["prescription_id"]), src["version"], src["position"])
-            hit = next((k for k in by_base.get(base, ()) if k[3] is None or src["stored_position"] is None or k[3] == src["stored_position"]), None)
+            st = "missing" if (st_raw or "missing") == "missing" else "uncertain"
+            base = (str(src["prescription_id"]), src["version"], src["position"])
+            hit = next((k for k in by_base.get(base, ())
+                        if k[3] is None or src["stored_position"] is None or k[3] == src["stored_position"]), None)
             if hit is None:
                 key = (*base, src["stored_position"])
                 entries[key] = {"source": src, "state": st, "drug_name": name, "timings": set(_timings(item.get("timings"))), "bases": {basis}}
@@ -187,15 +215,20 @@ def _previous_only(comparison):
             if src["stored_position"] is not None and rec["source"]["stored_position"] is None:
                 rec["source"]["stored_position"], new_k = src["stored_position"], (*base, src["stored_position"])
                 entries[new_k], by_base[base] = entries.pop(hit), [new_k if k == hit else k for k in by_base[base]]
-            rec["state"], rec["drug_name"] = ("uncertain" if st == "uncertain" else rec["state"]), (rec["drug_name"] or name)
+            rec["state"] = "uncertain" if st == "uncertain" else rec["state"]
+            rec["drug_name"] = rec["drug_name"] or name
             rec["timings"].update(_timings(item.get("timings")))
             rec["bases"].add(basis)
     items, omitted, uncertain = [], [], []
     for k in sorted(entries, key=lambda x: (x[0], x[1] or 0, x[2], x[3] or 0)):
         rec, unc = entries[k], entries[k]["state"] == "uncertain"
-        items.append({"source": rec["source"], "state": "uncertain_match" if unc else "not_in_current", "drug_name": rec["drug_name"], "label": "前回との対応未確定" if unc else "今回処方に記載なし（前回のみ）"})
-        (uncertain if unc else omitted).append(_ref("previous_only_uncertain" if unc else "previous_only_omitted", drug_name=rec["drug_name"], timings=rec["timings"], bases=rec["bases"], source=rec["source"]))
-    return {"total_count": len(items), "omitted_count": len(omitted), "uncertain_count": len(uncertain), "asserted_discontinued": False, "items": items}, omitted, uncertain
+        items.append({"source": rec["source"], "state": "uncertain_match" if unc else "not_in_current",
+                      "drug_name": rec["drug_name"], "label": "前回との対応未確定" if unc else "今回処方に記載なし（前回のみ）"})
+        (uncertain if unc else omitted).append(_ref(
+            "previous_only_uncertain" if unc else "previous_only_omitted", drug_name=rec["drug_name"],
+            timings=rec["timings"], bases=rec["bases"], source=rec["source"]))
+    return {"total_count": len(items), "omitted_count": len(omitted), "uncertain_count": len(uncertain),
+            "asserted_discontinued": False, "items": items}, omitted, uncertain
 
 def _ix_positions(ix, by_pos, rp_pos, grp_pos, mix_pos):
     ps = [p for p in _pos_seq(ix.get("positions"), "instructions") if p in by_pos]
@@ -219,17 +252,18 @@ def _collect_attention(current, active, by_pos, comparison, missing_inputs):
     rp_pos, mix_pos, grp_pos, res_map, reconfirm, missing, seen = {}, {}, {}, {}, [], [], set()
     for r in active:
         if r["rp_no"] is not None:
-            rp_pos.setdefault(r["rp_no"], []).append(r["position"])
+            rp_pos.setdefault(r["rp_no"], []).append(r["idx"])
         if r["line"].get("mix_no") is not None:
-            mix_pos.setdefault(r["line"]["mix_no"], []).append(r["position"])
+            mix_pos.setdefault(r["line"]["mix_no"], []).append(r["idx"])
         if r["line"].get("residual_adjustment"):
-            _add_res(res_map, by_pos, r["position"], "residual_adjustment", r["line"].get("timings"))
+            _add_res(res_map, by_pos, r["idx"], "residual_adjustment", r["line"].get("timings"))
         if r["line"].get("_needsReconfirm") is True or r["line"].get("needs_reconfirm") is True:
-            reconfirm.append(_ref("reconfirm", pos=r["position"], rp_no=r["rp_no"], row_key=r["row_key"], drug_name=r["drug_name"], timings=r["line"].get("timings"), bases=("needs_reconfirm",)))
+            reconfirm.append(_row_ref("reconfirm", r, timings=r["line"].get("timings"), bases=("needs_reconfirm",)))
     for g in _seq(current.get("prep_groups"), "prep_groups"):
         if (gno := _pos_opt(g.get("group_no"), "prep_groups")) is not None:
             grp_pos[gno] = [p for p in _pos_seq(g.get("positions"), "prep_groups") if p in by_pos]
-    for it in [*_seq(current.get("residual_adjustments"), "residual_adjustments"), *_seq(_dict_opt(comparison, "comparison").get("residual_adjustments"), "comparison")]:
+    for it in [*_seq(current.get("residual_adjustments"), "residual_adjustments"),
+               *_seq(_dict_opt(comparison, "comparison").get("residual_adjustments"), "comparison")]:
         if (pos := _pos_opt(it.get("position"), "residual_adjustments")) is not None:
             _add_res(res_map, by_pos, pos, _str_opt(it.get("basis"), "residual_adjustments") or "residual_adjustment", it.get("timings"))
     for idx, ix in enumerate(_seq(current.get("instructions"), "instructions"), 1):
@@ -238,25 +272,33 @@ def _collect_attention(current, active, by_pos, comparison, missing_inputs):
             _add_res(res_map, by_pos, p, kind, ix.get("timings"))
         if ix.get("_needsReconfirm") is True or ix.get("needs_reconfirm") is True:
             f, bases = (by_pos[ps[0]] if ps else None), {"needs_reconfirm"} | ({kind} if kind else set())
-            rp_fb = _pos_opt(ix.get("rp_no"), "instructions") or next((t["number"] for t in _seq(ix.get("targets"), "instructions") if t.get("scope") == "rp"), None)
-            reconfirm.append(_ref("reconfirm", pos=f["position"] if f else None, rp_no=f["rp_no"] if f else rp_fb, row_key=f["row_key"] if f else None,
-                                  drug_name=f["drug_name"] if f else None, timings=ix.get("timings"), bases=bases, source={"instruction_index": idx},
-                                  positions=ps, rp_nos=sorted({by_pos[p]["rp_no"] for p in ps if by_pos[p]["rp_no"] is not None}), drugs=[by_pos[p]["drug_name"] for p in ps]))
+            rp_fb = _pos_opt(ix.get("rp_no"), "instructions") or next(
+                (t["number"] for t in _seq(ix.get("targets"), "instructions") if t.get("scope") == "rp"), None)
+            extra = {"timings": ix.get("timings"), "bases": bases, "source": {"instruction_index": idx},
+                     "positions": [by_pos[p]["position"] for p in ps], "drugs": [by_pos[p]["drug_name"] for p in ps],
+                     "rp_nos": sorted({by_pos[p]["rp_no"] for p in ps if by_pos[p]["rp_no"] is not None})}
+            reconfirm.append(_row_ref("reconfirm", f, **extra) if f else _ref("reconfirm", rp_no=rp_fb, **extra))
     for idx, raw in enumerate(missing_inputs or (), 1):
         it = ({"field": raw.strip()} if raw.strip() else None) if isinstance(raw, str) else _chk(isinstance(raw, dict), "missing_inputs", raw)
         if it is None:
             continue
         p, rp = _pos_opt(it.get("position"), "missing_inputs"), _pos_opt(it.get("rp_no"), "missing_inputs")
-        pos, field, reason = (p if p in by_pos else None), (_str_opt(it.get("field"), "missing_inputs") or "").strip() or f"item_{idx}", (_str_opt(it.get("reason"), "missing_inputs") or "").strip() or "missing_required"
-        row = by_pos.get(pos)
+        pos, row = (p if p in by_pos else None), by_pos.get(p)
+        field = (_str_opt(it.get("field"), "missing_inputs") or "").strip() or f"item_{idx}"
+        reason = (_str_opt(it.get("reason"), "missing_inputs") or "").strip() or "missing_required"
         rp_no = row["rp_no"] if row else rp
         if (key := (pos, rp_no, field)) not in seen:
             seen.add(key)
-            missing.append(_ref("missing_inputs", pos=pos, rp_no=rp_no, row_key=row["row_key"] if row else None, drug_name=row["drug_name"] if row else None, timings=it.get("timings"), bases=(reason, field)))
+            extra = {"timings": it.get("timings"), "bases": (reason, field)}
+            missing.append(_row_ref("missing_inputs", row, **extra) if row else _ref("missing_inputs", rp_no=rp_no, **extra))
     return res_map, missing, reconfirm
 
 def _targets(cur_l, prv_l, per, u_p2c, miss_prev):
-    return ([p for p in cur_l if p in per], False) if cur_l else (([], True) if not prv_l else ([u_p2c[p] for p in prv_l if p in u_p2c], any(p not in u_p2c and p not in miss_prev for p in prv_l)))
+    if cur_l:
+        return [p for p in cur_l if p in per], False
+    if not prv_l:
+        return [], True
+    return [u_p2c[p] for p in prv_l if p in u_p2c], any(p not in u_p2c and p not in miss_prev for p in prv_l)
 
 def _dispensing(active, by_pos, comparison, carryover, status, res_map):
     cmp_d, carry_d = _dict_opt(comparison, "comparison"), _dict_opt(carryover, "carryover")
@@ -269,8 +311,10 @@ def _dispensing(active, by_pos, comparison, carryover, status, res_map):
     same_r, chg_r, new_r, uncomp_r, days_only = [], [], [], [], 0
     if status == "ready":
         raw_st = _cmp_state(cmp_d)
-        g_uncomp = raw_st in _GLOBAL_UNCOMP or (bool(prev_rx) and (raw_st not in ("", "ok", "ready") or not isinstance(cmp_d.get("marks"), dict)))
-        per = {p: {"state": "", "fields": set(), "changed": False, "uncomp": g_uncomp, "added": False, "ix_diff": False, "timings": set(), "bases": {"global_uncomparable"} if g_uncomp else set()} for p in by_pos}
+        no_marks = not isinstance(_dict_opt(cmp_d.get("marks"), "marks").get("lines"), (list, tuple))
+        g_uncomp = raw_st in _GLOBAL_UNCOMP or (bool(prev_rx) and (raw_st not in ("", "ok", "ready") or no_marks))
+        per = {p: {"state": "", "fields": set(), "changed": False, "uncomp": g_uncomp, "added": False, "ix_diff": False,
+                   "timings": set(), "bases": {"global_uncomparable"} if g_uncomp else set()} for p in by_pos}
         for m in _seq(marks.get("lines"), "marks"):
             st, (fs, ts) = _str_opt(m.get("state"), "marks") or "", _mark_meta(m)
             if (pos := m.get("position")) in per:
@@ -279,22 +323,28 @@ def _dispensing(active, by_pos, comparison, carryover, status, res_map):
                 info["fields"].update(fs)
                 if fs & _RES_FIELDS:
                     _add_res(res_map, by_pos, pos, "residual_adjustment", ts)
+                if st not in _MARK_STATES:
+                    _mark_drug(info, "uncomp", "line_state_unknown", ts)
                 if st in ("uncertain", "added"):
                     _mark_drug(info, "uncomp" if st == "uncertain" else "added", "line_uncertain" if st == "uncertain" else "added_no_previous", ts)
                 if m.get("method_changed") is True or (fs & _METHOD_FIELDS):
                     _mark_drug(info, "changed", "line_method_change", ts)
                 if _pos(m.get("previous_position")):
                     sources[pos] = _source({"position": m["previous_position"]}, prev_rx=prev_rx) or sources.get(pos)
-        miss_prev, unres_prior = {m["position"] for m in _seq(marks.get("missing"), "marks") if m.get("state") == "missing" and _pos(m.get("position"))}, False
-        for kind_name, rows in (("group_change", _seq(marks.get("groups"), "marks")), ("mix_change", _seq(marks.get("mixes"), "marks"))):
-            for m in rows:
+        miss_prev = {m["position"] for m in _seq(marks.get("missing"), "marks")
+                     if m.get("state") == "missing" and _pos(m.get("position"))}
+        unres_prior = False
+        for kind_name, key in (("group_change", "groups"), ("mix_change", "mixes")):
+            for m in _seq(marks.get(key), "marks"):
                 st, kind = _str_opt(m.get("state"), "marks") or "", _str_opt(m.get("kind"), "marks")
-                cp, pp, (_, m_ts) = _pos_seq(m.get("positions"), "marks"), _pos_seq(m.get("previous_positions"), "marks"), _mark_meta(m)
+                cp, pp = _pos_seq(m.get("positions"), "marks"), _pos_seq(m.get("previous_positions"), "marks")
+                m_ts = _mark_meta(m)[1]
                 if st != "same":
                     ts, unres = _targets(cp, pp, per, u_p2c, miss_prev)
                     unres_prior, unc = unres_prior or unres, st == "uncertain"
                     for pos in ts:
-                        _mark_drug(per[pos], "uncomp" if unc else "changed", f"{kind_name}_uncertain" if unc else (kind or kind_name), m_ts)
+                        basis = f"{kind_name}_uncertain" if unc else (kind or kind_name)
+                        _mark_drug(per[pos], "uncomp" if unc else "changed", basis, m_ts)
         for item in _seq(_dict_opt(cmp_d.get("instruction_comparison"), "comparison").get("items"), "comparison"):
             st, kind = _str_opt(item.get("status"), "comparison") or "", _str_opt(item.get("kind"), "comparison") or ""
             cp, pp = _pos_seq(item.get("current_positions"), "comparison"), _pos_seq(item.get("previous_positions"), "comparison")
@@ -307,66 +357,93 @@ def _dispensing(active, by_pos, comparison, carryover, status, res_map):
                     unres_prior, unc = unres_prior or unres, st != "different" or bool(item.get("uncomparable_axes"))
                     for pos in ts:
                         per[pos]["ix_diff"] = True
-                        _mark_drug(per[pos], "uncomp" if unc else "changed", f"{kind}_uncomparable" if unc else kind, item.get("timings"))
+                        basis = f"{kind}_uncomparable" if unc else kind
+                        _mark_drug(per[pos], "uncomp" if unc else "changed", basis, item.get("timings"))
         if comparison is None:
             hist_src = _str_opt(_dict_opt(carry_d.get("history"), "carryover").get("source"), "carryover")
             for pos, info in per.items():
-                if hist_src != "present" or pos not in carry_r or not _seq(carry_r[pos].get("packing"), "carryover") or (not _source(carry_r[pos].get("source")) and not any(_source(s.get("source")) for s in _seq(carry_r[pos].get("packing"), "carryover"))):
-                    _mark_drug(info, "uncomp", "carryover_history_uncomparable" if hist_src != "present" else "carryover_missing_row" if pos not in carry_r or not carry_r[pos].get("packing") else "no_source")
+                crow = carry_r.get(pos, {})
+                segs = _seq(crow.get("packing"), "carryover")
+                sourced = _source(crow.get("source")) or any(_source(s.get("source")) for s in segs)
+                if hist_src != "present" or not segs or not sourced:
+                    basis = ("carryover_history_uncomparable" if hist_src != "present"
+                             else "carryover_missing_row" if not segs else "no_source")
+                    _mark_drug(info, "uncomp", basis)
         for pos, crow in carry_r.items():
             for seg in (_seq(crow.get("packing"), "carryover") if pos in per else ()):
                 rs = _str_set(seg.get("reasons"), "carryover")
                 # 比較結果があれば照合不能の理由だけで上書きし、引継ぎ単独では無害と分かる理由以外を照合不能にする。
-                uncomp_rs = rs - _CARRY_BENIGN if comparison is None else (rs & _CARRY_UNCOMP) - ({"no_source"} if per[pos]["added"] else set())
+                if comparison is None:
+                    uncomp_rs = rs - _CARRY_BENIGN
+                else:
+                    uncomp_rs = (rs & _CARRY_UNCOMP) - ({"no_source"} if per[pos]["added"] else set())
                 if uncomp_rs:
                     _mark_drug(per[pos], "uncomp", uncomp_rs, seg.get("timing"))
-                elif comparison is None and (cur_m := _seq(seg.get("current"), "carryover", str)) and set(cur_m) != set(_seq(seg.get("previous"), "carryover", str)):
-                    _mark_drug(per[pos], "changed", "carryover_packing_change", seg.get("timing"))
+                elif comparison is None:
+                    cur_m = set(_seq(seg.get("current"), "carryover", str))
+                    prev_m = set(_seq(seg.get("previous"), "carryover", str))
+                    # current_packing は今回側の指定がある印。包装が空でも前回と比べる。
+                    if (cur_m or "current_packing" in rs) and cur_m != prev_m:
+                        _mark_drug(per[pos], "changed", "carryover_packing_change", seg.get("timing"))
         for r in active:
-            pos, info = r["position"], per[r["position"]]
+            pos, info = r["idx"], per[r["idx"]]
             if unres_prior and pos not in paired and not info["added"]:
                 _mark_drug(info, "uncomp", "unresolved_prior_method")
-            if not info["uncomp"] and not info["added"] and not info["changed"] and not info["ix_diff"] and info["state"] == "changed" and info["fields"] and info["fields"] <= (_DAYS_FIELDS | _RES_FIELDS) and (info["fields"] & _DAYS_FIELDS):
+            untouched = not any(info[k] for k in ("uncomp", "added", "changed", "ix_diff"))
+            if (untouched and info["state"] == "changed" and info["fields"] <= (_DAYS_FIELDS | _RES_FIELDS)
+                    and info["fields"] & _DAYS_FIELDS):
                 days_only += 1
                 info["bases"].add("days_only_diff")
-            bucket = "dispensing_uncomparable" if info["uncomp"] else "new_only" if info["added"] else "dispensing_changed" if info["changed"] else "dispensing_same"
+            bucket, refs = (("dispensing_uncomparable", uncomp_r) if info["uncomp"] else ("new_only", new_r) if info["added"]
+                            else ("dispensing_changed", chg_r) if info["changed"] else ("dispensing_same", same_r))
             if bucket == "dispensing_same" and not info["bases"]:
                 info["bases"].add("same_method")
-            (uncomp_r if bucket == "dispensing_uncomparable" else new_r if bucket == "new_only" else chg_r if bucket == "dispensing_changed" else same_r).append(
-                _ref(bucket, pos=pos, rp_no=r["rp_no"], row_key=r["row_key"], drug_name=r["drug_name"], timings=info["timings"], bases=info["bases"], source=sources.get(pos)))
-    rr = [_ref("residual_adjustment", pos=p, rp_no=by_pos[p]["rp_no"], row_key=by_pos[p]["row_key"], drug_name=by_pos[p]["drug_name"], timings=v["timings"], bases=v["bases"], source=sources.get(p)) for p, v in sorted(res_map.items())]
+            refs.append(_row_ref(bucket, r, timings=info["timings"], bases=info["bases"], source=sources.get(pos)))
+    rr = [_row_ref("residual_adjustment", by_pos[p], timings=v["timings"], bases=v["bases"], source=sources.get(p))
+          for p, v in sorted(res_map.items())]
     ready = status == "ready"
-    return ({"status": status, "show_comparison": ready, "total_drugs": len(active), "same_count": len(same_r) if ready else None, "changed_count": len(chg_r) if ready else None,
-             "new_only_count": len(new_r) if ready else None, "uncomparable_count": len(uncomp_r) if ready else None, "residual_adjustment_count": len(rr), "days_only_diff_count": days_only},
+    counts = {f"{k}_count": len(refs) if ready else None
+              for k, refs in (("same", same_r), ("changed", chg_r), ("new_only", new_r), ("uncomparable", uncomp_r))}
+    return ({"status": status, "show_comparison": ready, "total_drugs": len(active), **counts,
+             "residual_adjustment_count": len(rr), "days_only_diff_count": days_only},
             same_r, chg_r, new_r, uncomp_r, rr, sources)
 
 def _administration(current, active, continuation, carryover, fetch_status, sources, waiting):
     cont_d, carry_d = _dict_opt(continuation, "continuation"), _dict_opt(carryover, "carryover")
     cont_l = {pos: r for r in _seq(cont_d.get("lines"), "continuation") if (pos := _pos_opt(r.get("position"), "continuation")) is not None}
-    cont_rp = {(0, rp, 0) if (rp := _pos_opt(g.get("rp_no"), "continuation")) is not None else (1, 0, (ps[0] if (ps := _pos_seq(g.get("positions"), "continuation")) else 0)): g for g in _seq(cont_d.get("rp_groups"), "continuation")}
+    cont_rp = {}
+    for g in _seq(cont_d.get("rp_groups"), "continuation"):
+        _chk(isinstance(g.get("decision"), str), "continuation")
+        rp, ps = _pos_opt(g.get("rp_no"), "continuation"), _pos_seq(g.get("positions"), "continuation")
+        cont_rp[(0, rp, 0) if rp is not None else (1, 0, ps[0] if ps else 0)] = g
     carry_r = {pos: r for r in _seq(carry_d.get("rows"), "carryover") if (pos := _pos_opt(r.get("position"), "carryover")) is not None}
     rp_map, buckets, s_groups = {}, {k: [] for k in _REFS[9:]}, {}
     for r in active:
-        rp_map.setdefault((0, r["rp_no"], 0) if r["rp_no"] is not None else (1, 0, r["position"]), []).append(r)
+        rp_map.setdefault((0, r["rp_no"], 0) if r["rp_no"] is not None else (1, 0, r["idx"]), []).append(r)
     rx_kind, issued = current.get("prescription_kind"), current.get("issued_on") or _str_opt(cont_d.get("issued_on"), "continuation")
     ref_yr = int(issued[:4]) if isinstance(issued, str) and calendar_date(issued) else (current.get("reference_year") if _pos(current.get("reference_year")) else None)
     evaluated = bool(cont_l or cont_rp or carry_r)
     adm_blocked = fetch_status == "failed" or (fetch_status in ("not_fetched", "loading") and (waiting or not evaluated))
     for key in sorted(rp_map):
         rows = rp_map[key]
-        rp_no, positions, cg = rows[0]["rp_no"], [r["position"] for r in rows], cont_rp.get(key)
+        rp_no, positions, cg = rows[0]["rp_no"], [r["idx"] for r in rows], cont_rp.get(key)
+        stored = [r["position"] for r in rows]
         roles, reasons, ts, rp_srcs, manual = set(), _str_set(_dict_opt(cg, "continuation").get("reasons"), "continuation"), set(), [], False
         for r in rows:
-            line, cl, cp = r["line"], _dict_opt(cont_l.get(r["position"]), "continuation"), _dict_opt(_dict_opt(carry_r.get(r["position"]), "carryover").get("period"), "carryover")
+            line, cl = r["line"], _dict_opt(cont_l.get(r["idx"]), "continuation")
+            cp = _dict_opt(_dict_opt(carry_r.get(r["idx"]), "carryover").get("period"), "carryover")
             lr = _str_set(cl.get("reasons"), "continuation") | _str_set(cp.get("reasons"), "carryover")
             reasons.update(lr)
             ts.update(_timings(line.get("timings")))
-            if src := sources.get(r["position"]) or _source(cl.get("basis")):
+            if src := sources.get(r["idx"]) or _source(cl.get("basis")):
                 rp_srcs.append(src)
-            manual = manual or bool(line.get("manual_override") or line.get("individually_edited") or (lr & _MANUAL) or cp.get("origin") in ("manual", "cleared", "original"))
+            manual = manual or bool(line.get("manual_override") or line.get("individually_edited") or (lr & _MANUAL)
+                                    or cp.get("origin") in ("manual", "cleared", "original"))
             form = line.get("form") or _dict_opt(line.get("direction"), "lines").get("form")
+            temp = (rx_kind == "temporary" or line.get("role") in _TEMP_ROLES or line.get("line_kind") == "temporary"
+                    or (lr & _TEMP_REASONS))
             roles.add("excluded" if line.get("line_kind") in _EXCL_KINDS or form in _EXCL_KINDS or (lr & _EXCL_REASONS)
-                      else "temporary" if rx_kind == "temporary" or line.get("role") in _TEMP_ROLES or line.get("line_kind") == "temporary" or (lr & _TEMP_REASONS)
+                      else "temporary" if temp
                       else "new" if line.get("role") in _NEW_ROLES or "new_or_added_line" in lr else "continue")
         started_on = None
         if len(roles) > 1 or roles == {"new"} or manual:
@@ -376,29 +453,51 @@ def _administration(current, active, continuation, carryover, fetch_status, sour
             bucket = "admin_excluded" if roles == {"excluded"} else "admin_temporary"
             reasons.add("non_continuable_form" if roles == {"excluded"} else "temporary_rp")
         else:
-            c_dates = ({_str_opt(cg.get("auto_started_on"), "continuation")} if cg and cg.get("decision") == "auto_initial" else {_str_opt(cl.get("auto_started_on"), "continuation") for p in positions if (cl := cont_l.get(p)) and cl.get("decision") == "auto_initial"})
-            c_ok = continuation is not None and not cont_d.get("provisional") and (cg["decision"] == "auto_initial" if cg else all(_dict_opt(cont_l.get(p), "continuation").get("decision") == "auto_initial" for p in positions)) and len(c_dates) == 1 and calendar_date(next(iter(c_dates)))
-            k_ok = carryover is not None and all(_dict_opt(_dict_opt(carry_r.get(p), "carryover").get("period"), "carryover").get("eligible") is True for p in positions)
+            if cg and cg.get("decision") == "auto_initial":
+                c_dates = {_str_opt(cg.get("auto_started_on"), "continuation")}
+            else:
+                c_dates = {_str_opt(cl.get("auto_started_on"), "continuation") for p in positions
+                           if (cl := cont_l.get(p)) and cl.get("decision") == "auto_initial"}
+            # 計画の剤が今回の剤の全行を評価していなければ、自動でも個別でもなく未決にする。
+            partial = cg is not None and set(_pos_seq(cg.get("positions"), "continuation")) != set(positions)
+            c_ok = (continuation is not None and not cont_d.get("provisional") and len(c_dates) == 1
+                    and calendar_date(next(iter(c_dates)))
+                    and (cg["decision"] == "auto_initial" if cg else
+                         all(_dict_opt(cont_l.get(p), "continuation").get("decision") == "auto_initial" for p in positions)))
+            k_ok = carryover is not None and all(
+                _dict_opt(_dict_opt(carry_r.get(p), "carryover").get("period"), "carryover").get("eligible") is True
+                for p in positions)
             k_dates = {_str_opt(carry_r[p]["period"].get("next_start"), "carryover") for p in positions} if k_ok else set()
-            k_ok, has_eval = k_ok and len(k_dates) == 1 and calendar_date(next(iter(k_dates))), cg is not None or any(p in cont_l or p in carry_r for p in positions)
-            if not adm_blocked and has_eval and (c_dates == k_dates if continuation is not None and carryover is not None else True) and (c_ok if continuation is not None else True) and (k_ok if carryover is not None else True):
+            k_ok = k_ok and len(k_dates) == 1 and calendar_date(next(iter(k_dates)))
+            has_eval = not partial and (cg is not None or any(p in cont_l or p in carry_r for p in positions))
+            agree = c_dates == k_dates if continuation is not None and carryover is not None else True
+            if (not adm_blocked and has_eval and agree and (c_ok if continuation is not None else True)
+                    and (k_ok if carryover is not None else True)):
                 bucket, started_on = "admin_continuable", next(iter(c_dates if continuation is not None else k_dates))
                 reasons.add("continuable_next_day")
-            elif adm_blocked or not has_eval or cont_d.get("provisional") or not rx_kind or (reasons and reasons <= _UNDECIDED):
+            elif (adm_blocked or not has_eval or cont_d.get("provisional") or not rx_kind
+                  or (reasons and reasons <= _UNDECIDED)):
                 bucket = "admin_undecided"
-                reasons.add(fetch_status if adm_blocked else "evaluation_pending" if not has_eval else "provisional" if (cont_d.get("provisional") or not rx_kind) else next(iter(reasons)))
+                reasons.add(fetch_status if adm_blocked else "evaluation_pending" if not has_eval
+                            else "provisional" if (cont_d.get("provisional") or not rx_kind) else next(iter(reasons)))
             else:
                 bucket = "admin_individual"
-                reasons.add("individual_review") if not reasons else None
+                if not reasons:
+                    reasons.add("individual_review")
         if started_on:
             g = s_groups.setdefault(started_on, {"rp_nos": [], "positions": []})
             g["rp_nos"].append(rp_no)
-            g["positions"].extend(positions)
-        buckets[bucket].append(_ref(bucket, pos=positions[0], rp_no=rp_no, row_key=rows[0]["row_key"], drug_name=rows[0]["drug_name"], timings=ts, bases=reasons, source=rp_srcs[0] if rp_srcs else None, positions=positions, drugs=[r["drug_name"] for r in rows], started_on=started_on, sources=rp_srcs))
+            g["positions"].extend(stored)
+        buckets[bucket].append(_row_ref(bucket, rows[0], timings=ts, bases=reasons, source=rp_srcs[0] if rp_srcs else None,
+                                        positions=stored, drugs=[r["drug_name"] for r in rows], started_on=started_on,
+                                        sources=rp_srcs))
     yrs = {int(d[:4]) for d in s_groups}
     cross = len(yrs) > 1 or (ref_yr is not None and any(y != ref_yr for y in yrs))
-    groups = [{"started_on": d, "rp_count": len(g["rp_nos"]), "rp_nos": g["rp_nos"], "positions": sorted(g["positions"]), "show_year": cross} for d, g in sorted(s_groups.items())]
-    return {"status": fetch_status if adm_blocked else "ready", "total_rps": len(rp_map), "continuable_count": len(buckets["admin_continuable"]), "individual_count": len(buckets["admin_individual"]), "temporary_count": len(buckets["admin_temporary"]), "undecided_count": len(buckets["admin_undecided"]), "excluded_count": len(buckets["admin_excluded"]), "crosses_year": cross, "start_date_groups": groups}, buckets
+    groups = [{"started_on": d, "rp_count": len(g["rp_nos"]), "rp_nos": g["rp_nos"], "positions": sorted(g["positions"]),
+               "show_year": cross} for d, g in sorted(s_groups.items())]
+    counts = {f"{k[6:]}_count": len(v) for k, v in buckets.items()}
+    return {"status": fetch_status if adm_blocked else "ready", "total_rps": len(rp_map), **counts,
+            "crosses_year": cross, "start_date_groups": groups}, buckets
 
 def summarize_entry(current, *, comparison=None, continuation=None, carryover=None, missing_inputs=None, disabled=False):
     """処方入力の調剤行・服用行の2行要約を排他集計・開始日別グループ・逆引き参照付きで純粋算出する。"""
@@ -406,13 +505,19 @@ def summarize_entry(current, *, comparison=None, continuation=None, carryover=No
     if disabled:
         _chk(current is None or isinstance(current, dict), "current")
         return {"disabled": True, "status": "disabled", "dispensing": None, "administration": None, "previous_only": None, "attention": None, "references": {k: [] for k in _REFS}}
-    if not isinstance(current, dict) or any(v is not None and not isinstance(v, dict) for v in (comparison, continuation, carryover)):
-        raise InvalidFields([k for k, v in (("current", current), ("comparison", comparison), ("continuation", continuation), ("carryover", carryover)) if (k == "current" and not isinstance(v, dict)) or (k != "current" and v is not None and not isinstance(v, dict))])
+    bad = [k for k, v in (("comparison", comparison), ("continuation", continuation), ("carryover", carryover))
+           if v is not None and not isinstance(v, dict)]
+    if not isinstance(current, dict) or bad:
+        raise InvalidFields(bad if isinstance(current, dict) else ["current", *bad])
     active, by_pos = _active_lines(current)
     status = _resolve_status(current, active, comparison, carryover)
     prev_only, omitted_r, uncertain_r = _previous_only(comparison)
     res_map, missing_r, reconfirm_r = _collect_attention(current, active, by_pos, comparison, missing_inputs)
     disp, same_r, chg_r, new_r, uncomp_r, res_r, sources = _dispensing(active, by_pos, comparison, carryover, status, res_map)
     admin, admin_r = _administration(current, active, continuation, carryover, status, sources, comparison is not None)
-    return {"disabled": False, "status": status, "dispensing": disp, "administration": admin, "previous_only": prev_only, "attention": {"missing_input_count": len(missing_r), "reconfirm_count": len(reconfirm_r)},
-            "references": {"dispensing_same": same_r, "dispensing_changed": chg_r, "new_only": new_r, "dispensing_uncomparable": uncomp_r, "residual_adjustment": res_r, "previous_only_omitted": omitted_r, "previous_only_uncertain": uncertain_r, "missing_inputs": missing_r, "reconfirm": reconfirm_r, **admin_r}}
+    references = {"dispensing_same": same_r, "dispensing_changed": chg_r, "new_only": new_r,
+                  "dispensing_uncomparable": uncomp_r, "residual_adjustment": res_r, "previous_only_omitted": omitted_r,
+                  "previous_only_uncertain": uncertain_r, "missing_inputs": missing_r, "reconfirm": reconfirm_r, **admin_r}
+    return {"disabled": False, "status": status, "dispensing": disp, "administration": admin,
+            "previous_only": prev_only, "references": references,
+            "attention": {"missing_input_count": len(missing_r), "reconfirm_count": len(reconfirm_r)}}

@@ -58,7 +58,8 @@ class PharmacyEntrySummaryTest(unittest.TestCase):
         self.assertEqual((res["references"]["new_only"][0]["position"], res["references"]["new_only"][0]["drug_name"]), (12, "合成新規薬12"))
         rc = res["references"]["reconfirm"]
         self.assertEqual(([rc[0]["position"], rc[0]["drug_name"]], rc[1]["positions"], rc[1]["drugs"], len(rc[2]["positions"])), ([1, "合成薬1"], [4, 5, 6], ["合成薬4", "合成薬5", "合成薬6"], 12))
-        self.assertEqual(summary.summarize_entry({**current, "lines": list(reversed(current["lines"]))}, comparison=cmp_d, carryover=carry)["dispensing"], d)
+        renumbered = [{**x, "position": 100 - x["position"]} for x in current["lines"]]
+        self.assertEqual(summary.summarize_entry({**current, "lines": renumbered}, comparison=cmp_d, carryover=carry)["dispensing"], d)
         prio = summary.summarize_entry({"issued_on": "2026-12-28", "prescription_kind": "regular", "lines": [_line(1, 1, "合成薬1")]}, comparison={"previous": {"prescription_id": 500, "version": 2}, "state": "ok", "marks": {"lines": [{"position": 1, "state": "added", "fields": []}], "groups": [{"state": "uncertain", "kind": "one_pack", "positions": [1]}], "mixes": [], "missing": []}})
         self.assertEqual((prio["dispensing"]["uncomparable_count"], prio["dispensing"]["new_only_count"]), (1, 0))
 
@@ -154,6 +155,66 @@ class PharmacyEntrySummaryTest(unittest.TestCase):
         self.assertEqual((d["total_drugs"], d["same_count"], d["changed_count"], d["new_only_count"], d["uncomparable_count"], d["residual_adjustment_count"]), (4, 2, 1, 1, 0, 1))
         self.assertEqual(([r["position"] for r in refs["dispensing_changed"]], [r["position"] for r in refs["new_only"]], [r["position"] for r in refs["residual_adjustment"]]), ([2], [3], [1]))
         self.assertEqual((res["previous_only"]["omitted_count"], refs["previous_only_omitted"][0]["source"]["position"], res["administration"]["temporary_count"]), (1, 4, 1))
+
+    def test_matching_uses_line_order_not_stored_position(self):
+        head = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
+
+        def run(prev_lines, cur_lines, stored, **current):
+            cmp_d = {"previous": {"prescription_id": 500, "version": 2}, "comparison_state": "ok",
+                     **pcopy.course_details({"patient_id": 1, "lines": prev_lines, "prep_groups": [], "mixes": []},
+                                            {"patient_id": 1, "lines": cur_lines, "prep_groups": [], "mixes": []},
+                                            generics=None, include_line_pairs=True)}
+            lines = [{**line, "position": p} for line, p in zip(cur_lines, stored)]
+            res = summary.summarize_entry({**head, "lines": lines, **current}, comparison=cmp_d)
+            d, refs = res["dispensing"], res["references"]
+            return (d["same_count"], d["changed_count"], d["new_only_count"]), refs
+
+        lines = [_line(i, i, f"合成薬{i}") for i in range(1, 4)]
+        changed = [*lines[:2], {**lines[2], "pack_exclusion": "light"}]
+        counts, refs = run(lines, changed, (1, 2, 4), instructions=[
+            {"kind": "packing", "targets": [{"scope": "line", "number": 3}], "_needsReconfirm": True}])
+        self.assertEqual((counts, refs["dispensing_changed"][0]["position"], refs["reconfirm"][0]["positions"]),
+                         ((2, 1, 0), 4, [4]))
+        counts, refs = run(lines[:2], lines, (1, 2, 5))
+        self.assertEqual((counts, refs["new_only"][0]["position"]), ((2, 0, 1), 5))
+        # 削除行と空行は番号に数えない（作る側へ渡る行と同じ並び）。
+        cmp_d = {"previous": {"prescription_id": 500, "version": 2}, "comparison_state": "ok",
+                 "marks": {"lines": [{"position": 2, "state": "added", "fields": []}]}}
+        gap = [lines[0], {**lines[1], "deleted": True}, lines[2]]
+        res = summary.summarize_entry({**head, "lines": gap}, comparison=cmp_d)
+        self.assertEqual(res["references"]["new_only"][0]["position"], 3)
+
+    def test_plan_not_covering_every_line_of_rp_is_undecided(self):
+        head = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
+        cur = {**head, "lines": [_line(1, 1, "合成定期1"), _line(2, 1, "合成未評価")]}
+        hand = {"rp_groups": [{"rp_no": 1, "positions": [9], "decision": "auto_initial",
+                               "auto_started_on": "2027-01-01"}]}
+        for plan in (cont.plan_continuation(head, [_cont_entry(1, 1)]), hand):
+            adm = summary.summarize_entry(cur, continuation=plan)["administration"]
+            self.assertEqual((adm["continuable_count"], adm["undecided_count"], adm["start_date_groups"]), (0, 1, []))
+        with self.assertRaises(InvalidFields):
+            summary.summarize_entry(cur, continuation={"rp_groups": [{"rp_no": 1}]})
+
+    def test_carryover_alone_compares_current_packing_even_when_empty(self):
+        cur = {"issued_on": "2026-12-28", "prescription_kind": "regular", "lines": [_line(1, 1, "合成薬A")]}
+        source = {"prescription_id": 500, "version": 2, "position": 1, "stored_position": 1}
+        for reasons, previous, current, exp in ((["current_packing"], ["one_pack"], [], (0, 1, 0)),
+                                                (["current_packing"], ["one_pack"], ["separate"], (0, 1, 0)),
+                                                (["current_packing"], ["one_pack"], ["one_pack"], (1, 0, 0)),
+                                                (["packing_unspecified"], [], [], (1, 0, 0))):
+            carry = {"history": {"source": "present"}, "rows": [{"position": 1, "source": source, "packing": [
+                {"timing": "morning", "reasons": reasons, "previous": previous, "current": current}]}]}
+            d = summary.summarize_entry(cur, carryover=carry)["dispensing"]
+            self.assertEqual((d["same_count"], d["changed_count"], d["uncomparable_count"]), exp)
+
+    def test_unknown_mark_missing_marks_and_failed_status_are_not_same(self):
+        cur = {"issued_on": "2026-12-28", "prescription_kind": "regular", "lines": [_line(1, 1, "合成薬A")]}
+        base = {"previous": {"prescription_id": 500, "version": 2}, "comparison_state": "ok"}
+        for marks in ({}, {"lines": [{"position": 1, "state": "future_state", "fields": []}]}):
+            d = summary.summarize_entry(cur, comparison={**base, "marks": marks})["dispensing"]
+            self.assertEqual((d["same_count"], d["uncomparable_count"]), (0, 1))
+        res = summary.summarize_entry(cur, comparison={**base, "status": "failed", "marks": {"lines": []}})
+        self.assertEqual(res["status"], "failed")
 
     def test_states_disabled_invalid_types_and_scale(self):
         cur = {"issued_on": "2026-05-10", "prescription_kind": "regular", "lines": [_line(1, 1, "合成薬1")]}
