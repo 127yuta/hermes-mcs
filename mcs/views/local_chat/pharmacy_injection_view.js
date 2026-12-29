@@ -177,6 +177,9 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   // An unknown or omitted instruction can cover the entire prescription. Keep
   // it in the common list if narrowing it to the injected drugs would lose rows.
   const dedicated = new Set(orders.filter(entry => !entry.stale && [...entry.keys].every(key => keys.has(key))));
+  const notice = (row, related) => el("span", rxInjectionNotice(related, model.index.state, lostTarget, pendingRps.has(row.rp)));
+  const activeInfusion = ({item}) => item.kind === "continuous_infusion" && item.status === "confirmed" &&
+    item.value && !item._needsReconfirm;
   const source = (row, extra) => el("div", null, "rx-injection-source", drug(row), caption(row),
     pendingRps.has(row.rp) ? el("div", `この剤の${[...pendingRps.get(row.rp)].join("、")}を原本で再確認してください。`, "hc-caution") : null,
     extra ? el("div", "構成薬・希釈液の指定なし", "hc-quiet") : null,
@@ -184,8 +187,7 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   for (const row of rows) {
     const entries = row.instructions.filter(entry => dedicated.has(entry));
     if (!entries.length) {
-      section.append(el("div", null, "rx-pack-member", source(row),
-        el("span", rxInjectionNotice(row.instructions.filter(isRelated), model.index.state, lostTarget, pendingRps.has(row.rp)))));
+      section.append(el("div", null, "rx-pack-member", source(row), notice(row, row.instructions.filter(isRelated))));
     }
     for (const entry of entries) {
       if (shown.has(entry)) continue;
@@ -208,8 +210,13 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
       const origin = rxInstructionOrigin(item);
       if (origin) body.append(el("span", origin, "hc-quiet"));
       const parts = item.status === "confirmed" && item.kind === "injection_mix" && item.value?.components;
-      const sources = targets.map(target => source(target, parts && item.value.diluent?.line_no !== target.position &&
-        !parts.some(c => c.line_no === target.position)));
+      const sources = targets.map(target => {
+        const extra = parts && item.value.diluent?.line_no !== target.position && !parts.some(c => c.line_no === target.position);
+        const node = source(target, extra);
+        const infusions = target.instructions.filter(activeInfusion);
+        if (infusions.length) node.append(notice(target, infusions));
+        return node;
+      });
       section.append(el("div", null, "rx-pack-member", el("div", null, "", ...sources), body));
     }
   }

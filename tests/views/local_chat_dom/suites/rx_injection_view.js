@@ -485,9 +485,11 @@ async function checkInjectionReviewState(mode = "edit") {
         assert.equal(h.reviews.length, count + 1);
         const table = h.reviews.at(-1).controls.find(node => node.className.includes("rx-dose-table"));
         assert.equal(text(openDose(table)), editing, state);
-        const {values} = h.posts.at(-1)[1];
+        const [path, {values}] = h.posts.at(-1);
+        assert.equal(path, "api/hc/pharmacy/prescription.preview");
         assert.ok(!Object.hasOwn(values, "instruction_state"));
-        assert.deepEqual(values.instructions, remove && !copy ? [] : undefined);
+        assert.equal(Object.hasOwn(values, "instructions"), remove);
+        if (remove) assert.deepEqual(values.instructions, []);
       } finally {form.remove();}
     }
     assert.equal(h.updated().length, 0);
@@ -527,17 +529,23 @@ async function checkStaleInjectionNotice() {
     const view = draw(h, {...rx, instructions: [{...flow, stale: "course"}]});
     assert.match(text(view), /追加指示を確認できません.*持続注射.*用法・期間を再確認/);
     assert.doesNotMatch(text(view), /投与量の記載なし/);
+    const mixed = draw(h, {...rx, instructions: [dilution(), {...flow, stale: "course"},
+      {...flow, _needsReconfirm: true}, {...flow, status: "unknown", value: null}]});
+    assert.match(text(mixed.querySelector(".rx-injection-source")), /追加指示2.*持続注射.*再確認/);
+    assert.doesNotMatch(text(mixed.querySelector(".rx-injections")), /で投与方法を確認/);
     const unrelated = draw(h, {...separate, instructions: [{...flow, stale: "course"}]});
     assert.match(text(unrelated.querySelector(".rx-injections").querySelectorAll(".rx-pack-member")[2]), /投与量の記載なし/);
   } finally {form.remove(); h.restore();}
 }
 
-async function checkConcurrentInfusion() {
+async function checkConcurrentInfusion(keepInjection = false) {
   const h = rxWorkspaceHarness({pharmacist: true}), pca = checkedPca();
   const flow = (number, route) => instruction("continuous_infusion", {route, rate: pca.value.basal_rate}, [number], "rp");
   const rx = record([inject("合成主薬", 1, "continuous_sc"), inject("合成液甲", 1, "continuous_sc"),
     inject("合成持続薬", 2, "continuous_iv"), {...tablet(3), started_on: "2026-12-20"}],
     [dilution(), pca, flow(1, "continuous_sc"), flow(2, "continuous_iv")]);
+  if (keepInjection) rx.instructions.push(instruction("injection", {route: "continuous_sc", technique: "continuous",
+    dose: quantity("1", "single")}));
   const form = h.run("rxForm")(1, rx, () => {});
   document.body.append(form);
   try {
@@ -549,15 +557,19 @@ async function checkConcurrentInfusion() {
     const panel = form.querySelector(".rx-view-body");
     const [main, liquid, other] = panel.querySelector(".rx-injections").querySelectorAll(".rx-pack-member");
     for (const row of [main, liquid]) {
-      assert.match(text(row), /追加指示2で投与方法を確認/);
+      assert.equal(text(row).match(/追加指示2で投与方法を確認/g)?.length, 1);
+      assert.doesNotMatch(text(row), /追加指示3で投与方法を確認/);
       assert.match(text(row.querySelector(".hc-caution")), /追加指示1.*麻薬PCA.*原本.*再確認/);
     }
+    if (keepInjection) assert.match(text(main.querySelector(".rx-injection-order")), /追加指示4.*1回1mL/);
     assert.match(text(other), /合成持続薬.*追加指示3で投与方法を確認/);
     assert.doesNotMatch(text(other), /再確認|確認できません|麻薬PCA/);
     assert.doesNotMatch(text(panel), /投与量の記載なし|薬剤師確認済み/);
     assert.equal(grid.collect().lines[3].started_on, "2026-12-20");
     assert.equal(grid.collectInstructions()[0].value.confirmation.status, "unconfirmed");
     assert.ok(h.run("rxProblems")(form).some(p => p.text.includes("PCA")));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 0);
     assert.equal(h.updated().length, 0);
   } finally {form.remove(); h.restore();}
 }
@@ -567,7 +579,8 @@ async function checkDiluentCorrection() {
   const mix = dilution();
   mix.timings = ["evening"];
   const pca = checkedPca();
-  const rx = record([inject("合成主薬", 1, "continuous_sc"), inject("合成希釈液", 1, "continuous_sc"), tablet(2)], [mix, pca]);
+  const flow = instruction("continuous_infusion", {route: "continuous_sc", rate: pca.value.basal_rate});
+  const rx = record([inject("合成主薬", 1, "continuous_sc"), inject("合成希釈液", 1, "continuous_sc"), tablet(2)], [mix, pca, flow]);
   const form = h.run("rxForm")(1, rx, () => {});
   document.body.append(form);
   try {
@@ -607,7 +620,13 @@ async function checkDiluentCorrection() {
     main.before(liquid);
     dose();
     assert.match(text(panel), /関連する注射指示を再確認/);
-    assert.match(text(panel.querySelector(".rx-injection-source")), /追加指示2.*麻薬PCA.*再確認/);
+    const [liquidSource, mainSource] = panel.querySelectorAll(".rx-injection-source");
+    assert.match(text(liquidSource), /合成希釈液.*追加指示2.*麻薬PCA.*再確認/);
+    assert.doesNotMatch(text(liquidSource), /追加指示3/);
+    assert.match(text(mainSource), /合成主薬.*追加指示2.*麻薬PCA.*再確認/);
+    assert.match(text(mainSource), /追加指示3で投与方法を確認/);
+    assert.match(text(panel.querySelectorAll(".rx-view-rule")[1]), /追加指示3.*持続注射/);
+    assert.ok(h.run("rxProblems")(form).some(p => p.text.includes("PCA")));
     assert.match(text(panel.querySelector(".rx-injection-order")), /夕.*合成液乙.*1行目.*2行目 合成主薬.*主薬.*1行目 合成希釈液/s);
     assert.equal(drugs()[0].rxSource, main);
     assert.equal(drugs()[1].rxSource, liquid);
@@ -703,7 +722,8 @@ module.exports = [
   whenPharmacy(collected("前回Doで今回外した指示と元の版で解除済みの指示を区別", () => checkInjectionReviewState("do"))),
   whenPharmacy(collected("履歴からの下書きにも元の版の解除を引き継がない", () => checkInjectionReviewState("history"))),
   whenPharmacy(collected("混注を外した後の麻薬PCAと失効した持続注射の投与量を断定しない", checkStaleInjectionNotice)),
-  whenPharmacy(collected("同じ剤の持続注射の番号と麻薬PCAの再確認を併記", checkConcurrentInfusion)),
+  whenPharmacy(collected("同じ剤の持続注射の番号と麻薬PCAの再確認を併記", () => checkConcurrentInfusion())),
+  whenPharmacy(collected("混注を外して注射指示を残しても持続注射の番号と麻薬PCAの再確認を併記", () => checkConcurrentInfusion(true))),
   whenPharmacy(collected("K02 希釈液だけの訂正・関連確認と行移動", checkDiluentCorrection)),
   whenPharmacy(collected("注射を登録前の確認・処方履歴・調剤指図で照合", checkInjectionWorkflow)),
 ];

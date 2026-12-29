@@ -431,15 +431,15 @@ function rxPrepEditor(grid, unmark) {
     move(out.diluent);
     return out;
   };
-  // An empty preview omits instructions. A copy can lose its last instruction
-  // in this draft, but the previous edition's removal belongs to that edition.
+  // Both edits and copies must send [] when the last saved instruction is
+  // removed. The preview response omits that empty list.
+  grid.hasSavedInstructions = () => loadedInstructions.present && ["edit", "copy"].includes(loadedInstructions.mode);
   grid.instructionState = (source = grid.viewSource?.()) => {
     if (grid.instructions.length) return "present";
-    const {mode, present} = loadedInstructions;
-    if (present && (mode === "edit" || mode === "copy")) return "cleared";
+    if (grid.hasSavedInstructions()) return "cleared";
     const state = source?.instruction_state ??
       (source?.prescription_id && !Array.isArray(source.instructions) ? "unavailable" : "empty");
-    if (mode === "copy" && state === "cleared") return "empty";
+    if (loadedInstructions.mode === "copy" && state === "cleared") return "empty";
     return state === "present" ? "unavailable" : state;
   };
   // Display positions include unfinished rows. Resolve the live keys first, independently
@@ -609,7 +609,6 @@ function rxPrepEditor(grid, unmark) {
     }
     return collected;
   };
-  grid.hasSavedInstructions = () => loadedInstructions.mode === "edit" && loadedInstructions.present;
 
   const instructionLabel = item => {
     if (!["packing", "processing"].includes(item.kind)) return rxInstructionSummary(item);
