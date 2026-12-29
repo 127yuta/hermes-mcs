@@ -7965,7 +7965,10 @@
     "rxDoLabel",
     "rxDoSourceKey",
     "rxDrawMarks",
+    "rxEditionProblem",
     "rxEntryCounter",
+    "rxEntryCovered",
+    "rxEntryDecisions",
     "rxEntryResume",
     "rxEntryViews",
     "rxFitWorkspace",
@@ -8009,7 +8012,8 @@
      "readProblem",
      "reviewAction",
      "reviewField",
-     "tabbedPanels"
+     "tabbedPanels",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",

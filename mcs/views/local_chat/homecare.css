@@ -2629,6 +2629,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-do-next { justify-self: start; min-height: var(--size-44); text-align: start; }
 .rx-confirm-periods { display: flex; align-items: center; gap: var(--space-8); min-height: var(--size-44); font-weight: 600; }
 .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8) var(--space-12); }
+.rx-period-status .button[aria-disabled="true"] { cursor: default; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .rx-workspace[data-stage="review"] .rx-next .rx-jump { display: inline-flex; align-self: center; }
 .rx-review-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-8); }
 .rx-review-jumps .text-button, .rx-review-jump-select { min-height: var(--size-44); }
