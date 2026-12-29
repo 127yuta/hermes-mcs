@@ -7016,17 +7016,21 @@
     "RX_QUANTITY",
     "RX_ROUTES",
     "RX_SHARED",
+    "RX_SINGLE_FROM_PORTIONS",
     "RX_TIMINGS",
     "drugPicker",
     "rxAmountDetails",
     "rxBolusExceedsLimit",
     "rxByStaff",
+    "rxChangedPortions",
     "rxCheckedTargets",
     "rxControl",
     "rxConversionDetails",
     "rxDoseProblems",
     "rxDoseRatio",
+    "rxDoseSupplementIssues",
     "rxDoseUnits",
+    "rxDrugForField",
     "rxDrugValues",
     "rxEnter",
     "rxEqual",
@@ -7051,6 +7055,10 @@
     "rxNotify",
     "rxNumber",
     "rxPeriodText",
+    "rxPortionCheck",
+    "rxPortionCode",
+    "rxPortionComparison",
+    "rxPortionReference",
     "rxPortionText",
     "rxPortions",
     "rxPrescriptionChoice",
@@ -7058,6 +7066,7 @@
     "rxPublicDrugCode",
     "rxQuantity",
     "rxRateNeedsWeight",
+    "rxReadDoseCounts",
     "rxRecordedQuantity",
     "rxReviewedAmount",
     "rxRowSerial",
@@ -7243,6 +7252,7 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_EP_ERRORS",
      "RX_EP_FORMS",
      "RX_EP_SUPPLEMENTS",
      "rxControl",
@@ -7364,6 +7374,7 @@
     ],
     "pharmacy_lines.js": [
      "RX_EP_FORMS",
+     "rxDrugForField",
      "rxDrugValues",
      "rxNotify",
      "rxSupplementText",
@@ -7872,9 +7883,11 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "rxDoseProblems",
      "rxDrugValues",
      "rxInput",
-     "rxPeriodText"
+     "rxPeriodText",
+     "rxPortionCheck"
     ],
     "pharmacy_dose_view.js": [
      "rxDose",
@@ -8058,14 +8071,17 @@
      "RX_EP_ERRORS",
      "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
+     "RX_SINGLE_FROM_PORTIONS",
      "rxByStaff",
      "rxCheckedTargets",
+     "rxDrugForField",
      "rxEnter",
      "rxEqual",
      "rxInput",
      "rxNotify",
      "rxPriorInstructionLabel",
      "rxPublicDrugCode",
+     "rxReadDoseCounts",
      "rxReviewedAmount",
      "rxRpNumbers",
      "rxSupplementText"
@@ -8099,7 +8115,8 @@
      "rxDrawDoseView",
      "rxLineCount",
      "rxShownForm",
-     "rxViewButtons"
+     "rxViewButtons",
+     "rxViewPortionCodes"
     ],
     "pharmacy_defaults.js": [
      "rxDefaultBar"
