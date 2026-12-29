@@ -197,7 +197,8 @@ MODULE = Module(
     code_labels={"pharmacy.prescription.void_kind": pharmacy_prescriptions.VOID_KINDS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
-    errors=frozenset({"residual_duplicate", "residual_recounted", "residual_conflict", "order_exists", "same_person_audit", "audit_incomplete",
+    errors=frozenset({"residual_duplicate", "residual_recounted", "residual_conflict", "residual_days_unavailable",
+                      "order_exists", "same_person_audit", "audit_incomplete",
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "source_merged", "episode_exists", "invalid_visit_kind",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",

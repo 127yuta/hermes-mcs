@@ -90,7 +90,7 @@ def attach_content_changes(db, rows, id_field, version_field):
         row["content_changed"] = bool(saved and (row[id_field], row[version_field], saved) in changed)
 
 
-def _whole_crush_quantity(line, quantity):
+def whole_line_quantity(line, quantity):
     """Only an exact product or potency match covers the whole recorded amount. Never convert units."""
     dosage = line.get("dosage") or {}
     form = (line.get("direction") or {}).get("form")
@@ -162,7 +162,7 @@ def _whole_crush_scope(rx, position, item):
                 or (start and start != period["start"])
                 or (end and end != period["end"].isoformat())):
             return False
-    return not quantity or _whole_crush_quantity(line, quantity)
+    return not quantity or whole_line_quantity(line, quantity)
 
 
 def _uncovered_crush_lines(rx):

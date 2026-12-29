@@ -278,14 +278,14 @@ def bind_course_members(record, lines, groups, *, for_review):
             record["instructions"] = orders
 
 
-def _with_lines(db, rows, *, for_review=False, positions=False):
+def _with_lines(db, rows, *, for_review=False, positions=False, include_empty_instructions=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
     ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back.
     ``positions`` also exposes the stored key for links and timeline bars. Preparation groups always index
     the ordered lines, including in prescriptions with gaps in their stored keys."""
     rows = [dict(row) for row in rows]
-    instruction_store.attach(db, "prescription", rows)
+    instruction_store.attach(db, "prescription", rows, include_empty=include_empty_instructions)
     paper_lifecycle.attach_paper_origins(db, rows)
     _attach_copy_origins(db, rows)
     rows = [public_record(row) for row in rows]
@@ -371,12 +371,13 @@ def for_ids(db, ids):
     return result
 
 
-def prescription(db, prescription_id, *, for_review=False, positions=False):
+def prescription(db, prescription_id, *, for_review=False, positions=False, include_empty_instructions=False):
     """Only history and correction may read an explicitly flagged, unusable direction."""
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return _with_lines(db, [row], for_review=for_review, positions=positions)[0]
+    return _with_lines(db, [row], for_review=for_review, positions=positions,
+                       include_empty_instructions=include_empty_instructions)[0]
 
 
 # Earlier clients omit the check. A supplied null must not bypass it.
@@ -1111,12 +1112,13 @@ def update(db, prescription_id, values, *, expected_version, actor,
                          expected_allergies_digest=expected_allergies_digest, expected_digest=expected_digest)
 
 
-def for_patient(db, patient_id, *, limit=20, offset=0):
+def for_patient(db, patient_id, *, limit=20, offset=0, include_empty_instructions=False):
     """A patient's prescriptions, newest first, with their lines."""
     get(db, "patient", patient_id)
     return _with_lines(db, db.execute(
         "SELECT * FROM pharmacy_prescriptions WHERE patient_id=? "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)),
+        for_review=True, include_empty_instructions=include_empty_instructions)
 
 
 def effective_for_patient(db, patient_id, *, limit=20, offset=0):
