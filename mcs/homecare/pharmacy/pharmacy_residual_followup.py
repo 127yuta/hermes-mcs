@@ -1,9 +1,7 @@
 """減数後の情報提供と事前照会について、対象に結び付いた確認資料だけを読む。"""
-from decimal import Decimal
 import json
 
 from homecare_records import calendar_date
-import pharmacy_dosage as dosage
 import pharmacy_residuals as residuals
 import pharmacy_visit_report as visit_report
 
@@ -71,20 +69,6 @@ def references(db, rx, basis, items, active):
     return {**refs, "visits": visits, "records": _records(db, rx, related)}
 
 
-def regimen_changed(line, eff, entered, checked):
-    """An unchanged check cannot override the applied inquiry or the actual entered dose."""
-    if eff["regimen_changed"] or checked.get("regimen_unchanged") is False:
-        return True
-    if "times" in entered and eff["times"] != entered["times"]:
-        return True
-    if "amount" not in entered:
-        return False
-    # The amount on a topical prescription is a total, not a daily dose.
-    return (dosage._unit(entered["unit"]) != line["unit"]
-            or line["line_kind"] in ("regular", "prn") and
-            (not line["amount"] or Decimal(dosage._number(entered["amount"])) != Decimal(str(line["amount"]))))
-
-
 def _followup(records, item, delivery, checked, books, reason):
     # These are references for the pharmacist. The presence of free text or a notebook
     # cannot establish what was explained, requested or written.
@@ -99,12 +83,17 @@ def _followup(records, item, delivery, checked, books, reason):
             "deadline_rule": "next_business_day", "due_on": None}
 
 
-def review(refs, instruction, line, eff, *, item, delivery, checked, books, comparison, registered, reasons):
-    """Report which facts need checking. Never complete or send an inquiry or a report."""
+def matched_inquiry(refs, line, eff, item):
+    """Only the applied residual inquiry for this line and item can account for a deduction."""
     inquiry = refs["inquiries"].get(eff["applied_inquiry_id"])
     if inquiry and inquiry["residual_item_key"] and (
             line["ordinal"] not in inquiry["targets"] or item and inquiry["residual_item_key"] != item["item_key"]):
-        inquiry = None
+        return None
+    return inquiry
+
+
+def review(refs, instruction, eff, *, inquiry, item, delivery, checked, books, comparison, registered, reasons):
+    """Report which facts need checking. Never complete or send an inquiry or a report."""
     reasons = list(reasons)
     if comparison["zero_delivery_check"]:
         reasons.append("zero_delivery")

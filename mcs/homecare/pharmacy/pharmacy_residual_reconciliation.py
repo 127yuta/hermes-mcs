@@ -14,6 +14,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_allocation as allocation
 import pharmacy_residual_dispensing as dispensing
 import pharmacy_residual_followup as followup
+import pharmacy_residual_regimen as regimen
 import pharmacy_residuals as residuals
 from pharmacy_staff import require_pharmacist
 
@@ -59,12 +60,18 @@ def _reduced(original, effective, delivered):
             or baseline is not None and delivered is not None and delivered < baseline)
 
 
-def _delivery(line, eff, active, draft, delivery, books, *, held):
+def _delivery(line, eff, active, draft, delivery, books, *, held, inquiry):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = active or draft
-    full = bool(use and not held and not eff["conflict"] and total is not None and use["unit"] == line["unit"]
-                and Decimal(str(use["used_quantity"])) >= total)
+    # A reduction for this very item already counts it towards the original
+    # course. A changed dose, in contrast, defines a new quantity to cover.
+    required = total
+    if (inquiry and inquiry["residual_item_key"] and not eff["regimen_changed"]
+            and original is not None and total is not None and total < original):
+        required = original
+    full = bool(use and not held and not eff["conflict"] and required is not None and use["unit"] == line["unit"]
+                and Decimal(str(use["used_quantity"])) >= required)
     disp_days = delivery.get("days")
     # The caller has already separated validated positive quantities and explicit zeroes.
     disp_amount = Decimal(dosage._number(delivery["amount"]) or "0") if "amount" in delivery else None
@@ -82,9 +89,9 @@ def _delivery(line, eff, active, draft, delivery, books, *, held):
 
 
 def _periods(db, rx, effective):
-    """Check the selected and reflected rows over the course, including a separately confirmed period."""
+    """Check both ends of the inquiry regardless of which prescription is selected."""
     periods, targets, windows = {}, {}, {}
-    for number, (raw, eff) in enumerate(zip(rx["lines"], effective, strict=True), 1):
+    for raw, eff in zip(rx["lines"], effective, strict=True):
         planned, start, end = eff["days"], eff["started_on"], eff["ended_on"]
         if rx.get("period_confirmed_at") is not None and raw.get("started_on") and raw.get("ended_on"):
             planned, start, end = raw["days"], raw["started_on"], raw["ended_on"]
@@ -92,7 +99,8 @@ def _periods(db, rx, effective):
             planned = start = end = None
         key = eff["line_key"]
         periods[key] = planned, start, end
-        for ref in ((rx["prescription_id"], number), (eff["effective_prescription_id"], eff["effective_ordinal"])):
+        for ref in ((eff["source_prescription_id"], eff["source_ordinal"]),
+                    (eff["effective_prescription_id"], eff["effective_ordinal"])):
             targets[ref] = key
             windows[ref] = start or rx["issued_on"], end or date.max.isoformat()
     held = {targets[ref] for ref in medication.blocked_courses(db, rx["patient_id"], windows)}
@@ -115,20 +123,20 @@ def _course(raw, eff, active, daily, period):
 def _reconcile(db, rx, items, basis, *, draft_uses=(), checks=(), non_deliveries=()):
     original = basis["original_prescription"]
     effective = basis["effective_after_inquiry"]["lines"]
-    changed = {n for n, eff in enumerate(effective, 1) if eff["regimen_changed"]}
+    entered = {r["line_key"]: r for r in basis["entered_values"]}
+    confirmed = _bound(checks, original["lines"], "checks")
+    changed = regimen.changed_ordinals(original["lines"], effective, entered=entered, checks=confirmed)
     registered = allocation.registered(db, rx, original, items)
     drafts = allocation.drafts(db, rx, original, items, draft_uses, changed_regimens=changed)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
     check_units = {u["line_key"] for u in (*registered, *drafts) if u["state"] == "recheck" and "check_unit" in u["reasons"]}
     by_item = {row["item_key"]: row for row in items}
-    entered = {r["line_key"]: r for r in basis["entered_values"]}
     deliveries = {r["line_key"]: r for r in basis["explicit_deliveries"]}
     none = _bound(non_deliveries, original["lines"], "explicit_deliveries")
     if deliveries.keys() & none.keys():
         raise InvalidFields(["explicit_deliveries"])
     deliveries.update(none)
-    confirmed = _bound(checks, original["lines"], "checks")
     records = defaultdict(list)
     for book in basis["dispensing_records"]:
         if not book["recheck_required"]:
@@ -145,13 +153,14 @@ def _reconcile(db, rx, items, basis, *, draft_uses=(), checks=(), non_deliveries
             reasons.append("check_unit")
         if key in held:
             reasons.append("medication_change")
-        if followup.regimen_changed(line, eff, entered.get(key, {}), checked):
+        if line["ordinal"] in changed:
             reasons.append("regimen_changed")
         course = _course(raw, eff, use, not (reason or reasons or eff["conflict"]),
                          (None, None, None) if key in held else periods[key])
-        comparison = _delivery(line, eff, use, draft, delivery, records[key], held=key in held)
         item = by_item[(use or draft)["item_key"]] if use or draft else None
-        review = followup.review(refs, basis["original_instructions"]["status"], line, eff, item=item,
+        inquiry = followup.matched_inquiry(refs, line, eff, item)
+        comparison = _delivery(line, eff, use, draft, delivery, records[key], held=key in held, inquiry=inquiry)
+        review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)
         lines.append({**course, **comparison, **review})

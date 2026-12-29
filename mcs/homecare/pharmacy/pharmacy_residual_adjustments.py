@@ -18,7 +18,7 @@ import pharmacy_expected as expected_mod
 import pharmacy_inquiries as inquiries_mod
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
-import pharmacy_residuals as residuals
+import pharmacy_residual_regimen as regimen
 
 _POS_TOKEN_RE = re.compile(r"(?:pos(?:ition)?\s*[:=]\s*|行\s*)([1-9][0-9]*)(?:のみ|だけ)?")
 _SUFFIX_RE = re.compile(r"(?:のみ|だけ)$")
@@ -91,7 +91,7 @@ def _regimen(line):
     # course length. Check it against the unscheduled line, as day_reasons does.
     base = dict(line)
     schedules = base.pop("schedule_instructions", ())
-    schedule = _schedule_sig(line) if schedules and residuals._day_reason(base, schedules) else ()
+    schedule = _schedule_sig(line) if schedules and regimen.day_reason(base, schedules) else ()
     return (prescriptions._period_course(line), prescriptions._period_dose(line), schedule,
             line.get("interval_days"), line.get("portion_codes"), line.get("route"), line.get("administration"))
 
@@ -449,6 +449,7 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             _effective_end(orig_raw, orig["started_on"]), None, None)
         eff_raw, group_key, line_ogs, paired_refs = orig_raw, ("orig", queried_id, orig["rp_no"]), [], []
         before_raw, effective_id, effective_ordinal = orig_raw, queried_id, orig["ordinal"]
+        source_id, source_ordinal = queried_id, orig["ordinal"]
         if len(cands) == 1 and not c_ids:
             _, u = cands[0]
             b, a, inq = u["before"], u["after"], u["inquiry"]
@@ -457,6 +458,10 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             before_raw = u["before_meta"][b["line_key"]]["raw_line"]
             eff_raw = u["after_meta"][a["line_key"]]["raw_line"]
             effective_id, effective_ordinal = inq["reflected_prescription_id"], a["ordinal"]
+            # Only a separate source still has its sent row order. An in-place
+            # correction is addressed by the current row on both sides.
+            source_id = inq["prescription_id"]
+            source_ordinal = b["ordinal"] if source_id != effective_id else effective_ordinal
             en, inq_id, reason = _effective_end(eff_raw, st), inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
             line_ogs = [(inq["prescription_id"], b["rp_no"])]
             if inq["reflected_prescription_id"] != queried_id:
@@ -471,6 +476,7 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         lines.append({"line_key": orig["line_key"], "position": orig["position"], "drug_name": orig["drug_name"],
                       "rp_no": rp_no, "original_rp_no": orig_rp, "split_from_original_rp": None,
                       "days": dy, "original_days": orig_dy, "started_on": st, "ended_on": en,
+                      "source_prescription_id": source_id, "source_ordinal": source_ordinal,
                       "effective_prescription_id": effective_id, "effective_ordinal": effective_ordinal,
                       "original_times": before_raw.get("times"), "times": eff_raw.get("times"),
                       "original_total_quantity": _total_quantity(before_raw), "total_quantity": _total_quantity(eff_raw),
@@ -502,6 +508,34 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
     return {"prescription_id": queried_id, "applied_inquiry_ids": sorted(applied), "conflicts": conflicts, "lines": lines}
 
 
+def _inquiry_rows(db, patient, pid):
+    return [dict(r) for r in db.execute(_INQ_SQL, (patient, pid, pid))]
+
+
+def _evaluated_prescription(db, patient, pid, rows):
+    """Resolve the same editions, scopes and competing inquiries for reading and recording a use."""
+    rx = prescriptions.prescription(db, pid, for_review=True, positions=True)
+    orig_rows, clean_rx, orig_meta = _rx_rows(rx, positions=True)
+    original = {"prescription_id": pid, "version": rx["version"], "issued_on": rx["issued_on"],
+                "prescription_kind": rx.get("prescription_kind") or "", "voided": rx["voided_at"] is not None,
+                "content_digest": dispensing.content_digest(clean_rx), "lines": orig_rows}
+    cache = {pid: rx}
+    evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
+    competing = _competing_evals(db, patient, rx, rows, evals, cache)
+    effective = _build_effective(original, evals, pid, orig_meta, competing)
+    return rx, original, evals, effective
+
+
+def inquiry_changes(db, rx):
+    """Recheck the already authorized prescription inside the preview or use transaction."""
+    patient, pid = rx["patient_id"], rx["prescription_id"]
+    rows = _inquiry_rows(db, patient, pid)
+    if not any(row["status"] in ("reflected", "partial") for row in rows):
+        return set()
+    _, original, _, effective = _evaluated_prescription(db, patient, pid, rows)
+    return regimen.changed_ordinals(original["lines"], effective["lines"])
+
+
 def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, techo_parsed=None, techo_drafts=None):
     """原処方版・原本指示・疑義照会・照会後有効版を読み取り専用で分離返却する。"""
     patient, pid = record_id(patient_id), record_id(prescription_id)
@@ -510,23 +544,16 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
         meta = db.execute("SELECT patient_id,void_kind FROM pharmacy_prescriptions WHERE prescription_id=?", (pid,)).fetchone()
         if meta is None or meta["patient_id"] != patient or meta["void_kind"] == "wrong_patient":
             raise ValueError("not_found")
-        rx = prescriptions.prescription(db, pid, for_review=True, positions=True)
+        rows = _inquiry_rows(db, patient, pid)
+        rx, original, evals, effective = _evaluated_prescription(db, patient, pid, rows)
         origin = rx.get("paper_origin") or paper_lifecycle.original_paper_origin(db, pid)
-        orig_rows, clean_rx, orig_meta = _rx_rows(rx, positions=True)
-        for r, (pl, basis) in zip(orig_rows, _match_paper(orig_rows, origin), strict=True):
+        for r, (pl, basis) in zip(original["lines"], _match_paper(original["lines"], origin), strict=True):
             r["paper_origin_line"], r["paper_match_basis"] = pl, basis
-        original = {"prescription_id": pid, "version": rx["version"], "issued_on": rx["issued_on"],
-                    "prescription_kind": rx.get("prescription_kind") or "", "voided": rx["voided_at"] is not None,
-                    "content_digest": dispensing.content_digest(clean_rx), "lines": orig_rows}
-        cache = {pid: rx}
-        rows = [dict(r) for r in db.execute(_INQ_SQL, (patient, pid, pid))]
-        evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
-        competing = _competing_evals(db, patient, rx, rows, evals, cache)
         data = {"patient_id": patient, "prescription_id": pid, "original_prescription": original,
                 "original_instructions": _instructions(db, patient, pid, origin, paper_source, techo_parsed, techo_drafts),
                 "inquiries": {"unanswered_count": sum(1 for r in rows if r["status"] == "sent" and r["answered_at"] is None and r["target_voided_at"] is None),
                               "undecided_count": sum(1 for r in rows if r["status"] == "sent" and r["answered_at"] is not None and r["target_voided_at"] is None),
                               "items": evals},
-                "effective_prescription": _build_effective(original, evals, pid, orig_meta, competing)}
+                "effective_prescription": effective}
         data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
         return data
