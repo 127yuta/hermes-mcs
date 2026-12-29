@@ -47,9 +47,14 @@ def _twice_daily(keys, days):
     return [_drug(k, i, days=days, slots=("morning", "evening"), amount="2") for i, k in enumerate(keys, 1)]
 
 
-def _january_hold(first, last):
-    """28日分のうち、指定した初日から末日までだけを保留する期待値。"""
-    intervals = ((1, first - 1, True), (first, last, False), (last + 1, 28, True))
+def _january_hold(*bounds):
+    """28日分のうち、指定した初日と末日の組ごとに保留する期待値。"""
+    intervals = []
+    start = 1
+    for first, last in zip(bounds[::2], bounds[1::2], strict=True):
+        intervals.extend(((start, first - 1, True), (first, last, False)))
+        start = last + 1
+    intervals.append((start, 28, True))
     return [(f"2027-01-{a:02}", f"2027-01-{b:02}", eligible) for a, b, eligible in intervals if a <= b]
 
 
@@ -182,6 +187,58 @@ class TestCarryover(TestCase):
             self.assertEqual([c["timing"] for c in source["rows"][0]["checks"] if c["reasons"]], held)
         for rows, _ in self._windows(old, drugs, "DBAC"):
             self._check_overlap(rows, morning=(5, 7), evening=(8, 10))
+
+    def test_overlap_short_dose_change_does_not_truncate_the_regular_morning(self):
+        old, drugs = self._overlap_case()
+        extra = _drug("A", 4, amount="2", days=3, started_on="2027-01-10", ended_on="2027-01-12")
+        change = care._quantity(care._daily(5, 7, position=3), "2")
+        for rows, matches in self._windows(old, drugs + [extra], "DBACX", instructions=[change]):
+            self._check_overlap(rows, morning=(5, 7, 10, 12))
+            self.assertIn("relation_missing", matches[2]["reasons"])
+            holds = [p["reasons"] for p in rows["A"]["packing"] if not p["eligible"]]
+            self.assertEqual(holds, [["schedule_changed"], ["relation_missing"]])
+        source, = self.w.regular("2027-01-11")
+        for n in (3, 5):
+            self.assertIn("relation_missing", source["rows"][n - 1]["checks"][0]["reasons"])
+
+    def test_overlap_evening_temporary_does_not_clear_a_previous_morning_duplicate(self):
+        before = [dict(line, ended_on="2026-12-31") for line in _twice_daily("ABD", 14)]
+        before.append(_drug("A", 4, slots=("morning", "evening"), amount="4", days=14, ended_on="2026-12-31"))
+        old = self.previous(before, prep_groups=[_group(1, 1, 2), _group(2, 3), _group(3, 4)])
+        extra = _drug("A", slots=("evening",), days=3)
+        self.w.create("2027-01-02", [extra], kind="temporary",
+                      changes=[_item(start="2027-01-05", ends_on="2027-01-07")])
+        for rows, _ in self._windows(old, _twice_daily("ABD", 28), "ABD"):
+            for key in "AB":
+                self.assertEqual(_pack(rows[key]), _january_hold(1, 28))
+            self.assertEqual(_pack(rows["A"], "evening"), [
+                ("2027-01-01", "2027-01-04", False), ("2027-01-05", "2027-01-07", False),
+                ("2027-01-08", "2027-01-28", False)])
+            self.assertTrue(all("relation_missing" in p["reasons"] for p in rows["A"]["packing"]))
+            self.assertEqual([p["timing"] for p in rows["A"]["packing"] if "intervening_change" in p["reasons"]],
+                             ["evening"])
+            self.assertEqual(_pack(rows["B"], "evening"), _january_hold(1, 28))
+            for slot in ("morning", "evening"):
+                self.assertEqual(_pack(rows["D"], slot), [("2027-01-01", "2027-01-28", True)])
+
+    def test_overlap_temporary_course_keeps_gaps_between_ranges_and_specific_doses(self):
+        dates = care._schedule(5, 10, dates=[5, 10])
+        for schedules, days, bounds, bridge in (
+            ([care._daily(5, 7), care._daily(10, 12)], 6, (5, 7, 10, 12), False),
+            ([dates], 2, (5, 5, 10, 10), False), ([dates], 2, (5, 5, 10, 10), True),
+        ):
+            with self.subTest(bounds=bounds, bridge=bridge):
+                old, drugs = self._overlap_case()
+                changes = [_item(role="bridge", start="2027-01-02")] if bridge else []
+                self.w.create("2027-01-02", [_drug("A", days=days)], kind="temporary",
+                              instructions=schedules, changes=changes)
+                for day in range(2, 14):
+                    source, = self.w.regular(f"2027-01-{day:02}")
+                    blocked = 5 <= day <= bounds[1] or 10 <= day <= bounds[3]
+                    self.assertEqual(1 in source["positions"], not blocked, day)
+                for rows, _ in self._windows(old, drugs, "DBAC"):
+                    self._check_overlap(rows, morning=bounds, evening=bounds if bridge else None,
+                                        reason="bridge_overlap" if bridge else "relation_missing")
 
     def test_overlap_schedules_and_stop_limit_the_same_current_or_temporary_course(self):
         for current in (False, True):

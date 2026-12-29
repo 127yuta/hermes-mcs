@@ -898,6 +898,24 @@ class TestMedicationChanges(TestCase):
                 saved = w.write("prescription.create", w.request(**correct))["record"]
                 assert saved["instructions"] == [_packing(1, origin=origin)]
 
+    def test_short_temporary_or_bridge_row_stays_excluded_after_its_last_dose(self):
+        w = self.w
+        day = "2027-01-01"
+        for role in ("temporary", "bridge"):
+            for end in (None, "2026-12-20"):
+                with self.subTest(role=role, end=end):
+                    w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                    start = "2026-12-18"
+                    extra = _drug("A", 2, amount="2", started_on=start, ended_on=end, days=3)
+                    w.create(start, [_drug("A"), extra], changes=[_item(position=2, role=role, start=start)])
+                    for params in ({}, {"issued_on": day}):
+                        source, = w.regular(day, **params)
+                        self.assertEqual(source["positions"], [1])
+                        self.assertEqual(source["rows"][1]["checks"][0]["reasons"], [role])
+                        request = _copy(w, source, day, [_drug("A"), _drug("A", 2, amount="2")], positions=[1, 2])
+                        request["values"]["regular_copy"].update(params)
+                        self._reject_copy(request, "regular_copy.positions")
+
     def test_temporary_drug_overlap_uses_dose_slots_but_a_bridge_uses_dates(self):
         w = self.w
         for role, slot, reason in (("temporary", "evening", None), ("temporary", "morning", "relation_missing"),

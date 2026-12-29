@@ -9,8 +9,10 @@
     "前回の定期より早く発行された臨時処方や、今回の別の行にある臨時薬・つなぎの薬も、服用期間の重なりを確認します。継続の期限が切れた期間は包装を保留し、臨時処方で置き換わった前回の量には自動で戻しません。",
     "今回の処方で同じ薬を別の行に記載した場合も、併用の関係と服用時点を確認します。臨時薬の開始日が不明なときは、発行日と日数だけで服用終了と判断しません。",
     "朝と夕で期間が違う臨時薬や、途中で中止した薬は、服用が重なる時点だけを確認します。夕の中止と休止が競合しても、朝の包装は候補に残ります。",
+    "臨時薬とつなぎの薬は、終了日を入力していなくても定期の複製から外します。臨時薬の服用期間が分かれている場合や服用日が指定されている場合は、間の日まで包装を保留しません。",
+    "定期薬の量を一時的に変えた後も、同じ薬との重なりを確認します。夕に臨時薬が加わっても、朝の併用関係が分からない薬と同じ包の薬は保留します。",
     "薬が切れる日の補正と確定期間が食い違う場合は、該当する薬の開始日を保留します。",
     "今回の終了日が変わった場合や根拠が更新された場合は、変更前の候補を使わずに再照合します。"
   ],
-  "refs": ["#1764", "mcs/homecare/pharmacy/pharmacy_carryover.py", "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py", "mcs/homecare/pharmacy/pharmacy_medication_review.py"]
+  "refs": ["#1764", "mcs/homecare/pharmacy/pharmacy_carryover.py", "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py", "mcs/homecare/pharmacy/pharmacy_medication_review.py", "mcs/homecare/pharmacy/pharmacy_expected.py"]
 }

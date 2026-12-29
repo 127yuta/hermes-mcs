@@ -433,13 +433,13 @@ class Evidence:
         bounded = {ref["prescription_id"] for ref in skipped} | {current["prescription_id"]}
         windows = review._review_intervals(courses, events, editions, source_keys, boundary,
                                           self.through or "9999-12-31", bounded)
+        # 前回の定期同士は複製時の重なりも確認する。今回の行同士は今回の実際の期間だけを比べる。
+        comparisons = ((previous.values(), repeated + skipped), (present, present))
         spans = defaultdict(list)
         for day, following, resolved, decisions, overlaps in windows:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
-            # 前回の定期同士は複製時の重なりも確認する。今回の行同士は今回の実際の期間だけを比べる。
-            prior = [review._candidate(ref, resolved, decisions, overlaps, day) for ref in repeated]
-            for rows, others in ((previous.values(), prior + skipped), (present, present)):
-                for row, slot, other in review._overlapping_lines(rows, others, overlaps, day):
+            for rows, others in comparisons:
+                for row, slot, other in review._overlapping_lines(rows, others, overlaps):
                     pos = watched[review._key(row)]
                     key = review._key(other)
                     checks["prescription", key, slot, pos] = {other.get("reason", "relation_missing")}

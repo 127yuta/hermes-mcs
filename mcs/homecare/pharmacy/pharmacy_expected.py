@@ -293,8 +293,8 @@ class TimingPeriod:
     rules: tuple[dict, ...]
 
 
-def timing_periods(rx, position, slots):
-    """追加指示は表示順に解決し、発行日で代用した開始日から終了を確定しない。"""
+def timing_schedules(rx, position, slots):
+    """薬品行に適用する確定指示と未確認の区間を、服用時点ごとに分ける。"""
     line = rx["lines"][position - 1]
     rules = line_schedules(rx.get("instructions"), position, line.get("rp_no"))
     # A morning exception must not replace the evening's own dates. Inside
@@ -306,24 +306,35 @@ def timing_periods(rx, position, slots):
                         if r["status"] not in ("none", "not_applicable", "confirmed"))
         # An unconfirmed exception is a separate check for its effective
         # interval. It does not erase the underlying course's boundaries.
-        known = tuple(r for r in selected if r["status"] == "confirmed")
-        if not slots and any(r.get("timings") for r in known):
-            # The remaining timings cannot be identified. A single dated
-            # exception is not the period of the entire medicine.
-            period = {"mark": "unknown"}
-        else:
-            scoped = dict(line, schedule_instructions=[dict(r, timings=[]) for r in known])
-            period = line_period(scoped, rx["issued_on"])
-        start = period.get("start") if period["mark"] != "point" else None
-        end = period.get("end") or period.get("recorded_end")
-        if period.get("start_substituted"):
-            start = None
-            if period.get("derivation") != "entered_end":
-                end = None
-        elif period.get("reason") in ("no_days", "spacing") and not known:
-            start = line.get("started_on") or None
-        complete = bool(period["mark"] == "period" and start and end)
-        yield TimingPeriod(timing, start, end.isoformat() if end else None, complete, pending, known)
+        yield timing, pending, tuple(r for r in selected if r["status"] == "confirmed")
+
+
+def timing_bounds(line, issued_on, slots, rules):
+    """同じ時点の指示を照合する。発行日で代用した開始日から終了を確定しない。"""
+    if not slots and any(r.get("timings") for r in rules):
+        # The remaining timings cannot be identified. A single dated
+        # exception is not the period of the entire medicine.
+        return None, None, False
+    scoped = dict(line, schedule_instructions=[dict(r, timings=[]) for r in rules])
+    period = line_period(scoped, issued_on)
+    start = period.get("start") if period["mark"] != "point" else None
+    end = period.get("end") or period.get("recorded_end")
+    if period.get("start_substituted"):
+        start = None
+        if period.get("derivation") != "entered_end":
+            end = None
+    elif period.get("reason") in ("no_days", "spacing") and not rules:
+        start = line.get("started_on") or None
+    complete = bool(period["mark"] == "period" and start and end)
+    return start, end.isoformat() if end else None, complete
+
+
+def timing_periods(rx, position, slots):
+    """期間の確定には、同じ時点に適用するすべての指示をまとめて使う。"""
+    line = rx["lines"][position - 1]
+    for timing, pending, known in timing_schedules(rx, position, slots):
+        bounds = timing_bounds(line, rx["issued_on"], slots, known)
+        yield TimingPeriod(timing, *bounds, pending, known)
 
 
 def course_bounds(line, issued_on):
