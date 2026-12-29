@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "話者を訂正した後も、希望の引用を検索結果から除外",
+  "summary": "本人の希望の一部を訪問記録に写した後で話者を訂正しても、検索結果や抜粋に引用を表示しません。",
+  "upgrade": "設定の変更は不要です。元の記録や文書の内容は変わりません。",
+  "details": ["訪問ごとに発言の訂正履歴をたどり、連絡記録からの引用や、メモの追記前にプロフィール・計画書に写した内容も照合します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_search.py", "tests/homecare/test_pharmacy_withdrawn_search.py"]
+}

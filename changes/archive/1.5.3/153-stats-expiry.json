@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者一覧の集計で有効期限の異常を見逃す問題を修正",
+  "summary": "患者一覧で有効期限が異常に大きい集計を使わず、再集計の対象にします。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["患者一覧の読み取りと再集計の対象選びに、集計元と同じ有効期限の上限を適用します。"],
+  "refs": ["mcs/patients/patient_list_stats.py", "tests/patients/test_patient_list_stats.py"]
+}

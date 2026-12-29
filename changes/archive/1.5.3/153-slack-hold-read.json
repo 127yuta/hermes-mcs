@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの保留の更新中も送信前と診断の判定をそろえる",
+  "summary": "Slackの外部共有を再検知したとき、保留の印を入れ替える途中で送信前の確認や診断が保留を見落とす問題を修正しました。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["保存と同じロックを使って保留の印と保存記録を一緒に読みます。通信中はロックを保持しません。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "mcs/ops/setup/setup_check_warnings.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}

@@ -171,13 +171,19 @@ def promote(run):
         _why(run.diagnostics, "budget_short")
         return "deferred_short"
     if pending:
-        # evaluation incomplete (e.g. Jev outage mid-audit) — the job
-        # must not sit 'done' on an unfinished audit; consume a bounded
-        # retry attempt so a persistent outage eventually fails rather
-        # than busy-loops (AT-058)
+        # An unfinished audit cannot be done. Only a resource wait
+        # without another retryable failure preserves attempts (AT-058).
         _why(run.diagnostics, "audit_pending")
-        return "deferred" if run.resource_wait and not run.retryable_failure \
-            else "retry"
+        if not run.resource_wait or run.retryable_failure:
+            return "retry"
+        # A first reason alone cannot account for the rest of a thread.
+        # Keep this proof local to the pass, separate from audit receipts.
+        if (loops_done and set(run.targets) == run.results.keys()
+                and all(r["status"] in ("PASS", "NEEDS_REVIEW", "SKIPPED")
+                        or (r["status"] == "PENDING" and r.get("waiting_for_recheck"))
+                        for r in run.results.values())):
+            run.diagnostics["audit_wait_only"] = True
+        return "deferred"
     if not loops_done:
         # relation pass truncated by the pair budget/deadline — the
         # results committed above stand; the job re-runs to evaluate

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの送信準備中に判明した外部共有を反映",
+  "summary": "外部共有を確認した送り先では、患者情報を含むカードや本文、添付の送信を直前に止めます。Slackが混み合って再試行を待っている間に共有が判明した場合も対象です。",
+  "upgrade": "カード通知を再開するには共有を解除し、MCS単独ならまちそいの常駐サービスを、Hermes連携なら gateway を再起動してください。",
+  "details": ["確認結果は送り先ごとに記録します。カードは同じ送信の記録から未送信を確認できた場合だけ再開します。送信済みの本文や結果が不明な添付は自動で送り直しません。"],
+  "refs": ["adapters/common/worker.py", "adapters/common/worker_journal.py", "adapters/slack/channel_kind.py", "adapters/slack/channel_kind_store.py", "adapters/slack/delivery.py", "adapters/slack/standalone.py", "adapters/slack/wire.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}

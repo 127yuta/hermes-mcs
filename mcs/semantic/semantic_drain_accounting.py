@@ -221,6 +221,13 @@ _FREE_HOLD_CODES = (*_INPUT_HOLD_CODES, *_UNSENT_CODES)
 _OFF_HOLD_S = 300
 
 
+def _audit_wait_only(diagnostics: dict) -> bool:
+    """A complete pass waiting only for its judge, without a cloud refusal."""
+    return (diagnostics.get('code') == 'audit_pending'
+            and diagnostics.get('audit_wait_only') is True
+            and diagnostics.get('unsent_settled') is None)
+
+
 def _free_hold(job, lane, status, diagnostics: dict,
                used: int, dispatched: bool, progressed: bool) -> bool:
     """True for a backlog semantic defer that made no call that may have run
@@ -229,7 +236,7 @@ def _free_hold(job, lane, status, diagnostics: dict,
     due jobs, in the cloud-only lane too."""
     return (lane == 'backlog' and job['kind'] == JOB_KIND
             and status == 'deferred' and diagnostics.get('not_sent') is None
-            and diagnostics.get('code') in _FREE_HOLD_CODES
+            and (diagnostics.get('code') in _FREE_HOLD_CODES or _audit_wait_only(diagnostics))
             and used == 0 and not dispatched and not progressed)
 
 
@@ -254,13 +261,16 @@ def _hold_explains_deferral(job, diagnostics: dict, *, include_transient=False) 
 
 
 def _hold_waits_for_input(job, diagnostics: dict) -> bool:
-    """True when no retry of this process can lift a free hold: it waits on
-    an input change, or on a send only another process may make.
+    """Whether to wait an hour for input, another sender or a judge.
 
     A pre-send cloud refusal qualifies only when every one of the pass was
     proven a settled repeat, a parked hand-over, such a send or a send stop
     that lasts for now (``unsent_settled``): a history read failure or an
     owner's daily cap may clear without any input change."""
+    # The judge may return even with unchanged input. Recheck hourly,
+    # never register this wait as a persistent input hold.
+    if _audit_wait_only(diagnostics):
+        return True
     settled = diagnostics.get('unsent_settled')
     if settled is False or (settled is None
                             and diagnostics.get('code') in _UNSENT_CODES):

@@ -1097,9 +1097,9 @@ def _arm_watchdog(deadline: float, grace_s: int, evidence=None) -> None:
 def _bind_evidence(ledger, evidence, run_id, interrupt) -> None:
     """Tie this run's evidence to its row and keep the evidence folder bounded.
 
-    Runs right after begin_run, under the run lock: every finished watchdog
-    traceback of earlier runs goes to stderr (the run log) before pruning,
-    labelled with its run when proven for a row and as unmatched otherwise."""
+    Runs right after begin_run, under the run lock. Leave pairs classified
+    as active for the next begin_run, even if their owners have since exited.
+    Other finished watchdog tracebacks go to stderr before pruning."""
     run_interrupt.transcribe(interrupt, sys.stderr)
     if evidence is None:
         return
@@ -1110,7 +1110,8 @@ def _bind_evidence(ledger, evidence, run_id, interrupt) -> None:
         row = None
     if row is not None:
         evidence.bind(run_id, row[0])
-    run_interrupt.prune(os.path.join(HOME, "data"), own=evidence.stem, stream=sys.stderr)
+    run_interrupt.prune(os.path.join(HOME, "data"), own=evidence.stem, stream=sys.stderr,
+                        deferred=interrupt.deferred)
 
 
 def _disarm_watchdog() -> None:

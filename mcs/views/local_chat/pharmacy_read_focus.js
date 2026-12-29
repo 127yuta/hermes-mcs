@@ -154,6 +154,15 @@ function rxReadComparison(form, source, focus, equal) {
       const target = el("button", title + "へ", "text-button", {type: "button", onclick: () => focus({input}, target)});
       return el("div", null, "", target, label + "　" + (before || "読取値なし") + "　入力中　" + (input.value.trim() || "空欄"));
     }));
+    // One link per current group, including after a split or join. A shared
+    // instruction is not a separate change to every drug in that group.
+    for (const rp of grid.rps()) {
+      const notes = source.sharedInstructions(rp);
+      if (!notes.length) continue;
+      const target = el("button", rp.getAttribute("aria-label") + "の用法へ", "text-button",
+        {type: "button", onclick: () => focus({input: rp.inputs.usage}, target)});
+      details.append(el("div", null, "hc-caution", target, notes.join("　")));
+    }
     list.replaceChildren(...visible.map(({row, index, now, evidenceText, moved}) => {
       const first = initial.get(row), original = draft.record.lines[index];
       const target = now ? el("button", row.drugLabel + "へ", "text-button", {type: "button",
@@ -176,11 +185,11 @@ function rxReadComparison(form, source, focus, equal) {
     entries = [...current].map(([row, now]) => {
       const index = ids.get(row) - 1, first = initial.get(row);
       const moved = first && (!sameGroup(row) || kept[at++] !== row);
-      const checks = evidence[index] || [];
+      const checks = (evidence[index] || []).filter(c => !(c.rp && c.kind === "instruction_unresolved"));
       const evidenceText = checks.map(rxReadText).filter(Boolean).join("　");
       const uncertain = !now.drug_name || !now.direction.code || !now.direction.form || !now.dosage.amount || !now.dosage.unit ||
         !now.dosage.potency || now.direction.form === "1" && !now.days || now.direction.form === "2" && !now.times ||
-        checks.some(c => ["drug_conflict", "drug", "material", "amount", "quantity", "form"].includes(c.kind) ||
+        checks.some(c => ["drug_conflict", "drug", "material", "amount", "quantity", "form", "instruction_unresolved"].includes(c.kind) ||
           c.kind === "drug_name" && !c.read || c.kind === "usage" && c.source !== "name");
       return {row, index, now, moved, evidenceText,
         changed: !first || moved || uncertain || !equal(first, now) || names[index] !== now.drug_name};

@@ -215,6 +215,16 @@ def run_importer(code, ledger_db, homecare_db, registry, *, limit):
 
 
 
+def restrict_search(db, source, rows):
+    """Keep restrictions on shared records even when pharmacy is disabled."""
+    import pharmacy_search
+    if source == "visits":
+        return pharmacy_search.visit_memos(db, rows)
+    if source == "profiles":
+        return pharmacy_search.searchable_values(db, rows, "patient_id", ("profile",))
+    return rows
+
+
 def search_providers(search):
     """Offer pharmacy records only through the registry of enabled modules."""
     import pharmacy_search
