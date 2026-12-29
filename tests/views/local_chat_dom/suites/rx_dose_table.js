@@ -10,7 +10,9 @@ async function checkEntryViewOrigin(pending = "") {
     const lines = ["合成甲", "合成乙"].map((name, i) => rxElectronicLine(name, {
       entry: RX_TEST_MEALS, amount: "2", timings: ["morning", "noon", "evening"],
       portions: ["0.5", "0.5", "1"], drug_code: "69000000" + (i + 1)}));
-    const record = rxPreviousRecord({lines, prep_groups: [], mixes: [], rp_numbers: [1, 1], note: ""});
+    const prep_groups = pending === "processing" ?
+      [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"]}] : [];
+    const record = rxPreviousRecord({lines, prep_groups, mixes: [], rp_numbers: [1, 1], note: ""});
     const form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
     document.body.append(form);
     await settle();
@@ -62,6 +64,22 @@ async function checkEntryViewOrigin(pending = "") {
       assert.equal(a.dataset.selected, "1");
       assert.notEqual(b.dataset.selected, "1");
       assert.equal(state(), before);
+    }
+    if (pending !== "mix") {
+      const details = pending ? grid.instructionPanel.querySelector(".rx-ix-peers") : b.amountRow.querySelector(".rx-units");
+      assert.ok(details && !details.hidden);
+      const heading = details.querySelector("summary");
+      details.tagName = "DETAILS"; // As in the browser, for revealEditorField.
+      for (const open of [false, true]) {
+        details.open = open;
+        enter(heading);
+        if (pending) tab("dose");
+        else pick(b, "この薬を調剤別で見る");
+        tab("order");
+        assert.ok(document.activeElement === heading);
+        assert.equal(details.open, open, content(heading));
+        assert.equal(state(), before);
+      }
     }
     const hits = h.run("rxBatchMatches")(grid, [{input: evening, text: "夕の量を確認"}], "", true);
     assert.equal(hits.matches.length, 1);

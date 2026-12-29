@@ -766,7 +766,8 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   });
   const focus = field => {
     if (!field || !lines.contains(field) || field.disabled) return;
-    revealEditorField(field);
+    // A disclosure heading is already visible when its details are closed.
+    if (rxTag(field) !== "summary") revealEditorField(field);
     field.focus({preventScroll: true});
     field.scrollIntoView?.({block: "nearest", inline: "nearest"});
   };
