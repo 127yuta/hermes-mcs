@@ -69,8 +69,7 @@ def apply_default(body, snapshot):
     chosen = {"revision": 5, "effective_on": "2026-12-07"}
     snapshot["defaults"] = [{"patient_id": 11, **chosen}]
     item, window = body["carryover"]["targets"][0], snapshot["windows"][0]
-    item.update(default=chosen)
-    item["fields"].append("one_pack")
+    item.update(default=chosen, fields=[*item["fields"], "one_pack"])
     window.update(default_fields=["one_pack"])
     window["values"]["one_pack"] = True
 
@@ -78,13 +77,16 @@ def apply_default(body, snapshot):
 def apply_adjustment(body, snapshot):
     chosen = {"adjustment_id": 61, "version": 2}
     correction = {**chosen, "adjusted_on": "2026-12-08"}
+    other = {"adjustment_id": 62, "version": 3, "adjusted_on": "2026-12-12"}
+    active = {"basis_prescription_id": 23, "active": True, "cancelled_at": None, "period_conflict": False}
     snapshot["residual"]["supply"].update(
-        adjustments=[{**correction, "basis_prescription_id": 23, "active": True, "cancelled_at": None,
-                      "period_conflict": False, "observation_id": 9, "observation_version": 3, "kind": "runout"}],
+        adjustments=[{**active, **correction, "kind": "runout", "observation_id": 9, "observation_version": 3},
+                     {**active, **other, "kind": "next", "observation_id": None, "observation_version": None}],
         observations=[{"observation_id": 9, "version": 3, "visit_status": "done", "old_version": False}],
-        forecast={"prescription_id": 23, "issue_versions": [[23, 4]], "dates": {"runout": {"correction": correction}}})
+        forecast={"prescription_id": 23, "issue_versions": [[23, 4]],
+                  "dates": {"runout": {"correction": correction}, "next": {"correction": other}}})
     body["carryover"]["targets"][0]["adjustment"] = chosen
-    snapshot["windows"][0]["adjustment_fields"] = ["started_on"]
+    snapshot["windows"][0].update(adjustment_fields=["started_on"], adjustment={"kind": "runout", **chosen})
 
 
 def expired(*reasons, number=1):
@@ -92,23 +94,24 @@ def expired(*reasons, number=1):
 
 
 class TestProvenance(TestCase):
+    def reject(self, body, snap, **case):
+        with self.subTest(**case), self.assertRaises(InvalidFields):
+            validation.review(body, snap)
+
     def test_registration_origins_are_distinct_and_read_text_is_never_adopted(self):
         digests = set()
-        for route in ("manual", "previous_do", "history", "rx", "techo"):
+        origins = {"manual": {"entry_method": "manual"},
+                   "rx": {"entry_method": "read", "read_source_kind": "rx", "read_source_version": "11"},
+                   "techo": {"entry_method": "read", "read_source_kind": "techo", "read_source_version": "08"}}
+        for kind in ("previous_do", "history"):
+            origins[kind] = {"entry_method": "copy", "copied_from": 23, "copy_origin": {"kind": kind, "source_version": 4}}
+        for route, expected in origins.items():
             with self.subTest(route=route):
                 body, snap = example(route)
                 snap["current"]["paper_origin"] = {"original": "合成の読取原文"}
                 original = deepcopy((body, snap))
                 checked = validation.review(body, snap)
-                origin = checked["context"]["origin"]
-                if route in ("rx", "techo"):
-                    self.assertEqual(origin, {"entry_method": "read", "read_source_kind": route,
-                                              "read_source_version": "11" if route == "rx" else "08"})
-                elif route == "manual":
-                    self.assertEqual(origin, {"entry_method": "manual"})
-                else:
-                    self.assertEqual(origin, {"entry_method": "copy", "copied_from": 23,
-                                              "copy_origin": {"kind": route, "source_version": 4}})
+                self.assertEqual(checked["context"]["origin"], expected)
                 self.assertNotIn("合成の読取原文", str(checked))
                 digests.add(checked["digest"])
                 self.assertEqual(validation.recheck({**body, "expected_digest": checked["digest"]}, snap, snap), [])
@@ -122,23 +125,17 @@ class TestProvenance(TestCase):
             for field in ("copied_from", "copy_origin", "entry_method"):
                 body, snap = example(route)
                 body["values"][field] = 23
-                with self.subTest(route=route, field=field), self.assertRaises(InvalidFields):
-                    validation.review(body, snap)
+                self.reject(body, snap, route=route, field=field)
         for route, change in (("rx", {"read_source_version": "08"}), ("techo", {"read_source_version": 4}),
                               ("manual", {"copied_from": 23}), ("previous_do", {"copied_from": True}),
                               ("history", {"copy_origin": {"kind": "previous_do", "source_version": 4}})):
             body, snap = example(route)
             snap["current"].update(change)
-            with self.subTest(change=change), self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, change=change)
         body, snap = example("previous_do")
-        body["expected_previous_key"] = "source:8"
-        with self.assertRaises(InvalidFields):
-            validation.review(body, snap)
+        self.reject(dict(body, expected_previous_key="source:8"), snap)
         body, snap = example("history")
-        body["expected_source_version"] = 3
-        with self.assertRaises(Conflict):
-            validation.review(body, snap)
+        self.assertRaises(Conflict, validation.review, dict(body, expected_source_version=3), snap)
 
     def test_prescription_id_and_version_are_checked_in_each_projection(self):
         for part, change in (("source", {"patient_id": 22}), ("source", {"voided_at": 1}),
@@ -148,13 +145,11 @@ class TestProvenance(TestCase):
                              ("source", {"unreadable_targets": ["lines.1"]}), ("source", {"instruction_state": "unavailable"})):
             body, snap = example()
             snap[part].update(change)
-            with self.subTest(part=part, change=change), self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, part=part, change=change)
         for name in ("patient_id", "prescription_id", "version", "position", "stored_position"):
             body, snap = example()
             snap["references"]["matches"][0]["source"][name] = True if name == "position" else 99
-            with self.subTest(name=name), self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, name=name)
 
     def test_correction_and_period_confirmation_never_use_the_previous_version_as_current(self):
         body, snap = example("history")
@@ -165,20 +160,17 @@ class TestProvenance(TestCase):
         self.assertEqual(validation.recheck(checked, snap, snap), [])
         snap["current"]["copy_row_ids"] = [2, 1]  # Correction references the immediate previous edition.
         self.assertEqual(validation.recheck(checked, snap, snap), [])
-        with self.assertRaises(InvalidFields):
-            validation.review({**body, "expected_version": 4}, snap)
+        self.reject(body, {**snap, "current": dict(snap["current"], copy_row_ids=[1, None])})
+        self.reject({**body, "expected_version": 4}, snap)
         snap["current"]["version"] = 4
-        with self.assertRaises(InvalidFields):
-            validation.review(body, snap)
+        self.reject(body, snap)
 
     def test_declared_manual_row_or_wrong_patient_cannot_be_rebound(self):
         body, snap = example("previous_do")
         for change in ({"copy_row_ids": [None, 2]}, {"regular_copy": {"positions": [2, 1]}}):
-            with self.subTest(change=change), self.assertRaises(InvalidFields):
-                validation.review(body, {**snap, "current": {**snap["current"], **change}})
+            self.reject(body, {**snap, "current": {**snap["current"], **change}}, change=change)
         for change in ({"expected_patient_id": 12}, {"expected_patient_version": 4}):
-            with self.assertRaises(InvalidFields):
-                validation.review({**body, **change}, {**snap, "patient_version": 7})
+            self.reject({**body, **change}, {**snap, "patient_version": 7}, change=change)
 
     def test_reordered_rows_keep_the_source_edition_and_sparse_stored_positions(self):
         body, snap = example()
@@ -190,6 +182,18 @@ class TestProvenance(TestCase):
         item = validation.review(body, snap)["carryover"]["targets"][0]
         self.assertEqual(item["rows"], [{"position": 1, "source": {
             "prescription_id": 23, "version": 4, "position": 2, "stored_position": 8}}])
+        snap["source"].update(instruction_state="present", instructions=[order()])
+        carried = order(origin={"kind": "prescription", "id": 23, "version": 4}, targets=[ref(2)])
+        snap["current"].update(entry_method="copy", copied_from=23, copy_origin={"kind": "history", "source_version": 4},
+                               prescription_id=52, current_version=6, copy_row_ids=[1, 2], instructions=[carried])
+        snap["references"].update(current=52, current_version=6)
+        body = {"id": 52, "expected_version": 6, "carryover": body["carryover"]}
+        self.assertEqual(validation.recheck(reviewed(body, snap), snap, snap), [])
+        latest = deepcopy(snap)
+        latest["references"]["matches"][1].update(source=None, reasons=["stop"])
+        self.assertEqual(validation.recheck(reviewed(body, snap), snap, latest), expired("rows", number=2))
+        carried["targets"] = [ref(1)]
+        self.reject(body, snap)
 
     def test_review_rejects_unknown_instructions_but_keeps_checked_absence_distinct(self):
         body, snap = example()
@@ -197,8 +201,7 @@ class TestProvenance(TestCase):
         snap["source"]["instruction_state"] = "cleared"
         self.assertNotEqual(validation.review(body, snap)["digest"], empty)
         del snap["source"]["instruction_state"]
-        with self.assertRaises(InvalidFields):
-            validation.review(body, snap)
+        self.reject(body, snap)
 
     def test_empty_timing_selection_is_explicit_and_unknown_or_duplicate_slots_are_invalid(self):
         body, snap = example()
@@ -209,20 +212,21 @@ class TestProvenance(TestCase):
         self.assertEqual(result["carryover"]["targets"][0]["values"], {"timings": []})
         for bad in (None, ["unknown"], ["morning", "morning"]):
             snap["source"]["lines"][0]["timings"] = bad
-            with self.subTest(timings=bad), self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, timings=bad)
 
     def test_absent_legacy_request_and_opaque_correction(self):
         base = {"digest": "legacy"}
         self.assertEqual(validation.review({}, base), base)
         self.assertEqual(validation.recheck({}, base, {}), [])
-        before = {"carryover": {"future": {"key": 2}}, "note": "", "lines": [{"extra": True}]}
+        before = {"carryover": {"future": {"key": 2}}, "note": "", "prescription_kind": "regular",
+                  "lines": [{"extra": True}, {}], "copy_row_ids": [2, 1]}
         after = validation.preserve_correction(before, {"note": "合成の訂正"})
         self.assertEqual(after, {**before, "note": "合成の訂正"})
         after["carryover"].clear()
         self.assertTrue(before["carryover"])
-        with self.assertRaisesRegex(ValueError, "stale_client"):
-            validation.preserve_correction(before, {"lines": [{}]})
+        self.assertEqual(validation.preserve_correction(before, {"copy_row_ids": [1, 2]})["carryover"], before["carryover"])
+        for patch in ({"lines": [{}, {}]}, {"copy_row_ids": [1, None]}, {"copy_row_ids": [2, 1]}, {"prescription_kind": "temporary"}):
+            self.assertRaisesRegex(ValueError, "stale_client", validation.preserve_correction, before, patch)
 
     def test_incomplete_and_unresolved_targets_are_not_empty_reviews(self):
         for edit in (lambda b, s: b.update(carryover=None), lambda b, s: b["carryover"].update(targets=[]),
@@ -239,8 +243,7 @@ class TestProvenance(TestCase):
                      lambda b, s: s["references"]["matches"].pop(), lambda b, s: s.update(has_unresolved_paper=True)):
             body, snap = example()
             edit(body, snap)
-            with self.subTest(case=edit.__code__.co_firstlineno), self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, case=edit.__code__.co_firstlineno)
 
     def test_instruction_target_and_approval_must_be_checked_again(self):
         origin = {"kind": "prescription", "id": 23, "version": 4}
@@ -253,15 +256,13 @@ class TestProvenance(TestCase):
                      order(origin={"kind": "dispensing", "id": 23, "version": 4}),
                      *(order(status=s) for s in ("unknown", "none", "conflict", "not_applicable", "omitted"))):
             snap["current"]["instructions"] = [item]
-            with self.subTest(item=item), self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, item=item)
         old = order(kind="processing", value={"method": "crush", "confirmation": {
             "status": "confirmed", "confirmed_by": 55, "evidence_version": "合成1", "evidence_date": "2026-12-01"}})
         snap["source"]["instructions"] = [old]
         for kind in (origin, {"kind": "manual"}):
             snap["current"]["instructions"] = [{**old, "origin": kind}]
-            with self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, origin=kind)
 
     def test_qr_and_manual_can_only_refer_to_a_previous_instruction(self):
         for route in ("rx", "techo", "manual"):
@@ -271,8 +272,7 @@ class TestProvenance(TestCase):
             self.assertEqual(result["reference_only"], [1])
             self.assertNotIn("instructions", result["carryover"])
             snap["current"]["instructions"] = [order(origin={"kind": "prescription", "id": 23, "version": 4})]
-            with self.assertRaises(InvalidFields):
-                validation.review(body, snap)
+            self.reject(body, snap, route=route)
 
     def test_group_requires_all_members_in_both_editions(self):
         body, snap = example()
@@ -286,8 +286,7 @@ class TestProvenance(TestCase):
         selected = validation.review(body, snap)["carryover"]["targets"]
         self.assertIn(window["values"], [t["values"] for t in selected])
         snap["current"]["prep_groups"][0]["positions"] = [1]
-        with self.assertRaises(InvalidFields):
-            validation.review(body, snap)
+        self.reject(body, snap)
 
     def test_mixture_cannot_swap_the_order_of_a_written_ratio(self):
         body, snap = example()
@@ -304,8 +303,7 @@ class TestProvenance(TestCase):
         validation.review(body, snap)
         first, second = snap["references"]["matches"]
         first["source"], second["source"] = second["source"], first["source"]
-        with self.assertRaises(InvalidFields):
-            validation.review(body, snap)
+        self.reject(body, snap)
 
 
 class TestRecheck(TestCase):
@@ -315,6 +313,16 @@ class TestRecheck(TestCase):
     def changed(self, latest):
         return validation.recheck(reviewed(self.body, self.snap), self.snap, latest)
 
+    def test_reviewed_patient_version_cannot_be_dropped(self):
+        self.snap["patient_version"] = 3
+        latest = dict(self.snap, patient_version=4)
+        self.assertEqual(self.changed(latest), [])
+        checked = reviewed(dict(self.body, expected_patient_version=3), self.snap)
+        self.assertEqual(validation.recheck(checked, self.snap, self.snap), [])
+        self.assertRaises(InvalidFields, validation.recheck, checked, self.snap, latest)
+        del checked["expected_patient_version"]
+        self.assertRaises(InvalidFields, validation.recheck, checked, self.snap, latest)
+
     def test_only_explicitly_adopted_fields_and_no_digest_bypass(self):
         result = validation.review(self.body, self.snap)
         self.assertEqual(set(result["carryover"]["targets"][0]["values"]), {"started_on", "ended_on"})
@@ -322,12 +330,10 @@ class TestRecheck(TestCase):
             with self.subTest(digest=digest), self.assertRaises(InvalidFields) as caught:
                 validation.recheck({**self.body, "expected_digest": digest}, self.snap, self.snap)
             self.assertEqual(caught.exception.fields, ["expected_digest"])
-        with self.assertRaises(InvalidFields):
-            validation.recheck(self.body, self.snap, self.snap)
+        self.assertRaises(InvalidFields, validation.recheck, self.body, self.snap, self.snap)
         changed = reviewed(self.body, self.snap)
         changed["carryover"]["targets"][0]["fields"].remove("started_on")
-        with self.assertRaises(InvalidFields):
-            validation.recheck(changed, self.snap, self.snap)
+        self.assertRaises(InvalidFields, validation.recheck, changed, self.snap, self.snap)
 
     def test_deterministic_sets_include_the_empty_interval_and_combine_with_the_base_digest(self):
         rows = [{"id": 70, "version": 2}, {"id": 71, "version": 1}]
@@ -342,8 +348,7 @@ class TestRecheck(TestCase):
             self.assertNotEqual(validation.review(body, snap)["digest"], old)
         combined = {**self.snap, "digest": payload_hash("合成の手帳との照合")}
         self.assertNotEqual(validation.review(self.body, combined)["digest"], old)
-        with self.assertRaises(Conflict):
-            self.changed(combined)
+        self.assertRaises(Conflict, self.changed, combined)
 
     def test_new_events_in_previously_empty_intervals_only_affect_their_targets(self):
         for key in ("temporary", "stops", "inquiries", "admissions", "discharges", "receipts", "papers", "periods"):
@@ -403,11 +408,20 @@ class TestRecheck(TestCase):
             latest["residual"]["supply"][key][0].update(change)
             with self.subTest(key=key, change=change):
                 self.assertEqual(self.changed(latest), expired("adjustment"))
-                with self.assertRaises(InvalidFields):
-                    validation.review(self.body, latest)
+                self.assertRaises(InvalidFields, validation.review, self.body, latest)
         latest = deepcopy(self.snap)
         latest["residual"]["supply"]["forecast"]["issue_versions"] = [[23, 3]]
         self.assertEqual(self.changed(latest), expired("adjustment"))
+
+    def test_adjustment_must_be_the_one_used_for_the_proposal(self):
+        apply_adjustment(self.body, self.snap)
+        for change in ({"kind": "next"}, {"adjustment_id": 62}, {"version": 3}):
+            latest = deepcopy(self.snap)
+            latest["windows"][0]["adjustment"].update(change)
+            self.assertEqual(self.changed(latest), expired("adjustment"))
+            self.assertRaises(InvalidFields, validation.review, self.body, latest)
+        self.body["carryover"]["targets"][0]["adjustment"] = {"adjustment_id": 62, "version": 3}
+        self.assertRaises(InvalidFields, validation.review, self.body, self.snap)
 
     def test_only_applied_effective_defaults_expire(self):
         apply_default(self.body, self.snap)
@@ -416,8 +430,7 @@ class TestRecheck(TestCase):
         self.assertEqual(self.changed(latest), [])
         latest["defaults"][-1]["effective_on"] = "2026-12-07"
         self.assertEqual(self.changed(latest), expired("default"))
-        with self.assertRaises(InvalidFields):
-            validation.review(self.body, latest)
+        self.assertRaises(InvalidFields, validation.review, self.body, latest)
 
     def test_manual_overrides_keep_their_values_and_lose_only_their_own_origin(self):
         apply_default(self.body, self.snap)
@@ -448,8 +461,7 @@ class TestRecheck(TestCase):
         latest["source"]["version"] = latest["residual"]["version"] = 5
         for window, match in zip(latest["windows"], latest["references"]["matches"], strict=True):
             window["version"] = match["source"]["version"] = 5
-        with self.assertRaisesRegex(Conflict, "version_conflict"):
-            self.changed(latest)
+        self.assertRaisesRegex(Conflict, "version_conflict", self.changed, latest)
 
     def test_group_or_row_changed_without_a_version_increment_and_wrong_source_version(self):
         latest = deepcopy(self.snap)
@@ -457,8 +469,7 @@ class TestRecheck(TestCase):
         latest["source"]["prep_groups"] = [{"group_no": 1, "kind": "crush", "positions": [2], "timings": []}]
         self.assertEqual(self.changed(latest), expired("rows") + expired("groups", number=2))
         self.body["carryover"]["version"] = 3
-        with self.assertRaisesRegex(Conflict, "version_conflict"):
-            validation.review(self.body, latest)
+        self.assertRaisesRegex(Conflict, "version_conflict", validation.review, self.body, latest)
 
     def test_unrelated_updates_and_viewing_defaults_do_not_expire_the_review(self):
         latest = deepcopy(self.snap)
@@ -479,8 +490,7 @@ class TestRecheck(TestCase):
         self.assertFalse(validation.check_replay(body, None, None, staff_id=31))
         self.assertTrue(validation.check_replay(dict(body, entry_stats={}), receipt, saved, staff_id=31))
         for changed in (dict(body, confirm_periods=True), dict(body, actor=32)):
-            with self.assertRaises(InvalidFields):
-                validation.check_replay(changed, receipt, saved, staff_id=31)
+            self.assertRaises(InvalidFields, validation.check_replay, changed, receipt, saved, staff_id=31)
         for current in (dict(saved, version=3), dict(saved, voided_at=1), dict(saved, patient_id=12), None):
             with self.assertRaisesRegex(Conflict, "version_conflict"):
                 validation.check_replay(body, receipt, current, staff_id=31)

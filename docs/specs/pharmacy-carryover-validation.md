@@ -59,7 +59,11 @@
 | `defaults` | 既定を適用した場合に患者IDを添えた既定の版番号と適用日を渡す |
 | `patient_version`、`dispensing_sources` | 患者版を指定した場合はその照合先、調剤資料に由来する追加指示がある場合は権限を確認した資料の患者ID・資料ID・版・状態 |
 
-前回と今回の両方に、統合後の処方元IDを `effective_source_id` として付ける。診療科も照合する。`matches` の `source.position` は前回の表示順で、`stored_position` はその行の保存行番号。例えば保存行番号が3、8の2行なら、表示順の2行目は保存行番号8に対応する。訂正時の `copy_row_ids` は訂正直前の行番号を指すため、作成時の元行に読み替えない。
+前回と今回の両方に、統合後の処方元IDを `effective_source_id` として付ける。診療科も照合する。`matches` の `source.position` は前回の表示順で、`stored_position` はその行の保存行番号。例えば保存行番号が3、8の2行なら、表示順の2行目は保存行番号8に対応する。
+
+訂正時の `copy_row_ids` は訂正直前の行番号を指す。複製した処方の追加指示も、作成時から各版をたどった `matches` で元行を確かめる。例えば前回の行を `[2, 1]` の順に写し、訂正時に順序を変えず `[1, 2]` を指定した場合、今回の2行目の追加指示は前回の1行目と照合する。
+
+確認時に `body.expected_patient_version` を指定した場合は、照合した患者版を確認ダイジェストに含める。保存時に指定を省いた場合も、患者版が変わった場合も保存を止める。初めから指定していない場合は、患者版の更新だけで引継ぎを失効させない。
 
 今回の `entry_method` は登録経路の検査結果か保存済みの記録から渡す。前回Doと履歴は `copy` とし、`copied_from` と `copy_origin.source_version` を前回の処方ID・版に合わせる。`copy_origin.kind` はそれぞれ `previous_do` と `history` を使う。
 紙QRと手帳QRは `read` とし、検証済みの `read_source_kind`（`rx` または `techo`）と規格版 `read_source_version` を渡す。手入力は `manual` とする。読取原文を今回の調剤案に写さない。
@@ -70,6 +74,8 @@
 ## 対象ごとの根拠と失効
 
 `windows` の各要素には患者ID、前回の処方ID・版、`target`、`source`、`on`、`through` を指定する。両端を含む区間ごとに、計算済みの提案を `values` に、患者既定や補正を使った欄名をそれぞれ `default_fields` と `adjustment_fields` に入れる。
+
+補正を使った場合は、計算に使った補正の種別、ID、版を同じ要素の `adjustment` に入れる。例えば薬切れ日の補正なら `{"kind": "runout", "adjustment_id": 61, "version": 2}` とする。次回処方日の種別は `next`。確認時と保存時のどちらも、採用した欄について、要求のID・版と計算に使った補正、残薬の根拠にある有効な補正が一致することを確かめる。同じ処方で別の補正が有効でも代用できない。
 
 呼出元は元行、調剤グループ、服用時点に該当する記録を次の8種類に分けて `events` に入れる。各記録には該当資料のIDを `id`、版番号を `version` として付ける。照会の反映先とその版番号、反映した範囲、関連の解除、訂正や取消などの内容も残す。
 
@@ -87,7 +93,7 @@
 
 ## 訂正と再送
 
-`preserve_correction(before, patch)` は引継ぎ情報を送らない旧画面からメモを訂正しても、その画面で扱えない項目を保存時のまま残す。対象行や処方元などを変える訂正で由来を維持できなければ `stale_client` で止める。
+`preserve_correction(before, patch)` は引継ぎ情報を送らない旧画面からメモを訂正しても、その画面で扱えない項目を保存時のまま残す。対象行、処方元、定期・臨時の区分などを変える訂正は `stale_client` で止める。`copy_row_ids` を送る場合は全行が訂正直前の同じ位置に対応する必要がある。明細が同じでも、行を手入力に戻す `null` が含まれていれば止める。
 
 新規登録の再送は再照合の前に `check_replay(body, receipt, current, staff_id=...)` で判定する。`body` には検査済みの `actor` を含める。`receipt` は元の受付番号 `request_key`、受付時の `digest`、登録結果の `record` を含み、`current` はその処方の最新の有効版とする。
 

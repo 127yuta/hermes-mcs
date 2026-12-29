@@ -12,6 +12,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_sources as reads
 import pharmacy_rp as rp
 import pharmacy_sources as sources
+from pharmacy_supply import KINDS as ADJUSTMENT_KINDS
 
 
 # Every set must have been read, including an empty result over the reviewed interval.
@@ -109,8 +110,7 @@ def _instructions(source, rx, snapshot):
             _require(item["status"] in instructions._STATES and (item["status"] == "confirmed") == ("value" in item)
                      and isinstance(item.get("value", {}), dict), "instructions")
     for item in rx.get("instructions", []):
-        value = item.get("value", {})
-        origin = item["origin"]
+        value, origin = item.get("value", {}), item["origin"]
         if origin["kind"] == "prescription":
             _require(rx["entry_method"] == "copy" and _same(origin, {
                 "kind": "prescription", "id": source["prescription_id"], "version": source["version"]
@@ -125,8 +125,20 @@ def _instructions(source, rx, snapshot):
                        [rx["patient_id"], origin["id"], origin["version"]]))
         else:
             _require(origin["kind"] in ("manual", "corrected") and origin.keys() == {"kind"}, "instructions")
+
+
+def _check_copy(snapshot):
+    rx = snapshot["current"]
+    if rx.get("prescription_id") and any(i["origin"]["kind"] == "prescription" for i in rx.get("instructions", ())):
+        # A correction's own copy_row_ids point only one edition back. Use the traced creation links.
+        positions = [None] * len(rx["lines"])
+        links, _ = _source_rows(snapshot, range(1, len(positions) + 1))
+        for link in links:
+            positions[link["position"] - 1] = link["source"]["position"]
+        _require("regular_copy" not in rx or _same(rx["regular_copy"]["positions"], positions))
+        rx = {**rx, "copy_row_ids": positions}
     # Check also for a relabelled previous decision, including an approval under a manual origin.
-    instructions.check_copied_instructions(source, rx["lines"], rx)
+    instructions.check_copied_instructions(snapshot["source"], rx["lines"], rx)
 
 
 def _context(body, snapshot, *, checking=False):
@@ -136,6 +148,7 @@ def _context(body, snapshot, *, checking=False):
     _require(all(map(positive, (patient, ident, version))) and source["voided_at"] is None)
     current = rx.get("prescription_id")
     edition = rx.get("version", rx.get("current_version"))
+    context = {"patient_id": patient, "prescription_id": ident, "version": version}
     _require(_same(rx.get("current_version", edition), edition))
     if "expected_version" in body:
         _require(positive(edition) and _same(body["expected_version"], edition), "expected_version")
@@ -144,6 +157,7 @@ def _context(body, snapshot, *, checking=False):
     if "expected_patient_version" in body:
         _require(positive(body["expected_patient_version"]) and
                  _same(snapshot["patient_version"], body["expected_patient_version"]), "expected_patient_version")
+        context["patient_version"] = snapshot["patient_version"]
     _require((current is None and edition is None) or
              (positive(current) and positive(edition) and current != ident and rx.get("voided_at") is None))
     _require(all(_same(row["patient_id"], patient) for row in (rx, refs, residual)))
@@ -160,10 +174,9 @@ def _context(body, snapshot, *, checking=False):
     _require(search_fold(source["department"]) == search_fold(rx["department"]))
     stored = [line["position"] for line in source["lines"]]
     _require(all(map(positive, stored)) and stored == sorted(set(stored)))
-    origin = _origin(body, rx, source, checking=checking)
+    context.update(current=current, current_version=edition, origin=_origin(body, rx, source, checking=checking))
     _instructions(source, rx, snapshot)
-    return {"patient_id": patient, "prescription_id": ident, "version": version,
-            "current": current, "current_version": edition, "origin": origin}
+    return context
 
 
 def _members(rx, ref):
@@ -183,34 +196,41 @@ def _members(rx, ref):
     return sorted(numbers), rows[scope][ref["number"] - 1]
 
 
-def _binding(snapshot, target, *, checking=False):
+def _source_rows(snapshot, positions):
+    """Resolve each requested row against the selected source edition, including sparse stored positions."""
     rx, source = snapshot["current"], snapshot["source"]
-    _require(target["target"]["scope"] == target["source"]["scope"])
-    positions, current = _members(rx, target["target"])
-    previous, old = _members(source, target["source"])
     matches = _records(snapshot["references"]["matches"])
     links, blocked = [], []
     for n in positions:
         match = _one(row for row in matches if _same(row["position"], n))
         ref = match["source"]
-        if checking and ref is None and match["reasons"]:
+        if ref is None and match["reasons"]:
             blocked.append([n, sorted(match["reasons"])])
             continue
         _require(match["reasons"] == [] and isinstance(ref, dict))
         pos = ref["position"]
-        _require(positive(pos) and pos in previous)
-        line = source["lines"][pos - 1]
-        _require(positive(line["position"]) and _same(ref, {
-            "prescription_id": source["prescription_id"], "version": source["version"],
-            "position": pos, "stored_position": line["position"]}))
+        _require(positive(pos) and pos <= len(source["lines"]))
+        _require(_same(ref, {"prescription_id": source["prescription_id"], "version": source["version"],
+                             "position": pos, "stored_position": source["lines"][pos - 1]["position"]}))
         _require(sum(_same(row["source"], ref) for row in matches) == 1)
-        if rx.get("prescription_id") is None and rx["entry_method"] == "copy":
+        if rx["entry_method"] == "copy":
             for rows in (rx.get("copy_row_ids"), rx.get("regular_copy", {}).get("positions")):
                 if rows is not None:
-                    _require(len(rows) == len(rx["lines"]) and _same(rows[n - 1], pos))
+                    _require(len(rows) == len(rx["lines"]) and positive(rows[n - 1]))
+                    _require(rx.get("prescription_id") is not None or rows[n - 1] == pos)
         links.append({"position": n, "source": ref})
+    return links, blocked
+
+
+def _binding(snapshot, target, *, checking=False):
+    source = snapshot["source"]
+    _require(target["target"]["scope"] == target["source"]["scope"])
+    positions, current = _members(snapshot["current"], target["target"])
+    previous, old = _members(source, target["source"])
+    links, blocked = _source_rows(snapshot, positions)
     # The written ratio follows the ingredient order. Other groups can move as a whole.
     linked = [row["source"]["position"] for row in links]
+    _require((checking or not blocked) and set(linked) <= set(previous))
     _require(blocked or (linked if target["target"]["scope"] == "mix" else sorted(linked)) == previous)
     return current, previous, {"rows": links, "blocked": blocked, "source": old,
                                "lines": [source["lines"][n - 1] for n in linked]}
@@ -297,7 +317,7 @@ def _default(snapshot, target):
         return {k: row[k] for k in chosen}
 
 
-def _adjustment(residual, target):
+def _adjustment(residual, target, window):
     supply = residual["supply"]
     chosen = target["adjustment"]
     _require(chosen.keys() == {"adjustment_id", "version"} and all(map(positive, chosen.values())))
@@ -306,6 +326,8 @@ def _adjustment(residual, target):
     if not matches or not forecast:
         return None
     row = _one(matches)
+    if row["kind"] not in ADJUSTMENT_KINDS or not _same(window.get("adjustment"), {"kind": row["kind"], **chosen}):
+        return None
     correction = forecast["dates"][row["kind"]]["correction"]
     if (row["active"] is not True or row["cancelled_at"] is not None or row["period_conflict"] is True
             or not _same(chosen["version"], row["version"]) or not correction or "observation_state" in correction
@@ -391,7 +413,7 @@ def _proof(snapshot, target, members, window, *, checking):
         facts["default"] = _default(snapshot, target)
         _require(checking or _same(facts["default"], target["default"]), "carryover.default")
     if "adjustment" in target:
-        facts["adjustment"] = _adjustment(residual, target)
+        facts["adjustment"] = _adjustment(residual, target, window)
         _require(checking or facts["adjustment"] is not None, "carryover.adjustment")
     return {name: payload_hash(value) for name, value in facts.items()}
 
@@ -401,6 +423,7 @@ def _review(body, snapshot):
     if "carryover" not in body:
         return {"digest": base}
     context = _context(body, snapshot)
+    _check_copy(snapshot)
     selected, proofs = _normalize(body["carryover"], snapshot)
     if not selected["targets"]:
         return {"digest": base}
@@ -436,10 +459,12 @@ def recheck(body, reviewed, latest):
             reasons = sorted(key for key in prior if prior[key] != now[key])
             if reasons:
                 stale.append({"target": target["target"], "reasons": reasons})
-        if not stale and (reviewed["digest"] != latest["digest"] or
-                          content_digest(reviewed["current"]) != content_digest(latest["current"])):
+        if stale:  # Report a lost row before trying to bind a copied instruction to it.
+            return stale
+        _check_copy(latest)
+        if reviewed["digest"] != latest["digest"] or content_digest(reviewed["current"]) != content_digest(latest["current"]):
             raise Conflict("version_conflict")
-        return stale
+        return []
     except (KeyError, TypeError, AttributeError, IndexError, FieldValueError):
         raise InvalidFields(["carryover"]) from None
 
@@ -447,10 +472,12 @@ def recheck(body, reviewed, latest):
 def preserve_correction(before, patch):
     """Retain opaque data on an unrelated legacy edit. Never move it to replacement rows."""
     if "carryover" in before and "carryover" not in patch:
-        for field in ("issued_on", "institution", "department", "lines", "prep_groups", "mixes",
-                      "instructions", "medication_changes", "paper_origin"):
-            if field in patch and not _same(before.get(field), patch[field]):
-                raise ValueError("stale_client")
+        unchanged = list(range(1, len(before.get("lines", ())) + 1))
+        protected = {"issued_on", "prescription_kind", "institution", "department", "lines", "prep_groups",
+                     "mixes", "instructions", "medication_changes", "paper_origin"}
+        if ("copy_row_ids" in patch and (not unchanged or not _same(patch["copy_row_ids"], unchanged))
+                or any(not _same(before.get(field), patch[field]) for field in protected & patch.keys())):
+            raise ValueError("stale_client")
     return deepcopy({**before, **patch})
 
 
