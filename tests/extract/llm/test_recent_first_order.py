@@ -166,6 +166,21 @@ def test_oldest_first_turn_has_no_recent_band(env):
     assert _cloud(led, clock, oldest_first=True) == OLDEST_ACTIVE + OLDEST_ARCHIVED
 
 
+def test_resident_fair_turn_reaches_a_quiet_patient_without_bypassing_admission(env):
+    led, _ = env
+    def select(ids, **kw):
+        rows, _ = selection._select_pending(
+            led, 1, ids, None, True, prioritize_patients=True, **kw)
+        return [r["message_id"] for r in rows]
+
+    ids = {3, 7, 10, 12}
+    assert select(ids) == [3]  # latest patient first for ordinary callers
+    assert select(ids, fair_oldest=True) == [7]
+    assert select(ids, fair_oldest=True, archived_first=True) == [10]
+    assert select({3, 12}, fair_oldest=True) == [3]  # released hold still last
+    assert select(set(), fair_oldest=True) == []
+
+
 def test_interrupted_cloud_walk_resumes_without_skipping_or_repeating(env, monkeypatch):
     led, clock = env
     monkeypatch.setattr(selection, "_CLOUD_PRIORITY_PAGE", 2)

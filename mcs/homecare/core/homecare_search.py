@@ -1,4 +1,5 @@
 """Search the current, visible care-board ledger using the same scope and staff checks as its lists."""
+from functools import cached_property
 from itertools import batched
 import json
 import sqlite3
@@ -93,14 +94,7 @@ class LedgerSearch:
             self._profile(row, "アレルギー・副作用", row["cause"], row["symptom"], row["timing"], row["note"], section="allergies")
         for row in self.patient_rows("patient_conditions", "x.name,x.note,x.ended_on,x.updated_at"):
             self._profile(row, "病名の記録" if not row["ended_on"] else "病名の記録（終了）", row["name"], row["note"], section="conditions")
-        for row in self.patient_rows("patient_profiles", "x.values_json, p.updated_at"):
-            try:
-                answers = json.loads(row["values_json"])
-                if not isinstance(answers, dict):
-                    raise ValueError
-            except (ValueError, TypeError, RecursionError):
-                self.results.problem("profiles", "incomplete")
-                continue
+        for row, answers in self._protected("profiles", self._answers()):
             for key, value in answers.items():
                 field = homecare_profile_fields.FIELDS.get(key)
                 if field is None:
@@ -109,6 +103,44 @@ class LedgerSearch:
                 values = value if isinstance(value, list) else [value]
                 self._profile(row, field["label"], *(choices.get(v) if choices else v for v in values
                                                      if isinstance(v, str)), section="profile")
+
+    def _protected(self, source, rows):
+        # Disabling a module must not lift restrictions on shared records.
+        for module in self.registry.bundled:
+            restrict = getattr(module.api, "restrict_search", None)
+            if restrict:
+                rows = restrict(self.db, source, rows)
+        return rows
+
+    @cached_property
+    def _unavailable_visits(self):
+        # The current kind can change without removing the original memo or
+        # profile adoption. Follow the same visit through its prior kinds.
+        known = {module.name for module in self.registry.bundled}
+        missing = {row[0] for row in self.rows("SELECT DISTINCT module FROM schema_migrations")} - known
+        if not missing:
+            return set()
+        return {(row["patient_id"], row["visit_id"]) for row in self.patient_rows(
+            "visits", "x.visit_id",
+            where="substr(x.kind,1,instr(x.kind,'.')-1) IN (SELECT value FROM json_each(?)) OR EXISTS ("
+                  "SELECT 1 FROM audit_events a JOIN json_each(?) m "
+                  "ON json_extract(a.before_json,'$.kind') GLOB m.value || '.*' "
+                  "WHERE a.kind='visit.update' AND a.entity_id=x.visit_id)",
+            args=(json.dumps(sorted(missing)),) * 2)}
+
+    def _answers(self):
+        unavailable = {patient for patient, _ in self._unavailable_visits}
+        for row in self.patient_rows("patient_profiles", "x.values_json, p.updated_at"):
+            if row["patient_id"] in unavailable:
+                continue
+            try:
+                answers = json.loads(row["values_json"])
+                if not isinstance(answers, dict):
+                    raise ValueError
+            except (ValueError, TypeError, RecursionError):
+                self.results.problem("profiles", "incomplete")
+                continue
+            yield row, answers
 
     def _profile(self, row, title, *parts, section="basic"):
         # A name lookup alone must not spill every contact, address and questionnaire response.
@@ -185,10 +217,13 @@ class LedgerSearch:
                                  join="LEFT JOIN staff s ON s.staff_id=x.staff_id "
                                  "LEFT JOIN visit_memos m ON m.memo_id=(SELECT MAX(v.memo_id) FROM visit_memos v "
                                  "WHERE v.visit_id=x.visit_id AND v.patient_id=x.patient_id)")
-        for row in rows:
+        for row in self._protected("visits", rows):
             label = self.registry.visit_kind_label(row["kind"])
+            known = (row["kind"] in self.registry.visit_kind_labels and
+                     (row["patient_id"], row["visit_id"]) not in self._unavailable_visits)
+            memo = row["body"] if known else None
             self.patient_item("visits", row, _text(row["visit_date"], row["start_time"], label),
-                              row["staff_name"], row["note"], row["body"], at=row["visit_date"],
+                              row["staff_name"], row["note"], memo, at=row["visit_date"],
                               visit_id=row["visit_id"], date=row["visit_date"], status=row["status"])
         for row in self.patient_rows("patient_absences", "x.started_on, x.ended_on, x.note"):
             self.patient_item("visits", row, "不在の記録", row["started_on"], row["ended_on"], row["note"],

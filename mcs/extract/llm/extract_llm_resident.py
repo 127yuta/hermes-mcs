@@ -149,7 +149,7 @@ def _extraction_idle(report: dict) -> bool:
 
 
 def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S, *, idle_drain=False,
-                         yield_to_extraction=False):
+                         yield_to_extraction=False, prioritize_patients=True):
     """Serve the oldest semantic/QC work: one job, or a bounded drain when it
     needs Jev alone or (``idle_drain``) the extraction turn found nothing.
     ``yield_to_extraction`` leaves notification-free jobs while this lane's
@@ -190,7 +190,7 @@ def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S, *, idl
             ledger, cfg, result, deadline, max_jobs=max_jobs,
             start_by=start_by,
             cfg_path=CONF_PATH, run_lock_fd=lock_fd, lane="backlog",
-            prioritize_patients=True, yield_to_extraction=yield_to_extraction)
+            prioritize_patients=prioritize_patients, yield_to_extraction=yield_to_extraction)
         out["errors"] = result["errors"]
         return out
     finally:
@@ -905,6 +905,7 @@ class _LaneSchedule:
         self.first_until = 0.0
         self.has_worked = False
         self.quiet_drained_at = time.monotonic()
+        self.priority_passes = 0
         self.recent_turns = 0
         self.approved_turns = 0
         self.archive_turn = False
@@ -930,7 +931,15 @@ class _LaneSchedule:
         started = time.monotonic()
         options = {**({"idle_drain": True} if idle_drain else {}),
                    **({"yield_to_extraction": True} if yield_to_extraction else {})}
+        # Give the existing durable active/archive alternation a turn even
+        # under continuous arrivals. Count only unrestricted passes, and
+        # keep this cadence distinct from the one-in-four QC share.
+        fair_turn = not yield_to_extraction and self.priority_passes >= _SEMANTIC_RECENT_TURNS - 1
+        if fair_turn:
+            options["prioritize_patients"] = False
         sem = _background_semantic(self.led, self.stop, wait_s, **options)
+        if not yield_to_extraction and sem.get("job_metrics"):
+            self.priority_passes = 0 if fair_turn else self.priority_passes + 1
         llm_availability.record_semantic_turn(
             os.path.join(HOME, "data", llm_availability.SEMANTIC_TURNS_NAME),
             sem.get("skipped") == "lock_busy")
@@ -946,8 +955,8 @@ class _LaneSchedule:
             self.quiet_drained_at = started
         # Only a finished job or a saved stage (``progressed``) opens or extends the
         # semantic-first window; a short, failed or erroring job and a busy lock did
-        # no semantic work, and narrowing extraction for them only idles it. Any job
-        # that ran still starts the oldest-first turn, as does a window it opened.
+        # no semantic work, and narrowing extraction for them only idles it.
+        # The rotation is independent: either queue can start it.
         progressed = bool(jobs) and bool(
             sem.get("progressed") or any(m.get("status") == "done" for m in jobs))
         if ran or progressed:
@@ -1003,6 +1012,11 @@ class _LaneSchedule:
             self.recent_turns = 0
         elif args.semantic and self.has_worked:
             self.recent_turns += 1
+        # A semantic queue may stay empty or waiting indefinitely. Count the
+        # first completed extraction (including a result waiting to be saved)
+        # as the start, not a recent turn. Never narrow admission on its own.
+        if report.get("done") or report.get("carry"):
+            self.has_worked = True
         return _ExtractionPass(report, elapsed, turn, admitted=adm, floor=extraction_floor,
                                windowed=window is not None, limit=pass_limit)
 
@@ -1194,9 +1208,12 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
                     carry = result.pop("carry") or []
                 return retire()
             carry = result.pop("carry", None) or []  # internal; never logged
-            semantic_floor = (batch.floor and batch.elapsed > 0
+            semantic_floor = (batch.floor and batch.elapsed > 0 and _extraction_left(result, batch.limit)
                               and schedule.extraction_floor(batch.admitted))
-            if args.semantic and not jev_drain and not carry and not semantic_floor:
+            # Jev normally runs first. If the floor postponed that pass
+            # and extraction made no progress, let independent work run
+            # now. Never make a second pass or abandon a carried claim.
+            if args.semantic and sem is None and not carry and not semantic_floor:
                 sem, ran_semantic = schedule.semantic_after_extraction(batch, context_done)
                 if sem.get("run_lock_lost") in ("held", "updated"):
                     # Leave on update. A plain reacquire timeout with unchanged

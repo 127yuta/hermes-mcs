@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの送り先の初回判定を訂正した",
+  "summary": "初回の判定と別の送り先の保存が重なっても、非公開の送り先まで外部共有として保留しません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["初めて保存用のロックができた場合だけ、ロックを取得して保留の印と記録を読み直します。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "mcs/ops/setup/setup_check_warnings.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}

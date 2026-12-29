@@ -16,13 +16,14 @@ from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
 from .cards import render, validate
-from .channel_kind import classify_channels, is_channel_id
+from .channel_kind import classify_channels, is_channel_id, recover_channels
+from .channel_kind_store import send_held
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
 from .paths import notify_dirs
 from .wire import (_REPOST_ON_UPDATE, _TS, RETRY_ALLOWED, _failed, _payload,
-                   call_native, single_attempt)
+                   admitted, call_native, guarded_send, single_attempt)
 
 _log = eventlog.make_logger(__name__)
 # A failed users.info (missing scope, 429, network) is retried after this
@@ -108,7 +109,7 @@ class SlackCardAdapter:
         # the first workspace's client when several bot tokens are connected.
         self._client = (native_adapter._get_client(channel_id, team_id=team_id)
                         if native_adapter is not None else app.client)
-        self._root = root   # MCS data root: attachments must resolve under it
+        self._root = root or (settings or {}).get("data_root")
         self._team_id = team_id
         self._application_id = application_id
         self._channel_id = channel_id
@@ -170,28 +171,49 @@ class SlackCardAdapter:
             self._bot_id = bot if isinstance(bot, str) else ""
             user = identity.get("user_id")
             self._bot_user_id = user if self._bot_id and isinstance(user, str) else ""
-        await self._classify_channels()
+            await self._classify_channels()
         return self._bound
 
 
     async def _classify_channels(self):
-        """One conversations.info per route/diagnostic channel, cached until re-bind.
-
-        External/cross-workspace shared channels are the only kind that
-        holds sends; public and unverified are recorded for diagnostics
-        but never stop delivery. Failures of any single lookup — including
-        a client without conversations_info — leave that channel
-        unverified and never affect bind or the other channels."""
+        """Check every card route before delivery. Standalone checks other
+        destinations after bind so slow diagnostics cannot delay startup."""
         extra = self._settings.get("diagnostic_channel_ids") or ()
         diagnostic = {cid for cid in extra if is_channel_id(cid)}
-        self._channel_kinds = await classify_channels(
-            self.single_attempt(), self._root,
-            routes.channel_ids(self._settings, "slack") | diagnostic,
-            log=_log)
+        standalone = self._settings.get("runtime_mode") == "standalone"
+        required = routes.channel_ids(self._settings, "slack")
+        kinds = await classify_channels(
+            self.single_attempt(), self._root, required if standalone else required | diagnostic,
+            log=_log, configured=diagnostic | required if standalone else None, on_hold=self._hold_channel)
+        for cid, kind in kinds.items():
+            # A failed rebind cannot clear a hold that only survived in memory.
+            if kind == "unverified" and self._channel_kinds.get(cid) == "external_shared":
+                kinds[cid] = "external_shared"
+        self._channel_kinds = kinds
+
+    async def recover_channel_kinds(self, current):
+        """Retry transient bind failures without starting another delivery pass."""
+        for delay in (0, 60, 300, 900):
+            if delay:
+                await asyncio.sleep(delay)
+            if not self._bound:
+                return
+            try:
+                kinds = await recover_channels(self.single_attempt(), self._settings, current,
+                                               on_hold=self._hold_channel)
+            except (ValueError, OSError):
+                return  # the connector owns configuration changes
+            if kinds and "unverified" not in kinds.values():
+                return
+
+    def _hold_channel(self, channel_id):
+        self._channel_kinds[channel_id] = "external_shared"
 
     def channel_hold(self, channel_id) -> bool:
-        """Whether sends to this channel are held as externally shared."""
-        return getattr(self, "_channel_kinds", {}).get(channel_id) == "external_shared"
+        """Adopt a text sender's hold on the same route until the next bind."""
+        if self._channel_kinds.get(channel_id) == "external_shared":
+            return True
+        return send_held(self._root, channel_id, on_hold=self._hold_channel)
 
     def authored(self, message) -> bool:
         """True only for a message this bound bot/app posted — the
@@ -272,12 +294,11 @@ class SlackCardAdapter:
             if data.get("ok") is True or data.get("error") == "message_not_found":
                 return {"result": "delivered", "message_id": message_id}
             return {"result": "unknown", "error_code": "bad_slack_response"}
-        target_channel = delivery.get("channel_id") or self._settings["channel_id"]
-        if isinstance(target_channel, str) and self.channel_hold(target_channel):
-            # externally or cross-workspace shared — RISK_ASSESSMENT R3.
-            # holds until the share is removed and a re-bind reclassifies.
-            # revoke ops pass above: deleting only shrinks the exposure
-            return {"result": "not_sent", "error_code": "channel_external_shared"}
+        channel = delivery.get("channel_id") or self._settings["channel_id"]
+        return await guarded_send(lambda: self.channel_hold(channel), self._write_card, spec)
+
+    async def _write_card(self, spec):
+        delivery = spec["delivery"]
         try:
             uids = sorted(mention_ids(spec))[:16]
         except (AttributeError, TypeError):
@@ -347,21 +368,86 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
     def _validate_spec(self, spec):
         validate(spec)
 
-    def _resumable_result(self, row):
-        return (row.get("phase") == "result"
-                and row.get("error_code") == "channel_external_shared")
+    @staticmethod
+    def _held_result(row):
+        return (row.get("result") == "not_sent" and row.get("error_code") == "channel_external_shared"
+                and row.get("message_id") is None and row.get("remote_id") is None)
+
+    def _resumable_attempt(self, rows):
+        """Only a matching refusal can discharge the pre-send started marker.
+
+        A receipt can be replayed by another worker. The begin, grant and
+        single write attempt must all belong to the same original worker.
+        """
+        if not any(r.get("phase") == "result" and self._held_result(r) for r in rows):
+            return False
+        begin = next((r for r in rows if r.get("phase") == "begin"), {})
+        request, receipt = begin.get("begin_envelope"), begin.get("receipt_envelope")
+        if (not isinstance(request, dict) or not isinstance(receipt, dict)
+                or request.get("op") != "transport_begin" or receipt.get("op") != "transport_receipt"
+                or request.get("transport") != self.transport or not self._ours(request)
+                or any(request.get(k) is None or request[k] != receipt.get(k)
+                       for k in (*self.SCOPE_KEYS, "attempt_id", "delivery_id", "render_rev",
+                                 "route_epoch", "payload_hash"))):
+            return False
+        phases = []
+        previous = 0
+        refusal = None
+        for row in rows:
+            phase = row.get("phase")
+            if (row.get("part_id") or not journal.valid_timestamp(row.get("ts"))
+                    or row.get("attempt_id") != request["attempt_id"]
+                    or row.get("delivery_id") != request["delivery_id"]):
+                return False
+            if phase == "receipt":
+                if row.get("result") != "not_sent":
+                    return False
+                continue
+            if (not row.get("worker_id") or row["worker_id"] != request.get("worker_id")
+                    or row["ts"] < previous):
+                return False
+            previous = row["ts"]
+            if phase == "claimed" and not phases:
+                continue
+            if phase == "begin":
+                # Each republication has a fresh receipt command ID.
+                replay = row.get("receipt_envelope")
+                if (row.get("begin_envelope") != request or not isinstance(replay, dict)
+                        or any(replay.get(k) != v for k, v in receipt.items() if k != "command_id")):
+                    return False
+                if phases == ["begin"]:
+                    continue  # republished begin
+            if phase in ("granted", "started") and (
+                    not row.get("correlation") or row["correlation"] != receipt.get("correlation")):
+                return False
+            if phase == "result":
+                if not self._held_result(row):
+                    return False
+                # _step_claim journals the settled outcome again if publishing
+                # its receipt failed. Only the timestamp may differ.
+                result = {k: v for k, v in row.items() if k != "ts"}
+                if refusal is not None:
+                    if result != refusal:
+                        return False
+                    continue
+                refusal = result
+            phases.append(phase)
+        return phases in (["begin", "granted", "result"], ["begin", "granted", "started", "result"])
 
     def _terminal_dead(self, claim):
-        outcome = claim.get("outcome") or {}
-        return outcome.get("error_code") != "channel_external_shared"
+        return not self._held_result(claim.get("outcome") or {})
 
-    async def _pre_send(self, claim):
-        spec = claim["spec"]
-        if spec.get("op") == "revoke":
-            return None              # deleting only shrinks the exposure
+    def _channel_held(self, spec):
         delivery = spec.get("delivery") or {}
         channel = delivery.get("channel_id") or self._settings["channel_id"]
-        if isinstance(channel, str) and self._sender.channel_hold(channel):
+        return isinstance(channel, str) and self._sender.channel_hold(channel)
+
+    def _primary_held(self, spec):
+        # Only the deletion itself reduces exposure. No dependent write is exempt.
+        return spec.get("op") != "revoke" and self._channel_held(spec)
+
+    async def _pre_send(self, claim):
+        if self._primary_held(claim["spec"]):
             return {"result": "not_sent", "error_code": "channel_external_shared"}
         return None
 
@@ -370,7 +456,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         # one journal walk per spec scan, not one per held spec
         self._held_ids = {str(row.get("delivery_id"))
                           for row in journal.all_rows(self._jview.refresh())
-                          if self._resumable_result(row) and not row.get("part_id")}
+                          if row.get("phase") == "result" and self._held_result(row) and not row.get("part_id")}
         return scanned
 
     def _held_before(self, delivery_id) -> bool:
@@ -383,10 +469,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         The spec stays readable for the next bind; the runner holds its render
         after the first factual pre-HTTP receipt instead of spending resend budget.
         """
-        delivery = spec.get("delivery") if isinstance(spec, dict) else None
-        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
-        if isinstance(channel, str) and self._sender.channel_hold(channel) \
-                and self._held_before(spec["delivery_id"]):
+        if self._held_before(spec["delivery_id"]) and self._primary_held(spec):
             return None
         return await super()._fresh_claim(path, spec, now)
 
@@ -395,7 +478,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         when it withholds a retry (the receipt preserves the rejection)."""
         current = super()._retry_gate(spec)
         async def allowed():
-            if await current():
+            if await current() and not self._primary_held(spec):
                 return True
             self._log("retry_skipped", delivery_id=spec["delivery_id"])
             return False
@@ -493,29 +576,22 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             self._pin_active_thread(claim, ctx, records)
 
     def _parts_drive_deferred(self, spec: dict, ctx: dict) -> bool:
-        delivery = spec.get("delivery") if isinstance(spec, dict) else None
-        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
-        return isinstance(channel, str) and self._sender.channel_hold(channel)
+        return self._channel_held(spec)
 
     def _part_result_deferred(self, row: dict) -> bool:
-        return row.get("error_code") == "channel_external_shared"
+        return self._held_result(row)
 
     def _part_result_resumable(self, spec: dict, part: dict, row: dict) -> bool:
         """A pre-HTTP external-share refusal may retry after a safe re-bind."""
-        if row.get("error_code") != "channel_external_shared":
-            return False
-        delivery = spec.get("delivery") if isinstance(spec, dict) else None
-        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
-        return not (isinstance(channel, str) and self._sender.channel_hold(channel))
+        return self._held_result(row) and not self._channel_held(spec)
 
     async def _perform_part(self, claim: dict, part: dict,
                             ctx: dict) -> dict:
         """Use the sealed source root or the delivered card's own root for dependent parts."""
         spec = claim["spec"]
-        delivery = spec.get("delivery") if isinstance(spec, dict) else None
-        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
-        if isinstance(channel, str) and self._sender.channel_hold(channel):
-            return {"result": "not_sent", "error_code": "channel_external_shared"}
+        return await guarded_send(lambda: self._channel_held(spec), self._write_part, spec, part, ctx)
+
+    async def _write_part(self, spec, part, ctx):
         if part["kind"] == "thread":
             mid = spec["delivery"].get("thread_id") or ctx.get("card_message_id")
             if not mid:
@@ -639,7 +715,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
                 raise
             try:
                 allowed = RETRY_ALLOWED.get()
-                permitted = allowed is not None and await allowed() is True
+                permitted = allowed is not None and await admitted(allowed) is True
             except asyncio.CancelledError:
                 raise
             except Exception:

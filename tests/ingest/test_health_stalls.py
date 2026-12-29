@@ -313,8 +313,9 @@ def test_signal_deadline_deferral_reaches_health_before_run_deadline(db, monkeyp
 
     assert result["signals"]["errors"] == []
     assert result["signals"]["detectors_deferred"] == ["request_aging"]
-    assert result["errors"] == ["deadline_deferred:signals"]
-    assert result["deferred_stages"] == ["signals"]
+    deferred = ["signals", "derive_followup_items", "derive_patient_day_marks"]
+    assert result["errors"] == ["deadline_deferred:" + ",".join(deferred)]
+    assert result["deferred_stages"] == deferred
     assert result["run"]["overshoot_s"] == 0
     health = health_report.build_health(db.db, result, "partial", cfg=cfg)
     assert health["overall"] == "ok"
@@ -322,11 +323,11 @@ def test_signal_deadline_deferral_reaches_health_before_run_deadline(db, monkeyp
     assert "stage_errors" not in health["state_reasons"]
     assert health['collection_diagnostics']['errors']['categories']['deferred'] == 1
     assert "run_deadline_exceeded" not in health["state_reasons"]
-    assert health["run"]["deferred_stages"] == ["signals"]
+    assert health["run"]["deferred_stages"] == deferred
 
     run_stage_budget._run_stage(result, "deliver", 150, unrun)
-    assert result["errors"] == ["deadline_deferred:signals,deliver"]
-    assert result["deferred_stages"] == ["signals", "deliver"]
+    assert result["errors"] == ["deadline_deferred:" + ",".join([*deferred, "deliver"])]
+    assert result["deferred_stages"] == [*deferred, "deliver"]
 
 
 def test_failed_alert_enqueue_is_visible():

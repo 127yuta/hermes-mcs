@@ -25,6 +25,46 @@ def _payload(response):
     return data if isinstance(data, Mapping) else {}
 
 
+_CHANNEL_HELD = contextvars.ContextVar("slack_channel_held", default=None)
+
+
+def channel_held():
+    """Whether the current delivery's recipient has become shared."""
+    held = _CHANNEL_HELD.get()
+    return held is not None and held()
+
+
+async def guarded_send(held, send, *args):
+    """Keep one recipient's hold active across preparation and every SDK request."""
+    blocked = False
+
+    def refused():
+        nonlocal blocked
+        blocked = blocked or held()
+        return blocked
+
+    if not refused():
+        token = _CHANNEL_HELD.set(refused)
+        try:
+            outcome = await send(*args)
+            # A composite upload may already be on the wire. Only a proven
+            # non-send is resumable after a future bind.
+            if not blocked or outcome.get("result") != "not_sent":
+                return outcome
+        except SendNotAdmitted:
+            if not blocked:
+                raise
+        finally:
+            _CHANNEL_HELD.reset(token)
+    return {"result": "not_sent", "error_code": "channel_external_shared"}
+
+
+async def admitted(allowed):
+    """Check the channel after the asynchronous authority check, just before I/O."""
+    permitted = allowed is None or await allowed()
+    return not channel_held() and permitted
+
+
 def single_attempt(client):
     # Snapshot the native SDK client without a new token or HTTP session.
     # Its default connection retry can duplicate a post whose response was
@@ -41,8 +81,7 @@ def single_attempt(client):
         if native is None:
             continue
         async def checked(*args, _native=native, **kwargs):
-            allowed = RETRY_ALLOWED.get()
-            if allowed is not None and not await allowed():
+            if not await admitted(RETRY_ALLOWED.get()):
                 raise SendNotAdmitted()     # refused before this request
             try:
                 result = await _native(*args, **kwargs)
@@ -87,6 +126,8 @@ async def call_native(fn, *, retry_allowed=None, retry=True, **kwargs):
     only if RETRY_ALLOWED still allows it — otherwise the 429 stands as
     the not_sent outcome. A second failure propagates for _failed() to
     classify as before."""
+    if channel_held():
+        raise SendNotAdmitted()
     try:
         return await fn(**kwargs)
     except asyncio.CancelledError:
@@ -98,7 +139,7 @@ async def call_native(fn, *, retry_allowed=None, retry=True, **kwargs):
         rejected = exc
     await asyncio.sleep(wait)
     allowed = retry_allowed if retry_allowed is not None else RETRY_ALLOWED.get()
-    if allowed is not None and not await allowed():
+    if not await admitted(allowed):
         raise rejected
     return await fn(**kwargs)
 

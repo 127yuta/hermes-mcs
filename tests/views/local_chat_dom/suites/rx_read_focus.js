@@ -873,6 +873,57 @@ async function checkReadFocusDatesAndStop() {
   } finally {h.restore();}
 }
 
+async function checkReadUnresolvedInstructions() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const item = scan(), note = {kind: "instruction_unresolved"};
+    item.checks.push(
+      {...note, scope: "prescription", instruction_kind: "packing", reason: "ambiguous_rx_scope"},
+      {kind: "prep", scope: "rx", prep_kind: "one_pack", reason: "ambiguous_scope"},
+      {...note, scope: "rp", rp: 1, instruction_kind: "schedule", reason: "titration_steps_missing"},
+      {...note, scope: "line", line: 9, instruction_kind: "continuous_infusion", reason: "free_text_requires_review"},
+      {...note, scope: "line", line: 10, instruction_kind: "processing", reason: "processing_unconfirmed"});
+    const form = await open(h, item), grid = form.grid, first = grid.rps()[0], row = grid.rows()[8];
+    const compare = form.querySelector(".rx-read-comparison"), before = JSON.stringify(grid.collect());
+    const top = content(form.querySelector(".rx-read-notices"));
+    assert.equal(top.match(/備考の一包化指示/g).length, 1);
+    assert.doesNotMatch(top, /漸減|持続注射|粉砕/);
+    assert.match(content(first), /原本の剤1.*漸減.*量と日数/);
+    assert.doesNotMatch(content(grid.rps()[1]), /漸減/);
+    assert.match(content(row), /原本の9行目.*自由記載.*持続注射の指示の有無/);
+    assert.match(content(grid.rows()[9]), /粉砕の可否が未確認.*薬剤師/);
+    assert.ok(first.inputs.usage.getAttribute("aria-describedby").includes(first.querySelector(".rx-read-text").id));
+    assert.ok(row.inputs.drug_name.getAttribute("aria-describedby").includes(row.querySelector(".rx-read-text").id));
+    assert.match(status(form), /^要入力0件・差を確認2薬$/);
+    tab(form, "差分・確認");
+    assert.equal(content(compare).match(/漸減/g).length, 1);
+    button(compare, "剤1の用法へ").click();
+    focused(first.inputs.usage);
+    tab(form, "差分・確認");
+    button(compare, row.drugLabel + "へ").click();
+    focused(row.inputs.drug_name);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    grid.split(grid.rows()[2]);
+    tab(form, "差分・確認");
+    button(compare, "剤2の用法へ").click();
+    focused(grid.rps()[1].inputs.usage);
+    grid.removeRow(row);
+    tab(form, "差分・確認");
+    const removed = [...compare.querySelectorAll("li")].find(li => content(li).includes("原本の9行目"));
+    assert.match(content(removed), /外した薬/);
+    assert.equal(removed.querySelector("button"), null);
+    grid.undo();
+    h.review(() => false);
+    await submit(form);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 0);
+    const text = h.run("rxReadText");
+    assert.match(text({...note, scope: "prescription", instruction_kind: "processing", reason: "no_oral_rp"}),
+      /備考の粉砕指示.*内服剤がないため/);
+    assert.match(text({...note, scope: "line", line: 2, reason: "unknown"}), /原本の2行目.*追加指示.*原本を確認/);
+  } finally {h.restore();}
+}
+
 async function checkReadFocusSharedNotes() {
   const h = rxWorkspaceHarness();
   try {
@@ -906,4 +957,4 @@ module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrec
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
-  checkReadFocusDatesAndStop, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));
+  checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));

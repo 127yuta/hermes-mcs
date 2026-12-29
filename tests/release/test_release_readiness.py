@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import partial
 import io
 import os
 from pathlib import Path
@@ -199,6 +200,159 @@ class PolicyTest(unittest.TestCase):
         for invalid in ({"merge": "private text"}, {"invalid": "issue:2"}):
             with self.assertRaises(ValueError):
                 policy.permissions(invalid)
+
+
+class SupplementTest(unittest.TestCase):
+    """Two PRs for one unpublished version, with separate approvals and receipts."""
+
+    base, first, candidate, merged, release = (c * 40 for c in "45678")
+    tag = "git/ref/tags/v" + VERSION
+
+    def setUp(self):
+        self.responses = {
+            "tags?per_page=100&page=1": [{"name": "v1.5.2", "commit": {"sha": OLD}}],
+            "releases/tags/v1.5.2": {"id": 1, "tag_name": "v1.5.2", "draft": False, "prerelease": False},
+            "git/ref/tags/v1.5.2": {"ref": "refs/tags/v1.5.2", "object": {"type": "commit", "sha": OLD}},
+            "git/ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": self.base}},
+            self.tag: None,
+        }
+        self.prior_commit = FINAL
+        self.parents = (self.first, self.candidate)
+        self.history = {(NEW, FINAL), (FINAL, self.base), (self.base, self.first),
+                        (self.base, self.candidate), (self.candidate, self.merged), (self.merged, self.release)}
+        capture = partial(ready.github.capture, read=lambda path, **_: self.responses.get(path))
+        self.enterContext(patch.object(ready.github, "capture", side_effect=capture))
+        self.enterContext(patch.object(ready.git, "_run", side_effect=self.git_read))
+        self.enterContext(patch.object(ready.git, "files", return_value=set()))
+        self.enterContext(patch.object(ready.git, "blob", return_value=b"## [1.5.3]\n"))
+        self.enterContext(patch.object(ready, "inventory", side_effect=lambda *_: {"blockers": [], "comparisons": {}}))
+        self.enterContext(patch.object(ready, "check_migrations", return_value={"blockers": []}))
+        original = self.facts(NEW, FINAL, self.base)
+        original["operations"]["production"] = {"status": "verified", "sha": self.base, "ref": "receipt:1"}
+        self.prior = ready.assess(ROOT, VERSION, NEW, original, mode="operate", online=True, now=FIXED)
+        self.responses["git/ref/heads/main"]["object"]["sha"] = self.release
+        self.current = self.facts(self.candidate, self.merged, self.release)
+
+    def git_read(self, repo, *args, **options):
+        if args == ("rev-parse", "--verify", "refs/tags/v1.5.2^{commit}"):
+            return OLD.encode()
+        if args == ("rev-parse", "--verify", FINAL + "^{commit}"):
+            return self.prior_commit.encode()
+        if args == ("cat-file", "commit", self.merged):
+            return ("".join(f"parent {p}\n" for p in self.parents) + "\nparent " + OLD).encode()
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            return b"" if args[2] == args[3] or args[2:] in self.history else None
+        self.fail("unexpected Git command")
+
+    @staticmethod
+    def facts(candidate, merged, release):
+        return {"pins": {"merged_sha": merged, "release_sha": release},
+                "approvals": {"merge": {"sha": candidate, "ref": "issue:1"}},
+                "operations": {"merge": {"status": "verified", "sha": merged, "ref": "commit:" + merged}}}
+
+    def assess(self, *, mode="supplement", online=True):
+        return ready.assess(ROOT, VERSION, self.candidate, self.current, mode=mode, online=online,
+                            previous_tag="v1.5.2", prior=self.prior, now=FIXED)
+
+    def test_records_distinct_verified_merge_preserving_history_and_other_operations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / VERSION
+            folder.mkdir(mode=0o700)
+            self.prior = state.save(folder, self.prior, 0)
+            result = state.save(folder, self.assess(), 1)
+            self.assertEqual(state.archived(folder, 1), self.prior)
+            self.assertEqual(result["previous_checksum"], self.prior["checksum"])
+            self.assertEqual(result["operations"], self.prior["operations"] | self.current["operations"])
+            self.assertEqual(result["approvals"], self.current["approvals"])
+            self.assertIn("production_target", result["blockers"])
+            self.assertIn("check_main_sync_unrun", result["blockers"])
+            self.assertFalse(any(result["acceptance"].values()))
+            self.prior = result
+            self.assertEqual(self.assess()["operations"], result["operations"])
+            self.current["operations"]["merge"]["ref"] = "receipt:3"
+            with self.assertRaisesRegex(ValueError, "operation_already_verified"):
+                self.assess()
+
+    def test_prior_receipt_keeps_its_reference_and_requires_the_exact_commit(self):
+        self.prior["operations"]["merge"]["ref"] = "receipt:17"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / VERSION
+            folder.mkdir(mode=0o700)
+            self.prior = state.save(folder, self.prior, 0)
+            result = state.save(folder, self.assess(), 1)
+            self.assertEqual(state.archived(folder, 1)["operations"]["merge"]["ref"], "receipt:17")
+            self.assertEqual(result["operations"]["merge"], self.current["operations"]["merge"])
+            self.assertEqual(result["previous_checksum"], self.prior["checksum"])
+        self.prior_commit = OLD
+        with self.assertRaisesRegex(ValueError, "not_a_commit"):
+            self.assess()
+        self.prior_commit = FINAL
+        for ref in ("receipt:0", "receipt:", "commit:" + OLD, "unverified"):
+            with (self.subTest(ref=ref), patch.dict(self.prior["operations"]["merge"], ref=ref),
+                  self.assertRaises(ValueError)):
+                self.assess()
+        with patch.dict(self.current["operations"]["merge"], ref="receipt:18"), self.assertRaises(ValueError):
+            self.assess()
+
+    def test_allows_merge_at_main_tip_without_an_extra_sync_commit(self):
+        self.parents = (self.base, self.candidate)
+        self.responses["git/ref/heads/main"]["object"]["sha"] = self.merged
+        self.current["pins"]["release_sha"] = self.merged
+        self.assertEqual(self.assess()["operations"]["merge"]["sha"], self.merged)
+
+    def test_requires_online_supplement_and_both_tag_observations(self):
+        for options in ({"mode": "operate"}, {"mode": "prepare"}, {"mode": "audit"}, {"online": False}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "operation_already_verified"):
+                self.assess(**options)
+        for target, field, value in (
+            (self.prior["inventory"], "online", False), (self.prior["publication"], "tag_exists", True),
+            (self.prior["publication"], "tag_exists", None), (self.responses, self.tag, {}),
+            (self.responses, self.tag, {"object": {"type": "commit", "sha": self.release}}),
+            (self.responses["git/ref/heads/main"]["object"], "sha", self.merged),
+        ):
+            with self.subTest(field=field, value=value), patch.dict(target, {field: value}), self.assertRaises(ValueError):
+                self.assess()
+        missed = self.prior["inventory"]["previous"], None, {"github": {"git/ref/tags/v1.5.2": None}}
+        with patch.object(ready.github, "capture", return_value=missed), self.assertRaisesRegex(
+                ValueError, "operation_already_verified"):
+            self.assess()
+
+    def test_requires_approved_consistent_receipts_and_no_uncertain_operations(self):
+        for record in (self.prior, self.current):
+            for target, field, value in (
+                (record, "approvals", {}), (record["approvals"]["merge"], "sha", OLD),
+                (record["operations"]["merge"], "ref", "commit:" + OLD),
+                (record["operations"]["merge"], "sha", OLD), (record["pins"], "release_sha", None),
+                (record["operations"], "tag", {"sha": self.release, "status": "verified", "ref": "receipt:3"}),
+                (record["operations"], "demo", {"sha": self.release, "status": "unknown", "ref": "receipt:4"}),
+                (record["operations"], "demo", {"sha": self.release, "status": "in_progress", "ref": "receipt:5"}),
+            ):
+                with (self.subTest(prior=record is self.prior, field=field, value=value),
+                      patch.dict(target, {field: value}), self.assertRaises(ValueError)):
+                    self.assess()
+        for status in ("unknown", "in_progress", "absent"):
+            with patch.dict(self.current["operations"]["merge"], status=status), self.assertRaises(ValueError):
+                self.assess()
+        for previous in ({}, self.prior["operations"]):
+            with patch.dict(self.current, operations=previous), self.assertRaises(ValueError):
+                self.assess()
+        for status in ("unknown", "in_progress"):
+            with (patch.dict(self.prior["operations"]["merge"], status=status),
+                  self.assertRaisesRegex(ValueError, "reconcile_previous_target")):
+                self.assess()
+
+    def test_requires_the_new_pr_head_and_continuous_history_on_both_sides(self):
+        for parents in ((), (self.candidate,), (self.first, self.candidate, OLD),
+                        (self.candidate, self.first), (self.first, NEW)):
+            with self.subTest(parents=parents), patch.object(self, "parents", parents), self.assertRaises(ValueError):
+                self.assess()
+        for link in self.history:
+            with (self.subTest(missing=link), patch.object(self, "history", self.history - {link}),
+                  self.assertRaises(ValueError)):
+                self.assess()
+        self.history.add((self.candidate, self.first))
+        with self.assertRaisesRegex(ValueError, "operation_already_verified"):
+            self.assess()
 
 
 class InventoryTest(unittest.TestCase):

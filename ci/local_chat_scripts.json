@@ -7731,6 +7731,7 @@
      "recordControlId"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_KINDS",
      "rxConversionDetails",
      "rxInput",
      "rxNotify",

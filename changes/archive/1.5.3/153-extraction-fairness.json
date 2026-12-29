@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "新しい投稿が続くと古い解析が後回しになる問題を修正",
+  "summary": "新しい投稿を優先しながら、過去の投稿やアーカイブ済みの患者にも順番が回るようにしました。抽出が先に進まないときは、処理できる別の要約や品質確認を進めます。",
+  "upgrade": "設定の変更は不要です。解析対象、外部送信の条件、費用の上限は変わりません。",
+  "details": ["常駐処理の古い投稿を選ぶ回は、患者ごとの最終活動日時による並べ替えを外します。意味解析では既存の順番でアーカイブ済みの患者にも処理枠を割り当てます。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/extract/llm/extract_llm_selection.py", "mcs/extract/llm/extract_llm_resident.py"]
+}

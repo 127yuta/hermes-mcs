@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの外部共有を再確認したときの送信保留",
+  "summary": "Slackで同じ時刻に外部共有を再び確認した場合も、先に始めた照会では送信を再開しません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["メモリとファイルに残した保留を別々に照合します。保存済みの共有記録には確認ごとに識別子を付け、以前の記録も引き続き読み取れます。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}
