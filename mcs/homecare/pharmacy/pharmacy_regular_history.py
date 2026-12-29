@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from homecare_records import InvalidFields, calendar_date, record_id
 from homecare_store import Conflict
 from mcs_util import positive, search_fold
+import pharmacy_care_transitions as transitions
 from pharmacy_change_impact import audited_prescriptions
 import pharmacy_copy as copying
 import pharmacy_dosage as dosage
@@ -283,6 +284,33 @@ def _pairs(previous, current):
     for key, issue in _identities(current):
         pos = by_key.get(key)
         yield pos, None if pos else issue or "no_unique_match"
+
+
+def course_windows(previous, current, links):
+    """一意に対応した行の通常期間を照合用に求める。日付の自動入力可否は別に判定する。"""
+    courses = transitions._by_position(transitions._courses(previous))
+    windows = {}
+    for old, pos in links.items():
+        prior = courses[previous["lines"][old - 1]["position"]]
+        ends = {c.end for c in prior if c.confirmed}
+        following = prescriptions.period_end(ends.pop(), 2) if len(ends) == 1 and all(c.confirmed for c in prior) else None
+        line = current["lines"][pos - 1]
+        start = line.get("started_on") or following
+        end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
+        windows[pos] = start, end, following
+    return courses, windows
+
+
+def current_windows(db, items, courses, current):
+    """重複の検査前に元行を照合する。元行の採用には references の全検査が必要。"""
+    series = _source(db, current)
+    item = next((row for row in items if _matches(row, series)), None)
+    if not item or current["prescription_kind"] != "regular":
+        return {}
+    previous = courses[item["prescription_id"]]
+    pairs = _pairs(copying.registered_lines(previous), copying.registered_lines(current))
+    links = {old: pos for pos, (old, _) in enumerate(pairs, 1) if old}
+    return course_windows(previous, current, links)[1]
 
 
 def _copy_links(before, after, record):

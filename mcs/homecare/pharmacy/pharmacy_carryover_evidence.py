@@ -60,10 +60,6 @@ def packing_references(db, current, matches):
     return refs
 
 
-def _after(day):
-    return (date.fromisoformat(day) + timedelta(days=1)).isoformat() if day and day < "9999-12-31" else None
-
-
 def _edition(rx):
     return {key: rx[key] for key in ("prescription_id", "version")}
 
@@ -82,21 +78,9 @@ class Evidence:
         self.items = defaultdict(list)
         self.history = {}
         self.versions = []
-        self.courses = defaultdict(list)
-        for course in transitions._courses(previous):
-            self.courses[course.position].append(course)
-        self.ends = {}
-        self.starts = {}
-        for old, pos in links.items():
-            stored = previous["lines"][old - 1]["position"]
-            courses = self.courses[stored]
-            self.starts[pos] = min(c.earliest for c in courses)
-            ends = {c.end for c in courses if c.confirmed}
-            next_day = _after(next(iter(ends))) if len(ends) == 1 and all(c.confirmed for c in courses) else None
-            line = current["lines"][pos - 1]
-            start = line.get("started_on") or next_day
-            end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
-            self.ends[pos] = start, end, next_day
+        self.courses, self.ends = history.course_windows(previous, current, links)
+        self.starts = {pos: min(c.earliest for c in self.courses[previous["lines"][old - 1]["position"]])
+                       for old, pos in links.items()}
         known = [end for _, end, _ in self.ends.values()]
         self.through = max(known) if known and all(known) else None
         if self.through and self.through < min(self.starts.values()):
@@ -373,8 +357,11 @@ class Evidence:
                            if review._at_slot(event, side, slot)}
                 if "missing_row" in issues:
                     targets.update(self.links.values())
+                # 非服用日と中止後は、確定した併用追加の照合先だけを残す。未確定・競合は保留する。
+                inactive_add = (item["relation"] == "add" and event["timings"][slot]["state"] not in review._UNCERTAIN
+                                and slot not in overlaps.effective[i])
                 for pos in targets - {None}:
-                    checks[i, slot, pos].update(issues)
+                    checks[i, slot, pos].update(() if inactive_add else issues)
 
         for slot, rows in decisions.items():
             for key in watched.keys() & rows.keys():
@@ -404,7 +391,8 @@ class Evidence:
 
     def _events(self, events, courses, current, editions, source_keys, previous, pairs):
         # 前回の定期同士は複製時の重なりも確認する。今回と別紙は実際の服用期間だけを比べる。
-        bounded = {peer["prescription_id"] for _, peer in pairs} | {current["prescription_id"]}
+        bounded = {peer["prescription_id"]: {} for _, peer in pairs}
+        bounded[current["prescription_id"]] = self.ends
         present = review._repeated(current)
         pairs.extend(review._product_pairs(previous.values(), review._repeated(self.previous)))
         pairs.extend(review._product_pairs(present, present))
@@ -434,6 +422,8 @@ class Evidence:
             for key, reasons in checks.items():
                 # 無関係な薬の境界で根拠を分割すると、照合内容が同じでも revision が変わってしまう。
                 intervals = spans[key]
+                if not reasons:
+                    continue
                 start = day
                 if intervals and intervals[-1][1:] == (day, reasons):
                     start = intervals.pop()[0]
@@ -449,6 +439,11 @@ class Evidence:
                        "recorded_at": courses[event["prescription_id"]].get("updated_at")}
             if not ref["prescription_id"]:
                 ref.update(prescription_id=None, version=None)
+            if not intervals:
+                # 初回の服用前に中止されても #1748 の途中指示は残る。包装を保留する区間はない。
+                item = events[i]["item"]
+                self.add([pos], kind, ref, ["intervening_change"], timing=slot,
+                         start=item.get("starts_on"), end=item.get("ends_on"))
             for start, following, reasons in intervals:
                 end = (date.fromisoformat(following) - timedelta(days=1)).isoformat() if following else self.through
                 limited = kind == "prescription" or bool(reasons & {"relation_missing", "bridge_overlap"}) or (

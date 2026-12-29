@@ -347,6 +347,9 @@ def schedule_bounds(line, issued_on, rule):
     """追加指示自体の範囲を求める。薬品行全体の日数・終了日で指示を延長しない。"""
     start, end = rule.get("starts_on"), rule.get("ends_on")
     if rule["status"] == "confirmed":
+        # 服用日だけの指定を薬品行の開始日までさかのぼらせない。
+        if dates := rule["value"].get("dates"):
+            return start or dates[0], end or dates[-1]
         scoped = dict(line, days=None, ended_on=None, schedule_instructions=[dict(rule, timings=[])])
         period, last = course_bounds(scoped, issued_on)
         return period.get("start") or start, last.isoformat() if last else end

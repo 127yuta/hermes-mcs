@@ -273,19 +273,43 @@ class TestCarryover(TestCase):
             self._check_overlap(rows, morning=(6, 7), evening=(5, 12), reason="same_day")
 
     def test_overlap_frequency_change_keeps_the_regular_course_before_and_after(self):
-        for value in ({"pattern": "every_other_day"}, {"pattern": "weekdays", "weekdays": ["tue", "thu"]}):
-            with self.subTest(pattern=value["pattern"]):
+        schedules = ({"pattern": "every_other_day"}, {"pattern": "weekdays", "weekdays": ["tue", "thu"]},
+                     {"pattern": "specific_dates", "dates": ["2027-01-05", "2027-01-07"]})
+        for value, basis in product(schedules, ("continue", "dated", "previous")):
+            with self.subTest(pattern=value["pattern"], basis=basis):
                 old, drugs = self._overlap_case()
                 drugs.extend([_drug("A", 4, amount="2", days=3, started_on="2027-01-10", ended_on="2027-01-12"),
-                              _drug("A", 5, amount="3", days=2, started_on="2027-01-02", ended_on="2027-01-03")])
+                              _drug("A", 5, amount="3", days=2, started_on="2027-01-02", ended_on="2027-01-03"),
+                              _drug("A", 6, amount="4", days=1, started_on="2027-01-06", ended_on="2027-01-06")])
                 order = _item(position=3, role="continue", start="2027-01-01", ends_on="2027-01-28")
+                if basis == "dated":
+                    for line in drugs[2:4]:
+                        line.update(started_on="2027-01-01", ended_on="2027-01-28")
                 rule = dict(care._daily(5, 7, position=3), value=value)
-                for rows, matches in self._windows(old, drugs, "DBACXY", changes=[order], instructions=[rule]):
+                if basis == "dated" and value["pattern"] == "specific_dates":
+                    rule = dict(care._daily(None, None, position=3), value=value)
+                changes = [] if basis == "previous" else [order]
+                for rows, matches in self._windows(old, drugs, "DBACXYZ", changes=changes, instructions=[rule]):
                     self._check_overlap(rows, morning=(2, 3, 5, 7, 10, 12))
                     self.assertIn("relation_missing", matches[2]["reasons"])
+                    # 6日は変更の範囲内だが非服用日。別の行と重なるのは変更の前後だけ。
+                    self.assertEqual({f["reference"]["position"] for f in rows["A"]["evidence"]
+                                      if f["kind"] == "prescription"}, {5, 6})
                 source, = self.w.regular("2027-01-11")
                 for n in (3, 5):
                     self.assertIn("relation_missing", source["rows"][n - 1]["checks"][0]["reasons"])
+
+    def test_overlap_normal_course_uses_the_confirmed_end_instead_of_the_issue_day(self):
+        old = self.previous([_drug("A", days=17)], prep_groups=[_group(1, 1)])
+        drugs = [_drug("A", days=14), _drug("A", 2, days=3, amount="2", started_on="2027-01-01"),
+                 _drug("A", 3, days=3, amount="3", started_on="2027-01-18")]
+        rule = dict(care._daily(5, 7), value={"pattern": "every_other_day"})
+        for rows, matches in self._windows(old, drugs, "AXY", instructions=[rule]):
+            self.assertNotIn("relation_missing", matches[0]["reasons"])
+            self.assertNotIn("relation_missing", rows["A"]["period"]["reasons"])
+            self.assertEqual(_pack(rows["A"]), [("2027-01-04", "2027-01-04", True),
+                                               ("2027-01-05", "2027-01-07", False),
+                                               ("2027-01-08", "2027-01-17", True)])
 
     def test_overlap_short_dose_change_does_not_truncate_the_regular_morning(self):
         change = care._quantity(care._daily(5, 7, position=3), "2")
@@ -399,6 +423,63 @@ class TestCarryover(TestCase):
                     for rows, _ in self._windows(old, drugs, "DBAC"):
                         self._check_overlap(rows, morning=bounds, evening=bounds if role == "bridge" else None,
                                             reason="bridge_overlap" if role == "bridge" else "relation_missing")
+
+    def test_overlap_structured_interval_requires_a_confirmed_first_day(self):
+        for step, confirmed in ((2, True), (3, True), (19, True), (2, False)):
+            with self.subTest(step=step, confirmed=confirmed):
+                old, drugs = self._overlap_case()
+                end = 5 + step
+                extra = _drug("A", days=2, interval_days=step, started_on="2027-01-05", ended_on=f"2027-01-{end:02}")
+                rx = self.w.create("2027-01-03", [extra], kind="temporary")
+                if confirmed:
+                    prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                                  registry=kit.REGISTRY, actor=self.actor)
+                for day in sorted({5, 6, end - 1, end}):
+                    source, = self.w.regular(f"2027-01-{day:02}")
+                    self.assertEqual(1 in source["positions"], confirmed and 5 < day < end)
+                through, = self.w.regular("2027-01-06", through="2027-01-27")
+                self.assertNotIn(1, through["positions"])
+                for rows, _ in self._windows(old, drugs, "DBAC"):
+                    self._check_overlap(rows, morning=(5, 5, end, end) if confirmed else (5, end))
+
+    def test_overlap_direct_addition_uses_the_extra_dose_days_and_stop(self):
+        for stopped, pending in ((False, False), (True, False), (False, True)):
+            with self.subTest(stopped=stopped, pending=pending):
+                old, drugs = self._overlap_case()
+                addition = _item("add", previous=_ref(old), start="2027-01-05", ends_on="2027-01-07")
+                if stopped or pending:
+                    addition["timings"] = ["morning"]
+                if pending:
+                    addition.update(confirmation="pending", evidence="unknown", pending_reason="evidence")
+                changes = [addition]
+                if stopped:
+                    changes.append(_item("stop", previous={"position": 1}, start="2027-01-06", timings=["morning"]))
+                rule = dict(care._daily(5, 7), value={"pattern": "every_other_day"})
+                rx = self.w.create("2027-01-03", [_drug("A", days=2)], kind="temporary",
+                                   changes=changes, instructions=[rule])
+                event = self.w.detail(rx, "2027-01-07")["events"][0]
+                self.assertEqual(event["timings"]["morning"]["applies"],
+                                 "review" if pending else "before" if stopped else "both")
+                for rows, matches in self._windows(old, drugs, "DBAC"):
+                    self.assertIn("intervening_change", matches[2]["reasons"])
+                    if pending:
+                        self.assertIn("pending", rows["A"]["period"]["reasons"])
+                        self.assertEqual(_pack(rows["B"]), _january_hold(5, 28))
+                    else:
+                        self._check_overlap(rows, morning=(5, 5) if stopped else (5, 5, 7, 7),
+                                            reason="intervening_change")
+
+    def test_overlap_addition_stopped_before_its_first_dose_keeps_only_the_history(self):
+        old, drugs = self._overlap_case()
+        changes = [_item("add", previous=_ref(old), start="2027-01-06", ends_on="2027-01-07", timings=["morning"]),
+                   _item("stop", previous={"position": 1}, start="2027-01-07")]
+        rule = dict(care._daily(5, 7), value={"pattern": "every_other_day"})
+        self.w.create("2027-01-03", [_drug("A", days=2)], kind="temporary", changes=changes, instructions=[rule])
+        for rows, matches in self._windows(old, drugs, "DBAC"):
+            self.assertIn("intervening_change", matches[2]["reasons"])
+            self._check_overlap(rows, reason="intervening_change")
+            fact, = [f for f in rows["A"]["evidence"] if f["kind"] == "medication_change"]
+            self.assertFalse(fact["packing"])
 
     def test_overlap_confirmed_dose_days_cover_all_weeks_despite_an_unrelated_unknown_end(self):
         old = self.previous([_drug("A", days=14), _drug("B", 2, days=14), _drug("D", 3, days=14, interval_days=2)],

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from itertools import chain, pairwise
 import json
+from math import lcm
 
 from homecare_records import InvalidFields, calendar_date, record_id
 from homecare_store import Conflict
@@ -13,6 +14,7 @@ from mcs_util import payload_hash, positive
 from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
+from pharmacy_directions import spacing
 from pharmacy_expected import line_timings, same_schedule_dose, schedule_bounds, timing_bounds, timing_schedules
 from pharmacy_instruction_fields import WEEKDAYS
 from pharmacy_instructions import course_line_keys, positions as instruction_positions
@@ -456,20 +458,23 @@ def _repeated(rx):
 
 @dataclass(frozen=True, slots=True)
 class _DoseInterval:
-    """初回が分かる隔日と曜日指定だけ、期間内の非服用日を除外できる。"""
+    """指示の適用期間と、その中で確認できた服用日を分ける。"""
     start: str | None
     end: str | None
     weekdays: tuple[str, ...] = ()
-    alternate: bool = False
+    interval: int | None = None
+    dates: tuple[str, ...] = ()
 
     def contains(self, day):
         return (not self.start or self.start <= day) and (not self.end or day <= self.end)
 
     def due(self, day):
+        if self.dates:
+            return day in self.dates
         if self.weekdays:
             return WEEKDAYS[date.fromisoformat(day).weekday()] in self.weekdays
-        if self.alternate:
-            return (date.fromisoformat(day) - date.fromisoformat(self.start)).days % 2 == 0
+        if self.interval:
+            return (date.fromisoformat(day) - date.fromisoformat(self.start)).days % self.interval == 0
         return True
 
 
@@ -479,16 +484,14 @@ def _dose_intervals(line, issued_on, slots, rules, earliest):
         value = rule["value"]
         if not slots and rule.get("timings"):
             yield _DoseInterval(earliest, None)
-        elif value["pattern"] == "specific_dates":
-            for day in value["dates"]:
-                yield _DoseInterval(day, day)
         else:
             start, end = schedule_bounds(line, issued_on, rule)
             if not end:
                 start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
             # 発行日で隔日の起点は補わない。曜日は開始日が不明でも暦と照合できる。
-            alternate = value["pattern"] == "every_other_day" and bool(start)
-            yield _DoseInterval(start or earliest, end, tuple(value.get("weekdays", ())), alternate)
+            interval = 2 if value["pattern"] == "every_other_day" and start else None
+            yield _DoseInterval(start or earliest, end, tuple(value.get("weekdays", ())), interval,
+                                tuple(value.get("dates", ())))
 
 
 def _changes_dose(rx, line, rule):
@@ -498,7 +501,7 @@ def _changes_dose(rx, line, rule):
 
 
 def _overlap_periods(courses, bounded):
-    """定期の複製と、臨時・つなぎの指示が実際に有効な区間を分ける。"""
+    """定期の複製と実際の服用期間を分ける。bounded は今回・別紙の処方IDと照合した通常期間。"""
     periods, short = {}, {}
     for rx in courses:
         changes = rx.get("medication_changes", ())
@@ -507,6 +510,7 @@ def _overlap_periods(courses, bounded):
                       for slot in item["timings"] or SLOTS}
         regular = rx["prescription_kind"] == "regular"
         renewal = regular and rx["prescription_id"] not in bounded
+        windows = bounded.get(rx["prescription_id"], {})
         extra = {item["position"] for item in changes if item.get("role") in _SHORT_ROLES}
         for pos, line in enumerate(rx["lines"], 1):
             if renewal and pos not in extra:
@@ -515,18 +519,25 @@ def _overlap_periods(courses, bounded):
             slots = line_timings(line)
             # 発行前に発効する指示もある。発行日は無指示の行の下限にだけ使い、日数を足さない。
             earliest = None if pos in defined else rx["issued_on"]
-            start, end, _ = timing_bounds(line, rx["issued_on"], slots, ())
-            base = _DoseInterval(start or line.get("started_on") or earliest, end or line.get("ended_on"))
-            dated = bool(line.get("started_on") and base.end)
+            interval, supplement = spacing(line)
+            if pos in windows and not interval and not supplement:
+                start, end, _ = windows[pos]
+            else:
+                start, end, _ = timing_bounds(line, rx["issued_on"], slots, ())
+            # 行の服用間隔は期間確定時の起点だけに適用する。発行日や前回の終了日で補わない。
+            if not (rx.get("period_confirmed_at") and start and slots and not rx.get("unreadable_targets")):
+                interval = None
+            base = _DoseInterval(start or line.get("started_on") or earliest, end or line.get("ended_on"), interval=interval)
+            dated = bool(start and base.end)
             for timing, pending, rules in timing_schedules(rx, pos, slots):
                 spans = tuple(_dose_intervals(line, rx["issued_on"], slots, rules, earliest))
                 spans += tuple(_DoseInterval(start or earliest, end) for start, end in pending)
                 changed = regular and not renewal and any(_changes_dose(rx, line, rule) for rule in rules)
-                frequency = any(rule["value"]["pattern"] in ("weekdays", "every_other_day") for rule in rules)
+                frequency = any(rule["value"]["pattern"] != "daily" for rule in rules)
                 for slot in (timing,) if timing else slots or SLOTS:
                     if not renewal:
                         # 継続中の一時変更は指示の外だけ通常の期間に戻す。非服用日を埋めない。
-                        continued = regular and frequency and (dated or (pos, slot) in continuing)
+                        continued = regular and (pos in windows or frequency and (dated or (pos, slot) in continuing))
                         periods[key, slot] = spans, base if not rules or changed or continued else None
                     if regular and pos in extra:
                         short[key, slot] = spans, None if rules else base
@@ -534,7 +545,7 @@ def _overlap_periods(courses, bounded):
 
 
 def _recurring_days(days, recurring, detail):
-    """境界の間では曜日と隔日の組合せは14日で一巡する。包装を返す範囲は最後の週まで分ける。"""
+    """重複は2行の周期が一巡すれば判定できる。包装を返す範囲は最終日まで分ける。"""
     for first, following in pairwise(sorted(days)):
         active = [span for span in recurring if span.contains(first)]
         if not active:
@@ -542,7 +553,8 @@ def _recurring_days(days, recurring, detail):
         start = date.fromisoformat(first)
         length = (date.fromisoformat(following) - start).days
         if not detail or not detail[0] <= first <= detail[1]:
-            length = min(length, 14)
+            cycles = {span.interval or len(WEEKDAYS) for span in active}
+            length = min(length, max(lcm(a, b) for a in cycles for b in cycles))
         previous = first
         for offset in range(1, length):
             day = (start + timedelta(days=offset)).isoformat()
@@ -570,7 +582,10 @@ def _review_days(events, courses, on, through, periods, detail):
         for span in (*spans, base) if base else spans:
             boundary(span.start)
             boundary(span.end, following=True)
-            if span.alternate or span.weekdays:
+            for day in span.dates:
+                boundary(day)
+                boundary(day, following=True)
+            if span.interval or span.weekdays:
                 recurring.add(span)
     for event in events:
         item = event["item"]
@@ -601,7 +616,7 @@ def _outside(periods, day):
         within = [span for span in spans if span.contains(day)]
         if within:
             return any(span.due(day) for span in within)
-        return base and base.contains(day)
+        return base and base.contains(day) and base.due(day)
 
     return {pair for pair, (spans, base) in periods.items() if not active(spans, base)}
 
@@ -879,7 +894,9 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
     renewed = {}
     present = _repeated(current) if current else []
-    bounded = {current["prescription_id"]} if current else set()
+    bounded = {}
+    if current:
+        bounded[current["prescription_id"]] = history.current_windows(db, items, courses, current) if present else {}
     windows = _review_intervals(courses, recorded, referenced, source_keys, on, through, bounded)
     for day, _, events, decisions, overlaps in windows:
         if current:
