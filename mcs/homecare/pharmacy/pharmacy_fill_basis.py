@@ -95,7 +95,7 @@ def _papers(db, days):
                coalesce(s.merged_into,p.source_id) AS effective_source_id, p.read_source_kind,
                r.read_source_id, r.version AS read_version, l.position, l.code_system, l.drug_code, l.drug_name,
                l.rp_no, l.usage, l.line_kind, l.days, l.times, l.daily_quantity, l.quantity_unit,
-               l.direction, l.dosage, l.per_day, l.timings, l.one_pack, l.mixing
+               l.direction, l.dosage, l.per_day, l.timings, l.one_pack, l.mixing, l.route
         FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING(source_id)
         LEFT JOIN pharmacy_read_prescriptions b USING(prescription_id)
         LEFT JOIN pharmacy_read_sources r ON r.read_source_id=b.read_source_id AND r.patient_id=p.patient_id
@@ -111,7 +111,14 @@ def _papers(db, days):
             papers[key] = {**dict(row), "products": {}, "lines": [], "decision": None, "replaces": []}
         if row["position"] is not None:
             papers[key]["products"][row["position"]] = (row["code_system"], row["drug_code"], row["drug_name"])
-            papers[key]["lines"].append(prescriptions._line(row, for_review=True))
+            if papers[key]["lines"] is not None:
+                try:
+                    line = prescriptions._line(row)
+                except (ValueError, RecursionError):
+                    # 読めない明細があれば処方の一部だけを写さない。同日交付の製品照合は残す。
+                    papers[key]["lines"] = None
+                else:
+                    papers[key]["lines"].append(line)
     ids = json.dumps(list(papers))
     # A separate-registration decision names the new record, not a particular pair among the old records.
     for row in db.execute("""
@@ -178,10 +185,11 @@ def _activity(db, ids):
     return activity
 
 
-def _basis_rows(db, targets, group_key):
+def _attach_basis(db, targets, group_key, *, reception):
     """Use one snapshot and one set of queries for either the chart or the scoped reception list."""
+    omitted = set()
     if not targets:
-        return
+        return omitted
     papers = _papers(db, sorted({(patient, row["issued_on"]) for patient, row in targets}))
     origins = paper.load_paper_origins(db, list(papers))
     originals = _originals(db, origins)
@@ -197,6 +205,9 @@ def _basis_rows(db, targets, group_key):
         if (not source or source["patient_id"] != patient or source["version"] != choice["version"]
                 or source["issued_on"] != choice["issued_on"]):
             raise InvalidFields(["prescription_id"])
+        if source["lines"] is None:
+            omitted.add(ident)
+            continue
         others = []
         for peer in by_day[patient, source["issued_on"]]:
             if peer is source:
@@ -223,13 +234,18 @@ def _basis_rows(db, targets, group_key):
                      "decision": source["decision"], "replaces": source["replaces"],
                      "doses": list(_doses(origins.get(ident), source["lines"])), **events[ident]}
             basis["revision"] = payload_hash(basis)
-            yield choice, basis
+            if reception:
+                basis = {"revision": basis["revision"], "same_day_count": len(others),
+                         "paper": terms if review else None}
+            choice["fill_basis"] = basis
+    return omitted
 
 
 def attach_previous(db, patient, choices, group_key):
     """Keep one latest choice per source, with same-day alternatives and their precise overlap for review."""
-    for choice, basis in _basis_rows(db, [(patient, item) for item in choices], group_key):
-        choice["fill_basis"] = basis
+    omitted = _attach_basis(db, [(patient, item) for item in choices], group_key, reception=False)
+    if omitted:
+        choices[:] = [item for item in choices if item["prescription_id"] not in omitted]
 
 
 def attach_reception(db, rows, group_key):
@@ -245,7 +261,6 @@ def attach_reception(db, rows, group_key):
     for row in rows:
         source = row["source"]
         patient = row["patient_id"]
-        source["patient_id"] = patient
         targets.append((patient, source))
         key = group_key(source["effective_source_id"], source["institution"], source["department"])
         previous = latest.get((patient, key))
@@ -257,6 +272,12 @@ def attach_reception(db, rows, group_key):
             choice["effective_source_id"] = previous["source_key"]
             row["previous"] = choice
             targets.append((patient, choice))
-    for source, basis in _basis_rows(db, targets, group_key):
-        source["fill_basis"] = {"revision": basis["revision"], "same_day_count": len(basis["same_day"]),
-                                "paper": basis["paper"] if basis["review"] else None}
+    omitted = _attach_basis(db, targets, group_key, reception=True)
+    for row in rows:
+        source = row["source"]
+        if row.get("previous", source)["prescription_id"] in omitted:
+            # 見込み日と根拠は残す。古い処方を代わりに開かないよう、転記用の患者IDを付けない。
+            row.pop("previous", None)
+            row["previous_omitted"] = "latest"
+        else:
+            source["patient_id"] = row["patient_id"]

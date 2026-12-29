@@ -206,6 +206,38 @@ class TestPaperTrace(TestCase):
         check("2026-12-26", "upcoming")
         check("2027-01-03", "past_by_source")
 
+    def test_unreadable_temporary_course_does_not_hide_other_forecasts_or_offer_a_partial_copy(self):
+        other = patient(self.db, self.actor)["patient_id"]
+        values = {"institution": "合成医院", "issued_on": "2026-12-01",
+                  "lines": [line("合成薬A錠５ｍｇ", days=28, started_on="2026-12-01")]}
+        regular = {pid: prescriptions.create(self.db, {**values, "patient_id": pid}, actor=self.actor)
+                   for pid in (self.pid, other)}
+        later = prescriptions.create(self.db, {**values, "issued_on": "2026-12-12", "patient_id": self.pid,
+                                     "prescription_kind": "temporary", "lines": [line("合成薬A錠５ｍｇ", days=2),
+                                     line("合成薬B錠５ｍｇ", 2, drug_code="690000002", days=3)]}, actor=self.actor)
+        with transaction(self.db):
+            self.db.execute("UPDATE pharmacy_prescription_lines SET timings='[' WHERE prescription_id=? AND position=2",
+                            (later["prescription_id"],))
+        changes = self.db.total_changes
+        for today, name in (("2026-12-26", "upcoming"), ("2027-01-03", "past_by_source")):
+            with patch.object(pharmacy_api.visits, "site_today", return_value=today):
+                rows = pharmacy_api.read(self.db, "expected-overdue", {}, registry=REGISTRY)["overdue"][name]
+            forecasts = {row["patient_id"]: row for row in rows}
+            self.assertEqual(set(forecasts), {self.pid, other})
+            for pid, row in forecasts.items():
+                self.assertEqual(row["expected"], "2026-12-29")
+                self.assertEqual(row["source"]["prescription_id"], regular[pid]["prescription_id"])
+            self.assertEqual(forecasts[other]["source"]["patient_id"], other)
+            self.assertNotIn("previous", forecasts[self.pid])
+            self.assertNotIn("patient_id", forecasts[self.pid]["source"])
+            self.assertEqual(forecasts[self.pid]["previous_omitted"], "latest")
+        for pid in (self.pid, other):
+            key = regular[pid]["prescription_id"]
+            data = pharmacy_api.read(self.db, "prescriptions", {"patient": pid, "id": key, "previous": "1"},
+                                     registry=REGISTRY)
+            self.assertEqual([item["prescription_id"] for item in data["previous"]], [] if pid == self.pid else [key])
+        self.assertEqual(self.db.total_changes, changes)
+
     def _split_case(self, *extra):
         case = self.cases["paper"]
         (data, _), = case.symbols

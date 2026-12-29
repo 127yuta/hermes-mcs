@@ -853,6 +853,7 @@ def _same_legacy_dose(target, line):
     amount = target.get("amount")
     return (target.get("form") in (None, "", direction.get("form"))
             and (not dose.get("portions") or direction.get("form") == "1")
+            and target.get("route") in (None, "", line.get("route"))
             and target.get("usage") == line.get("usage")
             and target.get("usage_code") in (None, "", direction.get("code"))
             and target.get("per_day") in (None, line.get("per_day"))
@@ -860,6 +861,7 @@ def _same_legacy_dose(target, line):
             and target.get("unit") == dose.get("unit") and target.get("potency", "1") == dose.get("potency", "1")
             and (amount == dose.get("amount") if amount else bool(dose.get("portions")))
             and (target.get("single") or "") == (dose.get("single") or "")
+            and target.get("standard_unit") in (None, "", dose.get("standard_unit"))
             and (target.get("conversion") or "") == (dose.get("conversion") or "")
             and (target.get("portions") or []) == (dose.get("portions") or []))
 
@@ -1236,6 +1238,55 @@ def _checked_codes(line, index, codes, previous):
     return _portion_codes(codes, portions)
 
 
+def _legacy_bindings(lines, targets):
+    """剤番号や並び順が変わっても、同じ製品・原行に対応する明細をまとめる。"""
+    groups = {}
+    for index, (row, target) in enumerate(zip(lines, targets, strict=True), 1):
+        product = (row["code_system"], row["drug_code"])
+        origin = (target["origin_key"], target.get("origin_position")) if target else None
+        groups.setdefault((product, origin), []).append((index, row, target))
+    return groups
+
+
+def _bind_legacy_correction(before, lines, targets):
+    """旧版で採用していなかった原行への付け替えを防ぎ、登録済みの時点は明細から引き継ぐ。"""
+    saved = before["lines"]
+    original = _legacy_bindings(saved, _paper_targets(before["paper_origin"], saved))
+    current = _legacy_bindings(lines, targets)
+    products = {product for product, _ in original}
+    if any(origin and product in products for product, origin in current.keys() - original.keys()):
+        raise InvalidFields(["paper_origin"])
+
+    retained = {product for product, _ in current}
+    for (product, origin), sources in original.items():
+        if product not in retained:
+            continue
+        for position, source, prior in sources:
+            previous = _legacy_codes(prior, source)
+            stored = source.get("portion_codes")
+            if not (stored or any(previous)):
+                continue
+            matches = current.get((product, origin), [])
+            if not prior:
+                # 原本と対応しなくても、訂正前後で登録済みの用法・用量が一意なら時点を保つ。
+                dose = _normalize_line_entry(source, position)
+                if sum(_same_legacy_dose(dose, row) for _, row, _ in sources) != 1:
+                    raise InvalidFields(["paper_origin"])
+                matches = [item for item in matches if _same_legacy_dose(dose, item[1])]
+            if len(matches) != 1:
+                raise InvalidFields(["paper_origin"])
+            index, line, target = matches[0]
+            codes = _legacy_codes(target, line)
+            if stored and codes == previous:
+                codes = stored
+            if not any(codes):
+                raise InvalidFields(["paper_origin"])
+            checked = _checked_codes(line, index, codes, source)
+            if stored:
+                # 原本から参照するだけの旧明細に新しい項目を書き込まない。
+                line["portion_codes"] = checked
+
+
 def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
     """原本の行識別を固定し、採用した行の時点だけを登録処方へ渡す。"""
     prior = (before or {}).get("paper_origin") or {}
@@ -1257,29 +1308,25 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
             if codes := saved.get("portion_codes"):
                 line["portion_codes"] = _checked_codes(line, index, codes, saved)
         return
+    targets = _paper_targets(origin, lines)
+    if prior and not old:
+        _bind_legacy_correction(before, lines, targets)
+        return
     previous = {}
-    if prior:
+    if old:
         for line, target in zip(before["lines"], _paper_targets(prior, before["lines"]), strict=True):
-            if target and (old or any(_legacy_codes(target, line))):
+            if target:
                 previous[target["origin_key"]] = line
-    for index, (line, target) in enumerate(zip(lines, _paper_targets(origin, lines), strict=True), 1):
+    for index, (line, target) in enumerate(zip(lines, targets, strict=True), 1):
         if not target:
             continue
-        source = previous.pop(target["origin_key"], None)
+        source = previous.get(target["origin_key"])
         codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
         if not any(codes or ()):
-            if source and (not old or source.get("portion_codes")):
+            if source and source.get("portion_codes"):
                 raise InvalidFields(["paper_origin"])
             continue
-        checked = _checked_codes(line, index, codes, source)
-        # A metadata-only correction must not add a field to a historical, already sealed line.
-        if trace or not prior or source and source.get("portion_codes"):
-            line["portion_codes"] = checked
-    if not old and previous:
-        # Without a trace, an unresolved move of a retained product cannot safely carry over its original slots.
-        retained = {(line["code_system"], line["drug_code"]) for line in lines}
-        if any((line["code_system"], line["drug_code"]) in retained for line in previous.values()):
-            raise InvalidFields(["paper_origin"])
+        line["portion_codes"] = _checked_codes(line, index, codes, source)
 
 
 def bind_copied_codes(before, lines, row_ids, codes):
