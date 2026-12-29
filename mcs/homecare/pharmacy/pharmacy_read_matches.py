@@ -13,7 +13,6 @@ from homecare_store import Conflict, in_values, read_snapshot
 from mcs_util import positive, search_fold
 import pharmacy_directions as directions
 import pharmacy_fill_basis as fill_basis
-import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
@@ -363,8 +362,8 @@ def compare_many(db, patient_id, records, *, documents=()):
         ids = sorted({header["prescription_id"] for selected, _ in plans for header, _ in selected})
         courses = _courses(db, ids)
         paper_ids = {h["prescription_id"] for selected, _ in plans for h, _ in selected if h.get("has_paper")}
-        for ident, origin in paper_lifecycle.load_paper_origins(db, sorted(paper_ids)).items():
-            courses[ident]["fill"] = fill_basis.paper_terms(origin)
+        for ident, terms in fill_basis.registered_terms(db, sorted(paper_ids)).items():
+            courses[ident]["fill"] = terms
     return [_compare(record, selected, more, courses, scoped)
             for record, (selected, more) in zip(inputs, plans)]
 

@@ -1,5 +1,6 @@
 """紙の採否・服用時点・旧投影だけ一致する受付と、手帳との照合を合成台帳で往復する。"""
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -108,6 +109,31 @@ class TestPaperTrace(TestCase):
                 self.assertEqual(header["refill_count"], 3)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0], 1)
+
+    def test_rescan_keeps_scanned_split_separate_from_correction_and_registered_days(self):
+        case = self.cases["paper"]
+        (data, _), = case.symbols
+        rows = data.decode("shift_jis").split("\r\n")
+        start = next(i for i, row in enumerate(rows) if row.startswith("82,"))
+        rp = next(i for i, row in enumerate(rows) if row.startswith("101,"))
+        raw = _raw(rows[:start] + ["63,2,1", "101,1,1,,28", "102,1,14,28"] + rows[rp+1:-1])
+        self.cases["split"] = replace(case, symbols=((raw, None),))
+        saved = self.save(self.request("split"))
+        key = saved["prescription_id"]
+        for version, current in ((1, 14), (2, 8)):
+            snap = deepcopy(saved["paper_origin"])
+            snap["lines"][0]["split_current"] = current
+            revised = {"lines": [{**saved["lines"][0], "days": 7}], "prep_groups": [], "mixes": [], "paper_origin": snap}
+            saved = self.save({"id": key, "expected_version": version, "values": revised})
+            again = self.scan("split")
+            assert again["blocked"] == "already_registered" and again["duplicate"]["prescription_id"] == key
+            previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                          registry=REGISTRY)["previous"]
+            assert again["fill"] == previous["fill_basis"]["paper"]
+            assert again["scanned_fill"]["portions"][0]["current"] == 14
+            assert again["fill"]["portions"][0]["current"] == current
+            assert again["fill"]["registered"] == [{"position": 1, "days": 7, "times": None}]
+            assert self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
 
     def test_distinct_papers_and_reread_share_the_registered_fill(self):
         first = self.save(self.request("paper"))

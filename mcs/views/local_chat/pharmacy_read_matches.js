@@ -5,12 +5,20 @@ function rxFillLabel(paper) {
   const labels = [];
   if (paper?.kind === "split") {
     const split = paper.split;
+    const parts = paper.portions || [];
+    const amount = split && parts.length === 1 && parts[0].unit && parts[0].current && parts[0].total ? parts[0] : null;
     if (!split) labels.push("分割の記載あり・今回量は原本で確認");
     else {
-      const parts = paper.portions || [];
-      const amount = parts.length === 1 && parts[0].unit && parts[0].current && parts[0].total ? parts[0] : null;
       const detail = amount ? `今回${amount.current}${amount.unit}／全${amount.total}${amount.unit}` : "今回量は剤ごとに原本で確認";
-      labels.push(`分割 全${split.total}回の${split.current}回目・${detail}`);
+      const source = paper.basis === "corrected" ? "訂正後の指示" : "紙の指示";
+      labels.push(`分割 全${split.total}回の${split.current}回目・${source}は${detail}`);
+    }
+    if (paper.registered) {
+      const registered = new Set(paper.registered.map(line =>
+        line.days && !line.times ? line.days + "日分" : line.times && !line.days ? line.times + "回分" : ""));
+      const [value] = registered;
+      if (registered.size !== 1 || !value) labels.push("登録内容は薬ごとに確認");
+      else if (!amount || value !== amount.current + amount.unit) labels.push("登録 " + value);
     }
   }
   if (paper?.refill_count) labels.push(`リフィル 総使用${paper.refill_count}回・何回目かは原本で確認`);

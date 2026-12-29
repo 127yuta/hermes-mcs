@@ -261,11 +261,11 @@ function openScan(patientId, onDraft, current, onClose) {
     else focusAction();
   };
   refresh();
-  function showRegistered(duplicate, paper) {
+  function showRegistered({duplicate, fill, scanned_fill}) {
     const id = duplicate?.prescription_id;
     if (!Number.isSafeInteger(id) || id < 1) return;
     const key = [patientId, "prescription_id", id].join(":");
-    const jump = button("登録済みの処方を開く（交付日 " + duplicate.issued_on + "）", async () => {
+    const jump = button(`登録済みの処方を開く（交付日 ${duplicate.issued_on}・処方ID ${id}）`, async () => {
       if (!active() || jump.disabled) return;
       jump.disabled = true;
       const valid = () => active() && registered.contains(jump);
@@ -282,8 +282,13 @@ function openScan(patientId, onDraft, current, onClose) {
         if (valid()) status.textContent = "登録済みの処方を開けませんでした。処方履歴の表示を更新してください。";
       } finally {jump.disabled = false;}
     });
-    const label = rxFillLabel(paper);
-    if (label) registered.append(el("p", label, "hc-quiet"));
+    const saved = rxFillLabel(fill);
+    const scanned = rxFillLabel(scanned_fill);
+    if (scanned_fill && scanned !== rxFillLabel({...fill, registered: null})) {
+      const fromPaper = scanned || "分割・リフィルの記載なし";
+      const fromRecord = fill ? saved || "分割・リフィルの記載なし" : "指示を確認できません";
+      registered.append(el("p", `今回読み取った紙　${fromPaper}　登録済みの指示　${fromRecord}`, "hc-caution"));
+    } else if (saved) registered.append(el("p", saved, "hc-quiet"));
     registered.append(jump);
   }
   function showResult(data, requested) {
@@ -327,7 +332,7 @@ function openScan(patientId, onDraft, current, onClose) {
       parts.push(...new Set(data.drafts.filter(d => d.blocked).map(d => RX_SCAN_BLOCK[d.blocked] || "使えない処方があります。")));
       const next = new Map(), ids = new Set();
       for (const draft of data.drafts) {
-        if (draft.blocked === "already_registered") showRegistered(draft.duplicate, draft.fill);
+        if (draft.blocked === "already_registered") showRegistered(draft);
         if (draft.blocked) continue;
         if (!draft.record || typeof draft.read_id !== "string" || !draft.read_id || ids.has(draft.read_id)) throw new Error();
         ids.add(draft.read_id);

@@ -85,6 +85,21 @@ def test_divided_note_and_invalid_number_never_become_days(db, monkeypatch):
     assert _previous(db, patient) == []
 
 
+def test_same_name_with_incomparable_codes_and_legacy_prn_days(db):
+    current = {1: ("mhlw_medicine", "690000001", "合成同名薬")}
+    for alternate in (("yj", "000000000000"), (None, None)):
+        assert basis._overlap(current, {2: (*alternate, "合成同名薬")}) == ([], [1])
+    assert basis._overlap(current, {2: ("mhlw_medicine", "690000002", "合成同名薬")}) == ([], [])
+    actor, patient = kit.staff_and_patient(db)
+    values = {"patient_id": patient, "issued_on": "2026-01-01", "institution": "合成旧",
+              "lines": [{"drug_name": "合成頓用", "days": 10, "line_kind": "prn"}]}
+    historical(db, values, actor=actor)
+    historical(db, values, actor=actor)
+    previous, = _previous(db, patient)
+    dose, = previous["fill_basis"]["doses"]
+    assert dose["times"] == 10 and dose["days"] is None
+
+
 def test_source_scope_and_replacement_do_not_duplicate_a_course(db):
     actor, patient = kit.staff_and_patient(db)
     homecare_links.link(db, patient, 11, actor=actor)

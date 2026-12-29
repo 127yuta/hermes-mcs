@@ -5,9 +5,10 @@ import json
 from homecare_records import InvalidFields
 from mcs_util import payload_hash
 import pharmacy_paper_lifecycle as paper
+from pharmacy_rp import prn_times
 
 
-def paper_terms(origin):
+def paper_terms(origin, lines=None):
     """The original quantity is not the current portion. A refill limit never identifies the current fill."""
     if not origin:
         return None
@@ -32,9 +33,27 @@ def paper_terms(origin):
             grouped.setdefault(key, []).append(pos)
         for (rp, current, total, unit), positions in grouped.items():
             portions.append({"rp_no": rp, "positions": positions, "current": current, "total": total, "unit": unit})
-    return {"kind": kind, "version": origin.get("version"), "basis": origin.get("basis"),
-            "split": split, "portions": portions, "refill_count": limit, "current_fill": None,
-            "procedure": origin.get("residual_instruction")}
+    result = {"kind": kind, "version": origin.get("version"), "basis": origin.get("basis"),
+              "split": split, "portions": portions, "refill_count": limit, "current_fill": None,
+              "procedure": origin.get("residual_instruction")}
+    if divided and lines is not None:
+        result["registered"] = [{"position": row["position"], "days": row["days"], "times": row["times"]}
+                                for row in lines]
+    return result
+
+
+def registered_terms(db, ids):
+    """Read the current paper and the amounts actually registered in the same snapshot."""
+    origins = paper.load_paper_origins(db, ids)
+    divided = [key for key, origin in origins.items() if origin.get("split") or origin.get("note_divided")]
+    lines = defaultdict(list)
+    if divided:
+        for row in db.execute("""
+                SELECT prescription_id,position,line_kind,days,times FROM pharmacy_prescription_lines
+                WHERE prescription_id IN (SELECT value FROM json_each(?)) ORDER BY prescription_id,position""",
+                              (json.dumps(divided),)):
+            lines[row["prescription_id"]].append(prn_times(dict(row)))
+    return {key: paper_terms(origin, lines[key]) for key, origin in origins.items()}
 
 
 def _doses(origin, lines):
@@ -56,7 +75,7 @@ def _papers(db, patient, choices):
         SELECT p.prescription_id, p.version, p.issued_on, p.institution, p.department,
                coalesce(s.merged_into,p.source_id) AS effective_source_id, p.read_source_kind,
                r.read_source_id, r.version AS read_version, l.position, l.code_system, l.drug_code, l.drug_name,
-               l.rp_no, l.usage, l.days, l.times, l.daily_quantity, l.quantity_unit
+               l.rp_no, l.usage, l.line_kind, l.days, l.times, l.daily_quantity, l.quantity_unit
         FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING(source_id)
         LEFT JOIN pharmacy_read_prescriptions b USING(prescription_id)
         LEFT JOIN pharmacy_read_sources r ON r.read_source_id=b.read_source_id AND r.patient_id=p.patient_id
@@ -72,7 +91,7 @@ def _papers(db, patient, choices):
             papers[key] = {**dict(row), "products": {}, "lines": [], "decision": None, "replaces": []}
         if row["position"] is not None:
             papers[key]["products"][row["position"]] = (row["code_system"], row["drug_code"], row["drug_name"])
-            papers[key]["lines"].append(dict(row))
+            papers[key]["lines"].append(prn_times(dict(row)))
     ids = json.dumps(list(papers))
     # A separate-registration decision names the new record, not a particular pair among the old records.
     for row in db.execute("""
@@ -91,15 +110,17 @@ def _papers(db, patient, choices):
 
 
 def _overlap(products, peer):
-    """Report current positions only. An uncoded name can suggest a review, never an exact match."""
+    """Only compare codes in the same system. A name can suggest a review, never an exact match."""
     codes = {(system, code) for system, code, _ in peer.values() if system and code}
-    names = {name for _, _, name in peer.values() if name}
-    uncoded = {name for _, code, name in peer.values() if name and not code}
+    systems = defaultdict(set)
+    for system, code, name in peer.values():
+        if name:
+            systems[name].add(system if code else None)
     overlap, uncertain = [], []
     for position, (system, code, name) in products.items():
         if code and (system, code) in codes:
             overlap.append(position)
-        elif name and name in (uncoded if code else names):
+        elif name in systems and (not system or not code or systems[name] != {system}):
             uncertain.append(position)
     return overlap, uncertain
 
@@ -137,7 +158,7 @@ def attach_previous(db, patient, choices, group_key):
     by_day = defaultdict(list)
     for ident, row in papers.items():
         row["key"] = group_key(row["effective_source_id"], row["institution"], row["department"])
-        row["paper"] = paper_terms(origins.get(ident))
+        row["paper"] = paper_terms(origins.get(ident), row["lines"])
         by_day[row["issued_on"]].append(row)
     for choice in choices:
         ident = choice["prescription_id"]

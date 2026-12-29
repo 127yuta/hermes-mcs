@@ -394,14 +394,17 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
 // Now, to the minute, in Japan time: the value of a datetime-local field.
 const rxReceivedNow = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
 const rxRpCount = record => new Set(record.rp_numbers?.length === record.lines.length ? record.rp_numbers : rxRpNumbers(record.lines)).size;
+function rxDoLabel(source, title) {
+  const basis = source.fill_basis;
+  const sameDay = basis?.same_day?.length;
+  const details = [title, rxFillLabel(basis?.paper)];
+  if (sameDay) details.push(`処方ID ${source.prescription_id}・同日交付のほかの処方${sameDay}件`);
+  return details.filter(Boolean).join("　");
+}
 function rxPreviousMenu(menu, place, button, sources, label, choose) {
   menu.show(place, "rx-do-menu", "前回Do の処方元", sources.map((source, index) => {
     const hint = index < 9 ? String(index + 1) : "";
-    const basis = source.fill_basis;
-    const sameDay = basis?.same_day?.length;
-    const details = [label(source), rxFillLabel(basis?.paper)];
-    if (sameDay) details.push(`処方ID ${source.prescription_id}・同日交付のほかの処方${sameDay}件`);
-    return {label: details.filter(Boolean).join("　"), hint, keys: hint ? [hint] : [], run: () => choose(source)};
+    return {label: rxDoLabel(source, label(source)), hint, keys: hint ? [hint] : [], run: () => choose(source)};
   }), button, button);
 }
 // Match pharmacy_sources.group_key for a previous prescription and the surviving source returned at save.
@@ -2304,8 +2307,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const remaining = availableSources();
     after.replaceChildren(confirmation(remaining));
     stages.select("review");
+    const nextLabel = source => {
+      const title = [doSourceTitle(source), source.issued_on && dayLabel(source.issued_on)].filter(Boolean).join(" ");
+      return `続けて ${rxDoLabel(source, title)}をDo`;
+    };
     const nextSources = remaining.map(source =>
-      el("button", `続けて ${doSourceTitle(source)} ${source.issued_on ? dayLabel(source.issued_on) : ""}をDo`, "button rx-do-next",
+      el("button", nextLabel(source), "button rx-do-next",
         {type: "button", disabled: true, onclick: () => {
           if (busy || blocked || !form.isConnected) return;
           return leaveEditors(form, () => {

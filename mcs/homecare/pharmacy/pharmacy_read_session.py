@@ -737,7 +737,7 @@ def _responses(db, patient_id, completed, result, prescribers):
     # Only an unambiguous, active registration for this patient can identify a saved edition on a rescan.
     own_ids = {entry["shown"]["prescription_id"] for entry in registered.values()
                if entry["patient_id"] == patient_id and entry["shown"]}
-    papers = paper_lifecycle.load_paper_origins(db, sorted(own_ids))
+    papers = fill_basis.registered_terms(db, sorted(own_ids))
     same_scan_legacy = Counter(legacy_keys.values())
     reads, drafts, eligible = [], [], []
     for entry in entries:
@@ -749,8 +749,11 @@ def _responses(db, patient_id, completed, result, prescribers):
             draft.update(record=None, checks=[], dispensed_on=None, restore_prescriber=False,
                          blocked="already_registered" if own else "check_original",
                          duplicate=done["shown"] if own else None)
-            if own and done["shown"] and (origin := papers.get(done["shown"]["prescription_id"])):
-                draft["fill"] = fill_basis.paper_terms(origin)
+            if own and done["shown"]:
+                if terms := papers.get(done["shown"]["prescription_id"]):
+                    draft["fill"] = terms
+                if entry.read is not None and (original := entry.read.paper_origin()):
+                    draft["scanned_fill"] = fill_basis.paper_terms(original)
         elif record is not None:
             reads.append(entry.read)
             draft["voided_before"] = entry.key in voided
