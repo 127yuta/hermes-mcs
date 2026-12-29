@@ -30,8 +30,9 @@ def write_advance(db, body, op, ctx):
 READS = {"patient-workflows": homecare_registry.read(read_workflows, subject="patient")}
 WRITES = {
     "workflow.start": homecare_registry.write(write_start, level="nonclinical_write"),
-    "workflow.advance": homecare_registry.write(write_advance, level="nonclinical_write"),
+    "workflow.advance": homecare_registry.write(write_advance, level="nonclinical_write",
+        row_refs=(("id", "patient_workflows", "workflow_id", False),)),
 }
-ROW_REFS = {"workflow.advance": (("id", "patient_workflows", "workflow_id", False),)}
+ROW_REFS = homecare_registry.row_references(WRITES)
 DIRECT = frozenset({"workflow.start"})
 ERRORS = frozenset()

@@ -656,6 +656,14 @@ def require_write_scope(db, allowed, body, row_refs=()):
         if isinstance(ids, list):
             for value in ids:
                 require_patient_scope(db, _lenient_id(value), allowed)
+    require_references_in_scope(db, allowed, body, row_refs)
+
+
+def require_references_in_scope(db, allowed, body, row_refs):
+    """Resolve declared indirect references with the same missing-row policy on GET and POST."""
+    if allowed is None or not row_refs or not isinstance(body, dict):
+        return
+    values = body.get("values")
     for key, table, column, nested in row_refs:
         source = values if nested else body
         if isinstance(source, dict):

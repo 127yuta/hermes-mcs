@@ -182,7 +182,8 @@ READS = {
     "audio-clip": homecare_registry.read(serve_clip, subject="patient"),
 }
 # 文字にできなかった録音を、人の頼みでもう一度だけ待ち行列へ戻す（録音を止めるのと同じ段階）。
-WRITES = {"audio.transcribe": homecare_registry.write(write_transcribe, level="nonclinical_write")}
-ROW_REFS = {"audio.transcribe": (("visit", "visits", "visit_id", False),)}
+WRITES = {"audio.transcribe": homecare_registry.write(write_transcribe, level="nonclinical_write",
+              row_refs=(("visit", "visits", "visit_id", False),))}
+ROW_REFS = homecare_registry.row_references(WRITES)
 DIRECT = frozenset()
 ERRORS = frozenset()

@@ -32,7 +32,8 @@ def write_update(db, body, op, ctx):
 READS = {"coverages": homecare_registry.read(read_coverages, subject="patient"),
          "coverage-on": homecare_registry.read(read_coverage_on, subject="patient")}
 WRITES = {"coverage.create": homecare_registry.write(write_create, level="nonclinical_write"),
-          "coverage.update": homecare_registry.write(write_update, level="nonclinical_write")}
-ROW_REFS = {"coverage.update": (("id", "patient_coverages", "coverage_id", False),)}
+          "coverage.update": homecare_registry.write(write_update, level="nonclinical_write",
+              row_refs=(("id", "patient_coverages", "coverage_id", False),))}
+ROW_REFS = homecare_registry.row_references(WRITES)
 DIRECT = frozenset({"coverage.create"})
 ERRORS = frozenset({"coverage_overlap", "coverage_migration_pending"})

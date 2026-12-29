@@ -1,14 +1,14 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager
 
 import homecare_contacts
 import homecare_scope
 import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
-from homecare_store import Conflict, in_values, read_snapshot, transaction
+from homecare_store import Conflict, in_values, transaction
 import pharmacy_conversation
 import pharmacy_dispensing_api as dispensing_api
 import pharmacy_paper_lifecycle as paper_lifecycle
@@ -221,14 +221,8 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, a
     """GET api/hc/pharmacy/<route>; one registry entry per route (#933).
 
     ``allowed`` is the launch's set of visible MCS rooms (None for the whole office), as in the core's reads."""
-    spec = READS.get(route)
-    if spec is not None:
-        if spec["subject"] != "self":
-            homecare_links.require_params_in_scope(db, allowed, params)
-        ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients, allowed=allowed,
-                                        actor_context=actor_context, care_events=care_events)
-        return spec["handler"](db, params, ctx)
-    raise ValueError("bad_request")
+    return homecare_scope.read_module(ROUTES, db, route, params, registry=registry, mcs_patients=mcs_patients,
+                                      allowed=allowed, actor_context=actor_context, care_events=care_events)
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
@@ -295,7 +289,6 @@ def _read_coverage_on(db, params, ctx):
 
 def _read_visit_tasks(db, params, ctx):
     visit_id = _id(params.get("visit"))
-    homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
     row = visits.visit(db, visit_id)
     visit_tasks.attach(db, [row])
     return {"visit_id": visit_id, "patient_id": row["patient_id"], "version": row["version"],
@@ -312,7 +305,6 @@ def _read_care_holds(db, params, ctx):
 
 def _read_visit_candidates(db, params, ctx):
     rx = _id(params.get("prescription_id"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", rx, ctx.allowed)
     review = {"expected_version": _id(params["expected_version"])} if "expected_version" in params else {}
     return {"candidates": pharmacy_visit_candidates.candidates(db, ctx.registry, rx, **review)}
 
@@ -408,18 +400,15 @@ def _read_visit_records(db, params, ctx):
 def _read_chart_copy(db, params, ctx):
     """訪問記録1件の薬歴への写しの状態。文は返さない（文は chart-copy.text が出力の記録と一緒に返す）。"""
     record_id = _id(params.get("id"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", record_id, ctx.allowed)
     return {"record": chart_copy.state(db, record_id)}
 
 
 def _read_visit_record_revisions(db, params, ctx):
-    homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", _id(params.get("id")), ctx.allowed)
     return {"revisions": records_reports.revisions(db, _id(params.get("id")))}
 
 
 def _read_visit_report_materials(db, params, ctx):
     key = _id(params.get("record_id"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", key, ctx.allowed)
     options = {}
     if params.get("preview") == "1":
         options["preview_actor"] = _document_action_actor(db, ctx, params.get("actor"), "visit-report.prepare")
@@ -444,7 +433,6 @@ def _read_reports(db, params, ctx):
 
 def _read_report_document(db, params, ctx):
     selected = "patient_id" in params or "version" in params
-    homecare_links.require_row_patient_scope(db, "pharmacy_reports", "report_id", _id(params.get("id")), ctx.allowed)
     return {"document": records_reports.render_report_html(
         db, _id(params.get("id")), patient_id=_id(params.get("patient_id")) if selected else None,
         expected_version=_id(params.get("version")) if selected else None)}
@@ -508,7 +496,6 @@ def _read_care_plans(db, params, ctx):
 
 def _read_care_plan_revisions(db, params, ctx):
     plan_id = _id(params.get("id"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_care_plans", "plan_id", plan_id, ctx.allowed)
     if "version" in params or "patient_id" in params or "revision_id" in params:
         care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
     if "revision_id" in params:
@@ -520,7 +507,6 @@ def _read_care_plan_revisions(db, params, ctx):
 def _read_care_plan_review(db, params, ctx):
     # 比較元は選択した計画。処方の比較と、その計画の更新後に新規作成した訪問記録を分けて返す。
     plan_id = _id(params.get("id"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_care_plans", "plan_id", plan_id, ctx.allowed)
     if "version" in params or "patient_id" in params:
         base = care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
     else:
@@ -592,7 +578,6 @@ def _office_list(rows):
 
 def _read_residuals(db, params, ctx):
     visit = _optional_id(params.get("visit"))
-    homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit, ctx.allowed)
     patient = _id(params.get("patient"))
     result = residuals.listing(db, patient, visit, params)
     if visit is not None and "supply" in params:
@@ -602,7 +587,6 @@ def _read_residuals(db, params, ctx):
 
 def _read_residual_history(db, params, ctx):
     key = _id(params.get("item_key"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_residual_items", "item_key", key, ctx.allowed)
     return residuals.history(db, key, params)
 
 
@@ -610,9 +594,8 @@ def _read_inquiries(db, params, ctx):
     return inquiries.listing(db, _id(params.get("patient")), params)
 
 
-def _paper_rx(db, params, ctx):
+def _paper_rx(db, params):
     rx = _id(params.get("prescription"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", rx, ctx.allowed)
     patient = _id(params.get("patient"))
     if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=?",
                       (rx, patient)).fetchone():
@@ -621,12 +604,12 @@ def _paper_rx(db, params, ctx):
 
 
 def _read_rx_inquiries(db, params, ctx):
-    patient, rx = _paper_rx(db, params, ctx)
+    patient, rx = _paper_rx(db, params)
     return inquiries.listing(db, patient, params, rx)
 
 
 def _read_rx_receipts(db, params, ctx):
-    _, rx = _paper_rx(db, params, ctx)
+    _, rx = _paper_rx(db, params)
     return receipts.listing(db, params, allowed=ctx.allowed, pending=False, prescription=rx)
 
 
@@ -862,7 +845,6 @@ def _read_cooperation_cases(db, params, ctx):
 
 def _read_cooperation_case(db, params, ctx):
     case_id = _id(params.get("id"))
-    homecare_links.require_row_patient_scope(db, "pharmacy_cooperation_cases", "case_id", case_id, ctx.allowed)
     return {"record": cooperation.case(db, case_id), "events": cooperation.events_for_case(db, case_id)}
 
 
@@ -943,9 +925,9 @@ def _read_cooperation_template(db, params, ctx):
 
 def _read_episodes(db, params, ctx):
     if "visit" in params:
-        homecare_links.require_row_patient_scope(db, "visits", "visit_id", _id(params.get("visit")), ctx.allowed)
+        visit = _id(params["visit"])
         patient_id = _id(params["patient"]) if "patient" in params else None
-        entry = episodes.episode_of_visit(db, _id(params.get("visit")), patient_id=patient_id)
+        entry = episodes.episode_of_visit(db, visit, patient_id=patient_id)
         if entry and patient_id is None:
             homecare_links.require_patient_scope(db, entry["patient_id"], ctx.allowed)
         return {"episode": entry}
@@ -957,8 +939,7 @@ def _read_episodes(db, params, ctx):
 
 
 def _read_work_items(db, params, ctx):
-    homecare_links.require_row_patient_scope(db, "pharmacy_visit_episodes", "episode_id",
-                                             _optional_id(params.get("episode")), ctx.allowed)
+    episode = _optional_id(params.get("episode"))
     if "before" in params and "offset" in params:
         raise ValueError("bad_request")
     before = _id(params["before"]) if "before" in params else None
@@ -1001,7 +982,7 @@ def _read_work_items(db, params, ctx):
         return episodes.work_items(
             db,
             patient_ids=inside, **filters,
-            episode_id=_optional_id(params.get("episode")),
+            episode_id=episode,
             status=params.get("status") or None,
             assignee=assignee, before=before, limit=limit, offset=offset)
     result = page(fetch, params, size=episodes.PAGE_SIZE)
@@ -1021,6 +1002,24 @@ def _read_drug_timeline(db, params, ctx):
 
 def _read_drug_timeline_inquiries(db, params, ctx):
     return drug_timeline.near_inquiries(db, _id(params.get("patient")), params.get("day"))
+
+
+# References shared by several routes. The request can only supply the row id.
+_INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
+_RESIDUAL_REF = ("item_key", "pharmacy_residual_items", "item_key", False)
+_USE_REFS = (_RESIDUAL_REF, ("prescription", "pharmacy_prescriptions", "prescription_id", False))
+_RECONCILE_REFS = (("read_source_id", "pharmacy_dispensing_sources", "read_source_id", False),
+                   ("prescription_id", "pharmacy_prescriptions", "prescription_id", False))
+_VISIT_RECORD = (("id", "pharmacy_visit_records", "record_id", False),)
+_REPORT = (("id", "pharmacy_reports", "report_id", False),)
+_CARE_PLAN = (("id", "pharmacy_care_plans", "plan_id", False),)
+_PRESCRIPTION = (("id", "pharmacy_prescriptions", "prescription_id", False),)
+_COUNT_EXCEPTION = (("id", "pharmacy_count_exceptions", "exception_id", False),)
+_VISIT = (("visit", "visits", "visit_id", False),)
+_RECEIPT = (("id", "pharmacy_rx_receipts", "receipt_id", False),)
+_DISPENSING_ORDER = (("id", "pharmacy_dispensing_orders", "order_id", False),)
+_WORK_ITEM = (("id", "pharmacy_work_items", "work_item_id", False),)
+_PAPER_RX = (("prescription", "pharmacy_prescriptions", "prescription_id", False),)
 
 
 READS = {
@@ -1063,10 +1062,11 @@ READS = {
     "visit-marks": homecare_registry.read(pharmacy_visit_marks.read, subject="patient"),
     "report-status": homecare_registry.read(pharmacy_report_status.read, subject="office"),
     "visits-missing-marks": homecare_registry.read(pharmacy_visit_marks.missing, subject="patient"),
-    "visit-tasks": homecare_registry.read(_read_visit_tasks, subject="patient"),
+    "visit-tasks": homecare_registry.read(_read_visit_tasks, subject="patient", row_refs=_VISIT),
     "outstanding-visits": homecare_registry.read(_read_outstanding, subject="office"),
     "care-holds": homecare_registry.read(_read_care_holds, subject="office"),
-    "visit-candidates": homecare_registry.read(_read_visit_candidates, subject="patient"),
+    "visit-candidates": homecare_registry.read(_read_visit_candidates, subject="patient",
+        row_refs=(("prescription_id", "pharmacy_prescriptions", "prescription_id", False),)),
     "holiday-prep": homecare_registry.read(_read_holiday_prep, subject="office"),
     "expected-overdue": homecare_registry.read(_read_expected_overdue, subject="office"),
     "previsit-sheet": homecare_registry.read(_read_previsit_sheet, subject="patient"),
@@ -1074,17 +1074,19 @@ READS = {
     "conversation-marks": homecare_registry.read(_read_conversation_marks, subject="patient"),
     "visit-choices": homecare_registry.read(_read_visit_choices, subject="patient"),
     "visit-records": homecare_registry.read(_read_visit_records, subject="patient"),
-    "visit-record-revisions": homecare_registry.read(_read_visit_record_revisions, subject="patient"),
-    "visit-report-materials": homecare_registry.read(_read_visit_report_materials, subject="patient"),
-    "chart-copy": homecare_registry.read(_read_chart_copy, subject="patient"),
+    "visit-record-revisions": homecare_registry.read(_read_visit_record_revisions, subject="patient",
+        row_refs=_VISIT_RECORD),
+    "visit-report-materials": homecare_registry.read(_read_visit_report_materials, subject="patient",
+        row_refs=(("record_id", "pharmacy_visit_records", "record_id", False),)),
+    "chart-copy": homecare_registry.read(_read_chart_copy, subject="patient", row_refs=_VISIT_RECORD),
     "report-copy": homecare_registry.read(pharmacy_report_copy.read, subject="patient"),
     "reports": homecare_registry.read(_read_reports, subject="patient"),
-    "report-document": homecare_registry.read(_read_report_document, subject="patient"),
+    "report-document": homecare_registry.read(_read_report_document, subject="patient", row_refs=_REPORT),
     "care-plan-document": homecare_registry.read(_read_care_plan_document, subject="patient"),
     "care-plan-materials": homecare_registry.read(_read_care_plan_materials, subject="patient"),
     "care-plans": homecare_registry.read(_read_care_plans, subject="patient"),
-    "care-plan-revisions": homecare_registry.read(_read_care_plan_revisions, subject="patient"),
-    "care-plan-review": homecare_registry.read(_read_care_plan_review, subject="patient"),
+    "care-plan-revisions": homecare_registry.read(_read_care_plan_revisions, subject="patient", row_refs=_CARE_PLAN),
+    "care-plan-review": homecare_registry.read(_read_care_plan_review, subject="patient", row_refs=_CARE_PLAN),
     "staff-week-counts": homecare_registry.read(_read_staff_week_counts, subject="office"),
     "count-exceptions": homecare_registry.read(_read_count_exceptions, subject="patient"),
     "period-end": homecare_registry.read(_read_period_end, subject="reference"),
@@ -1102,7 +1104,8 @@ READS = {
     "cooperation/enrollments": homecare_registry.read(_read_cooperation_enrollments, subject="office"),
     "cooperation/profile": homecare_registry.read(_read_cooperation_profile, subject="patient"),
     "cooperation/cases": homecare_registry.read(_read_cooperation_cases, subject="office"),
-    "cooperation/case": homecare_registry.read(_read_cooperation_case, subject="patient"),
+    "cooperation/case": homecare_registry.read(_read_cooperation_case, subject="patient",
+        row_refs=(("id", "pharmacy_cooperation_cases", "case_id", False),)),
     "cooperation/events": homecare_registry.read(_read_cooperation_events, subject="patient"),
     "cooperation/events/unlinked": homecare_registry.read(_read_cooperation_events_unlinked, subject="office"),
     "cooperation/contacts": homecare_registry.read(_read_cooperation_contacts, subject="office"),
@@ -1114,185 +1117,40 @@ READS = {
     "entry-stats": homecare_registry.read(_read_entry_stats, subject="office", actor="required"),
     "prep-changes": homecare_registry.read(_read_prep_changes, subject="patient"),
     "prep-defaults": homecare_registry.read(_read_prep_defaults, subject="patient"),
-    "residuals": homecare_registry.read(_read_residuals, subject="patient"),
-    "residual.history": homecare_registry.read(_read_residual_history, subject="patient"),
+    "residuals": homecare_registry.read(_read_residuals, subject="patient", row_refs=_VISIT),
+    "residual.history": homecare_registry.read(_read_residual_history, subject="patient", row_refs=(_RESIDUAL_REF,)),
     "inquiries": homecare_registry.read(_read_inquiries, subject="patient"),
-    "inquiries.of-prescription": homecare_registry.read(_read_rx_inquiries, subject="patient"),
+    "inquiries.of-prescription": homecare_registry.read(_read_rx_inquiries, subject="patient", row_refs=_PAPER_RX),
     "inquiries.timeline": homecare_registry.read(_read_inquiry_timeline, subject="patient"),
     "receipts": homecare_registry.read(_read_receipts, subject="patient"),
-    "receipts.of-prescription": homecare_registry.read(_read_rx_receipts, subject="patient"),
+    "receipts.of-prescription": homecare_registry.read(_read_rx_receipts, subject="patient", row_refs=_PAPER_RX),
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "dispensing-sources": homecare_registry.read(dispensing_api.read, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
     "drug-timeline": homecare_registry.read(_read_drug_timeline, subject="patient"),
     "drug-timeline.inquiries": homecare_registry.read(_read_drug_timeline_inquiries, subject="patient"),
-    "episodes": homecare_registry.read(_read_episodes, subject="patient"),
-    "work-items": homecare_registry.read(_read_work_items, subject="office"),
+    "episodes": homecare_registry.read(_read_episodes, subject="patient", row_refs=_VISIT),
+    "work-items": homecare_registry.read(_read_work_items, subject="office",
+        row_refs=(("episode", "pharmacy_visit_episodes", "episode_id", False),)),
 }
-
-
 
 
 def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None, care_events=None):
     """POST api/hc/pharmacy/<op>; one registry entry per op (#933)."""
-    spec = WRITES.get(op)
-    if spec is None:
-        raise ValueError("bad_request")
-    ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed,
-                                    care_events=care_events, confirmed_reads=set())
-    # A POST preview must resolve scope and every comparison from the same snapshot.
-    if op in ("prescription.preview", "prescription.reconcile-preview") and not db.in_transaction:
-        boundary = read_snapshot(db)
-    elif allowed is not None and spec["transactional"]:
-        # Prevent an unlink between the scope check and the handler's own (nested) transaction.
-        boundary = transaction(db)
-    else:
-        boundary = nullcontext()
-    with boundary:
-        _require_write_scope(db, op, body, ctx.allowed)
-        result = spec["handler"](db, body, op, ctx)
+    return homecare_scope.write_module(ROUTES, db, op, body, actor=actor, registry=registry, staff_id=staff_id,
+                                       allowed=allowed, care_events=care_events)
+
+
+@contextmanager
+def _pending_reads(db, op, ctx):
+    """Consume a confirmed draft only after the outermost write has committed."""
+    ctx.confirmed_reads = set()
+    yield
     if op in ("prescription.create", "prescription.reconcile") and not db.in_transaction:
         # Only a new save records verified IDs. Replaying a receipt never consumes a draft.
         for read_id in ctx.confirmed_reads:
             read_session.consume(read_id)
-    return result
-
-
-# ---- write-side launch scope (#1206 item 4): no write reaches a patient outside the launch scope ----
-
-# Write ops that name their patient indirectly, through a record id in the body or its ``values``:
-# ``op -> ((key, table, column, nested), ...)``, resolved with the same ``require_row_patient_scope``
-# the reads use. The tables and columns are fixed literals here, never request input.
-_INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
-_RESIDUAL_REF = ("item_key", "pharmacy_residual_items", "item_key", False)
-_USE_REFS = (_RESIDUAL_REF, ("prescription", "pharmacy_prescriptions", "prescription_id", False))
-_RECONCILE_REFS = (("read_source_id", "pharmacy_dispensing_sources", "read_source_id", False),
-                   ("prescription_id", "pharmacy_prescriptions", "prescription_id", False))
-_WRITE_ROW_REFS = {
-    "goal.record": (("supersedes", "pharmacy_wish_goals", "goal_id", False),
-                    ("wish_id", "pharmacy_wishes", "wish_id", True),
-                    ("problem_id", "pharmacy_problems", "problem_id", True),
-                    ("use_id", "pharmacy_intervention_outcomes", "outcome_id", True)),
-    "goal.report": (("goal_id", "pharmacy_wish_goals", "goal_id", False),),
-    "change-reason.create": (("prescription_id", "pharmacy_prescriptions", "prescription_id", False),
-                             ("previous_id", "pharmacy_prescriptions", "prescription_id", False),
-                             ("cause_id", "pharmacy_change_causes", "cause_id", False)),
-    "change-reason.remove": (("id", "pharmacy_change_reasons", "reason_id", False),),
-    "life-rule.save": (("supersedes", "pharmacy_life_rules", "rule_id", False),),
-    "life-event.save": (("supersedes", "pharmacy_life_events", "event_id", False),
-                        ("prescription_id", "pharmacy_prescriptions", "prescription_id", True),
-                        ("rule_id", "pharmacy_life_rules", "rule_id", True),
-                        ("outcome_id", "pharmacy_intervention_outcomes", "outcome_id", True)),
-    "life-exception.save": (("supersedes", "pharmacy_life_exceptions", "exception_id", False),
-                            ("rule_id", "pharmacy_life_rules", "rule_id", True)),
-    "onsite.save": (("visit", "visits", "visit_id", False),),
-    "problem.decide": (("problem", "pharmacy_problems", "problem_id", False),),
-    "round.record": (("inquiry", "pharmacy_inquiries", "inquiry_id", False),
-                     ("supersedes", "pharmacy_intervention_rounds", "round_id", False)),
-    "wish.record": (("supersedes", "pharmacy_wishes", "wish_id", False),
-                    ("fact_id", "pharmacy_hearing_facts", "fact_id", True)),
-    "hearing.save": (("visit", "visits", "visit_id", False),),
-    "hearing.withdraw": (("visit", "visits", "visit_id", False), ("id", "pharmacy_hearing_facts", "fact_id", False)),
-    "hearing-reuse.save": (("visit", "visits", "visit_id", False),
-                           ("id", "pharmacy_hearing_facts", "fact_id", False)),
-    "home-observation.save": (("visit_id", "visits", "visit_id", True),
-                              ("supersedes", "pharmacy_home_observations", "observation_id", False)),
-    "matching.link": (_INQUIRY_REF,),
-    "outcome.record": (_INQUIRY_REF, ("supersedes", "pharmacy_intervention_outcomes", "outcome_id", False),
-                       ("carryover_id", "visit_carryovers", "carryover_id", False),
-                       ("use_id", "pharmacy_intervention_outcomes", "outcome_id", True)),
-    "residual.preview": _USE_REFS,
-    "residual.use": _USE_REFS,
-    "residual.cancel-use": _USE_REFS,
-    "residual.save": (_RESIDUAL_REF, ("visit_id", "visits", "visit_id", True)),
-    "residual.check": (("visit_id", "visits", "visit_id", True),),
-    "residual.take-back": (_RESIDUAL_REF,),
-    "residual.remove": (_RESIDUAL_REF,),
-    "inquiry.save": (_INQUIRY_REF, ("residual_item_key", "pharmacy_residual_items", "item_key", True), ("visit_id", "visits", "visit_id", True),
-                     ("prescription_id", "pharmacy_prescriptions", "prescription_id", True)),
-    "inquiry.send": (_INQUIRY_REF,),
-    "inquiry.answer": (_INQUIRY_REF,),
-    "inquiry.resolve": (_INQUIRY_REF, ("reflected_prescription_id", "pharmacy_prescriptions", "prescription_id", False)),
-    "inquiry.withdraw": (_INQUIRY_REF,),
-    "receipt.record": (("visit_id", "visits", "visit_id", True), ("file_id", "patient_files", "file_id", True)),
-    "receipt.link": (("id", "pharmacy_rx_receipts", "receipt_id", False),
-                     ("prescription", "pharmacy_prescriptions", "prescription_id", False)),
-    "receipt.instruction": (("id", "pharmacy_rx_receipts", "receipt_id", False),),
-    "receipt.unlink": (("id", "pharmacy_rx_receipts", "receipt_id", False),),
-    "receipt.cancel": (("id", "pharmacy_rx_receipts", "receipt_id", False),),
-    "dispensing.create": (("prescription", "pharmacy_prescriptions", "prescription_id", False),
-                          ("episode_id", "pharmacy_visit_episodes", "episode_id", False)),
-    "dispensing.step": (("id", "pharmacy_dispensing_orders", "order_id", False),),
-    "dispensing.schedule": (("id", "pharmacy_dispensing_orders", "order_id", False),
-                            ("episode_id", "pharmacy_visit_episodes", "episode_id", False)),
-    "dispensing.cancel": (("id", "pharmacy_dispensing_orders", "order_id", False),),
-    "dispensing.issue": (("id", "pharmacy_dispensing_orders", "order_id", False),),
-    "external-visit.accompany": (("id", "external_visits", "external_id", False),),
-    "joint-multi.confirm": (("visit_id", "visits", "visit_id", False),),
-    "visit-record.create": (("visit_id", "visits", "visit_id", True),),
-    "visit-record.update": (("id", "pharmacy_visit_records", "record_id", False),),
-    "visit-record.confirm": (("id", "pharmacy_visit_records", "record_id", False),),
-    "visit-record.correct": (("id", "pharmacy_visit_records", "record_id", False),),
-    "report.draft": (("record_id", "pharmacy_visit_records", "record_id", False),),
-    "visit-report.prepare": (("record_id", "pharmacy_visit_records", "record_id", False),),
-    "report.confirm": (("id", "pharmacy_reports", "report_id", False),),
-    "report.provided": (("id", "pharmacy_reports", "report_id", False),),
-    "care-plan-document.issue": (("plan_id", "pharmacy_care_plans", "plan_id", False),),
-    "care-plan.update": (("id", "pharmacy_care_plans", "plan_id", False),),
-    "care-plan.confirm": (("id", "pharmacy_care_plans", "plan_id", False),),
-    "care-plan.revise": (("id", "pharmacy_care_plans", "plan_id", False),),
-    "cooperation/case.update": (("id", "pharmacy_cooperation_cases", "case_id", False),),
-    "cooperation/contact.update": (("id", "pharmacy_cooperation_direct_contacts", "contact_id", False),),
-    "cooperation/incident.update": (("id", "pharmacy_cooperation_incidents", "incident_id", False),),
-    "prescription.create": (("copied_from", "pharmacy_prescriptions", "prescription_id", True),),
-    "prescription.reconcile-preview": _RECONCILE_REFS,
-    "prescription.reconcile": _RECONCILE_REFS,
-    "prescription.update": (("id", "pharmacy_prescriptions", "prescription_id", False),),
-    "prescription.void": (("id", "pharmacy_prescriptions", "prescription_id", False),
-                          ("superseded_by", "pharmacy_prescriptions", "prescription_id", False)),
-    "prescription.restore": (("id", "pharmacy_prescriptions", "prescription_id", False),),
-    "prescription.confirm-periods": (("id", "pharmacy_prescriptions", "prescription_id", False),),
-    "prescription.copy-text": (("id", "pharmacy_prescriptions", "prescription_id", False),),
-    "chart-copy.text": (("id", "pharmacy_visit_records", "record_id", False),),
-    "chart-copy.mark": (("id", "pharmacy_visit_records", "record_id", False),),
-    "chart-copy.reverse": (("id", "pharmacy_chart_copies", "copy_id", False),),
-    "report-copy.mark": (("id", "documents", "document_id", False),),
-    "report-copy.reverse": (("id", "documents", "document_id", False),
-                            ("copy_id", "pharmacy_report_copies", "copy_id", False)),
-    "coverage.update": (("id", "patient_coverages", "coverage_id", False),),
-    "care-review.record": (("coverage_id", "patient_coverages", "coverage_id", True),
-                           ("certificate_id", "patient_files", "file_id", True),
-                           ("share_card_id", "patient_files", "file_id", True)),
-    "visit-tasks.save": (("id", "visits", "visit_id", False),),
-    "count-exception.update": (("id", "pharmacy_count_exceptions", "exception_id", False),),
-    "count-exception.end": (("id", "pharmacy_count_exceptions", "exception_id", False),),
-    "supply.adjust": (("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),
-                      ("observation", "pharmacy_supply_observations", "observation_id", False)),
-    "supply-observation.save": (("visit_id", "visits", "visit_id", True),
-                                ("basis_prescription_id", "pharmacy_prescriptions", "prescription_id", True)),
-    "supply.clear": (("id", "pharmacy_supply_adjustments", "adjustment_id", False),),
-    "drug-link.remove": (("id", "pharmacy_drug_links", "link_id", False),),
-    # A cause joins a prescription to a visit or an inquiry: each id must be within the launch scope.
-    "change-cause.create": (("prescription_id", "pharmacy_prescriptions", "prescription_id", False),
-                            ("visit_id", "visits", "visit_id", False),
-                            ("inquiry_id", "pharmacy_inquiries", "inquiry_id", False)),
-    "change-cause.remove": (("id", "pharmacy_change_causes", "cause_id", False),),
-    **{f"visit-run.{action}": (("visit", "visits", "visit_id", False),)
-       for action in ("progress", "save", "block", "finish")},
-    "episode.create": (("visit_id", "visits", "visit_id", True),),
-    "episode.update": (("id", "pharmacy_visit_episodes", "episode_id", False),),
-    "episode.transition": (("episode_id", "pharmacy_visit_episodes", "episode_id", False),),
-    "work_item.create": (("episode_id", "pharmacy_visit_episodes", "episode_id", True),),
-    "work_item.update": (("id", "pharmacy_work_items", "work_item_id", False),),
-    "work_item.assign": (("id", "pharmacy_work_items", "work_item_id", False),),
-    "work_item.transition": (("id", "pharmacy_work_items", "work_item_id", False),),
-}
-
-# Writes that rewrite rows across the whole office whatever patient they started from: a source merge
-# or backfill rewrites the prescriptions of every patient, in scope or not. They cannot be partial,
-# so a restricted launch refuses them entirely — the same answer as the office-wide copy-out documents.
-_OFFICE_WIDE_WRITES = frozenset({"source.merge", "source.unmerge", "source.backfill", "read-mapping.remove"})
 
 
 _RECORD_OUTCOME_REFS = (
@@ -1306,27 +1164,6 @@ _RECORD_ROUND_REFS = (
     ("record", "pharmacy_visit_records", "record_id", False),
     ("supersedes", "pharmacy_record_intervention_rounds", "round_id", False),
 )
-
-
-def _require_write_scope(db, op, body, allowed):
-    """Refuse a write that targets a patient outside the launch scope with ``project_not_allowed`` (#1206).
-
-    The shared write guard ``homecare_links.require_write_scope`` checks the direct keys and this op's
-    record-id references; the building pair's ``patient_a``/``patient_b`` are checked beside it. The whole
-    office (``allowed`` None) is never refused, and reference-data ops (drug adoption, usage presets)
-    carry no patient key at all."""
-    if allowed is None or not isinstance(body, dict):
-        return
-    if op in _OFFICE_WIDE_WRITES:
-        raise ValueError("project_not_allowed")
-    refs = _WRITE_ROW_REFS.get(op, ())
-    if op == "outcome.record" and "record_id" in body:
-        refs = _RECORD_OUTCOME_REFS
-    elif op == "round.record" and "record" in body:
-        refs = _RECORD_ROUND_REFS
-    homecare_links.require_write_scope(db, allowed, body, refs)
-    for key in ("patient_a", "patient_b"):
-        homecare_links.require_params_in_scope(db, allowed, {"patient": body.get(key)})
 
 
 def _check_episode_body(body, *fields):
@@ -2101,75 +1938,125 @@ DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 
 
 WRITES = {
-    "goal.record": homecare_registry.write(pharmacy_goals.write, level="clinical_confirm"),
-    "goal.report": homecare_registry.write(pharmacy_goals.write, level="clinical_confirm"),
-    "problem.decide": homecare_registry.write(pharmacy_problem_candidates.write, level="clinical_confirm"),
-    "round.record": homecare_registry.write(pharmacy_rounds.write, level="clinical_confirm"),
-    "change-reason.create": homecare_registry.write(pharmacy_change_reasons.write, level="clinical_confirm"),
-    "change-reason.remove": homecare_registry.write(pharmacy_change_reasons.write, level="clinical_confirm"),
-    "life-rule.save": homecare_registry.write(pharmacy_life.write, level="nonclinical_write",
-                                              dated_request_key=True),
-    "life-event.save": homecare_registry.write(pharmacy_life_timeline.write, level="nonclinical_write",
-                                               dated_request_key=True),
-    "life-exception.save": homecare_registry.write(pharmacy_life.write, level="nonclinical_write",
-                                                   dated_request_key=True),
+    "goal.record": homecare_registry.write(pharmacy_goals.write, level="clinical_confirm",
+        row_refs=(("supersedes", "pharmacy_wish_goals", "goal_id", False),
+                  ("wish_id", "pharmacy_wishes", "wish_id", True),
+                  ("problem_id", "pharmacy_problems", "problem_id", True),
+                  ("use_id", "pharmacy_intervention_outcomes", "outcome_id", True))),
+    "goal.report": homecare_registry.write(pharmacy_goals.write, level="clinical_confirm",
+        row_refs=(("goal_id", "pharmacy_wish_goals", "goal_id", False),)),
+    "problem.decide": homecare_registry.write(pharmacy_problem_candidates.write, level="clinical_confirm",
+        row_refs=(("problem", "pharmacy_problems", "problem_id", False),)),
+    "round.record": homecare_registry.write(pharmacy_rounds.write, level="clinical_confirm",
+        row_refs=(("inquiry", "pharmacy_inquiries", "inquiry_id", False),
+                  ("supersedes", "pharmacy_intervention_rounds", "round_id", False)),
+        alternate=("record", _RECORD_ROUND_REFS)),
+    "change-reason.create": homecare_registry.write(pharmacy_change_reasons.write, level="clinical_confirm",
+        row_refs=(("prescription_id", "pharmacy_prescriptions", "prescription_id", False),
+                  ("previous_id", "pharmacy_prescriptions", "prescription_id", False),
+                  ("cause_id", "pharmacy_change_causes", "cause_id", False))),
+    "change-reason.remove": homecare_registry.write(pharmacy_change_reasons.write, level="clinical_confirm",
+        row_refs=(("id", "pharmacy_change_reasons", "reason_id", False),)),
+    "life-rule.save": homecare_registry.write(pharmacy_life.write, level="nonclinical_write", dated_request_key=True,
+        row_refs=(("supersedes", "pharmacy_life_rules", "rule_id", False),)),
+    "life-event.save": homecare_registry.write(pharmacy_life_timeline.write, level="nonclinical_write", dated_request_key=True,
+        row_refs=(("supersedes", "pharmacy_life_events", "event_id", False),
+                  ("prescription_id", "pharmacy_prescriptions", "prescription_id", True),
+                  ("rule_id", "pharmacy_life_rules", "rule_id", True),
+                  ("outcome_id", "pharmacy_intervention_outcomes", "outcome_id", True))),
+    "life-exception.save": homecare_registry.write(pharmacy_life.write, level="nonclinical_write", dated_request_key=True,
+        row_refs=(("supersedes", "pharmacy_life_exceptions", "exception_id", False),
+                  ("rule_id", "pharmacy_life_rules", "rule_id", True))),
     **{"state." + action: homecare_registry.write(pharmacy_state_review.write, level="clinical_confirm")
        for action in ("confirm", "baseline", "review", "resolve")},
-    "onsite.save": homecare_registry.write(pharmacy_onsite_checks.write, level="clinical_confirm",
-                                          dated_request_key=True),
-    "wish.record": homecare_registry.write(pharmacy_wishes.write, level="clinical_confirm"),
-    "hearing.save": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft"),
-    "hearing.withdraw": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft"),
-    "hearing-reuse.save": homecare_registry.write(pharmacy_reuse.write, level="clinical_draft"),
-    "home-observation.save": homecare_registry.write(pharmacy_home_observations.write, level="nonclinical_write",
-                                                      dated_request_key=True),
+    "onsite.save": homecare_registry.write(pharmacy_onsite_checks.write, level="clinical_confirm", dated_request_key=True,
+        row_refs=_VISIT),
+    "wish.record": homecare_registry.write(pharmacy_wishes.write, level="clinical_confirm",
+        row_refs=(("supersedes", "pharmacy_wishes", "wish_id", False),
+                  ("fact_id", "pharmacy_hearing_facts", "fact_id", True))),
+    "hearing.save": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft", row_refs=_VISIT),
+    "hearing.withdraw": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft",
+        row_refs=(("visit", "visits", "visit_id", False), ("id", "pharmacy_hearing_facts", "fact_id", False))),
+    "hearing-reuse.save": homecare_registry.write(pharmacy_reuse.write, level="clinical_draft",
+        row_refs=(("visit", "visits", "visit_id", False), ("id", "pharmacy_hearing_facts", "fact_id", False))),
+    "home-observation.save": homecare_registry.write(
+        pharmacy_home_observations.write, level="nonclinical_write", dated_request_key=True,
+        row_refs=(("visit_id", "visits", "visit_id", True),
+                  ("supersedes", "pharmacy_home_observations", "observation_id", False))),
     **pharmacy_matching.WRITES,
     "discharge.save": homecare_registry.write(pharmacy_discharge.write, level="nonclinical_write"),
-    "outcome.record": homecare_registry.write(pharmacy_outcomes.write, level="clinical_confirm"),
+    "outcome.record": homecare_registry.write(pharmacy_outcomes.write, level="clinical_confirm",
+        row_refs=(_INQUIRY_REF,
+                  ("supersedes", "pharmacy_intervention_outcomes", "outcome_id", False),
+                  ("carryover_id", "visit_carryovers", "carryover_id", False),
+                  ("use_id", "pharmacy_intervention_outcomes", "outcome_id", True)),
+        alternate=("record_id", _RECORD_OUTCOME_REFS)),
     **{"problem." + action: homecare_registry.write(problems.write, level="clinical_confirm")
        for action in ("create", "update", "close", "reopen", "link", "unlink")},
-    "dispensing.create": homecare_registry.write(dispensing.write, level="nonclinical_write"),
-    "dispensing.step": homecare_registry.write(dispensing.write, level="nonclinical_write"),
-    "dispensing.schedule": homecare_registry.write(dispensing.write, level="nonclinical_write"),
-    "dispensing.cancel": homecare_registry.write(dispensing.write, level="nonclinical_write"),
-    "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write", effect="output"),
-    "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write"),
+    "dispensing.create": homecare_registry.write(dispensing.write, level="nonclinical_write",
+        row_refs=(("prescription", "pharmacy_prescriptions", "prescription_id", False),
+                  ("episode_id", "pharmacy_visit_episodes", "episode_id", False))),
+    "dispensing.step": homecare_registry.write(dispensing.write, level="nonclinical_write", row_refs=_DISPENSING_ORDER),
+    "dispensing.schedule": homecare_registry.write(dispensing.write, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_dispensing_orders", "order_id", False),
+                  ("episode_id", "pharmacy_visit_episodes", "episode_id", False))),
+    "dispensing.cancel": homecare_registry.write(dispensing.write, level="nonclinical_write", row_refs=_DISPENSING_ORDER),
+    "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write", effect="output",
+        row_refs=_DISPENSING_ORDER),
+    "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write",
+        row_refs=(("id", "external_visits", "external_id", False),)),
     "building.confirm": homecare_registry.write(_write_building_confirm, level="nonclinical_write"),
-    "joint-multi.confirm": homecare_registry.write(_write_joint_multi_confirm, level="nonclinical_write"),
-    "visit-record.create": homecare_registry.write(_write_visit_record_create, level="clinical_draft"),
-    "visit-record.update": homecare_registry.write(_write_visit_record_update, level="clinical_draft"),
-    "visit-record.confirm": homecare_registry.write(_write_visit_record_confirm, level="clinical_confirm"),
-    "visit-record.correct": homecare_registry.write(_write_visit_record_correct, level="clinical_confirm"),
-    "report.draft": homecare_registry.write(_write_report_draft, level="clinical_draft"),
-    "visit-report.prepare": homecare_registry.write(_write_visit_report_prepare, level="clinical_draft",
-                                                    transactional=False, idempotent=True),
-    "report.confirm": homecare_registry.write(_write_report_confirm, level="clinical_confirm"),
-    "report.provided": homecare_registry.write(_write_report_provided, level="nonclinical_write"),
-    "care-plan-document.issue": homecare_registry.write(_write_care_plan_document_issue, level="nonclinical_write", effect="output"),
+    "joint-multi.confirm": homecare_registry.write(_write_joint_multi_confirm, level="nonclinical_write",
+        row_refs=(("visit_id", "visits", "visit_id", False),)),
+    "visit-record.create": homecare_registry.write(_write_visit_record_create, level="clinical_draft",
+        row_refs=(("visit_id", "visits", "visit_id", True),)),
+    "visit-record.update": homecare_registry.write(_write_visit_record_update, level="clinical_draft", row_refs=_VISIT_RECORD),
+    "visit-record.confirm": homecare_registry.write(_write_visit_record_confirm, level="clinical_confirm",
+        row_refs=_VISIT_RECORD),
+    "visit-record.correct": homecare_registry.write(_write_visit_record_correct, level="clinical_confirm",
+        row_refs=_VISIT_RECORD),
+    "report.draft": homecare_registry.write(_write_report_draft, level="clinical_draft",
+        row_refs=(("record_id", "pharmacy_visit_records", "record_id", False),)),
+    "visit-report.prepare": homecare_registry.write(
+        _write_visit_report_prepare, level="clinical_draft", transactional=False, idempotent=True,
+        row_refs=(("record_id", "pharmacy_visit_records", "record_id", False),)),
+    "report.confirm": homecare_registry.write(_write_report_confirm, level="clinical_confirm", row_refs=_REPORT),
+    "report.provided": homecare_registry.write(_write_report_provided, level="nonclinical_write", row_refs=_REPORT),
+    "care-plan-document.issue": homecare_registry.write(
+        _write_care_plan_document_issue, level="nonclinical_write", effect="output",
+        row_refs=(("plan_id", "pharmacy_care_plans", "plan_id", False),)),
     "drug-timeline.print": homecare_registry.write(_write_drug_timeline_print, level="nonclinical_write", effect="output"),
     "care-plan.create": homecare_registry.write(_write_care_plan_create, level="clinical_draft"),
-    "care-plan.update": homecare_registry.write(_write_care_plan_update, level="clinical_draft"),
-    "care-plan.confirm": homecare_registry.write(_write_care_plan_confirm, level="clinical_confirm"),
-    "care-plan.revise": homecare_registry.write(_write_care_plan_revise, level="clinical_confirm"),
+    "care-plan.update": homecare_registry.write(_write_care_plan_update, level="clinical_draft", row_refs=_CARE_PLAN),
+    "care-plan.confirm": homecare_registry.write(_write_care_plan_confirm, level="clinical_confirm", row_refs=_CARE_PLAN),
+    "care-plan.revise": homecare_registry.write(_write_care_plan_revise, level="clinical_confirm", row_refs=_CARE_PLAN),
     "cooperation/enrollment.save": homecare_registry.write(_write_cooperation_enrollment_save, level="nonclinical_write"),
     "cooperation/profile.save": homecare_registry.write(_write_cooperation_profile_save, level="nonclinical_write"),
     "cooperation/profile.apply-patient": homecare_registry.write(_write_cooperation_profile_apply_patient, level="nonclinical_write"),
     "cooperation/case.create": homecare_registry.write(_write_cooperation_case_create, level="nonclinical_write"),
-    "cooperation/case.update": homecare_registry.write(_write_cooperation_case_update, level="nonclinical_write"),
+    "cooperation/case.update": homecare_registry.write(_write_cooperation_case_update, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_cooperation_cases", "case_id", False),)),
     "cooperation/contact.create": homecare_registry.write(_write_cooperation_contact_create, level="nonclinical_write"),
-    "cooperation/contact.update": homecare_registry.write(_write_cooperation_contact_update, level="nonclinical_write"),
+    "cooperation/contact.update": homecare_registry.write(_write_cooperation_contact_update, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_cooperation_direct_contacts", "contact_id", False),)),
     "cooperation/incident.create": homecare_registry.write(_write_cooperation_incident_create, level="nonclinical_write"),
-    "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update, level="nonclinical_write"),
+    "cooperation/incident.update": homecare_registry.write(_write_cooperation_incident_update, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_cooperation_incidents", "incident_id", False),)),
     "prep-default.save": homecare_registry.write(_write_prep_default, level="nonclinical_write"),
-    "prescription.create": homecare_registry.write(_write_prescription_create, level="nonclinical_write",
-                                                   dated_request_key=True),
-    "prescription.preview": homecare_registry.write(_write_prescription_preview, actor="none", transactional=False,
-                                                    idempotent=True, level="nonclinical_write"),
-    "prescription.reconcile-preview": homecare_registry.write(dispensing_api.preview, transactional=False,
-                                                              idempotent=True, level="nonclinical_write"),
-    "prescription.reconcile": homecare_registry.write(dispensing_api.reconcile, level="nonclinical_write",
-                                                      dated_request_key=True),
-    "prescription.update": homecare_registry.write(_write_prescription_update, level="nonclinical_write"),
+    "prescription.create": homecare_registry.write(
+        _write_prescription_create, level="nonclinical_write", dated_request_key=True,
+        row_refs=(("copied_from", "pharmacy_prescriptions", "prescription_id", True),)),
+    "prescription.preview": homecare_registry.write(
+        _write_prescription_preview, actor="none", transactional=False, idempotent=True, level="nonclinical_write",
+        snapshot=True),
+    "prescription.reconcile-preview": homecare_registry.write(
+        dispensing_api.preview, transactional=False, idempotent=True, level="nonclinical_write",
+        row_refs=_RECONCILE_REFS, snapshot=True),
+    "prescription.reconcile": homecare_registry.write(
+        dispensing_api.reconcile, level="nonclinical_write", dated_request_key=True,
+        row_refs=_RECONCILE_REFS),
+    "prescription.update": homecare_registry.write(_write_prescription_update, level="nonclinical_write",
+        row_refs=_PRESCRIPTION),
     # 写真の処理は DB を開かずに済ませてから呼ぶ。片はプロセスの中だけに持ち、何も書かない。
     "prescription.scan": homecare_registry.write(_write_prescription_scan, transactional=False,
                                                  level="nonclinical_write"),
@@ -2178,50 +2065,87 @@ WRITES = {
     "prescription.scan-discard": homecare_registry.write(_write_prescription_scan_discard, actor="none",
                                                          transactional=False, idempotent=True,
                                                          level="nonclinical_write"),
-    "prescription.void": homecare_registry.write(_write_prescription_void, level="nonclinical_write"),
+    "prescription.void": homecare_registry.write(_write_prescription_void, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_prescriptions", "prescription_id", False),
+                  ("superseded_by", "pharmacy_prescriptions", "prescription_id", False))),
     "coverage.create": homecare_registry.write(_write_coverage_create, level="nonclinical_write"),
-    "care-review.record": homecare_registry.write(_write_care_review, level="nonclinical_write"),
-    "visit-tasks.save": homecare_registry.write(_write_visit_tasks, level="nonclinical_write"),
+    "care-review.record": homecare_registry.write(_write_care_review, level="nonclinical_write",
+        row_refs=(("coverage_id", "patient_coverages", "coverage_id", True),
+                  ("certificate_id", "patient_files", "file_id", True),
+                  ("share_card_id", "patient_files", "file_id", True))),
+    "visit-tasks.save": homecare_registry.write(_write_visit_tasks, level="nonclinical_write",
+        row_refs=(("id", "visits", "visit_id", False),)),
     "count-exception.create": homecare_registry.write(_write_count_exception_create, level="nonclinical_write"),
-    "count-exception.update": homecare_registry.write(_write_count_exception_update, level="nonclinical_write"),
-    "count-exception.end": homecare_registry.write(_write_count_exception_end, level="nonclinical_write"),
-    "coverage.update": homecare_registry.write(_write_coverage_update, level="nonclinical_write"),
-    "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write", effect="output"),
-    "chart-copy.text": homecare_registry.write(_write_chart_copy_text, level="nonclinical_write", effect="output"),
-    "chart-copy.mark": homecare_registry.write(_write_chart_copy_mark, level="nonclinical_write"),
-    "chart-copy.reverse": homecare_registry.write(_write_chart_copy_reverse, level="nonclinical_write"),
-    "report-copy.mark": homecare_registry.write(pharmacy_report_copy.mark, level="nonclinical_write"),
-    "report-copy.reverse": homecare_registry.write(pharmacy_report_copy.reverse, level="nonclinical_write"),
-    "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
-    "residual.preview": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
-    "residual.use": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
-    "residual.cancel-use": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
-    "residual.save": homecare_registry.write(_write_residual, level="nonclinical_write"),
-    "residual.check": homecare_registry.write(_write_residual, level="nonclinical_write"),
-    "residual.take-back": homecare_registry.write(_write_residual, level="nonclinical_write"),
-    "residual.remove": homecare_registry.write(_write_residual, level="nonclinical_write"),
-    "inquiry.save": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
-    "inquiry.send": homecare_registry.write(_write_inquiry, level="clinical_confirm"),
-    "inquiry.answer": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
-    "inquiry.resolve": homecare_registry.write(_write_inquiry, level="clinical_confirm"),
-    "inquiry.withdraw": homecare_registry.write(_write_inquiry, level="nonclinical_write"),
-    "receipt.record": homecare_registry.write(_write_receipt, level="nonclinical_write"),
-    "receipt.link": homecare_registry.write(_write_receipt, level="nonclinical_write"),
-    "receipt.instruction": homecare_registry.write(_write_receipt, level="nonclinical_write"),
-    "receipt.unlink": homecare_registry.write(_write_receipt, level="nonclinical_write"),
-    "receipt.cancel": homecare_registry.write(_write_receipt, level="nonclinical_write"),
+    "count-exception.update": homecare_registry.write(_write_count_exception_update, level="nonclinical_write",
+        row_refs=_COUNT_EXCEPTION),
+    "count-exception.end": homecare_registry.write(_write_count_exception_end, level="nonclinical_write",
+        row_refs=_COUNT_EXCEPTION),
+    "coverage.update": homecare_registry.write(_write_coverage_update, level="nonclinical_write",
+        row_refs=(("id", "patient_coverages", "coverage_id", False),)),
+    "prescription.copy-text": homecare_registry.write(_write_prescription_copy_text, level="nonclinical_write", effect="output",
+        row_refs=_PRESCRIPTION),
+    "chart-copy.text": homecare_registry.write(_write_chart_copy_text, level="nonclinical_write", effect="output",
+        row_refs=_VISIT_RECORD),
+    "chart-copy.mark": homecare_registry.write(_write_chart_copy_mark, level="nonclinical_write", row_refs=_VISIT_RECORD),
+    "chart-copy.reverse": homecare_registry.write(_write_chart_copy_reverse, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_chart_copies", "copy_id", False),)),
+    "report-copy.mark": homecare_registry.write(pharmacy_report_copy.mark, level="nonclinical_write",
+        row_refs=(("id", "documents", "document_id", False),)),
+    "report-copy.reverse": homecare_registry.write(pharmacy_report_copy.reverse, level="nonclinical_write",
+        row_refs=(("id", "documents", "document_id", False),
+                  ("copy_id", "pharmacy_report_copies", "copy_id", False))),
+    "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm",
+        row_refs=_PRESCRIPTION),
+    "residual.preview": homecare_registry.write(_write_residual_use, level="clinical_confirm", row_refs=_USE_REFS),
+    "residual.use": homecare_registry.write(_write_residual_use, level="clinical_confirm", row_refs=_USE_REFS),
+    "residual.cancel-use": homecare_registry.write(_write_residual_use, level="clinical_confirm", row_refs=_USE_REFS),
+    "residual.save": homecare_registry.write(_write_residual, level="nonclinical_write",
+        row_refs=(_RESIDUAL_REF, ("visit_id", "visits", "visit_id", True))),
+    "residual.check": homecare_registry.write(_write_residual, level="nonclinical_write",
+        row_refs=(("visit_id", "visits", "visit_id", True),)),
+    "residual.take-back": homecare_registry.write(_write_residual, level="nonclinical_write", row_refs=(_RESIDUAL_REF,)),
+    "residual.remove": homecare_registry.write(_write_residual, level="nonclinical_write", row_refs=(_RESIDUAL_REF,)),
+    "inquiry.save": homecare_registry.write(_write_inquiry, level="nonclinical_write",
+        row_refs=(_INQUIRY_REF,
+                  ("residual_item_key", "pharmacy_residual_items", "item_key", True),
+                  ("visit_id", "visits", "visit_id", True),
+                  ("prescription_id", "pharmacy_prescriptions", "prescription_id", True))),
+    "inquiry.send": homecare_registry.write(_write_inquiry, level="clinical_confirm", row_refs=(_INQUIRY_REF,)),
+    "inquiry.answer": homecare_registry.write(_write_inquiry, level="nonclinical_write", row_refs=(_INQUIRY_REF,)),
+    "inquiry.resolve": homecare_registry.write(_write_inquiry, level="clinical_confirm",
+        row_refs=(_INQUIRY_REF, ("reflected_prescription_id", "pharmacy_prescriptions", "prescription_id", False))),
+    "inquiry.withdraw": homecare_registry.write(_write_inquiry, level="nonclinical_write", row_refs=(_INQUIRY_REF,)),
+    "receipt.record": homecare_registry.write(_write_receipt, level="nonclinical_write",
+        row_refs=(("visit_id", "visits", "visit_id", True), ("file_id", "patient_files", "file_id", True))),
+    "receipt.link": homecare_registry.write(_write_receipt, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_rx_receipts", "receipt_id", False),
+                  ("prescription", "pharmacy_prescriptions", "prescription_id", False))),
+    "receipt.instruction": homecare_registry.write(_write_receipt, level="nonclinical_write", row_refs=_RECEIPT),
+    "receipt.unlink": homecare_registry.write(_write_receipt, level="nonclinical_write", row_refs=_RECEIPT),
+    "receipt.cancel": homecare_registry.write(_write_receipt, level="nonclinical_write", row_refs=_RECEIPT),
     # Any staff member may record a count; confirming it asks for clinical_confirm itself.
-    "supply-observation.save": homecare_registry.write(_write_supply_observation, level="nonclinical_write"),
-    "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm"),
-    "supply.clear": homecare_registry.write(_write_supply_clear, level="clinical_confirm"),
+    "supply-observation.save": homecare_registry.write(_write_supply_observation, level="nonclinical_write",
+        row_refs=(("visit_id", "visits", "visit_id", True),
+                  ("basis_prescription_id", "pharmacy_prescriptions", "prescription_id", True))),
+    "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm",
+        row_refs=(("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),
+                  ("observation", "pharmacy_supply_observations", "observation_id", False))),
+    "supply.clear": homecare_registry.write(_write_supply_clear, level="clinical_confirm",
+        row_refs=(("id", "pharmacy_supply_adjustments", "adjustment_id", False),)),
     "drug-link.create": homecare_registry.write(_write_drug_link_create, level="clinical_confirm"),
-    "drug-link.remove": homecare_registry.write(_write_drug_link_remove, level="clinical_confirm"),
-    "change-cause.create": homecare_registry.write(_write_change_cause_create, level="clinical_confirm"),
-    "change-cause.remove": homecare_registry.write(_write_change_cause_remove, level="clinical_confirm"),
-    "source.merge": homecare_registry.write(_write_source_merge, level="nonclinical_write"),
-    "source.unmerge": homecare_registry.write(_write_source_unmerge, level="nonclinical_write"),
-    "source.backfill": homecare_registry.write(_write_source_backfill, level="nonclinical_write"),
-    "prescription.restore": homecare_registry.write(_write_prescription_restore, level="nonclinical_write"),
+    "drug-link.remove": homecare_registry.write(_write_drug_link_remove, level="clinical_confirm",
+        row_refs=(("id", "pharmacy_drug_links", "link_id", False),)),
+    "change-cause.create": homecare_registry.write(_write_change_cause_create, level="clinical_confirm",
+        row_refs=(("prescription_id", "pharmacy_prescriptions", "prescription_id", False),
+                  ("visit_id", "visits", "visit_id", False),
+                  ("inquiry_id", "pharmacy_inquiries", "inquiry_id", False))),
+    "change-cause.remove": homecare_registry.write(_write_change_cause_remove, level="clinical_confirm",
+        row_refs=(("id", "pharmacy_change_causes", "cause_id", False),)),
+    "source.merge": homecare_registry.write(_write_source_merge, level="nonclinical_write", office_wide=True),
+    "source.unmerge": homecare_registry.write(_write_source_unmerge, level="nonclinical_write", office_wide=True),
+    "source.backfill": homecare_registry.write(_write_source_backfill, level="nonclinical_write", office_wide=True),
+    "prescription.restore": homecare_registry.write(_write_prescription_restore, level="nonclinical_write",
+        row_refs=_PRESCRIPTION),
     "adopted-drug.add": homecare_registry.write(_write_adopted_drug_add, level="nonclinical_write"),
     "adopted-drug.remove": homecare_registry.write(_write_adopted_drug_remove, level="nonclinical_write"),
     "adopted-drug.preview": homecare_registry.write(_adopted_drug_preview, actor="none", transactional=False,
@@ -2231,25 +2155,37 @@ WRITES = {
     "usage-preset.create": homecare_registry.write(_write_usage_preset_create, level="nonclinical_write"),
     "usage-preset.update": homecare_registry.write(_write_usage_preset_update, level="nonclinical_write"),
     "usage-preset.remove": homecare_registry.write(_write_usage_preset_remove, level="nonclinical_write"),
-    "read-mapping.remove": homecare_registry.write(_write_read_mapping_remove, level="nonclinical_write"),
+    "read-mapping.remove": homecare_registry.write(_write_read_mapping_remove, level="nonclinical_write", office_wide=True),
     "usage-preset.restore": homecare_registry.write(_write_usage_preset_restore, level="nonclinical_write"),
     "usage-preset.reorder": homecare_registry.write(_write_usage_preset_reorder, level="nonclinical_write"),
     "usage-preset.preview": homecare_registry.write(_usage_preset_preview, actor="none", transactional=False,
                                                    idempotent=True, level="nonclinical_write"),
     "usage-preset.import": homecare_registry.write(_write_usage_preset_import, level="nonclinical_write"),
-    "visit-run.progress": homecare_registry.write(visit_run.write, level="nonclinical_write"),
-    "visit-run.save": homecare_registry.write(visit_run.write, level="nonclinical_write"),
-    "visit-run.block": homecare_registry.write(visit_run.write, level="nonclinical_write"),
-    "visit-run.finish": homecare_registry.write(visit_run.write, level="clinical_confirm"),
-    "episode.create": homecare_registry.write(_write_episode_create, level="nonclinical_write"),
-    "episode.update": homecare_registry.write(_write_episode_update, level="nonclinical_write"),
+    "visit-run.progress": homecare_registry.write(visit_run.write, level="nonclinical_write", row_refs=_VISIT),
+    "visit-run.save": homecare_registry.write(visit_run.write, level="nonclinical_write", row_refs=_VISIT),
+    "visit-run.block": homecare_registry.write(visit_run.write, level="nonclinical_write", row_refs=_VISIT),
+    "visit-run.finish": homecare_registry.write(visit_run.write, level="clinical_confirm", row_refs=_VISIT),
+    "episode.create": homecare_registry.write(_write_episode_create, level="nonclinical_write",
+        row_refs=(("visit_id", "visits", "visit_id", True),)),
+    "episode.update": homecare_registry.write(_write_episode_update, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_visit_episodes", "episode_id", False),)),
     # Finishing the visit, and completing an audit, a drug history or a report, ask for clinical_confirm themselves.
-    "episode.transition": homecare_registry.write(_write_episode_transition, level="nonclinical_write"),
-    "work_item.create": homecare_registry.write(_write_work_item_create, level="nonclinical_write"),
-    "work_item.update": homecare_registry.write(_write_work_item_update, level="nonclinical_write"),
-    "work_item.assign": homecare_registry.write(_write_work_item_assign, level="nonclinical_write"),
-    "work_item.transition": homecare_registry.write(_write_work_item_transition, level="nonclinical_write"),
+    "episode.transition": homecare_registry.write(_write_episode_transition, level="nonclinical_write",
+        row_refs=(("episode_id", "pharmacy_visit_episodes", "episode_id", False),)),
+    "work_item.create": homecare_registry.write(_write_work_item_create, level="nonclinical_write",
+        row_refs=(("episode_id", "pharmacy_visit_episodes", "episode_id", True),)),
+    "work_item.update": homecare_registry.write(_write_work_item_update, level="nonclinical_write", row_refs=_WORK_ITEM),
+    "work_item.assign": homecare_registry.write(_write_work_item_assign, level="nonclinical_write", row_refs=_WORK_ITEM),
+    "work_item.transition": homecare_registry.write(_write_work_item_transition, level="nonclinical_write",
+        row_refs=_WORK_ITEM),
 }
+
+
+# Derived compatibility indexes for the exhaustive route classification checks.
+_WRITE_ROW_REFS = homecare_registry.row_references(WRITES)
+_OFFICE_WIDE_WRITES = frozenset(op for op, entry in WRITES.items() if entry["scope"].office_wide)
+ROUTES = homecare_registry.ModuleRoutes(READS, WRITES, patient_keys=("patient_a", "patient_b"),
+                                        write_context=_pending_reads)
 
 
 REGISTER_WORK_SECTIONS = frozenset({"prescriptions", "sources", "reports"})

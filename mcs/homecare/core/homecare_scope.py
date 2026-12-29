@@ -1,12 +1,60 @@
 """在宅台帳の範囲指定を患者とMCS部屋の集合へ解く。"""
 from calendar import monthrange
+from contextlib import ExitStack, nullcontext
 from datetime import date
 
 import homecare_facilities as facilities
 import homecare_links
 import homecare_records
+import homecare_registry
+from homecare_store import read_snapshot, transaction
 import homecare_visits as visits
 from mcs_util import positive
+
+
+def read_module(routes: homecare_registry.ModuleRoutes, db, route, params, *, allowed, **values):
+    """Check patient ids inside the caller's snapshot, including when the module has no read table."""
+    spec = routes.reads.get(route) if routes.reads is not None else None
+    if spec is None and (routes.reads is not None or not callable(getattr(routes.api, "read", None))):
+        raise ValueError("bad_request")
+    homecare_links.require_params_in_scope(db, allowed, params)
+    if spec is not None:
+        scope = spec.get("scope", homecare_registry.DEFAULT_SCOPE)
+        homecare_links.require_references_in_scope(db, allowed, params, scope.row_refs)
+    if routes.api is not None:
+        return routes.api.read(db, route, params, allowed=allowed, **values)
+    return spec["handler"](db, params, homecare_registry.context(allowed=allowed, **values))
+
+
+def write_module(routes: homecare_registry.ModuleRoutes, db, op, body, *, allowed, **values):
+    """Authorize patient and record references inside the same boundary as the module handler."""
+    spec = routes.writes.get(op)
+    if spec is None:
+        raise ValueError("bad_request")
+    ctx = homecare_registry.context(allowed=allowed, **values)
+    scope = spec.get("scope", homecare_registry.DEFAULT_SCOPE)
+    # Preview comparisons share a snapshot. For an atomic write, an unlink must not slip between
+    # the scope check and the handler's transaction. Never lock across a non-transactional operation.
+    if scope.snapshot and not db.in_transaction:
+        boundary = read_snapshot(db)
+    elif allowed is not None and spec["transactional"]:
+        boundary = transaction(db)
+    else:
+        boundary = nullcontext()
+    # No module code runs before the guard. Its completion work must nevertheless run after commit.
+    with ExitStack() as completion:
+        with boundary:
+            if allowed is not None and isinstance(body, dict):
+                if scope.office_wide:
+                    raise ValueError("project_not_allowed")
+                homecare_links.require_write_scope(db, allowed, body, scope.references(body))
+                for key in routes.patient_keys:
+                    homecare_links.require_params_in_scope(db, allowed, {"patient": body.get(key)})
+            if routes.write_context is not None:
+                completion.enter_context(routes.write_context(db, op, ctx))
+            if routes.api is not None:
+                return routes.api.write(db, op, body, allowed=allowed, **values)
+            return spec["handler"](db, body, op, ctx)
 
 
 def ledger_version(db):

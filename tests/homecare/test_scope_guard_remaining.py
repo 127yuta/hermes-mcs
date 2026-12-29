@@ -7,7 +7,8 @@ import sqlite3
 import pytest
 
 import homecare_api
-import homecare_catalog
+import homecare_registry
+from module_testkit import all_modules, route_tables
 import homecare_links as links
 import homecare_records as records
 import homecare_visits as visits
@@ -19,7 +20,7 @@ import pharmacy_supply as supply
 from homecare_store import transaction
 from rx_testkit import historical, line
 
-REGISTRY = homecare_catalog.registry(["pharmacy"])
+REGISTRY = all_modules()
 
 ROOMS = [{"project_id": 11, "patient_name": "合成 中", "project_type": "patient"},
          {"project_id": 12, "patient_name": "合成 外", "project_type": "patient"},
@@ -322,7 +323,6 @@ REFUSED = ("ValueError", "project_not_allowed")
 
 def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(world, hidden):
     """#1206 item 5: a restricted launch cannot tell from the answer whether a record id exists."""
-    import pharmacy_api
     db, actor, *_ = world
 
     def answer(op, key, nested, value, allowed):
@@ -330,7 +330,8 @@ def test_every_indirect_write_answers_a_missing_row_like_an_out_of_scope_one(wor
         return _answer(lambda: homecare_api.write(db, op, body, registry=REGISTRY, allowed=allowed,
                                                   mcs_patients=lambda: ROOMS))
 
-    tables = {"": homecare_api._WRITE_ROW_REFS, "pharmacy/": pharmacy_api._WRITE_ROW_REFS}
+    tables = {prefix: (homecare_registry.row_references(getattr(api, "WRITES", {})) if prefix
+                       else homecare_api._WRITE_ROW_REFS) for prefix, api in route_tables(REGISTRY)}
     assert tables[""]["document.suggest"] == tables[""]["document.generate"]
     for prefix, refs in tables.items():
         for op, keys in refs.items():
@@ -392,7 +393,11 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         params = {key: str(value), **({"kind": "incident_report"} if route.endswith("template") else {})}
         return _answer(lambda: _read(db, route, params, allowed))
 
-    for route, key, table, column in probes:
+    declared = {(prefix + route, key, table, column)
+                for prefix, api in route_tables(REGISTRY)
+                for route, entry in getattr(api, "READS", {}).items()
+                for key, table, column, _ in entry["scope"].row_refs}
+    for route, key, table, column in sorted(set(probes) | declared):
         assert answer(route, key, hidden(table, column), {11}) == REFUSED, (route, key)
         assert answer(route, key, MISSING, {11}) == REFUSED, (route, key)
         assert answer(route, key, MISSING, None) != REFUSED, (route, key)

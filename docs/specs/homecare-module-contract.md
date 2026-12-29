@@ -65,7 +65,11 @@
 
 `documents` の解決は1つの契約に集約する（#1101）。`Registry` は同梱の全モジュール（`bundled`）の文書スキーマを `homecare_document_contract.Contract` へ載せ、`document_contract` として持つ。これは `bundled` を渡した構築に限る — `bundled` を省略した Registry は与えられたモジュールの宣言だけを知り、無効なモジュールの確定済み文書は解決できないので、本番の構築は常に同梱モジュールを `bundled` に渡す。無効にしたモジュールの確定済み文書は種別と版の読み方を失わない（データは消えない）一方、新しく書ける種別の一覧である `describe` の `documents` には有効なモジュールの種別と版だけが出る。同じ種別の対象（`subjects`）は、最も新しい版の宣言を `document_subjects` に出す。確定の条件（`confirmation`）と項目の資格（`Field.qualification`）は、同梱のいずれかのモジュールが宣言する資格・役割だけを名指せ、未知のものを名指す宣言は登録時に拒む。名前空間の検査で別モジュールは同じ種別を宣言できないので、種別+版の重複は1つのモジュールの内側でだけ起こりうる。登録と解決はこの経路だけを通し、core が職種固有の文書を import して直接知ることはない。文書の生成・確定・訂正・出力の経路自体は、後続の文書 issue（B系列以降）がこの契約の上に実装する。
 
-`api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date}` の並びを、患者と種類ごとに1行で返す。`kind` は `outlook_kinds` に宣言した符号だけを使う。必要なら、ほかに数えた日付の件数 `more`、補正の表示語 `adjusted`、印の表示語 `mark` を添える。見込みではなく記録済みの日付には `recorded: True` を付ける。この日付は「見込み日が近い順」の並べ替えに使わない。患者一覧の `homecare_outlook.for_patients` が次の訪問と合わせる。渡す患者は、閲覧範囲内で利用中の人だけにする。問い合わせの回数は患者数で変えない。core は種類の意味を持たず、並べる処理だけを引き受ける。フックの読取りに失敗したときや、契約に合わない行があるときは、モジュール名を `outlook_unavailable` で返す。
+職種の経路は `api/hc/<module>/` に置く。`api` の `read` と `write` が各経路の処理を受け持つ。`sheet`・`outlook`・`visit_tasks` など、職種が使わない機能は省略できる。
+
+core から呼ぶ関数と引数は [homecare_module_hooks.py](../../mcs/homecare/core/homecare_module_hooks.py) に定める。`Registry` は同梱する職種ごとに、実装した関数がキーワード引数も含めて呼出しを受けられるかを確かめる。職種の API ファイルで定義した公開関数の名前が契約にない場合も、起動時に拒む。内部だけで使う関数の名前は `_` で始める。
+
+見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date}` の並びを、患者と種類ごとに1行で返す。`kind` は `outlook_kinds` に宣言した符号だけを使う。必要なら、ほかに数えた日付の件数 `more`、補正の表示語 `adjusted`、印の表示語 `mark` を添える。見込みではなく記録済みの日付には `recorded: True` を付ける。この日付は「見込み日が近い順」の並べ替えに使わない。患者一覧の `homecare_outlook.for_patients` が次の訪問と合わせる。渡す患者は、閲覧範囲内で利用中の人だけにする。問い合わせの回数は患者数で変えない。core は種類の意味を持たず、並べる処理だけを引き受ける。フックの読取りに失敗したときや、契約に合わない行があるときは、モジュール名を `outlook_unavailable` で返す。
 
 `visit_progress(db, visit_ids)` も省略できる。訪問ごとに `{phase, departed_at, onsite_at, version}` を返し、進みを記録できるがまだ無い訪問は `None`、記録できない訪問はキーを入れない。訪問数によらず問い合わせは1回にする。core は日の訪問一覧の `progress` に載せ、`phase` が `planned` 以外の訪問を経路の計算と提案で動かさない。
 
@@ -288,6 +292,8 @@
 core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は、宣言的な registry に集める。契約は `homecare_registry` が正本である。
 
 - 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` に加えて、read と write は `level` と `effect`、read は `subject`、write は `dated_request_key` を持つ。`level` は経路に必要な段で、write では必須、read では省くと `read_only` になる。出力の記録を残す経路には `effect="output"` を付ける。段ごとの可否と出力の宣言は[在宅台帳の権限の表](homecare-permission-matrix.md)に示す。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
+- 患者の範囲を調べるための宣言は内部の `scope` に持つ。`homecare_registry.describe` の公開一覧には含めない。記録の番号で患者を指すときは、経路の `row_refs` に `(入力のキー, 表名, 列名, values の中を調べるか)` を並べる。表名と列名はコードで決め、利用者が送った値を使わない。書込みで参照先が変わる場合は `alternate` に、切替えの条件となるキーと、そのキーがあるときの参照先を指定する。
+- 職種の経路では、core が必要な権限を確かめた後、`homecare_scope.read_module`・`write_module` が患者の範囲を検査してから処理を渡す。薬局の API を直接呼ぶ場合もこの範囲検査を通る。
 - 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。core の新しい機能の経路は `homecare_api.py` に書かず、機能別の経路モジュールで宣言する。モジュールは `READS`・`WRITES`・`ROW_REFS`・`DIRECT`・`ERRORS` を公開し、`homecare_routes_extensions.MODULES` に1行足すと `homecare_api` の表へ合流する。同じ名前を二重に登録すると import 時に止まる。dispatcher が持つのは、body の形の検査・スナップショット・起動の範囲の検査・`level` の検査・`request_key` による再送の扱い・モジュールへの委譲・未登録の `bad_request` である。
 - `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。通常、トランザクションは handler か業務関数が開く。制限起動で `transactional` が真の write だけは、範囲の検査と書込みの間に連携の解除が入らないように dispatcher が先に開き、handler のトランザクションはそこへ join する。通信やファイル出力はトランザクションの内側に入れない。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理と、トランザクションの外で通信やファイルの処理をする経路は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
 - `dated_request_key` は、発行時刻で始まる受付番号を使うモジュールの write で真にする（既定は偽）。handler は自分の権限の検査をしてから `homecare_write_requests.once` を `registry` つきで呼ぶ。`once` はこの宣言がある経路だけを受け付け、保存した答えの保存期間（24時間）を過ぎた受付番号と、時刻のない受付番号を拒む。core の経路の `request_key` は `homecare_write_requests.OPS` に載せ、この宣言は使わない。
@@ -300,10 +306,10 @@ core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は
 
 | 値 | 返す情報 | 制限起動での扱い |
 | --- | --- | --- |
-| `patient` | 患者1人の情報 | handler の前に `patient`・`patient_id` を検査して拒否する。記録の id で患者を指す経路は、handler が `homecare_links.require_row_patient_scope` で検査する |
+| `patient` | 患者1人の情報 | handler の前に `patient`・`patient_id` を検査して拒否する。職種が `row_refs` に宣言した記録の id も先に検査する。入力の検証後に参照先が決まる場合は、handler が `homecare_links.require_row_patient_scope` で検査する |
 | `office` | 複数の患者にまたがる情報か、事業所の情報 | `patient`・`patient_id` は同じく検査する。そのうえで handler が行を範囲内の患者に絞るか、経路ごと拒否する |
 | `reference` | 患者の情報を含まない参照データ | `patient`・`patient_id` があれば同じく検査する |
-| `self` | 患者の登録と対応付け、連絡・タスクなど core の経路 | dispatcher は検査せず、handler が範囲外の情報を除く。モジュールの経路では使わない |
+| `self` | 患者の登録と対応付け、連絡・タスクなど core の経路 | dispatcher は検査せず、handler が範囲外の情報を除く。職種モジュールで指定すると `Registry` の構築時に拒む |
 
 ### write の `level`
 
@@ -334,10 +340,10 @@ write の op は、患者の見つけ方で分類する。分類の表はコー�
 
 | 分類 | 検査 | 表 |
 | --- | --- | --- |
-| 記録の id で患者を指す | id の行の患者を dispatcher が検査する | core と薬局の `_WRITE_ROW_REFS`（経路モジュールは `ROW_REFS`） |
+| 記録の id で患者を指す | id の行の患者を dispatcher が検査する | 各経路の `row_refs` から `_WRITE_ROW_REFS`（経路モジュールでは `ROW_REFS`）を作る |
 | 患者を直接指すか、患者に触れない | body と `values` の `patient`・`patient_id`・`patient_ids` を dispatcher が検査する。それ以外の指し方をする op は handler が検査する | core は `_DIRECT_OR_NO_PATIENT_WRITES`（経路モジュールは `DIRECT`）、薬局はテストの表 |
 | 患者と部屋の対応付け | handler が部屋を検査する | core の `_LINK_WRITES` |
-| 事業所全体の行を書き換える | 制限起動では必ず拒む | 薬局の `_OFFICE_WIDE_WRITES` |
+| 事業所全体の行を書き換える | 制限起動では必ず拒む | 薬局の経路の `office_wide=True` から `_OFFICE_WIDE_WRITES` を作る |
 
 ## 検証
 

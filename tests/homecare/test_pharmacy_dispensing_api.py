@@ -38,11 +38,10 @@ def w(tmp_path, monkeypatch):
     # Until Q18 these declarations are local to the synthetic ledger. Build dated_ops from the real registry.
     monkeypatch.setitem(pharmacy_api.READS, _HISTORY, routes.read(api.read, subject="patient"))
     monkeypatch.setitem(pharmacy_api.WRITES, _PREVIEW, routes.write(
-        api.preview, transactional=False, idempotent=True, level="nonclinical_write"))
+        api.preview, transactional=False, idempotent=True, level="nonclinical_write",
+        snapshot=True, row_refs=pharmacy_api._RECONCILE_REFS))
     monkeypatch.setitem(pharmacy_api.WRITES, _SAVE, routes.write(
-        api.reconcile, level="nonclinical_write", dated_request_key=True))
-    for op in (_PREVIEW, _SAVE):
-        monkeypatch.setitem(pharmacy_api._WRITE_ROW_REFS, op, pharmacy_api._RECONCILE_REFS)
+        api.reconcile, level="nonclinical_write", dated_request_key=True, row_refs=pharmacy_api._RECONCILE_REFS))
     registry = homecare_catalog.registry(["pharmacy"])
     path = tmp_path / "ledger.db"
     with closing(kit.connect(path)) as db, data.synthetic_ledger(db, monkeypatch) as world:
