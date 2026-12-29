@@ -179,7 +179,8 @@
 
 - 登録方法は従来どおり copy です。写し元の版番号を照合した場合に限り、登録時の監査記録と処方の取得結果に copy_origin を加えます。
 - 処方を訂正しても登録時の由来は変わらず、調剤作業は増えません。
-- 根拠: mcs/homecare/pharmacy/pharmacy_prescriptions.py、tests/homecare/test_pharmacy_do_latest.py、docs/specs/pharmacy-prescription-entry.md
+- 処方履歴を開くと、表示する処方と比較に使うページ外の前回処方をまとめて取得します。複製した処方の由来は従来どおり登録時の監査記録で照合します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_prescriptions.py、tests/homecare/test_pharmacy_do_latest.py、tests/homecare/test_prescription_timeline.py、docs/specs/pharmacy-prescription-entry.md
 
 #### 配布物を添付した直後に応答が途切れても、同じファイルを再送しません
 
