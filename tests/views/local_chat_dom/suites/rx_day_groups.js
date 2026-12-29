@@ -39,6 +39,12 @@ async function copy(h, old = record(sample())) {
   const form = h.run("rxForm")(1, null, () => {});
   await settle();
   await form.querySelector(".rx-do").onclick();
+  const whole = form.querySelector(".rx-regular-option")?.querySelector("button");
+  if (whole) {
+    await whole.onclick();
+    await settle();
+    h.type(form, old.prescription_kind || "regular", form.querySelector('[name="prescription_kind"]'));
+  }
   h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
   return form;
 }

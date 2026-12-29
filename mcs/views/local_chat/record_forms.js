@@ -316,7 +316,15 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
     for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === key));
     const [name, make] = panels.get(key);
     panel.setAttribute("aria-label", `${owner}の${name}`);
-    panel.replaceChildren(make(() => reload(key)));
+    // A superseded read can release its own selection before an editor opens.
+    const task = make(() => reload(key), () => {
+      if (panel.firstChild !== task || hasEditors(panel)) return;
+      active = "";
+      buttons.get(key).setAttribute("aria-pressed", "false");
+      panel.removeAttribute("aria-label");
+      panel.replaceChildren();
+    });
+    panel.replaceChildren(task);
   };
   for (const [key, [label]] of panels) {
     const button = el("button", label, "button", {type: "button",
