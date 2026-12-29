@@ -439,6 +439,7 @@ function rxGrid(record, options = {}) {
   const sameProduct = (line, product) => Boolean(line?.drug_name?.trim() && line.drug_name.trim() === product.name &&
     (!line.drug_code || line.drug_code === product.code) && (!line.code_system || line.code_system === product.system));
   const sameCourse = (line, product) => sameProduct(line, product) && (!line.usage || line.usage === product.usage);
+  const uniqueCourse = (line, products) => products.filter(drug => sameCourse(line, drug)).length === 1;
   const sameAdoptedProduct = (line, product, source) => {
     if (line?.drug_name) return sameProduct(line, product);
     // Match _registration_defaults. A raw prescription line inherits the
@@ -447,6 +448,27 @@ function rxGrid(record, options = {}) {
       line.drug_code && line.drug_code === product.code && line.code_system === product.system &&
       (!source || source.drug_code === line.drug_code && source.code_system === line.code_system &&
         (source.code_type === undefined || source.code_type === line.code_type));
+  };
+  const reviewedDispensingDays = (view, products) => {
+    const {registered, dispensed} = view?.layers || {};
+    if (!registered?.present || !registered.lines || !dispensed?.present || view.recheck_dispensing) return [];
+    // checked_edges covers every prescription line, including explicit non-matches.
+    // History orders lines by stored key but the registered layer can renumber them from one.
+    const pairs = view.comparisons?.registered_vs_dispensed?.rows || [];
+    const positions = [...new Set(pairs.map(pair => pair.prescription_position).filter(pos => pos != null))];
+    if (positions.length !== products.length || positions.some(pos => !Number.isSafeInteger(pos) || pos < 1)) return [];
+    return positions.sort((a, b) => a - b).map((position, i) => {
+      const matches = pairs.filter(pair => pair.prescription_position === position);
+      if (matches.length !== 1) return null;
+      const pair = matches[0], source = pair.source_position;
+      if (!Number.isSafeInteger(source) || source < 1 || pairs.filter(p => p.source_position === source).length !== 1 ||
+          !["same", "different"].includes(pair.status) ||
+          pair.changed_fields?.some(key => ["drug", "ingredient", "strength", "form"].includes(key))) return null;
+      const sources = dispensed.lines?.filter((line, index) => (line.position ?? index + 1) === source);
+      if (sources?.length !== 1) return null;
+      const [line] = sources;
+      return pair.changed_fields?.includes("brand") || sameProduct(line, products[i]) ? line.days : null;
+    });
   };
   // The input order belongs to this one read. Keep only the resulting facts on stable row keys.
   const daySources = (rec, saved = false) => {
@@ -457,8 +479,7 @@ function rxGrid(record, options = {}) {
     const snapshot = {byKey: new Map(), hasPaper: Boolean(paper), dispensing: new Map()};
     const edition = saved ? rec : originRecord;
     if (["patient_id", "prescription_id", "version"].some(key => registered?.header?.[key] != null &&
-        edition?.[key] != null && registered.header[key] !== edition[key])) return snapshot;
-    snapshot.revokeDispensing = view?.recheck_dispensing || layers?.dispensed?.present === false;
+        edition?.[key] != null && registered.header[key] !== edition[key])) return {...snapshot, obsolete: true};
     const rows = allRows().filter(row => row.inputs.drug_name.value.trim());
     const products = rows.map(dayProduct);
     const paperId = (product, index) => {
@@ -479,33 +500,22 @@ function rxGrid(record, options = {}) {
       // reused Rp number. Require a unique course in both directions instead.
       const matches = (line, drug) => line.drug_code && line.code_system && sameCourse(line, drug);
       const candidates = paper.lines.filter(line => matches(line, product));
-      if (candidates.length !== 1 || products.filter(drug => matches(candidates[0], drug)).length !== 1) return null;
+      if (candidates.length !== 1 || !uniqueCourse(candidates[0], products)) return null;
       // Deleting a duplicate or typing the same course into another row does
       // not establish a new link to the paper in an existing prescription.
       const id = paper.lines.indexOf(candidates[0]) + 1;
       const original = originRecord?.days;
       return original?.hasPaper && currentDays(original, product)?.paperId !== id ? null : id;
     };
-    // Only checked one-to-one pairs identify a dispensing result. A legacy index is positional.
-    const pairs = view?.comparisons?.registered_vs_dispensed?.rows || [];
-    const dispensedLine = (position, product) => {
-      if (!registered?.present || !registered.lines || !layers?.dispensed?.present || snapshot.revokeDispensing) return null;
-      const matches = pairs.filter(pair => pair.prescription_position === position);
-      if (matches.length !== 1) return null;
-      const pair = matches[0], source = pair.source_position;
-      if (!Number.isSafeInteger(source) || source < 1 || pairs.filter(p => p.source_position === source).length !== 1 ||
-          !["same", "different"].includes(pair.status) ||
-          pair.changed_fields?.some(key => ["drug", "ingredient", "strength", "form"].includes(key))) return null;
-      const line = layers.dispensed.lines?.[source - 1];
-      return pair.changed_fields?.includes("brand") || sameProduct(line, product) ? line : null;
-    };
+    const dispensed = reviewedDispensingDays(view, products);
     products.forEach((product, i) => {
       if (registered?.lines && (registered.lines.length !== products.length || !sameCourse(registered.lines[i], product))) return;
       const source = rec.lines?.[i];
       if (rec.lines && (rec.lines.length !== products.length || !sameCourse(source, product))) return;
-      const id = paperId(product, i);
-      snapshot.byKey.set(product.key, {product, saved: saved ? source?.days : null, paperId: id, paper: id && paper.lines[id - 1].days});
-      const days = dispensedLine(i + 1, product)?.days;
+      const id = paperId(product, i), original = id && paper.lines[id - 1];
+      snapshot.byKey.set(product.key, {product, saved: saved ? source?.days : null, paperId: id,
+        paper: original?.days, legacyPaper: !trace && original});
+      const days = dispensed[i];
       if (days != null) snapshot.dispensing.set(product.key, {days, line: grid.mixComponent(rows[i])});
     });
     return snapshot;
@@ -518,10 +528,30 @@ function rxGrid(record, options = {}) {
     const facts = snapshot?.byKey.get(product.key);
     return facts && rxEqual(facts.product, product) ? facts : null;
   };
+  const currentPaper = facts => {
+    // An incomplete dose still counts as a competing drug, even when no preview can run.
+    if (facts?.legacyPaper && !uniqueCourse(facts.legacyPaper, allRows().map(dayProduct))) return null;
+    return facts?.paper;
+  };
   const currentDispensing = row => {
     const snapshot = comparison ? comparison.days : originRecord?.days;
     const fact = snapshot?.dispensing.get(row.dataset.key);
     return fact && rxEqual(fact.line, grid.mixComponent(row)) ? fact.days : null;
+  };
+  const retireSavedDispensing = () => {
+    const saved = originRecord?.days?.dispensing;
+    if (!saved?.size) return;
+    // A newer comparison supersedes the saved result, including a change in dispensed days.
+    if (comparison) {
+      if (!comparison.days?.obsolete) saved.clear();
+      return;
+    }
+    // A changed or removed line needs a fresh check, even if restored before the debounce expires.
+    const live = new Map(allRows().map(row => [row.dataset.key, row]));
+    for (const key of saved.keys()) {
+      const row = live.get(key);
+      if (!row || currentDispensing(row) == null) saved.delete(key);
+    }
   };
   const rxKind = () => {
     const live = grid.prescriptionKind?.() ?? table.closest("form")?.querySelector('[name="prescription_kind"]')?.value;
@@ -543,7 +573,7 @@ function rxGrid(record, options = {}) {
       const product = dayProduct(row);
       if (!product.name) continue;
       const stored = currentDays(originRecord?.days, product);
-      const paper = (comparison?.days?.hasPaper ? currentDays(comparison.days, product) : stored)?.paper;
+      const paper = currentPaper(comparison?.days?.hasPaper ? currentDays(comparison.days, product) : stored);
       const dispensed = currentDispensing(row);
       const paperDiff = differs(paper), dispDiff = differs(dispensed);
       if (paperDiff) paperDiffs.push({row, days: String(paper)});
@@ -584,9 +614,7 @@ function rxGrid(record, options = {}) {
   grid.hasPriorRegimenChange = (key, binding) => Boolean(confirmedPriorChanges.get(key)?.has(binding));
   grid.setComparison = data => {
     comparison = data ? {data, days: daySources(data), schedules: grid.comparedSchedules?.()} : null;
-    // Discarding a preview (including an invalid draft or a failed retry)
-    // must not restore a dispensing link revoked for this prescription edition.
-    if (comparison?.days?.revokeDispensing) originRecord?.days?.dispensing.clear();
+    retireSavedDispensing();
     rebuildComparison();
     for (const rp of rps()) rp.refreshHead();
   };
