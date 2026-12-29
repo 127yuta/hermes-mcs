@@ -15,6 +15,7 @@ function sourceOf(record) {
 
 async function checkPreviousChoice() {
   const h = rxWorkspaceHarness();
+  let form;
   try {
     const old = rxPreviousRecord({institution: "合成旧館", department: "旧内科", effective_source_id: 20,
       dispensed_on: "2026-11-21", entry_method: "read", read_source_kind: "techo"});
@@ -29,7 +30,7 @@ async function checkPreviousChoice() {
       values: {packs: [], drugs: [], print: [], crush_all: false, note: "", holder: ""}}]};
     // None of the choices needs to be on the first page. Only the selected version is read in full.
     h.answers[route] = params => ({items: params.id ? [old] : [], more: false, previous});
-    const form = h.run("rxForm")(1, null, () => {});
+    form = h.run("rxForm")(1, null, () => {});
     await settle();
     await form.querySelector(".rx-do").onclick();
     const menu = content(form.querySelector(".rx-do-menu"));
@@ -102,7 +103,10 @@ async function checkPreviousChoice() {
     assert.ok(next.every(item => !content(item).includes("旧館")));
     assert.ok(next.some(item => split.test(content(item))));
     assert.ok(next.some(item => /合成乙医院.*総使用3回.*処方ID 9.*同日交付のほかの処方1件/.test(content(item))));
-  } finally {h.restore();}
+  } finally {
+    form?.remove();
+    h.restore();
+  }
 }
 
 async function checkPreviousDates() {
@@ -651,9 +655,15 @@ async function checkReplacementRecovery(change, timing) {
     const suggestion = form.querySelector(".rx-start-suggestion");
     const details = [];
     h.answers[route] = params => {details.push(params.id); return page(params);};
+    let seen;
     document.hidden = true;
     form.entryVisibility(true);
     const loseStaff = () => install(change === "missing" ? [] : [{...staff[0], active: false}]);
+    const restoreStaff = () => {
+      assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
+      seen = details.length;
+      install(staff);
+    };
     if (timing === "hidden") {pending.get(8)(); await settle();}
     if (change === "patient") h.answers["hc/patient"] = null;
     else if (timing === "hidden") loseStaff();
@@ -668,7 +678,7 @@ async function checkReplacementRecovery(change, timing) {
           h.model.staff = [];
           suggestion.click();
         } else loseStaff();
-        if (timing === "early") install(staff);
+        if (timing === "early") restoreStaff();
       }
       pending.get(8)();
       await settle();
@@ -676,17 +686,19 @@ async function checkReplacementRecovery(change, timing) {
     pending.get(7)();
     await settle();
     assert.equal(form.grid.collect().lines[0].started_on, null);
-    assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
     assert.equal(h.created().length, 0);
-    const seen = details.length;
     if (change === "patient") {
+      assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
+      seen = details.length;
       h.answers["hc/patient"] = {patient: h.patient};
       assert.ok(!form.querySelector(".rx-entry-return").hidden);
       await button(form.querySelector(".rx-entry-return"), "もう一度確認").onclick();
-    } else {
-      install(staff);
-      button(form, "差分・確認").click();
-      button(form, "入力に戻る").click();
+    } else if (timing !== "early") {
+      restoreStaff();
+      if (timing === "press") {
+        button(form, "差分・確認").click();
+        button(form, "入力に戻る").click();
+      }
     }
     await settle();
     assert.equal(issued.value, "2026-12-23");
@@ -706,6 +718,68 @@ async function checkReplacementRecovery(change, timing) {
     assert.equal(form.grid.viewSource().prescription_id, 8);
     assert.equal(issued.value, "");
   });
+}
+
+async function checkStaffSources(change, late) {
+  const h = rxWorkspaceHarness(), {user, staff} = h.model, hidden = document.hidden;
+  h.model.user = staff[0];
+  const install = h.run("installStaff"), [old, next] = replacementRecords();
+  const picker = "hc/pharmacy/sources";
+  const choices = name => ({items: [{source_id: 22, name}], institutions: [name]});
+  let release;
+  h.answers[picker] = choices("合成の旧医院");
+  h.answers[route] = () => new Promise(resolve => {release = () => resolve({previous: [sourceOf(old)]});});
+  const form = h.run("rxForm")(1, null, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const buttonDo = form.querySelector(".rx-do"), area = form.querySelector(".rx-source-picker");
+    assert.match(content(area), /合成の旧医院/);
+    const issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "2026-12-23", issued);
+    install(change === "missing" ? [] : [{...staff[0], active: false}]);
+    if (!late) {release(); await settle();}
+    assert.ok(area.hidden && buttonDo.disabled);
+    assert.equal(form.reviewPatient(), null);
+    const reads = h.reads.length;
+    h.answers[picker] = choices("合成の新医院");
+    h.answers[route] = {items: [next], previous: [sourceOf(next)]};
+    if (late) {
+      document.hidden = true;
+      h.answers["hc/patient"] = null;
+    }
+    install(staff);
+    install(staff);
+    if (late) {
+      assert.equal(h.reads.length, reads, "wait until the entry is visible");
+      document.hidden = false;
+      await form.entryVisibility(false);
+      release();
+      assert.ok(!form.entryResume.ready() && !form.reviewPatient());
+      h.answers["hc/patient"] = {patient: h.patient};
+      await button(form.querySelector(".rx-entry-return"), "もう一度確認").onclick();
+    }
+    await settle();
+    assert.equal(h.reads.slice(reads).filter(([path]) => path === "hc/patient").length, late ? 2 : 1);
+    for (const name of [route, picker]) {
+      assert.equal(h.reads.slice(reads).filter(([path]) => path === name).length, 1, name);
+    }
+    assert.ok(form.entryResume.ready() && form.reviewPatient());
+    assert.ok(!area.hidden && !buttonDo.disabled && !buttonDo.hidden);
+    assert.match(content(area), /合成の新医院/);
+    assert.match(content(buttonDo), /合成医院B/);
+    assert.equal(issued.value, "2026-12-23");
+    assert.equal(h.reviews.length, 0);
+    await buttonDo.onclick();
+    assert.equal(h.reviews[0].accept, "置き換える");
+    assert.equal(form.grid.viewSource().prescription_id, 8);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    form.remove();
+    h.model.user = user;
+    document.hidden = hidden;
+    h.restore();
+  }
 }
 
 async function checkStaffDraft() {
@@ -1292,6 +1366,12 @@ async function checkInterruptedPatient(order, change) {
     const day = form.querySelector('[name="issued_on"]');
     form.grid.load([rxElectronicLine("合成手入力錠")], [], [], [1]);
     h.type(form, "2026-12-23", day);
+    const note = form.querySelector('[name="note"]');
+    if (change === "failed") {
+      h.type(form, "合成のメモ", note);
+      form.grid.openPrep("group", form.grid.rows()[0]);
+      h.type(form, "未反映の合成指示", form.querySelector('[name="prep_label"]'));
+    }
     const patients = [], sources = [];
     h.answers["hc/patient"] = () => new Promise(resolve => patients.push(resolve));
     h.answers[route] = () => new Promise(resolve => sources.push(resolve));
@@ -1331,6 +1411,15 @@ async function checkInterruptedPatient(order, change) {
       h.answers["hc/patient"] = {patient: fresh};
       h.answers[route] = page;
       await button(form.querySelector(".rx-entry-return"), "もう一度確認").onclick();
+      assert.ok(form.entryResume.ready());
+      assert.equal(day.value, "2026-12-23");
+      assert.equal(note.value, "合成のメモ");
+      assert.equal(form.querySelector('[name="prep_label"]').value, "未反映の合成指示");
+      assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成手入力錠");
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.created().length, 0);
+      await form.querySelector(".rx-do").onclick();
+      assert.equal(h.reviews[1].accept, "置き換える");
     }
     if (returns > 1) {patients[1]({patient: h.patient}); await settle();}
     if (!order.includes("patient")) {patients[0]({patient: h.patient}); await settle();}
@@ -1448,7 +1537,7 @@ const interruptedPatients = [
   "source hide return patient", "hide patient source return", "hide patient return source",
   "hide source patient return", "hide source return patient", "hide return source patient",
   "hide return patient source", "source hide return", "hide return hide return source",
-].flatMap(order => ["basic", "allergy", ...(order === "source hide return" ? ["failed"] : [])].map(change =>
+].flatMap(order => ["basic", "allergy", ...(order === "source hide return" || order === "hide return hide return source" ? ["failed"] : [])].map(change =>
   whenPharmacy(collected("1720 interrupted patient " + order + " " + change,
     () => checkInterruptedPatient(order.split(" "), change)))));
 const pendingCopies = ["patient", "clinical", "early", "added", "omitted", "empty", "edited", "failed",
@@ -1460,6 +1549,8 @@ const recovery = ["inactive", "missing"].flatMap(change =>
   ["hidden", "first", "early"].map(timing => [change, timing])).concat([["missing", "press"], ["patient", "hidden"], ["patient", "first"]])
   .map(([change, timing]) => whenPharmacy(collected("1720 recovery " + change + " " + timing,
     () => checkReplacementRecovery(change, timing))));
+const staffSources = ["inactive", "missing"].flatMap(change => [false, true].map(late =>
+  whenPharmacy(collected("1720 staff sources " + change + (late ? " late" : " early"), () => checkStaffSources(change, late)))));
 const replacementStaff = ["reading", "hidden", "returned"].flatMap(timing =>
   ["inactive", "missing", "unqualified"].map(change =>
     whenPharmacy(collected("1720 replacement staff " + timing + " " + change, () => checkReplacementStaff(change, timing)))));
@@ -1474,6 +1565,6 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
   whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
-    replacementStaff, recovery, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
+    replacementStaff, recovery, staffSources, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
     ["retry", "failed", "replace"].map(step =>
       whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));

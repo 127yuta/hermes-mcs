@@ -1005,7 +1005,7 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     interrupted = owner ? capture(owner, replacement) : null;
   };
   const pause = visit => {
-    if (form.refreshStaff?.()) return;
+    if (form.refreshActorRead?.()) return;
     invalidate();
     clear();
     check = visit.verify ? visit : null;
@@ -1031,8 +1031,8 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     if (reading && (editionProblem || !patientProblem)) form.periodCheck?.finish(editionProblem, reading);
     if (problem) {
       visit.pending = null;
-      // A retained copy needs its own check. A first copy can retry the selected source.
-      if (visit.replacementOwner && visit.copy) check = capture(visit.replacementOwner);
+      // A retry verifies only what is still in the form, never a discarded proposal.
+      if (visit.replacementOwner) check = capture(visit.replacementOwner);
       status.textContent = problem;
       back.hidden = true;
       retry.hidden = guide.hidden = false;
@@ -1411,7 +1411,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const canUseRead = () => !read || !document.documentElement?.hidden && options.canEnterRead?.() !== false;
   const activeOperator = () => !hc.resident || hc.actor && hc.staff.some(person => person.staff_id === hc.actor && person.active);
   const canWriteEntry = () => hc.enabled && canWriteNonclinical() && activeOperator();
-  let staffSuspended = false;
+  let staffHold = null;
+  const resumeStaffDraft = () => {
+    if (!staffHold) return;
+    staffHold = null;
+    form.refreshDraftAvailability?.();
+  };
   const canSend = scope => scope.visible() && canUseRead() && canWriteEntry();
   const canConfirmNew = () => hc.resident && canConfirmClinical() && rxProfession();
   const canSendChoice = (periods, dispensing) =>
@@ -1487,7 +1492,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     bindEditorDraft(form, ["prescription", patientId, opened?.version ?? null,
       ...(current ? ["edit", current.prescription_id, current.version] : ["create", copiedFrom?.id ?? null,
         copiedFrom?.version ?? null, options.receipt?.receipt_id ?? null, options.receipt?.version ?? null,
-        options.origin?.kind ?? "manual", null])], undefined, () => !staffSuspended && canWriteEntry());
+        options.origin?.kind ?? "manual", null])], undefined, () => !staffHold && canWriteEntry());
   };
   bindPrescription();
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
@@ -1531,7 +1536,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // A pending copy cannot bring a clinical response across an interruption,
     // even if the patient was read before the source finished loading.
     const pendingCopy = openingPrevious || doReading || returningPatient;
-    const checkPatient = Boolean(source || copy || replacement || reviewing || pendingCopy || previousOwner && !form.reviewPatient());
+    const checkPatient = Boolean(source || copy || replacement || reviewing || pendingCopy || staffHold ||
+      previousOwner && !form.reviewPatient());
     if (!previousOwner && pendingCopy) {
       allergies.clear();
       returningPatient = null;
@@ -1562,6 +1568,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Only a clinical read that survived that return can cover the proposal.
     const needsPatient = () => checkPatient && !refusal;
     const verify = async () => {
+      // Wait for the same visible, writable form before restarting the discarded reads.
+      if (staffHold?.reloadSources) {
+        staffHold.reloadSources = false;
+        reloadActorSources();
+      }
       const signal = globalThis.AbortSignal?.timeout?.(15000);
       const prescription = id && (choice ? readSources(id, signal) :
         api("hc/pharmacy/prescriptions", {patient: patientId, id}, {signal})).catch(() => null);
@@ -1576,22 +1587,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     // Only an edition already in the form can block saving. Check a proposed
     // replacement just as on first selection, using the newly read rows.
-    return {canCompare, patientChanged, copy, replacementOwner: replacement && owner,
+    return {canCompare, patientChanged, replacementOwner: replacement && owner,
       verify: id || checkPatient ? verify : null,
       editionProblem: data => id && !replacement && rxEditionProblem(data, patientId, id, version,
-        {choice, copySource: copy && copySource, copying: !source, refresh: choice && refusal?.active() ? refreshSources : null}),
+        {choice, copySource: copy && copySource, copying: !source,
+          refresh: choice && (staffHold || refusal?.active()) ? refreshSources : null}),
       patientProblem: () => {
         if (!needsPatient() || form.reviewPatient()) return;
         // Retire only the proposal that was waiting for this patient check.
-        if (copy) finishPreviousRead(pendingCopy);
+        finishPreviousRead(pendingCopy);
         return "患者情報を確認できません。入力は残っています。";
       },
       blurred: () => {if (revision === edits) revision++;},
       resume: data => {
-        if (staffSuspended) {
-          staffSuspended = false;
-          form.refreshDraftAvailability?.();
-        }
+        resumeStaffDraft();
         if (replacement?.unchanged()) {
           const selected = checkPrevious(data, choice, replacement.requireOnly);
           showSources();
@@ -1627,6 +1636,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const replacement = !uninterrupted && (incoming?.replacing || incoming?.requireOnly) ? incoming : null;
       if (incoming && !replacement) applyPrevious(incoming);
       clearResume(uninterrupted ? null : owner, replacement);
+      if (incoming && uninterrupted) resumeStaffDraft();
       if (!busy) resume.activate();
       return uninterrupted;
     };
@@ -2064,7 +2074,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (suggestedStart) {
       const suggestion = el("button", `開始日候補 ${dayLabel(suggestedStart)}（前回内服 ${dayLabel(lastEnd)} の翌日）`,
         "text-button rx-start-suggestion", {type: "button", onclick: () => {
-          if (suggestion.disabled || !starts.contains(suggestion) || form.refreshStaff() ||
+          if (suggestion.disabled || !starts.contains(suggestion) || form.refreshActorRead() ||
               !canWriteEntry() || !resume.ready() || !grid.changeScope()()) return;
           startAll.value = suggestedStart;
           batchStarts.apply(null, true);
@@ -2099,7 +2109,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const doFrom = async (source, requireOnly = false, receive = null, listCurrent = null) => {
     const scope = rxWriteScope(form, patientId);
-    const active = () => scope.current() && !form.refreshStaff() && canWriteEntry() && (!listCurrent || listCurrent());
+    const active = () => scope.current() && !form.refreshActorRead() && canWriteEntry() && (!listCurrent || listCurrent());
     if (!canCopy() || !active()) return;
     const canRead = resume.choosePrevious();
     receive ??= beginEdition(canRead);
@@ -2321,7 +2331,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A patient tab can survive selection of an operator. Retire the previous operator's reads
   // even when the same person is chosen again before their request completes.
   let operator = hc.actor;
-  form.refreshStaff = form.refreshActorRead = () => {
+  form.refreshActorRead = () => {
     const changed = operator !== hc.actor;
     if (!changed && activeOperator()) return false;
     operator = hc.actor;
@@ -2332,7 +2342,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     returningPatient = null;
     if (changed) starts.querySelector(".rx-start-suggestion")?.remove();
     else {
-      staffSuspended = true;
+      staffHold = {reloadSources: true};
       form.refreshDraftAvailability?.();
       form.invalidatePatient();
     }
@@ -2349,12 +2359,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     institution.removeAttribute("list");
     return true;
   };
+  const reloadActorSources = () => {
+    sourcePicker.reload();
+    if (!current && !copiedFrom && !options.origin) loadSources();
+  };
+  form.refreshStaff = () => {
+    if (!form.refreshActorRead() && staffHold) resume.activate();
+  };
   form.refreshActor = () => {
     if (!form.refreshActorRead() || !activeOperator() || !form.isConnected || hc.patient !== patientId || busy || blocked) return;
-    sourcePicker.reload();
-    allergies.reload();
+    if (!staffHold) {
+      reloadActorSources();
+      allergies.reload();
+    }
     resume.activate();
-    if (!current && !copiedFrom && !options.origin) loadSources();
   };
 
   // ---- The screen's menu on the band and the heading.
