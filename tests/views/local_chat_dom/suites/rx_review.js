@@ -636,7 +636,7 @@ async function checkInsertedDrugRemovedSupplements() {
     assert.equal(h.run("rxSupplementText")(supplements[0]), "一包化");
     assert.equal(h.run("rxSupplementText")({kind: "6", text: "左足"}), "部位 左足");
     const lines = ["合成甲", "合成乙"].map(name => rxElectronicLine(name, {supplements}));
-    const form = h.run("rxForm")(1, rxPreviousRecord({lines, rp_numbers: [1]}), () => {});
+    const form = h.run("rxForm")(1, rxPreviousRecord({lines, rp_numbers: [1, 1]}), () => {});
     await settle();
     const rp = rxRps(form)[0];
     const added = form.grid.insertRow(rp, null, form.grid.rows()[0]);
