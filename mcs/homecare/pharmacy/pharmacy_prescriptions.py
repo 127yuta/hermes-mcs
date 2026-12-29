@@ -619,7 +619,7 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     origin = _check_copy_source(db, patient_id, values, expected_source_version=expected_source_version,
                                 expected_previous_key=expected_previous_key)
     _bind_instructions(db, values, patient_id, lines, prep, actor=actor, copied=origin, read=read)
-    if origin and expected_source_version is not None and prep.get("instructions"):
+    if origin and expected_source_version is not None and (prep.get("instructions") or "regular_copy" in prep):
         instructions.check_copied_instructions(origin, lines, prep)
     copied_from = origin["prescription_id"] if origin else None
     method = "read" if read is not None else "copy" if origin else "manual"

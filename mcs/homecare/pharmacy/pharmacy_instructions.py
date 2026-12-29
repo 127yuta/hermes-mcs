@@ -1,7 +1,7 @@
 """処方と調剤の版に結び付ける追加指示。既存の用量・用法・調製の欄を正本とする。"""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 
 from homecare_records import InvalidFields, calendar_date
@@ -141,24 +141,26 @@ def course_line_keys(lines):
             for pos, identity in enumerate(identities, 1)]
 
 
+def _target_binding(target, lines, groups, mixes, line_keys):
+    scope = target["scope"]
+    details = ()
+    if scope == "group":
+        group = groups[target["number"] - 1]
+        details = (group["kind"], tuple(group["timings"]))
+    elif scope == "mix":
+        details = (mixes[target["number"] - 1]["ratio_text"],)
+    # A written ratio follows the order of the drugs within the mixture.
+    members = [line_keys[pos - 1] if line_keys is not None else _line_identity(lines[pos - 1])
+               for pos in sorted(positions([target], lines, groups))]
+    if scope != "mix":
+        members.sort()
+    return details, tuple(members)
+
+
 def _binding(item, lines, groups, mixes, line_keys=None):
     """Resolve numbers within their own edition, preserving membership and repeated products."""
-    scope = item["targets"][0]["scope"]
-    bound = []
-    for target in item["targets"]:
-        details = ()
-        if scope == "group":
-            group = groups[target["number"] - 1]
-            details = (group["kind"], tuple(group["timings"]))
-        elif scope == "mix":
-            details = (mixes[target["number"] - 1]["ratio_text"],)
-        # A written ratio follows the order of the drugs within the mixture.
-        members = [line_keys[pos - 1] if line_keys is not None else _line_identity(lines[pos - 1])
-                   for pos in sorted(positions([target], lines, groups))]
-        if scope != "mix":
-            members.sort()
-        bound.append((details, tuple(members)))
-    return scope, tuple(sorted(bound))
+    targets = item["targets"]
+    return targets[0]["scope"], tuple(sorted(_target_binding(t, lines, groups, mixes, line_keys) for t in targets))
 
 
 def _map_components(value, resolve):
@@ -314,28 +316,78 @@ def _copy_signature(item, lines, prep, row_ids):
     return _signature(order, lines, prep["prep_groups"], prep["mixes"], row_ids)
 
 
+def _copy_row_ids(source, lines, prep):
+    """定期以外は前回比較と同じ一意な薬品行の組を使う。0 は元行のない手入力や対応不明。"""
+    if "regular_copy" in prep:
+        return [pos or 0 for pos in prep["regular_copy"]["positions"]]
+    import pharmacy_copy as copying
+
+    pairs = copying.compare_details(copying.registered_lines(source), lines, include_line_pairs=True)["line_pairs"]
+    ids = [0] * len(lines)
+    for old, new in pairs.items():
+        if "copy_row_ids" not in prep or prep["copy_row_ids"][new - 1] == old:
+            ids[new - 1] = old
+    return ids
+
+
+def _copy_targets(item, binding, row_ids):
+    """履歴と従来の前回Doでは、同じ対象への指示内容の編集を許す。成分・希釈液の対応は保つ。"""
+    value = item.get("value", {})
+    components = tuple(row_ids[part["line_no"] - 1] for part in value.get("components", ()) if "line_no" in part)
+    diluent = value.get("diluent", {}).get("line_no")
+    return (item["kind"], tuple(item.get("timings", ())), binding,
+            components, row_ids[diluent - 1] if diluent else None)
+
+
+def _check_preparations(source, lines, prep, original, row_ids):
+    """追加指示がなくても、複製した群・混合を欠けた行や別の行に引き継がない。"""
+    def bindings(rows, course, ids, scope, field):
+        for number in range(1, len(course[field]) + 1):
+            target = {"scope": scope, "number": number}
+            yield _target_binding(target, rows, course["prep_groups"], course["mixes"], ids)
+
+    for scope, field, suffix in (("group", "prep_groups", ".positions"), ("mix", "mixes", "")):
+        recorded = Counter(bindings(source["lines"], source, original, scope, field))
+        for number, signature in enumerate(bindings(lines, prep, row_ids, scope, field), 1):
+            if any(signature[1]) and not _take_recorded(recorded, signature):
+                raise InvalidFields([f"{field}.{number}{suffix}"])
+
+
 def check_copied_instructions(source, lines, prep):
-    """版を指定した複製で前回の実績・承認を転記しない。定期の抽出では元の対象も照合する。"""
+    """版を指定した複製では前回の実績・承認を転記せず、元の指示を同じ対象だけに結び付ける。"""
     previous = source.get("instructions", ())
     restricted = {key for item in previous for key in _copy_restrictions(item)}
-    mapping = prep.get("regular_copy", {}).get("positions")
-    if mapping:
-        original = range(1, len(source["lines"]) + 1)
-        # Zero cannot match an original row. An inserted row must receive its own instruction.
-        row_ids = [pos or 0 for pos in mapping]
-        recorded = Counter(_copy_signature(item, source["lines"], source, original) for item in previous)
+    regular = "regular_copy" in prep
+    inherited = []
     for index, item in enumerate(prep.get("instructions", ()), 1):
         carried = item["origin"]["kind"] == "prescription"
         if any(carried or key in restricted for key in _copy_restrictions(item)):
             raise InvalidFields([f"instructions.{index}.reconfirm"])
-        if not mapping:
-            continue
-        if not carried:
-            selected = positions(item["targets"], lines, prep["prep_groups"])
-            if item not in previous or not any(row_ids[n - 1] for n in selected):
-                continue
-        if not _take_recorded(recorded, _copy_signature(item, lines, prep, row_ids)):
+        if carried or regular and item in previous and any(
+                prep["regular_copy"]["positions"][n - 1] for n in positions(item["targets"], lines, prep["prep_groups"])):
+            inherited.append((index, item))
+    if not regular and not inherited:
+        return
+    original = range(1, len(source["lines"]) + 1)
+    row_ids = _copy_row_ids(source, lines, prep)
+    recorded, by_target = Counter(), defaultdict(list)
+    for old in previous:
+        signature = _copy_signature(old, source["lines"], source, original)
+        recorded[signature] += 1
+        if not regular:
+            by_target[_copy_targets(old, signature[0], original)].append(signature)
+    bodies = {body for _, body in recorded}
+    for index, item in inherited:
+        signature = _copy_signature(item, lines, prep, row_ids)
+        # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
+        if not regular and signature[1] not in bodies:
+            matches = by_target.get(_copy_targets(item, signature[0], row_ids), ())
+            if len(matches) == 1:
+                signature = matches[0]
+        if not _take_recorded(recorded, signature):
             raise InvalidFields([f"instructions.{index}.targets"])
+    if regular:
+        _check_preparations(source, lines, prep, original, row_ids)
 
 
 def is_processing_confirmed(item):
