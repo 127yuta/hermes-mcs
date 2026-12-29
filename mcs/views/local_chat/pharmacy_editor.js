@@ -940,16 +940,30 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   const body = el("div", null, "rx-view-body", {role: "region", tabIndex: 0, hidden: true});
   const views = [["order", "処方順"], ["prep", "調剤別"], ["dose", "服用・投与"]];
   const bar = rxViewButtons(views, key => select(key, true));
-  let row = null, back = null, turn = 0;
+  const notice = el("p", null, "hc-quiet", {role: "status", hidden: true});
+  let row = null, back = null, restoring = null, turn = 0, position = 0;
+  lines.prepend(notice);
   lines.append(body);
-  grid.table.addEventListener("focusin", ({target}) => {
-    if (target.closest(".rx-menu")) return;
-    row = target.closest(".rx-drug");
+  const setOrigin = (source, target) => {
+    position++;
+    row = source;
     back = target;
-  });
+  };
+  const canReturn = () => back && lines.contains(back) && rxShown(back, lines);
+  const clearNotice = () => {notice.hidden = true;};
+  grid.table.addEventListener("input", clearNotice);
+  const rememberOrigin = target => {
+    if (target.closest(".rx-menu") || !(grid.table.contains(target) ||
+        grid.prepPanel?.contains(target) || grid.instructionPanel?.contains(target))) return;
+    const source = rxDrugForField(target);
+    // Opening the menu by touch focuses its button before the action runs.
+    if (source && target === source.op && source === row && canReturn()) return;
+    setOrigin(source, target);
+  };
   const focus = field => {
     if (!field || !lines.contains(field) || field.disabled) return;
-    revealEditorField(field);
+    // A disclosure heading is already visible when its details are closed.
+    if (rxTag(field) !== "summary") revealEditorField(field);
     field.focus({preventScroll: true});
     field.scrollIntoView?.({block: "nearest", inline: "nearest"});
   };
@@ -974,14 +988,26 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
     const matches = [...body.querySelectorAll(".rx-view-drug")].filter(button => row && button.rxSource === row);
     for (const button of matches) {
       button.setAttribute("aria-current", "true");
-      button.append(el("span", "選択中", "rx-view-mark"));
+      button.append(el("span", "元の行", "rx-view-mark"));
     }
-    return matches[0];
+    return matches;
   }
   function select(key, restore = false, fromRow = false) {
-    if (restore && (form.rxComposing || !grid.changeScope()())) return;
-    menu.close(false);
     const editing = key === "order";
+    if (restore || fromRow) {
+      if (!grid.changeScope()() || !rxCanEnter(hc.patient)) return;
+      const reason = form.rxComposing ? "入力を確定してから、表示を切り替えてください。" :
+        !editing && !(fromRow ? [row] : grid.rows()).some(drug => drug.inputs.drug_name.value.trim()) ?
+          "薬品名を入力すると、この薬の調剤方法や服用時点を確認できます。" : "";
+      if (reason) {
+        notice.textContent = reason;
+        notice.hidden = false;
+        if (!form.rxComposing) focus((fromRow ? row : grid.rows()[0])?.inputs.drug_name);
+        return;
+      }
+    }
+    clearNotice();
+    menu.close(false);
     lines.dataset.rxView = key;
     bar.show(key);
     body.hidden = editing;
@@ -990,29 +1016,52 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       turn++;
       body.replaceChildren();
       refreshPage();
-      if (restore) focus(grid.prepInput || grid.instructionInput || back);
+      if (restore) {
+        // focusin fires inside focus(). During a recheck this is not a new choice.
+        const field = canReturn() ? back : grid.prepInput || grid.instructionInput;
+        if (!form.entryResume.ready()) restoring = field;
+        try {focus(field);} finally {restoring = null;}
+      }
     } else {
       body.setAttribute("aria-label", views.find(([id]) => id === key)[1] + "・処方全体");
       body.scrollTop = 0;
-      const selected = draw(key);
-      if (fromRow) (selected || body).focus({preventScroll: true});
-      selected?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      const matches = draw(key);
+      if (fromRow) (matches.length === 1 ? matches[0] : body).focus({preventScroll: true});
+      matches[0]?.scrollIntoView?.({block: "nearest", inline: "nearest"});
     }
   }
   grid.viewDrug = (key, source, trigger) => {
-    row = source;
-    back = trigger;
+    if (!grid.table.contains(source)) return;
+    if (row !== source || back === source.op || !canReturn()) setOrigin(source, trigger);
     select(key, false, true);
   };
   // Validation, QR navigation (F8) and the final dialog already use revealEditorField.
   lines.revealField = () => {if (!body.hidden) select("order");};
   bar.show("order");
-  return {bar, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
+  const reset = () => {
+    setOrigin(null, null);
+    clearNotice();
+    if (!body.hidden) select("order");
+  };
+  const captureOrigin = () => {
+    const saved = position;
+    return () => {
+      if (saved !== position) return;
+      setOrigin(null, null);
+      // The reader may already be inspecting the table. Keep its focus and scroll position.
+      for (const mark of body.querySelectorAll(".rx-view-mark")) {
+        mark.parentNode.removeAttribute("aria-current");
+        mark.remove();
+      }
+    };
+  };
+  return {bar, reset, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
+    refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
 // A previous answer may become stale while the form is covered. Recheck the edition
 // independently of the cursor: typing can retire the return point without changing the source.
-function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
+function rxEntryResume(form, capture, {grid, activeField, focusField, resumePreview} = {}) {
   const guide = el("div", null, "rx-undo-bar rx-entry-return", {hidden: true});
   const status = el("span", "", "", {role: "status"});
   const back = el("button", "編集に戻る", "text-button", {type: "button"});
@@ -1047,6 +1096,16 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
   };
   const valid = () => point && !rxEntryCovered() && !check && point.current() && form.contains(point.field) &&
     rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
+  // The prescription read can still be pending when the next interruption
+  // captures the updated patient. Retire the old cursor as soon as we know.
+  const discardStalePosition = (visit, problem) => {
+    if (check !== visit) return false;
+    const changed = visit.patientChanged();
+    if (!changed && !problem) return false;
+    point = null;
+    if (changed) visit.discardPosition?.();
+    return true;
+  };
   const finish = (visit, data, decision, reading) => {
     if (check !== visit) return;
     if (!visible() || !visit.canCompare()) return pause(visit);
@@ -1054,12 +1113,9 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     const editionProblem = visit.editionProblem?.(data);
     const patientProblem = visit.patientProblem?.();
     const problem = editionProblem || patientProblem;
-    if (visit.patientChanged() || problem) {
-      // A later replacement has its own approval and patient read. This
-      // check still governs the retained draft if the replacement fails.
-      if (decision.current()) invalidate();
-      point = null;
-    }
+    // A later replacement has its own approval and patient read. This
+    // check still governs the retained draft if the replacement fails.
+    if (discardStalePosition(visit, problem) && decision.current()) invalidate();
     // A failed patient read keeps the hold, but does not retire a matching prescription.
     if (reading && (editionProblem || !patientProblem)) form.periodCheck?.finish(editionProblem, reading);
     if (problem) {
@@ -1087,7 +1143,7 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     if (!visit.verify) return finish(visit, null, decision);
     guide.hidden = true;
     visit.pending = wait(() => {
-      const reading = visit.verify();
+      const reading = visit.verify(() => discardStalePosition(visit));
       form.periodCheck?.start(reading);
       return reading.then(data => finish(visit, data, decision, reading));
     });
@@ -1109,10 +1165,9 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     guide.hidden = true;
     interrupted = capture();
     if (!grid) return;
-    const field = document.activeElement;
+    const field = activeField();
     // Skip only the shared screen curtain. A parked form is still hidden.
-    if (!form.contains(field) || !rxShown(field, document.documentElement) ||
-        !["input", "textarea", "select"].includes(rxTag(field))) return;
+    if (!field || !rxShown(field, document.documentElement)) return;
     clear();
     const pending = field.closest(".rx-prep-editor") ? grid.prepInput :
       field.closest(".rx-instruction-editor") ? grid.instructionInput :
@@ -1128,7 +1183,8 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     const label = pending?.rxLabel || (field.closest(".rx-med-editor") ? "薬の変更" : RX_IX_KINDS[kind]?.split("（")[0]);
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
       form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
-    point = {field, note, current: interrupted.canReturn, value: field.value, checked: field.checked,
+    point = {field, note, current: interrupted.canReturn, blurred: interrupted.blurred,
+      value: field.value, checked: field.checked,
       start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
   };
   back.onclick = () => {
@@ -1172,9 +1228,10 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
       return ready();
     },
     changed: event => {
-      // A blur can deliver the trailing change for text already entered before the call.
-      if (interrupted && event.type === "change" && point && event.target === point.field &&
-          point.value === point.field.value && point.checked === point.field.checked) interrupted.blurred();
+      // The trailing change for text entered before the interruption may
+      // arrive as late as the move to the return button. Match the captured field.
+      if (event.type === "change" && point && event.target === point.field &&
+          point.value === point.field.value && point.checked === point.field.checked) point.blurred();
     }};
 }
 
@@ -1410,10 +1467,29 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   showState();
   heading.append(state);
-  let lastField = null, restorePlace = null;
-  form.addEventListener("focusin", ({target}) => {
-    if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) lastField = target;
-  });
+  let position = {}, restorePlace = null;
+  const isField = target => ["input", "textarea", "select"].includes(rxTag(target));
+  const activeField = () => {
+    const target = document.activeElement;
+    return form.contains(target) && isField(target) && target !== position.discarded ? target : null;
+  };
+  const discardField = () => {
+    // A view switch can leave the old input focused. A second interruption
+    // must not turn that focus into a new choice after the patient changed.
+    const target = document.activeElement;
+    position = {discarded: form.contains(target) ? target : null};
+    restorePlace = null;
+  };
+  const rememberPosition = event => {
+    const {target} = event;
+    if (views.isRestoring(target)) return;
+    const field = isField(target) && !sourcePicker.contains(target);
+    // Clicking or editing the already focused field does not fire another focusin.
+    if (event.type !== "focusin" && !(field && target === document.activeElement && rxByStaff(event))) return;
+    if (lines.contains(target)) views.rememberOrigin(target);
+    if (field) position = {field: target};
+  };
+  for (const type of ["focusin", "click", "input"]) form.addEventListener(type, rememberPosition);
   const resumePreview = () => {
     if (previewPaused && canUseRead()) preview();
   };
@@ -1422,6 +1498,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     resumePreview();
     form.fitWorkspace?.();
     const shown = input => reachable(input) && !input.closest?.("details:not([open])");
+    const lastField = position.field;
     if (lastField && form.contains(lastField) && shown(lastField)) {
       focusField(lastField, {preventScroll: true});
       focusReadingStart(lastField, form);
@@ -1565,6 +1642,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const stage = form.dataset.stage, reviewing = entryPhase === "reviewing";
     const patientReview = lastReview();
     const patientChanged = () => !rxEqual(patientReview, form.reviewPatient());
+    // Selecting a field again during the check counts even if it is the same node.
+    const savedPosition = position, discardView = views.captureOrigin();
+    const discardPosition = () => {
+      // A new entry may have been parked before its first patient read finished.
+      if (!patientReview) return;
+      if (savedPosition === position) discardField();
+      discardView();
+    };
     let revision = edits;
     const suggestion = starts.querySelector(".rx-start-suggestion");
     if (suggestion) suggestion.hidden = suggestion.disabled = true;
@@ -1605,7 +1690,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // A pending proposal may arrive after the earlier draft's return check.
     // Only a clinical read that survived that return can cover the proposal.
     const needsPatient = () => checkPatient && !refusal;
-    const verify = async () => {
+    const verify = async patientRead => {
       // Wait for the same visible, writable form before restarting the discarded reads.
       if (staffHold?.reloadSources) {
         staffHold.reloadSources = false;
@@ -1619,13 +1704,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
         // read covers both drafts of the same patient until another interruption.
         const read = returningPatient ??= form.reloadPatient(() => returningPatient === read && owner() && !rxEntryCovered(), signal);
         await read;
-        if (returningPatient === read) returningPatient = null;
+        if (returningPatient === read) {
+          returningPatient = null;
+          patientRead();
+        }
       }
       return prescription;
     };
     // Only an edition already in the form can block saving. Check a proposed
     // replacement just as on first selection, using the newly read rows.
-    return {canCompare, patientChanged, replacementOwner: replacement && owner,
+    return {canCompare, patientChanged, discardPosition, replacementOwner: replacement && owner,
       verify: id || checkPatient ? verify : null,
       editionProblem: data => id && !replacement && rxEditionProblem(data, patientId, id, version,
         {choice, copySource: copy && copySource, copying: !source,
@@ -1658,11 +1746,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (suggestion && starts.contains(suggestion)) suggestion.hidden = suggestion.disabled = false;
       },
       canReturn: () => canCompare() && !patientChanged() && !busy && revision === edits && stage === form.dataset.stage};
-  }, {grid, focusField, resumePreview});
+  }, {grid, activeField, focusField, resumePreview});
   const clearResume = (owner, replacement) => {
     refusal = null;
     resume.reset(owner, replacement);
-    restorePlace = lastField = null;
+    discardField();
   };
   // Follow the whole operation, including the list that starts a copy. The old
   // edition may have finished its own return check before the new one arrives.
@@ -2542,19 +2630,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!original.hidden) {
       closeOriginal();
       restorePlace?.();
-      if (lastField) form.focusEntry();
+      if (position.field) form.focusEntry();
       return;
     }
-    const field = lastField, page = scroller(), top = postStart(page, field);
+    const field = position.field, page = scroller(), top = postStart(page, field);
     restorePlace = null;
     original.hidden = false;
     originalButton.setAttribute("aria-expanded", "true");
     originalButton.textContent = "原本を閉じる";
     const request = loadOriginal(), turn = originalTurn;
     await request;
-    if (turn !== originalTurn || document.activeElement !== originalButton || field !== lastField ||
+    if (turn !== originalTurn || document.activeElement !== originalButton || field !== position.field ||
         top === null || top < 0 || top >= page.clientHeight || !field.isConnected) return;
-    restorePlace = () => {if (field === lastField && field.isConnected) page.scrollTop += postStart(page, field) - top;};
+    restorePlace = () => {if (field === position.field && field.isConnected) page.scrollTop += postStart(page, field) - top;};
     restorePlace();
     field.scrollIntoView({block: "nearest"});
     page.scrollTop += Math.min(0, postStart(page, originalButton));
@@ -2579,6 +2667,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       form.invalidatePatient();
     }
     menu.close(false);
+    views.reset();
     defaults?.invalidate();
     // Selecting an operator retires the cursor and approvals, not the obligation
     // to verify a prescription whose return check is still outstanding.

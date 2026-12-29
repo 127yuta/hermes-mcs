@@ -54,10 +54,11 @@ def _active(db, patient, wanted):
 
 def _previous_timings(line, lines):
     """旧指示は用量も読める明細で照合する。時点欄の欠落は指定なしとは区別する。"""
-    if "timings" not in line or not copying.comparable(line):
+    direction = line.get("direction")
+    if "timings" not in line or not copying.comparable(line) or direction and not direction.get("code"):
         return None
     slots = resolve_line_timings(line)
-    if slots is not None and line.get("direction"):
+    if slots is not None and direction:
         # 訂正で薬が減った場合も、補足を共有していたかは参照した版で確かめる。
         shared = line.get("rp_no") in history.shared_rps(lines)
         if not directions.timing_count_matches(line, slots, shared=shared):

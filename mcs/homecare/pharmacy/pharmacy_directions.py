@@ -77,9 +77,10 @@ def read_stored(raw, *, decoded=False):
         data = raw if decoded else strict_json(raw)
     except (ValueError, TypeError, RecursionError):
         raise UnreadableDirection("invalid_direction") from None
+    code = data.get("code") if isinstance(data, dict) else None
     if (not isinstance(data, dict) or not isinstance(data.get("form"), str) or data["form"] not in FORMS
             or not isinstance(data.get("form_name"), str)
-            or not isinstance(data.get("code"), str) or not data["code"].strip()):
+            or code is not None and (not isinstance(code, str) or not code.strip())):
         raise UnreadableDirection("invalid_direction")
     errors = []
     _supplements(data.get("supplements"), None, errors)
