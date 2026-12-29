@@ -80,6 +80,21 @@ def test_check_warns_when_requested_qc_annotations_cannot_run(monkeypatch, seman
     assert environment_diagnostics.jev_notice(cfg, None) is None
 
 
+@pytest.mark.parametrize("qc", ["off", "annotate"])
+def test_paused_jev_does_not_request_another_key(tmp_path, monkeypatch, qc):
+    _linux_probe(monkeypatch)
+    monkeypatch.setattr(mcs_util, "private_env_value", lambda *a, **k: None)
+    monkeypatch.setattr(mcs_util, "private_env_problem",
+                        lambda key, *a, **k: "provider_disabled" if key == "TYPESAFE_API_KEY" else "key_missing")
+    cfg = {"notify_target": "slack", "semantic": {"mode": "assist", "project_ids": [1],
+                                                   "daily_request_budget": 1, "extract_qc": qc}}
+    _, warnings = mcs_setup.check_environment(cfg)
+    assert any("Jevへの送信はオフ" in w for w in warnings)
+    assert not any("no_api_key" in w or "TYPESAFE_API_KEYを登録" in w for w in warnings)
+    assert any("extract_qc_inactive" in w for w in warnings) == (qc == "annotate")
+    assert environment_diagnostics.jev_notice({}, tmp_path) is None
+
+
 def test_check_install_without_jev_raises_no_jev_warning(monkeypatch):
     _linux_probe(monkeypatch)
     monkeypatch.setattr(mcs_util, "private_env_value", lambda *a, **k: None)
