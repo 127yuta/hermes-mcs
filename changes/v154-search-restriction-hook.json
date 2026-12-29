@@ -1,7 +1,7 @@
 {
   "category": "fixed",
   "title": "薬局の検索制限を起動時の検査に登録",
-  "summary": "薬局機能の有効・無効にかかわらず、訪問メモや患者情報の検索制限を保ったまま在宅ケアを起動できます。",
+  "summary": "訪問メモや患者情報の検索制限を保ったまま、在宅ケアを起動できるようにしました。",
   "upgrade": "追加操作は不要です。",
   "details": ["起動時に検索制限の関数がデータベース、検索対象、行の3つの引数を受け取れることを確かめます。"],
   "refs": ["mcs/homecare/core/homecare_module_hooks.py", "mcs/homecare/core/homecare_search.py"]
