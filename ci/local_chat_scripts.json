@@ -7391,9 +7391,28 @@
   {
    "name": "pharmacy_infusion_fields.js",
    "provides": [
-    "rxInfusionFields"
+    "rxInfusionFields",
+    "rxPcaDelivery"
    ],
-   "needs": {},
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "record_forms.js": [
+     "recordControlId"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_CONFIRM_STATES",
+     "RX_IX_CONT_ROUTES",
+     "RX_IX_TIME_UNITS",
+     "rxBolusExceedsLimit",
+     "rxEqual",
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxInstructionRateLabel",
+     "rxRateNeedsWeight"
+    ]
+   },
    "needs_at_load": {}
   },
   {

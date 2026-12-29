@@ -2676,6 +2676,15 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-ix-peers summary { color: var(--accent-ink); }
 .rx-ix-detail-fields { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-12); align-items: end; }
 .rx-ix-confirm { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-8); background: var(--bg); }
+.rx-infusion-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-12); min-width: 0; }
+.rx-infusion-fields :is(fieldset, details) { min-width: 0; }
+.rx-infusion-fields .rx-field { grid-template-columns: minmax(0, 1fr); flex: 0 1 auto; max-width: 100%; }
+.rx-infusion-fields .rx-field:has([name$="_note"]) { flex-grow: 1; }
+.rx-infusion-fields .rx-field > span { white-space: normal; }
+.rx-infusion-fields :is(.rx-ix-time, .rx-infusion-value) { font-size: var(--fs); color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rx-infusion-value { display: inline-block; max-width: 100%; padding-inline-start: var(--space-8); }
+.rx-infusion-fields .hc-caution { max-width: 100%; align-self: center; overflow-wrap: anywhere; }
+.rx-infusion-fields summary { cursor: pointer; min-height: var(--control); color: var(--accent-ink); font-weight: 600; }
 .rx-instruction-comparison, .rx-instruction-changes, .rx-visit-instruction-changes, .rx-history-instructions, .rx-report-instruction-changes { display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-12); border: 1px solid var(--warn-line, var(--line)); border-radius: var(--radius-sm); background: var(--bg-soft); font-size: var(--fs-sm); }
 .rx-instruction-comparison[hidden], .rx-visit-instruction-changes[hidden] { display: none; }
 .rx-ix-diff-list, .rx-ix-changes-list, .rx-ix-blocked-list, .rx-ix-summary-list { margin: 0; padding-inline-start: 0; list-style: none; display: grid; gap: var(--space-4); }
