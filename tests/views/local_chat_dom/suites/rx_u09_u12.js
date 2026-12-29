@@ -1903,6 +1903,64 @@ async function checkInterruptedRefusal(mode, timing) {
   }
 }
 
+async function checkInterruptedPeriodNotice(kind, timing) {
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+  const medChange = {position: 1, role: "continue", relation: "total", previous: {prescription_id: 2, version: 1, position: 1},
+    starts_on: "2026-12-01", evidence: "prescription", confirmation: "confirmed"};
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null,
+    ...(kind === "med" ? {medication_changes: [medChange]} : {})});
+  const route = "hc/pharmacy/prescriptions", op = "pharmacy/prescription.confirm-periods";
+  h.answers[route] = p => p.part === "medication-changes" ? {patient_id: 1, prescription_id: record.prescription_id,
+    version: record.version, current_version: record.version, on: p.on, historical: false, voided: false,
+    lines: record.lines.map((line, i) => ({prescription_id: record.prescription_id, version: record.version, position: i + 1, line})),
+    events: [{prescription_id: record.prescription_id, version: record.version, number: 1, item: medChange,
+      before: {prescription_id: 2, version: 1, position: 1, line: record.lines[0]},
+      after: {prescription_id: record.prescription_id, version: record.version, position: 1, line: record.lines[0]}, issues: [], timings: {}}],
+    withdrawals: []} : {items: [record], previous: [record], more: false};
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  let answer;
+  try {
+    await settle();
+    const confirm = button(form, "服用期間を確定する（薬剤師）");
+    h.writes[op] = () => new Promise(resolve => {answer = resolve;});
+    const action = confirm.onclick();
+    await settle();
+    const fail = () => answer(kind === "med" ? {ok: false, status: 409, data: {error: "version_conflict", fields: ["medication_changes.1.previous"]}} :
+      {unknown: true});
+    document.hidden = true;
+    form.entryVisibility(true);
+    if (timing === "hidden") {fail(); await settle();}
+    document.hidden = false;
+    form.entryVisibility(false);
+    await settle();
+    if (timing === "returned") {fail(); await settle();}
+    await action;
+    await settle();
+    const statusNode = form.querySelector(".rx-period-status").children.find(node => node.getAttribute("role") === "status");
+    const statusText = content(statusNode);
+    if (kind === "med") {
+      assert.match(statusText, /薬の変更1の旧指示を確認できないため、服用期間を確定できません/);
+      assert.equal(confirm.disabled, false);
+    } else {
+      assert.match(statusText, /保存結果を確認できませんでした/);
+      assert.equal(confirm.disabled, true);
+    }
+    // Returning from a second interruption must keep the refusal notice for the same edition.
+    document.hidden = true;
+    form.entryVisibility(true);
+    document.hidden = false;
+    form.entryVisibility(false);
+    await settle();
+    assert.equal(content(statusNode), statusText);
+    assert.equal(confirm.disabled, kind !== "med");
+  } finally {
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkPatientOnReturn(copy, change) {
   const h = rxWorkspaceHarness(), hidden = document.hidden, record = rxPreviousRecord();
   const route = "hc/pharmacy/prescriptions", patient = updatedPatient(h, change === "allergy" ? 2 : 5);
@@ -2452,6 +2510,8 @@ module.exports = [
     [...(mode === "unknown" ? [] : ["checking"]), ...(mode === "confirm-periods" ? ["refreshing"] : []),
       "hidden", "returned"].map(timing =>
       whenPharmacy(collected("u09_refusal_" + mode + "_" + timing, () => checkInterruptedRefusal(mode, timing))))),
+  ...["med", "unknown"].flatMap(kind => ["hidden", "returned"].map(timing =>
+    whenPharmacy(collected("u09_period_notice_" + kind + "_" + timing, () => checkInterruptedPeriodNotice(kind, timing))))),
   ...["changed", "voided", "same", "failed", "again", "saved"].map(result =>
     whenPharmacy(collected("u09_update_after_return_" + result, () => checkUpdateAfterReturn(result)))),
   ...["update", "confirm-periods", "history", "curtain"].map(op =>

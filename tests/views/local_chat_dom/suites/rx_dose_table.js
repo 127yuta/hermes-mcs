@@ -20,9 +20,10 @@ function enter(target) {
 
 async function checkEntryViewOrigin(pending = "") {
   const h = rxWorkspaceHarness();
+  let form = null;
   try {
     const record = entryViewRecord(pending);
-    const form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
+    form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
     document.body.append(form);
     await settle();
     const grid = form.grid, [a, b] = grid.rows(), evening = b.portions[2];
@@ -106,7 +107,7 @@ async function checkEntryViewOrigin(pending = "") {
     stale.click();
     assert.notEqual(document.activeElement, a.inputs.drug_name);
     assert.equal(state(), before);
-  } finally {h.restore();}
+  } finally {form?.remove(); h.restore();}
 }
 
 async function checkEntryViewAfterReturn(change, again, destination, roundTrip = "", repeat = "") {
@@ -249,8 +250,9 @@ async function checkEntryViewAfterReturn(change, again, destination, roundTrip =
 
 async function checkEmptyEntryView() {
   const h = rxWorkspaceHarness();
+  let form = null;
   try {
-    const form = h.run("rxForm")(1, null, () => assert.fail("view must not save"));
+    form = h.run("rxForm")(1, null, () => assert.fail("view must not save"));
     document.body.append(form);
     await settle();
     const grid = form.grid, name = grid.rows()[0].inputs.drug_name;
@@ -262,7 +264,7 @@ async function checkEmptyEntryView() {
       assert.equal(form.querySelector('[data-rx-view="order"]').getAttribute("aria-pressed"), "true");
     }
     assert.equal(h.reviews.length, 0);
-  } finally {h.restore();}
+  } finally {form?.remove(); h.restore();}
 }
 
 async function checkDoseTable() {
