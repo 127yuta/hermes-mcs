@@ -14,7 +14,7 @@ from mcs_util import payload_hash, positive
 from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
-from pharmacy_directions import spacing
+import pharmacy_directions as directions
 from pharmacy_expected import (line_timings, resolve_line_timings, same_schedule_dose, schedule_bounds,
                                timing_bounds, timing_schedules)
 from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
@@ -57,6 +57,16 @@ def _active(db, patient, wanted):
     return load_courses(db, patient, ids | wanted)
 
 
+def _previous_timings(line):
+    """旧指示は用量も読める明細で照合する。時点欄の欠落は指定なしとは区別する。"""
+    if "timings" not in line or not copying.comparable(line):
+        return None
+    slots = resolve_line_timings(line)
+    if slots is not None and line.get("direction") and not directions.timing_count_matches(line, slots):
+        return None
+    return slots
+
+
 def _events(db, patient, courses, fields=_LINE_FIELDS):
     """時点別の判断と、その旧行を取り出した処方版を同じ読取りから返す。"""
     rows = [(rx, n, item) for rx in courses.values()
@@ -83,7 +93,11 @@ def _events(db, patient, courses, fields=_LINE_FIELDS):
             if not before:
                 issues.append("missing_row")
         after = _line(rx, item.get("position"), fields)
-        resolved = {side: resolve_line_timings(ref["line"]) for side, ref in (("before", before), ("after", after)) if ref}
+        resolved = {}
+        if before:
+            resolved["before"] = _previous_timings(before["line"])
+        if after:
+            resolved["after"] = resolve_line_timings(after["line"])
         if before and (resolved["before"] is None or not timings_match(item, resolved.values())):
             issues.append("unreadable_direction")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:
@@ -554,7 +568,7 @@ def _overlap_periods(courses, bounded):
             slots = line_timings(line)
             # 発行前に発効する指示もある。発行日は無指示の行の下限にだけ使い、日数を足さない。
             earliest = None if pos in defined else rx["issued_on"]
-            interval, supplement = spacing(line)
+            interval, supplement = directions.spacing(line)
             window = windows.get(pos)
             if window and not interval and not supplement:
                 start, end = window.start, window.end
