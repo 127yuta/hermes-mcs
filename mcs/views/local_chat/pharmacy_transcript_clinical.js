@@ -722,14 +722,15 @@ function transcriptClinicalWorkspace(config = {}) {
     const {claims, readClaim, guard} = options;
     const first = config.leftoverLink ? transcriptLeftoverLinkCard(config.leftoverLink, options) : null;
     if (claims?.length > 1 && readClaim) {
-      const field = _tcSelect("leftover_claim", "残薬を照合する発言", Object.fromEntries(claims.map((item, index) => [
-        String(index), !first && index === 0 ? "1　再確認が必要な発言" :
-          `${index + 1}　${_tcWhoLabel(item, "speaker", "speaker_name")}　${item.quote || ""}`,
-      ])), "0");
+      const label = (item, index) => `${index + 1}　${_tcWhoLabel(item, "speaker", "speaker_name")}　${item.quote || ""}`;
+      const field = _tcSelect("leftover_claim", "残薬を照合する発言",
+        Object.fromEntries(claims.map((item, index) => [String(index), label(item, index)])), "0");
       const select = field.querySelector("select");
+      const entries = select.querySelectorAll("option");
       const result = el("div", null, "", first);
       let request = 0;
       const failed = () => {
+        entries[select.value].textContent = `${Number(select.value) + 1}　再確認が必要な発言`;
         const retry = el("button", "もう一度照合する", "text-button", {type: "button", onclick: () => {
           select.focus();
           return update();
@@ -746,7 +747,9 @@ function transcriptClinicalWorkspace(config = {}) {
         try {
           const data = await readClaim(item);
           if (!data) throw new Error("not_found");
-          if (current()) result.replaceChildren(transcriptLeftoverLinkCard(data, options));
+          if (!current()) return;
+          entries[select.value].textContent = label(data.speaker_claim, Number(select.value));
+          result.replaceChildren(transcriptLeftoverLinkCard(data, options));
         } catch (error) {
           if (current(error)) failed();
         }
