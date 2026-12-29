@@ -1,6 +1,7 @@
 """#1866 合成の処方3回分で、今回の指図と次回に戻せる包装を区別する。"""
 from copy import deepcopy
 import unittest
+from unittest.mock import patch
 
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as pack
@@ -21,7 +22,6 @@ def course(number, groups):
     if number > 1:
         rx.update(copied_from=number - 1, copy_origin={"kind": "previous_do", "source_version": 1}, copy_row_ids=[1, 2])
     return rx
-
 
 class OnetimePackaging(unittest.TestCase):
     def setUp(self):
@@ -225,6 +225,11 @@ class OnetimePackaging(unittest.TestCase):
         self.assertIsNone(third["onetime"]["normal"])
         for source in (self.marked, self.first):
             self.unset(previous=third, current=course(4, []), normal=source)
+
+    @patch.object(pack, "direction_masters", side_effect=OSError)
+    def test_unreadable_master_keeps_previous_unset(self, _masters):
+        self.assertIsNone(self.temporary()["onetime"]["normal"])
+        self.unset()
 
     def test_legacy_and_recovery_keep_saved_meaning(self):
         for args in ({}, {"supported": True}, {"echoed": self.mark}, {"supported": True, "echoed": {}}):

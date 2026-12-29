@@ -15,7 +15,6 @@ _LINE_FIELDS = {*_PRODUCT, "pack_exclusion", *rp.RP_SHARED} - {"kind_source", "d
 _BAD_SHAPE = (KeyError, TypeError, AttributeError, IndexError)
 _INVALID = (*_BAD_SHAPE, ValueError)
 
-
 def _check(condition, reason="invalid_packaging"):
     if not condition:
         raise ValueError(reason)
@@ -147,7 +146,6 @@ def _marker(rx, selected, normal):
     marker["binding"] = payload_hash([marker, rx.get("copied_from"), rx.get("copy_origin"), rx.get("copy_row_ids")])
     return marker
 
-
 def mark(rx, group_nos, *, normal=None, recovery=False):
     """印だけを作る。直前の通常版がなければ、次回は未設定にする。"""
     _check(recovery is False and isinstance(rx, dict) and rx.get("onetime") is None, "disabled")
@@ -159,7 +157,7 @@ def mark(rx, group_nos, *, normal=None, recovery=False):
         _check(classify(normal) == "normal")
         _mapping(normal, rx, _packaging(normal))
         reference = {**_reference(normal), "positions": rx["copy_row_ids"]}
-    except _INVALID:
+    except (*_INVALID, OSError):  # 通常版の照合中に用法マスタを読めない場合も復元しない。
         reference = None  # 追えない由来を残さず、今回の別包を通常扱いにもしない。
     return _marker(rx, selected, reference)
 
@@ -177,11 +175,9 @@ def _read(rx):
     except _INVALID:
         return "expired", None
 
-
 def classify(rx):
     """印なし・今回限り・内容失効を区別する。読めない印を通常変更に戻さない。"""
     return _read(rx)[0]
-
 
 def correction(rx, *, echoed=None, clear=False, supported=False):
     """対応画面が読み取った印の再提示を求め、明示解除でも今回の調剤内容は変更しない。"""
@@ -201,7 +197,6 @@ def _restore(groups, cells, mapping):
             restored.append({**group, "positions": members, "timings": timings})
     _check(covered == cells)
     return restored
-
 
 def carry_over(previous, current, *, normal=None, recovery=False, supported=False):
     """印なしは従来の前回Doへ渡す。今回限りなら包装の案だけを返し、競合時は未設定とする。"""
@@ -232,5 +227,5 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         packed = {p for g in plan if g["kind"] == "one_pack" for p in g["positions"]}
         return {"action": "restore", "prep_groups": plan,
                 "one_pack": [True if n in packed else None for n in range(1, len(new) + 1)]}
-    except _INVALID:
+    except (*_INVALID, OSError):  # 通常版の照合中に用法マスタを読めない場合も復元しない。
         return {"action": "unset"}
