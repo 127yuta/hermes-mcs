@@ -1,8 +1,8 @@
 {
   "category": "fixed",
   "title": "受信箱と日別集計の更新が収集の制限時間を超える問題を修正",
-  "summary": "受信箱と日別集計の更新が間に合わない場合は、前回の結果を残して次の収集でやり直します。",
-  "upgrade": "設定の変更は不要です。",
+  "summary": "受信箱と日別集計の更新が間に合わない場合は前回の結果を残します。次の収集以降に、残り時間があれば更新をやり直します。",
+  "upgrade": "設定の変更は不要です。更新を見送った一覧には、次に更新できるまで前回の結果が表示されます。",
   "details": ["各処理の開始前と保存前に残り時間を確認します。照合中に制限時間を迎えた場合は、その処理の未確定の変更を取り消します。"],
   "meaning_contract": "unchanged",
   "refs": ["mcs/ingest/run_derive.py", "tests/ingest/test_derive_followup_deadline.py", "tests/ingest/test_health_stalls.py"]
