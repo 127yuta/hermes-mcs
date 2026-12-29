@@ -955,8 +955,8 @@ class _LaneSchedule:
             self.quiet_drained_at = started
         # Only a finished job or a saved stage (``progressed``) opens or extends the
         # semantic-first window; a short, failed or erroring job and a busy lock did
-        # no semantic work, and narrowing extraction for them only idles it. Any job
-        # that ran still starts the oldest-first turn, as does a window it opened.
+        # no semantic work, and narrowing extraction for them only idles it.
+        # The rotation is independent: either queue can start it.
         progressed = bool(jobs) and bool(
             sem.get("progressed") or any(m.get("status") == "done" for m in jobs))
         if ran or progressed:
@@ -1012,6 +1012,11 @@ class _LaneSchedule:
             self.recent_turns = 0
         elif args.semantic and self.has_worked:
             self.recent_turns += 1
+        # A semantic queue may stay empty or waiting indefinitely. Count the
+        # first completed extraction (including a result waiting to be saved)
+        # as the start, not a recent turn. Never narrow admission on its own.
+        if report.get("done") or report.get("carry"):
+            self.has_worked = True
         return _ExtractionPass(report, elapsed, turn, admitted=adm, floor=extraction_floor,
                                windowed=window is not None, limit=pass_limit)
 
