@@ -7239,6 +7239,7 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_COUNTED_UNITS",
      "RX_EP_FORMS",
      "RX_EP_SUPPLEMENTS",
      "rxControl",

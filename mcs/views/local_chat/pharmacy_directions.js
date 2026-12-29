@@ -328,36 +328,70 @@ function rxSupplementFields(saved, changed) {
 
 // The same rule guards the original 111, each 181/281 note and the editable supplements.
 const rxUsageHasSchedule = (() => {
-  const timing = /(?:[朝昼夕晩夜]?食直?[前後間]|[朝昼夕晩夜]|起床時?|就寝前|眠前|\d{1,2}(?::\d{2}|時(?:\d{1,2}分)?))/;
+  const timing = /(?:[朝昼夕晩夜]?食直?[前後間]|[朝昼夕晩夜]|起床時?|就寝前|眠前|\d{1,2}(?::\d{2}|時(?!間)(?:\d{1,2}分)?))/;
+  const action = /服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射|飲む/;
+  const byWeekday = /曜日(?:ごと|毎|別)(?:に|で)?/;
   // A short day can introduce a timing or belong to a list. 毎日、水 and 1日、水 are not 日水.
-  const weekday = new RegExp(
-    /[日月火水木金土]曜|(?:^|[^\d一二三四五六七八九十毎年])[日月火水木金土]{2}/.source +
+  const weekday = new RegExp(byWeekday.source + "|" +
+    /曜日指定|[日月火水木金土]曜|(?:^|[^\d一二三四五六七八九十毎年])[日月火水木金土]{2}/.source +
     "|(?:^|[、,。:;はの])[日月火水木金土](?=[はの、,]?" + timing.source + ")");
-  const timeInCount = new RegExp("[、,]?" + timing.source + "に?[、,]?", "g");
 
+  // Fold spelling and ranges for comparison only. Keep clocks separate from elapsed
+  // hours, and preserve the boundary between a count and the following dose.
+  const time = new RegExp(timing.source, "g");
+  const units = [...RX_COUNTED_UNITS, "滴", "単位", "吸入", "MG", "ΜG", "G", "ML", "L"];
+  const dose = new RegExp("(?:[1数](?:/[1数])?|半)(?:" + units.join("|") + ")(?!化)", "g");
+  const normalizeRate = text => text
+    .replace(time, "<時点>")
+    .replace(/[\d〇零一二三四五六七八九十百]+(?:\.\d+)?/g, n => /^(?:1|一)$/.test(n) ? "1" : "数")
+    .replace(/[1数](?:[~\p{Dash}、,・]|から|ないし)[1数]/gu, "数")
+    .replace(dose, "<用量>")
+    .replace(/に(?:つき|付き)|あたり|当た?り|の(?:うち|内)/g, "に");
+  const period = /曜日|([1数]?)(日|週|[かカケヶ箇]?月|時間)(間(?!隔))?/g;
+  const gap = /^(?:[お置]き|ごと|毎(?!日|<時点>|食)|間隔|(?:分|以上|ほど|程度)?(?:の?間)?を?(?:[あ空開]け|[お置]いて|休んで))/;
+  const daily = /^1日に?(?:[1数][回度]|<用量>|<時点>)/;
+  const administration = new RegExp("^(?:<時点>|<用量>|" + action.source + ")");
   const hasInterval = text => {
-    if (/休薬|おきに|隔[日週月]|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)/.test(text) ||
-        /(?:[日週月]間?|時間)(?:[お置]き|ごと|毎(?![朝昼夕晩夜食])|間隔)/.test(text)) return true;
-    // Only a single day needs its exact count: 1日1回 is daily, 2日に1回 is not.
-    // Fold numbers and ranges for matching only. Do not infer or write a dose.
-    const frequency = text
-      .replace(timeInCount, "")
-      .replace(/[\d〇零一二三四五六七八九十百]+/g, n => /^(?:1|一)$/.test(n) ? "1" : "数")
-      // A unit ends a count: keep 週1回 in 週1回、1錠 intact.
-      .replace(/[1数](?:[~\p{Dash}、,・]|から|ないし)[1数]/gu, "数");
-    return /(?:週間?|[かカケヶ箇]?月|数日間?)(?:に|あたり|当たり)?[1数](?:[回度]|日(?![1数]回))/.test(frequency) ||
-      /[回度日]\/(?:[1数]?(?:週|[かカケヶ箇]?月)|数日)/.test(frequency);
+    if (/休薬|おきに|隔[日週月]|漸減|毎週|毎[日月火水木金土]曜/.test(text)) return true;
+    const rate = normalizeRate(text);
+    for (const match of rate.matchAll(period)) {
+      const [span, count, unit, duration] = match;
+      if (!unit) continue; // The 日 in 曜日 belongs to the weekday/print rule.
+      const before = rate.slice(0, match.index);
+      const tail = rate.slice(match.index + span.length).replace(/^[、,]/, "");
+      if (gap.test(tail) || (unit === "日" && count && /(?:^|[、,。:は])中$/.test(before))) return true;
+      if ((unit === "日" && count !== "数") || (unit === "時間" && !count)) continue;
+      if (/(?:[回度日]|<用量>)\/$/.test(before)) return true;
+      const linked = tail.startsWith("に");
+      const detail = tail.replace(/^に[、,]?/, "");
+      // A duration can precede an ordinary daily regimen (７日間１日１回).
+      // With a rate marker, a dose, time or action can stand in for the count.
+      if (linked && administration.test(detail)) return true;
+      const times = detail.replace(/^(?:<時点>に?[、,]?)+/, "");
+      if (!linked && daily.test(times)) continue;
+      if (/^[1数][回度日]/.test(times) || (!duration && times.startsWith("<用量>"))) return true;
+    }
+    return false;
   };
 
-  const printedFieldsOnly = clause => {
-    const action = /服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射/;
-    // Only a modifier of 印字/印刷 can be omitted. Never consume a weekday or a
-    // dosing action, even when print instructions and doses share a separator.
-    const fields = clause.replace(/([をとにへ])([^をとにへ・/]+[くで])(?=[、,]|$)/g, (tail, particle, style) =>
+  const trimPrintStyle = text => text
+    .replace(/(?:文字の?)?色(?:を(?:変え|替え|分け|変更し)て?|分け(?:して?)?)/g, "")
+    .replace(/^(?:して?)?[、,]/, "")
+    .replace(/(^|[をとにへ])([^をとにへ・/]+[くで])(?=[、,]|$)/g, (tail, particle, style) =>
       weekday.test(style) || action.test(style) ? tail : particle);
-    const [before, after, extra] = fields.split(/(?:薬?袋|分包紙?|ラベル)[にへ][はも]?/);
-    if (extra !== undefined || (after && weekday.test(before))) return false;
-    const labels = (after || before).replace(/^(?:して?)?[、,]|と$/g, "").split(/[・、,/と]/);
+  const printedFieldsOnly = clause => {
+    // Grouping and colour can modify the print verb. Do not discard a dosing
+    // instruction between the grouping and the bag, or a weekday before them.
+    const [lead, byDay, more] = clause.split(byWeekday);
+    const grouped = byDay !== undefined;
+    if (more !== undefined || (grouped && weekday.test(lead))) return false;
+    // Check values before trimming style. A printed field name such as 服用量
+    // is different from a concrete dose, even when both precede a colour.
+    if (grouped && /<(?:用量|時点)>|[1数][回度日]/.test(normalizeRate(byDay))) return false;
+    const [before, after, extra] = (byDay ?? lead).split(/(?:薬?袋|分包紙?|ラベル)[にへ][はも]?/).map(trimPrintStyle);
+    if (extra !== undefined || (after && (grouped ? before : weekday.test(before)))) return false;
+    if (grouped && !after && !before) return true;
+    const labels = (after || before).replace(/と$/, "").split(/[・、,/と]/);
     return labels.every(field => {
       // A bare action is not a field name. Compounds such as 服用量 and 服用時刻 are.
       const label = field.replace(/[をの]$/, ""), verb = label.match(action)?.[0];
