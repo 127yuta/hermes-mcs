@@ -400,9 +400,13 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
     const acknowledge = reset.captureSubmitted();
+    const acknowledgeRecord = () => {
+      conversation?.acknowledgeTranscriptRefs?.(transcriptRefs);
+      acknowledge();
+    };
     const options = {guard: removal?.current};
     if (!timesChanged) return actions.submit({op, body, review, failure: error => "保存できていません。" + error.message,
-      onResult: pharmacyFollowupSaved(actions, reload, visit, saved, acknowledge)}, options);
+      onResult: pharmacyFollowupSaved(actions, reload, visit, saved, acknowledgeRecord)}, options);
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
@@ -438,7 +442,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
           }
         }
         const message = "実際の時刻を保存しました。" + (recordChanged ? saved : "");
-        await pharmacyFollowupSaved(actions, reload, visit, message, acknowledge)(result);
+        await pharmacyFollowupSaved(actions, reload, visit, message, acknowledgeRecord)(result);
       }}, options);
   };
   return form;

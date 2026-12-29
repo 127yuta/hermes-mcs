@@ -117,11 +117,12 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   // and the request it came from go in the same write, so text taken from a conversation is never stored unmarked.
   const decisions = () => [memoDraft.decision(), conversation.decision()].filter(Boolean);
   const transcriptRefs = () => conversation.transcriptRefs?.() || [];
-  const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, pharmacyChoiceSignature(choices), decisions(), transcriptRefs()]);
+  const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, pharmacyChoiceSignature(choices), decisions()]);
   const active = visitAutosaveGuard(root, status, extras.current);
   // ``doubt`` is a write whose answer was lost and whose result the ledger has not told yet.
   let saved = snapshot(), timer = null, sending = null, stopped = false, composing = false, last = null, doubt = null;
-  const unsent = () => snapshot() !== saved;
+  // Sources are pending insertions, not part of the next draft's saved field values.
+  const unsent = () => transcriptRefs().length > 0 || snapshot() !== saved;
   const refusal = () => fields.get("leftover").value.trim() && none.checked ?
     "残薬を記入する場合は「残薬なしを確認」を外してください。" : "";
   // A write under way still counts: what it carries may no longer be what the screen shows.
@@ -240,6 +241,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       // The mark for no leftovers decides the result shown beside the counts.
       if (Boolean(row.leftover_none) !== Boolean(before?.leftover_none)) extras.leftover?.refreshCheck?.();
       record = {...row, visit_version: visitVersion};
+      conversation.acknowledgeTranscriptRefs?.(refs);
       saved = sent;
       if (root.isConnected) say(composing || unsent() ? "追加入力は未保存です。" :
         "下書き保存済み " + fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"}));

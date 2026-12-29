@@ -22,6 +22,8 @@ const TRANSCRIPT_GAP = "この録音には届いていない区間がありま�
 // Why the sound is gone is never told apart: a period that ran out and a withdrawn consent read the same.
 const TRANSCRIPT_GONE = "音声は保存期間が過ぎたか取り消されたため聞けません。";
 const TRANSCRIPT_CHANGED = "会話の文字が新しくなりました。「会話の文字を更新する」を押してください。";
+const TRANSCRIPT_SOURCE_CHANGED = "発言が更新されました。「会話の文字を更新する」を押してから、候補を再読み込みしてください。";
+const TRANSCRIPT_SOURCE_UNREAD = "発言の最新版を確認できませんでした。もう一度、元の発言を開いてください。";
 // The text and the sound are for a signed-in staff member's device (owner, 2026-12-24).
 const TRANSCRIPT_SIGN_IN = "会話の文字と音声は、職員認証でサインインした端末で見られます。";
 const TRANSCRIPT_MARK = {drug: "薬", number: "数", date: "日付"};
@@ -489,6 +491,9 @@ function createTranscript(target, patient, isMeeting) {
     }
   }
 
+  function shownText(segment) {
+    return segment.is_corrected && typeof segment.confirmed_text === "string" ? segment.confirmed_text : segment.text;
+  }
   function drawSegment(item, segment, focus = null) {
     const shown = ranges => ranges.map(range => transcriptShownRange(range, segment)).filter(Boolean);
     const marks = shown(Array.isArray(item.marks[segment.n]) ? item.marks[segment.n] : []);
@@ -508,10 +513,7 @@ function createTranscript(target, patient, isMeeting) {
       });
       if (badge) li.append(badge);
     }
-    const shownText = segment.is_corrected && typeof segment.confirmed_text === "string"
-      ? segment.confirmed_text
-      : segment.text;
-    li.append(transcriptText(shownText, ranges));
+    li.append(transcriptText(shownText(segment), ranges));
     if (item.row.playable) {
       const play = el("button", `${transcriptTime(segment.start_sample)} から聞く`, "text-button transcript-play", {type: "button"});
       play.onclick = () => listen(item, segment, play);
@@ -721,6 +723,27 @@ function createTranscript(target, patient, isMeeting) {
     const segment = first ? item.items[0] : item.items.find(entry => entry.n === ref.segment);
     if (!segment) return problem(TRANSCRIPT_CHANGED);
     const placed = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.end > ref.start;
+    // Candidate offsets belong to one confirmed statement. Its cached row and the candidate may
+    // both predate a correction on another device, even when the recording version is unchanged.
+    if (!isMeeting && placed && ref.confirmed && ref.correction_version != null) {
+      const latest = await api("hc/transcript-segment-confirmed", params({
+        audio: ref.audio_id, version: ref.version, segment: segment.n,
+      }), {signal: item.signal}).catch(() => null);
+      if (!current() || !item.current()) return false;
+      let issue = "";
+      if (!latest || latest.patient_id !== patientId || latest.visit_id !== targetId ||
+          latest.audio_id !== ref.audio_id || latest.transcript_version !== ref.version ||
+          latest.segment_n !== segment.n) issue = TRANSCRIPT_SOURCE_UNREAD;
+      else if (ref.correction_version !== (segment.correction_version ?? segment.latest_correction_version ?? 0) ||
+          ref.correction_version !== latest.correction_version || latest.confirmed_text !== shownText(segment)) {
+        issue = TRANSCRIPT_SOURCE_CHANGED;
+      }
+      if (issue) {
+        if (item.rows.get(segment.n)?.querySelector(".transcript-focus")) drawSegment(item, segment);
+        return problem(issue);
+      }
+      if ([TRANSCRIPT_SOURCE_CHANGED, TRANSCRIPT_SOURCE_UNREAD].includes(message.textContent)) say("");
+    }
     const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end, confirmed: ref.confirmed}
       : {start: 0, end: Array.from(segment.text).length});
     sayFilter(item);

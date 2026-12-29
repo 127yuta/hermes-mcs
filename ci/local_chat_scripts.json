@@ -1862,6 +1862,8 @@
     "TRANSCRIPT_GONE",
     "TRANSCRIPT_MARK",
     "TRANSCRIPT_SIGN_IN",
+    "TRANSCRIPT_SOURCE_CHANGED",
+    "TRANSCRIPT_SOURCE_UNREAD",
     "TRANSCRIPT_STATE",
     "createTranscript",
     "meetingTranscript",

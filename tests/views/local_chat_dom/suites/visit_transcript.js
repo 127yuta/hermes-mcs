@@ -744,6 +744,52 @@ async function checkSavedCorrectionsAreListed() {
   }
 }
 
+async function checkConfirmedSource() {
+  const saved = keep(), reads = [], requests = [];
+  try {
+    const segment = {...SEGMENTS[1], is_corrected: true, correction_version: 2, confirmed_text: "𠮷合成の確認事項"};
+    fakeBoard(reads, {segments: [SEGMENTS[0], segment]});
+    const board = sandbox.api;
+    const latest = {patient_id: 7, visit_id: 41, audio_id: 5, transcript_version: 2, segment_n: 1,
+      correction_version: 2, confirmed_text: segment.confirmed_text};
+    let read = () => latest;
+    sandbox.api = async (path, query, options) => {
+      if (path !== "hc/transcript-segment-confirmed") return board(path, query, options);
+      requests.push([query.patient, query.visit, query.audio, query.version, query.segment]);
+      return read();
+    };
+    const {box, open} = await shown(saved);
+    const ref = {audio_id: 5, version: 2, segment: 1, start: 4, end: 8, confirmed: true, correction_version: 2};
+    const highlight = () => box.querySelector(".transcript-focus")?.textContent;
+    assert.equal(await open({...ref, correction_version: 0}), false);
+    assert.equal(highlight(), undefined);
+    assert.match(content(box), /候補を再読み込み/);
+    assert.equal(await open(ref), true);
+    assert.equal(highlight(), "確認事項");
+    assert.doesNotMatch(content(box), /候補を再読み込み/);
+    // The panel and the cached statement agree but a second device has since corrected the statement.
+    read = () => ({...latest, correction_version: 3});
+    assert.equal(await open(ref), false);
+    assert.equal(highlight(), undefined);
+    assert.equal(await open({...ref, correction_version: 3}), false, "a fresh candidate still needs the fresh text");
+    read = () => {throw new Error("合成の通信失敗");};
+    assert.equal(await open(ref), false);
+    assert.match(content(box), /最新版を確認できません/);
+    assert.equal(highlight(), undefined);
+    let release;
+    read = () => new Promise(resolve => {release = () => resolve(latest);});
+    const pending = open(ref);
+    await settle();
+    assert.equal(await open({audio_id: 5, version: 2, segment: 0}), true);
+    release();
+    assert.equal(await pending, false, "a delayed confirmation must not move focus back");
+    assert.equal(highlight(), SEGMENTS[0].text);
+    assert.deepEqual(requests[0], [7, 41, 5, 2, 1]);
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 async function checkGoingBackKeepsThePlace() {
   const saved = keep(), reads = [], log = [];
   try {
@@ -870,6 +916,7 @@ module.exports = [
   collected("review tools retry", checkReviewToolsRetryReadsAgain),
   collected("review filter hides rows", checkReviewFilterHidesRows),
   collected("saved corrections in the list", checkSavedCorrectionsAreListed),
+  collected("candidate links verify the displayed and latest statement before marking a quote", checkConfirmedSource),
   collected("assigned speakers in the list", checkAssignedSpeakersAreListed),
   collected("going back a little keeps the place", checkGoingBackKeepsThePlace),
 ];

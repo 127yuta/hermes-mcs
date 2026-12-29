@@ -292,7 +292,9 @@ async function rulesInDraftWithSharedTranscript() {
   const host = document.createElement("div"), voice = document.createElement("div");
   const shared = document.createElement("div");
   shared.className = "visit-transcript";
-  shared.visitTranscript = {forDraft: (patient, visit) => patient === 1 && visit === 21 ? {box: shared} : null};
+  let opened;
+  const open = (ref, active) => {opened = {ref, active};};
+  shared.visitTranscript = {forDraft: (patient, visit) => patient === 1 && visit === 21 ? {box: shared, open} : null};
   voice.append(shared);
   document.body.append(host);
   const row = {patient_id: 1, visit_id: 21, version: 1, status: "planned",
@@ -300,7 +302,8 @@ async function rulesInDraftWithSharedTranscript() {
   const limits = Object.fromEntries(h.run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
   h.answers["hc/visits"] = {items: [row]};
   h.answers["hc/transcript"] = {recordings: [{audio_id: 7, version: 1, state: "ready"}]};
-  h.answers[READ_ROUTE] = samplePayload();
+  h.answers[READ_ROUTE] = samplePayload({correction_version: 9});
+  h.answers[READ_ROUTE].candidates[0].correction_version = 3;
   h.writes[WRITE_OP] = body => ({ok: true, data: {record: {...body, decision_id: 1}}});
   const entry = editor => editor.querySelectorAll("details").find(node => node.firstChild.textContent === "会話から確認候補を見る");
   try {
@@ -333,6 +336,13 @@ async function rulesInDraftWithSharedTranscript() {
       const panel = toggle.querySelector("details");
       panel.open = true;
       await panel.reloadCandidates();
+      findButton(panel, "元の発言を開く").click();
+      assert.equal(opened.ref.correction_version, 3, "the selected statement's version, not the recording's maximum");
+      assert.ok(opened.active());
+      await panel.reloadCandidates();
+      assert.ok(!opened.active(), "a reread drops an old pending jump");
+      findButton(panel, "会話の文字から手動で選ぶ").click();
+      assert.equal(opened.ref.correction_version, undefined);
       assert.equal(h.posts.length, before, "reading rule-based candidates performs no write");
       await findButton(panel, "採用して対応へ進む").onclick();
       assert.equal(h.posts[before][1].decision, "adopt");

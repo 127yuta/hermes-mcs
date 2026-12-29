@@ -62,7 +62,8 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     return row.memo?.latest;
   }
   const choices = new Map(), beforeInsert = new Map();
-  const candidateRefs = [];
+  // Saved sources carry forward on the server. A write owns only the entries it sent.
+  const candidateRefs = new Set();
   let generation = 0, run = null, request = null, stopWatching = null;
   const current = (id = generation) => box.isConnected && generation === id && stillInScope() &&
     visit.visit_id === visitId && (visit.patient_id ?? patient) === patient;
@@ -366,7 +367,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
             // Field limits and saved offsets use the same code points as the board.
             const spanEnd = Array.from(next).length;
             if (!limit || spanEnd <= limit) {
-              candidateRefs.push({
+              candidateRefs.add({
                 field: targetKey,
                 origin_kind: "transcript_direct",
                 audio_id: rec.audio_id,
@@ -395,14 +396,15 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
           {audio_id: rec.audio_id, transcript_version: rec.version ?? 1},
           {
             current: canRead,
-            onOpenOriginal: ref => transcript?.open?.({
+            onOpenOriginal: (ref, active = canRead) => transcript?.open?.({
               audio_id: rec.audio_id,
               version: ref?.transcript_version ?? rec.version ?? 1,
               segment: ref?.segment_n ?? ref?.segment ?? 0,
+              correction_version: ref?.manual ? undefined : ref?.correction_version ?? 0,
               start: ref?.char_start ?? ref?.start,
               end: ref?.char_end ?? ref?.end,
               confirmed: true, // candidates are found in the confirmed text
-            }, canRead),
+            }, active),
             onNavigate: item => navigateCandidate(item, rec),
           },
         )));
@@ -417,5 +419,6 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   }
   if (transcript && !existing) box.append(transcript.box);
   if (conversation && !ready && !candidates && existing) box.hidden = true;
-  return {box, related, decision, recoverMemo, transcriptRefs: () => candidateRefs.slice()};
+  return {box, related, decision, recoverMemo, transcriptRefs: () => [...candidateRefs],
+    acknowledgeTranscriptRefs: sent => sent.forEach(ref => candidateRefs.delete(ref))};
 }

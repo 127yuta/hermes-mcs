@@ -881,11 +881,11 @@ async function checkConversationDraft() {
   }
 }
 
-async function checkCandidateQuotePlace() {
+async function withCandidateEditor(make, test) {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const old = {actor: hc.actor, meta: hc.meta, staff: hc.staff, readOnly: hc.readOnly};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
-    transcriptCandidatesPanel: sandbox.transcriptCandidatesPanel};
+    transcriptCandidatesPanel: sandbox.transcriptCandidatesPanel, visitRecordDrafts: sandbox.visitRecordDrafts};
   const host = document.createElement("div");
   document.body.append(host);
   try {
@@ -898,7 +898,12 @@ async function checkCandidateQuotePlace() {
       visit_date: "2026-12-02", version: 1, actual_start_time: null};
     const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
     limits.points = 14; // Code points, including the two supplementary characters and the newlines below.
-    let navigate, sent;
+    let navigate, conversation;
+    sandbox.visitRecordDrafts = (...args) => {
+      const drafts = saved.visitRecordDrafts(...args);
+      conversation = drafts.conversation;
+      return drafts;
+    };
     sandbox.reviewAction = async () => true;
     sandbox.transcriptCandidatesPanel = (_patient, _visit, _audio, options) => {
       navigate = options.onNavigate;
@@ -910,16 +915,25 @@ async function checkCandidateQuotePlace() {
       : path === "hc/transcript-segments"
         ? {items: [{n: 0, start_sample: 0, end_sample: 16000, text: "合成の会話文字"}], next: null}
         : path === "hc/pharmacy/conversation-marks" ? {marks: {}} : {items: [visit]};
+    const editor = make(4, visit, undefined, limits, () => {});
+    host.append(editor);
+    await settle();
+    const details = [...editor.querySelectorAll("details")].find(node => node.firstChild.textContent === "会話から確認候補を見る");
+    details.open = true;
+    await details.ontoggle();
+    await test(editor, navigate, conversation);
+  } finally {
+    finishRun(host, () => {Object.assign(hc, old); Object.assign(sandbox, saved);});
+  }
+}
+
+async function checkCandidateQuotePlace() {
+  await withCandidateEditor(sandbox.visitRecordForm, async (editor, navigate, conversation) => {
+    let sent;
     sandbox.hcPost = async (op, body) => {
       if (op === "pharmacy/visit-record.create") sent = body;
       throw new Error("合成の通信失敗");
     };
-    const editor = run("visitRecordForm")(4, visit, undefined, limits, () => {});
-    host.append(editor);
-    await settle();
-    const details = [...editor.querySelectorAll("details")].find(node => /会話から確認候補を見る/.test(content(node)));
-    details.open = true;
-    await details.ontoggle();
     const points = editor.querySelector('[name="points"]');
     points.value = "𠮷の職員メモ";
     // The words sit at 30 in the statement, and after the staff's 7 characters and a line break in the field.
@@ -932,9 +946,50 @@ async function checkCandidateQuotePlace() {
     assert.deepEqual(Array.from(sent.transcript_refs, ref => [ref.field, ref.span_start, ref.span_end]), [["points", 7, 11], ["points", 12, 14]]);
     assert.deepEqual(Array.from(sent.transcript_refs, ref => [ref.segment_n, ref.correction_version]), [[0, 0], [1, 3]]);
     for (const ref of sent.transcript_refs) assert.equal(chars.slice(ref.span_start, ref.span_end).join(""), ref.excerpt);
-  } finally {
-    finishRun(host, () => {Object.assign(hc, old); Object.assign(sandbox, saved);});
-  }
+    assert.equal(conversation.transcriptRefs().length, 2, "a refused form write keeps the sources");
+    let retried;
+    sandbox.hcPost = async (op, body) => {
+      retried = body;
+      return {record: {...body.values, record_id: 9, version: 1, status: "draft"}};
+    };
+    await editor.onsubmit({preventDefault() {}});
+    assert.deepEqual(retried.transcript_refs, sent.transcript_refs);
+    assert.equal(conversation.transcriptRefs().length, 0, "a committed form write releases its sources");
+  });
+}
+
+async function checkCandidateAutosave() {
+  await withCandidateEditor(sandbox.visitRecordChecklist, async (editor, navigate) => {
+    const writes = [];
+    let release;
+    sandbox.hcPost = async (op, body) => {
+      writes.push(body);
+      if (writes.length === 1) throw new Error("合成の通信失敗");
+      if (writes.length === 2) await new Promise(resolve => {release = resolve;});
+      return {record: {...body.values, visit_id: 3, patient_id: 4, record_id: 9,
+        version: (body.expected_version || 0) + 1, status: "draft"}};
+    };
+    navigate({segment_n: 4, correction_version: 1, quote: "合成の引用"});
+    await editor.saveNow();
+    assert.equal(editor.dataset.unsaved, "true");
+    const saving = editor.saveNow();
+    await settle();
+    assert.deepEqual(writes[1].transcript_refs, writes[0].transcript_refs);
+    navigate({segment_n: 5, correction_version: 3, quote: "追加の引用"});
+    release();
+    await saving;
+    assert.deepEqual(Array.from(writes[2].transcript_refs, ref => ref.segment_n), [5]);
+    assert.equal(writes[2].expected_version, 1);
+    assert.equal(editor.dataset.unsaved, undefined);
+    await editor.saveNow();
+    assert.equal(writes.length, 3, "acknowledging a source does not itself dirty the draft");
+    const other = editor.querySelector('[name="storage"]');
+    other.value = "合成の別欄";
+    other.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await editor.saveNow();
+    assert.equal(writes[3].expected_version, 2);
+    assert.equal(writes[3].transcript_refs, undefined, "saved sources carry over even after other devices correct them");
+  });
 }
 
 module.exports = [
@@ -946,6 +1001,7 @@ module.exports = [
   collected("the next visit of today for the same staff member", checkNextVisit),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("a quoted candidate keeps its place in the field", checkCandidateQuotePlace)),
+  whenPharmacy(collected("autosave acknowledges only the candidate sources it stored", checkCandidateAutosave)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
   whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),

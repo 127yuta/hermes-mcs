@@ -249,7 +249,7 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
       if (!isActive(gen)) return;
       const [start, end] = currentRange();
       if (typeof onOpenOriginal === "function") {
-        onOpenOriginal({...item, char_start: start, char_end: end});
+        return onOpenOriginal({...item, char_start: start, char_end: end}, () => isActive(gen));
       } else {
         itemStatus.textContent = `発言 #${item.segment_n} の ${start}〜${end}文字を参照してください。`;
       }
