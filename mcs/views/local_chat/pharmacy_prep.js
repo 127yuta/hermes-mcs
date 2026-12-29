@@ -228,7 +228,7 @@ function rxPrepEditor(grid, unmark) {
   grid.instructionPanel = box;
   grid.instructionComparisonBox = comparisonBox;
   grid.instructionInput = null;
-  let hadSavedInstructions = false;
+  let loadedInstructions = {mode: "create", present: false};
   const itemButtons = new Map();
   grid.instructionTarget = number => itemButtons.get(number);
   const flaggedTargets = new Map();
@@ -431,13 +431,15 @@ function rxPrepEditor(grid, unmark) {
     move(out.diluent);
     return out;
   };
-  // An empty preview omits instructions, even when this edit removes the last one.
-  // Keep that display state out of the values sent for preview and registration.
+  // An empty preview omits instructions. A copy can lose its last instruction
+  // in this draft, but the previous edition's removal belongs to that edition.
   grid.instructionState = (source = grid.viewSource?.()) => {
     if (grid.instructions.length) return "present";
-    if (hadSavedInstructions) return "cleared";
+    const {mode, present} = loadedInstructions;
+    if (present && (mode === "edit" || mode === "copy")) return "cleared";
     const state = source?.instruction_state ??
       (source?.prescription_id && !Array.isArray(source.instructions) ? "unavailable" : "empty");
+    if (mode === "copy" && state === "cleared") return "empty";
     return state === "present" ? "unavailable" : state;
   };
   // Display positions include unfinished rows. Resolve the live keys first, independently
@@ -526,7 +528,7 @@ function rxPrepEditor(grid, unmark) {
     grid.invalidateDisplay();
     grid.clearInstructionEditor();
     const listItems = Array.isArray(items) ? items : [];
-    hadSavedInstructions = mode === "edit" && listItems.length > 0;
+    loadedInstructions = {mode, present: listItems.length > 0};
     // Paper crush groups refer to original row keys even before product selection.
     const rows = mode === "paperCrush" ? grid.rows() : namedRows();
     const rps = grid.rps().filter(rp => grid.rowsOf(rp).some(r => r.inputs.drug_name.value.trim()));
@@ -607,7 +609,7 @@ function rxPrepEditor(grid, unmark) {
     }
     return collected;
   };
-  grid.hasSavedInstructions = () => hadSavedInstructions;
+  grid.hasSavedInstructions = () => loadedInstructions.mode === "edit" && loadedInstructions.present;
 
   const instructionLabel = item => {
     if (!["packing", "processing"].includes(item.kind)) return rxInstructionSummary(item);
@@ -1074,7 +1076,8 @@ function rxPrepEditor(grid, unmark) {
           // An RP may include drugs outside the preparation, including a replaced diluent.
           // Changing the selection must never make a newly selected row optional.
           canOmitComponent: number => originalRows.includes(rows[number - 1]) && (kind === "injection_mix" ?
-            original._scope === "rp" && scopeSelect.value === "rp" : !original._needsReconfirm && scopeSelect.value !== "line"),
+            scopeSelect.value === "rp" && (original._scope === "rp" || value.diluent?.line_no === number) :
+            !original._needsReconfirm && scopeSelect.value !== "line"),
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
         details.set(kind, {area, ...controls});
       }

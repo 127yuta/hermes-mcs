@@ -141,10 +141,11 @@ function rxInjectionMix(body, entry, targets, drug) {
   body.append(detail);
 }
 
-function rxInjectionNotice(related, state, unresolved) {
+function rxInjectionNotice(related, state, lostTarget, pending) {
   if (related.length) return related.map(e => "追加指示" + e.number + "で投与方法を確認").join("　");
-  if (["unreadable", "unavailable"].includes(state) || unresolved) return "追加指示を確認できません。原本を確認してください。";
-  if (state === "cleared") return "この版では追加指示を解除済みです。";
+  if (pending) return "追加指示を確認できません。";
+  if (["unreadable", "unavailable"].includes(state) || lostTarget) return "追加指示を確認できません。原本を確認してください。";
+  if (state === "cleared") return "追加指示を解除済みです。";
   return "注射の追加指示に投与量の記載なし";
 }
 
@@ -158,27 +159,33 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
   const isRelated = ({item}) => ["injection", "injection_mix", "continuous_infusion", "narcotic_pca"].includes(item.kind);
   // A course or PCA change keeps the affected RP known, but grants no link to the
   // old dose. A lost target cannot safely narrow the warning for unlinked drugs.
-  const pendingRps = new Set();
+  const pendingRps = new Map();
   let lostTarget = false;
   for (const entry of model.instructions) {
     if (!entry.stale || !isRelated(entry)) continue;
-    if (entry.stale === "target") {lostTarget = true; break;}
+    if (entry.stale === "target") {lostTarget = true; continue;}
     const {positions} = rxTargetLines(entry.item.targets || [], model.rx);
-    for (const n of positions) pendingRps.add(model.rows[n - 1]?.rp);
-    if (!positions.size || pendingRps.has(undefined)) {lostTarget = true; break;}
+    if (!positions.size) lostTarget = true;
+    const kind = RX_IX_KINDS[entry.item.kind].split("（")[0];
+    for (const n of positions) {
+      const rp = model.rows[n - 1]?.rp;
+      if (!rp) {lostTarget = true; continue;}
+      if (!pendingRps.has(rp)) pendingRps.set(rp, new Set());
+      pendingRps.get(rp).add(`追加指示${entry.number}（${kind}）`);
+    }
   }
   // An unknown or omitted instruction can cover the entire prescription. Keep
   // it in the common list if narrowing it to the injected drugs would lose rows.
   const dedicated = new Set(orders.filter(entry => !entry.stale && [...entry.keys].every(key => keys.has(key))));
   const source = (row, extra) => el("div", null, "rx-injection-source", drug(row), caption(row),
+    pendingRps.has(row.rp) ? el("div", `この剤の${[...pendingRps.get(row.rp)].join("、")}を原本で再確認してください。`, "hc-caution") : null,
     extra ? el("div", "構成薬・希釈液の指定なし", "hc-quiet") : null,
     row.line.comment ? el("div", "コメント　" + row.line.comment, "hc-note") : null);
   for (const row of rows) {
     const entries = row.instructions.filter(entry => dedicated.has(entry));
     if (!entries.length) {
-      const unresolved = lostTarget || pendingRps.has(row.rp);
       section.append(el("div", null, "rx-pack-member", source(row),
-        el("span", rxInjectionNotice(row.instructions.filter(isRelated), model.index.state, unresolved))));
+        el("span", rxInjectionNotice(row.instructions.filter(isRelated), model.index.state, lostTarget, pendingRps.has(row.rp)))));
     }
     for (const entry of entries) {
       if (shown.has(entry)) continue;

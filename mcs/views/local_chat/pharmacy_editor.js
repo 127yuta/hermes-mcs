@@ -861,7 +861,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         value: {method: "crush", confirmation: {status: "unconfirmed"}}});
     }
   }
-  if (initialInstructions?.length) {
+  if (initialInstructions?.length || copiedFrom) {
     grid.loadInstructions?.(initialInstructions, {
       mode: current ? "edit" : copiedFrom ? "copy" : paperCrush ? "paperCrush" : "create",
       source: copiedFrom,
