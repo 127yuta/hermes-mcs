@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 import hashlib
-import importlib
 import json
 import re
 import time
@@ -14,7 +13,7 @@ import homecare_audio_consent as consent
 import homecare_links as links
 import homecare_records as records
 import homecare_settings
-from homecare_transcript_curation import confirmed_segment_text
+import homecare_transcript_curation as curation
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, fold_map, positive, strict_json
 import pharmacy_conversation as conversation
@@ -199,14 +198,6 @@ def _valid_hex64(value) -> bool:
 
 def _has_control(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
-
-
-def _resolve_curation_module():
-    """3C の homecare_transcript_curation を遅延 import する（未統合時は None）。"""
-    try:
-        return importlib.import_module("homecare_transcript_curation")
-    except ImportError:
-        return None
 
 
 # ---- VA25 (#1684): 会話下書き 11 欄の引用・話者分離隔離・鮮度・手入力保護 ----
@@ -806,91 +797,6 @@ def validate_hearing_speaker_not_anonymous(
         raise ValueError("invalid_fields")
 
 
-def _fallback_resolve_transcript_reference(
-    db,
-    *,
-    patient_id: int,
-    visit_id: int,
-    audio_id: int,
-    transcript_version: int,
-    segment_n: int,
-    correction_version: int,
-    start: int,
-    end: int,
-    digest: str,
-    actor_context,
-    allowed,
-) -> dict:
-    """3C 未統合時のローカル DB フォールバック照合（未訂正版 c:0 のみ安全に照合する）。"""
-    base = {
-        "ok": False,
-        "stale": True,
-        "reason": None,
-        "patient_id": patient_id,
-        "visit_id": visit_id,
-        "audio_id": audio_id,
-        "transcript_version": transcript_version,
-        "segment_n": segment_n,
-        "correction_version": correction_version,
-        "body": "",
-        "excerpt": "",
-        "source_digest": "",
-        "is_corrected": False,
-        "has_gap": False,
-        "playable": False,
-        "recorded_at": None,
-    }
-    try:
-        links.require_patient_scope(db, patient_id, allowed)
-    except ValueError as err:
-        return base | {"reason": str(err)}
-    blocker = audio.caller_blocker(db, actor_context)
-    if blocker is not None:
-        return base | {"reason": blocker}
-    if correction_version != 0:
-        return base | {"reason": "correction_resolver_unavailable"}
-    row = db.execute(
-        "SELECT a.audio_id,a.visit_id,a.patient_id,a.created_at,a.has_gap,a.state,a.samples,"
-        "a.delete_after,a.deleted_at,a.purged_at,a.consent_id,"
-        "t.version AS transcript_version,t.state AS transcript_state,"
-        "s.text AS body "
-        "FROM visit_audio a "
-        "JOIN visits v ON v.visit_id=a.visit_id AND v.patient_id=a.patient_id "
-        "JOIN visit_transcripts t ON t.audio_id=a.audio_id "
-        "JOIN visit_transcript_segments s ON s.audio_id=a.audio_id AND s.n=? "
-        "WHERE a.audio_id=? AND a.visit_id=? AND a.patient_id=? AND v.status!='cancelled'",
-        (segment_n, audio_id, visit_id, patient_id),
-    ).fetchone()
-    if row is None:
-        return base | {"reason": "not_found"}
-    if row["transcript_version"] != transcript_version or row["transcript_state"] != "ready":
-        return base | {"reason": "transcript_version_changed"}
-    body = row["body"]
-    if not (0 <= start < end <= len(body)) or not body[start:end].strip():
-        return base | {"reason": "invalid_span"}
-    expected = transcript_source_digest(audio_id, transcript_version, segment_n, correction_version, body)
-    if digest != expected:
-        return base | {"reason": "digest_mismatch"}
-    return {
-        "ok": True,
-        "stale": False,
-        "reason": None,
-        "patient_id": patient_id,
-        "visit_id": visit_id,
-        "audio_id": audio_id,
-        "transcript_version": transcript_version,
-        "segment_n": segment_n,
-        "correction_version": correction_version,
-        "body": body,
-        "excerpt": body[start:end],
-        "source_digest": expected,
-        "is_corrected": False,
-        "has_gap": bool(row["has_gap"]),
-        "playable": audio.playable(db, row),
-        "recorded_at": row["created_at"],
-    }
-
-
 def resolve_hearing_transcript_source(
     db,
     *,
@@ -946,13 +852,6 @@ def resolve_hearing_transcript_source(
         "label": "訪問会話の文字起こし",
     }
 
-    fn = resolver
-    if fn is None:
-        curation = _resolve_curation_module()
-        fn = getattr(curation, "resolve_transcript_reference", None) if curation is not None else None
-    if fn is None:
-        fn = _fallback_resolve_transcript_reference
-
     call_kwargs = {
         "patient_id": patient_id,
         "visit_id": visit_id,
@@ -966,7 +865,8 @@ def resolve_hearing_transcript_source(
         "actor_context": actor_context,
         "allowed": allowed,
     }
-    if internal_check and resolver is None and fn is not _fallback_resolve_transcript_reference:
+    fn = curation.resolve_transcript_reference if resolver is None else resolver
+    if internal_check and resolver is None:
         call_kwargs["internal_check"] = True
     res = fn(db, **call_kwargs)
     if not isinstance(res, dict):
@@ -1044,39 +944,25 @@ def _archive_transcript_body(db, fact: dict, *, actor_context=None, allowed=None
     except ValueError:
         return None, False, True
 
-    if resolver is not None or _resolve_curation_module() is not None:
-        resolved = resolve_hearing_transcript_source(
-            db,
-            patient_id=fact["patient_id"],
-            visit_id=fact["visit_id"],
-            audio_id=fact["source_id"],
-            transcript_version=fact["source_version"],
-            segment_n=segment_n,
-            correction_version=correction_version,
-            start=fact["start"],
-            end=fact["end"],
-            digest=fact["source_digest"],
-            actor_context=actor_context,
-            allowed=allowed,
-            resolver=resolver,
-            internal_check=actor_context is None,
-        )
-        if resolved["ok"]:
-            return resolved["body"], resolved["is_corrected"], False
-        return None, resolved["is_corrected"], True
-
-    if correction_version == 0 and table_exists(db, "visit_transcript_segments"):
-        row = db.execute(
-            "SELECT s.text,t.version,t.state FROM visit_audio a "
-            "JOIN visit_transcripts t ON t.audio_id=a.audio_id "
-            "JOIN visit_transcript_segments s ON s.audio_id=a.audio_id AND s.n=? "
-            "WHERE a.audio_id=? AND a.visit_id=? AND a.patient_id=?",
-            (segment_n, fact["source_id"], fact["visit_id"], fact["patient_id"]),
-        ).fetchone()
-        if row is not None and origins.matches(fact, row["text"]) and fact["end"] <= len(row["text"]):
-            stale = row["version"] != fact["source_version"] or row["state"] != "ready"
-            return row["text"], False, stale
-    return None, correction_version > 0, True
+    resolved = resolve_hearing_transcript_source(
+        db,
+        patient_id=fact["patient_id"],
+        visit_id=fact["visit_id"],
+        audio_id=fact["source_id"],
+        transcript_version=fact["source_version"],
+        segment_n=segment_n,
+        correction_version=correction_version,
+        start=fact["start"],
+        end=fact["end"],
+        digest=fact["source_digest"],
+        actor_context=actor_context,
+        allowed=allowed,
+        resolver=resolver,
+        internal_check=actor_context is None,
+    )
+    if resolved["ok"]:
+        return resolved["body"], resolved["is_corrected"], False
+    return None, resolved["is_corrected"], True
 
 
 def transcript_hearing_origins(
@@ -1639,7 +1525,7 @@ def _visit_transcript_texts(db, visit_id: int) -> list[str]:
             ).fetchall()
             if corr_rows:
                 try:
-                    confirmed_body = confirmed_segment_text(row["text"], corr_rows)
+                    confirmed_body = curation.confirmed_segment_text(row["text"], corr_rows)
                     if confirmed_body:
                         texts.append(confirmed_body)
                 except ValueError:
