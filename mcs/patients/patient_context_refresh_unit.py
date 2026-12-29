@@ -93,6 +93,26 @@ def _restart_checkpoint(saved, *, rescan):
     return {key: saved[key] for key in ("base_chunks_sig", "base_dropped") if key in saved} if rescan else {}
 
 
+def _observed_snapshot(unit, latest):
+    """Compare a paid overview on the route that signed its prompt.
+
+    The cloud guard separately revalidates the sender, key, approval and scope.
+    The input signature covers all the signed fields except the route provider.
+    Keep the newly read rows so the occurrence check still detects edit-and-restore.
+    """
+    original = unit.snapshot
+    if (unit.lane != "A" or latest is None or latest["source_sig"] == original["source_sig"]
+            or latest["input_sig"] != original["input_sig"] or unit.mode != "on"):
+        return latest
+    sender = original["route"]["provider"]
+    live = latest["route"]["provider"]
+    if not sender or (live and live["backend"] == sender["backend"]):
+        return latest
+    provider = unit.provider
+    paid = unit.resumed_overview if provider is None else provider.possibly_sent or provider.provider_fixed
+    return patient_context_refresh_sources._on_provider(latest, sender) if paid else latest
+
+
 class _Unit:
     """One claimed unit: its frozen inputs, the cloud mode it runs under and the state its stages share."""
 
@@ -111,6 +131,7 @@ class _Unit:
         self.pid = claim.pid
         self.lane = claim.lane
         self.snapshot = snapshot
+        self.resumed_overview = self.lane == "A" and snapshot["source_sig"] != claim.snapshot["source_sig"]
         self.source_keys = claim.source_keys
         self.progress = (patient_context_refresh_readiness._reopened(claim.progress, cfg)
                          if claim.lane == "A" else claim.progress)
@@ -159,7 +180,7 @@ class _Unit:
         self.readiness_state = "verified"
         # Fixed code of the last guard refusal that became patient_context_cloud_not_sent.
         self.guard_error = None
-        # The classified reason the cloud did not serve this unit (cloud_send_admission.REFUSAL_CODES).
+        # The classified reason the cloud did not serve this unit (cloud_send_admission.refusal_codes()).
         self.cloud_refusal = "cloud_worker_unavailable" if takeover else None
         # When the paid-history check refused: the stop before it, and its comparison (observation only).
         self.history_stop = None
@@ -293,17 +314,19 @@ class _Unit:
         self.readiness_state = 'unknown'
         try:
             if ledger.db.in_transaction:
-                ready, latest, write_state = patient_context_refresh_readiness._readiness_for_write(
+                ready, observed, write_state = patient_context_refresh_readiness._readiness_for_write(
                     ledger, pid, cfg, self.write_proof, deadline=self.deadline,
                     complete=self.complete, allow_dependency_repair=lane != "A", source_keys=source_keys)
-                self.readiness_state = ready
+                latest = _observed_snapshot(self, observed)
+                self.readiness_state = "moved" if latest is not observed and ready == "changed" else ready
                 if ready != 'verified' or latest is None:
                     if latest is not None and latest['source_sig'] != snapshot['source_sig']:
                         self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
                     return False
             else:
                 write_state = None
-                latest = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
+                observed = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
+                latest = _observed_snapshot(self, observed)
                 ready = patient_context_refresh_readiness._inference_ready(ledger, pid, cfg, deadline=self.deadline, complete=self.complete,
                                          allow_dependency_repair=lane != "A", source_keys=source_keys)
                 self.readiness_state = 'verified' if ready else 'unknown'
@@ -312,7 +335,7 @@ class _Unit:
                 ready = 'verified' if ready else 'unknown'
             actual = next((row for row in latest["sources"] if self.selected_source is not None
                            and context_plan.source_key(row) == context_plan.source_key(self.selected_source)), None)
-            cached = (write_state is not None and write_state['cloud'] == (self.cloud_input is not None)
+            cached = (write_state is not None and latest is observed and write_state['cloud'] == (self.cloud_input is not None)
                 and write_state['source_key'] == (context_plan.source_key(self.selected_source)
                                                   if self.selected_source is not None else None))
             unchanged = (latest["source_sig"] == snapshot["source_sig"]
@@ -851,7 +874,10 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         if hydrated["source_sig"] != snapshot["source_sig"]:
             return None, {"status": "source_changed", "done": 0, **stats}
         hydrated["_cloud_scan"] = snapshot.get("_cloud_scan")
-        snapshot = hydrated
+        try:
+            snapshot = patient_context_refresh_sources._overview_request(ledger.db, pid, cfg, hydrated)
+        except cloud_inference.CloudFallback:
+            return None, {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified", **stats}
     frozen_scan_sig = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
     meta = {"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "workday_id": workday_id}
     patient_context_refresh_state._record_backend(meta, patient_context_refresh_state._local_provenance(cfg))

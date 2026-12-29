@@ -1,6 +1,9 @@
 """Own the cloud-send refusal types, the stop-reason classifier and the shared spending-cap comparison."""
 from __future__ import annotations
 
+from functools import cache
+from types import MappingProxyType
+
 import cloud_circuit
 import mcs_util
 from cloud_circuit import ACCOUNT_STOPS as ACCOUNT_STOPS
@@ -118,9 +121,22 @@ HISTORY_CODES = frozenset({
     "cloud_receipt_invalid", "cloud_answer_invalid", "cloud_answer_unresolved", "cloud_result_superseded",
 })
 STAGES = ("pre_send", "after_send", "history")
-# The only values a caller may report as its cloud refusal.
+# The contract for interpreting stored refusals. Runtime controls are applied at dispatch.
 REFUSAL_CODES = frozenset(PRE_SEND_VERDICTS) | AFTER_SEND_LOCAL | AFTER_SEND_PROGRESS_DEFER \
     | HISTORY_CODES | {"unknown"}
+
+
+@cache
+def pre_send_verdicts():
+    """Include installation stops without changing how stored answers are interpreted."""
+    return MappingProxyType({**PRE_SEND_VERDICTS, "provider_disabled": ("hold", "hold"),
+                             "provider_switch_invalid": ("hold", "hold")})
+
+
+@cache
+def refusal_codes():
+    """All reportable refusal codes, including the current installation controls."""
+    return REFUSAL_CODES.union(pre_send_verdicts())
 
 
 def classify_refusal(stage, code, *, progress):
@@ -130,7 +146,7 @@ def classify_refusal(stage, code, *, progress):
     if type(code) is not str:
         return "hold"
     if stage == "pre_send":
-        verdicts = PRE_SEND_VERDICTS.get(code)
+        verdicts = pre_send_verdicts().get(code)
         return "hold" if verdicts is None else verdicts[0 if progress else 1]
     if stage == "after_send":
         if code in AFTER_SEND_PROGRESS_DEFER:

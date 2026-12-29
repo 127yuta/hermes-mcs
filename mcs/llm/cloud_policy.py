@@ -95,8 +95,8 @@ from cloud_history_scope import (
     history_scope_target_sql as history_scope_target_sql,
     history_selection_check as history_selection_check,
 )
-from mcs_util import (private_env_problem, private_env_value, payload_hash, strict_json,
-                      until_epoch)
+from mcs_util import (private_env_problem, private_env_value, provider_switches, payload_hash, strict_json,
+                      until_epoch, valid_hash)
 from cloud_circuit import ACCOUNT_STOPS
 from cloud_send_admission import PROVIDER_FAILOVER
 import cloud_request_guard
@@ -394,6 +394,38 @@ def resolve_selection(cfg, root=None, *, available_providers=None, pinned=None):
     return select_settings(cfg, key_present, lambda: external_transfer.status(root), pinned=pinned)
 
 
+def diagnostic_provider(cfg, settings, root=None):
+    """Name the registered candidate to diagnose when no runtime key is available.
+
+    Keep actual dispatch and cost settings untouched. Auto may have fallen
+    back to the first, unregistered entry after the user switched off another.
+    """
+    import external_transfer
+    current = settings["provider"]
+    configured, errors = cloud_config(cfg)
+    if errors or configured["provider"] != "auto":
+        return current
+
+    def registered(name):
+        env_key = provider_registry.PROVIDER_MODULES[name].KEY_ENV
+        return private_env_problem(env_key, root, stored=True) is None
+
+    offered = offered_providers(cfg, registered, lambda: external_transfer.status(root))
+    return offered[0] if offered else current
+
+
+def diagnostic_selection(cfg, root=None):
+    """Mirror live selection while naming an approved but disabled fallback for diagnostics only."""
+    settings, errors, held = resolve_selection(cfg, root)
+    key = bool(provider_key(settings["provider"], root))
+    if not key and not errors:
+        provider = diagnostic_provider(cfg, settings, root)
+        if provider != settings["provider"]:
+            # A registered key may explain a hold but must never count as available here.
+            settings, errors, held = resolve_selection(cfg, root, available_providers=(), pinned=provider)
+    return settings, errors, key, held
+
+
 def select_settings(cfg, key_present, transfer_status, *, pinned=None):
     """Pick the provider and mode from a key-presence check and the facility review.
 
@@ -494,12 +526,18 @@ def _profile_map_valid(module, mapping):
                     for role, value in mapping.items()))
 
 
+def selected_credential(root, cfg):
+    """Keep the selected provider's key name with the key for in-flight receipts."""
+    settings, _ = resolve_settings(cfg, root)
+    provider = settings["provider"]
+    return provider_registry.PROVIDER_MODULES[provider].KEY_ENV, provider_key(provider, root)
+
+
 def selected_key(root=None, cfg=None):
     if cfg is None:
         from mcs_util import load_config
         cfg = load_config()
-    settings, _ = resolve_settings(cfg, root)
-    return provider_key(settings["provider"], root)
+    return selected_credential(root, cfg)[1]
 
 
 def selected_key_problem(root, cfg):
@@ -518,7 +556,7 @@ def key_stop(cfg, root=None):
 
 
 def send_stops(cfg, root=None, *, now=None):
-    """``(settings, errors, mode, stops)``: :func:`resolve_selection`, the mode a unit in scope runs
+    """``(settings, errors, mode, stops)``: :func:`diagnostic_selection`, the mode a unit in scope runs
     under (as ``extract_llm_provider._cloud_route_state`` decides it) and every check that keeps
     the selection from new sends. Read only.
 
@@ -527,15 +565,16 @@ def send_stops(cfg, root=None, *, now=None):
     ``config_invalid``, ``mode_off``, ``key:<problem>``, ``provider_not_approved`` or
     ``transfer_review_unreadable``, ``cost_limit_required`` and :func:`setting_block_reason`'s code."""
     import external_transfer
-    settings, errors, _held = resolve_selection(cfg, root)
+    settings, errors, available, _held = diagnostic_selection(cfg, root)
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
     explicit = block.get("mode") if isinstance(block, dict) and "mode" in block else None
     stops = ["config_invalid"] if blocking_errors(errors) else []
     if explicit == "off":
         return settings, errors, "off", stops + ["mode_off"]
     sends = explicit is None or explicit in ("on", "shadow")
-    key = key_stop(cfg, root) if sends else None
-    stops += [key] if key else []
+    if sends and not available:
+        name = provider_registry.PROVIDER_MODULES[settings["provider"]].KEY_ENV
+        stops.append("key:" + (private_env_problem(name, root) or "env_file_unreadable"))
     review = external_transfer.status(root)
     if not external_transfer.service_allowed(review, settings["provider"]):
         stops.append("transfer_review_unreadable" if review["state"] == "unreadable" else "provider_not_approved")
@@ -543,9 +582,8 @@ def send_stops(cfg, root=None, *, now=None):
         stops.append("cost_limit_required")
     window = setting_block_reason(settings, now=now) if sends else None
     stops += [window] if window else []
-    # in_scope reads the resolved settings again, and the key follows it, as _cloud_route_state orders them
     mode = _cfg(settings)["mode"]
-    return settings, errors, "off" if key and mode in ("on", "shadow") else mode, stops
+    return settings, errors, "off" if not available and mode in ("on", "shadow") else mode, stops
 
 
 # A provider's own spending caps (``cloud_llm.provider_budgets``) hold only that provider. The
@@ -930,6 +968,20 @@ def stop(ledger):
 RESTORE_PAUSE = "database_restored"
 
 
+def _external_usage_before_restore(db):
+    """Only unambiguous local judgments are independent of external spending."""
+    if db.execute("SELECT 1 FROM artifacts WHERE kind=? LIMIT 1", (KINDS[0],)).fetchone():
+        return True
+    for (raw,) in db.execute("SELECT meta FROM artifacts WHERE kind='semantic_usage'"):
+        try:
+            meta = strict_json(raw)
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            return True
+        if not isinstance(meta, dict) or meta.get("judge_provider") != "local":
+            return True
+    return False
+
+
 def pause_for_restore(db, restored_at, cfg, now=None) -> bool:
     """Stop new cloud sends once for one database restore, inside the caller's transaction.
 
@@ -944,8 +996,11 @@ def pause_for_restore(db, restored_at, cfg, now=None) -> bool:
     if db.execute("SELECT 1 FROM artifacts WHERE kind='cloud_control' AND CASE WHEN json_valid(meta) "
                   "THEN json_extract(meta,'$.restore') END=? LIMIT 1", (restore,)).fetchone():
         return False       # already paused for this restore; a later human resume stands
+    # A dispatch switch or a facility hold can hide a registered key
+    # from selection. Either can change after the restore marker is gone.
     if (isinstance(cfg, dict) and "cloud_llm" not in cfg and resolve_settings(cfg)[0]["mode"] == "off"
-            and not db.execute("SELECT 1 FROM artifacts WHERE kind=? LIMIT 1", (KINDS[0],)).fetchone()):
+            and not any(private_env_problem(key, stored=True) is None for key in provider_switches())
+            and not _external_usage_before_restore(db)):
         return False
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
                ("cloud_control", "paused", "",
@@ -980,7 +1035,7 @@ def resume(ledger):
 
 def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
                               message_id=None, owner=None, selection=None, input_binding=None,
-                              answer_current=None):
+                              answer_current=None, verify_retry=None):
     """Check the same input's prior sends before deciding a fresh send is blocked.
 
     ``answer_current`` judges whether a prior confirmed answer is still current
@@ -992,7 +1047,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
     try:
         with _accounting_snapshot(ledger.db):
             cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=body,
-                                                        answer_current=answer_current)
+                                                        answer_current=answer_current, verify_retry=verify_retry)
             # An orphan result cannot prove this is a fresh request. Validate the
             # existing accounting snapshot even when a circuit would short-circuit caps.
             if cloud_usage_tally._tally(ledger).invalid:
@@ -1015,7 +1070,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
                    on_reserved_tx=None, selection=None, input_binding=None, answer_current=None, pin=None,
-                   scan_snapshot=None):
+                   scan_snapshot=None, credential_tag=None, verify_retry=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -1044,10 +1099,15 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                     price_version=_price_definition(model, now=now)["price_version"],
                     max_cost_usd=str(maximum), input_bound=bound,
                     input_chars=sum(len(text) for text in _texts(body)), timeout_seconds=float(timeout))
+        if credential_tag is not None and input_binding is not None:
+            tag = credential_tag(meta["reservation_id"], meta["request_fp"], input_binding)
+            if not valid_hash(tag):
+                raise ValueError("cloud_key_unverified")
+            meta["credential_tag_v1"] = tag
 
         def check():
             cloud_request_guard._guard_repeated_request(ledger, meta, current_body=body,
-                                                        answer_current=answer_current)
+                                                        answer_current=answer_current, verify_retry=verify_retry)
             reason = block_reason(ledger, c, route, project_id, model=model, owner=owner)
             if reason:
                 raise AnthropicError(reason if reason == "pricing_unverified" else "budget_exceeded", reason)
