@@ -1825,12 +1825,24 @@ async function checkDispensingFreshness1719() {
     const shown = () => content(grid.rps()[0].head) + content(grid.rows()[0].parts.prep);
     // Initial validation also runs on records whose legacy usage needs attention.
     const legacyLines = [lines[0],
-      {rp_no: 2, drug_name: "合成旧記録Ｂ", amount: "1", unit: "錠", direction: null, usage: "朝食後", days: 7}];
-    const legacy = workspace(h, {...record, lines: legacyLines, three_layer: dispensingDays(legacyLines, [14])});
+      {rp_no: 2, drug_name: "合成旧記録Ｂ", amount: "1", unit: "錠", direction: null, usage: "朝食後", days: 21}];
+    const legacy = workspace(h, {...record, lines: legacyLines, three_layer: dispensingDays(legacyLines, [14, 14])});
     h.flush(); await settle();
     assert.match(content(legacy.grid.rps()[1].head), /朝食後.*要入力[1-9]/s);
     assert.match(content(legacy.grid.rps()[0].head), /今回交付14日分/);
+    const old = legacy.grid.rps()[1];
+    assert.equal(old.inputs.usage.value, "");
+    assert.match(content(old.head), /朝食後.*処方21日分／今回交付14日分/);
+    h.type(legacy.form, "朝食後", old.inputs.usage);
+    h.type(legacy.form, "", old.inputs.usage);
+    assert.doesNotMatch(content(old.head), /朝食後|今回交付/);
     legacy.form.remove();
+    const unreadable = [lines[0], {...legacyLines[1], unreadable_direction: true}];
+    const broken = workspace(h, {...record, lines: unreadable, three_layer: dispensingDays(unreadable, [14, 14])});
+    h.flush(); await settle();
+    assert.match(content(broken.grid.rps()[1].head), /用法読取不能/);
+    assert.doesNotMatch(content(broken.grid.rps()[1].head), /朝食後|今回交付/);
+    broken.form.remove();
     const days = grid.rps()[0].inputs.days;
     h.writes[preview] = () => ({ok: false, status: 503, data: {}});
     assert.match(shown(), /今回交付14日分/);

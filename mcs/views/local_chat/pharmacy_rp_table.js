@@ -429,7 +429,7 @@ function rxGrid(record, options = {}) {
       }
     });
   };
-  const dayProduct = row => ({...grid.mixMember(row), usage: grid.rpOf(row).inputs.usage.value.trim()});
+  const dayProduct = row => ({...grid.mixMember(row), usage: grid.rpOf(row).displayUsage()});
   const compatibleCode = (line, product) => (!line.drug_code || line.drug_code === product.code) &&
     (!line.code_system || line.code_system === product.system);
   const sameProduct = (line, product) => Boolean(line?.drug_name?.trim() && compatibleCode(line, product) &&
@@ -540,7 +540,7 @@ function rxGrid(record, options = {}) {
       snapshot.byKey.set(product.key, {product, saved: saved ? source?.days : null, paperId: id,
         paper: original?.days, legacyPaper: !trace && original});
       const days = dispensed[i];
-      if (days != null) snapshot.dispensing.set(product.key, {days, line: grid.mixComponent(rows[i])});
+      if (days != null && product.usage !== null) snapshot.dispensing.set(product.key, {days, line: grid.mixComponent(rows[i])});
     });
     return snapshot;
   };
@@ -557,10 +557,10 @@ function rxGrid(record, options = {}) {
     if (facts?.legacyPaper && !uniqueCourse(facts.legacyPaper, allRows().map(dayProduct))) return null;
     return facts?.paper;
   };
-  const currentDispensing = row => {
+  const currentDispensing = (row, product = dayProduct(row)) => {
     const snapshot = comparison ? comparison.days : originRecord?.days;
     const fact = snapshot?.dispensing.get(row.dataset.key);
-    return fact && rxEqual(fact.line, grid.mixComponent(row)) ? fact.days : null;
+    return fact && currentDays(snapshot, product) && rxEqual(fact.line, grid.mixComponent(row)) ? fact.days : null;
   };
   const retireSavedDispensing = () => {
     const saved = originRecord?.days?.dispensing;
@@ -595,7 +595,7 @@ function rxGrid(record, options = {}) {
       if (!product.name) continue;
       const stored = currentDays(originRecord?.days, product);
       const paper = currentPaper(comparison?.days?.hasPaper ? currentDays(comparison.days, product) : stored);
-      const dispensed = currentDispensing(row);
+      const dispensed = currentDispensing(row, product);
       const paperDiff = differs(paper), dispDiff = differs(dispensed);
       if (paperDiff) paperDiffs.push({row, days: String(paper)});
       if (dispDiff) dispDiffs.push({row, days: String(dispensed)});
@@ -993,6 +993,14 @@ function rxGrid(record, options = {}) {
       if (continued.textContent !== text) continued.textContent = text;
     };
     let usageEdited = false;
+    // A readable legacy instruction is evidence for the heading, never an input for saving.
+    rp.displayUsage = drugs => {
+      const live = usage.value.trim();
+      if (live) return live;
+      drugs ??= rowsOf(rp);
+      if (drugs.some(row => row.line.unreadable_direction)) return null;
+      return usageEdited ? "" : drugs.find(row => !row.line.direction && row.line.usage)?.line.usage || "";
+    };
     usage.addEventListener("input", () => {usageEdited = true; rp.fitUsage(); rp.refreshHead();});
     rp.detail = detail;
     rp.head = rpHead;
@@ -1033,15 +1041,12 @@ function rxGrid(record, options = {}) {
       const cmp = comparisonByRp.get(rp) || null;
       const period = shortPeriod(started.value, ended.value);
       const daysUnit = form.value && form.value !== "1" && form.value !== "2" ? "日間" : "日分";
+      if (usage.value.trim()) usageEdited = true;
       const daysText = rpDaysText(drugs, days.value, daysUnit, addNote);
       // The heading can be unchanged even when two drugs have exchanged instructions.
       for (const row of drugs) syncRowNotes(row, notesByRow.get(row));
       if (rxKind() === "temporary") addUnique(methods, "今回のみの臨時");
-      const liveUsage = usage.value.trim();
-      if (liveUsage) usageEdited = true;
-      const unreadable = drugs.some(row => row.line.unreadable_direction);
-      const legacyUsage = !unreadable && !usageEdited ? drugs.find(row => !row.line.direction && row.line.usage)?.line.usage : "";
-      const usageText = liveUsage || (unreadable ? "用法読取不能" : legacyUsage || RX_EP_FORMS[form.value] || "用法未入力");
+      const usageText = (rp.displayUsage(drugs) ?? "用法読取不能") || RX_EP_FORMS[form.value] || "用法未入力";
       const summary = [usageText, daysText, times.value && times.value + "回分", period].filter(Boolean).join("　");
       const timingKey = timingBoxes.filter(box => box.checked).map(box => box.name.slice(7)).join(",");
       const cmpKey = cmp ? [cmp.uncomparableDrugs, cmp.changedDrugs, cmp.instructionDiffs, cmp.uncomparableInstructions] : null;
