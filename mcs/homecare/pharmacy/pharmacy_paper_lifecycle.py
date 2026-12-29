@@ -903,14 +903,30 @@ def _unique_targets(candidates):
             for group in candidates]
 
 
+def trace_positions(origin, lines):
+    """原本の行番号はその版の採否記録からだけ読む。追加した行の空欄も残す。"""
+    if not origin or "trace" not in origin:
+        return None
+    trace = _clean_trace(origin["trace"], origin.get("lines") or [])
+    if len(trace["row_ids"]) != len(lines):
+        raise InvalidFields(["paper_origin"])
+    return trace["row_ids"]
+
+
+def traced_lines(lines, origin):
+    """保存する明細は変えず、版をまたぐ照合にだけ原本の行番号を添える。"""
+    positions = trace_positions(origin, lines)
+    if positions is None:
+        return lines
+    return [{**line, "origin_position": pos} for line, pos in zip(lines, positions, strict=True)]
+
+
 def _paper_targets(current, lines):
     """登録時の採否を優先する。対応表のない旧版だけ、従来どおり一意に照合できる薬に限る。"""
     paper_lines = current.get("lines") or []
-    if "trace" in current:
-        trace = _clean_trace(current["trace"], paper_lines)
-        if len(trace["row_ids"]) != len(lines):
-            raise InvalidFields(["paper_origin"])
-        return [paper_lines[pos - 1] if pos is not None else None for pos in trace["row_ids"]]
+    positions = trace_positions(current, lines)
+    if positions is not None:
+        return [paper_lines[pos - 1] if pos is not None else None for pos in positions]
     registered = Counter(map(_line_product, lines))
     return _unique_targets([_paper_candidates(line, paper_lines, registered) for line in lines])
 

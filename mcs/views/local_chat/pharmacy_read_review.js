@@ -501,10 +501,12 @@ function rxReadNotes(form, draft) {
       const instructions = instructionsFor(origLineNos);
       const specialDraft = perDay => !instructions || instructions.some(({item, targets, groups}) =>
         targets.some(pendingProduct) || rxUsageInstructionConflict(item, targets, groups, perDay, entry));
-      const instructionNotes = draft.checks.filter(c => c.kind === "instruction" &&
+      const freeSource = Array.isArray(draft.free_instructions) ? draft.free_instructions :
+        (draft.checks || []).filter(c => c.kind === "instruction").map(c => ({...c, text: c.read}));
+      const instructionNotes = freeSource.filter(c =>
         (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true));
       const specialNote = perDay => instructionNotes.some(c =>
-        rxUsageHasSchedule(c.read, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
+        rxUsageHasSchedule(c.text, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
       const restricted = perDay => specialPrescription || specialDraft(perDay) || specialNote(perDay);
       if (!origRows.length) return {isRead: false, hasSpecial: restricted(null)};
       const [origin] = origins;

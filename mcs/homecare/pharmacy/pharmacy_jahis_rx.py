@@ -160,7 +160,9 @@ def _header(rows, source):
             kind = str(_count(f[1], 2)) if f[1] else ""
             _require(seq not in notes and f[2])
             notes.add(seq)
-            rx["instructions"].append({"1": "一包化", "2": "粉砕", "3": "分割"}.get(kind, "備考"))
+            note_text = {"1": "一包化", "2": "粉砕", "3": "分割"}.get(kind, "備考")
+            rx["instructions"].append(note_text)
+            source.setdefault("free_notes", []).append(note_text)
             prep_kind = _PREP_NOTES.get(kind)
             _mark(rx["prep"], prep_kind)
             if prep_kind:
@@ -268,6 +270,7 @@ def _rp(first, rows, number, divided, note_divided, source):
         elif n == 181:
             _require("name" in usage)
             kind = _supplement(f[1:], _USAGE_NOTES, notes, block["instructions"])
+            original.setdefault("free_notes", []).append(block["instructions"][-1])
             _mark(block["prep"], _PREP_USAGE.get(kind))
             original["usage_supplements"].append({
                 "seq": _count(f[1]),
@@ -342,6 +345,7 @@ def _rp(first, rows, number, divided, note_divided, source):
                 drug["instructions"].append("1回服用量 " + f[2])
             elif n == 281:
                 kind = _supplement(f[2:], _DRUG_NOTES, drug_notes, drug["instructions"])
+                drug_source.setdefault("free_notes", []).append(drug["instructions"][-1])
                 _mark(drug["prep"], _PREP_DRUG.get(kind))
                 drug_source["supplements"].append({
                     "seq": _count(f[2]),
@@ -699,11 +703,13 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
     if source.get("refill_count") is not None:
         checks.append({"kind": "refill", "count": source["refill_count"],
                        "read": f"リフィル 総使用回数 {source['refill_count']}回"})
+    free_instructions = [{"text": text} for text in source.get("free_notes", ())]
     position = 0
     for number, block in enumerate(rx["rps"], 1):
         source_rp = source_rps[number - 1] if number - 1 < len(source_rps) else {}
         source_drugs = source_rp.get("drugs", ())
         _instructions(checks, block, rp=number)
+        free_instructions.extend({"rp": number, "text": text} for text in source_rp.get("free_notes", ()))
         divided_total = block.get("divided_total")
         unit = block["usage"]["unit"]
         if divided_total and unit != "調剤":
@@ -724,5 +730,7 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
             _apply_conversion(drug, drug_source, line, record, checks, position, known, excluded, candidates)
             _apply_portions_and_single(drug_source, line, checks, position, record=record)
             _instructions(checks, drug, line=position)
-    result["drafts"].append({"record": record, "dispensed_on": None, "checks": checks, "blocked": None})
+            free_instructions.extend({"line": position, "text": text} for text in drug_source.get("free_notes", ()))
+    result["drafts"].append({"record": record, "dispensed_on": None, "checks": checks,
+                             "free_instructions": free_instructions, "blocked": None})
     return result

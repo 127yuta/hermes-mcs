@@ -2284,7 +2284,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-view-body, .rx-dose-body { container: rx-dose / inline-size; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
 .rx-view-drug { justify-content: start; text-align: start; max-width: 100%; flex-wrap: wrap; }
 .rx-view-mark { color: var(--accent-ink); font-size: var(--fs-xs); }
-.rx-view-drug[aria-current=true] { background: var(--accent-soft); }
+.rx-view-drug[aria-current=true] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .rx-view-caption {
   display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--space-8); font-weight: normal; color: var(--ink-2);
 }
@@ -2572,6 +2572,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-grid .rx-portion-toggle { min-height: var(--control); font-size: var(--fs-sm); }
 .rx-portion-problem { flex-basis: 100%; font-size: var(--fs-sm); }
 .rx-portion-problem:empty { display: none; }
+.rx-portion-total[aria-invalid="true"] { margin-block-end: var(--space-6); }
 .rx-portions { display: grid; min-width: 0; flex: 1 1 24rem; grid-auto-columns: minmax(0, 9rem); grid-auto-flow: column; gap: var(--space-6); }
 .rx-units { grid-column: 1 / -1; }
 .rx-units summary, .rx-options summary { cursor: pointer; color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; padding-block: 5px; }
@@ -2628,6 +2629,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-do-next { justify-self: start; min-height: var(--size-44); text-align: start; }
 .rx-confirm-periods { display: flex; align-items: center; gap: var(--space-8); min-height: var(--size-44); font-weight: 600; }
 .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8) var(--space-12); }
+.rx-period-status .button[aria-disabled="true"] { cursor: default; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .rx-workspace[data-stage="review"] .rx-next .rx-jump { display: inline-flex; align-self: center; }
 .rx-review-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-8); }
 .rx-review-jumps .text-button, .rx-review-jump-select { min-height: var(--size-44); }
@@ -2739,7 +2741,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 @container rx-editor (width < 22rem) {
   .rx-table-tools { justify-content: space-between; gap: 0 var(--space-2); }
-  .rx-table-tools .rx-count { flex: 1 1 0; }
+  .rx-table-tools .rx-count { flex: 1 1 auto; }
   .rx-table-tools .rx-view-switch .text-button { min-width: var(--size-44); padding-inline: var(--space-2); }
   .rx-table-tools .rx-original-open { flex: 0 1 18%; min-width: var(--size-44); text-wrap: balance; line-height: 1.3; }
   .rx-context > .rx-field-wide:has(.rx-dispensing-choice) { flex: 1 1 100%; }
@@ -2843,7 +2845,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-context .rx-date { grid-area: 2 / 2; justify-self: end; }
   .rx-context .rx-next { grid-area: 1 / 3 / 3; display: grid; justify-items: end; gap: 0; }
   .rx-table-tools { gap: var(--space-4); }
-  .rx-table-tools .rx-count { flex: 1 1 0; min-width: 0; }
+  .rx-table-tools .rx-count { flex: 1 1 auto; min-width: 0; }
   .rx-table-tools .rx-page-tools { gap: var(--space-2); }
   .rx-table-tools .rx-page-range { font-size: var(--fs-xs); }
   .rx-table-tools .rx-original-open, .rx-shortcuts .button { padding-inline: var(--space-6); }

@@ -336,6 +336,8 @@ const rxUsageHasSchedule = (() => {
   const singleDose = new RegExp("^、?1回" + amount);
   const duration = /^[1-9]\d{0,2}(?:日間|週間)分?/;
   const timing = /^、?((?:朝昼夕|朝昼|朝夕|昼夕|朝|昼|夕)食(?:直?[前後]|事中|2時間後)(?:と就寝前)?|起床時|就寝前)/;
+  const clockExpr = /^、?((?:[01]?\d|2[0-3])時(?:、(?!.*(?:毎|ごと|おき|置き|あけ))(?:[01]?\d|2[0-3])時)*)(?!間|頃|ごろ)/;
+  const actionExpr = /^(服用|内服|うがい|口腔内塗布|塗布|貼付|湿布|点眼|点鼻|点耳|吸入|噴霧|撒布|消毒|浣腸|肛門挿入|肛門注入|膀胱注入|膀胱洗浄|膣内挿入|舌下|トローチ|バッカル)/;
   const number = "0*[1-9]\\d?|[一二三四五六七八九十]";
   const dailyCount = new RegExp("^(" + number + ")[回度]");
   const divided = new RegExp("^分(" + number + ")");
@@ -356,24 +358,29 @@ const rxUsageHasSchedule = (() => {
     const day = take(/^(?:毎日(?:1日)?|1日)(?:につき|に付き|あたり|当たり|に)?/);
     const times = day ? take(dailyCount) : take(divided) || take(perDayCount);
     const at = take(timing);
+    const rawClock = at ? "" : take(clockExpr);
+    const clock = rawClock ? rawClock.split("、").map(h => String(Number(h.slice(0, -1))) + "時").join("、") : "";
     const dose = rest.match(times ? singleDose : day ? dailyDose : dosePerDay);
     if (dose) rest = rest.slice(dose[0].length);
     const durationOnly = period && !day;
-    if (!times && !at && !dose && day !== "毎日" && !durationOnly) return null;
+    if (!times && !at && !clock && !dose && day !== "毎日" && !durationOnly) return null;
     if (day === "毎日") take(/^、?水で(?=服用)/);
     if (dose) take(/^を(?=服用|内服|\d)/);
-    if (at) take(/^に(?=服用|内服)/);
+    if (at || clock) take(/^に(?=(?:服用|内服|うがい|口腔内塗布|塗布|貼付|湿布|点眼|点鼻|点耳|吸入|噴霧|撒布|消毒|浣腸|肛門挿入|肛門注入|膀胱注入|膀胱洗浄|膣内挿入|舌下|トローチ|バッカル))/);
     const course = period || take(duration);
-    take(/^(?:服用|内服)/);
+    const rawAction = take(actionExpr);
+    const action = rawAction === "内服" ? "服用" : rawAction;
     if (!course && rest.startsWith("、")) {
       rest = rest.slice(1);
       if (!take(duration)) return null;
     }
     if (rest) return null;
     const slots = at.match(/朝|昼|夕|起床時|就寝前/g) || [];
-    const count = times ? Number(times) || "一二三四五六七八九十".indexOf(times) + 1 : slots.length;
+    const clocks = clock ? clock.split("、") : [];
+    const count = times ? Number(times) || "一二三四五六七八九十".indexOf(times) + 1 : (slots.length || clocks.length);
     if (at && (slots.length !== count || (dose && !times && day && count > 1))) return null;
-    return {count, at, dose: dose && {value: dose[1], unit: dose[2], single: Boolean(times)}};
+    if (clock && (clocks.length !== count || new Set(clocks).size !== clocks.length || (dose && !times && day && count > 1))) return null;
+    return {count, at, clock, action, dose: dose && {value: dose[1], unit: dose[2], single: Boolean(times)}};
   };
 
   // Text never supplies a missing field. Compare only with the medicine the
@@ -427,13 +434,19 @@ const rxUsageHasSchedule = (() => {
     return parts.some(part => {
       const note = part.replace(/^(?:一包化|粉砕):/, "").replace(/^【(.+)】$/, "$1");
       if (/^(?:[1-9]\d{0,2}(?:週間|日)分を)?(?:一包化|粉砕)$/.test(note) || printing(note)) return false;
-      const comma = note.indexOf("、");
-      const regimen = daily(comma > 0 && printing(note.slice(comma + 1)) ? note.slice(0, comma) : note);
+      let regimen = daily(note);
+      for (let comma = note.indexOf("、"); !regimen && comma > 0; comma = note.indexOf("、", comma + 1)) {
+        if (printing(note.slice(comma + 1))) regimen = daily(note.slice(0, comma));
+      }
       if (!regimen || (regimen.count && perDay !== undefined && regimen.count !== perDay)) return true;
       if (regimen.dose && perDay !== undefined && !doseFits(regimen.dose, row, perDay)) return true;
-      if (!entry || !regimen.at) return false;
+      if (!entry || (!regimen.at && !regimen.clock && !regimen.action)) return false;
       const master = daily(rxUsageKey(entry.name));
-      return !master || master.count !== entry.per_day || master.at !== regimen.at;
+      if (!master || master.count !== entry.per_day) return true;
+      if (regimen.at && master.at !== regimen.at) return true;
+      if ((regimen.clock || (original && master.clock)) && master.clock !== regimen.clock) return true;
+      if (regimen.action && master.action && master.action !== regimen.action) return true;
+      return false;
     });
   };
 })();
@@ -460,7 +473,7 @@ function rxUsageInstructionConflict(instruction, targets, groups, perDay, entry)
     groups.some(group => group.timings?.length && instruction.timings?.some(t => !group.timings.includes(t)));
 }
 
-function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
+function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOneDrug}) {
   const dir = first.direction;
   const entry = first.direction_master;
   const official = dir?.edition === RX_EP_EDITION && entry?.code === dir.code && entry?.name === first.usage;
@@ -482,6 +495,38 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const shortcut = el("span", "", "rx-usage-number");
   const countConflict = () => perDay.value && (selected?.per_day && Number(perDay.value) !== selected.per_day ||
     selected?.variable || selected?.as_needed);
+  const countProblem = () => {
+    if (countConflict()) return RX_EP_ERRORS.per_day;
+    if (selected?.specify_count && !(Number(perDay.value) >= 11)) {
+      return "○回の用法には11〜99回を記入します。1〜10回は回数別の用法を選んでください。";
+    }
+    return perDay.validity?.valid === false ? "1日の回数は1〜99の整数で入力してください。" : "";
+  };
+  // Keep each standalone 181 count attached to its own input (_declared_counts).
+  const conflictingSupplements = (readCount = 0, matchesDose = null) => {
+    const declared = [];
+    supplements.fields.forEach(({kind, input}, index) => {
+      if (kind.value !== "5") return;
+      const match = rxUsageKey(input.value).match(/^(1日|毎日)?(\d{1,2})回[。.]?$/);
+      if (match && (match[1] || selected?.specify_count)) declared.push({input, index, value: Number(match[2])});
+    });
+    if (!declared.length) return [];
+    const shared = !readCount && !hasOneDrug();
+    // A new usage can itself be the field that disagrees with the scan.
+    const expected = readCount || selected?.per_day || Number(perDay.value);
+    let matches = value => value === expected;
+    // When an unlisted 111 omits the count, check each 181 against one drug's
+    // validated dose. Never use that comparison to fill in the frequency.
+    if (!expected && (!selected || selected.code === RX_EP_DUMMY)) {
+      if (!shared && matchesDose) matches = matchesDose;
+      else {
+        const counts = new Set(declared.map(item => item.value).filter(Boolean));
+        matches = () => counts.size === 1;
+      }
+    }
+    return declared.filter(item => !item.value || !matches(item.value)).map(({input, index}) =>
+      ({input, shared, text: "補足" + (index + 1) + "の回数を確認してください。"}));
+  };
   const hint = () => {
     const item = selected;
     const conflict = item?.forms?.length && form.value && !item.forms.includes(form.value);
@@ -491,7 +536,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (shortcut.textContent) usage.setAttribute("aria-description", shortcut.textContent);
     else usage.removeAttribute("aria-description");
     warn.textContent = conflict ? "用法と剤形が一致しません。用法か剤形を選び直してください。" :
-      countConflict() ? "1日の回数を確認してください。" : "";
+      countConflict() ? "用法と1日の回数を確認してください。" : "";
     status.textContent = "";
     perDay.readOnly = fixed;
   };
@@ -715,8 +760,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    composing: () => composing, choosing: picker.choosing, countConflict, reusableCandidate,
-    forgetRemovedTarget: row => {if (picked?.instructionTargets?.has(row)) clearPick();},
+    composing: () => composing, choosing: picker.choosing, countConflict, countProblem, conflictingSupplements,
+    reusableCandidate, forgetRemovedTarget: row => {if (picked?.instructionTargets?.has(row)) clearPick();},
     chosenFor: chosenForRow,
     save: () => ({selected, fixed}), restore: state => {chosenFor = null; clearPick(); shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

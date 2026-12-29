@@ -464,3 +464,17 @@ def test_usage_check_marks_non_packing_paper_supplements_for_reuse_exclusion():
     assert "has_special_supplement" not in usage_checks[4]
     assert any(c.get("kind") == "instruction" and c.get("rp") == 4 and "一包化：袋に曜日を印字" in c.get("read", "")
                for c in item["checks"])
+
+
+def test_free_instructions_separates_generated_display_notes_from_supplements():
+    rows = HEAD + [
+        "52,20261221",
+        "101,1,1,,14", "111,1,1,,1日1回朝食後に服用,1", "201,1,1,1,2,690000001,,1,1,錠", "241,1,1,1,1",
+        "101,2,1,,14", "111,2,1,,1日1回朝食後に服用,1", "201,2,1,1,2,690000002,,1,1,錠",
+        "241,2,1,1,1", "281,2,1,1,05,隔日服用,",
+    ]
+    item, = build(raw(rows))["drafts"]
+    assert any(c.get("kind") == "instruction" and "使用期限" in c.get("read", "") for c in item["checks"])
+    assert any(c.get("kind") == "instruction" and c.get("line") == 1 and "1回服用量 1" in c.get("read", "")
+               for c in item["checks"])
+    assert item["free_instructions"] == [{"line": 2, "text": "含量規格変更不可：隔日服用"}]
