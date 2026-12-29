@@ -1,10 +1,12 @@
 """処方の旧行と今回の行を適用順に照合する。原指示や服用量は生成・変更しない。"""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from itertools import chain, pairwise
 import json
+from math import lcm
 
 from homecare_records import InvalidFields, calendar_date, record_id
 from homecare_store import Conflict
@@ -12,27 +14,36 @@ from mcs_util import payload_hash, positive
 from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
-from pharmacy_expected import line_timings
-from pharmacy_instructions import course_line_keys
-from pharmacy_medication_changes import SLOTS, load_courses, product, source_editions
+import pharmacy_directions as directions
+from pharmacy_expected import (checked_line_timings, line_timings, resolve_line_timings, same_schedule_dose,
+                               schedule_interval, timing_bounds, timing_schedules)
+from pharmacy_instruction_fields import WEEKDAYS
+from pharmacy_instructions import course_line_keys, positions as instruction_positions
+from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
+from pharmacy_paper_lifecycle import traced_lines
+import pharmacy_regular_history as history
 import pharmacy_sources as sources
 import pharmacy_prescriptions as prescriptions
 
 _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "direction", "usage", "usage_read", "timings",
                 "per_day", "interval_days", "dose", "dosage", "portion_codes", "daily_quantity", "quantity_unit",
                 "total_quantity", "total_unit", "days", "times", "started_on", "ended_on", "unreadable_direction")
+_DETAIL_FIELDS = (*_LINE_FIELDS, "route", "administration")
+# Repeated courses in the selected edition also need the layout used by course_line_keys.
+_EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no", "origin_position")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
+_SHORT_ROLES = ("temporary", "bridge", "unknown")
 _RowKey = tuple[int, int, int]
 
 
-def _line(rx, position):
+def _line(rx, position, fields=_LINE_FIELDS):
     if not rx or not position or position > len(rx["lines"]):
         return None
     line = rx["lines"][position - 1]
     return {"prescription_id": rx["prescription_id"], "version": rx["version"], "position": position,
-            "issued_on": rx["issued_on"], "line": {key: line[key] for key in _LINE_FIELDS if key in line}}
+            "issued_on": rx["issued_on"], "line": {key: line[key] for key in fields if key in line}}
 
 
 def _key(ref):
@@ -46,7 +57,16 @@ def _active(db, patient, wanted):
     return load_courses(db, patient, ids | wanted)
 
 
-def _events(db, patient, courses):
+def _previous_timings(line, lines):
+    """旧指示は用量も読める明細で照合する。時点欄の欠落は指定なしとは区別する。"""
+    direction = line.get("direction")
+    if "timings" not in line or not copying.comparable(line) or direction and not direction.get("code"):
+        return None
+    return checked_line_timings(line, lines)
+
+
+def _events(db, patient, courses, fields=_LINE_FIELDS):
+    """時点別の判断と、その旧行を取り出した処方版を同じ読取りから返す。"""
     rows = [(rx, n, item) for rx in courses.values()
             for n, item in enumerate(rx.get("medication_changes", ()), 1)]
     refs = {(ref["prescription_id"], ref["version"]) for _, _, item in rows
@@ -67,17 +87,34 @@ def _events(db, patient, courses):
                 source = editions.get((old, version))
                 if not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
                     issues.append("previous_changed")
-            before = _line(source, previous["position"])
+            before = _line(source, previous["position"], fields)
             if not before:
                 issues.append("missing_row")
+        after = _line(rx, item.get("position"), fields)
+        resolved = {}
+        if before:
+            resolved["before"] = _previous_timings(before["line"], source["lines"])
+        if after:
+            resolved["after"] = resolve_line_timings(after["line"])
+        if before and (resolved["before"] is None or not timings_match(item, resolved.values())):
+            issues.append("unreadable_direction")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:
             issues.append("reason_unavailable")
-        after = _line(rx, item.get("position"))
-        slots = {side: sorted(line_timings(ref["line"]), key=SLOTS.index) if ref else []
-                 for side, ref in (("before", before), ("after", after))}
+        slots = {side: sorted(resolved.get(side) or (), key=SLOTS.index) for side in ("before", "after")}
         events.append({"prescription_id": key, "version": rx["version"], "number": number, "item": item,
                        "before": before, "after": after, "issues": issues, "slots": slots})
-    return sorted(events, key=_start)
+    return sorted(events, key=_start), editions
+
+
+def check_period_references(db, record):
+    """期間確定の取引内で、保存した版が参照する旧指示と根拠を履歴と同じ条件で再照合する。"""
+    events, _ = _events(db, record["patient_id"], {record["prescription_id"]: record})
+    for event in events:
+        issues = event["issues"]
+        if any(issue in issues for issue in ("previous_changed", "missing_row", "unreadable_direction")):
+            raise reference_conflict(f"medication_changes.{event['number']}.previous")
+        if "reason_unavailable" in issues:
+            raise reference_conflict(f"medication_changes.{event['number']}.reason_id")
 
 
 def _affected(event):
@@ -327,7 +364,8 @@ def _detail(db, patient, params, on):
         courses = {key: selected}
     else:
         selected = current
-    events, _ = _resolve(_events(db, patient, courses), on, slots)
+    recorded, _ = _events(db, patient, courses, _DETAIL_FIELDS)
+    events, _ = _resolve(recorded, on, slots)
     visible = [event for event in events if event["prescription_id"] == key
                or (event["item"].get("previous") or {}).get("prescription_id") == key]
     withdrawn = []
@@ -339,9 +377,10 @@ def _detail(db, patient, params, on):
                           (key, patient, key, version)):
         saved = json.loads(row[0])
         withdrawn.extend(dict(item, version=saved["version"] - 1) for item in saved["medication_withdrawals"])
+    selected = {**selected, "lines": traced_lines(selected["lines"], selected.get("paper_origin"))}
     return {"patient_id": patient, "prescription_id": key, "version": version, "current_version": current["version"],
             "historical": historical, "voided": selected.get("voided_at") is not None, "on": on,
-            "lines": [_line(selected, i) for i in range(1, len(selected["lines"]) + 1)],
+            "lines": [_line(selected, i, _EDITION_FIELDS) for i in range(1, len(selected["lines"]) + 1)],
             "events": visible, "withdrawals": withdrawn}
 
 
@@ -358,29 +397,80 @@ class _Overlaps:
     inactive: set[tuple[_RowKey, str]]
     effective: list[set[str]]
     sources: dict[int, tuple[str, str]]
+    separate: dict[_RowKey, set[str]]
+    non_dosing: set[tuple[_RowKey, str]]
 
     def unpaired(self, key, other, slot, *, effective_order=False):
+        # 前回の定期同士は複製時の併用を確認する。同じ版でも臨時の指示は今回の服用日だけで照合する。
+        renewal = key[:2] == other[:2] and not effective_order
+        if not renewal and (key, slot) in self.non_dosing:
+            return False
         # 単独の臨時行は有効な指示で一度だけ照合し、元の行からは数えない。
         return (key != other and (key, slot) not in self.inactive and (effective_order or (other, slot) not in self.inactive)
                 and other not in self.paired.get((key, slot), ()))
+
+
+def _changed_references(courses, events, editions):
+    """旧版を指す指示と重なる行を探す。現行版で同じ番号の行には読み替えない。"""
+    keys = {}
+
+    def identity(rx, position):
+        edition = rx["prescription_id"], rx["version"]
+        if edition not in keys:
+            keys[edition] = history.correction_keys(rx)
+        return keys[edition][position - 1]
+
+    for index, event in enumerate(events):
+        previous = event["item"].get("previous", {})
+        rx = courses.get(previous.get("prescription_id"))
+        stale = "previous_changed" in event["issues"]
+        if not rx or (not stale and previous["version"] == rx["version"]):
+            continue
+        before = event["before"]
+        drug = product(before["line"]) if before else None
+        # 自処方は日数・期間を除いて異なると分かる行を外す。参照切れや不明な行は重なる範囲を保留する。
+        old, origin = identity(editions[_key(before)[:2]], before["position"]) if before and not stale else (None, None)
+        for position, line in enumerate(rx["lines"], 1):
+            key = rx["prescription_id"], rx["version"], position
+            if key == _key(event["after"]) or drug and product(line) != drug:
+                continue
+            if old or origin:
+                new, target = identity(rx, position)
+                # 同じ指示が複数あっても、両版で別の原本行と分かる行には休止等を引き継がない。
+                if (origin and target and origin != target) or (old and new and new != old):
+                    continue
+            for slot in line_timings(line) or SLOTS:
+                if not before or _at_slot(event, "before", slot):
+                    yield index, key, slot
+
+
+def _hold_changed_references(references, events, decisions, day):
+    """旧行をその時点で外すか保留した指示だけを、今回の処方と定期候補の両方に反映する。"""
+    for index, key, slot in references:
+        event = events[index]
+        # 参照先の版が変わっても、予約した指示の発効前は現行版の行を保留しない。
+        if _period(event, day, slot) == "future":
+            continue
+        if event["before"]:
+            row = decisions[slot].get(_key(event["before"]))
+            if not row or (index not in row.blocked and index not in row.pending):
+                continue
+        elif event["timings"][slot]["state"] == "unaffected":
+            continue
+        decisions[slot][key].pending[index] = "previous_changed"
 
 
 def _copy_warning(ref, event, slot, overlaps, index, reason):
     """複製固有の制約だけを加える。旧行・今回の行の有効性は時点ごとの判定に従う。"""
     item, key = event["item"], _key(ref)
     state = event["timings"][slot]["state"]
-    previous = item.get("previous")
-    original = _key(event["before"])
     after = _key(event["after"])
     same = after == key
-    linked = original == key
+    linked = _key(event["before"]) == key
     role, relation = item.get("role"), item["relation"]
     effective = overlaps.effective[index]
-    if ("previous_changed" in event["issues"] and previous.get("prescription_id") == key[0]
-            and state != "unaffected" and not same):
-        # 自処方の旧版を参照した訂正は有効。別の処方の参照切れだけを該当時点で保留する。
-        if not original or _at_slot(event, "before", slot) and product(ref["line"]) == product(event["before"]["line"]):
-            return "previous_changed"
+    if reason == "previous_changed":
+        return reason
     if not same and effective:
         drug = product(ref["line"])
         source, kind = overlaps.sources[after[0]]
@@ -392,15 +482,130 @@ def _copy_warning(ref, event, slot, overlaps, index, reason):
         extra = kind != "regular" or role in ("temporary", "unknown") or relation in ("add", "unknown")
         if extra and same_drug and slot in effective and overlaps.unpaired(key, after, slot, effective_order=True):
             return "relation_missing"
-    if same and role in ("temporary", "bridge") and state != "unaffected" and (reason or slot in effective):
+    # 他行との重複がなくなっても、元行の臨時・つなぎの指定は解除されない。
+    if same and role in ("temporary", "bridge") and state != "unaffected" and (reason or state == "active"):
         return role if item["confirmation"] == "confirmed" and state not in _UNCERTAIN else "pending"
     return reason
 
 
-_EXCLUDED = {"temporary", "bridge", "ended_prn", "stop", "switch", "resume", "ended", "superseded"}
+_EXCLUDED = {"temporary", "bridge", "ended_prn", "stop", "switch", "resume", "ended", "superseded", "already_used"}
 
 
-def _review_days(events, courses, on, through):
+def _repeated(rx):
+    """複数行にある製品だけを同じ版の中で比較する。"""
+    counts = Counter(product(line) for line in rx["lines"])
+    return [_line(rx, n) for n, line in enumerate(rx["lines"], 1)
+            if product(line) and counts[product(line)] > 1]
+
+
+@dataclass(frozen=True, slots=True)
+class _DoseInterval:
+    """指示の適用期間と、その中で確認できた服用日を分ける。"""
+    start: str | None
+    end: str | None
+    weekdays: tuple[str, ...] = ()
+    interval: int | None = None
+    dates: tuple[str, ...] = ()
+
+    def contains(self, day):
+        return (not self.start or self.start <= day) and (not self.end or day <= self.end)
+
+    def due(self, day):
+        if self.dates:
+            return day in self.dates
+        if self.weekdays:
+            return WEEKDAYS[date.fromisoformat(day).weekday()] in self.weekdays
+        if self.interval:
+            return (date.fromisoformat(day) - date.fromisoformat(self.start)).days % self.interval == 0
+        return True
+
+
+def _dose_intervals(line, issued_on, slots, rules, earliest):
+    """重複の照合では指示ごとの区間を保ち、服用指定日の間を埋めない。"""
+    for rule in rules:
+        value = rule["value"]
+        if not slots and rule.get("timings"):
+            yield _DoseInterval(earliest, None)
+        else:
+            start, end, weekdays = schedule_interval(line, issued_on, rule, slots=slots)
+            # 発行日で隔日の起点は補わない。曜日は開始日が不明でも暦と照合できる。
+            interval = 2 if value["pattern"] == "every_other_day" and start else None
+            yield _DoseInterval(start or earliest, end, weekdays, interval, tuple(value.get("dates", ())))
+
+
+def _changes_dose(rx, line, rule):
+    """日付指定だけならその日を使い、量や回数が変わる場合は通常の服用期間も照合する。"""
+    targets = instruction_positions(rule["targets"], rx["lines"], ())
+    return not same_schedule_dose(line, rule, targets, lines=rx["lines"], instructions=rx["instructions"])
+
+
+def _overlap_periods(courses, bounded):
+    """定期の複製と実際の服用期間を分ける。bounded は今回・別紙の処方IDと照合した通常期間。"""
+    periods, short, current = {}, {}, {}
+    for rx in courses:
+        changes = rx.get("medication_changes", ())
+        defined = {item.get("position") for item in changes}
+        continuing = {(item["position"], slot) for item in changes if item.get("role") == "continue"
+                      for slot in item["timings"] or SLOTS}
+        regular = rx["prescription_kind"] == "regular"
+        renewal = regular and rx["prescription_id"] not in bounded
+        windows = bounded.get(rx["prescription_id"], {})
+        extra = {item["position"] for item in changes if item.get("role") in _SHORT_ROLES}
+        for pos, line in enumerate(rx["lines"], 1):
+            if renewal and pos not in extra:
+                continue
+            key = rx["prescription_id"], rx["version"], pos
+            slots = line_timings(line)
+            # 発行前に発効する指示もある。発行日は無指示の行の下限にだけ使い、日数を足さない。
+            earliest = None if pos in defined else rx["issued_on"]
+            interval, supplement = directions.spacing(line)
+            window = windows.get(pos)
+            if window and not interval and not supplement:
+                start, end = window.start, window.end
+            else:
+                start, end, _ = timing_bounds(line, rx["issued_on"], slots, ())
+            # 行の服用間隔は期間確定時の起点だけに適用する。発行日や前回の終了日で補わない。
+            if not (rx.get("period_confirmed_at") and start and slots and not rx.get("unreadable_targets")):
+                interval = None
+            base = _DoseInterval(start or line.get("started_on") or earliest, end or line.get("ended_on"), interval=interval)
+            if window:
+                current[key] = window.source, base.start
+            dated = bool(start and base.end)
+            for timing, pending, rules in timing_schedules(rx, pos, slots):
+                spans = tuple(_dose_intervals(line, rx["issued_on"], slots, rules, earliest))
+                spans += tuple(_DoseInterval(start or earliest, end) for start, end in pending)
+                changed = regular and not renewal and any(_changes_dose(rx, line, rule) for rule in rules)
+                frequency = any(rule["value"]["pattern"] != "daily" for rule in rules)
+                for slot in (timing,) if timing else slots or SLOTS:
+                    if not renewal:
+                        # 継続中の一時変更は指示の外だけ通常の期間に戻す。非服用日を埋めない。
+                        continued = regular and (window is not None or frequency and (dated or (pos, slot) in continuing))
+                        periods[key, slot] = spans, base if not rules or changed or continued else None
+                    if regular and pos in extra:
+                        short[key, slot] = spans, None if rules else base
+    return periods, short, current
+
+
+def _recurring_days(days, recurring, detail):
+    """重複は2行の周期が一巡すれば判定できる。包装を返す範囲は最終日まで分ける。"""
+    for first, following in pairwise(sorted(days)):
+        active = [span for span in recurring if span.contains(first)]
+        if not active:
+            continue
+        start = date.fromisoformat(first)
+        length = (date.fromisoformat(following) - start).days
+        if not detail or not detail[0] <= first <= detail[1]:
+            cycles = {span.interval or len(WEEKDAYS) for span in active}
+            length = min(length, max(lcm(a, b) for a in cycles for b in cycles))
+        previous = first
+        for offset in range(1, length):
+            day = (start + timedelta(days=offset)).isoformat()
+            if any(span.due(day) != span.due(previous) for span in active):
+                yield day
+            previous = day
+
+
+def _review_days(events, courses, on, through, periods, detail):
     """発行日と指示・薬品行の適用範囲が変わる日で区切る。長い範囲でも全日を列挙しない。"""
     days = {on, through}
     if on == through:
@@ -414,6 +619,16 @@ def _review_days(events, courses, on, through):
         boundary(line.get("started_on"))
         boundary(line.get("ended_on"), following=True)
 
+    recurring = set()
+    for spans, base in periods:
+        for span in (*spans, base) if base else spans:
+            boundary(span.start)
+            boundary(span.end, following=True)
+            for day in span.dates:
+                boundary(day)
+                boundary(day, following=True)
+            if span.interval or span.weekdays:
+                recurring.add(span)
     for event in events:
         item = event["item"]
         start, first = _start(event)
@@ -430,21 +645,48 @@ def _review_days(events, courses, on, through):
         boundary(rx["issued_on"])
         for line in rx["lines"]:
             period(line)
+    if recurring:
+        if detail:
+            boundary(detail[0])
+            boundary(detail[1], following=True)
+        days.update(_recurring_days(days, recurring, detail))
     return sorted(days)
 
 
-def _overlap_rows(events, decisions, day, source_keys):
+def _outside(periods, day):
+    def active(spans, base):
+        within = [span for span in spans if span.contains(day)]
+        if within:
+            return any(span.due(day) for span in within)
+        return base and base.contains(day) and base.due(day)
+
+    return {pair for pair, (spans, base) in periods.items() if not active(spans, base)}
+
+
+def _overlap_rows(events, decisions, day, source_keys, periods, short, current):
     """併用と単独の臨時薬は時点ごとに、つなぎはどの時点かに適用がある日ごとに照合する。"""
     paired = defaultdict(set)
     effective = [set() for _ in events]
+    orders = defaultdict(set)
     defined, regular = set(), set()
     inactive = {(key, slot) for slot, lines in decisions.items() for key, row in lines.items() if row.blocked}
+    outside = _outside(periods, day)
+    inactive.update(outside)
+    # 今回の通常期間の下限より前は、前回の服用中や空白期間の照合を残す。
+    non_dosing = set()
+    for key, slot in outside:
+        if key in current:
+            source, start = current[key]
+            if not start or start <= day:
+                non_dosing.add((source, slot))
+    outside_short = _outside(short, day)
     for i, event in enumerate(events):
         before, after = _key(event["before"]), _key(event["after"])
         if not after:
             continue
         role = event["item"].get("role")
-        separate = role == "bridge" or not before and role in ("temporary", "unknown")
+        # 旧行の指定は併用関係を結ぶ。臨時薬を次回も複製する定期薬には変えない。
+        separate = role in _SHORT_ROLES
         for slot, timing in event["timings"].items():
             if timing["applies"] == "both":
                 paired[before, slot].add(after)
@@ -453,19 +695,37 @@ def _overlap_rows(events, decisions, day, source_keys):
                 continue
             defined.add((after, slot))
             row = decisions[slot][after]
-            if row.blocked or not _within_line_period(event["after"]["line"], day):
+            if (after, slot) in inactive or role in _SHORT_ROLES and (after, slot) in outside_short:
                 continue
             if i in row.active or timing["state"] in _UNCERTAIN and _period(event, day, slot) == "active":
-                effective[i].add(slot)
+                # 次回も複製する定期同士は前回の終了後も重なる。元の指示の有効日は延ばさない。
                 if not separate:
                     regular.add((after, slot))
+                if (after, slot) in periods or role in _SHORT_ROLES or _within_line_period(event["after"]["line"], day):
+                    effective[i].add(slot)
+                    if separate:
+                        # 同日別紙の照合でも、単独の臨時・つなぎを原行の期間まで広げない。
+                        orders[after].update(SLOTS if role == "bridge" else (slot,))
     # 単独の臨時薬とつなぎは有効な指示で照合する。期間外の未確定行も原行から数え直さない。
-    return _Overlaps(paired, inactive | (defined - regular), effective, source_keys)
+    return _Overlaps(paired, inactive | (defined - regular), effective, source_keys, orders, non_dosing)
 
 
-def _candidate(ref, events, decisions, overlaps, day):
+def _review_intervals(courses, events, editions, source_keys, on, through, bounded, *, detail=None):
+    """前回定期の候補と引継ぎの両方で、同じ境界と時点別の中止・併用を使う。"""
+    changed = list(_changed_references(courses, events, editions))
+    periods, short, current = _overlap_periods(courses.values(), bounded)
+    days = _review_days(events, courses.values(), on, through, chain(periods.values(), short.values()), detail)
+    for day, following in zip(days, days[1:] + [None], strict=True):
+        resolved, decisions = _resolve(events, day, SLOTS)
+        _hold_changed_references(changed, resolved, decisions, day)
+        overlaps = _overlap_rows(resolved, decisions, day, source_keys, periods, short, current)
+        yield day, following, resolved, decisions, overlaps
+
+
+def _candidate(ref, events, decisions, overlaps, day, *, shared):
     line = ref["line"]
     slots = sorted(line_timings(line), key=SLOTS.index)
+    dosage_issue = history.dosage_issue(line, slots, shared=shared) if slots and line.get("direction") else None
     checks, references = {}, set()
     for slot in slots or ["unknown"]:
         issues = set()
@@ -473,6 +733,8 @@ def _candidate(ref, events, decisions, overlaps, day):
             issues.add("product")
         if line.get("unreadable_direction") or not line.get("direction"):
             issues.add("direction")
+        elif dosage_issue:
+            issues.add(dosage_issue)
         if line["line_kind"] == "prn":
             issues.add("ended_prn" if line.get("ended_on") and line["ended_on"] < day else "prn")
         elif not slots:
@@ -488,9 +750,10 @@ def _candidate(ref, events, decisions, overlaps, day):
     return {**ref, "checks": checks, "references": references}
 
 
-def _summarize(ref):
+def _summarize(ref, prescription_issues):
     checks = []
-    for slot, issues in ref["checks"].items():
+    for slot, reasons in ref["checks"].items():
+        issues = reasons | prescription_issues
         status = "review" if issues - _EXCLUDED else "excluded" if issues else "eligible"
         checks.append({"timing": slot, "status": status, "reasons": sorted(issues)})
     statuses = {check["status"] for check in checks}
@@ -499,30 +762,34 @@ def _summarize(ref):
         {"prescription_id": key, "version": version, "number": number} for key, version, number in sorted(ref["references"])]}
 
 
-def _check_overlaps(rows, skipped, overlaps, day):
-    """次回も複製できる行同士は、前回の終了日を過ぎていても同じ期間に重なる。"""
-    others = defaultdict(list)
-    for other in rows + skipped:
-        line = other["line"]
-        if "checks" not in other and day < (line.get("started_on") or other["issued_on"]):
-            continue
-        if ("checks" in other and not any(other["checks"].values())) or _within_line_period(line, day):
-            others[product(line)].append(other)
+def _product_pairs(rows, others):
+    """同一製品の行を組み合わせる。同日別紙の確認候補を製品の一致には使わない。"""
+    by_product = defaultdict(list)
+    for other in others:
+        by_product[product(other["line"])].append(other)
     for row in rows:
-        key, line = _key(row), row["line"]
-        if not product(line):
+        if not (drug := product(row["line"])):
             continue
-        for slot, issues in row["checks"].items():
-            for other in others[product(line)]:
-                old = other["line"]
-                if not overlaps.unpaired(key, _key(other), slot):
-                    continue
-                if other["prescription_id"] == row["prescription_id"] and old["line_kind"] != line["line_kind"]:
-                    continue
-                if slot != "unknown" and (other_slots := line_timings(old)) and slot not in other_slots:
-                    continue
-                issues.add("relation_missing")
-                break
+        for other in by_product[drug]:
+            if _key(other) == _key(row):
+                continue
+            if (other["prescription_id"] == row["prescription_id"]
+                    and other["line"]["line_kind"] != row["line"]["line_kind"]):
+                continue
+            yield row, other
+
+
+def _overlapping_lines(pairs, overlaps):
+    """重複はその時点の有効性と併用関係で決める。別の時点の複製可否には依存しない。"""
+    for row, other in pairs:
+        key, line = _key(row), row["line"]
+        peer = _key(other)
+        orders = overlaps.separate.get(peer, set()) if other.get("reason") == "same_day" else set()
+        slots = set(line_timings(other["line"]) or SLOTS) | orders
+        for slot in row.get("checks") or line_timings(line) or SLOTS:
+            if any(overlaps.unpaired(key, peer, timing, effective_order=timing in orders) for timing in slots
+                   if slot == "unknown" or timing == slot):
+                yield row, slot, other
 
 
 def _renewed_positions(origin, latest):
@@ -556,8 +823,11 @@ def _renewed_positions(origin, latest):
 
 
 def _review_rows(refs, skipped, events, decisions, overlaps, day):
-    rows = [_candidate(ref, events, decisions, overlaps, day) for ref in refs]
-    _check_overlaps(rows, skipped, overlaps, day)
+    shared = history.shared_rps(ref["line"] for ref in refs)
+    rows = [_candidate(ref, events, decisions, overlaps, day, shared=ref["line"].get("rp_no") in shared)
+            for ref in refs]
+    for row, slot, _ in _overlapping_lines(_product_pairs(rows, rows + skipped), overlaps):
+        row["checks"][slot].add("relation_missing")
     return rows
 
 
@@ -574,86 +844,201 @@ def _check_renewal(rows, newer, matches):
             row["references"].update(other["references"])
 
 
-def _regular(db, patient, on, through, used=()):
+def _include_draft(courses, source_keys, draft):
+    """未登録の指示を同じ時点別照合に通す。訂正では旧版に追記せず、撤回を含めて置き換える。"""
+    key = draft["prescription_id"] or 0  # 新規入力だけに使う内部の行キー。保存済みのIDは正数。
+    # 見出しだけの訂正は指示を維持する。明示した空の配列は全件撤回。
+    changes = draft.get("medication_changes", courses.get(key, {}).get("medication_changes", []))
+    courses[key] = dict(draft, prescription_id=key, version=draft.get("current_version", 0) + 1,
+                        medication_changes=changes, voided_at=None, void_kind=None)
+    source = history.series_key(draft["source_id"], draft["institution"], draft["department"])
+    source_keys[key] = source, draft["prescription_kind"]
+    return courses[key]
+
+
+def _check_current(current, events, decisions, reasons):
+    """今回の行の中止・保留と、継続以外の明示指示を薬の一致より優先する。"""
+    edition = current["prescription_id"], current["version"]
+    for rows in decisions.values():
+        for key, row in rows.items():
+            if key[:2] == edition:
+                roles = {events[i]["item"]["role"] for i in row.active}
+                reasons[key[2]].update(row.blocked.values(), row.pending.values(), roles - {"continue"})
+
+
+def _unreadable(patient, issued_on, on, through):
+    return {"patient_id": patient, "on": on, "through": through, "issued_on": issued_on, "items": [],
+            "omitted": "latest", "unresolved": [{"reason": "unreadable"}]}
+
+
+def _regular(db, patient, on, through, used="", *, issued_on=None, current=None):
     """元の Do は全行のまま。明示定期を選んだ場合だけ、候補と外した行を同じ版から返す。"""
-    _window(on, through)
-    choices = sources.previous_choices(db, patient, used=used, regular_on=on)
+    if issued_on != "":
+        _window(on, through)
+    headers = prescriptions.history_headers(db, patient)
+    current_id = current.get("prescription_id") if current else None
+    result = {"patient_id": patient, "on": on, "through": through, "items": []}
+    if issued_on is None:
+        choices = sources.previous_choices(db, patient, used=used, regular_on=on)
+    else:
+        editions = history.current_editions(db, current)
+        if editions is None:
+            return _unreadable(patient, issued_on, on, through)
+        if current:
+            result["current_editions"] = editions
+        choices = history.choices(db, patient, headers, issued_on, on, through, used, current, editions)
+        result.update(issued_on=issued_on, unresolved=choices["unresolved"])
+    result["omitted"] = choices.get("previous_omitted")
+
+    # 前回Doと保存時の source_key は従来どおり。処方日指定の定期照合だけ、記録した診療科も区別する。
+    series_key = sources.group_key if issued_on is None else history.series_key
 
     def group(row):
-        return sources.group_key(row["effective_source_id"], row["institution"], row["department"])
+        return series_key(row["effective_source_id"], row["institution"], row["department"])
 
-    anchors = {group(row): row for row in choices["previous"]}
+    anchors = {}
+    for row in choices["previous"]:
+        public_key = sources.group_key(row["effective_source_id"], row["institution"], row["department"])
+        anchors[group(row)] = dict(row, source_key=public_key)
+    if issued_on == "":
+        result["items"] = [dict(row, positions=[]) for row in anchors.values()]
+        return result
     if not anchors:
-        return {"patient_id": patient, "on": on, "through": through, "items": [], "omitted": choices.get("previous_omitted")}
+        return result
     ids = {row["prescription_id"] for row in anchors.values()}
     later = defaultdict(list)
-    renewals = defaultdict(dict)
+    regulars = defaultdict(list)
     source_keys = {}
-    for row in prescriptions.history_headers(db, patient):
-        source = sources.group_key(row["source_key"], row["institution"], row["department"])
+    for row in headers:
+        source = series_key(row["source_key"], row["institution"], row["department"])
         key, issued, kind = row["prescription_id"], row["issued_on"], row["prescription_kind"]
         source_keys[key] = source, kind
-        if source not in anchors or not anchors[source]["issued_on"] <= issued <= through:
+        if key == current_id or source not in anchors or not anchors[source]["issued_on"] <= issued <= through:
             continue
         if kind != "regular":
             later[source].append(key)
             ids.add(key)
-        elif issued > on:
-            # history_headers は発行日・IDの昇順。同日も previous_choices と同じ最新の処方を使う。
-            renewals[source][issued] = key, row["version"]
+        elif issued >= on and key != anchors[source]["prescription_id"]:
+            regulars[source].append(row)
             ids.add(key)
     courses = _active(db, patient, ids)
-    recorded = _events(db, patient, courses)
+    if issued_on is not None and not history.readable_changes(courses):
+        return _unreadable(patient, issued_on, on, through)
+    if current:
+        if "version" not in current:
+            current = _include_draft(courses, source_keys, current)
+        else:
+            # 自身に変更指示がない版も、別の処方から参照されていることがある。
+            courses[current_id] = current
+        result["current_reasons"] = defaultdict(set)
+    recorded, referenced = _events(db, patient, courses)
+    # 自処方の旧版や別処方の行番号は、指定された版を読み出して初めて検査できる。
+    if issued_on is not None and any("missing_row" in event["issues"] for event in recorded):
+        return _unreadable(patient, issued_on, on, through)
+    if current:
+        result["current_previous"] = defaultdict(set)
+        for event in recorded:
+            if event["prescription_id"] == current["prescription_id"] and event["before"] and event["after"]:
+                result["current_previous"][event["after"]["position"]].add(_key(event["before"]))
     evidence = payload_hash(recorded)
-    items = []
+    items = result["items"]
+    renewals = {}
     for source, header in anchors.items():
+        # 初日の複製元は選択済み。同日の別紙も今回分の確認には含めるが、途中の更新としては扱わない。
+        subsequent = (row for row in regulars[source] if row["issued_on"] > on)
+        renewals[source] = history.renewals(subsequent, header.get("issues"))
         key = header["prescription_id"]
         rx = courses[key]
         skipped = [{**_line(courses[other], i), "reason": "temporary_prescription"
                     if courses[other]["prescription_kind"] == "temporary" else "kind_unknown"}
                    for other in later[source] for i in range(1, len(courses[other]["lines"]) + 1)]
         rows = [dict(_line(rx, i), checks=defaultdict(set), references=set()) for i in range(1, len(rx["lines"]) + 1)]
-        items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
-    current = {}
-    for day in _review_days(recorded, (courses[key] for key in ids), on, through):
-        events, decisions = _resolve(recorded, day, SLOTS)
-        overlaps = _overlap_rows(events, decisions, day, source_keys)
+        items.append({**header, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
+    renewed = {}
+    present = _repeated(current) if current else []
+    bounded, current_ends, source_ends = {}, {}, {}
+    if current:
+        # 今回の行同士だけでなく、指示や別紙の臨時薬との照合にも今回の服用日を使う。
+        compare = present or recorded or any(renewals.values()) or any(item["skipped"] for item in items)
+        current_windows = history.current_windows(db, items, courses, current) if compare else {}
+        bounded[current["prescription_id"]] = current_windows
+        # 一意に対応した行では、別の薬のために延ばした照合期間の変更を終了済みの薬に戻さない。
+        for pos, window in current_windows.items():
+            if window.end and on <= window.end < through:
+                current_ends[pos] = source_ends[window.source] = window.end
+    windows = _review_intervals(courses, recorded, referenced, source_keys, on, through, bounded)
+    for day, _, events, decisions, overlaps in windows:
+        if current:
+            reasons = defaultdict(set)
+            _check_current(current, events, decisions, reasons)
+            for row, _, _ in _overlapping_lines(_product_pairs(present, present), overlaps):
+                reasons[row["position"]].add("relation_missing")
+            for pos, issues in reasons.items():
+                if day <= current_ends.get(pos, through):
+                    result["current_reasons"][pos].update(issues)
         for item in items:
-            source = item["source_key"]
+            source = group(item)
             rows = _review_rows(item["rows"], item["skipped"], events, decisions, overlaps, day)
             if day in renewals[source]:
                 latest = courses[renewals[source][day][0]]
                 matches = _renewed_positions(courses[item["prescription_id"]], latest)
                 refs = [_line(latest, i) for i in range(1, len(latest["lines"]) + 1)]
                 skipped = [ref for ref in item["skipped"] if ref["issued_on"] >= day]
-                current[source] = matches, refs, skipped
-            if source in current:
-                matches, refs, skipped = current[source]
+                renewed[source] = matches, refs, skipped
+            if source in renewed:
+                matches, refs, skipped = renewed[source]
                 newer = _review_rows(refs, skipped, events, decisions, overlaps, day)
                 _check_renewal(rows, newer, matches)
             for ref, row in zip(item["rows"], rows, strict=True):
+                if day > source_ends.get(_key(ref), through):
+                    continue
                 for slot, issues in row["checks"].items():
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
     for item in items:
-        rows = item["rows"] = [_summarize(ref) for ref in item["rows"]]
+        source = group(item)
+        history.check_fills(item, regulars[source], courses)
+        history.check_copied_rows(db, item, courses[item["prescription_id"]])
+        if issued_on is not None:
+            history.check_rows(item, courses[item["prescription_id"]], recorded, through, source_ends)
+        prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
+        rows = item["rows"] = [_summarize(ref, prescription_issues) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]
         item["excluded_count"] = sum(row["status"] == "excluded" for row in rows)
         item["review_count"] = sum(row["status"] == "review" for row in rows)
-        item["revision"] = payload_hash([on, through, item, evidence, renewals[item["source_key"]]])
-    return {"patient_id": patient, "on": on, "through": through, "items": items,
-            "omitted": choices.get("previous_omitted")}
+        basis = [on, through, item, evidence, renewals[source]]
+        if issued_on is not None:
+            basis.extend((issued_on, used, current_id))
+        item["revision"] = payload_hash(basis)
+    return result
 
 
-def check_regular_copy(db, patient, origin, values, expected_key, expected_version):
+def _issued_regular(db, patient, issued_on, on, through, *, used="", current=None):
+    """今回の処方日を指定した照合では、壊れた保存内容を読み飛ばして別の版を選ばない。"""
+    try:
+        return _regular(db, patient, on, through, used, issued_on=issued_on, current=current)
+    except (json.JSONDecodeError, RecursionError):
+        return _unreadable(patient, issued_on, on, through)
+
+
+def check_regular_copy(db, patient, origin, values, cleaned, expected_key, expected_version):
     """保存時にも候補を読み直す。除外行・判断待ち・別時点を自動複製の元にできない。"""
     request = values["regular_copy"]
-    if (not isinstance(request, dict) or request.keys() != {"on", "through", "revision", "positions"}
+    required = {"on", "through", "revision", "positions"}
+    if (not isinstance(request, dict) or request.keys() not in (required, required | {"issued_on"},
+                                                              required | {"issued_on", "used"})
             or not positive(expected_version) or not expected_key):
         raise InvalidFields(["regular_copy"])
-    result = _regular(db, patient, request["on"], request["through"])
+    if "issued_on" in request:
+        if not calendar_date(request["issued_on"]) or request["issued_on"] != values["issued_on"]:
+            raise InvalidFields(["regular_copy.issued_on"])
+        result = _issued_regular(db, patient, request["issued_on"], request["on"], request["through"],
+                                 used=request.get("used", ""))
+    else:
+        result = _regular(db, patient, request["on"], request["through"])
     match = next((item for item in result["items"] if item["prescription_id"] == origin["prescription_id"]), None)
-    if not match or match["source_key"] != expected_key or match["revision"] != request["revision"]:
+    if (not match or match["source_key"] != expected_key or match["revision"] != request["revision"]
+            or match["version"] != expected_version or origin["version"] != expected_version):
         raise Conflict("version_conflict")
     positions, lines = request["positions"], values["lines"]
     if (not isinstance(positions, list) or len(positions) != len(lines) or not match["positions"]
@@ -663,6 +1048,14 @@ def check_regular_copy(db, patient, origin, values, expected_key, expected_versi
         raise InvalidFields(["regular_copy.positions"])
     if origin.get("note") and (values.get("note") or "").strip() == origin["note"]:
         raise InvalidFields(["note"])
+    if "issued_on" in request:
+        history.check_copy(db, match, origin, values, cleaned)
+    else:
+        # 開始日だけを送る旧形式では用量を修正できる。修正後の剤ごとに時点数と照合する。
+        shared = history.shared_rps(cleaned)
+        for pos, line in zip(positions, cleaned, strict=True):
+            if pos and not directions.timing_count_matches(line, line_timings(line), shared=line["rp_no"] in shared):
+                raise InvalidFields(["regular_copy.positions"])
     for pos, line in zip(positions, lines, strict=True):
         if pos is None:
             continue
@@ -676,8 +1069,71 @@ def check_regular_copy(db, patient, origin, values, expected_key, expected_versi
             raise InvalidFields(["regular_copy.positions"])
 
 
+def regular_references(db, patient, current, *, on=None, through=None, used=""):
+    """同じ患者の検証済みプレビューまたは有効版に対応する元行を読み取る。日付は適用しない。"""
+    if current["patient_id"] != patient:
+        raise ValueError("not_found")
+    issued = current["issued_on"]
+    first = issued if on is None else on
+    result = _issued_regular(db, patient, issued, first, first if through is None else through,
+                             used=used, current=current)
+    return {"patient_id": patient, "current": current.get("prescription_id"),
+            "current_version": current.get("version", current.get("current_version")),
+            **history.references(db, result, current)}
+
+
+def preview_references(db, draft, request):
+    """患者・処方日・複製元は検査済みの入力に従う。照会条件で複製時の除外を取り消さない。"""
+    if (not isinstance(request, dict) or request.keys() - {"on", "through", "used"}
+            or any(not calendar_date(request[key]) for key in ("on", "through") if key in request)
+            or not isinstance(request.get("used", ""), str)):
+        raise InvalidFields(["regular_references"])
+    if "regular_copy" in draft:
+        copy = draft["regular_copy"]
+        checked = {"on": copy["on"], "through": copy["through"], "used": copy.get("used", "")}
+        if any(checked[key] != value for key, value in request.items()):
+            raise InvalidFields(["regular_references"])
+        request = checked
+    if "through" in request and request["through"] < request.get("on", draft["issued_on"]):
+        raise InvalidFields(["regular_references"])
+    return regular_references(db, draft["patient_id"], draft, **request)
+
+
+def _regular_window(params):
+    """HTTP の5項目に収めるため、今回の処方日か登録済みの版がある場合だけ両端をまとめて受け取る。"""
+    window = params["regular_window"]
+    if (not isinstance(window, str) or {"on", "through"} & params.keys()
+            or not (params.get("issued_on") or "current" in params)):
+        raise ValueError("bad_request")
+    on, _, through = window.partition(",")
+    if not calendar_date(on) or not calendar_date(through) or through < on:
+        raise ValueError("bad_request")
+    return {key: value for key, value in params.items() if key != "regular_window"} | {"on": on, "through": through}
+
+
 def read(db, patient, params):
     """Called from the scoped prescriptions read, in its existing snapshot."""
+    if params["part"] == "previous-regular":
+        if "regular_window" in params:
+            params = _regular_window(params)
+        if "current" in params or "current_version" in params:
+            if set(params) - {"part", "patient", "current", "current_version", "on", "through"}:
+                raise ValueError("bad_request")
+            key, version = record_id(params.get("current")), record_id(params.get("current_version"))
+            current = load_courses(db, patient, {key}).get(key)
+            if not current:
+                raise ValueError("not_found")
+            if current["version"] != version or current["voided_at"] is not None:
+                raise Conflict("version_conflict")
+            return regular_references(db, patient, current, on=params.get("on"), through=params.get("through"))
+        if "issued_on" in params or "on" not in params:
+            issued = params.get("issued_on", "")
+            on = params.get("on", issued)
+            if (set(params) - {"part", "patient", "issued_on", "on", "through", "used"}
+                    or issued != "" and not calendar_date(issued) or "on" in params and not calendar_date(on)
+                    or "through" in params and not calendar_date(params["through"])):
+                raise ValueError("bad_request")
+            return _issued_regular(db, patient, issued, on, params.get("through", on), used=params.get("used", ""))
     on = params.get("on")
     if not calendar_date(on):
         raise ValueError("bad_request")

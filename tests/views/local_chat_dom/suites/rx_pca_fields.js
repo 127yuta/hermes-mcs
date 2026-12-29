@@ -646,7 +646,7 @@ async function checkCopiedInfusionMatches() {
       assert.match(summary, /持続注射.*不明（要確認）/);
       if (unique) assert.ok(summary.includes(previous));
       else assert.doesNotMatch(summary, /根拠 前の処方/);
-      assert.ok(fields.find(([label]) => label.includes("写し元"))[1].includes(`処方ID ${id} 第${version}版`));
+      assert.ok(fields.find(([label]) => label.includes("写し元"))[1].includes(`処方ID ${id}・第${version}版`));
       assert.deepEqual(payload.values.lines[number === 1 ? 1 : 0].dosage, {...sibling.dosage, amount: "1"});
       assert.equal(payload.values.copied_from, id);
       assert.equal(payload.expected_source_version, version);

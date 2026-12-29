@@ -1,85 +1,393 @@
 "use strict";
 
+const RX_BATCH_SCHED_REASONS = {
+  every_other_day: "隔日", weekdays: "曜日指定", specific_dates: "指定日",
+  alternating: "交互投与", titration: "漸増・漸減", prn_conditional: "条件付き頓用",
+};
+
+function rxBatchInstructionFacts(grid) {
+  const rps = grid.rps(), byRp = new Map(rps.map(rp => [rp, {schedules: [], daysBlocker: null, continueBlocker: null}]));
+  const globalBlockers = [];
+  if (!grid.displayRx) return {byRp, globalBlockers, model: null};
+  // Match collect() without changing the display positions or the keys kept for undo.
+  const named = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  const rpByRowKey = new Map(named.map(row => [row.dataset.key, grid.rpOf(row)]));
+  const liveKeys = new Set(rpByRowKey.keys()), liveRps = new Set(rpByRowKey.values());
+  const rx = grid.displayRx({groupKeys: liveKeys});
+  const model = rxDoseProjection(rx, {paper: grid.paperSource?.()});
+  const rpByNumber = new Map(rps.map(rp => [rp.number, rp]));
+  const rawRowKeys = raw => {
+    if (!raw || raw._missingTarget) return [];
+    if (raw._scope === "prescription") return [...liveKeys];
+    const keys = raw._scope === "line" ? raw._keys || [] :
+      raw._scope === "rp" ? (raw._rps || []).filter(rp => grid.table.contains(rp)).flatMap(rp => grid.rowsOf(rp).map(r => r.dataset.key)) :
+      raw._scope === "group" ? (raw._preps || []).filter(g => (grid.prep?.groups || []).includes(g)).flatMap(g => g.keys || []) :
+      raw._scope === "mix" ? (raw._preps || []).filter(m => (grid.prep?.mixes || []).includes(m))
+        .flatMap(m => grid.rows().filter(r => r.line.mix_no === m.mix_no).map(r => r.dataset.key)) : [];
+    return [...new Set(keys.filter(key => liveKeys.has(key)))];
+  };
+  const overlap = (a, b, slots) => {
+    const times = b.timings?.length ? b.timings : slots;
+    return rxPeriodsOverlap(a, b) && (!a.timings?.length || !times?.length || a.timings.some(t => times.includes(t)));
+  };
+  // Pairs are ordered as line marks, groups, then instructions. Two groups
+  // or two instructions can conflict even when they specify the same method.
+  const packingConflict = (row, a, b) => {
+    if (a.kind === b.kind) return overlap(a.rule, b.rule);
+    if (a.method === b.method) return false;
+    // A group instruction is already represented by its own groups on this
+    // row. It cannot extend their timings to those of a different group.
+    if (b.rule.targets?.[0]?.scope === "group") return false;
+    // Only known dose slots can narrow an untimed instruction against a
+    // group. Free text cannot establish that the two scopes are disjoint.
+    const byDose = a.kind === "group" && b.kind === "instruction" && b.method !== "excluded";
+    return overlap(a.rule, b.rule, byDose ? row.slots : null);
+  };
+  const ixFix = n => () => grid.instructionTarget?.(n) || grid.instructionPanel?.querySelector("button") || null;
+  const grpFix = group => () => {
+    const position = grid.prepPositions?.().get(group.source);
+    return position ? grid.prepTarget(...position.split(".")) : null;
+  };
+  const record = (rp, blocker, channel, force = false) => {
+    const slot = byRp.get(rp);
+    if (slot && (force || !slot[channel])) slot[channel] = blocker;
+  };
+  const candidateRps = raw => {
+    if (!raw || raw._missingTarget) return [];
+    if (raw._scope === "prescription") return rps;
+    const bound = (raw._binding?.drugs || []).map(d => rpByRowKey.get(d.key)).filter(Boolean);
+    if (raw._scope === "rp") return [...new Set([...(raw._rps || []).filter(rp => liveRps.has(rp)), ...bound])];
+    const keys = raw._scope === "line" ? raw._keys || [] :
+      raw._scope === "group" ? (raw._preps || []).flatMap(p => p?.keys || []) :
+      raw._scope === "mix" ? (raw._preps || []).flatMap(p => (p?.members || []).map(m => m?.key)) : [];
+    return [...new Set([...keys.map(key => rpByRowKey.get(key)).filter(Boolean), ...bound])];
+  };
+  const classify = (item, raw, entry) => {
+    const value = entry.stale ? raw?.value : item.value, isSched = item.kind === "schedule";
+    const hasPeriod = Boolean(item.starts_on || item.ends_on), pattern = isSched ? value?.pattern || "" : "";
+    const startBasis = isSched ? value?.start_basis || "" : "";
+    const hasDays = isSched && (value?.calendar_days != null || value?.dose_days != null);
+    const inactive = ["not_applicable", "omitted", "none"].includes(item.status);
+    const unsupported = !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status);
+    const dateRelated = isSched || hasPeriod, inverted = Boolean(item.starts_on && item.ends_on && item.starts_on > item.ends_on);
+    const scopeBad = !rxKnownTimings(item.timings ?? []) || inverted ||
+      (["packing", "processing"].includes(item.kind) && item.status === "confirmed" && (raw?._scope === "mix" ||
+        (raw?._scope === "group" && (raw._preps || []).some(g => g && g.kind !== value?.method)))) ||
+      (raw?._scope === "group" && item.timings?.length && (raw._preps || []).some(g => g?.timings?.length && !item.timings.some(t => g.timings.includes(t))));
+    let daysReason = "", continueReason = "";
+    if (entry.stale === "target") {
+      daysReason = continueReason = isSched ? "日程の対象を再確認" : "対象不明の追加指示";
+    } else if (unsupported) daysReason = continueReason = "追加指示を再確認";
+    else if (item.status === "conflict") daysReason = continueReason = "範囲衝突";
+    else if (scopeBad) daysReason = continueReason = inverted ? "範囲衝突" : "用法・期間を再確認";
+    else if (entry.stale === "course") {
+      if (dateRelated || item.status === "unknown" || !item.stale) daysReason = continueReason = "用法・期間を再確認";
+    } else if (isSched) {
+      if (!inactive || hasPeriod || item._needsReconfirm) {
+        if (item.status !== "confirmed") daysReason = continueReason = entry.taper ? "漸減の段階を確認" : "日程要確認";
+        else if (Object.hasOwn(RX_BATCH_SCHED_REASONS, pattern)) daysReason = continueReason = RX_BATCH_SCHED_REASONS[pattern];
+        else if (pattern === "cycle") daysReason = continueReason = value?.phase === "unknown" ? "周期・起点不明" : "服用・休薬周期";
+        else if (pattern === "daily") {
+          if (startBasis === "unknown" || (startBasis === "specified_date" && !item.starts_on)) daysReason = continueReason = "起点不明";
+          else if (item._needsReconfirm) daysReason = continueReason = "日程を再確認";
+          else {
+            daysReason = hasPeriod ? "期間指定の日程" : hasDays ? "日数指定の日程" : "";
+            continueReason = daysReason || (startBasis ? "起点確認" : "");
+          }
+        } else daysReason = continueReason = item._needsReconfirm ? "日程を再確認" : "日程要確認";
+      }
+    } else if (item.status === "unknown") daysReason = continueReason = item.kind === "packing" ? "包装要確認" : "追加指示を再確認";
+    else if (item.kind === "packing") {
+      if (!inactive && hasPeriod) daysReason = continueReason = "期間限定包装";
+    } else if (!inactive && hasPeriod) daysReason = continueReason = "期間指定の追加指示";
+    return {kind: item.kind, method: value?.method, pattern, startBasis, timings: item.timings || [],
+      starts_on: item.starts_on || "", ends_on: item.ends_on || "", daysReason, continueReason};
+  };
+  if (rx.unreadable_targets) {
+    globalBlockers.push({reason: "対象不明の追加指示", source: "追加指示", fix: ixFix(1), fixLabel: "追加指示を確認"});
+  }
+  const rawList = grid.instructions || [], methodsByKey = new Map();
+  const assess = (entry, raw, paper) => {
+    const info = classify(entry.item, raw, entry);
+    const source = paper ? "紙の原本" : "追加指示" + entry.number;
+    const fix = paper ? null : ixFix(entry.number), fixLabel = paper ? "用法を確認" : "追加指示を確認";
+    const resolved = [...new Set([...entry.positions].map(pos => rpByNumber.get(model.rows[pos - 1]?.rp)).filter(Boolean))];
+    const targets = resolved.length ? resolved : candidateRps(raw);
+    if (entry.item.status === "confirmed" && ["packing", "processing"].includes(info.kind)) {
+      const instruction = {kind: "instruction", method: info.method, rule: entry.item, source, fix, fixLabel};
+      for (const key of entry.stale ? rawRowKeys(raw) : entry.keys) {
+        if (!methodsByKey.has(key)) methodsByKey.set(key, {packing: [], processing: []});
+        methodsByKey.get(key)[info.kind].push(instruction);
+      }
+    }
+    if (info.kind === "schedule" || info.starts_on || info.ends_on) {
+      for (const rp of targets) {
+        byRp.get(rp)?.schedules.push({number: entry.number, kind: info.kind, pattern: info.pattern,
+          startBasis: info.startBasis, timings: info.timings, starts_on: info.starts_on, ends_on: info.ends_on,
+          scope: raw?._scope || entry.item.targets?.[0]?.scope || "", stale: entry.stale});
+      }
+    }
+    if (!info.daysReason && !info.continueReason) return;
+    if (!targets.length) {
+      globalBlockers.push({reason: info.daysReason || info.continueReason, source, fix, fixLabel, paper});
+      return;
+    }
+    for (const rp of targets) {
+      const link = {source, fix: paper ? () => rp.inputs.usage : fix, fixLabel};
+      if (info.daysReason) record(rp, {reason: info.daysReason, ...link}, "daysBlocker");
+      if (info.continueReason) record(rp, {reason: info.continueReason, ...link}, "continueBlocker");
+    }
+  };
+  model.instructions.forEach((entry, index) => assess(entry, rawList[index], false));
+  for (const entry of model.paperSchedules) assess(entry, null, true);
+  for (const group of model.groups) {
+    if (!group.starts_on && !group.ends_on) continue;
+    const reason = group.starts_on && group.ends_on && group.starts_on > group.ends_on ? "範囲衝突" : "期間限定包装";
+    const blocker = {reason, source: rxGroupName(group), fix: grpFix(group), fixLabel: "調剤欄を確認"};
+    const groupRps = [...new Set((group.positions || []).map(pos => rpByNumber.get(model.rows[pos - 1]?.rp)).filter(Boolean))];
+    if (!groupRps.length) {globalBlockers.push(blocker); continue;}
+    for (const rp of groupRps) {
+      record(rp, blocker, "daysBlocker"); record(rp, blocker, "continueBlocker");
+    }
+  }
+  for (const row of model.rows) {
+    const rp = rpByNumber.get(row.rp);
+    if (!rp || !liveKeys.has(row.key)) continue;
+    const active = row.instructions.filter(({item, stale}) => !stale && !["not_applicable", "omitted", "none"].includes(item.status));
+    const scheds = active.filter(({item}) => item.kind === "schedule");
+    const {packing = [], processing = []} = methodsByKey.get(row.key) || {};
+    const conflict = (source, fix, fixLabel) => {
+      const blocker = {reason: "範囲衝突", source, fix, fixLabel};
+      record(rp, blocker, "daysBlocker", true); record(rp, blocker, "continueBlocker", true);
+    };
+    for (let i = 0; i < scheds.length; i++) {
+      for (let j = i + 1; j < scheds.length; j++) {
+        if (overlap(scheds[i].item, scheds[j].item)) {
+          conflict("追加指示" + scheds[i].number, ixFix(scheds[i].number), "追加指示を確認");
+        }
+      }
+    }
+    const groups = row.groups.map(g => ({
+      kind: "group", method: g.kind, rule: g, source: rxGroupName(g), fix: grpFix(g), fixLabel: "調剤欄を確認"}));
+    // An instruction can describe a crush group. Compare groups with groups
+    // and instructions with instructions, never count that pair twice.
+    const methods = [...processing, ...groups.filter(g => g.method === "crush")];
+    for (const [i, a] of methods.entries()) {
+      if (methods.some((b, j) => j > i && a.kind === b.kind && a.method === b.method && overlap(a.rule, b.rule))) {
+        conflict(a.source, a.fix, a.fixLabel);
+        break;
+      }
+    }
+    const packs = [
+      ...(row.line.pack_exclusion ? [{kind: "exclusion", method: "excluded", rule: {}, source: "包外", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
+      ...(row.standalonePack ? [{kind: "standalone", method: "one_pack", rule: {}, source: "一包化", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
+      ...groups.filter(g => g.method === "one_pack" || g.method === "separate"),
+      ...packing,
+    ];
+    for (let i = 0; i < packs.length; i++) {
+      for (let j = i + 1; j < packs.length; j++) {
+        const a = packs[i], b = packs[j];
+        if (packingConflict(row, a, b)) {
+          const target = a.kind === "standalone" && b.method === "excluded" ? b : a;
+          conflict(target.source, target.fix, target.fixLabel);
+        }
+      }
+    }
+  }
+  return {byRp, globalBlockers, model, candidateRps, rpByRowKey, rawRowKeys};
+}
+
 // Only the current unsaved prescription owns this operation. A calculated end arriving
 // after the click is not an individual edit. An explicitly entered end is.
-function rxBatchState(grid, rp) {
+function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
   const {endDerived, endCleared, startFromBand} = rp.carry();
   const shared = rp.values();
   if (endDerived) shared.ended_on = null;
   const rows = grid.rowsOf(rp).map(row => [row.dataset.key, rxDrugValues(row), !!rp.directions.chosenFor(row)]);
   const partial = [...Object.values(rp.inputs), ...grid.rowsOf(rp).flatMap(row => Object.values(row.inputs))]
     .filter(input => input.validity?.badInput).map(input => input.name);
-  return JSON.stringify([shared, rows, !!startFromBand, endCleared, partial]);
+  const facts = cachedFacts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
+  // The undo button separately guards open editors. Cancelling one is not an edit.
+  let extra = forUndo ? [] : [Boolean(grid.instructionInput), Boolean(grid.prepInput)];
+  if (facts?.model) {
+    const {model, candidateRps, rawRowKeys} = facts;
+    const rowKeys = new Set(grid.rowsOf(rp).map(row => row.dataset.key));
+    const rawList = grid.instructions || [];
+    const items = [];
+    for (const {item, positions, taper} of model.paperSchedules) {
+      // A lost target blocks a new batch, but does not edit unrelated RPs in the undo snapshot.
+      if ((!forUndo && !positions.size) || [...positions].some(pos => model.rows[pos - 1].rp === rp.number)) {
+        items.push(["paper", item, taper]);
+      }
+    }
+    model.instructions.forEach((entry, index) => {
+      const raw = rawList[index];
+      if (forUndo) {
+        const allKeys = rawRowKeys(raw), rpKeys = allKeys.filter(key => rowKeys.has(key));
+        if (!rpKeys.length && raw && !raw._missingTarget && !candidateRps(raw).includes(rp)) return;
+        const scopeTargets = raw?._scope === "line" ? raw._keys || [] :
+          raw?._scope === "rp" ? (raw._rps || []).includes(rp) :
+          raw?._scope === "group" ? (raw._preps || []).map(g => (grid.prep?.groups || []).includes(g) ? g.group_no : -1) :
+          raw?._scope === "mix" ? (raw._preps || []).map(m => (grid.prep?.mixes || []).includes(m) ? m.mix_no : -1) : [];
+        const bound = (raw?._binding?.drugs || []).flatMap((drug, i) =>
+          rowKeys.has(drug.key) ? [[drug, raw._binding.courses?.[i] || null]] : []);
+        items.push([entry.item.kind, entry.item.status, entry.item.timings || [],
+          entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
+          raw?._scope || "", Boolean(raw?._missingTarget), scopeTargets, rpKeys, bound, raw?.value ?? null]);
+      } else {
+        const resolved = [...entry.positions].some(pos => model.rows[pos - 1]?.rp === rp.number);
+        const candidates = resolved ? [rp] : candidateRps(raw);
+        if (!resolved && candidates.length && !candidates.includes(rp)) return;
+        items.push([index, entry.item.kind, entry.item.status, entry.stale, entry.item.timings || [],
+          entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
+          raw?._scope || "", entry.item.targets || [], raw?._keys || [], [...entry.positions], raw?.value ?? null]);
+      }
+    });
+    const groups = (grid.prep?.groups || []).filter(g => (g.keys || []).some(key => rowKeys.has(key)))
+      .map(g => [g.group_no, g.kind, g.label || "", g.note || "", g.timings || [], g.starts_on || "", g.ends_on || "", g.keys || []]);
+    const mixes = (grid.prep?.mixes || []).filter(m => grid.rowsOf(rp).some(row => row.line.mix_no === m.mix_no))
+      .map(m => [m.mix_no, m.ratio_text || "", m.note || ""]);
+    // Undo already holds the RP node and its row keys. Only the forward plan
+    // must be invalidated when a preceding RP disappears and numbers shift.
+    extra = [forUndo ? null : rp.number, Boolean(model.rx.unreadable_targets), items, groups, mixes, ...extra];
+  }
+  return JSON.stringify([shared, rows, !!startFromBand, endCleared, partial, extra]);
 }
 
 function rxBatchHistory(grid, edited, home = null) {
   const bar = el("div", null, "rx-undo-bar rx-change-undo", {role: "status", hidden: true});
   const clear = () => {bar.hidden = true; bar.replaceChildren();};
   const warn = text => bar.replaceChildren(el("span", text));
-  const remember = (summary, operation, apply) => {
+  const remember = (summary, operation, groups, apply) => {
     if (home && bar.parentNode !== home) home.append(bar);
     const scope = grid.changeScope?.();
+    const snapshot = () => {
+      const facts = rxBatchInstructionFacts(grid);
+      return new Map(groups.filter(rp => grid.table.contains(rp)).map(rp =>
+        [rp, rxBatchState(grid, rp, facts, {forUndo: true})]));
+    };
+    const after = snapshot();
     const undo = el("button", operation + "を戻す", "text-button", {type: "button"});
     bar.replaceChildren(el("span", summary), undo);
     bar.hidden = false;
+    let running = false;
     undo.onclick = () => {
-      if (!bar.contains(undo) || (scope && !scope())) return;
-      if (grid.prepInput || grid.pendingChoice()) {
-        bar.firstChild.textContent = "選択中の候補や調剤方法を確定するか、閉じてから戻してください。";
+      if (running || !bar.contains(undo) || (scope && !scope())) return;
+      if (grid.prepInput || grid.instructionInput || grid.pendingChoice()) {
+        bar.firstChild.textContent = "選択中の候補や調剤方法・追加指示を確定するか、閉じてから戻してください。";
         return;
       }
-      const {focus, note} = apply();
-      if (note) warn(note);
-      else clear();
-      if (focus) {
-        edited();
-        revealEditorField(focus);
-        focus.focus({preventScroll: true});
-      }
+      running = true;
+      try {
+        // Compare all RPs before restoring any of them. A shared instruction may span several RPs.
+        const current = snapshot();
+        const {focus, note} = apply(rp => current.has(rp) && current.get(rp) === after.get(rp));
+        if (note) warn(note);
+        else clear();
+        if (focus) {
+          edited();
+          revealEditorField(focus);
+          focus.focus({preventScroll: true});
+        }
+      } finally {running = false;}
     };
   };
   const order = (label, groups, focus, restore) => {
-    const after = groups.map(rp => [rp, rxBatchState(grid, rp)]);
     const reasons = [...grid.mixPlan().changes.values()].map(({mix, reason}) => "元の混合" + mix.mix_no + " " + reason);
     const summary = [label, ...reasons, reasons.length ? "調剤欄で確認してください。" : ""].filter(Boolean).join("　");
-    remember(summary, "行の操作", () => {
-      if (after.some(([rp, state]) => !grid.table.contains(rp) || state !== rxBatchState(grid, rp))) {
+    remember(summary, "行の操作", groups, unchanged => {
+      if (!groups.every(unchanged)) {
         return {note: "対象の薬や用法が変わったため戻せません。剤の内容を確認し、行の操作から直してください。"};
       }
       restore();
+      grid.changed?.();
       return {focus};
     });
   };
   return {bar, remember, order, clear};
 }
 
+function rxBatchRegularReason(rp, rows) {
+  const {form, interval_days: interval} = rp.inputs;
+  if (!rows.some(row => row.inputs.drug_name.value.trim())) return "薬剤名なし";
+  if (form.value !== "1") return RX_EP_FORMS[form.value] || "剤形未入力";
+  if (rp.directions.supplements.fields.some(item => item.kind.value === "1")) return "漸減";
+  if (rp.hasSpacing()) return "隔日・間隔指定";
+  if (interval.validity?.valid === false) return "間隔を確認";
+  return "";
+}
+
+// Separate days-batch eligibility from previous-continuation start eligibility (#1736 / #1749)
+// using the same schedule/period facts without reusing the manual start_all list.
+function rxBatchCourseAssessment(grid, {previousMatch = null} = {}) {
+  const facts = rxBatchInstructionFacts(grid), globalBlocker = facts.globalBlockers[0] || null;
+  const matched = row => typeof previousMatch === "function" ? Boolean(previousMatch(row)) :
+    typeof previousMatch?.get === "function" ? Boolean(previousMatch.get(row) || previousMatch.get(row.dataset.key)) :
+    typeof previousMatch?.has === "function" ? previousMatch.has(row) || previousMatch.has(row.dataset.key) : false;
+  const verdict = blocker => blocker ? {eligible: false, ...blocker} : {eligible: true, reason: "", source: "", fix: null, fixLabel: ""};
+  const items = grid.rps().map(rp => {
+    const rows = grid.rowsOf(rp), named = rows.filter(row => row.inputs.drug_name.value.trim());
+    const slot = facts.byRp.get(rp) || {schedules: [], daysBlocker: null, continueBlocker: null};
+    const reg = rxBatchRegularReason(rp, rows), regBlocker = reg ? {reason: reg, source: "", fix: null, fixLabel: ""} : null;
+    const days = verdict(regBlocker || slot.daysBlocker || globalBlocker);
+    const contBlocker = regBlocker || slot.continueBlocker || globalBlocker ||
+      (!previousMatch || !named.length || !named.every(matched) ? {reason: "前回一致なし", source: "", fix: null, fixLabel: ""} : null);
+    return {rp, rows, schedules: slot.schedules, days, continueStart: verdict(contBlocker)};
+  });
+  return {items, globalBlockers: facts.globalBlockers};
+}
+
+function rxInvalidateAutoStart(grid, options = {}) {
+  const cleared = [];
+  for (const {rp, continueStart} of rxBatchCourseAssessment(grid, options).items) {
+    const input = rp.inputs.started_on;
+    if ((rp.startOrigin !== "continue" && input.dataset?.startOrigin !== "continue") || continueStart.eligible) continue;
+    input.value = ""; rp.startOrigin = "";
+    if (input.dataset) delete input.dataset.startOrigin;
+    rp.refreshPeriod(); cleared.push(rp);
+  }
+  return cleared;
+}
+
 // A date or a day count belongs to an entire rp. A search hit on just one medicine
 // cannot select its siblings for a write. Selection for preparation is independent.
 function rxBatchPlan(grid, field, scope = null) {
-  return grid.rps().map(rp => {
-    const rows = grid.rowsOf(rp), input = rp.inputs[field];
-    const {form, interval_days: interval} = rp.inputs;
-    let reason = "";
+  const facts = field === "days" ? rxBatchInstructionFacts(grid) : null;
+  const plan = grid.rps().map(rp => {
+    const all = grid.rowsOf(rp), input = rp.inputs[field];
+    // A pending drug shares the RP's days even before collect() can name it.
+    // Only a spare row may be outside the search without excluding its RP.
+    const members = facts?.rpByRowKey && all.filter(row => facts.rpByRowKey.has(row.dataset.key) || grid.needsName(row));
+    const rows = members?.length ? members : all;
+    let reason = "", source = "", fix = null, fixLabel = "";
     if (scope && !rows.some(row => scope.has(row))) reason = "絞り込み外";
     else if (scope && !rows.every(row => scope.has(row))) reason = "同じ剤に非表示の薬あり";
     else if (input.validity?.badInput) reason = "入力途中";
     else if (field === "started_on") {
       if (input.value && !rp.startFromBand) reason = "開始日を個別に入力済み";
-    } else if (!rows.some(row => row.inputs.drug_name.value.trim())) reason = "薬剤名なし";
-    else if (form.value !== "1") reason = RX_EP_FORMS[form.value] || "剤形未入力";
-    else if (rp.directions.supplements.fields.some(item => item.kind.value === "1")) reason = "漸減";
-    else if (rp.hasSpacing()) reason = "隔日・間隔指定";
-    else if (interval.validity?.valid === false) reason = "間隔を確認";
-    return {rp, rows, input, reason, before: input.value};
+    } else {
+      reason = rxBatchRegularReason(rp, rows);
+      if (!reason) {
+        const blocker = facts.byRp.get(rp)?.daysBlocker;
+        if (blocker) ({reason, source, fix, fixLabel} = blocker);
+      }
+    }
+    return {rp, rows, input, reason, source, fix, fixLabel, before: input.value};
   });
+  plan.blocked = facts?.globalBlockers[0] || null;
+  plan.facts = facts;
+  return plan;
 }
 
 function rxBatchStale(grid, field, scope, plan) {
-  const basis = plan.map(({rp}) => rxBatchState(grid, rp));
+  const initialFacts = plan.facts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
+  const basis = plan.map(({rp}) => rxBatchState(grid, rp, initialFacts));
+  const blocked = Boolean(plan.blocked);
   return () => {
     const current = rxBatchPlan(grid, field, scope);
-    return current.length !== plan.length || current.some(({rp, reason}, i) =>
-      rp !== plan[i].rp || reason !== plan[i].reason || rxBatchState(grid, rp) !== basis[i]);
+    const currentFacts = current.facts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
+    return Boolean(current.blocked) !== blocked || current.length !== plan.length || current.some(({rp, reason}, i) =>
+      rp !== plan[i].rp || reason !== plan[i].reason || rxBatchState(grid, rp, currentFacts) !== basis[i]);
   };
 }
 
@@ -99,17 +407,18 @@ function rxBatchPeriod(rp) {
 // The user may have made a later exception to one rp. Restore independent rps
 // only, leaving any new date, period or instruction and its calculation intact.
 function rxRememberDates(grid, targets, summary, action, restoreBand) {
-  const records = targets.map(({rp, original, input}) => ({rp, original, input, after: rxBatchState(grid, rp)}));
-  grid.history.remember(summary, action, () => {
+  grid.history.remember(summary, action, targets.map(item => item.rp), unchanged => {
     const kept = [], restored = [];
-    for (const {rp, original, input, after} of records) {
-      if (!grid.table.contains(rp) || after !== rxBatchState(grid, rp)) {
+    for (const {rp, original, input} of targets) {
+      if (!grid.table.contains(rp)) continue;
+      if (!unchanged(rp)) {
         kept.push("剤" + rp.number);
         continue;
       }
       rp.restorePeriod(original);
       restored.push(input);
     }
+    if (restored.length) grid.drawInstructions?.();
     const band = restored.length && restoreBand?.();
     const note = kept.length ? kept.join("・") + "は個別の変更を残しました。用法の詳細で確認してください。" : "";
     return {focus: band || restored[0], note};
@@ -148,10 +457,19 @@ function rxBatchMatches(grid, issues, text, unresolved) {
     if (!unresolved) hits.forEach(row => add(row));
     else for (const issue of issues) {
       if (!rp.contains(issue.input)) continue;
-      const row = issue.input.closest(".rx-drug");
-      if (row && !hits.includes(row)) continue;
-      if (!row) hits.forEach(hit => shown.add(hit));
-      add(row || hits[0], issue);
+      const row = rxDrugForField(issue.input);
+      if (row) {
+        if (hits.includes(row)) add(row, issue);
+        continue;
+      }
+      // One shared input can have an Rp-wide problem as well as a reason specific to one drug.
+      if (!issue.doseSources || issue.sharedText) {
+        hits.forEach(hit => shown.add(hit));
+        add(hits[0], issue.doseSources ? {...issue, text: issue.sharedText} : issue);
+      }
+      for (const [source, text] of issue.doseSources || []) {
+        if (hits.includes(source)) add(source, {...issue, text});
+      }
     }
     const hidden = rows.filter(row => !shown.has(row)).length;
     for (let i = first; i < matches.length; i++) matches[i].hidden = hidden;
@@ -342,15 +660,34 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
     bulk.replaceChildren();
     bulk.remove();
   };
+  const guidePending = reopen => {
+    const pending = grid.instructionInput ? [grid.instructionInput, "未反映の追加指示があります。指示を反映するか、"] :
+      grid.prepInput ? [grid.prepInput, "未反映の調剤方法があります。入力に反映するか、"] : null;
+    if (!pending) return false;
+    message.textContent = pending[1] + (reopen ? "やめてからもう一度開いてください。" : "やめてから日数を変更してください。");
+    revealEditorField(pending[0]); focusField(pending[0]);
+    return true;
+  };
   const begin = (back, scope = null) => {
     if (grid.bulkDays) {focusField(grid.bulkDays); return;}
     const valid = grid.changeScope();
     if (!valid()) return;
+    if (guidePending(false)) return;
     const plan = rxBatchPlan(grid, "days", scope);
+    if (plan.blocked) {
+      message.textContent = plan.blocked.paper
+        ? "原本の日程がどの薬に当たるか特定できないため、日数の一括変更を見送りました。原本と各剤の用法を確認してください。"
+        : "対象を特定できない追加指示があるため、日数の一括変更を見送りました。追加指示を確認してください。";
+      const target = plan.blocked.fix?.();
+      if (target) {revealEditorField(target); focusField(target);}
+      return;
+    }
     const {targets, excluded, count} = rxBatchSummary(plan);
     const first = targets[0];
     if (!first) {
       message.textContent = "一括入力できる内服がありません。" + excluded + "。剤ごとに確認してください。";
+      const target = plan.find(item => item.fix)?.fix?.();
+      if (target) {revealEditorField(target); focusField(target);}
       return;
     }
     const original = first.before;
@@ -369,7 +706,14 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
       changed();
       back.focus();
     };
-    list.onclick = () => rxBatchDialog(list, "日数を変更する剤", patientId, valid, (body, done) => {
+    const current = () => {
+      if (grid.bulkDays !== input || !valid() || guidePending(true)) return false;
+      if (!stale()) return true;
+      message.textContent = "対象の薬や指示が変わりました。一括入力をやめて、もう一度開いてください。";
+      input.focus();
+      return false;
+    };
+    list.onclick = () => current() && rxBatchDialog(list, "日数を変更する剤", patientId, valid, (body, done) => {
       const choices = el("select", null, "", {"aria-label": "剤ごとの変更と対象外の理由"});
       const detail = el("p", "", "rx-batch-caption");
       const go = el("button", "この剤へ移動", "button", {type: "button"});
@@ -378,30 +722,33 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
       choices.value = "0";
       const describe = () => {
         const item = plan[Number(choices.value)];
-        detail.textContent = item.rows.map(row => row.inputs.drug_name.value || "薬名未入力").join("、");
+        const drugs = item.rows.map(row => row.inputs.drug_name.value || "薬名未入力").join("、");
+        const note = item.reason ? "対象外: " + item.reason + (item.source ? "（" + item.source + "）" : "") : "";
+        detail.textContent = [drugs, note].filter(Boolean).join("　");
+        go.textContent = item.fixLabel || "この剤へ移動";
       };
       choices.addEventListener("change", describe);
       go.onclick = () => done(() => {
         const item = plan[Number(choices.value)];
-        if (!stale()) focusField(item.rows[0].inputs.drug_name);
-        else input.focus();
+        if (!current()) return;
+        const target = item.fix?.() || item.rows[0].inputs.drug_name;
+        revealEditorField(target);
+        focusField(target);
       });
       body.append(choices, detail, go);
       describe();
       return choices;
     });
     cancel.onclick = () => {if (grid.bulkDays === input) finish();};
+    let applied = false;
     accept.onclick = () => {
-      if (grid.bulkDays !== input || !valid()) return;
-      if (stale()) {
-        message.textContent = "対象の薬や指示が変わりました。一括入力をやめて、もう一度開いてください。";
-        return;
-      }
+      if (applied || !current()) return;
       if (!/^[1-9][0-9]{0,2}$/.test(input.value)) {
         message.textContent = "日数は1〜999の整数で入力してください。";
         input.focus();
         return;
       }
+      applied = true;
       if (input.value !== original) {
         grid.applyingDays = true;
         try {
