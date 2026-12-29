@@ -7,6 +7,7 @@ import ledger
 import patient_context_view
 import patient_list_stats
 import rollup
+import rollup_scan
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_testkit import _ledger, _message, _patient, _seeded
 from test_read_model import _artifact, _db, _hash_of
@@ -628,7 +629,8 @@ def test_missing_rows_at_expiry_order_ties_by_id_and_undated_last(tmp_path, monk
         assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == [3, 4, 1, 2]
 
 
-def test_latest_post_lookup_skips_valid_rows_and_rechecks_absent_expiry(tmp_path):
+def test_latest_post_lookup_skips_valid_rows_and_rechecks_absent_expiry(tmp_path, monkeypatch):
+    monkeypatch.setattr(patient_list_stats.time, "time", lambda: JST_NOON_BASE)
     with closing(_ledger(tmp_path)) as store, store.db as db:
         visited = []
         db.create_function("observe", 2, lambda pid, ts: visited.append(pid) or ts)
@@ -638,7 +640,7 @@ def test_latest_post_lookup_skips_valid_rows_and_rechecks_absent_expiry(tmp_path
         for pid in (1, 2):
             meta = {VERSION_KEY: CURRENT_VERSION}
             if pid == 1:
-                meta["valid_until"] = 1e12
+                meta["valid_until"] = JST_NOON_BASE + 60
             aid = store.artifact_add_tx("patient_rollup", "{}", project_id=pid, meta=meta)
             patient_list_stats.write_reply_stats_tx(
                 db, pid, rollup_artifact_id=aid, cfg={},
@@ -646,3 +648,17 @@ def test_latest_post_lookup_skips_valid_rows_and_rechecks_absent_expiry(tmp_path
                         "requests": 0, "not_found": 0, "unknown": 0})
         assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == [2]
         assert visited == [2]
+
+
+def test_unusable_expiry_is_missing_for_both_list_readers_and_rollup_scan(tmp_path):
+    with closing(_ledger(tmp_path)) as store, store.db as db:
+        for pid, expiry in enumerate((1e12, 1e12 + 1), start=1):
+            _patient(store, pid)
+            meta = {VERSION_KEY: CURRENT_VERSION, "valid_until": expiry}
+            aid = store.artifact_add_tx("patient_rollup", "{}", project_id=pid, meta=meta)
+            patient_list_stats.write_reply_stats_tx(
+                db, pid, rollup_artifact_id=aid, cfg={},
+                counts={"message_count": 1, "latest_at": 1, "requests": 1, "not_found": 1, "unknown": 0})
+        assert rollup_scan._expired_rollup_projects(db, [1, 2], JST_NOON_BASE) == {1, 2}
+        assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == [1, 2]
+        assert patient_list_stats.current_reply_rows(db, [1, 2], DIGEST) == {}

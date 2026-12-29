@@ -29,11 +29,17 @@ def write_reply_stats_tx(db, project_id, *, rollup_artifact_id, cfg, counts):
          counts["requests"], counts["not_found"], counts["unknown"], time.time()))
 
 
+def _unexpired_sql(proof):
+    """Use the same timestamp range as rollup_scan._expiry_dirty."""
+    expiry = f"json_extract({proof}.meta,'$.valid_until')"
+    return (f"json_type({proof}.meta,'$.valid_until') IN ('integer','real')"
+            f" AND {expiry}>? AND {expiry}<1e12")
+
+
 def current_proof_sql(proof):
     """SQL holding when ``proof`` is the current, unexpired rollup behind a stats row; binds the time now."""
     return (f"{proof}.kind='patient_rollup' AND " + inference.current_meta_pred(f"{proof}.meta") +
-            f" AND json_type({proof}.meta,'$.valid_until') IN ('integer','real')"
-            f" AND json_extract({proof}.meta,'$.valid_until')>?")
+            " AND " + _unexpired_sql(proof))
 
 
 def current_reply_rows(db, project_ids, digest):
@@ -70,8 +76,7 @@ def projects_missing_current_rows(db, digest):
         "SELECT a.project_id FROM artifacts a LEFT JOIN patient_list_stats s "
         "ON s.project_id=a.project_id AND s.rollup_artifact_id=a.artifact_id AND s.schema_version=? AND s.settings_digest=? "
         "WHERE a.kind='patient_rollup' AND CASE WHEN " + inference.current_meta_pred("a.meta") +
-        " THEN (s.project_id IS NOT NULL AND json_type(a.meta,'$.valid_until') IN ('integer','real')"
-        " AND json_extract(a.meta,'$.valid_until')>?) IS NOT TRUE END "
+        " THEN (s.project_id IS NOT NULL AND " + _unexpired_sql("a") + ") IS NOT TRUE END "
         "ORDER BY (SELECT max(m.posted_at_ts) FROM messages m WHERE m.project_id=a.project_id) DESC,a.project_id",
         (SCHEMA_VERSION, digest, time.time())).fetchall()
     return [row[0] for row in rows]
