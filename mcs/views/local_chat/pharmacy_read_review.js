@@ -470,11 +470,16 @@ function rxReadNotes(form, draft) {
       const specialDraft = perDay => (draft.record.instruction_drafts || []).some(item => {
         if (!item?.targets?.length) return true;
         const {prep_groups = [], mixes = []} = draft.record;
-        const positions = rxViewTargets(item, draft.record, originals, prep_groups, mixes);
+        const positions = rxViewTargets(item, draft.record, prep_groups, mixes, n => originals[n - 1]);
         if (!positions) return true;
         if (!item.targets.some(t => t.scope === "prescription") && !origLineNos.some(n => positions.has(n))) return false;
+        // Check the live products only after determining scope. A missing or
+        // unfinished target must never narrow a multi-drug instruction.
+        const targets = Array.from(positions, n => originals[n - 1]);
+        if (targets.some(target => !grid.table.contains(target) || !target.inputs.drug_name.value.trim() ||
+            !target.inputs.drug_code.value.trim() || target.editingProduct || target.composingDrug || target.amountCheck)) return true;
         const groups = prep_groups.filter(g => item.targets.some(t => t.scope === "group" && t.number === g.group_no));
-        return rxUsageInstructionConflict(item, Array.from(positions, n => originals[n - 1]), groups, perDay, entry);
+        return rxUsageInstructionConflict(item, targets, groups, perDay, entry);
       });
       const specialNote = perDay => draft.checks.some(c => c.kind === "instruction" &&
         (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) &&

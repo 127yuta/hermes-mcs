@@ -7233,7 +7233,8 @@
     "rxUsageKey",
     "rxUsageNumber",
     "rxUsagePreparationConflict",
-    "rxUsageSearch"
+    "rxUsageSearch",
+    "rxUsageTimingConflict"
    ],
    "needs": {
     "ui_kit.js": [

@@ -134,7 +134,9 @@ function rxDoseSlots(line, master) {
 
 const RX_MISSING_TARGET_NOTICE = "指示の対象の薬を特定できません。原本を確認してください。";
 
-function rxViewTargets(item, rx, rows, groups, mixes) {
+// Resolve positions in the referenced revision. A scan keeps its original
+// positions even when a product still needs to be selected in the editor.
+function rxViewTargets(item, rx, groups, mixes, hasLine) {
   const targets = item.targets || [], scope = targets[0]?.scope;
   const positions = new Set();
   for (const target of targets) {
@@ -144,7 +146,7 @@ function rxViewTargets(item, rx, rows, groups, mixes) {
     const found = rxTargetLines([target], rx).positions;
     if (!found.size) return null;
     for (const n of found) {
-      if (!rows[n - 1]?.line.drug_name?.trim()) return null;
+      if (!hasLine(n)) return null;
       positions.add(n);
     }
   }
@@ -231,11 +233,12 @@ function rxDoseProjection(rx) {
       groups: [], instructions: [], ...rxDoseSlots(line, master)};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
+  const named = n => rows[n - 1]?.line.drug_name?.trim();
   const usable = groups.filter(group => {
     const numbers = group.positions || [];
     const known = Array.isArray(numbers) && numbers.length && new Set(numbers).size === numbers.length &&
       Number.isInteger(group.group_no) && group.group_no > 0 && Object.hasOwn(RX_PREP_KINDS, group.kind) &&
-      numbers.every(n => Number.isInteger(n) && rows[n - 1]?.line.drug_name?.trim()) &&
+      numbers.every(n => Number.isInteger(n) && named(n)) &&
       groups.filter(g => g.group_no === group.group_no).length === 1 &&
       (!group.keys || group.keys.length === numbers.length) && rxKnownTimings(group.timings ?? []);
     if (known) for (const n of numbers) rows[n - 1].groups.push(group);
@@ -252,7 +255,7 @@ function rxDoseProjection(rx) {
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
-    const positions = !item.stale && rxViewTargets(item, rx, rows, usable, mixed);
+    const positions = !item.stale && rxViewTargets(item, rx, usable, mixed, named);
     const stale = item.stale || (!positions ? "target" : !rxViewScopeMatches(item, usable) ? "course" : "");
     const entry = {item, number: i + 1, stale, positions: stale ? new Set() : positions};
     for (const n of entry.positions) rows[n - 1].instructions.push(entry);

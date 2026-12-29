@@ -311,6 +311,7 @@ const focusUsage = rp => {
 async function checkSamePrescriptionUsageReuseSixRps() {
   const h = rxWorkspaceHarness();
   try {
+    h.answers[candidates] = rxOfficial([afterBreakfast]);
     const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
     await settle();
     const usageReads = () => h.reads.filter(([path]) => path === candidates).length;
@@ -410,7 +411,7 @@ async function checkSamePrescriptionUsageExclusions() {
     const rpTarget = addRp("合成対象薬");
     assert.equal(sameCount(rpTarget), 0);
     rpMasterAmb.inputs.usage.value = ""; rpMasterAmb.inputs.usage.dispatchEvent(new StubEvent("input", {target: rpMasterAmb.inputs.usage}));
-    for (const [name, entry] of [["合成朝後1", {...RX_TEST_AM, timings: ["morning"]}], ["合成朝前1", beforeBreakfast]]) {
+    for (const [name, entry] of [["合成朝後1", afterBreakfast], ["合成朝前1", beforeBreakfast]]) {
       const rp = addRp(name);
       h.answers[candidates] = rxOfficial([entry]);
       await typed(h, form, rp.inputs.usage, entry.code);
@@ -484,7 +485,8 @@ const restrictedDays = ["平日のみ朝食後に服用", "１週間で１回、
 const twiceDaily = "１日に２回、朝夕食後に服用";
 const morningEvening = {...RX_TEST_AM, code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2};
 const divided = "【分２ 朝夕食後服用】";
-const beforeBreakfast = {...RX_TEST_AM, code: "1011000100000000", name: "１日１回朝食前　服用"};
+const afterBreakfast = {...RX_TEST_AM, timings: ["morning"]};
+const beforeBreakfast = {...afterBreakfast, code: "1011000100000000", name: "１日１回朝食前　服用"};
 const morningConflicts = [divided, "１日服用１日休み", "毎月１日朝食後に服用", "週２のみ朝食後に服用",
   "１日１回夕食後に服用", "１日１回朝食前に服用"];
 const periodInstructions = [...restrictedDays, "１週間につき１回、朝食後に服用", "１日あけて服用", "２日に１錠服用"];
@@ -788,8 +790,13 @@ async function checkQrPackingScheduleUsageReuse() {
     await check({extraDrug: true, drafts: [draft], secondDose: {amount: "2"}}, true);
     await check({extraDrug: true, drafts: [{...draft, targets: [{scope: "rp", number: 2}]}]}, false);
     await check({extraDrug: true, drafts: [{...draft, targets: [...draft.targets, {scope: "line", number: 4}]}]}, false);
-    await check({extraDrug: true, drafts: [{...draft, timings: ["evening"]}], entry: {...RX_TEST_AM, timings: ["morning"]}}, false);
-    await check({extraDrug: true, drafts: [{...draft, timings: ["morning"]}], entry: {...RX_TEST_AM, timings: ["morning"]}}, true);
+    await check({extraDrug: true, drafts: [{...draft, timings: ["evening"]}], entry: afterBreakfast}, false);
+    await check({extraDrug: true, drafts: [{...draft, timings: ["morning"]}], entry: afterBreakfast}, true);
+    const packing = {...draft, targets: [{scope: "rp", number: 2}], value: {method: "one_pack"}};
+    const {form, pairs: [[source, target]]} = await open({extraDrug: true, drafts: [packing]});
+    await typed(h, form, source.inputs.usage, RX_TEST_AM.code);
+    changeWhileChoosing(h, form, target, {keyboard: true, text: "missing QR packing target",
+      change: () => form.grid.removeRow(form.grid.rows()[2])});
     await check({scope: {}, instruction: "隔日朝食後に服用"}, false);
     // Both 111 records have exactly the same text and explicit count, even for a non-daily course.
     for (const usage of ["隔日朝食後に服用", "２週間服用１週間休薬", "水曜日は、夕食後に服用"]) await check({usage}, false);
@@ -802,6 +809,86 @@ async function checkQrPackingScheduleUsageReuse() {
       ["4", "２週間服用１週間休薬、袋に服用量を印字", false], ["5", "用法の続き", false], ["2", "", false],
     ]) await check({supplement: {kind, text}}, reusable);
     assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkSameUsageDetailTimings() {
+  const h = rxWorkspaceHarness();
+  try {
+    for (const [entry, slot] of [
+      [{...RX_TEST_AM, code: "1031I00000000000", name: "１日１回８時に　服用", timings: []}, "evening"],
+      [{...RX_TEST_AM, code: "1031S00000000000", name: "１日１回１８時に　服用", timings: []}, "morning"],
+      [RX_TEST_AM, "morning"], // A name alone does not supply a missing master slot.
+    ]) for (const scanned of [false, true]) {
+      h.answers[candidates] = rxOfficial([entry]);
+      const record = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠"},
+        lines: [1, 2].map(rp_no => rxElectronicLine("合成時点薬" + rp_no, {rp_no,
+          entry: {name: "", code: "", per_day: 1}, selection_digest: "d".repeat(64)}))};
+      const checks = [1, 2].map(rp => ({kind: "usage", rp, read: "合成略称", per_day: 1}));
+      const read = {source_kind: "rx", read_id: "scan-timings", record, checks};
+      const form = h.run("rxForm")(1, record, () => {}, scanned ? {read} : {});
+      await settle();
+      const [first, second] = form.grid.rps(), box = second.timingBoxes.find(b => b.name === "timing-" + slot);
+      for (const [source, target] of [[first, second], [second, first]]) {
+        await typed(h, form, source.inputs.usage, entry.code);
+        for (const keyboard of [false, true]) {
+          changeWhileChoosing(h, form, target, {keyboard, text: entry.name, change: () => {box.checked = true;}});
+          assert.deepEqual(Array.from(second.values().timings), [slot]);
+          await form.onsubmit({preventDefault() {}});
+          assert.equal(h.posts.length, 0);
+          box.checked = false;
+        }
+        focusUsage(target);
+        target.querySelector(".rx-usage-same").onclick();
+        assert.equal(target.values().direction.code, entry.code);
+        assert.deepEqual(Array.from(target.values().timings), []);
+        h.type(form, "", target.inputs.usage);
+        h.type(form, "", source.inputs.usage);
+      }
+    }
+  } finally {h.restore();}
+}
+
+async function checkSameUsageCorrectedQrTargets() {
+  const h = rxWorkspaceHarness();
+  try {
+    const product = {name: "合成選択薬", code: "690000002", code_system: "mhlw_medicine", form_code: "1",
+      unit: "錠", selection_digest: "a".repeat(64)};
+    h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [product]};
+    const shown = rp => {focusUsage(rp); return rp.querySelector(".rx-usage-same");};
+    for (const scope of ["line", "rp"]) {
+      const record = {issued_on: "2026-12-20", product_units: {1: "錠", 3: "錠"},
+        lines: [1, 2, 3].map(rp_no => rxElectronicLine(rp_no === 2 ? "" : "合成錠" + rp_no, {rp_no,
+          entry: {name: "", code: "", per_day: 1}, ...(rp_no === 2 ? {drug_code: "", code_system: ""} : {selection_digest: "d".repeat(64)})})),
+        prep_groups: [{group_no: 1, kind: "one_pack", timings: [], positions: [2], label: "", note: ""}],
+        instruction_drafts: [{kind: "packing", status: "confirmed", targets: [{scope, number: 2}], value: {method: "one_pack"}}]};
+      const checks = [1, 2, 3].map(rp => ({kind: "usage", rp, read: "合成略称", per_day: 1}));
+      checks.push({kind: "drug", line: 2, read: ""}, {kind: "instruction", [scope]: 2, read: "一包化：" + printedFields});
+      const read = {source_kind: "rx", read_id: "scan-corrected", record, checks};
+      const form = h.run("rxForm")(1, record, () => {}, {read});
+      await settle();
+      const [first, second, third] = form.grid.rps(), row = form.grid.rows()[1];
+      await typed(h, form, first.inputs.usage, RX_TEST_AM.code);
+      assert.ok(shown(third), "a missing product must not block unrelated Rps");
+      assert.equal(shown(second), null);
+      h.type(form, product.name, row.inputs.drug_name);
+      assert.equal(shown(second), null);
+      await row.reselectDrug();
+      row.querySelector(".rx-choices").firstChild.onclick();
+      assert.ok(row.amountCheck);
+      assert.equal(shown(second), null);
+      h.type(form, "1", row.inputs.potency);
+      row.amountCheck.onclick();
+      assert.equal(record.lines[1].drug_name, "");
+      assert.ok(shown(third));
+      shown(second).onclick();
+      assert.equal(second.values().direction.code, RX_TEST_AM.code);
+      h.type(form, "", first.inputs.usage);
+      assert.ok(shown(first), "the corrected product can also supply a candidate");
+      changeWhileChoosing(h, form, first, {keyboard: true, text: "changed product",
+        change: () => h.type(form, "合成変更薬", row.inputs.drug_name)});
+      assert.equal(h.posts.length, 0);
+    }
   } finally {h.restore();}
 }
 
@@ -1256,6 +1343,7 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
 
 module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, checkOnlyConflictingDoseIsMarked,
   checkDoseBasisAndPrecision, checkManualAndReadUsageParity, checkSamePrescriptionUsageReuseSixRps,
-  checkSamePrescriptionUsageExclusions, checkQrPackingScheduleUsageReuse, checkSameUsagePreparationTargets,
+  checkSamePrescriptionUsageExclusions, checkQrPackingScheduleUsageReuse, checkSameUsageDetailTimings,
+  checkSameUsageCorrectedQrTargets, checkSameUsagePreparationTargets,
   checkSameUsageDoseAndReadSelection, checkSameUsageSourceRowsAndStaleChoices,
   checkSamePrescriptionUsageInteractionsAndQr].map(check => whenPharmacy(collected(check.name, check)));

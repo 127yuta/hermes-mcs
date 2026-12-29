@@ -439,12 +439,17 @@ const rxUsageHasSchedule = (() => {
 })();
 
 const RX_USAGE_PREPARATIONS = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
-// Preparation may concern only some of the daily slots. Each one must be
-// identified by the official usage. Never infer a slot from the count alone.
-function rxUsagePreparationConflict(rule, row, perDay, entry) {
+// The Rp describes the entire day. Only preparation instructions may cover a
+// subset. A clock time with a known count does not establish a meal slot.
+function rxUsageTimingConflict(rule, perDay, entry, {partial = false} = {}) {
   if (rxUnreadableTiming(rule)) return true;
-  if (entry && rule.timings?.length && (rxUnreadableTiming(entry) || !entry.timings?.length || entry.timings.length !== perDay ||
-      rule.timings.some(t => !entry.timings.includes(t)))) return true;
+  if (!entry || !rule.timings?.length) return false;
+  return rxUnreadableTiming(entry) || !entry.timings?.length || entry.timings.length !== perDay ||
+    (!partial && rule.timings.length !== perDay) || rule.timings.some(t => !entry.timings.includes(t));
+}
+
+function rxUsagePreparationConflict(rule, row, perDay, entry) {
+  if (rxUsageTimingConflict(rule, perDay, entry, {partial: true})) return true;
   return [rule.note, rule.value?.note, rule.value?.exclusion_note].some(text =>
     text != null && text !== "" && rxUsageHasSchedule(text, perDay, entry, {row}));
 }
@@ -537,8 +542,9 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const entryFitsRp = (item, rp, grid, read) => {
     if (!rp || read?.hasSpecial || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim()) return false;
     const rows = rpRows(grid, rp), onlyDrug = rows.length === 1 ? rows[0] : null;
-    const count = item.per_day ?? null;
-    if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) ||
+    const count = item.per_day ?? null, details = rp.values();
+    if (rxUsageTimingConflict(details, count, item)) return false;
+    if (details.direction.supplements.some(({kind, text}) => !["2", "4"].includes(kind) ||
         rxUsageHasSchedule(text, count, item, {row: onlyDrug}))) return false;
     const conflicts = (rule, row) => rxUsagePreparationConflict(rule, row, count, item);
     for (const group of grid.prep.groups) {
@@ -551,14 +557,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     for (const {instruction, targets, groups} of grid.instructionsForRp(rp)) {
       if (rxUsageInstructionConflict(instruction, targets, groups, count, item)) return false;
     }
-    const route = rp.inputs?.route?.value;
+    const {route} = details;
     if (route && ((item.routes?.length && !item.routes.includes(route)) || item.forbidden_routes?.includes(route))) return false;
-    const checkedTimings = (rp.timingBoxes || []).filter(box => box.checked).map(box => box.name.slice(7));
-    if (checkedTimings.length) {
-      if (item.timings?.length) {
-        if (checkedTimings.length !== item.timings.length || checkedTimings.some(t => !item.timings.includes(t))) return false;
-      } else if (!item.per_day || checkedTimings.length > item.per_day) return false;
-    }
     for (const row of rows) {
       if (row.line.pack_exclusion_note && conflicts({note: row.line.pack_exclusion_note}, row)) return false;
       if (!row.more.single.value.trim() && !row.portions.some(part => part.value.trim())) continue;

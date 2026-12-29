@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "処方内の用法候補で服用時点とQRの読み取り後に選んだ薬を確認",
+  "summary": "「詳細」で「夕」を選んだ剤に、8時に服用する用法が候補に出る問題を修正しました。QRに薬名の記載がなく、印字だけの一包化指示がある場合も、薬品を選んで用量を確認すると候補を選べます。",
+  "upgrade": "追加操作は不要です。正式用法の検索、番号入力、保存形式は変わりません。",
+  "details": [
+    "元の剤か入力先の剤で服用時点を指定した場合は、用法マスターで確定した時点と過不足なく一致する候補だけを表示し、選択時にも照合します。",
+    "QRの調剤指示は読み取り時の行に対応付けます。対象の薬を削除した場合や用量の確認が済んでいない場合は、その指示がかかる剤を候補の対象から外します。"
+  ],
+  "refs": [
+    "#1741",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_dose_view.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js"
+  ]
+}
