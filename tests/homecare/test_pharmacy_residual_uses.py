@@ -109,9 +109,42 @@ def test_only_applicable_schedules_exclude_daily_use_and_partial_doses_do_not_ro
     assert partial["suggested_days"] is partial["suggested_end"] is None
 
 
-def test_days_stop_at_exception_and_do_not_substitute_the_issue_date(world):
+@pytest.mark.parametrize("kind,text,allowed", [
+    ("1", "漸減", False), ("3", "隔日", False), ("5", "指定曜日のみ", False),
+    ("2", "一包化", True), ("4", "粉砕", True),
+])
+def test_ordinary_packaging_is_distinct_from_dosing_supplements(world, kind, text, allowed):
     db, actor, _, row, _ = world
-    target = _course(world, [_schedule(starts_on="2027-01-11")], days=5, amount="1")
+    target = _course(world, [], supplements=[{"kind": kind, "text": text}])
+    plan = use(db, actor, row, target, "preview", used_quantity=6)["plan"]
+    assert plan["suggested_days"] == (3 if allowed else None)
+    if not allowed:
+        with pytest.raises(ValueError, match="residual_days_unavailable"):
+            use(db, actor, row, target, days=3)
+
+
+@pytest.mark.parametrize("basis,allowed", [("product", False), ("potency", True)])
+def test_same_number_and_unit_do_not_prove_the_dose_basis(world, basis, allowed):
+    db, actor, _, row, _ = world
+    qty = {"meaning": "day", "amount": "2", "unit": "錠", "basis": basis}
+    target = _course(world, [_schedule(value={"pattern": "daily", "quantity": qty})], potency="2")
+    plan = use(db, actor, row, target, "preview", used_quantity=6)["plan"]
+    assert plan["suggested_days"] == (3 if allowed else None)
+
+
+def test_morning_exception_does_not_block_an_evening_only_line(world):
+    db, actor, _, row, _ = world
+    target = _course(world, [_schedule("prescription", timings=["morning"])], timings=["evening"], per_day=1)
+    assert use(db, actor, row, target, days=3)["record"]["remaining"] == 8
+
+
+@pytest.mark.parametrize("exception", [
+    _schedule(starts_on="2027-01-11"),
+    _schedule(value={"pattern": "specific_dates", "dates": ["2027-01-03", "2027-01-11"]}),
+])
+def test_days_stop_at_exception_and_do_not_substitute_the_issue_date(world, exception):
+    db, actor, _, row, _ = world
+    target = _course(world, [exception], days=5, amount="1")
     assert use(db, actor, row, target, "preview", days=5)["plan"]["suggested_end"] == "2027-01-08"
     with pytest.raises(ValueError, match="residual_days_unavailable"):
         use(db, actor, row, target, days=8)

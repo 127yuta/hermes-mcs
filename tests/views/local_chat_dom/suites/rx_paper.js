@@ -344,6 +344,15 @@ async function residualSchedule() {
     assert.match(content(form), /日程を確認できない/);
     set("prescription", "2:1");
     assert.equal(days.disabled, false);
+    set("measure", "days");
+    assert.equal(input("amount").value, "");
+    set("amount", "8");
+    sandbox.hcPost = async () => {throw new Error("この日数では指定日と重なります。");};
+    await submit();
+    assert.match(content(form), /指定日と重なります/);
+    assert.equal(input("amount").value, "8");
+    set("measure", "quantity");
+    assert.equal(input("amount").value, "");
   } finally {
     host.remove();
     Object.assign(sandbox, saved);

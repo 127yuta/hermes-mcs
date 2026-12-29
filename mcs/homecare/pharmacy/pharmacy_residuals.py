@@ -1,6 +1,5 @@
 """訪問時の残薬確認と薬ごとの数量・持ち帰りを記録する。"""
 from decimal import Decimal
-from fractions import Fraction
 import json
 import math
 import time
@@ -343,16 +342,21 @@ def _attach_uses(db, rows):
 
 def _same_daily_dose(line, value):
     """A daily schedule can still prescribe a different number of doses or a different amount."""
-    count = line.get("per_day")
-    if "per_day" in value and value["per_day"] != count:
+    if "per_day" in value and value["per_day"] != line.get("per_day"):
         return False
     dose = value.get("quantity")
-    if dose is None:
+    return dose is None or (dose.get("meaning") in ("day", "single") and dispensing.whole_line_quantity(line, dose))
+
+
+def _outside_course(item, start, end):
+    """Exclude an instruction only if its bounds or every specified date rule out overlap."""
+    first, last = item.get("starts_on"), item.get("ends_on")
+    if (last and start and last < start) or (first and end and first > end):
         return True
-    if dose["basis"] != "product" or dose["unit"] != line["quantity_unit"]:
+    value = item.get("value") or {}
+    if value.get("pattern") != "specific_dates" or not value.get("dates"):
         return False
-    multiplier = {"day": 1, "single": count}.get(dose["meaning"])
-    return bool(multiplier) and Fraction(dose["amount"]) * multiplier == Fraction(str(line["daily_quantity"]))
+    return all((start and day < start) or (end and day > end) for day in value["dates"])
 
 
 def _day_reason(line, schedules, *, proposed_days=None):
@@ -360,26 +364,35 @@ def _day_reason(line, schedules, *, proposed_days=None):
         return "unconfirmed"
     if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
         return "quantity"
-    if any(pharmacy_directions.spacing(line)):
+    supplements = (line.get("direction") or {}).get("supplements", ())
+    if any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements):
         return "schedule"
+    # Free-text continuations can specify weekdays or pauses. Do not interpret them as daily.
+    if any(item["kind"] == "5" for item in supplements):
+        return "unconfirmed"
     if not schedules:
         return ""
     start = line.get("started_on")
     end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
     proposed = prescriptions.period_end(start, proposed_days) if proposed_days else end
+    through = max(end, proposed) if end and proposed else None
+    slots = set(expected.line_timings(line)) if any(item.get("timings") for item in schedules) else set()
     for item in schedules:
         if item.get("status") in ("none", "not_applicable"):
             continue
-        first, last = item.get("starts_on"), item.get("ends_on")
+        timings = item.get("timings")
+        if slots and timings and slots.isdisjoint(timings):
+            continue
         # An exception outside the course may still fall inside a longer proposed span.
-        if (last and start and last < start) or (first and end and proposed and first > max(end, proposed)):
+        if _outside_course(item, start, through):
             continue
         if item.get("status") != "confirmed" or not item.get("value"):
             return "unconfirmed"
+        first, last = item.get("starts_on"), item.get("ends_on")
         value = item["value"]
         if (value.get("pattern") != "daily" or value.get("start_basis") == "unknown"
                 or (first and first != start) or (last and (last != end or not proposed or last < proposed))
-                or (item.get("timings") and set(item["timings"]) != set(expected.line_timings(line)))
+                or (timings and set(timings) != slots)
                 or any(value[key] != line.get("days") for key in ("calendar_days", "dose_days") if key in value)
                 or not _same_daily_dose(line, value)):
             return "schedule"

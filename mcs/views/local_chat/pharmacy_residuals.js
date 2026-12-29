@@ -427,8 +427,10 @@ async function residualUseForm(row, reload) {
     note.hidden = !reason;
   };
   selection.addEventListener("input", update);
+  let previousUnit = measure.value;
   measure.addEventListener("input", event => {
-    if (!event.draftRestored && measure.getAttribute("aria-invalid") === "true") amount.value = "";
+    if (!event.draftRestored && previousUnit !== measure.value) amount.value = "";
+    previousUnit = measure.value;
     update();
   });
   update();
