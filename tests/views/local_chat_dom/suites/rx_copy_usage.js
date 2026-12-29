@@ -717,8 +717,8 @@ async function checkPrescriptionCarryInstructions() {
     }
     for (const calculating of [0, 1]) {
       const first = {...oral, started_on: "2026-12-20", ended_on: null};
-      const edit = await open({...record([first, {...first, rp_no: 2, drug_name: "合成錠B",
-        drug_code: "690000002"}]), rp_numbers: [1, 2]});
+      const edit = await open({...record([first, {...first, drug_name: "合成錠B",
+        drug_code: "690000002", rp_no: 2}]), rp_numbers: [1, 2]});
       const [a, b] = edit.grid.rps();
       const active = [a, b][calculating];
       h.type(edit, "7", active.inputs.days);

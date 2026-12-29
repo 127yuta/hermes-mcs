@@ -852,6 +852,9 @@ def test_thinking_only_length_holds_summary_and_consumes_no_second_repair(runtim
     else:
         # Seed the negative assessment/owner boundary; retain the real one-use repair reservation.
         from contextlib import nullcontext
+        # The live pre-send check must see the same scope as the cloud fixture.
+        monkeypatch.setitem(CFG, 'cloud_llm', {'mode': 'on', 'provider': 'anthropic',
+                                              'project_ids': [1], 'routes': ['patient_context']})
         monkeypatch.setattr(patient_context_quality_receipts, '_quality_owns', lambda *args:True)
         monkeypatch.setattr(patient_context_quality_receipts, '_quality_failed', lambda *args:True)
         monkeypatch.setattr(patient_context_quality_receipts, '_quality_answers', lambda *args:{

@@ -570,7 +570,8 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
     unevaluated = None
     req0 = jev_client.requests_made
     client = runtime.bind_jev(jev_client, guard, reserve_fn, transport=jev_transport, timing=jev_timing,
-                              config_path=cfg_path)
+                              config_path=cfg_path,
+                              check_stop=lambda: semantic_jev_window.check_standing_stop(ledger, retryable=True))
     remaining = {qid: q for qid, q in questions.items() if qid not in answered}
     try:
         out = (jev.evaluate_chunked(client, state, remaining, deadline,

@@ -326,6 +326,64 @@ def test_controls_keep_existing_human_boundary(world, mutation, error):
     assert mcs_requests.validate({**_req("stop"), "cmd": "ops.pause", "feature": "semantic"}) == "bad_project_id"
 
 
+@pytest.mark.parametrize("order", [("anthropic", "openai"), ("openai", "anthropic")])
+def test_only_second_key_registered_but_off_is_not_a_missing_key(world, order):
+    import provider_registry
+
+    root, _, cfg = world
+    cfg["cloud_llm"]["provider_order"] = list(order)
+    provider = order[1]
+    name = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    switch = mcs_util.provider_switches()[name]
+    env = root / ".env"
+    env.write_text(f"{name}=synthetic-key\n{switch}=off\n")
+    env.chmod(0o600)
+    assert cloud_policy.selected_key(str(root), cfg) is None
+    assert cloud_policy.resolve_settings(cfg, str(root))[0]["provider"] == order[0]
+    facts = cli.diagnostics(cfg, root=str(root))[provider]
+    assert facts["key_present"] and not facts["provider_enabled"]
+    assert facts["block_reason"] == "provider_disabled"
+    report = cli.observe(cfg, root=str(root))
+    assert report["send_decision"] == "provider_disabled" and report["key_present"]
+    assert "synthetic-key" not in json.dumps([report, facts])
+
+
+def test_jev_alone_can_resume_a_standing_stop_only_by_human_receipt(world):
+    import cloud_circuit
+
+    root, path, config = world
+    config.pop("cloud_llm")
+    (root / "config.json").write_text(json.dumps(config))
+    env = root / ".env"
+    key = "TYPESAFE_API_KEY=synthetic-jev-key\n"
+    env.write_text(key + "MCS_JEV_ENABLED=off\n")
+    env.chmod(0o600)
+    with closing(Ledger(str(path))) as db:
+        db.db.execute("BEGIN IMMEDIATE")
+        with db.db:
+            cloud_circuit._write_provider_stop_tx(db, "anthropic", "payment_required")
+            assert cloud_policy.pause_for_restore(db.db, 1790000000, config)
+        assert mcs_requests.apply_command(db, _req("resume"))["error"] == "no_api_key"
+        env.write_text(key + "MCS_OPENAI_API_KEY=synthetic-key\nMCS_OPENAI_ENABLED=off\n")
+        assert mcs_requests.apply_command(db, _req("resume"))["error"] == "no_api_key"
+        env.write_text(key + "MCS_JEV_ENABLED=on\n")
+        assert cloud_policy.restore_paused(db.db)
+        assert cli.diagnostics(config, root=str(root), probe=True)["jev"]["block_reason"] == "paused"
+        for mutation, code in [({"human_confirmed": False}, "human_confirmation_required"),
+                               ({"reason": ""}, "bad_reason")]:
+            assert mcs_requests.apply_command(db, _req("resume", **mutation))["error"] == code
+            assert cloud_policy.restore_paused(db.db)
+        req = _req("resume")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "applied" and not cloud_policy.stopped(db)
+        assert mcs_requests.apply_command(db, req) == receipt
+        assert cloud_policy.global_block_reason(db, model=cloud_policy.MODEL) == "payment_required"
+        assert not db.artifacts("cloud_circuit")
+        assert mcs_requests.apply_command(db, _req("resume"))["error"] == "no_api_key"
+        assert mcs_requests.apply_command(db, _req("stop"))["outcome"] == "applied"
+        assert mcs_requests.apply_command(db, _req("resume"))["outcome"] == "applied"
+
+
 def test_stop_resume_and_idempotent_receipt_share_one_transaction(world):
     root, path, _ = world
     env = _key(root)

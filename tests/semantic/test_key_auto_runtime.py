@@ -42,6 +42,54 @@ def _local_or_summary_llm(prompt, timeout=None, max_tokens=None):
     return json.dumps({"answers": answers}, ensure_ascii=False)
 
 
+def test_standing_stop_after_a_scheduled_reservation_defers_without_post(tmp_path, monkeypatch):
+    monkeypatch.setattr(jev, "api_key", lambda root=None: "synthetic")
+    db = _seeded(tmp_path)
+    original = runtime.usage_reserver
+
+    def reserve_then_stop(*args, **kwargs):
+        reserve = original(*args, **kwargs)
+
+        def after(*params):
+            receipt = reserve(*params)
+            db.artifact_add("cloud_control", "paused")
+            return receipt
+        return after
+
+    def refused(*args, **kwargs):
+        pytest.fail("the scheduled POST must not start after an installation-wide stop")
+
+    monkeypatch.setattr(runtime, "usage_reserver", reserve_then_stop)
+    try:
+        client = jev.JevClient(api_key="synthetic", post_fn=refused, max_attempts=1)
+        out = semantic_drain.run_due(db, {}, {"errors": []}, time.monotonic() + 300,
+                                     jev_client=client, llm_fn=_llm)
+        assert client.requests_made == 0 and len(db.artifacts("semantic_usage")) == 1
+        assert out["defer_reasons"] == {"paused": 1}
+        assert client.last_error.detail == "cloud_stopped"
+        job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        assert tuple(job) == ("pending", 0)
+    finally:
+        db.close()
+
+
+def test_standing_stop_defers_a_jev_job_without_spending_an_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr(jev, "api_key", lambda root=None: "synthetic")
+    db = _seeded(tmp_path)
+    try:
+        db.artifact_add("cloud_control", "paused")
+        client = _FakeJev()
+        client.api_key = "synthetic"
+        out = semantic_drain.run_due(db, {}, {"errors": []}, time.monotonic() + 300,
+                                     jev_client=client, llm_fn=_llm)
+        assert client.requests_made == 0 and not db.artifacts("semantic_usage")
+        assert out["defer_reasons"] == {"paused": 1}
+        job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        assert tuple(job) == ("pending", 0)
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize("key", [None, "synthetic-unused-key"])
 def test_default_runs_assist_summary_and_loops_without_notification_promotion(tmp_path, monkeypatch, key):
     monkeypatch.setattr(jev, "api_key", lambda root=None: key)
