@@ -134,6 +134,8 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
     root.setAttribute("aria-busy", "true");
     if (!pending) {
       // Keep this receipt reachable when a different destination saves and asks the parent to reload.
+      // The status must keep announcing the next action even after the request has stopped.
+      status.dataset.awaitingResult = "true";
       trackEditor(status, true, verb + "結果の確認");
       locked = [...buttons, ...root.querySelectorAll("input, select, textarea")].filter(control => !control.disabled);
       for (const control of locked) control.disabled = true;
@@ -163,6 +165,7 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
       busy = false;
       root.setAttribute("aria-busy", "false");
       if (!pending) {
+        delete status.dataset.awaitingResult;
         trackEditor(status, false);
         for (const control of locked) control.disabled = false;
         locked = [];
