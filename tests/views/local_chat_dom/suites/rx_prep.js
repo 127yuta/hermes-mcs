@@ -1288,29 +1288,40 @@ async function checkRpHeadAndComparison1719() {
     rp.inputs.usage.value = "朝夕食後";
     rp.refreshHead();
 
-    // 4. Usage/timing/period update refreshes head without recreating inputs; error clear & 59->60->61 limit.
-    const firstInput = grid.rows()[0].inputs.drug_name;
-    rp.inputs.started_on.value = "2027-02-01";
-    rp.inputs.ended_on.value = "2027-02-14";
-    rp.inputs.ended_on.dispatchEvent(new StubEvent("input", {bubbles: true}));
-    assert.match(content(rp.head), /2\/1〜2\/14/);
-    assert.equal(grid.rows()[0].inputs.drug_name, firstInput);
-    const afterPeriod = Number(content(rp.head).match(/要入力(\d+)件/)[1]);
-    h.type(form, "", grid.rows()[0].inputs.amount);
-    grid.refreshHeads(h.run("rxProblems")(form));
-    const afterClear = Number(content(rp.head).match(/要入力(\d+)件/)[1]);
-    assert.ok(afterClear > afterPeriod);
-    h.type(form, "1", grid.rows()[0].inputs.amount);
-    grid.refreshHeads(h.run("rxProblems")(form));
-    assert.equal(Number(content(rp.head).match(/要入力(\d+)件/)[1]), afterClear - 1);
-    while (grid.lineCount < 60) grid.appendDrug(rp);
-    assert.equal(grid.lineCount, 60);
-    assert.match(content(rp.head), /剤1・60薬/);
-    assert.equal(rp.addDrug.disabled, true);
-    // Reloading grid clears any active comparison state.
-    h.run("rxDrawMarks")(grid, {previous: {prescription_id: 300, version: 1}, previous_period_confirmed: false, comparison_state: "ok"});
-    grid.load([singleLine]);
+    // 4. Mixed prescription notes (A残薬調整・B用量変更・C臨時・D定期警告なし), pending_read, #1766 omitted exclusion.
+    const mixLines = [
+      rxElectronicLine("合成A", {rp_no: 1, days: 28, dispensed_days: 21, usage: "朝食後", timings: ["morning"]}),
+      rxElectronicLine("合成B", {rp_no: 2, days: 28, change_from_timing: "evening", usage: "朝夕食後", timings: ["morning", "evening"]}),
+      rxElectronicLine("合成C", {rp_no: 3, days: 5, temporary_only: true, usage: "朝食後", timings: ["morning"]}),
+      rxElectronicLine("合成D", {rp_no: 4, days: 28, usage: "朝食後", timings: ["morning"]}),
+    ];
+    grid.load(mixLines, [], [], [1, 2, 3, 4]);
     assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "none");
+    assert.match(content(grid.rps()[0].head), /処方28日分／今回交付21日分/);
+    assert.match(content(grid.rps()[1].head), /夕から変更/);
+    assert.match(content(grid.rps()[2].head), /今回のみの臨時/);
+    assert.equal(grid.rps()[3].head.querySelector(".chip-warn"), null);
+    h.run("rxDrawMarks")(grid, {previous: {prescription_id: 300, version: 1}, comparison_state: "pending_read",
+      marks: {lines: [], groups: [], mixes: [], missing: [{position: 9, state: "missing", text: "前回欠落薬"}]},
+      omitted_candidates: [{prescription_id: 299, position: 1}]});
+    const pend = grid.dispensingSummary();
+    assert.equal(pend.drugs.length, 4);
+    assert.equal(pend.rps.reduce((s, r) => s + r.drugCount, 0), 4);
+    assert.equal(pend.omittedCandidateCount, 2);
+    assert.ok(pend.drugs.every(d => d.methodComparison === "uncomparable"));
+    // Reload back to singleLine and check 59->60->61 limit and period/error updates without recreating inputs.
+    grid.load(lines, [], [], lines.map(() => 1));
+    const rpNow = grid.rps()[0], firstInput = grid.rows()[0].inputs.drug_name;
+    rpNow.inputs.started_on.value = "2027-02-01"; rpNow.inputs.ended_on.value = "2027-02-14";
+    rpNow.inputs.ended_on.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.match(content(rpNow.head), /2\/1〜2\/14/);
+    assert.equal(grid.rows()[0].inputs.drug_name, firstInput);
+    h.type(form, "", grid.rows()[0].inputs.amount); grid.refreshHeads(h.run("rxProblems")(form));
+    assert.match(content(rpNow.head), /要入力1件/);
+    h.type(form, "1", grid.rows()[0].inputs.amount); grid.refreshHeads(h.run("rxProblems")(form));
+    assert.match(content(rpNow.head), /要入力0件/);
+    while (grid.lineCount < 60) grid.appendDrug(rpNow);
+    assert.equal(grid.lineCount, 60); assert.match(content(rpNow.head), /剤1・60薬/); assert.equal(rpNow.addDrug.disabled, true);
     form.remove();
   } finally {h.restore();}
 }

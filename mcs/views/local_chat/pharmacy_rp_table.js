@@ -253,31 +253,28 @@ function rxGrid(record, options = {}) {
   const requiredByRp = new Map(), requiredInputs = new Set();
   let comparisonData = null;
   const comparisonByRp = new Map(), comparisonByKey = new Map();
-  const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable"]);
+  const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable", "pending_read", "reading"]);
   const METHOD_IX_KINDS = new Set(["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"]);
   const prevPeriodConfirmed = data => Boolean(data?.previous_period_confirmed ??
     data?.previous?.period_confirmed ?? (data?.previous?.period_confirmed_by != null || data?.previous?.period_confirmed_at != null));
   const clearComparison = () => {
-    comparisonData = null;
-    comparisonByRp.clear();
-    comparisonByKey.clear();
+    comparisonData = null; comparisonByRp.clear(); comparisonByKey.clear();
     for (const node of grid.diffNodes || []) node.remove();
     grid.diffNodes = [];
   };
+  const rpSummaryInit = () => ({changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0, instructionDiffs: 0, instructionUncomparable: false});
   const rebuildComparison = () => {
-    comparisonByRp.clear();
-    comparisonByKey.clear();
+    comparisonByRp.clear(); comparisonByKey.clear();
     const data = comparisonData;
     if (!data) return;
     const named = allRows().filter(row => row.inputs.drug_name.value.trim());
     const marks = data.previous && data.marks ? data.marks : null;
-    const globalUncomparable = UNCOMPARABLE_STATES.has(data.comparison_state) || Boolean(data.previous && !marks);
+    const stateBad = UNCOMPARABLE_STATES.has(data.comparison_state) ||
+      Boolean(data.previous && data.comparison_state && data.comparison_state !== "ok");
+    const globalUncomparable = stateBad || Boolean(data.previous && !marks);
     const hasPrev = Boolean(data.previous) && !globalUncomparable;
     const byPos = new Map(), prevToCurr = new Map(), prevCounts = new Map();
-    const touch = pos => {
-      if (!byPos.has(pos)) byPos.set(pos, {state: "", fields: [], methodChanged: false, uncomparable: false, anyChanged: false, ixDiff: false});
-      return byPos.get(pos);
-    };
+    const touch = pos => byPos.get(pos) || byPos.set(pos, {state: "", fields: [], methodChanged: false, uncomparable: false, anyChanged: false, ixDiff: false}).get(pos);
     for (const mark of marks?.lines || []) {
       const info = touch(mark.position);
       info.state = mark.state;
@@ -290,26 +287,16 @@ function rxGrid(record, options = {}) {
         prevToCurr.set(mark.previous_position, mark.position);
       }
     }
-    const resolvePrev = prevList => {
-      if (!prevList?.length) return null;
-      const out = [];
-      for (const p of prevList) {
-        if (prevCounts.get(p) !== 1) return null;
-        out.push(prevToCurr.get(p));
-      }
-      return out;
-    };
+    const resolvePrev = list => list?.length && list.every(p => prevCounts.get(p) === 1) ? list.map(p => prevToCurr.get(p)) : null;
     let unresolvedPriorMethod = false;
-    for (const list of [marks?.groups || [], marks?.mixes || []]) {
-      for (const mark of list) {
-        if (mark.state === "same") continue;
-        const targets = mark.positions?.length ? mark.positions : resolvePrev(mark.previous_positions);
-        if (!targets?.length) {unresolvedPriorMethod = true; continue;}
-        for (const pos of targets) {
-          const info = touch(pos);
-          if (mark.state === "uncertain") info.uncomparable = true;
-          else {info.methodChanged = true; info.anyChanged = true;}
-        }
+    for (const mark of [...(marks?.groups || []), ...(marks?.mixes || [])]) {
+      if (mark.state === "same") continue;
+      const targets = mark.positions?.length ? mark.positions : resolvePrev(mark.previous_positions);
+      if (!targets?.length) {unresolvedPriorMethod = true; continue;}
+      for (const pos of targets) {
+        const info = touch(pos);
+        if (mark.state === "uncertain") info.uncomparable = true;
+        else {info.methodChanged = true; info.anyChanged = true;}
       }
     }
     const ixByRp = new Map();
@@ -318,10 +305,7 @@ function rxGrid(record, options = {}) {
       const uncomp = Boolean(entry.uncomparable_axes?.length) || entry.status === "uncomparable" || entry.status === "uncertain";
       const isMethod = METHOD_IX_KINDS.has(entry.kind);
       const targets = entry.current_positions?.length ? entry.current_positions : resolvePrev(entry.previous_positions);
-      if (!targets?.length) {
-        if (uncomp || isMethod || entry.status === "different") unresolvedPriorMethod = true;
-        continue;
-      }
+      if (!targets?.length) {if (uncomp || isMethod || entry.status === "different") unresolvedPriorMethod = true; continue;}
       const touchedRps = new Set();
       for (const pos of targets) {
         const row = named[pos - 1];
@@ -335,15 +319,12 @@ function rxGrid(record, options = {}) {
       }
       for (const rp of touchedRps) {
         const rec = ixByRp.get(rp) || {count: 0, uncomparable: false};
-        rec.count++;
-        if (uncomp) rec.uncomparable = true;
-        ixByRp.set(rp, rec);
+        rec.count++; rec.uncomparable ||= uncomp; ixByRp.set(rp, rec);
       }
     }
     const prevConfirmed = prevPeriodConfirmed(data);
     named.forEach((row, idx) => {
-      const rp = grid.rpOf(row);
-      const info = byPos.get(idx + 1);
+      const rp = grid.rpOf(row), info = byPos.get(idx + 1);
       const uncomparable = globalUncomparable || Boolean(info?.uncomparable) ||
         Boolean(unresolvedPriorMethod && !info?.methodChanged && info?.state !== "added");
       const added = !uncomparable && info?.state === "added";
@@ -351,18 +332,14 @@ function rxGrid(record, options = {}) {
       const anyChanged = !uncomparable && Boolean(info?.anyChanged);
       const daysOnlyDiff = Boolean(hasPrev && !uncomparable && !methodChanged && !info?.ixDiff &&
         info?.state === "changed" && info.fields.length && info.fields.every(k => k === "days" || k === "times"));
-      const methodComparison = uncomparable ? "uncomparable" : !hasPrev ? "none" :
-        added ? "added" : methodChanged ? "changed" : "same";
+      const methodComparison = uncomparable ? "uncomparable" : !hasPrev ? "none" : added ? "added" : methodChanged ? "changed" : "same";
       const started = rp?.inputs.started_on.value || "";
-      const carried = Boolean(started && rp?.startFromCarried && prevConfirmed);
-      const periodOrigin = carried ? "carried" : started ? "manual" :
-        data.previous && !prevConfirmed ? "unconfirmed_previous" : "none";
-      const entry = {key: row.dataset.key, rp: rp?.number || 0, methodComparison, daysOnlyDiff,
-        anyChanged, periodOrigin, canCarryStartDate: Boolean(hasPrev && prevConfirmed)};
-      comparisonByKey.set(row.dataset.key, entry);
+      const periodOrigin = started && rp?.startFromCarried && prevConfirmed ? "carried" :
+        started ? "manual" : data.previous && !prevConfirmed ? "unconfirmed_previous" : "none";
+      comparisonByKey.set(row.dataset.key, {key: row.dataset.key, rp: rp?.number || 0, methodComparison, daysOnlyDiff,
+        anyChanged, periodOrigin, canCarryStartDate: Boolean(hasPrev && prevConfirmed)});
       if (rp) {
-        const sum = comparisonByRp.get(rp) || {changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0,
-          instructionDiffs: 0, instructionUncomparable: false};
+        const sum = comparisonByRp.get(rp) || rpSummaryInit();
         if (uncomparable) sum.uncomparableDrugs++;
         else if (anyChanged) sum.changedDrugs++;
         else if (hasPrev) sum.sameDrugs++;
@@ -370,41 +347,35 @@ function rxGrid(record, options = {}) {
       }
     });
     for (const [rp, rec] of ixByRp) {
-      const sum = comparisonByRp.get(rp) || {changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0,
-        instructionDiffs: 0, instructionUncomparable: false};
-      sum.instructionDiffs = rec.count;
-      sum.instructionUncomparable = rec.uncomparable;
+      const sum = comparisonByRp.get(rp) || rpSummaryInit();
+      sum.instructionDiffs = rec.count; sum.instructionUncomparable = rec.uncomparable;
       comparisonByRp.set(rp, sum);
     }
   };
-  grid.setComparison = data => {
-    comparisonData = data || null;
-    rebuildComparison();
-    for (const rp of rps()) rp.refreshHead();
-  };
+  grid.setComparison = data => {comparisonData = data || null; rebuildComparison(); for (const rp of rps()) rp.refreshHead();};
   grid.dispensingSummary = () => {
     rebuildComparison();
     const prevConfirmed = prevPeriodConfirmed(comparisonData);
-    const hasPrev = Boolean(comparisonData?.previous && comparisonData?.marks) && !UNCOMPARABLE_STATES.has(comparisonData?.comparison_state);
+    const hasPrev = Boolean(comparisonData?.previous && comparisonData?.marks) &&
+      !UNCOMPARABLE_STATES.has(comparisonData?.comparison_state) && (!comparisonData?.comparison_state || comparisonData.comparison_state === "ok");
     const drugs = allRows().filter(row => row.inputs.drug_name.value.trim()).map(row => {
       const existing = comparisonByKey.get(row.dataset.key);
       if (existing) return {...existing};
-      const rp = grid.rpOf(row);
-      const started = rp?.inputs.started_on.value || "";
+      const rp = grid.rpOf(row), started = rp?.inputs.started_on.value || "";
       const periodOrigin = started ? "manual" : comparisonData?.previous && !prevConfirmed ? "unconfirmed_previous" : "none";
       return {key: row.dataset.key, rp: rp?.number || 0, methodComparison: "none", daysOnlyDiff: false,
         anyChanged: false, periodOrigin, canCarryStartDate: Boolean(hasPrev && prevConfirmed)};
     });
     const rpSummaries = rps().map(rp => {
-      const cmp = comparisonByRp.get(rp) || {changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0,
-        instructionDiffs: 0, instructionUncomparable: false};
+      const cmp = comparisonByRp.get(rp) || rpSummaryInit();
       const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
       return {rp: rp.number, drugCount: rowsOf(rp).length, missingCount: missing,
         changedDrugCount: cmp.changedDrugs, uncomparableDrugCount: cmp.uncomparableDrugs,
         sameDrugCount: cmp.sameDrugs, instructionDiffCount: cmp.instructionDiffs,
         sharedPack: rp.sharedPack || "", periodText: shortPeriod(rp.inputs.started_on.value, rp.inputs.ended_on.value)};
     });
-    return {rps: rpSummaries, drugs};
+    const omittedCandidateCount = (comparisonData?.omitted_candidates?.length || 0) + (comparisonData?.marks?.missing?.length || 0);
+    return {rps: rpSummaries, drugs, omittedCandidateCount};
   };
   grid.refreshHeads = issues => {
     // Redraw the live legend only on a change of review state, including a restored dose or period.
@@ -756,10 +727,16 @@ function rxGrid(record, options = {}) {
       const cmp = comparisonByRp.get(rp) || null;
       const period = shortPeriod(started.value, ended.value);
       const daysUnit = form.value && form.value !== "1" && form.value !== "2" ? "日間" : "日分";
+      const dispDays = drugs.find(row => row.line.dispensed_days != null && String(row.line.dispensed_days) !== String(days.value))?.line.dispensed_days;
+      const daysText = days.value ? (dispDays != null ? `処方${days.value}${daysUnit}／今回交付${dispDays}${daysUnit}` : days.value + daysUnit) : "";
+      for (const row of drugs) {
+        if (row.line.change_from_timing && RX_TIMINGS[row.line.change_from_timing]) addUnique(methods, RX_TIMINGS[row.line.change_from_timing] + "から変更");
+        if (row.line.temporary_only || row.line.course_role === "temporary") addUnique(methods, "今回のみの臨時");
+      }
       const legacyUsage = drugs.find(row => !row.line.direction && !row.line.unreadable_direction && row.line.usage)?.line.usage;
       const usageText = usage.value.trim() || legacyUsage ||
         (drugs.some(row => row.line.unreadable_direction) ? "用法読取不能" : RX_EP_FORMS[form.value] || "用法未入力");
-      const summary = [usageText, days.value && days.value + daysUnit, times.value && times.value + "回分", period].filter(Boolean).join("　");
+      const summary = [usageText, daysText, times.value && times.value + "回分", period].filter(Boolean).join("　");
       const timingKey = timingBoxes.filter(box => box.checked).map(box => box.name.slice(7)).join(",");
       const cmpKey = cmp ? [cmp.uncomparableDrugs, cmp.changedDrugs, cmp.instructionDiffs, cmp.instructionUncomparable] : null;
       const key = JSON.stringify([title, summary, timingKey, methods, checks, missing, cmpKey]);
