@@ -1210,7 +1210,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         rxCanEnter(patientId) && edition?.prescription_id === id && edition?.version === version &&
         outlook.contains(button) && rxShown(button);
     };
-    return rxPrescriptionComparison(data, {reviewing, copy, defaults: !current && defaults?.review,
+    return rxPrescriptionComparison(data, {reviewing, copy, kinds: RX_KINDS, defaults: !current && defaults?.review,
       current, positions: current && rows.map(row => current.lines[row.loadedPosition - 1]?.position),
       available, jump: index => {
         const input = rows[index]?.inputs.drug_name;

@@ -211,7 +211,7 @@ function checkComparisonWithoutInventedLinks() {
     const render = (values, source = copy) => {
       const root = document.createElement("div");
       root.append(...compare({lines: [{drug_name: "合成錠"}, {drug_name: "合成錠"}], ...values},
-        {copy: source, defaults: "いつもの調剤方法（2026-12-20の版）"}));
+        {copy: source, kinds: h.run("RX_KINDS"), defaults: "いつもの調剤方法（2026-12-20の版）"}));
       return root;
     };
     const marks = {lines: [1, 2].map(position => ({position, previous_position: 1, state: "changed",

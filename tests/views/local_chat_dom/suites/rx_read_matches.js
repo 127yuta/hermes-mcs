@@ -947,7 +947,7 @@ function checkBookComparisonReferences() {
       const view = {dispensing_sources: [record], recheck_dispensing, layers: {registered: {header: prescription}}};
       const root = document.createElement("div");
       root.append(...comparison({lines: [{drug_name: "合成の薬甲"}, {drug_name: "合成の薬乙"}], three_layer: view},
-        {current: prescription, positions: [6, 4]}));
+        {current: prescription, kinds: h.run("RX_KINDS"), positions: [6, 4]}));
       return root;
     };
     const mapped = render(saved).querySelectorAll(".rx-compare-jump");

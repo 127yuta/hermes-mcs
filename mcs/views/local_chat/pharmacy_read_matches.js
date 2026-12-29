@@ -388,7 +388,7 @@ function rxChangeReferences(data, rows, extra) {
 
 // Use the recorded trace, including removed rows. A new row with a reused
 // position (or the same product name) cannot recover a previous paper value.
-function rxPaperComparison(view, rows, extra) {
+function rxPaperComparison(view, rows, extra, kinds) {
   const {paper_origin: paper, registered} = view.layers;
   const diff = view.comparisons?.origin_vs_registered;
   const trace = registered?.trace;
@@ -403,7 +403,7 @@ function rxPaperComparison(view, rows, extra) {
   const header = diff.header_changes.filter(change => Object.hasOwn(reception, change.field));
   const value = (name, before, after) => before && after ? `${name} ${before} → ${after}` : name + "（片側のみ記載）";
   for (const {field, original, revised} of header) {
-    const shown = v => field === "prescription_kind" ? RX_KINDS[v] : v;
+    const shown = v => field === "prescription_kind" ? kinds[v] : v;
     extra.push("紙の受付　" + value(reception[field], shown(original), shown(revised)));
   }
   if (!Array.isArray(trace?.row_ids) || !Array.isArray(trace.excluded) || !Array.isArray(diff.line_changes) ||
@@ -490,7 +490,7 @@ function rxComparisonList(data, rows, {available, jump}) {
 }
 
 function rxPrescriptionComparison(data, options) {
-  const {reviewing, copy, defaults, current, positions} = options;
+  const {reviewing, copy, defaults, current, positions, kinds} = options;
   const {previous, comparison_state: state, three_layer: view, dispensing_link: link} = data;
   const parts = [], extra = [], rows = data.lines.map(() => []);
   const heading = (label, source) => el("h3", label, "", el("small", "　" + source, "hc-quiet"));
@@ -511,7 +511,7 @@ function rxPrescriptionComparison(data, options) {
     }
   }
   if (copy) {
-    const kind = copy.prescription_kind && RX_KINDS[copy.prescription_kind] || "区分未確認";
+    const kind = copy.prescription_kind && kinds[copy.prescription_kind] || "区分未確認";
     const differs = previous && (copy.issued_on !== previous.issued_on || copy.department !== previous.department);
     const label = data.regular_copy && copy.prescription_kind === "regular" ? "定期内服の写し元" : copy.label;
     parts.push(el("p", null, "", el("strong", label + "（" + kind + "）"),
@@ -522,7 +522,7 @@ function rxPrescriptionComparison(data, options) {
   if (defaults) parts.push(el("p", "患者の初期値　" + defaults));
   if (view?.layers?.paper_origin?.present) {
     parts.push(heading("紙の原指示と今回の入力", rxComparisonSource(view.layers.paper_origin.header)),
-      el("p", rxPaperComparison(view, rows, extra)));
+      el("p", rxPaperComparison(view, rows, extra, kinds)));
   }
   rxChangeReferences(data, rows, extra);
   if (link) {

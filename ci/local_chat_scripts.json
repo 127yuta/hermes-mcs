@@ -7715,6 +7715,10 @@
     "RX_RECONCILE_REASONS",
     "RX_UNMATCHED_REASONS",
     "rxCanConfirmDispensing",
+    "rxChangeReferences",
+    "rxComparisonCounts",
+    "rxComparisonList",
+    "rxComparisonSource",
     "rxDispensingCompareEditor",
     "rxDispensingDifferences",
     "rxDispensingInstructionItems",
@@ -7726,7 +7730,11 @@
     "rxMatchDialog",
     "rxMatchScope",
     "rxMatchSummary",
+    "rxPaperComparison",
     "rxPrescribedLineText",
+    "rxPrescriptionComparison",
+    "rxPriorDrugNotes",
+    "rxPriorValue",
     "rxReconcileActions",
     "rxReconcileComparison"
    ],
@@ -7770,9 +7778,13 @@
     "pharmacy_lines.js": [
      "RX_IX_KINDS",
      "RX_IX_STATES",
-     "rxInstructionAxes"
+     "rxInstructionAxes",
+     "rxPriorInstructionLabel",
+     "rxRecordedQuantity",
+     "rxTargetLines"
     ],
     "pharmacy_history.js": [
+     "rxComparisonLabel",
      "rxReadView"
     ]
    },
@@ -8075,7 +8087,8 @@
     "pharmacy_read_matches.js": [
      "rxCanConfirmDispensing",
      "rxMatchButton",
-     "rxMatchSummary"
+     "rxMatchSummary",
+     "rxPrescriptionComparison"
     ],
     "pharmacy_read_review.js": [
      "rxReadDates",
@@ -8096,7 +8109,6 @@
     ],
     "pharmacy_history.js": [
      "rxCanEnter",
-     "rxComparisonLabel",
      "rxIdentity",
      "rxPrepDetails",
      "rxReadView",
