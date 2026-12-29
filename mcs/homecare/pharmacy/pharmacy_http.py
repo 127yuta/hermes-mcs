@@ -5,6 +5,8 @@ _UNLINKED = "cooperation/events/unlinked"
 
 ROUTES = HttpRoutes(
     read_fields={
+        "discharge": frozenset({"patient", "sources", "observations", "history", "post", "version", "actor", "scope",
+                                "part", "prescription", "position", "through", "current", "current_version", "revision"}),
         "problem": frozenset({"patient", "id", "version", "plan", "order", "kind", "from", "to", "offset", "history", "actor"}),
         "problem-sources": frozenset({"patient", "id", "version", "link", "kind", "offset", "actor", "source_id", "row_key"}),
         "outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
