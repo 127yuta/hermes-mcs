@@ -6,7 +6,7 @@ function rxPrepBasis(grid) {
   const {read, receipt, header, link} = grid.prepContext?.() || {};
   const draft = read?.source.draft;
   return {header, link, read: read?.terms(), version: draft?.source_version, receipt: receipt?.receipt_id,
-    receiptVersion: receipt?.version, unresolvedPaper: !!(draft?.checks.some(c => c.kind === "instruction_unresolved") ||
+    receiptVersion: receipt?.version, unresolvedPaper: !!(grid.unresolvedPaperPrep?.({batch: true}) ||
       grid.record?.paper_instruction_extract?.unresolved?.length)};
 }
 

@@ -206,6 +206,51 @@ async function checkPrepBatchBindings() {
   });
 }
 
+async function checkPrepBatchCell() {
+  const pair = [1, 2].map(n => drug(n, {one_pack: true, drug_name: "合成同名錠 5mg"}));
+  const pack = {...group(1, [1, 2]), timings: ["evening", "morning"]};
+  await withEditor(pair, {prep_groups: [pack]}, async ({form, grid, rows, open, bar, state, h}) => {
+    const original = grid.prep.groups[0];
+    open("instruction.crush").apply();
+    const applied = state(), oldUndo = button(bar, "直前の加工変更を戻す");
+    const same = open("instruction.crush");
+    assert.ok(same.accept.disabled);
+    assert.match(content(same.panel), /変更なし/);
+    same.dialog.close();
+    const view = name => form.querySelector('[data-rx-view="' + name + '"]').click();
+    const edit = () => {
+      view("dose");
+      const list = form.querySelector(".rx-dose-grid").querySelector("tbody");
+      const source = list.children[1].querySelector('[data-label="夕"]').querySelector(".rx-dose-source");
+      source.open = true;
+      source.ontoggle();
+      button(source, "この薬の夕だけを編集（全期間）").click();
+      return button(grid.prepPanel, "入力に反映");
+    };
+    edit().click();
+    assert.deepEqual(state(), applied);
+    assert.equal(bar.querySelector("button"), oldUndo);
+    const apply = edit(), kind = grid.prepPanel.querySelector('[name="prep_kind"]');
+    kind.value = "separate";
+    kind.onchange();
+    grid.prepPanel.querySelector('[name="prep_label"]').value = "夕包";
+    apply.click();
+    assert.ok(!button(bar, "直前の加工変更を戻す"));
+    assert.deepEqual(state()[0].prep_groups.map(g => [g.kind, g.timings, g.positions]), [
+      ["one_pack", ["morning"], [1, 2]], ["one_pack", ["evening"], [1]], ["separate", ["evening"], [2]],
+    ]);
+    assert.deepEqual(state()[1], applied[1]);
+    assert.match(content(bar), /剤1 薬剤2.*夕.*別包.*夕包/);
+    assert.doesNotMatch(content(bar), /朝|一包化|2薬/);
+    view("dose"); view("order");
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state(), applied);
+    assert.equal(grid.prep.groups[0], original);
+    assert.ok(bar.hidden && document.activeElement === rows[1].inputs.drug_name);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
 async function checkPrepBatchStale() {
   const edits = [
     ({rows}) => {rows[1].inputs.drug_name.value = "合成錠 35mg";},
@@ -221,6 +266,7 @@ async function checkPrepBatchStale() {
     ({grid}) => {grid.prepContext().read.source.draft.read_id = "synthetic-retake";},
     ({grid, rows}) => {grid.prepContext().read.source.ids.set(rows[0], 3);},
     ({grid}) => {grid.prepContext().read.source.draft.checks.push({kind: "instruction_unresolved"});},
+    ({grid}) => {grid.prepContext().read.source.draft.checks.push({kind: "prep", reason: "ambiguous_scope"});},
     ({form}) => {form.actorTurn++;},
     ({h}) => {h.model.meta.write_level = "read_only";},
     ({h}) => {h.model.meta.modules = [];},
@@ -325,6 +371,39 @@ function pendingEnd({h, form}, rp, input = rp.inputs.started_on, value = "2026-1
     deliver({ended_on});
     await rp.periodRead;
   };
+}
+
+async function checkPrepResumedPeriod() {
+  const pair = [1, 2].map(n => drug(n, {one_pack: true}));
+  await withEditor(pair, {prep_groups: [group(1, [1, 2], "evening")]}, async ({grid, rows, form, h, state, open}) => {
+    const [rp] = grid.rps(), replies = [];
+    h.answers["hc/pharmacy/period-end"] = () => new Promise(resolve => replies.push(resolve));
+    h.type(form, "2026-12-01", rp.inputs.started_on);
+    const prior = rp.carry(), first = rp.periodRead;
+    rp.pausePeriod();
+    rp.resumePeriod();
+    rp.resumePeriod(prior);
+    assert.equal(replies.length, 2);
+    replies[0]({ended_on: "2026-12-07"});
+    await first;
+    assert.ok(rp.carry().calculating);
+    replies[1]({ended_on: null});
+    await rp.periodRead;
+    rp.resumePeriod(prior);
+    assert.equal(replies.length, 2);
+    assert.ok(rp.carry().calculationFailed);
+    assert.match(content(rp.head), /期間を確認/);
+    const before = state(), batch = open("group.separate");
+    assert.ok(batch.accept.disabled);
+    assert.match(content(batch.panel), /剤1の終了日を計算できません/);
+    batch.dialog.close();
+    grid.prepTarget("prep_groups", 1).openCell(rows[1], {key: rows[1].dataset.key, timing: "evening"});
+    grid.prepPanel.querySelector('[name="prep_kind"]').value = "separate";
+    button(grid.prepPanel, "入力に反映").click();
+    assert.match(content(grid.prepPanel), /剤1の終了日を計算できません/);
+    assert.deepEqual(state(), before);
+    assert.equal(h.posts.length, 0);
+  });
 }
 
 async function checkPrepPendingPeriod() {
@@ -804,7 +883,7 @@ async function checkPrepBatchRegister() {
     });
 }
 
-module.exports = {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
-  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod, checkPrepOtherPeriod, checkPrepMixPeriod,
-  checkPrepMovePeriod, checkPrepUndoNumbering, checkPrepBusyUndo, checkPrepUnchanged,
+module.exports = {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchCell, checkPrepBatchStale,
+  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepResumedPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod,
+  checkPrepOtherPeriod, checkPrepMixPeriod, checkPrepMovePeriod, checkPrepUndoNumbering, checkPrepBusyUndo, checkPrepUnchanged,
   checkPrepBatchConfirmation, checkPrepBatchRegister};
