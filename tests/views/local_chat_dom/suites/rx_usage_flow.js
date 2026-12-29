@@ -699,6 +699,63 @@ async function checkRejectedSupplementWithWrongTotal() {
   } finally {h.restore();}
 }
 
+async function checkRejectedSupplementAfterCountEdit() {
+  const h = rxWorkspaceHarness();
+  try {
+    const entry = {code: "0X0XXXXXXXXX0000", name: "合成の原文"};
+    const supplements = ["1日3回まで", "1日2回"].map(text => ({kind: "5", text}));
+    const form = await openReadDoses(h, {A: {entry, per_day: 3, supplements}});
+    const {grid} = form, [row] = grid.rows(), [rp] = grid.rps();
+    const count = rp.inputs.per_day, [first, second] = rp.directions.supplements.fields;
+    const rejected = ["lines.1.direction.extra"];
+    const positions = h.run("rxReadPositions")(form, () => ({}), h.run("rxEqual"));
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const links = () => form.querySelector(".form-problems").querySelectorAll("button");
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: rejected}});
+    await submit();
+    assert.ok(document.activeElement === second.input);
+    h.type(form, "4", count);
+    assert.match(content(links()[0]), /補足2/, "another conflicting count still needs attention without portions");
+    h.type(form, "3", count);
+    row.openMore();
+    row.amountRow.querySelector(".rx-portion-toggle").click();
+    h.type(form, "1.5", row.portions[0]);
+    h.type(form, "0.4", row.portions[1]);
+    assert.equal(links().length, 2);
+    h.type(form, "2", count);
+    const snapshot = JSON.stringify(grid.collect());
+    const onlyTotal = () => {
+      assert.equal(links().length, 1);
+      assert.match(content(links()[0]), /内訳合計/);
+      for (const {input} of [first, second]) assert.equal(input.getAttribute("aria-invalid"), null);
+      const issues = h.run("rxProblems")(form, positions(rejected));
+      const {matches} = h.run("rxBatchMatches")(grid, issues, "", true);
+      assert.ok(matches.length === 1 && matches[0].issue.input === row.portionTotal);
+    };
+    onlyTotal();
+    for (const shiftKey of [false, true]) {
+      h.press(form, "F8", {shiftKey});
+      assert.ok(document.activeElement === row.portionTotal);
+    }
+    await submit();
+    onlyTotal();
+    assert.equal(JSON.stringify(grid.collect()), snapshot);
+    assert.equal(h.posts.length, 1);
+    h.type(form, "0.5", row.portions[1]);
+    assert.ok(form.querySelector(".rx-read-next").hidden);
+    assert.equal(links().length, 0);
+    h.type(form, "時刻未確認", first.input);
+    h.type(form, "条件未定", second.input);
+    await submit();
+    assert.ok(document.activeElement === first.input);
+    h.type(form, "3", count);
+    assert.equal(first.input.getAttribute("aria-invalid"), "true", "a count edit cannot clear an unrelated extra");
+    assert.equal(row.portions[2].getAttribute("aria-invalid"), "true");
+    assert.equal(h.posts.length, 2);
+  } finally {h.restore();}
+}
+
 async function checkUnlistedPortionFrequency() {
   const h = rxWorkspaceHarness();
   try {
@@ -1176,6 +1233,6 @@ module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, check
   checkPortionSlotsAndComparisons, checkPortionOriginalOrderAndGaps, checkPortionSourceEditionAndRead,
   checkReadPortionSharedTarget, checkJoinedPortionReasons, checkReadPortionAndSharedCount,
   checkDeclaredPortionFrequency, checkEnteredPortionFrequency, checkRejectedSupplementWithWrongTotal,
-  checkUnlistedPortionFrequency, checkSpecifiedPortionFrequency, checkClosedPortionName,
+  checkRejectedSupplementAfterCountEdit, checkUnlistedPortionFrequency, checkSpecifiedPortionFrequency, checkClosedPortionName,
   checkReadSingleRejectedWithPortions, checkReadSingleSwitchAfterRejection, checkInvalidPortionFrequency, checkReadPortionsWithoutFrequency,
   checkDoseBasisAndPrecision, checkManualAndReadUsageParity].map(check => whenPharmacy(collected(check.name, check)));

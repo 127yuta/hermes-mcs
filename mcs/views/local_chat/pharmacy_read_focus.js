@@ -19,6 +19,9 @@ function rxReadPositions(form, values, equal) {
     const rp = grid.rpOf(row);
     return {row, rp, drug: rxDrugValues(row), directions: rp.values()};
   });
+  // direction.extra also covers missing times and conditions. Remember which
+  // groups actually had a conflicting count when the request was submitted.
+  const countConflicts = new Set(grid.rps().filter(rp => rp.directions.conflictingSupplements().length));
   const prep = new Map([...grid.prepPositions()].map(([item, key]) => [key, {item, value: JSON.stringify(item)}]));
   // An instruction without a resolved target is omitted from the submitted list.
   // Only those sent may be matched to an error by its ordinal.
@@ -55,8 +58,14 @@ function rxReadPositions(form, values, equal) {
       return sameDose("standard_unit", "conversion") ||
         (item?.kind === "7" && rxDirectSupplement(item.text, drug.dosage.unit));
     }
-    if (Object.hasOwn(directions, group)) return grid.rpOf(row) === rp && sameField(directions, rp.values(), parts);
-    return sameField(drug, current, parts);
+    if (!Object.hasOwn(directions, group)) return sameField(drug, current, parts);
+    if (grid.rpOf(row) !== rp) return false;
+    const now = rp.values();
+    if (!sameField(directions, now, parts)) return false;
+    if (group === "direction" && part === "extra" && countConflicts.has(rp) && directions.per_day !== now.per_day) {
+      return rp.directions.conflictingSupplements().length > 0;
+    }
+    return true;
   };
   const header = values();
   return fields => {
