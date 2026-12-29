@@ -212,20 +212,7 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
   });
 }
 
-// An interval rules out the daily grid, not a comparison on a day of use.
-// Resolve the times with the same checks on the recorded times and master.
-// Keep the interval, supplements and original row intact for display and saving.
-function rxMedicationProjection(rx) {
-  const {rows} = rxDoseProjection(rx);
-  for (const row of rows) {
-    const {line} = row;
-    if (row.slots || line.direction?.form !== "1") continue;
-    const direction = {...line.direction, supplements: []};
-    const master = line.direction_master || rx.direction_masters?.[direction.code];
-    row.slots = rxDoseSlots({...line, direction, interval_days: null}, master).slots;
-  }
-  return rows;
-}
+const rxMedicationProjection = rx => rxDoseProjection(rx, {dailyOnly: false}).rows;
 
 // A saved reference uses a display ordinal in one edition. An input row keeps its
 // grid key and original course, even when a blank disappears or an RP moves.
@@ -250,15 +237,14 @@ const rxMedicationTimings = timings => [...(timings || [])].sort();
 function rxMedicationDoseKey({line, rx, displayPosition, position, slots}, temporary) {
   const dosage = rxReviewedDosage(line.dosage);
   const codes = dosage?.portions?.length ? rxViewPortionCodes(line, rx, displayPosition || position) : null;
-  // Match pharmacy_directions.spacing without guessing an interval from free text.
-  const spacing = (line.direction?.supplements || []).filter(item => item.kind === "3").map(item => item.text);
-  // A temporary course can overlap the regular one even at the same dose and meal
-  // (e.g. before vs after breakfast). A regular renewal normally moves the dates.
-  const course = temporary ? [line.direction?.code ?? null, line.started_on ?? null, line.ended_on ?? null,
-    line.days ?? null, line.times ?? null] : null;
+  const supplements = kind => (line.direction?.supplements || []).filter(item => item.kind === kind).map(item => item.text);
+  // Unlisted directions share one code. A clock instruction can also share a code
+  // but specify different hours in 181. Compare the text without inferring slots.
+  const course = temporary ? [line.direction?.code ?? null, line.usage || "", supplements("5"),
+    line.started_on ?? null, line.ended_on ?? null, line.days ?? null, line.times ?? null] : null;
   // Compare the same resolved times used to check overlap, including a verified master entry.
   return [dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null,
-    line.interval_days || 1, spacing, line.route || "", line.administration || "", course];
+    line.interval_days || 1, supplements("3"), line.route || "", line.administration || "", course];
 }
 function rxMedicationSameDirections(left, right) {
   const reviewed = line => line && {...line, dosage: rxReviewedDosage(line.dosage)};

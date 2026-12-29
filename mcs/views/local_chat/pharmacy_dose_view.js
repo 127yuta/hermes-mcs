@@ -115,13 +115,16 @@ function rxKnownTimings(times) {
   return Array.isArray(times) && new Set(times).size === times.length && times.every(t => Object.hasOwn(RX_TIMINGS, t));
 }
 
-// A timing is either recorded or supplied by the matching official entry. Never parse the patient's usage.
-function rxDoseSlots(line, master) {
+// Like pharmacy_expected.line_timings, use recorded times or the matching official entry.
+// The daily table and packing have narrower eligibility than a comparison on a day of use.
+function rxDoseSlots(line, master, {dailyOnly = true} = {}) {
   const dir = line.direction;
   const missing = line.dosage?.portions?.length ? "表のどの時点か特定できません" : "時点の記録なし";
   if (line.unreadable_direction) return {reason: "用法を読み取れません"};
-  if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
-  if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) return {reason: "隔日・間隔指定"};
+  if (dailyOnly) {
+    if (dir ? dir.form !== "1" : line.line_kind !== "regular") return {reason: rxShownForm(line)};
+    if (line.interval_days > 1 || dir?.supplements?.some(item => item.kind === "3")) return {reason: "隔日・間隔指定"};
+  }
   if (!dir && line.usage_read !== "manual") return {reason: missing};
   if (line.timings?.length) return rxKnownTimings(line.timings) && (line.per_day == null || line.per_day === line.timings.length)
     ? {slots: line.timings} : {reason: "時点を確認してください"};
@@ -224,12 +227,12 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
 
 // Each reference belongs to exactly one revision or one live editor. A missing
 // target never becomes an instruction for whichever row now has that number.
-function rxDoseProjection(rx) {
+function rxDoseProjection(rx, {dailyOnly = true} = {}) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
     return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source: rx.rows?.[index],
-      groups: [], instructions: [], ...rxDoseSlots(line, master)};
+      groups: [], instructions: [], ...rxDoseSlots(line, master, {dailyOnly})};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
   const usable = groups.filter(group => {
@@ -264,7 +267,7 @@ function rxDoseProjection(rx) {
     row.standalonePack = row.line.one_pack && !rx.unreadable_targets &&
       !groups.some(g => g.kind === "one_pack" && g.positions?.includes(row.position));
     row.standaloneMix = row.line.mixing && !row.line.mix_no && !rx.unreadable_targets;
-    if (row.instructions.some(({item}) => item.kind === "schedule" && item.status === "confirmed" &&
+    if (dailyOnly && row.instructions.some(({item}) => item.kind === "schedule" && item.status === "confirmed" &&
         item.value?.pattern && item.value.pattern !== "daily")) {
       row.slots = null;
       row.reason ||= "日ごとの指示を確認";

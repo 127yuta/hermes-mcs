@@ -9076,7 +9076,6 @@
     "pharmacy_dose_view.js": [
      "rxDose",
      "rxDoseProjection",
-     "rxDoseSlots",
      "rxViewPortionCodes"
     ],
     "pharmacy_receipts.js": [

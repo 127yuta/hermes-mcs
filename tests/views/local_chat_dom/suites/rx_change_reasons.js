@@ -1329,15 +1329,18 @@ const morningEvening = {code: "1012040400000000", name: "１日２回朝夕食�
   timings: ["morning", "evening"]};
 const morningNoon = {...morningEvening, code: "1012004400000000", name: "１日２回朝昼食後　服用", timings: ["morning", "noon"]};
 const beforeBreakfast = {...RX_TEST_AM, code: "1011000100000000", name: "１日１回朝食前　服用", timings: ["morning"]};
+const afterBreakfast = {...RX_TEST_AM, timings: ["morning"]};
+const afterDinner = {...RX_TEST_AM, code: "1011040000000000", name: "１日１回夕食後　服用", timings: ["evening"]};
+const drops = entry => rxElectronicLine("合成薬Ａ", {form: "4", entry, unit: "mL", days: 7});
 
-async function medicationTemporaryEntry() {
+async function medicationTemporaryEntry(earlier = rxElectronicLine("合成薬Ａ", {timings: ["morning"]})) {
   const h = rxWorkspaceHarness({pharmacist: true});
-  const prior = rxPreviousRecord({issued_on: "2027-01-01", lines: [rxElectronicLine("合成薬Ａ", {timings: ["morning"]})],
-    rp_numbers: [1], prep_groups: [], mixes: []});
+  const prior = rxPreviousRecord({issued_on: "2027-01-01", lines: [earlier],
+    rp_numbers: [1], prep_groups: [], mixes: [], direction_masters: {[afterBreakfast.code]: afterBreakfast}});
   const {prescription_id, version, issued_on} = prior;
   const ref = {prescription_id, version, issued_on};
   h.answers[prescriptions] = {items: [prior], previous: [], more: false};
-  h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([beforeBreakfast, {...RX_TEST_AM, timings: ["morning"]}]);
+  h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([beforeBreakfast, afterBreakfast, afterDinner]);
   h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, body.values.prescription_kind === "temporary" ?
     {comparison_state: "temporary", medication_previous: ref} : {previous: ref});
   const form = h.run("rxForm")(1, null, () => {});
@@ -1347,19 +1350,31 @@ async function medicationTemporaryEntry() {
     h.type(form, "2027-01-06", form.querySelector('[name="issued_on"]'));
     h.type(form, prior.institution, form.querySelector('[name="institution"]'));
     h.type(form, prior.department, form.querySelector('[name="department"]'));
-    const row = await rxFillLine(h, form, rxElectronicLine("合成薬Ａ", {entry: beforeBreakfast}));
+    const isDrops = earlier.direction.form === "4";
+    const row = await rxFillLine(h, form, isDrops ? drops(afterDinner) : rxElectronicLine("合成薬Ａ", {entry: beforeBreakfast}));
     const med = form.grid.medication;
     const hint = () => med.panel.querySelector(".rx-med-hints").querySelector("button");
     const update = async (input, value) => {h.type(form, value, input); h.flush(); await settle();};
     const kind = form.querySelector('[name="prescription_kind"]');
     await update(kind, "temporary");
+    if (isDrops) {
+      assert.match(content(form.querySelector(".rx-outlook")), /臨時.*同じ薬の指示だけ/);
+      assert.ok(!hint(), "morning and evening oral drops do not overlap");
+      assert.deepEqual([...h.run("rxMedicationRows")(form.grid)[0].slots], ["evening"]);
+      const daily = h.run("rxDoseProjection")(form.grid.displayRx()).rows[0];
+      assert.equal(daily.reason, "内服滴剤");
+      assert.ok(!daily.slots);
+      assert.deepEqual([...form.grid.collect().lines[0].timings], []);
+      await rxFillLine(h, form, drops(beforeBreakfast), row);
+      await update(kind, "temporary");
+    }
     assert.ok(hint(), "a morning dose before breakfast can overlap one after breakfast");
     hint().click();
     assert.match(content(med.panel.querySelector(".rx-med-pair")), /旧指示.*朝食後.*今回.*朝食前/s);
     assert.equal(med.panel.querySelector('[name="med_relation"]').value, "");
     button(med.panel, "やめる").click();
     assert.equal(document.activeElement, row.inputs.drug_name);
-    await rxFillLine(h, form, rxElectronicLine("合成薬Ａ"), row);
+    await rxFillLine(h, form, isDrops ? drops(afterBreakfast) : rxElectronicLine("合成薬Ａ"), row);
     const days = form.grid.rpOf(row).inputs.days;
     await update(days, "07");
     assert.match(content(form.querySelector(".rx-outlook")), /臨時.*同じ薬の指示だけ/);
@@ -1377,16 +1392,30 @@ async function medicationTemporaryEntry() {
 }
 
 async function medicationTemporaryPreview() {
-  const daily = rxElectronicLine("合成薬Ａ", {timings: ["morning"], started_on: "2027-01-07", ended_on: "2027-01-13"});
+  const period = {started_on: "2027-01-07", ended_on: "2027-01-13"};
+  const daily = rxElectronicLine("合成薬Ａ", {timings: ["morning"], ...period});
+  const morningDrops = {...drops(afterBreakfast), ...period}, eveningDrops = {...drops(afterDinner), ...period};
   const asNeeded = rxElectronicLine("合成薬Ａ", {form: "2"});
   const spaced = {...daily, interval_days: 2, started_on: "2027-01-01"};
   const twice = (entry, started_on, ended_on) => rxElectronicLine("合成薬Ａ", {entry, amount: "6", interval_days: 2, started_on, ended_on});
   const injection = rxElectronicLine("合成注射薬", {form: "5", unit: "袋", route: "intravenous",
     started_on: "2027-01-01", ended_on: "2027-01-13"});
   const supplement = {...daily.direction, supplements: [{kind: "3", text: "隔日"}]};
+  const unlisted = name => rxElectronicLine("合成薬Ａ", {entry: {code: "0X0XXXXXXXXX0000", name}, per_day: 1});
+  const clock = text => rxElectronicLine("合成薬Ａ", {
+    entry: {code: "1031Z00000000000", name: "１日１回決まった時刻に　服用", per_day: 1}, supplements: [{kind: "5", text}]});
   for (const [name, earlier, next, pattern] of [
     ["different code, same morning", daily, {...daily, usage: beforeBreakfast.name,
       direction: {...daily.direction, code: beforeBreakfast.code}}, /旧指示.*朝食後.*今回.*朝食前/s],
+    ["drops without a shared time", morningDrops, eveningDrops, null],
+    ["drops with a shared time", morningDrops, {...drops(beforeBreakfast), ...period}, /旧指示.*朝食後.*今回.*朝食前/s],
+    ["old master edition", {...morningDrops, direction: {...morningDrops.direction, edition: "20200101"}},
+      eveningDrops, /旧指示.*朝食後.*今回.*夕食後/s],
+    ["inconsistent count", {...morningDrops, per_day: 2}, eveningDrops, /旧指示.*朝食後.*今回.*夕食後/s],
+    ["unlisted directions", unlisted("合成指示 朝食前"), unlisted("合成指示 朝食後"), /旧指示.*朝食前.*今回.*朝食後/s],
+    ["never infer disjoint times from text", unlisted("合成指示 朝食後"), unlisted("合成指示 夕食後"), /旧指示.*朝食後.*今回.*夕食後/s],
+    ["different clocks", clock("朝7時"), clock("朝9時"), /旧指示.*朝7時.*今回.*朝9時/s],
+    ["same clock", clock("朝7時"), clock("朝7時"), null],
     ["start only", {...daily, started_on: "2027-01-06"}, daily, /旧指示.*2027-01-06.*今回.*2027-01-07/s],
     ["end only", {...daily, ended_on: "2027-01-14"}, daily, /旧指示.*2027-01-14.*今回.*2027-01-13/s],
     ["as-needed count only", {...asNeeded, times: 3}, asNeeded, /旧指示.*3回分.*今回.*5回分/s],
@@ -1401,10 +1430,12 @@ async function medicationTemporaryPreview() {
     ["starts on last day", {...spaced, days: 4, ended_on: "2027-01-07"}, daily, /間隔 2日/],
   ]) {
     const {h, grid, med, form, field, prior, done} = medicationCase([], true, [next], {
-      prescription_kind: "temporary", direction_masters: {[morningEvening.code]: morningEvening}});
+      prescription_kind: "temporary", direction_masters: {[morningEvening.code]: morningEvening,
+        [afterDinner.code]: afterDinner, [beforeBreakfast.code]: beforeBreakfast}});
     try {
       await settle();
-      const old = {...prior, lines: [earlier], prescription_kind: "regular", direction_masters: {[morningNoon.code]: morningNoon}};
+      const old = {...prior, lines: [earlier], prescription_kind: "regular",
+        direction_masters: {[morningNoon.code]: morningNoon, [afterBreakfast.code]: afterBreakfast}};
       const {prescription_id, version, issued_on} = old;
       h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
         comparison_state: "temporary", previous: null, medication_previous: {prescription_id, version, issued_on}});
@@ -1614,6 +1645,7 @@ module.exports = [
   whenPharmacy(collected("1760 recheck a reason before confirming the saved periods", medicationPeriodReason)),
   whenPharmacy(collected("1760 recheck the previous edition before and during period confirmation", medicationPeriodPrevious)),
   whenPharmacy(collected("1760 new temporary prescriptions compare official directions and course length separately from regular renewals", medicationTemporaryEntry)),
+  whenPharmacy(collected("1760 compare oral drops by their times without adding them to the daily table", () => medicationTemporaryEntry(drops(afterBreakfast)))),
   whenPharmacy(collected("1760 temporary preview offers a separate reference only for overlapping changed directions", medicationTemporaryPreview)),
   whenPharmacy(collected("1760 compare changed injection routes and methods on the same row", medicationInjectionOverlap)),
   whenPharmacy(collected("1760 retain the injection route and method through each review", medicationInjection)),
