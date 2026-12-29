@@ -251,6 +251,15 @@ def _check_reason(item, reason, previous, prior, before, lines, db, field):
         raise InvalidFields([field])
 
 
+def timings_match(item, targets):
+    """対象を絞る時点は各行に共通、絞らない場合の初回・最終はどちらかの行の時点とする。"""
+    slots = set(item["timings"])
+    boundaries = {item[key] for key in ("first_timing", "last_timing") if key in item}
+    if slots:
+        return boundaries <= slots and all(slots.issubset(times or ()) for times in targets)
+    return not boundaries or boundaries <= set().union(*(times or () for times in targets))
+
+
 def _check_targets(item, prior, current, field):
     from pharmacy_expected import line_timings
 
@@ -261,12 +270,7 @@ def _check_targets(item, prior, current, field):
     targets = [line for line in (prior, current) if line]
     if any(line.get("unreadable_direction") for line in targets) and item["confirmation"] == "confirmed":
         raise InvalidFields([field + ".previous"])
-    slots = set(item["timings"])
-    known = [set(line_timings(line)) for line in targets]
-    if slots and any(not slots <= times for times in known):
-        raise InvalidFields([field + ".timings"])
-    boundaries = {item[key] for key in ("first_timing", "last_timing") if key in item}
-    if boundaries and not boundaries <= (slots or set.union(*known)):
+    if not timings_match(item, (line_timings(line) for line in targets)):
         raise InvalidFields([field + ".timings"])
 
 

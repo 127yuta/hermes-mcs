@@ -658,6 +658,41 @@ async function medicationPeriodPrevious() {
   } finally {review.remove(); done();}
 }
 
+async function medicationPeriodLocalTiming() {
+  const hold = {previous: {position: 1}, relation: "hold", timings: [], starts_on: "2027-01-07",
+    evidence: "prescription", confirmation: "confirmed"};
+  const line = rxElectronicLine("合成薬Ａ", {timings: ["morning", "evening"], per_day: 1, started_on: "2027-01-06"});
+  const {h, rx, form, detail, done} = medicationCase([hold], true, [line], {period_confirmed_at: null, period_confirmed_by: null});
+  const review = document.createElement("dialog");
+  document.body.append(review);
+  try {
+    await settle();
+    const original = structuredClone(rx);
+    h.answers[prescriptions] = p => {
+      assert.equal(p.part, "medication-changes");
+      const page = detail(p.on);
+      page.events[0].issues = ["unreadable_direction"];
+      return page;
+    };
+    h.review(async ({controls}) => {
+      const accept = document.createElement("button");
+      accept.type = "submit";
+      review.replaceChildren(...controls, accept);
+      await settle();
+      const status = review.querySelector(".rx-med-note").querySelector("strong");
+      assert.equal(status.getAttribute("role"), "status");
+      assert.match(content(status), /薬の変更1.*現在は要確認.*旧指示の用法や服用時点.*確定できません/);
+      assert.equal(accept.disabled, true);
+      return false;
+    });
+    const before = h.reads.length;
+    await button(form, "服用期間を確定する（薬剤師）").onclick();
+    assert.equal(h.reads.length, before + 1);
+    assert.deepEqual(h.posts, []);
+    assert.deepEqual(rx, original);
+  } finally {review.remove(); done();}
+}
+
 async function medicationHistory() {
   const {h, rx, detail, done} = medicationCase();
   const view = h.run("rxReadView")(rx);
@@ -1690,6 +1725,7 @@ module.exports = [
   whenPharmacy(collected("1760 stop a removed dose or use an exact earlier-to-current reason", medicationPriorEdition)),
   whenPharmacy(collected("1760 recheck a reason before confirming the saved periods", medicationPeriodReason)),
   whenPharmacy(collected("1760 recheck the previous edition before and during period confirmation", medicationPeriodPrevious)),
+  whenPharmacy(collected("1760 recheck the previous line kept in the same prescription before confirmation", medicationPeriodLocalTiming)),
   whenPharmacy(collected("1760 new temporary prescriptions compare official directions and course length separately from regular renewals", medicationTemporaryEntry)),
   whenPharmacy(collected("1760 compare daily and total amounts for a new temporary prescription", () => medicationTemporaryEntry(oralLiquid))),
   whenPharmacy(collected("1760 compare oral drops by their times without adding them to the daily table", () => medicationTemporaryEntry(drops(afterBreakfast)))),

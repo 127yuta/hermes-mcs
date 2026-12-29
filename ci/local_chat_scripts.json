@@ -7006,6 +7006,7 @@
     "RX_IX_PROC_METHODS",
     "RX_IX_PROC_ROUTES",
     "RX_IX_SCHED_PATTERNS",
+    "RX_IX_START_BASES",
     "RX_IX_STATES",
     "RX_IX_TIME_UNITS",
     "RX_IX_WEEKDAYS",
@@ -7040,6 +7041,7 @@
     "rxInstructionInjection",
     "rxInstructionLine",
     "rxInstructionMixture",
+    "rxInstructionPeriod",
     "rxInstructionRateLabel",
     "rxInstructionSchedule",
     "rxInstructionSummary",
@@ -7318,6 +7320,9 @@
      "rxSupplementText",
      "rxTimings"
     ],
+    "pharmacy_drugs.js": [
+     "rxDrugText"
+    ],
     "pharmacy_directions.js": [
      "rxDirectionFields"
     ],
@@ -7385,6 +7390,7 @@
      "el"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_START_BASES",
      "RX_PACK_EXCLUSIONS",
      "RX_TIMINGS"
     ]
@@ -7575,6 +7581,7 @@
      "RX_IX_KINDS",
      "RX_IX_PROC_ROUTES",
      "RX_IX_SCHED_PATTERNS",
+     "RX_IX_START_BASES",
      "RX_IX_STATES",
      "RX_IX_WEEKDAYS",
      "RX_PACK_EXCLUSIONS",
@@ -7585,6 +7592,7 @@
      "rxEqual",
      "rxInstructionConfirmation",
      "rxInstructionLine",
+     "rxInstructionPeriod",
      "rxInstructionSummary",
      "rxPriorInstructionLabel",
      "rxRateNeedsWeight",
@@ -8132,6 +8140,7 @@
      "rxHistoryProblem",
      "rxIdentity",
      "rxPrepDetails",
+     "rxPrescriptionDetail",
      "rxReadRegular",
      "rxReadView",
      "rxRegularCount",
@@ -8608,7 +8617,8 @@
      "paperDrugSearch"
     ],
     "pharmacy_history.js": [
-     "rxEntry"
+     "rxEntry",
+     "rxPrescriptionDetail"
     ],
     "pharmacy_record_checklist.js": [
      "visitAutosaveGuard"
@@ -8715,6 +8725,7 @@
     "rxMedicationTerms",
     "rxPeriodReferences",
     "rxPrepDetails",
+    "rxPrescriptionDetail",
     "rxReadRegular",
     "rxReadView",
     "rxReasonSide",
