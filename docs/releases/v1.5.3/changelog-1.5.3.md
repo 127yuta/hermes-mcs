@@ -143,6 +143,16 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 受領番号で記録したマージの追補
+
+- 以前の受領番号を保持し、記録されたマージ先が実際のコミットかを確認します。承認、タグの有無、マージ履歴の照合は引き続き必要です。
+- 根拠: scripts/development/release_readiness.py、tests/release/test_release_readiness.py、docs/development/RELEASE_NOTES.md
+
+#### 訪問報告書で本人の希望の前に追記した文を検索できるように修正
+
+- 保存履歴から引用位置を確認し、採用時の内容と照合できない場合や位置が一つに定まらない場合は、その欄を検索から除外します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_search.py
+
 #### Slackの送り先の初回判定を訂正した
 
 - 初めて保存用のロックができた場合だけ、ロックを取得して保留の印と記録を読み直します。
