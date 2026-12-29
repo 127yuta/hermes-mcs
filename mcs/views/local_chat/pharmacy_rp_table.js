@@ -1165,7 +1165,6 @@ function rxGrid(record, options = {}) {
         const on = row.dataset.selected !== "1";
         row.dataset.selected = on ? "1" : "";
         row.setAttribute("aria-selected", String(on));
-        edited();
         back.focus();
       }},
       row.dataset.code && {label: "薬品を選び直す", run: row.reselectDrug},

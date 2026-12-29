@@ -175,12 +175,16 @@ def _defer_note(out: dict, reason: str) -> None:
     _defer_reason(out, reason)
 
 
-def _record_job_defer(out, status, diagnostics):
+def _record_job_defer(out, status, diagnostics, *, jev_error=None):
     """Classify a served job. Its queue transition owns the deferred count."""
     if status in ("deferred", "deferred_short", "deferred_backoff", "retry", "stale"):
         import cloud_backlog_codes
         reason = diagnostics.get("not_sent") or diagnostics.get("code")
-        _defer_reason(out, reason if reason in cloud_backlog_codes._DEFER_REASONS else "unclassified")
+        if reason not in cloud_backlog_codes._DEFER_REASONS:
+            # A stop committed while reserving is the same hold as a stop seen in prepare.
+            stopped = isinstance(jev_error, jev.JevError) and jev_error.detail == "cloud_stopped"
+            reason = "paused" if stopped else "unclassified"
+        _defer_reason(out, reason)
         stop = diagnostics.get("send_stop")
         if stop is not None:
             stops = out.setdefault("send_stops", {})

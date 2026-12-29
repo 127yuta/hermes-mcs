@@ -109,6 +109,12 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
         db, pid, cfg, route=snapshot['route'], source_keys=snapshot.get('source_scope'))
     if hydrated['source_sig'] != snapshot['source_sig']:
         raise ValueError('patient_context_source_changed')
+    # Resume the paid overview's own slot even if auto now prefers another provider.
+    import cloud_inference
+    try:
+        hydrated = patient_context_refresh_sources._overview_request(db, pid, cfg, hydrated)
+    except cloud_inference.CloudFallback:
+        raise ValueError('patient_context_generation_unverified') from None
     workday_id, _ = patient_context_refresh_state.workday_window(now)
     quality_input_key = None
     if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
@@ -142,7 +148,7 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
                 if owns_read:
                     db.rollback()
     quality = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
-    key = _generation_input(snapshot, facts)
+    key = _generation_input(hydrated, facts)
     prior_coverage = meta.get('source_coverage')
     if prior_coverage is not None and not isinstance(prior_coverage, dict):
         raise ValueError('patient_context_generation_unverified')
