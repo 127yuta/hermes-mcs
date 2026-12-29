@@ -25,10 +25,6 @@ _KIND_REASONS = {
 }
 
 
-def _pos_int(value):
-    return type(value) is int and value > 0
-
-
 def _valid_days(value):
     return type(value) is int and 1 <= value <= MAX_DAYS
 
@@ -57,27 +53,20 @@ def _diff_summary(target, candidate):
     return {"direction": "match", "days": 0, "label": "一致"}
 
 
-def _line_form(line):
-    direction = line.get("direction")
-    direct = line.get("form")
-    nested = direction.get("form") if isinstance(direction, dict) else None
-    if direct is not None and nested is not None and direct != nested:
-        return None
-    return direct if direct is not None else nested
-
-
 def _non_regular_oral_reason(line):
-    kind, form = line.get("line_kind"), _line_form(line)
+    direction = line.get("direction")
+    direct, nested = line.get("form"), (direction.get("form") if isinstance(direction, dict) else None)
+    form = None if (direct is not None and nested is not None and direct != nested) else (direct if direct is not None else nested)
+    kind = line.get("line_kind")
     if kind == "regular" and form == _ORAL_FORM and directions.KINDS.get(form) == "regular":
         return None
     return _KIND_REASONS.get(kind) or _KIND_REASONS.get(form) or "non_regular_oral"
 
 
 def _has_special_schedule(line):
-    interval = line.get("interval_days")
+    interval, direction = line.get("interval_days"), line.get("direction")
     if interval is not None and (type(interval) is not int or interval != 1):
         return True
-    direction = line.get("direction")
     if isinstance(direction, dict) and any(
         isinstance(item, dict) and item.get("kind") in _SPECIAL_SUPPLEMENTS
         for item in (direction.get("supplements") or ())
@@ -148,7 +137,7 @@ def evaluate_line(current, entry):
         raise ValueError("invalid_entry")
     cur_line = entry["current_line"]
     pos, rp_no = cur_line.get("position"), cur_line.get("rp_no")
-    if not _pos_int(pos) or (rp_no is not None and not _pos_int(rp_no)):
+    if type(pos) is not int or pos <= 0 or (rp_no is not None and (type(rp_no) is not int or rp_no <= 0)):
         raise ValueError("invalid_position_or_rp_no")
     prev_rx, prev_line = entry.get("previous_prescription"), entry.get("previous_line")
     has_prev = isinstance(prev_rx, dict) and isinstance(prev_line, dict)
@@ -221,18 +210,15 @@ def evaluate_line(current, entry):
     if raw_issued in (None, ""):
         provisional = True
         ref_reasons.append("issued_on_missing")
-    else:
-        issued_date = _parse_date(raw_issued)
-        if issued_date is None:
-            ref_reasons.append("invalid_issued_on")
-        elif next_day and issued_date > next_day:
-            ref_reasons.append("issued_on_after_next_day")
-            issued_gap = _diff_summary(issued_date, next_day)
+    elif (issued_date := _parse_date(raw_issued)) is None:
+        ref_reasons.append("invalid_issued_on")
+    elif next_day and issued_date > next_day:
+        ref_reasons.append("issued_on_after_next_day")
+        issued_gap = _diff_summary(issued_date, next_day)
 
     existing_diff = None
     if cur_line.get("started_on") not in (None, ""):
-        entered = _parse_date(cur_line.get("started_on"))
-        if entered is None:
+        if (entered := _parse_date(cur_line.get("started_on"))) is None:
             ref_reasons.append("invalid_current_started_on")
         else:
             ref_reasons.append("existing_start_preserved")
@@ -257,14 +243,12 @@ def plan_continuation(current, entries):
         raise ValueError("duplicate_position")
     groups = {}
     for row in evaluated:
-        key = (0, row["rp_no"], 0) if row["rp_no"] is not None else (1, 0, row["position"])
-        groups.setdefault(key, []).append(row)
+        groups.setdefault((0, row["rp_no"], 0) if row["rp_no"] is not None else (1, 0, row["position"]), []).append(row)
 
     rp_groups = []
     for key in sorted(groups):
         rows = groups[key]
-        rp_no, positions = rows[0]["rp_no"], [r["position"] for r in rows]
-        decisions = {r["decision"] for r in rows}
+        rp_no, positions, decisions = rows[0]["rp_no"], [r["position"] for r in rows], {r["decision"] for r in rows}
         auto_ranges = {(r["auto_started_on"], r["auto_ended_on"]) for r in rows if r["decision"] == AUTO_INITIAL}
         ref_ranges = {(r["reference_started_on"], r["reference_ended_on"]) for r in rows if r["reference_started_on"]}
         if decisions == {AUTO_INITIAL} and len(auto_ranges) == 1:
@@ -277,19 +261,14 @@ def plan_continuation(current, entries):
                               "auto_started_on": None, "auto_ended_on": None,
                               "reasons": sorted({x for r in rows for x in r["reasons"]})})
             continue
-        conflicts = []
-        if len(ref_ranges) > 1 or len(auto_ranges) > 1:
-            conflicts.append("rp_start_split")
-        if len(decisions) > 1:
-            conflicts.append("rp_mixed_eligibility")
-        if AUTO_INITIAL in decisions:
-            for row in rows:
-                if row["decision"] == AUTO_INITIAL:
-                    row.update(decision=REFERENCE_ONLY, auto_started_on=None, auto_ended_on=None,
-                               reasons=sorted(set(row["reasons"]) | set(conflicts)))
+        conflicts = (["rp_start_split"] if len(ref_ranges) > 1 or len(auto_ranges) > 1 else []) + (
+            ["rp_mixed_eligibility"] if len(decisions) > 1 else [])
+        for row in rows:
+            if row["decision"] == AUTO_INITIAL:
+                row.update(decision=REFERENCE_ONLY, auto_started_on=None, auto_ended_on=None,
+                           reasons=sorted(set(row["reasons"]) | set(conflicts)))
         rp_groups.append({"rp_no": rp_no, "positions": positions, "decision": REFERENCE_ONLY, "aggregated": False,
                           "auto_started_on": None, "auto_ended_on": None,
                           "reasons": sorted({x for r in rows for x in r["reasons"]} | set(conflicts))})
-
     return {"issued_on": current.get("issued_on") or None, "prescription_kind": current.get("prescription_kind") or "",
             "provisional": current.get("issued_on") in (None, ""), "lines": evaluated, "rp_groups": rp_groups}
