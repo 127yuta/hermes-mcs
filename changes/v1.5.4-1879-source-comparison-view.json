@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "処方の変更箇所を根拠ごとに読み比べる計算処理を追加",
+  "summary": "原指示、今回の入力、前回の根拠、交付案、調剤実績を種類と単位を保ったまま並べ、今回行のない薬も確認できるデータを作ります。今回の変更で画面や登録内容は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["権限、患者、版、原本、照会回答が変わったときは古い根拠を返さず、手入力値を残します。保存や採用は行いません。"],
+  "refs": ["#1879", "mcs/homecare/pharmacy/pharmacy_source_comparison_view.py", "docs/specs/pharmacy-source-comparison-view.md"]
+}
