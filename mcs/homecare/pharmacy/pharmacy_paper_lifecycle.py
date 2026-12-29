@@ -1282,29 +1282,32 @@ def _same_registered_course(before, after):
         "usage", "direction", "line_kind", "route", "per_day", "timings", "interval_days", "days", "times", "dosage"))
 
 
-def _restored_origins(previous, current):
-    """保存済みの紙から、以前は別の原行を指し、今回正しい原行に戻る明細を特定する。"""
-    originals = [target for _, _, target in previous.by_origin.values()]
+def _restored_sources(originals, previous, current):
+    """除外分も含む原本と訂正前後の明細が一対一に決まるときだけ、誤対応を直す。"""
     old = _match_paper_lines(originals, previous.lines, legacy=False)
     new = _match_paper_lines(originals, current.lines, legacy=False)
     # 以前から原行を持たない追加行は、同じ製品でも付け替えの根拠にしない。
-    misplaced = {_paper_row_id(old[i - 1]) for key, (i, _, _) in previous.by_origin.items()
+    misplaced = {_paper_row_id(old[i - 1]): row for key, (i, row, _) in previous.by_origin.items()
                  if old[i - 1] and _paper_row_id(old[i - 1]) != key}
-    return {key for key, (i, _, _) in current.by_origin.items()
-            if key in misplaced and _paper_row_id(new[i - 1]) == key}
+    # 原行の対応を戻すときに、その原行の時点まで別の値に書き換えない。
+    return {key: misplaced[key] for key, (i, _, target) in current.by_origin.items()
+            if key in misplaced and _paper_row_id(new[i - 1]) == key
+            and (new[i - 1].get("portion_codes") or []) == (target.get("portion_codes") or [])}
 
 
-def _check_paper_recipients(previous, current, *, prior, trace):
-    """初回は採用する原本、訂正は直前に採用していた原行と登録明細を基準にする。"""
+def _paper_sources(previous, current, *, prior, trace):
+    """原行の受け手を検証し、用法と各回の量を比較する直前版の明細を返す。"""
     # 対応表のない旧版でも、削除した原行を追加行に復活させない。
     if not current.by_origin.keys() <= previous.by_origin.keys():
         raise InvalidFields(["paper_origin"])
     before, after = previous.counts(), current.counts()
     moved = {product for product, _ in before - after} & {product for product, _ in after - before}
     same_course = _same_registered_course if prior else _same_legacy_dose
-    conflicts = set()
+    sources, conflicts = {}, set()
     for origin, (_, line, _) in current.by_origin.items():
         _, source, _ = previous.by_origin[origin]
+        if prior:
+            sources[origin] = source
         product, replacement = _line_product(source), _line_product(line)
         if product != replacement:
             # 他の行と入れ替わらない製品の選び直しは許可する。
@@ -1317,9 +1320,14 @@ def _check_paper_recipients(previous, current, *, prior, trace):
         if ((len(old) > 1 and (not trace or any(same_course(row, line) for row in old)))
                 or (len(new) > 1 and (not trace or any(same_course(source, row) for row in new)))):
             conflicts.add(origin)
-    if conflicts and (not prior or not trace or trace == prior["trace"]
-                      or not conflicts <= _restored_origins(previous, current)):
-        raise InvalidFields(["paper_origin"])
+    if conflicts:
+        if not prior or not trace or trace == prior["trace"]:
+            raise InvalidFields(["paper_origin"])
+        restored = _restored_sources(prior["lines"], previous, current)
+        if not conflicts <= restored.keys():
+            raise InvalidFields(["paper_origin"])
+        sources.update(restored)
+    return sources
 
 
 def _bind_legacy_correction(saved, current):
@@ -1373,20 +1381,19 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
             if codes := saved.get("portion_codes"):
                 line["portion_codes"] = _checked_codes(line, index, codes, saved)
         return
-    targets = _paper_targets(origin, lines)
-    current = _PaperBindings(lines, targets)
+    current = _PaperBindings(lines, _paper_targets(origin, lines))
     if prior:
         saved = before["lines"]
         previous = _PaperBindings(saved, _paper_targets(prior, saved))
     else:
-        accepted = [target for target in targets if target]
-        previous = _PaperBindings(accepted, accepted)
-    _check_paper_recipients(previous, current, prior=prior, trace=trace)
+        # 初回は除外した原行の薬や用法が、採用した別の行に移っていないかも調べる。
+        previous = _PaperBindings(origin["lines"], origin["lines"])
+    sources = _paper_sources(previous, current, prior=prior, trace=trace)
     if prior and not old:
         _bind_legacy_correction(previous, current)
         return
     for row_id, (index, line, target) in current.by_origin.items():
-        source = previous.by_origin[row_id][1] if old else None
+        source = sources.get(row_id)
         codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
         if not any(codes or ()):
             if source and source.get("portion_codes"):
