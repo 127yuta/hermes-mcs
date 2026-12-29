@@ -12,12 +12,12 @@ const group = (group_no, positions, timing = "morning", kind = "one_pack") =>
 const rule = (number, fields) => ({kind: "packing", status: "confirmed", origin: {kind: "manual"},
   targets: [{scope: "group", number}], value: {method: "one_pack"}, ...fields});
 
-async function withEditor(lines, extra, run) {
+async function withEditor(lines, extra, run, source) {
   const h = rxWorkspaceHarness({pharmacist: true});
   const show = Element.prototype.showModal, close = Element.prototype.close, active = document.activeElement;
   const record = rxPreviousRecord({lines, rp_numbers: lines.map(l => l.rp_no), mixes: [], prep_groups: [],
     instructions: [], period_confirmed_at: null, ...extra});
-  const form = h.run("rxForm")(1, record, () => {});
+  const form = h.run("rxForm")(1, record, () => {}, source?.(record));
   document.body.append(form);
   const grid = form.grid, rows = grid.rows(), bar = grid.history.bar;
   const state = () => plain([grid.collect(), grid.collectInstructions(), grid.rows().map(r => [r.dataset.key, r.loadedPosition])]);
@@ -226,11 +226,6 @@ async function checkPrepBatchStale() {
     prep_groups: [group(1, [3], "evening", "separate")],
     paper_origin: {version: 1, trace: {row_ids: [1, 2, 3], excluded: []}},
   }, async ctx => {
-    const draft = {source_kind: "rx", source_version: "08", read_id: "synthetic", date_basis: "issued",
-      checks: [], record: ctx.record};
-    const read = ctx.h.run("rxReadNotes")(ctx.form, draft);
-    const receipt = {receipt_id: 1, version: 3};
-    ctx.grid.prepContext = () => ({read, receipt});
     const batch = ctx.open("instruction.crush");
     assert.ok(!batch.accept.disabled);
     edit(ctx);
@@ -239,7 +234,10 @@ async function checkPrepBatchStale() {
     assert.deepEqual(ctx.state(), after);
     assert.match(content(batch.panel), /変わりました/);
     assert.equal(ctx.h.posts.length, 0);
-  });
+  }, record => ({
+    read: {source_kind: "rx", source_version: "08", read_id: "synthetic", date_basis: "issued", checks: [], record},
+    receipt: {receipt_id: 1, version: 3},
+  }));
   await withEditor([drug(1), drug(2)], {paper_instruction_extract: {unresolved: [{kind: "packing"}]}}, async ({open}) => {
     const batch = open("group.separate");
     assert.ok(batch.accept.disabled);
@@ -250,7 +248,7 @@ async function checkPrepBatchStale() {
     const applied = state(), undo = button(bar, "直前の包装変更を戻す");
     h.model.actor = 2;
     form.refreshActorRead();
-    grid.refreshPrepUndo();
+    assert.ok(!bar.querySelector("button"), "changing operators must retire the visible undo immediately");
     undo.click();
     assert.ok(!bar.querySelector("button"));
     assert.match(content(bar), /戻せません/);

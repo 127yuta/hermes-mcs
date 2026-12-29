@@ -966,6 +966,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));
 
   let read = options.read ? rxReadNotes(form, options.read) : null;
+  grid.prepContext = () => ({read, receipt: options.receipt});
   // A parked form remains connected, but belongs to its original scan and operator.
   const canUseRead = () => !read || !document.documentElement?.hidden && options.canEnterRead?.() !== false;
   grid.changeScope = () => {
@@ -1672,6 +1673,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    grid.refreshPrepUndo?.();
     defaults?.invalidate();
     clearResume();
     previewTurn++;
