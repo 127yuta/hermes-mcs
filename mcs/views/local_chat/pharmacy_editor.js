@@ -314,11 +314,14 @@ function rxPeriodConfirmed(record, actor) {
   return record.period_confirmed_by === actor && Number.isFinite(record.period_confirmed_at) && record.period_confirmed_at > 0;
 }
 function rxWriteScope(form, patientId) {
-  const {actor, view, mode, patient} = hc, range = careRangeGuard(), turn = form.actorTurn;
+  const {actor, view, mode, patient, resident} = hc, range = careRangeGuard(), turn = form.actorTurn;
+  const level = hc.meta?.write_level;
+  // A receipt can still belong to this chart after permission to send has changed.
+  const writable = () => level && level === hc.meta?.write_level && resident === hc.resident && rxCanEnter(patientId);
   // Folding the entry can hide its controls without leaving the chart that owns the receipt.
   const current = () => form.isConnected && range() && turn === form.actorTurn && actor === hc.actor && view === hc.view && mode === hc.mode &&
     patient === hc.patient && (!patient || patient === patientId) && scopeAllowsPatient(patientId);
-  return {current, visible: () => current() && rxShown(form)};
+  return {current, visible: () => current() && rxShown(form), writable};
 }
 async function rxResolveConflict(record, active, label, open, sameVersion, editing = false) {
   if (!active()) return;
@@ -1058,8 +1061,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (matchButton) context.append(matchButton);
     }
   };
-  // Server fields name the submitted rows. Keep that mapping for corrections as well as scans.
-  const capturePositions = () => rxReadPositions(form, () => formValues(form, RX_FORM), rxEqual);
   // Once a check has shown errors, a fresh response can mark the corrected value again.
   // This outlives the old response, whose targets stop applying as they are edited.
   let applicable = null;
@@ -1254,13 +1255,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
       ...(link ? {actor: hc.actor, dispensing_link: link, expected_patient_version: reviewInfo?.expected_patient_version} : {}),
     };
   };
+  // A text field can fire change on blur after its input has already been compared.
+  // Bind the links to the submitted values, rows and edition, not the event count.
+  const captureSubmission = input => {
+    const before = snapshot(input), submitted = rxSubmittedPositions(grid);
+    const positions = rxReadPositions(form, () => formValues(form, RX_FORM), rxEqual, submitted);
+    const rows = submitted.sent.map(item => item.row);
+    return {input, before, submitted, positions, rows, matches: () => submitted.sameRows() && before === snapshot()};
+  };
   // The comparison and confirmation can overlap. Only share in-flight checks for the
   // very same draft, never a past approval, and never a write.
   let checking = null;
-  const inspect = (input, selected = {}) => {
+  const inspect = ({input, positions}, selected = {}) => {
     const body = {...asRequest(input), ...selected}, key = JSON.stringify([edits, body]);
-    if (checking?.key === key && checking.scope.current()) return checking.result;
-    const positions = capturePositions();
+    if (checking?.key === key && checking.scope.current() && checking.scope.writable()) return checking.result;
     const request = dispensingReads?.beginRequest(body);
     const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(async ({ok, data, status}) => {
       const link = body.dispensing_link;
@@ -1302,13 +1310,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         !form.contains(row) ? "修正した薬は今回の処方から外れています。" :
         link ? "この薬の差は解消し、現在の絞り込みには表示されません。" : "最新の比較結果を確認してください。"};
   };
-  const comparisonParts = (data, reviewing = false) => {
+  const comparisonParts = (data, {rows, matches}, reviewing = false) => {
     const source = grid.viewSource();
     const copy = !current && copiedFrom && source ? {...source, issued_on: copiedFrom.issued_on,
       label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
     const turn = previewTurn, allowed = grid.changeScope(), level = hc.meta?.write_level;
-    const revision = grid.displayRevision();
-    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
     const edition = JSON.stringify([data.previous?.prescription_id, data.previous?.version,
       data.three_layer?.layers?.paper_origin?.header?.version,
       data.three_layer?.dispensing_sources?.map(item => [item.read_source_id, item.version]),
@@ -1317,7 +1323,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const available = button => {
       if (turn !== previewTurn || !allowed() || !navigation.ready() || level !== hc.meta?.write_level ||
           !outlook.contains(button) || !rxShown(button)) return false;
-      if (revision()) return true;
+      if (matches()) return true;
       navigation.explain("処方の版か入力が変わりました。もう一度比較してください。", outlook);
       return false;
     };
@@ -1343,12 +1349,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
         }});
       }});
   };
-  const drawComparison = data => {
+  const drawComparison = (data, submission) => {
     comparisonList.links = null;
     comparedBooks = data?.three_layer?.dispensing_sources;
     rxDrawMarks(grid, data);
     grid.renderInstructionComparison?.(data?.instruction_comparison);
-    if (data) outlook.replaceChildren(...comparisonParts(data));
+    if (data) outlook.replaceChildren(...comparisonParts(data, submission));
     if (comparisonReturn && data && document.activeElement === outlook && navigation.ready()) {
       navigation.land(comparisonPosition(comparisonReturn));
     }
@@ -1382,22 +1388,22 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const preview = async () => {
     const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
     previewPaused = !canUseRead();
-    if (busy || blocked || form.rxComposing || previewPaused || !current && linkage?.problem()) return;
+    if (busy || blocked || form.rxComposing || previewPaused || !scope.writable() || !current && linkage?.problem()) return;
     if (rxProblems(form).length) {
       comparisonFailed();
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
     }
-    const input = values();
+    const submission = captureSubmission(values());
     try {
-      const data = await inspect(input);
-      if (turn !== previewTurn || !scope.current() || retireComparison(data.three_layer?.dispensing_sources)) return;
+      const data = await inspect(submission);
+      if (turn !== previewTurn || !scope.current() || !scope.writable() || retireComparison(data.three_layer?.dispensing_sources)) return;
       receiveIssues();
       read?.duplicate(data.duplicate);
       showMatches(data);
-      drawComparison(data);
+      drawComparison(data, submission);
     } catch (error) {
-      if (turn !== previewTurn || !scope.current()) return;
+      if (turn !== previewTurn || !scope.current() || !scope.writable()) return;
       comparisonFailed();
       const reason = readError(error);
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
@@ -1458,10 +1464,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const promoted = grid.promote();
     if (promoted) batchStarts.apply(promoted);
   };
+  // Every submitted header field participates in the comparison, across all three stages.
+  const headerInputs = new Set(RX_FORM.map(([key]) => rxInput(form, key)));
   const entryInput = event => {
     const target = event?.target;
     if (!event.isComposing && !form.rxComposing) startNext(target);
-    if (target?.closest?.(".rx-grid-scroll, .rx-sheet, .rx-date, .rx-recv, .rx-note")) changed(true);
+    if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) changed(true);
   };
   // A long conversion can outlast the preview timer. Some IMEs send no input after commit.
   form.addEventListener("compositionstart", event => {form.rxComposing = event.target;});
@@ -2052,6 +2060,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     const scope = rxWriteScope(form, patientId);
+    const reportPermission = () => {
+      message.textContent = "処方を保存していません。入力は残っています。編集権限を確認してください。";
+      if (scope.visible() && navigation.canFocus()) focusReadingStart(next);
+    };
+    if (!scope.writable()) return reportPermission();
     menu.close(false);
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
     const review = form.reviewPatient();
@@ -2068,37 +2081,42 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
-    const stillReviewing = () => scope.visible() && samePatient() && canUseRead() && (current || !linkage?.expired());
+    const stillReviewing = () => scope.visible() && scope.writable() && samePatient() && canUseRead() && (current || !linkage?.expired());
+    const stopReview = reason => {
+      entryPhase = "";
+      showState();
+      lock(false);
+      if (!scope.writable()) return reportPermission();
+      if (reason) message.textContent = reason;
+    };
     lock(true);
     entryPhase = "reviewing";
     showState();
-    let choice, input;
+    let choice;
     try {
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
-      if (!stillReviewing()) {entryPhase = ""; showState(); message.textContent = "患者情報か操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
+      if (!stillReviewing()) return stopReview("患者情報か操作者が変わりました。もう一度、入力内容を確認してください。");
       if (missing()) {entryPhase = "invalid"; showState(); if (busy) lock(false); return;}
       if (previewTimer) clearTimeout(previewTimer);
       previewTimer = null;
       previewTurn++;
       const plan = grid.mixPlan();
-      input = values(plan);
-      const before = snapshot(input), submitted = rxSubmittedPositions(grid);
-      const checked = await inspect(input);
+      const submission = captureSubmission(values(plan)), revision = grid.displayRevision();
+      const {input, before, submitted, positions, rows} = submission;
+      const reviewCurrent = () => stillReviewing() && revision() && submission.matches();
+      const checked = await inspect(submission);
       const books = checked.three_layer?.dispensing_sources;
-      const sameInput = stillReviewing() && submitted.current() && before === snapshot();
+      const sameInput = reviewCurrent();
       const retired = sameInput && retireComparison(books);
       if (!sameInput || retired) {
-        entryPhase = "";
-        showState();
-        message.textContent = retired ? "調剤資料が更新されました。もう一度確認してください。" :
-          "確認中に入力か患者情報が変わりました。もう一度確認してください。";
-        lock(false); return;
+        return stopReview(retired ? "調剤資料が更新されました。もう一度確認してください。" :
+          "確認中に入力か患者情報が変わりました。もう一度確認してください。");
       }
       receiveIssues();
       read?.duplicate(checked.duplicate);
       showMatches(checked);
-      drawComparison(checked);
+      drawComparison(checked, submission);
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const dated = read ? options.read : current?.entry_method === "read" || current?.dispensed_on ? current : null;
@@ -2141,7 +2159,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
       grid.rps().filter(rp => grid.rowsOf(rp).some(row => row.inputs.drug_name.value.trim())).forEach((rp, index) => {
         if (rp.periodWarning.textContent) details.push([`剤${index + 1}の期間`, rp.periodWarning.textContent]);
       });
-      const rows = submitted.sent.map(item => item.row);
       const removed = removedInstructions(rows, input);
       details.push(...removed);
       // A pharmacist registering a new prescription with every start entered confirms it in the same approval.
@@ -2150,7 +2167,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
       const decision = current ? null : rxRegistrationReview(patientId, checked, () =>
-        stillReviewing() && submitted.current() && before === snapshot() && (!box?.checked || (hc.resident && canConfirmClinical() && rxProfession())));
+        reviewCurrent() && (!box?.checked || (hc.resident && canConfirmClinical() && rxProfession())));
       const accept = () => {
         if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
@@ -2162,7 +2179,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }));
       const reviewed = {...input, ...checked, lines: displayLines};
       const inspection = rxDoseTable(() => reviewed, corrections.inspect);
-      const controls = [rxTable(displayLines, reviewed, "", corrections.edit), inspection, ...comparisonParts(checked, true)];
+      const controls = [rxTable(displayLines, reviewed, "", corrections.edit), inspection, ...comparisonParts(checked, submission, true)];
       details.push(...corrections.overflow);
       if (!link && checked.three_layer) {
         controls.unshift(rxThreeLayerView(checked.three_layer, true, checked));
@@ -2208,7 +2225,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       const sample = !current && counter?.review();
       const joined = link && rxJoinedDecision(patientId, checked, link, decision, box,
-        () => stillReviewing() && submitted.current() && before === snapshot() && rxCanConfirmDispensing(), selected => inspect(input, selected), rxEqual);
+        () => reviewCurrent() && rxCanConfirmDispensing(), selected => inspect(submission, selected), rxEqual);
       activeReview = joined || (current && {invalidate: () => inspection.closest("dialog")?.close()});
       choice = await reviewAction({
         prescriptionPages: true,
@@ -2222,23 +2239,22 @@ function rxForm(patientId, record, onSaved, options = {}) {
         },
       });
       if (joined?.conflict) throw joined.conflict;
-      const unchanged = stillReviewing() && submitted.current() && before === snapshot() &&
-        !(current && dispensingReads?.superseded(books));
+      const unchanged = reviewCurrent() && !(current && dispensingReads?.superseded(books));
       const edit = corrections.choice();
       reviewReturn = null;
       const patientUnchanged = samePatient();
       if (!choice || !unchanged || !patientUnchanged) {
-        entryPhase = "";
-        showState();
-        lock(false);
-        if (choice) message.textContent = patientUnchanged ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
-          "患者情報が変わりました。もう一度確かめてください。";
-        if (scope.visible() && canUseRead() && navigation.ready()) {
+        stopReview(choice && (patientUnchanged ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
+          "患者情報が変わりました。もう一度確かめてください。"));
+        if (scope.visible() && scope.writable() && canUseRead() && navigation.ready()) {
           if (!choice && patientUnchanged && linkage?.expired()) {
             focusField(linkage.problem().input);
           } else if (!choice && unchanged && patientUnchanged && edit) {
             if (navigation.move(edit.target, edit.view && views.origin(edit.view, edit.target))) {
-              reviewReturn = {target: edit.target, sameEdition: grid.sameEdition()};
+              // Only the original view needs the precise heading, drug and time.
+              // A shared instruction has one correction in the next review.
+              const {kind, item} = edit.target;
+              reviewReturn = {target: item ? {kind, item} : edit.target, sameEdition: grid.sameEdition()};
             }
           } else if (!choice && unchanged && patientUnchanged && form.contains(returnTo) && reachable(returnTo)) {
             focusField(returnTo, {preventScroll: true});
@@ -2263,7 +2279,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const key = !current && newRequestKey();
       const at = Date.now();
       if (key) body.request_key = at + "-" + key;
-      return send({op, body, scope, actor, before, review, checked, at, positions: capturePositions()});
+      return send({op, body, scope, actor, before, review, checked, at, positions});
     } catch (error) {
       return reportFailure(error, scope.visible);
     } finally {activeReview = null;}
@@ -2318,7 +2334,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (busy || resend.hidden || !pending || !form.isConnected) return;
     const elapsed = Date.now() - pending.at;
     if (elapsed < 0 || elapsed > RESEND_WINDOW_MS ||
-        !pending.scope.visible() || !canUseRead() || pending.before !== snapshot() ||
+        !pending.scope.visible() || !pending.scope.writable() || !canUseRead() || pending.before !== snapshot() ||
         JSON.stringify(pending.review) !== JSON.stringify(form.reviewPatient())) {
       stopResending("確認時の条件が変わりました。");
       if (pending.scope.visible()) focusReadingStart(next);

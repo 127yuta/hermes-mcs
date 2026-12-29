@@ -22,21 +22,20 @@ function rxSubmittedPositions(grid) {
   // An instruction without a resolved target is omitted from the submitted list.
   // Only those sent may be matched to an error by its ordinal.
   const references = [], instructions = grid.collectInstructions(references);
-  const revision = grid.displayRevision();
-  const current = () => {
+  const sameEdition = grid.sameEdition();
+  const sameRows = () => {
     const rows = named();
-    return revision() && rows.length === sent.length && sent.every(({row, key, rp}, i) =>
+    return sameEdition() && rows.length === sent.length && sent.every(({row, key, rp}, i) =>
       row === rows[i] && row.dataset.key === key && grid.rpOf(row) === rp);
   };
-  return {named, sent, prep, references, instructions, current};
+  return {named, sent, prep, references, instructions, sameEdition, sameRows};
 }
 
 // Keep row, rp and preparation identities inside this one form. A later row at
 // the same position is never that target. Unrelated edits may leave an error valid.
-function rxReadPositions(form, values, equal) {
+function rxReadPositions(form, values, equal, submitted = rxSubmittedPositions(form.grid)) {
   const grid = form.grid;
-  const {named, sent, prep, references, instructions} = rxSubmittedPositions(grid);
-  const sameEdition = grid.sameEdition();
+  const {named, sent, prep, references, instructions, sameEdition} = submitted;
   // Compare the value named by the response. A comment and a dose can be edited
   // independently on the same row, but replacing the medicine invalidates both.
   const sameField = (before, now, [key, part]) => {
@@ -133,7 +132,12 @@ function rxViewReference(grid, ref, submitted) {
 }
 
 function rxSameReference(a, b) {
-  return a && b && ["row", "key", "period", "item", "section", "rule", "timing", "member", "input"].every(key => a[key] === b[key]);
+  return rxSameInput(a, b) && a.section === b.section;
+}
+
+// A drug has one input even if several sections of the preparation view show it.
+function rxSameInput(a, b) {
+  return a && b && ["row", "key", "period", "item", "rule", "timing", "member", "input"].every(key => a[key] === b[key]);
 }
 
 // Keep the reviewed texts intact. The same renderer supplies corrections in
@@ -159,7 +163,7 @@ function rxReviewCorrections(grid, submitted, previous) {
     const button = el("button", text + "　修正", "text-button rx-review-jump", {
       type: "button", "aria-label": name, onclick: () => choose(button, target),
     });
-    if (rxSameReference(previous, target)) button.dataset.reviewReturn = "true";
+    if (rxSameInput(previous, target)) button.dataset.reviewReturn = "true";
     // A single drug can belong to twenty groups. Keep its name and period in
     // the row and let the existing field pager handle any extra instructions.
     if (entry && target.item) {
@@ -212,9 +216,11 @@ function rxInputNavigation(form, patientId, bookmark) {
     point = arrival = null;
     back.hidden = notice.hidden = true;
   };
-  const ready = options => !document.hidden && !document.documentElement?.hidden && !form.rxComposing &&
+  // A loss of write access can still be announced in the active editor.
+  const canFocus = options => !document.hidden && !document.documentElement?.hidden && !form.rxComposing &&
     !grid.pendingChoice(options) && ![...document.body.querySelectorAll("dialog[open]")].some(dialog => !dialog.contains(form)) &&
-    grid.changeScope()() && rxCanEnter(patientId);
+    grid.changeScope()();
+  const ready = options => canFocus(options) && rxCanEnter(patientId);
   const focus = input => {
     input.focus({preventScroll: true});
     input.scrollIntoView?.({block: "nearest", inline: "nearest"});
@@ -279,7 +285,7 @@ function rxInputNavigation(form, patientId, bookmark) {
     return true;
   };
   back.onclick = restore;
-  return {back, notice, ready, scope, move, restore, land, explain, clear,
+  return {back, notice, canFocus, ready, scope, move, restore, land, explain, clear,
     arriving: field => moving || arrival === field};
 }
 
@@ -405,7 +411,7 @@ function rxReadComparison(form, source, equal, navigation) {
     if (form.dataset.stage === "review") show();
     return {drugs: entries.filter(entry => entry.changed).length, header: headerChanges().length};
   };
-  return {node, refresh, show, filter};
+  return {node, refresh, show, heading};
 }
 
 // Only references from this prescription survive a redraw. A corrected
@@ -488,11 +494,14 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
       currentProblems().find(entry => rxSameReference(entry.ref, issue.ref));
     if (!live) return;
     const back = origin || {label: trigger ? "入力エラー" : "要入力の件数", restore: same => {
-      if (trigger) comparison?.node.closest(".tabbed-panel").reveal();
+      // F8 also works outside the lines tab. When no issue remains the count moves back there.
+      if (trigger && comparison) comparison.node.closest(".tabbed-panel").reveal();
+      else if (bar.hidden) grid.table.closest(".tabbed-panel").reveal();
       const current = same && issues.find(entry => rxSameReference(entry.ref, issue.ref));
       const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse ? 0 : 1].button;
-      return {field, heading: trigger && !problems.summary.hidden ? problems.summary : bar.hidden ? next : status,
-        reason: "この欄は現在の要入力の一覧にありません。"};
+      const heading = trigger && comparison ? (problems.summary.hidden ? comparison.heading : problems.summary) : status;
+      return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
+        "この欄は現在の要入力の一覧にありません。"};
     }};
     const alreadyOpen = opened?.input === pending() && rxSameReference(opened?.ref, live.ref);
     if (!navigation.move(alreadyOpen ? {input: opened.input} : live, back, true)) return;

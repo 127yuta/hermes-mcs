@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {button, content, document, settle, StubEvent} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxReviewLinks} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function checkStage(form, key, index) {
@@ -116,6 +116,16 @@ async function checkDoseReviewReturn() {
       else {
         assert.equal(document.activeElement, expected);
         assert.equal(form.querySelector(".rx-view-body").hidden, true);
+        h.type(form, "修正したコメント", form.grid.rows()[1].more.comment);
+        let returning;
+        h.review(options => {
+          returning = rxReviewLinks(options).filter(link => link.dataset.reviewReturn);
+          return null;
+        });
+        await form.onsubmit({preventDefault() {}});
+        assert.equal(returning.length, 1);
+        assert.ok(returning[0].textContent.includes(expected.value));
+        assert.equal(h.updated().length, 0);
       }
     } finally {h.restore();}
   }

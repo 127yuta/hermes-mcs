@@ -7892,6 +7892,7 @@
     "rxReadFocus",
     "rxReadPositions",
     "rxReviewCorrections",
+    "rxSameInput",
     "rxSameReference",
     "rxSubmittedPositions",
     "rxViewReference"
