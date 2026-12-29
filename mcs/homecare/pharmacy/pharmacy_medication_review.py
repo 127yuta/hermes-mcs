@@ -658,7 +658,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
             return _unreadable(patient, issued_on, on, through)
         if current:
             result["current_editions"] = editions
-        choices = history.choices(db, patient, headers, issued_on, on, through, used, current_id, editions)
+        choices = history.choices(db, patient, headers, issued_on, on, through, used, current, editions)
         result.update(issued_on=issued_on, unresolved=choices["unresolved"])
     result["omitted"] = choices.get("previous_omitted")
 

@@ -452,6 +452,7 @@ class TestRegularHistory(TestCase):
                 body = {"id": edited["prescription_id"], "expected_version": 1, "values": {"issued_on": NOW}}
                 saved, refs = self.preview_and_save(screen, body)
                 assert refs["matches"][0]["source"] is None
+                assert refs["matches"][0]["reasons"] == ["multiple_papers"]
                 assert refs["unresolved"] == [{"reason": "multiple_papers", "prescription_id": other["prescription_id"],
                                                "version": other["version"], "issued_on": FIRST}]
                 later = dict(body, expected_version=saved["version"], values={"note": "合成訂正"})
@@ -975,6 +976,11 @@ class TestRegularHistory(TestCase):
         same = w.create(NOW, [_drug("A")])
         result = self.choices()
         assert not result["items"] and result["unresolved"][0]["prescription_id"] == same["prescription_id"]
+        draft = w.values(NOW, [_drug("B")])
+        refs = w.write("prescription.preview", {"values": draft, "regular_references": {}})["regular_references"]
+        assert refs["unresolved"] == [{"reason": "same_day", "prescription_id": same["prescription_id"],
+                                       "version": same["version"], "issued_on": NOW}]
+        assert refs["matches"] == [{"position": 1, "source": None, "reasons": ["same_day"]}]
         w.create(FIRST, [_drug("B")])
         latest = w.create(MIDDLE, [_drug("C")])
         self.db.execute("UPDATE pharmacy_prescriptions SET source_id=NULL WHERE prescription_id=?",
@@ -1048,6 +1054,27 @@ class TestRegularHistory(TestCase):
         manual = w.create("2026-12-20", [_drug("A"), _drug("B", 2)])
         a, b = self.matches(manual)
         assert not a["source"] and b["source"]["prescription_id"] == latest["prescription_id"]
+
+    def test_unreadable_edition_holds_only_its_own_series_in_preview_and_saved_references(self):
+        w = self.w
+        target = w.create(FIRST, [_drug("A")], institution="合成　診療所")
+        broken = w.create(MIDDLE, [_drug("A")], institution="合成旧院")
+        sources.merge(self.db, broken["source_id"], target["source_id"], "合成の統合", expected_version=1, actor=w.actor)
+        w.create(MIDDLE, [_drug("C")], department="合成別科", kind="temporary")
+        self.db.execute("UPDATE pharmacy_prescription_lines SET mix_no=1 WHERE prescription_id=?",
+                        (broken["prescription_id"],))
+        issue = {"reason": "unreadable", "prescription_id": broken["prescription_id"],
+                 "version": broken["version"], "issued_on": MIDDLE}
+        assert self.choices()["unresolved"] == [{
+            **issue, "institution": broken["institution"], "department": broken["department"],
+            "effective_source_id": target["source_id"], "merged_institution": target["institution"],
+            "merged_department": target["department"]}]
+        screen = _Routes(self.db, w.actor, w.pid)
+        for department, reason in (("合成 内科", "unreadable"), ("合成別科", "no_previous_regular")):
+            values = w.values(NOW, [_drug("A")], department=department)
+            _, refs = self.preview_and_save(screen, {"values": values})
+            assert refs["unresolved"] == ([issue] if reason == "unreadable" else [])
+            assert refs["matches"] == [{"position": 1, "source": None, "reasons": [reason]}]
 
     def test_void_restore_and_unreadable_latest_never_fall_back_while_effective(self):
         w = self.w

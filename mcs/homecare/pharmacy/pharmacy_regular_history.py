@@ -46,6 +46,22 @@ def _reference(row, reason):
             "issued_on": row["issued_on"], "reason": reason}
 
 
+def _unresolved(rows, directory, series):
+    """受付では処方元を選ぶ手掛かりを添え、登録前後の照合では今回の系列の版と理由だけを返す。"""
+    for row, reason in rows:
+        if series is not None:
+            if _matches(row, series, "source_key"):
+                yield _reference(row, reason)
+            continue
+        ref = dict(_reference(row, reason), institution=row["institution"], department=row["department"],
+                   effective_source_id=row["source_key"])
+        target = directory.get(row["source_key"])
+        if target and sources.fold_of(target["name"], target["department"]) != sources.fold_of(
+                row["institution"], row["department"]):
+            ref.update(merged_institution=target["name"], merged_department=target["department"])
+        yield ref
+
+
 def renewals(records, issues, courses):
     """開始案の途中でも定期を発行日ごとに特定する。従来の on だけの照会は同日の最終登録を使う。"""
     by_day = defaultdict(list)
@@ -156,13 +172,14 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
             return {"previous": [], "unresolved": []}
         cutoff -= timedelta(days=1)
     last = cutoff.isoformat()
-    result = sources.previous_choices(db, patient, regular_on=last, exclude_id=current)
+    current_id = current.get("prescription_id") if current else None
+    result = sources.previous_choices(db, patient, regular_on=last, exclude_id=current_id)
     directory = {row["source_id"]: row for row in sources.for_patient(db, patient)}
     records, latest = defaultdict(list), {}
     unlinked = [(row["institution"], row["department"]) for row in headers if row["source_key"] is None]
     spellings = sources.find_many(db, unlinked)
     for row in headers:
-        if row["prescription_id"] == current:
+        if row["prescription_id"] == current_id:
             continue
         key = sources.group_key(row["source_key"], row["institution"], row["department"])
         records[key].append(row)
@@ -171,15 +188,15 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
             records[sources.group_key(found, row["institution"], row["department"])].append(row)
         if row["prescription_kind"] == "regular" and row["issued_on"] <= last:
             latest[key] = row
-    unresolved = [_reference(row, "same_day") for row in headers
-                  if row["prescription_id"] != current and row["issued_on"] == issued_on
+    unresolved = [(row, "same_day") for row in headers
+                  if row["prescription_id"] != current_id and row["issued_on"] == issued_on
                   and sources.group_key(row["source_key"], row["institution"], row["department"]) not in latest]
     former_days = _former_regular_days(db, editions, latest)
     excluded = set()
     for key, row in list(latest.items()):
         if (key, row["issued_on"]) in former_days:
             excluded.add(row["prescription_id"])
-            unresolved.append(_reference(latest.pop(key), "multiple_papers"))
+            unresolved.append((latest.pop(key), "multiple_papers"))
     if excluded:
         result["previous"] = [item for item in result["previous"] if item["prescription_id"] not in excluded]
     for item in result["previous"]:
@@ -190,7 +207,9 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
         ident = item["prescription_id"]
         item["used_positions"] = (list(range(1, item["drug_count"] + 1)) if ident in whole
                                   else sorted(rows.get(ident, ())))
-    result["unresolved"] = unresolved + [_reference(row, "unreadable") for row in latest.values()]
+    unresolved.extend((row, "unreadable") for row in latest.values())
+    series = _source(db, current) if current and unresolved else None
+    result["unresolved"] = list(_unresolved(unresolved, directory, series))
     return result
 
 
@@ -204,9 +223,8 @@ def _source(db, values):
     return key, search_fold(department)
 
 
-def _matches(item, source):
-    return (item["effective_source_id"] is not None
-            and (item["effective_source_id"], search_fold(item["department"])) == source)
+def _matches(item, source, key="effective_source_id"):
+    return item[key] is not None and (item[key], search_fold(item["department"])) == source
 
 
 def _identities(lines):
@@ -346,7 +364,9 @@ def references(db, result, current):
     elif not series[0]:
         issues.add("source_unknown")
     elif not item:
-        issues.add("unreadable" if {"reason": "unreadable"} in result["unresolved"] else "no_previous_regular")
+        issues.update(ref["reason"] for ref in result["unresolved"])
+        if not issues:
+            issues.add("no_previous_regular")
     copied = "copy_origin" in current or current.get("copied_from") is not None
     if item and copied and (
             current.get("copied_from") != item["prescription_id"]

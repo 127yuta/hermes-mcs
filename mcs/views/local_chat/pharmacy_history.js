@@ -793,6 +793,8 @@ const rxRegularReason = reason => Object.hasOwn(RX_REGULAR_REASONS, reason) ? RX
 const rxSourceEdition = source => `処方ID ${source.prescription_id}・第${source.version}版`;
 const rxRegularIssue = issue => [issue.issued_on && dayLabel(issue.issued_on),
   issue.prescription_id && rxSourceEdition(issue), rxRegularReason(issue.reason)].filter(Boolean).join("　");
+const rxRegularUnresolved = issues => issues.map(issue => el("div",
+  ["前回の定期を保留", issue.institution && rxDoSourceTitle(issue), rxRegularIssue(issue)].filter(Boolean).join("　"), "hc-caution"));
 function rxRegularExceptions(item) {
   const issues = item.issues.map(rxRegularIssue);
   const shared = new Set(item.issues.map(issue => issue.reason));
@@ -842,6 +844,7 @@ async function rxReadRegular(patient, issued, used, on = issued, through = on) {
 function rxRegularMatches(refs, request) {
   const {values} = request;
   return request.regular_references && refs.patient_id === values.patient_id && refs.current == null &&
+    Array.isArray(refs.unresolved) && refs.unresolved.every(issue => typeof issue?.reason === "string") &&
     Array.isArray(refs.matches) && refs.matches.length === values.lines.length &&
     refs.matches.every(({position, reasons, source}, i) => {
       if (position !== i + 1 || !Array.isArray(reasons)) return false;
@@ -853,6 +856,11 @@ function rxRegularMatches(refs, request) {
     });
 }
 
+// Compare like pharmacy_sources.fold_of (NFKC, case folding, no whitespace).
+// Uppercasing also pairs ß with SS and both forms of sigma, but must leave dotless ı distinct.
+const rxSourceFold = value => (value || "").normalize("NFKC").toLowerCase()
+  .replace(/[\p{White_Space}\u001c-\u001f]/gu, "").replace(/[^ı]+/gu, part => part.toUpperCase());
+
 // Keep the two spellings paired with their own department. Blank fields are
 // wildcards only while looking for a source, never when validating the draft.
 function rxRegularSource(item, institution, department, partial = false) {
@@ -860,8 +868,10 @@ function rxRegularSource(item, institution, department, partial = false) {
   if (item.merged_institution) {
     spellings.unshift({institution: item.merged_institution, department: item.merged_department || ""});
   }
-  const matches = (field, value) => (partial && !field.value.trim()) || field.value.trim() === value;
-  return spellings.find(name => matches(institution, name.institution) && matches(department, name.department));
+  const name = institution.value.trim(), dept = department.value.trim();
+  const matches = (input, value) => (partial && !input) || rxSourceFold(input) === rxSourceFold(value);
+  const found = spellings.find(row => matches(name, row.institution) && matches(dept, row.department));
+  return found && {institution: name || found.institution, department: dept || found.department};
 }
 
 const rxRegularDates = ({on, through}) => on === through ? on : `${on}〜${through}`;
@@ -902,7 +912,7 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
       parts.push(el("div", null, "rx-regular-option", choice, ...exceptions));
     }
     if (parts.length && !date) parts.push(el("span", "今回の処方日を入力すると、写せる定期薬を確認できます。", "hc-quiet"));
-    for (const issue of data.unresolved) parts.push(el("span", "前回の定期を保留　" + rxRegularIssue(issue), "hc-caution"));
+    parts.push(...rxRegularUnresolved(data.unresolved.filter(issue => !issue.institution || matches(issue))));
     if (data.omitted && !data.unresolved.length) parts.push(el("span", "読み取れない定期処方があります。履歴を確認してください。", "hc-caution"));
     if (!parts.length) parts.push(el("span", "条件に合う前回の定期はありません。", "hc-quiet", {role: "status"}));
     area.replaceChildren(...parts);
@@ -938,26 +948,38 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
     return query.result;
   };
   // A pending or failed lookup is not evidence that the same source has no regular prescription.
-  const mayHave = source => request?.active() && !request.denied && (!request.data || request.data.omitted ||
-    request.data.unresolved.length || request.data.items.some(item => item.source_key === rxDoSourceKey(source)));
+  const mayHave = source => {
+    if (!request?.active() || request.denied) return false;
+    const {data} = request, key = rxDoSourceKey(source);
+    return !data || data.omitted && !data.unresolved.length ||
+      data.unresolved.some(issue => !issue.institution || rxDoSourceKey(issue) === key) ||
+      data.items.some(item => item.source_key === key);
+  };
   return {area, load, clear, draw, mayHave, sync: () => request?.active() ? request.result : load()};
 }
 
-// Only the current draft's dates can survive an explicit replacement of the same
-// edition. Name the original rows even if the draft has been reordered.
-function rxRegularReplacement(item, terms, previous, starts) {
+const rxRegularRpNumbers = record => record.rp_numbers || rxRpNumbers(record.lines);
+
+// A start belongs to the whole RP. Show it for newly eligible members before
+// replacing, using only dates entered on retained rows of this same edition.
+function rxRegularReplacement(item, terms, previous, starts, record) {
   const fields = [["照合した開始日", rxRegularDates(terms)]];
   const prior = new Set(previous.positions), keep = new Map(), follow = new Set();
+  const numbers = rxRegularRpNumbers(record), shared = new Map();
+  for (const n of item.positions) {
+    if (prior.has(n) && starts[n]?.day) shared.set(numbers[n - 1], starts[n]);
+  }
   for (const {position, line, status} of item.rows) {
     const was = prior.has(position), eligible = status === "eligible";
     const label = `元の${position}行目 ${line.drug_name}`;
-    const date = starts[position]?.day;
+    const start = was ? starts[position] : shared.get(numbers[position - 1]);
+    const date = start?.day;
     if (was && !eligible) fields.push(["対象から外す薬", label + (date ? `（開始日 ${date}）` : "")]);
     if (!eligible) continue;
-    if (was && date) {
+    if (date) {
       keep.set(position, date);
-      if (starts[position].follow) follow.add(position);
-      fields.push(["開始日を残す薬", `${label}　${date}`]);
+      if (start.follow) follow.add(position);
+      fields.push(was ? ["開始日を残す薬", `${label}　${date}`] : ["追加する薬", `${label}（同じ剤の開始日 ${date}）`]);
     } else fields.push([was ? "開始日未入力" : "追加する薬", label + (was ? "" : "（開始日未入力）")]);
   }
   for (const reason of rxRegularExceptions(item)) fields.push(["除外・保留の理由", reason]);
@@ -967,7 +989,7 @@ function rxRegularReplacement(item, terms, previous, starts) {
 // Source line IDs stay in the original edition. References within a draft use the
 // compacted line, RP, group and mixture numbers. Never narrow a shared instruction.
 function rxRegularDraft(record, item, starts) {
-  const all = rxStoredLines(record), numbers = record.rp_numbers || rxRpNumbers(all);
+  const all = rxStoredLines(record), numbers = rxRegularRpNumbers(record);
   const line = new Map(item.positions.map((n, i) => [n, i + 1]));
   const rp = new Map(), group = new Map(), mix = new Map();
   const complete = positions => positions.every(n => line.has(n));

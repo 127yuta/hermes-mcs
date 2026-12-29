@@ -1259,12 +1259,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (changes.length > shown) parts.push(el("details", null, "", el("summary", `ほか${changes.length - shown}件`), list(changes.slice(shown))));
     } else parts.push(el("h3", "前回との違い"), el("p", rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
     if (data.regular_references) {
-      const rows = data.regular_references.matches.map(({position, source, reasons}) => {
-        const result = source ? `${rxSourceEdition(source)}・元の${source.position}行目` : reasons.map(rxRegularReason).join("・");
+      const {matches, unresolved} = data.regular_references;
+      const shared = new Set(unresolved.map(issue => issue.reason));
+      const rows = matches.map(({position, source, reasons}) => {
+        const result = source ? `${rxSourceEdition(source)}・元の${source.position}行目` :
+          reasons.filter(reason => !shared.has(reason)).map(rxRegularReason).join("・") || "照合を保留";
         return el("li", `${position}行目　${data.lines[position - 1].drug_name}　${result}`);
       });
       parts.push(el("details", null, "rx-regular-references", el("summary", "前回の定期との照合（服用日は変更しません）"),
-        el("ul", null, "rx-differences", ...rows)));
+        ...rxRegularUnresolved(unresolved), el("ul", null, "rx-differences", ...rows)));
     }
     if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
     return parts;
@@ -1438,8 +1441,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (issued.value !== regularCopy.issued_on) issue(issued, "処方日が変わりました。" + again);
     if (kind.value !== "regular") issue(kind, "前回の定期を写した処方は「定期」を選んでください。");
     if (!rxRegularSource(selectedSource, institution, department)) {
-      const name = institution.value.trim();
-      const field = name && [selectedSource.institution, selectedSource.merged_institution].includes(name) ? department : institution;
+      const name = rxSourceFold(institution.value.trim());
+      const field = name && [selectedSource.institution, selectedSource.merged_institution].map(rxSourceFold).includes(name) ? department : institution;
       issue(field, "写し元と医療機関・診療科が異なります。" + again);
     }
     if (fields?.some(key => key.startsWith("regular_copy"))) {
@@ -1556,7 +1559,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       hasEditors(form));
     const generation = edits, selected = ledgerPatient(patientId);
     const replacement = terms && regularCopy && canUseRead() && terms.issued_on === regularCopy.issued_on &&
-      sameDoSource(source, selectedSource) ? rxRegularReplacement(source, terms, selectedSource, copiedStarts()) : null;
+      sameDoSource(source, selectedSource) ? rxRegularReplacement(source, terms, selectedSource, copiedStarts(), copySource) : null;
     if (replacing && !await reviewAction({title: entered ? `入力中の${entered}行を置き換えますか？` : "入力中の内容を置き換えますか？",
       fields: [identity(), terms ? ["前回の定期", `${dayLabel(source.issued_on)}　${rxDoSourceTitle(source)}　${rxSourceEdition(source)}　${rxRegularCount(source)}`] :
         ["前回Do（全行）", doLabel(source)], ...(replacement?.fields || [])],
