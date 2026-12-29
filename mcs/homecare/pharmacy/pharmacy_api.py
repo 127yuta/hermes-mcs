@@ -40,6 +40,8 @@ import pharmacy_inquiries as inquiries
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
 import pharmacy_change_impact
 import pharmacy_change_reasons
+import pharmacy_medication_changes as medication
+import pharmacy_medication_review
 import pharmacy_change_worklist
 import pharmacy_hearings
 import pharmacy_goals
@@ -56,6 +58,7 @@ import pharmacy_state_review
 import pharmacy_statistics
 import pharmacy_wishes
 import pharmacy_discharge
+import pharmacy_care_transitions
 import pharmacy_symptoms
 import pharmacy_matching
 import pharmacy_brief_digest
@@ -592,6 +595,14 @@ def _office_list(rows):
     return rows[:OFFICE_LIST_LIMIT], len(rows) > OFFICE_LIST_LIMIT
 
 
+def _read_discharge(db, params, ctx):
+    if params.get("part") == "care-transitions":
+        return pharmacy_care_transitions.read(db, params, ctx)
+    if {"part", "prescription", "position", "through", "current", "current_version", "revision"} & params.keys():
+        raise ValueError("bad_request")
+    return pharmacy_discharge.read(db, params, ctx)
+
+
 def _read_residuals(db, params, ctx):
     visit = _optional_id(params.get("visit"))
     patient = _id(params.get("patient"))
@@ -790,16 +801,18 @@ def _write_prep_default(db, body, op, ctx):
 
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
+    if params.get("part") in ("medication-changes", "previous-regular"):
+        return pharmacy_medication_review.read(db, patient_id, params)
     residual = params.get("residual") == "1"
+    instruction_options = {"include_empty_instructions": True} if residual else {"include_instruction_state": True}
     if "id" in params:
-        record = prescriptions.prescription(db, _id(params["id"]), for_review=True,
-                                             include_empty_instructions=residual)
+        record = prescriptions.prescription(db, _id(params["id"]), for_review=True, **instruction_options)
         if record["patient_id"] != patient_id:
             raise ValueError("not_found")
         result = {"items": [record], "more": False}
     else:
         result = page(lambda limit, offset: prescriptions.for_patient(
-            db, patient_id, limit=limit, offset=offset, include_empty_instructions=residual), params, size=20)
+            db, patient_id, limit=limit, offset=offset, **instruction_options), params, size=20)
     if "id" not in params or params.get("revision") == "1":
         # Corrections and voids increment the version. Prescriptions are never moved
         # between patients or deleted. Read the revision in the same snapshot as the page.
@@ -1072,7 +1085,8 @@ READS = {
     "wish-goals": homecare_registry.read(pharmacy_goals.read, subject="patient"),
     **pharmacy_matching.READS,
     "symptoms": homecare_registry.read(pharmacy_symptoms.read, subject="patient"),
-    "discharge": homecare_registry.read(pharmacy_discharge.read, subject="patient"),
+    "discharge": homecare_registry.read(_read_discharge, subject="patient",
+        row_refs=(*_PAPER_RX, ("current", "pharmacy_prescriptions", "prescription_id", False))),
     "outcomes": homecare_registry.read(pharmacy_outcomes.read, subject="patient"),
     "problems": homecare_registry.read(problems.list_problems, subject="patient"),
     "problem": homecare_registry.read(problems.detail, subject="patient"),
@@ -1493,7 +1507,9 @@ def _write_prescription_create(db, body, op, ctx):
     if "request_key" not in body:
         # A read can expire before we know whether its registration committed.
         # Only the dated receipt can establish that outcome without a second write.
-        if body.get("read") is not None or body.get("dispensing_link") is not None:
+        values = body.get("values")
+        if (body.get("read") is not None or body.get("dispensing_link") is not None
+                or isinstance(values, dict) and (values.get("medication_changes") or "regular_copy" in values)):
             raise InvalidFields(["request_key"])
         return _register_prescription(db, body, ctx, sample)
     actor, staff_id = ctx.actor, ctx.staff_id
@@ -1501,6 +1517,7 @@ def _write_prescription_create(db, body, op, ctx):
             or "actor" in body and (type(body["actor"]) is not int or body["actor"] != actor)):
         raise ValueError("actor_required")
     with transaction(db):
+        medication.check_writer(db, body.get("values"), ctx)
         if body.get("confirm_periods") is True or body.get("dispensing_link") is not None:
             pharmacy_staff.require_pharmacist(db, actor, ctx.registry)
         else:
@@ -1514,6 +1531,8 @@ def _write_prescription_create(db, body, op, ctx):
                           "AND version=? AND voided_at IS NULL",
                           (record["prescription_id"], record["patient_id"], record["version"])).fetchone():
             raise Conflict("version_conflict")
+        if record.get("medication_changes") or "regular_copy" in body["values"]:
+            medication.recheck_receipt(db, record, regular="regular_copy" in body["values"])
         dispensing_api.recheck_combined(db, body, answer, ctx)
         # A source merge or undo does not change the prescription's version.
         result = _prescription_result(db, record)
@@ -1593,6 +1612,7 @@ def _write_prescription_preview(db, body, op, ctx):
     prescription_id = None if edited in (None, "") else _id(edited)
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
     values = body.get("values")
+    medication.check_writer(db, values, ctx, preview=True)
     if isinstance(values, dict) and ctx.allowed is not None:
         homecare_links.require_patient_scope(db, values.get("patient_id"), ctx.allowed)
         homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id",
@@ -1613,7 +1633,7 @@ def _write_prescription_preview(db, body, op, ctx):
     selection = draft["selection"]
     previous = selection["previous"]
     shown = read_matches.display(draft) if "matches" in draft else {}
-    for field in ("registration", "instructions"):
+    for field in ("registration", "instructions", *medication.INPUTS):
         if field in draft:
             shown[field] = draft[field]
     if "instruction_comparison" in selection:
@@ -1657,6 +1677,7 @@ def _write_prescription_update(db, body, op, ctx):
         raise InvalidFields(["read"])  # 読み取りは新しい登録だけに付く
     _use_dispensed_on(body)
     with transaction(db):
+        medication.check_writer(db, body.get("values"), ctx)
         before = prescriptions.prescription(db, _id(body.get("id")))
         record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"),
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),

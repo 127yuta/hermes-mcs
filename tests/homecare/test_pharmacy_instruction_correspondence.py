@@ -11,11 +11,13 @@ import homecare_document_pipeline as pipeline
 import homecare_documents
 import homecare_links
 import homecare_organizations as organizations
+from homecare_records import InvalidFields
 from homecare_store import Conflict, audit, transaction
 from homecare_testkit import REGISTRY, staff
 import homecare_visits
 import pharmacy_api
 import pharmacy_change_documents as change_documents
+import pharmacy_copy as copying
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_sources as documents
@@ -23,10 +25,11 @@ import pharmacy_instruction_diff as diff
 from pharmacy_instructions import MAX_INSTRUCTIONS
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
+import pharmacy_previsit as previsit
 import pharmacy_read_session as session
 import pharmacy_records_reports as reports
 import pharmacy_visit_report as visit_report
-from rx_testkit import line
+from rx_testkit import historical, line
 from scope_read_testkit import confirmed_report
 from techo_testkit import encode, example, oral_rp
 from test_pharmacy_missing_target_prep import _injection
@@ -47,6 +50,28 @@ def _course(order, *instructions):
     rows = [line(f"合成薬{name}錠５ｍｇ", pos, days=7, drug_code={"A": "690000001", "B": "690000002"}[name])
             for pos, name in enumerate(order, 1)]
     return {"lines": rows, "prep_groups": [], "mixes": [], "instructions": list(instructions)}
+
+
+def _morning_group():
+    course = _course("AB", _packing(1, scope="group"))
+    course["prep_groups"] = [{"group_no": 1, "kind": "one_pack", "timings": ["morning"], "positions": [2]}]
+    return course
+
+
+def _mixture():
+    course = _course("AB", {"kind": "mixing", "origin": {"kind": "manual"}, "status": "confirmed",
+                             "targets": [{"scope": "mix", "number": 1}], "value": {"method": "compound"}})
+    for row in course["lines"]:
+        row.update(rp_no=1, mix_no=1)
+    course["mixes"] = [{"mix_no": 1, "rp_no": 1, "ratio_text": "1:2"}]
+    return course
+
+
+def _missing_members():
+    return ((2, _morning_group(), "DELETE FROM pharmacy_prescription_prep_members WHERE prescription_id=?",
+             "prep_groups.1.positions"),
+            (5, _mixture(), "DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=2",
+             "mixes.1"))
 
 
 def _timed_packing():
@@ -397,6 +422,40 @@ class TestStoredInstructionCorrespondence(TestCase):
             removed = reports.instruction_summary_for_visit(case.db, case.pid, day)
         assert [i["reason"] for i in removed["report"]["items"]] == ["prescribed_only"] * 2
 
+    def test_visit_requires_a_stored_rp_before_reporting_an_addition_or_removal(self):
+        case = self.case
+        legacy = {"lines": [{"drug_name": "合成旧薬", "usage": "合成用法", "days": 7}]}
+        historical(case.db, self.request("2026-12-01", legacy)["values"], actor=case.actor)
+        added = case.save(self.request("2026-12-02", _course("AB", _packing(1, scope="rp"))))
+        later = case.save(self.request("2026-12-03", _course("AB", _packing(1, scope="rp"))))
+        cleared = self.correct(later, {"instructions": []})
+        dates = {(case.pid, rx["issued_on"]) for rx in (added, cleared)}
+
+        # The cleared edition no longer references its old RP. The legacy partner never had RP numbers.
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1",
+                            (cleared["prescription_id"],))
+        with _line_reads(case.db, 0):
+            valid = reports.instruction_summaries_for_visits(case.db, dates)
+        for rx, reason in ((added, "dispensed_only"), (cleared, "prescribed_only")):
+            summary = valid[case.pid, rx["issued_on"]]
+            assert summary["has_changes"] and not summary["has_unconfirmed"]
+            item, = summary["report"]["items"]
+            assert item["reason"] == reason and item["targets"] == _packing(1, scope="rp")["targets"]
+
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1",
+                            (added["prescription_id"],))
+        assert case.history(added["prescription_id"])["instruction_state"] == "unreadable"
+        with _line_reads(case.db, 1):
+            broken = reports.instruction_summaries_for_visits(case.db, dates)
+        for rx, reason in ((added, "missing_target"), (cleared, "missing_previous_target")):
+            summary = broken[case.pid, rx["issued_on"]]
+            assert not summary["has_changes"] and summary["has_unconfirmed"]
+            for items in (summary["unconfirmed_items"], summary["visit_sheet"]["items"], summary["report"]["items"]):
+                item, = items
+                assert item["reason"] == reason and item["status"] == "uncomparable" and not item["targets"]
+
     def test_missing_group_member_is_neither_an_addition_nor_a_removal(self):
         case = self.case
         first, last = "2026-12-10", "2026-12-14"
@@ -435,6 +494,212 @@ class TestStoredInstructionCorrespondence(TestCase):
         assert current["problems"] == ["evidence_corrected"]
         for field in ("values", "evidence", "header", "digest"):
             assert current[field] == saved[field]
+
+    def test_empty_morning_group_and_single_surviving_mix_member_never_authorize_a_change_or_copy(self):
+        case = self.case
+        for day, course, delete, field in _missing_members():
+            with self.subTest(field=field):
+                source = f"合成医院{day}"
+                first, current, last = (f"2026-12-0{n}" for n in (day - 1, day, day + 1))
+                prior = case.save(self.request(first, _course("AB"), institution=source))
+                saved = case.save(self.request(current, course, institution=source))
+                key = saved["prescription_id"]
+                params = {"patient": case.pid, "previous": "1"}
+                page = pharmacy_api.read(case.db, "prescriptions", params)
+                assert page["previous"][0]["prescription_id"] == key
+                assert page["items"][0]["instruction_state"] == "present"
+                with transaction(case.db):
+                    case.db.execute(delete, (key,))
+                page = pharmacy_api.read(case.db, "prescriptions", params)
+                assert page["previous_omitted"] == "latest"
+                assert not {key, prior["prescription_id"]} & {r["prescription_id"] for r in page["previous"]}
+                for record in (page["items"][0], case.history(key)):
+                    assert record["instruction_state"] == "unreadable" and "instructions" not in record
+                    assert record["unreadable_targets"] == [field] and not record["prep_groups"] and not record["mixes"]
+                with self.assertRaises(InvalidFields) as copy:
+                    prescriptions.draft(case.db, self.request(last, course, copied_from=key)["values"],
+                                        expected_source_version=1, expected_previous_key=f"source:{saved['source_id']}")
+                assert copy.exception.fields == [field]
+                case.save(self.request(last, _course("AB"), institution=source))
+                with _line_reads(case.db, 1):
+                    summaries = reports.instruction_summaries_for_visits(case.db, {(case.pid, d) for d in (current, last)})
+                for date, reason in ((current, "missing_target"), (last, "missing_previous_target")):
+                    summary = summaries[case.pid, date]
+                    assert not summary["has_changes"] and summary["has_unconfirmed"]
+                    for section in ("report", "visit_sheet"):
+                        item, = summary[section]["items"]
+                        assert item["reason"] == reason and item["status"] == "uncomparable"
+                        assert not item["targets"] and "原本" in item["summary"]
+
+    def test_missing_prior_preparation_keeps_current_correction_and_never_uses_an_older_course(self):
+        case = self.case
+        for day, course, delete, field in _missing_members():
+            source = f"合成医院{day}"
+            first, second, last = (f"2026-12-0{n}" for n in (day - 1, day, day + 1))
+            case.save(self.request(first, _course("AB"), institution=source))
+            prior = case.save(self.request(second, course, institution=source))
+            current = case.save(self.request(last, _course("AB", _packing(1)), institution=source))
+            key = current["prescription_id"]
+            body = {"id": key, "expected_version": current["version"], "values": {"note": "合成の訂正"}}
+            original = case.write("preview", body)
+            with transaction(case.db):
+                case.db.execute(delete, (prior["prescription_id"],))
+            with self.subTest(field=field, route="previsit"), _line_reads(case.db, 2):
+                section = previsit.sheet(case.db, case.pid, diff_only=True)["prescription_diff"]
+                assert section == {"state": "unreadable_targets", "items": [], "evidence": [copying.reference(current)],
+                                   "unchosen": copying.reference(prior)}
+            with self.subTest(field=field, route="report"), _line_reads(case.db, 2):
+                reading = Mock()
+                changes, listed, shown = visit_report._prescription_lines(case.db, reading, key, ("prescription_changes",))
+                reading.pin.assert_called_once_with(visit_report.PRESCRIPTION, prior["prescription_id"],
+                                                    items=("prescription_changes",))
+                assert shown and listed == copying.document_lines(current)
+                assert len(changes) == 2 and "原本" in changes[1] and "比べられません" in changes[1]
+                assert second in changes[1] and visit_report.NO_CHANGE not in changes
+            with self.subTest(field=field, route="correction"):
+                preview = case.write("preview", body)
+                review = copying.review(case.db, key, "diff")
+                for result in (preview, review):
+                    assert result["comparison_state"] == "unreadable_targets" and result["previous"] is None
+                    assert result["unchosen"] == copying.reference(prior)
+                assert not preview["differences"] and not any(preview["marks"].values())
+                assert "instruction_comparison" not in preview and original["digest"] != preview["digest"]
+                with self.assertRaises(InvalidFields) as stale:
+                    case.save(body, expected_digest=original["digest"])
+                assert stale.exception.fields == ["expected_digest"]
+                saved = case.save(body, expected_digest=preview["digest"])
+                assert saved["note"] == body["values"]["note"] and saved["version"] == current["version"] + 1
+                assert saved["instructions"] == current["instructions"] and saved["lines"] == current["lines"]
+                assert case.history(prior["prescription_id"])["unreadable_targets"] == [field]
+
+    def test_report_and_copy_review_bind_the_actual_unreadable_predecessor(self):
+        case = self.case
+        older = case.save(self.request("2026-12-01", _morning_group()))
+        prior = case.save(self.request("2026-12-02", _morning_group()))
+        current = case.save(self.request("2026-12-03", _course("AB")))
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_prep_members WHERE prescription_id IN (?,?)",
+                            (older["prescription_id"], prior["prescription_id"]))
+        key = current["prescription_id"]
+        review = copying.review(case.db, key, "diff")
+        assert review["unchosen"] == copying.reference(prior)
+        doc = homecare_documents.get(case.db, REGISTRY, self.confirmed_visit_report(current["issued_on"]))
+        evidence = doc["evidence"]["prescription_changes"]
+        assert [visit_report.PRESCRIPTION.code, prior["prescription_id"]] in evidence
+        assert [visit_report.PRESCRIPTION.code, older["prescription_id"]] not in evidence
+        assert [visit_report.PRESCRIPTION.code, prior["prescription_id"]] not in doc["evidence"]["prescription_list"]
+        assert "原本" in doc["values"]["prescription_changes"][-1]
+        prescriptions.void(case.db, prior["prescription_id"], "entry_error", "",
+                           expected_version=prior["version"], actor=case.actor)
+        latest = copying.review(case.db, key, "diff")
+        assert latest["comparison_state"] == review["comparison_state"] == "unreadable_targets"
+        assert latest["unchosen"] == copying.reference(older)
+        with self.assertRaises(Conflict):
+            copying.copy_text(case.db, key, "diff", expected_digest=review["digest"], actor=case.actor)
+
+    def test_missing_current_preparation_never_lists_partial_contents_or_allows_a_correction(self):
+        case = self.case
+        case.save(self.request("2026-12-01", _course("AB")))
+        current = case.save(self.request("2026-12-02", _mixture()))
+        key = current["prescription_id"]
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=2", (key,))
+        with self.assertRaises(InvalidFields):
+            case.write("preview", {"id": key, "expected_version": 1, "values": {"note": "合成の訂正"}})
+        section = previsit.sheet(case.db, case.pid, diff_only=True)["prescription_diff"]
+        assert section == {"state": "unreadable_targets", "items": [], "evidence": [copying.reference(current)],
+                           "unchosen": None}
+        doc = homecare_documents.get(case.db, REGISTRY, self.confirmed_visit_report(current["issued_on"]))
+        for field in ("prescription_changes", "prescription_list"):
+            notice, = doc["values"][field]
+            assert "原本" in notice and "載せていません" in notice and "合成薬" not in notice
+            assert [visit_report.PRESCRIPTION.code, key] in doc["evidence"][field]
+
+    def test_every_group_and_mix_target_must_exist_on_both_sides(self):
+        case = self.case
+        groups = _course("AB", _packing(1, 2, scope="group"))
+        groups["prep_groups"] = [{"group_no": n, "kind": "one_pack", "positions": [n]} for n in (1, 2)]
+        prior = case.save(self.request("2026-12-01", groups))["prescription_id"]
+        mixes = _mixture()
+        mixes["lines"].extend(dict(row, mix_no=2, rp_no=2) for row in _course("AB")["lines"])
+        mixes["mixes"].append({"mix_no": 2, "rp_no": 2, "ratio_text": "2:1"})
+        item, = mixes["instructions"]
+        item["value"]["method"] = "at_use"
+        item["targets"].append({"scope": "mix", "number": 2})
+        current = case.save(self.request("2026-12-02", mixes))["prescription_id"]
+        with transaction(case.db):
+            # The remaining preparations are valid. One target of each sealed instruction is missing.
+            for table in ("pharmacy_prescription_prep_members", "pharmacy_prescription_prep_groups"):
+                case.db.execute(f"DELETE FROM {table} WHERE prescription_id=? AND group_no=2", (prior,))
+            case.db.execute("UPDATE pharmacy_prescription_lines SET mix_no=NULL WHERE prescription_id=? AND mix_no=2",
+                            (current,))
+            case.db.execute("DELETE FROM pharmacy_prescription_mixes WHERE prescription_id=? AND mix_no=2", (current,))
+        for key in (prior, current):
+            assert case.history(key)["unreadable_targets"] == ["instructions.1.targets"]
+        with _line_reads(case.db, 1):
+            summary = reports.instruction_summary_for_visit(case.db, case.pid)
+        assert not summary["has_changes"] and summary["has_unconfirmed"]
+        for section in ("report", "visit_sheet"):
+            items = summary[section]["items"]
+            assert [i["reason"] for i in items] == ["missing_target", "missing_previous_target"]
+            assert all(not i["targets"] for i in items)
+
+    def test_broken_preparations_without_a_seal_are_local_and_sparse_members_are_not_renumbered_in_storage(self):
+        case = self.case
+        good = _mixture()
+        group = _morning_group()
+        good["prep_groups"] = group["prep_groups"]
+        good["instructions"] += group["instructions"]
+        saved = case.save(self.request("2026-12-01", good))
+        valid = saved["prescription_id"]
+        with transaction(case.db):
+            for table in ("pharmacy_prescription_lines", "pharmacy_prescription_prep_members"):
+                case.db.execute(f"UPDATE {table} SET position=8 WHERE prescription_id=? AND position=2", (valid,))
+        broken = set()
+        for day, (course, damage) in enumerate((
+                (_morning_group(), "DELETE FROM pharmacy_prescription_prep_groups WHERE prescription_id=?"),
+                (_morning_group(), "UPDATE pharmacy_prescription_prep_members SET position=1 WHERE prescription_id=?"),
+                (_mixture(), "DELETE FROM pharmacy_prescription_mixes WHERE prescription_id=?"),
+                (_mixture(), "UPDATE pharmacy_prescription_mixes SET rp_no=2 WHERE prescription_id=?"),
+                (_mixture(), "UPDATE pharmacy_prescription_lines SET rp_no=2 WHERE prescription_id=? AND position=2"),
+        ), 2):
+            course["instructions"] = []
+            key = case.save(self.request(f"2026-12-0{day}", course, institution=f"合成別院{day}"))["prescription_id"]
+            with transaction(case.db):
+                case.db.execute(damage, (key,))
+            broken.add(key)
+        page = pharmacy_api.read(case.db, "prescriptions", {"patient": case.pid, "previous": "1"})
+        assert page["previous_omitted"] == "latest" and [r["prescription_id"] for r in page["previous"]] == [valid]
+        assert {r["prescription_id"] for r in page["items"] if r["instruction_state"] == "unreadable"} == broken
+        current = page["items"][-1]
+        assert current["instruction_state"] == "present" and current["instructions"] == saved["instructions"]
+        assert current["prep_groups"] == saved["prep_groups"] and current["mixes"] == saved["mixes"]
+        assert [row["position"] for row in prescriptions.prescription(case.db, valid, positions=True)["lines"]] == [1, 8]
+        with _line_reads(case.db, 1):
+            summaries = reports.instruction_summaries_for_visits(
+                case.db, {(case.pid, row["issued_on"]) for row in page["items"]})
+        intact = summaries.pop((case.pid, saved["issued_on"]))
+        assert not intact["has_unconfirmed"] and not intact["has_changes"] and not intact["report"]["items"]
+        assert {s["prescription_id"] for s in summaries.values()} == broken
+        assert all(s["report"]["items"][0]["reason"] == "missing_target" and not s["has_changes"]
+                   for s in summaries.values())
+
+    def test_existing_component_or_diluent_that_left_the_mix_is_not_a_valid_target(self):
+        case = self.case
+        with patch("pharmacy_rx_products._lookup", return_value={}):
+            for position in (2, 3):
+                course = _injection()
+                for row in course["lines"][1:]:
+                    row["mix_no"] = 1
+                course["mixes"] = [{"mix_no": 1, "rp_no": 1}]
+                course["instructions"][0]["targets"] = [{"scope": "mix", "number": 1}]
+                key = case.save(self.request(f"2026-12-0{position}", course))["prescription_id"]
+                with transaction(case.db):
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET mix_no=NULL, mixing=NULL "
+                                    "WHERE prescription_id=? AND position=?", (key, position))
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET mix_no=1, mixing=1 "
+                                    "WHERE prescription_id=? AND position=1", (key,))
+                assert case.history(key)["unreadable_targets"] == ["instructions.1.targets"]
 
     def test_first_missing_target_is_identical_in_daily_and_monthly_staff_views(self):
         case, first, last = self.case, "2026-12-10", "2026-12-14"
@@ -607,6 +872,180 @@ class TestStoredInstructionCorrespondence(TestCase):
         saved = self.case.save(self.case.request(instructions=[_packing(1)]))
         result = self.compare(saved, key, expected_version=1, pairs=_pairs(1))
         assert result["instruction_comparison"]["summary"]["prescribed_only"] == 1
+
+    def test_history_distinguishes_empty_and_cleared_only_on_display_reads(self):
+        case = self.case
+        empty = case.save(self.request("2026-12-01", _course("A")))
+        prior = case.save(self.request("2026-12-02", _course("A", _packing(1))))
+        cleared = self.correct(prior, {"instructions": []})
+        cleared = self.correct(cleared, {"note": "合成の追記"})
+        present = case.save(self.request("2026-12-03", _course("B", _packing(1))))
+        saved = [present, cleared, empty]
+        assert prescriptions.for_patient(case.db, case.pid) == saved
+        assert all("instruction_state" not in row for row in saved)
+        assert not case.db.execute("""
+            SELECT 1 FROM audit_events WHERE kind LIKE 'pharmacy.prescription.%' AND
+              (json_type(before_json, '$.instruction_state') IS NOT NULL OR
+               json_type(after_json, '$.instruction_state') IS NOT NULL)""").fetchone()
+
+        params = {"patient": case.pid}
+        before, statements = case.db.total_changes, []
+        case.db.set_trace_callback(statements.append)
+        try:
+            page = pharmacy_api.read(case.db, "prescriptions", params)
+        finally:
+            case.db.set_trace_callback(None)
+        assert sum("pharmacy_instruction_versions" in sql for sql in statements) == 1
+        assert sum("pharmacy_instruction_targets" in sql for sql in statements) == 1
+        assert page["history_revision"] == str(sum(row["version"] for row in saved))
+        residual = pharmacy_api.read(case.db, "prescriptions", {**params, "residual": "1"})["items"]
+        for row, shown, remaining, state in zip(saved, page["items"], residual, ("present", "cleared", "empty"), strict=True):
+            key = row["prescription_id"]
+            for record in (shown, case.history(key)):
+                assert record["instruction_state"] == state and "instruction_version" not in record
+                assert prescriptions.public_record(record) == row
+                assert dispensing.content_digest(record) == dispensing.content_digest(row)
+                assert ("instructions" in record) == (state == "present")
+            detail, = pharmacy_api.read(case.db, "prescriptions", {**params, "residual": "1", "id": key})["items"]
+            for record in (remaining, detail):
+                assert not {"instruction_state", "instruction_version"} & record.keys()
+                assert record["instructions"] == row.get("instructions", []) and "residual_day_reasons" in record
+        assert case.db.total_changes == before
+
+    def test_history_preserves_ordered_targets_and_never_infers_empty_from_missing_information(self):
+        case = self.case
+        retained = case.save(self.request("2026-12-01", _course("AB", _packing(2))))
+        broken = case.save(self.request("2026-12-02", _course("AB", _packing(1), _packing(2))))
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE position=1 AND prescription_id IN (?,?)",
+                            (retained["prescription_id"], broken["prescription_id"]))
+        missing, current = pharmacy_api.read(case.db, "prescriptions", {"patient": case.pid})["items"]
+        for record in (current, case.history(retained["prescription_id"])):
+            assert record["instruction_state"] == "present" and record["instructions"] == [_packing(1)]
+            assert "position" not in record["lines"][0]
+        for record in (missing, case.history(broken["prescription_id"])):
+            assert record["instruction_state"] == "unreadable" and "instructions" not in record
+            assert record["unreadable_targets"] == ["instructions.1.targets"]
+
+        # An older projection without the exact pointer cannot establish a zero count.
+        headers = case.db.execute("SELECT prescription_id, patient_id, version FROM pharmacy_prescriptions")
+        records = prescriptions._with_lines(case.db, headers, for_review=True, include_instruction_state=True)
+        assert len(records) == 2
+        assert all(row["instruction_state"] == "unavailable" and "instructions" not in row for row in records)
+
+    def test_missing_first_rp_blocks_both_a_lost_target_and_a_shifted_survivor(self):
+        case = self.case
+        lost = case.save(self.request("2026-12-01", _course("ABA", _packing(1, scope="rp"))))
+        course = _course("ABA", _packing(2, scope="rp"))
+        course["prep_groups"] = [{"group_no": 1, "kind": "one_pack", "positions": [3]}]
+        current = case.save(self.request("2026-12-02", course))
+        key = current["prescription_id"]
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE position=1 AND prescription_id IN (?,?)",
+                            (lost["prescription_id"], key))
+
+        page = pharmacy_api.read(case.db, "prescriptions", {"patient": case.pid, "previous": "1"})
+        assert page["previous"] == [] and page["previous_omitted"] == "latest"
+        for record in (*page["items"], case.history(key), case.history(lost["prescription_id"])):
+            assert record["rp_numbers"] == [2, 3]
+            assert record["instruction_state"] == "unreadable" and "instructions" not in record
+            assert record["unreadable_targets"] == ["instructions.1.targets"] and not record["prep_groups"]
+        with _line_reads(case.db, 1):
+            changes = pharmacy_api.read(case.db, "prep-changes", {"patient_id": case.pid})
+        assert changes == {"items": [], "unreadable": 2, "more": False}
+        with _line_reads(case.db, 1):
+            summary = reports.instruction_summary_for_visit(case.db, case.pid, current["issued_on"])
+        assert not summary["has_changes"] and summary["has_unconfirmed"]
+        assert [item["reason"] for item in summary["report"]["items"]] == ["missing_target", "missing_previous_target"]
+
+        # Even an editor that already renumbered the remaining rows must not transfer RP 2 to the former RP 3.
+        edited = _course("BA", _packing(2, scope="rp"))
+        with self.assertRaises(InvalidFields) as preview:
+            prescriptions.draft(case.db, edited, prescription_id=key)
+        with self.assertRaises(InvalidFields) as update:
+            prescriptions.update(case.db, key, edited, expected_version=1, actor=case.actor)
+        with self.assertRaises(InvalidFields) as copy:
+            values = self.request("2026-12-03", edited, copied_from=key)["values"]
+            prescriptions.draft(case.db, values, expected_source_version=1)
+        for error in (preview, update, copy):
+            assert error.exception.fields == ["instructions.1.targets"]
+        assert case.history(key)["version"] == 1
+
+    def test_repeated_nonadjacent_rp_cannot_reassign_line_or_group_by_display_order(self):
+        case = self.case
+        for n, scope in enumerate(("line", "group"), 1):
+            course = _course("ABA", _packing(2 if scope == "line" else 1, scope=scope))
+            if scope == "group":
+                course["prep_groups"] = [{"group_no": 1, "kind": "one_pack", "positions": [2]}]
+            saved = case.save(self.request(f"2026-12-0{n}", course))
+            key = saved["prescription_id"]
+            with transaction(case.db):
+                case.db.execute("UPDATE pharmacy_prescription_lines SET rp_no=1 WHERE prescription_id=? AND position=3",
+                                (key,))
+            record = case.history(key)
+            assert record["rp_numbers"] == [1, 2, 1]
+            assert record["instruction_state"] == "unreadable" and "instructions" not in record
+            assert not record["prep_groups"] and record["unreadable_targets"]
+            page = pharmacy_api.read(case.db, "prescriptions", {"patient": case.pid, "previous": "1"})
+            assert page["previous"] == [] and page["previous_omitted"] == "latest"
+            with self.assertRaises(InvalidFields):
+                self.correct(saved, course)
+            assert case.history(key)["version"] == 1
+
+    def test_each_rp_target_needs_a_complete_ordered_numbering_even_after_a_valid_line_target(self):
+        case = self.case
+        course = _course("ABA", _packing(2), _packing(3, 1, scope="rp"))
+        key = case.save(self.request("2026-12-01", course))["prescription_id"]
+        for numbers in ((1, 2, 2), (1, 3, 3), (1, 3, 2), (1, None, 3), (None, None, None)):
+            with self.subTest(numbers=numbers):
+                with transaction(case.db):
+                    case.db.executemany("UPDATE pharmacy_prescription_lines SET rp_no=? WHERE prescription_id=? AND position=?",
+                                        [(n, key, pos) for pos, n in enumerate(numbers, 1)])
+                record = case.history(key)
+                assert record["unreadable_targets"] == ["instructions.2.targets"]
+                assert record["instruction_state"] == "unreadable" and "instructions" not in record
+                with _line_reads(case.db, 1):
+                    summary = reports.instruction_summary_for_visit(case.db, case.pid, record["issued_on"])
+                item, = summary["visit_sheet"]["items"]
+                assert item["reason"] == "missing_target" and not item["targets"] and not summary["has_changes"]
+
+    def test_rp_components_and_diluent_must_still_belong_to_the_selected_rp(self):
+        case = self.case
+        with patch("pharmacy_rx_products._lookup", return_value={}):
+            for component, diluent in ((2, 3), (3, 2)):
+                course = _injection()
+                value = course["instructions"][0]["value"]
+                value["components"][0]["line_no"], value["diluent"]["line_no"] = component, diluent
+                key = case.save(self.request(f"2026-12-0{component}", course))["prescription_id"]
+                with transaction(case.db):
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET rp_no=2 WHERE prescription_id=? AND position=3",
+                                    (key,))
+                assert case.history(key)["unreadable_targets"] == ["instructions.1.targets"]
+
+    def test_sparse_positions_keep_valid_rp_targets_and_legacy_rows_need_no_rp(self):
+        case = self.case
+        legacy = {"lines": [{"drug_name": f"合成旧薬{name}", "usage": "合成用法", "days": 7} for name in "AB"]}
+        legacy["lines"][0].update(one_pack=True, mixing=True)
+        old = historical(case.db, self.request("2026-12-01", legacy, institution="合成別院")["values"], actor=case.actor)
+        course = _course("ABA", _packing(2, 1, scope="rp"))
+        course["lines"][1]["rp_no"], course["lines"][2]["rp_no"] = 1, 2
+        saved = case.save(self.request("2026-12-02", course))
+        with transaction(case.db):
+            case.db.execute("UPDATE pharmacy_prescription_lines SET position=7 WHERE prescription_id=? AND position=3",
+                            (saved["prescription_id"],))
+        page = pharmacy_api.read(case.db, "prescriptions", {"patient": case.pid, "previous": "1"})
+        assert [item["prescription_id"] for item in page["previous"]] == [saved["prescription_id"], old["prescription_id"]]
+        current, previous = page["items"]
+        assert current["instruction_state"] == "present" and current["instructions"] == course["instructions"]
+        assert current["rp_numbers"] == [1, 1, 2]
+        assert previous["instruction_state"] == "empty" and "unreadable_targets" not in previous
+        assert previous["rp_numbers"] == [1, 1] and all(row["rp_no"] is None for row in previous["lines"])
+        assert previous["lines"][0]["one_pack"] and previous["lines"][0]["mixing"]
+        assert not previous["prep_groups"] and not previous["mixes"]
+        with _line_reads(case.db, 0):
+            assert not reports.instruction_summaries_for_visits(
+                case.db, {(case.pid, rx["issued_on"]) for rx in (old, saved)}, section="report")
+        assert self.correct(saved, {"note": "合成追記"})["instructions"] == course["instructions"]
 
     def test_full_instruction_summary_uses_all_pairs_even_outside_the_line_page(self):
         case = self.case

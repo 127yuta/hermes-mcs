@@ -7,15 +7,10 @@ import homecare_links
 import homecare_records
 import homecare_visits as visits
 import pharmacy_copy as copying
-import pharmacy_directions
 import pharmacy_discharge
 import pharmacy_expected as expected
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
-
-
-def _rx_source(rx):
-    return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department", "version")}
 
 
 def _prescription_diff(db, patient_id):
@@ -23,13 +18,16 @@ def _prescription_diff(db, patient_id):
     diff_section = {"items": [], "state": "none", "evidence": [], "unchosen": None}
     if current is not None:
         selection = copying.select_comparison(db, current)
+        if selection["state"] == "unreadable_direction":
+            return {"items": [], "state": selection["state"], "evidence": [], "unchosen": None,
+                    "comparison_basis": {key: current[key] for key in ("prescription_id", "version")}}
         previous = selection["previous"]
-        diff_section = {"items": [], "state": selection["state"], "evidence": [_rx_source(current)],
+        diff_section = {"items": [], "state": selection["state"], "evidence": [copying.reference(current)],
                         "unchosen": selection["unchosen"]}
         if previous is not None:
             lines = copying.display_differences(copying.course_details(previous, current))
             diff_section = {"items": lines, "state": "ok" if lines else "no_change",
-                            "evidence": [_rx_source(current), _rx_source(previous)], "unchosen": None}
+                            "evidence": [copying.reference(current), copying.reference(previous)], "unchosen": None}
     return diff_section
 
 
@@ -54,11 +52,7 @@ def sheet(db, patient_id, *, diff_only=False, primary=False, target=None):
 
     Every item carries its evidence (prescription id, record id) so the screen can open it. Sections with no
     material say so plainly — 「該当なし」 — instead of guessing."""
-    try:
-        diff_section = _prescription_diff(db, patient_id)
-    except pharmacy_directions.UnreadableDirection:
-        diff_section = {"items": [], "state": "unreadable_direction", "evidence": [], "unchosen": None,
-                        "comparison_basis": copying.comparison_basis(db, patient_id)}
+    diff_section = _prescription_diff(db, patient_id)
     if diff_only:
         return {"patient_id": patient_id, "prescription_diff": diff_section}
     # The interactive view reads forecast_details independently. The original complete API

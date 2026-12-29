@@ -6822,34 +6822,55 @@
     "homeObservationBasis",
     "homeObservationSummary",
     "homeObservationText",
+    "homePacketEditor",
+    "homePacketMatches",
+    "homePacketMember",
+    "homePacketScope",
+    "homePacketText",
     "homePreviousEditions",
     "homeReference",
+    "homeRequestKeys",
+    "homeRestartReview",
+    "homeTargetEdition",
     "homeTargetText",
     "homeTiming",
-    "pharmacyHomeObservations"
+    "pharmacyHomeObservations",
+    "sameHomeMember"
    ],
    "needs": {
     "ui_kit.js": [
+     "actionHelp",
+     "bindDisclosureEscape",
      "el",
      "fmt",
-     "kv"
+     "kv",
+     "readProblem",
+     "reviewAction"
     ],
     "homecare_registry.js": [
      "WRITE_GUARD_MOVED",
-     "careScopeGuard",
      "hc",
      "patientWriteGuard",
-     "recordActions"
+     "recordActions",
+     "siteDateTime"
     ],
     "editor_drafts.js": [
-     "bindEditorDraft"
+     "bindEditorDraft",
+     "draftDigest",
+     "retireEditorDraft"
     ],
     "record_forms.js": [
+     "RESEND_WINDOW_MS",
      "canWriteNonclinical",
+     "formProblems",
      "formValues",
      "guardForm",
+     "halfWidthNumber",
+     "hasEditors",
      "leaveEditors",
-     "newRequestKey"
+     "newRequestKey",
+     "preserveEditors",
+     "trackEditor"
     ],
     "patient_visits.js": [
      "nextCarryoverForm"
@@ -6991,6 +7012,7 @@
     "rxAmountDetails",
     "rxBolusExceedsLimit",
     "rxByStaff",
+    "rxCheckedTargets",
     "rxControl",
     "rxConversionDetails",
     "rxDoseProblems",
@@ -7401,6 +7423,7 @@
     "RX_MISSING_TARGET_NOTICE",
     "rxAdministration",
     "rxAsNeeded",
+    "rxDisplayIndex",
     "rxDose",
     "rxDoseGroupMethod",
     "rxDoseMarks",
@@ -7412,6 +7435,7 @@
     "rxDrugCaption",
     "rxExclusionText",
     "rxGroupName",
+    "rxInstructionState",
     "rxKnownTimings",
     "rxLineCount",
     "rxMethodLabel",
@@ -7439,6 +7463,18 @@
      "el",
      "rowTable"
     ],
+    "homecare_registry.js": [
+     "careScopeGuard",
+     "dayOf",
+     "hc",
+     "shiftDay"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
+    ],
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
      "RX_EP_FORMS",
@@ -7451,6 +7487,7 @@
      "RX_PREP_KINDS",
      "RX_ROUTES",
      "RX_TIMINGS",
+     "rxCheckedTargets",
      "rxConversionDetails",
      "rxEqual",
      "rxInstructionConfirmation",
@@ -7466,6 +7503,39 @@
     "pharmacy_directions.js": [
      "RX_EP_DUMMY",
      "RX_EP_EDITION"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_prep_plan.js",
+   "provides": [
+    "rxPrepPlan",
+    "rxPrepPlanProblem",
+    "rxPrepPlanState",
+    "rxPrepPlanSupported",
+    "rxPrepTimingsOverlap"
+   ],
+   "needs": {
+    "homecare_registry.js": [
+     "dayOf",
+     "shiftDay"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_PROC_METHODS",
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "rxEqual"
+    ],
+    "pharmacy_rp_table.js": [
+     "RX_MAX_LINES"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxKnownTimings",
+     "rxPeriodsOverlap"
     ]
    },
    "needs_at_load": {}
@@ -7957,6 +8027,7 @@
      "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "rxByStaff",
+     "rxCheckedTargets",
      "rxEnter",
      "rxEqual",
      "rxInput",
@@ -7988,6 +8059,7 @@
      "rxBatchStarts"
     ],
     "pharmacy_dose_view.js": [
+     "RX_MISSING_TARGET_NOTICE",
      "rxAdministration",
      "rxAsNeeded",
      "rxDose",
@@ -8023,6 +8095,7 @@
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
+     "rxCanEnter",
      "rxComparisonLabel",
      "rxIdentity",
      "rxPrepDetails",
@@ -8663,6 +8736,7 @@
      "RX_CODE_SYSTEMS",
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
+     "rxCheckedTargets",
      "rxEqual",
      "rxInstructionSummary",
      "rxPeriodText",
@@ -8687,6 +8761,7 @@
      "rxAsNeeded",
      "rxDoseParts",
      "rxDoseTable",
+     "rxInstructionState",
      "rxLineCount",
      "rxPortionLabel",
      "rxPortionNote",
@@ -9762,6 +9837,7 @@
     "previsitDetails",
     "previsitForecast",
     "previsitNext",
+    "previsitOriginals",
     "previsitPrescription",
     "previsitRead",
     "previsitReader",
