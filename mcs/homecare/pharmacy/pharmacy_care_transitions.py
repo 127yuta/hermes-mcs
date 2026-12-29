@@ -97,8 +97,6 @@ def _first_dose(line, slots, rules, start, end, *, lines):
         value = rule["value"]
         if value.get("start_basis") == "unknown":
             return None
-        if "per_day" not in value and "quantity" not in value:
-            continue
         # Count the original scope, not the one slot being examined or the pack's slot.
         scope = set(rule.get("timings") or slots)
         if not scope.issubset(slots) or value.get("per_day") not in (None, len(scope)):
@@ -123,8 +121,7 @@ def _courses(rx):
     rp_counts = Counter(line.get("rp_no") for line in rx["lines"])
     for n, line in enumerate(rx["lines"], 1):
         slots = tuple(expected.line_timings(line))
-        eligible = bool(slots) and pharmacy_directions.first_dose_matches(
-            line, len(slots), shared=rp_counts[line.get("rp_no")] > 1)
+        shared = rp_counts[line.get("rp_no")] > 1
         rules = expected.line_schedules(rx.get("instructions"), n, line.get("rp_no"))
         # A morning exception must not replace the evening's own dates. Inside
         # each slot only its applicable instructions cover the whole selection.
@@ -155,8 +152,10 @@ def _courses(rx):
                              and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
             end = end.isoformat() if end else None
-            first = (_first_dose(line, slots, known, start, end, lines=rx["lines"])
-                     if confirmed and eligible and not pending else None)
+            first = None
+            if confirmed and slots and not pending and pharmacy_directions.first_dose_matches(
+                    line, len(slots), shared=shared, rules=known):
+                first = _first_dose(line, slots, known, start, end, lines=rx["lines"])
             yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, known)
 
 

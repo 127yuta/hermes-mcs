@@ -610,6 +610,37 @@ class CareTransitions(TestCase):
         return {ref["position"]: ref["current_starts"] for row in rows
                 if "current_starts" in (ref := row["reference"])}
 
+    def test_schedule_and_continuation_must_match_the_confirmed_slots_and_days(self):
+        period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "1", "single": "1", "per_day": 1}
+        notes = ["", "毎日1回", "月曜日のみ服用", "月曜日のみ服用", "毎日1回", "月曜日のみ服用", "退院後の指示を参照", ""]
+        drugs = [_drug(n, **period, supplements=[{"kind": "5", "text": note}] if note else [])
+                 for n, note in enumerate(notes, 1)]
+        rules = [_daily(16, 29, position=n) for n in range(1, len(drugs) + 1)]
+        rules[0]["timings"] = ["morning", "evening"]
+        rules[1] = _schedule(16, 29, [20, 23], position=2)
+        rules[3] = _schedule(16, 29, [18, 25], position=4)
+        rules[5] = _schedule(16, 29, [18, 26], position=6)
+        self.assertEqual(self._first_doses(drugs, rules), {
+            4: [{"starts_on": "2027-01-18", "timings": ["morning"]}],
+            5: [{"starts_on": "2027-01-16", "timings": ["morning"]}],
+            8: [{"starts_on": "2027-01-16", "timings": ["morning"]}],
+        })
+
+    def test_legacy_free_dose_cannot_confirm_the_first_dose(self):
+        prior = self.issue(_drug())
+        rx = historical(self.db, {"patient_id": self.patient, "issued_on": "2027-01-15", "lines": [
+            {"drug_name": "合成旧薬", "dose": "1回1錠", "line_kind": "regular", "days": 14,
+             "usage": "朝", "usage_read": "manual", "timings": ["morning"], "per_day": 1,
+             "daily_quantity": 2, "quantity_unit": "錠", "started_on": "2027-01-16", "ended_on": "2027-01-29"},
+        ]}, actor=self.actor)
+        new = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                             registry=kit.REGISTRY, actor=self.actor)
+        self.confirmed(self.header(discharged_on="2027-01-15"), new)
+        result = self.read(prior, current=new["prescription_id"], current_version=new["version"])
+        row, = _with(result, "discharged")
+        self.assertTrue(row["hold"])
+        self.assertNotIn("current_starts", row["reference"])
+
     def test_initial_dose_needs_a_positive_match_even_when_frequency_is_blank(self):
         period = {"start": "2027-01-16", "end": "2027-01-29", "amount": "2"}
         twice = {**period, "timings": ["morning", "evening"]}
