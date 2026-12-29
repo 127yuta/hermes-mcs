@@ -3,7 +3,7 @@ from collections import defaultdict
 import json
 
 from homecare_records import InvalidFields
-from mcs_util import payload_hash, positive, search_fold
+from mcs_util import payload_hash, positive
 import pharmacy_paper_lifecycle as paper
 from pharmacy_rp import prn_times, read_stored_timings
 from pharmacy_rx_products import product_key
@@ -150,19 +150,25 @@ def _papers(db, days):
 
 def _overlap(products, peer):
     """Only compare codes in the same system. A name can suggest a review, never an exact match."""
+    from pharmacy_read_draft import drug_name_conflict
+
     codes = set()
-    systems = defaultdict(set)
+    names = defaultdict(set)
     for system, code, name in peer.values():
         key = product_key(system, code)
         if key:
             codes.add(key)
-        if folded := search_fold(name):
-            systems[folded].add(system if key else None)
+        if isinstance(name, str) and name.strip():
+            names[system if key else None].add(name)
     overlap, uncertain = [], []
     for position, (system, code, name) in products.items():
-        if (system, code) in codes:
+        key = product_key(system, code)
+        if key in codes:
             overlap.append(position)
-        elif (known := systems.get(search_fold(name))) and (not product_key(system, code) or known != {system}):
+        elif isinstance(name, str) and name.strip() and any(
+                drug_name_conflict(name, other) is None
+                for kind, candidates in names.items() if not key or kind != system
+                for other in candidates):
             uncertain.append(position)
     return overlap, uncertain
 

@@ -28,6 +28,12 @@ def _row(days, rp_no=1):
     return line(rp_no=rp_no, amount="2", portions=["1.5", "0.5"], per_day=2, days=days)
 
 
+def _converted_row():
+    row = _row(14)
+    row["dosage"].update(standard_unit="mg", conversion="2")
+    return row
+
+
 def _origin(first_days=7):
     return paper.clean_paper_origin({"lines": [
         {"origin_key": f"{rp}:1", "origin_position": rp, "rp_no": rp, "seq": 1,
@@ -55,7 +61,7 @@ class TestLegacyPortionCodes(TestCase):
         self.db = self.enterContext(closing(connect(Path(folder) / "synthetic.db")))
         self.actor, self.pid = staff_and_patient(self.db)
 
-    def _history(self, origin, *, stored=False, confirmed=False, registered=None, additional=()):
+    def _history(self, origin, *, stored=False, confirmed=False, registered=None, additional=(), price_links=()):
         # 旧版では原本の両行が残るが、登録明細には繰り上げたRP2の量だけが残る。
         values = {"patient_id": self.pid, "issued_on": "2026-12-17", "institution": "合成診療所",
                   "lines": [registered or _row(14), *additional]}
@@ -69,7 +75,7 @@ class TestLegacyPortionCodes(TestCase):
         saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)
         key = saved["prescription_id"]
         with transaction(self.db):
-            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, origin)
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, origin, price_links=price_links)
             if stored:
                 # 対応表がなく、振り直したRP番号で取得した時点が明細に保存済みの旧版。
                 dosage = {**saved["lines"][0]["dosage"], "portion_codes": ["C1", "C2"]}
@@ -426,9 +432,7 @@ class TestLegacyPortionCodes(TestCase):
     def test_line_comment_preserves_saved_codes_without_inferring_a_conversion(self):
         original = _origin(first_days=14)
         original["lines"].pop()
-        row = _row(14)
-        row["dosage"].update(standard_unit="mg", conversion="2")
-        before = self._history(original, stored=True, registered=row)
+        before = self._history(original, stored=True, registered=_converted_row())
         key = before["prescription_id"]
         edited = {**before["lines"][0], "comment": "合成コメント"}
         codes = edited.pop("portion_codes")
@@ -445,6 +449,79 @@ class TestLegacyPortionCodes(TestCase):
         saved = prescriptions.prescription(self.db, key)
         self.assertEqual(saved["lines"], [{**edited, "portion_codes": codes}])
         self.assertEqual(self._previous_do(saved, timed=True)["portion_codes"], codes)
+
+    def test_linked_yj_comment_keeps_the_saved_times_even_when_the_paper_has_them_in_reverse(self):
+        yj = {"code_system": "yj", "drug_code": "9990000F1001"}
+        links = [["yj", yj["drug_code"], "690000001", "合成薬A"]]
+        for matched in (False, True):
+            with self.subTest(matched=matched):
+                self.pid = patient(self.db, self.actor)["patient_id"]
+                origin = _origin()
+                if matched:
+                    for row in origin["lines"]:
+                        row.update(yj)
+                before = self._history(origin, stored=True, registered={**_row(14), **yj}, price_links=links)
+                key = before["prescription_id"]
+                edited = {**before["lines"][0], "comment": "合成コメント"}
+                codes = edited.pop("portion_codes")
+                values = {"lines": [edited], "prep_groups": [], "mixes": [], "paper_origin": before["paper_origin"]}
+                shown = prescriptions.draft(self.db, values, prescription_id=key)
+                self.assertEqual(shown["lines"], [{**edited, "portion_codes": codes}])
+                checked = {"actor": self.actor, "expected_version": 1, "expected_digest": shown["digest"]}
+                forged = {**values, "lines": [{**edited, "portion_codes": ["C2", "C1"]}]}
+                with self.assertRaises(InvalidFields) as error:
+                    prescriptions.update(self.db, key, forged, **checked)
+                self.assertEqual(error.exception.fields, ["lines.1.portion_codes"])
+                prescriptions.update(self.db, key, values, **checked)
+                saved, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "id": key},
+                                            registry=REGISTRY)["items"]
+                self.assertEqual(saved["lines"], shown["lines"])
+                registered, = saved["three_layer"]["layers"]["registered"]["lines"]
+                self.assertEqual((registered["origin_position"], registered["portion_codes"]),
+                                 (2 if matched else None, codes))
+                self.assertEqual(self._previous_do(saved, timed=True)["portion_codes"], codes)
+
+    def test_verified_code_switch_keeps_the_converted_rows_times_in_both_directions(self):
+        links = [["yj", "9990000F1001", "690000001", "合成薬A"]]
+        saved = self._history(_origin(), stored=True, registered=_converted_row(), price_links=links)
+        key = saved["prescription_id"]
+        for system, code in (("yj", "9990000F1001"), ("mhlw_medicine", "690000001")):
+            edited = {**saved["lines"][0], "code_system": system, "drug_code": code}
+            edited.pop("portion_codes")
+            values = {"lines": [edited], "prep_groups": [], "mixes": [], "paper_origin": saved["paper_origin"]}
+            shown = prescriptions.draft(self.db, values, prescription_id=key)
+            self.assertIsNone(shown["three_layer"]["layers"]["registered"]["lines"][0]["origin_position"])
+            self.assertEqual(shown["lines"], [{**edited, "portion_codes": ["C1", "C2"]}])
+            saved = prescriptions.update(self.db, key, values, actor=self.actor, expected_version=saved["version"],
+                                         expected_digest=shown["digest"])
+            self.assertEqual(saved["lines"], shown["lines"])
+        self.assertEqual(self._previous_do(saved, timed=True)["portion_codes"], ["C1", "C2"])
+
+    def test_unresolved_saved_times_block_an_unverified_code_switch_but_not_a_distinct_drug(self):
+        before = self._history(_origin(), stored=True, registered=_converted_row())
+        key = before["prescription_id"]
+        self.assertIsNone(before["three_layer"]["layers"]["registered"]["lines"][0]["origin_position"])
+        edited = {**before["lines"][0], "code_system": "yj", "drug_code": "9990000F1001"}
+        edited.pop("portion_codes")
+        other = {**edited, "drug_name": "合成薬B"}
+        values = {"lines": [other], "prep_groups": [], "mixes": [], "paper_origin": before["paper_origin"]}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        checked = {"actor": self.actor, "expected_version": 1, "expected_digest": shown["digest"]}
+        for name in ("合成薬A", "合成薬Ａ「甲１」"):
+            ambiguous = {**values, "lines": [{**edited, "drug_name": name}]}
+            with self.subTest(name=name):
+                with self.assertRaises(InvalidFields) as preview:
+                    prescriptions.draft(self.db, ambiguous, prescription_id=key)
+                with self.assertRaises(InvalidFields) as save:
+                    prescriptions.update(self.db, key, ambiguous, **checked)
+                self.assertEqual(preview.exception.fields, ["paper_origin"])
+                self.assertEqual(save.exception.fields, ["paper_origin"])
+        unchanged = prescriptions.prescription(self.db, key)
+        self.assertEqual((unchanged["version"], unchanged["lines"]), (1, before["lines"]))
+        self.assertEqual(self._previous_do(unchanged, timed=True)["portion_codes"], ["C1", "C2"])
+        saved = prescriptions.update(self.db, key, values, **checked)
+        self.assertEqual(saved["lines"], [other])
+        self.assertEqual(paper.registered_codes(saved), [[]])
 
     def test_reordered_portions_still_require_the_original_and_matching_doses(self):
         before = self._history(_origin(), stored=True)

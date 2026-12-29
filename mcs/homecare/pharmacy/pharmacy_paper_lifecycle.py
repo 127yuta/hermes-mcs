@@ -1444,9 +1444,9 @@ class _PaperProducts:
         return result
 
     def bindings(self, lines, targets):
-        compared = self.normalized(lines)
-        rows = [_confirmed_course(paper_row(line), registered=line) for line in compared]
-        return _PaperBindings(compared, targets, rows)
+        # 製品コードをそろえるのは照合値だけ。時点を引き継ぐ先には保存する明細を渡す。
+        rows = [_confirmed_course(paper_row(line), registered=line) for line in self.normalized(lines)]
+        return _PaperBindings(lines, targets, rows)
 
     def comparable(self, left, right):
         """別製品と判別できない組では、除外や選び直しの前後で指示の取り違えを調べる。"""
@@ -1536,10 +1536,13 @@ class _PaperBindings:
         return self.courses[index - 1][2]
 
     def loses_origin(self, receiving, comparable):
-        """対応が消えた原行と未照合の明細を比べ、削除か訂正かを区別できない組を探す。"""
-        missing = self.by_origin.keys() - receiving.by_origin.keys()
+        """原行や保存済みの時点が消えるとき、削除か訂正かを区別できない組を探す。"""
+        missing = [self._drug(key) for key in self.by_origin.keys() - receiving.by_origin.keys()]
+        # 原行のない旧明細でも、製品が変わって時点の引継ぎ先がなくなる場合は同じ照合が必要。
+        missing.extend(drug for line, (origin, row, drug) in zip(self.lines, self.courses, strict=True)
+                       if origin is None and line.get("portion_codes") and row.product not in receiving.by_product)
         unmatched = [drug for origin, _, drug in receiving.courses if origin is None]
-        return any(comparable(self._drug(key), drug) for key in missing for drug in unmatched)
+        return any(comparable(old, new) for old in missing for new in unmatched)
 
     def changed_courses(self, receiving, comparable):
         """薬を選び直した行と、もう一方の版に残っていない行を分ける。"""
@@ -1773,8 +1776,7 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False, read_ro
     if prior and not old:
         _bind_legacy_correction(previous, current)
         return
-    for row_id, (index, _, target) in current.by_origin.items():
-        line = lines[index - 1]
+    for row_id, (index, line, target) in current.by_origin.items():
         source = sources.get(row_id)
         codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
         if not any(codes or ()):

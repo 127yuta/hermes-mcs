@@ -250,6 +250,29 @@ def test_zero_filled_codes_cannot_identify_another_departments_drug(db):
     assert peer["relation"] == "unknown" and peer["uncertain"] == [1] and not peer["overlap"]
 
 
+@pytest.mark.parametrize("left,right,candidate", [
+    ("合成薬A錠５ｍｇ", "合成薬A錠5mg「甲１」", True),
+    ("合成薬A錠５ｍｇ「甲１」", "合成薬A錠5mg「甲1」", True),
+    ("合成薬A錠５ｍｇ「甲１」", "合成薬A錠5mg「甲2」", False),
+    ("合成薬A錠１　５ｍｇ", "合成薬A錠15mg", False),
+])
+def test_other_departments_compare_strength_and_maker_in_both_directions(db, left, right, candidate):
+    actor, patient = kit.staff_and_patient(db)
+    for department, system, code, name in (("内科", "mhlw_medicine", "690000001", left),
+                                           ("外科", "yj", "9990000F1001", right)):
+        historical(db, {"patient_id": patient, "institution": "合成旧", "department": department,
+                        "issued_on": "2026-01-01", "lines": [{"drug_name": name, "code_system": system,
+                                                             "drug_code": code, "days": 7}]}, actor=actor)
+    first, second = _previous(db, patient)
+    for choice, other in ((first, second), (second, first)):
+        if candidate:
+            peer, = choice["fill_basis"]["same_day"]
+            assert peer["prescription_id"] == other["prescription_id"] and not peer["same_source"]
+            assert (peer["relation"], peer["overlap"], peer["uncertain"]) == ("unknown", [], [1])
+        else:
+            assert "fill_basis" not in choice
+
+
 def test_source_scope_and_replacement_do_not_duplicate_a_course(db):
     actor, patient = kit.staff_and_patient(db)
     homecare_links.link(db, patient, 11, actor=actor)
