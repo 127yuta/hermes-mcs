@@ -5,6 +5,7 @@ const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = requ
 const {whenPharmacy, collected} = require("../registry");
 const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
   checkPrepRenumbering} = require("../rx_prep_plan");
+const {checkInstructionTargets, checkInstructionDiluent, checkInstructionStaleTargets} = require("../rx_instruction_targets");
 
 function workspace(h, record) {
   const form = h.run("rxForm")(1, {...record, period_confirmed_at: null}, () => {});
@@ -359,7 +360,11 @@ async function checkMixDisplayNumbers() {
     grid.removeRow(grid.rows()[0]);
     grid.instructionTarget(1).click();
     const targets = grid.instructionPanel.querySelectorAll('[name="ix_target"]');
-    assert.deepEqual(targets.map(input => [content(input.parentNode).trim(), input.checked]), [["元の混合1", false], ["混合1", true]]);
+    assert.deepEqual(targets.map(input => [input.parentNode.querySelector("strong").textContent.split("　")[0], input.checked, input.disabled]),
+      [["元の混合1", false, true], ["混合1", true, false]]);
+    assert.match(content(targets[1].parentNode), /3:4.*2薬[\s\S]*合成軟膏3[\s\S]*合成軟膏4/);
+    assert.match(content(grid.instructionPanel), /表示 2\/2組.*選択 1組/);
+    assert.ok(button(grid.instructionPanel, "選択可能な1組を選ぶ").disabled);
     button(grid.instructionPanel, "やめる").click();
     assert.equal(grid.collectInstructions()[0].targets[0].number, 1);
     const draft = JSON.stringify(grid.collect());
@@ -684,6 +689,10 @@ async function checkInstructionFields() {
 
     open("injection_mix", 5);
     set("scope", "rp");
+    const rps = editor.querySelectorAll('[name="ix_target"]');
+    assert.ok(rps.every(input => !input.checked), "a single drug does not select its entire RP");
+    rps[2].checked = true;
+    rps[2].dispatchEvent({type: "change", bubbles: true});
     set("imix_prep_mode", "admixture");
     set("imix_bags", "2");
     assert.equal(field("line_5_withdraw_volume_amount").value, "");
@@ -1173,6 +1182,9 @@ async function checkPreparationTargetChanges() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1739 checkInstructionTargets", checkInstructionTargets)),
+  whenPharmacy(collected("1739 checkInstructionDiluent", checkInstructionDiluent)),
+  whenPharmacy(collected("1739 checkInstructionStaleTargets", checkInstructionStaleTargets)),
   whenPharmacy(collected("1723 checkPrepServerCases", checkPrepServerCases)),
   whenPharmacy(collected("1723 checkPrepSelection", checkPrepSelection)),
   whenPharmacy(collected("1723 checkPrepGroupsAndLimits", checkPrepGroupsAndLimits)),
