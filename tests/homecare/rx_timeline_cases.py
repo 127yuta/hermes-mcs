@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
-PARTS = ("a_d",)
+PARTS = ("a_d", "e_h")
 
 
 def _unique(items):
