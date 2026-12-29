@@ -203,6 +203,71 @@ function checkScheduleStages() {
   } finally {h.restore();}
 }
 
+async function checkInstructionTimes() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const line = drug(1, "原文", {entry: {code: h.run("RX_EP_DUMMY"), name: "合成の原文用法"}, timings: []});
+  const am = [daily("1", first, seventh), daily("1/2", change, last)];
+  const instructions = [...am, daily("2", first, last, evening)];
+  const rx = rxPreviousRecord({lines: [line], instructions, prep_groups: [], mixes: [], rp_numbers: [1], issued_on: first});
+  const read = rules => compare(h, {...rx, instructions: rules}).compare(change);
+  let form;
+  try {
+    assert.deepEqual(axes(read(am)), [[1, "morning", "用量", "適用期間"]]);
+    const steps = am.map(({starts_on, ends_on, timings, value}) => ({starts_on, ends_on, timings, quantity: value.quantity}));
+    const staged = instruction("schedule", {pattern: "titration", direction: "decrease", steps}, first, last, []);
+    assert.deepEqual(axes(read([staged])), [[1, "morning", "段階", "用量", "適用期間"]]);
+    const [partial] = read([{...am[0], timings: []}, am[1]]);
+    assert.deepEqual([...partial.axes], ["前後不明"]);
+    assert.match(partial.before.warnings.join(), /服用時点不明/);
+    assert.equal(partial.before.fields["用量"], undefined);
+    assert.equal(partial.after.fields["用量"][0], "1回 製剤量 1/2錠");
+    const pending = {...instructions[2], _needsReconfirm: true};
+    assert.deepEqual(axes(read([pending, pack("separate", change, last)])), [[1, null, "前後不明"]]);
+    assert.deepEqual(axes(read([pending, ...am])), [[1, "morning", "用量", "適用期間"]]);
+    const separateTimes = compare(h, {lines: [line, drug(2, "朝")],
+      instructions: [instructions[2], pack("one_pack", change, last, [], [ref(1), ref(2)])]}).compare(change);
+    assert.deepEqual(axes(separateTimes), [[1, "evening", "包装", "対象の薬", "適用期間"],
+      [2, "morning", "包装", "対象の薬", "適用期間"]]);
+    assert.equal(separateTimes[1].after.fields["対象の薬"][0], "一包化（期間内） 2行目 合成錠朝");
+
+    const draft = {...rx};
+    delete draft.prescription_id;
+    delete draft.version;
+    form = h.run("rxForm")(1, draft, () => assert.fail("preview only"));
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const check = root => {
+      const calls = h.reads.length + h.posts.length;
+      const panel = open(root.querySelector(".rx-change"));
+      assert.equal(visible(panel).length, 1);
+      assert.match(content(visible(panel)[0]), /朝.*用量・適用期間.*1回 製剤量 1錠.*追加指示1.*1回 製剤量 1\/2錠.*追加指示2/s);
+      button(panel, "全件").click();
+      assert.equal(visible(panel).length, 2);
+      assert.match(content(visible(panel)[1]), /夕.*変更なし.*2錠.*追加指示3/s);
+      const [before, after] = visible(panel)[0].querySelectorAll(".rx-change-side");
+      const target = button(after, "追加指示2");
+      assert.ok(button(before, "追加指示1"));
+      assert.ok(target);
+      assert.equal(h.reads.length + h.posts.length, calls);
+      return target;
+    };
+    form.querySelector('[data-rx-view="dose"]').click();
+    check(form);
+    h.review(options => {
+      check(open(options.controls.find(node => node.className === "rx-dose-table"))).click();
+      return false;
+    });
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const editor = form.querySelector(".rx-instruction-editor");
+    assert.equal(editor.querySelector('[name="ix_starts_on"]').value, change);
+    assert.equal(editor.querySelector('[name="ix_timing_morning"]').checked, true);
+    assert.equal(editor.querySelector('[name="ix_timing_evening"]').checked, false);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {form?.remove(); h.restore();}
+}
+
 function checkChangeCalendar() {
   const h = rxWorkspaceHarness();
   try {
@@ -315,12 +380,24 @@ function checkChangeAssociations() {
       processRule("suspend", first, seventh, undefined, "2"), processRule("suspend", change, last, undefined, suspend),
       processRule("crush", change, last, undefined, crush)]);
     assert.deepEqual([...amounts("1", "2").axes], ["適用期間"]);
+    assert.deepEqual([...amounts("2/2", "2.00").axes], ["適用期間"]);
     const changed = amounts("2", "1");
     assert.deepEqual([...changed.axes], ["加工量", "適用期間"]);
     for (const [side, crush, suspend] of [[changed.before, 1, 2], [changed.after, 2, 1]]) {
       const doses = side.fields["加工量"];
       assert.ok(doses.some(s => s.includes("粉砕") && s.endsWith(crush + "錠")));
       assert.ok(doses.some(s => s.includes("簡易懸濁") && s.endsWith(suspend + "錠")));
+    }
+    const fraction = processRule("crush", first, seventh, undefined, "1/2");
+    const decimal = processRule("crush", change, last, undefined, "0.5");
+    const same = read([fraction, decimal]);
+    assert.deepEqual([...same.axes], ["適用期間"]);
+    assert.match(same.before.fields["加工量"][0], /粉砕.*1\/2錠/);
+    assert.match(same.after.fields["加工量"][0], /粉砕.*0\.5錠/);
+    for (const field of [{unit: "g"}, {basis: "potency"}, {meaning: "day"}, {amount: "0.50001"}]) {
+      const other = structuredClone(decimal);
+      Object.assign(other.value.quantity, field);
+      assert.deepEqual([...read([fraction, other]).axes], ["加工量", "適用期間"]);
     }
   } finally {h.restore();}
 }
@@ -522,6 +599,7 @@ module.exports = [
   whenPharmacy(collected("1740 夕だけの別包と粉砕の解除は朝に適用せず、以前の包装を再開しない", checkEveningOnly)),
   whenPharmacy(collected("1740 重なり、空白、起点や時点不明を残し、補足を指示に変換しない", checkScheduleBoundaries)),
   whenPharmacy(collected("1740 年末・月末・閏日の段階と隔日の服用日を照合し、共通量を配分しない", checkScheduleStages)),
+  whenPharmacy(collected("1740 原文用法でも追加指示の時点ごとに比較し、確認画面から元の指示に戻る", checkInstructionTimes)),
   whenPharmacy(collected("1740 日別の照合理由と、未確認の時点を除いても残る1回量を比較に使う", checkChangeCalendar)),
   whenPharmacy(collected("1740 組の対象薬と追加指示を分け、加工は同じ方法の重複を示す", checkChangeMethods)),
   whenPharmacy(collected("1740 方法ごとに対象薬と加工量の入れ替えを識別し、並べ替えを変更扱いしない", checkChangeAssociations)),

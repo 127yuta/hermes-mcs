@@ -76,6 +76,8 @@ function rxChangeDose(row, timing, date, periods, plan) {
   // Only ordinary daily rows bypass the calendar. A plan without a matching
   // course has already explained why this timing could not be resolved.
   if (!plan && pattern === "daily") {
+    // A time specified in another period cannot establish this period's dose.
+    if (!timings.length) return warn("服用時点不明");
     dose = rxDoseAllocation(entry, value || {}, timings);
     state.kind = "dose";
   } else {
@@ -127,8 +129,9 @@ function rxChangePreparation(model, row, timing, state, byRow) {
   function members(label, targets) {
     const names = [];
     for (const target of targets) {
-      if (target.recordedSlots && !target.recordedSlots.includes(timing)) continue;
-      const other = byRow.get(target)?.get(timing);
+      const slots = byRow.get(target);
+      if (slots && !slots.has(null) && !slots.has(timing)) continue;
+      const other = slots?.get(timing);
       if (other?.kind === "outside") continue;
       if (!other || other.kind === "unknown") {
         warnings.push(target.position + "行目の範囲未確定");
@@ -183,9 +186,12 @@ function rxChangePreparation(model, row, timing, state, byRow) {
     const field = group && v.method === group.kind ? axis + "の追加指示" : axis;
     add(field, rxInstructionLine(method, RX_IX_PROC_ROUTES[v.route],
       kind === "processing" && rxProcessingCheckLabel(item)));
-    // Sort complete associations. Two methods can exchange members or
-    // amounts while leaving the unordered lists of names and doses identical.
-    if (v.quantity) add("加工量", rxInstructionLine(method, rxInstructionDose(v.quantity)));
+    // A processing quantity belongs to one drug. Keep the method within
+    // this row and timing, independently of spelling and display order.
+    if (v.quantity) {
+      (state.processingQuantities ??= new Map()).set(v.method, v.quantity);
+      add("加工量", rxInstructionLine(method, rxInstructionDose(v.quantity)));
+    }
     add("理由", reasons[v.reason || v.exclusion_reason]);
     if (v.group_label && v.group_label !== group?.label) add("補足", "組名 " + v.group_label);
     for (const detail of [v.note, v.exclusion_note]) if (detail) add("補足", rxInstructionLine(processing, detail));
@@ -215,12 +221,15 @@ function rxChangedAxes(before, after) {
   if (before.kind === "outside") return [after.kind === "outside" ? "前後不明" : "期間開始"];
   if (after.kind === "outside") return ["期間終了"];
   const axes = [];
+  const oldAmounts = before.processingQuantities, newAmounts = after.processingQuantities;
   if (before.kind !== after.kind) axes.push("服用日の違い");
   if (before.step !== after.step) axes.push("段階");
   for (const axis of ["用量", "回数", "包装", "包装の追加指示", "対象の薬", "加工", "加工の追加指示",
     "加工量", "理由", "補足", "適用期間"]) {
     if (["用量", "回数"].includes(axis) && (before.kind !== "dose" || after.kind !== "dose")) continue;
     if (axis === "用量" && rxChangeSameDose(before.quantity, after.quantity)) continue;
+    if (axis === "加工量" && oldAmounts && oldAmounts.size === newAmounts?.size &&
+        [...oldAmounts].every(([method, q]) => rxChangeSameDose(q, newAmounts.get(method)))) continue;
     if (!rxEqual(before.fields[axis], after.fields[axis])) axes.push(axis === "補足" ? "補足を確認" : axis);
   }
   return axes;
@@ -232,16 +241,30 @@ function rxScheduleDiff(model, schedules) {
   const dates = rxScheduleChangeDates(rows, schedules);
   if (!dates.length) return null;
   const plans = new Map();
+  function resolve(row) {
+    const periods = schedules.get(row), plan = rxScheduleForRow(model, row, periods);
+    // A free-text direction can have explicit times in its schedules or steps.
+    // Never infer them from the text, a packing mark or a pending instruction.
+    let specified = row.recordedSlots;
+    if (!specified && !row.line.timings?.length && !row.line.unreadable_direction) {
+      specified = periods.filter(p => !p.pending).flatMap(p => p.timings);
+      for (const course of plan?.courses || []) {
+        for (const step of course.steps) if (step.timings) specified.push(...step.timings);
+      }
+    }
+    const times = RX_DOSE_TIMING_ORDER.filter(t => specified?.includes(t));
+    return {plan, times: times.length ? times : [null]};
+  }
   function on(date) {
     const byRow = new Map();
     for (const row of rows) {
-      if (!plans.has(row)) plans.set(row, rxScheduleForRow(model, row, schedules.get(row)));
+      if (!plans.has(row)) plans.set(row, resolve(row));
+      const {plan, times} = plans.get(row);
       const slots = new Map();
-      const times = row.recordedSlots && ["waking", "morning", "noon", "evening", "bedtime"].filter(t => row.recordedSlots.includes(t));
-      for (const timing of times || [null]) {
+      for (const timing of times) {
         // A line's dispensed days are not evidence for a change date.
         const periods = rxDosePeriods(schedules, row, timing).map(p => p.fromLineDays ? {...p, ends_on: null} : p);
-        const state = rxChangeDose(row, timing, date, periods, plans.get(row));
+        const state = rxChangeDose(row, timing, date, periods, plan);
         if (!model.instructionsKnown) state.warnings.push(model.index.state === "unavailable" ?
           "追加指示の有無を確認できません" : "指示の対象を確認");
         slots.set(timing, state);

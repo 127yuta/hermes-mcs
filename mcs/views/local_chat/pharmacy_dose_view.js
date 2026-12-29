@@ -110,6 +110,8 @@ function rxDose(line) {
   return rxDoseParts(line).join(" ／ ");
 }
 
+const RX_DOSE_TIMING_ORDER = ["waking", "morning", "noon", "evening", "bedtime"];
+
 function rxKnownTimings(times) {
   return Array.isArray(times) && new Set(times).size === times.length && times.every(t => Object.hasOwn(RX_TIMINGS, t));
 }
@@ -694,7 +696,7 @@ function rxDoseCell(slot, row, context) {
 
 function rxViewTiming(body, model, jump, schedules) {
   const {rx, rows, index, instructionsKnown: known} = model;
-  const columns = ["waking", "morning", "noon", "evening", "bedtime"].filter(key =>
+  const columns = RX_DOSE_TIMING_ORDER.filter(key =>
     rows.some(row => !row.reason && row.recordedSlots?.includes(key)));
   const {table, body: list} = rowTable(["薬品名・用法", ...columns.map(key => RX_TIMINGS[key])], {label: "服用時点と一包化", className: "rx-dose-grid"});
   const outside = el("ul", null, "rx-dose-outside");

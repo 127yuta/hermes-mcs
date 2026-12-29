@@ -7432,6 +7432,7 @@
   {
    "name": "pharmacy_dose_view.js",
    "provides": [
+    "RX_DOSE_TIMING_ORDER",
     "RX_MISSING_TARGET_NOTICE",
     "rxAdministration",
     "rxAsNeeded",
@@ -7614,6 +7615,7 @@
      "rxTimings"
     ],
     "pharmacy_dose_view.js": [
+     "RX_DOSE_TIMING_ORDER",
      "rxDoseAllocation",
      "rxDoseEntries",
      "rxDoseOnDay",
