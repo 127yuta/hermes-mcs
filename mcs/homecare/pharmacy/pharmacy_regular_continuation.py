@@ -121,7 +121,7 @@ def _previous_period(prev_rx, prev_line):
     if (not _present(prev_rx.get("period_confirmed_by")) or not _present(prev_rx.get("period_confirmed_at"))
             or (confirmed is not None and confirmed is not True)):
         reasons.append("period_unconfirmed")
-    if prev_rx.get("voided_at"):
+    if prev_rx.get("voided_at") is not None:
         reasons.append("previous_voided")
     version, cur_ver = prev_rx.get("version"), prev_rx.get("current_version")
     if not _pos_int(version) or (cur_ver is not None and (not _pos_int(cur_ver) or cur_ver != version)):
@@ -169,6 +169,10 @@ def _excluded(current, cur_line, prev_rx, prev_line, role, match_status):
         reasons.append("previous_temporary_prescription" if prev_rx.get("prescription_kind") == "temporary"
                        else "previous_kind_not_regular")
     if isinstance(prev_line, dict):
+        if prev_line.get("deleted"):
+            reasons.append("previous_line_deleted")
+        if isinstance(prev_role := prev_line.get("role"), str) and prev_role in ("temporary", "bridge"):
+            reasons.append("previous_non_continuable_role")
         if reason := _non_regular_oral_reason(prev_line):
             reasons.append(f"previous_{reason}")
         if _has_special_schedule(prev_line):
@@ -197,7 +201,9 @@ def evaluate_line(current, entry):
     if excluded := _excluded(current, cur_line, prev_rx, prev_line, role, match_status):
         return _row(pos, rp_no, EXCLUDED, existing=existing_raw, reasons=excluded, basis=basis)
 
-    ref_reasons = (["role_unconfirmed"] if role not in (None, "", "continue") else [])
+    prev_role = prev_line.get("role") if isinstance(prev_line, dict) else None
+    ref_reasons = (["role_unconfirmed"] if role not in (None, "", "continue")
+                   or prev_role not in (None, "", "continue", "new", "added") else [])
     if _unreadable_direction(cur_line) or (isinstance(prev_line, dict) and _unreadable_direction(prev_line)):
         ref_reasons.append("unreadable_direction")
     if match_status != "unique":
