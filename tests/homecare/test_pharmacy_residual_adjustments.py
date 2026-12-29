@@ -103,10 +103,10 @@ def test_c02_effective_split_preserves_original_and_b_days(world):
     assert [r["days"] for r in _ro(db, p1, r1["prescription_id"], allowed={11})["original_prescription"]["lines"]] == [28, 28]
     r3 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"), line("合成薬B", rp_no=1, drug_code="690000002", days=28, started_on="2027-01-04")])
     a3 = _answered(db, pharm, p1, r3["prescription_id"])
-    rx.update(db, r3["prescription_id"], {"lines": [line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04"), line("合成薬A", rp_no=1, drug_code="690000001", days=21, started_on="2027-01-04")], "prep_groups": [], "mixes": []}, expected_version=1, actor=pharm)
+    rx.update(db, r3["prescription_id"], {"lines": [line("合成薬B", rp_no=1, drug_code="690000002", days=28, started_on="2027-01-04"), line("合成薬A", rp_no=2, drug_code="690000001", days=21, started_on="2027-01-04")], "prep_groups": [], "mixes": []}, expected_version=1, actor=pharm)
     _inq(db, pharm, "resolve", a3, status="partial", reflected_prescription_id=r3["prescription_id"], prescription_version=2, reflected_scope="合成薬Aのみ")
     b3, a3_eff = _ro(db, p1, r3["prescription_id"], allowed={11})["effective_prescription"]["lines"]
-    assert (b3["rp_no"], b3["split_from_original_rp"], a3_eff["rp_no"], a3_eff["days"]) == (2, 1, 1, 21)
+    assert (b3["rp_no"], b3["split_from_original_rp"], a3_eff["rp_no"], a3_eff["days"]) == (1, 1, 2, 21)
 
 
 def test_original_instructions_62_receipts_styles_conflict_and_techo_421(world):
