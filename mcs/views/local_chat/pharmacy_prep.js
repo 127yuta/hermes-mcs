@@ -473,36 +473,69 @@ function rxPrepEditor(grid, unmark) {
     return `${row.drugLabel}　${drug_name.value}　処方行の分量 ${amount.value || "未入力"}${unit.value || "（単位未入力）"}`;
   };
 
-  const itemMatchesRp = (item, rp) => {
-    const rows = grid.rowsOf(rp);
-    if (item._scope === "prescription") return true;
-    if (item._scope === "rp") return (item._rps || []).includes(rp);
-    if (item._scope === "line") return rows.some(r => (item._keys || []).includes(r.dataset.key));
-    // A partially detached instruction cannot be sent, but its warning
-    // still belongs in the headings of the remaining RPs.
+  const itemRowsInRp = (item, rp, rows = grid.rowsOf(rp)) => {
+    if (item._scope === "prescription") return rows;
+    if (item._scope === "rp") return (item._rps || []).includes(rp) ? rows : [];
+    if (item._scope === "line") return rows.filter(r => (item._keys || []).includes(r.dataset.key));
     if (item._scope === "mix" || item._scope === "group") {
-      return item._preps.some(prep => attached(item._scope, prep) && rows.some(row =>
-        item._scope === "group" ? prep.keys.includes(row.dataset.key) : row.line.mix_no === prep.mix_no));
+      return rows.filter(row => item._preps.some(prep => attached(item._scope, prep) &&
+        (item._scope === "group" ? prep.keys.includes(row.dataset.key) : row.line.mix_no === prep.mix_no)));
     }
-    return false;
+    return [];
   };
+  const itemMatchesRp = (item, rp) => itemRowsInRp(item, rp).length > 0;
 
+  // A line change identifies one drug. An instruction change identifies a set
+  // of drugs. Neither identifies a timing by order. Keep the bindings that
+  // were compared: editing or replacing an instruction creates a new binding.
+  grid.comparedSchedules = () => {
+    const bindings = grid.instructions.filter(item => item.kind === "schedule").map(item => item._binding);
+    const unique = matches => {
+      const found = bindings.filter(({drugs}) => matches(drugs));
+      return found.length === 1 ? found[0] : null;
+    };
+    return {
+      forDrug: key => unique(drugs => drugs.some(drug => drug.key === key)),
+      forTargets: keys => unique(drugs => drugs.length === keys.size && drugs.every(drug => keys.has(drug.key))),
+    };
+  };
   grid.instructionNeedsCheck = number => rxIxNeedsConfirm(grid.instructions[number - 1]);
-  grid.instructionSummaryForRp = rp => {
+  const scheduleBasis = item => {
+    const basis = item.value?.start_basis;
+    return basis === "unknown" ? "開始の根拠 不明" : RX_IX_START_BASES[basis];
+  };
+  const scheduleLabel = item => {
+    const first = item.value?.start_basis === "first_dose" && item.timings?.length === 1 && RX_TIMINGS[item.timings[0]];
+    if (!first) return rxInstructionLine(scheduleBasis(item) || rxMethodLabel(item), rxTimings(item.timings));
+    // A single instruction can span several RPs. Check the entire binding before splitting the display.
+    const drugs = item._binding.drugs;
+    const changed = drugs.length && drugs.every(drug => grid.hasPriorRegimenChange?.(drug.key, item._binding));
+    return changed ? first + "から変更" : "初回は" + first;
+  };
+  grid.instructionSummaryForRp = (rp, drugs = grid.rowsOf(rp)) => {
     const out = [];
     for (const item of grid.instructions) {
-      if (!itemMatchesRp(item, rp)) continue;
+      const rows = itemRowsInRp(item, rp, drugs);
+      if (!rows.length) continue;
       const needs = rxIxNeedsConfirm(item), stale = flaggedTargets.get(item)?.problem;
       const kind = (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
       if (!needs && ["processing", "packing"].includes(item.kind)) continue;
-      let label = rxMethodLabel(item);
+      const origin = item._scope === "prescription" ? "処方全体・" : item._scope === "rp" ? "剤全体・" : "";
+      let label = rxMethodLabel(item), rowLabel = "";
       if (stale) label = kind + "・" + stale;
       else if (needs && item.kind === "narcotic_pca") label = "麻薬PCA要確認";
       else if (item._needsReconfirm || unsupported(item)) label = kind + "を再確認";
       else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
         label += "・体重未記載のため流量比較不可";
+      } else if (!needs && item.status === "confirmed" && item.kind === "schedule") {
+        label = rxInstructionLine(scheduleLabel(item), rxInstructionPeriod(item));
+        if (rows.length < drugs.length) {
+          // Keep the live rows until the labels have been deduplicated within each drug.
+          rowLabel = label;
+          label = kind + "（薬品行に表示）";
+        }
       }
-      out.push({label, needs});
+      out.push({label: origin + label, needs, scope: item._scope, kind: item.kind, stale: Boolean(stale), rows, rowLabel});
     }
     return out;
   };
@@ -516,6 +549,14 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = true;
     addButton.setAttribute("aria-expanded", "false");
     grid.instructionInput = null;
+  };
+  grid.clearInstructions = () => {
+    grid.clearInstructionEditor();
+    grid.instructions = [];
+    hadSavedInstructions = false;
+    savedPca = [];
+    flaggedTargets.clear();
+    itemButtons.clear();
   };
 
   grid.loadInstructions = (items, {mode = "create", source = null, previous = null} = {}) => {
@@ -606,6 +647,9 @@ function rxPrepEditor(grid, unmark) {
   grid.hasSavedInstructions = () => hadSavedInstructions;
 
   const instructionLabel = item => {
+    if (item.kind === "schedule" && item.status === "confirmed" && !item._needsReconfirm) {
+      return rxInstructionLine(rxInstructionSummary(item), scheduleBasis(item), rxInstructionPeriod(item));
+    }
     if (!["packing", "processing"].includes(item.kind)) return rxInstructionSummary(item);
     const route = item.kind === "processing" && item.status === "confirmed" && item.value?.route;
     return rxInstructionLine(rxScopeText(item), rxMethodLabel(item), route && (RX_IX_PROC_ROUTES[route] || route),
