@@ -319,6 +319,19 @@ class TestContinuationFromLedger(TestCase):
         self.assertEqual({f["timing"]: f["starts_on"] for f in result["lines"][0]["extension"]["findings"]},
                          {"morning": "2027-01-06", "evening": "2027-01-05"})
 
+    def test_a_partial_day_stop_stays_at_its_slot_inside_the_entered_range(self):
+        previous, _ = self.twice_daily()
+        self.w.create("2026-12-27", [_drug("C", 1, days=1)], kind="temporary",
+                      changes=[_item("stop", previous=previous, start="2027-01-16", timings=["evening"])])
+        for entered, timings in (({}, set()), ({"ended_on": "2027-01-20"}, {"evening"}),
+                                 ({"started_on": "2027-01-05"}, {"evening"}), ({"ended_on": "2027-01-07"}, set())):
+            with self.subTest(entered=entered):
+                slots = {"slots": ("morning", "evening"), "amount": "2", "days": 14}
+                result = self.read(self.draft([_drug("A", 1, **slots, **entered), _drug("B", 2, **slots)]))
+                findings = result["lines"][0]["extension"]["findings"]
+                self.assertEqual({finding["timing"] for finding in findings}, timings)
+                self.assertEqual(self.starts(result)[1], "2027-01-08")
+
     def test_a_drug_from_another_department_is_not_a_previous_match(self):
         self.confirmed()
         self.confirmed([_drug("D", 1, days=14, started_on="2026-12-18")], department="合成別科")
