@@ -7217,6 +7217,7 @@
     "rxDirectionFields",
     "rxExtraLabels",
     "rxSupplementFields",
+    "rxUsageHasSchedule",
     "rxUsageHints",
     "rxUsageKey",
     "rxUsageNumber",

@@ -326,6 +326,64 @@ function rxSupplementFields(saved, changed) {
   return {panel, fields, values, required, relabel, at, refresh, replace};
 }
 
+// The same rule guards the original 111, each 181/281 note and the editable supplements.
+const rxUsageHasSchedule = (() => {
+  const timing = /(?:[朝昼夕晩夜]?食直?[前後間]|[朝昼夕晩夜]|起床時?|就寝前|眠前|\d{1,2}(?::\d{2}|時(?:\d{1,2}分)?))/;
+  // A short day can introduce a timing or belong to a list. 毎日、水 and 1日、水 are not 日水.
+  const weekday = new RegExp(
+    /[日月火水木金土]曜|(?:^|[^\d一二三四五六七八九十毎年])[日月火水木金土]{2}/.source +
+    "|(?:^|[、,。:;はの])[日月火水木金土](?=[はの、,]?" + timing.source + ")");
+  const timeInCount = new RegExp("[、,]?" + timing.source + "に?[、,]?", "g");
+
+  const hasInterval = text => {
+    if (/休薬|おきに|隔[日週月]|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)/.test(text) ||
+        /(?:[日週月]間?|時間)(?:[お置]き|ごと|毎(?![朝昼夕晩夜食])|間隔)/.test(text)) return true;
+    // Only a single day needs its exact count: 1日1回 is daily, 2日に1回 is not.
+    // Fold numbers and ranges for matching only. Do not infer or write a dose.
+    const frequency = text
+      .replace(timeInCount, "")
+      .replace(/[\d〇零一二三四五六七八九十百]+/g, n => /^(?:1|一)$/.test(n) ? "1" : "数")
+      // A unit ends a count: keep 週1回 in 週1回、1錠 intact.
+      .replace(/[1数](?:[~\p{Dash}、,・]|から|ないし)[1数]/gu, "数");
+    return /(?:週間?|[かカケヶ箇]?月|数日間?)(?:に|あたり|当たり)?[1数](?:[回度]|日(?![1数]回))/.test(frequency) ||
+      /[回度日]\/(?:[1数]?(?:週|[かカケヶ箇]?月)|数日)/.test(frequency);
+  };
+
+  const printedFieldsOnly = clause => {
+    const action = /服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射/;
+    // Only a modifier of 印字/印刷 can be omitted. Never consume a weekday or a
+    // dosing action, even when print instructions and doses share a separator.
+    const fields = clause.replace(/([をとにへ])([^をとにへ・/]+[くで])(?=[、,]|$)/g, (tail, particle, style) =>
+      weekday.test(style) || action.test(style) ? tail : particle);
+    const [before, after, extra] = fields.split(/(?:薬?袋|分包紙?|ラベル)[にへ][はも]?/);
+    if (extra !== undefined || (after && weekday.test(before))) return false;
+    const labels = (after || before).replace(/^(?:して?)?[、,]|と$/g, "").split(/[・、,/と]/);
+    return labels.every(field => {
+      // A bare action is not a field name. Compounds such as 服用量 and 服用時刻 are.
+      const label = field.replace(/[をの]$/, ""), verb = label.match(action)?.[0];
+      if (verb && label.endsWith(verb)) return false;
+      if (!/^(?:[\p{Script=Han}\p{Script=Katakana}ー\dA-Zの]|する(?=\p{Script=Han}))+$/u.test(label)) return false;
+      if (after || !weekday.test(label)) return true;
+      return /^[日月火水木金土曜]+$/.test(label) || (verb && label.includes("の" + verb));
+    });
+  };
+
+  return read => {
+    // NFKC turns ㈪ into (月) but strips the circle from ㊊. Retain both day markers.
+    const text = rxUsageKey(read.replace(/[㊊-㊐]/g, "($&)"))
+      .replace(/\p{Ps}([日月火水木金土])\p{Pe}/gu, "$1曜")
+      .replace(/[\p{Ps}\p{Pe}]/gu, "")
+      .replace(/([日月火水木金土](?:曜日?)?)(?:[・、,/と~\p{Dash}]|から)(?=[日月火水木金土])/gu, "$1");
+    if (hasInterval(text)) return true;
+    if (!weekday.test(text)) return false;
+    // JAHIS uses 、 both inside lists and between instructions. An exemption
+    // applies only to fields governed by the immediately following print verb.
+    const parts = text.split(/(印[字刷]|[。.;]|(?:一包化|粉砕):)/);
+    return parts.some((part, index) => weekday.test(part) &&
+      (!/^印[字刷]$/.test(parts[index + 1]) || !printedFieldsOnly(part)));
+  };
+})();
+
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const dir = first.direction;
   const entry = first.direction_master;
@@ -405,46 +463,10 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const list = [...(rp?.querySelectorAll?.(".rx-drug") || [])];
     return list;
   };
-  // A weekday can stand alone or follow the dosing verb. 毎日、水 and 1日、水 are not 日水.
-  const weekday = /[日月火水木金土]曜|(?:^|[^\d一二三四五六七八九十毎年])[日月火水木金土]{2}/;
-  const dosingAction = /服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射/;
-  const printedFieldsOnly = clause => {
-    // A modifier of 印字/印刷 describes how to print, not which fields to print.
-    // Keep the preceding particle and never consume a weekday, dosing action or list separator.
-    const style = /([をとにへ])(?:[\p{Script=Han}\p{Script=Katakana}ー\dA-Z]+(?:[ぁ-ん]?く|で))+$/u;
-    const fields = clause.replace(style, (tail, particle) =>
-      weekday.test(tail) || dosingAction.test(tail) ? tail : particle);
-    // Separate the destination from the list, whether it precedes or follows the fields.
-    const [before, after, extra] = fields.split(/(?:薬?袋|分包紙?|ラベル)[にへ][はも]?/);
-    if (extra !== undefined || (after && weekday.test(before))) return false;
-    const labels = (after || before).replace(/[「」『』]/g, "").replace(/[をとの]$/, "").split(/[・、,/と]/);
-    return labels.every(label => {
-      // A bare action is not a field name. Compounds such as 服用量 and 服用時刻 are.
-      const action = label.match(dosingAction)?.[0];
-      if (action && label.endsWith(action)) return false;
-      if (!/^(?:[\p{Script=Han}\p{Script=Katakana}ー\dA-Zの]|する(?=\p{Script=Han}))+$/u.test(label)) return false;
-      // Without an explicit destination before the list, require a day label or a field like 月曜の服用量.
-      if (after || !weekday.test(label)) return true;
-      return /^[日月火水木金土曜]+$/.test(label) || (action && label.includes("の" + action));
-    });
-  };
-  // The same schedule can appear in the original 111, a 181/281 note or an edited supplement.
-  const specialScheduleText = read => {
-    // Keep weekday lists and ranges together. NFKC maps ～ to ~ but leaves 〜 (Dash) intact.
-    const text = rxUsageKey(read).replace(/([日月火水木金土](?:曜日?)?)(?:[・、,/と~\p{Dash}]|から)(?=[日月火水木金土])/gu, "$1");
-    if (/休薬|[日週][お置]き|おきに|隔[日週]|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)/.test(text) ||
-        /週(?:間)?に?[\d一二三四五六七八九十]+回|回\/[\d一二三四五六七八九十]*週/.test(text)) return true;
-    if (!weekday.test(text)) return false;
-    // JAHIS joins instructions with 、, also used inside a list of printed fields.
-    // Only a list of labels governed by 印字/印刷 is exempt, never a neighbouring instruction.
-    const parts = text.split(/(印[字刷]|[。;]|(?:一包化|粉砕):)/);
-    return parts.some((part, index) => weekday.test(part) &&
-      (!/^印[字刷]$/.test(parts[index + 1]) || !printedFieldsOnly(part)));
-  };
   const hasSpecialDependency = (grid, rp, read) => {
     if (!rp || read?.hasSpecial || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim()) return true;
     // As on paper, only packing and crushing can be independent of the chosen usage.
-    if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) || !text || specialScheduleText(text))) return true;
+    if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) || !text || rxUsageHasSchedule(text))) return true;
     const rows = rpRows(grid, rp);
     const keys = new Set(rows.map(r => r.dataset?.key).filter(Boolean));
     const mixNos = new Set(rows.map(r => r.line?.mix_no).filter(Boolean));
@@ -643,6 +665,6 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
     composing: () => composing, choosing: picker.choosing, countConflict, reusableCandidate,
-    chosenFor: chosenForRow, specialScheduleText,
+    chosenFor: chosenForRow, specialScheduleText: rxUsageHasSchedule,
     save: () => ({selected, fixed}), restore: state => {chosenFor = null; clearPick(); shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

@@ -472,8 +472,25 @@ const restrictedSchedules = [
   "服用は月曜日の朝食後のみ", "週１回、月曜日朝食後", "月水金の朝に服用",
   "月〜金の朝食後に服用", "１回／週、朝食後に服用", "１日置きに服用",
   "火～木の夕食後", "金-日の就寝前", "水から土まで内服", "二回 / ２週間", "二日置き",
+  // The interval may be the whole note. A daily count elsewhere does not cancel it.
+  "２日ごと", "2 日 ごとに朝食後", "二日毎に内服", "３日間隔", "２週間おき", "4週毎", "二週間ごと",
+  "２日に１回、夕食後", "３日ごとに１日１回", "１２時間ごとに使用", "３か月毎", "２週に一度",
+  // Ranges can span the count or its unit, on either side of the period.
+  "週１〜２回、朝食後に服用", "週 1～2 回", "週に一から二回", "１週間に１－２回", "週1回〜2回",
+  "週（１～２回）就寝前", "１〜２回／週", "一～二回 / ２週間", "週に朝食後１〜２回", "週１～２日",
+  "１回／２～３週", "週、朝食後に、１～２回", "週に、９：００に１回", "週１回、１錠ずつ服用",
+  "週１回、２週間継続", "週１ないし２回", "週に一、二回",
+  "（月）の朝食後のみ服用", "(火)朝食後", "服用は［水］の就寝前のみ", "【木】は９：００に投与",
+  "㈮の夕食後に内服", "（土）・（日）の朝のみ", "（月～金）の夕食後", "㊊の朝食後のみ服用", "火（朝食後）のみ服用",
 ];
 const printedFields = "袋に月曜日と服用量、服用時刻を印字";
+const largePrint = "袋に月曜日と服用量を大きな文字で印字";
+const redPrint = "薬袋に『月曜日』を赤い文字で印字";
+const mixedSchedules = [
+  largePrint + "、（火）の朝食後のみ服用", "（水）の就寝前、" + redPrint,
+  "２日ごと、" + largePrint, redPrint + "。週１〜２回、朝食後に服用",
+  redPrint + "、粉砕：週に１～２回、" + largePrint, "（月）朝食後、服用量を大きな文字で印字",
+];
 
 async function checkQrPackingScheduleUsageReuse() {
   const h = rxWorkspaceHarness();
@@ -503,6 +520,10 @@ async function checkQrPackingScheduleUsageReuse() {
           choices[0].onclick();
           assert.equal(target.values().direction.code, RX_TEST_AM.code, "deliberate reuse: " + note);
           h.type(form, "", target.inputs.usage);
+          focusUsage(target);
+          h.press(form, "ArrowDown"); h.press(form, "Enter");
+          assert.equal(target.values().direction.code, RX_TEST_AM.code, "keyboard reuse: " + note);
+          h.type(form, "", target.inputs.usage);
         }
         assert.deepEqual(Array.from(second.directions.supplements.values(), item => ({...item})), supplement ? [supplement] : []);
         assert.equal(first.directions.supplements.fields.length, 0);
@@ -513,6 +534,7 @@ async function checkQrPackingScheduleUsageReuse() {
     for (const text of restrictedSchedules) await check({usage: text}, false);
     for (const [text, reusable] of [
       ...restrictedSchedules.map(text => [text, false]),
+      ...mixedSchedules.map(text => [text, false]),
       ["投与は、火・木・土の発熱時に限る", false],
       ["水曜夕食後", false], ["週に２回、朝食後", false],
       [printedFields, true], ["薬袋に服用時刻、月水金と服用量を印刷", true],
@@ -522,6 +544,15 @@ async function checkQrPackingScheduleUsageReuse() {
       ["薬袋に「月曜日」と赤色で印字", true],
       ["火〜木の服用量を分包紙に青字で印刷", true],
       ["ラベルに金曜日の服用時刻を太く黒色で印刷", true],
+      [largePrint, true], [redPrint, true], [largePrint + "、粉砕：" + redPrint, true],
+      ["薬袋に（火）と服用時刻を大きめの青い文字で印刷", true],
+      ["（木）の服用量を分包紙へ太い字で印刷", true],
+      ["薬袋に「月曜日」と印字し、火曜日を青字で印刷", true],
+      ["薬袋に月曜日を大きな文字で、服用量を青字で印字", true],
+      ["薬袋に（月）と服用量を大きく、赤い文字で印字", true],
+      ["毎日１日１回朝食後、" + largePrint, true],
+      ["１日に２回、朝夕食後に服用", true], ["１日３回毎食後、２週間分", true],
+      ["７日間１日１回朝食後", true], ["２週間１日１回朝食後", true], ["１回／日", true],
       ["毎日朝食後に服用、" + printedFields, true],
       ["毎日、水で服用", true],
       ["袋に月曜日と服用量を大きく印字、火～木の朝食後に服用", false],
@@ -568,6 +599,7 @@ async function checkQrPackingScheduleUsageReuse() {
     await check({usage: "毎日朝食後に服用"}, true);
     for (const [kind, text, reusable] of [
       ["2", "袋に曜日を印字", true], ["4", "袋に月曜日と服用量を印字", true],
+      ["4", redPrint, true], ["4", largePrint + "、２日ごと", false],
       ["2", "月曜日は、朝食後に服用", false], ["2", "袋に曜日を印字、隔日朝食後に服用", false],
       ["4", "２週間服用１週間休薬、袋に服用量を印字", false], ["5", "用法の続き", false], ["2", "", false],
     ]) await check({supplement: {kind, text}}, reusable);
@@ -610,16 +642,24 @@ async function checkSameUsageSourceRowsAndStaleChoices() {
       const supplement = rp.directions.supplements;
       for (const [originalText, text] of [
         ["袋に曜日を印字", "袋に曜日を印字、月曜日は、朝食後に服用"],
-        ...restrictedSchedules.map(text => [printedFields, text]),
+        ...[...restrictedSchedules, ...mixedSchedules].map(text => [printedFields, text]),
       ]) {
-        supplement.replace([{kind: "2", text: originalText}]);
-        const shown = option();
-        assert.ok(shown);
-        h.type(form, text, supplement.fields[0].input);
-        shown.onclick();
-        assert.equal(target.values().direction.code, "", "recheck both ends on selection: " + text);
-        assert.equal(target.inputs.usage.value, "");
-        assert.equal(option(), null);
+        for (const keyboard of [false, true]) {
+          supplement.replace([{kind: "2", text: originalText}]);
+          const shown = option();
+          assert.ok(shown);
+          if (keyboard) h.press(form, "ArrowDown");
+          h.type(form, text, supplement.fields[0].input);
+          assert.equal(target.querySelector(".rx-usage-same"), shown);
+          if (keyboard) {
+            assert.equal(target.inputs.usage.getAttribute("aria-activedescendant"), shown.id);
+            h.press(form, "Enter");
+          } else shown.onclick();
+          assert.equal(target.values().direction.code, "", "recheck both ends on selection: " + text);
+          assert.equal(target.inputs.usage.value, "");
+          assert.equal(target.inputs.usage.getAttribute("aria-expanded"), "false");
+          assert.equal(option(), null);
+        }
       }
       supplement.replace([]);
     }
