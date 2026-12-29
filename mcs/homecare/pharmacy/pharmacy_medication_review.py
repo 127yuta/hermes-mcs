@@ -405,13 +405,16 @@ def _changed_references(courses, events, editions):
         before = event["before"]
         drug = product(before["line"]) if before else None
         # 自処方は日数・期間を除いて異なると分かる行を外す。参照切れや不明な行は重なる範囲を保留する。
-        old = identity(editions[_key(before)[:2]], before["position"]) if before and not stale else None
+        old, origin = identity(editions[_key(before)[:2]], before["position"]) if before and not stale else (None, None)
         for position, line in enumerate(rx["lines"], 1):
             key = rx["prescription_id"], rx["version"], position
             if key == _key(event["after"]) or drug and product(line) != drug:
                 continue
-            if old and (new := identity(rx, position)) and new != old:
-                continue
+            if old or origin:
+                new, target = identity(rx, position)
+                # 同じ指示が複数あっても、両版で別の原本行と分かる行には休止等を引き継がない。
+                if (origin and target and origin != target) or (old and new and new != old):
+                    continue
             for slot in line_timings(line) or SLOTS:
                 if not before or _at_slot(event, "before", slot):
                     yield index, key, slot
