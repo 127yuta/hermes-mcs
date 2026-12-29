@@ -15,18 +15,19 @@ function rxBatchInstructionFacts(grid) {
   const overlap = (a, b) => !a?.length || !b?.length || a.some(t => b.includes(t));
   const ixFix = n => () => grid.instructionTarget?.(n) || grid.instructionPanel?.querySelector("button") || null;
   const grpFix = n => () => grid.prepTarget?.("prep_groups", n) || grid.legend?.querySelector("button") || null;
-  const record = (rp, blocker, channel) => {
+  const record = (rp, blocker, channel, force = false) => {
     const slot = byRp.get(rp);
-    if (slot && !slot[channel]) slot[channel] = blocker;
+    if (slot && (force || !slot[channel])) slot[channel] = blocker;
   };
   const candidateRps = raw => {
-    if (!raw) return [];
+    if (!raw || raw._missingTarget) return [];
     if (raw._scope === "prescription") return rps;
-    if (raw._scope === "rp") return [...new Set((raw._rps || []).filter(rp => grid.table.contains(rp)))];
+    const bound = (raw._binding?.drugs || []).map(d => rpByRowKey.get(d.key)).filter(Boolean);
+    if (raw._scope === "rp") return [...new Set([...(raw._rps || []).filter(rp => grid.table.contains(rp)), ...bound])];
     const keys = raw._scope === "line" ? raw._keys || [] :
       raw._scope === "group" ? (raw._preps || []).flatMap(p => p?.keys || []) :
       raw._scope === "mix" ? (raw._preps || []).flatMap(p => (p?.members || []).map(m => m?.key)) : [];
-    return [...new Set(keys.map(key => rpByRowKey.get(key)).filter(Boolean))];
+    return [...new Set([...keys.map(key => rpByRowKey.get(key)).filter(Boolean), ...bound])];
   };
   const classify = (item, raw, entry) => {
     const value = entry.stale ? raw?.value : item.value, isSched = item.kind === "schedule";
@@ -34,14 +35,14 @@ function rxBatchInstructionFacts(grid) {
     const startBasis = isSched ? value?.start_basis || "" : "";
     const hasDays = isSched && (value?.calendar_days != null || value?.dose_days != null);
     const inactive = ["not_applicable", "omitted", "none"].includes(item.status);
-    const unsupported = !Object.hasOwn(RX_IX_KINDS, item.kind);
-    const relevant = isSched || hasPeriod || item.status === "conflict" || item.status === "unknown" ||
-      unsupported || Boolean(item._needsReconfirm);
+    const unsupported = !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status);
+    const dateRelated = isSched || hasPeriod;
+    const relevant = dateRelated || item.status === "conflict" || item.status === "unknown" || unsupported;
     let daysReason = "", continueReason = "";
     if (entry.stale === "target") {
       if (relevant) daysReason = continueReason = isSched ? "日程の対象を再確認" : "対象不明の追加指示";
     } else if (entry.stale === "course") {
-      if (relevant || item.kind === "packing") {
+      if (dateRelated || !item.stale) {
         daysReason = continueReason = item.starts_on && item.ends_on && item.starts_on > item.ends_on ? "範囲衝突" : "用法・期間を再確認";
       }
     } else if (unsupported) daysReason = continueReason = "追加指示を再確認";
@@ -53,11 +54,11 @@ function rxBatchInstructionFacts(grid) {
         else if (Object.hasOwn(RX_BATCH_SCHED_REASONS, pattern)) daysReason = continueReason = RX_BATCH_SCHED_REASONS[pattern];
         else if (pattern === "cycle") daysReason = continueReason = value?.phase === "unknown" ? "周期・起点不明" : "服用・休薬周期";
         else if (pattern === "daily") {
-          if (startBasis === "unknown") daysReason = continueReason = "起点不明";
+          if (startBasis === "unknown" || (startBasis === "specified_date" && !item.starts_on)) daysReason = continueReason = "起点不明";
           else if (item._needsReconfirm) daysReason = continueReason = "日程を再確認";
           else {
             daysReason = hasPeriod ? "期間指定の日程" : hasDays ? "日数指定の日程" : "";
-            continueReason = daysReason || (startBasis && startBasis !== "specified_date" ? "起点確認" : "");
+            continueReason = daysReason || (startBasis ? "起点確認" : "");
           }
         } else daysReason = continueReason = item._needsReconfirm ? "日程を再確認" : "日程要確認";
       }
@@ -107,7 +108,7 @@ function rxBatchInstructionFacts(grid) {
     const scheds = active.filter(({item}) => item.kind === "schedule");
     const conflict = (source, fix, fixLabel) => {
       const blocker = {reason: "範囲衝突", source, fix, fixLabel};
-      record(rp, blocker, "daysBlocker"); record(rp, blocker, "continueBlocker");
+      record(rp, blocker, "daysBlocker", true); record(rp, blocker, "continueBlocker", true);
     };
     for (let i = 0; i < scheds.length; i++) {
       for (let j = i + 1; j < scheds.length; j++) {
@@ -117,6 +118,7 @@ function rxBatchInstructionFacts(grid) {
       }
     }
     const packs = [
+      ...(row.line.pack_exclusion ? [{method: "excluded", rule: {}, groupNo: null, source: "包外", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
       ...row.groups.filter(g => g.kind === "one_pack" || g.kind === "separate").map(g => ({
         method: g.kind, rule: g, groupNo: g.group_no, source: rxGroupName(g), fix: grpFix(g.group_no), fixLabel: "調剤欄を確認"})),
       ...active.filter(({item}) => item.kind === "packing" && item.status === "confirmed").map(({item, number}) => ({
@@ -323,6 +325,7 @@ function rxRememberDates(grid, targets, summary, action, restoreBand) {
       rp.restorePeriod(original);
       restored.push(input);
     }
+    if (restored.length) grid.drawInstructions?.();
     const band = restored.length && restoreBand?.();
     const note = kept.length ? kept.join("・") + "は個別の変更を残しました。用法の詳細で確認してください。" : "";
     return {focus: band || restored[0], note};

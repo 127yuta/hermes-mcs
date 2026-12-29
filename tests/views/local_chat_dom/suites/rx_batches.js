@@ -346,6 +346,24 @@ async function checkInstructionRules() {
     assert.match(content(form), /対象を特定できない追加指示/);
     assert.ok(document.activeElement === grid.instructionTarget(1));
     grid.undo();
+    // Partial _missingTarget, overlapping schedule/packing 範囲衝突, undated packing after started_on + undo chip sync.
+    grid.loadInstructions([mk({targets: [{scope: "line", number: 1}, {scope: "line", number: 99}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    assert.ok(h.run("rxBatchPlan")(grid, "days").blocked);
+    grid.loadInstructions([
+      mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-01", ends_on: "2026-12-10", value: {pattern: "weekdays", weekdays: ["mon"]}}),
+      mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-05", ends_on: "2026-12-15", value: {pattern: "every_other_day"}}),
+      {kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "rp", number: 5}],
+        starts_on: "2026-12-01", ends_on: "2026-12-10", timings: ["morning"], value: {method: "separate"}},
+    ]);
+    assert.ok(reasons(grid)[0] === "範囲衝突" && reasons(grid)[4] === "範囲衝突");
+    const pack = {kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "rp", number: 5}], value: {method: "one_pack"}};
+    grid.loadInstructions([pack]);
+    h.type(form, "2026-12-01", rps[4].inputs.started_on);
+    assert.equal(reasons(grid)[4], "");
+    grid.loadInstructions([pack]);
+    setDays(h, form, "14");
+    button(form, "日数を戻す").click();
+    assert.ok(!grid.instructionTarget(1).className.includes("chip-warn"));
     // Out-of-period schedule entered by extending days excludes RP1 and keeps independent RPs eligible.
     h.type(form, "2026-12-01", rps[0].inputs.started_on);
     h.type(form, "2026-12-01", rps[1].inputs.started_on);
