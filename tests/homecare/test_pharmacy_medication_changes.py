@@ -171,11 +171,20 @@ class TestPaperMedicationChanges(TestCase):
         case = trace.TestPaperTrace()
         self.addCleanup(case.doCleanups)
         case.setUp()
-        old = case.save(case.request("repeated_paper", row_ids=(1, 3), excluded=(2,)))
+
+        # どちらの原行も同じ用法・用量で、補足や分割指示にも違いがない。
+        def course(rp):
+            return [f"101,{rp},1,,14", f"102,{rp},7,14", f"111,{rp},1,,１日１回朝食後　服用,1",
+                    f"201,{rp},1,1,2,690000001,合成薬A錠５ｍｇ,1,1,錠"]
+
+        case._split_case(*course(2), first=course(1))
+        old = case.save(case.request("split", row_ids=(1, 2)))
         w = _World(case.db, staff_and_patient=(case.actor, case.pid))
-        origin = {**old["paper_origin"], "trace": {"row_ids": [1], "excluded": [2, 3]}}
-        edit = {"paper_origin": origin, "lines": [dict(old["lines"][1], rp_no=1)], "prep_groups": [], "mixes": []}
+        origin = {**old["paper_origin"], "trace": {"row_ids": [1], "excluded": [2]}}
+        edit = {"paper_origin": origin, "lines": [old["lines"][0]], "prep_groups": [], "mixes": []}
         current = w.update(old, **edit, medication_changes=[_item(role="new")])
+        for field in ("drug_code", "usage", "days", "dosage"):
+            self.assertEqual(current["lines"][0][field], old["lines"][1][field])
         retained = _item("hold", previous=_ref(current))
         request = {"id": current["prescription_id"], "expected_version": current["version"],
                    "values": dict(edit, medication_changes=[*current["medication_changes"], retained])}

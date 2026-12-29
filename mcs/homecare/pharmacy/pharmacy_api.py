@@ -16,6 +16,7 @@ import pharmacy_transcript_clinical
 import pharmacy_transcript_followup
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_dispensing_api as dispensing_api
+import pharmacy_fill_basis as fill_basis
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
@@ -341,6 +342,7 @@ def _read_expected_overdue(db, params, ctx):
     overdue = pharmacy_holiday_prep.overdue(db, visits.site_today())
     homecare_links.drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"],
                                      overdue["upcoming"], overdue["past_by_source"])
+    fill_basis.attach_reception(db, [*overdue["upcoming"], *overdue["past_by_source"]], sources.group_key)
     return {"overdue": overdue}
 
 

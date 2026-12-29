@@ -407,17 +407,24 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
 // Now, to the minute, in Japan time: the value of a datetime-local field.
 const rxReceivedNow = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
 const rxRpCount = record => new Set(record.rp_numbers?.length === record.lines.length ? record.rp_numbers : rxRpNumbers(record.lines)).size;
+function rxDoLabel(source, title) {
+  const basis = source.fill_basis;
+  const sameDay = basis?.same_day?.length ?? basis?.same_day_count;
+  const details = [title, rxFillLabel(basis?.paper)];
+  if (sameDay) details.push(`処方ID ${source.prescription_id}・同日交付のほかの処方${sameDay}件`);
+  return details.filter(Boolean).join("　");
+}
 function rxPreviousMenu(menu, place, button, sources, label, choose) {
   menu.show(place, "rx-do-menu", "前回Do の処方元", sources.map((source, index) => {
     const hint = index < 9 ? String(index + 1) : "";
-    return {label: label(source), hint, keys: hint ? [hint] : [], run: () => choose(source)};
+    return {label: rxDoLabel(source, label(source)), hint, keys: hint ? [hint] : [], run: () => choose(source)};
   }), button, button);
 }
 // Match pharmacy_sources.group_key for a previous prescription and the surviving source returned at save.
 const rxDoSourceKey = source => source.effective_source_id != null ? `source:${source.effective_source_id}` :
   "text:" + JSON.stringify([source.institution || "", source.department || ""]);
-const sameDoSource = (a, b) => a.prescription_id === b.prescription_id && a.version === b.version &&
-  rxDoSourceKey(a) === rxDoSourceKey(b);
+const sameDoSource = (a, b) => a.patient_id === b.patient_id && a.prescription_id === b.prescription_id && a.version === b.version &&
+  rxDoSourceKey(a) === rxDoSourceKey(b) && a.fill_basis?.revision === b.fill_basis?.revision;
 
 // Positions count submitted drugs, excluding spare rows. Shared instructions can cover several changes.
 function rxDrawMarks(grid, data) {
@@ -1360,7 +1367,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let sources = [], selectedSource = null, retrySources = false, sourceOmitted = false;
   const availableSources = () => sources.filter(source => source !== selectedSource &&
     !usedSources.has(source.prescription_id) && !usedSources.has(rxDoSourceKey(source)));
-  const onlyAvailable = open => open.length === 1 && !sourceOmitted;
+  const onlyAvailable = open => open.length === 1 && !sourceOmitted && !open[0].fill_basis?.review;
   const rememberSource = source => {
     usedSources.add(source.prescription_id);
     usedSources.add(rxDoSourceKey(source));
@@ -1401,10 +1408,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const loadSources = async startFrom => {
     const scope = rxWriteScope(form, patientId), generation = edits;
+    const list = startFrom && options.listSelection;
     doButton.disabled = true;
     try {
       const data = await readSources();
-      if (!scope.current() || current) return;
+      if (!scope.current() || current || (list && !list.current())) return;
       setSources(data);
       const retried = retrySources;
       retrySources = false;
@@ -1415,8 +1423,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに入力が変わったので、前回の処方を写していません。";
       } else if (startFrom && !busy) {
         const start = availableSources().find(source => sameDoSource(source, startFrom));
-        if (start && (!options.onlyPrevious || onlyAvailable(availableSources()))) await doFrom(start, options.onlyPrevious);
-        else message.textContent = "前回の処方が変わりました。" + sourceAdvice();
+        if (!start || (options.onlyPrevious && !onlyAvailable(availableSources())) ||
+            (list && rxDoSourceKey(list.forecast) !== rxDoSourceKey(start))) {
+          message.textContent = "前回の処方が変わりました。" + sourceAdvice();
+        } else if (list?.choose) {
+          message.textContent = [list.calculation, "前回Doの写し元を選んでください。"].filter(Boolean).join("。");
+          if (scope.visible() && !document.hidden && form.dataset.stage === "reception" && !menu.isOpen() &&
+              (form.contains(document.activeElement) || canFocusCareTarget())) {
+            const doses = start.fill_basis?.doses;
+            const days = list.calculation && doses?.length === 1 && doses[0].days;
+            rxPreviousMenu(menu, band, doButton, [start], source => doLabel(source) + (days ? ` ${days}日分` : ""), source => {
+              if (scope.current() && list.current() && sources.includes(source)) return doFrom(source, false, list.current);
+            });
+          }
+        } else await doFrom(start, options.onlyPrevious, list?.current);
       }
     } catch {
       if (!scope.current() || current) return;
@@ -1476,7 +1496,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     starts.replaceChildren(...items);
   };
-  const doFrom = async (source, requireOnly = false) => {
+  const doFrom = async (source, requireOnly = false, listCurrent = null) => {
     if (!canCopy()) return;
     const scope = rxWriteScope(form, patientId);
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
@@ -1488,7 +1508,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入力中の剤と薬剤、医療機関・診療科・処方医・定期/臨時を前回の内容に置き換えます。処方日とメモは空欄になり、前回のメモは参考として表示します。",
       accept: "置き換える"})) return;
-    if (!canCopy() || !scope.current()) return;
+    if (!canCopy() || !scope.current() || (listCurrent && !listCurrent())) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
     // makes the rows a saved prescription, which 前回Do never replaces).
     const generation = edits, selected = ledgerPatient(patientId);
@@ -1512,7 +1532,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "患者の情報が変わったため写していません。台帳の表示を更新してください。";
         return;
       }
-      if (edits !== generation || !scope.current() || busy ||
+      if (edits !== generation || !scope.current() || (listCurrent && !listCurrent()) || busy ||
           before.some(([input, value, partial]) => input.value !== value || Boolean(input.validity?.badInput) !== partial)) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
         return;
@@ -1703,6 +1723,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    menu.close(false);
     defaults?.invalidate();
     clearResume();
     previewTurn++;
@@ -2349,8 +2370,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const remaining = availableSources();
     after.replaceChildren(confirmation(remaining));
     stages.select("review");
+    const nextLabel = source => {
+      const title = [doSourceTitle(source), source.issued_on && dayLabel(source.issued_on)].filter(Boolean).join(" ");
+      return `続けて ${rxDoLabel(source, title)}をDo`;
+    };
     const nextSources = remaining.map(source =>
-      el("button", `続けて ${doSourceTitle(source)} ${source.issued_on ? dayLabel(source.issued_on) : ""}をDo`, "button rx-do-next",
+      el("button", nextLabel(source), "button rx-do-next",
         {type: "button", disabled: true, onclick: () => {
           if (busy || blocked || !form.isConnected) return;
           return leaveEditors(form, () => {

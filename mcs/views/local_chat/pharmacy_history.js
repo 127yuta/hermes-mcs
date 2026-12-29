@@ -3,8 +3,12 @@
 // Manual entry and copying use the wide-screen gate. The QR review also runs on the phone that took the photo.
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 const RX_MISSING_TARGET_LABEL = "指示の対象薬が不明";
+function rxHistoryProblem(rx) {
+  if (rx?.lines?.some(rxUnreadableTiming)) return "服用時点を読み取れません。原本を確認してください。";
+  return rx?.unreadable_targets ? RX_MISSING_TARGET_NOTICE : "";
+}
 function rxCanReusePrescription(rx) {
-  return !rxCheckedTargets(rx).unreadable_targets && !rx.lines.some(line => line.unreadable_direction);
+  return !rxHistoryProblem(rxCheckedTargets(rx)) && !rx.lines.some(line => line.unreadable_direction);
 }
 function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
@@ -56,13 +60,13 @@ function rxTable(lines, prep = {}, copyFormat = "") {
     const row = el("tr", null, "", {role: "row"});
     const period = rxPeriodText(line.started_on, line.ended_on);
     const [amount, ...doseDetails] = rxDoseParts(line, prep, position + 1, copyFormat, rxPortionNote);
-    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), doseDetails, rxUsageDetails(line)];
+    const timingProblem = rxUnreadableTiming(line);
+    const unreadable = timingProblem || line.unreadable_direction;
+    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), doseDetails,
+      unreadable ? [] : rxUsageDetails(line)];
     const first = position === 0 || numbers[position - 1] !== numbers[position];
     const shared = [line.usage, rxLineCount(line), period, rxShownForm(line)];
-    if (line.unreadable_direction) {
-      shared[0] = "用法を読み取れません";
-      details[3] = [];
-    }
+    if (unreadable) shared[0] = timingProblem ? "服用時点を読み取れません" : "用法を読み取れません";
     // Keep the complete instruction in the DOM for mobile and assistive technology.
     const key = line.direction && JSON.stringify([line.direction, shared, details[3]]);
     const repeat = !first && key && key === previous;
@@ -118,8 +122,9 @@ function rxSummary(rx) {
 
 function rxAppendInstructions(box, rx) {
   // A surviving row number cannot identify the drug that the original instruction referred to.
-  if (rx?.unreadable_targets) {
-    box.prepend(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
+  const problem = rxHistoryProblem(rx);
+  if (problem) {
+    box.prepend(el("p", problem, "hc-caution"));
     return;
   }
   const ixItems = Array.isArray(rx?.instructions) ? rx.instructions : [];
@@ -218,7 +223,7 @@ function rxVoidForm(rx, reload, onVoided = null) {
     return rxHistoryAction(actions, rx, check => ({op: "pharmacy/prescription.void", body: {...check, ...body}, review: {
       title: "この処方を取り消しますか？",
       fields: [...rxIdentity(rx), ["理由", rxVoidKinds()[body.kind]], ["メモ", body.note]],
-      description: (rx.unreadable_targets ? RX_MISSING_TARGET_NOTICE : "") +
+      description: rxHistoryProblem(rx) +
         "履歴に行と理由を残し、見込み日やお知らせの計算から外します。",
       controls: [rxTable(rx.lines, rx)], accept: "処方を取り消す",
     }, clearDraft: () => {reset(); onVoided?.();}, saved: "処方を取り消しました。"}));
@@ -394,8 +399,8 @@ function rxDraftFrom(rx, reload) {
 }
 
 function rxHeadline(rx, reason = rxVoidKinds()[rx.void_kind] || rx.void_kind) {
-  const caution = rx.unreadable_targets ? RX_MISSING_TARGET_LABEL :
-    rx.lines.some(line => line.unreadable_direction) ? "用法の確認が必要" : "";
+  const caution = rx.lines.some(rxUnreadableTiming) ? "服用時点の確認が必要" :
+    rx.unreadable_targets ? RX_MISSING_TARGET_LABEL : rx.lines.some(line => line.unreadable_direction) ? "用法の確認が必要" : "";
   const state = rx.voided_at ? `取消し済み（${reason}）` :
     caution || (rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち");
   const from = [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ") || "処方元は未登録";
@@ -706,7 +711,8 @@ function rxSavedDoseTables(read, {history = false} = {}) {
     }
     if (checks.length) rxPeriodReferences(rx, checks);
   }
-  tables.push(rxDoseTable(read));
+  // Keep the original drugs and decisions visible without projecting a partial schedule.
+  if (!rx.lines.some(rxUnreadableTiming)) tables.push(rxDoseTable(read));
   return tables;
 }
 
@@ -722,7 +728,7 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
     view.append(rxMedicationHistory(rx));
   }
   if (rx.three_layer) view.append(rxThreeLayerView(rx.three_layer));
-  else if (rx.paper_origin || rx.has_linked_dispensing) view.append(details.load(record => {
+  else if ((rx.paper_origin || rx.has_linked_dispensing) && !rx.lines.some(rxUnreadableTiming)) view.append(details.load(record => {
     // Keep the search hit, keyboard focus and an open timing table in place.
     rx = record;
     for (const note of tables.flatMap(node => [...node.querySelectorAll(".rx-portion-note")])) {
@@ -735,8 +741,8 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   // a note about the person changes how the lines are read.
   const person = ledgerPatient(rx.patient_id);
   if (person?.caution_note) view.prepend(el("p", `患者の注意事項　${person.caution_note}`, "rx-patient-caution"));
-  if (rx.lines.some(line => line.unreadable_direction)) {
-    const advice = rx.unreadable_targets || targetWarningShown ? "" : rx.voided_at
+  if (rx.lines.some(line => line.unreadable_direction && !rxUnreadableTiming(line))) {
+    const advice = rxHistoryProblem(rx) || targetWarningShown ? "" : rx.voided_at
       ? "取消しを戻すときは、原本で用法を確認してください。" : "「直す」で原本と照らし合わせて入力してください。";
     view.prepend(el("p", "一部の用法を読み取れません。" + advice, "hc-caution"));
   }
@@ -842,7 +848,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   // Replace this entire history entry: all its actions close over the same reviewed version.
   const openLatest = latest => {
     invalidate?.();
-    const next = rxEntry(latest, reload, latest.voided_at || latest.unreadable_targets ? "read" : "edit", invalidate, current);
+    const next = rxEntry(latest, reload, latest.voided_at || rxHistoryProblem(latest) ? "read" : "edit", invalidate, current);
     item.parentNode.insertBefore(next, item);
     item.remove();
     next.open = true;
@@ -884,6 +890,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const readable = rxCanReusePrescription(rx);
     const writable = rxCanEnter(rx.patient_id);
+    const correctable = writable && !rxHistoryProblem(rx);
     const details = rxHistoryDetails(rx, current, item);
     // recordTasks builds a panel only after the user has agreed to leave any editor.
     const otherTask = (label, make) => [label, () => {
@@ -901,7 +908,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
-    if (writable && !rx.unreadable_targets && !rx.voided_at) panels.set("edit", otherTask("直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})));
+    if (correctable && !rx.voided_at) panels.set("edit", otherTask("直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})));
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);
@@ -911,7 +918,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     if (writable && readable) panels.set("copy", ["写す", () => details.forCopy(source => rxCopyButtons(source, reload))]);
     if (readable && !rx.voided_at) panels.set("candidates", otherTask("訪問候補", () => rxVisitCandidates(rx, reload)));
     const canMove = to => writable && canChange("pharmacy.prescription", rx.voided_at ? "voided" : "effective", to);
-    if (rx.voided_at && !rx.unreadable_targets && canMove("effective")) panels.set("restore", otherTask("取消しを戻す", () => rxRestore(rx, reload)));
+    if (rx.voided_at && correctable && canMove("effective")) panels.set("restore", otherTask("取消しを戻す", () => rxRestore(rx, reload)));
     if (!rx.voided_at && canMove("voided")) panels.set("void", otherTask("取り消す", () => rxVoidForm(rx, reload, () => {
       // The cancelled entry may stay mounted if another draft holds the list or a read fails.
       content.querySelector(".rx-nav")?.remove();
@@ -987,6 +994,11 @@ function rxSourceManagement(readPart = api) {
   return box;
 }
 
+function rxSupportsMobileEntry() {
+  return globalThis.CSS?.supports?.("container-type", "inline-size") &&
+    typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function";
+}
+
 // All ways into the patient's prescription editor share the same mounted form or scan.
 // A folded entry still owns its input. A late history response only changes the choices.
 function rxEntryActions(section, patientId, allowed, openEntry) {
@@ -1001,7 +1013,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   let previous = [], needsChoice = false;
   // Previous-source headers may omit the warning on the corresponding full history record.
   const missingTargets = new Set();
-  const canCopy = source => !source.unreadable_targets && !missingTargets.has(source.prescription_id);
+  const canCopy = source => !rxHistoryProblem(source) && !missingTargets.has(source.prescription_id);
   const scanPanel = () => section.querySelector(".rx-scan-entry")?.firstChild;
   // The scan keeps its own queue of mounted forms, including ones hidden behind the choices.
   const entryForm = () => [...section.querySelectorAll(".rx-workspace")].find(form => !form.closest(".rx-scan"));
@@ -1175,12 +1187,9 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   };
   section.className += " rx-register";
   // CSS handles width changes. The compact editor also needs its layout and review primitives.
-  if (globalThis.CSS?.supports?.("container-type", "inline-size") &&
-      typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function") {
-    section.dataset.rxMobile = "enabled";
-  }
-  section.openPrevious = source => {
-    if (source?.patient_id === patientId && canCopy(source)) start({doFrom: source, fromList: true});
+  if (rxSupportsMobileEntry()) section.dataset.rxMobile = "enabled";
+  section.openPrevious = (source, listSelection = null) => {
+    if (source?.patient_id === patientId && canCopy(source)) start({doFrom: source, fromList: true, listSelection});
   };
   section.openReceipt = row => {
     if (row.patient_id === patientId && !row.prescription_id && row.cancelled_at == null) {
@@ -1191,10 +1200,10 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     hasEntry: () => Boolean(entryForm()), hasPrevious: () => previous.length > 0, sources(rows, records = [], omitted = false) {
     menu.close(false);
     missingTargets.clear();
-    for (const rx of records) if (rx.unreadable_targets) missingTargets.add(rx.prescription_id);
+    for (const rx of records) if (rxHistoryProblem(rx)) missingTargets.add(rx.prescription_id);
     previous = (rows || []).filter(canCopy);
     // Keep the choice explicit when the server or this page filtered out another source.
-    needsChoice = previous.length > 0 && (rows.length > 1 || omitted);
+    needsChoice = previous.length > 0 && (rows.length > 1 || omitted || previous[0].fill_basis?.review);
     if (needsChoice) copy.setAttribute("aria-haspopup", "menu");
     else copy.removeAttribute("aria-haspopup");
     refresh();
