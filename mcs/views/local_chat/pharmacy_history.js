@@ -1024,7 +1024,8 @@ const rxSourceEdition = source => `処方ID ${source.prescription_id}・第${sou
 const rxRegularIssue = issue => [issue.issued_on && dayLabel(issue.issued_on),
   issue.prescription_id && rxSourceEdition(issue), rxRegularReason(issue.reason)].filter(Boolean).join("　");
 const rxRegularUnresolved = issues => issues.map(issue => el("div",
-  ["前回の定期を保留", issue.institution && rxDoSourceTitle(issue), rxRegularIssue(issue)].filter(Boolean).join("　"), "hc-caution"));
+  ["前回の定期を保留", (issue.institution || issue.department) && rxDoSourceTitle(issue),
+    rxRegularIssue(issue)].filter(Boolean).join("　"), "hc-caution"));
 function rxRegularExceptions(item) {
   const issues = item.issues.map(rxRegularIssue);
   const shared = new Set(item.issues.map(issue => issue.reason));
@@ -1095,6 +1096,9 @@ const rxSourceFold = value => (value || "").normalize("NFKC").toLowerCase()
 // Blank fields are wildcards only while looking for a source.
 function rxRegularSource(item, institution, department, partial = false) {
   const spellings = [{institution: item.institution || "", department: item.department || ""}];
+  if (item.effective_source_id != null && Array.isArray(item.source_aliases)) {
+    for (const alias of item.source_aliases) spellings.push({institution: alias, department: item.department || ""});
+  }
   if (item.merged_institution && rxSourceFold(item.merged_department) === rxSourceFold(item.department)) {
     spellings.unshift({institution: item.merged_institution, department: item.merged_department || ""});
   }
@@ -1116,6 +1120,8 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
     area.replaceChildren();
   };
   const matches = item => rxRegularSource(item, institution, department, true);
+  // An unnamed prescription still belongs to its recorded department.
+  const globalIssue = issue => !issue.prescription_id && !issue.effective_source_id && !issue.institution && !issue.department;
   const draw = () => {
     if (!request?.data) return;
     const {data, active, date, usedRows} = request;
@@ -1142,7 +1148,7 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
       parts.push(el("div", null, "rx-regular-option", choice, ...exceptions));
     }
     if (parts.length && !date) parts.push(el("span", "今回の処方日を入力すると、写せる定期薬を確認できます。", "hc-quiet"));
-    parts.push(...rxRegularUnresolved(data.unresolved.filter(issue => !issue.institution || matches(issue))));
+    parts.push(...rxRegularUnresolved(data.unresolved.filter(issue => globalIssue(issue) || matches(issue))));
     if (data.omitted && !data.unresolved.length) parts.push(el("span", "読み取れない定期処方があります。履歴を確認してください。", "hc-caution"));
     if (!parts.length) parts.push(el("span", "条件に合う前回の定期はありません。", "hc-quiet", {role: "status"}));
     area.replaceChildren(...parts);
@@ -1183,7 +1189,7 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
     const {data} = request, key = rxDoSourceKey(source);
     const sameSeries = item => rxDoSourceKey(item) === key && rxSourceFold(item.department) === rxSourceFold(source.department);
     return !data || data.omitted && !data.unresolved.length ||
-      data.unresolved.some(issue => !issue.institution || sameSeries(issue)) || data.items.some(sameSeries);
+      data.unresolved.some(issue => globalIssue(issue) || sameSeries(issue)) || data.items.some(sameSeries);
   };
   return {area, load, clear, draw, mayHave, sync: () => request?.active() ? request.result : load()};
 }

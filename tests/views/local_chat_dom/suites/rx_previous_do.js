@@ -746,8 +746,67 @@ async function checkMergedRegularSource() {
   } finally {sandbox.crypto = crypto; h.restore();}
 }
 
+async function checkRegularOldName() {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000005"};
+    const {form, area, input, choose, date, submit} = regularScenario(h, item => {
+      item.source_aliases = ["合成旧院"];
+    });
+    await date();
+    h.type(form, "合成　旧院", input("institution"));
+    h.type(form, "外科", input("department"));
+    assert.equal(area.querySelector(".rx-regular-copy"), null);
+    h.type(form, "内科", input("department"));
+    assert.match(content(area), /合成クリニック 内科.*処方ID 7・第3版/);
+    await choose();
+    assert.equal(input("institution").value, "合成　旧院");
+    assert.deepEqual(Array.from(form.grid.collect().lines, row => row.drug_name), ["合成薬A"]);
+    await submit();
+    const [[, body]] = h.created();
+    assert.equal(body.expected_previous_key, "source:21");
+    assert.equal(body.values.copied_from, 7);
+    assert.equal(body.values.institution, "合成　旧院");
+    assert.equal(body.values.department, "内科");
+  } finally {sandbox.crypto = crypto; h.restore();}
+}
+
+async function checkRegularHoldsBySource() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {read} = datedHistory(h);
+    const issue = {reason: "unreadable", version: 1, issued_on: "2026-12-15"};
+    h.answers[route] = q => q.part !== "previous-regular" ? read(q) : {...read(q), unresolved: [
+      {...issue, prescription_id: 11, institution: "合成新院", department: "内科", effective_source_id: 22,
+        source_aliases: ["合成旧院"]},
+      {...issue, prescription_id: 12, institution: "", department: "外科", effective_source_id: null},
+      {reason: "kind_unknown"},
+    ]};
+    const form = h.run("rxForm")(1, null, () => {});
+    const area = form.querySelector(".rx-regular-sources");
+    const type = (key, value) => h.type(form, value, form.querySelector(`[name="${key}"]`));
+    await settle();
+    type("issued_on", "2026-12-25");
+    type("department", "内科");
+    type("institution", "合成クリニック");
+    await settle();
+    assert.ok(area.querySelector(".rx-regular-copy"));
+    assert.doesNotMatch(content(area), /処方を読み取れません/);
+    assert.match(content(area), /区分が未入力/);
+    type("institution", "合成旧院");
+    assert.match(content(area), /合成新院 内科.*処方ID 11・第1版.*処方を読み取れません/s);
+    assert.doesNotMatch(content(area), /処方ID 12/);
+    type("department", "外科");
+    assert.doesNotMatch(content(area), /処方を読み取れません/);
+    type("institution", "");
+    assert.match(content(area), /処方元未登録 外科.*処方ID 12・第1版.*区分が未入力/s);
+    assert.doesNotMatch(content(area), /処方ID 11/);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkTemporaryRegularContinuation() {
-  for (const state of ["pending", "failed", "empty", "denied", "other", "otherDepartment"]) {
+  for (const state of ["pending", "failed", "empty", "denied", "other", "otherDepartment", "unnamed"]) {
     const h = rxWorkspaceHarness();
     try {
       const {read} = datedHistory(h);
@@ -765,6 +824,8 @@ async function checkTemporaryRegularContinuation() {
           unresolved: [{reason: "unreadable", institution: "合成別院", department: "内科", effective_source_id: 33}]};
         if (state === "otherDepartment") return {...read(q), items: [], omitted: "latest",
           unresolved: [{reason: "unreadable", institution: "合成旧院", department: "外科", effective_source_id: 21}]};
+        if (state === "unnamed") return {...read(q), items: [], omitted: "latest",
+          unresolved: [{reason: "unreadable", prescription_id: 12, institution: "", department: "外科", effective_source_id: null}]};
         throw Object.assign(new Error(), {status: state === "denied" ? 403 : 503});
       };
       h.type(form, "2026-12-25", form.querySelector('[name="issued_on"]'));
@@ -773,7 +834,7 @@ async function checkTemporaryRegularContinuation() {
       await settle();
       assert.equal(h.created().length, 1);
       const next = form.querySelector(".rx-do-next");
-      if (["empty", "denied", "other", "otherDepartment"].includes(state)) {assert.equal(next, null); continue;}
+      if (["empty", "denied", "other", "otherDepartment", "unnamed"].includes(state)) {assert.equal(next, null); continue;}
       assert.match(content(next), /前回の定期を探す/);
       h.model.patient = 2;
       await next.onclick();
@@ -990,5 +1051,6 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   whenPharmacy(collected("1655 " + test.name, test))).concat(
   [checkDatedRegularSave, checkMixedAndExplicitCopies, checkRegularMedicationChanges, checkRegularReadGuards, checkRegularDraftGuards,
     checkRegularReasonAtStart, checkRegularReselection, checkRegularBridgeEnd, checkRegularUnresolvedReview,
-    checkRegularSpelling, checkMergedRegularSource, checkTemporaryRegularContinuation].map(test =>
+    checkRegularSpelling, checkMergedRegularSource, checkRegularOldName, checkRegularHoldsBySource,
+    checkTemporaryRegularContinuation].map(test =>
     whenPharmacy(collected("1748 " + test.name, test))));

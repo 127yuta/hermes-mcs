@@ -17,29 +17,43 @@ from pharmacy_rx_products import valid_product_code
 import pharmacy_sources as sources
 
 
+def _series(key, department):
+    """統合後の処方元と、処方に記録された診療科を組にする。"""
+    return key, search_fold(department or "")
+
+
+def _item_series(item):
+    return _series(item["effective_source_id"], item["department"])
+
+
 def _used(db, headers, raw):
     """受付内の使用済み処方または版付きの元行。別の処方まで除外しない。"""
     if not isinstance(raw, str):
         raise ValueError("bad_request")
-    versions = {row["prescription_id"]: row["version"] for row in headers}
-    whole, rows = set(), defaultdict(set)
+    by_id = {row["prescription_id"]: row for row in headers}
+    whole, rows, changed = set(), defaultdict(set), defaultdict(dict)
     for token in raw.split(",") if raw else ():
         key, *parts = map(record_id, token.split(":"))
-        if key not in versions:
+        if key not in by_id:
             raise ValueError("not_found")
         if not parts:
             whole.add(key)
         elif len(parts) == 2:
             version, position = parts
-            if version != versions[key]:
+            header = by_id[key]
+            if version == header["version"]:
+                rows[key].add(position)
+            elif version < header["version"] and header["source_key"] is not None:
+                # 訂正後の同じ行番号に読み替えず、元の処方を使った系列ごと保留する。
+                changed[_series(header["source_key"], header["department"])][key] = header
+            else:
                 raise Conflict("version_conflict")
-            rows[key].add(position)
         else:
             raise ValueError("bad_request")
     counts = prescriptions.course_counts(db, list(rows))
     if any(max(positions) > counts.get(key, (0, 0))[1] for key, positions in rows.items()):
         raise ValueError("bad_request")
-    return whole, rows
+    return whole, rows, changed
 
 
 def _reference(row, reason):
@@ -159,11 +173,13 @@ def _former_regular_days(db, editions, latest):
 
 def choices(db, patient, headers, issued_on, on, through, used, current, editions):
     """同じスナップショットで直近の定期を検査し、読めない最新版を飛ばさない。"""
-    whole, rows = _used(db, headers, used)
+    whole, rows, changed = _used(db, headers, used)
     cutoff = date.max
     if issued_on:
         cutoff = date.fromisoformat(issued_on)
         if cutoff == date.min:
+            if changed:
+                raise Conflict("version_conflict")
             return {"previous": [], "unresolved": []}
         cutoff -= timedelta(days=1)
     last = cutoff.isoformat()
@@ -171,6 +187,7 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
     result = sources.previous_choices(db, patient, regular_on=last, exclude_id=current_id)
     directory = {row["source_id"]: row for row in sources.for_patient(db, patient)}
     records, latest = defaultdict(list), {}
+    names = defaultdict(dict)
     unlinked = [(row["institution"], row["department"]) for row in headers if row["source_key"] is None]
     spellings = sources.find_many(db, unlinked)
     for row in headers:
@@ -178,6 +195,9 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
             continue
         key = sources.group_key(row["source_key"], row["institution"], row["department"])
         records[key].append(row)
+        if row["source_key"] is not None and row["institution"]:
+            series = _series(row["source_key"], row["department"])
+            names[series][search_fold(row["institution"])] = row["institution"]
         # 同じ表記でも紐付け前の記録を自動で統合しない。重なり得る系列には確認を求める。
         if row["source_key"] is None and (found := spellings.get((row["institution"], row["department"]))):
             records[sources.group_key(found, row["institution"], row["department"])].append(row)
@@ -199,11 +219,24 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
         latest.pop(key, None)
         item["issues"] = list(_series_issues(item, records[key], directory.get(item["effective_source_id"]),
                                              issued_on, on, through))
+        for row in changed.get(_item_series(item), {}).values():
+            item["issues"].append(_reference(row, "previous_changed"))
         ident = item["prescription_id"]
         item["used_positions"] = (list(range(1, item["drug_count"] + 1)) if ident in whole
                                   else sorted(rows.get(ident, ())))
     unresolved.extend((row, "unreadable") for row in latest.values())
     result["unresolved"] = list(_unresolved(unresolved, directory))
+    entries = result["previous"] + result["unresolved"]
+    if changed:
+        # 対象の処方を指定した照合はその系列だけを検査。一覧では別系列の候補や保留理由を残す。
+        targets = [_source(db, current)] if current else map(_item_series, entries)
+        if not any(series[0] is not None and series not in changed for series in targets):
+            raise Conflict("version_conflict")
+    for item in entries:
+        known = {search_fold(item["institution"]), search_fold(item.get("merged_institution"))}
+        aliases = [name for fold, name in names.get(_item_series(item), {}).items() if fold not in known]
+        if aliases:
+            item["source_aliases"] = aliases
     return result
 
 
@@ -214,12 +247,11 @@ def _source(db, values):
         key = sources.key_of(db, values)
     else:
         key = sources.find(db, (values.get("institution") or "").strip(), department)
-    return key, search_fold(department)
+    return _series(key, department)
 
 
 def _matches(item, source):
-    key = item["effective_source_id"]
-    return key is not None and (key, search_fold(item["department"])) == source
+    return item["effective_source_id"] is not None and _item_series(item) == source
 
 
 def _series_holds(result, current, series, item):

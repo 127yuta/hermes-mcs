@@ -1133,6 +1133,43 @@ class TestRegularHistory(TestCase):
         result = w.write("prescription.create", w.request(**self.copy(source, [_drug("B")], [2], used=used)))
         assert result["record"]["lines"][0]["drug_name"] == "合成薬B"
 
+    def test_corrected_used_row_blocks_its_series_but_not_the_next_ordinary_do(self):
+        w = self.w
+        first = w.create(FIRST, [_drug("A")])
+        second = w.create(MIDDLE, [_drug("B")], institution="合成別院")
+        screen = _Routes(self.db, w.actor, w.pid)
+        source = next(row for row in self.choices()["items"] if row["prescription_id"] == first["prescription_id"])
+        saved = w.write("prescription.create", w.request(**self.copy(source, [_drug("A")], [1])))["record"]
+        used = f"{saved['prescription_id']},{first['prescription_id']}:1:1"
+        latest, = w.read(previous="1", used=str(saved["prescription_id"]))["previous"]
+        body = _copy(w, latest, NOW, [_drug("B")], institution=second["institution"])
+        body["expected_previous_key"] = f"source:{second['source_id']}"
+        preview = dict(body, regular_references={"used": used})
+        original = screen.preview(preview)
+        changed = w.update(first, note="合成訂正")
+        assert screen.preview(preview) == original
+        # 先に登録した今回分と重ならない日でも、訂正済みの処方からは写せない。
+        day = "2026-12-20"
+        choices = {item["prescription_id"]: item for item in screen.read(issued_on=day, used=used)["items"]}
+        assert choices[second["prescription_id"]]["positions"] == [1]
+        held = choices[first["prescription_id"]]
+        assert held["positions"] == []
+        assert held["issues"] == [{"reason": "previous_changed", "prescription_id": first["prescription_id"],
+                                   "issued_on": FIRST, "version": changed["version"]}]
+        for issued in ("0001-01-01", "2026-12-10"):
+            assert screen.read(issued_on=issued, used=used, status=409)["error"] == "version_conflict"
+        same = {"values": w.values(NOW, [_drug("A")]), "regular_references": {"used": used}}
+        assert screen.preview(same, status=409)["error"] == "version_conflict"
+        wrong_key = dict(preview, expected_previous_key=held["source_key"])
+        assert screen.preview(wrong_key, status=409)["error"] == "version_conflict"
+        assert screen.preview(dict(preview, regular_references={"used": f"{first['prescription_id']}:3:1"}),
+                              status=409)["error"] == "version_conflict"
+        registered, refs = self.preview_and_save(screen, body)
+        assert registered["copied_from"] == second["prescription_id"]
+        assert registered["copy_origin"] == {"kind": "previous_do", "source_version": second["version"]}
+        assert refs == original["regular_references"]
+        assert refs["matches"][0]["source"] == {**_ref(second), "stored_position": 1}
+
     def test_manual_addition_never_claims_a_used_row_even_after_correction(self):
         w = self.w
         old = w.create(FIRST, [_drug("A"), _drug("B", 2)])
@@ -1179,6 +1216,42 @@ class TestRegularHistory(TestCase):
         w.pid = kit.patient(self.db, w.actor)["patient_id"]
         w.create(FIRST, [_drug("A")], institution="", department="")
         assert not self.source()["positions"] and self.source()["issues"][0]["reason"] == "source_unknown"
+
+    def test_old_name_selects_the_newest_merged_edition_and_its_hold_only_within_the_department(self):
+        w = self.w
+        for unreadable in (False, True):
+            with self.subTest(unreadable=unreadable):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                suffix = "甲" if unreadable else "乙"
+                old = w.create(FIRST, [_drug("A")], institution="合成旧院" + suffix)
+                other = w.create(FIRST, [_drug("C")], institution="合成外来" + suffix, department="合成別科")
+                latest = w.create(MIDDLE, [_drug("B")], institution="合成新院" + suffix)
+                for row in (old, other):
+                    sources.merge(self.db, row["source_id"], latest["source_id"], "合成統合",
+                                  expected_version=1, actor=w.actor)
+                if unreadable:
+                    self.db.execute("UPDATE pharmacy_prescription_lines SET mix_no=1 WHERE prescription_id=?",
+                                    (latest["prescription_id"],))
+                screen = _Routes(self.db, w.actor, w.pid)
+                for day in ("", NOW):
+                    result = screen.read(issued_on=day)
+                    entry, = result["unresolved" if unreadable else "items"]
+                    assert entry["source_aliases"] == [old["institution"]]
+                    assert entry["prescription_id"] == latest["prescription_id"]
+                    assert entry["effective_source_id"] == latest["source_id"]
+                if unreadable:
+                    body = {"values": w.values(NOW, [_drug("B")])}
+                else:
+                    body = self.copy(entry, [_drug("B")], [1])
+                body["values"]["institution"] = "合成　旧院" + suffix
+                saved, refs = self.preview_and_save(screen, body)
+                assert saved["institution"] == "合成　旧院" + suffix
+                if unreadable:
+                    assert refs["matches"][0]["reasons"] == ["unreadable"]
+                    assert refs["unresolved"][0]["prescription_id"] == latest["prescription_id"]
+                else:
+                    assert saved["copied_from"] == latest["prescription_id"]
+                    assert refs["matches"][0]["source"] == {**_ref(latest), "stored_position": 1}
 
     def test_expired_replacement_and_stop_do_not_block_an_unrelated_product(self):
         w = self.w
