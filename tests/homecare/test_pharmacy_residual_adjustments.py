@@ -818,7 +818,7 @@ def _paper(drugs, **fields):
         for i, drug in enumerate(drugs, 1)], **fields}
 
 
-def _save_original_paper(world, rec, drugs, **fields):
+def _save_original_paper(world, rec, drugs=(), **fields):
     db, pharm, _, patient, _ = world
     paper = _paper(drugs, issued_on=rec["issued_on"], **fields)
     with transaction(db):
@@ -843,6 +843,32 @@ def test_legacy_paper_same_drug_uses_dose_and_refuses_ambiguous_rows(world):
     _save_original_paper(world, rec, [line("合成薬A", days=28), {**two, "code_system": ""}])
     row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
     assert row["paper_origin_line"] is None and row["paper_match_basis"] == "unmatched"
+
+
+def test_untyped_paper_requires_unique_normalized_name_and_code_in_both_directions(world):
+    db, pharm, _, patient, _ = world
+    morning = line("合成薬A5mg", usage="合成朝", amount="1", days=7)
+    evening = line("合成薬Ａ５ｍｇ", usage="合成夕", amount="2", days=28)
+    registered = {**evening, "drug_name": morning["drug_name"]}
+    first, third = _paper([{**morning, "code_system": ""}, {**evening, "code_system": ""}])["lines"]
+    third.update(origin_key="2:1", origin_position=3, rp_no=2, seq=1)
+    # 欠番や順序、表記が一致する行の位置から、原行を推定しない。
+    for originals in ([first, third], [third, first], [{**first, "code_system": morning["code_system"]}, third]):
+        rec = _rx(db, pharm, patient, [registered])
+        _save_original_paper(world, rec, lines=originals)
+        row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+        assert (row["amount"], row["days"], row["paper_origin_line"], row["paper_match_basis"]) == ("2", 28, None, "unmatched")
+
+    rec = _rx(db, pharm, patient, [morning, {**evening, "rp_no": 2}])
+    _save_original_paper(world, rec, lines=[third])
+    rows = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+    assert [(r["paper_origin_line"], r["paper_match_basis"]) for r in rows] == [(None, "unmatched")] * 2
+
+    rec = _rx(db, pharm, patient, [registered])
+    _save_original_paper(world, rec, lines=[{**first, "drug_code": "690000002"}, third])
+    row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+    paper = row["paper_origin_line"]
+    assert (row["paper_match_basis"], paper["origin_key"], paper["amount"], paper["days"]) == ("unique_drug", "2:1", "2", 28)
 
 
 def test_legacy_paper_rejects_conflicting_names_and_strengths_even_if_code_and_dose_match(world):
@@ -943,6 +969,39 @@ def test_reflection_never_inherits_the_source_start(world):
         for rec in (source, target):
             row, = _ro(db, patient, rec["prescription_id"])["effective_prescription"]["lines"]
             assert (row["applied_inquiry_id"], row["started_on"], row["ended_on"], row["days"]) == (inquiry, None, end, 7)
+
+
+@pytest.mark.parametrize("code, applied", [("690000001", True), ("690000002", False)])
+def test_inquiry_normalizes_drug_names_but_requires_the_same_code(world, code, applied):
+    db, pharm, _, patient, _ = world
+    source = _rx(db, pharm, patient, [line("合成薬A5mg", days=28)])
+    target = _rx(db, pharm, patient, [line("合成薬Ａ５ｍｇ", days=21, drug_code=code)])
+    inquiry = _partial(world, source, target, "合成薬A5mg")
+    for rec, saved_days in ((source, 28), (target, 21)):
+        result = _ro(db, patient, rec["prescription_id"])
+        item, = result["inquiries"]["items"]
+        row, = result["effective_prescription"]["lines"]
+        assert (item["resolution"], item["reason"]) == (("applied", None) if applied else ("unapplied", "drug_mismatch"))
+        assert (row["original_days"], row["days"], row["applied_inquiry_id"]) == (
+            (28, 21, inquiry) if applied else (saved_days, saved_days, None))
+
+
+@pytest.mark.parametrize("second_amount", ["1", "2"])
+def test_inquiry_pairs_spelling_variants_by_dose_after_reordering(world, second_amount):
+    db, pharm, _, patient, _ = world
+    first = line("合成薬A", days=28)
+    second = line("合成薬Ａ", rp_no=2, days=28, amount=second_amount)
+    source = _rx(db, pharm, patient, [first, second])
+    target = _rx(db, pharm, patient, [{**second, "rp_no": 1, "drug_name": "合成薬A"},
+                                      {**first, "rp_no": 2, "drug_name": "合成薬Ａ", "days": 21}])
+    inquiry = _partial(world, source, target, "pos:1")
+    result = _ro(db, patient, source["prescription_id"])
+    rows = result["effective_prescription"]["lines"]
+    if second_amount == "1":
+        assert result["inquiries"]["items"][0]["reason"] == "ambiguous_target"
+        assert [(r["days"], r["applied_inquiry_id"]) for r in rows] == [(28, None), (28, None)]
+    else:
+        assert [(r["days"], r["applied_inquiry_id"]) for r in rows] == [(21, inquiry), (28, None)]
 
 
 def test_inquiry_same_code_different_strength_or_name_is_unapplied(world):

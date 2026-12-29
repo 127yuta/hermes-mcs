@@ -31,9 +31,18 @@ _INQ_SELECT = (
 _INQ_SQL = _INQ_SELECT + "WHERE i.patient_id=? AND (i.prescription_id=? OR i.reflected_prescription_id=?) ORDER BY i.inquiry_id ASC"
 
 
-def _same_drug(a, b):
-    """製品名・規格も確かめる。照会では片側だけのコードを補完しない。"""
-    return prescriptions._product_compatible(a, b) and prescriptions._product_compatible(b, a)
+def _same_drug(line, other, *, paper=False):
+    """薬品コードと薬名・規格を照合する。旧い紙の原行だけ、コード体系や屋号の省略を許す。"""
+    system, code = paper_lifecycle._line_product(other)
+    if (line.get("drug_code") or "") != (code or ""):
+        return False
+    if (system or not paper) and (line.get("code_system") or "") != (system or ""):
+        return False
+    name, listed = line.get("drug_name"), other.get("drug_name")
+    if paper:
+        return drug_name_conflict(name, listed) is None if listed else bool(system)
+    key = drug_name_key(name)
+    return bool(key[0]) and key == drug_name_key(listed)
 
 
 def _potency(raw):
@@ -107,21 +116,13 @@ def _include_untyped_paper_rows(rx_lines, plines, targets):
     """コード体系が欠けた原行も候補に含め、薬名とコードが双方で一意な場合だけ対応させる。"""
     candidates = []
     for r, target in zip(rx_lines, targets, strict=True):
-        matches = [p for p in plines if r.get("drug_name") and r["drug_name"] == p.get("drug_name")
-                   and (r.get("drug_code") or "") == (p.get("drug_code") or "")]
+        matches = [p for p in plines if _same_drug(r, p, paper=True)]
         if all(p.get("code_system") for p in matches):
             matches = []
         if target and target not in matches:
             matches.append(target)
         candidates.append(matches)
     return paper_lifecycle._unique_targets(candidates)
-
-
-def _legacy_product_matches(line, paper):
-    """対応表がない場合は、用法・用量で絞った行でも薬名や規格が矛盾すれば使わない。"""
-    return ((line.get("drug_code") or "") == (paper.get("drug_code") or "")
-            and (not paper.get("code_system") or line.get("code_system") == paper["code_system"])
-            and (not paper.get("drug_name") or not drug_name_conflict(line.get("drug_name"), paper["drug_name"])))
 
 
 def _match_paper(rx_lines, current, original):
@@ -143,8 +144,8 @@ def _match_paper(rx_lines, current, original):
     out = []
     for r, target in zip(rx_lines, targets, strict=True):
         p = originals.get(paper_lifecycle._paper_row_id(target))
-        if p and not traced and (not _legacy_product_matches(r, target)
-                                 or (p is not target and not _legacy_product_matches(r, p))):
+        if p and not traced and (not _same_drug(r, target, paper=True)
+                                 or (p is not target and not _same_drug(r, p, paper=True))):
             p = None
         if p is None:
             out.append((None, "trace_unmapped" if traced else "unmatched"))
