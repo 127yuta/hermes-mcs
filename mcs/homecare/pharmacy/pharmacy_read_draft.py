@@ -370,7 +370,9 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=
         text = usage.get("name") or ""
         entry, source, reason = _usage(text, form, per_day, code, mappings)
         checks.append({"kind": "usage", "rp": number, "read": text, "source": source,
-                       **({"per_day": per_day} if per_day else {}), **({"reason": reason} if reason else {})})
+                       **({"per_day": per_day} if per_day else {}),
+                       **({"code": code} if code else {}),
+                       **({"reason": reason} if reason else {})})
         quantity_field, quantity, quantity_read = _quantity(usage)
         if quantity_read is not None:
             # 単位や値が表 3-23 に合わない数は意味が分からないので入れない。

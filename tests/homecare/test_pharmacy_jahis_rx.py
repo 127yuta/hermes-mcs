@@ -234,6 +234,7 @@ def test_code_in_the_other_usage_system_cannot_set_or_override_a_direction(text,
     item, = build(raw(HEAD + [RP[0], f"111,1,2,{code},{text},", RP[2]]))["drafts"]
     line, = item["record"]["lines"]
     assert not line["usage"] and not line["direction"]["code"] and "per_day" not in line
+    assert any(c.get("kind") == "usage" and c.get("code") == code for c in item["checks"])
     if text != "合成用法":
         assert any(c.get("reason") == "code" for c in item["checks"])
 

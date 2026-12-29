@@ -426,30 +426,64 @@ function rxReadNotes(form, draft) {
       ...(selected.length ? {selected_usage_rows: selected} : {}),
       excluded: originals.filter(row => !kept.has(row)).map(row => ids.get(row))};
   };
-  const usageChecks = new Map(), formUnresolved = new Set();
+  const safeKinds = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
+  const usageChecks = new Map(), formUnresolved = new Set(), specialRps = new Set(), specialLines = new Set();
+  let specialPrescription = false;
+  const markSpecialTarget = (scope, rpNo, lineNo) => {
+    if (scope === "prescription" || (!rpNo && !lineNo)) specialPrescription = true;
+    else if (scope === "rp" && rpNo) specialRps.add(rpNo);
+    else if (scope === "line" && lineNo) specialLines.add(lineNo);
+    else if (rpNo) specialRps.add(rpNo);
+    else if (lineNo) specialLines.add(lineNo);
+  };
   for (const c of draft.checks || []) {
     if (c.kind === "usage" && c.rp) {
       if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
       usageChecks.get(c.rp).push(c);
     } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
+    else if (c.kind === "instruction_unresolved" && !safeKinds.has(c.instruction_kind)) {
+      markSpecialTarget(c.scope, c.rp, c.line);
+    }
+  }
+  for (const item of draft.record?.instruction_drafts || []) {
+    if (!item || safeKinds.has(item.kind)) continue;
+    if (!item.targets?.length) specialPrescription = true;
+    for (const t of item.targets || []) {
+      markSpecialTarget(t.scope, t.scope === "rp" ? t.number : null, t.scope === "line" ? t.number : null);
+    }
+  }
+  for (const item of draft.record?.paper_instruction_extract?.unresolved || []) {
+    if (!item || safeKinds.has(item.kind)) continue;
+    markSpecialTarget(item.scope, item.scope === "rp" ? item.number : null, item.scope === "line" ? item.number : null);
+  }
+  for (const site of draft.record?.paper_instruction_extract?.sites || []) {
+    if (site?.rp_no) specialRps.add(site.rp_no);
   }
   // Expose only read-only per-Rp QR usage context for the same draft so intra-prescription
   // reuse stays within one scan and never overrides an existing #1605 mapping.
   form.readUsageInfo = {
     readId: draft.read_id || "",
+    specialPrescription,
     contextOf: rp => {
       const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
       if (!origRows.length) return {isRead: false};
-      const rpNos = new Set(origRows.map(row => lines[ids.get(row) - 1]?.rp_no));
+      const origLineNos = origRows.map(row => ids.get(row));
+      const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
       const [srcRpNo] = rpNos, checks = usageChecks.get(srcRpNo) || [], [check] = checks;
-      const firstLine = lines[ids.get(origRows[0]) - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
+      const firstLine = lines[origLineNos[0] - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
       const readForm = firstLine?.direction?.form || "";
+      const rawPerDay = check?.per_day ?? firstLine?.per_day ?? null;
+      const readPerDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
+      const readCode = typeof check?.code === "string" ? check.code.trim() : "";
+      const hasSpecial = specialPrescription || origLineNos.some(no => specialLines.has(no)) ||
+        [...rpNos].some(no => specialRps.has(no));
       if (!draft.read_id || origRows.length !== rows.length || rpNos.size !== 1 || !srcRpNo ||
-          formUnresolved.has(srcRpNo) || checks.length !== 1 || !readText || !readForm || check.reason) {
-        return {isRead: true, eligible: false};
+          formUnresolved.has(srcRpNo) || checks.length !== 1 || !readText || !readForm ||
+          check.reason || hasSpecial || readPerDay === null) {
+        return {isRead: true, eligible: false, hasSpecial};
       }
-      return {isRead: true, eligible: true, readId: draft.read_id, read: readText, form: readForm,
-        perDay: check.per_day ?? firstLine?.per_day ?? null, decidedByMapping: Boolean(check.source)};
+      return {isRead: true, eligible: true, hasSpecial: false, readId: draft.read_id, read: readText,
+        form: readForm, perDay: readPerDay, code: readCode, decidedByMapping: Boolean(check.source)};
     },
   };
   const remove = () => {

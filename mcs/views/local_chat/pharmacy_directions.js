@@ -382,9 +382,16 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       (src?.version ?? null) === ctx.recordVersion && (host.dataset?.rxMasterGen || "0") === ctx.masterGen &&
       (!host.reviewPatient || (review && JSON.stringify(review) === ctx.review)));
   };
-  const hasSpecialDependency = (grid, rp) => {
+  const rpRows = (grid, rp) => {
+    if (grid?.rowsOf) return grid.rowsOf(rp);
+    const list = [...(rp?.querySelectorAll?.(".rx-drug") || [])];
+    return list;
+  };
+  const hasSpecialDependency = (grid, rp, host) => {
     if (!rp || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim() || rp.directions?.supplements?.fields?.length) return true;
-    const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...rp.querySelectorAll(".rx-drug")];
+    const readInfo = host?.readUsageInfo;
+    if (readInfo?.specialPrescription || readInfo?.contextOf?.(rp)?.hasSpecial) return true;
+    const rows = rpRows(grid, rp);
     const keys = new Set(rows.map(r => r.dataset?.key).filter(Boolean));
     const mixNos = new Set(rows.map(r => r.line?.mix_no).filter(Boolean));
     const safeKinds = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
@@ -414,7 +421,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
         if (checkedTimings.length !== item.timings.length || checkedTimings.some(t => !item.timings.includes(t))) return false;
       } else if (!item.per_day || checkedTimings.length > item.per_day) return false;
     }
-    const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...rp.querySelectorAll(".rx-drug")];
+    const rows = rpRows(grid, rp);
     for (const row of rows) {
       const parts = (row.portions || []).map(p => p.value.trim());
       while (parts.length && !parts[parts.length - 1]) parts.pop();
@@ -438,19 +445,20 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const rp = usage.closest(".rx-rp"), host = usage.closest("form"), grid = host?.grid;
     if (!picked) return null;
     if (!pickContextValid(picked)) {clearPick(); return null;}
-    const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...(rp?.querySelectorAll?.(".rx-drug") || [])];
+    const rows = rpRows(grid, rp);
     if (!selected || !rp?.isConnected || usage.value !== selected.name || rp.pendingInstructions?.() ||
         !rows.some(r => r.inputs?.drug_name?.value?.trim()) || countConflict() ||
-        !isReusableEntry(selected, form.value) || hasSpecialDependency(grid, rp) || !entryFitsRp(selected, rp, grid)) return null;
+        !isReusableEntry(selected, form.value) || hasSpecialDependency(grid, rp, host) || !entryFitsRp(selected, rp, grid)) return null;
     return {...selected};
   };
   const sameChoices = () => {
     const rp = usage.closest(".rx-rp"), host = usage.closest("form"), grid = host?.grid, ofForm = form.value;
     if (!rp?.isConnected || !host?.isConnected || !grid?.rps || !ofForm || ofForm === "2" ||
-        selected || usage.value.trim() || hasSpecialDependency(grid, rp)) return [];
+        selected || usage.value.trim() || hasSpecialDependency(grid, rp, host)) return [];
     const targetPerDay = perDay.value.trim(), readInfo = host.readUsageInfo;
     const targetRead = readInfo ? readInfo.contextOf(rp) : null;
-    if (targetRead?.isRead && (!targetRead.eligible || targetRead.decidedByMapping || targetRead.form !== ofForm)) return [];
+    if (targetRead?.isRead && (!targetRead.eligible || targetRead.decidedByMapping || targetRead.form !== ofForm ||
+        !Number.isInteger(targetRead.perDay) || targetRead.perDay <= 0)) return [];
     const nameCodes = new Map(), byCode = new Map(), qrCodes = new Set();
     for (const other of grid.rps()) {
       const otherSel = other.directions?.selected?.();
@@ -464,7 +472,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       const srcRead = readInfo ? readInfo.contextOf(other) : null;
       const sameQr = Boolean(targetRead?.isRead && srcRead?.isRead && srcRead.eligible &&
         srcRead.readId === targetRead.readId && srcRead.read === targetRead.read &&
-        srcRead.form === targetRead.form && srcRead.perDay === targetRead.perDay);
+        srcRead.form === targetRead.form && Number.isInteger(targetRead.perDay) && targetRead.perDay > 0 &&
+        srcRead.perDay === targetRead.perDay && (srcRead.code || "") === (targetRead.code || ""));
       const otherSel = other.directions?.selected?.();
       if (other.inputs?.form?.value !== ofForm) {
         if (sameQr && (otherSel || other.inputs?.usage?.value?.trim())) return [];
@@ -474,8 +483,9 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       if (!candidate) {
         if (sameQr && (otherSel || other.inputs?.usage?.value?.trim())) {
           if (otherSel && other.inputs?.usage?.value === otherSel.name &&
-              isReusableEntry(otherSel, ofForm) && !hasSpecialDependency(grid, other) &&
-              !(targetRead.perDay != null && otherSel.per_day !== targetRead.perDay)) qrCodes.add(otherSel.code);
+              isReusableEntry(otherSel, ofForm) && !hasSpecialDependency(grid, other, host) &&
+              otherSel.per_day === targetRead.perDay &&
+              (!targetRead.code || otherSel.code === targetRead.code)) qrCodes.add(otherSel.code);
           else return [];
         }
         continue;
@@ -489,7 +499,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       if (readInfo) {
         if (targetRead.isRead) {
           if (!sameQr) continue;
-          if (targetRead.perDay != null && candidate.per_day !== targetRead.perDay) return [];
+          if (candidate.per_day !== targetRead.perDay) return [];
+          if (targetRead.code && candidate.code !== targetRead.code) return [];
           qrCodes.add(candidate.code);
         } else if (srcRead.isRead) continue;
       }

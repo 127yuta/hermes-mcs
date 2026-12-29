@@ -529,6 +529,46 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
     h.run("rxReadNotes")(otherForm, {read_id: "scan-2", record: otherRecord, checks: [{kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1}]});
     await settle();
     focusUsage(otherForm.grid.rps()[0]); assert.equal(otherForm.grid.rps()[0].querySelectorAll(".rx-usage-same").length, 0);
+    // QR missing explicit per_day (e.g. handbook/omitted count), differing original code, and paper schedule drafts/unresolved are excluded.
+    const bedUsage = {...RX_TEST_AM, code: "1013077700000000", name: "１日１回就寝前　服用"};
+    const noCountRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠"},
+      lines: [blank("合成回数無薬1", 1, null), blank("合成回数無薬2", 2, null)]};
+    const noCountForm = h.run("rxForm")(1, noCountRecord, () => {});
+    h.run("rxReadNotes")(noCountForm, {read_id: "scan-3", record: noCountRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null}, {kind: "usage", rp: 2, read: "合成略称", source: null}]});
+    await settle();
+    const [nc1, nc2] = noCountForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, noCountForm, nc1.inputs.usage, RX_TEST_AM.code);
+    focusUsage(nc2); assert.equal(nc2.querySelectorAll(".rx-usage-same").length, 0, "missing QR per_day never reuses");
+    const codeRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠", 5: "錠", 6: "錠"},
+      instruction_drafts: [
+        {kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 4}], value: {pattern: "every_other_day"}},
+        {kind: "packing", status: "confirmed", targets: [{scope: "rp", number: 5}], value: {method: "one_pack"}},
+      ],
+      paper_instruction_extract: {unresolved: [{kind: "schedule", scope: "rp", number: 6, reason: "titration_steps_missing"}]},
+      lines: [blank("合成コード薬1", 1, 1), blank("合成コード薬2", 2, 1), blank("合成コード薬3", 3, 1),
+        blank("合成隔日薬4", 4, 1), blank("合成一包化薬5", 5, 1), blank("合成漸減薬6", 6, 1)]};
+    const codeForm = h.run("rxForm")(1, codeRecord, () => {});
+    h.run("rxReadNotes")(codeForm, {read_id: "scan-4", record: codeRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 2, read: "合成略称", source: null, per_day: 1, code: bedUsage.code},
+      {kind: "usage", rp: 3, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 4, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 5, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "usage", rp: 6, read: "合成略称", source: null, per_day: 1, code: RX_TEST_AM.code},
+      {kind: "instruction_unresolved", instruction_kind: "schedule", scope: "rp", rp: 6, reason: "titration_steps_missing"}]});
+    await settle();
+    const [c1, c2, c3, c4, c5, c6] = codeForm.grid.rps();
+    h.answers[candidates] = rxOfficial([bedUsage]); await typed(h, codeForm, c1.inputs.usage, bedUsage.code);
+    focusUsage(c3); assert.equal(c3.querySelectorAll(".rx-usage-same").length, 0, "choice contradicting QR code is blocked");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, codeForm, c1.inputs.usage, RX_TEST_AM.code);
+    focusUsage(c2); assert.equal(c2.querySelectorAll(".rx-usage-same").length, 0, "different QR code is excluded");
+    focusUsage(c4); assert.equal(c4.querySelectorAll(".rx-usage-same").length, 0, "paper schedule draft excludes target");
+    focusUsage(c6); assert.equal(c6.querySelectorAll(".rx-usage-same").length, 0, "unresolved titration excludes target");
+    focusUsage(c3); assert.equal(c3.querySelectorAll(".rx-usage-same").length, 1, "matching QR code allows reuse");
+    focusUsage(c5); assert.equal(c5.querySelectorAll(".rx-usage-same").length, 1, "safe packing draft keeps reuse");
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]); await typed(h, codeForm, c4.inputs.usage, RX_TEST_AM.code);
+    assert.equal(c4.directions.reusableCandidate(), null, "paper schedule draft excludes source");
     assert.equal(h.posts.length, 0);
   } finally {h.restore();}
 }
