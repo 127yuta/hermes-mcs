@@ -35,8 +35,8 @@ _FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings
                    "invalid_timings", "invalid_per_day", "invalid_interval_days", "direction_form_",
                    "unknown_direction_", "mixed_timing_", "end_before_start")
 _END_BLOCKERS = frozenset({"days_conflict", "invalid_days", "invalid_days_kind", "end_conflict", "invalid_ends_on"})
-_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_non_daily_",
-                  "free_text_non_daily", "non_daily_schedule:", "schedule_unconfirmed", "schedule_uncertain")
+_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_non_daily_", "free_text_non_daily",
+                  "non_daily_schedule:", "schedule_unconfirmed", "schedule_uncertain", "unreadable_direction", "unknown_direction_code", "usage_direction_unresolved")
 
 
 def _add(reasons: list[str], code: str) -> None:
@@ -203,10 +203,12 @@ def _inspect_schedules(item: dict, matched: list[dict], slots: list[str], reason
             _add(reasons, "schedule_uncertain")
         else:
             if (it := inst.get("timings")) is not None:
-                if not isinstance(it, list) or any(not isinstance(s, str) for s in it):
+                if not isinstance(it, list) or not it or any(not isinstance(s, str) for s in it):
                     _add(reasons, "schedule_uncertain")
-                elif slots and set(it) != set(slots):
+                    continue
+                if not slots or set(it) != set(slots):
                     _add(reasons, "mixed_timing_schedule")
+                    continue
             daily.append(inst)
     if len(daily) > 1:
         _add(reasons, "schedule_uncertain")
@@ -230,9 +232,7 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
 
     def merge_pos(a, b):
         va, vb = pos(a), pos(b)
-        if None not in (va, vb) and va != vb:
-            _add(reasons, "days_conflict")
-        return va if va is not None else vb
+        return (_add(reasons, "days_conflict"), va)[1] if None not in (va, vb) and va != vb else (va if va is not None else vb)
 
     bases = [b for b in (item.get("start_basis"), overrides.get("start_basis")) if b is not None]
     for b in bases:
@@ -243,8 +243,8 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
         _add(reasons, "start_conflict")
     start_basis = "unknown" if "unknown" in bases else (bases[0] if bases and isinstance(bases[0], str) else None)
     raw_start = pick((item.get("starts_on"), item.get("started_on"), overrides.get("starts_on")), "start_conflict", "invalid_starts_on")
-    starts_on = None if start_basis == "unknown" else raw_start
-    if not raw_start and not ({"start_conflict", "invalid_starts_on", "start_unknown"} & set(reasons)):
+    starts_on = None if ({"start_unknown", "issue_day_not_start", "invalid_start_basis", "start_conflict"} & set(reasons)) else raw_start
+    if not raw_start and not ({"start_conflict", "invalid_starts_on", "start_unknown", "issue_day_not_start", "invalid_start_basis"} & set(reasons)):
         _add(reasons, "issue_day_not_start" if item.get("issued_on") else "start_missing")
     explicit_end = pick((item.get("ends_on"), item.get("ended_on"), overrides.get("ends_on")), "end_conflict", "invalid_ends_on")
     days_kind = item.get("days_kind")
@@ -319,9 +319,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
              "start_basis": item.get("start_basis"), "days_kind": item.get("days_kind"), "end_derivation": "none", "timing_source": "none"}
     if (exclusion := _check_exclusion(item, direction, entry, matched)) is not None:
         raw_s, raw_e = item.get("starts_on") or item.get("started_on"), item.get("ends_on") or item.get("ended_on")
-        return _result(key, item, "excluded", basis, exclusion_reason=exclusion,
-                       starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None,
-                       ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
+        return _result(key, item, "excluded", basis, exclusion_reason=exclusion, starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None, ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
 
     slots, timing_source = _resolve_timings(item, direction, entry, reasons)
     overrides = _inspect_schedules(item, matched, slots, reasons)
@@ -354,6 +352,4 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
 
 def expand_prescription_schedules(lines, *, instructions=None, groups=None, max_days: int = MAX_PLAN_DAYS) -> list[dict]:
     """処方内の複数薬（同包を含む）を1薬ごとに独立展開して返す。入力や保存状態は変更しない。"""
-    return [expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days,
-                                 position=(line.get("position") if isinstance(line, dict) and line.get("position") is not None else idx))
-            for idx, line in enumerate(lines, 1)]
+    return [expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days, position=(line.get("position") if isinstance(line, dict) and line.get("position") is not None else idx)) for idx, line in enumerate(lines, 1)]

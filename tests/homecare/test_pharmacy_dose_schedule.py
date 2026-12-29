@@ -95,7 +95,9 @@ class PharmacyDoseScheduleTests(TestCase):
             self.assertFalse(_FORBIDDEN & res.keys(), label)
         for spec in (_item(ends_on=None, days=14, days_kind="bad"), _item(ends_on=None, days=14, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "3", "text": "隔日"}])),
                      _item(ends_on=None, calendar_days=28, instructions=[_inst(value={"pattern": "daily", "calendar_days": 14})]),
-                     _item(ends_on="2026-01-20", ended_on="2026-01-25", consecutive_days=28)):
+                     _item(ends_on="2026-01-20", ended_on="2026-01-25", consecutive_days=28), _item(ends_on=None, days=14, unreadable_direction=True),
+                     _item(ends_on=None, days=14, direction=_dir(edition="20240101")), _item(ends_on=None, consecutive_days=14, start_basis="issued_on"),
+                     _item(ends_on=None, instructions=[{**_inst(value={"pattern": "daily"}), "timings": ["morning"], "ends_on": "2026-01-20"}])):
             self.assertIsNone(dose_schedule.expand_drug_schedule(spec)["ends_on"])
         self.assertIsNone(dose_schedule.expand_drug_schedule(_item(starts_on="2026-02-01", ends_on="2026-01-10"))["first_dose"])
         lim = dose_schedule.expand_drug_schedule(_item(starts_on="2026-01-01", ends_on="2027-06-01"), max_days=30)
