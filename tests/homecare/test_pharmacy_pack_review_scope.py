@@ -4,6 +4,7 @@ from unittest import TestCase
 
 from pharmacy_dispensing import content_digest
 from pharmacy_pack_review_scope import Reference, review_scope
+from pharmacy_usage_master import EDITION
 
 AM, PM = "morning", "evening"
 START, END = "2027-01-10", "2027-01-14"
@@ -38,23 +39,28 @@ def _seen(key=1, timing=PM, **fields):
                      ends_on=END, targets=targets), **fields)
 
 
-def _names(row, key):
-    return [drug["drug_name"] for drug in row[key]]
+def _names(row):
+    return {key: [drug["drug_name"] for drug in row[key]] for key in ("changed", "pending", "planned_companions")}
 
 
 class PackReviewScope(TestCase):
     def test_evening_and_all_timings_are_doses_only(self):
         old, rows = _old(), [_seen(2, AM), _seen()]
         before = content_digest(old)
+        coded = deepcopy(old)
+        coded["lines"][0].update(timings=[], usage="１日２回朝夕食後　服用",
+                                 direction=dict(form="1", edition=EDITION, code="1012040400000000"))
         for slots, count in (([PM], 5), ([], 9)):
-            result = review_scope(old, [_change(_stop(timings=slots))], rows)
+            changes = [_change(_stop(timings=slots))]
+            result = review_scope(old, changes, rows)
+            self.assertEqual(review_scope(coded, changes, rows), result)
             moments = {r["reference"].moment for r in result}
             self.assertEqual(len(result), count)
             self.assertEqual(moments, {(f"2027-01-{day}", t) for day in range(10, 15) for t in (slots or [AM, PM])
                                        if (day, t) != (10, AM)})
             for r in result:
-                self.assertEqual(_names(r, "changed"), ["A"])
-                self.assertEqual(_names(r, "planned_companions"), ["B"] if r["reference"].moment[1] == PM else ["B", "D"])
+                companions = ["B"] if r["reference"].moment[1] == PM else ["B", "D"]
+                self.assertEqual(_names(r), dict(changed=["A"], pending=[], planned_companions=companions))
                 self.assertTrue(r["observed_set"])
                 self.assertEqual(r["handling"], {})
                 self.assertFalse({"packets", "packet_count", "packets_per_dose", "received", "taken"} & r.keys())
@@ -67,7 +73,7 @@ class PackReviewScope(TestCase):
                                     targets=[{"scope": "line", "number": 2}], starts_on="2027-01-11")]
         item = _stop(relation="hold", timings=[], ends_on="2027-01-12", last_timing=AM)
         result = review_scope(old, [_change(item)], [_seen(), _seen(2, AM)])
-        self.assertEqual({r["reference"].moment: _names(r, "planned_companions") for r in result},
+        self.assertEqual({r["reference"].moment: _names(r)["planned_companions"] for r in result},
                          {(START, PM): ["B"], ("2027-01-11", PM): [], ("2027-01-11", AM): [], ("2027-01-12", AM): []})
 
     def test_old_schedule_and_stale_record_keep_their_own_bounds(self):
@@ -78,7 +84,7 @@ class PackReviewScope(TestCase):
                                     starts_on="2027-01-11", ends_on="2027-01-12")]
         rows = review_scope(old, [_change(_stop())], [_seen(stale=True, witnessed=False)])
         self.assertEqual([r["reference"].moment[0] for r in rows], ["2027-01-11", "2027-01-12"])
-        self.assertEqual([_names(r, "planned_companions") for r in rows], [["B"], []])
+        self.assertEqual([_names(r)["planned_companions"] for r in rows], [["B"], []])
         self.assertTrue(all(not r["observed_set"] and "basis" in r["reasons"] for r in rows))
         old["lines"][0]["interval_days"] = 2
         row, = review_scope(old, [_change(_stop())], [_seen()])
@@ -123,6 +129,15 @@ class PackReviewScope(TestCase):
             self.assertEqual(result["handling"], {})
             self.assertEqual(result["result"], row["result"])
 
+    def test_corrected_line_must_map_back_to_one_old_course(self):
+        old, rows = _old(), [_seen()]
+        change = dict(_change(_stop(previous={"position": 2})), lines=old["lines"][:2][::-1])
+        self.assertEqual(review_scope(old, [change], rows), review_scope(old, [_change(_stop())], rows))
+        change["lines"].append(dict(old["lines"][0], rp_no=3))
+        row, = review_scope(old, [change], rows)
+        self.assertIn("target_unknown", row["reasons"])
+        self.assertFalse(row["changed"])
+
     def test_explicit_old_edition_and_stored_position_only(self):
         old, seen = _old(), _seen(starts_on=END)
         for prior in (None, {"position": 1}, dict(prescription_id=11, position=1), dict(prescription_id=11, version=2, position=1)):
@@ -131,8 +146,7 @@ class PackReviewScope(TestCase):
         old["prep_groups"][0]["positions"] = [1, 3, 4]
         old["prep_groups"][2]["positions"] = [2, 5]
         row, = review_scope(old, [change], [seen])
-        self.assertEqual(_names(row, "changed"), ["B"])
-        self.assertEqual(_names(row, "planned_companions"), ["E"])
+        self.assertEqual(_names(row), dict(changed=["B"], pending=[], planned_companions=["E"]))
         self.assertFalse(review_scope(old, [change], [dict(seen, targets=seen["targets"][:1])]))
         self.assertFalse(review_scope(old, [change], [dict(seen, patient_id=8)]))
         self.assertFalse(review_scope(old, [dict(change, patient_id=8)], [seen]))
@@ -151,8 +165,7 @@ class PackReviewScope(TestCase):
         seen = _seen(starts_on=END, ready=True)
         seen["targets"] = seen["targets"][:2]
         row, = review_scope(old, [_change(_stop(2), key=20)], [seen])
-        self.assertEqual(_names(row, "changed"), ["B"])
-        self.assertEqual(_names(row, "planned_companions"), ["A"])
+        self.assertEqual(_names(row), dict(changed=["B"], pending=[], planned_companions=["A"]))
         self.assertEqual(row["handling"], {})
         self.assertFalse({"packet", "received", "ready", "taken", "packets_per_dose"} & row.keys())
         old["instruction_positions"] = [2, 2, 6, 8, 10]
@@ -163,10 +176,15 @@ class PackReviewScope(TestCase):
         for status in ("pending", "conflict"):
             item = _stop(2, confirmation=status, pending_reason="relation")
             row, = review_scope(_old(), [_change(_stop(), item)], [_seen(starts_on=END)])
-            self.assertEqual(_names(row, "changed"), ["A"])
-            self.assertEqual(_names(row, "pending"), ["B"])
-            self.assertFalse(row["planned_companions"])
+            self.assertEqual(_names(row), dict(changed=["A"], pending=["B"], planned_companions=[]))
             self.assertEqual(row["group"], "unknown")
+            del item["starts_on"], item["first_timing"]
+            facts = {row["reference"]: {"collection": "collected"}}
+            unknown, dated = review_scope(_old(), [_change(_stop(), item)], [_seen(starts_on=END)], handling=facts)
+            self.assertEqual((unknown["reference"].moment, _names(unknown)["pending"]), ((None, PM), ["B"]))
+            self.assertEqual(_names(dated), dict(changed=["A"], pending=[], planned_companions=[]))
+            self.assertEqual(dated["group"], "unknown")
+            self.assertIn("change_unknown", dated["reasons"])
 
     def test_replacement_stays_on_the_previous_drug_and_never_expands_a_packet(self):
         old = _old()
@@ -175,8 +193,7 @@ class PackReviewScope(TestCase):
         seen = _seen(starts_on=END, packet=packet, targets=[dict(member, stale=False)])
         item = _stop(relation="replace", position=2, role="temporary", ends_on=END, last_timing=PM)
         row, = review_scope(old, [_change(item, key=22)], [seen])
-        self.assertEqual(_names(row, "changed"), ["A"])
-        self.assertEqual(_names(row, "planned_companions"), ["B"])
+        self.assertEqual(_names(row), dict(changed=["A"], pending=[], planned_companions=["B"]))
         self.assertNotIn("packet", row)
         self.assertNotIn("packets_per_dose", row)
         self.assertEqual(row["handling"], {})
@@ -198,6 +215,5 @@ class PackReviewScope(TestCase):
         self.assertEqual(len(result), 2)
         self.assertEqual(result[0], dict(original, group="history", observed_set=False))
         self.assertEqual(original["reference"], Reference((11, 4), (11, 3), (1, 1), (END, PM), ("calendar", "自宅")))
-        self.assertEqual(_names(original, "changed"), ["A", "B"])
-        self.assertFalse(original["planned_companions"])
+        self.assertEqual(_names(original), dict(changed=["A", "B"], pending=[], planned_companions=[]))
         self.assertEqual(result[1]["reference"].observation, (9, 1))
