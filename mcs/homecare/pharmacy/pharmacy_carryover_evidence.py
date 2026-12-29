@@ -9,10 +9,8 @@ from mcs_util import payload_hash
 import pharmacy_care_transitions as transitions
 from pharmacy_change_impact import archived_prescriptions
 import pharmacy_copy
-import pharmacy_dosage
 import pharmacy_expected as expected
 import pharmacy_inquiries as inquiries
-from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions
 from pharmacy_medication_changes import SLOTS, product
 import pharmacy_medication_review as review
@@ -67,24 +65,6 @@ def _after(day):
 
 def _edition(rx):
     return {key: rx[key] for key in ("prescription_id", "version")}
-
-
-def _same_schedule(line, rule, targets):
-    """同量と確認できる連日指示だけを通常の包装とみなす。複数薬の合計を各薬に割り振らない。"""
-    if rule["status"] != "confirmed":
-        return False
-    value = rule["value"]
-    slots = set(expected.line_timings(line))
-    scope = set(rule.get("timings") or slots)
-    days = value.get("calendar_days")
-    if rule.get("starts_on") and rule.get("ends_on"):
-        days = calendar_span(rule["starts_on"], rule["ends_on"])
-    if (value["pattern"] != "daily" or not scope <= slots
-            or value.get("start_basis") == "unknown" or value.get("per_day", len(scope)) != len(scope)
-            or value.get("dose_days") not in (None, days)):
-        return False
-    dose = value.get("quantity")
-    return not dose or len(targets) == 1 and pharmacy_dosage.quantity_matches(line, dose, len(slots), whole=scope == slots)
 
 
 class Evidence:
@@ -174,18 +154,13 @@ class Evidence:
                 for n in sorted(targets):
                     pos = self.links.get(n) if prior else n
                     line = rx["lines"][n - 1]
-                    if not pos or _same_schedule(line, rule, targets):
+                    if not pos or expected.same_daily_schedule(line, rule, targets):
                         continue
                     ref = {"number": number, "position": n, "scope": "previous" if prior else "current"}
                     if prior:
                         ref.update(_edition(rx))
                     reason = "schedule_changed" if rule["status"] == "confirmed" else "schedule_unconfirmed"
-                    start, end = rule.get("starts_on"), rule.get("ends_on")
-                    if rule["status"] == "confirmed":
-                        # 追加指示自体の範囲を求める。薬品行全体の日数・終了日で指示を延長しない。
-                        scoped = dict(line, days=None, ended_on=None, schedule_instructions=[dict(rule, timings=[])])
-                        period, last = expected.course_bounds(scoped, rx["issued_on"])
-                        start, end = period.get("start") or start, last.isoformat() if last else end
+                    start, end = expected.schedule_bounds(line, rx["issued_on"], rule)
                     for timing in rule.get("timings") or [None]:
                         self.add([pos], "schedule", ref, [reason], timing=timing, start=start, end=end,
                                  packing=True, limited=True)
@@ -357,11 +332,12 @@ class Evidence:
         for ident in sorted(others):
             other = courses[ident]
             same_day = other["issued_on"] in (rx["issued_on"], current["issued_on"])
-            if other["prescription_kind"] == "regular" and source_keys[ident][0] == source_keys[key][0]:
+            same_source = source_keys[ident][0] == source_keys[key][0]
+            if other["prescription_kind"] == "regular" and same_source:
                 self.add(self.links.values(), "prescription", _edition(other),
                          ["multiple_papers" if same_day else "newer_regular"], start=other["issued_on"], packing=True)
-            else:
-                # 役割が指定された行は、その指示の有効な時点を _copy_warning で照合する。
+            elif same_source or same_day:
+                # 同日別紙の確認は残す。別の処方元から旧行を指定した指示は下の時点別照合で扱う。
                 defined = {item.get("position") for item in other.get("medication_changes", ())}
                 reason = "same_day" if same_day else "relation_missing"
                 skipped.extend(dict(review._line(other, n), reason=reason) for n, line in enumerate(other["lines"], 1)

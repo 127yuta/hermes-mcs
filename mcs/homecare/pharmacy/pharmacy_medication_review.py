@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from itertools import chain
 import json
 
 from homecare_records import InvalidFields, calendar_date, record_id
@@ -12,8 +13,8 @@ from mcs_util import payload_hash, positive
 from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
-from pharmacy_expected import line_timings, timing_bounds, timing_schedules
-from pharmacy_instructions import course_line_keys
+from pharmacy_expected import line_timings, same_schedule_dose, schedule_bounds, timing_bounds, timing_schedules
+from pharmacy_instructions import course_line_keys, positions as instruction_positions
 from pharmacy_medication_changes import SLOTS, load_courses, product, source_editions
 import pharmacy_regular_history as history
 import pharmacy_sources as sources
@@ -25,6 +26,7 @@ _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
+_SHORT_ROLES = ("temporary", "bridge", "unknown")
 _RowKey = tuple[int, int, int]
 
 
@@ -450,47 +452,59 @@ def _repeated(rx):
             if product(line) and counts[product(line)] > 1]
 
 
-def _dose_intervals(line, issued_on, slots, rules, *, regular):
+def _dose_intervals(line, issued_on, slots, rules):
     """重複の照合では指示ごとの区間を保ち、服用指定日の間を埋めない。"""
-    include_line = not rules
     for rule in rules:
-        value = rule.get("value") or {}
-        # 定期薬の一時的な増減量・回数変更は、通常の服用期間を置き換えない。
-        if regular and value.get("pattern") == "daily" and ("quantity" in value or "per_day" in value):
-            include_line = True
-        if value.get("pattern") == "specific_dates" and value.get("dates") and (slots or not rule.get("timings")):
+        value = rule["value"]
+        if not slots and rule.get("timings"):
+            yield None, None
+        elif value["pattern"] == "specific_dates":
             for day in value["dates"]:
                 yield day, day
         else:
-            start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
+            start, end = schedule_bounds(line, issued_on, rule)
+            if not end:
+                start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
             yield start, end
-    if include_line:
-        start, end, _ = timing_bounds(line, issued_on, slots, ())
-        yield start or line.get("started_on"), end or line.get("ended_on")
+
+
+def _changes_dose(rx, line, rule):
+    """日付指定だけならその日を使い、量や回数が変わる場合は通常の服用期間も照合する。"""
+    targets = instruction_positions(rule["targets"], rx["lines"], ())
+    return not same_schedule_dose(line, rule, targets, instructions=rx["instructions"])
 
 
 def _overlap_periods(courses, bounded):
-    """今回と臨時の行はその版の服用期間で絞る。次回も複製する前回定期には適用しない。"""
-    periods = {}
+    """定期の複製と、臨時・つなぎの指示が実際に有効な区間を分ける。"""
+    periods, short = {}, {}
     for rx in courses:
         changes = rx.get("medication_changes", ())
         defined = {item.get("position") for item in changes}
-        limited = rx["prescription_id"] in bounded or rx["prescription_kind"] != "regular"
-        extra = {item["position"] for item in changes if item.get("role") in ("temporary", "bridge", "unknown")}
+        regular = rx["prescription_kind"] == "regular"
+        renewal = regular and rx["prescription_id"] not in bounded
+        extra = {item["position"] for item in changes if item.get("role") in _SHORT_ROLES}
         for pos, line in enumerate(rx["lines"], 1):
-            if not limited and pos not in extra:
+            if renewal and pos not in extra:
                 continue
             key = rx["prescription_id"], rx["version"], pos
             slots = line_timings(line)
-            regular = rx["prescription_kind"] == "regular" and pos not in extra
             # 発行前に発効する指示もある。発行日は無指示の行の下限にだけ使い、日数を足さない。
             earliest = None if pos in defined else rx["issued_on"]
+            start, end, _ = timing_bounds(line, rx["issued_on"], slots, ())
+            base = start or line.get("started_on") or earliest, end or line.get("ended_on")
             for timing, pending, rules in timing_schedules(rx, pos, slots):
-                doses = _dose_intervals(line, rx["issued_on"], slots, rules, regular=regular)
+                doses = _dose_intervals(line, rx["issued_on"], slots, rules)
                 spans = tuple((start or earliest, end) for start, end in (*doses, *pending))
+                if not rules:
+                    spans += (base,)
+                changed = regular and not renewal and any(_changes_dose(rx, line, rule) for rule in rules)
+                ordinary = spans + (base,) if changed else spans
                 for slot in (timing,) if timing else slots or SLOTS:
-                    periods[key, slot] = spans
-    return periods
+                    if not renewal:
+                        periods[key, slot] = ordinary
+                    if regular and pos in extra:
+                        short[key, slot] = spans
+    return periods, short
 
 
 def _review_days(events, courses, on, through, periods):
@@ -507,7 +521,7 @@ def _review_days(events, courses, on, through, periods):
         boundary(line.get("started_on"))
         boundary(line.get("ended_on"), following=True)
 
-    for spans in periods.values():
+    for spans in periods:
         for start, end in spans:
             boundary(start)
             boundary(end, following=True)
@@ -530,14 +544,19 @@ def _review_days(events, courses, on, through, periods):
     return sorted(days)
 
 
-def _overlap_rows(events, decisions, day, source_keys, periods):
+def _outside(periods, day):
+    return {pair for pair, spans in periods.items()
+            if not any((not start or start <= day) and (not end or day <= end) for start, end in spans)}
+
+
+def _overlap_rows(events, decisions, day, source_keys, periods, short):
     """併用と単独の臨時薬は時点ごとに、つなぎはどの時点かに適用がある日ごとに照合する。"""
     paired = defaultdict(set)
     effective = [set() for _ in events]
     defined, regular = set(), set()
     inactive = {(key, slot) for slot, lines in decisions.items() for key, row in lines.items() if row.blocked}
-    inactive.update(pair for pair, spans in periods.items()
-                    if not any((not start or start <= day) and (not end or day <= end) for start, end in spans))
+    inactive.update(_outside(periods, day))
+    outside_short = _outside(short, day)
     for i, event in enumerate(events):
         before, after = _key(event["before"]), _key(event["after"])
         if not after:
@@ -552,13 +571,14 @@ def _overlap_rows(events, decisions, day, source_keys, periods):
                 continue
             defined.add((after, slot))
             row = decisions[slot][after]
-            if (after, slot) in inactive or ((after, slot) not in periods
-                                             and not _within_line_period(event["after"]["line"], day)):
+            if (after, slot) in inactive or role in _SHORT_ROLES and (after, slot) in outside_short:
                 continue
             if i in row.active or timing["state"] in _UNCERTAIN and _period(event, day, slot) == "active":
-                effective[i].add(slot)
+                # 次回も複製する定期同士は前回の終了後も重なる。元の指示の有効日は延ばさない。
                 if not separate:
                     regular.add((after, slot))
+                if (after, slot) in periods or role in _SHORT_ROLES or _within_line_period(event["after"]["line"], day):
+                    effective[i].add(slot)
     # 単独の臨時薬とつなぎは有効な指示で照合する。期間外の未確定行も原行から数え直さない。
     return _Overlaps(paired, inactive | (defined - regular), effective, source_keys)
 
@@ -566,12 +586,12 @@ def _overlap_rows(events, decisions, day, source_keys, periods):
 def _review_intervals(courses, events, editions, source_keys, on, through, bounded):
     """前回定期の候補と引継ぎの両方で、同じ境界と時点別の中止・併用を使う。"""
     changed = list(_changed_references(courses, events, editions))
-    periods = _overlap_periods(courses.values(), bounded)
-    days = _review_days(events, courses.values(), on, through, periods)
+    periods, short = _overlap_periods(courses.values(), bounded)
+    days = _review_days(events, courses.values(), on, through, chain(periods.values(), short.values()))
     for day, following in zip(days, days[1:] + [None], strict=True):
         resolved, decisions = _resolve(events, day, SLOTS)
         _hold_changed_references(changed, resolved, decisions)
-        overlaps = _overlap_rows(resolved, decisions, day, source_keys, periods)
+        overlaps = _overlap_rows(resolved, decisions, day, source_keys, periods, short)
         yield day, following, resolved, decisions, overlaps
 
 

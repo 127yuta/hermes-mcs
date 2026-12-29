@@ -10,6 +10,8 @@ import datetime
 import statistics
 
 import pharmacy_directions
+import pharmacy_dosage
+from pharmacy_instruction_fields import calendar_span
 import pharmacy_instruction_store as instruction_store
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
@@ -303,6 +305,52 @@ def timing_schedules(rx, position, slots):
         # An unconfirmed exception is a separate check for its effective
         # interval. It does not erase the underlying course's boundaries.
         yield timing, pending, tuple(r for r in selected if r["status"] == "confirmed")
+
+
+def same_schedule_dose(line, rule, targets, *, instructions=()):
+    """時点の指定範囲で回数と量を比べる。複数薬の合計を各薬に割り振らない。"""
+    value = rule["value"]
+    slots = set(line_timings(line))
+    scope = set(rule.get("timings") or slots)
+    if value.get("steps") or not scope <= slots or value.get("per_day", len(scope)) != len(scope):
+        return False
+    dose = value.get("quantity")
+    if not dose:
+        return True
+    if len(targets) != 1:
+        return False
+    # 期間の照合では、全時点に同じ1回量が明記されていれば合計を1日量と比べられる。
+    # 一部の時点だけの指定からほかの時点の量は補わない。
+    if dose["meaning"] == "single" and scope != slots and value["pattern"] == "daily":
+        for other in instructions:
+            if (other["kind"] == "schedule" and other["status"] == "confirmed" and other["targets"] == rule["targets"]
+                    and other["value"]["pattern"] == "daily" and other["value"].get("quantity") == dose):
+                timings = other.get("timings") or slots
+                if other["value"].get("per_day", len(timings)) == len(timings):
+                    scope.update(timings)
+    return pharmacy_dosage.quantity_matches(line, dose, len(slots), whole=scope == slots)
+
+
+def same_daily_schedule(line, rule, targets):
+    """同量と確認できる連日指示だけを通常の包装とみなす。"""
+    if rule["status"] != "confirmed":
+        return False
+    value = rule["value"]
+    days = value.get("calendar_days")
+    if rule.get("starts_on") and rule.get("ends_on"):
+        days = calendar_span(rule["starts_on"], rule["ends_on"])
+    return (value["pattern"] == "daily" and value.get("start_basis") != "unknown"
+            and value.get("dose_days") in (None, days) and same_schedule_dose(line, rule, targets))
+
+
+def schedule_bounds(line, issued_on, rule):
+    """追加指示自体の範囲を求める。薬品行全体の日数・終了日で指示を延長しない。"""
+    start, end = rule.get("starts_on"), rule.get("ends_on")
+    if rule["status"] == "confirmed":
+        scoped = dict(line, days=None, ended_on=None, schedule_instructions=[dict(rule, timings=[])])
+        period, last = course_bounds(scoped, issued_on)
+        return period.get("start") or start, last.isoformat() if last else end
+    return start, end
 
 
 def timing_bounds(line, issued_on, slots, rules):
