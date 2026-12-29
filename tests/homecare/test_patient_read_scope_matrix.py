@@ -211,7 +211,8 @@ def _seed(db, actor, patient_id, facility_id, text):
         outside_visit = external.create_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,
                                                 "note": text}, actor=actor)["external_id"]
         count_exceptions.create_tx(db, patient_id, {"started_on": TODAY, "note": text}, actor=actor)
-        record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient_id, "guidance": text},
+        # Keep the scope marker in both sources without copying a recorded statement into the report.
+        record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient_id, "guidance": f"指導記録：{text}"},
                                            actor=actor)["record_id"]
         db.execute("UPDATE pharmacy_visit_records SET status='confirmed' WHERE record_id=?", (record,))
         report = records_reports.draft_report_tx(db, REGISTRY, record, "physician", recipient=text,
@@ -219,7 +220,7 @@ def _seed(db, actor, patient_id, facility_id, text):
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
-    recording = _seed_transcript(db, actor, patient_id, visit, text)
+    recording = _seed_transcript(db, actor, patient_id, visit, f"録音した発言：{text}")
     ids = {"patient": patient_id, "problem": problem, "residual": residual, "visit": visit, "rx": rx, "absence": absence,
            "external": outside_visit, "record": record, "report": report, "plan": plan, "case": case, "letter": letter,
            "order": order, "audio": recording, "facility": facility_id}
