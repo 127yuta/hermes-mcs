@@ -32,14 +32,26 @@ def _with(result, reason):
     return [item for item in result["items"] if reason in item["reasons"]]
 
 
+def _started_positions(result):
+    return sorted(r["reference"]["position"] for r in _with(result, "discharged")
+                  if "current_starts" in r["reference"])
+
+
 def _schedule(start, end, dates=None, *, timing="morning", position=1):
     rule = {"kind": "schedule", "status": "unknown", "origin": {"kind": "manual"},
-            "targets": [{"scope": "line", "number": position}], "timings": [timing],
-            "starts_on": f"2027-01-{start:02}", "ends_on": f"2027-01-{end:02}"}
+            "targets": [{"scope": "line", "number": position}], "timings": [timing]}
+    if start:
+        rule["starts_on"] = f"2027-01-{start:02}"
+    if end:
+        rule["ends_on"] = f"2027-01-{end:02}"
     if dates:
         rule.update(status="confirmed", value={"pattern": "specific_dates", "start_basis": "specified_date",
                                                "dates": [f"2027-01-{d:02}" for d in dates]})
     return rule
+
+
+def _daily(start, end, **fields):
+    return _schedule(start, end, **fields) | {"status": "confirmed", "value": {"pattern": "daily"}}
 
 
 class CareTransitions(TestCase):
@@ -94,6 +106,12 @@ class CareTransitions(TestCase):
                                        "position": position}
         return self.save(previous, transition_id=header["root_id"], transition_version=header["version"],
                          drug="合成薬（原記録のみ）", state=state, **links, **values)
+
+    def confirmed(self, header, rx, position=1, *, seen=None, previous=None):
+        observed = ({"observation_id": seen["observation_id"], "observation_version": seen["version"]}
+                    if seen else {"observed": "合成現物", "observed_source": "職員"})
+        return self.medicine(header, rx, position, previous, state="confirmed", instruction="合成指示",
+                             used="未使用", use_source="本人", evidence="合成資料", **observed)
 
     def absence(self, start, end=None, kind="hospital"):
         return absences.create(self.db, {"patient_id": self.patient, "kind": kind, "started_on": start,
@@ -355,6 +373,29 @@ class CareTransitions(TestCase):
         early = self.read(rx, through="2027-01-03")
         self.assertEqual([r["positions"] for r in _with(early, "discharge_date_unknown")], [[1], [1]])
 
+    def test_cancelling_a_revised_plan_does_not_cancel_the_discharge_before_readmission(self):
+        rx = self.issue(_drug(), _drug(2, start="2027-01-08", end="2027-01-21"))
+        other = self.issue(_drug(), institution="合成転院先")
+        self.absence("2027-01-07", "2027-01-09")
+        self.medicine(self.header(discharged_on="2027-01-09"), other)
+        plan = self.header(planned_on="2027-01-02")
+        header = self.header(plan, planned_on="2027-01-04", cancelled_on="2027-01-03", readmitted_on="2027-01-07")
+        self.medicine(header, rx)
+        self.medicine(header, rx, 2)
+        early = self.read(rx, through="2027-01-06")
+        for reason, day in (("plan_replaced", "2027-01-02"), ("plan_cancelled", "2027-01-04")):
+            history, = _with(early, reason)
+            self.assertEqual((history["starts_on"], history["hold"]), (day, False))
+        full = self.read(rx)
+        for result in (early, full):
+            check, = [item for item in result["items"] if item["hold"]]
+            self.assertIn("discharge_date_unknown", check["reasons"])
+            self.assertEqual((check["positions"], check["starts_on"], check["ends_on"]), ([1], None, None))
+        self.header(header, discharged_on="2027-01-05", readmitted_on="2027-01-07")
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, through="2027-01-06", revision=early["revision"])
+        self.assertFalse(_with(self.read(rx), "discharge_date_unknown"))
+
     def test_nearby_discharge_and_unrelated_absence_cannot_close_readmission(self):
         later = self.issue(_drug(start="2027-02-01", end="2027-02-14"), issued_on="2027-02-01")
         self.header(discharged_on="2027-01-01", readmitted_on="2027-01-03")
@@ -520,12 +561,8 @@ class CareTransitions(TestCase):
         self.medicine(header, new, 2, observed="合成現物", observed_source="職員", **confirmed)
         self.observe(new, timing="evening", starts_on="2027-01-29", ends_on="2027-01-29")
 
-        def starts(result):
-            return [r["reference"]["position"] for r in _with(result, "discharged")
-                    if "current_starts" in r["reference"]]
-
         before = self.read(prior, **params)
-        self.assertEqual(sorted(starts(before)), [1, 2])
+        self.assertEqual(_started_positions(before), [1, 2])
         evening = self.observe(new, timing="evening", starts_on=day, ends_on=day)
         for linked in (False, True):
             if linked:
@@ -536,11 +573,62 @@ class CareTransitions(TestCase):
                 conflicts = _with(result, "timing_mismatch")
                 self.assertEqual(len(conflicts), 2 if linked else 1)
                 self.assertTrue(all(r["hold"] and r["reference"]["position"] == 1 for r in conflicts))
-                self.assertEqual(starts(result), [2])
+                self.assertEqual(_started_positions(result), [2])
         with self.assertRaisesRegex(Conflict, "version_conflict"):
             self.read(prior, revision=before["revision"], **params)
         self.observe(new, previous=evening, cancelled=True)
-        self.assertEqual(sorted(starts(self.read(prior, **params))), [1, 2])
+        self.assertEqual(_started_positions(self.read(prior, **params)), [1, 2])
+
+    def test_current_pack_must_fit_the_confirmed_period_for_its_own_slot(self):
+        prior = self.issue(_drug())
+        new = self.issue(_drug(start="2027-01-16", end="2027-01-29", timings=["morning", "evening"],
+                               per_day=2, amount="2"), _drug(2, start="2027-01-16", end="2027-01-29"),
+                         issued_on="2027-01-15", instructions=[_daily(16, 22)])
+        header = self.header(discharged_on="2027-01-15")
+        line = self.confirmed(header, new)
+        self.confirmed(header, new, 2)
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        self.observe(new, starts_on="2027-01-16", ends_on="2027-01-22")
+        self.observe(new, timing="evening", starts_on="2027-01-25", ends_on="2027-01-25")
+        self.observe(new, starts_on="2027-01-29", ends_on="2027-01-29")
+        before = self.read(prior, **params)
+        self.assertFalse(_with(before, "pack_set"))
+        self.assertEqual(_started_positions(before), [1, 2])
+        seen = None
+        for first, last in ((25, 25), (22, 23), (15, 16)):
+            seen = self.observe(new, previous=seen, starts_on=f"2027-01-{first}", ends_on=f"2027-01-{last}")
+            with self.subTest(first=first, last=last):
+                result = self.read(prior, **params)
+                conflict, = _with(result, "schedule_mismatch")
+                self.assertEqual((conflict["hold"], conflict["reference"]["position"]), (True, 1))
+                self.assertEqual(_started_positions(result), [2])
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(prior, revision=before["revision"], **params)
+        self.confirmed(header, new, seen=seen, previous=line)
+        linked = _with(self.read(prior, **params), "schedule_mismatch")
+        self.assertEqual({r["destination"] for r in linked}, {"discharge", "home-observations"})
+        self.assertTrue(all("current_starts" not in r["reference"] for r in linked))
+
+    def test_unknown_prescription_slot_cannot_be_inferred_from_confirmed_packs(self):
+        prior = self.issue(_drug())
+        new = self.issue(_drug(start="2027-01-16", end="2027-01-29", per_day=1, timings=[]),
+                         _drug(2, start="2027-01-16", end="2027-01-29"), issued_on="2027-01-15")
+        header = self.header(discharged_on="2027-01-15")
+        self.confirmed(header, new, 2)
+        self.confirmed(header, new)
+        params = {"current": new["prescription_id"], "current_version": new["version"]}
+        before = self.read(prior, **params)
+        self.assertEqual(_started_positions(before), [2])
+        for slot, direct in (("morning", new), ("evening", None)):
+            seen = self.observe(new, timing=slot, starts_on="2027-01-16", ends_on="2027-01-16")
+            self.confirmed(header, direct, seen=seen)
+        result = self.read(prior, **params)
+        rows = _with(result, "discharged")
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r["hold"] for r in rows))
+        self.assertEqual(_started_positions(result), [2])
+        self.assertFalse(_with(result, "timing_mismatch"))
+        self.assertEqual(len(_with(self.read(new), "pack_set")), 2)
 
     def test_current_start_waits_for_every_day_of_a_pack_on_a_specific_dates_schedule(self):
         prior = self.issue(_drug())
@@ -674,6 +762,18 @@ class CareTransitions(TestCase):
         self.assertEqual([(item["positions"], item["hold"]) for item in packed], [([1], True), ([2], False)])
         self.assertFalse(self.read(other)["items"])
 
+    def test_a_pack_crossing_either_confirmed_boundary_is_checked_per_previous_drug(self):
+        rx = self.issue(_drug(start="2027-01-02", end="2027-01-15"), _drug(2, end="2027-01-16", days=16))
+        self.observe(rx, positions=(1, 2), starts_on="2027-01-01", ends_on="2027-01-02")
+        self.observe(rx, positions=(1, 2), starts_on="2027-01-15", ends_on="2027-01-16")
+        self.observe(rx, result="empty", starts_on="2027-01-16", ends_on="2027-01-16")
+        result = self.read(rx)
+        conflicts = _with(result, "schedule_mismatch")
+        self.assertEqual(sorted(r["starts_on"] for r in conflicts), ["2027-01-01", "2027-01-15"])
+        self.assertTrue(all(r["positions"] == [1] and r["hold"] for r in conflicts))
+        self.assertEqual(len([r for r in _with(result, "pack_set") if r["positions"] == [2] and not r["hold"]]), 2)
+        self.assertFalse(_with(result, "pack_empty")[0]["hold"])
+
     def test_set_pack_must_match_the_specified_dates_of_its_own_timing(self):
         schedule = {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
                     "targets": [{"scope": "line", "number": 1}], "timings": ["morning"],
@@ -726,6 +826,48 @@ class CareTransitions(TestCase):
         self.assertEqual(_with(later, "schedule_unconfirmed"), [early])
         self.assertTrue(_with(later, "schedule_mismatch")[0]["hold"])
 
+    def test_pending_without_a_start_keeps_earlier_evidence_and_its_revision_in_scope(self):
+        rx = self.issue(_drug(timings=["morning", "evening"], per_day=2, amount="2"), _drug(2),
+                        instructions=[_schedule(None, 7), _schedule(8, 14, [9, 12]),
+                                      _schedule(8, 14, [8, 10], timing="evening")])
+        reader, linked, calls = self.post_reader()
+        header = linked("2027-01-04", 41)
+        line = self.medicine(header, rx)
+        other = self.observe(rx, timing="evening")
+        self.medicine(linked("2027-01-04", 42), observation_id=other["observation_id"],
+                      observation_version=other["version"])
+        calls.clear()
+        params = {"care_events": reader, "through": "2027-01-06"}
+        early = self.read(rx, **params)
+        self.assertEqual(calls, [[(23, 41)]])
+        pending, = _with(early, "schedule_unconfirmed")
+        self.assertEqual((pending["starts_on"], pending["ends_on"]), (None, "2027-01-07"))
+        discharge, = _with(early, "discharged")
+        for row in (discharge, pending):
+            self.assertEqual((row["positions"], row["timing"], row["hold"]), ([1], "morning", True))
+        self.assertEqual(self.read(rx, position=1, **params)["items"], early["items"])
+        self.assertEqual(self.read(rx, care_events=reader)["items"], early["items"])
+        self.medicine(header, rx, previous=line, instruction="合成訂正")
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, revision=early["revision"], **params)
+
+    def test_open_pending_end_does_not_extend_a_confirmed_instruction_or_block_another_slot(self):
+        prior = self.issue(_drug())
+        new = self.issue(_drug(start="2027-01-16", end="2027-01-29", timings=["morning", "evening"],
+                               per_day=2, amount="2"), issued_on="2027-01-15",
+                         instructions=[_daily(16, 22), _schedule(23, None)])
+        header = self.header(discharged_on="2027-01-15")
+        self.confirmed(header, new)
+        morning = self.observe(new, starts_on="2027-01-25", ends_on="2027-01-25")
+        self.confirmed(header, new, seen=morning)
+        result = self.read(prior, current=new["prescription_id"], current_version=new["version"])
+        self.assertFalse(_with(result, "schedule_mismatch"))
+        starts = [r["reference"]["current_starts"] for r in _with(result, "discharged")
+                  if "current_starts" in r["reference"]]
+        self.assertEqual(starts, [[{"starts_on": "2027-01-16", "timings": ["evening"]}]])
+        pending, = _with(self.read(new), "schedule_unconfirmed")
+        self.assertEqual((pending["timing"], pending["starts_on"], pending["ends_on"]), ("morning", "2027-01-23", None))
+
     def test_each_confirmed_interval_checks_only_its_own_days_and_slot(self):
         rx = self.issue(_drug(timings=["morning", "evening"], per_day=2, amount="2"), _drug(2),
                         instructions=[_schedule(8, 14, [8, 11]), _schedule(1, 7, [2, 7])])
@@ -742,9 +884,8 @@ class CareTransitions(TestCase):
                             for r in result["items"] if r["hold"]))
 
     def test_a_gap_in_specified_days_is_not_a_confirmed_daily_interval(self):
-        daily = _schedule(8, 14, position=2) | {"status": "confirmed", "value": {"pattern": "daily"}}
         rx = self.issue(_drug(), _drug(2), instructions=[_schedule(1, 7, [2, 7]), _schedule(9, 14, [9, 11]),
-                                                         _schedule(1, 7, [2, 7], position=2), daily])
+                                                         _schedule(1, 7, [2, 7], position=2), _daily(8, 14, position=2)])
         self.observe(rx, positions=(1, 2), starts_on="2027-01-07", ends_on="2027-01-09")
         conflict, = _with(self.read(rx, position=1), "pack_set")
         self.assertTrue(conflict["hold"])

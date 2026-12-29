@@ -42,16 +42,22 @@ class _Course:
 
     @property
     def earliest(self):
-        """A later confirmed instruction cannot put an earlier pending interval out of scope."""
-        return min([self.start or "", *(day for day, _ in self.pending if day)])
+        """An undated start leaves the review open even when a later instruction is confirmed."""
+        return min([self.start or "", *(day or "" for day, _ in self.pending)])
 
-    def covers(self, timing):
-        if not timing or not self.slots:
-            return True
-        return timing == self.timing if self.timing else timing in self.slots
+    def matching_slots(self, timing):
+        """An observation can narrow the prescription's slots, never supply a missing one."""
+        slots = (self.timing,) if self.timing else self.slots
+        return [slot for slot in slots if not timing or timing == slot]
+
+    def may_cover(self, timing):
+        """Keep evidence even when the prescription has no identifiable slot."""
+        return not self.slots or bool(self.matching_slots(timing))
 
     def excludes_pack(self, timing, start, end):
-        """Each instruction restricts only its own dates. A wholly enumerated course admits no other days."""
+        """Check the whole pack against the confirmed period, then each instruction's own dose days."""
+        if self.confirmed and not self.pending and (start < self.start or end > self.end):
+            return True
         slot = timing or self.timing
         only_dates = bool(self.rules) and not self.pending
         covered = 0
@@ -137,7 +143,7 @@ def _pack_conflict(courses, timing, seen):
     """Do not assign a pack with an unknown slot to the first matching course."""
     if not seen or not seen["current"] or seen["stale"]:
         return None
-    possible = [c for c in courses if c.covers(timing)]
+    possible = [c for c in courses if c.may_cover(timing)]
     if not possible:
         return "timing_mismatch"
     if seen["result"] == "set":
@@ -227,7 +233,7 @@ class _Review:
                 continue
             if end and end < c.earliest:
                 continue
-            if not c.covers(timing):
+            if not c.may_cover(timing):
                 continue
             yield c
 
@@ -303,12 +309,10 @@ class _Review:
                 continue
             starts = []
             for c in self.current_courses[target.current_position]:
-                if not c.first_dose or c.first_dose <= day:
+                if not c.first_dose or c.first_dose <= day or (self.through and c.first_dose > self.through):
                     continue
-                if (self.through and c.first_dose > self.through) or not c.covers(target.timing):
-                    continue
-                slot = c.timing or (target.timing if c.slots else None)
-                starts.append({"starts_on": c.first_dose, "timings": [slot] if slot else list(c.slots)})
+                if slots := c.matching_slots(target.timing):
+                    starts.append({"starts_on": c.first_dose, "timings": slots})
             if starts:
                 reference["current_starts"] = starts
 
@@ -323,7 +327,10 @@ def _discharge_events(header):
         yield "plan_replaced", previous, False
     if cancelled:
         yield "plan_cancelled", plan or cancelled, False
-    elif actual:
+        # Cancelling a plan cannot rule out a discharge before a recorded readmission.
+        if not data.get("readmitted_on"):
+            return
+    if actual:
         if plan and plan != actual:
             yield "plan_replaced", plan, False
         yield "discharged", actual, True
