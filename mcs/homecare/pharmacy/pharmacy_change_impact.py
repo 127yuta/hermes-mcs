@@ -10,6 +10,7 @@ from homecare_records import calendar_date, page, page_offset, record_id
 from homecare_store import Conflict
 from mcs_util import loads_dict, payload_hash
 import pharmacy_change_documents as documents
+import pharmacy_directions as directions
 import pharmacy_dispensing as dispensing
 import pharmacy_goals as goals
 import pharmacy_home_observations as home
@@ -312,6 +313,8 @@ def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False)
         lines = record.get("lines")
         if (record.get("void_kind") != "wrong_patient" and isinstance(lines, list) and lines
                 and all(isinstance(line, dict) and line.get("drug_name") for line in lines)):
+            for line in lines:
+                directions.read_line(line, allow_unreadable=True, decoded=True)
             # 明細を差し替えない操作に限り、操作の種類から行の対応が確定する。
             if retained_rows and row[1].rsplit(".", 1)[-1] in _RETAINED_COURSE:
                 record["copy_row_ids"] = list(range(1, len(lines) + 1))

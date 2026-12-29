@@ -71,10 +71,10 @@ class UnreadableTimings(UnreadableDirection):
     """A stored timing list cannot be projected onto a prescription editor without losing information."""
 
 
-def read_stored(raw):
+def read_stored(raw, *, decoded=False):
     """Read stored instructions without looking them up against a newer usage master."""
     try:
-        data = strict_json(raw)
+        data = raw if decoded else strict_json(raw)
     except (ValueError, TypeError, RecursionError):
         raise UnreadableDirection("invalid_direction") from None
     if (not isinstance(data, dict) or not isinstance(data.get("form"), str) or data["form"] not in FORMS
@@ -87,17 +87,19 @@ def read_stored(raw):
     return data
 
 
-def read_line(line, *, allow_unreadable=False):
-    """Read the saved schedule, including timings on legacy rows without a structured direction."""
-    if line["direction"] is not None:
+def read_line(line, *, allow_unreadable=False, decoded=False):
+    """明細列と展開済みの監査記録で同じ検査を行う。旧形式では構造化用法がなくても時点を調べる。"""
+    if line.get("direction") is not None:
         try:
-            line["direction"] = read_stored(line["direction"])
+            line["direction"] = read_stored(line["direction"], decoded=decoded)
         except UnreadableDirection:
             if not allow_unreadable:
                 raise
             line["direction"] = None
             line["unreadable_direction"] = True
-    line["timings"] = read_stored_timings(line["timings"])
+    if decoded and "timings" not in line:
+        return  # 欄のない旧形式に、指定なしを意味する空配列を補わない。
+    line["timings"] = read_stored_timings(line["timings"], decoded=decoded)
     if line["timings"] is None:
         if not allow_unreadable:
             raise UnreadableTimings("invalid_direction")
