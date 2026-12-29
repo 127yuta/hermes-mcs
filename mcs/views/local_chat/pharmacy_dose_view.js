@@ -428,6 +428,7 @@ function rxViewGroups(body, model, jump) {
       block.append(el("div", null, "rx-pack-member", rxViewDrug(row, jump), rxDrugCaption(row, rx),
         el("span", notes.join("　"), "rx-pack-method")));
     }
+    if (ref?.mix) rxViewMixture(block, ref.mix, model, jump);
     body.append(block);
   }
   for (const group of groups) {

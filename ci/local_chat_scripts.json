@@ -7510,6 +7510,32 @@
     "pharmacy_directions.js": [
      "RX_EP_DUMMY",
      "RX_EP_EDITION"
+    ],
+    "pharmacy_mixture_view.js": [
+     "rxViewMixture"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_mixture_view.js",
+   "provides": [
+    "rxMixtureComponent",
+    "rxMixtureEntries",
+    "rxMixtureField",
+    "rxMixtureFinish",
+    "rxMixtureScope",
+    "rxViewMixture"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "rxInstructionComponent",
+     "rxInstructionLine",
+     "rxInstructionMixture",
+     "rxTimings"
     ]
    },
    "needs_at_load": {}

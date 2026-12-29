@@ -603,7 +603,26 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
     field.focus({preventScroll: true});
     field.scrollIntoView?.({block: "nearest", inline: "nearest"});
   };
-  const jump = ({row, group, mix, number}) => {
+  // The live view counts blank lines. The review and the instruction editor
+  // count only named drugs. Carry the row and instruction, never a display index.
+  const openComponent = (item, source, field) => {
+    const visible = grid.changeScope(), version = grid.viewSource()?.version;
+    const current = () => visible() && rxCanEnter(hc.patient) && grid.viewSource()?.version === version &&
+      lines.contains(source) && !grid.prepInput && !grid.instructionInput;
+    if (!item || !source || !current()) return;
+    const restore = () => {
+      if (!current()) return;
+      row = source;
+      back = source.inputs.drug_name;
+      const selected = select("prep");
+      const number = grid.instructions.indexOf(item) + 1;
+      const button = [...body.querySelectorAll(".rx-mix-component")].find(action =>
+        action.rxSource === source && action.rxInstructionNumber === number);
+      (button || selected || body).focus();
+    };
+    return grid.openInstruction(item.kind, null, item, null, {source, field, restore});
+  };
+  const jump = ({row, group, mix, number, component, field}) => {
     const unfinished = grid.prepInput || grid.instructionInput;
     const item = (group || mix)?.source;
     const target = unfinished || row?.source?.inputs.drug_name || (number ? grid.instructionTarget(number) :
@@ -614,6 +633,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       return;
     }
     if (unfinished || row) focus(target);
+    else if (component) openComponent(grid.instructions[number - 1], component.source, field);
     else target.click();
   };
   function draw(key) {
@@ -647,6 +667,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       const selected = draw(key);
       if (fromRow) (selected || body).focus({preventScroll: true});
       selected?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      return selected;
     }
   }
   grid.viewDrug = (key, source, trigger) => {
@@ -657,7 +678,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   // Validation, QR navigation (F8) and the final dialog already use revealEditorField.
   lines.revealField = () => {if (!body.hidden) select("order");};
   bar.show("order");
-  return {bar, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
+  return {bar, openComponent, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
 // Keep a return point only in the live form. A backgrounded QR form cannot
@@ -1143,11 +1164,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   function dispensingLink() {
     return current ? null : options.dispensingLink || linkage?.selected();
   }
-  const values = plan => {
+  const values = (plan, instructionRefs) => {
     const positions = [];
     const base = {...formValues(form, RX_FORM), ...grid.collect(plan, positions),
       ...rxSavedRowLinks(current, copySource, positions)};
-    const instructions = grid.collectInstructions?.() || [];
+    const instructions = grid.collectInstructions?.(instructionRefs) || [];
     if (instructions.length || grid.hasSavedInstructions?.()) base.instructions = instructions;
     return base;
   };
@@ -1929,8 +1950,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (previewTimer) clearTimeout(previewTimer);
       previewTimer = null;
       previewTurn++;
-      const plan = grid.mixPlan();
-      input = values(plan);
+      const plan = grid.mixPlan(), instructionRefs = [];
+      input = values(plan, instructionRefs);
       const before = snapshot(input);
       const checked = await inspect(input);
       if (!stillReviewing() || before !== snapshot()) {
@@ -1996,14 +2017,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }));
       const reviewed = {...input, ...checked, lines: displayLines};
       let editTarget = null, openDetail = null;
-      const inspection = rxDoseTable(() => reviewed, ({row, group, mix, number}) => {
+      const inspection = rxDoseTable(() => reviewed, ({row, group, mix, number, component, field}) => {
         // Same submitted ordering and version guard as the other actions in this dialog.
+        const item = instructionRefs[number - 1];
         const target = row ? rows[row.position - 1]?.inputs.drug_name :
           group ? grid.prepTarget("prep_groups", group.group_no) :
-          mix ? grid.prepTarget("mixes", mix.mix_no) : grid.instructionTarget(number);
+          mix ? grid.prepTarget("mixes", mix.mix_no) : grid.instructionTarget(grid.instructions.indexOf(item) + 1);
         if (!target || !form.contains(target)) return;
         editTarget = target;
-        openDetail = row ? null : () => target.click();
+        openDetail = row ? null : component ? () => views.openComponent(item, rows[component.position - 1], field) :
+          () => target.click();
         inspection.closest("dialog")?.close();
       });
       const controls = [rxTable(displayLines, reviewed), inspection, ...comparisonParts(checked, true)];
@@ -2156,8 +2179,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (form.isConnected) {
           if (!choice && unchanged && patientUnchanged && editTarget && form.contains(editTarget) && !editTarget.disabled) {
             revealEditorField(editTarget);
-            openDetail?.();
-            const field = grid.prepInput || grid.instructionInput || editTarget;
+            const field = openDetail?.() || grid.prepInput || grid.instructionInput || editTarget;
             focusField(field, {preventScroll: true});
             field.scrollIntoView?.({block: "nearest", inline: "nearest"});
           } else if (!choice && unchanged && patientUnchanged && form.contains(returnTo) && reachable(returnTo)) {

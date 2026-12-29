@@ -942,7 +942,7 @@ function rxPrepEditor(grid, unmark) {
     return {box, selectedTargets, selectedRows, current, flush, hidden, reset, first, selection, notice};
   }
 
-  function open(initialKind = "schedule", row = null, existing = null, part = null) {
+  function open(initialKind = "schedule", row = null, existing = null, part = null, component = null) {
     if (grid.instructionInput) {grid.instructionInput.focus(); return;}
     const rows = namedRows();
     const error = el("p", "", "hc-caution", {role: "alert"});
@@ -965,6 +965,8 @@ function rxPrepEditor(grid, unmark) {
     const openingRows = rows.map(identity);
     const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
+    if (component && (blocked || change || existing._needsReconfirm || existing.status !== "confirmed" ||
+        !targetRows(existing, rows).includes(component.source) || !grid.mixPlan().numbers.has(component.source.line.mix_no))) return;
     const scopeSelect = rxSelect("ix_scope", {
       prescription: "処方全体", rp: "剤を指定", line: "薬品行を一括指定",
       ...(grid.prep.groups.length ? {group: "調剤グループ"} : {}),
@@ -1083,19 +1085,25 @@ function rxPrepEditor(grid, unmark) {
     }
 
     const form = editor.closest("form"), dirtyAtOpen = form?.dataset.unsaved;
+    const returnFocus = () => {
+      if (component) component.restore();
+      else (row?.inputs.drug_name || addButton).focus();
+    };
     const finish = () => {
-      const refresh = !picker.current() || form?.dataset.unsaved !== dirtyAtOpen || grid.instructionInput.getAttribute("aria-invalid");
+      const current = picker.current();
+      const refresh = !current || form?.dataset.unsaved !== dirtyAtOpen || grid.instructionInput.getAttribute("aria-invalid");
       grid.clearInstructionEditor();
       grid.drawInstructions();
       if (refresh) grid.changed();
       else grid.invalidateDisplay();
-      (row?.inputs.drug_name || addButton).focus();
+      if (!component || current) returnFocus();
     };
+    const stale = () => warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
     const apply = () => {
       clearWarning();
       if (blocked) return warn(blocked, scopeSelect);
       if (!picker.current() || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
-        return warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
+        return stale();
       }
       if (existing && details.get(existing.kind)?.supported === false) return warn("元の指示をすべて表示できません。「やめる」で戻り、原本を確認してください。");
       if (!statusSelect.value) return warn("原本を確認して指示の状態を選んでください。", statusSelect);
@@ -1156,9 +1164,10 @@ function rxPrepEditor(grid, unmark) {
       grid.clearInstructionEditor();
       grid.drawInstructions();
       grid.prepEdited();
-      (row?.inputs.drug_name || addButton).focus();
+      returnFocus();
     };
     const remove = () => {
+      if (component && !picker.current()) return stale();
       if (existing) {
         const idx = grid.instructions.indexOf(existing);
         if (idx >= 0) grid.instructions.splice(idx, 1);
@@ -1166,7 +1175,7 @@ function rxPrepEditor(grid, unmark) {
       grid.clearInstructionEditor();
       grid.drawInstructions();
       grid.prepEdited();
-      addButton.focus();
+      returnFocus();
     };
 
     editor.replaceChildren(
@@ -1193,6 +1202,17 @@ function rxPrepEditor(grid, unmark) {
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
     grid.instructionInput.rxTargets = selectedRows;
+    // A component can disappear while the selection is edited. Keep the stable
+    // instruction input for validation and resuming an unfinished edit.
+    if (component) {
+      const n = rows.indexOf(component.source) + 1;
+      const input = detailArea.querySelector(`[name="ix_line_${n}_${component.field}"]`);
+      if (input) {
+        input.focus({preventScroll: true});
+        input.scrollIntoView?.({block: "center", inline: "nearest"});
+        return input;
+      }
+    }
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else grid.instructionInput.focus();
   }
