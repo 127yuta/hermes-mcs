@@ -286,6 +286,7 @@ def evaluate(patient_id, rows, target_lines, slots):
                 if all_matched:
                     slot_unconf[slot].append((pkey, reason, all_matched, member_tuple, ref, is_direct_set))
 
+    deferred_periodless.sort(key=lambda x: (x[4]["observation_id"], x[4]["version"]))
     confirmed_slots, deferred_hits = 0, defaultdict(set)
     for slot in norm_slots:
         day, timing = slot
@@ -324,11 +325,13 @@ def evaluate(patient_id, rows, target_lines, slots):
                 covered.update(missing)
                 _add_unconf(place_unconf, top_unconf, pkey, day, timing, reason, missing, [ref])
         unresolved.update(covered)
+        deferred_handled, deferred_covered = confirmed | unresolved, set()
         for idx, (_, _, dms, dtim, _) in enumerate(deferred_periodless):
-            hit = [k for k in dms if k not in confirmed and k not in unresolved] if dtim in (None, timing) else []
+            hit = [k for k in dms if k not in deferred_handled] if dtim in (None, timing) else []
             if hit:
                 deferred_hits[idx].update(hit)
-                unresolved.update(hit)
+                deferred_covered.update(hit)
+        unresolved.update(deferred_covered)
         missing_final = [k for k in norm_targets if k not in confirmed and k not in unresolved and None not in periodless[k] and timing not in periodless[k]]
         if missing_final:
             _add_unconf(place_unconf, top_unconf, None, day, timing, "partial_target_confirmation" if confirmed else "no_observation", missing_final, [])

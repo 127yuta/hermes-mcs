@@ -215,3 +215,13 @@ def test_copacked_conflict_via_non_target_and_deferred_periodless_union(db):
     r_two = evidence.collect(db, p2, [_member(x), _member(y)], [("2026-01-10", "evening"), ("2026-01-11", "evening")])
     assert r_two["candidate_packet_count"] == 2 and not r_two["complete"] and len(r_two["unconfirmed"]) == 1
     assert r_two["unconfirmed"][0]["reason"] == "period_unknown" and r_two["unconfirmed"][0]["target_lines"] == [_member(x), _member(y)]
+    o_fac = _save(db, _obs(actor, p2, v2, [y], starts_on="", ends_on="", place_kind="box", place="施設", source="facility", timing="evening"))
+    v2_can = homecare_visits.create(db, kit.REGISTRY, {"patient_id": p2, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-01-10"}, actor=actor)
+    o_stale = _save(db, _obs(actor, p2, v2_can, [y], starts_on="", ends_on="", place_kind="box", place="施設", source="direct", timing="evening"))
+    db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (v2_can["visit_id"],))
+    rows_p2 = home._rows(db, "o.patient_id=?", (p2,), include_old=False, include_packet=True)
+    r_fwd = evidence.evaluate(p2, rows_p2, [_member(x), _member(y)], [("2026-01-10", "evening")])
+    r_rev = evidence.evaluate(p2, list(reversed(rows_p2)), [_member(x), _member(y)], [("2026-01-10", "evening")])
+    assert r_fwd["unconfirmed"] == r_rev["unconfirmed"] and len(r_fwd["unconfirmed"]) == 3
+    assert {u["observations"][0]["observation_id"] for u in r_fwd["unconfirmed"]} >= {o_fac["observation_id"], o_stale["observation_id"]}
+    assert all(u["target_lines"] == [_member(y)] for u in r_fwd["unconfirmed"])
