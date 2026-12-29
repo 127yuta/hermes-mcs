@@ -314,7 +314,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     const declared = [];
     supplements.fields.forEach(({kind, input}, index) => {
       if (kind.value !== "5") return;
-      const match = rxUsageKey(input.value).match(/^(1日)?(\d{1,2})回$/);
+      const match = rxUsageKey(input.value).match(/^(1日|毎日)?(\d{1,2})回[。.]?$/);
       if (match && (match[1] || selected?.specify_count)) declared.push({input, index, value: Number(match[2])});
     });
     if (!declared.length) return [];

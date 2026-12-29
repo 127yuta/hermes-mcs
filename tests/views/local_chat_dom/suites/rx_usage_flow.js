@@ -889,6 +889,13 @@ async function checkPaperSingleFrequency() {
     const positions = h.run("rxReadPositions")(form, () => ({}), h.run("rxEqual"));
     await form.onsubmit({preventDefault() {}});
     expect([single, count, declared], positions(rejected));
+    for (const text of ["1日2回。", "毎日２回．"]) {
+      h.type(form, text, declared);
+      expect([single, count, declared], rejected);
+    }
+    h.type(form, "毎日２回まで。", declared);
+    expect([single, count], rejected.slice(0, 2));
+    h.type(form, "1日2回", declared);
     h.type(form, "", single);
     expect([single, count, declared], rejected);
     const toggle = row.amountRow.querySelector(".rx-portion-toggle");
