@@ -2078,3 +2078,35 @@ class TestRegularHistory(TestCase):
         dup_cand = self.source(NOW)
         assert dup_cand["prescription_id"] == dup2["prescription_id"] and dup_cand["positions"] == []
         assert dup_cand["rows"][0]["checks"][0]["reasons"] == ["continuation_unknown"]
+
+        # 2段複製で用量・時点を変えても、途中版の監査記録が欠けても、自処方の旧版を指す休止でも自動で定期復帰させない。
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        a_ch, c_ch = _drug("A", 1, days=28), _drug("C", 2, days=3)
+        c_ch2 = dict(c_ch, dose="2錠", daily_quantity=2, dosage={**c_ch["dosage"], "amount": "2", "single": "2"})
+        ch1 = w.create(FIRST, [a_ch, c_ch], changes=[_item("none", role="temporary", position=2, start=FIRST, ends_on="2026-12-03")])
+        ch2 = w.write("prescription.create", w.request(
+            values=dict(w.values(MIDDLE, [a_ch, c_ch]), copied_from=ch1["prescription_id"]), expected_source_version=ch1["version"]))["record"]
+        ch3 = w.write("prescription.create", w.request(
+            values=dict(w.values("2027-01-12", [a_ch, c_ch2]), copied_from=ch2["prescription_id"]), expected_source_version=ch2["version"]))["record"]
+        assert self.source("2027-01-20")["positions"] == [1]
+        # 途中版（v2）の監査記録が欠損した場合は未確認の全行を保留する。
+        ch3_v2 = w.update(ch3, lines=[a_ch, c_ch2], prep_groups=[], mixes=[], note="v2")
+        w.update(ch3_v2, lines=[a_ch, c_ch2], prep_groups=[], mixes=[], note="v3")
+        self.db.execute(
+            "DELETE FROM homecare_audit_events WHERE entity_type='pharmacy.prescription' AND entity_id=? "
+            "AND json_extract(detail_json, '$.version')=2", (ch3["prescription_id"],))
+        assert self.source("2027-01-20")["positions"] == []
+        # 自処方の旧版（v1）を指す休止が v3 に登録されている場合も全行複製後に保留する。
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        o_a, o_c = _drug("A", 1, days=28), _drug("C", 2, days=28)
+        old1 = w.create(FIRST, [o_a, o_c])
+        old2 = w.update(old1, lines=[o_a, dict(o_c, days=14)], prep_groups=[], mixes=[])
+        old3 = w.update(old2, lines=[o_a, dict(o_c, days=14)], prep_groups=[], mixes=[],
+                        medication_changes=[_item("hold", previous={"prescription_id": old1["prescription_id"], "version": 1, "position": 2},
+                                                  start=FIRST, ends_on="2026-12-03")])
+        old_copy = w.write("prescription.create", w.request(
+            values=dict(w.values(MIDDLE, [o_a, dict(o_c, days=14)]), copied_from=old3["prescription_id"]),
+            expected_source_version=old3["version"]))["record"]
+        old_cand = self.source(NOW)
+        assert old_cand["prescription_id"] == old_copy["prescription_id"] and old_cand["positions"] == [1]
+        assert old_cand["rows"][1]["checks"][0]["reasons"] == ["continuation_unknown"]

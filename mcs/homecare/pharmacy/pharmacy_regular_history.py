@@ -357,11 +357,19 @@ def _confirmed_anchor_positions(rx):
     }
 
 
-def _non_continuable_source_positions(source):
+def _non_continuable_source_positions(db, source):
     """全行複製元でそのまま定期継続とみなせない行番号を返す。"""
+    src_lines = copying.registered_lines(source)
+    all_positions = set(range(1, len(src_lines) + 1))
     if source.get("prescription_kind") != "regular" or source.get("unreadable_targets"):
-        return set(range(1, len(source.get("lines", ())) + 1))
+        return all_positions
     sid, sver = source["prescription_id"], source["version"]
+    older_refs = {
+        (sid, prev["version"]) for c in source.get("medication_changes", ())
+        if isinstance(prev := c.get("previous"), dict) and prev.get("prescription_id") == sid
+        and positive(prev.get("version")) and prev["version"] != sver
+    }
+    older = medication.source_editions(db, {sid: source}, older_refs) if older_refs else {}
     flagged = set()
     for c in source.get("medication_changes", ()):
         pos = c.get("position")
@@ -372,11 +380,20 @@ def _non_continuable_source_positions(source):
                 or c.get("confirmation") != "confirmed"):
             flagged.add(pos)
         prev = c.get("previous")
-        if isinstance(prev, dict) and positive(prev.get("position")):
-            is_self = "prescription_id" not in prev or (prev.get("prescription_id") == sid and prev.get("version") == sver)
-            if is_self and (c.get("relation") in ("stop", "hold", "replace", "switch", "total", "unknown")
-                            or c.get("confirmation") != "confirmed"):
+        if isinstance(prev, dict) and positive(prev.get("position")) and (
+                c.get("relation") in ("stop", "hold", "replace", "switch", "total", "unknown")
+                or c.get("confirmation") != "confirmed"):
+            if "prescription_id" not in prev or (prev.get("prescription_id") == sid and prev.get("version") == sver):
                 flagged.add(prev["position"])
+            elif prev.get("prescription_id") == sid:
+                old_rx = older.get((sid, prev.get("version")))
+                old_lines = copying.registered_lines(old_rx) if old_rx else ()
+                if not old_rx or not (1 <= prev["position"] <= len(old_lines)):
+                    return all_positions
+                target_prod = medication.product(old_lines[prev["position"] - 1])
+                if target_prod is None:
+                    return all_positions
+                flagged.update(i for i, line in enumerate(src_lines, 1) if medication.product(line) == target_prod)
     return flagged
 
 
@@ -385,17 +402,23 @@ def check_copied_rows(db, item, rx):
     if not rx.get("copied_from"):
         return
     confirmed = _confirmed_anchor_positions(rx)
-    active = {pos: pos for pos in range(1, len(rx.get("lines", ())) + 1) if pos not in confirmed}
+    rx_lines = copying.registered_lines(rx)
+    active = {pos: ({pos}, medication.product(rx_lines[pos - 1]))
+              for pos in range(1, len(rx_lines) + 1) if pos not in confirmed}
     flagged_anchor, visited, cur = set(), {rx["prescription_id"]}, rx
     while active and cur.get("copied_from"):
         editions = audited_prescriptions(db, cur, cur["version"], retained_rows=True)
+        complete = len(editions) == cur["version"] and all(n in editions for n in range(1, cur["version"] + 1))
         first = editions.get(1)
-        if first and "regular_copy" in first:
+        if not complete:
+            flagged_anchor.update(active)
             break
-        origin = (first.get("copy_origin") if first else None) or cur.get("copy_origin")
+        if "regular_copy" in first:
+            break
+        origin = first.get("copy_origin") or cur.get("copy_origin")
         src_id = cur["copied_from"]
         src_ver = origin.get("source_version") if isinstance(origin, dict) else None
-        if not first or not positive(src_id) or not positive(src_ver) or src_id in visited:
+        if not positive(src_id) or not positive(src_ver) or src_id in visited:
             flagged_anchor.update(active)
             break
         src_live = medication.load_courses(db, cur["patient_id"], {src_id}).get(src_id)
@@ -408,28 +431,41 @@ def check_copied_rows(db, item, rx):
         cur_with_origin = dict(cur, copy_origin=origin) if "copy_origin" not in cur else cur
         links = _copied_positions(editions, src_lines, cur_with_origin, cur_lines)
         raw_ids = first.get("copy_row_ids") if cur["version"] == 1 else None
-        flagged_src = _non_continuable_source_positions(src)
-        flagged_products = {medication.product(src_lines[p - 1]) for p in flagged_src if 1 <= p <= len(src_lines)}
+        flagged_src = _non_continuable_source_positions(db, src)
         confirmed_src = _confirmed_anchor_positions(src)
-        for anchor_pos, cur_pos in list(active.items()):
-            src_pos = links[cur_pos - 1] if 1 <= cur_pos <= len(links) else None
-            explicit_new = isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids) and raw_ids[cur_pos - 1] is None
-            if (src_pos is None and isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids)
-                    and positive(raw_ids[cur_pos - 1]) and raw_ids[cur_pos - 1] <= len(src_lines)):
-                cand = raw_ids[cur_pos - 1]
-                if medication.product(cur_lines[cur_pos - 1]) == medication.product(src_lines[cand - 1]):
-                    src_pos = cand
-            if src_pos is None:
-                if not explicit_new and 1 <= cur_pos <= len(cur_lines) and medication.product(cur_lines[cur_pos - 1]) in flagged_products:
-                    flagged_anchor.add(anchor_pos)
-                del active[anchor_pos]
-            elif src_pos in flagged_src:
+        src_by_prod = defaultdict(set)
+        for idx, line in enumerate(src_lines, 1):
+            if (key := medication.product(line)) is not None:
+                src_by_prod[key].add(idx)
+        for anchor_pos, (cur_positions, prod) in list(active.items()):
+            next_positions = set()
+            unmatched_non_explicit = False
+            for cur_pos in cur_positions:
+                src_pos = links[cur_pos - 1] if 1 <= cur_pos <= len(links) else None
+                explicit_new = isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids) and raw_ids[cur_pos - 1] is None
+                if (src_pos is None and isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids)
+                        and positive(raw_ids[cur_pos - 1]) and raw_ids[cur_pos - 1] <= len(src_lines)):
+                    cand = raw_ids[cur_pos - 1]
+                    if medication.product(cur_lines[cur_pos - 1]) == medication.product(src_lines[cand - 1]):
+                        src_pos = cand
+                if src_pos is not None:
+                    next_positions.add(src_pos)
+                elif not explicit_new:
+                    unmatched_non_explicit = True
+                    if prod is not None:
+                        next_positions.update(src_by_prod.get(prod, ()))
+            if unmatched_non_explicit and prod is None:
                 flagged_anchor.add(anchor_pos)
                 del active[anchor_pos]
-            elif src_pos in confirmed_src:
+            elif not next_positions:
+                del active[anchor_pos]
+            elif next_positions & flagged_src:
+                flagged_anchor.add(anchor_pos)
+                del active[anchor_pos]
+            elif next_positions <= confirmed_src:
                 del active[anchor_pos]
             else:
-                active[anchor_pos] = src_pos
+                active[anchor_pos] = (next_positions - confirmed_src, prod)
         visited.add(src_id)
         cur = src
     for anchor_pos in flagged_anchor:

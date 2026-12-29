@@ -755,7 +755,7 @@ function rxSavedDoseTables(read, {history = false} = {}) {
   return tables;
 }
 
-function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false} = {}) {
+function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
@@ -778,8 +778,9 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   }));
   // The patient's own cautions sit on the same screen as every prescription detail:
   // a note about the person changes how the lines are read.
-  const person = ledgerPatient(rx.patient_id);
-  if (person?.caution_note) view.prepend(el("p", `患者の注意事項　${person.caution_note}`, "rx-patient-caution"));
+  const caution = ledgerPatient(rx.patient_id)?.caution_note;
+  if (cautionNode) view.prepend(cautionNode);
+  else if (caution) view.prepend(el("p", `患者の注意事項　${caution}`, "rx-patient-caution"));
   if (rx.lines.some(line => line.unreadable_direction && !rxUnreadableTiming(line))) {
     const advice = rxHistoryProblem(rx) || targetWarningShown ? "" : rx.voided_at
       ? "取消しを戻すときは、原本で用法を確認してください。" : "「直す」で原本と照らし合わせて入力してください。";
@@ -915,6 +916,13 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     return row;
   };
   const details = rxHistoryDetails(rx, current, item);
+  // A patient refresh or a change of panel cannot revive a refused prescription edition.
+  const period = {};
+  // The row survives tasks without a confirmation panel. Keep the hold, but
+  // never let a read from before another interruption release it.
+  item.entryVisibility = covered => {
+    if (covered && period.check) period.check = {...period.check, reading: null};
+  };
   item.ontoggle = showContent;
   function showContent() {
     if (!item.open) {details.interruptEdit(); content.querySelector(".rx-copy")?.clearCopy(); return;}
@@ -944,11 +952,23 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
-      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
+      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
+      // A period confirmation owns its safety band. Reference-only rows can
+      // share the note already checked in the active handbook, including a deletion.
+      if (!view.reviewPatient) {
+        view.refreshCaution = () => {
+          const previous = view.querySelector(".rx-patient-caution");
+          const note = item.closest(".rx-register")?.querySelector(".rx-read-queue")?.patientCaution?.(previous);
+          if (!note || note === previous) return;
+          previous?.remove();
+          view.prepend(note);
+        };
+        view.refreshCaution();
+      }
       return view;
     })]]);
     if (correctable && !rx.voided_at) panels.set("edit", ["直す", (_, deselect) =>
-      details.forEdit(source => rxForm(rx.patient_id, source, reload, {openLatest}), deselect)]);
+      details.forEdit(source => rxForm(rx.patient_id, source, reload, {openLatest, period}), deselect)]);
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);
@@ -1360,6 +1380,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   const parkEntry = () => {
     const form = entryForm();
     if (!allowed() || held(form)) return false;
+    form?.entryResume?.park();
     const row = form?.closest(".rx-record");
     if (row) {
       form.hidden = true;
@@ -1382,6 +1403,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     } else if (area.hidden) reveal();
     revealEditorField(form);
     refresh();
+    form.entryVisibility?.(false);
     return true;
   };
   const resumeEntry = () => {
