@@ -2013,3 +2013,68 @@ class TestRegularHistory(TestCase):
             assert [m["source"]["position"] for m in matches] == list(range(n, 0, -1))
             counts.append(len(reads))
         assert counts[0] == counts[1] > 0
+
+    def test_whole_row_previous_do_does_not_auto_return_short_term_or_replaced_drugs(self):
+        w = self.w
+        # E01: 定期処方に臨時薬Cが含まれる状態で通常の全行前回Doを実行し定期保存しても、次回候補でCを自動復帰させない。
+        a, c = _drug("A", 1, days=28), _drug("C", 2, days=3)
+        temp_c = _item("none", role="temporary", position=2, start=FIRST, ends_on="2026-12-03")
+        rx1 = w.create(FIRST, [a, c], changes=[temp_c])
+        assert self.source(MIDDLE)["positions"] == [1]
+        whole = {"values": dict(w.values(MIDDLE, [a, c]), copied_from=rx1["prescription_id"]),
+                 "expected_source_version": rx1["version"]}
+        rx2 = w.write("prescription.create", w.request(**whole))["record"]
+        cand = self.source(NOW)
+        assert cand["prescription_id"] == rx2["prescription_id"]
+        assert cand["positions"] == [1]
+        assert cand["rows"][1]["status"] == "review" and cand["rows"][1]["checks"][0]["reasons"] == ["continuation_unknown"]
+
+        # 2回連続の全行前回Doでも臨時薬Cは自動で定期復帰しない。
+        whole2 = {"values": dict(w.values("2027-01-12", [a, c]), copied_from=rx2["prescription_id"]),
+                  "expected_source_version": rx2["version"]}
+        rx3 = w.write("prescription.create", w.request(**whole2))["record"]
+        cand2 = self.source("2027-01-20")
+        assert cand2["prescription_id"] == rx3["prescription_id"] and cand2["positions"] == [1]
+        assert cand2["rows"][1]["checks"][0]["reasons"] == ["continuation_unknown"]
+
+        # 明示的に「継続」と確認した版では、正規の定期薬として引き継げる。
+        confirm_c = _item("none", role="continue", position=2, start="2027-01-12")
+        w.update(rx3, lines=[a, c], prep_groups=[], mixes=[], medication_changes=[confirm_c])
+        assert self.source("2027-01-20")["positions"] == [1, 2]
+
+        # E05: 期間限定置換の旧行・置換行を全行前回Doで複製しても、定期薬Zだけを適格としAの2行は保留する。
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        a1 = _drug("A", 1, days=28)
+        a2 = dict(_drug("A", 2, days=3), dose="2錠", daily_quantity=2, dosage={**a1["dosage"], "amount": "2", "single": "2"})
+        z = _drug("Z", 3, days=28)
+        rep = _item("replace", role="temporary", position=2, previous={"position": 1}, start=FIRST, ends_on="2026-12-03")
+        e5_1 = w.create(FIRST, [a1, a2, z], changes=[rep])
+        e5_whole = {"values": dict(w.values(MIDDLE, [a1, a2, z]), copied_from=e5_1["prescription_id"]),
+                    "expected_source_version": e5_1["version"]}
+        e5_2 = w.write("prescription.create", w.request(**e5_whole))["record"]
+        e5_cand = self.source(NOW)
+        assert e5_cand["prescription_id"] == e5_2["prescription_id"] and e5_cand["positions"] == [3]
+        assert all("continuation_unknown" in e5_cand["rows"][i]["checks"][0]["reasons"] for i in (0, 1))
+
+        # 臨時処方そのものを全行前回Doで定期登録した場合も、複製行は自動で定期候補にしない。
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        c1 = _drug("C", 1, days=3)
+        t1 = w.create(FIRST, [c1], kind="temporary")
+        t_whole = {"values": dict(w.values(MIDDLE, [c1]), copied_from=t1["prescription_id"]),
+                   "expected_source_version": t1["version"]}
+        t2 = w.write("prescription.create", w.request(**t_whole))["record"]
+        t_cand = self.source(NOW)
+        assert t_cand["prescription_id"] == t2["prescription_id"] and t_cand["positions"] == []
+        assert t_cand["rows"][0]["checks"][0]["reasons"] == ["continuation_unknown"]
+
+        # 複製元に同薬・同用量の定期行と臨時行が混在し、全行前回Do後に1行だけ残した場合も自動で定期復帰させない。
+        w.pid = kit.patient(self.db, w.actor)["patient_id"]
+        d_reg, d_tmp = _drug("D", 1, days=28), _drug("D", 2, days=3)
+        dup_tmp = _item("none", role="temporary", position=2, start=FIRST, ends_on="2026-12-03")
+        dup1 = w.create(FIRST, [d_reg, d_tmp], changes=[dup_tmp])
+        dup_whole = {"values": dict(w.values(MIDDLE, [d_tmp]), copied_from=dup1["prescription_id"]),
+                     "expected_source_version": dup1["version"]}
+        dup2 = w.write("prescription.create", w.request(**dup_whole))["record"]
+        dup_cand = self.source(NOW)
+        assert dup_cand["prescription_id"] == dup2["prescription_id"] and dup_cand["positions"] == []
+        assert dup_cand["rows"][0]["checks"][0]["reasons"] == ["continuation_unknown"]

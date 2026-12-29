@@ -348,6 +348,95 @@ def check_fills(item, records, courses):
                 item.setdefault("issues", []).append(issue)
 
 
+def _confirmed_anchor_positions(rx):
+    """当該処方自身で継続・新規・再開として明示確認した行番号を返す。"""
+    return {
+        c["position"] for c in rx.get("medication_changes", ())
+        if positive(c.get("position")) and c.get("confirmation") == "confirmed"
+        and c.get("role") in ("continue", "new") and c.get("relation") in ("none", "resume")
+    }
+
+
+def _non_continuable_source_positions(source):
+    """全行複製元でそのまま定期継続とみなせない行番号を返す。"""
+    if source.get("prescription_kind") != "regular" or source.get("unreadable_targets"):
+        return set(range(1, len(source.get("lines", ())) + 1))
+    sid, sver = source["prescription_id"], source["version"]
+    flagged = set()
+    for c in source.get("medication_changes", ()):
+        pos = c.get("position")
+        if positive(pos) and (
+                c.get("role") in ("temporary", "bridge", "unknown")
+                or c.get("relation") in ("stop", "hold", "replace", "switch", "unknown")
+                or c.get("ends_on")
+                or c.get("confirmation") != "confirmed"):
+            flagged.add(pos)
+        prev = c.get("previous")
+        if isinstance(prev, dict) and positive(prev.get("position")):
+            is_self = "prescription_id" not in prev or (prev.get("prescription_id") == sid and prev.get("version") == sver)
+            if is_self and (c.get("relation") in ("stop", "hold", "replace", "switch", "total", "unknown")
+                            or c.get("confirmation") != "confirmed"):
+                flagged.add(prev["position"])
+    return flagged
+
+
+def check_copied_rows(db, item, rx):
+    """通常の全行複製（前回Do・履歴複製）で引き継いだ臨時薬・変更対象行を自動で定期復帰させない。"""
+    if not rx.get("copied_from"):
+        return
+    confirmed = _confirmed_anchor_positions(rx)
+    active = {pos: pos for pos in range(1, len(rx.get("lines", ())) + 1) if pos not in confirmed}
+    flagged_anchor, visited, cur = set(), {rx["prescription_id"]}, rx
+    while active and cur.get("copied_from"):
+        editions = audited_prescriptions(db, cur, cur["version"], retained_rows=True)
+        first = editions.get(1)
+        if first and "regular_copy" in first:
+            break
+        origin = (first.get("copy_origin") if first else None) or cur.get("copy_origin")
+        src_id = cur["copied_from"]
+        src_ver = origin.get("source_version") if isinstance(origin, dict) else None
+        if not first or not positive(src_id) or not positive(src_ver) or src_id in visited:
+            flagged_anchor.update(active)
+            break
+        src_live = medication.load_courses(db, cur["patient_id"], {src_id}).get(src_id)
+        src = medication.source_editions(db, {src_id: src_live}, {(src_id, src_ver)}).get((src_id, src_ver)) if src_live else None
+        if not src:
+            flagged_anchor.update(active)
+            break
+        src_lines = copying.registered_lines(src)
+        cur_lines = copying.registered_lines(cur)
+        cur_with_origin = dict(cur, copy_origin=origin) if "copy_origin" not in cur else cur
+        links = _copied_positions(editions, src_lines, cur_with_origin, cur_lines)
+        raw_ids = first.get("copy_row_ids") if cur["version"] == 1 else None
+        flagged_src = _non_continuable_source_positions(src)
+        flagged_products = {medication.product(src_lines[p - 1]) for p in flagged_src if 1 <= p <= len(src_lines)}
+        confirmed_src = _confirmed_anchor_positions(src)
+        for anchor_pos, cur_pos in list(active.items()):
+            src_pos = links[cur_pos - 1] if 1 <= cur_pos <= len(links) else None
+            explicit_new = isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids) and raw_ids[cur_pos - 1] is None
+            if (src_pos is None and isinstance(raw_ids, list) and 1 <= cur_pos <= len(raw_ids)
+                    and positive(raw_ids[cur_pos - 1]) and raw_ids[cur_pos - 1] <= len(src_lines)):
+                cand = raw_ids[cur_pos - 1]
+                if medication.product(cur_lines[cur_pos - 1]) == medication.product(src_lines[cand - 1]):
+                    src_pos = cand
+            if src_pos is None:
+                if not explicit_new and 1 <= cur_pos <= len(cur_lines) and medication.product(cur_lines[cur_pos - 1]) in flagged_products:
+                    flagged_anchor.add(anchor_pos)
+                del active[anchor_pos]
+            elif src_pos in flagged_src:
+                flagged_anchor.add(anchor_pos)
+                del active[anchor_pos]
+            elif src_pos in confirmed_src:
+                del active[anchor_pos]
+            else:
+                active[anchor_pos] = src_pos
+        visited.add(src_id)
+        cur = src
+    for anchor_pos in flagged_anchor:
+        for checks in item["rows"][anchor_pos - 1]["checks"].values():
+            checks.add("continuation_unknown")
+
+
 def check_rows(item, rx, events, through):
     """元の版の全行で一意性を調べる。期間を過ぎた明示変更も古い量の継続を裏付けない。"""
     if (not rx["lines"] or rx.get("unreadable_targets")

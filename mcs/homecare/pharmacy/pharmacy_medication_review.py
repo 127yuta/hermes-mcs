@@ -799,6 +799,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     for item in items:
         source = group(item)
         history.check_fills(item, regulars[source], courses)
+        history.check_copied_rows(db, item, courses[item["prescription_id"]])
         if issued_on is not None:
             history.check_rows(item, courses[item["prescription_id"]], recorded, through)
         prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
