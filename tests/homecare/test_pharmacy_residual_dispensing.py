@@ -78,6 +78,13 @@ class ResidualDispensing(TestCase):
         with transaction(self.db):
             return inquiries.write_tx(self.db, "inquiry." + op, values, actor=self.actor, registry=kit.REGISTRY)
 
+    def answered(self, pid, drug):
+        request = self.inquiry("save", values={"patient_id": self.patient, "prescription_id": pid, "kind": "inquiry",
+                               "category": "residual", "target_drug": drug, "content": "合成の照会",
+                               "rationale": "合成の調整理由", "to_whom": "合成医", "channel": "phone"})
+        sent = self.inquiry("send", request, sent_at="2027-01-04T08:00")
+        return self.inquiry("answer", sent, answered_at="2027-01-04T09:00", answer="Aのみ21日", answer_source="合成医")
+
     def test_paper_edit_answer_partial_and_delivery_stay_separate(self):
         paper = {"residual_instruction": "inquiry", "lines": [
             {"drug_name": d["drug_name"], "drug_code": d["drug_code"], "days": 28, "rp_no": 1,
@@ -92,11 +99,7 @@ class ResidualDispensing(TestCase):
         self.assertEqual(draft["entered_values"][0]["line_key"], original["line_key"])
         self.assertEqual(draft["dispensing_plan"][0]["days"], 28)
         self.assertEqual(draft["inquiries"]["items"], [])
-        request = self.inquiry("save", values={"patient_id": self.patient, "prescription_id": pid, "kind": "inquiry",
-                               "category": "residual", "target_drug": original["drug_name"], "content": "合成の照会",
-                               "rationale": "合成の調整理由", "to_whom": "合成医", "channel": "phone"})
-        sent = self.inquiry("send", request, sent_at="2027-01-04T08:00")
-        answer = self.inquiry("answer", sent, answered_at="2027-01-04T09:00", answer="Aのみ21日", answer_source="合成医")
+        answer = self.answered(pid, original["drug_name"])
         answered = self.read(pid, **edit)
         self.assertEqual(answered["inquiries"]["undecided_count"], 1)
         self.assertEqual(answered["dispensing_plan"], draft["dispensing_plan"])
@@ -132,6 +135,38 @@ class ResidualDispensing(TestCase):
                 self.assertEqual(item["days_comparison"]["status"], status)
         self.assertEqual(self.read(after)["dispensing_records"], [])
         self.assertNotEqual(final["revision"], self.read(pid, **edit)["revision"])
+        self.inquiry("resolve", self.answered(pid, original["drug_name"]), status="partial",
+                     reflected_prescription_id=after, reflected_scope="pos:1")
+        self.assertEqual(self.read(pid, **inputs)["explicit_deliveries"][0]["days_comparison"]["status"], "unknown")
+
+    def test_deliveries_follow_sent_days_after_reordering_and_reflection(self):
+        for same_rx in (True, False):
+            drug = _drug()["drug_name"]
+            pid = self.issue(_drug(), _drug(2, 14, 2))
+            answer = self.answered(pid, drug)
+            revised = [_drug(2, 14), dict(_drug(days=21, rp=2), started_on="2027-01-05")]
+            if same_rx:
+                prescriptions.update(self.db, pid, {"lines": revised, "prep_groups": [], "mixes": []},
+                                     expected_version=1, actor=self.actor)
+                target, version = pid, 2
+            else:
+                target, version = self.issue(*revised), 1
+            resolved = self.inquiry("resolve", answer, status="partial", reflected_prescription_id=target, reflected_scope=drug)
+            for days, status in ((21, "different"), (28, "same")):
+                with self.subTest(same_rx=same_rx, days=days):
+                    rows = [{"position": 2, "days": days}, {"position": 1, "days": 14}]
+                    result = self.read(target, expected_version=version, explicit_deliveries=rows)
+                    b, a = result["effective_after_inquiry"]["lines"]
+                    self.assertEqual((b["days"], a["days"], a["started_on"], a["ended_on"]),
+                                     (14, 21, "2027-01-05", "2027-01-25"))
+                    comparisons = [r["days_comparison"] for r in result["explicit_deliveries"]]
+                    self.assertEqual([(r["prescription"], r["status"]) for r in comparisons], [(14, "same"), (28, status)])
+            for sent, digest in ((None, resolved["prescription_digest"]), (1, "mismatch")):
+                self.db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=?,prescription_digest=? WHERE inquiry_id=?",
+                                (sent, digest, answer["inquiry_id"]))
+                result = self.read(target, expected_version=version, explicit_deliveries=[{"position": 2, "days": 21}])
+                field = result["explicit_deliveries"][0]["days_comparison"]
+                self.assertEqual((field["prescription"], field["status"]), (None, "unknown"))
 
     def test_multiple_sources_keep_every_pair_and_only_selected_live_documents_are_rechecked(self):
         pid, other = self.issue(_drug()), self.issue(_drug(2), institution="合成別院")

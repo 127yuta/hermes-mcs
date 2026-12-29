@@ -42,6 +42,20 @@ def _plan(line):
             "split_original_rp": line["split_from_original_rp"] is not None}
 
 
+def _original_days(targets, effective, inquiries):
+    """反映範囲が不明なときは、未適用行の original_days（現行版の日数）を送信時の値とみなさない。"""
+    unresolved = any(i["status"] in ("partial", "reflected") and i["resolution"] not in ("applied", "conflict")
+                     for i in inquiries)
+    result = {}
+    for line in effective["lines"]:
+        key, days = line["line_key"], line.get("original_days")
+        if (key in result or targets.get(line["position"], {}).get("line_key") != key or line["conflict"]
+                or (unresolved and line["applied_inquiry_id"] is None) or not positive(days)):
+            days = None
+        result[key] = days
+    return result
+
+
 def _records(db, patient, pid, targets):
     documents = sources._reviewed_for_prescription(db, patient, pid)
     records, stale_unmatched = [], []
@@ -93,9 +107,10 @@ def read_basis(db, patient_id, prescription_id, *, actor, allowed, expected_vers
         deliveries = _values("explicit_deliveries", explicit_deliveries, targets)
         effective = basis.pop("effective_prescription")
         plan = [_plan(line) for line in effective["lines"]]
+        original_days = _original_days(targets, effective, basis["inquiries"]["items"])
         for delivery in deliveries:
             delivery["split_original_rp"] = False
-            delivery["days_comparison"] = comparison._field(targets[delivery["position"]]["days"], delivery.get("days"))
+            delivery["days_comparison"] = comparison._field(original_days.get(delivery["line_key"]), delivery.get("days"))
         records, unmatched = _records(db, basis["patient_id"], basis["prescription_id"], targets)
         basis["inquiry_revision"] = basis.pop("revision")
         basis.update(entered_values=entered, effective_after_inquiry=effective,
