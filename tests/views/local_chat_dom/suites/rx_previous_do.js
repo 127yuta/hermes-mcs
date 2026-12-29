@@ -1,7 +1,7 @@
 "use strict";
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
-const {button, content, document, settle} = require("../runtime");
+const {StubEvent, button, content, document, settle} = require("../runtime");
 const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -183,7 +183,7 @@ async function checkInterruptedCopy() {
   const drafts = h.model.editorDrafts;
   try {
     h.model.editorDrafts = false;
-    for (const unreadable of [false, true]) {
+    for (const unreadable of [false, true]) for (const field of ["issued_on", "institution"]) {
       const previous = rxPreviousRecord({effective_source_id: 17, unreadable_targets: unreadable});
       const page = {previous: [sourceOf(previous)], more: false};
       let finish;
@@ -195,9 +195,10 @@ async function checkInterruptedCopy() {
       await settle();
       const copying = form.querySelector(".rx-do").onclick();
       await settle();
-      button(form, "処方内容").click();
-      const issued = form.querySelector('[name="issued_on"]');
-      issued.focus();
+      button(form, field === "institution" ? "受付・処方元" : "処方内容").click();
+      const input = form.querySelector(`[name="${field}"]`);
+      input.focus();
+      input.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
       document.hidden = true;
       form.entryVisibility(true);
       document.activeElement = document.body;
@@ -208,6 +209,10 @@ async function checkInterruptedCopy() {
       assert.equal(form.grid.collect().lines.length, unreadable ? 0 : 4);
       assert.equal(form.querySelector(".rx-entry-return").hidden, !unreadable);
       assert.ok(document.activeElement === document.body);
+      button(form, "差分・確認").click();
+      button(form, "入力に戻る").click();
+      if (field === "institution") assert.equal(document.activeElement === input, unreadable);
+      else assert.ok(document.activeElement === input, "the new prescription requires an issue date");
       form.remove();
     }
     assert.equal(h.created().length + h.updated().length, 0);

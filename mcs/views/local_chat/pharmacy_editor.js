@@ -668,7 +668,8 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
   const back = el("button", "編集に戻る", "text-button", {type: "button"});
   guide.append(status, back);
   form.prepend(guide);
-  let point = null, interrupted = null;
+  // A scan can finish after the shared screen was covered, before this editor existed.
+  let point = null, interrupted = document.hidden || document.documentElement?.hidden ? capture() : null;
   const clear = () => {
     point = null;
     guide.hidden = true;
@@ -927,7 +928,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   showState();
   heading.append(state);
-  let lastField = null;
+  let lastField = null, restorePlace = null;
   form.addEventListener("focusin", ({target}) => {
     if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) lastField = target;
   });
@@ -1032,7 +1033,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
-  const clearResume = rxEntryResume(form, grid, focusField, () => {
+  const clearGuide = rxEntryResume(form, grid, focusField, () => {
     const allowed = grid.changeScope(), revision = edits, source = current, version = current?.version;
     const {receipt_id, version: receiptVersion} = options.receipt || {};
     const patient = ledgerPatient(patientId), patientVersion = patient?.version, level = hc.meta?.write_level;
@@ -1045,6 +1046,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // A pending usage lookup can complete while hidden. Compare the new values, but do not restore a stale selection.
     return {canCompare, canReturn: () => canCompare() && revision === edits && stage === form.dataset.stage};
   }, resumePreview);
+  const clearResume = () => {
+    clearGuide();
+    restorePlace = lastField = null;
+  };
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
     const scope = rxWriteScope(form, patientId), version = edits;
@@ -1610,7 +1615,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // Keep a visible dose and its unit in view as the file list grows. Do not scroll
   // on a late answer after a different field, panel or operator has taken over.
-  let restorePlace;
   const closeOriginal = () => {
     originalTurn++;
     original.hidden = true;
@@ -1650,7 +1654,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
     clearResume();
     previewTurn++;
     closeOriginal();
-    restorePlace = lastField = null;
     sourcePicker.hidden = true;
     sourcePicker.replaceChildren();
     institution.removeAttribute("list");

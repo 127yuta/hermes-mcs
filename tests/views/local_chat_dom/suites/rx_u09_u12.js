@@ -98,7 +98,17 @@ async function checkU09RecoveryAndProtection() {
     };
     scanReply = {ok: true, data: largeDraft};
     await sendPhoto(panel);
-    await button(panel, "処方入力へ").onclick();
+    // The shared screen can already be covered by the time scan-start returns a single prescription.
+    const startScan = h.writes["pharmacy/prescription.scan-start"];
+    let complete;
+    h.writes["pharmacy/prescription.scan-start"] = () => new Promise(resolve => {complete = resolve;});
+    const starting = button(panel, "処方入力へ").onclick();
+    await settle();
+    document.documentElement = {hidden: true};
+    document.activeElement = document.body;
+    complete(startScan());
+    await starting;
+    h.writes["pharmacy/prescription.scan-start"] = startScan;
     await settle();
     const form = panel.querySelector(".rx-workspace");
     assert.ok(form, "workspace opened from scan");
@@ -110,6 +120,15 @@ async function checkU09RecoveryAndProtection() {
       return answer;
     };
     const row3 = form.grid.rows()[2];
+    h.flush(); await settle();
+    assert.deepEqual(compared, []);
+    document.documentElement.hidden = false;
+    form.entryVisibility(false);
+    await settle();
+    assert.equal(compared.length, 1, "the initial comparison resumes on unlock");
+    assert.match(content(form.querySelector(".rx-read-notices")), /処方ID 6/);
+    assert.ok(form.querySelector(".rx-entry-return").hidden && document.activeElement === document.body);
+    compared.length = 0;
     h.type(form, "2", row3.inputs.amount);
     row3.inputs.amount.focus();
     row3.inputs.amount.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
