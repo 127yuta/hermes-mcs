@@ -391,7 +391,7 @@ function rxViewScheduleDiff(body, model, jump, schedules, context) {
       only.setAttribute("aria-pressed", String(!full));
       all.setAttribute("aria-pressed", String(full));
       const visible = rows.filter(change => full || change.axes.length);
-      status.textContent = visible.length ? visible.length + " / " + rows.length + "件" : "変更なし";
+      status.textContent = visible.length ? visible.length + " / " + rows.length + "件" : "内服の定期薬に変更なし";
       list.replaceChildren();
       for (const change of visible) {
         const {row, timing, before, after, axes} = change;

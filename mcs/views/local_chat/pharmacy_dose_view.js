@@ -144,7 +144,7 @@ function rxDoseSlots(line, master, {dailyOnly = true} = {}) {
       return {reason: RX_EP_ERRORS.timings, timingConflict: true};
     }
     result = {slots: line.timings};
-  } else if (rxKnownTimings(times) && times.length && !rxDirectionFormConflict(master, dir.form) &&
+  } else if (rxKnownTimings(times) && times.length && dir?.form && !rxDirectionFormConflict(master, dir.form) &&
       master.per_day === times.length && (line.per_day == null || line.per_day === times.length)) {
     result = {slots: times, fromCode: true};
   }

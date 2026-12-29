@@ -424,10 +424,11 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
   });
   // Keep known form conflicts visible. Free text and unverified codes need a
   // new choice when the form changes, including when a draft sets it directly.
-  // Returning to the original form restores the cleared choice unless the text was edited.
+  // Returning to the original form restores cleared original text unless it was edited.
+  // A code that could not be verified against the current master is never restored.
   const checkForm = () => {
     if (selected && selectedForm !== form.value && !selected.forms?.length) {
-      cleared = {selected, form: selectedForm, shortcut: shortcut.textContent};
+      if (selected.code === RX_EP_DUMMY) cleared = {selected, form: selectedForm, shortcut: shortcut.textContent};
       clear();
     } else if (!composing && !selected && cleared && form.value === cleared.form && usage.value === cleared.selected.name) {
       selected = cleared.selected;
