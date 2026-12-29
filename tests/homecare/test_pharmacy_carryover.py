@@ -299,6 +299,22 @@ class TestCarryover(TestCase):
                 for n in (3, 5):
                     self.assertIn("relation_missing", source["rows"][n - 1]["checks"][0]["reasons"])
 
+    def test_specific_dates_keep_the_entire_calendar_window_after_the_last_dose(self):
+        for end, extra in product((11, None), (False, True)):
+            with self.subTest(end=end, extra=extra):
+                old, drugs = self._overlap_case()
+                rule = care._schedule(5, end, [5, 7], position=3)
+                if not end:
+                    rule["value"]["calendar_days"] = 7
+                if extra:
+                    drugs.append(_drug("A", 4, amount="2", days=1, started_on="2027-01-09", ended_on="2027-01-09"))
+                for rows, matches in self._windows(old, drugs, "DBACX" if extra else "DBAC", instructions=[rule]):
+                    self.assertNotIn("relation_missing", matches[2]["reasons"])
+                    self.assertNotIn("relation_missing", rows["A"]["period"]["reasons"])
+                    for key in "AB":
+                        self.assertEqual(_pack(rows[key]), _january_hold(5, 11))
+                        self.assertEqual(_pack(rows[key], "evening"), _january_hold())
+
     def test_overlap_normal_course_uses_the_confirmed_end_instead_of_the_issue_day(self):
         old = self.previous([_drug("A", days=17)], prep_groups=[_group(1, 1)])
         drugs = [_drug("A", days=14), _drug("A", 2, days=3, amount="2", started_on="2027-01-01"),
@@ -441,6 +457,37 @@ class TestCarryover(TestCase):
                 self.assertNotIn(1, through["positions"])
                 for rows, _ in self._windows(old, drugs, "DBAC"):
                     self._check_overlap(rows, morning=(5, 5, end, end) if confirmed else (5, end))
+
+    def test_correction_preview_uses_the_interval_only_if_saving_keeps_confirmation(self):
+        old, drugs = self._overlap_case()
+        for line in drugs:
+            line.update(started_on="2027-01-01", ended_on="2027-01-28", interval_days=None)
+        drugs.append(_drug("A", 4, amount="2", days=2, interval_days=2, started_on="2027-01-05", ended_on="2027-01-07"))
+        rx = self.w.create("2027-01-01", drugs)
+        rx = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                           registry=kit.REGISTRY, actor=self.actor)
+        confirmed_at = rx["period_confirmed_at"]
+
+        def check(current, retained):
+            day = {"on": "2027-01-06"}
+            refs = (review.regular_references(self.db, self.patient, current, **day) if "version" in current
+                    else review.preview_references(self.db, current, day))
+            self.assertEqual("relation_missing" in refs["matches"][2]["reasons"], not retained)
+            rows = _rows(self.read(old, current, "DBACX", refs=refs))
+            for key in "AB":
+                self.assertEqual(_pack(rows[key]), _january_hold(5, 5, 7, 7) if retained else _january_hold(5, 8))
+                self.assertEqual(_pack(rows[key], "evening"), _january_hold())
+
+        check(rx, True)
+        drugs[-1].update(interval_days=3, ended_on="2027-01-08")
+        correction = {"lines": drugs, "prep_groups": [], "mixes": []}
+        for fields, retained in (({"note": "合成メモ"}, True), (correction, False)):
+            draft = prescriptions.draft(self.db, fields, prescription_id=rx["prescription_id"],
+                                        expected_version=rx["version"])
+            check(draft, retained)
+            rx = self.w.update(rx, **fields)
+            self.assertEqual(rx["period_confirmed_at"], confirmed_at if retained else None)
+            check(rx, retained)
 
     def test_overlap_direct_addition_uses_the_extra_dose_days_and_stop(self):
         for stopped, pending in ((False, False), (True, False), (False, True)):
