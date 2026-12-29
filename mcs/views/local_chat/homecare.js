@@ -477,20 +477,30 @@ function directoryReader(source = state.generation) {
   const current = careScopeGuard();
   return () => current() && source === state.generation && !pendingSnapshotGeneration;
 }
+// A loading or failed read has no directory index. Keep only the linkage choice.
+function pendingDirectoryFilter(unified) {
+  const previous = $("patients").firstChild?.directorySelection;
+  return previous?.unified === unified && previous.reader() ? previous.filter : undefined;
+}
 // Keep the existing search on a trip into a patient record. A return to the full
 // directory still refreshes the data. No name or search term goes into the URL.
 function patientListTransition(screen, options) {
   if (screen !== "patients" || hc.mode !== "patients" || !hc.enabled || options.invalidTarget || closingSession) return {};
+  const sidebar = options.openRoom || options.openInfo || options.fromPatient || options.section === "board";
+  if (!sidebar && (options.patient != null || options.project != null || options.section || options.newPatient || options.item)) return {};
   const directory = $("patients").querySelector(".directory-feedback")?.directory;
-  if (!directory?.unified || !directory.current() || !directory.canReturn()) return {};
-  const position = {filter: directory.filter(), indexed: directory.indexed};
-  if (options.openRoom || options.openInfo || options.fromPatient || options.section === "board") {
-    // A new operator's explicit choice can retain the filter, never the previous operator's rows.
-    if (!directory.sameReader()) return {position};
-    return {keep: !$("patients").getAttribute("aria-busy") && directory.matches($("patient-search").value.trim())};
+  if (!directory) {
+    const filter = pendingDirectoryFilter(true);
+    return filter ? {position: {filter}} : {};
   }
-  if (options.patient != null || options.project != null || options.section || options.newPatient || options.item) return {};
-  if (directory.source !== state.generation || pendingSnapshotGeneration) return {position};
+  if (!directory.unified || !directory.current() || !directory.canReturn()) return {};
+  const position = {filter: directory.filter(), indexed: directory.indexed};
+  if ($("patients").getAttribute("aria-busy") || directory.source !== state.generation || pendingSnapshotGeneration) return {position};
+  if (sidebar) {
+    // A new operator's explicit choice can retain the filter, never the previous operator's rows.
+    if (!directory.sameReader() || !directory.matches($("patient-search").value.trim())) return {position};
+    return {keep: true};
+  }
   return {position: {...position, patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project}};
 }
 function returnToDirectoryRow(target) {
@@ -704,8 +714,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
   const active = searchMode && $("patients").querySelector(".directory-feedback")?.directory;
   const directory = active?.unified === unified && active.current() ? active : null;
   // The linkage choice belongs to the reader, the index and focus target to one publication.
-  const previous = searchMode && $("patients").firstChild?.directorySelection;
-  const carried = previous?.unified === unified && previous.reader() ? previous.filter : undefined;
+  const carried = searchMode ? pendingDirectoryFilter(unified) : undefined;
   const selection = () => reader() ? directory?.filter() || position?.filter || carried : undefined;
   // Keep matching rows on screen during an explicit submit. Other reads discard them immediately.
   let confirming = searchMode === "submit" && q && directory?.matches(q);

@@ -966,6 +966,43 @@ async function checkDirectoryPublication() {
       await settle();
       return {done, calls};
     };
+    // Returning from the chart must work with a sidebar that is loading or
+    // showing a read error. There are no rows or patient targets to restore.
+    for (const pending of [false, true]) {
+      delete document.body.dataset.directory;
+      hc.patient = 7;
+      const calls = exercise(() => new Promise(resolve => {send = resolve;}));
+      hc.people = [...people(7, "old").items, room(4)];
+      run("renderHcPatients")(hc.people, true, "");
+      byId("directory-filter").querySelectorAll("button").find(b => b.dataset.link === "ledger").onclick();
+      search.value = "合成";
+      await search.oninput();
+      const reading = load({searchMode: "submit"});
+      if (!pending) {
+        send(people(8));
+        await reading;
+        assert.match(content(list), /表示内容が変わりました/);
+      }
+      assert.equal(calls.length, 1, "a sidebar cannot advance the publication");
+      const transition = run("patientListTransition");
+      const restore = transition("patients", {directory: true}).position;
+      assert.equal(restore?.filter, "ledger");
+      assert.equal(restore.patient, undefined);
+      assert.equal(transition("patients", {patient: 4}).position, undefined);
+      hc.actor++;
+      assert.equal(transition("patients", {directory: true}).position, undefined);
+      hc.actor--;
+      hc.patient = null;
+      document.body.dataset.directory = "true";
+      exercise(() => ({snapshot: snapshot("new"), items: [room(4)]}));
+      await load({position: restore});
+      if (pending) {
+        send(people(8));
+        await reading;
+      }
+      assert.equal(list.querySelector(".directory-feedback").directory.filter(), "ledger");
+      assert.equal(list.querySelector(".patient"), null);
+    }
     const failed = await submit(false, () => new Promise(resolve => {send = resolve;}));
     search.value = "合成8";
     await search.oninput();

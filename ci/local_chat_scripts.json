@@ -5034,6 +5034,7 @@
     "patientOutlook",
     "patientSections",
     "pendingBadges",
+    "pendingDirectoryFilter",
     "placeScopePicker",
     "preparePatientScreen",
     "previousDirectoryEntry",
