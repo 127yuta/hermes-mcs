@@ -43,8 +43,12 @@ def require_record_current(db, record):
 def _filtered(source, facts, uses):
     result = dict(source)
     hidden = defaultdict(list)
-    for _, field, ranges, _ in origins.protected(facts, result):
-        hidden[field].extend(spans.cut(result[field], start, end) for start, end in ranges)
+    for fact, field, ranges, _ in origins.protected(facts, result):
+        if fact["source_kind"] == "transcript":
+            # A hearing classification must not turn a mixed field into an automatic partial copy.
+            hidden[field].append((0, len(result[field])))
+        else:
+            hidden[field].extend(spans.cut(result[field], start, end) for start, end in ranges)
     for use in uses:
         field = use["field"]
         value = result.get(field)

@@ -415,7 +415,8 @@ def test_reports_recheck_automatic_copies_when_a_transcript_becomes_available(db
     world.setting("pharmacy.report.document_form", True)
     first = world.generate(world.open(visit))
     assert json.loads(frozen)["guidance"] == first["values"]["guidance"] == quote
-    _seed_transcript(db, world.pharmacist, world.pid, visit["visit_id"], "別の発言です。" + quote)
+    body = "別の発言です。" + quote
+    audio_id = _seed_transcript(db, world.pharmacist, world.pid, visit["visit_id"], body)
     before = db.total_changes
     expected = {"guidance": "", "consultation": "", "points": clean}
     assert shorten.collect(db, {"id": key})[0] == expected
@@ -429,6 +430,10 @@ def test_reports_recheck_automatic_copies_when_a_transcript_becomes_available(db
     assert db.total_changes == before
     with pytest.raises(ContextError, match="evidence_missing"):
         world.confirm(first)
+    _save_fact(db, actor=world.pharmacist, actor_ctx={"staff_id": world.pharmacist, "auth_method": "session"},
+               patient=world.pid, visit=visit["visit_id"], visit_version=visit["version"], audio_id=audio_id, body=body,
+               start=body.index(quote))
+    assert shorten.collect(db, {"id": key})[0] == expected
     second = world.generate(world.open(visit, "caremanager"))
     assert {field: second["values"].get(field, "") for field in expected} == expected
     newer = json.loads(snapshot(old_form()))
@@ -442,6 +447,7 @@ def test_reports_recheck_automatic_copies_when_a_transcript_becomes_available(db
 @pytest.mark.parametrize("body,statement,flag,blocked", [
     ("はい。", "はい。", 1, True),
     ("「痛い。」", "痛い。", 1, True),
+    ("返答は｢痛い。｣でした。", "痛い。", 1, True),
     ("", "残薬なし", 1, False),
     ("残薬なし", "残薬なし", 0, True),
 ])

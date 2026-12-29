@@ -140,7 +140,7 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _TRANSCRIPT_FIELD = re.compile(r"^seg:(0|[1-9][0-9]*):c:(0|[1-9][0-9]*)$")
 _ANONYMOUS_SPEAKER = re.compile(
     r"(?<!\w)(?:(?:s|(?:speaker|spk)[\s_\-]*)0*[1-9][0-9]*"
-    r"|話者[\s_\-]*[0-9a-z]+|仮話者[\s_\-]*[0-9a-z]*|不明話者|overlap|unknown)(?!\w)",
+    r"|話者[\s_\-]*[0-9a-z]+|仮話者[\s_\-]*[0-9a-z]*|不明話者|話者不明|重複発話|overlap|unknown)(?!\w)",
     re.IGNORECASE,
 )
 _PHYSICIAN_TARGET = re.compile(r"医師|処方医|主治医|先生")
@@ -1523,15 +1523,21 @@ def _visit_transcript_texts(db, visit_id: int):
 
 def _quoted_fields(db, visit_id, source, excerpts):
     """原文や過去の訂正文をまとめて保持せず、照合対象の欄だけを残す。"""
-    def statement(text):
-        # 既存の保存用ダイジェストには影響させず、引用符で囲んだ短い返答も照合する。
-        return origins._quote_text(text).strip("。、,.!?「」『』【】()[]〈〉《》“”‘’\"'")
-
     def passages(text):
         # 職員の文と並べた発言も、複数の文を含む発言も、文単位と全体の両方で照合する。
-        whole = statement(text)
-        parts = {statement(part["text"]) for part in sentences(text)}
-        parts.update(statement(part) for part in re.findall(r"[「『“\"]([^「」『』“”\"\n]+)[」』”\"]", text))
+        text = unicodedata.normalize("NFKC", text)
+        whole = origins._quote_text(text)
+        parts = {origins._quote_text(part["text"]) for part in sentences(text)}
+        # 引用符の種類や幅にかかわらず、囲まれた短い返答も拾う。保存用の照合値は変えない。
+        start = None
+        for i, char in enumerate(whole):
+            category = unicodedata.category(char)
+            if char in "\"'" or category in ("Ps", "Pe", "Pi", "Pf"):
+                if start is not None and category not in ("Ps", "Pi"):
+                    parts.add(whole[start:i].strip("。、,.!?"))
+                    start = None
+                elif category not in ("Pe", "Pf"):
+                    start = i + 1
         return whole, (parts | {whole}) - {""}
 
     fields = {}
@@ -1542,7 +1548,7 @@ def _quoted_fields(db, visit_id, source, excerpts):
             for key, value in source.items():
                 if isinstance(value, str) and value.strip():
                     whole, parts = passages(value)
-                    selected = {statement(part) for part in excerpts if part in value}
+                    selected = {origins._quote_text(part) for part in excerpts if part in value}
                     fields[key] = whole, parts, selected - {""}
             if not fields:
                 break
