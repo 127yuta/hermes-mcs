@@ -242,6 +242,34 @@ function rxMedicationValue(entry, rows) {
   return {...item, ...(next && {position: next.position}), ...(old && {previous: rxMedicationRef(old)})};
 }
 
+// Match pharmacy_instructions.course_line_keys across two complete editions.
+// A single course can move. Repeats are identifiable only at the same position
+// with the same layout of every occurrence, including the one being corrected.
+function rxMedicationChoices(source, lines, after) {
+  const courses = [];
+  function locate(line, position, side) {
+    // The server derives the display dose from the structured dosage.
+    const identity = [line.drug_name, line.code_system, line.drug_code, line.line_kind, line.dosage ?? line.dose,
+      line.route, line.administration, line.usage, line.direction, [...(line.timings || [])].sort(), line.per_day,
+      line.interval_days, line.days, line.times, line.started_on, line.ended_on, line.origin_position, line.portion_codes]
+      .map(value => value ?? null);
+    let course = courses.find(item => rxEqual(item.identity, identity));
+    if (!course) {
+      course = {identity, old: [], live: []};
+      courses.push(course);
+    }
+    course[side].push([position, line.rp_no, line.mix_no ?? null]);
+    return course;
+  }
+  lines.forEach((line, i) => locate(line, i + 1, "live"));
+  const keys = source.map(row => locate(row.line, row.position, "old"));
+  return source.filter((row, i) => {
+    const {old, live} = keys[i];
+    if (old.length === 1 && live.length === 1) return live[0][0] === after?.position;
+    return !rxEqual(old, live) || row.position === after?.position;
+  });
+}
+
 async function rxMedicationOriginals(rx, version = rx.version) {
   const on = siteToday(), {prescription_id: id, patient_id: patient} = rx;
   const response = await api("hc/pharmacy/prescriptions", {patient, id, version, on, part: "medication-changes"});
@@ -395,17 +423,9 @@ function rxMedicationEditor(grid, patient, current) {
         text[part] || "薬ごとの変更と訂正前の行を確認してください。", entries[+index - 1] ? "薬の変更" + index + "　" : "");
     }
   }
-  function render(rows, compared = previous) {
-    if (compared && (compared.patient_id !== patient || compared.voided_at || !compared.version)) compared = null;
-    const changes = entries.map(entry => rxMedicationValue(entry, rows));
-    const next = JSON.stringify([changes, [...removed], rows.map(r =>
-      [r.key, r.line.drug_name, r.line.code_system, r.line.drug_code, r.line.dosage, r.line.timings, r.line.started_on, r.line.ended_on, r.slots])]);
-    if (signature === next && previous === compared) return;
-    previous = compared;
-    signature = next;
+  function renderEntries(changes) {
     buttons.clear();
     list.replaceChildren();
-    hints.replaceChildren();
     entries.forEach((entry, i) => {
       const item = changes[i], row = entry.after || entry.before;
       const target = row?.line?.drug_name || (row && `処方${row.prescription_id}・第${row.version}版・${row.position}行目`);
@@ -427,6 +447,18 @@ function rxMedicationEditor(grid, patient, current) {
       });
       list.append(undo);
     }
+  }
+  function render(rows, compared = previous) {
+    if (compared && (compared.patient_id !== patient || compared.voided_at || !compared.version)) compared = null;
+    const changes = entries.map(entry => rxMedicationValue(entry, rows));
+    const next = JSON.stringify([changes, [...removed], rows.map(r =>
+      [r.key, r.line.drug_name, r.line.code_system, r.line.drug_code, r.line.dosage, r.line.timings, r.line.started_on, r.line.ended_on, r.slots])]);
+    if (signature === next && previous === compared) return;
+    // A late comparison changes only the hints. Keep the exact buttons held by the open review.
+    if (signature !== next) renderEntries(changes);
+    previous = compared;
+    signature = next;
+    hints.replaceChildren();
     // A shared code can call attention to a possible overlap. It never sets the relation.
     const prior = compared ? rxMedicationStored(compared) : [];
     for (const row of rows) {
@@ -496,7 +528,8 @@ function rxMedicationEditor(grid, patient, current) {
     const session = drafting = {first};
     const valid = () => drafting === session && allowed() && canWriteNonclinical() && clinical === rxMedicationClinical();
     const sameRows = (actual = rxMedicationRows(grid)) => actual.length === rows.length &&
-      rows.every((row, i) => rxMedicationResolve(row, actual)?.position === i + 1);
+      rows.every((row, i) => row.rp === actual[i].rp && row.line.mix_no === actual[i].line.mix_no &&
+        rxMedicationResolve(row, actual)?.position === i + 1);
     const original = entry?.before || suggested;
     const signed = after && originals.get(after.original?.position);
     const canLinkReason = clinical && (oldOnly || signed && signed.key === after.key && rxMedicationResolve(signed, rows));
@@ -533,12 +566,12 @@ function rxMedicationEditor(grid, patient, current) {
     };
     for (const row of rows) if (row.key !== after?.key) add(row);
     const registered = current ? rxMedicationStored(current) : [];
-    // A retained, distinct old row must refer to this input, never to an older edition's ordinal.
-    const retained = registered.filter(savedRow => {
-      const kept = rxMedicationResolve(originals.get(savedRow.position), rows);
-      return kept && kept.key !== after?.key;
+    // Use the same named rows and renumbered RPs and mixes as the submitted prescription.
+    const lines = current && grid.collect().lines.map((line, i) => {
+      const row = rows[i], codes = rxViewPortionCodes(row.line, row.rx, row.displayPosition);
+      return codes?.some(Boolean) ? {...line, portion_codes: codes} : line;
     });
-    for (const row of registered) if (!retained.includes(row)) add(row);
+    if (current) for (const row of rxMedicationChoices(registered, lines, after)) add(row);
     if (previous) for (const row of rxMedicationStored(previous)) add(row);
     if (original) {
       const selected = rxMedicationResolve(original, rows) || original;
@@ -713,10 +746,9 @@ function rxMedicationEditor(grid, patient, current) {
         pair.before(feedback);
         feedback.textContent = "旧版の処方を読み込んでいます。";
         try {
-          const {lines} = await rxMedicationOriginals(current, version);
+          const archived = await rxMedicationOriginals(current, version);
           if (!valid() || !sameRows()) return;
-          const choices = lines.filter(row => !retained.some(savedRow =>
-            rxMedicationLineMatches({...row.line, rp_no: savedRow.line.rp_no}, savedRow.line)));
+          const choices = rxMedicationChoices(archived.lines, lines, after);
           for (const row of choices) add(row);
           feedback.textContent = choices.length ? `第${version}版の行を「旧指示」から選んでください。` :
             "この版の行は今回の処方に残っています。「旧指示」で今回の行を選んでください。";

@@ -251,6 +251,22 @@ class TestMedicationChanges(TestCase):
         assert source["positions"] == [1] and source["rows"][0]["references"] == []
         w.write("prescription.create", w.request(**_copy(w, source, "2027-01-06", [evening], positions=[1])))
 
+    def test_repeated_courses_need_the_same_positions_and_mixes_to_be_retained(self):
+        w = self.w
+        mixed = [_drug("A", mix_no=1), _drug("A"), _drug("B", mix_no=1)]
+        old = w.create("2027-01-01", mixed, mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": "1:2"}])
+        current = w.update(old, note="合成メモ")
+        assert [row["line"]["mix_no"] for row in w.detail(old)["lines"]] == [1, None, 1]
+        hold = _item("hold", previous=_ref(old, 2))
+        with self.assertRaises(InvalidFields) as rejected:
+            w.update(current, medication_changes=[hold])
+        assert rejected.exception.fields == ["medication_changes.1.previous"]
+        for keys in ("AAB", "A"):
+            plain = [_drug(key, mixing=None, mix_no=None) for key in keys]
+            current = w.update(current, lines=plain, prep_groups=[], mixes=[], medication_changes=[hold])
+            event, = w.detail(current)["events"]
+            assert (event["before"]["version"], event["before"]["position"]) == (1, 2)
+
     def test_correction_can_reference_the_previous_edition_of_the_current_row_itself(self):
         w = self.w
         old = w.create("2027-01-01", [_drug("A")])

@@ -22,6 +22,8 @@ _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "
                 "per_day", "interval_days", "dose", "dosage", "portion_codes", "daily_quantity", "quantity_unit",
                 "total_quantity", "total_unit", "days", "times", "started_on", "ended_on", "unreadable_direction")
 _DETAIL_FIELDS = (*_LINE_FIELDS, "route", "administration")
+# Repeated courses in the selected edition also need the layout used by course_line_keys.
+_EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
@@ -342,7 +344,7 @@ def _detail(db, patient, params, on):
         withdrawn.extend(dict(item, version=saved["version"] - 1) for item in saved["medication_withdrawals"])
     return {"patient_id": patient, "prescription_id": key, "version": version, "current_version": current["version"],
             "historical": historical, "voided": selected.get("voided_at") is not None, "on": on,
-            "lines": [_line(selected, i, _DETAIL_FIELDS) for i in range(1, len(selected["lines"]) + 1)],
+            "lines": [_line(selected, i, _EDITION_FIELDS) for i in range(1, len(selected["lines"]) + 1)],
             "events": visible, "withdrawals": withdrawn}
 
 

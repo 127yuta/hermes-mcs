@@ -193,18 +193,19 @@ async function applicationSite() {
 const prescriptions = "hc/pharmacy/prescriptions";
 const medPlan = {position: 1, role: "temporary", relation: "total", previous: {prescription_id: 31, version: 2, position: 1},
   timings: ["morning"], starts_on: "2027-01-06", ends_on: "2027-01-08", evidence: "prescription", confirmation: "confirmed"};
-function medicationCase(items = [medPlan], pharmacist = true) {
+function medicationCase(items = [medPlan], pharmacist = true, lines) {
   const h = rxWorkspaceHarness({pharmacist});
   const first = rxElectronicLine("合成薬Ａ", {unit: "カプセル", timings: ["morning"]});
   const second = rxElectronicLine("合成薬Ｂ", {drug_code: "690000002", timings: ["morning"]});
-  const rx = rxPreviousRecord({prescription_id: 42, issued_on: "2027-01-06", lines: [first, second],
-    rp_numbers: [1, 1], prep_groups: [], mixes: [], ...(items.length && {medication_changes: items})});
+  lines ??= [first, second];
+  const rx = rxPreviousRecord({prescription_id: 42, issued_on: "2027-01-06", lines,
+    rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], ...(items.length && {medication_changes: items})});
   const prior = {...rx, prescription_id: 31, version: 2, issued_on: "2027-01-01", rp_numbers: [1],
     lines: [{...first, dosage: {...first.dosage, amount: "2"}}]};
   delete prior.medication_changes;
   const ref = (r, i) => ({prescription_id: r.prescription_id, version: r.version, issued_on: r.issued_on, position: i, line: r.lines[i - 1]});
   const detail = on => ({patient_id: 1, prescription_id: 42, version: 3, current_version: 3, historical: false, voided: false,
-    on, lines: [ref(rx, 1), ref(rx, 2)], withdrawals: [], events: items.map((item, i) => ({
+    on, lines: lines.map((_, i) => ref(rx, i + 1)), withdrawals: [], events: items.map((item, i) => ({
       prescription_id: 42, version: 3, number: i + 1, item, before: item.previous ?
         ref(item.previous.prescription_id ? prior : rx, item.previous.position) : null, after: item.position ? ref(rx, item.position) : null,
       issues: [], timings: {morning: {state: "active", applies: "after"}, evening: {state: "awaiting_resume", applies: "review"}}}))});
@@ -525,6 +526,120 @@ async function medicationPriorEdition() {
   } finally {done();}
 }
 
+async function medicationDuplicateEdition() {
+  const a = rxElectronicLine("合成薬Ａ", {timings: ["morning"]});
+  const b = rxElectronicLine("合成薬Ｂ", {drug_code: "690000002", timings: ["morning"]});
+  const {h, form, grid, med, rx, detail, field, set, submit, done} = medicationCase([], true, [a, {...a}, b]);
+  try {
+    await settle();
+    const [first, second, other] = grid.rows();
+    const old = position => ({prescription_id: rx.prescription_id, version: 1, position});
+    let source = rx.lines;
+    h.answers[prescriptions] = p => ({...detail(p.on), historical: true, version: 1,
+      lines: source.map((line, i) => ({...old(i + 1), line}))});
+    const read = async (expected, target) => {
+      if (target) med.open(target);
+      else button(form, "中止・休止を指定").click();
+      set({edition: "1"});
+      await button(form, "旧版を読む").onclick();
+      const refs = field("previous").options.filter(o => o.value).map(o => JSON.parse(o.value));
+      assert.deepEqual(refs.filter(ref => ref.version === 1), expected.map(old));
+      assert.equal(field("previous").value, "", "reading an edition must not select a duplicate");
+    };
+    const cancel = () => button(med.panel, "やめる").click();
+    await read([]);
+    cancel();
+    await read([2], second);
+    cancel();
+    source = [a, {...a, rp_no: 2}, {...b, rp_no: 2}];
+    await read([1, 2]);
+    cancel();
+    source = [{...a, mix_no: 1}, a, {...b, mix_no: 1}];
+    await read([1, 2]);
+    cancel();
+    source = [a, b];
+    await read([1]);
+    cancel();
+    source = rx.lines;
+    second.before(other);
+    grid.edited();
+    await read([1, 2]); // The unique third drug has moved but is still present.
+    cancel();
+    grid.removeRow(other);
+    grid.removeRow(second);
+    assert.equal(grid.rows()[0], first);
+    source = [a, {...a}];
+    await read([1, 2]);
+    assert.doesNotMatch(content(med.panel), /今回の行を選んでください/);
+    set({previous: JSON.stringify(old(2)), relation: "hold", starts_on: medPlan.starts_on,
+      evidence: "prescription", confirmation: "confirmed"});
+    assert.match(content(med.panel.querySelector(".rx-med-pair")), /第1版.*2行目.*薬品行なし/s);
+    button(form, "変更を反映").click();
+    await submit();
+    const [item] = h.updated()[0][1].values.medication_changes;
+    assert.deepEqual(item.previous, old(2));
+    assert.equal(item.position, undefined);
+  } finally {done();}
+}
+
+async function medicationReviewComparison() {
+  const hold = {previous: {position: 1}, relation: "hold", starts_on: medPlan.starts_on, timings: [],
+    evidence: "prescription", confirmation: "confirmed"};
+  const other = {...hold, previous: {position: 2}, relation: "stop"};
+  for (const scenario of ["during", "after", "patient", "deleted", "reordered", "reloaded"]) {
+    const {h, med, grid, form, field, rx, prior, detail, submit, done} = medicationCase([hold, other]);
+    try {
+      await settle();
+      const [a, b] = grid.rows();
+      a.before(b);
+      grid.edited();
+      // The shared fake DOM leaves old parent links on replaceChildren. Disconnect this list as Chrome does.
+      const list = med.panel.querySelector(".rx-med-list"), replace = list.replaceChildren;
+      list.replaceChildren = function(...nodes) {
+        for (const child of [...this.children]) child.remove();
+        replace.call(this, ...nodes);
+      };
+      let reply;
+      h.answers[prescriptions] = p => p.part ? detail(p.on) :
+        new Promise(resolve => {reply = () => resolve({items: [prior]});});
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
+        medication_changes: body.values.medication_changes, previous: prior});
+      h.review(async options => {
+        const jumps = options.controls.find(node => node.className === "rx-review-jumps");
+        const jump = button(jumps, "薬の変更1を直す");
+        if (scenario === "patient") h.model.patient = 2;
+        if (scenario === "deleted") grid.removeRow(a);
+        if (scenario === "reordered") med.load({...rx, medication_changes: [other, hold]});
+        if (scenario === "reloaded") med.load({...rx});
+        if (scenario !== "after") {
+          reply();
+          await settle();
+        }
+        jump.click();
+        return null;
+      });
+      await submit();
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.updated().length, 0);
+      if (scenario === "after") {
+        assert.equal(field("relation").value, "hold");
+        reply();
+        await settle();
+      }
+      if (["during", "after"].includes(scenario)) {
+        assert.match(content(med.panel), /同じ薬の指示を照合/);
+        assert.equal(document.activeElement.name, "med_previous");
+        assert.equal(field("relation").value, "hold");
+        assert.equal(field("previous").value, JSON.stringify({position: 2}));
+        assert.match(content(med.panel.querySelector(".rx-med-pair")), /合成薬Ａ/);
+      } else {
+        assert.ok(!med.editing, scenario);
+        if (scenario === "patient") assert.doesNotMatch(content(med.panel), /同じ薬の指示を照合/);
+      }
+    } finally {done();}
+  }
+}
+
 async function medicationInjection() {
   const hold = {previous: medPlan.previous, relation: "hold", starts_on: medPlan.starts_on, timings: [],
     evidence: "prescription", confirmation: "confirmed"};
@@ -608,6 +723,8 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1760 compare repeated courses by edition, occurrence and layout", medicationDuplicateEdition)),
+  whenPharmacy(collected("1760 correct only the reviewed change while comparison arrives", medicationReviewComparison)),
   whenPharmacy(collected("1760 stop a removed dose or use an exact earlier-to-current reason", medicationPriorEdition)),
   whenPharmacy(collected("1760 retain the injection route and method through each review", medicationInjection)),
   whenPharmacy(collected("1760 an explicit resumption uses only an exact current reason pair", medicationReasonPair)),

@@ -8937,6 +8937,7 @@
     "RX_REASON_TYPE",
     "rxChangeLine",
     "rxChangeReasons",
+    "rxMedicationChoices",
     "rxMedicationClinical",
     "rxMedicationEditor",
     "rxMedicationInput",
@@ -8988,7 +8989,8 @@
     ],
     "pharmacy_dose_view.js": [
      "rxDose",
-     "rxDoseProjection"
+     "rxDoseProjection",
+     "rxViewPortionCodes"
     ],
     "pharmacy_receipts.js": [
      "rxPaperAction"
