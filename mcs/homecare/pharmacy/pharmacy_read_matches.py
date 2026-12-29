@@ -12,6 +12,7 @@ from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict, in_values, read_snapshot
 from mcs_util import positive, search_fold
 import pharmacy_directions as directions
+import pharmacy_fill_basis as fill_basis
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
@@ -38,12 +39,10 @@ def _facts(lines, checks=(), *, include_schedule=True):
     for position, line in enumerate(lines, 1):
         unknown = set(line.get("unknown_reasons") or ())
         system = _DRUG_CODES.get(line["code_type"]) if "code_type" in line else line.get("code_system")
-        code = line.get("drug_code")
-        if (position in uncertain or unknown & _UNCERTAIN_DRUG or not products.valid_product_code(system, code)
-                or not (line.get("drug_name") or "").strip()):
+        if position in uncertain or unknown & _UNCERTAIN_DRUG or not (line.get("drug_name") or "").strip():
             drugs.append(None)
         else:
-            drugs.append((system, code))
+            drugs.append(products.product_key(system, line.get("drug_code")))
         text = (line.get("usage") or "").strip()
         direction = line.get("direction") or {}
         supplements = tuple((s["kind"], s["text"]) for s in direction.get("supplements", ()))
@@ -259,11 +258,6 @@ def _courses(db, ids):
                 continue
             line = dict(row)
             directions.read_line(line, allow_unreadable=True)
-            if line["timings"] is not None:
-                try:
-                    line["timings"] = json.loads(line["timings"])
-                except (ValueError, TypeError, RecursionError):
-                    line["unreadable_direction"] = True
             lines.append(rp.prn_times(line))
         courses[rx_id] = {"dispensed_on": day, "facts": _facts(lines),
                           "identities": Counter(map(_line_identity, lines))}
@@ -306,7 +300,7 @@ def _compare(record, candidates, more, courses, documents):
         bucket.append({**identity, "kind": "prescription", "conflict": conflict, "date_basis": "issued",
                        "issued_on": header["issued_on"], "dispensed_on": course["dispensed_on"],
                        "institution": header["institution"], "department": header["department"],
-                       "differences": differences})
+                       "differences": differences, **({"fill": course["fill"]} if "fill" in course else {})})
 
     for document in documents:
         if document["dispensed_on"] != record.get("dispensed_on"):
@@ -360,6 +354,9 @@ def compare_many(db, patient_id, records, *, documents=()):
         plans = [_candidates(record, headers, group) for record, group in zip(inputs, projected, strict=True)]
         ids = sorted({header["prescription_id"] for selected, _ in plans for header, _ in selected})
         courses = _courses(db, ids)
+        paper_ids = {h["prescription_id"] for selected, _ in plans for h, _ in selected if h.get("has_paper")}
+        for ident, terms in fill_basis.registered_terms(db, sorted(paper_ids)).items():
+            courses[ident]["fill"] = terms
     return [_compare(record, selected, more, courses, scoped)
             for record, (selected, more) in zip(inputs, plans)]
 

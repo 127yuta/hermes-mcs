@@ -153,6 +153,14 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
 }
 const rxRps = form => form.querySelectorAll(".rx-rp");
 
+function rxSplitFill() {
+  const original = {kind: "split", basis: "rx_original", split: {current: 1, total: 2}, portions: [
+    {rp_no: 1, current: 14, total: 28, unit: "日分", positions: [1]},
+    {rp_no: 2, current: 10, total: 20, unit: "日分", positions: [2]}]};
+  return {...original, basis: "corrected", original, portions: [{...original.portions[0], current: 8}, original.portions[1]],
+    registered: [{position: 1, days: 7, times: null}, {position: 2, days: 10, times: null}]};
+}
+
 function rxPreviousRecord(extra = {}) {
   const first = {days: 28, timings: ["morning"], started_on: "2026-11-20", ended_on: "2026-12-17", one_pack: true,
     single: "1", daily_quantity: 1, quantity_unit: "錠", dose: "1錠", total_quantity: null, total_unit: "", usage_read: "manual"};
@@ -171,4 +179,4 @@ function rxPreviousRecord(extra = {}) {
 }
 
 module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
-  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord};
+  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};

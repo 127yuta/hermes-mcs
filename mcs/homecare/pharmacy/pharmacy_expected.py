@@ -7,7 +7,6 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import partial
 import datetime
-import json
 import statistics
 
 import pharmacy_directions
@@ -116,16 +115,13 @@ def read_period_line(row):
     """Decode the same direction and timing fields for the forecast, timeline and comparison."""
     line = dict(row)
     pharmacy_directions.read_line(line, allow_unreadable=True)
-    try:
-        line["timings"] = json.loads(line["timings"])
-    except (ValueError, TypeError, RecursionError):
-        line["timings"] = []
-        line["unreadable_direction"] = True
     return line
 
 
 def line_timings(line):
     """Use the line's explicit timings or the exact current usage entry, never a guess from free text."""
+    if line.get("unreadable_direction"):
+        return []
     direction = line.get("direction") or {}
     slots = line.get("timings") if direction or line.get("usage_read", "manual") == "manual" else None
     code = direction.get("code")

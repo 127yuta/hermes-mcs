@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {sandbox, document, content, button, settle, listeners} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxSplitFill, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const fixture = require("../../../fixtures/rx_read_scan.json");
@@ -114,6 +114,15 @@ async function checkScan() {
       assert.equal(drafts.length, 1);
     }
     tailOnly.leave();
+    const review = open();
+    answer = {...fixture.already_registered, drafts: [{...fixture.already_registered.drafts[0],
+      blocked: "legacy_review", duplicate: null, read_id: null, record: null}]};
+    await send(review);
+    assert.match(content(review), /以前の記録と一部が一致.*登録できません.*原本と処方履歴を照合/);
+    assert.doesNotMatch(content(review), /登録済み|処方ID/);
+    assert.ok(button(review, "処方入力へ").hidden);
+    assert.equal(drafts.length, 1);
+    review.leave();
     const card = document.createElement("section"), list = document.createElement("div"), done = open();
     card.className = "card";
     list.className = "rx-history";
@@ -125,16 +134,59 @@ async function checkScan() {
       item.dataset.registerRecord = key;
       list.append(item);
     };
-    answer = fixture.already_registered;
+    const registered = {...fixture.already_registered.drafts[0], registered_version: 2};
+    const fill = rxSplitFill();
+    answer = {...fixture.already_registered, prescription_count: 2, drafts: [{...registered,
+      scanned_fill: {kind: "refill", refill_count: 2},
+      fill: {kind: "split", split: {current: 1, total: 2}, refill_count: 3,
+        portions: [{current: 14, total: 28, unit: "日分"}]}},
+    {...registered, duplicate: {...registered.duplicate, prescription_id: 8}, fill, scanned_fill: fill.original}]};
     await send(done);
+    assert.match(content(done), /分割 全2回の1回目.*今回14日分／全28日分.*リフィル 総使用3回.*何回目かは原本で確認/);
     assert.doesNotMatch(content(done), /撮り直す/);
-    await button(done, "登録済みの処方を開く（交付日 2024-12-01）").onclick();
+    assert.match(content(done), /今回読み取った紙.*総使用2回.*登録済みの指示.*総使用3回/);
+    assert.match(content(done), /今回読み取った紙.*剤1 今回14日分.*登録済みの指示.*訂正後の指示.*剤1 今回8日分.*剤2 今回10日分.*登録 1行目 7日分、2行目 10日分/);
+    assert.ok(button(done, "登録済みの処方を開く（交付日 2024-12-01・処方ID 8）"));
+    const jump = button(done, "登録済みの処方を開く（交付日 2024-12-01・処方ID 1）");
+    for (const version of [1, 3, undefined]) {
+      item.registerVersion = version;
+      await jump.onclick();
+      assert.ok(!item.open && !jump.disabled);
+      assert.match(content(done), /同じ版の処方を確認できません.*履歴の表示を更新/);
+    }
+    item.registerVersion = 2;
+    const second = document.createElement("details");
+    second.dataset.registerRecord = "1:prescription_id:1";
+    second.registerVersion = 2;
+    list.append(second);
+    await jump.onclick();
+    assert.ok(!item.open && !second.open);
+    second.remove();
+    await jump.onclick();
     assert.equal(item.dataset.registerRecord, "1:prescription_id:1");
     assert.ok(item.open);
     assert.equal(document.activeElement, summary);
-    answer = {...answer, drafts: [{...answer.drafts[0], duplicate: null}]};
+    item.open = false;
+    answer = {...answer, prescription_count: 1, drafts: [{...answer.drafts[0], registered_version: undefined}]};
     await send(done);
-    assert.doesNotMatch(content(done), /登録済みの処方を開く/);
+    await button(done, "登録済みの処方を開く（交付日 2024-12-01・処方ID 1）").onclick();
+    assert.ok(!item.open);
+    assert.match(content(done), /同じ版の処方を確認できません/);
+    answer = {...answer, prescription_count: 1, drafts: [{...answer.drafts[0], duplicate: null}]};
+    await send(done);
+    assert.doesNotMatch(content(done), /登録済みの処方を開く|総使用3回|今回14日分/);
+    const scanned = {...fill.original, portions: fill.original.portions.slice(0, 1)};
+    const cancelledSplit = {kind: "ordinary", basis: "corrected", original: scanned, split: null, portions: [],
+      registered: [{position: 1, days: 14, times: null}]};
+    answer = {...fixture.already_registered, drafts: [{...registered, scanned_fill: scanned, fill: cancelledSplit}]};
+    await send(done);
+    assert.match(content(done), /今回読み取った紙.*今回14日分／全28日分.*登録済みの指示.*分割・リフィルの記載なし.*登録 14日分/);
+    assert.equal(content(done).match(/今回14日分/g).length, 1);
+    assert.ok(button(done, "処方入力へ").hidden);
+    answer = {...answer, drafts: [{...registered, scanned_fill: scanned, fill: null}]};
+    await send(done);
+    assert.match(content(done), /登録済みの指示.*指示を確認できません/);
+    assert.doesNotMatch(content(done), /分割・リフィルの記載なし|登録 14日分/);
     done.leave();
     let resolve;
     answer = new Promise(done => {resolve = done;});
