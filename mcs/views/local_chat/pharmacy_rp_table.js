@@ -2133,6 +2133,7 @@ function rxDraftRows(form, grid) {
     const before = rp.inputs.usage.value;
     controls(rp).forEach((input, i) => {input.value = raw[i];});
     if (usageChanged) rp.directions.restore({selected: null, fixed: false});
+    else rp.directions.checkForm();
     if (before !== rp.inputs.usage.value) {
       rxNotify(rp.inputs.usage);
       rp.inputs.per_day.value = raw[5];

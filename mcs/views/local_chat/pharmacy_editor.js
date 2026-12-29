@@ -259,7 +259,7 @@ function rxProblems(form, serverFields = []) {
     const direction = rp.values().direction;
     const entry = rp.directions.selected();
     if (!direction.code) mark(get("usage"), "用法を候補から選んでください。");
-    else if (dosageForm && entry?.forms?.length && !entry.forms.includes(dosageForm)) mark(get("form"), RX_EP_ERRORS["direction.form"]);
+    else if (rxDirectionFormConflict(entry, dosageForm)) mark(get("form"), RX_EP_ERRORS["direction.form"]);
     if (dosageForm !== "9" && get("form_name").value.trim()) mark(get("form_name"), RX_EP_ERRORS["direction.form_name"]);
     if (dosageForm === "1" && !get("days").value) mark(get("days"), "日数を入力してください。");
     if (dosageForm === "2" && !get("times").value) mark(get("times"), "回数を入力してください。");
@@ -3149,6 +3149,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
       }));
       const reviewed = {...input, ...checked, lines: displayLines};
+      // A validated preview can omit an empty list. Keep the editor's distinction
+      // between no instructions, a cleared list and a missing history response.
+      if (!reviewed.instructions?.length) reviewed.instruction_state ??= rxInstructionState(grid.displayRx());
       const inspection = rxDoseTable(() => reviewed, corrections.inspect);
       const controls = [rxTable(displayLines, reviewed, "", corrections.edit), inspection, ...comparisonParts(checked, submission, true)];
       details.push(...corrections.overflow);
