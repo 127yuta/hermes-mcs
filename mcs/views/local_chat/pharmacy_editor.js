@@ -110,8 +110,7 @@ function rxServerProblem(row, rp, name) {
       (group === "direction" ? rp.inputs.usage : group === "dosage" ? row.inputs.amount : row.inputs.drug_name);
   const text = name === "drug_code" && row.inputs.code_system.value === "general_name" ?
     "一般名コードは末尾がZZZの12桁です。原本の種別とコードを確認してください。" :
-    name === "dosage.single" && target === row.portionTotal ?
-    "原本の1回量を確認。各回が空欄なら「1回量に戻す」を選べます。" :
+    name === "dosage.single" && target === row.portionTotal ? RX_SINGLE_FROM_PORTIONS :
     RX_EP_ERRORS[name] || RX_EP_ERRORS[group + "." + part] || "入力を確認してください。";
   return {target, text};
 }
@@ -174,7 +173,7 @@ function rxProblems(form, serverFields = []) {
         if (shared) mark(input, text);
         else problem(input, text, {doseRow: rxDrugForField(input) ? null : row});
         // _daily_count can report the same Rp conflict on every submitted line.
-        // A scanned 221 instead belongs only to the original drug.
+        // A scanned 221 or 241 belongs only to the original drug.
         if (field && remaining.size) for (const source of shared ? named : [row]) {
           remaining.delete("lines." + (namedRows.indexOf(source) + 1) + "." + field);
         }
@@ -209,6 +208,15 @@ function rxProblems(form, serverFields = []) {
     }
     const countProblem = rp.directions.countProblem();
     if (countProblem) mark(get("per_day"), countProblem);
+    // An explicit 111 count applies to the entire Rp even with no dose details.
+    // The original 221/241 already checked its own 181 against the paper count.
+    else if (rp.dailyCount() && !named.some(rxReadDoseCounts)) {
+      const conflicts = rp.directions.conflictingSupplements();
+      for (const {input, text} of conflicts) mark(input, text);
+      if (conflicts.length && remaining.size) for (const row of named) {
+        remaining.delete("lines." + (namedRows.indexOf(row) + 1) + ".direction.extra");
+      }
+    }
     if (get("interval_days").validity?.valid === false) mark(get("interval_days"), "間隔は1〜31の整数で入力してください。");
   });
   for (const key of remaining) {

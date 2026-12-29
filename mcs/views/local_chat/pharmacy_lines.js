@@ -847,20 +847,22 @@ function rxDoseRatio(value) {
   }
   return [rxDoseUnits(text), 1n];
 }
-// A scanned 221 is tied to this original row even if the usage has no frequency.
-// Its slot count is a validation constraint only, never a value for per_day or collect().
-function rxReadPortionCount(row) {
+// 221 fixes the number of slots. 241 requires a single dose and an explicit
+// frequency. Only the original scan row can supply either constraint.
+function rxReadDoseCounts(row) {
   const form = row.closest("form");
-  if (row.epForm !== "1" || !form?.readOriginal?.(row)) return 0;
+  if (row.epForm !== "1" || !form?.readOriginal?.(row)) return null;
   const dose = row.line.dosage;
-  let original = dose?.portions;
+  const details = form.grid.record.paper_instruction_extract?.dosage_details;
+  const source = Number.isInteger(row.loadedPosition) && Array.isArray(details) &&
+    details.find(item => item?.line === row.loadedPosition);
+  const count = source?.single_count;
+  if (Number.isInteger(count) && count >= 1 && count <= 99) return {singleCount: count};
   // A conflicting 221 leaves both draft amounts blank. Only the original
   // instruction for this line can still tell us how many slots to check.
-  if (!dose?.amount && !original?.length && Number.isInteger(row.loadedPosition)) {
-    const details = form.grid.record.paper_instruction_extract?.dosage_details;
-    if (Array.isArray(details)) original = details.find(item => item?.line === row.loadedPosition)?.portions;
-  }
-  return Array.isArray(original) && original.length >= 2 && original.length <= row.portions.length ? original.length : 0;
+  const original = dose?.amount || dose?.portions?.length ? dose?.portions : source?.portions;
+  return Array.isArray(original) && original.length >= 2 && original.length <= row.portions.length ?
+    {readCount: original.length} : null;
 }
 
 function rxDoseSupplementIssues(rp, prefix, readCount, matchesDose) {
@@ -872,11 +874,24 @@ function rxDoseSupplementIssues(rp, prefix, readCount, matchesDose) {
 function rxPortionCheck(row, open) {
   const parts = rxPortions(row), daily = row.dailyCount;
   const total = rxDoseUnits(row.inputs.amount.value.trim());
-  const readCount = rxReadPortionCount(row);
-  const state = {parts, total, readCount};
-  if (!parts.length && !readCount && !open) return state;
+  const {readCount = 0, singleCount = 0} = rxReadDoseCounts(row) || {};
+  const state = {parts, total, readCount, singleCount};
+  const original = readCount || singleCount;
   const rp = row.closest(".rx-rp");
-  const countProblem = rp?.directions.countProblem();
+  if (original) {
+    const prefix = readCount ? "読み取った内訳は" + readCount + "回分です。" : "原本では1日" + singleCount + "回です。";
+    const issues = rxDoseSupplementIssues(rp, prefix, original);
+    if (daily !== original && (daily || singleCount)) {
+      const {per_day, usage} = rp.inputs;
+      issues.unshift([per_day.readOnly ? usage : per_day, prefix + "用法と1日の回数を確認してください。", "per_day"]);
+      return {...state, countIssues: issues, pending: issues[0][1]};
+    }
+    if (issues.length) state.countIssues = issues;
+    // A switched 241 still needs its single dose. Do not request extra slots
+    // or report a balanced total for an alternative the scan cannot accept.
+    if (singleCount) return {...state, pending: "原本に1回量の記載があります。"};
+  }
+  if (!parts.length && !readCount && !open) return state;
   const unit = row.inputs.unit.value.trim().normalize("NFKC");
   if (row.more.single.value.trim()) state.pending = "1回量と不均等量のどちらかを入力してください。";
   else if (row.epForm !== "1") state.pending = "内服の1日量を確認してください。";
@@ -886,25 +901,9 @@ function rxPortionCheck(row, open) {
     if (unit) state.issue = [row.inputs.unit, state.pending];
   } else if (!row.inputs.potency.value || row.amountCheck || row.editingProduct) {
     state.pending = "薬品と用量・単位・力価区分を確認してください。";
-  } else if (rp) state.pending = countProblem;
+  } else if (rp) state.pending = rp.directions.countProblem();
   if (!parts.length && !readCount) return state;
   const at = (index, hint, message) => ({...state, hint, issue: [row.portions[index], (index + 1) + "回目" + message]});
-  // A daily count or an original 221 is independent of the amounts being edited.
-  // Only use the number of entered slots as evidence once their total is valid.
-  const countConflict = readCount && daily && daily !== readCount;
-  const checkCounts = (entered = 0) => {
-    const countIssues = [];
-    const prefix = readCount ? "読み取った内訳は" + readCount + "回分です。" :
-      daily ? "用法は1日" + daily + "回です。" : entered ? "入力した内訳は" + entered + "回分です。" : "";
-    if (countConflict) {
-      const {per_day, usage} = rp.inputs;
-      countIssues.push([per_day.readOnly ? usage : per_day, prefix + "用法と1日の回数を確認してください。", "per_day"]);
-    }
-    countIssues.push(...rxDoseSupplementIssues(rp, prefix, readCount, entered ? count => count === entered : null));
-    if (countIssues.length) state.countIssues = countIssues;
-  };
-  if (readCount || (rp && daily && !countProblem)) checkCounts();
-  if (countConflict) return {...state, pending: state.countIssues[0][1]};
   const count = daily || readCount || Math.max(2, parts.length);
   const validCount = Number.isInteger(count) && count >= 2 && count <= row.portions.length;
   if (!validCount || parts.length > count) {
@@ -920,20 +919,32 @@ function rxPortionCheck(row, open) {
     sum += dose;
   }
   if (!state.pending) {
-    if (!readCount && !daily && rp) checkCounts(sum === total ? parts.length : 0);
+    // Only a complete, balanced breakdown can provide a missing comparison.
+    if (!original && rp) {
+      const entered = !daily && sum === total ? parts.length : 0;
+      const prefix = daily ? "用法は1日" + daily + "回です。" : entered ? "入力した内訳は" + entered + "回分です。" : "";
+      const issues = rxDoseSupplementIssues(rp, prefix, 0, entered ? n => n === entered : null);
+      if (issues.length) state.countIssues = issues;
+    }
     if (state.countIssues && sum === total) state.pending = state.countIssues[0][1];
     else state.sum = sum;
   }
   return state;
 }
+const RX_SINGLE_FROM_PORTIONS = "原本の1回量を確認。各回が空欄なら「1回量に戻す」を選べます。";
 function rxDoseProblems(row, check = rxPortionCheck(row)) {
-  const {parts, total, sum, issue, readCount} = check, single = row.more.single;
+  const {parts, total, sum, issue, readCount, singleCount} = check, single = row.more.single;
   const value = single.value.trim();
-  if (!parts.length && !value && !readCount) return [];
-  if (readCount && !parts.length && value) {
-    return [[single, "原本には各回の量があります。1回量を空にして「不均等」で入力してください。"]];
-  }
+  if (!parts.length && !value && !readCount && !singleCount) return [];
   const issues = [];
+  if (readCount && !parts.length && value) {
+    issues.push([single, "原本には各回の量があります。1回量を空にして「不均等」で入力してください。"]);
+    return issues.concat(check.countIssues || []);
+  }
+  if (singleCount && !value) {
+    const target = row.portionTarget("single");
+    issues.push([target, target === row.portionTotal ? RX_SINGLE_FROM_PORTIONS : "原本の1回量を入力してください。", "dosage.single"]);
+  }
   if (parts.length && value) issues.push([single, "不均等量と1回量は併記できません。"]);
   if (row.epForm !== "1") {
     issues.push([parts.length ? row.portions[0] : single, "1回量の併記・不均等量は内服のみです。"]);
@@ -945,22 +956,26 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
     else if (sum !== undefined && sum !== total) {
       issues.push([row.portionTotal, "内訳合計と1日量が合いません。各回の量と1日量を確認してください。"]);
     }
-    if (check.countIssues) issues.push(...check.countIssues);
   } else if (value) {
     const [dose, divisor] = rxDoseRatio(value);
     // A 241 fraction must first be a possible single dose without a count.
     // Compare by cross multiplication, including a count supplied only in 181.
     const matches = dose && total && dose <= total * divisor ? count => dose * BigInt(count) === total * divisor : null;
+    const original = singleCount && rxDoseUnits(row.line.dosage.amount);
     if (!dose) issues.push([single, "1回量は正の数か、分子と分母を合わせて11桁までの分数で入力してください。"]);
-    else if (total && (!matches || Number.isInteger(daily) && daily >= 1 && daily <= 99 && !matches(daily))) {
+    else if (original && dose * BigInt(singleCount) !== original * divisor) {
+      issues.push([single, "原本の1回量と1日の回数を確認してください。", "dosage.single"]);
+    } else if (total && (!matches || Number.isInteger(daily) && daily >= 1 && daily <= 99 && !matches(daily))) {
       issues.push([single, RX_EP_ERRORS["dosage.single"]]);
     }
     const rp = row.closest(".rx-rp");
-    if (rp && row.epForm === "1" && !rp.directions.countProblem() && (daily || matches)) {
-      const prefix = daily ? "用法は1日" + daily + "回です。" : "1回量×回数が1日量と合いません。";
-      issues.push(...rxDoseSupplementIssues(rp, prefix, 0, matches));
+    if (!singleCount && !daily && matches && rp && row.epForm === "1" && !rp.directions.countProblem()) {
+      issues.push(...rxDoseSupplementIssues(rp, "1回量×回数が1日量と合いません。", 0, matches));
     }
   }
+  // Explicit usage counts are reported once for the Rp. The breakdown still
+  // needs their result to avoid showing a misleading match in the open panel.
+  if (check.countIssues && (readCount || singleCount || !daily)) issues.push(...check.countIssues);
   return issues;
 }
 
@@ -1137,7 +1152,7 @@ function rxAmountDetails(row, id, toggle, summary) {
     const issues = rxDoseProblems(row, check);
     if (!row.closest("form")?.rxComposing) {
       if (uneven) showPortions(check);
-      const issue = issues[0]?.[1];
+      const issue = issues[0]?.[1] || check.countIssues?.[0][1];
       const extra = issue && (panel.hidden || !uneven) && !summaryParts.includes(issue);
       const text = (extra ? [...summaryParts, issue] : summaryParts).join(" ／ ");
       if (summary.textContent !== text) summary.textContent = text;

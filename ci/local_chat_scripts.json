@@ -7015,6 +7015,7 @@
     "RX_QUANTITY",
     "RX_ROUTES",
     "RX_SHARED",
+    "RX_SINGLE_FROM_PORTIONS",
     "RX_TIMINGS",
     "drugPicker",
     "rxAmountDetails",
@@ -7062,7 +7063,7 @@
     "rxPublicDrugCode",
     "rxQuantity",
     "rxRateNeedsWeight",
-    "rxReadPortionCount",
+    "rxReadDoseCounts",
     "rxRecordedQuantity",
     "rxReviewedAmount",
     "rxRowSerial",
@@ -7872,7 +7873,8 @@
      "rxDoseProblems",
      "rxDrugValues",
      "rxInput",
-     "rxPeriodText"
+     "rxPeriodText",
+     "rxPortionCheck"
     ],
     "pharmacy_dose_view.js": [
      "rxDose",
@@ -8055,6 +8057,7 @@
      "RX_EP_ERRORS",
      "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
+     "RX_SINGLE_FROM_PORTIONS",
      "rxByStaff",
      "rxCheckedTargets",
      "rxDrugForField",
@@ -8064,6 +8067,7 @@
      "rxNotify",
      "rxPriorInstructionLabel",
      "rxPublicDrugCode",
+     "rxReadDoseCounts",
      "rxReviewedAmount",
      "rxRpNumbers",
      "rxSupplementText"

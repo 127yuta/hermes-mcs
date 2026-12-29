@@ -17,8 +17,11 @@ function rxReadPositions(form, values, equal) {
   const named = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
   // direction.extra also covers missing times and conditions. Only retire a
   // count error when neither the usage nor the current dose still conflicts.
-  const countConflict = (row, rp) => rp.directions.conflictingSupplements().length > 0 ||
-    rxDoseProblems(row).some(([, , field]) => field === "direction.extra");
+  const countConflict = (row, rp) => {
+    const check = rxPortionCheck(row);
+    if (!check.readCount && !check.singleCount && rp.directions.conflictingSupplements().length) return true;
+    return rxDoseProblems(row, check).some(([, , field]) => field === "direction.extra");
+  };
   const sent = named().map(row => {
     const rp = grid.rpOf(row);
     return {row, rp, drug: rxDrugValues(row), directions: rp.values(), conflicting: countConflict(row, rp)};

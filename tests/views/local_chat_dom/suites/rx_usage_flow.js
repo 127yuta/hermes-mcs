@@ -362,12 +362,13 @@ async function openPaperPortions(h, options) {
   return form;
 }
 
-async function openReadDoses(h, doses) {
+async function openReadDoses(h, doses, details = []) {
   const masters = Object.values(doses).map(dose => dose.entry || RX_TEST_MEALS);
   const lines = Object.entries(doses).map(([name, dose], i) => rxElectronicLine("合成薬" + name, {
     entry: masters[i], drug_code: String(690000001 + i), selection_digest: "a".repeat(64), amount: "2", ...dose,
   }));
   const record = {lines, issued_on: "2026-12-17", direction_masters: Object.fromEntries(masters.map(entry => [entry.code, entry]))};
+  if (details.length) record.paper_instruction_extract = {dosage_details: details};
   const read = {read_id: "synthetic", source_kind: "rx", source_version: "11", date_basis: "issued", record, checks: []};
   const form = h.run("rxForm")(1, record, () => {}, {read, origin: {kind: "read", label: "処方箋のコード"}});
   await settle();
@@ -578,7 +579,7 @@ async function checkEnteredPortionFrequency() {
         row.amountRow.querySelector(".rx-portion-toggle").click();
         portions.forEach((value, i) => h.type(form, value, row.portions[i]));
       }
-      assert.equal(h.run("rxReadPortionCount")(row), 0);
+      assert.equal(h.run("rxPortionCheck")(row).readCount, 0);
       const {fields, panel} = rp.directions.supplements;
       panel.tagName = "DETAILS";
       panel.lastChild.click();
@@ -657,10 +658,13 @@ async function checkRejectedSupplementWithWrongTotal() {
     panel.tagName = "DETAILS";
     const first = fields[0].input, second = fields[1].input, total = row.portionTotal;
     const rejected = ["lines.1.direction.extra"];
-    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
-      data: {error: "invalid_fields", fields: rejected}});
+    // A fresh attempt is blocked locally. Replay an earlier server rejection
+    // through the same position tracking used by the editor during corrections.
+    const positions = h.run("rxReadPositions")(form, () => ({}), h.run("rxEqual"));
+    const replay = () => h.run("rxProblems")(form, positions(rejected));
     await form.onsubmit({preventDefault() {}});
-    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts.length, 0);
+    assert.ok(replay().length === 1 && replay()[0].input === second);
     assert.ok(document.activeElement === second && !first.getAttribute("aria-invalid"));
     row.openMore();
     row.amountRow.querySelector(".rx-portion-toggle").click();
@@ -673,6 +677,8 @@ async function checkRejectedSupplementWithWrongTotal() {
     const snapshot = JSON.stringify(form.grid.collect());
     const links = () => [...form.querySelector(".form-problems").querySelectorAll("button")];
     assert.equal(links().length, 2);
+    const errors = replay();
+    assert.ok(errors.length === 2 && errors.some(i => i.input === second) && errors.some(i => i.input === total));
     assert.equal(first.getAttribute("aria-invalid"), null);
     for (const [target, label] of [[total, /内訳合計/], [second, /補足2/]]) {
       const link = links().find(item => label.test(content(item)));
@@ -692,10 +698,11 @@ async function checkRejectedSupplementWithWrongTotal() {
     assert.equal(links().length, 1);
     assert.match(content(links()[0]), /補足2/);
     h.type(form, "1日3回", second);
+    assert.equal(replay().length, 0);
     assert.ok(form.querySelector(".rx-read-next").hidden);
     const generic = h.run("rxProblems")(form, rejected);
     assert.ok(generic.length === 1 && generic[0].input === first, "keep the usual destination for an unrelated extra");
-    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts.length, 0);
   } finally {h.restore();}
 }
 
@@ -715,6 +722,8 @@ async function checkRejectedSupplementAfterCountEdit() {
       data: {error: "invalid_fields", fields: rejected}});
     await submit();
     assert.ok(document.activeElement === second.input);
+    assert.equal(h.posts.length, 0, "the explicit count already conflicts before preview");
+    assert.deepEqual(Array.from(positions(rejected)), rejected);
     h.type(form, "4", count);
     assert.match(content(links()[0]), /補足2/, "another conflicting count still needs attention without portions");
     h.type(form, "3", count);
@@ -748,7 +757,7 @@ async function checkRejectedSupplementAfterCountEdit() {
     await submit();
     onlyTotal();
     assert.equal(JSON.stringify(grid.collect()), snapshot);
-    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts.length, 0);
     h.type(form, "0.5", row.portions[1]);
     assert.ok(form.querySelector(".rx-read-next").hidden);
     assert.equal(links().length, 0);
@@ -759,7 +768,7 @@ async function checkRejectedSupplementAfterCountEdit() {
     h.type(form, "3", count);
     assert.equal(first.input.getAttribute("aria-invalid"), "true", "a count edit cannot clear an unrelated extra");
     assert.equal(row.portions[2].getAttribute("aria-invalid"), "true");
-    assert.equal(h.posts.length, 2);
+    assert.equal(h.posts.length, 1, "missing time and condition details are still checked by the server");
   } finally {h.restore();}
 }
 
@@ -832,6 +841,156 @@ async function checkSingleSupplementFrequency() {
         assert.deepEqual(Array.from(grid.collect().lines[0].dosage.portions), ["1.5", "0.5"]);
       }
       assert.equal(h.posts.length, 0);
+    }
+  } finally {h.restore();}
+}
+
+async function checkPaperSingleFrequency() {
+  const h = rxWorkspaceHarness();
+  try {
+    const entry = {code: "0X0XXXXXXXXX0000", name: "合成の原文"};
+    const supplements = ["1日3回まで", "1日3回"].map(text => ({kind: "5", text}));
+    const dose = {entry, per_day: 3, single: "2/3", supplements};
+    const form = await openReadDoses(h, {A: dose}, [{line: 1, single: "２／３", single_count: 3, portions: null}]);
+    const {grid} = form, [row] = grid.rows(), [rp] = grid.rps();
+    const [limit, declared] = rp.directions.supplements.fields.map(field => field.input);
+    const count = rp.inputs.per_day, single = row.more.single, total = row.portionTotal;
+    const rejected = ["lines.1.per_day", "lines.1.dosage.single", "lines.1.direction.extra"];
+    const expect = (targets, fields) => {
+      const snapshot = JSON.stringify(grid.collect());
+      for (const keys of [[], fields]) {
+        const issues = h.run("rxProblems")(form, keys);
+        const {matches} = h.run("rxBatchMatches")(grid, issues, "", true);
+        assert.equal(issues.length, targets.length);
+        assert.equal(matches.length, targets.length);
+        for (const target of targets) {
+          assert.ok(issues.some(issue => issue.input === target));
+          assert.ok(matches.some(match => match.issue.input === target));
+        }
+      }
+      const seen = new Set();
+      row.inputs.amount.focus();
+      for (let i = 0; i < targets.length; i++) {
+        h.press(form, "F8");
+        assert.ok(h.run("rxShown")(document.activeElement, form));
+        seen.add(document.activeElement);
+      }
+      assert.ok(targets.every(target => seen.has(target)));
+      assert.equal(limit.getAttribute("aria-invalid"), null);
+      assert.equal(form.querySelector(".rx-read-next").hidden, !targets.length);
+      assert.equal(JSON.stringify(grid.collect()), snapshot);
+    };
+    row.openMore();
+    h.type(form, "", count);
+    h.type(form, "1", single);
+    expect([single, count], rejected.slice(0, 2));
+    h.type(form, "1日2回", declared);
+    const positions = h.run("rxReadPositions")(form, () => ({}), h.run("rxEqual"));
+    await form.onsubmit({preventDefault() {}});
+    expect([single, count, declared], positions(rejected));
+    h.type(form, "", single);
+    expect([single, count, declared], rejected);
+    const toggle = row.amountRow.querySelector(".rx-portion-toggle");
+    toggle.click();
+    h.type(form, "1.5", row.portions[0]);
+    h.type(form, "0.5", row.portions[1]);
+    expect([total, count, declared], rejected);
+    assert.deepEqual(Array.from(grid.collect().lines[0].dosage.portions), ["1.5", "0.5"]);
+    assert.equal(grid.collect().lines[0].per_day, null);
+    assert.match(content(total.parentNode), /原本の1回量.*1回量に戻す/);
+    h.type(form, "3", count);
+    expect([total, declared], ["lines.1.direction.extra", "lines.1.dosage.single", "lines.1.dosage.portions"]);
+    assert.doesNotMatch(content(total), /内訳合計|一致/);
+    h.type(form, "", count);
+    for (const part of row.portions.slice(0, 2)) h.type(form, "", part);
+    toggle.click();
+    h.type(form, "２／３", single);
+    expect([count, declared], positions(rejected));
+    h.type(form, "1日3回", declared);
+    expect([count], positions(rejected));
+    h.type(form, "3", count);
+    expect([], positions(rejected));
+    h.type(form, "3", row.inputs.amount);
+    h.type(form, "1", single);
+    expect([single], ["lines.1.dosage.single"]);
+    // Only the scanned row has a fixed count. Removing the first line moves
+    // the drug in the editor without changing its original line number.
+    const moved = await openReadDoses(h, {A: {entry}, B: {...dose, rp_no: 2}},
+      [{line: 2, single: "2/3", single_count: 3}]);
+    const [first, second] = moved.grid.rows();
+    moved.grid.removeRow(first);
+    const [remaining] = moved.grid.rps();
+    h.type(moved, "", remaining.inputs.per_day);
+    h.type(moved, "1", second.more.single);
+    const errors = h.run("rxProblems")(moved, rejected.slice(0, 2));
+    assert.ok(errors.length === 2 && errors.some(i => i.input === second.more.single) &&
+      errors.some(i => i.input === remaining.inputs.per_day));
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkFrequencyWithoutAmounts() {
+  const h = rxWorkspaceHarness();
+  try {
+    const line = rxElectronicLine("合成薬A", {entry: RX_TEST_MEALS, amount: "2"});
+    const previous = stored([line]);
+    h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+    for (const mode of ["manual", "do", "edit", "read"]) {
+      const form = mode === "read" ? await openReadDoses(h, {A: {}}) :
+        h.run("rxForm")(1, mode === "edit" ? previous : null, () => {}, mode === "do" ? {doFrom: previous} : {});
+      await settle();
+      if (mode === "manual" || mode === "do") h.type(form, "2026-12-17", form.querySelector('[name="issued_on"]'));
+      if (mode === "manual") {
+        h.answers[candidates] = rxOfficial([RX_TEST_MEALS]);
+        await rxFillLine(h, form, line);
+      }
+      const {grid} = form, [rp] = grid.rps(), [row] = grid.rows();
+      h.answers[candidates] = rxOfficial([]);
+      await typed(h, form, rp.inputs.usage, "合成の原文");
+      rp.querySelector(".rx-usage-other").onclick();
+      h.type(form, "3", rp.inputs.per_day);
+      row.openMore();
+      h.type(form, "2/3", row.more.single);
+      const {fields, panel} = rp.directions.supplements;
+      panel.tagName = "DETAILS";
+      for (const text of ["1日3回まで", "1日2回"]) {
+        panel.lastChild.click();
+        h.type(form, text, fields.at(-1).input);
+      }
+      const [limit, declared] = fields.map(field => field.input);
+      const positions = h.run("rxReadPositions")(form, () => ({}), h.run("rxEqual"));
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(declared.getAttribute("aria-invalid"), "true");
+      h.type(form, "", rp.inputs.days);
+      h.type(form, "", row.more.single);
+      await form.onsubmit({preventDefault() {}});
+      const links = () => form.querySelector(".form-problems").querySelectorAll("button");
+      assert.equal(links().length, 2, mode);
+      assert.equal(limit.getAttribute("aria-invalid"), null);
+      const keys = positions(["lines.1.direction.extra"]);
+      assert.equal(keys.length, 1);
+      for (const errors of [[], keys]) {
+        const issues = h.run("rxProblems")(form, errors);
+        assert.equal(issues.length, 2);
+        for (const input of [declared, rp.inputs.days]) assert.ok(issues.some(issue => issue.input === input));
+      }
+      h.type(form, "7", rp.inputs.days);
+      assert.equal(links().length, 1);
+      assert.match(content(links()[0]), /補足2/);
+      links()[0].click();
+      assert.ok(document.activeElement === declared);
+      h.type(form, "1日3回", declared);
+      assert.equal(links().length, 0);
+      assert.equal(grid.collect().lines[0].dosage.single, "");
+      assert.equal(h.posts.length, 0);
+    }
+    const dose = {entry: RX_TEST_MEALS, supplements: [{kind: "5", text: "1日2回"}]};
+    const shared = await openReadDoses(h, {A: dose, B: dose});
+    for (const fields of [[], ["lines.1.direction.extra", "lines.2.direction.extra"]]) {
+      const errors = h.run("rxProblems")(shared, fields);
+      assert.equal(errors.length, 1, "one shared count error for the Rp");
+      const {matches, shown} = h.run("rxBatchMatches")(shared.grid, errors, "", true);
+      assert.ok(matches.length === 1 && shown.size === 2);
     }
   } finally {h.restore();}
 }
@@ -1342,7 +1501,8 @@ module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, check
   checkPortionSlotsAndComparisons, checkPortionOriginalOrderAndGaps, checkPortionSourceEditionAndRead,
   checkReadPortionSharedTarget, checkJoinedPortionReasons, checkReadPortionAndSharedCount,
   checkDeclaredPortionFrequency, checkEnteredPortionFrequency, checkRejectedSupplementWithWrongTotal,
-  checkRejectedSupplementAfterCountEdit, checkSingleSupplementFrequency, checkSingleSupplementEvidence, checkUnlistedPortionFrequency,
+  checkRejectedSupplementAfterCountEdit, checkSingleSupplementFrequency, checkPaperSingleFrequency, checkFrequencyWithoutAmounts,
+  checkSingleSupplementEvidence, checkUnlistedPortionFrequency,
   checkSpecifiedPortionFrequency, checkClosedPortionName,
   checkReadSingleRejectedWithPortions, checkReadSingleSwitchAfterRejection, checkInvalidPortionFrequency, checkReadPortionsWithoutFrequency,
   checkDoseBasisAndPrecision, checkManualAndReadUsageParity].map(check => whenPharmacy(collected(check.name, check)));
