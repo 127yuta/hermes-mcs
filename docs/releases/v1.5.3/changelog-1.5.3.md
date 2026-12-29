@@ -143,6 +143,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### Slackの保留の更新中も送信前と診断の判定をそろえる
+
+- 保存と同じロックを使って保留の印と保存記録を一緒に読みます。通信中はロックを保持しません。
+- 根拠: adapters/slack/channel_kind_store.py、mcs/ops/setup/setup_check_warnings.py、tests/adapters/slack/test_slack_channel_guard.py
+
 #### Slackの保留解除中に再検知した共有を保持
 
 - 各処理が引き取った保留の印だけを片付け、新しく届いた保留は次の処理に残します。
