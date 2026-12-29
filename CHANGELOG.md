@@ -151,6 +151,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### Slackの照会中に追加された送信保留を維持
+
+- 照会を始める前の共有記録と保留の印を、保存時に照合します。照会前の記録を読めなかった場合や、新しい保留が増えた場合は、該当する送り先の保留を維持します。
+- 根拠: adapters/slack/channel_kind.py、adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py
+
 #### 報告書検索の時間制限と引用範囲の扱いを修正
 
 - 検索対象の報告書をまとめて読み、照合と表示は1通ずつ行います。引用の履歴が壊れている場合、その文書の対象欄を除外し、別の文書の検索は続けます。
