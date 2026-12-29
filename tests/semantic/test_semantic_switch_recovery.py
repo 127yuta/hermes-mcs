@@ -1,5 +1,6 @@
 """Resume paid semantic stages on their own provider after an automatic priority change."""
 from contextlib import contextmanager
+import hashlib
 import json
 import sqlite3
 import time
@@ -11,10 +12,16 @@ import cloud_policy
 import cloud_usage_record
 import inference_dependency_loss
 from mcs_contract import Message
+import mcs_util
 from mcs_util import payload_hash
 import provider_registry
+import provider_settings
+import semantic_drain
 import semantic_extraction
+import semantic_job_processor
 import semantic_llm
+import semantic_policy
+import semantic_runtime as runtime
 import semantic_store
 import semantic_transport as transport
 import test_cloud_switch_settlement as settlement
@@ -22,6 +29,145 @@ import test_cloud_switch_settlement as settlement
 
 class Interrupted(BaseException):
     pass
+
+
+def interrupt_after_receipt():
+    record = cloud_usage_record.record_result
+
+    def stop(*args, **kwargs):
+        record(*args, **kwargs)
+        raise Interrupted()
+
+    return patch.object(cloud_usage_record, "record_result", stop)
+
+
+def capture_history(ledger):
+    with ledger.db as db:
+        db.execute("UPDATE messages SET first_seen=?", (time.time() - 1200,))
+        db.execute("UPDATE message_revisions SET observed_at=?", (time.time() - 1200,))
+        cloud_policy.capture_history_tx(db, "synthetic-scope", time.time())
+
+
+class SemanticJobSwitch(unittest.TestCase):
+    """Exercise the real job, configuration loader and guard across the HTTP boundary."""
+
+    def setUp(self):
+        self.cloud = cloud = settlement.CloudSwitchSettlement()
+        self.enterContext(cloud.scenario("semantic_backlog", body="synthetic. " * 280 + "tail."))
+        self.enterContext(patch.object(time, "monotonic", return_value=100))
+        self.enterContext(patch.object(transport, "HOME", cloud_inference.HOME))
+        self.path = cloud.env.parent / "config.json"
+        for module in (transport, cloud_inference):
+            self.enterContext(patch.object(module, "load_config", self.load))
+        cloud.cfg["semantic"] = {"mode": "assist", "judge": "jev", "project_ids": [1],
+                                 "loop_mode": "shadow", "summary_mode": "off", "job_budget_seconds": 1260}
+        cloud.block["routes"] = ["semantic_backlog"]
+        cloud.reply = '{"facts":[{"statement":"synthetic"}]}'
+        self.common, self.providers = provider_settings.split_legacy(
+            cloud.cfg, {model: name for name, model in cloud_policy.PROVIDERS.items()})
+        self.ledger = cloud.ledger
+        self.ledger.semantic_seed(1, [1], {"source": "history_import"})
+        capture_history(self.ledger)
+
+    def save(self):
+        data = self.path.parent / "data"
+        data.mkdir(mode=0o700, exist_ok=True)
+        authority = {"version": provider_settings.SINGLE_FILE_AUTHORITY_VERSION, "state": "committed",
+                     "common_policy_sha256": provider_settings.common_policy_digest(self.common),
+                     "files": {name: hashlib.sha256(provider_settings._json_bytes(value)).hexdigest()
+                               for name, value in self.providers.items()}}
+        for path, value in ((self.path, {**self.common, "provider_settings": self.providers}),
+                            (data / ".provider-settings-authority.json", authority)):
+            path.write_bytes(provider_settings._json_bytes(value))
+            path.chmod(0o600)
+
+    def load(self):
+        return mcs_util.load_config(str(self.path))
+
+    def process(self):
+        job = self.ledger.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        scfg, errors, generation = semantic_drain._drain_config(self.load(), {"errors": []})
+        self.assertFalse(errors)
+        self.diagnostics = {"code": None}
+        return semantic_job_processor._process_job(
+            self.ledger, scfg, job, None, None, time.monotonic() + 1800, cfg_path=str(self.path),
+            config_generation=generation, lane="backlog", cloud_only=True, cloud_transport=self.cloud.transport,
+            diagnostics=self.diagnostics, jev_skip="disabled")
+
+    def assert_completed(self, expected_model):
+        self.assertEqual(self.process(), "done", self.diagnostics)
+        self.assertEqual(cloud_inference.resolve_cloud_settings(self.load())["provider"], "anthropic")
+        self.assertEqual(self.cloud.posts, ["openai", "openai"])
+        first, second = (json.loads(row["meta"]) for row in self.ledger.artifacts("cloud_usage_reserve"))
+        self.assertEqual(first["model"], expected_model)
+        self.assertNotEqual(first["logical_request_fp"], second["logical_request_fp"])
+        for key in ("owner", "input_binding", "model", "profile", "effort"):
+            self.assertEqual(first.get(key), second.get(key))
+        facts, = self.ledger.artifacts(semantic_policy.KIND_FACTS)
+        self.assertEqual(json.loads(facts["meta"])["inference_requests"],
+                         [first["reservation_id"], second["reservation_id"]])
+        self.assertEqual(len(self.ledger.artifacts(semantic_extraction.KIND_CHUNK)), 2)
+        self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+        results = [json.loads(row["meta"]) for row in self.ledger.artifacts("cloud_usage_result")]
+        self.assertEqual([(r["http_class"], r.get("disposition")) for r in results], [("http_200", None)] * 2)
+
+    def test_auto_switch_during_first_chunk_keeps_the_senders_model(self):
+        model = provider_registry.PROVIDER_MODULES["openai"].SOL62_MODEL
+        self.providers["openai"]["model"] = model
+        self.save()
+        self.assertEqual(self.load()["cloud_llm"]["model"], model)
+        self.assert_completed(model)
+        self.assertNotIn("model", self.load()["cloud_llm"])
+
+    def test_auto_switch_then_restart_recovers_the_answer_before_sending_the_remainder(self):
+        self.providers["openai"]["profiles"] = {"backlog": "sol-medium"}
+        self.providers["anthropic"]["profiles"] = {"backlog": "haiku-medium"}
+        self.save()
+        with interrupt_after_receipt(), self.assertRaises(Interrupted):
+            self.process()
+        self.assertEqual(self.cloud.posts, ["openai"])
+        self.assertFalse(self.ledger.artifacts(semantic_extraction.KIND_CHUNK))
+        self.assertIn("provider_profiles", self.load()["cloud_llm"])
+        self.assert_completed(provider_registry.PROVIDER_MODULES["openai"].SOL_MODEL)
+
+    def test_live_cap_stops_only_the_next_chunk_after_a_switch(self):
+        self.providers["openai"]["profiles"] = {"backlog": "luna-medium"}
+        self.save()
+        before = runtime.config_generation(self.load())
+
+        def stop():
+            self.cloud.switch()
+            self.providers["openai"]["budget"]["daily_cost_limit_usd"] = 0
+            self.save()
+
+        self.cloud.on_post = stop
+        self.assertEqual(self.process(), "deferred")
+        self.assertEqual(runtime.config_generation(self.load()), before)
+        self.assertEqual(self.cloud.posts, ["openai"])
+        self.assertEqual(len(self.ledger.artifacts(semantic_extraction.KIND_CHUNK)), 1)
+        self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
+        self.cloud.on_post = self.cloud.switch
+        self.providers["openai"]["budget"]["daily_cost_limit_usd"] = 1
+        self.save()
+        self.assertEqual(self.process(), "done")
+        self.assertEqual(self.cloud.posts, ["openai", "openai"])
+
+    def test_switch_does_not_hide_an_edit_to_the_original_profile(self):
+        self.providers["openai"]["profiles"] = {"backlog": "sol-medium"}
+        self.save()
+
+        def edit():
+            self.cloud.switch()
+            self.providers["openai"]["profiles"]["backlog"] = "sol-high"
+            self.save()
+
+        self.cloud.on_post = edit
+        self.assertEqual(self.process(), "stale")
+        self.assertEqual(self.diagnostics["code"], "generation_changed")
+        result, = self.ledger.artifacts("cloud_usage_result")
+        self.assertEqual(json.loads(result["meta"])["disposition"], "discarded_scope")
+        self.assertEqual(self.cloud.posts, ["openai"])
+        self.assertFalse(self.ledger.artifacts(semantic_extraction.KIND_CHUNK))
 
 
 class SemanticSwitchRecovery(unittest.TestCase):
@@ -36,11 +182,8 @@ class SemanticSwitchRecovery(unittest.TestCase):
         cloud.on_post = lambda: None
         cloud.ledger.save_messages([Message(2, 1, 1, 1, "synthetic", "user", "", "",
             "2026-01-01T10:00:00+09:00", "<p>synthetic reply</p>", "full", False, 0)])
-        with cloud.ledger.db as db:
-            db.execute("UPDATE messages SET first_seen=?", (time.time() - 1200,))
-            db.execute("UPDATE message_revisions SET observed_at=?", (time.time() - 1200,))
-            cloud_policy.capture_history_tx(db, "synthetic-scope", time.time())
-        self.bundle = semantic_store.thread_bundle(db, 1, 1, [1, 2])
+        capture_history(cloud.ledger)
+        self.bundle = semantic_store.thread_bundle(cloud.ledger.db, 1, 1, [1, 2])
         self.job = {"project_id": 1, "message_id": 1, "job_id": 2,
                     "payload": json.dumps({"generation": "synthetic-job", "targets": [1, 2]})}
 
@@ -73,14 +216,7 @@ class SemanticSwitchRecovery(unittest.TestCase):
         return result
 
     def interrupt(self, phase, *, split=False):
-        record = cloud_usage_record.record_result
-
-        def stop_after_receipt(*args, **kwargs):
-            record(*args, **kwargs)
-            raise Interrupted()
-
-        with (self.session() as chat, patch.object(cloud_usage_record, "record_result", stop_after_receipt),
-              self.assertRaises(Interrupted)):
+        with self.session() as chat, interrupt_after_receipt(), self.assertRaises(Interrupted):
             self.stage(chat, phase, split=split)
         ledger = self.cloud.ledger
         receipt = json.loads(ledger.artifacts("cloud_usage_reserve")[-1]["meta"])

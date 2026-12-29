@@ -160,7 +160,14 @@ _GENERATION_EXEMPT = {"semantic": ("until",), "cloud_llm": CLOUD_OPERATING_LIMIT
 
 def config_generation(cfg: dict) -> str:
     """Stable generation for the config snapshot, apart from run-window and spending settings."""
+    from provider_config_loader import AutomaticCloudView
     cfg = dict(cfg) if isinstance(cfg, dict) else {}
+    # Automatic key selection changes which model and profiles load_config
+    # exposes. Bind their verified declarations from that same read instead.
+    cloud = cfg.get("cloud_llm")
+    configured = cloud.configured_identity() if isinstance(cloud, AutomaticCloudView) else None
+    if configured is not None:
+        cfg["cloud_llm"], contracts = configured
     for section, keys in _GENERATION_EXEMPT.items():
         if isinstance(cfg.get(section), dict):
             declared = section == "cloud_llm" and "semantic_backlog_until" in cfg[section]
@@ -170,7 +177,7 @@ def config_generation(cfg: dict) -> str:
             if not cfg[section]:
                 # first adding only an exempt key must not look like a new section
                 del cfg[section]
-    return payload_hash(cfg)
+    return payload_hash([cfg, contracts] if configured is not None else cfg)
 
 
 def execution_generation(scfg: dict, *, local_model: str | None = None) -> str:

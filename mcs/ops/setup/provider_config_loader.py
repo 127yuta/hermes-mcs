@@ -4,6 +4,32 @@ from __future__ import annotations
 import os
 import time
 
+from mcs_util import payload_hash
+
+
+class AutomaticCloudView(dict):
+    """A selected cloud block with the verified model and profile settings behind it.
+
+    The additional identity stays out of the configuration and its JSON. A caller
+    editing the selected fields in memory no longer has the verified projection.
+    """
+
+    _projected_keys = ("model", "profiles", "provider_profiles")
+
+    def __init__(self, cloud, contracts):
+        super().__init__(cloud)
+        self._projection = payload_hash(self._projected())
+        self._contracts = payload_hash(contracts)
+
+    def _projected(self):
+        return {key: self[key] for key in self._projected_keys if key in self}
+
+    def configured_identity(self) -> tuple[dict, str] | None:
+        """Return the common block and the owners' settings digest for an unedited view."""
+        if self.get("provider", "auto") != "auto" or payload_hash(self._projected()) != self._projection:
+            return None
+        return {key: value for key, value in self.items() if key not in self._projected_keys}, self._contracts
+
 
 def load_provider_config(
     path: str,
@@ -44,7 +70,15 @@ def load_provider_config(
             # Verified common settings whose only fault is inside cloud_llm: local work goes on.
             return paid_routes_closed(state["common"])
         raise ValueError("provider_settings_invalid")
-    return provider_settings.execution_view(
+    view = provider_settings.execution_view(
         state["common"], state["providers"],
         selected_provider=selected["provider"] if provider is None else provider,
         model_owners=owners, jev_model=semantic_jev.default_model())
+    cloud = view.get("cloud_llm")
+    if provider is None and isinstance(cloud, dict) and cloud.get("provider", "auto") == "auto":
+        contracts = {name: {key: value for key, value in state["providers"][name].items()
+                            if key in ("model", "profiles")}
+                     for name in provider_settings.CLOUD_PROVIDERS}
+        if any(contracts.values()):
+            view["cloud_llm"] = AutomaticCloudView(cloud, contracts)
+    return view
