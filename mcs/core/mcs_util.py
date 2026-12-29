@@ -451,7 +451,9 @@ def provider_switches():
 
 def _send_setting(lines, name):
     """Existing installations have no switch. Ambiguous or damaged settings never enable sending."""
-    assignment = re.compile(r"^\s*(?:export\s+)?" + re.escape(name) + r"\b")
+    # A BOM is not whitespace to Python. Detect a prefixed assignment as
+    # damaged, not an absent opt-out, including when a second line says on.
+    assignment = re.compile(r"^[\s\ufeff]*(?:export[\s\ufeff]+)?" + re.escape(name) + r"\b")
     entries = [line for line in lines if assignment.match(line)]
     if not entries or entries == [name + "=on"]:
         return True
@@ -552,6 +554,12 @@ def provider_enabled(key: str, root=None) -> bool | None:
     if problem == "env_file_missing":
         return True
     return None if problem else value == "on"
+
+
+def stopped_provider_matches(key, root, expected):
+    """Match a sent request to its original credential without enabling a new send."""
+    return (bool(expected) and provider_enabled(key, root) is False
+            and _private_env_lookup(key, root, stored=True)[0] == expected)
 
 
 def saved_provider_key_matches(key, root, expected):

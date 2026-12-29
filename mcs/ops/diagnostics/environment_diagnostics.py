@@ -130,10 +130,15 @@ _KEY_REASONS = {
     "env_file_not_utf8": ".envをUTF-8として読めません",
     "key_export_prefix": "行頭に export が付いています（「キー名=値」の形で書いてください）",
     "key_duplicate": "同じキーが複数行にあります",
-    "provider_switch_invalid": "送信設定が重複しているか値を読み取れません",
     "key_quote_invalid": "値の引用符を読めません",
     "key_empty": "値が空です",
     "key_whitespace_or_control": "値に空白や制御文字が含まれています（行末の空白を含む）",
+}
+
+
+_SWITCH_STOPS = {
+    "provider_disabled": "{provider}への送信はオフです。再開する場合は「LLM稼働状況」で送信先と上限を確認してください。",
+    "provider_switch_invalid": "{provider}の送信設定が重複しているか値を読み取れないため、送信しません。",
 }
 
 
@@ -161,6 +166,8 @@ def cloud_stop_message(stop: str, provider: str, root) -> str:
         return external_transfer.hold_message(provider, external_transfer.status(root))
     if stop.startswith("key:"):
         reason = stop.removeprefix("key:")
+        if reason in _SWITCH_STOPS:
+            return _SWITCH_STOPS[reason].format(provider=provider) + f"エラーコード: {reason}"
         why = (f"{provider}のAPIキーを使えません（{_KEY_REASONS[reason]}）" if reason in _KEY_REASONS
                else f"{provider}のAPIキーが登録されていません")
         return f"{why}。{provider}へは送信しません。エラーコード: {reason}"
@@ -184,8 +191,8 @@ def cloud_setting_warnings(cfg: dict, root, *, semantic=None) -> list[str]:
     for key, label in (*((module.KEY_ENV, module.DISPLAY_NAME) for module in provider_registry.PROVIDER_MODULES.values()),
                        ("TYPESAFE_API_KEY", "Jev")):
         reason = mcs_util.private_env_problem(key, root)
-        if reason == "provider_disabled":
-            out.append(f"{label}への送信はオフです。再開する場合は「LLM稼働状況」で送信先と上限を確認してください。")
+        if reason in _SWITCH_STOPS:
+            out.append(cloud_stop_message("key:" + reason, label, root))
         elif reason in _KEY_REASONS:   # present but rejected; plain absence is reported elsewhere
             out.append(f"{key}（{label}）を使えません: {_KEY_REASONS[reason]}。"
                        f"このキーは使われず、{label}への送信は行いません。エラーコード: {reason}")
@@ -274,7 +281,7 @@ def jev_notice(cfg: dict, root) -> str | None:
     if block is not None and (not isinstance(block, dict) or "mode" in block) or _extract_qc_requested(cfg):
         return None   # an explicit mode or a requested QC is checked by check_environment
     if (mcs_util.private_env_value("TYPESAFE_API_KEY", root)
-            or mcs_util.private_env_problem("TYPESAFE_API_KEY", root) in ("provider_disabled", "provider_switch_invalid")):
+            or mcs_util.private_env_problem("TYPESAFE_API_KEY", root) in _SWITCH_STOPS):
         return None
     return "Jev: 未導入（Jev への送信は行いません）"
 
@@ -553,7 +560,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     from semantic_policy import local_judge, resolved_off_cause, semantic_config
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
     jev_switched_off = (not jev_key_present and mcs_util.private_env_problem("TYPESAFE_API_KEY", paths.root)
-                        in ("provider_disabled", "provider_switch_invalid"))
+                        in _SWITCH_STOPS)
     scfg, semantic_errors = semantic_config(cfg, key_present=jev_key_present, root=paths.root)
     cause = resolved_off_cause(scfg, semantic_errors)
     block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}

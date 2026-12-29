@@ -494,12 +494,18 @@ def _profile_map_valid(module, mapping):
                     for role, value in mapping.items()))
 
 
+def selected_credential(root, cfg):
+    """Keep the selected provider's key name with the key for in-flight receipts."""
+    settings, _ = resolve_settings(cfg, root)
+    provider = settings["provider"]
+    return provider_registry.PROVIDER_MODULES[provider].KEY_ENV, provider_key(provider, root)
+
+
 def selected_key(root=None, cfg=None):
     if cfg is None:
         from mcs_util import load_config
         cfg = load_config()
-    settings, _ = resolve_settings(cfg, root)
-    return provider_key(settings["provider"], root)
+    return selected_credential(root, cfg)[1]
 
 
 def selected_key_problem(root, cfg):

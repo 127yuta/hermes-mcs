@@ -362,6 +362,23 @@ def test_switch_preserves_key_and_replacement_preserves_switch(key_board, provid
     assert (root / ".env").stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_homecare_only_switch_preview_discloses_possible_destination(key_board, provider):
+    handler, root = key_board
+    key = screen.KEYS[provider]
+    env = root / ".env"
+    env.write_text(f"{key}={PRIVATE}\n{mcs_util.provider_switches()[key]}=off\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "routes": ["homecare"], "provider": provider, "project_ids": [1],
+                         "daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 30}}
+    (root / "config.json").write_text(json.dumps(cfg))
+    (root / "config.json").chmod(0o600)
+    plan = _switch(handler, provider, True)["policy"]
+    assert plan["state"] == "on" and plan["providers"] == [provider] and plan["routes"] == ["homecare"]
+    assert plan == _read(handler)["policy"]
+    assert not _switch(handler, provider, False)["policy"]["providers"]
+
+
 def test_switch_only_changes_the_destination_of_new_automatic_work(key_board):
     import cloud_profile_contract as profile
     import cloud_request_guard
@@ -421,6 +438,7 @@ def test_switch_binds_the_reviewed_action_key_and_settings(key_board):
 
 @pytest.mark.parametrize("problem", ["=ON", "=off\nMCS_JEV_ENABLED=on", " =off", "=off # old", ""])
 def test_malformed_switch_cannot_enable_external_requests(key_board, problem):
+    """Non-canonical assignments do not opt a provider into sending."""
     handler, root = key_board
     env = root / ".env"
     env.write_text(f"TYPESAFE_API_KEY={PRIVATE}\nMCS_JEV_ENABLED{problem}\n")
@@ -429,6 +447,19 @@ def test_malformed_switch_cannot_enable_external_requests(key_board, problem):
     assert result["keys"]["jev"] == "saved" and result["enabled"]["jev"] is None
     assert mcs_util.private_env_problem("TYPESAFE_API_KEY", root) == "provider_switch_invalid"
     _post(handler, keys.PREVIEW, {"provider": "jev", "enabled": True}, status=409)
+
+
+@pytest.mark.parametrize("key,switch", list(mcs_util.provider_switches().items()))
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_damaged_switch_prefix_never_falls_back_to_enabled(tmp_path, key, switch, duplicate):
+    env = tmp_path / ".env"
+    extra = f"{switch}=on\n" if duplicate else ""
+    env.write_text(f"\ufeff{switch}=off\n{key}={PRIVATE}\n{extra}")
+    env.chmod(0o600)
+    assert mcs_util.private_env_problem(key, tmp_path, stored=True) is None
+    assert mcs_util.provider_enabled(key, tmp_path) is None
+    assert mcs_util.private_env_problem(key, tmp_path) == "provider_switch_invalid"
+    assert mcs_util.private_env_value(key, tmp_path) is None
 
 
 @pytest.mark.parametrize("block,state", [({"daily_request_budget": 0}, "limit"), ({"project_ids": []}, "no_scope"),

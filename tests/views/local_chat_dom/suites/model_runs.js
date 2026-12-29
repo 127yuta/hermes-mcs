@@ -673,9 +673,18 @@ async function checkJevSettings() {
     const toggle = button(box, "送信をオンにする");
     await Promise.all([toggle.onclick(), toggle.onclick()]);
     assert.ok(toggle.hidden);
-    await button(box, "今回の保存結果を確認").onclick();
-    assert.match(content(box), /送信をオンにしました/);
-    assert.ok(!button(box, "送信をオフにする").hidden);
+    const build = vm.runInContext("llmStatusPanel", sandbox);
+    const again = build(() => true);
+    await again.load();
+    again.box.querySelector("details").open = true;
+    assert.match(content(again.box), /キーを再送せず/);
+    assert.ok(!findAll(again.box, child => child.tagName === "BUTTON" && !child.hidden &&
+      /送信をオンにする|送信をオフにする|APIキーを変更/.test(child.textContent)).length);
+    await button(again.box, "今回の保存結果を確認").onclick();
+    assert.match(content(again.box), /送信をオンにしました/);
+    assert.ok(!button(again.box, "送信をオフにする").hidden);
+    const plan = vm.runInContext("llmPolicySummary", sandbox)({state: "on", providers: ["openai"], routes: ["homecare"]});
+    assert.match(content(plan), /OpenAI.*在宅台帳.*用途ごとの有効化と評価の承認が必要/s);
     assert.ok(!content(box).includes(sample));
     assert.deepEqual(calls, ["preview", "preview", "save", "preview", "save", "result"]);
   } finally {

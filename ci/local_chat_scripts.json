@@ -3900,6 +3900,7 @@
     "LLM_KEY_ERRORS",
     "LLM_PROVIDERS",
     "llmKeyControls",
+    "llmKeySession",
     "llmPolicySummary",
     "reviewLLMKey",
     "reviewLLMSwitch"
@@ -3915,6 +3916,7 @@
      "watchActionFocus"
     ],
     "homecare_registry.js": [
+     "closingSession",
      "hc"
     ],
     "app_runtime.js": [

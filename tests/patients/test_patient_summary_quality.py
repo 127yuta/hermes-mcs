@@ -1380,6 +1380,48 @@ def test_unsent_reservation_is_not_rewritten_once_the_writer_generation_expires(
     assert len(led.artifacts('semantic_usage')) == 1
 
 
+@pytest.mark.parametrize("switch", ["MCS_JEV_ENABLED", "MCS_ANTHROPIC_ENABLED"])
+def test_quality_switch_off_after_post_keeps_answer_for_the_same_reservation(quality_owner, tmp_path, monkeypatch, switch):
+    import mcs_util
+
+    led, clock, cfg, doc, sends, _ = quality_owner
+    env = tmp_path / ".env"
+    initial = "TYPESAFE_API_KEY=synthetic-jev-key\nMCS_ANTHROPIC_API_KEY=synthetic-anthropic-key\n"
+    env.write_text(initial)
+    env.chmod(0o600)
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(worker, "HOME", str(tmp_path))
+    monkeypatch.setattr(semantic_jev, "api_key", lambda *_: mcs_util.private_env_value("TYPESAFE_API_KEY"))
+    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *_: mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY"))
+    original = semantic_jev.JevClient
+
+    def client(**kwargs):
+        instance = original(**kwargs)
+        post = instance._post_fn
+
+        def stop(body, timeout):
+            env.write_text(initial + f"{switch}=off\n")
+            return post(body, timeout)
+        instance._post_fn = stop
+        return instance
+
+    def check():
+        return patient_context_quality_controller._quality_step(
+            led, 1, cfg, "2026-10-17", doc, clock.mono + 600, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, "patient_context", 1))
+
+    monkeypatch.setattr(semantic_jev, "JevClient", client)
+    status, identity = check()
+    assert status == "pending" and len(sends) == 1
+    meta, = [json.loads(row["meta"]) for row in led.artifacts("semantic_usage")]
+    assert semantic_runtime.patient_summary_usage_resolved(led.db, 1, meta)
+    assert not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+    env.write_text(initial)
+    status, identity = check()
+    assert status == "passed" and len(sends) == 1
+    assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+
+
 def test_answer_received_after_the_deadline_is_kept_and_reused(quality_owner, monkeypatch):
     led, clock, cfg, doc, sends, _ = quality_owner
     post = semantic_jev.JevClient

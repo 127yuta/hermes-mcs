@@ -39,8 +39,11 @@ function llmPolicySummary(policy) {
   if (count(excluded) && excluded) rows.push(["除外指定", "部屋ID " + excluded + "件"]);
   if (hasDestination) {
     const routeLabels = new Map([["patient_context", "患者コンテキスト"], ["reextract", "過去の投稿の再解析"],
-      ["semantic_backlog", "意味解析の未処理分"]]);
+      ["semantic_backlog", "意味解析の未処理分"], ["homecare", "在宅台帳"]]);
     if (targets.length) rows.push(["新規処理の用途", (policy.routes || []).map(key => routeLabels.get(key)).filter(Boolean).join("・")]);
+    if (policy.routes?.includes("homecare")) {
+      rows.push(["在宅台帳の送信条件", "用途ごとの有効化と評価の承認が必要です。"]);
+    }
     if (scopeKnown && count(policy.semantic_count) && (included === null || policy.semantic_count < included)) {
       rows.push(["意味解析の範囲", "うち" + policy.semantic_count + "室"]);
     }
@@ -171,24 +174,37 @@ async function reviewLLMSwitch(preview, selected) {
     accept: action, collect: () => selected() && confirm.checked || null});
 }
 
+// A return to the status panel must not offer a second write while the
+// first receipt is outstanding. Keep only the ticket and fixed labels in memory.
+let llmKeySession;
 function llmKeyControls({selected, load, update}) {
+  if (!llmKeySession?.current()) {
+    const {actor, user, csrf} = hc;
+    llmKeySession = {pending: new Map(), current: () => !closingSession &&
+      actor === hc.actor && user === hc.user && csrf === hc.csrf};
+  }
+  const session = llmKeySession;
+  const pending = session.pending;
+  const uncertain = "今回の保存を確認できません。再送せず、Macで登録状態を確認してください。";
+  const lookup = "保存結果が届いていません。キーを再送せず、今回の結果だけを確認できます。";
   const rows = new Map();
   let busy = false;
   function forProvider(provider, key, enabled) {
     const label = LLM_PROVIDERS.get(provider);
     const known = ["saved", "missing", "invalid"].includes(key);
-    if (!known && !rows.get(provider)?.status.textContent) return null;
+    if (!session.current() || !known && !pending.has(provider) && !rows.get(provider)?.status.textContent) return null;
     if (!rows.has(provider)) {
       const button = el("button", "", "button", {type: "button"});
       const toggle = el("button", "", "button", {type: "button", hidden: true});
       const status = el("div", "", "llm-key-status", {role: "status", tabIndex: -1});
       const row = el("div", null, "llm-key-actions", toggle, button, status);
-      let ticket = null, blocked = false, receipt;
       const show = (text, warn = false) => {
         status.classList.toggle("ai-progress-warning", warn);
         status.textContent = text;
       };
+      if (pending.has(provider)) show(pending.get(provider).blocked ? uncertain : lookup, true);
       const caption = () => {
+        const {ticket, blocked} = pending.get(provider) || {};
         // If only the receipt is available, the only safe action is to read its result.
         button.hidden = blocked || (!ticket && !row.dataset.key);
         const text = ticket ? "今回の保存結果を確認" : row.dataset.key === "missing" ? "APIキーを登録" : "APIキーを変更";
@@ -200,8 +216,11 @@ function llmKeyControls({selected, load, update}) {
       };
       rows.set(provider, {row, actions: [button, toggle], caption, status});
       const run = async trigger => {
-        if (busy || trigger.hidden || !selected() || update.getAttribute("aria-busy") === "true") return;
-        const csrf = hc.csrf, current = () => selected() && csrf === hc.csrf;
+        const current = () => session === llmKeySession && session.current() && selected();
+        if (busy || trigger.hidden || !current() || update.getAttribute("aria-busy") === "true") return;
+        let {ticket, receipt, blocked} = pending.get(provider) || {};
+        if (blocked || ticket && trigger !== button) return;
+        const csrf = hc.csrf;
         const post = (step, data) => csrfPost("api/ops/llm.key." + step, {provider, ...data}, csrf);
         const refused = reply => show(LLM_KEY_ERRORS.get(reply?.data?.error) ||
           (reply.status === 403 ? "権限かログイン状態が変わりました。画面を開き直してください。" :
@@ -229,33 +248,36 @@ function llmKeyControls({selected, load, update}) {
                 !LLM_CLOUD_STATES.has(data.policy?.state)) return refused(preview);
             show("");
             let value = switching ? await reviewLLMSwitch(data, current) : await reviewLLMKey(data, current);
-            if (!value || !current()) return;
+            if (!value || !current() || pending.has(provider)) return;
             ticket = data.ticket;
             receipt = switching ? (target ? "送信をオンにしました。" : "送信をオフにしました。") :
               data.enabled === false ? "キーを保存しました。送信はオフです。" : "保存済み・接続未確認。";
+            pending.set(provider, {ticket, receipt});
             finishFocus = watchActionFocus(trigger);
             show(switching ? "送信設定を保存しています…" : "キーを保存しています…");
             const saving = post("save", {ticket, reason: data.reason, confirm_human: true,
               ...(switching ? {} : {api_key: value})});
             value = null;
             reply = await saving;
-            if (current() && !reply.ok && !reply.unknown) {ticket = null; return refused(reply);}
+            if (current() && !reply.ok && !reply.unknown && pending.get(provider)?.ticket === ticket) {
+              pending.delete(provider);
+              return refused(reply);
+            }
           }
-          if (!current()) return;
+          if (!current() || pending.get(provider)?.ticket !== ticket) return;
           const state = reply.ok && reply.data.provider === provider ? reply.data.state : null;
           if (state === "saved" || state === "saved_audit_missing") {
-            ticket = null;
+            pending.delete(provider);
             show(receipt + (state === "saved" ? "" : "保存後の操作記録を確認できません。"), state !== "saved");
             await load();
           } else if (state === "rejected") {
-            ticket = null;
+            pending.delete(provider);
             show("保存されませんでした。最新の設定を確認してください。", true);
           } else if (state === "unverified" || reply.data.error === "review_expired") {
-            show("今回の保存を確認できません。再送せず、Macで登録状態を確認してください。", true);
-            blocked = true;
+            pending.set(provider, {blocked: true});
+            show(uncertain, true);
           } else {
-            show(state === "saving" ? "まだ保存中です。少し待ってから結果を確認してください。" :
-              "保存結果が届いていません。キーを再送せず、今回の結果だけを確認できます。", true);
+            show(state === "saving" ? "まだ保存中です。少し待ってから結果を確認してください。" : lookup, true);
           }
         } finally {
           const follow = finishFocus ? finishFocus() : document.activeElement === trigger;
