@@ -20,7 +20,7 @@ const sendPhoto = (panel, size = 24) => {
 
 async function checkU09RecoveryAndProtection() {
   const h = rxWorkspaceHarness(), navigator = sandbox.navigator;
-  const originalHidden = document.hidden;
+  const originalHidden = document.hidden, originalRoot = document.documentElement;
   const beforeVis = new Set(listeners.visibilitychange || []);
   const fireVisibility = () => {
     // The shared form visibility listener predates this scan. Exercise it
@@ -100,6 +100,13 @@ async function checkU09RecoveryAndProtection() {
     await settle();
     const form = panel.querySelector(".rx-workspace");
     assert.ok(form, "workspace opened from scan");
+    const compared = [];
+    h.writes["pharmacy/prescription.preview"] = body => {
+      compared.push(body.values.lines[2].dosage.amount);
+      const answer = rxChecked(body, {duplicate: {issued_on: body.values.issued_on, prescription_id: 6}});
+      answer.data.header.issued_on_basis = "rx_51";
+      return answer;
+    };
     const row3 = form.grid.rows()[2];
     h.type(form, "2", row3.inputs.amount);
     row3.inputs.amount.focus();
@@ -107,13 +114,39 @@ async function checkU09RecoveryAndProtection() {
     document.hidden = true;
     fireVisibility();
     document.activeElement = document.body;
+    h.flush(); await settle();
+    assert.deepEqual(compared, [], "the comparison paused while the tab was hidden");
     document.hidden = false;
     fireVisibility();
+    await settle();
+    assert.deepEqual(compared, ["2"]);
+    assert.match(content(form.querySelector(".rx-read-notices")), /処方ID 6/);
     assert.equal(row3.inputs.amount.value, "2", "unsaved edit survives interruption");
     assert.ok(document.activeElement === document.body, "a tab return must not summon the keyboard");
     assert.ok(!form.querySelector(".rx-entry-return").hidden);
     button(form, "編集に戻る").click();
     assert.ok(document.activeElement === row3.inputs.amount, "explicit return focuses the edited field");
+
+    // On a shared PC the debounce can expire after the tab returns but before the screen is unlocked.
+    h.type(form, "3", row3.inputs.amount);
+    row3.inputs.amount.focus();
+    document.hidden = true;
+    fireVisibility();
+    document.activeElement = document.body;
+    document.documentElement = {hidden: true};
+    document.hidden = false;
+    fireVisibility();
+    h.flush(); await settle();
+    assert.deepEqual(compared, ["2"]);
+    assert.ok(form.querySelector(".rx-entry-return").hidden);
+    assert.doesNotMatch(content(form.querySelector(".rx-read-notices")), /処方ID 6/);
+    document.documentElement.hidden = false;
+    form.entryVisibility(false);
+    await settle();
+    assert.deepEqual(compared, ["2", "3"]);
+    assert.match(content(form.querySelector(".rx-read-notices")), /処方ID 6/);
+    assert.ok(!form.querySelector(".rx-entry-return").hidden && document.activeElement === document.body);
+    delete h.writes["pharmacy/prescription.preview"];
 
     // Switching patient while hidden invalidates the scan on return.
     h.model.patient = 2;
@@ -126,6 +159,8 @@ async function checkU09RecoveryAndProtection() {
     await checkParkedEditors(h, largeDraft, fireVisibility);
   } finally {
     document.hidden = originalHidden;
+    if (originalRoot === undefined) delete document.documentElement;
+    else document.documentElement = originalRoot;
     if (navigator === undefined) delete sandbox.navigator;
     else sandbox.navigator = navigator;
     h.restore();
@@ -182,6 +217,20 @@ async function checkReturnToInstruction() {
       assert.ok(bar.hidden && document.activeElement === input);
       assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
       assert.equal(JSON.stringify(grid.collect()), before);
+      // The default non-resident write level is sufficient to enter a prescription.
+      const {resident, meta} = h.model, level = meta.write_level;
+      h.model.resident = false;
+      meta.write_level = "nonclinical_write";
+      hide();
+      visibility(false);
+      assert.ok(!bar.hidden && document.activeElement === document.body);
+      visibility(true); // A second interruption with no field focused keeps the first return point.
+      visibility(false);
+      back.click();
+      assert.ok(bar.hidden && document.activeElement === input);
+      assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
+      h.model.resident = resident;
+      meta.write_level = level;
       // Disallow a stale return both before and after the guide appeared.
       for (const [owner, key, next] of [[h.model, "patient", 2], [h.model, "actor", 8],
         [h.model, "assignmentRevision", 7], [h.model, "readOnly", true], [h.model.meta, "write_level", "nonclinical_write"],

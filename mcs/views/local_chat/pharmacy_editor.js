@@ -7,7 +7,7 @@ const RX_METHODS = {"": "未入力", manual: "手入力", copy: "複製", import
 const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at", "受付日時（日本時間）", "datetime-local"],
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
-const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 閉じる　Ctrl+Enter（⌘+Enter）確認へ。" +
+const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 候補や詳細を閉じる（編集中の指示は残ります）　Ctrl+Enter（⌘+Enter）確認へ。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
 // Do not attach a new version to the old name on the chart.
@@ -467,11 +467,20 @@ function rxDrawMarks(grid, data) {
 // A shared visible-time clock keeps no reference to any editor after navigation.
 const rxVisibleTime = (() => {
   let hiddenAt = document.hidden ? Date.now() : null, hidden = 0;
+  const notify = () => {
+    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(document.hidden);
+  };
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden) hiddenAt ??= Date.now();
     else if (hiddenAt !== null) {hidden += Date.now() - hiddenAt; hiddenAt = null;}
-    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(document.hidden);
-  });
+    notify();
+  }, {capture: true});
+  // A shared screen remains hidden until the session check succeeds.
+  if (typeof MutationObserver === "function" && document.documentElement) {
+    new MutationObserver(() => {
+      if (!document.hidden && !document.documentElement.hidden) notify();
+    }).observe(document.documentElement, {attributes: true, attributeFilter: ["hidden"]});
+  }
   return () => (hiddenAt ?? Date.now()) - hidden;
 })();
 
@@ -654,13 +663,13 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
 
 // Keep a return point only in the live form. A backgrounded QR form cannot
 // be entered, so check the read and write scopes on return and again on use.
-function rxEntryResume(form, grid, focusField, capture) {
+function rxEntryResume(form, grid, focusField, capture, resumePreview) {
   const guide = el("div", null, "rx-undo-bar rx-entry-return", {hidden: true});
   const status = el("span", "", "", {role: "status"});
   const back = el("button", "編集に戻る", "text-button", {type: "button"});
   guide.append(status, back);
   form.prepend(guide);
-  let point = null;
+  let point = null, interrupted = null;
   const clear = () => {
     point = null;
     guide.hidden = true;
@@ -670,16 +679,22 @@ function rxEntryResume(form, grid, focusField, capture) {
     rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
   form.entryVisibility = hidden => {
     if (!hidden) {
+      if (document.hidden || document.documentElement?.hidden) return;
+      const current = interrupted;
+      interrupted = null;
+      if (current?.()) resumePreview();
       if (!valid()) return clear();
       guide.hidden = false;
       status.textContent = point.note;
       return;
     }
+    interrupted ??= capture();
     const field = document.activeElement;
-    if (guide.contains(field) && point) return;
+    if (point && (!form.contains(field) || guide.contains(field))) return;
     clear();
-    // The document itself is hidden now. Ignore only that last ancestor.
-    if (!form.contains(field) || !rxShown(field, document) || !["input", "textarea", "select"].includes(rxTag(field))) return;
+    // Skip only the shared screen curtain. A parked form is still hidden.
+    if (!form.contains(field) || !rxShown(field, document.documentElement) ||
+        !["input", "textarea", "select"].includes(rxTag(field))) return;
     const pending = field.closest(".rx-prep-editor") ? grid.prepInput :
       field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
     const row = pending?.rxRow || field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
@@ -689,7 +704,7 @@ function rxEntryResume(form, grid, focusField, capture) {
     const label = pending?.rxLabel || RX_IX_KINDS[kind]?.split("（")[0];
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
       form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
-    point = {field, note, current: capture(), start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
+    point = {field, note, current: interrupted, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
   };
   back.onclick = () => {
     if (!valid() || form.rxComposing) return clear();
@@ -913,9 +928,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.addEventListener("focusin", ({target}) => {
     if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) lastField = target;
   });
+  const resumePreview = () => {
+    if (previewPaused && canUseRead()) preview();
+  };
   form.focusEntry = () => {
     if (form.holdEntry()) return;
-    if (previewPaused && canUseRead()) preview();
+    resumePreview();
     form.fitWorkspace?.();
     const shown = input => reachable(input) && !input.closest?.("details:not([open])");
     if (lastField && form.contains(lastField) && shown(lastField)) {
@@ -939,7 +957,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   let read = options.read ? rxReadNotes(form, options.read) : null;
   // A parked form remains connected, but belongs to its original scan and operator.
-  const canUseRead = () => !read || options.canEnterRead?.() !== false;
+  const canUseRead = () => !read || !document.documentElement?.hidden && options.canEnterRead?.() !== false;
   grid.changeScope = () => {
     const scope = rxWriteScope(form, patientId);
     return () => !busy && !blocked && !pending && canUseRead() && scope.visible();
@@ -1016,11 +1034,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const {receipt_id, version: receiptVersion} = options.receipt || {};
     const patient = ledgerPatient(patientId), patientVersion = patient?.version, level = hc.meta?.write_level;
     const stage = form.dataset.stage;
-    return () => allowed() && hc.enabled && hc.actor && canDraftClinical() && level === hc.meta?.write_level &&
+    return () => allowed() && hc.enabled && hc.actor && canWriteNonclinical() && level && level === hc.meta?.write_level &&
       hc.patient === patientId && patient && patient === ledgerPatient(patientId) && patient.version === patientVersion &&
       current === source && current?.version === version && options.receipt?.receipt_id === receipt_id &&
       options.receipt?.version === receiptVersion && revision === edits && stage === form.dataset.stage && !sending;
-  });
+  }, resumePreview);
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
     const scope = rxWriteScope(form, patientId), version = edits;

@@ -7886,7 +7886,6 @@
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
-     "canDraftClinical",
      "canFocusCareTarget",
      "careRangeGuard",
      "dayLabel",
