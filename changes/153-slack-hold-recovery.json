@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Slackの共有状態を保存できないときも送信を保留",
+  "summary": "外部共有が判明した送り先では、確認結果の保存に一度失敗しても、別の処理が送る文字通知を保留します。",
+  "upgrade": "設定の変更は不要です。共有を解除した後は、カード通知を担当するサービスを再起動してください。",
+  "details": ["保存をやり直す間も送り先ごとに保留し、設定の確認に反映します。受領記録の保存に失敗したカードは、同じ試行ですべての結果が同じ未送信の記録だった場合だけ再開します。"],
+  "refs": ["adapters/slack/channel_kind_store.py", "adapters/slack/delivery.py", "mcs/ops/setup/setup_check_warnings.py", "tests/adapters/slack/test_slack_channel_guard.py"]
+}

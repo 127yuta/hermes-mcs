@@ -395,6 +395,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             return False
         phases = []
         previous = 0
+        refusal = None
         for row in rows:
             phase = row.get("phase")
             if (row.get("part_id") or not journal.valid_timestamp(row.get("ts"))
@@ -422,6 +423,17 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             if phase in ("granted", "started") and (
                     not row.get("correlation") or row["correlation"] != receipt.get("correlation")):
                 return False
+            if phase == "result":
+                if not self._held_result(row):
+                    return False
+                # _step_claim journals the settled outcome again if publishing
+                # its receipt failed. Only the timestamp may differ.
+                result = {k: v for k, v in row.items() if k != "ts"}
+                if refusal is not None:
+                    if result != refusal:
+                        return False
+                    continue
+                refusal = result
             phases.append(phase)
         return phases in (["begin", "granted", "result"], ["begin", "granted", "started", "result"])
 

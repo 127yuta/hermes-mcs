@@ -91,9 +91,14 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
             TimeoutError()]
         with patch.object(channel_kind_store, "atomic_write", side_effect=OSError):
             await asyncio.wait_for(self.adapter.recover_channel_kinds(lambda: True), 2)
-        self.assertFalse(known_holds(self.root, [MAIN]))
+        state = Path(self.root) / "slack_state"
+        self.assertFalse((state / "channel_kinds.json").exists())
+        self.assertEqual(known_holds(self.root, [MAIN, OTHER]), {MAIN})
+        self.assertEqual([f.stat().st_size for f in state.glob("*.hold")], [0])
         self.assertTrue(self.adapter.channel_hold(MAIN))
         self.assertTrue(await self.adapter.bind())
+        self.assertFalse(list(state.glob("*.hold")))
+        self.assertEqual(known_holds(self.root, [MAIN]), {MAIN})
         self.assertEqual(await self.adapter.perform(self.spec), HELD)
         self.client.chat_postMessage.assert_not_awaited()
 
@@ -104,6 +109,60 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         observed = await classify_channels(self.client, self.root, [MAIN], recovering=True)
         self.assertEqual(observed, {MAIN: "external_shared"})
         self.assertEqual(known_holds(self.root, [MAIN]), {MAIN})
+
+    async def test_pending_hold_requires_a_fresh_confirmed_release(self):
+        import setup_check_warnings
+
+        home = Path(self.root)
+        root = str(home / "data")
+        cfg = {"notify": {"interactive": "slack", "slack": {"channel_id": MAIN}}}
+        write_channel_kinds(root, {MAIN: "private"})
+        with (patch.object(channel_kind_store, "atomic_write", side_effect=OSError),
+              self.assertRaises(OSError)):
+            write_channel_kinds(root, {MAIN: "external_shared"})
+        self.assertEqual(known_holds(root, [MAIN, OTHER]), {MAIN})
+        warnings = setup_check_warnings._slack_channel_warnings(cfg, home=home)
+        self.assertTrue(any(MAIN in w and "外部共有" in w for w in warnings))
+        # A stale sender and an optional background probe may repair the
+        # snapshot, but neither confirms a release for this destination.
+        self.assertEqual(write_channel_kinds(root, {MAIN: "private"}, started=1), {MAIN})
+        self.assertEqual(write_channel_kinds(root, {MAIN: "private"}, only_missing=True), {MAIN})
+        self.assertEqual(known_holds(root, [MAIN]), {MAIN})
+        self.assertFalse(write_channel_kinds(root, {MAIN: "private"}))
+        self.assertFalse(known_holds(root, [MAIN]))
+        self.assertFalse(setup_check_warnings._slack_channel_warnings(cfg, home=home))
+
+    async def test_summary_hold_survives_failed_save_and_text_lookup(self):
+        from mcs_standalone import config
+
+        settings = {**self.adapter._settings, "channel_id": OTHER, "patient_bearing": True}
+        write_channel_kinds(self.root, {MAIN: "private"})
+        self.client.conversations_info.side_effect = [
+            {"ok": True, "channel": {"is_shared": True}}, TimeoutError()]
+        save = channel_kind_store.atomic_write
+        saves = []
+
+        def fail_once(path, raw, **kwargs):
+            saves.append(path)
+            if len(saves) == 1:
+                raise OSError
+            save(path, raw, **kwargs)
+
+        with patch.object(channel_kind_store, "atomic_write", fail_once):
+            await asyncio.wait_for(self.adapter.recover_channel_kinds(lambda: True), 2)
+        self.assertEqual(len(saves), 2)
+        self.assertFalse(list((Path(self.root) / "slack_state").glob("*.hold")))
+        session = SimpleNamespace(close=AsyncMock())
+        with (patch.object(config, "connector_settings", return_value=settings),
+              patch.object(config, "load_credentials", return_value={}),
+              patch.object(standalone, "_files", return_value=[]),
+              patch.object(standalone, "_client", return_value=(self.client, session)),
+              patch.object(standalone, "_identity", AsyncMock(return_value=None))):
+            result = await standalone.send(self.root, "slack:" + OTHER, {"text": "synthetic"})
+        self.assertEqual(result, HELD)
+        self.client.chat_postMessage.assert_not_awaited()
+        self.assertEqual(known_holds(self.root, [OTHER]), {OTHER})
+        self.assertEqual(self.client.conversations_info.await_count, 3)  # bind, probe, send
 
     async def test_text_observation_during_preparation_sticks_until_safe_rebind(self):
         self.spec["parts"]["footer"] = [{"type": "text", "text": "<@U0OP>"}]
@@ -228,7 +287,7 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome, HELD)
         self.client.files_upload_v2.assert_not_awaited()
 
-    async def grant(self, worker):
+    async def grant(self, worker, *, retry_receipt=False):
         did = self.spec["delivery_id"]
         path = Path(self.dirs["render"]) / (did + ".json")
         path.write_text(json.dumps(self.spec))
@@ -237,10 +296,16 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         grant = {**claim["begin_env"], "granted": True}
         with (patch.object(worker, "_read_begin_result", return_value=grant),
               patch.object(worker, "_send_allowed", AsyncMock(return_value=True))):
+            if retry_receipt:
+                with (patch.object(delivery.envelopes, "publish_command", side_effect=OSError),
+                      self.assertRaises(OSError)):
+                    await worker._step_claim(claim)
+                self.assertEqual(claim["outcome"], HELD)
+                self.assertEqual(claim["phase"], "result")
             await worker._step_claim(claim)
         return claim
 
-    async def held_attempt(self):
+    async def held_attempt(self, *, retry_receipt=False):
         async def name(user):
             self.hold()
             return {}
@@ -248,7 +313,7 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.spec["parts"]["footer"] = [{"type": "text", "text": "<@U0OP>"}]
         self.spec["parts"]["mentions"] = "silent"
         self.client.users_info = name
-        claim = await self.grant(self.worker)
+        claim = await self.grant(self.worker, retry_receipt=retry_receipt)
         self.assertEqual(claim["outcome"], HELD)
         self.client.chat_postMessage.assert_not_awaited()
         return journal.scan(self.dirs["state"])[claim["attempt_id"]]
@@ -256,6 +321,14 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
     async def test_held_after_start_resumes_only_after_safe_rebind(self):
         rows = await self.held_attempt()
         self.assertEqual([r["phase"] for r in rows][-3:], ["started", "result", "receipt"])
+        await self.check_safe_resume()
+
+    async def test_held_after_receipt_retry_resumes_only_after_safe_rebind(self):
+        rows = await self.held_attempt(retry_receipt=True)
+        self.assertEqual([r["phase"] for r in rows][-4:], ["started", "result", "result", "receipt"])
+        await self.check_safe_resume()
+
+    async def check_safe_resume(self):
         did = self.spec["delivery_id"]
         self.assertNotIn(did, self.worker._spent_deliveries())
         self.worker._scan_specs()
@@ -281,6 +354,7 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         repeated = {**begin, "receipt_envelope": {**begin["receipt_envelope"], "command_id": "fresh"}}
         self.assertTrue(self.worker._resumable_attempt([claimed, begin, repeated, granted, started, result]))
         self.assertTrue(self.worker._resumable_attempt([claimed, begin, granted, result, receipt]))
+        self.assertTrue(self.worker._resumable_attempt([*rows[:-1], dict(result), receipt]))
         for cls in (Discord, LineWorks):
             other = object.__new__(cls)
             other._jview = self.worker._jview
@@ -294,6 +368,10 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
             "later_start": [*rows, started],
             "ambiguous": [*rows[:-2], {**result, "result": "unknown"}],
             "conflict": [*rows, {**result, "result": "delivered"}],
+            "different_refusal": [*rows[:-1], {**result, "error_code": "other"}, receipt],
+            "unknown_first": [*rows[:-2], {**result, "result": "unknown"}, result, receipt],
+            "later_start_then_held": [*rows[:-1], dict(started), result, receipt],
+            "later_id": [*rows[:-1], {**result, "message_id": STAMP}, receipt],
             "unknown_receipt": [*rows[:-1], {**receipt, "result": "unknown"}],
             "other_worker": [*rows[:-2], {**result, "worker_id": "other"}],
             "other_delivery": [*rows[:-2], {**result, "delivery_id": "other"}],

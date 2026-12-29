@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from adapters.common import mcs_api
-from adapters.common.paths import atomic_write
+from adapters.common.paths import atomic_write, fsync_dir
 
 FILE_NAME = "channel_kinds.json"
 KINDS = {"public", "private", "dm", "external_shared", "unverified"}
@@ -48,15 +49,45 @@ def _read(path):
     return channels
 
 
+def _marker(path, cid):
+    """A failed snapshot must also stop text senders in other processes."""
+    return path + "." + hashlib.sha256(cid.encode()).hexdigest() + ".hold"
+
+
+def pending_holds(path, ids):
+    """Uncommitted observations for these channels, keyed by channel, in seconds."""
+    pending = {}
+    for cid in ids:
+        if is_channel_id(cid):
+            with suppress(FileNotFoundError):
+                pending[cid] = os.lstat(_marker(path, cid)).st_mtime
+    return pending
+
+
+def _mark_shared(path, ids):
+    """Persist no payload. A subsequent successful observation retires the marker."""
+    from safe_io import open_lock_file
+    for cid in ids:
+        fd = open_lock_file(_marker(path, cid))
+        try:
+            os.utime(fd)
+        finally:
+            os.close(fd)
+    fsync_dir(os.path.dirname(path))
+
+
 def known_holds(root, ids):
     """Use the last atomic snapshot if a fresh observation cannot be saved."""
     if not isinstance(root, str) or not root.strip() or "\x00" in root:
         return set()
+    path = os.path.join(root, "slack_state", FILE_NAME)
+    ids = set(ids)
     try:
-        entries = _read(os.path.join(root, "slack_state", FILE_NAME))
+        pending = pending_holds(path, ids)
+        entries = _read(path)
     except OSError:
-        return set()
-    return {cid for cid in ids if entries.get(cid, {}).get("kind") == "external_shared"}
+        return ids  # cannot establish whether a local hold exists
+    return set(pending) | {cid for cid in ids if entries.get(cid, {}).get("kind") == "external_shared"}
 
 
 @contextmanager
@@ -91,17 +122,20 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
     """Merge observations under lock. A failed lookup cannot clear a known hold."""
     if not isinstance(root, str) or not root.strip() or "\x00" in root:
         return set()
+    kinds = {cid: kind for cid, kind in (kinds or {}).items() if is_channel_id(cid) and kind in KINDS}
     with _locked(root, ".lock") as path:
         original = _read(path)
+        pending = pending_holds(path, kinds)
         now = time.time()
         channels = {cid: item for cid, item in original.items()
                     if configured is None or cid in configured
                     or (started is not None and started < item["observed_at"] <= now)}
         held = set()
-        for cid, kind in (kinds or {}).items():
-            if not is_channel_id(cid) or kind not in KINDS:
-                continue
+        for cid, kind in kinds.items():
             previous = channels.get(cid)
+            if cid in pending:
+                previous = {"kind": "external_shared", "observed_at": pending[cid]}
+                channels[cid] = previous
             if previous:
                 # A background probe has no authority to lift a hold, even
                 # if a different sender observed it just before this lookup.
@@ -115,14 +149,26 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
                     held.add(cid)
                     continue
             channels[cid] = {"kind": kind, "observed_at": now}
-        if channels == original:
+        if channels == original and not pending:
             return held
         raw = json.dumps({"version": 1, "updated_at": now, "channels": channels},
                          separators=(",", ":"), allow_nan=False).encode()
         try:
             atomic_write(path, raw, mode=0o600)
         except OSError:
-            if not held:
+            shared = {cid for cid, kind in kinds.items() if kind == "external_shared"}
+            if not shared:
                 raise
-            # A failure saving another channel cannot undo a known hold.
+            # Still under the writer lock. Leave an empty, private hold if
+            # writing the full snapshot fails again (e.g. a full volume).
+            with suppress(OSError):
+                _mark_shared(path, shared)
+            pending.update(dict.fromkeys(shared, now))
+            if _read(path) == channels:
+                fsync_dir(os.path.dirname(path))
+            else:
+                atomic_write(path, raw, mode=0o600)
+        for cid in pending:
+            with suppress(FileNotFoundError):
+                os.unlink(_marker(path, cid))
         return held
