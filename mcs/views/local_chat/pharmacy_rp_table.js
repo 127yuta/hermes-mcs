@@ -733,7 +733,10 @@ function rxGrid(record, options = {}) {
   grid.readSelection = (matches = null) => {
     const rx = grid.displayRx(), all = rx.rows, keys = all.map(row => row.dataset.key);
     const rows = all.filter(selectable), selected = rows.filter(marked);
-    const search = rows.filter(row => !matches || matches.has(row)), visible = search.filter(onPage);
+    const found = row => !matches || matches.has(row);
+    const search = rows.filter(found), visible = search.filter(onPage);
+    // A medicine still awaiting its name cannot be selected, yet it shares its rp's date and days.
+    const unnamed = all.filter(row => found(row) && grid.needsName(row));
     const page = visible.filter(marked), hidden = selected.filter(row => !page.includes(row));
     const valid = grid.operationScope(), revision = selectionGeneration, edition = generation;
     const pending = grid.instructionInput ? "未反映の追加指示があります。" : grid.prepInput ? "未反映の調剤方法があります。" : "";
@@ -747,7 +750,8 @@ function rxGrid(record, options = {}) {
     const values = data => JSON.stringify([data.lines, prep.groups, prep.mixes,
       data.rows.filter(row => row.line.mix_no).map(grid.mixMember),
       grid.instructions.map(({_rps, _preps, ...item}, i) => [item, data.instructions[i].targets]),
-      data.instruction_state, data.unreadable_targets, grid.paperSource?.()?.draft.record.instruction_drafts]);
+      data.instruction_state, data.unreadable_targets, grid.paperSource?.()?.draft?.record?.instruction_drafts,
+      grid.paperSource?.()?.draft?.checks]);
     const refs = sources(), before = values(rx);
     const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
     // Ordinary views need the exact snapshot. An operation names the rows whose
@@ -779,7 +783,7 @@ function rxGrid(record, options = {}) {
       if (scope === "search") return search;
       return [];
     };
-    return {rx, rows, selected, search, visible, page, hidden, revision, edition, pending, reason, current, samePrescription, targets};
+    return {rx, rows, selected, search, unnamed, visible, page, hidden, revision, edition, pending, reason, current, samePrescription, targets};
   };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;

@@ -1547,9 +1547,115 @@ async function checkChangedPrepDetails() {
   } finally {h.restore();}
 }
 
+// A medicine awaiting its name is part of its rp in the finder too; an added blank row never is.
+async function checkFinderPendingDrug() {
+  const paper = alternatePaper([line(1)]);
+  paper.checks = [];
+  paper.record.instruction_drafts = [];
+  addPendingDrug(paper);
+  await withPaperBatch(paper, async (h, form, begin, dialog) => {
+    const grid = form.grid, [rp] = grid.rps(), [first, pending] = grid.rows();
+    assert.ok(grid.needsName(pending));
+    begin();
+    button(form, "日数を反映").click();
+    assert.equal(rp.inputs.days.value, "14");
+    button(form, "日数を戻す").click();
+    form.querySelector(".rx-page-find").click();
+    assert.ok(!button(dialog(), "開始日を変更").disabled);
+    button(dialog(), "開始日を変更").click();
+    h.type(dialog(), "2026-12-25", dialog().querySelector("input"));
+    button(dialog(), "開始日を反映").click();
+    assert.equal(rp.inputs.started_on.value, "2026-12-25");
+    button(form, "開始日を戻す").click();
+    // A table selection cannot name the pending medicine, so its rp stays whole and untouched.
+    grid.toggleSelection(first);
+    form.querySelector(".rx-page-find").click();
+    const range = dialog().querySelector(".rx-batch-range");
+    for (const scope of ["page", "selected"]) {
+      range.value = scope; range.listeners.change();
+      assert.match(content(dialog()), /同じ剤に対象外の薬あり/);
+      assert.ok(button(dialog(), "開始日を変更").disabled);
+    }
+    range.value = "search"; range.listeners.change();
+    assert.ok(!button(dialog(), "開始日を変更").disabled);
+    assert.ok(!button(dialog(), "該当する剤の日数を変更").disabled);
+  });
+}
+
+async function checkFinderMovedPaperDrug() {
+  const paper = alternatePaper();
+  addPendingDrug(paper);
+  await withPaperBatch(paper, async (h, form, begin, dialog) => {
+    const grid = form.grid, pending = grid.rows()[1], [, target] = grid.rps();
+    grid.moveRow(pending, target);
+    begin();
+    button(form, "1剤1薬の内訳").click();
+    assert.match(content(dialog()), /隔日（紙の原本）/);
+    assert.doesNotMatch(content(dialog()), /非表示の薬あり/);
+  });
+}
+
+async function checkFinderSpareRowStarts() {
+  let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const form = await copy(h, three()), grid = form.grid, [rp] = grid.rps();
+    const named = grid.rows();
+    grid.appendDrug(rp);
+    const open = scope => {
+      form.querySelector(".rx-page-find").click();
+      if (scope) {
+        const range = dialog.querySelector(".rx-batch-range");
+        range.value = scope; range.listeners.change();
+      }
+      button(dialog, "開始日を変更").click();
+      assert.match(content(dialog), /対象 3剤3薬/);
+      h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+    };
+    for (const scope of ["", "search", "selected", "page"]) {
+      if (scope === "search") for (const row of named) grid.toggleSelection(row);
+      open(scope);
+      button(dialog, "開始日を反映").click();
+      assert.equal(rp.inputs.started_on.value, "2026-12-25", scope);
+      await settle();
+      button(form, "開始日を戻す").click();
+      assert.equal(rp.inputs.started_on.value, "", scope);
+    }
+    open("selected");
+    h.model.readOnly = true;
+    button(dialog, "開始日を反映").click();
+    assert.match(content(dialog), /処方の編集権限と受付を確認してください/);
+    assert.equal(rp.inputs.started_on.value, "");
+    h.model.readOnly = false;
+  } finally {restore(); h.restore();}
+}
+
+async function checkScopedPaperChange() {
+  for (const change of [draft => {draft.record.instruction_drafts[0].timings = ["morning"];},
+    draft => {draft.checks.push({kind: "instruction", rp: 2, read: "合成の追記"});}]) {
+    for (const scope of ["page", "selected"]) {
+      await withPaperBatch(alternatePaper(), async (h, form, begin, dialog) => {
+        const grid = form.grid, before = values(grid);
+        for (const row of grid.rows().slice(1)) grid.toggleSelection(row);
+        form.querySelector(".rx-page-find").click();
+        const range = dialog().querySelector(".rx-batch-range");
+        range.value = scope; range.listeners.change();
+        button(dialog(), "該当する剤の日数を変更").click();
+        h.type(dialog(), "14", grid.bulkDays);
+        change(grid.paperSource().draft);
+        button(dialog(), "日数を反映").click();
+        assert.match(content(dialog()), /対象の薬や指示が変わりました/, scope);
+        assert.equal(values(grid), before);
+        button(dialog(), "一括入力をやめる").click();
+      });
+    }
+  }
+}
+
 module.exports = [
   ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkRecalculatedInstructions,
-    checkCancelledDays, checkDoDaysPermission, checkVoidedHistoryDraft]
+    checkCancelledDays, checkDoDaysPermission, checkVoidedHistoryDraft, checkFinderPendingDrug, checkFinderMovedPaperDrug,
+    checkFinderSpareRowStarts, checkScopedPaperChange]
     .map(check => whenPharmacy(collected("1786 " + check.name, check))),
   ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
     checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,

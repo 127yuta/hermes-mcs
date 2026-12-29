@@ -359,10 +359,10 @@ function rxBatchPlan(grid, field, scope = null, range = "search") {
   const facts = field === "days" ? rxBatchInstructionFacts(grid) : null;
   const plan = grid.rps().map(rp => {
     const all = grid.rowsOf(rp), input = rp.inputs[field];
-    // A pending drug shares the RP's days even before collect() can name it.
+    // A pending drug shares the RP's date and days even before collect() can name it.
     // Only a spare row may be outside the search without excluding its RP.
-    const members = facts?.rpByRowKey && all.filter(row => facts.rpByRowKey.has(row.dataset.key) || grid.needsName(row));
-    const rows = members?.length ? members : all;
+    const members = all.filter(row => row.inputs.drug_name.value.trim() || grid.needsName(row));
+    const rows = members.length ? members : all;
     let reason = "", source = "", fix = null, fixLabel = "";
     if (scope && !rows.some(row => scope.has(row))) reason = range === "search" ? "絞り込み外" : "選択範囲外";
     else if (scope && !rows.every(row => scope.has(row))) reason = range === "search" ? "同じ剤に非表示の薬あり" : "同じ剤に対象外の薬あり";
@@ -407,7 +407,8 @@ function rxBatchStale(grid, field, plan, scope = null, range = "search") {
 // Use the same whole-Rp rules in the finder and at the point of change. The
 // unfiltered Do shortcut has no selection and continues to use rxBatchPlan directly.
 function rxBatchOperation(grid, field, selection, range) {
-  const candidates = selection.targets(range), scope = new Set(candidates);
+  // A finder result shows pending drugs too; a page or table selection cannot include them.
+  const candidates = selection.targets(range), scope = new Set(range === "search" ? [...candidates, ...selection.unnamed] : candidates);
   const plan = rxBatchPlan(grid, field, scope, range);
   const {targets, count, excluded, common} = rxBatchSummary(plan);
   const reason = selection.reason || selection.pending || plan.blocked?.reason ||
@@ -676,7 +677,11 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
         status.textContent = targets.length ? from + " → " + (date.value || "日付を選ぶ") : "対象の剤がありません。";
       };
       accept.onclick = () => {
-        if (accept.disabled || !valid()) return;
+        if (accept.disabled) return;
+        if (!valid()) {
+          status.textContent = "処方の編集権限と受付を確認してください。";
+          return;
+        }
         if (!operation.current()) {
           status.textContent = "対象の薬や指示が変わりました。閉じて対象を選び直してください。";
           return;
