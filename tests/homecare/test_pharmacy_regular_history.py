@@ -603,7 +603,7 @@ class TestRegularHistory(TestCase):
 
     def test_resident_confirmation_rechecks_previous_after_the_dialog_opened(self):
         w = self.w
-        for action in ("correction", "entry_error", "wrong_patient"):
+        for action in ("correction", "entry_error", "wrong_patient", "timings", "direction"):
             with self.subTest(action=action):
                 w.pid = kit.patient(self.db, w.actor)["patient_id"]
                 screen = _Routes(self.db, w.actor, w.pid)
@@ -619,11 +619,21 @@ class TestRegularHistory(TestCase):
                     changed = w.request({"lines": [_drug("A", amount="2", started_on=FIRST)], "prep_groups": [], "mixes": []},
                                         editing=old)
                     screen.request("prescription.update", changed)
+                elif action in ("timings", "direction"):
+                    with transaction(self.db):
+                        self.db.execute(f"UPDATE pharmacy_prescription_lines SET {action}=? WHERE prescription_id=?",
+                                        ("[" if action == "timings" else "{}", old["prescription_id"]))
                 else:
                     screen.request("prescription.void", {"id": old["prescription_id"], "expected_version": old["version"],
                                                          "kind": action})
                 event = screen.read(**params)["events"][0]
-                assert "previous_changed" in event["issues"] and event["timings"]["morning"]["applies"] == "review"
+                if action in ("timings", "direction"):
+                    assert event["before"]["line"]["unreadable_direction"] is True
+                    assert event["issues"] == ["unreadable_direction"]
+                    assert event["timings"]["morning"]["state"] == "unavailable"
+                else:
+                    assert "previous_changed" in event["issues"]
+                assert event["timings"]["morning"]["applies"] == "review"
                 if action == "wrong_patient":
                     assert event["before"] is None
                 refused = screen.request("prescription.confirm-periods", request, status=409)

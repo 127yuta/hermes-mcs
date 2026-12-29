@@ -168,10 +168,17 @@ class TestPaperMedicationChanges(TestCase):
     def test_removed_paper_row_with_the_same_directions_as_the_corrected_row(self):
         import test_pharmacy_paper_trace as trace
 
-        case = trace.TestPaperTrace()
-        self.addCleanup(case.doCleanups)
-        case.setUp()
+        for kept in (1, 2):
+            for bound in (True, False):
+                with self.subTest(kept=kept, bound=bound):
+                    case = trace.TestPaperTrace()
+                    try:
+                        case.setUp()
+                        self._check_paper_rows(case, kept, bound)
+                    finally:
+                        case.doCleanups()
 
+    def _check_paper_rows(self, case, kept, bound):
         # どちらの原行も同じ用法・用量で、補足や分割指示にも違いがない。
         def course(rp):
             return [f"101,{rp},1,,14", f"102,{rp},7,14", f"111,{rp},1,,１日１回朝食後　服用,1",
@@ -180,21 +187,28 @@ class TestPaperMedicationChanges(TestCase):
         case._split_case(*course(2), first=course(1))
         old = case.save(case.request("split", row_ids=(1, 2)))
         w = _World(case.db, staff_and_patient=(case.actor, case.pid))
-        origin = {**old["paper_origin"], "trace": {"row_ids": [1], "excluded": [2]}}
-        edit = {"paper_origin": origin, "lines": [old["lines"][0]], "prep_groups": [], "mixes": []}
-        current = w.update(old, **edit, medication_changes=[_item(role="new")])
+        excluded = 3 - kept
+        origin = {**old["paper_origin"], "trace": {"row_ids": [kept], "excluded": [excluded]}}
+        edit = {"paper_origin": origin, "lines": [dict(old["lines"][kept - 1], rp_no=1)], "prep_groups": [], "mixes": []}
+        current = w.update(old, **edit, medication_changes=[_item(role="new")] if bound else [])
+        changes = current["medication_changes"] if bound else []
         for field in ("drug_code", "usage", "days", "dosage"):
-            self.assertEqual(current["lines"][0][field], old["lines"][1][field])
-        retained = _item("hold", previous=_ref(current))
-        request = {"id": current["prescription_id"], "expected_version": current["version"],
-                   "values": dict(edit, medication_changes=[*current["medication_changes"], retained])}
-        for op in ("prescription.preview", "prescription.update"):
-            with self.assertRaises(InvalidFields) as rejected:
-                w.write(op, request)
-            assert rejected.exception.fields == ["medication_changes.2.previous"]
-        removed = _item("hold", previous=_ref(old, 2))
-        saved = w.update(current, **edit, medication_changes=[*current["medication_changes"], removed])
-        assert saved["medication_changes"][1]["previous"] == _ref(old, 2)
+            for original in old["lines"]:
+                self.assertEqual(current["lines"][0][field], original[field])
+        for previous in (_ref(current), _ref(old, kept)):
+            retained = _item("hold", previous=previous)
+            request = {"id": current["prescription_id"], "expected_version": current["version"],
+                       "values": dict(edit, medication_changes=[*changes, retained])}
+            for op in ("prescription.preview", "prescription.update"):
+                with self.assertRaises(InvalidFields) as rejected:
+                    w.write(op, request)
+                assert rejected.exception.fields == [f"medication_changes.{len(changes) + 1}.previous"]
+        for edition, ids in ((old, [1, 2]), (current, [kept])):
+            assert [row["line"]["origin_position"] for row in w.detail(edition)["lines"]] == ids
+        removed = _item("hold", previous=_ref(old, excluded))
+        saved = w.update(current, **edit, medication_changes=[*changes, removed])
+        assert saved["medication_changes"] == [*changes, dict(removed, timings=[])]
+        assert "origin_position" not in saved["lines"][0]
         assert saved["paper_origin"]["trace"] == origin["trace"]
 
 

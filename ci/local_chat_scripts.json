@@ -9072,6 +9072,7 @@
      "pharmacyReadPanel"
     ],
     "pharmacy_lines.js": [
+     "RX_EP_BASIS",
      "RX_TIMINGS",
      "rxEqual",
      "rxReviewedDosage"

@@ -708,7 +708,7 @@ def _instruction_lines(lines, prep, row_ids):
     if not paper and row_ids is None:
         return lines
     if row_ids is None:
-        row_ids = paper.get("trace", {}).get("row_ids", [None] * len(lines))
+        row_ids = paper_lifecycle.trace_positions(paper, lines) or [None] * len(lines)
     codes = paper_lifecycle.registered_codes({"lines": lines, "paper_origin": paper})
     return [{**line, "origin_position": pos, "portion_codes": slots if any(slots) else None}
             for line, pos, slots in zip(lines, row_ids, codes, strict=True)]

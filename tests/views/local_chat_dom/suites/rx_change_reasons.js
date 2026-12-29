@@ -622,11 +622,15 @@ async function medicationPeriodPrevious() {
     h.writes[operation] = () => ({ok: false, status: 409,
       data: {error: "version_conflict", fields: ["medication_changes.2.previous"]}});
     const before = h.reads.length;
-    for (const changed of [true, false]) {
+    for (const issue of ["previous_changed", "unreadable_direction", "unflagged", null]) {
+      const changed = !!issue;
       h.answers[prescriptions] = p => {
         assert.equal(p.part, "medication-changes");
         const page = detail(p.on);
-        if (changed) page.events[1].issues = ["previous_changed"];
+        if (issue && issue !== "unflagged") page.events[1].issues = [issue];
+        if (issue === "unreadable_direction" || issue === "unflagged") {
+          page.events[1].before.line = {...page.events[1].before.line, timings: null, unreadable_direction: true};
+        }
         return page;
       };
       h.review(async ({controls}) => {
@@ -637,13 +641,17 @@ async function medicationPeriodPrevious() {
         const [first, second] = review.querySelectorAll(".rx-med-note");
         assert.doesNotMatch(content(first), /要確認|旧指示/);
         assert.match(content(second), changed ? /薬の変更2.*現在は要確認.*旧指示.*確定できません/ : /旧指示を照合しました/);
+        if (issue === "unreadable_direction" || issue === "unflagged") {
+          assert.match(content(second), /旧指示の用法.*読み取れ/);
+          assert.doesNotMatch(content(second), /照合しました/);
+        }
         assert.equal(accept.disabled, changed);
         return !accept.disabled;
       });
       await confirm.onclick();
       assert.equal(h.posts.length, changed ? 0 : 1);
     }
-    assert.equal(h.reads.length - before, 2, "one scoped read per dialog, no patient or version reload after conflict");
+    assert.equal(h.reads.length - before, 4, "one scoped read per dialog, no patient or version reload after conflict");
     const message = content(form.querySelector(".rx-period-status"));
     assert.match(message, /薬の変更2.*旧指示.*服用期間.*確定できません.*訂正/);
     assert.doesNotMatch(message, /患者情報|薬の変更1|変更理由/);
@@ -1160,6 +1168,18 @@ async function medicationPaperEdition() {
       assert.ok(!("origin_position" in values.lines[0]));
     } finally {done();}
   }
+  // Display ordinals 1 and 2 in edition 1 are paper rows 1 and 3. Either may now be the sole row.
+  const identical = [{...a, origin_position: 1}, {...a, rp_no: 2, origin_position: 3}];
+  for (const items of [[], [decision]]) {
+    for (const [kept, removed] of [[1, 2], [3, 1]]) {
+      const test = medicationCase(items, true, [a], paper([kept]));
+      try {
+        await settle();
+        assert.deepEqual(await medicationEdition(test, identical, [removed]), []);
+        assert.ok(test.field("previous").options.some(o => o.value === JSON.stringify({position: 1})));
+      } finally {test.done();}
+    }
+  }
   // Of two identical registered lines only the retained paper row is still bound.
   for (const removed of [1, 2]) {
     const test = medicationCase([{...decision, position: 3 - removed}], true, [a, {...a}], paper([1, 3]));
@@ -1169,9 +1189,17 @@ async function medicationPaperEdition() {
       assert.deepEqual(await medicationEdition(test, old, [1, 2]), [removed]);
     } finally {test.done();}
   }
-  // A copy with ordered timing codes follows its own registration positions, not the source paper.
   const timed = rxElectronicLine("合成薬Ａ", {entry: RX_TEST_MEALS, amount: "3", portions: ["1.5", "0.5", "1"],
     portion_codes: ["C1", "C2", "C3"]});
+  // An edition without a paper trace still has its own ordered timing codes.
+  const legacy = medicationCase([], true, [timed], paper([1]));
+  try {
+    await settle();
+    assert.deepEqual(await medicationEdition(legacy, [timed], []), []);
+    button(legacy.med.panel, "やめる").click();
+    assert.deepEqual(await medicationEdition(legacy, [{...timed, portion_codes: ["C2", "C1", "C3"]}], [1]), []);
+  } finally {legacy.done();}
+  // A copy with ordered timing codes follows its own registration positions, not the source paper.
   for (const items of [[], [decision]]) {
     const test = medicationCase(items, true, [timed], {copied_from: 31});
     try {
@@ -1333,6 +1361,8 @@ const afterBreakfast = {...RX_TEST_AM, timings: ["morning"]};
 const afterDinner = {...RX_TEST_AM, code: "1011040000000000", name: "１日１回夕食後　服用", timings: ["evening"]};
 const drops = entry => rxElectronicLine("合成薬Ａ", {form: "4", entry, unit: "mL", days: 7});
 
+const oralLiquid = rxElectronicLine("合成薬Ａ", {entry: afterBreakfast, unit: "mL"});
+
 async function medicationTemporaryEntry(earlier = rxElectronicLine("合成薬Ａ", {timings: ["morning"]})) {
   const h = rxWorkspaceHarness({pharmacist: true});
   const prior = rxPreviousRecord({issued_on: "2027-01-01", lines: [earlier],
@@ -1351,7 +1381,8 @@ async function medicationTemporaryEntry(earlier = rxElectronicLine("合成薬Ａ
     h.type(form, prior.institution, form.querySelector('[name="institution"]'));
     h.type(form, prior.department, form.querySelector('[name="department"]'));
     const isDrops = earlier.direction.form === "4";
-    const row = await rxFillLine(h, form, isDrops ? drops(afterDinner) : rxElectronicLine("合成薬Ａ", {entry: beforeBreakfast}));
+    const row = await rxFillLine(h, form, isDrops ? drops(afterDinner) :
+      rxElectronicLine("合成薬Ａ", {entry: beforeBreakfast, unit: earlier.dosage.unit}));
     const med = form.grid.medication;
     const hint = () => med.panel.querySelector(".rx-med-hints").querySelector("button");
     const update = async (input, value) => {h.type(form, value, input); h.flush(); await settle();};
@@ -1374,7 +1405,7 @@ async function medicationTemporaryEntry(earlier = rxElectronicLine("合成薬Ａ
     assert.equal(med.panel.querySelector('[name="med_relation"]').value, "");
     button(med.panel, "やめる").click();
     assert.equal(document.activeElement, row.inputs.drug_name);
-    await rxFillLine(h, form, isDrops ? drops(afterBreakfast) : rxElectronicLine("合成薬Ａ"), row);
+    await rxFillLine(h, form, isDrops ? drops(afterBreakfast) : rxElectronicLine("合成薬Ａ", {unit: earlier.dosage.unit}), row);
     const days = form.grid.rpOf(row).inputs.days;
     await update(days, "07");
     assert.match(content(form.querySelector(".rx-outlook")), /臨時.*同じ薬の指示だけ/);
@@ -1386,6 +1417,18 @@ async function medicationTemporaryEntry(earlier = rxElectronicLine("合成薬Ａ
     assert.ok(!hint(), "an ordinary renewal can change the number of days");
     await update(kind, "temporary");
     assert.ok(hint(), "recheck the cached prior when switching back to temporary");
+    if (earlier.dosage.unit === "mL") {
+      await rxFillLine(h, form, isDrops ? oralLiquid : drops(afterBreakfast), row);
+      row.amountCheck.click();
+      await update(kind, "temporary");
+      assert.match(content(form.querySelector(".rx-outlook")), /臨時.*同じ薬の指示だけ/);
+      assert.ok(hint(), "1 mL per day and 1 mL in total require a comparison");
+      hint().click();
+      assert.match(content(med.panel.querySelector(".rx-med-pair")), isDrops ?
+        /旧指示.*全量 1mL.*今回.*1日量 1mL/s : /旧指示.*1日量 1mL.*今回.*全量 1mL/s);
+      assert.equal(med.panel.querySelector('[name="med_relation"]').value, "");
+      button(med.panel, "やめる").click();
+    }
     assert.equal(med.collect().medication_changes, undefined);
     assert.equal(h.created().length, 0);
   } finally {form.remove(); h.restore();}
@@ -1407,6 +1450,9 @@ async function medicationTemporaryPreview() {
   for (const [name, earlier, next, pattern] of [
     ["different code, same morning", daily, {...daily, usage: beforeBreakfast.name,
       direction: {...daily.direction, code: beforeBreakfast.code}}, /旧指示.*朝食後.*今回.*朝食前/s],
+    ["daily to total", {...oralLiquid, ...period}, morningDrops, /旧指示.*1日量 1mL.*今回.*全量 1mL/s],
+    ["total to daily", morningDrops, {...oralLiquid, ...period}, /旧指示.*全量 1mL.*今回.*1日量 1mL/s],
+    ["different basis without a shared time", {...oralLiquid, ...period}, eveningDrops, null],
     ["drops without a shared time", morningDrops, eveningDrops, null],
     ["drops with a shared time", morningDrops, {...drops(beforeBreakfast), ...period}, /旧指示.*朝食後.*今回.*朝食前/s],
     ["old master edition", {...morningDrops, direction: {...morningDrops.direction, edition: "20200101"}},
@@ -1430,7 +1476,7 @@ async function medicationTemporaryPreview() {
     ["starts on last day", {...spaced, days: 4, ended_on: "2027-01-07"}, daily, /間隔 2日/],
   ]) {
     const {h, grid, med, form, field, prior, done} = medicationCase([], true, [next], {
-      prescription_kind: "temporary", direction_masters: {[morningEvening.code]: morningEvening,
+      prescription_kind: "temporary", direction_masters: {[morningEvening.code]: morningEvening, [afterBreakfast.code]: afterBreakfast,
         [afterDinner.code]: afterDinner, [beforeBreakfast.code]: beforeBreakfast}});
     try {
       await settle();
@@ -1645,6 +1691,7 @@ module.exports = [
   whenPharmacy(collected("1760 recheck a reason before confirming the saved periods", medicationPeriodReason)),
   whenPharmacy(collected("1760 recheck the previous edition before and during period confirmation", medicationPeriodPrevious)),
   whenPharmacy(collected("1760 new temporary prescriptions compare official directions and course length separately from regular renewals", medicationTemporaryEntry)),
+  whenPharmacy(collected("1760 compare daily and total amounts for a new temporary prescription", () => medicationTemporaryEntry(oralLiquid))),
   whenPharmacy(collected("1760 compare oral drops by their times without adding them to the daily table", () => medicationTemporaryEntry(drops(afterBreakfast)))),
   whenPharmacy(collected("1760 temporary preview offers a separate reference only for overlapping changed directions", medicationTemporaryPreview)),
   whenPharmacy(collected("1760 compare changed injection routes and methods on the same row", medicationInjectionOverlap)),

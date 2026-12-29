@@ -15,6 +15,7 @@ import pharmacy_copy as copying
 from pharmacy_expected import line_timings
 from pharmacy_instructions import course_line_keys
 from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions
+from pharmacy_paper_lifecycle import traced_lines
 import pharmacy_regular_history as history
 import pharmacy_sources as sources
 import pharmacy_prescriptions as prescriptions
@@ -24,7 +25,7 @@ _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "
                 "total_quantity", "total_unit", "days", "times", "started_on", "ended_on", "unreadable_direction")
 _DETAIL_FIELDS = (*_LINE_FIELDS, "route", "administration")
 # Repeated courses in the selected edition also need the layout used by course_line_keys.
-_EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no")
+_EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no", "origin_position")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
@@ -75,6 +76,8 @@ def _events(db, patient, courses, fields=_LINE_FIELDS):
             before = _line(source, previous["position"], fields)
             if not before:
                 issues.append("missing_row")
+            elif before["line"].get("unreadable_direction"):
+                issues.append("unreadable_direction")
         if "reason_id" in item and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]:
             issues.append("reason_unavailable")
         after = _line(rx, item.get("position"), fields)
@@ -90,7 +93,7 @@ def check_period_references(db, record):
     events, _ = _events(db, record["patient_id"], {record["prescription_id"]: record})
     for event in events:
         issues = event["issues"]
-        if "previous_changed" in issues or "missing_row" in issues:
+        if any(issue in issues for issue in ("previous_changed", "missing_row", "unreadable_direction")):
             raise reference_conflict(f"medication_changes.{event['number']}.previous")
         if "reason_unavailable" in issues:
             raise reference_conflict(f"medication_changes.{event['number']}.reason_id")
@@ -356,6 +359,7 @@ def _detail(db, patient, params, on):
                           (key, patient, key, version)):
         saved = json.loads(row[0])
         withdrawn.extend(dict(item, version=saved["version"] - 1) for item in saved["medication_withdrawals"])
+    selected = {**selected, "lines": traced_lines(selected["lines"], selected.get("paper_origin"))}
     return {"patient_id": patient, "prescription_id": key, "version": version, "current_version": current["version"],
             "historical": historical, "voided": selected.get("voided_at") is not None, "on": on,
             "lines": [_line(selected, i, _EDITION_FIELDS) for i in range(1, len(selected["lines"]) + 1)],

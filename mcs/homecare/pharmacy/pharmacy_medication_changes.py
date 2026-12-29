@@ -8,6 +8,7 @@ from homecare_records import InvalidFields, calendar_date, qualifications
 from homecare_store import Conflict, in_values
 from mcs_util import canonical, positive
 import pharmacy_instructions as instructions
+from pharmacy_paper_lifecycle import traced_lines
 import pharmacy_staff
 
 SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
@@ -192,21 +193,27 @@ def _retained(before, items, lines, withdrawals):
     return retained
 
 
-def _retained_rows(editions, before, lines):
+def _retained_rows(editions, before, lines, prep):
     """自処方の旧行が今回も残るかを、並べ替えやRpの振り直しに依存せず照合する。"""
     if not before:
         return {}
     retained = {}
-    positions = None
+    positions = {}
     for (key, version), rx in editions.items():
         if key != before["prescription_id"]:
             continue
-        if positions is None:
-            positions = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(lines), 1)}
         source = before if version == before["version"] else rx
-        for pos, identity in enumerate(instructions.course_line_keys(source["lines"]), 1):
-            if identity in positions:
-                retained[key, version, pos] = positions[identity]
+        # 初めて変更を指定する場合も、各版に記録された原行で区別する。
+        # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
+        origin = source.get("paper_origin")
+        traced = bool(origin and "trace" in origin)
+        if traced not in positions:
+            revised = traced_lines(lines, prep.get("paper_origin")) if traced else lines
+            positions[traced] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
+        original = traced_lines(source["lines"], origin)
+        for pos, identity in enumerate(instructions.course_line_keys(original), 1):
+            if identity in positions[traced]:
+                retained[key, version, pos] = positions[traced][identity]
     return retained
 
 
@@ -303,7 +310,7 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
     retained = _retained(before, items, lines, withdrawals)
     courses = load_courses(db, patient, {key for key, _ in refs})
     editions = source_editions(db, courses, refs)
-    retained_rows = _retained_rows(editions, before, lines)
+    retained_rows = _retained_rows(editions, before, lines, prep)
     reasons = medication_evidence(db, patient, {item["reason_id"] for item in items if "reason_id" in item})
     for i, item in enumerate(items):
         field = f"medication_changes.{i + 1}"

@@ -243,7 +243,7 @@ function rxMedicationDoseKey({line, rx, displayPosition, position, slots}, tempo
   const course = temporary ? [line.direction?.code ?? null, line.usage || "", supplements("5"),
     line.started_on ?? null, line.ended_on ?? null, line.days ?? null, line.times ?? null] : null;
   // Compare the same resolved times used to check overlap, including a verified master entry.
-  return [dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null,
+  return [RX_EP_BASIS(line.direction?.form), dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null,
     line.interval_days || 1, supplements("3"), line.route || "", line.administration || "", course];
 }
 function rxMedicationSameDirections(left, right) {
@@ -263,12 +263,12 @@ function rxMedicationValue(entry, rows) {
   return {...item, ...(next && {position: next.position}), ...(old && {previous: rxMedicationRef(old)})};
 }
 
-// Like _bind_instructions, project the links of the registered edition and
-// its correction only. Earlier editions keep their own stored line fields.
-function rxMedicationCourses(grid, current, rows) {
+// A paper row belongs to the same original across editions. Copy positions
+// only identify the immediate source and must never be added to older rows.
+function rxMedicationCourses(grid, current, rows, after) {
   const registered = rxMedicationStored(current);
   const bound = current.instructions?.length || current.medication_changes?.length;
-  const trace = bound ? current.paper_origin?.trace?.row_ids : null;
+  const trace = current.paper_origin?.trace?.row_ids;
   const copied = bound && !current.paper_origin && current.lines.some(line => line.portion_codes?.some(Boolean));
   const links = new Map();
   for (const {line, position} of registered) {
@@ -279,7 +279,12 @@ function rxMedicationCourses(grid, current, rows) {
   // collect omits blank rows and renumbers RPs and mixes. The display index
   // already identifies the original row even after a move or a deletion.
   const lines = grid.collect().lines.map((line, i) => ({...line, ...links.get(rows[i].original?.position)}));
-  return {registered, lines, links};
+  return (archived = null) => {
+    // Ignore only the paper number when neither the old edition nor a prior decision binds it.
+    const untraced = trace && !bound && archived && !archived.some(row => Object.hasOwn(row.line, "origin_position"));
+    const revised = untraced ? lines.map(line => ({...line, origin_position: null})) : lines;
+    return rxMedicationChoices(archived || registered, revised, after, archived ? null : links);
+  };
 }
 
 // Match pharmacy_instructions.course_line_keys across two complete editions.
@@ -618,8 +623,8 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       return key;
     };
     for (const row of rows) if (row.key !== after?.key) add(row);
-    const courses = current && rxMedicationCourses(grid, current, rows);
-    if (courses) for (const row of rxMedicationChoices(courses.registered, courses.lines, after, courses.links)) add(row);
+    const choicesFor = current && rxMedicationCourses(grid, current, rows, after);
+    if (choicesFor) for (const row of choicesFor()) add(row);
     if (previous) for (const row of rxMedicationStored(previous)) add(row);
     if (original) {
       const selected = rxMedicationResolve(original, rows) || original;
@@ -826,7 +831,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
         try {
           const archived = await rxMedicationOriginals(current, version);
           if (!valid() || !sameRows()) return;
-          const choices = rxMedicationChoices(archived.lines, courses.lines, after);
+          const choices = choicesFor(archived.lines);
           for (const row of choices) add(row);
           feedback.textContent = choices.length ? `第${version}版の行を「旧指示」から選んでください。` :
             "この版の行は今回の処方に残っています。「旧指示」で今回の行を選んでください。";
