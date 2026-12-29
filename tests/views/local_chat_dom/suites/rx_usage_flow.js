@@ -468,6 +468,9 @@ async function checkSamePrescriptionUsageExclusions() {
   } finally {h.restore();}
 }
 
+const restrictedWeekdays = ["服用は月曜日の朝食後のみ", "週１回、月曜日朝食後", "月水金の朝に服用"];
+const printedFields = "袋に月曜日と服用量、服用時刻を印字";
+
 async function checkQrPackingScheduleUsageReuse() {
   const h = rxWorkspaceHarness();
   try {
@@ -481,7 +484,8 @@ async function checkQrPackingScheduleUsageReuse() {
       const form = h.run("rxForm")(1, record, () => {}, supplement ? {} : {read: draft});
       await settle();
       const [first, second] = form.grid.rps();
-      const note = instruction || supplement?.text || usage;
+      const note = instruction ? (scope.line ? "281 " : scope.rp ? "181 " : "prescription ") + instruction :
+        supplement ? "manual " + supplement.text : "111 " + usage;
       for (const [source, target] of [[first, second], [second, first]]) {
         await typed(h, form, source.inputs.usage, RX_TEST_AM.code);
         assert.equal(source.values().direction.code, RX_TEST_AM.code, "official lookup: " + note);
@@ -501,6 +505,28 @@ async function checkQrPackingScheduleUsageReuse() {
         h.type(form, "", source.inputs.usage);
       }
     };
+    // The same restriction may be the 111 itself or part of a packing/crushing note.
+    for (const text of restrictedWeekdays) await check({usage: text}, false);
+    for (const [text, reusable] of [
+      ...restrictedWeekdays.map(text => [text, false]),
+      ["投与は、火・木・土の発熱時に限る", false],
+      ["水曜夕食後", false], ["週に２回、朝食後", false],
+      [printedFields, true], ["薬袋に服用時刻、月水金と服用量を印刷", true],
+      ["月曜日、服用日、服用回数を薬袋に印字", true],
+      ["月・水・金の服用量、服用時刻を印字", true],
+      ["毎日朝食後に服用、" + printedFields, true],
+      ["毎日、水で服用", true],
+      [printedFields + "、服用は火木の夕食後のみ", false],
+      ["月曜朝食後、" + printedFields, false],
+      ["服用は月曜日、服用量と服用時刻を印字", false],
+      ["月曜朝食後、服用量を印字", false],
+      ["月・水・金の朝、服用量を印字", false],
+      ["月水金の朝に服用、服用時刻を印刷", false],
+    ]) {
+      await check({instruction: "一包化：" + text}, reusable);
+      await check({scope: {line: 2}, instruction: "粉砕：" + text}, reusable);
+      await check({supplement: {kind: "2", text}}, reusable);
+    }
     // JAHIS 181 kind 02 is packing. Only the note distinguishes dosing from bag printing.
     for (const [read, reusable] of [
       ["一包化：月曜日の朝に服用", false],
@@ -570,13 +596,19 @@ async function checkSameUsageSourceRowsAndStaleChoices() {
     assert.ok(source.directions.chosenFor(added));
     for (const rp of [source, target]) {
       const supplement = rp.directions.supplements;
-      supplement.replace([{kind: "2", text: "袋に曜日を印字"}]);
-      const shown = option();
-      assert.ok(shown);
-      h.type(form, "袋に曜日を印字、月曜日は、朝食後に服用", supplement.fields[0].input);
-      shown.onclick();
-      assert.equal(target.values().direction.code, "", "recheck both ends on selection");
-      assert.equal(option(), null);
+      for (const [originalText, text] of [
+        ["袋に曜日を印字", "袋に曜日を印字、月曜日は、朝食後に服用"],
+        ...restrictedWeekdays.map(text => [printedFields, text]),
+      ]) {
+        supplement.replace([{kind: "2", text: originalText}]);
+        const shown = option();
+        assert.ok(shown);
+        h.type(form, text, supplement.fields[0].input);
+        shown.onclick();
+        assert.equal(target.values().direction.code, "", "recheck both ends on selection: " + text);
+        assert.equal(target.inputs.usage.value, "");
+        assert.equal(option(), null);
+      }
       supplement.replace([]);
     }
     option().onclick();
