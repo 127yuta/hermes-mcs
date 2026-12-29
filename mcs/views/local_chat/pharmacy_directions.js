@@ -378,7 +378,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   // Draft restoration sets the form directly. Check the same binding as on a manual edit.
   const checkForm = () => {
-    if (selected?.code === RX_EP_DUMMY && selectedForm && selectedForm !== form.value) clear();
+    if (selected?.code === RX_EP_DUMMY && selectedForm !== form.value) clear();
     selectedForm = form.value;
   };
   form.addEventListener("input", () => {

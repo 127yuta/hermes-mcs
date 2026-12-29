@@ -198,7 +198,7 @@ async function checkPrnOriginalText() {
   } finally {h.restore();}
 }
 
-async function checkPrnRestoredOriginal() {
+async function checkPrnRestoredOriginal(reselect = false) {
   const h = rxWorkspaceHarness();
   try {
     const start = () => {
@@ -224,6 +224,16 @@ async function checkPrnRestoredOriginal() {
     await settle();
     rp.querySelector(".rx-usage-other").click();
     assert.equal(rp.values().direction.code, "0X0XXXXXXXXX0000");
+    if (reselect) {
+      h.type(form, "", kind);
+      assert.equal(rp.values().direction.code, "");
+      const retry = rp.querySelector(".rx-usage-retry");
+      assert.ok(!retry.hidden);
+      retry.click();
+      await settle();
+      rp.querySelector(".rx-usage-other").click();
+      assert.equal(rp.values().direction.code, "0X0XXXXXXXXX0000");
+    }
     h.type(form, "2", kind);
     assert.equal(usage.value, original);
     assert.equal(rp.values().direction.code, "", "restored regular use must not become a PRN condition");
@@ -422,6 +432,7 @@ module.exports = [
   whenPharmacy(collected("頓服に切り替えた直後の内服用法を確定した使用条件にしない", checkPrnRetainedUsage)),
   whenPharmacy(collected("剤形を変更した原文用法は頓服で選び直すまで下書きに戻す", checkPrnOriginalText)),
   whenPharmacy(collected("内服の下書き復元後に選んだ原文を頓服へ引き継がない", checkPrnRestoredOriginal)),
+  whenPharmacy(collected("剤形が空欄の時に選び直した原文を頓服へ引き継がない", () => checkPrnRestoredOriginal(true))),
   whenPharmacy(collected("頓服に切り替えた後の内服の内訳と候補未選択の用法を区別する", checkPrnChangeOfForm)),
   whenPharmacy(collected("頓服の指示の順と取得状態を入力・確認・履歴で照合し、確認から訂正に戻る", checkPrnReviewStates)),
   whenPharmacy(collected("頓服の読取・訂正・確認・登録・履歴・前回Doで単位と未確認を保つ", checkPrnReadSaveAndCopy)),
