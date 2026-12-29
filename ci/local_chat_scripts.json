@@ -1230,6 +1230,7 @@
     "submitExternalDoneAction",
     "submitRoundAction",
     "submitRoundBatch",
+    "todayAudioResume",
     "todayBoard",
     "todayBoardFold",
     "todayBoardPlace",
