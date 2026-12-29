@@ -7,5 +7,5 @@
     "同じ日に重なる指示は合算せずに表示し、段階の空白と休薬を区別します。",
     "日付を選んでも、処方や服用期間の確定状態、残薬、服用予定、実績は変わりません。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_schedule_view.js"]
+  "refs": ["mcs/views/local_chat/pharmacy_schedule_view.js", "mcs/views/local_chat/pharmacy_dose_table.js"]
 }
