@@ -44,7 +44,8 @@ def _write_split_settings_modules(repo):
         path.write_text("# synthetic split settings reader\n")
 
 
-def test_reviewed_split_settings_modules_join_reader_closure(updater, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("reader", _SPLIT_SETTINGS_MODULES)
+def test_reviewed_split_settings_modules_join_reader_closure(updater, tmp_path, monkeypatch, reader):  # noqa: F811
     repo, _ = _source_repo(tmp_path)
     _patch_repo(monkeypatch, updater, repo)
     _write_split_settings_modules(repo)
@@ -54,11 +55,13 @@ def test_reviewed_split_settings_modules_join_reader_closure(updater, tmp_path, 
     (repo / "mcs/ingest/consumer.py").write_text("# synthetic newer runtime outside settings\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "synthetic newer runtime")
+    assert not updater._split_target_source_matches(split_base, allow_reviewed_rollback=True)
     witness = frozenset({_witness(updater._split_source_tree(split_base))})
     monkeypatch.setattr(updater, "_PROVIDER_ROLLBACK_SOURCE_WITNESSES", witness)
     monkeypatch.setattr(update_repository, '_PROVIDER_ROLLBACK_SOURCE_WITNESSES', witness)
+    assert not updater._split_target_source_matches(split_base)
     assert updater._split_target_source_matches(split_base, allow_reviewed_rollback=True)
-    (repo / _SPLIT_SETTINGS_MODULES[0]).write_text("# synthetic changed split settings reader\n")
+    (repo / reader).write_text("# synthetic changed split settings reader\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "synthetic changed split settings reader")
     assert not updater._split_target_source_matches(split_base, allow_reviewed_rollback=True)

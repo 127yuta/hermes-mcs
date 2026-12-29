@@ -142,13 +142,13 @@ function rxPaperField(spec, value) {
   return el("div", null, "", wrap, more, status);
 }
 
-async function rxPagedChoices(patient, path, add, label = "候補をさらに表示", lazy = false) {
+async function rxPagedChoices(patient, path, add, label = "候補をさらに表示", lazy = false, query = {}) {
   const choices = {"": "選択してください"};
   let offset = 0, revision;
   const current = rxPaperReadGuard();
   const load = async () => {
     if (!current()) throw new Error("画面を更新して候補を確認してください。");
-    const data = await api(path, offset ? {patient, offset} : {patient});
+    const data = await api(path, offset ? {...query, patient, offset} : {...query, patient});
     if (!current()) throw new Error("画面を更新して候補を確認してください。");
     if (offset && revision !== data.history_revision) throw new Error("履歴が変わりました。入力欄を開き直してください。");
     if (data.items.some(row => row.patient_id !== patient) || (data.more && !data.items.length)) throw new Error("候補を照合できませんでした。");
@@ -162,7 +162,7 @@ async function rxPagedChoices(patient, path, add, label = "候補をさらに表
   return choices;
 }
 
-function rxPaperChoices(patient, visits = false, addLines = null) {
+function rxPaperChoices(patient, visits = false, addLines = null, query = {}) {
   return rxPagedChoices(patient, visits ? "hc/visits" : "hc/pharmacy/prescriptions", (choices, row) => {
     if (visits) {
       if (row.status !== "cancelled") choices[row.visit_id] = [row.visit_date, row.start_time, row.staff_name].filter(Boolean).join(" ");
@@ -171,7 +171,7 @@ function rxPaperChoices(patient, visits = false, addLines = null) {
       if (addLines) addLines(choices, row, label);
       else choices[row.prescription_id] = label;
     }
-  });
+  }, undefined, false, query);
 }
 
 async function rxReceiptFile(patient) {
