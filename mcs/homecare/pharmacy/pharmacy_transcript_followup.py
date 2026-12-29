@@ -10,7 +10,6 @@ import calendar
 from contextlib import nullcontext
 from datetime import date, timedelta
 import hashlib
-import importlib
 import json
 import re
 import time
@@ -25,6 +24,7 @@ import homecare_notifications as notifications
 import homecare_records as records
 from homecare_auth import require_level
 from homecare_store import Conflict, audit, read_snapshot, transaction
+import homecare_transcript_curation as curation
 from homecare_visits import site_today
 from mcs_util import payload_hash, positive
 import pharmacy_change_documents as change_documents
@@ -88,7 +88,6 @@ RECONFIRM_REASON_LABELS = {
 
 _OPERATION_ID_MIN = 8
 _OPERATION_ID_MAX = 80
-_HEX32 = re.compile(r"^[0-9a-f]{32}$")
 
 _WEEKDAY_MAP = {"月": 0, "火": 1, "水": 2, "木": 3, "金": 4, "土": 5, "日": 6}
 _ISO_DATE_RE = re.compile(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$")
@@ -167,28 +166,6 @@ def _validate_text(value, field: str, max_len: int, *, required: bool = False, a
     return cleaned
 
 
-def _session_valid(db, actor_context, now: float) -> bool:
-    if not isinstance(actor_context, dict):
-        return False
-    if audio.caller_blocker(db, actor_context) is not None:
-        return False
-    tag = actor_context.get("session_tag")
-    if tag is not None and (not isinstance(tag, str) or not _HEX32.fullmatch(tag)):
-        return False
-    session_id = actor_context.get("session_id")
-    if session_id is not None:
-        if not positive(session_id) or not table_exists(db, "staff_sessions"):
-            return False
-        row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
-            "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
-            (session_id, actor_context.get("staff_id"), now, now),
-        ).fetchone()
-        if row is None:
-            return False
-    return True
-
-
 def _require_signed_in(db, actor_context, *, actor: int | None = None, now: float | None = None) -> int:
     now_val = time.time() if now is None else float(now)
     if not isinstance(actor_context, dict):
@@ -196,7 +173,7 @@ def _require_signed_in(db, actor_context, *, actor: int | None = None, now: floa
     blocker = audio.caller_blocker(db, actor_context)
     if blocker is not None:
         raise ValueError(blocker)
-    if not _session_valid(db, actor_context, now_val):
+    if not curation.session_valid(db, actor_context, now_val):
         raise ValueError("auth_required")
     staff_id = actor_context.get("staff_id")
     if not positive(staff_id):
@@ -243,13 +220,6 @@ def _load_visit(db, patient_id: int, visit_id: int) -> dict:
     if row["status"] == "cancelled":
         raise ValueError("visit_cancelled")
     return dict(row)
-
-
-def _curation_module():
-    try:
-        return importlib.import_module("homecare_transcript_curation")
-    except ImportError:
-        return None
 
 
 def _reject_forbidden_auto_flags(details: dict | None) -> None:
@@ -1707,7 +1677,7 @@ def _changed_since(impact: dict, segment_n: int, correction_version: int | None,
     return correction_version is None or impact["correction_version"] > correction_version
 
 
-def _raw_span(db, curation, fact: dict, start: int, end: int, *, allowed, now: float) -> tuple[int | None, int | None]:
+def _raw_span(db, fact: dict, start: int, end: int, *, allowed, now: float) -> tuple[int | None, int | None]:
     """事実の本文の位置を認識原文の位置へ直す。直せないときは範囲不明とし、発言全体の変更を再確認の対象にする。"""
     if not fact["correction_version"]:
         return start, end
@@ -1973,12 +1943,7 @@ def compute_change_reconfirmations(
     )
 
     # 1. 3C transcript_change_impacts を取得
-    curation = _curation_module()
-    raw_impacts = (
-        curation.transcript_change_impacts(db, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id)
-        if curation is not None
-        else []
-    )
+    raw_impacts = curation.transcript_change_impacts(db, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id)
 
     # 2. 当該録音由来の hearing_facts と採用先を収集
     facts_by_id: dict[int, dict] = {}
@@ -2090,7 +2055,7 @@ def compute_change_reconfirmations(
         t_id = use["target_id"]
         t_ver = use["target_version"]
         use_start, use_end = _raw_span(
-            db, curation, fact, fact["start"] + use["start"], fact["start"] + use["end"], allowed=allowed, now=now_val,
+            db, fact, fact["start"] + use["start"], fact["start"] + use["end"], allowed=allowed, now=now_val,
         )
         adopted_spans.setdefault((fact["fact_id"], tk, t_id, t_field), []).append((use_start, use_end))
 
@@ -2113,7 +2078,7 @@ def compute_change_reconfirmations(
         if fact is None or fact["segment_n"] is None:
             continue
         seg_n = fact["segment_n"]
-        fact_start, fact_end = _raw_span(db, curation, fact, fact["start"], fact["end"], allowed=allowed, now=now_val)
+        fact_start, fact_end = _raw_span(db, fact, fact["start"], fact["end"], allowed=allowed, now=now_val)
         for idx, imp in enumerate(raw_impacts):
             if not _changed_since(imp, seg_n, fact["correction_version"], fact["created_at"]):
                 continue
@@ -2138,7 +2103,7 @@ def compute_change_reconfirmations(
         if source_fact is not None and source_fact["segment_n"] == seg_n:
             receipt = (source_fact["fact_id"], prov["target_kind"], prov["target_id"], prov["field"])
             spans = adopted_spans.get(receipt) or [_raw_span(
-                db, curation, source_fact, source_fact["start"], source_fact["end"], allowed=allowed, now=now_val,
+                db, source_fact, source_fact["start"], source_fact["end"], allowed=allowed, now=now_val,
             )]
         for idx, imp in enumerate(raw_impacts):
             if not _changed_since(imp, seg_n, prov["correction_version"], confirmed_at):

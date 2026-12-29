@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "訪問会話の訂正内容と閲覧条件の確認手順を統一",
+  "summary": "聞き取り、残薬の照合、次回の確認で同じ職員の認証条件を使います。発言を訂正したときも取り消したときも、聞き取りの出典にはその時点の確認済みの本文が表示されます。",
+  "upgrade": "追加操作は不要です。訪問録音の初期設定や患者の閲覧範囲は変わりません。",
+  "details": [
+    "訪問会話の出典と訂正文を録音側の共通処理で照合します。薬局側で原文を別に読み取る処理を削除しました。",
+    "報告書への転記を制限する条件は維持しています。"
+  ],
+  "refs": [
+    "#1713", "mcs/homecare/pharmacy/pharmacy_transcript_clinical.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_sources.py", "mcs/homecare/pharmacy/pharmacy_transcript_followup.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_candidates.py"
+  ]
+}
