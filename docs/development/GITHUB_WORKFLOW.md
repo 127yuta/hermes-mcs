@@ -66,8 +66,8 @@ issue の作成・編集やラベルの操作は、許可された範囲で行�
 
 リリース時の統合・レビュー負担を減らすため、版ごとに `release/<版>` ブランチを作り、その上で 1 Issue（または小単位）= 1 PR の Draft PR を事前に積み上げます。最終的に `release/<版>` から `main` へ通常 PR を1本開いて一括確認・公開します（所有者 2026-12-29 改定）。
 
-**版の実装を依頼されたとき**は、その版のブランチの作成、`release/<版>` 向けの Draft PR 作成、最後の `main` 向け通常 PR 1本の作成まで進めてかまいません。ローカル限定や commit・push・PR の禁止を優先します。
-`release/<版>` および `main` へのマージ、自動マージの予約、tag、Release 公開、配備、常駐サービスの再起動、本番や実データの変更、force push には別の承認が要ります。
+**版の実装を依頼されたとき**は、その版のブランチの作成、独立レビュー・静的検査・CI を通過した `release/<版>` 向け PR の作成および `release/<版>` へのマージ、最後の `main` 向け通常 PR 1本の作成まで進めてかまいません（所有者 2026-12-29 承認）。ローカル限定や commit・push・PR の禁止を優先します。
+`main` へのマージ、自動マージの予約、tag、Release 公開、配備、常駐サービスの再起動、本番や実データの変更、force push には別の承認が要ります。
 
 版を待たない緊急修正（`即時適用`）と1本で済む小さな修正は、従来どおり許可を得て main 向けに個別の通常 PR を出します。他者が管理するリポジトリではその手順に従い、調査・レビューだけの依頼は読取りに限ります。
 所有者が `担当:*` で個別に委譲した Issue は `AUTOMATION.md` に従い、その範囲だけ担当用ブランチへ push して main 向けに通常の PR を出します。版内の作業分担には使いません。`release/` に担当ブランチ用の停止や自動修復が働くとは限りません。
@@ -81,9 +81,9 @@ issue の作成・編集やラベルの操作は、許可された範囲で行�
    - 書き手とは別のモデル（または別会話）で先端 SHA と差分を独立レビューし、静的検査（`make lint`・`python3 ci/gates.py`・`python3 ci/mine_gates.py --check`・`python3 ci/local_chat_script_manifest.py`・`python3 scripts/development/release_notes.py check --base origin/release/<版>`・`python3 scripts/development/update_readme.py --check` 等）を通します。画面を変えた場合は完全合成データで変更前後の実画面比較と `check_design_tokens.py` を実施します。
    - **`release/<版>` 向けの個別 PR は Draft PR として作成します。** `ci/ci_scope.py` が Draft PR のテストを省略し、`coderabbit-autofix.yml` も Draft 中は起動しないため、大量の事前 PR による CI 消費・API レート上限枯渇・Autofix 競合を防ぎます。
    - **必須記載**: PR タイトル先頭に `[vX.Y.Z]` を付け、同名の版ラベル（例: `v1.5.4`）と、本文の「実装予定バージョン: `vX.Y.Z`」「`Related: #番号`」を必ず記載します。作成後、対象 Issue に `PR作成済み` ラベルを付けます。
-4. **取り込む順に Ready 化して `release/<版>` へマージします。**
-   - AI は Draft PR の作成までを行い、**`release/<版>` へのマージは所有者が行います**（明示承認なしに AI がマージしません）。
-   - `agent-control.yml`（`merge-gate`・`merge-ready`）と `main-sync.yml` は `base == main` の PR のみ対象です。`release/<版>` 向け PR は Ready 化で起動する CI・静的検査・独立レビュー結果を確認したうえで取り込みます。
+4. **独立レビューと CI の通過後に `release/<版>` へマージします。**
+   - コンフリクト渋滞を防ぐため、**現在の head SHA で独立レビューの承認・手元の静的検査・GitHub Actions の CI 通過をすべて満たした PR は、AI が該当の `release/<版>` ブランチへ merge commit（`--match-head-commit`）でマージしてかまいません**（所有者 2026-12-29 承認。衝突・CI 失敗・未解決指摘がある場合はマージせず残し `PR作成済み` を付けます）。
+   - `agent-control.yml`（`merge-gate`・`merge-ready`）と `main-sync.yml` は `base == main` の PR のみ対象です。`release/<版>` 向け PR では `ci.yml` と `release-notes.yml` の現在 head の結果を直接確認します。`release/<版>` へのマージには `main` マージの承認を含めません。
    - `release/<版>` にマージされた Issue は `PR作成済み` を外して `実装済み:リリース待ち` ラベルを付け、別作業での二重着手を防ぎます。
 5. **完成後に `release/<版>` から `main` へリリース PR を1本開きます。**
    - 最新の `main` を `git merge origin/main` で取り込み、静的検査と生成物（`README.md` 等）を揃え、取り込んだ全 Issue の `Closes #番号` を本文に列挙して **通常 PR（非 Draft）** を1本開きます。
@@ -97,8 +97,8 @@ issue の作成・編集やラベルの操作は、許可された範囲で行�
    - ローカルディスクの空き容量が **10GB 未満** なら新規 worktree を作らず警告のみ報告して停止します。
    - `gh api rate_limit` の core 残量が **500 未満** ならスキップします（`#1358` 対策）。
    - `git fetch origin` で直前版（`origin/release/<前版>` または公開済みの `origin/main`）に新規コミットが積まれていないか確認します。遅れている場合は、衝突のない単純 `git merge` で追従し静的検査を通せる場合のみ `release/<版>` を最新化して push し、衝突がある場合は無理に解消せず報告して停止します。
-2. **同時オープン Draft PR の上限**
-   - 対象 `release/<版>` 向けの未マージ Draft PR が **上限 6 本** に達している場合は新規 PR を作らず、マージ待ち PR 一覧を報告して終了します。
+2. **未マージ PR の滞留上限（安全弁）**
+   - 独立レビュー通過後は随時 `release/<版>` へマージしてコンフリクト渋滞を防ぎますが、衝突や未解決指摘でマージできない open PR が対象 `release/<版>` 向けに **6 本以上** 滞留した場合は新規作成を一時停止し、滞留 PR 一覧を報告して終了します。
 3. **二重着手防止とファイル衝突回避**
    - 着手前に全 open PR の本文から `Related: #<番号>` / `Closes #<番号>` を機械抽出し、該当 Issue および `PR作成済み`・`実装済み:リリース待ち` ラベル付き Issue を必ず除外します。
    - 同一 `release/<版>` 向け open PR の変更ファイル一覧（`gh pr view --json files`）を確認し、変更予定ファイルが重なる Issue は見送って独立した Issue を選びます（特に `pharmacy_instructions.py`・`pharmacy_prescriptions.py`・`pharmacy_lines.js`・`homecare.css`・`ci/local_chat_scripts.json`・SQL migration 連番）。
