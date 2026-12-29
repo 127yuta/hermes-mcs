@@ -131,6 +131,56 @@ function checkPrnGaps() {
   } finally {h.restore();}
 }
 
+async function checkPrnUnreadableCorrection() {
+  const h = rxWorkspaceHarness();
+  try {
+    const line = prn({unreadable_direction: true, direction: null, usage: "読み取れなかった保存文"});
+    const record = prescription([line], {instructions: []}), saved = structuredClone(record);
+    const history = h.run("rxReadView")(record).querySelector(".rx-dose-table");
+    history.open = true;
+    history.ontoggle();
+    assert.match(content(history), /頓服・条件不明.*原本.*用法を読み取れません/s);
+    assert.doesNotMatch(content(history), /保存文|入力中の用法|用法未選択|候補/);
+
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    const {grid} = form, [rp] = grid.rps(), {usage} = rp.inputs;
+    assert.equal(usage.value, "");
+    h.type(form, "2", rp.inputs.form);
+    h.type(form, "発熱時", usage);
+    rp.querySelector(".rx-supplements").querySelector("button").click();
+    h.type(form, "訂正時の補足", rp.directions.supplements.fields[0].input);
+    grid.loadInstructions([schedule(1, limits)]);
+    const before = JSON.stringify(grid.collect());
+    form.querySelector('[data-rx-view="dose"]').click();
+    const item = form.querySelector(".rx-view-body").querySelector(".rx-prn");
+    assert.match(content(item.firstChild), /頓服・用法未選択/);
+    assert.doesNotMatch(content(item.firstChild), /疼痛時|発熱時/);
+    assert.match(content(item.querySelector(".rx-prn-dose")), /用法を候補から選んでください。.*原本/s);
+    assert.match(content(item.querySelector(".rx-view-caption")), /入力中の用法 発熱時.*訂正時の補足.*履歴の用法を読み取れません/s);
+    assert.match(content(item.querySelector(".rx-prn-rule")), /頓服・疼痛時.*最短間隔 6時間.*1日上限 3回.*追加指示1/s);
+    assert.doesNotMatch(content(item), /保存文/);
+    item.querySelector(".rx-view-drug").click();
+    assert.equal(document.activeElement, grid.rows()[0].inputs.drug_name);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.input === usage));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(usage.value, "発熱時");
+    h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([RX_TEST_PRN]);
+    usage.focus();
+    h.type(form, RX_TEST_PRN.code);
+    h.press(form, "Enter");
+    await settle();
+    assert.equal(rp.values().direction.code, RX_TEST_PRN.code);
+    form.querySelector('[data-rx-view="dose"]').click();
+    const selected = form.querySelector(".rx-view-body").querySelector(".rx-prn");
+    assert.match(content(selected.firstChild), /頓服・疼痛時/);
+    assert.doesNotMatch(content(selected), /用法未選択|入力中の用法|用法を読み取れません|保存文/);
+    assert.equal(h.posts.length, 0);
+    assert.deepEqual(record, saved);
+  } finally {h.restore();}
+}
+
 async function checkPrnRetainedUsage() {
   const h = rxWorkspaceHarness();
   try {
@@ -429,6 +479,7 @@ async function checkPrnReadSaveAndCopy() {
 module.exports = [
   whenPharmacy(collected("頓服の薬別の1回量と剤の交付回分を指示ごとの条件・上限から区別する", checkPrnProjection)),
   whenPharmacy(collected("頓服の未記載・不明・失効・矛盾を補わず原本に戻す", checkPrnGaps)),
+  whenPharmacy(collected("履歴で読めなかった頓服の訂正中も未選択の用法と追加指示を区別する", checkPrnUnreadableCorrection)),
   whenPharmacy(collected("頓服に切り替えた直後の内服用法を確定した使用条件にしない", checkPrnRetainedUsage)),
   whenPharmacy(collected("剤形を変更した原文用法は頓服で選び直すまで下書きに戻す", checkPrnOriginalText)),
   whenPharmacy(collected("内服の下書き復元後に選んだ原文を頓服へ引き継がない", checkPrnRestoredOriginal)),

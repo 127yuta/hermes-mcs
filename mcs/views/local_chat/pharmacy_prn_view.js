@@ -76,11 +76,14 @@ function rxPrnDose(row, rules, times, caption, usageWarning) {
 }
 
 // Suppress only an exact repeat. Retain supplements, conversions and warnings.
-function rxPrnCaption({line, source}, caption, reason, times, usageLabel) {
+function rxPrnCaption({line, source, retypedUsage}, caption, reason, times, usageLabel) {
   const {usage, direction} = line;
   const spans = caption.querySelectorAll("span"), text = spans[spans.length - 1];
   const period = rxPeriodText(line.started_on, line.ended_on);
-  if (!line.unreadable_direction) {
+  if (retypedUsage) {
+    text.textContent = usageLabel + " " + rxInstructionLine(...retypedUsage, period);
+    caption.append(el("span", "履歴の用法を読み取れません。"));
+  } else if (!line.unreadable_direction) {
     if (text.textContent === rxInstructionLine(usage, times && times + "回分", period)) {
       text.textContent = rxInstructionLine(usageLabel && usage, period);
     }
@@ -102,11 +105,11 @@ function rxViewPrn(entry, row, model, jump) {
   const times = line.times ?? (line.direction ? null : line.days);
   if (!jump) label.className = "rx-head";
   const blocks = [];
-  // No individual period's condition represents the full set of instructions.
-  const unselected = !unreadable_direction && usage && line.direction && !line.direction.code;
+  const unselected = (row.retypedUsage || !unreadable_direction && usage) && line.direction && !line.direction.code;
   const mismatch = !unreadable_direction && line.direction?.code && row.formConflict;
   const usageWarning = mismatch ? "用法と剤形が一致しません。" + (row.source ? "用法か剤形を選び直してください。" : "原本を確認してください。") :
     unselected && (row.source ? "用法を候補から選んでください。" : "用法を原本で確認してください。");
+  // No individual period's condition represents the full set of instructions.
   let heading = mismatch ? "頓服・用法要確認" : unselected ? "頓服・用法未選択" :
     rules.length > 1 ? "頓服・指示ごとに確認" : "";
   for (const rule of rules) {

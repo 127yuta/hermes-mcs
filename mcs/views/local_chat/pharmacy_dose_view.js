@@ -227,7 +227,11 @@ function rxDoseProjection(rx) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
-    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source: rx.rows?.[index],
+    const source = rx.rows?.[index];
+    // Only the editor supplies new text while the saved direction is still unreadable.
+    const retypedUsage = source && line.unreadable_direction && line.direction?.form === "2" && line.usage
+      ? [line.usage, ...rxUsageDetails(line)] : null;
+    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source, retypedUsage,
       formConflict: rxDirectionFormConflict(master, line.direction?.form),
       groups: [], instructions: [], ...rxDoseSlots(line, master)};
   });
