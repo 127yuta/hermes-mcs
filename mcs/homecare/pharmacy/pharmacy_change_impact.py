@@ -284,15 +284,20 @@ def _clinical(db, rx, ctx, rows, params, gaps):
 
 def archived_prescriptions(db, rx, version=None):
     """同じ患者と処方で監査記録が一意な旧版だけを返す。行は保存時の並び順。"""
-    if rx["version"] <= 1 or rx["void_kind"] == "wrong_patient":
+    return audited_prescriptions(db, rx, rx["version"] - 1, version=version)
+
+
+def audited_prescriptions(db, rx, through, *, version=None):
+    """指定版までの一意な監査記録を、登録時や訂正時の行対応も含めて読む。"""
+    if through < 1 or rx.get("void_kind") == "wrong_patient":
         return {}
     kinds = ["pharmacy.prescription." + name for name in _EVENTS]
     rows = db.execute(
         "SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN (SELECT value FROM json_each(?)) "
         "AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.patient_id')=? AND "
-        "json_extract(after_json,'$.prescription_id')=? AND json_extract(after_json,'$.version')<? "
+        "json_extract(after_json,'$.prescription_id')=? AND json_extract(after_json,'$.version')<=? "
         "AND (? IS NULL OR json_extract(after_json,'$.version')=?) END",
-        (rx["prescription_id"], json.dumps(kinds), rx["patient_id"], rx["prescription_id"], rx["version"], version, version))
+        (rx["prescription_id"], json.dumps(kinds), rx["patient_id"], rx["prescription_id"], through, version, version))
     editions, seen = {}, set()
     for row in rows:
         record = loads_dict(row[0])
@@ -347,7 +352,11 @@ def course_at(db, rx, recorded_at):
 def _saved_prescription(db, rx, version):
     if version == rx["version"]:
         return rx
-    return archived_prescriptions(db, rx, version).get(version) if version else None
+    saved = archived_prescriptions(db, rx, version).get(version) if version else None
+    if saved and version > 1:
+        # 訂正直前の行番号は監査用。変更の詳細には訂正時に返した処方を表示する。
+        saved.pop("copy_row_ids", None)
+    return saved
 
 
 def _matches_order(db, saved, order):

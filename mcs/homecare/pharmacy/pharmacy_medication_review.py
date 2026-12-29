@@ -584,6 +584,16 @@ def _include_draft(courses, source_keys, draft):
                         medication_changes=changes, voided_at=None, void_kind=None)
     source = sources.group_key(draft["source_id"], draft["institution"], draft["department"])
     source_keys[key] = source, draft["prescription_kind"]
+    return courses[key]
+
+
+def _check_current(current, decisions, reasons):
+    """今回の版で中止・保留した行も、前回の同じ薬から引き継がない。"""
+    edition = current["prescription_id"], current["version"]
+    for rows in decisions.values():
+        for key, row in rows.items():
+            if key[:2] == edition and (row.blocked or row.pending):
+                reasons[key[2]].update(row.blocked.values(), row.pending.values())
 
 
 def _unreadable(patient, issued_on, on, through):
@@ -633,9 +643,14 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     courses = _active(db, patient, ids)
     if issued_on is not None and not history.readable_changes(courses):
         return _unreadable(patient, issued_on, on, through)
-    if current and "version" not in current:
-        _include_draft(courses, source_keys, current)
+    if current:
+        if "version" not in current:
+            current = _include_draft(courses, source_keys, current)
+        result["current_reasons"] = defaultdict(set)
     recorded = _events(db, patient, courses)
+    # 別の処方の行番号は、指定された版を読み出して初めて検査できる。
+    if issued_on is not None and any("missing_row" in event["issues"] for event in recorded):
+        return _unreadable(patient, issued_on, on, through)
     evidence = payload_hash(recorded)
     items = result["items"]
     renewals = {}
@@ -651,6 +666,8 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     renewed = {}
     for day in _review_days(recorded, (courses[key] for key in ids), on, through):
         events, decisions = _resolve(recorded, day, SLOTS)
+        if current:
+            _check_current(current, decisions, result["current_reasons"])
         overlaps = _overlap_rows(events, decisions, day, source_keys)
         for item in items:
             source = item["source_key"]

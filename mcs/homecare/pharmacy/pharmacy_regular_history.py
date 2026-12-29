@@ -4,7 +4,8 @@ from datetime import date, timedelta
 
 from homecare_records import InvalidFields, record_id
 from homecare_store import Conflict
-from mcs_util import loads_dict, positive, search_fold
+from mcs_util import positive, search_fold
+from pharmacy_change_impact import audited_prescriptions
 import pharmacy_copy as copying
 import pharmacy_dosage as dosage
 from pharmacy_expected import line_timings
@@ -256,18 +257,26 @@ def _declared_positions(record):
     return record.get("copy_row_ids")
 
 
+def _corrected_positions(positions, before, after, record):
+    """訂正の行番号は直前の版を指す。手入力の指定や途中で失われた対応を薬の一致で補わない。"""
+    matches = [pos for pos, _ in _pairs(before, after)]
+    links = record.get("copy_row_ids", matches)
+    if not isinstance(links, list) or len(links) != len(matches):
+        return [None] * len(matches)
+    return [positions[pos - 1] if positive(link) and link == pos else None
+            for link, pos in zip(links, matches, strict=True)]
+
+
 def _copied_positions(db, previous, current, lines):
-    """訂正後も作成時に写した行だけを追う。追加した手入力行に過去の元行を割り当てない。"""
+    """作成時に写した行を、各版の訂正と入力中の明細を通して追う。"""
     if not current.get("prescription_id"):
         return _declared_positions(current)
-    saved = db.execute("""
-        SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' AND entity_id=?
-        GROUP BY entity_id HAVING count(*)=1""", (current["prescription_id"],)).fetchone()
-    created = saved and loads_dict(saved[0])
-    if (not created or created.get("version") != 1 or not isinstance(created.get("lines"), list)
-            or not all(isinstance(line, dict) for line in created["lines"])
-            or any(created.get(k) != current[k] for k in ("patient_id", "prescription_id", "copied_from", "copy_origin"))):
+    version = current.get("version", current.get("current_version"))
+    editions = audited_prescriptions(db, current, version)
+    if len(editions) != version or any(
+            rx.get(k) != current[k] for rx in editions.values() for k in ("copied_from", "copy_origin")):
         return [None] * len(lines)
+    created = editions[1]
     initial = copying.registered_lines(created)
     if "regular_copy" in created or "copy_row_ids" in created:
         positions = _declared_positions(created)
@@ -278,7 +287,13 @@ def _copied_positions(db, previous, current, lines):
         positions = [pos for pos, _ in _pairs(previous, initial)]
     if not isinstance(positions, list) or len(positions) != len(initial):
         return [None] * len(lines)
-    return [positions[pos - 1] if pos else None for pos, _ in _pairs(initial, lines)]
+    before = initial
+    for number in range(2, version + 1):
+        record = editions[number]
+        after = copying.registered_lines(record)
+        positions = _corrected_positions(positions, before, after, record)
+        before = after
+    return _corrected_positions(positions, before, lines, current)
 
 
 def check_copy(db, item, origin, values):
@@ -337,6 +352,7 @@ def references(db, result, current):
         if not reasons:
             row = item["rows"][pos - 1]
             reasons.update(reason for check in row["checks"] for reason in check["reasons"])
+            reasons.update(result["current_reasons"].get(index, ()))
             if not reasons:
                 source = {field: row[field] for field in ("prescription_id", "version", "position", "stored_position")}
         matches.append({"position": index, "source": source, "reasons": sorted(reasons)})

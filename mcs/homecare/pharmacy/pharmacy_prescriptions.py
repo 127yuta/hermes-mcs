@@ -904,8 +904,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
 
     lifecycle.prescription_changed_tx(db, after, actor=actor, previously_stale={key for key, _, stale in links if stale})
     saved = dict(after)
-    if "medication_withdrawals" in prep:
-        saved["medication_withdrawals"] = prep["medication_withdrawals"]
+    for field in ("medication_withdrawals", "copy_row_ids"):
+        if field in prep:
+            saved[field] = prep[field]
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
@@ -1226,15 +1227,13 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
             expected_previous_key=expected_previous_key, documents=documents)
         if copied_from is not None:
             shown["copied_from"] = copied_from
-            if "copy_row_ids" in prep:
-                shown["copy_row_ids"] = prep["copy_row_ids"]
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
         origin = fields or {}
     if origin.get("read_source_kind"):
         shown.update(read_source_kind=origin["read_source_kind"], dispensed_on=origin.get("dispensed_on"))
     if "instructions" in prep:
         shown["instructions"] = prep["instructions"]
-    for field in medication.INPUTS:
+    for field in (*medication.INPUTS, "copy_row_ids"):
         if field in prep:
             shown[field] = prep[field]
     result = {**row, **shown, "prescription_id": prescription_id, "lines": lines,
