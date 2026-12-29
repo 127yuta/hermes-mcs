@@ -186,6 +186,24 @@ def _retained(before, items, lines, withdrawals):
     return retained
 
 
+def _retained_rows(editions, before, lines):
+    """自処方の旧行が今回も残るかを、並べ替えやRpの振り直しに依存せず照合する。"""
+    if not before:
+        return {}
+    retained = {}
+    positions = None
+    for (key, version), rx in editions.items():
+        if key != before["prescription_id"]:
+            continue
+        if positions is None:
+            positions = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(lines), 1)}
+        source = before if version == before["version"] else rx
+        for pos, identity in enumerate(instructions.course_line_keys(source["lines"]), 1):
+            if identity in positions:
+                retained[key, version, pos] = positions[identity]
+    return retained
+
+
 def _check_reason(item, reason, previous, prior, before, lines, db):
     """変更理由は既存の行対と版が一致するときだけ参照する。理由そのものは登録しない。"""
     if (not reason or item["reason_version"] != reason["version"]
@@ -273,6 +291,7 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
     retained = _retained(before, items, lines, withdrawals)
     courses = load_courses(db, patient, {key for key, _ in refs})
     editions = source_editions(db, courses, refs)
+    retained_rows = _retained_rows(editions, before, lines)
     reasons = medication_evidence(db, patient, {item["reason_id"] for item in items if "reason_id" in item})
     for i, item in enumerate(items):
         field = f"medication_changes.{i + 1}"
@@ -286,6 +305,10 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
                 if (not rx or courses[key]["voided_at"] is not None or i not in retained
                         and key != (before or {}).get("prescription_id") and courses[key]["version"] != version):
                     raise Conflict("version_conflict")
+                # 今回の行自体の訂正は旧版を参照できる。別に残す旧行は今回の表示順で指定する。
+                kept = retained_rows.get((key, version, previous["position"]))
+                if kept and kept != item.get("position"):
+                    raise InvalidFields([field + ".previous"])
                 source = rx["lines"]
             if previous["position"] > len(source):
                 raise InvalidFields([field + ".previous"])

@@ -22,6 +22,7 @@ _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
+_RowKey = tuple[int, int, int]
 
 
 def _line(rx, position):
@@ -83,7 +84,9 @@ def _affected(event):
 
 def _start(event):
     item = event["item"]
-    first = item.get("first_timing") or min(_affected(event), key=SLOTS.index, default=None)
+    # 再開の履歴は旧行に属するが、初回の服用時点は再開する行から取る。
+    slots = (item["timings"] or event["slots"]["after"]) if item["relation"] == "resume" else _affected(event)
+    first = item.get("first_timing") or min(slots, key=SLOTS.index, default=None)
     return item.get("starts_on", ""), SLOTS.index(first) if first else -1
 
 
@@ -346,15 +349,30 @@ def _window(on, through):
     return on, through
 
 
-def _copy_warning(ref, event, slot, effective, reason):
+@dataclass(slots=True)
+class _Overlaps:
+    """照合日の有効な時点と、重複の確認が不要な行の組み合わせ。"""
+    paired: dict[tuple[_RowKey, str], set[_RowKey]]
+    inactive: set[tuple[_RowKey, str]]
+    effective: list[set[str]]
+    sources: dict[int, str]
+
+    def unpaired(self, key, other, slot):
+        return (key != other and (key, slot) not in self.inactive and (other, slot) not in self.inactive
+                and other not in self.paired.get((key, slot), ()))
+
+
+def _copy_warning(ref, event, slot, overlaps, index, reason):
     """複製固有の制約だけを加える。旧行・今回の行の有効性は時点ごとの判定に従う。"""
     item, key = event["item"], _key(ref)
     state = event["timings"][slot]["state"]
     previous = item.get("previous")
     original = _key(event["before"])
-    same = _key(event["after"]) == key
+    after = _key(event["after"])
+    same = after == key
     linked = original == key
     role, relation = item.get("role"), item["relation"]
+    effective = overlaps.effective[index]
     if ("previous_changed" in event["issues"] and previous.get("prescription_id") == key[0]
             and state != "unaffected" and not same):
         # 自処方の旧版を参照した訂正は有効。別の処方の参照切れだけを該当時点で保留する。
@@ -362,11 +380,16 @@ def _copy_warning(ref, event, slot, effective, reason):
             return "previous_changed"
     if not same and effective:
         drug = product(ref["line"])
-        same_drug = drug and drug == product(event["after"]["line"])
+        same_source = overlaps.sources[key[0]] == overlaps.sources[after[0]]
+        same_drug = same_source and drug and drug == product(event["after"]["line"])
         if role == "bridge" and (same_drug or linked and state == "active"):
             return "bridge_overlap"
-        if same_drug and not previous and slot in effective and (role in ("temporary", "unknown") or relation == "unknown"):
-            return "relation_missing"
+        # 併用の指定はその行対だけに有効。定期の発行日より前の追加も、効力が残る時点で照合する。
+        if same_drug and slot in effective:
+            if relation == "add" and overlaps.unpaired(key, after, slot):
+                return "relation_missing"
+            if not previous and (role in ("temporary", "unknown") or relation == "unknown"):
+                return "relation_missing"
     if same and role in ("temporary", "bridge") and state != "unaffected" and (reason or slot in effective):
         return role if item["confirmation"] == "confirmed" and state not in _UNCERTAIN else "pending"
     return reason
@@ -392,10 +415,11 @@ def _review_days(events, items, on, through):
 
     for event in events:
         item = event["item"]
-        boundary(item.get("starts_on"))
+        start, first = _start(event)
+        boundary(start)
         boundary(item.get("ends_on"), following=True)
-        if "first_timing" in item:
-            boundary(item["starts_on"], following=True)
+        if any(SLOTS.index(slot) < first for slot in _affected(event)):
+            boundary(start, following=True)
         if "last_timing" in item:
             boundary(item["ends_on"])
         period(event["before"])
@@ -406,7 +430,7 @@ def _review_days(events, items, on, through):
     return sorted(days)
 
 
-def _overlap_rows(events, decisions, day):
+def _overlap_rows(events, decisions, day, source_keys):
     """併用と単独の臨時薬は時点ごとに、つなぎはどの時点かに適用がある日ごとに照合する。"""
     paired = defaultdict(set)
     effective = [set() for _ in events]
@@ -431,10 +455,10 @@ def _overlap_rows(events, decisions, day):
             if _within_line_period(event["after"]["line"], day) and (
                     i in row.active or _period(event, day, slot) == "active"):
                 effective[i].add(slot)
-    return paired, inactive | (standalone - regular), effective
+    return _Overlaps(paired, inactive | (standalone - regular), effective, source_keys)
 
 
-def _candidate(ref, events, decisions, effective, day):
+def _candidate(ref, events, decisions, overlaps, day):
     line = ref["line"]
     slots = sorted(line_timings(line), key=SLOTS.index)
     checks, references = {}, set()
@@ -452,7 +476,7 @@ def _candidate(ref, events, decisions, effective, day):
             row = decisions[timing].get(_key(ref))
             reasons = {**row.blocked, **row.pending} if row else {}
             for i, event in enumerate(events):
-                if issue := _copy_warning(ref, event, timing, effective[i], reasons.get(i)):
+                if issue := _copy_warning(ref, event, timing, overlaps, i, reasons.get(i)):
                     issues.add(issue)
                     references.add((event["prescription_id"], event["version"], event["number"]))
         checks[slot] = issues
@@ -470,7 +494,7 @@ def _summarize(ref):
         {"prescription_id": key, "version": version, "number": number} for key, version, number in sorted(ref["references"])]}
 
 
-def _check_overlaps(rows, skipped, paired, inactive, day):
+def _check_overlaps(rows, skipped, overlaps, day):
     """次回も複製できる行同士は、前回の終了日を過ぎていても同じ期間に重なる。"""
     others = defaultdict(list)
     for other in rows + skipped:
@@ -482,12 +506,9 @@ def _check_overlaps(rows, skipped, paired, inactive, day):
         if not product(line):
             continue
         for slot, issues in row["checks"].items():
-            if (key, slot) in inactive:
-                continue
             for other in others[product(line)]:
                 old = other["line"]
-                if (_key(other) == key or _key(other) in paired.get((key, slot), ())
-                        or (_key(other), slot) in inactive):
+                if not overlaps.unpaired(key, _key(other), slot):
                     continue
                 if other["prescription_id"] == row["prescription_id"] and old["line_kind"] != line["line_kind"]:
                     continue
@@ -510,8 +531,10 @@ def _regular(db, patient, on, through, used=()):
         return {"patient_id": patient, "on": on, "through": through, "items": [], "omitted": choices.get("previous_omitted")}
     ids = {row["prescription_id"] for row in anchors.values()}
     later = defaultdict(list)
+    source_keys = {}
     for row in prescriptions.history_headers(db, patient):
         source = sources.group_key(row["source_key"], row["institution"], row["department"])
+        source_keys[row["prescription_id"]] = source
         if (source in anchors and row["prescription_kind"] != "regular"
                 and anchors[source]["issued_on"] <= row["issued_on"] <= through):
             later[source].append(row["prescription_id"])
@@ -530,10 +553,10 @@ def _regular(db, patient, on, through, used=()):
         items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
     for day in _review_days(recorded, items, on, through):
         events, decisions = _resolve(recorded, day, SLOTS)
-        paired, inactive, effective = _overlap_rows(events, decisions, day)
+        overlaps = _overlap_rows(events, decisions, day, source_keys)
         for item in items:
-            rows = [_candidate(ref, events, decisions, effective, day) for ref in item["rows"]]
-            _check_overlaps(rows, item["skipped"], paired, inactive, day)
+            rows = [_candidate(ref, events, decisions, overlaps, day) for ref in item["rows"]]
+            _check_overlaps(rows, item["skipped"], overlaps, day)
             for ref, row in zip(item["rows"], rows, strict=True):
                 for slot, issues in row["checks"].items():
                     ref["checks"][slot].update(issues)
