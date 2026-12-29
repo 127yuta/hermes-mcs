@@ -693,7 +693,59 @@ async function checkSelectedRangeGroups(h) {
   assert.deepEqual(days(form), ["7", "28", "28", "14", "14", "28"]);
 }
 
-module.exports = [checkMixedDays, checkChoiceAndBounds, checkResumeDays, checkBlockedResume, checkReplacedDuringResume,
+// A resumed proposal must not keep a table selection the staff has since changed.
+async function checkSelectionAfterEditing(h) {
+  for (const scope of ["selected", "page"]) {
+    const form = await copy(h), {grid} = form, [, second, third] = grid.rps();
+    h.type(form, "14", second.inputs.days);
+    await settle();
+    for (const rp of [second, third]) for (const row of grid.rowsOf(rp)) grid.toggleSelection(row);
+    const toggleThird = () => {for (const row of grid.rowsOf(third)) grid.toggleSelection(row);};
+    const editThenResume = (change = () => {}, value = "14") => {
+      form.querySelector(".rx-page-find").click();
+      const range = dialog().querySelector(".rx-batch-range");
+      range.value = scope; range.listeners.change();
+      button(dialog(), "該当する剤の日数を変更").click();
+      select();
+      mark(0);
+      enter(h);
+      button(dialog(), "個別に直す").click();
+      h.type(form, value, second.inputs.days);
+      change();
+      button(form, "日数の変更に戻る").click();
+    };
+    const discarded = () => {
+      assert.ok(!dialog() && !grid.bulkDays && !form.querySelector(".rx-bulk-days"), scope);
+      assert.match(content(form), /薬や選択範囲が変わりました。対象を確認して選び直してください。/);
+      assert.deepEqual(days(form), original);
+    };
+    editThenResume(() => {
+      toggleThird();
+      assert.ok(grid.rowsOf(third).every(row => row.dataset.selected !== "1"));
+    });
+    discarded();
+    // The same holds when the selection changes under a reopened proposal.
+    toggleThird();
+    editThenResume();
+    const apply = accept();
+    toggleThird();
+    apply.click();
+    discarded();
+    toggleThird();
+    if (scope === "page") {
+      editThenResume(() => {for (const row of grid.rowsOf(third)) row.dataset.pageAway = "1";});
+      discarded();
+      for (const row of grid.rowsOf(third)) delete row.dataset.pageAway;
+    }
+    // Editing alone keeps the proposal, although the prescription itself has changed.
+    editThenResume(undefined, "21");
+    assert.match(content(dialog()), /1剤3薬　14日 → 28日/, scope);
+    accept().click();
+    assert.deepEqual(days(form), ["7", "21", "28", "14", "14", "28"], scope);
+  }
+}
+
+module.exports = [checkSelectionAfterEditing, checkMixedDays, checkChoiceAndBounds, checkResumeDays, checkBlockedResume, checkReplacedDuringResume,
   checkSplitAndRestoredDays, checkAddedDrugSplit, checkNewDrugSelection, checkContinuationBasis, checkUniformDrugSelection,
   checkRepeatedBulkDays,
   checkDayExclusions, checkMedicationLimits, checkUndoDayAdjustments,

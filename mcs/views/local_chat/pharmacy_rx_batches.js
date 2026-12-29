@@ -419,7 +419,9 @@ function rxBatchOperation(grid, field, selection, range) {
   const periodRows = field === "days" ? [] : targets.flatMap(item => item.rows);
   const stale = rxBatchStale(grid, field, plan, scope, range);
   const current = () => selection.current({checkPage: range === "page", periodRows}) && !stale();
-  return {field, origin: null, range, scope, candidates, plan, current, allowed: !reason, reason,
+  // Only a page or table range depends on the marks left in the table.
+  const sameSelection = () => range === "search" || selection.sameSelection({checkPage: range === "page"});
+  return {field, origin: null, range, scope, candidates, plan, current, sameSelection, allowed: !reason, reason,
     requiresReview: !!reason || range === "selected" && !!selection.hidden.length,
     targets: reason ? [] : targets, count, excluded};
 }
@@ -1005,6 +1007,12 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
     const valid = grid.changeScope(), canApply = grid.operationScope();
     if (!canApply()) return;
     if (guidePending(false)) return;
+    if (prior && operation && !operation.sameSelection()) {
+      close();
+      message.textContent = "薬や選択範囲が変わりました。対象を確認して選び直してください。";
+      resume();
+      return;
+    }
     // A reopened proposal is rebuilt from the current fields over the same selected rows.
     const replan = () => rxBatchPlan(grid, "days", operation?.scope, operation?.range);
     const plan = operation && !prior ? operation.plan : replan();
@@ -1045,8 +1053,9 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
       return;
     }
     // The finder's operation also guards its table selection until a proposal is reopened.
-    const changedPlan = operation && !prior ? () => !operation.current() :
+    const changedInputs = operation && !prior ? () => !operation.current() :
       rxBatchStale(grid, "days", plan, operation?.scope, operation?.range);
+    const changedPlan = () => prior && operation && !operation.sameSelection() || changedInputs();
     const owner = context();
     const stale = () => {
       if (owner !== context() || pending() || changedPlan()) return true;
