@@ -344,13 +344,16 @@ def same_daily_schedule(line, rule, targets):
 
 
 def _scoped_schedule(rule, *, line=None):
-    """選択済みの時点で照合するため、原指示を変えずに指定日の適用期間を補う。"""
+    """選択済みの時点で照合するため、原指示を変えずに暦日数から適用期間を補う。"""
     scoped = dict(rule, timings=[])
     value = rule.get("value") or {}
     dates, days = value.get("dates"), value.get("calendar_days")
     start, end = rule.get("starts_on"), rule.get("ends_on")
     # 暦日数の起点は指示に明記された片端だけ。服用日や薬品行の日付からは数えない。
-    if not dates or not days or bool(start) == bool(end):
+    if not days or bool(start) == bool(end):
+        return scoped
+    if not dates and (value.get("start_basis") == "unknown"
+                      or value["pattern"] not in ("daily", "every_other_day", "weekdays")):
         return scoped
     anchor = datetime.date.fromisoformat(start or end)
     span = datetime.timedelta(days=days - 1)
@@ -361,10 +364,10 @@ def _scoped_schedule(rule, *, line=None):
     # 指示単独の照合では、暦日数と矛盾していても指定された服用日を外さない。
     # 薬品行の確定期間を調べるときは、補った側の境界が行の記載を越えないようにする。
     if start:
-        last = max(dates[-1], other.isoformat())
+        last = max(dates[-1], other.isoformat()) if dates else other.isoformat()
         scoped["ends_on"] = min(last, line["ended_on"]) if line and line.get("ended_on") else last
     else:
-        first = min(dates[0], other.isoformat())
+        first = min(dates[0], other.isoformat()) if dates else other.isoformat()
         scoped["starts_on"] = max(first, line["started_on"]) if line and line.get("started_on") else first
     return scoped
 

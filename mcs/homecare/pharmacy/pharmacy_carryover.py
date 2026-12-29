@@ -271,7 +271,8 @@ def _period(current, pos, old, evidence, facts, reasons, origin):
     prior = []
     if old:
         previous = evidence.previous
-        start, end, next_day = evidence.ends[pos]
+        window = evidence.ends[pos]
+        start, end, next_day = window.start, window.end, window.following
         before = previous["lines"][old - 1]
         for c in evidence.courses[before["position"]]:
             prior.append({"timing": c.timing, "starts_on": c.start, "ends_on": c.end, "confirmed": c.confirmed})

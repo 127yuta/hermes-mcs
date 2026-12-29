@@ -640,6 +640,17 @@ class CareTransitions(TestCase):
         self.assertCountEqual(starts[1], [evening, {"starts_on": start, "timings": ["morning"]}])
         self.assertEqual(starts[2], [evening])
 
+    def test_daily_calendar_week_uses_its_own_limits_for_the_first_dose(self):
+        drugs = [_drug(n, start="2027-01-19" if n == 4 else "2027-01-16",
+                       end="2027-01-23" if n == 5 else "2027-01-29") for n in range(1, 7)]
+        rules = [_daily(18, 24), _daily(18, None, position=2), _daily(None, 24, position=3),
+                 _daily(None, 24, position=4), _daily(18, None, position=5), _daily(None, 24, position=6)]
+        for rule in rules:
+            rule["value"].update(calendar_days=7, dose_days=7)
+        rules[-1]["value"]["start_basis"] = "unknown"
+        morning = [{"starts_on": "2027-01-18", "timings": ["morning"]}]
+        self.assertEqual(self._first_doses(drugs, rules), {1: morning, 2: morning, 3: morning})
+
     def test_all_specified_dates_must_fit_each_target_even_beyond_the_review(self):
         prior = self.issue(_drug())
         rule = dict(_schedule(16, None, [18, 25]), targets=[{"scope": "prescription"}])

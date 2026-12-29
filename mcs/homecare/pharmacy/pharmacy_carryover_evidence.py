@@ -81,7 +81,7 @@ class Evidence:
         self.courses, self.ends = history.course_windows(previous, current, links)
         self.starts = {pos: min(c.earliest for c in self.courses[previous["lines"][old - 1]["position"]])
                        for old, pos in links.items()}
-        known = [end for _, end, _ in self.ends.values()]
+        known = [window.end for window in self.ends.values()]
         self.through = max(known) if known and all(known) else None
         if self.through and self.through < min(self.starts.values()):
             self.through = None
@@ -93,7 +93,7 @@ class Evidence:
             if timing and (slots := expected.line_timings(self.current["lines"][pos - 1])) and timing not in slots:
                 continue
             if pos in self.ends:
-                through = self.ends[pos][1]
+                through = self.ends[pos].end
                 if (through and start and start > through) or (end and end < self.starts[pos]):
                     continue
             self.items[pos].append({"kind": kind, "reference": reference, "reasons": sorted(set(reasons)),
@@ -207,7 +207,7 @@ class Evidence:
                 self.history["residuals"] = "unknown"
                 self.add(self.links.values(), "supply", {}, ["history_unchecked"])
                 continue
-            affected = [pos for old, pos in self.links.items() if self.ends[pos][2] == basis["date"] or (
+            affected = [pos for old, pos in self.links.items() if self.ends[pos].following == basis["date"] or (
                 basis["prescription_id"] == self.previous["prescription_id"]
                 and basis["position"] == self.previous["lines"][old - 1]["position"])]
             ref = {k: item[k] for k in ("adjustment_id", "version", "basis_prescription_id", "adjusted_on",
@@ -284,7 +284,7 @@ class Evidence:
                 if n not in stored:
                     continue
                 reasons = set(item["reasons"])
-                if self.ends[stored[n]][1] and "proposed_end_unknown" in reasons:
+                if self.ends[stored[n]].end and "proposed_end_unknown" in reasons:
                     reasons.remove("proposed_end_unknown")
                     if not reasons:
                         continue
@@ -404,7 +404,7 @@ class Evidence:
         boundary = min(self.starts.values()) or "0001-01-01"
         # 期間未定の行で全体の終端が開いても、ほかの行は包装の最終日まで服用日を区別する。
         first = min([self.previous["issued_on"], *(day for day in self.starts.values() if day)])
-        last = max((end for _, end, _ in self.ends.values() if end), default=current["issued_on"])
+        last = max((w.end for w in self.ends.values() if w.end), default=current["issued_on"])
         windows = review._review_intervals(courses, events, editions, source_keys, boundary,
                                           self.through or "9999-12-31", bounded, detail=(first, last))
         spans = defaultdict(list)

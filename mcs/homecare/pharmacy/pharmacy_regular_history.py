@@ -1,5 +1,6 @@
 """今回の処方日を基準に、前回の定期の版と薬ごとの引継ぎ元を特定する。"""
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from homecare_records import InvalidFields, calendar_date, record_id
@@ -286,6 +287,15 @@ def _pairs(previous, current):
         yield pos, None if pos else issue or "no_unique_match"
 
 
+@dataclass(frozen=True, slots=True)
+class CourseWindow:
+    """今回の通常期間と、その行に一意に対応する前回の処方・版・表示行。"""
+    start: str | None
+    end: str | None
+    following: str | None
+    source: tuple[int, int, int]
+
+
 def course_windows(previous, current, links):
     """一意に対応した行の通常期間を照合用に求める。日付の自動入力可否は別に判定する。"""
     courses = transitions._by_position(transitions._courses(previous))
@@ -297,7 +307,7 @@ def course_windows(previous, current, links):
         line = current["lines"][pos - 1]
         start = line.get("started_on") or following
         end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
-        windows[pos] = start, end, following
+        windows[pos] = CourseWindow(start, end, following, (previous["prescription_id"], previous["version"], old))
     return courses, windows
 
 

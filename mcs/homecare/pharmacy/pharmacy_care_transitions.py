@@ -85,7 +85,7 @@ def _instruction_first_day(line, rule, period):
     if value.get("start_basis") == "unknown":
         return None
     if value["pattern"] == "daily":
-        start, detail = expected._schedule_dates(line, rule)
+        start, detail = expected._schedule_dates(line, expected._scoped_schedule(rule, line=line))
         if not start or not detail:
             return None
         span = calendar_span(start, detail["end"].isoformat())
