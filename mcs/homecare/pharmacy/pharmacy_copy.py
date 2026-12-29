@@ -992,13 +992,13 @@ def display_differences(comparison):
 _UNSET = object()
 
 
-def course_details(previous, current, *, generics=_UNSET):
+def course_details(previous, current, *, generics=_UNSET, include_line_pairs=False):
     """Use the same matching and wording for review and display."""
     if not previous:
         return {"differences": [], "marks": {"lines": [], "missing": [], "groups": [], "mixes": []}}
     if generics is _UNSET:
         generics = generic_resolver()
-    return _course_details(previous, current, generics)
+    return _course_details(previous, current, generics, include_line_pairs=include_line_pairs)
 
 
 def _previous(db, rx, key, skip=(), *, regular_only=False):

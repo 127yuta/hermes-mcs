@@ -307,7 +307,7 @@ function rxWriteScope(form, patientId) {
 async function rxResolveConflict(record, active, label, open, sameVersion, editing = false) {
   if (!active()) return;
   const {patient_id: patient, prescription_id: id} = record;
-  const result = await api("hc/pharmacy/prescriptions", {patient, id}).catch(() => null);
+  const result = await rxPrescriptionDetail(patient, id).catch(() => null);
   if (!active()) return;
   const latest = result?.items?.[0];
   if (latest?.patient_id !== patient || latest.prescription_id !== id ||
@@ -431,7 +431,7 @@ function rxDrawMarks(grid, data) {
   for (const node of grid.diffNodes || []) node.remove();
   grid.diffNodes = [];
   const marks = data?.previous && data.marks;
-  if (!marks) return;
+  if (!marks) {grid.setComparison?.(data); return;}
   const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
   const seen = new Map();
   const show = (target, state, text) => {
@@ -482,6 +482,7 @@ function rxDrawMarks(grid, data) {
       }
     }
   }
+  grid.setComparison?.(data);
 }
 
 // A shared visible-time clock keeps no reference to any editor after navigation.
@@ -762,7 +763,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
-  const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
+  const grid = rxGrid(record, {patientId, copied: Boolean(copiedFrom), changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
     leave: () => {memo.open = true; focusField(note);}, reviewTarget: () => save,
     message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
@@ -795,7 +796,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   kind.setAttribute("aria-label", "定期・臨時");
   // An unchosen kind stays a valid record, which the readers treat as an estimate (#1122): say so next to 未入力.
   const kindNote = el("p", "", "hc-quiet rx-kind-note", {role: "status"});
-  const syncKindNote = () => {kindNote.textContent = kind.value ? "" : "未入力は推定扱い";};
+  grid.prescriptionKind = () => kind.value;
+  const syncKindNote = () => {
+    kindNote.textContent = kind.value ? "" : "未入力は推定扱い";
+    for (const rp of grid.rps()) rp.refreshHead();
+  };
   for (const type of ["input", "change"]) kind.addEventListener(type, syncKindNote);
   syncKindNote();
   const date = el("div", null, "rx-date", rxLabeled(dateLabel, issued, "rx-field rx-field-date"));
@@ -1175,7 +1180,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const asRequest = (input, linkOverride = null) => {
     if (current) return {id: current.prescription_id, expected_version: current.version, values: input,
-      ...(current.paper_origin && hc.actor ? {actor: hc.actor} : {})};
+      ...(hc.actor ? {actor: hc.actor} : {})};
     const link = linkOverride || dispensingLink();
     const reviewInfo = link ? form.reviewPatient?.() : null;
     return {
@@ -1248,6 +1253,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
       () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
     if (data) outlook.replaceChildren(...comparisonParts(data));
   };
+  // A failed check invalidates dispensing for the entire prescription. Simply
+  // opening a legacy record or waiting for the next check does not.
+  const comparisonFailed = () => {
+    grid.clearDispensingDays();
+    drawComparison(null);
+  };
   let referenceError;
   const readError = error => {
     const ref = rxMedicationConflict(error);
@@ -1279,6 +1290,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     previewPaused = !canUseRead();
     if (busy || blocked || form.rxComposing || previewPaused || !current && linkage?.problem()) return;
     if (rxProblems(form).length) {
+      comparisonFailed();
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
     }
@@ -1292,7 +1304,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       drawComparison(data);
     } catch (error) {
       if (turn !== previewTurn || !scope.current()) return;
-      drawComparison(null);
+      comparisonFailed();
       const reason = readError(error);
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {
@@ -1727,6 +1739,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     defaults?.invalidate();
     clearResume();
     previewTurn++;
+    grid.clearDispensingDays();
     closeOriginal();
     sourcePicker.hidden = true;
     sourcePicker.replaceChildren();
@@ -1929,6 +1942,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const missing = () => {
     const issues = rxProblems(form);
     if (!issues.length) return false;
+    comparisonFailed();
     // The workspace must be interactive before jumping to a field.
     if (readFocus && busy) lock(false);
     return refreshProblems(true, issues);
@@ -2247,7 +2261,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     entryPhase = conflict ? "conflict" : error.fields?.length ? "invalid" : "";
     showState();
     if (conflict && !active()) {lock(false); return;}
-    drawComparison(null);
+    comparisonFailed();
     outlook.replaceChildren(el("h3", "前回との違い"), el("p", "もう一度確認すると、比較結果を表示します。", "hc-quiet"));
     saveFailed(error, save, message, !current);
     blocked = save.disabled;
@@ -2355,6 +2369,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     defaults?.remove();
     priorNotes.remove();
     correcting = false;
+    drawComparison(null);
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
     grid.medication.load(current);

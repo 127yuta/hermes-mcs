@@ -1985,6 +1985,36 @@ class TestPaperTrace(TestCase):
         with self.assertRaisesRegex(Conflict, "^read_registered$"):
             self.write("preview", held)
 
+    def test_manual_prescription_preview_keeps_linked_days_only_for_the_same_work(self):
+        # Same normalized prescription as the paper case, but registered by hand without a read or paper.
+        values = self.request()["values"]
+        saved = self.save({"values": values})
+        key = saved["prescription_id"]
+        edit = {"id": key, "expected_version": 1, "values": {"note": "合成の訂正メモ"}}
+        assert "three_layer" not in self.write("preview", edit)
+        book = self.scan("book")
+        with transaction(self.db):
+            held = documents.create_tx(self.db, REGISTRY, self.pid, book["read_id"], actor=self.actor,
+                                       allowed=None, expected_patient_version=1)
+            documents.append_version_tx(self.db, REGISTRY, self.pid, held["read_source_id"], actor=self.actor,
+                                        allowed=None, expected_patient_version=1, expected_version=1, state="linked",
+                                        prescription_id=key, prescription_version=1,
+                                        pairs=[{"source_position": 1, "prescription_position": 1}])
+        history = self.history(key)["three_layer"]
+        assert not history["layers"]["paper_origin"]["present"]
+        assert history["layers"]["registered"]["lines"][0]["days"] == 14
+        assert history["layers"]["dispensed"]["lines"][0]["days"] == 10
+        unchanged = self.write("preview", edit)["three_layer"]
+        assert unchanged["dispensing_sources"] == history["dispensing_sources"]
+        assert unchanged["comparisons"]["registered_vs_dispensed"] == history["comparisons"]["registered_vs_dispensed"]
+        assert not unchanged.get("recheck_dispensing")
+        changed = {**edit, "values": {"lines": [{**values["lines"][0], "days": 21}],
+                                       "prep_groups": [], "mixes": []}}
+        preview = self.write("preview", changed)["three_layer"]
+        stale, = preview["dispensing_sources"]
+        assert preview["recheck_dispensing"] and not stale["pairs"] and not stale["comparisons"]
+        assert self.history(key)["three_layer"] == history
+
     def test_combined_history_and_standalone_reviews_share_axes_and_hide_stale_evidence(self):
         book = self.scan("book")
         with transaction(self.db):

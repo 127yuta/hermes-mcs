@@ -1652,8 +1652,9 @@ def _write_prescription_preview(db, body, op, ctx):
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
     if "paper_origin" in draft:
         shown["paper_origin"] = draft["paper_origin"]
-        if prescription_id is not None:
-            dispensing_api.attach_correction_reviews(db, draft, ctx)
+    if prescription_id is not None:
+        dispensing_api.attach_correction_reviews(db, draft, ctx)
+    if "three_layer" in draft:
         shown["three_layer"] = draft["three_layer"]
     if combined is not None:
         review = shown["dispensing_link"] = combined["dispensing_link"]
@@ -1671,6 +1672,8 @@ def _write_prescription_preview(db, body, op, ctx):
             else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"], instructions=draft.get("instructions")),
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": copying.reference(previous),
+            "previous_period_confirmed": (previous.get("period_confirmed_by") is not None) if previous else None,
+            "line_pairs": [[old, new] for old, new in sorted(selection["line_pairs"].items())] if "line_pairs" in selection else [],
             "differences": selection["differences"], "marks": selection["marks"]}
 
 
