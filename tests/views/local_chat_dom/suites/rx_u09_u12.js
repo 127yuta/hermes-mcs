@@ -1621,6 +1621,63 @@ async function checkPeriodAcrossTasks(task, delayed, edit, order) {
   }
 }
 
+async function checkPeriodPatientFailure(edit, source) {
+  const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const item = h.run("rxEntry")(record, () => {}), route = "hc/pharmacy/prescriptions";
+  document.body.append(item);
+  try {
+    item.open = true;
+    item.ontoggle();
+    if (edit) await button(item, "直す").onclick();
+    await settle();
+    const panel = item.querySelector(edit ? ".rx-workspace" : ".rx-read");
+    const confirm = button(panel, "服用期間を確定する（薬剤師）");
+    const status = () => panel.querySelector(".rx-period-status").children.find(node => node.getAttribute("role") === "status").textContent;
+    const interrupt = () => {
+      document.hidden = true;
+      item.entryVisibility(true);
+      panel.entryVisibility(true);
+      document.hidden = false;
+      return panel.entryVisibility(false);
+    };
+    h.answers[route] = source === "failed" ? null : {items: [source === "changed" ? {...record, version: 4} : record]};
+    h.answers["hc/patient"] = null;
+    if (edit) {
+      button(panel, "差分・確認").click();
+      assert.equal(panel.querySelector(".rx-options").nextElementSibling, panel.querySelector(".rx-comparison"));
+      const note = panel.querySelector('[name="note"]');
+      h.type(panel, "残す合成メモ", note);
+      await interrupt();
+    } else {
+      h.review(async () => {await interrupt(); return true;});
+      await confirm.onclick();
+    }
+    await settle();
+    assert.equal(confirm.getAttribute("aria-disabled"), "true");
+    const guide = panel.querySelector(".rx-entry-return");
+    if (source === "same") {
+      assert.match(content(guide), /患者情報を確認できません/);
+      assert.match(status(), /確定を保留/);
+      assert.doesNotMatch(status(), /できませんでした|履歴を更新/);
+      h.answers["hc/patient"] = {patient: h.patient};
+      await button(guide, "もう一度確認").onclick();
+      assert.equal(status(), "");
+      assert.ok(guide.hidden && confirm.getAttribute("aria-disabled") !== "true");
+    } else assert.match(status(), /履歴を更新/);
+    if (edit) {
+      assert.equal(panel.querySelector('[name="note"]').value, "残す合成メモ");
+      assert.equal(panel.dataset.unsaved, "true");
+    }
+    assert.equal(h.reviews.length, Number(!edit));
+    assert.ok(!h.posts.some(([path]) => /prescription\.(update|confirm-periods)$/.test(path)));
+  } finally {
+    document.hidden = hidden;
+    item.remove();
+    h.restore();
+  }
+}
+
 async function checkCorrectionPeriodEdition(result) {
   const h = rxWorkspaceHarness({pharmacist: true}), hidden = document.hidden;
   const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
@@ -2375,6 +2432,9 @@ const sendPermissions = [false, true].flatMap(clinical => (clinical ? ["create",
 
 module.exports = [
   ...sendPermissions, ...acrossTasks,
+  ...[false, true].flatMap(edit => ["same", "changed", "failed"].map(source =>
+    whenPharmacy(collected("u09_patient_failure_" + (edit ? "edit_" : "read_") + source,
+      () => checkPeriodPatientFailure(edit, source))))),
   ...[false, true].flatMap(edit => ["newer", "same", "slow", "again", "patient", "retry"].map(result =>
     whenPharmacy(collected("u09_period_switch_" + (edit ? "edit_" : "read_") + result,
       () => checkPeriodPanelWhileChecking(edit, result))))),

@@ -1,7 +1,7 @@
 "use strict";
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
-const {StubEvent, button, content, document, settle} = require("../runtime");
+const {StubEvent, button, content, document, sandbox, settle} = require("../runtime");
 const {rxElectronicLine, rxPreviousRecord, rxSplitFill, rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -571,8 +571,10 @@ function replacementRecords() {
   }));
 }
 
-async function checkReplacementStaff(change, timing) {
+async function withPendingReplacement(check) {
   const h = rxWorkspaceHarness(), hidden = document.hidden;
+  const user = h.model.user;
+  h.model.user = h.model.staff[0];
   h.model.meta.write_level = "nonclinical_write";
   const records = replacementRecords(), previous = records.map(sourceOf);
   const page = ({id}) => ({items: records.filter(row => row.prescription_id === id), previous});
@@ -583,6 +585,8 @@ async function checkReplacementStaff(change, timing) {
     await settle();
     const issued = form.querySelector('[name="issued_on"]');
     h.type(form, "2026-12-23", issued);
+    const note = form.querySelector('[name="note"]');
+    h.type(form, "残す合成メモ", note);
     const pending = new Map();
     h.answers[route] = params => new Promise(resolve => pending.set(params.id, () => resolve(page(params))));
     document.hidden = true;
@@ -596,6 +600,17 @@ async function checkReplacementStaff(change, timing) {
     assert.equal(h.reviews[0].accept, "置き換える");
     assert.deepEqual([...pending.keys()], [7, 8]);
     h.answers[route] = page;
+    await check({h, form, issued, note, pending, page});
+  } finally {
+    h.model.user = user;
+    document.hidden = hidden;
+    form.remove();
+    h.restore();
+  }
+}
+
+async function checkReplacementStaff(change, timing) {
+  await withPendingReplacement(async ({h, form, issued, pending}) => {
     if (timing !== "reading") {
       document.hidden = true;
       form.entryVisibility(true);
@@ -627,9 +642,111 @@ async function checkReplacementStaff(change, timing) {
     await form.onsubmit({preventDefault() {}});
     assert.equal(h.created().length, Number(allowed));
     if (allowed) assert.equal(h.created()[0][1].values.copied_from, 8);
+  });
+}
+
+async function checkReplacementRecovery(change, timing) {
+  await withPendingReplacement(async ({h, form, issued, note, pending, page}) => {
+    const staff = h.model.staff, install = h.run("installStaff");
+    const suggestion = form.querySelector(".rx-start-suggestion");
+    const details = [];
+    h.answers[route] = params => {details.push(params.id); return page(params);};
+    document.hidden = true;
+    form.entryVisibility(true);
+    const loseStaff = () => install(change === "missing" ? [] : [{...staff[0], active: false}]);
+    if (timing === "hidden") {pending.get(8)(); await settle();}
+    if (change === "patient") h.answers["hc/patient"] = null;
+    else if (timing === "hidden") loseStaff();
+    document.hidden = false;
+    await form.entryVisibility(false);
+    if (timing !== "hidden") {
+      if (change === "patient") h.answers["hc/patient"] = {patient: h.patient};
+      else {
+        assert.ok(!suggestion.hidden && !suggestion.disabled);
+        if (timing === "press") {
+          // Also guard the handler itself, without the roster refresh notification.
+          h.model.staff = [];
+          suggestion.click();
+        } else loseStaff();
+        if (timing === "early") install(staff);
+      }
+      pending.get(8)();
+      await settle();
+    }
+    pending.get(7)();
+    await settle();
+    assert.equal(form.grid.collect().lines[0].started_on, null);
+    assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
+    assert.equal(h.created().length, 0);
+    const seen = details.length;
+    if (change === "patient") {
+      h.answers["hc/patient"] = {patient: h.patient};
+      assert.ok(!form.querySelector(".rx-entry-return").hidden);
+      await button(form.querySelector(".rx-entry-return"), "もう一度確認").onclick();
+    } else {
+      install(staff);
+      button(form, "差分・確認").click();
+      button(form, "入力に戻る").click();
+    }
+    await settle();
+    assert.equal(issued.value, "2026-12-23");
+    assert.equal(note.value, "残す合成メモ");
+    assert.equal(form.grid.viewSource().prescription_id, 7);
+    assert.deepEqual(details.slice(seen), [7], "retry checks only the copy still in the editor");
+    assert.equal(form.dataset.unsaved, "true");
+    assert.ok(form.entryResume.ready() && !suggestion.disabled && !suggestion.hidden);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 0);
+    assert.ok(!h.posts.some(([path]) => path.endsWith("/editor-draft")));
+    // Only a new decision can replace A, even for the same operator.
+    await form.querySelector(".rx-do").onclick();
+    form.querySelector(".rx-do-menu").querySelectorAll("button")[0].click();
+    await settle();
+    assert.equal(h.reviews.length, 2);
+    assert.equal(form.grid.viewSource().prescription_id, 8);
+    assert.equal(issued.value, "");
+  });
+}
+
+async function checkStaffDraft() {
+  const h = rxWorkspaceHarness(), {user, staff, editorDrafts} = h.model, crypto = sandbox.crypto;
+  const install = h.run("installStaff"), record = rxPreviousRecord();
+  h.model.user = staff[0];
+  h.model.editorDrafts = true;
+  sandbox.crypto = {subtle: {digest: async () => new Uint8Array(32)}};
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  try {
+    h.answers[route] = {items: [record]};
+    const drafts = [];
+    h.writes["editor-draft"] = ({op, value}) => {
+      drafts.push(op);
+      return {ok: true, data: {value: value ?? null, version: "a".repeat(64)}};
+    };
+    // The synthetic DOM does not handle the draft field selector or attribute presence.
+    const note = form.querySelector('[name="note"]'), query = form.querySelectorAll.bind(form), matches = form.matches.bind(form);
+    form.querySelectorAll = selector => selector.includes("select:not([multiple])") ? [note] : query(selector);
+    form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(selector);
+    note.hasAttribute = name => note.getAttribute(name) !== null;
+    note.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    await settle();
+    h.type(form, "残す合成メモ", note);
+    install([]);
+    h.flush();
+    await settle();
+    assert.deepEqual(drafts, ["read"]);
+    install(staff);
+    form.focusEntry();
+    await settle();
+    h.flush();
+    await settle();
+    assert.deepEqual(drafts, ["read", "save"]);
+    assert.equal(note.value, "残す合成メモ");
+    assert.equal(h.updated().length, 0);
   } finally {
-    document.hidden = hidden;
     form.remove();
+    Object.assign(h.model, {user, editorDrafts});
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
     h.restore();
   }
 }
@@ -1339,6 +1456,10 @@ const pendingCopies = ["patient", "clinical", "early", "added", "omitted", "empt
   whenPharmacy(collected("1720 pending copy " + result, () => checkPendingCopy(result))));
 const retainedCopies = [true, false].map(changed =>
   whenPharmacy(collected("1720 retained copy " + (changed ? "changed" : "same"), () => checkRetainedCopy(changed))));
+const recovery = ["inactive", "missing"].flatMap(change =>
+  ["hidden", "first", "early"].map(timing => [change, timing])).concat([["missing", "press"], ["patient", "hidden"], ["patient", "first"]])
+  .map(([change, timing]) => whenPharmacy(collected("1720 recovery " + change + " " + timing,
+    () => checkReplacementRecovery(change, timing))));
 const replacementStaff = ["reading", "hidden", "returned"].flatMap(timing =>
   ["inactive", "missing", "unqualified"].map(change =>
     whenPharmacy(collected("1720 replacement staff " + timing + " " + change, () => checkReplacementStaff(change, timing)))));
@@ -1353,5 +1474,6 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
   whenPharmacy(collected("1655 " + test.name, test))).concat(pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
-    replacementStaff, interruptedPatients, interruptedLists, ["retry", "failed", "replace"].map(step =>
+    replacementStaff, recovery, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
+    ["retry", "failed", "replace"].map(step =>
       whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));
