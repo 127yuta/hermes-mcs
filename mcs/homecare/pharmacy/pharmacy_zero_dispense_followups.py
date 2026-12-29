@@ -1,0 +1,232 @@
+"""残薬のため交付しなかった継続予定薬を、元の処方版と行から今回の処方群に照合する。"""
+from collections import defaultdict
+
+from homecare_records import calendar_date
+from mcs_util import payload_hash, positive, search_fold
+from pharmacy_drug_links import drug_key
+from pharmacy_rx_products import valid_product_code
+from pharmacy_sources import group_key
+
+_SOURCE = ("source_prescription_id", "source_prescription_version", "source_position")
+_RESOLVED = ("stop", "switch", "replace", "transfer")
+_EVIDENCE = ("adjustment_id", "version", "prescription_id", "prescription_version", "inquiry_id", "inquiry_version", "outcome")
+
+
+def _visible(row, patient):
+    return positive(row.get("patient_id")) and row["patient_id"] == patient and row.get("authorized") is True
+
+
+def _latest(rows, patient, field):
+    """取消や失効も含めて最新版を選ぶ。古い比較結果から有効な記録を復元しない。"""
+    found = {}
+    for row in rows:
+        if not _visible(row, patient):
+            continue
+        ident = row.get(field)
+        if not positive(ident) or not positive(row.get("version")):
+            return None
+        other = found.get(ident)
+        if not other or row["version"] > other["version"]:
+            found[ident] = row
+        elif row["version"] == other["version"] and row != other:
+            # 経路だけが違う同一の根拠を許す。同じ版で内容が違えば入力順で選ばない。
+            if {**row, "via": None} != {**other, "via": None}:
+                return None
+    return found
+
+
+def _key(row):
+    key = tuple(row.get(k) for k in _SOURCE)
+    return key if all(map(positive, key)) else None
+
+
+def _series(rx):
+    source = rx.get("source_key")
+    if positive(source) and "institution" in rx and "department" in rx:
+        return group_key(source, rx["institution"], rx["department"]), search_fold(rx["department"] or "")
+
+
+def _unread(rx):
+    return (rx.get("original_read") is not True or not rx.get("lines") or rx.get("unreadable_targets")
+            or not calendar_date(rx.get("issued_on")))
+
+
+def _edition(record, rx):
+    return (positive(record.get("prescription_id")) and positive(record.get("prescription_version"))
+            and rx["version"] == record["prescription_version"] and rx["voided_at"] is None)
+
+
+def _basis(record, source, previous, current, inquiry):
+    if record.get("cancelled_at") is not None:
+        return "cancelled"
+    if ("cancelled_at" not in record or record.get("category") != "residual"
+            or record.get("outcome") not in ("not_dispensed", "removed")):
+        return "origin_unknown"
+    if record.get("scope") != "linked":
+        return "scope_unknown"
+    if not _edition(record, previous):
+        return "previous_changed"
+    if source["voided_at"] is not None or source["version"] != record["source_prescription_version"]:
+        return "source_changed"
+    if any(_unread(rx) for rx in (source, previous, current)):
+        return "unreadable"
+    if record["source_position"] > len(source["lines"]):
+        return "source_changed"
+    if not source["issued_on"] < previous["issued_on"] < current["issued_on"]:
+        return "period_unknown"
+    series = _series(source)
+    if not series or _series(previous) != series or _series(current) != series:
+        return "source_changed"
+    if not inquiry and record.get("inquiry_version") is not None:
+        return "answer_changed"
+    if inquiry:
+        if inquiry.get("status") in ("withdrawn", "rejected"):
+            return "withdrawn"
+        if (inquiry.get("category") != "residual" or inquiry.get("status") not in ("reflected", "partial")
+                or inquiry.get("content_changed") or inquiry.get("target_voided_at") is not None
+                or inquiry.get("reflected_voided_at") is not None
+                or not positive(record.get("inquiry_id")) or not positive(record.get("inquiry_version"))
+                or inquiry["version"] != record.get("inquiry_version")
+                or inquiry.get("reflected_prescription_id") != previous["prescription_id"]
+                or inquiry.get("reflected_version") != previous["version"]):
+            return "answer_changed"
+    if source.get("prescription_kind") == "temporary" or record.get("role") in ("temporary", "bridge"):
+        end = source["lines"][record["source_position"] - 1].get("ended_on")
+        return "ended" if calendar_date(end) and end < current["issued_on"] else "continuation_unknown"
+    if record.get("role") != "continue":
+        return "continuation_unknown"
+    return None
+
+
+def _product(line):
+    if valid_product_code(line.get("code_system"), line.get("drug_code")):
+        return drug_key(line)
+
+
+def _compare(source, position, papers, decisions, courses, origins):
+    """記載の有無と、包装を参照できる行の対応は別に確かめる。"""
+    line = source["lines"][position - 1]
+    key, name = _product(line), search_fold(line.get("drug_name"))
+    if not key or not name:
+        return "unresolved", "product_unknown"
+    links, resolved = set(), set()
+    for decision in decisions:
+        target = courses[decision["prescription_id"]]
+        if (not _edition(decision, target) or _unread(target) or _series(target) != _series(source)
+                or not source["issued_on"] <= target["issued_on"] <= papers[0]["issued_on"]
+                or decision.get("confirmation") != "confirmed" or decision.get("scope") != "linked"):
+            return "unresolved", "decision_unknown"
+        relation = decision.get("relation")
+        if relation in _RESOLVED:
+            resolved.add(relation)
+        elif positive(decision.get("position")) and (
+                relation == "resume" or (relation == "none" and decision.get("role") == "continue")):
+            links.add((target["prescription_id"], decision.get("position")))
+        else:
+            return "unresolved", "decision_unknown"
+    if resolved:
+        if links or len(resolved) > 1:
+            return "unresolved", "decision_unknown"
+        return "excluded", resolved.pop()
+    matches = []
+    uncertain = False
+    for paper in papers:
+        if _unread(paper):
+            return "unresolved", "unreadable"
+        for index, other in enumerate(paper["lines"], 1):
+            same = key == _product(other)
+            same_name = name == search_fold(other.get("drug_name"))
+            if same and same_name and _series(paper) == _series(source):
+                matches.append((paper["prescription_id"], index))
+            elif same or same_name:
+                uncertain = True
+    if not matches:
+        if uncertain or links:
+            return "unresolved", "product_unknown"
+        return "candidates", None
+    if len(matches) == 1 and links == set(matches) and len(origins[matches[0]]) == 1 and not uncertain:
+        groups = [g["group_no"] for g in source.get("prep_groups", ())
+                  if g.get("kind") in ("one_pack", "separate") and position in g["positions"]]
+        if groups or line.get("one_pack") or line.get("pack_exclusion"):
+            ident, index = matches[0]
+            return "references", {"prescription_id": ident, "version": courses[ident]["version"],
+                                  "position": index, "group_numbers": groups}
+    return "excluded", "listed"
+
+
+def _decisions(rows, patient, courses):
+    """元行から判断を、今回の行から参照元の重複を調べる。"""
+    by_line, origins = defaultdict(list), defaultdict(set)
+    for row in rows:
+        if not _visible(row, patient) or row.get("cancelled_at") is not None:
+            continue
+        key, ident = _key(row), row.get("prescription_id")
+        if not key or key[0] not in courses or ident not in courses:
+            continue
+        by_line[key].append(row)
+        if positive(row.get("position")):
+            origins[ident, row["position"]].add(key)
+    return by_line, origins
+
+
+def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, confirmations, inquiries=()):
+    """同じ時点で読んだ処方・根拠・判断を照合する。取得失敗は空の一覧と区別して None で渡す。"""
+    result = {"status": "failed", "candidates": [], "references": [], "excluded": [], "unresolved": []}
+    if (not positive(patient_id) or not positive(current_id)
+            or any(rows is None for rows in (prescriptions, adjustments, decisions, confirmations, inquiries))):
+        return result
+    courses = _latest(prescriptions, patient_id, "prescription_id")
+    records = _latest(adjustments, patient_id, "adjustment_id")
+    answers = _latest(inquiries, patient_id, "inquiry_id")
+    if courses is None or records is None or answers is None:
+        return result
+    current = courses.get(current_id)
+    if (not current or any("voided_at" not in rx or "issued_on" not in rx for rx in courses.values())
+            or current["voided_at"] is not None):
+        return result
+    papers = [rx for rx in courses.values() if rx["voided_at"] is None and rx["issued_on"] == current["issued_on"]]
+    versions = sorted([p["prescription_id"], p["version"]] for p in papers)
+    result.update(status="ok", current_id=current_id, issue_versions=versions)
+    by_line, origins = _decisions(decisions, patient_id, courses)
+    checked = {(_key(row), row["revision"]) for row in confirmations
+               if _visible(row, patient_id) and row.get("revision") and row.get("cancelled_at") is None}
+    evidence = defaultdict(list)
+    for record in records.values():
+        key = _key(record)
+        if key is None:
+            result["unresolved"].append({"reason": "origin_unknown"})
+            continue
+        previous = courses.get(record.get("prescription_id"))
+        inquiry = answers.get(record.get("inquiry_id"))
+        if (key[0] not in courses or not previous or (record.get("inquiry_id") is not None and not inquiry)
+                or inquiry and (inquiry.get("target_wrong_patient") or inquiry.get("reflected_wrong_patient"))):
+            continue
+        evidence[key].append((record, previous, inquiry))
+
+    for key, entries in sorted(evidence.items()):
+        source = courses[key[0]]
+        ref = dict(zip(_SOURCE, key))
+        active, reasons = [], set()
+        for record, previous, inquiry in entries:
+            reason = _basis(record, source, previous, current, inquiry)
+            if reason:
+                reasons.add(reason)
+            else:
+                active.append({k: record[k] for k in _EVIDENCE if k in record})
+        if not active:
+            pending = reasons - {"cancelled", "withdrawn", "ended"}
+            result["unresolved" if pending else "excluded"].append(dict(ref, reason=min(pending or reasons)))
+            continue
+        bucket, detail = _compare(source, key[2], papers, by_line[key], courses, origins)
+        if bucket == "candidates":
+            active.sort(key=lambda record: record["adjustment_id"])
+            revision = payload_hash((patient_id, key, active, current_id, versions))
+            if (key, revision) in checked:
+                result["excluded"].append(dict(ref, reason="confirmed"))
+            else:
+                result["candidates"].append(dict(ref, revision=revision, evidence=active))
+        elif bucket == "references":
+            result["references"].append({**ref, **detail})
+        else:
+            result[bucket].append(dict(ref, reason=detail))
+    return result

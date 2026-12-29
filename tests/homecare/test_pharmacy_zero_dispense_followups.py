@@ -1,0 +1,188 @@
+"""交付のなかった回の前後を、完全合成の処方と照会だけで照合する。"""
+from copy import deepcopy
+from unittest import TestCase
+
+from pharmacy_zero_dispense_followups import evaluate
+from rx_testkit import line
+
+ACCESS = dict(patient_id=7, authorized=True)
+REF = dict(source_prescription_id=31, source_prescription_version=3, source_position=1)
+A = line("合成薬A", drug_code="690000001", days=10, ended_on="2026-12-10", one_pack=True)
+B = line("合成薬B", drug_code="690000002", days=14)
+C = line("合成薬C", drug_code="690000003", days=2)
+
+
+def paper(ident, day, *lines, **fields):
+    return {**ACCESS, "prescription_id": ident, "version": 1, "voided_at": None, "lines": deepcopy(list(lines)),
+            "issued_on": f"2026-12-{day:02}", "prescription_kind": "regular", "original_read": True,
+            "source_key": 8, "institution": "合成医院", "department": "合成科", **fields}
+
+
+def decision(relation, **fields):
+    return {**ACCESS, **REF, "prescription_id": 35, "prescription_version": 1, "confirmation": "confirmed",
+            "scope": "linked", "relation": relation, **fields}
+
+
+class ZeroDispenseTest(TestCase):
+    def setUp(self):
+        self.source = paper(31, 1, dict(A, position=9), dict(B, position=10, one_pack=True), version=3,
+                            prep_groups=[dict(kind="one_pack", group_no=1, positions=[1, 2], timings=[])])
+        self.previous = paper(32, 11, B)
+        self.current = paper(35, 25, B)
+        self.adjustment = dict(ACCESS, **REF, prescription_id=32, prescription_version=1, adjustment_id=4,
+                               version=2, category="residual", outcome="not_dispensed", role="continue",
+                               scope="linked", cancelled_at=None)
+        self.history = [self.current, self.source, self.previous]
+        self.data = dict(prescriptions=self.history, adjustments=[self.adjustment], decisions=[], confirmations=[])
+
+    def read(self, **changes):
+        data = {**self.data, **changes}
+        before = deepcopy(data)
+        result = evaluate(7, 35, **data)
+        assert before == data
+        return result
+
+    def test_older_source_once_across_routes_with_and_without_temporary_papers(self):
+        expected = self.read()
+        candidate, = expected["candidates"]
+        evidence = dict(adjustment_id=4, version=2, prescription_id=32, prescription_version=1, outcome="not_dispensed")
+        assert expected == dict(status="ok", current_id=35, issue_versions=[[35, 1]], references=[],
+                                excluded=[], unresolved=[], candidates=[dict(REF, revision=candidate["revision"],
+                                                                            evidence=[evidence])])
+        self.history.extend(paper(n, n - 15, C, prescription_kind="temporary") for n in (33, 34))
+        routes = [dict(self.adjustment, via=path) for path in ("previous", "paper", "forecast")]
+        assert self.read(adjustments=routes) == self.read() == expected
+        assert self.current["lines"] == [B]
+        assert self.read(adjustments=[dict(self.adjustment, outcome="removed")])["candidates"]
+
+    def test_two_explicit_sources_do_not_share_a_confirmation_or_restore_a_group(self):
+        self.source["lines"][1] = dict(A, position=10)
+        self.data["adjustments"].append(dict(self.adjustment, source_position=2, adjustment_id=5))
+        first, second = self.read()["candidates"]
+        assert (first["source_position"], second["source_position"]) == (1, 2)
+        self.data["confirmations"] = [dict(ACCESS, **first)]
+        assert self.read()["candidates"] == [second]
+        self.current["lines"].append(A)
+        links = [decision("resume", position=2, source_position=index) for index in (1, 2)]
+        result = self.read(decisions=links)
+        assert not result["references"] and not result["candidates"]
+
+    def test_same_day_late_arrival_and_void(self):
+        assert self.read()["candidates"]
+        extra = paper(36, 25, A)
+        for fields in (dict(original_read=False), dict(source_key=9), dict(department="別科")):
+            result = self.read(prescriptions=self.history + [dict(extra, **fields)])
+            assert result["unresolved"] and not result["excluded"] and not result["candidates"]
+        self.history.append(extra)
+        result = self.read()
+        assert result["excluded"] == [dict(REF, reason="listed")]
+        assert not result["references"] and not result["candidates"] and result == self.read()
+        assert result["issue_versions"] == [[35, 1], [36, 1]]
+        self.history.append(dict(extra, version=2, voided_at=20))
+        assert self.read()["candidates"]
+
+    def test_exclusions_are_specific_to_a_confirmed_line(self):
+        for relation in ("stop", "transfer", "replace", "switch"):
+            assert self.read(decisions=[decision(relation)])["excluded"] == [dict(REF, reason=relation)]
+        for fields in (dict(scope="unknown"), dict(confirmation="pending"), dict(prescription_version=2)):
+            result = self.read(decisions=[decision("stop", **fields)])
+            assert result["unresolved"] and not result["excluded"] and not result["candidates"]
+        assert self.read(decisions=[decision("stop", source_position=2)])["candidates"]
+        for role in ("temporary", "bridge"):
+            assert self.read(adjustments=[dict(self.adjustment, role=role)])["excluded"] == [dict(REF, reason="ended")]
+        self.source["prescription_kind"] = "temporary"
+        assert self.read()["excluded"] == [dict(REF, reason="ended")]
+
+    def test_absence_and_uncertainty_never_supply_a_reason(self):
+        empty = self.read(adjustments=[])
+        assert empty["status"] == "ok" and not any(empty[k] for k in ("candidates", "excluded", "unresolved"))
+        for changes in (dict(scope="unknown"), dict(category="other"), dict(role="unknown"), dict(outcome=None),
+                        dict(source_position=0), dict(source_position=9), dict(source_prescription_version=2)):
+            result = self.read(adjustments=[dict(self.adjustment, **changes)])
+            assert result["unresolved"] and not result["candidates"] and not result["excluded"]
+        for rx in self.history:
+            for changes in (dict(source_key=9), dict(source_key=None), dict(department="別科"), dict(original_read=False)):
+                result = self.read(prescriptions=[dict(r, **changes) if r is rx else r for r in self.history])
+                assert result["unresolved"] and not result["excluded"] and not result["candidates"]
+        self.previous["issued_on"] = self.current["issued_on"]
+        assert self.read()["unresolved"] == [dict(REF, reason="period_unknown")]
+
+    def test_product_identity_and_explicit_packaging_reference_only(self):
+        link = decision("none", role="continue", position=2)
+        for changes in (dict(drug_code=None), dict(drug_code="690000099"), dict(code_system="yj"),
+                        dict(drug_name="合成薬A 別規格")):
+            self.current["lines"] = [B, dict(A, **changes)]
+            for links in ([], [link]):
+                result = self.read(decisions=links)
+                assert result["unresolved"] and not any(result[k] for k in ("candidates", "references", "excluded"))
+        self.current["lines"] = [B, dict(A, days=5, dosage={"amount": "3"}, started_on=None, one_pack=None)]
+        self.history.append(paper(33, 14, dict(A, dosage={"amount": "2"}), prescription_kind="temporary"))
+        assert self.read()["excluded"] == [dict(REF, reason="listed")]
+        assert not self.read(decisions=[dict(link, position=1)])["references"]
+        result = self.read(decisions=[link])
+        assert result["references"] == [dict(REF, prescription_id=35, version=1, position=2, group_numbers=[1])]
+        assert not result["candidates"] and not result["excluded"]
+        self.current["lines"].append(dict(A))
+        assert not self.read(decisions=[link])["references"]
+
+    def test_confirmations_follow_evidence_and_each_edition(self):
+        self.adjustment.update(inquiry_id=6, inquiry_version=4)
+        answer = dict(ACCESS, inquiry_id=6, version=4, category="residual", status="reflected",
+                      reflected_prescription_id=32, reflected_version=1)
+        self.data["inquiries"] = [answer]
+        candidate, = self.read()["candidates"]
+        self.data["confirmations"] = [dict(ACCESS, **REF, revision=candidate["revision"])]
+        assert self.read()["excluded"] == [dict(REF, reason="confirmed")]
+        assert self.read(prescriptions=self.history + [paper(36, 25, C)])["candidates"]
+        assert self.read(prescriptions=self.history + [dict(self.current, version=2)])["candidates"]
+        assert self.read(inquiries=[dict(answer, status="sent")])["unresolved"]
+        assert self.read(inquiries=[dict(answer, content_changed=True)])["unresolved"]
+        for fields in (dict(authorized=False), dict(target_wrong_patient=True), dict(patient_id=8)):
+            assert self.read(inquiries=[dict(answer, **fields)]) == self.read(adjustments=[])
+        answer["version"] += 1
+        assert self.read()["unresolved"] == [dict(REF, reason="answer_changed")]
+        self.adjustment["inquiry_version"] = 5
+        assert self.read()["candidates"]
+        assert self.read(inquiries=[dict(answer, status="withdrawn")])["excluded"] == [dict(REF, reason="withdrawn")]
+        self.current["version"] += 1
+        assert self.read()["candidates"][0]["revision"] != candidate["revision"]
+        cancelled = dict(self.adjustment, version=3, cancelled_at=12)
+        for records in ([self.adjustment, cancelled], [cancelled, self.adjustment]):
+            assert self.read(adjustments=records)["excluded"] == [dict(REF, reason="cancelled")]
+        self.previous["version"] += 1
+        assert self.read()["unresolved"] == [dict(REF, reason="previous_changed")]
+
+    def test_invalidated_or_superseded_source_is_not_reused(self):
+        for voided in (10, None):
+            result = self.read(prescriptions=self.history + [dict(self.source, version=4, voided_at=voided)])
+            assert not result["candidates"] and result["unresolved"] == [dict(REF, reason="source_changed")]
+
+    def test_newer_adjustment_does_not_inherit_an_earlier_confirmation(self):
+        first, = self.read()["candidates"]
+        self.data["confirmations"] = [dict(ACCESS, **first)]
+        self.history.append(paper(34, 21, B))
+        later = dict(self.adjustment, adjustment_id=5, prescription_id=34)
+        self.data["adjustments"] = [later, self.adjustment]
+        candidate, = self.read()["candidates"]
+        assert [r["prescription_id"] for r in candidate["evidence"]] == [32, 34]
+        assert self.read(adjustments=[self.adjustment, later])["candidates"] == [candidate]
+        later.update(cancelled_at=23, version=3)
+        assert self.read()["excluded"] == [dict(REF, reason="confirmed")]
+
+    def test_patient_and_access_checks_precede_matching(self):
+        base = self.read()
+        for denied in (dict(patient_id=8), dict(authorized=False), dict(authorized=None)):
+            for collection, index in (("prescriptions", 1), ("prescriptions", 2), ("adjustments", 0)):
+                fields = deepcopy(self.data)
+                fields[collection][index].update(denied)
+                assert evaluate(7, 35, **fields) == self.read(adjustments=[])
+            assert self.read(prescriptions=self.history + [paper(37, 25, A, **denied)],
+                             decisions=[decision("stop", **denied)],
+                             confirmations=[{**REF, **ACCESS, **denied, "revision": base["candidates"][0]["revision"]}]) == base
+        self.current.update(authorized=False)
+        assert self.read()["status"] == "failed"
+
+    def test_unavailable_is_distinct_from_no_evidence(self):
+        assert self.read(adjustments=[self.adjustment, dict(self.adjustment, cancelled_at=12)])["status"] == "failed"
+        for field in (*self.data, "inquiries"):
+            assert self.read(**{field: None}) == dict(status="failed", candidates=[], references=[], excluded=[], unresolved=[])
