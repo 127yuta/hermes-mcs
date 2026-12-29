@@ -583,6 +583,14 @@ function rxMedicationDetail(rx, data, version, on) {
   return data;
 }
 
+async function rxMedicationOriginals(rx, version = rx.version) {
+  const on = siteToday(), {prescription_id: id, patient_id: patient} = rx;
+  const response = await api("hc/pharmacy/prescriptions", {patient, id, version, on, part: "medication-changes"});
+  const data = rxMedicationDetail(rx, response, version, on);
+  if (data.voided !== false) throw new Error("有効な処方を確認できません。処方履歴を更新してください。");
+  return {lines: data.lines, events: new Map(data.events.filter(e => e.prescription_id === id).map(e => [e.number, e]))};
+}
+
 function rxMedicationHistory(rx) {
   let on = siteToday(), version = rx.version;
   const states = {future: "適用前", unaffected: "対象外", active: "適用中", ended: "終了", awaiting_resume: "再開待ち",
@@ -620,7 +628,7 @@ function rxMedicationHistory(rx) {
     if (!data.events.length) result.append(el("p", "この版に関連する薬ごとの変更は見つかりません。", "hc-quiet"));
     for (const {prescription_id, version: recorded, number, item, before, after, issues: warnings, timings} of data.events) {
       const entry = el("section", null, "rx-change-entry",
-        el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　` + rxMedicationLabel(item)),
+        el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　記録時　` + rxMedicationLabel(item)),
         el("p", rxMedicationTerms(item)), rxMedicationPair(item, before, after));
       for (const issue of warnings) entry.append(el("p", issues[issue] || "原指示を確認してください。", "hc-caution"));
       for (const slot of RX_MED_SLOTS) {
@@ -638,19 +646,61 @@ function rxMedicationHistory(rx) {
   }, {className: "review-evidence rx-med-details"});
 }
 
+// A reason can be withdrawn without changing the saved prescription. Check all
+// linked reasons in one read for this review, never one request per row.
+async function rxPeriodReasons(rx, checks) {
+  const anchor = checks[0].status;
+  const {visible} = rxWriteScope(anchor, rx.patient_id);
+  // reviewAction mounts these controls synchronously. Lock only this dialog's
+  // submit action, leaving the return button and timing table available.
+  await Promise.resolve();
+  if (!visible()) return;
+  const dialog = anchor.closest("dialog");
+  const submit = Array.from(dialog?.querySelectorAll("button") || []).find(button => button.type === "submit" && !button.disabled);
+  if (submit) submit.disabled = true;
+  const result = await rxMedicationOriginals(rx).catch(() => null);
+  if (!visible()) return;
+  let ready = true;
+  for (const {number, status} of checks) {
+    const issues = result?.events.get(number)?.issues;
+    if (Array.isArray(issues) && !issues.length) {
+      status.textContent = "変更理由を照合しました。";
+      status.className = "hc-note";
+      continue;
+    }
+    ready = false;
+    if (!Array.isArray(issues)) {
+      status.textContent = "変更理由を照合できません。処方履歴を更新してください。";
+    } else if (issues.includes("reason_unavailable")) {
+      status.textContent = "現在は要確認です。変更理由を参照できないため、服用期間を確定できません。処方を訂正してください。";
+    } else {
+      status.textContent = "現在は要確認です。旧指示と変更理由を再確認してください。";
+    }
+  }
+  if (submit && ready) submit.disabled = false;
+}
+
 // Keep decisions visible beside the timing table even when it is closed.
 // An old-only stop or hold can refer to a drug absent from this edition.
-function rxSavedDoseTables(read) {
+function rxSavedDoseTables(read, {history = false} = {}) {
   const rx = read(), tables = [rxTable(rx.lines, rx)];
   if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
-    for (const item of rx.medication_changes || []) {
+    const checks = [];
+    for (const [index, item] of (rx.medication_changes || []).entries()) {
       const {previous, position} = item, pos = position || previous?.position;
       const target = !position && previous?.prescription_id ?
         `旧指示　処方${previous.prescription_id}・第${previous.version}版・${previous.position}行目` :
         [!position && "旧指示", pos + "行目", rx.lines[pos - 1]?.drug_name || "対象を参照できません"].filter(Boolean).join("　");
-      tables.push(el("p", [target, rxMedicationLabel(item), rxMedicationTerms(item)].join("　"),
-        item.confirmation === "confirmed" ? "rx-med-note hc-note" : "rx-med-note hc-caution"));
+      const note = el("p", null, item.confirmation === "confirmed" ? "rx-med-note hc-note" : "rx-med-note hc-caution");
+      if (!history && item.reason_id) {
+        const status = el("strong", "変更理由を照合中です。", "hc-caution", {role: "status"});
+        checks.push({number: index + 1, status});
+        note.append(status, "　");
+      }
+      note.append([target, "記録時", rxMedicationLabel(item), rxMedicationTerms(item)].join("　"));
+      tables.push(note);
     }
+    if (checks.length) rxPeriodReasons(rx, checks);
   }
   tables.push(rxDoseTable(read));
   return tables;
@@ -661,7 +711,7 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   const info = rxEntryInfo(rx);
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
     el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
-  const tables = rxSavedDoseTables(() => rx);
+  const tables = rxSavedDoseTables(() => rx, {history: true});
   const view = el("div", null, "rx-read", header, ...tables);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
   if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {

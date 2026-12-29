@@ -1532,6 +1532,7 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)
+    medication.check_period_reasons(db, before)
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))

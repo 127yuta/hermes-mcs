@@ -212,15 +212,30 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
   });
 }
 
+// An interval rules out the daily grid, not a comparison on a day of use.
+// Resolve the times with the same checks on the recorded times and master.
+// Keep the interval, supplements and original row intact for display and saving.
+function rxMedicationProjection(rx) {
+  const {rows} = rxDoseProjection(rx);
+  for (const row of rows) {
+    const {line} = row;
+    if (row.slots || line.direction?.form !== "1") continue;
+    const direction = {...line.direction, supplements: []};
+    const master = line.direction_master || rx.direction_masters?.[direction.code];
+    row.slots = rxDoseSlots({...line, direction, interval_days: null}, master).slots;
+  }
+  return rows;
+}
+
 // A saved reference uses a display ordinal in one edition. An input row keeps its
 // grid key and original course, even when a blank disappears or an RP moves.
 function rxMedicationRows(grid) {
   const rx = grid.displayRx();
-  return rxDoseProjection(rx).rows.filter(row => row.line.drug_name?.trim()).map((row, i) =>
+  return rxMedicationProjection(rx).filter(row => row.line.drug_name?.trim()).map((row, i) =>
     ({...row, rx, displayPosition: row.position, position: i + 1}));
 }
 function rxMedicationStored(rx) {
-  return rxDoseProjection(rx).rows.map(({line, position, original, slots}) => ({
+  return rxMedicationProjection(rx).map(({line, position, original, slots}) => ({
     line, position, slots, rx, issued_on: rx.issued_on, institution: rx.institution,
     prescription_id: original.prescription_id, version: original.version}));
 }
@@ -236,7 +251,8 @@ function rxMedicationDoseKey({line, rx, displayPosition, position, slots}) {
   const dosage = rxReviewedDosage(line.dosage);
   const codes = dosage?.portions?.length ? rxViewPortionCodes(line, rx, displayPosition || position) : null;
   // Compare the same resolved times used to check overlap, including a verified master entry.
-  return [dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null];
+  return [dosage, rxMedicationTimings(slots ?? line.timings), codes?.some(Boolean) ? codes : null,
+    line.route || "", line.administration || ""];
 }
 function rxMedicationSameDirections(left, right) {
   const reviewed = line => line && {...line, dosage: rxReviewedDosage(line.dosage)};
@@ -300,14 +316,6 @@ function rxMedicationChoices(source, lines, after, links) {
     if (old.length === 1 && live.length === 1) return live[0][0] === after?.position;
     return !rxEqual(old, live) || row.position === after?.position;
   });
-}
-
-async function rxMedicationOriginals(rx, version = rx.version) {
-  const on = siteToday(), {prescription_id: id, patient_id: patient} = rx;
-  const response = await api("hc/pharmacy/prescriptions", {patient, id, version, on, part: "medication-changes"});
-  const data = rxMedicationDetail(rx, response, version, on);
-  if (data.voided !== false) throw new Error("有効な処方を確認できません。処方履歴を更新してください。");
-  return {lines: data.lines, events: new Map(data.events.filter(e => e.prescription_id === id).map(e => [e.number, e]))};
 }
 
 // Resolve both display ordinals to the stored positions used by change-reasons.
@@ -500,8 +508,9 @@ function rxMedicationEditor(grid, patient, current) {
   function render(rows, compared = previous) {
     if (compared && (compared.patient_id !== patient || compared.voided_at || !compared.version)) compared = null;
     const changes = entries.map(entry => rxMedicationValue(entry, rows));
-    const next = JSON.stringify([changes, [...removed], rows.map(r =>
-      [r.key, r.line.drug_name, r.line.code_system, r.line.drug_code, r.line.dosage, r.line.timings, r.line.started_on, r.line.ended_on, r.slots])]);
+    const doses = rows.map(rxMedicationDoseKey);
+    const next = JSON.stringify([changes, [...removed], doses, rows.map(r =>
+      [r.key, r.line.drug_name, r.line.code_system, r.line.drug_code, r.line.started_on, r.line.ended_on])]);
     if (signature === next && previous === compared) return;
     // A late comparison changes only the hints. Keep the exact buttons held by the open review.
     if (signature !== next) renderEntries(changes);
@@ -520,7 +529,7 @@ function rxMedicationEditor(grid, patient, current) {
           !(row.slots?.length && other.slots?.length && !row.slots.some(slot => other.slots.includes(slot)));
       };
       const local = rows.slice(0, row.position - 1).filter(possible);
-      const dose = prior.length && rxMedicationDoseKey(row);
+      const dose = doses[row.position - 1];
       const matching = prior.filter(other => possible(other) && !rxEqual(dose, other.reviewedDose));
       const candidates = [...local, ...matching].filter(other => !changes.some(item => item &&
         (item.position === row.position && rxEqual(item.previous, rxMedicationRef(other)) ||

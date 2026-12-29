@@ -8684,8 +8684,10 @@
     "rxMedicationHistory",
     "rxMedicationLabel",
     "rxMedicationLineMatches",
+    "rxMedicationOriginals",
     "rxMedicationPair",
     "rxMedicationTerms",
+    "rxPeriodReasons",
     "rxPrepDetails",
     "rxReadView",
     "rxReasonSide",
@@ -8830,7 +8832,8 @@
      "rxPatientMatches",
      "rxPatientReview",
      "rxPreviousMenu",
-     "rxSourceLabel"
+     "rxSourceLabel",
+     "rxWriteScope"
     ],
     "pharmacy_receipts.js": [
      "RECEIPT_CHANNELS",
@@ -9020,7 +9023,7 @@
     "rxMedicationDoseKey",
     "rxMedicationEditor",
     "rxMedicationInput",
-    "rxMedicationOriginals",
+    "rxMedicationProjection",
     "rxMedicationReasons",
     "rxMedicationRef",
     "rxMedicationResolve",
@@ -9044,8 +9047,7 @@
      "postTime"
     ],
     "homecare_registry.js": [
-     "hc",
-     "siteToday"
+     "hc"
     ],
     "app_runtime.js": [
      "api"
@@ -9073,6 +9075,7 @@
     "pharmacy_dose_view.js": [
      "rxDose",
      "rxDoseProjection",
+     "rxDoseSlots",
      "rxViewPortionCodes"
     ],
     "pharmacy_receipts.js": [
@@ -9093,9 +9096,9 @@
      "RX_MED_STOPS",
      "RX_MED_WITHDRAW",
      "rxChangeImpact",
-     "rxMedicationDetail",
      "rxMedicationLabel",
      "rxMedicationLineMatches",
+     "rxMedicationOriginals",
      "rxMedicationPair",
      "rxMedicationTerms",
      "rxReasonSide",

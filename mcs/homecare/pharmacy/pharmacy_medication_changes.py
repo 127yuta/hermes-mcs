@@ -50,8 +50,6 @@ def load_courses(db, patient, ids):
 
 def recheck_receipt(db, record, *, regular):
     """既に保存した回答でも、ほかの処方の訂正や根拠の撤回を見落とさない。"""
-    from pharmacy_change_reasons import medication_evidence
-
     items = record.get("medication_changes", ())
     previous = {(ref["prescription_id"], ref["version"]) for item in items
                 if "prescription_id" in (ref := item.get("previous", {}))}
@@ -63,10 +61,18 @@ def recheck_receipt(db, record, *, regular):
                           f"AND prescription_id IN ({marks}) AND voided_at IS NULL", (record["patient_id"], *args))
         if {tuple(row) for row in live} != previous:
             raise Conflict("version_conflict")
-    reasons = medication_evidence(db, record["patient_id"], {item["reason_id"] for item in items if "reason_id" in item})
-    if any(reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]
-           for item in items if "reason_id" in item):
+    if _stale_reason(db, record):
         raise Conflict("version_conflict")
+
+
+def _stale_reason(db, record):
+    """保存後に根拠が変わった薬の変更番号を返す。旧行だけの中止・休止も含む。"""
+    from pharmacy_change_reasons import medication_evidence
+
+    items = record.get("medication_changes", ())
+    reasons = medication_evidence(db, record["patient_id"], {item["reason_id"] for item in items if "reason_id" in item})
+    return next((n for n, item in enumerate(items, 1) if "reason_id" in item
+                 and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]), None)
 
 
 def source_editions(db, courses, references):
@@ -209,6 +215,12 @@ def _reference_conflict(field):
     error = Conflict("version_conflict")
     error.fields = [field]
     return error
+
+
+def check_period_reasons(db, record):
+    """処方の版が変わらない変更理由の撤回や照会回答の訂正も、期間の確定前に検査する。"""
+    if record.get("medication_changes") and (number := _stale_reason(db, record)):
+        raise _reference_conflict(f"medication_changes.{number}.reason_id")
 
 
 def _check_reason(item, reason, previous, prior, before, lines, db, field):

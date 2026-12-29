@@ -325,7 +325,7 @@ class TestMedicationChanges(TestCase):
     def test_self_correction_reason_uses_the_archived_pair_and_rejects_a_future_edition(self):
         w = self.w
         old = w.create("2027-01-01", [_drug("A", amount="2")])
-        edited = w.update(old, lines=[_drug("A")], prep_groups=[], mixes=[])
+        edited = w.update(old, lines=[_drug("A", started_on="2027-01-01")], prep_groups=[], mixes=[])
         reason = w.write("change-reason.create", {
             "patient": w.pid, "prescription_id": edited["prescription_id"], "prescription_version": 2, "position": 1,
             "previous_id": old["prescription_id"], "previous_version": 1, "previous_position": 1,
@@ -339,6 +339,9 @@ class TestMedicationChanges(TestCase):
         event, = w.detail(rx)["events"]
         assert event["before"]["version"] == 1 and event["item"]["reason_id"] == reason["reason_id"]
         assert event["issues"] == []
+        confirmed = w.write("prescription.confirm-periods", {
+            "id": rx["prescription_id"], "expected_version": rx["version"]})["record"]
+        assert confirmed["period_confirmed_by"] == w.actor and confirmed["medication_changes"] == rx["medication_changes"]
 
     def test_injection_directions_survive_the_selected_edition_and_the_registered_hold(self):
         w = self.w
@@ -1606,6 +1609,33 @@ class TestMedicationChanges(TestCase):
         assert event["before"] is None and "missing_row" in event["issues"]
         with self.assertRaisesRegex(ValueError, "not_found"):
             w.detail(old)
+
+    def test_period_confirmation_rechecks_a_hold_even_when_only_the_other_drug_remains(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", started_on="2027-01-01")])
+        reason = w.write("change-reason.create", {
+            "patient": w.pid, "prescription_id": old["prescription_id"], "prescription_version": 1,
+            "position": 1, "change_kind": "stop", "reason_kind": "assessment", "assessment": "合成の見立て",
+            "confirmation": "confirmed", "expected_head": 0})["record"]
+        hold = _item("hold", previous=_ref(old), start="2027-01-07", ends_on="2027-01-08", timings=["morning"],
+                     evidence="change_reason", reason_id=reason["reason_id"], reason_version=reason["version"])
+        rx = w.create("2027-01-06", [_drug("B", started_on="2027-01-06")], kind="temporary", changes=[hold])
+        request = {"id": rx["prescription_id"], "expected_version": rx["version"]}
+        assert not w.detail(rx, "2027-01-07")["events"][0]["issues"]
+        w.write("change-reason.remove", {"patient": w.pid, "id": reason["reason_id"], "expected_version": 1,
+                                         "withdrawal": "合成の訂正"})
+        event, = w.detail(rx, "2027-01-07")["events"]
+        assert event["issues"] == ["reason_unavailable"] and event["timings"]["morning"]["applies"] == "review"
+        assert event["item"] == hold and w.regular("2027-01-07")[0]["review_count"] == 1
+        with self.assertRaises(Conflict) as refused:
+            w.write("prescription.confirm-periods", request)
+        assert homecare_api.error_body(refused.exception)["fields"] == ["medication_changes.1.reason_id"]
+        saved = prescriptions.prescription(self.db, request["id"])
+        assert saved["version"] == rx["version"] and saved["period_confirmed_at"] is None
+        assert saved["medication_changes"] == [hold]
+        changed = w.update(rx, medication_changes=[], medication_withdrawals=[{"number": 1, "reason": "withdrawn"}])
+        confirmed = w.write("prescription.confirm-periods", dict(request, expected_version=changed["version"]))["record"]
+        assert confirmed["period_confirmed_by"] == w.actor and "medication_changes" not in confirmed
 
     def test_checked_reason_points_to_the_exact_existing_row_and_rechecks_withdrawal(self):
         w = self.w
