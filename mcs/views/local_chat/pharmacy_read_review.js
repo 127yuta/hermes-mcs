@@ -490,8 +490,9 @@ function rxReadNotes(form, draft) {
       const instructions = instructionsFor(origLineNos);
       const specialDraft = perDay => !instructions || instructions.some(({item, targets, groups}) =>
         targets.some(pendingProduct) || rxUsageInstructionConflict(item, targets, groups, perDay, entry));
-      const specialNote = perDay => draft.checks.some(c => c.kind === "instruction" &&
-        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) &&
+      const instructionNotes = draft.checks.filter(c => c.kind === "instruction" &&
+        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true));
+      const specialNote = perDay => instructionNotes.some(c =>
         rxUsageHasSchedule(c.read, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
       const restricted = perDay => specialPrescription || specialDraft(perDay) || specialNote(perDay);
       if (!origRows.length) return {isRead: false, hasSpecial: restricted(null)};
@@ -509,7 +510,15 @@ function rxReadNotes(form, draft) {
       if (!identified) return {isRead: true, eligible: false, hasSpecial};
       const corresponds = origRows.length === rows.length && !check.reason && instructions !== null;
       const eligible = corresponds && !hasSpecial && !origRows.some(pendingProduct);
-      return {isRead: true, corresponds, eligible, hasSpecial, readId: draft.read_id, srcRpNo, read: readText,
+      // A 281 can be the only evidence for a rule. Keep its original row even
+      // when the rule conflicts with the pick and currently prevents reuse.
+      const instructionTargets = new Set(instructions?.flatMap(rule => rule.targets));
+      for (const note of instructionNotes) {
+        if (note.line) instructionTargets.add(originals[note.line - 1]);
+        else for (const target of note.rp ? origRows : originals) instructionTargets.add(target);
+      }
+      for (const no of origLineNos) if (specialLines.has(no)) instructionTargets.add(originals[no - 1]);
+      return {isRead: true, corresponds, eligible, hasSpecial, instructionTargets, readId: draft.read_id, srcRpNo, read: readText,
         form: readForm, perDay: readPerDay, code: readCode, decidedByMapping: Boolean(check.source)};
     },
   };

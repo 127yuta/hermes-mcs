@@ -501,10 +501,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     dropPick?.();
     dropPick = null;
   };
-  const readSignature = (host, rp) => {
-    const info = host?.readUsageInfo;
+  const readSignature = (info, ctx) => {
     if (!info) return "none";
-    const ctx = rp ? info.contextOf(rp) : null;
     if (!ctx?.isRead) return "manual:" + (info.readId || "");
     // Live drug and dose checks gate each offer and pick, not the identity of the scan.
     if (!ctx.corresponds) return "read-ineligible:" + (info.readId || "");
@@ -515,22 +513,23 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const rp = usage.closest(".rx-rp"), host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
     const review = host?.reviewPatient ? host.reviewPatient() : null;
     if (host?.reviewPatient && !review) return null;
+    const info = host?.readUsageInfo, read = rp && info?.contextOf(rp);
     const watched = ["received_at"].map(n => host?.querySelector?.(`[name="${n}"]`)).filter(Boolean);
     const onChange = () => clearPick();
     for (const field of watched) {field.addEventListener("input", onChange); field.addEventListener("change", onChange);}
     dropPick = () => {for (const field of watched) {field.removeEventListener("input", onChange); field.removeEventListener("change", onChange);}};
     return {host, scope: host?.grid?.changeScope?.() || host?.usageSearchScope?.() || null, form: form.value,
       receivedAt: host?.querySelector?.('[name="received_at"]')?.value ?? "",
-      readId: host?.readUsageInfo?.readId ?? null, readSig: readSignature(host, rp),
+      readId: info?.readId ?? null, readSig: readSignature(info, read), instructionTargets: read?.instructionTargets,
       recordId: src?.prescription_id ?? null, recordVersion: src?.version ?? null,
       masterGen: host?.dataset?.rxMasterGen || "0", review: review ? JSON.stringify(review) : null};
   };
-  const pickContextValid = ctx => {
-    const rp = usage.closest(".rx-rp"), host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
+  const pickContextValid = (ctx, read) => {
+    const host = usage.closest("form"), src = host?.grid?.viewSource?.() || host?.grid?.record;
     const review = host?.reviewPatient ? host.reviewPatient() : null;
     return Boolean(ctx && host && ctx.host === host && host.isConnected && (!ctx.scope || ctx.scope()) &&
       ctx.form === form.value && (host.querySelector?.('[name="received_at"]')?.value ?? "") === ctx.receivedAt &&
-      (host.readUsageInfo?.readId ?? null) === ctx.readId && readSignature(host, rp) === ctx.readSig &&
+      (host.readUsageInfo?.readId ?? null) === ctx.readId && readSignature(host.readUsageInfo, read) === ctx.readSig &&
       (src?.prescription_id ?? null) === ctx.recordId &&
       (src?.version ?? null) === ctx.recordVersion && (host.dataset?.rxMasterGen || "0") === ctx.masterGen &&
       (!host.reviewPatient || (review && JSON.stringify(review) === ctx.review)));
@@ -577,8 +576,9 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const reusableCandidate = () => {
     const rp = usage.closest(".rx-rp"), host = usage.closest("form"), grid = host?.grid;
     if (!picked) return null;
-    if (!pickContextValid(picked)) {clearPick(); return null;}
-    const rows = rpRows(grid, rp), readCtx = host?.readUsageInfo?.contextOf?.(rp, selected);
+    const readCtx = rp && host?.readUsageInfo?.contextOf(rp, selected);
+    if (!pickContextValid(picked, readCtx)) {clearPick(); return null;}
+    const rows = rpRows(grid, rp);
     if (!selected || !rp?.isConnected || rp.pendingInstructions?.() ||
         (readCtx?.isRead && !readCtx.eligible) ||
         !rows.some(r => chosenForRow(r) && r.inputs?.drug_name?.value?.trim()) || countConflict() ||
@@ -721,6 +721,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
     composing: () => composing, choosing: picker.choosing, countConflict, reusableCandidate,
+    forgetRemovedTarget: row => {if (picked?.instructionTargets?.has(row)) clearPick();},
     chosenFor: chosenForRow,
     save: () => ({selected, fixed}), restore: state => {chosenFor = null; clearPick(); shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

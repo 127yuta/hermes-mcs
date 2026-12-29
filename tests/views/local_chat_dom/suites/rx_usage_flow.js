@@ -808,6 +808,44 @@ async function checkQrPackingScheduleUsageReuse() {
     assert.equal(target.directions.reusableCandidate(), null, "undo cannot revive a pick after losing an instruction target");
     await typed(h, form, target.inputs.usage, RX_TEST_AM.code);
     assert.ok(target.directions.reusableCandidate(), "the restored source can be picked again");
+    for (const instruction of ["月曜日のみ朝食後に服用", "夕食後に服用"]) {
+      const {form, pairs: [[to, from]]} = await open({extraDrug: true, scope: {line: 3}, instruction});
+      await typed(h, form, from.inputs.usage, RX_TEST_AM.code);
+      const [, kept, removed] = form.grid.rows();
+      assert.equal(from.directions.reusableCandidate(), null, instruction);
+      form.grid.removeRow(removed);
+      assert.ok(from.directions.chosenFor(kept), "the original selection still applies to the remaining drug");
+      focusUsage(to);
+      assert.equal(to.querySelector(".rx-usage-same"), null, "removing a conflicting 281 must not unlock reuse: " + instruction);
+      await typed(h, form, from.inputs.usage, RX_TEST_AM.code);
+      focusUsage(to);
+      assert.ok(to.querySelector(".rx-usage-same"), "a new selection applies to the remaining drug");
+    }
+    const crossRp = [{scope: "line", number: 1}, ...draft.targets];
+    for (const [targets, sourceRp] of [[packing.targets, 2], [draft.targets, 2], [crossRp, 1]]) {
+      const {form, pairs} = await open({extraDrug: true, drafts: [{...packing, targets}]});
+      const [from, to] = pairs[sourceRp - 1];
+      await typed(h, form, from.inputs.usage, RX_TEST_AM.code);
+      focusUsage(to);
+      const stale = to.querySelector(".rx-usage-same");
+      assert.ok(stale);
+      form.grid.removeRow(form.grid.rows()[2]);
+      form.grid.undo(); // No candidate check while the row is absent.
+      stale.onclick();
+      assert.equal(to.values().direction.code, "");
+      focusUsage(to);
+      assert.equal(to.querySelector(".rx-usage-same"), null, "undo must not restore a pick: " + JSON.stringify(targets));
+      await typed(h, form, from.inputs.usage, RX_TEST_AM.code);
+      focusUsage(to);
+      h.press(form, "ArrowDown"); h.press(form, "Enter");
+      assert.equal(to.values().direction.code, RX_TEST_AM.code);
+    }
+    const unrelated = await open({extraDrug: true, scope: {line: 3}, instruction: print});
+    const [from, to] = unrelated.pairs[1];
+    await typed(h, unrelated.form, from.inputs.usage, RX_TEST_AM.code);
+    unrelated.form.grid.removeRow(unrelated.form.grid.rows()[1]);
+    focusUsage(to);
+    assert.ok(to.querySelector(".rx-usage-same"), "removing a non-target in the same Rp keeps the pick");
     await check({scope: {}, instruction: "隔日朝食後に服用"}, false);
     // Both 111 records have exactly the same text and explicit count, even for a non-daily course.
     for (const usage of ["隔日朝食後に服用", "２週間服用１週間休薬", "水曜日は、夕食後に服用"]) await check({usage}, false);

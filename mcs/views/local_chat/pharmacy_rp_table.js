@@ -1430,13 +1430,15 @@ function rxGrid(record, options = {}) {
     row.closeDrugPicker?.();
     options.unmark?.(row.inputs.drug_name);
     const index = rowsOf(rp).indexOf(row);
-    const rpIndex = rps().indexOf(rp);
+    const list = rps(), rpIndex = list.indexOf(rp);
     const shared = rp.values(), state = rp.carry();
+    // A QR instruction can span Rps. Undo restores the row, never a previous reuse decision.
+    for (const source of list) source.directions.forgetRemovedTarget(row);
     row.remove();
     reviewRemainingInstructions(rp, [row]);
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
-      if (rps().length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
+      if (list.length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
     }
     if (undo) {
       lastRemoved = {row, rp, index, rpIndex, placeholder, shared, state};
