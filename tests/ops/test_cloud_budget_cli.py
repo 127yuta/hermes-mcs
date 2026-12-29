@@ -44,6 +44,19 @@ def test_provider_selection_and_split_preserve_total_and_existing_settings(conf,
     assert shown["provider"] == "openai" and shown["model"] == "gpt-6-luna"
 
 
+def test_provider_list_distinguishes_an_off_switch_from_an_absent_key(conf, monkeypatch, capsys):
+    monkeypatch.setattr(mcs_util, "HOME", str(conf.parent))
+    env = conf.parent / ".env"
+    env.write_text("MCS_OPENAI_API_KEY=synthetic-openai\nMCS_OPENAI_ENABLED=off\n")
+    env.chmod(0o600)
+    assert cloud_provider_cli.providers_command(SimpleNamespace()) == 0
+    raw = capsys.readouterr().out
+    assert "synthetic-openai" not in raw
+    shown = json.loads(raw.splitlines()[-1])
+    assert shown["keys"]["openai"] is True and shown["enabled"]["openai"] is False
+    assert shown["keys"]["anthropic"] is False
+
+
 def test_provider_split_over_total_or_partial_caps_never_saves(conf):
     before = conf.read_bytes()
     assert cloud_provider_cli.providers_command(SimpleNamespace(provider="auto", openai_daily_usd="81", openai_monthly_usd="15")) == 1
