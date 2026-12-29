@@ -32,6 +32,8 @@ const TRANSCRIPT_TIME_CERTAINTY = {
 };
 
 const TRANSCRIPT_AMBIGUITY_LABELS = {
+  edition_unavailable: "当時の版を確認できない処方があります",
+  strength_unconfirmed: "申告と処方の規格が一致するか確認してください",
   no_matching_prescription: "訪問日以前に交付された処方に該当候補が見つかりません",
   same_drug_different_strength: "同薬の別規格が複数あり特定できません",
   multiple_candidates: "該当候補が複数あります",
@@ -485,7 +487,7 @@ function transcriptLeftoverLinkCard(data, options = {}) {
   );
   claimSide.dataset.side = "speaker-claim";
 
-  // 右側：職員の現認・保存値と、訪問日以前に交付された処方の現在の登録内容
+  // 職員が保存した値と、申告の出典に対応する処方を分けて示す。
   const residualItems = verified.residual_items || [];
   const residualSection = residualItems.length
     ? el("ul", null, "", residualItems.map(item => el(
@@ -496,13 +498,18 @@ function transcriptLeftoverLinkCard(data, options = {}) {
     : el("p", "この訪問で職員が現認・保存した残薬明細はまだありません。", "hc-quiet");
 
   const rxNodes = [];
+  let unavailable = 0;
   for (const rx of data?.prescriptions_at_visit || []) {
+    if (rx.edition_status === "unavailable") {
+      unavailable++;
+      continue;
+    }
     const lineSummary = (rx.matched_lines || []).length
       ? el("ul", null, "", rx.matched_lines.map(line => el(
         "li",
         null,
         "",
-        `${line.drug_name} ${line.dose || ""} ${line.usage || ""}`.trim(),
+        (line.position ? `${line.position}行目　` : "") + `${line.drug_name} ${line.dose || ""} ${line.usage || ""}`.trim(),
         line.one_pack ? el("span", null, "", " ", chip("一包化", "warn")) : null,
         line.mixing ? el("span", null, "", " ", chip("混合", "warn")) : null,
         line.prn ? el("span", null, "", " ", chip("頓用", "warn")) : null,
@@ -516,7 +523,9 @@ function transcriptLeftoverLinkCard(data, options = {}) {
       lineSummary,
     ));
   }
-  if (!rxNodes.length) rxNodes.push(el("p", `訪問日（${data?.visit_date || "不明"}）以前に交付された有効な処方がありません。`, "hc-quiet"));
+  if (unavailable) rxNodes.push(el("p", `${unavailable}件は当時の版を確認できません。照合から外しました。`, "hc-quiet"));
+  if (!rxNodes.length) rxNodes.push(el("p", "訪問日以前に交付された有効な処方は見つかりません。", "hc-quiet"));
+  const timing = {recording: "録音開始時点", source: "記録時点"}[data?.prescription_as_of];
 
   const staffSide = el(
     "section",
@@ -530,8 +539,7 @@ function transcriptLeftoverLinkCard(data, options = {}) {
     ]),
     el("strong", "職員が現認・保存した残薬明細"),
     residualSection,
-    el("strong", "訪問日以前に交付された処方（現在の登録内容）"),
-    el("p", "訪問の後に処方を訂正した場合は、訂正後の内容を表示します。", "hc-quiet"),
+    el("strong", timing ? `${timing}の処方` : "訪問日以前に交付された処方（現在の登録内容）"),
     ...rxNodes,
   );
   staffSide.dataset.side = "staff-verified";
@@ -709,7 +717,43 @@ function transcriptClinicalWorkspace(config = {}) {
   const shared = typeof config.onSaved === "function" ? {onSaved: config.onSaved} : {};
   if (config.usageContext) root.append(transcriptUsageContextPanel(config.usageContext, {...shared, ...(config.usageOptions || {})}));
   if (config.claimCompare) root.append(transcriptClaimComparePanel(config.claimCompare, {...shared, ...(config.claimOptions || {})}));
-  if (config.leftoverLink) root.append(transcriptLeftoverLinkCard(config.leftoverLink, {...shared, ...(config.leftoverOptions || {})}));
+  if (config.leftoverLink) {
+    const options = {...shared, ...config.leftoverOptions};
+    const {claims, readClaim, guard} = options;
+    const first = transcriptLeftoverLinkCard(config.leftoverLink, options);
+    if (claims?.length > 1 && readClaim) {
+      const field = _tcSelect("leftover_claim", "残薬を照合する発言", Object.fromEntries(claims.map((item, index) => [
+        String(index), `${index + 1}　${_tcWhoLabel(item, "speaker", "speaker_name")}　${item.quote || ""}`,
+      ])), "0");
+      const select = field.querySelector("select");
+      const result = el("div", null, "", first);
+      let request = 0;
+      const update = async () => {
+        if (!result.isConnected || !guard()) return;
+        const ticket = ++request;
+        const item = claims[select.value];
+        const current = error => ticket === request && result.isConnected && guard(error);
+        result.replaceChildren(el("p", "選んだ発言を照合しています…", "hc-quiet", {role: "status"}));
+        try {
+          const data = await readClaim(item);
+          if (!data) throw new Error("not_found");
+          if (current()) result.replaceChildren(transcriptLeftoverLinkCard(data, options));
+        } catch (error) {
+          if (!current(error)) return;
+          const retry = el("button", "もう一度照合する", "text-button", {type: "button", onclick: () => {
+            select.focus();
+            return update();
+          }});
+          result.replaceChildren(el("div", null, "state-note", {role: "status"},
+            el("p", "選んだ発言の残薬を照合できませんでした。"), retry));
+        }
+      };
+      select.onchange = update;
+      root.append(field, result);
+    } else {
+      root.append(first);
+    }
+  }
   if (config.nightTimeline) root.append(transcriptNightPrnPanel(config.nightTimeline, {...shared, ...(config.nightOptions || {})}));
   return root;
 }
