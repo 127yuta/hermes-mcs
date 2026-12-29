@@ -4,7 +4,7 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import functools
 import hashlib
 from itertools import islice
@@ -1830,8 +1830,14 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                                     staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
             return handle(body)
 
-        with homecare_auth.bounded(level):
+        with homecare_auth.bounded(level), ExitStack() as preparation:
             homecare_auth.require_level(spec["level"])
+            if op in ("audio.start", "audio.stop", "audio.transcribe"):
+                # 制限起動の取引を開く前にモデルの照合を済ませ、書込み時は handle で範囲を再確認する。
+                if scoped:
+                    _require_write_scope(db, op, body, allowed)
+                import homecare_audio_pipeline
+                preparation.enter_context(homecare_audio_pipeline.prepare_intake(db))
             # A saved call receipt bypasses the write handler. Recheck its operator inside the
             # same transaction even when this launch has access to all rooms.
             if not spec["transactional"] or (not scoped and op != "contact.topics"):

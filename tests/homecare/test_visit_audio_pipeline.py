@@ -35,6 +35,7 @@ DAY = 86400
 TAG = "b" * 32
 NOW_BASE = 1_750_000_000.0
 _ENQUEUE = transcription.enqueue  # env は受付を止めるので、本物を先に控える。
+_READY = transcription.ready
 
 
 def _session(actor: int) -> dict:
@@ -1169,6 +1170,89 @@ def test_diarization_withdrawal_during_diarize_aborts_is_current(env):
     assert res is not None and res["status"] == "ready"
     assert res["diarization_state"] == "withdrawn"
     assert db.execute("SELECT model_digest FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == env["digest_none"]
+
+
+def test_unreadable_receipt_directory_does_not_authorize_an_unverified_fallback(env, monkeypatch):
+    root, iterdir = env["root"], Path.iterdir
+
+    def unreadable(path):
+        if path == root / approval.RECEIPTS_DIR_REL:
+            raise PermissionError
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", unreadable)
+    opts = {"root": root, "criteria_path": env["criteria_path"], "now": NOW_BASE + 10}
+    with pipeline.prepare_intake(env["db"], **opts):
+        assert pipeline.resolve_active_config(**opts) is not None
+        assert pipeline.find_approved_fallback_none(**opts) is None
+
+
+@pytest.mark.parametrize("allowed", [None, {11}])
+def test_api_intake_verifies_once_before_its_write_and_rejects_a_changed_model(env, monkeypatch, allowed):
+    db, root, actor = env["db"], env["root"], env["actor"]
+    visit = _new_visit(db, actor, env["patient"])
+    clock = SimpleNamespace(time=lambda: NOW_BASE + 10)
+    for module in (approval, audio, pipeline):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
+    monkeypatch.setattr(transcription, "ready", lambda *a, **kw: _READY(*a, root=root, **kw))
+    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: _ENQUEUE(*a, root=root, **kw))
+    prepare, hash_file = pipeline.prepare_intake, reg._stream_sha256_nofollow
+    checked = []
+    weights = root / reg.V2_GENERATIONS_REL / "g-diar-a/asr/weights.bin"
+    original = weights.read_bytes()
+
+    def replace_weights(data):
+        replacement = weights.with_name("replacement")
+        _write_artifact(replacement, data)
+        replacement.replace(weights)
+
+    @contextmanager
+    def prepare_request(conn):
+        with prepare(conn, root=root):
+            if replace:
+                replace_weights(b"*" * len(original))
+            yield
+
+    def track_hash(path):
+        assert not db.in_transaction
+        checked.append(path)
+        return hash_file(path)
+
+    def request(op, **kw):
+        checked.clear()
+        result = homecare_api.write(db, op, {"actor": actor, "visit": visit, **kw}, registry=REGISTRY,
+                                    allowed=allowed, actor_context=_session(actor))
+        assert pipeline._INTAKE_CHECKS.get() is None
+        if op == "audio.piece":
+            assert not checked
+        else:
+            assert weights in checked and len(checked) == len(set(checked))
+            assert {path.relative_to(root / reg.V2_GENERATIONS_REL).parts[0] for path in checked} == {
+                "g-diar-a", "g-none-a",
+            }
+        return result
+
+    monkeypatch.setattr(pipeline, "prepare_intake", prepare_request)
+    shown = audio.status(db, visit, actor_context=_session(actor))
+    monkeypatch.setattr(reg, "_stream_sha256_nofollow", track_hash)
+    start = {"expected_visit_version": shown["visit_version"], "consent_id": shown["consent_id"]}
+    replace = True
+    with pytest.raises(store.Conflict, match="audio_not_allowed"):
+        request("audio.start", **start)
+    assert pipeline._INTAKE_CHECKS.get() is None
+    replace_weights(original)
+    replace = False
+    aid = request("audio.start", **start)["segment"]["audio_id"]
+    request("audio.piece", audio=aid, seq=0, pcm=base64.b64encode(b"\x05" * 32000).decode())
+    replace = True
+    assert request("audio.stop", audio=aid, last_seq=0, reason="stopped")["segment"]["state"] == "sealed"
+    assert db.execute("SELECT 1 FROM visit_transcripts WHERE audio_id=?", (aid,)).fetchone() is None
+    replace_weights(original)
+    replace = False
+    assert request("audio.transcribe", audio=aid, expected_version=None)["queued"]
+    job = db.execute("SELECT * FROM visit_transcript_jobs WHERE audio_id=?", (aid,)).fetchone()
+    assert (job["config_digest"], job["fallback_none_config_digest"]) == (env["digest_diar"], env["digest_none"])
 
 
 @pytest.mark.parametrize("silent", [True, False])

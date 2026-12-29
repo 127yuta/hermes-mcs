@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -146,10 +147,15 @@ def _read_private_json_dict(path: Path, limit: int = approval.MAX_REPORT_BYTES) 
 
 def _iter_receipts(root: Path) -> list[dict[str, Any]]:
     receipts_dir = root / approval.RECEIPTS_DIR_REL
-    if not receipts_dir.is_dir() or receipts_dir.is_symlink():
+    try:
+        if not receipts_dir.is_dir() or receipts_dir.is_symlink():
+            return []
+        entries = sorted(receipts_dir.iterdir())
+    except OSError:
+        # 一覧が読めなくても録音の停止は妨げない。個別に確認できない構成は使わない。
         return []
     found: list[dict[str, Any]] = []
-    for entry in sorted(receipts_dir.iterdir()):
+    for entry in entries:
         if entry.suffix != ".json" or entry.is_symlink():
             continue
         try:
@@ -257,6 +263,67 @@ def verify_pinned_config(
     return None
 
 
+def _prepare_model_check(db, root, digest, mode, *, macos_version, arch):
+    locks.assert_no_db_transaction(db)
+    try:
+        return audio_registry.verify_before_write(
+            Path(root), digest, mode, macos_version=macos_version, arch=arch,
+        )
+    except (OSError, ValueError):
+        return None
+
+
+def _unchanged(recheck):
+    if recheck is None:
+        return False
+    try:
+        recheck()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+_INTAKE_CHECKS = ContextVar("audio_intake_checks", default=None)
+
+
+@contextmanager
+def prepare_intake(db, *, root=HOME, criteria_path=None, now=None, macos_version=None, arch=None):
+    """録音の書込み要求1件に限り、現行構成と代替構成の大きなファイルを取引前に照合する。"""
+    if (db.in_transaction or not audio.recording_enabled(db)
+            or settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True or not _has_jobs_table(db)):
+        yield
+        return
+    root = Path(root)
+    checks = {}
+
+    def prepare(choice):
+        key = (root, choice.config_digest, choice.diarizer_mode)
+        if key not in checks:
+            checks[key] = _prepare_model_check(db, *key, macos_version=macos_version, arch=arch)
+        return checks[key] is not None
+
+    active = approval.check_v2_readiness(root, criteria_path=criteria_path, now=now)
+    if active.ready and prepare(active) and active.diarizer_mode != "none":
+        for fallback in _approved_fallbacks(root, criteria_path=criteria_path, now=now):
+            if prepare(fallback):
+                break
+    token = _INTAKE_CHECKS.set(checks)
+    try:
+        yield
+    finally:
+        _INTAKE_CHECKS.reset(token)
+
+
+def _intake_entity(root, choice, *, macos_version, arch):
+    """承認と同意は毎回読む。照合後に切り替わった構成や、変更された実体には受付しない。"""
+    key = (root, choice.config_digest, choice.diarizer_mode)
+    checks = _INTAKE_CHECKS.get()
+    candidate = _verify_entity(*key, macos_version=macos_version, arch=arch, verify_hashes=checks is None)
+    if checks is not None and not _unchanged(checks.get(key)):
+        return None
+    return candidate
+
+
 def resolve_active_config(
     root: Path | str,
     *,
@@ -274,16 +341,26 @@ def resolve_active_config(
     )
     if not active.ready:
         return None
-    cand = _verify_entity(
-        root_path,
-        active.config_digest,
-        active.diarizer_mode,
-        macos_version=macos_version,
-        arch=arch,
-    )
+    cand = _intake_entity(root_path, active, macos_version=macos_version, arch=arch)
     if cand is None:
         return None
     return active, cand
+
+
+def _approved_fallbacks(root_path, *, criteria_path, now):
+    for rec in _iter_receipts(root_path):
+        if rec["diarizer_mode"] != "none":
+            continue
+        checked = approval.check_v2_readiness(
+            root_path,
+            config_digest=rec["config_digest"],
+            diarizer_mode="none",
+            report_digest=rec["report"],
+            criteria_path=criteria_path,
+            now=now,
+        )
+        if checked.ready:
+            yield checked
 
 
 def find_approved_fallback_none(
@@ -296,26 +373,8 @@ def find_approved_fallback_none(
 ) -> tuple[approval.ApprovalCheck, audio_registry.AudioCandidate] | None:
     """独立に本番承認され実体が利用可能な ``diarizer=none`` 構成を返す。無ければ None。"""
     root_path = Path(root)
-    for rec in _iter_receipts(root_path):
-        if rec["diarizer_mode"] != "none":
-            continue
-        checked = approval.check_v2_readiness(
-            root_path,
-            config_digest=rec["config_digest"],
-            diarizer_mode="none",
-            report_digest=rec["report"],
-            criteria_path=criteria_path,
-            now=now,
-        )
-        if not checked.ready:
-            continue
-        cand = _verify_entity(
-            root_path,
-            rec["config_digest"],
-            "none",
-            macos_version=macos_version,
-            arch=arch,
-        )
+    for checked in _approved_fallbacks(root_path, criteria_path=criteria_path, now=now):
+        cand = _intake_entity(root_path, checked, macos_version=macos_version, arch=arch)
         if cand is not None:
             return checked, cand
     return None
@@ -806,22 +865,7 @@ def _job_write_tx(
 ):
     """モデルの内容は排他前に、録音・同意・承認と照合済みファイルの変更は書込み直前に確認する。"""
     def prepare(digest, mode):
-        locks.assert_no_db_transaction(db)
-        try:
-            return audio_registry.verify_before_write(
-                Path(root), digest, mode, macos_version=macos_version, arch=arch,
-            )
-        except (OSError, ValueError):
-            return None
-
-    def unchanged(recheck):
-        if recheck is None:
-            return False
-        try:
-            recheck()
-            return True
-        except (OSError, ValueError):
-            return False
+        return _prepare_model_check(db, root, digest, mode, macos_version=macos_version, arch=arch)
 
     fallback = job.get("fallback_none_config_digest")
     recheck = prepare(fallback, "none") if use_fallback_none else prepare(job["config_digest"], job["diarizer_mode"])
@@ -835,13 +879,13 @@ def _job_write_tx(
                 criteria_path=criteria_path, macos_version=macos_version, arch=arch,
                 use_fallback_none=use_fallback_none, verify_hashes=False,
             )
-            if ok and not unchanged(recheck):
+            if ok and not _unchanged(recheck):
                 ok, info = False, {"reason": "approval_or_entity_invalid", "stale": False}
             if not (ok and allow_fallback and not use_fallback_none and fallback and not info["diarization_ok"]):
                 yield now_ts, ok, info
                 return
             if fallback_checked:
-                if unchanged(recheck_fallback):
+                if _unchanged(recheck_fallback):
                     info["fallback"] = verify_pinned_config(
                         root, fallback, "none", criteria_path=criteria_path, now=now_ts,
                         macos_version=macos_version, arch=arch, verify_hashes=False,
