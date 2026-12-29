@@ -360,7 +360,7 @@ async function checkPrescriptionEntry() {
     assert.equal(rowsIn(copyForm).length, 60, "every copied row is shown");
     console.log(`rx-copy-measurement copy_form_build_ms=${copyBuilt} rows=60 changed=1`);
     assert.ok(copyBuilt < 3000, `60-row copy draft build ${copyBuilt}ms must stay light`);
-    assert.match(content(copyForm.querySelector(".rx-origin-note")), /^(\d{4}\/)?11\/20\(.\)の処方から作成$/);
+    assert.match(content(copyForm.querySelector(".rx-origin-note")), /^履歴指定　(\d{4}\/)?11\/20\(.\)の処方から作成（第1版）$/);
     const doseInputs = rowsIn(copyForm).map(line => line.querySelector('[name="amount"]').value);
     assert.equal(doseInputs[29], "2", "the one changed line keeps its new dose");
     assert.equal(doseInputs[0], "1", "the other rows keep the copied dose");
@@ -407,8 +407,9 @@ async function checkPrescriptionCopyShortcut() {
     const [review] = h.reviews;
     assert.equal(review.title, "処方の登録を確認");
     assert.ok(review.fields.some(([label, value]) => label === "登録方法" && value === "複製"));
-    assert.ok(review.fields.some(([label]) => label === "写し元の処方"));
+    assert.ok(review.fields.some(([label, value]) => label === "履歴で選んだ写し元の処方" && value.includes("処方ID 7・第3版")));
     const [[, body]] = h.created();
+    assert.ok(!body.expected_previous_key && !body.values.regular_copy);
     assert.equal(body.values.copied_from, 7);
     assert.equal(body.expected_source_version, 3);
     assert.equal(body.expected_patient_version, 2);
@@ -853,11 +854,13 @@ async function checkPatientEditComparison() {
 async function checkHomecareCreateOutcomeUnknown() {
   // A create whose answer is lost may have been stored: saving again could register it twice, so the form waits for a re-read.
   const run = code => vm.runInContext(code, sandbox);
-  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
-  const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
+  const previousResident = run("hc.resident"), previousFetch = sandbox.fetch;
   const previousReview = sandbox.reviewAction;
   const model = run("hc"), previousPatient = {patient: model.patient, patientIdentity: model.patientIdentity, scope: model.scope,
     scopeResolved: model.scopeResolved};
+  try {
+  run('hc.enabled = true; hc.resident = false; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}; hc.staff = []');
+  const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
   const prescriptionEditor = existing => {
     const patient = {patient_id: 1, name: "合成", version: 2, allergies: {items: [], none: {}}, allergies_digest: "a".repeat(64)};
     Object.assign(model, {patient: 1, patientIdentity: patient, scope: "all", scopeResolved: null});
@@ -1020,6 +1023,12 @@ async function checkHomecareCreateOutcomeUnknown() {
     form.querySelector('[name="started_on"]').value = "2026-11-03";
     form.querySelector('[name="ended_on"]').value = "2026-11-01";
     assert.match(run("rxProblems")(form).map(item => item.text).join(" "), /薬剤名.*終了日/);
+  }
+  } finally {
+    Object.assign(model, previousPatient);
+    sandbox.reviewAction = previousReview;
+    sandbox.fetch = previousFetch;
+    run(`hc.resident = ${Boolean(previousResident)}`);
   }
 }
 

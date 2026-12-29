@@ -8,8 +8,9 @@ import sqlite3
 from homecare_document_context import ContextError
 from homecare_records import calendar_date, page, page_offset, record_id
 from homecare_store import Conflict
-from mcs_util import loads_dict, payload_hash
+from mcs_util import loads_dict, payload_hash, strict_json
 import pharmacy_change_documents as documents
+import pharmacy_directions as directions
 import pharmacy_dispensing as dispensing
 import pharmacy_goals as goals
 import pharmacy_home_observations as home
@@ -21,7 +22,8 @@ import pharmacy_residuals as residuals
 import pharmacy_reuse as reuse
 from pharmacy_staff import require_pharmacist
 
-_EVENTS = ("create", "update", "void", "restore", "confirm-periods")
+_RETAINED_COURSE = ("void", "restore", "confirm-periods")
+_EVENTS = ("create", "update", *_RETAINED_COURSE)
 _BUCKET = {"review": 0, "unknown": 1, "history": 2}
 
 
@@ -284,28 +286,85 @@ def _clinical(db, rx, ctx, rows, params, gaps):
 
 def archived_prescriptions(db, rx, version=None):
     """同じ患者と処方で監査記録が一意な旧版だけを返す。行は保存時の並び順。"""
-    if rx["version"] <= 1 or rx["void_kind"] == "wrong_patient":
+    return audited_prescriptions(db, rx, rx["version"] - 1, version=version)
+
+
+def _audit_record(raw):
+    """明細と同じJSON検査を通し、用法・時点だけの破損ならほかの行を残す。"""
+    try:
+        record = strict_json(raw)
+    except ValueError:
+        return _damaged_audit_record(raw)
+    except (TypeError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _damaged_audit_record(raw):
+    # 重複した項目はどちらも採用しない。補足の配列内など、用法の下の異常も拾う。
+    invalid = object()
+
+    def fields(pairs):
+        result = {}
+        for key, value in pairs:
+            result[key] = invalid if key in result else value
+        return result
+
+    def damaged(value):
+        if isinstance(value, dict):
+            return any(map(damaged, value.values()))
+        if isinstance(value, list):
+            return any(map(damaged, value))
+        return value is invalid or isinstance(value, float) and not math.isfinite(value)
+
+    try:
+        record = json.loads(raw, object_pairs_hook=fields)
+        if not isinstance(record, dict) or not isinstance(record.get("lines"), list):
+            return {}
+        for line in record["lines"]:
+            if not isinstance(line, dict):
+                return {}
+            for key in ("direction", "timings"):
+                if damaged(line.get(key)):
+                    line[key] = None
+                    line["unreadable_direction"] = True
+        # 版や患者など、用法・時点以外に曖昧な値があれば旧版を返さない。
+        return {} if damaged(record) else record
+    except (ValueError, TypeError, RecursionError):
+        return {}
+
+
+def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False):
+    """指定版までの一意な監査記録を、登録時や訂正時の行対応も含めて読む。"""
+    if through < 1 or rx.get("void_kind") == "wrong_patient":
         return {}
     kinds = ["pharmacy.prescription." + name for name in _EVENTS]
     rows = db.execute(
-        "SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN (SELECT value FROM json_each(?)) "
+        "SELECT after_json,kind,json_extract(after_json,'$.version') FROM audit_events "
+        "WHERE entity_id=? AND kind IN (SELECT value FROM json_each(?)) "
         "AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.patient_id')=? AND "
-        "json_extract(after_json,'$.prescription_id')=? AND json_extract(after_json,'$.version')<? "
+        "json_extract(after_json,'$.prescription_id')=? AND json_extract(after_json,'$.version')<=? "
         "AND (? IS NULL OR json_extract(after_json,'$.version')=?) END",
-        (rx["prescription_id"], json.dumps(kinds), rx["patient_id"], rx["prescription_id"], rx["version"], version, version))
+        (rx["prescription_id"], json.dumps(kinds), rx["patient_id"], rx["prescription_id"], through, version, version))
     editions, seen = {}, set()
-    for row in rows:
-        record = loads_dict(row[0])
-        v = record.get("version")
+    for raw, kind, v in rows:
+        # 読み取れない記録も同じ版の一意性の判定に含める。
         if type(v) is not int or v < 1:
             continue
         if v in seen:
             editions.pop(v, None)
             continue
         seen.add(v)
+        record = _audit_record(raw)
         lines = record.get("lines")
-        if (record.get("void_kind") != "wrong_patient" and isinstance(lines, list) and lines
+        if (type(record.get("version")) is int and record["version"] == v and record.get("void_kind") != "wrong_patient"
+                and isinstance(lines, list) and lines
                 and all(isinstance(line, dict) and line.get("drug_name") for line in lines)):
+            for line in lines:
+                directions.read_line(line, allow_unreadable=True, decoded=True)
+            # 明細を差し替えない操作に限り、操作の種類から行の対応が確定する。
+            if retained_rows and kind.rsplit(".", 1)[-1] in _RETAINED_COURSE:
+                record["copy_row_ids"] = list(range(1, len(lines) + 1))
             editions[v] = record
     return editions
 
@@ -347,7 +406,11 @@ def course_at(db, rx, recorded_at):
 def _saved_prescription(db, rx, version):
     if version == rx["version"]:
         return rx
-    return archived_prescriptions(db, rx, version).get(version) if version else None
+    saved = archived_prescriptions(db, rx, version).get(version) if version else None
+    if saved and version > 1:
+        # 訂正直前の行番号は監査用。変更の詳細には訂正時に返した処方を表示する。
+        saved.pop("copy_row_ids", None)
+    return saved
 
 
 def _matches_order(db, saved, order):

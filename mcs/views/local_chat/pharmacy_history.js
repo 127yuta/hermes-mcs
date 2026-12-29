@@ -3,8 +3,12 @@
 // Manual entry and copying use the wide-screen gate. The QR review also runs on the phone that took the photo.
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 const RX_MISSING_TARGET_LABEL = "指示の対象薬が不明";
+function rxHistoryProblem(rx) {
+  if (rx?.lines?.some(rxUnreadableTiming)) return "服用時点を読み取れません。原本を確認してください。";
+  return rx?.unreadable_targets ? RX_MISSING_TARGET_NOTICE : "";
+}
 function rxCanReusePrescription(rx) {
-  return !rxCheckedTargets(rx).unreadable_targets && !rx.lines.some(line => line.unreadable_direction);
+  return !rxHistoryProblem(rxCheckedTargets(rx)) && !rx.lines.some(line => line.unreadable_direction);
 }
 function rxPrepDetails(line, position, prep, copyFormat = "", edit = null) {
   const single = copyFormat === "line";
@@ -62,13 +66,13 @@ function rxTable(lines, prep = {}, copyFormat = "", edit = null) {
     const period = rxPeriodText(line.started_on, line.ended_on);
     const [amount, ...doseDetails] = rxDoseParts(line, prep, position + 1, copyFormat, rxPortionNote);
     const correct = edit && ((text, ref, label) => edit(text, ref, label, position));
-    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat, correct), doseDetails, rxUsageDetails(line)];
+    const timingProblem = rxUnreadableTiming(line);
+    const unreadable = timingProblem || line.unreadable_direction;
+    const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat, correct), doseDetails,
+      unreadable ? [] : rxUsageDetails(line)];
     const first = position === 0 || numbers[position - 1] !== numbers[position];
     const shared = [line.usage, rxLineCount(line), period, rxShownForm(line)];
-    if (line.unreadable_direction) {
-      shared[0] = "用法を読み取れません";
-      details[3] = [];
-    }
+    if (unreadable) shared[0] = timingProblem ? "服用時点を読み取れません" : "用法を読み取れません";
     // Keep the complete instruction in the DOM for mobile and assistive technology.
     const key = line.direction && JSON.stringify([line.direction, shared, details[3]]);
     const repeat = !first && key && key === previous;
@@ -106,6 +110,10 @@ function rxEntryInfo(rx) {
   }
   const kind = rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力";
   details.push(kind + " ／ " + method);
+  if (rx.copied_from && rx.copy_origin) {
+    const how = rx.copy_origin.kind === "history" ? "履歴から指定" : "前回Do";
+    details.push(`${how}　処方ID ${rx.copied_from}・第${rx.copy_origin.source_version}版から作成`);
+  }
   if (rx.received_at) details.push("受付　" + rx.received_at.replace("T", " ") + "（日本時間）");
   if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
   return el("p", null, "rx-entry-info hc-quiet", el("span", null, "rx-read-meta",
@@ -127,8 +135,9 @@ function rxSummary(rx) {
 
 function rxAppendInstructions(box, rx) {
   // A surviving row number cannot identify the drug that the original instruction referred to.
-  if (rx?.unreadable_targets) {
-    box.prepend(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
+  const problem = rxHistoryProblem(rx);
+  if (problem) {
+    box.prepend(el("p", problem, "hc-caution"));
     return;
   }
   const ixItems = Array.isArray(rx?.instructions) ? rx.instructions : [];
@@ -227,7 +236,7 @@ function rxVoidForm(rx, reload, onVoided = null) {
     return rxHistoryAction(actions, rx, check => ({op: "pharmacy/prescription.void", body: {...check, ...body}, review: {
       title: "この処方を取り消しますか？",
       fields: [...rxIdentity(rx), ["理由", rxVoidKinds()[body.kind]], ["メモ", body.note]],
-      description: (rx.unreadable_targets ? RX_MISSING_TARGET_NOTICE : "") +
+      description: rxHistoryProblem(rx) +
         "履歴に行と理由を残し、見込み日やお知らせの計算から外します。",
       controls: [rxTable(rx.lines, rx)], accept: "処方を取り消す",
     }, clearDraft: () => {reset(); onVoided?.();}, saved: "処方を取り消しました。"}));
@@ -362,7 +371,7 @@ function rxDraftFrom(rx, reload) {
   }
   const note = el("p", "", "state-note", {role: "status"});
   const go = el("button", "下書きを作る", "button", {type: "button"});
-  box.append(el("p", "この処方の剤・調剤の指示・コメントを写し、処方日と服用期間を空欄にした下書きを作ります。元の処方は変わりません。", "hc-quiet"));
+  box.append(el("p", `履歴で選んだ処方ID ${rx.prescription_id}・第${rx.version}版の全行を写します。臨時薬、調剤の指示、コメントも対象です。処方日と服用期間は空欄になり、元の処方は変わりません。`, "hc-quiet"));
   go.onclick = async () => {
     if (go.disabled) return;
     const start = box.closest(".rx-register")?.rxStart;
@@ -403,8 +412,8 @@ function rxDraftFrom(rx, reload) {
 }
 
 function rxHeadline(rx, reason = rxVoidKinds()[rx.void_kind] || rx.void_kind) {
-  const caution = rx.unreadable_targets ? RX_MISSING_TARGET_LABEL :
-    rx.lines.some(line => line.unreadable_direction) ? "用法の確認が必要" : "";
+  const caution = rx.lines.some(rxUnreadableTiming) ? "服用時点の確認が必要" :
+    rx.unreadable_targets ? RX_MISSING_TARGET_LABEL : rx.lines.some(line => line.unreadable_direction) ? "用法の確認が必要" : "";
   const state = rx.voided_at ? `取消し済み（${reason}）` :
     caution || (rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち");
   const from = [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ") || "処方元は未登録";
@@ -412,7 +421,11 @@ function rxHeadline(rx, reason = rxVoidKinds()[rx.void_kind] || rx.void_kind) {
     el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on))),
     el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at || caution ? "hc-caution" : "hc-quiet"));
 }
-function rxHistoryMatches(rx, page, legacy) {
+// The operator determines which reviewed dispensing links the detail can include.
+function rxPrescriptionDetail(patient, id, read = api) {
+  return read("hc/pharmacy/prescriptions", {patient, id, actor: hc.actor});
+}
+function rxHistoryMatches(rx, page, {legacy, editing}) {
   const record = page?.items?.[0], registered = record?.three_layer?.layers?.registered;
   const header = registered?.header;
   if (page?.items?.length !== 1 || record?.patient_id !== rx.patient_id ||
@@ -420,11 +433,14 @@ function rxHistoryMatches(rx, page, legacy) {
       (header?.patient_id != null && header.patient_id !== rx.patient_id) ||
       (header?.prescription_id != null && header.prescription_id !== rx.prescription_id) ||
       (header?.version != null && header.version !== rx.version)) return false;
+  if ((legacy || editing) && !rxEqual(record.lines, rx.lines)) return false;
+  if (editing && (!Number.isSafeInteger(rx.version) || rx.version < 1 || record.voided_at ||
+      rxCheckedTargets(record).unreadable_targets)) return false;
   // With neither a paper original nor a remaining link the API omits the projection.
   if (!record.three_layer) return !Object.hasOwn(record, "three_layer") && !rx.paper_origin && !record.paper_origin &&
     !record.has_linked_dispensing && !record.unreadable_targets && rxEqual(record.lines, rx.lines);
   if (!legacy) return true;
-  if (!rxEqual(record.lines, rx.lines) || !Array.isArray(registered?.lines) || registered.present === false ||
+  if (!Array.isArray(registered?.lines) || registered.present === false ||
       registered.lines.length !== rx.lines.length) return false;
   return registered.lines.every((row, i) => {
     if (!row) return false;
@@ -435,46 +451,61 @@ function rxHistoryMatches(rx, page, legacy) {
   });
 }
 
-// Only a direct handoff to a legacy copy or draft can share the comparison.
-// Linked dispensing documents may change without a new prescription version.
+// A correction can take over a pending read. Only a direct handoff to a legacy
+// copy or draft can reuse a completed read: linked dispensing documents may
+// change without a new prescription version.
 function rxHistoryDetails(rx, {current, entry, versions, reload} = {}) {
   const legacy = !rx.three_layer && rx.paper_origin && !rx.paper_origin.trace &&
     rx.lines.some(line => line.portion_codes == null && line.dosage?.portions?.length);
-  const {patient, view} = hc, range = careRangeGuard();
-  const allowed = () => patient === hc.patient && view === hc.view && range() && (!current || current()) && scopeAllowsPatient(rx.patient_id);
+  const {patient, view, mode, actor: listedBy} = hc, range = careRangeGuard();
+  const allowed = () => patient === hc.patient && view === hc.view && mode === hc.mode && range() &&
+    (!current || current()) && scopeAllowsPatient(rx.patient_id);
   let request;
   const clear = () => {
+    request?.release?.();
     if (request) (entry || request.box).classList.remove("actor-restricted");
     request = null;
   };
-  const refreshActor = () => {
-    if (!request || request.actor === hc.actor) return;
+  const interrupt = message => {
     const {box, read} = request;
     clear();
     // Retire a pending read or a copy choice, never an editor with its own leave guard.
     if (box?.isConnected && allowed() && !box.querySelector(".rx-workspace")) {
-      box.replaceChildren(readProblem("操作者が変わりました。処方の詳細を更新してください。", null, read, allowed));
+      box.replaceChildren(readProblem(message, null, read, allowed));
     }
   };
-  const load = (render, copy = false) => {
-    if (rx.three_layer && !versions) return render(rx);
+  const refreshActor = () => {
+    if (request && request.actor !== hc.actor) interrupt("操作者が変わりました。処方の詳細を更新してください。");
+  };
+  const interruptEdit = () => {
+    if (request?.editing) interrupt("訂正を中断しました。処方の詳細をもう一度読み込んでください。");
+  };
+  const load = (render, task = "read", deselect = null) => {
+    const copy = task === "copy", editing = task === "edit";
+    if (rx.three_layer && !versions && !editing) return render(rx);
     const box = el("div", null, "rx-source-comparison");
-    let initial = rx.three_layer ? rx : null;
+    let initial = !editing && rx.three_layer ? rx : null;
     // The entry outlives individual panels and observes even a switch away and back.
     const owner = entry || box;
     owner.refreshActor = owner.refreshActorRead = refreshActor;
     const read = async () => {
-      if (!allowed()) return;
+      if (!allowed() || (editing && patient !== rx.patient_id)) return;
       box.refreshDispensing = null;
+      const start = editing ? entry.closest(".rx-register")?.rxStart : null;
       const {actor} = hc;
-      const source = copy && request?.actor === actor ? request : null;
+      const source = task !== "read" && request?.actor === actor ? request : null;
       // A new panel owns the response even when it is waiting on the same promise.
-      const pending = {actor, box, read};
+      request?.release?.();
+      const pending = {actor, box, read, editing};
+      if (start) pending.release = start.beginEdit(() => {
+        clear();
+        deselect();
+      });
       request = pending;
       owner.classList.add("actor-restricted");
       const active = () => {
         if (request !== pending) return false;
-        if (!allowed() || !box.isConnected) clear();
+        if (!allowed() || !box.isConnected || !owner.isConnected) clear();
         else refreshActor();
         return request === pending;
       };
@@ -483,22 +514,24 @@ function rxHistoryDetails(rx, {current, entry, versions, reload} = {}) {
         box.replaceChildren(el("p", "原指示と調剤資料を照合できません。処方履歴を更新してください。", "hc-caution"));
       };
       try {
-        let record = source?.record || initial;
+        // A correction always rereads the edition it is about to change.
+        let record = copy && source?.record || initial;
         initial = null;
         if (!record) {
           box.replaceChildren(el("p", "原指示と調剤資料を読み込んでいます。", "hc-quiet", {role: "status"}));
-          pending.page = source?.page || api("hc/pharmacy/prescriptions", {patient: rx.patient_id, id: rx.prescription_id, actor});
+          pending.page = source?.page || rxPrescriptionDetail(rx.patient_id, rx.prescription_id);
           const page = await pending.page;
           if (!active()) return;
-          if (!rxHistoryMatches(rx, page, legacy)) return mismatch();
-          if (!page.items[0].three_layer) {
+          if (!rxHistoryMatches(rx, page, {legacy, editing})) return mismatch();
+          if (!page.items[0].three_layer && !editing) {
             clear();
             box.replaceChildren(el("p", "この処方と比較できる調剤資料は見つかりませんでした。", "hc-quiet", {role: "status"}));
             return;
           }
           record = {...rx, three_layer: page.items[0].three_layer};
         }
-        const books = record.three_layer.dispensing_sources;
+        if (editing && (!entry.open || !rxCanEnter(rx.patient_id) || (start && !start.idle()))) return interruptEdit();
+        const books = record.three_layer?.dispensing_sources;
         if (versions && books?.length) {
           if (!versions.observePrescription(record)) return mismatch();
           // Invalidate the handoff as well as the visible comparison. A draft
@@ -515,9 +548,15 @@ function rxHistoryDetails(rx, {current, entry, versions, reload} = {}) {
           if (retire()) return;
           box.refreshDispensing = retire;
         }
-        box.replaceChildren(render(record));
-        if (!entry || !legacy) clear();
+        const panel = render(record);
+        box.replaceChildren(panel);
+        if (!entry || !legacy || editing) clear();
         else request = copy ? {actor, record, box, read} : {actor, record};
+        if (editing) {
+          start?.refresh();
+          const selected = entry.querySelector('.rx-nav button[aria-pressed="true"]');
+          if (canFocusCareTarget() || (!document.hidden && document.activeElement === selected)) panel.focusEntry?.();
+        }
       } catch {
         if (!active()) return;
         clear();
@@ -527,21 +566,248 @@ function rxHistoryDetails(rx, {current, entry, versions, reload} = {}) {
     read();
     return box;
   };
-  return {load, clear, forCopy: render => legacy ? load(render, true) : render(rx)};
+  const direct = render => {clear(); return render(rx);};
+  return {load, clear, interruptEdit, forCopy: render => legacy ? load(render, "copy") : direct(render),
+    forEdit: (render, deselect) => rx.paper_origin || rx.has_linked_dispensing || rx.three_layer?.layers?.dispensed?.present || listedBy !== hc.actor
+      ? load(render, "edit", deselect) : direct(render)};
 }
 
-function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false} = {}) {
+function rxReasonUsage(line) {
+  const usage = line.unreadable_direction ? ["用法を読み取れません"] : [line.usage, ...rxUsageDetails(line)];
+  return [...usage, rxLineCount(line)].filter(Boolean).join("　");
+}
+function rxReasonSide(label, row, absent) {
+  const side = el("div", null, "", el("b", label));
+  if (!row) {
+    side.append(el("span", absent, "hc-quiet"));
+    return side;
+  }
+  const line = row.line;
+  side.append(el("div", null, "", el("strong", [line.drug_name, rxDoseParts(line, row.rx, row.displayPosition || row.position).join(" ／ ")].filter(Boolean).join("　")),
+    el("span", rxReasonUsage(line)),
+    line.started_on || line.ended_on ? el("div", [line.started_on || "開始未確認", line.ended_on || "終了未確認"].join(" 〜 ")) : null,
+    el("div", [row.issued_on, row.institution, row.prescription_id ? "処方" + row.prescription_id + "・第" + row.version + "版" : "入力中",
+      row.position + "行目"].filter(Boolean).join("　"), "hc-quiet")));
+  return side;
+}
+
+// A medication decision belongs to one ordered pair of original instructions.
+// Keep the two quantities separate even when the product codes match.
+const RX_MED_ROLES = {continue: "継続", new: "新規", temporary: "臨時", bridge: "つなぎ", unknown: "指示不明"};
+const RX_MED_RELATIONS = {none: "指定なし", add: "併用追加", total: "変更後の総量", replace: "期間限定の置換",
+  switch: "恒久切替", resume: "明示再開", unknown: "関係不明"};
+const RX_MED_STOPS = {stop: "中止", hold: "一時休止"};
+const RX_MED_CONFIRM = {pending: "未確認", conflict: "矛盾", confirmed: "確認済み"};
+const RX_MED_PENDING = {relation: "旧指示との関係", evidence: "根拠", period: "適用期間", timing: "服用時点", target: "対象薬", conflict: "指示の矛盾"};
+const RX_MED_WITHDRAW = {withdrawn: "撤回", correction: "訂正", wrong_target: "対象違い"};
+const RX_MED_SLOTS = ["waking", "morning", "noon", "evening", "bedtime"];
+
+function rxMedicationLabel(item) {
+  const relation = RX_MED_STOPS[item.relation] || RX_MED_RELATIONS[item.relation];
+  return [RX_MED_ROLES[item.role], item.relation === "none" ? "" : relation,
+    RX_MED_CONFIRM[item.confirmation] + (item.pending_reason ? "（" + RX_MED_PENDING[item.pending_reason] + "）" : "")]
+    .filter(Boolean).join("・");
+}
+
+function rxMedicationTerms(item) {
+  const source = item.evidence === "prescription" ? "今回の処方" : item.evidence === "change_reason" ?
+    `変更理由${item.reason_id}・第${item.reason_version}版` : "根拠不明";
+  const start = item.starts_on ? item.starts_on + (RX_TIMINGS[item.first_timing] || "") + "から" : "開始日未確認";
+  const end = item.ends_on && item.ends_on + (RX_TIMINGS[item.last_timing] || "") + "まで";
+  const timings = RX_MED_SLOTS.filter(key => item.timings?.includes(key)).map(key => RX_TIMINGS[key]);
+  return [start, end, timings.join("・") || "原指示の時点", source,
+    ["hold", "replace"].includes(item.relation) && "再開には別の指示が必要です。"].filter(Boolean).join("　");
+}
+
+function rxMedicationPair(item, before, after) {
+  const ref = item.previous;
+  const missing = ref && [(ref.prescription_id ? `処方${ref.prescription_id}・第${ref.version}版` : "今回"),
+    ref.position + "行目を参照できません"].join("・");
+  return el("div", null, "rx-change-directions",
+    rxReasonSide("旧指示", before, missing || (item.relation === "unknown" ? "対象未確認" : "指定なし")),
+    rxReasonSide("今回", after, item.position ? "対象を参照できません" : "薬品行なし"));
+}
+
+// The medication API uses display ordinals. The change-reason API uses stored positions,
+// which can have gaps. Never use one as the other, or infer a row from a drug name.
+function rxMedicationLineMatches(line, other) {
+  return !!line?.drug_name && !!other && ["drug_name", "code_system", "drug_code", "rp_no", "line_kind", "direction",
+    "usage", "usage_read", "timings", "per_day", "interval_days", "dose", "dosage", "portion_codes", "days", "times",
+    "route", "administration",
+    "daily_quantity", "quantity_unit", "total_quantity", "total_unit",
+    "started_on", "ended_on", "unreadable_direction"].every(k => rxEqual(line[k] ?? null, other[k] ?? null));
+}
+function rxMedicationDetail(rx, data, version, on) {
+  const id = rx.prescription_id;
+  const same = version === rx.version;
+  const matches = (ref, key, edition, position) => ref?.prescription_id === key && ref.version === edition &&
+    ref.position === position && !!ref.line?.drug_name;
+  if (data?.patient_id !== rx.patient_id || data.prescription_id !== id || data.version !== version ||
+      data.on !== on || data.current_version !== rx.version || data.historical !== !same ||
+      !Array.isArray(data.events) || !Array.isArray(data.withdrawals) || !Array.isArray(data.lines) ||
+      same && (data.voided !== !!rx.voided_at || data.lines.length !== rx.lines.length ||
+        data.events.filter(e => e.prescription_id === id).length !== (rx.medication_changes || []).length) ||
+      data.lines.some((ref, i) => !matches(ref, id, version, i + 1) || same && !rxMedicationLineMatches(ref.line, rx.lines[i])) ||
+      data.events.some(e => {
+        const own = e.prescription_id === id, old = e.item.previous;
+        const side = (ref, pos, key = e.prescription_id, edition = e.version) => !ref ? !pos || e.issues.includes("missing_row") :
+          matches(ref, key, edition, pos) && (key !== id || edition !== version ||
+            rxMedicationLineMatches(ref.line, data.lines[pos - 1]?.line));
+        return (own ? e.version !== version || same && !rxEqual(rx.medication_changes?.[e.number - 1], e.item) :
+          old?.prescription_id !== id || !same) || !side(e.after, e.item.position) ||
+          !side(e.before, old?.position, old?.prescription_id, old?.version);
+      }) || same && (rx.medication_changes || []).some((_, i) =>
+        !data.events.some(e => e.prescription_id === id && e.number === i + 1))) {
+    throw new Error("処方の版と薬の行を照合できません。処方履歴を更新してください。");
+  }
+  return data;
+}
+
+async function rxMedicationOriginals(rx, version = rx.version) {
+  const on = siteToday(), {prescription_id: id, patient_id: patient} = rx;
+  const response = await api("hc/pharmacy/prescriptions", {patient, id, version, on, part: "medication-changes"});
+  const data = rxMedicationDetail(rx, response, version, on);
+  if (data.voided !== false) throw new Error("有効な処方を確認できません。処方履歴を更新してください。");
+  return {lines: data.lines, events: new Map(data.events.filter(e => e.prescription_id === id).map(e => [e.number, e]))};
+}
+
+function rxMedicationHistory(rx) {
+  let on = siteToday(), version = rx.version;
+  const states = {future: "適用前", unaffected: "対象外", active: "適用中", ended: "終了", awaiting_resume: "再開待ち",
+    superseded: "後の指示に変更済み", pending: "未確認", conflict: "矛盾", unavailable: "参照不能"};
+  const applies = {before: "旧指示", after: "今回", both: "旧指示と今回", none: "該当なし", review: "要確認"};
+  const issues = {previous_changed: "旧指示の版が変わりました", missing_row: "対象の行を参照できません",
+    unreadable_direction: "旧指示の用法や服用時点を読み取れません", reason_unavailable: "変更理由を再確認してください", voided: "取消済みの処方です"};
+  return pharmacyReadPanel(rx.patient_id, "薬ごとの変更と服用時点を照合", async (reload, valid, summary) => {
+    const date = el("input", null, "", {type: "date", value: on});
+    const edition = el("input", null, "", {type: "number", min: "1", max: String(rx.version), value: String(version)});
+    const result = el("div", null, "rx-med-events");
+    const box = el("div", null, "rx-med-history");
+    const run = el("button", "この日で照合", "button", {type: "button"});
+    const check = () => {
+      if (!valid()) return;
+      if (!date.value || date.validity?.valid === false) return date.focus();
+      if (!Number.isInteger(+edition.value) || +edition.value < 1 || +edition.value > rx.version) return edition.focus();
+      version = +edition.value;
+      on = date.value;
+      summary.focus();
+      return reload();
+    };
+    run.onclick = check;
+    for (const field of [edition, date]) field.addEventListener("input", () => {
+      result.replaceChildren(el("p", "「この日で照合」で指定した版と日の指示を確認できます。", "hc-quiet"));
+    });
+    box.append(el("div", null, "rx-med-fields", rxLabeled("照合日", date),
+      rx.version > 1 ? rxLabeled(`処方の版（1〜${rx.version}）`, edition) : null, run), result);
+    const page = await api("hc/pharmacy/prescriptions", {patient: rx.patient_id, part: "medication-changes",
+      id: rx.prescription_id, version, on});
+    if (!valid()) return;
+    const data = rxMedicationDetail(rx, page, version, on);
+    result.append(el("p", `${on}　処方${rx.prescription_id}・第${version}版` +
+      (data.historical ? "（当時の記録）" : "") + (data.voided ? "（取消済み）" : ""), "hc-note"));
+    if (!data.events.length) result.append(el("p", "この版に関連する薬ごとの変更は見つかりません。", "hc-quiet"));
+    for (const {prescription_id, version: recorded, number, item, before, after, issues: warnings, timings} of data.events) {
+      const entry = el("section", null, "rx-change-entry",
+        el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　記録時　` + rxMedicationLabel(item)),
+        el("p", rxMedicationTerms(item)), rxMedicationPair(item, before, after));
+      for (const issue of warnings) entry.append(el("p", issues[issue] || "原指示を確認してください。", "hc-caution"));
+      for (const slot of RX_MED_SLOTS) {
+        const value = timings[slot];
+        const warning = !states[value?.state] || !applies[value?.applies] || value.applies === "review";
+        entry.append(el("p", [RX_TIMINGS[slot], states[value?.state] || acquisitionLabel("not_fetched"), applies[value?.applies] || "要確認"].join("　"),
+          warning ? "hc-caution" : ""));
+      }
+      result.append(entry);
+    }
+    for (const row of data.withdrawals) result.append(el("button",
+      `第${row.version}版・変更${row.number}（${RX_MED_WITHDRAW[row.reason]}）の記録を見る`, "text-button", {
+        type: "button", onclick: () => {edition.value = String(row.version); return check();}}));
+    return box;
+  }, {className: "review-evidence rx-med-details"});
+}
+
+// A referenced prescription or reason can change independently of this edition.
+// Check every link in one read for this review, never one request per row.
+async function rxPeriodReferences(rx, checks) {
+  const anchor = checks[0].status;
+  const {visible} = rxWriteScope(anchor, rx.patient_id);
+  // reviewAction mounts these controls synchronously. Lock only this dialog's
+  // submit action, leaving the return button and timing table available.
+  await Promise.resolve();
+  if (!visible()) return;
+  const dialog = anchor.closest("dialog");
+  if (!dialog) return;
+  const submit = Array.from(dialog.querySelectorAll("button")).find(button => button.type === "submit" && !button.disabled);
+  if (submit) submit.disabled = true;
+  const result = await rxMedicationOriginals(rx).catch(() => null);
+  if (!visible()) return;
+  let ready = true;
+  for (const {number, status, label} of checks) {
+    const event = result?.events.get(number), issues = event?.issues;
+    const unreadable = event?.before?.line?.unreadable_direction || Array.isArray(issues) && issues.includes("unreadable_direction");
+    if (Array.isArray(issues) && !issues.length && !unreadable) {
+      status.textContent = label + "を照合しました。";
+      status.className = "hc-note";
+      continue;
+    }
+    ready = false;
+    if (!Array.isArray(issues)) {
+      status.textContent = label + "を照合できません。処方履歴を更新してください。";
+    } else if (unreadable || issues.includes("previous_changed") || issues.includes("missing_row")) {
+      const problem = unreadable ? "旧指示の用法や服用時点を読み取れない" : "旧指示を確認できない";
+      status.textContent = `薬の変更${number}　現在は要確認です。${problem}ため、服用期間を確定できません。処方を訂正してください。`;
+    } else if (issues.includes("reason_unavailable")) {
+      status.textContent = "現在は要確認です。変更理由を参照できないため、服用期間を確定できません。処方を訂正してください。";
+    } else {
+      status.textContent = "現在は要確認です。旧指示と変更理由を再確認してください。";
+    }
+  }
+  if (submit && ready) submit.disabled = false;
+}
+
+// Keep decisions visible beside the timing table even when it is closed.
+// An old-only stop or hold can refer to a drug absent from this edition.
+function rxSavedDoseTables(read, {history = false} = {}) {
+  const rx = read(), tables = [rxTable(rx.lines, rx)];
+  if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
+    const checks = [];
+    for (const [index, item] of (rx.medication_changes || []).entries()) {
+      const {previous, position} = item, pos = position || previous?.position;
+      const target = !position && previous?.prescription_id ?
+        `旧指示　処方${previous.prescription_id}・第${previous.version}版・${previous.position}行目` :
+        [!position && "旧指示", pos + "行目", rx.lines[pos - 1]?.drug_name || "対象を参照できません"].filter(Boolean).join("　");
+      const note = el("p", null, item.confirmation === "confirmed" ? "rx-med-note hc-note" : "rx-med-note hc-caution");
+      if (!history && (item.reason_id || previous)) {
+        const label = [previous && "旧指示", item.reason_id && "変更理由"].filter(Boolean).join("と");
+        const status = el("strong", label + "を照合中です。", "hc-caution", {role: "status"});
+        checks.push({number: index + 1, status, label});
+        note.append(status, "　");
+      }
+      note.append([target, "記録時", rxMedicationLabel(item), rxMedicationTerms(item)].join("　"));
+      tables.push(note);
+    }
+    if (checks.length) rxPeriodReferences(rx, checks);
+  }
+  // Keep the original drugs and decisions visible without projecting a partial schedule.
+  if (!rx.lines.some(rxUnreadableTiming)) tables.push(rxDoseTable(read));
+  return tables;
+}
+
+function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
     el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
-  const table = rxTable(rx.lines, rx), doses = rxDoseTable(() => rx);
-  const view = el("div", null, "rx-read", header, table, doses);
+  const tables = rxSavedDoseTables(() => rx, {history: true});
+  const view = el("div", null, "rx-read", header, ...tables);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
-  if (rx.three_layer || rx.paper_origin || rx.has_linked_dispensing) view.append(details.load(record => {
+  if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
+    view.append(rxMedicationHistory(rx));
+  }
+  if (rx.three_layer || (rx.paper_origin || rx.has_linked_dispensing) && !rx.lines.some(rxUnreadableTiming)) view.append(details.load(record => {
     // Keep the search hit, keyboard focus and an open timing table in place.
     rx = record;
-    for (const note of [...table.querySelectorAll(".rx-portion-note"), ...doses.querySelectorAll(".rx-portion-note")]) {
+    for (const note of tables.flatMap(node => [...node.querySelectorAll(".rx-portion-note")])) {
       const position = Number(note.dataset.position);
       note.textContent = rxPortionLabel(rx.lines[position - 1], rx, position);
     }
@@ -549,10 +815,11 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   }));
   // The patient's own cautions sit on the same screen as every prescription detail:
   // a note about the person changes how the lines are read.
-  const person = ledgerPatient(rx.patient_id);
-  if (person?.caution_note) view.prepend(el("p", `患者の注意事項　${person.caution_note}`, "rx-patient-caution"));
-  if (rx.lines.some(line => line.unreadable_direction)) {
-    const advice = rx.unreadable_targets || targetWarningShown ? "" : rx.voided_at
+  const caution = ledgerPatient(rx.patient_id)?.caution_note;
+  if (cautionNode) view.prepend(cautionNode);
+  else if (caution) view.prepend(el("p", `患者の注意事項　${caution}`, "rx-patient-caution"));
+  if (rx.lines.some(line => line.unreadable_direction && !rxUnreadableTiming(line))) {
+    const advice = rxHistoryProblem(rx) || targetWarningShown ? "" : rx.voided_at
       ? "取消しを戻すときは、原本で用法を確認してください。" : "「直す」で原本と照らし合わせて入力してください。";
     view.prepend(el("p", "一部の用法を読み取れません。" + advice, "hc-caution"));
   }
@@ -659,7 +926,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   const openLatest = latest => {
     invalidate?.();
     versions?.observePrescription(latest);
-    const next = rxEntry(latest, reload, latest.voided_at || latest.unreadable_targets ? "read" : "edit", invalidate, current, versions);
+    const next = rxEntry(latest, reload, latest.voided_at || rxHistoryProblem(latest) ? "read" : "edit", invalidate, current, versions);
     item.parentNode.insertBefore(next, item);
     item.remove();
     next.open = true;
@@ -686,9 +953,17 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     row.children[1].append(el("small", `処方ID ${rx.prescription_id} 第${rx.version}版・${number}行目`, "hit-reason"));
     return row;
   };
+  const details = rxHistoryDetails(rx, {current, entry: item, versions});
+  // A patient refresh or a change of panel cannot revive a refused prescription edition.
+  const period = {};
+  // The row survives tasks without a confirmation panel. Keep the hold, but
+  // never let a read from before another interruption release it.
+  item.entryVisibility = covered => {
+    if (covered && period.check) period.check = {...period.check, reading: null};
+  };
   item.ontoggle = showContent;
   function showContent() {
-    if (!item.open) {content.querySelector(".rx-copy")?.clearCopy(); return;}
+    if (!item.open) {details.interruptEdit(); content.querySelector(".rx-copy")?.clearCopy(); return;}
     if (content.childElementCount) {
       // Opening a folded correction directly must also park the scan first.
       if (content.querySelector(".rx-workspace")?.hidden && !item.closest(".rx-register")?.rxStart?.resumeEntry()) {
@@ -701,13 +976,13 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const readable = rxCanReusePrescription(rx);
     const writable = rxCanEnter(rx.patient_id);
-    const details = rxHistoryDetails(rx, {current, entry: item, versions});
+    const correctable = writable && !rxHistoryProblem(rx);
     // recordTasks builds a panel only after the user has agreed to leave any editor.
     const otherTask = (label, make) => [label, () => {
       details.clear();
       return make();
     }];
-    const panels = new Map([["read", ["内容", () => {
+    const panels = new Map([["read", otherTask("内容", () => {
       const action = readable && !rx.voided_at && el("button", writable ? "この処方で調剤" : "調剤ボードを見る",
         "button", {type: "button", onclick: dispense});
       const view = rxReadView(rx, {dispense: action, details});
@@ -715,11 +990,23 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
-      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
+      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
+      // A period confirmation owns its safety band. Reference-only rows can
+      // share the note already checked in the active handbook, including a deletion.
+      if (!view.reviewPatient) {
+        view.refreshCaution = () => {
+          const previous = view.querySelector(".rx-patient-caution");
+          const note = item.closest(".rx-register")?.querySelector(".rx-read-queue")?.patientCaution?.(previous);
+          if (!note || note === previous) return;
+          previous?.remove();
+          view.prepend(note);
+        };
+        view.refreshCaution();
+      }
       return view;
-    }]]]);
-    if (writable && !rx.unreadable_targets && !rx.voided_at) panels.set("edit", otherTask("直す", () =>
-      rxForm(rx.patient_id, rx, reload, {openLatest, dispensingReads: versions})));
+    })]]);
+    if (correctable && !rx.voided_at) panels.set("edit", ["直す", (_, deselect) =>
+      details.forEdit(source => rxForm(rx.patient_id, source, reload, {openLatest, period, dispensingReads: versions}), deselect)]);
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);
@@ -729,7 +1016,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     if (writable && readable) panels.set("copy", ["写す", () => details.forCopy(source => rxCopyButtons(source, reload))]);
     if (readable && !rx.voided_at) panels.set("candidates", otherTask("訪問候補", () => rxVisitCandidates(rx, reload)));
     const canMove = to => writable && canChange("pharmacy.prescription", rx.voided_at ? "voided" : "effective", to);
-    if (rx.voided_at && !rx.unreadable_targets && canMove("effective")) panels.set("restore", otherTask("取消しを戻す", () => rxRestore(rx, reload)));
+    if (rx.voided_at && correctable && canMove("effective")) panels.set("restore", otherTask("取消しを戻す", () => rxRestore(rx, reload)));
     if (!rx.voided_at && canMove("voided")) panels.set("void", otherTask("取り消す", () => rxVoidForm(rx, reload, () => {
       // The cancelled entry may stay mounted if another draft holds the list or a read fails.
       content.querySelector(".rx-nav")?.remove();
@@ -805,6 +1092,287 @@ function rxSourceManagement(readPart = api) {
   return box;
 }
 
+// The comparison partner and the latest prescription (including temporary ones) never
+// authorize a regular copy. Only the dated, scoped history read supplies those positions.
+const RX_REGULAR_REASONS = {
+  issued_on_required: "今回の処方日を入力してください", source_unknown: "処方元を特定できません",
+  department_changed: "診療科が異なります", source_after_start: "開始日より後の処方です",
+  same_day: "今回と同じ処方日の記録があります", multiple_papers: "同日の処方が複数あります",
+  kind_unknown: "途中の処方の区分が未入力です", newer_regular: "より新しい定期処方があります",
+  fill_review: "別紙・分割調剤・リフィルなどの確認が必要です", unreadable: "処方を読み取れません",
+  temporary: "臨時薬", bridge: "つなぎ", already_used: "この受付で使用済み", ended_prn: "終了した頓服",
+  stop: "中止", hold: "休止", switch: "切替", replace: "一時変更", total: "総量の変更", resume: "再開",
+  ended: "期間終了", superseded: "変更済み", pending: "未確認", conflict: "指示の競合", unavailable: "照合不可",
+  future: "適用開始前", period: "期間外", awaiting_resume: "再開待ち", continuation_unknown: "継続未確認",
+  intervening_change: "途中に変更指示あり", previous_changed: "元の処方が変更済み",
+  bridge_overlap: "つなぎと重複", relation_missing: "同じ薬との関係が未確認", ambiguous_line: "同じ明細が複数",
+  prn: "頓服", timing: "時点が不明", timing_count: "服用回数と時点・用量を確認",
+  product: "製品が不明", direction: "用法が不明", dosage: "用量が不明",
+  unknown: "薬の役割・変更内容が未確認", missing_row: "対象の行が見つかりません",
+  no_previous_regular: "該当する定期処方なし", other_copy_origin: "選んだ写し元と別の版",
+  unlinked_copy_row: "写し元の行に対応なし", no_unique_match: "一致する行を特定できません", new: "新規",
+};
+const rxRegularReason = reason => Object.hasOwn(RX_REGULAR_REASONS, reason) ? RX_REGULAR_REASONS[reason] : "原本の確認が必要です";
+const rxSourceEdition = source => `処方ID ${source.prescription_id}・第${source.version}版`;
+const rxRegularIssue = issue => [issue.issued_on && dayLabel(issue.issued_on),
+  issue.prescription_id && rxSourceEdition(issue), rxRegularReason(issue.reason)].filter(Boolean).join("　");
+const rxRegularUnresolved = issues => issues.map(issue => el("div",
+  ["前回の定期を保留", (issue.institution || issue.department) && rxDoSourceTitle(issue),
+    rxRegularIssue(issue)].filter(Boolean).join("　"), "hc-caution"));
+function rxRegularExceptions(item) {
+  const issues = item.issues.map(rxRegularIssue);
+  const shared = new Set(item.issues.map(issue => issue.reason));
+  for (const row of item.rows || []) {
+    if (row.status === "eligible") continue;
+    const reasons = new Set(row.checks.flatMap(check => check.reasons).filter(reason => !shared.has(reason)));
+    if (!reasons.size && shared.size) continue;
+    const label = row.status === "excluded" ? "除外" : "保留";
+    issues.push(`${label}　元の${row.position}行目 ${row.line.drug_name}（${[...reasons].map(rxRegularReason).join("・")}）`);
+  }
+  return issues;
+}
+const rxRegularCount = item => (item.positions.length ? `${item.positions.length}薬を写す` : "写せる薬なし") +
+  `・除外${item.excluded_count}薬・保留${item.review_count}薬`;
+
+// A response for another day, edition or patient is never a fallback, even for the headings.
+async function rxReadRegular(patient, issued, used, on = issued, through = on) {
+  const data = await api("hc/pharmacy/prescriptions", {patient, part: "previous-regular", issued_on: issued,
+    ...(used ? {used} : {}), ...(on !== issued || through !== on ? {regular_window: [on, through].join(",")} : {})});
+  const validId = n => Number.isSafeInteger(n) && n > 0;
+  if (data?.patient_id !== patient || data.issued_on !== issued || data.on !== on || data.through !== through ||
+      !Array.isArray(data.items) || !Array.isArray(data.unresolved)) throw new Error();
+  const keys = new Set(), ids = new Set();
+  for (const item of data.items) {
+    const series = JSON.stringify([item.source_key, rxSourceFold(item.department)]);
+    if (item.patient_id !== patient || !validId(item.prescription_id) || !validId(item.version) || item.voided_at ||
+        item.prescription_kind !== "regular" || !isDayValue(item.issued_on) || item.source_key !== rxDoSourceKey(item) ||
+        ids.has(item.prescription_id) || keys.has(series) || !Array.isArray(item.issues) || !Array.isArray(item.positions)) throw new Error();
+    ids.add(item.prescription_id);
+    keys.add(series);
+    if (!issued) {
+      if (item.positions.length) throw new Error();
+      continue;
+    }
+    if (item.issued_on >= issued || !/^[0-9a-f]{64}$/.test(item.revision) || !Array.isArray(item.rows) ||
+        item.rows.length !== item.drug_count || item.rows.some((row, i) => row.position !== i + 1 || row.issued_on !== item.issued_on ||
+          row.prescription_id !== item.prescription_id || row.version !== item.version || !row.line?.drug_name ||
+          !["eligible", "excluded", "review"].includes(row.status) || !row.checks?.length ||
+          row.checks.some(check => !Array.isArray(check.reasons) ||
+            row.status === "eligible" && (check.status !== "eligible" || check.reasons.length))) ||
+        item.excluded_count !== item.rows.filter(row => row.status === "excluded").length ||
+        item.review_count !== item.rows.filter(row => row.status === "review").length ||
+        !rxEqual(item.positions, item.rows.filter(row => row.status === "eligible").map(row => row.position)) ||
+        item.positions.length && (item.issues.length || !validId(item.effective_source_id))) throw new Error();
+  }
+  return data;
+}
+
+function rxRegularMatches(refs, request, patientId) {
+  const {values} = request;
+  return request.regular_references && refs.patient_id === patientId &&
+    (request.id ? refs.current === request.id && refs.current_version === request.expected_version :
+      values.patient_id === patientId && refs.current == null && refs.current_version == null) &&
+    Array.isArray(refs.unresolved) && refs.unresolved.every(issue => typeof issue?.reason === "string") &&
+    Array.isArray(refs.matches) && refs.matches.length === values.lines.length &&
+    refs.matches.every(({position, reasons, source}, i) => {
+      if (position !== i + 1 || !Array.isArray(reasons)) return false;
+      if (!source) return reasons.length > 0;
+      return !reasons.length && [source.prescription_id, source.version, source.position, source.stored_position]
+        .every(n => Number.isSafeInteger(n) && n > 0) &&
+        (!values.copied_from || source.prescription_id === values.copied_from && source.version === request.expected_source_version) &&
+        (!values.regular_copy || source.position === values.regular_copy.positions[i]);
+    });
+}
+
+// Compare like pharmacy_sources.fold_of (NFKC, case folding, no whitespace).
+// Uppercasing also pairs ß with SS and both forms of sigma, but must leave dotless ı distinct.
+const rxSourceFold = value => (value || "").normalize("NFKC").toLowerCase()
+  .replace(/[\p{White_Space}\u001c-\u001f]/gu, "").replace(/[^ı]+/gu, part => part.toUpperCase());
+
+const rxDifferentDepartment = item => item.merged_institution && rxSourceFold(item.merged_department) !== rxSourceFold(item.department);
+
+// A merge changes the source key, never the department recorded on the prescription.
+// Blank fields are wildcards only while looking for a source.
+function rxRegularSource(item, institution, department, partial = false) {
+  const spellings = [{institution: item.institution || "", department: item.department || ""}];
+  if (item.effective_source_id != null && Array.isArray(item.source_aliases)) {
+    for (const alias of item.source_aliases) spellings.push({institution: alias, department: item.department || ""});
+  }
+  if (item.merged_institution && !rxDifferentDepartment(item)) {
+    spellings.unshift({institution: item.merged_institution, department: item.merged_department || ""});
+  }
+  const name = institution.value.trim(), dept = department.value.trim();
+  const matches = (input, value) => (partial && !input) || rxSourceFold(input) === rxSourceFold(value);
+  const found = spellings.find(row => matches(name, row.institution) && matches(dept, row.department));
+  return found && {institution: name || found.institution, department: dept || found.department};
+}
+
+const rxRegularDates = ({on, through}) => on === through ? on : `${on}〜${through}`;
+
+function rxRegularSources(form, patient, issued, institution, department, used, windowForCopy, choose) {
+  const area = el("div", null, "rx-regular-sources", {role: "group", "aria-label": "前回の定期", hidden: true});
+  area.dataset.noDraft = "true";
+  let request = null;
+  const clear = () => {
+    request = null;
+    area.hidden = true;
+    area.replaceChildren();
+  };
+  const matches = item => rxRegularSource(item, institution, department, true);
+  // An unnamed prescription still belongs to its recorded department.
+  const globalIssue = issue => !issue.prescription_id && !issue.effective_source_id && !issue.institution && !issue.department;
+  const draw = () => {
+    if (!request?.data) return;
+    const {data, active, date, usedRows} = request;
+    if (!active()) {clear(); return;}
+    const parts = [];
+    const range = data.on !== date || data.through !== date ? `　開始日 ${rxRegularDates(data)} で照合` : "";
+    for (const item of data.items.filter(matches)) {
+      const title = `${dayLabel(item.issued_on)}　${rxDoSourceTitle(item)}　元の${item.rp_count}剤・${item.drug_count}薬　${rxSourceEdition(item)}${range}`;
+      const label = "前回の定期" + (date ? "　" + rxRegularCount(item) : "の候補");
+      const enabled = date && item.positions.length > 0;
+      const choice = el(enabled ? "button" : "div", null, enabled ? "button rx-regular-copy" : "rx-regular-label",
+        el("b", label), el("span", title, "rx-do-source"));
+      const exceptions = date ? rxRegularExceptions(item).map(text => el("span", text, "hc-caution",
+        {id: `rx-exception-${++recordControlId}`})) : [];
+      if (enabled) {
+        choice.type = "button";
+        if (exceptions.length) choice.setAttribute("aria-describedby", exceptions.map(node => node.id).join(" "));
+        choice.onclick = () => {
+          if (!area.contains(choice)) return;
+          if (!active() || !matches(item)) return draw();
+          return choose(item, {issued_on: date, on: data.on, through: data.through, used: usedRows, revision: item.revision}, active);
+        };
+      }
+      parts.push(el("div", null, "rx-regular-option", choice, ...exceptions));
+    }
+    if (parts.length && !date) parts.push(el("span", "今回の処方日を入力すると、写せる定期薬を確認できます。", "hc-quiet"));
+    parts.push(...rxRegularUnresolved(data.unresolved.filter(issue => globalIssue(issue) || matches(issue))));
+    if (data.omitted && !data.unresolved.length) parts.push(el("span", "読み取れない定期処方があります。履歴を確認してください。", "hc-caution"));
+    if (!parts.length) parts.push(el("span", "条件に合う前回の定期はありません。", "hc-quiet", {role: "status"}));
+    area.replaceChildren(...parts);
+  };
+  const read = async query => {
+    const {date, usedRows, range, active} = query;
+    try {
+      const data = await rxReadRegular(patient, date, usedRows, ...range);
+      if (!active()) {if (request === query) clear(); return;}
+      query.data = data;
+      draw();
+      return data;
+    } catch (error) {
+      if (!active()) {if (request === query) clear(); return;}
+      query.data = null;
+      query.denied = pharmacyReferenceDenied(error);
+      area.replaceChildren(el("span", query.denied ? "前回の定期を閲覧できません。閲覧範囲と権限を確認してください。" :
+        "前回の定期を取得できませんでした。", "hc-caution", {role: "status"}));
+      if (!query.denied) area.append(el("button", "前回の定期を再取得", "text-button", {type: "button", onclick: () => active() && load()}));
+    }
+  };
+  const load = () => {
+    clear();
+    if (!rxCanEnter(patient) || hc.patient !== patient || issued.validity?.badInput) return;
+    const scope = rxWriteScope(form, patient), date = issued.value, usedRows = used(), range = windowForCopy();
+    const query = {date, usedRows, range, active: () => request === query && scope.current() &&
+      rxCanEnter(patient) && hc.patient === patient && issued.value === date && !issued.validity?.badInput &&
+      usedRows === used() && rxEqual(range, windowForCopy())};
+    request = query;
+    area.hidden = false;
+    area.append(el("span", "前回の定期を確認しています…", "hc-quiet", {role: "status"}));
+    query.result = read(query);
+    return query.result;
+  };
+  // A pending or failed lookup is not evidence that the same source has no regular prescription.
+  const mayHave = source => {
+    if (!request?.active() || request.denied) return false;
+    const {data} = request, key = rxDoSourceKey(source);
+    const sameSeries = item => rxDoSourceKey(item) === key && rxSourceFold(item.department) === rxSourceFold(source.department);
+    return !data || data.omitted && !data.unresolved.length ||
+      data.unresolved.some(issue => globalIssue(issue) || sameSeries(issue)) || data.items.some(sameSeries);
+  };
+  return {area, load, clear, draw, mayHave, sync: () => request?.active() ? request.result : load()};
+}
+
+const rxRegularRpNumbers = record => record.rp_numbers || rxRpNumbers(record.lines);
+
+// A start belongs to the whole RP. Show it for newly eligible members before
+// replacing, using only dates entered on retained rows of this same edition.
+function rxRegularReplacement(item, terms, starts, record) {
+  const fields = [["照合した開始日", rxRegularDates(terms)]];
+  const keep = new Map(), follow = new Set();
+  const numbers = rxRegularRpNumbers(record), shared = new Map();
+  for (const n of item.positions) {
+    if (starts[n]?.day) shared.set(numbers[n - 1], starts[n]);
+  }
+  for (const {position, line, status} of item.rows) {
+    const was = Object.hasOwn(starts, position), eligible = status === "eligible";
+    const label = `元の${position}行目 ${line.drug_name}`;
+    const start = was ? starts[position] : shared.get(numbers[position - 1]);
+    const date = start?.day;
+    if (was && !eligible) fields.push(["対象から外す薬", label + (date ? `（開始日 ${date}）` : "")]);
+    if (!eligible) continue;
+    if (date) {
+      keep.set(position, date);
+      if (start.follow) follow.add(position);
+      fields.push(was ? ["開始日を残す薬", `${label}　${date}`] : ["追加する薬", `${label}（同じ剤の開始日 ${date}）`]);
+    } else fields.push([was ? "開始日未入力" : "追加する薬", label + (was ? "" : "（開始日未入力）")]);
+  }
+  for (const reason of rxRegularExceptions(item)) fields.push(["除外・保留の理由", reason]);
+  return {fields, keep, follow};
+}
+
+// Source line IDs stay in the original edition. References within a draft use the
+// compacted line, RP, group and mixture numbers. Never narrow a shared instruction.
+function rxRegularDraft(record, item, starts) {
+  const all = rxStoredLines(record), numbers = rxRegularRpNumbers(record);
+  const line = new Map(item.positions.map((n, i) => [n, i + 1]));
+  const rp = new Map(), group = new Map(), mix = new Map();
+  const complete = positions => positions.every(n => line.has(n));
+  const shared = positions => positions.some(n => line.has(n)) && !complete(positions);
+  const lines = item.positions.map(n => {
+    const old = all[n - 1], key = numbers[n - 1];
+    if (!rp.has(key)) rp.set(key, rp.size + 1);
+    return {...old, rp_no: rp.get(key), comment: "", started_on: starts?.get(n) || null, ended_on: null};
+  });
+  if (lines.some((row, i) => i && row.rp_no === lines[i - 1].rp_no && row.started_on !== lines[i - 1].started_on)) {
+    return {problem: "同じ剤に戻す薬の開始日が異なります。"};
+  }
+  const groups = [], mixes = [], instructions = [];
+  for (const old of record.prep_groups || []) {
+    if (shared(old.positions)) return {problem: "除外・保留の薬と同じ調製グループです。"};
+    if (!complete(old.positions)) continue;
+    group.set(old.group_no, group.size + 1);
+    groups.push({...old, group_no: group.size, positions: old.positions.map(n => line.get(n))});
+  }
+  for (const old of record.mixes || []) {
+    const members = [...rxTargetLines([{scope: "mix", number: old.mix_no}], record).positions];
+    if (shared(members)) return {problem: "除外・保留の薬と同じ混合です。"};
+    if (!members.length || !complete(members)) continue;
+    mix.set(old.mix_no, mix.size + 1);
+    mixes.push({...old, mix_no: mix.size, rp_no: rp.get(old.rp_no)});
+  }
+  for (const drug of lines) if (drug.mix_no) drug.mix_no = mix.get(drug.mix_no);
+  for (const original of record.instructions || []) {
+    const targets = [...rxTargetLines(original.targets, record).positions];
+    if (shared(targets)) return {problem: "除外・保留の薬と共通の追加指示があります。"};
+    if (!targets.length || !complete(targets)) continue;
+    const order = JSON.parse(JSON.stringify(original));
+    for (const t of order.targets) if (t.scope !== "prescription") t.number = ({line, rp, group, mix})[t.scope].get(t.number);
+    for (const part of [...(order.value?.components || []), order.value?.diluent]) {
+      if (!part?.line_no) continue;
+      if (!line.has(part.line_no)) return {problem: "調製に必要な成分か希釈液が除外・保留されています。"};
+      part.line_no = line.get(part.line_no);
+    }
+    instructions.push(order);
+  }
+  return {lines, prep_groups: groups, mixes, instructions, rp_numbers: lines.map(drug => drug.rp_no)};
+}
+
+function rxSupportsMobileEntry() {
+  return globalThis.CSS?.supports?.("container-type", "inline-size") &&
+    typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function";
+}
+
 // All ways into the patient's prescription editor share the same mounted form or scan.
 // A folded entry still owns its input. A late history response only changes the choices.
 function rxEntryActions(section, patientId, allowed, openEntry) {
@@ -819,11 +1387,18 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   let previous = [], needsChoice = false;
   // Previous-source headers may omit the warning on the corresponding full history record.
   const missingTargets = new Set();
-  const canCopy = source => !source.unreadable_targets && !missingTargets.has(source.prescription_id);
+  const canCopy = source => !rxHistoryProblem(source) && !missingTargets.has(source.prescription_id);
   const scanPanel = () => section.querySelector(".rx-scan-entry")?.firstChild;
   // The scan keeps its own queue of mounted forms, including ones hidden behind the choices.
   const entryForm = () => [...section.querySelectorAll(".rx-workspace")].find(form => !form.closest(".rx-scan"));
   const idle = () => allowed() && !scanPanel() && !entryForm();
+  // Only a pending correction can be displaced. A mounted editor keeps its leave guard.
+  let pendingEdit;
+  const beginEdit = interrupt => {
+    pendingEdit?.();
+    pendingEdit = interrupt;
+    return () => {if (pendingEdit === interrupt) pendingEdit = null;};
+  };
   // Parked work still blocks a new entry, but only a visible task can own focus.
   const canFocusReceipt = continuing => {
     if (!allowed() || document.hidden) return false;
@@ -843,6 +1418,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   const parkEntry = () => {
     const form = entryForm();
     if (!allowed() || held(form)) return false;
+    form?.entryResume?.park();
     const row = form?.closest(".rx-record");
     if (row) {
       form.hidden = true;
@@ -866,6 +1442,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     form.refreshDispensing?.();
     revealEditorField(form);
     refresh();
+    form.entryVisibility?.(false);
     return true;
   };
   const resumeEntry = () => {
@@ -907,6 +1484,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   const refresh = (initial = false) => {
     const active = area.firstChild, scan = section.querySelector(".rx-open-scan");
     const panel = scanPanel(), editing = entryForm();
+    if (editing || panel) pendingEdit?.();
     const permitted = allowed(), reading = Boolean(panel && !panel.hidden);
     const ready = initial || (permitted && !panel && !editing);
     const row = editing?.closest(".rx-record");
@@ -987,33 +1565,31 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   };
   copy.onclick = () => {
     if (copy.hidden || !previous.length || !allow()) return;
+    if (!needsChoice && (previous[0].prescription_kind === "temporary" || rxDifferentDepartment(previous[0]))) return start();
     if (!needsChoice) return start({doFrom: previous[0], onlyPrevious: true});
-    rxPreviousMenu(menu, actions, copy, previous,
-      source => [dayLabel(source.issued_on), rxSourceName(source)].join(" "),
-      source => previous.includes(source) && start({doFrom: source}));
+    rxPreviousMenu(menu, actions, copy, [...previous, null],
+      source => source ? rxDoSummary(source) + "（全行）" : "前回の定期を探す（今回の処方日を指定）",
+      source => source ? previous.includes(source) && start({doFrom: source}) : start());
   };
   section.className += " rx-register";
   // CSS handles width changes. The compact editor also needs its layout and review primitives.
-  if (globalThis.CSS?.supports?.("container-type", "inline-size") &&
-      typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function") {
-    section.dataset.rxMobile = "enabled";
-  }
-  section.openPrevious = source => {
-    if (source?.patient_id === patientId && canCopy(source)) start({doFrom: source, fromList: true});
+  if (rxSupportsMobileEntry()) section.dataset.rxMobile = "enabled";
+  section.openPrevious = (source, listSelection = null) => {
+    if (source?.patient_id === patientId && canCopy(source)) start({doFrom: source, fromList: true, listSelection});
   };
   section.openReceipt = row => {
     if (row.patient_id === patientId && !row.prescription_id && row.cancelled_at == null) {
       start({receipt: {...row, channelLabel: RECEIPT_CHANNELS[row.channel]}});
     }
   };
-  return {allow, idle, canFocusReceipt, refresh, parkEntry, resumeEntry, resume: resume.onclick,
+  return {allow, idle, beginEdit, canFocusReceipt, refresh, parkEntry, resumeEntry, resume: resume.onclick,
     hasEntry: () => Boolean(entryForm()), hasPrevious: () => previous.length > 0, sources(rows, records = [], omitted = false) {
     menu.close(false);
     missingTargets.clear();
-    for (const rx of records) if (rx.unreadable_targets) missingTargets.add(rx.prescription_id);
+    for (const rx of records) if (rxHistoryProblem(rx)) missingTargets.add(rx.prescription_id);
     previous = (rows || []).filter(canCopy);
     // Keep the choice explicit when the server or this page filtered out another source.
-    needsChoice = previous.length > 0 && (rows.length > 1 || omitted);
+    needsChoice = previous.length > 0 && (rows.length > 1 || omitted || previous[0].fill_basis?.review);
     if (needsChoice) copy.setAttribute("aria-haspopup", "menu");
     else copy.removeAttribute("aria-haspopup");
     refresh();
@@ -1040,8 +1616,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   const invalidate = () => {generation++; reading = false; section.rxStart?.sources([]); historyChanged?.(null, redraw);};
   const fetchPage = async (offset, id, live) => {
     // Resident pages already carry the signed-in staff context, including the prefetched register page.
-    const data = await readPart("hc/pharmacy/prescriptions", id ? {patient: patientId, id, actor: hc.actor} :
-      {patient: patientId, offset, previous: offset ? null : "1", ...(!hc.resident && hc.actor ? {actor: hc.actor} : {})});
+    const data = await (id ? rxPrescriptionDetail(patientId, id, readPart) : readPart("hc/pharmacy/prescriptions",
+      {patient: patientId, offset, previous: offset ? null : "1", ...(!hc.resident && hc.actor ? {actor: hc.actor} : {})}));
     const records = [...data.items, ...(data.previous || [])];
     if (records.some(rx => rx.patient_id !== patientId)) {
       throw new Error("患者と処方を照合できませんでした。");

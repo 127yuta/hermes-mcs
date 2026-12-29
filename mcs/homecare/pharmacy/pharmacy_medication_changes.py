@@ -8,6 +8,7 @@ from homecare_records import InvalidFields, calendar_date, qualifications
 from homecare_store import Conflict, in_values
 from mcs_util import canonical, positive
 import pharmacy_instructions as instructions
+from pharmacy_paper_lifecycle import traced_lines
 import pharmacy_staff
 
 SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
@@ -50,8 +51,6 @@ def load_courses(db, patient, ids):
 
 def recheck_receipt(db, record, *, regular):
     """既に保存した回答でも、ほかの処方の訂正や根拠の撤回を見落とさない。"""
-    from pharmacy_change_reasons import medication_evidence
-
     items = record.get("medication_changes", ())
     previous = {(ref["prescription_id"], ref["version"]) for item in items
                 if "prescription_id" in (ref := item.get("previous", {}))}
@@ -63,10 +62,18 @@ def recheck_receipt(db, record, *, regular):
                           f"AND prescription_id IN ({marks}) AND voided_at IS NULL", (record["patient_id"], *args))
         if {tuple(row) for row in live} != previous:
             raise Conflict("version_conflict")
-    reasons = medication_evidence(db, record["patient_id"], {item["reason_id"] for item in items if "reason_id" in item})
-    if any(reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]
-           for item in items if "reason_id" in item):
+    if _stale_reason(db, record):
         raise Conflict("version_conflict")
+
+
+def _stale_reason(db, record):
+    """保存後に根拠が変わった薬の変更番号を返す。旧行だけの中止・休止も含む。"""
+    from pharmacy_change_reasons import medication_evidence
+
+    items = record.get("medication_changes", ())
+    reasons = medication_evidence(db, record["patient_id"], {item["reason_id"] for item in items if "reason_id" in item})
+    return next((n for n, item in enumerate(items, 1) if "reason_id" in item
+                 and reasons.get(item["reason_id"], {}).get("version") != item["reason_version"]), None)
 
 
 def source_editions(db, courses, references):
@@ -186,42 +193,54 @@ def _retained(before, items, lines, withdrawals):
     return retained
 
 
-def _retained_rows(editions, before, lines):
+def _retained_rows(editions, before, lines, prep):
     """自処方の旧行が今回も残るかを、並べ替えやRpの振り直しに依存せず照合する。"""
     if not before:
         return {}
     retained = {}
-    positions = None
+    positions = {}
     for (key, version), rx in editions.items():
         if key != before["prescription_id"]:
             continue
-        if positions is None:
-            positions = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(lines), 1)}
         source = before if version == before["version"] else rx
-        for pos, identity in enumerate(instructions.course_line_keys(source["lines"]), 1):
-            if identity in positions:
-                retained[key, version, pos] = positions[identity]
+        # 初めて変更を指定する場合も、各版に記録された原行で区別する。
+        # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
+        origin = source.get("paper_origin")
+        traced = bool(origin and "trace" in origin)
+        if traced not in positions:
+            revised = traced_lines(lines, prep.get("paper_origin")) if traced else lines
+            positions[traced] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
+        original = traced_lines(source["lines"], origin)
+        for pos, identity in enumerate(instructions.course_line_keys(original), 1):
+            if identity in positions[traced]:
+                retained[key, version, pos] = positions[traced][identity]
     return retained
 
 
-def _check_reason(item, reason, previous, prior, before, lines, db):
+def reference_conflict(field):
+    """旧指示・根拠の変更を撮影条件や患者の失効と区別する。受領済みの再送には使わない。"""
+    error = Conflict("version_conflict")
+    error.fields = [field]
+    return error
+
+
+def _check_reason(item, reason, previous, prior, before, lines, db, field):
     """変更理由は既存の行対と版が一致するときだけ参照する。理由そのものは登録しない。"""
-    if (not reason or item["reason_version"] != reason["version"]
-            or item["confirmation"] == "confirmed" and (
-                reason["confirmation"] != "confirmed" or reason["reason_kind"] not in ("explicit", "assessment")
-                or item["relation"] == "resume" and reason["reason_kind"] != "explicit")):
-        raise Conflict("version_conflict")
+    if item["confirmation"] == "confirmed" and (
+            reason["confirmation"] != "confirmed" or reason["reason_kind"] not in ("explicit", "assessment")
+            or item["relation"] == "resume" and reason["reason_kind"] != "explicit"):
+        raise reference_conflict(field)
     old = None
     if previous and "prescription_id" in previous:
         old = (previous["prescription_id"], previous["version"], prior.get("position", previous["position"]))
     target = (reason["prescription_id"], reason["prescription_version"], reason["position"])
     if item["relation"] in _STOP:
         if target != old or reason["change_kind"] != "stop":
-            raise InvalidFields(["medication_changes.reason_id"])
+            raise InvalidFields([field])
         return
     if (not before or target[:2] != (before["prescription_id"], before["version"])
             or reason["change_kind"] == "stop" or previous and not old):
-        raise InvalidFields(["medication_changes.reason_id"])
+        raise InvalidFields([field])
     positions = [row[0] for row in db.execute(
         "SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position", (target[0],))]
     prior_key = ((reason["previous_id"], reason["previous_version"], reason["previous_position"])
@@ -229,7 +248,16 @@ def _check_reason(item, reason, previous, prior, before, lines, db):
     if (old != prior_key or target[2] not in positions or
             instructions.course_line_keys(before["lines"])[positions.index(target[2])]
             != instructions.course_line_keys(lines)[item["position"] - 1]):
-        raise InvalidFields(["medication_changes.reason_id"])
+        raise InvalidFields([field])
+
+
+def timings_match(item, targets):
+    """対象を絞る時点は各行に共通、絞らない場合の初回・最終はどちらかの行の時点とする。"""
+    slots = set(item["timings"])
+    boundaries = {item[key] for key in ("first_timing", "last_timing") if key in item}
+    if slots:
+        return boundaries <= slots and all(slots.issubset(times or ()) for times in targets)
+    return not boundaries or boundaries <= set().union(*(times or () for times in targets))
 
 
 def _check_targets(item, prior, current, field):
@@ -242,12 +270,7 @@ def _check_targets(item, prior, current, field):
     targets = [line for line in (prior, current) if line]
     if any(line.get("unreadable_direction") for line in targets) and item["confirmation"] == "confirmed":
         raise InvalidFields([field + ".previous"])
-    slots = set(item["timings"])
-    known = [set(line_timings(line)) for line in targets]
-    if slots and any(not slots <= times for times in known):
-        raise InvalidFields([field + ".timings"])
-    boundaries = {item[key] for key in ("first_timing", "last_timing") if key in item}
-    if boundaries and not boundaries <= (slots or set.union(*known)):
+    if not timings_match(item, (line_timings(line) for line in targets)):
         raise InvalidFields([field + ".timings"])
 
 
@@ -291,7 +314,7 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
     retained = _retained(before, items, lines, withdrawals)
     courses = load_courses(db, patient, {key for key, _ in refs})
     editions = source_editions(db, courses, refs)
-    retained_rows = _retained_rows(editions, before, lines)
+    retained_rows = _retained_rows(editions, before, lines, prep)
     reasons = medication_evidence(db, patient, {item["reason_id"] for item in items if "reason_id" in item})
     for i, item in enumerate(items):
         field = f"medication_changes.{i + 1}"
@@ -304,7 +327,7 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
                 rx = editions.get((key, version))
                 if (not rx or courses[key]["voided_at"] is not None or i not in retained
                         and key != (before or {}).get("prescription_id") and courses[key]["version"] != version):
-                    raise Conflict("version_conflict")
+                    raise reference_conflict(field + ".previous")
                 # 今回の行自体の訂正は旧版を参照できる。別に残す旧行は今回の表示順で指定する。
                 kept = retained_rows.get((key, version, previous["position"]))
                 if kept and kept != item.get("position"):
@@ -318,9 +341,9 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
         if "reason_id" in item:
             reason = reasons.get(item["reason_id"])
             if not reason or reason["version"] != item["reason_version"]:
-                raise Conflict("version_conflict")
+                raise reference_conflict(field + ".reason_id")
             if i not in retained:
-                _check_reason(item, reason, previous, prior, before, lines, db)
+                _check_reason(item, reason, previous, prior, before, lines, db, field + ".reason_id")
     if items or withdrawals:
         prep["medication_changes"] = items
         if withdrawals:

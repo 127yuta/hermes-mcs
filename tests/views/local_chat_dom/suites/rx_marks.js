@@ -352,8 +352,11 @@ async function checkPriorEditionAndScope() {
     for (const resolve of pending.slice(0, 2)) resolve({...base, previous: {...prior, version: 9}});
     await settle();
     assert.doesNotMatch(content(outlook), /第9版/);
-    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {...base, medication_changes: [
-      {relation: "stop", previous: {prescription_id: 2, version: 3, position: 5}, confirmation: "confirmed", evidence: "非表示"}]});
+    // The preview must echo the submitted medication changes, so the editor submits the one under test.
+    const changes = [
+      {relation: "stop", previous: {prescription_id: 2, version: 3, position: 5}, confirmation: "confirmed", evidence: "非表示"}];
+    form.grid.medication.collect = () => ({medication_changes: changes});
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {...base, medication_changes: changes});
     h.type(form, "指示", form.grid.rows()[0].more.comment);
     h.flush(); await settle();
     assert.match(content(outlook), /中止指示の参照先.*処方ID 2 第3版 5行目.*別の版/);
@@ -381,7 +384,7 @@ async function checkHistoryCopyDates() {
     h.review(() => false);
     await form.onsubmit({preventDefault() {}});
     const [review] = h.reviews;
-    assert.match(review.fields.find(([label]) => label === "写し元の処方")[1], /2024\/12\/15.*手帳の調剤日 2024\/12\/17/);
+    assert.match(review.fields.find(([label]) => label === "履歴で選んだ写し元の処方")[1], /2024\/12\/15.*手帳の調剤日 2024\/12\/17/);
     assert.match(review.controls.map(content).join(""), /交付日 2024\/12\/15.*手帳の調剤日 2024\/12\/17/s);
     const {values} = h.posts.at(-1)[1];
     assert.equal(values.issued_on, "2026-12-25");
