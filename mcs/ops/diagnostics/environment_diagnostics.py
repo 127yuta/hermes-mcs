@@ -196,8 +196,8 @@ def cloud_setting_warnings(cfg: dict, root, *, semantic=None) -> list[str]:
         elif reason in _KEY_REASONS:   # present but rejected; plain absence is reported elsewhere
             out.append(f"{key}（{label}）を使えません: {_KEY_REASONS[reason]}。"
                        f"このキーは使われず、{label}への送信は行いません。エラーコード: {reason}")
-    cloud, errors, held = (cloud_policy.resolve_selection(cfg, root) if cfg
-                           else (*cloud_policy.cloud_config({}), None))
+    cloud, errors, _key, held = (cloud_policy.diagnostic_selection(cfg, root) if cfg
+                                 else (*cloud_policy.cloud_config({}), False, None))
     provider = provider_registry.display_name(cloud.get("provider"), "外部AI")
     import external_transfer
     import semantic_policy

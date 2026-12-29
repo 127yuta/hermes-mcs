@@ -233,6 +233,25 @@ def reservation_may_hold_paid_work(db, row):
     return not (isinstance(meta, dict) and cloud_usage_record._superseded_local_ended(db, meta, row))
 
 
+def _receipt_profile(cfg, provider, route, purpose):
+    """Reproduce a paid request's settings without granting another send.
+
+    Read split settings under the original provider. Only its credential is
+    relevant here. The guard checks that credential separately, and selection
+    still applies the configured provider, order, mode and facility review.
+    """
+    view = cloud_profile_contract._contract_config(cfg, provider, HOME, wait=False)
+    if view is None:
+        raise CloudObservationIncomplete("cloud_config_unverified")
+    settings, errors = cloud_policy.resolve_settings(view, HOME, available_providers=(provider,))
+    if errors:
+        raise CloudObservationIncomplete("cloud_config_unverified")
+    chosen, errors = cloud_profile_contract.profile_for_settings(view, settings, route=route, purpose=purpose)
+    if errors or chosen is None:
+        raise CloudObservationIncomplete("cloud_profile_unverified")
+    return settings, chosen
+
+
 class _HistoryScopes:
     """Reconstruct possible contract scopes for one unit, newest reservation first.
 
@@ -283,16 +302,26 @@ class _HistoryScopes:
         fields = {"model": model, "effort": meta.get("effort"), "profile": meta.get("profile"),
                   "max_tokens": meta.get("max_tokens")}
         selection = None
-        if self.route == "patient_context" and provider is not None and provider == primary:
+        if self.route == "patient_context" and provider is not None:
             selection = cloud_profile_contract.contract_selection(
                 {"provider": provider, **fields}, provider, self.purpose)
 
         # Validate an explicit pin before considering even an unpinned candidate.
         stored = meta.get("pin")
         pin, scope = self._pin(provider, stored)
-        yield unpinned_scope, ("unpinned", selection)
+        yield unpinned_scope, ("unpinned", selection if provider == primary else None)
         if scope is not None:
             yield scope, ("pinned", pin)
+
+        if (stored is None and provider is not None and provider != primary
+                and cloud_policy.cloud_config(self.cfg)[0]["provider"] == "auto"):
+            # The old automatic choice was unpinned. A new pin would change
+            # its input binding, so only accept its exact original scope.
+            settings, chosen = _receipt_profile(self.cfg, provider, self.route, self.purpose)
+            if self.route == "patient_context":
+                chosen = selection
+            if settings["provider"] == provider and chosen is not None:
+                yield cloud_policy.scope_generation(settings), ("unpinned", chosen, settings)
 
         if stored is not None or provider is None or self.route != "patient_context":
             return
@@ -315,7 +344,8 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
 
     A unit that already reached the cloud resumes the shape its paid work belongs to:
     ``('pinned', pin)`` when the newest reproducible reservation was written by a
-    contract-pinned unit, ``('unpinned', recorded_selection)`` when an unpinned unit wrote it. Rows that
+    contract-pinned unit, ``('unpinned', recorded_selection)`` when an unpinned unit wrote it.
+    If auto has moved on, the latter also carries the settings that reproduced the binding. Rows that
     reproduce under no current shape belong to a rebound or superseded input -- the
     guard judges their reuse as before -- so the unit is new work and None is returned.
     Only the scope the row's own binding reproduces is used, so adoption keeps exactly
@@ -457,6 +487,7 @@ class _UnitGuard:
             self.unit._refuse("pre_send", "mode_off")
             self.unit._denial_proven = True
             raise CloudFallback("cloud_unit_changed")
+        provider = self.unit.selection["provider"]
         if self.pin is not None:
             now, live_key, chosen = self._pinned(live, inference=inference)
         else:
@@ -464,18 +495,33 @@ class _UnitGuard:
             chosen, errors = cloud_profile_contract.resolve_runtime_profile(
                 live, route=self.route, purpose=self.purpose, root=HOME, ledger=self.ledger)
             # Use the key of this unit's provider, even if auto would now choose another.
-            live_key = cloud_policy.provider_key(self.unit.selection.get("provider"), HOME)
+            live_key = cloud_policy.provider_key(provider, HOME)
         loss = cloud_request_guard.terminal_loss_code(
-            live, root=HOME, provider=self.unit.selection.get("provider"), settings=now,
-            key_present=bool(live_key))
+            live, root=HOME, provider=provider, settings=now, key_present=bool(live_key))
         if loss is not None and inference:
             self.unit._refuse("pre_send", loss)
             raise CloudFallback("cloud_send_blocked")
         if self.pin is None and (errors or chosen is None) and loss is None:
             raise CloudObservationIncomplete("cloud_profile_unverified")
-        if not live_key and loss is None:
-            raise CloudObservationIncomplete("cloud_key_unverified")
-        return now, live_key, chosen
+        # Only a sent attempt or a reservation matched by _history_shape
+        # may use the original automatic choice for settlement and recovery.
+        paid = self.unit._possibly_sent or (self.pin is None and self.unit.provider_fixed)
+        stopped = False
+        if not live_key:
+            name = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+            stopped = not inference and paid and cloud_policy.private_env_problem(name, HOME) == "provider_disabled"
+            if not stopped and loss is None:
+                raise CloudObservationIncomplete("cloud_key_unverified")
+        moved = (now["provider"] != provider
+                 and cloud_policy.cloud_config(self.unit._profile_cfg)[0]["provider"] == "auto"
+                 and cloud_policy.cloud_config(live)[0]["provider"] == "auto")
+        if stopped or (paid and moved and live_key):
+            if inference:
+                # A retry under a different automatic choice must neither
+                # send nor discard earlier answers of this unit.
+                raise CloudObservationIncomplete("cloud_profile_changed")
+            now, chosen = _receipt_profile(live, provider, self.route, self.purpose)
+        return now, live_key, chosen, stopped
 
     def _refresh_selection(self, chosen, inference):
         # Transient prices may change. The client and body require the same
@@ -517,8 +563,8 @@ class _UnitGuard:
             raise CloudFallback("cloud_unit_changed")
         try:
             live = _live_config()
-            now, live_key, chosen = self._live_profile(live, inference)
-            changed = self.changed_scope(now, live_key)
+            now, live_key, chosen, stopped = self._live_profile(live, inference)
+            changed = self.changed_scope(now, live_key, stopped=stopped)
             denied = changed or writer_lock.updater_state() != self.updater or self.updater[0]
             if denied:
                 try:
@@ -631,13 +677,24 @@ class CloudInferenceUnit:
         self._denial_proven = False
         self._retryable_rejections = []
 
-        def changed_scope(now, live_key):
-            # Compare to the original approval. Keep the key out of the guard's fields.
-            return (live_key != key or cloud_policy.scope_generation({"cloud_llm": now}, pin) != scope
+        def changed_scope(now, live_key, *, stopped):
+            # Compare to the original approval. Never expose a disabled key to a client.
+            if stopped:
+                name = provider_registry.PROVIDER_MODULES[resolved["provider"]].KEY_ENV
+                if not key:
+                    raise CloudObservationIncomplete("cloud_key_unverified")
+                same_key = mcs_util.saved_provider_key_matches(name, HOME, key)
+                if not same_key and mcs_util.private_env_problem(name, HOME, stored=True) not in (
+                        None, *cloud_request_guard.TERMINAL_KEY_LOSS_CODES):
+                    raise CloudObservationIncomplete("cloud_key_unverified")
+            else:
+                same_key = live_key == key
+            return (not same_key or now["provider"] != resolved["provider"]
+                    or cloud_policy.scope_generation(now, pin) != scope
                     or not cloud_policy.in_scope(now, route, project_id))
 
         guard = _UnitGuard(self, changed_scope, current, dispatch_current, updater,
-                           fixed_selection=history_selection is not None)
+                           fixed_selection=history_selection is not None and route == "patient_context")
         self._current_settings = guard.current_settings
         self.guard = lambda: dispatch(guard)
 
@@ -735,7 +792,7 @@ class CloudInferenceUnit:
             pin = None   # paid unpinned work keeps the scope its answers are bound to
             history_selection = history[1] if len(history) > 1 else None
         if pin is None:
-            settings = resolve_cloud_settings(cfg)
+            settings = history[2] if history and len(history) > 2 else resolve_cloud_settings(cfg)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
             if history_selection is not None:
@@ -1015,6 +1072,9 @@ class CloudInferenceUnit:
             self.commit_guard()
             try:
                 judged["cloud_llm"] = self._current_settings()
+                if judged["cloud_llm"]["provider"] != self.selection["provider"]:
+                    # A recovery miss never authorizes a prompt on the old provider.
+                    raise CloudObservationIncomplete("cloud_profile_changed")
                 reason = cloud_policy.request_send_block_reason(self.ledger,
                     {"cloud_llm": judged["cloud_llm"]}, self._body(*request),
                     route=self.route, project_id=self.project_id, message_id=self.message_id,

@@ -556,7 +556,7 @@ def key_stop(cfg, root=None):
 
 
 def send_stops(cfg, root=None, *, now=None):
-    """``(settings, errors, mode, stops)``: :func:`resolve_selection`, the mode a unit in scope runs
+    """``(settings, errors, mode, stops)``: :func:`diagnostic_selection`, the mode a unit in scope runs
     under (as ``extract_llm_provider._cloud_route_state`` decides it) and every check that keeps
     the selection from new sends. Read only.
 
@@ -565,15 +565,16 @@ def send_stops(cfg, root=None, *, now=None):
     ``config_invalid``, ``mode_off``, ``key:<problem>``, ``provider_not_approved`` or
     ``transfer_review_unreadable``, ``cost_limit_required`` and :func:`setting_block_reason`'s code."""
     import external_transfer
-    settings, errors, _held = resolve_selection(cfg, root)
+    settings, errors, available, _held = diagnostic_selection(cfg, root)
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
     explicit = block.get("mode") if isinstance(block, dict) and "mode" in block else None
     stops = ["config_invalid"] if blocking_errors(errors) else []
     if explicit == "off":
         return settings, errors, "off", stops + ["mode_off"]
     sends = explicit is None or explicit in ("on", "shadow")
-    key = key_stop(cfg, root) if sends else None
-    stops += [key] if key else []
+    if sends and not available:
+        name = provider_registry.PROVIDER_MODULES[settings["provider"]].KEY_ENV
+        stops.append("key:" + (private_env_problem(name, root) or "env_file_unreadable"))
     review = external_transfer.status(root)
     if not external_transfer.service_allowed(review, settings["provider"]):
         stops.append("transfer_review_unreadable" if review["state"] == "unreadable" else "provider_not_approved")
@@ -581,9 +582,8 @@ def send_stops(cfg, root=None, *, now=None):
         stops.append("cost_limit_required")
     window = setting_block_reason(settings, now=now) if sends else None
     stops += [window] if window else []
-    # in_scope reads the resolved settings again, and the key follows it, as _cloud_route_state orders them
     mode = _cfg(settings)["mode"]
-    return settings, errors, "off" if key and mode in ("on", "shadow") else mode, stops
+    return settings, errors, "off" if not available and mode in ("on", "shadow") else mode, stops
 
 
 # A provider's own spending caps (``cloud_llm.provider_budgets``) hold only that provider. The
@@ -968,6 +968,20 @@ def stop(ledger):
 RESTORE_PAUSE = "database_restored"
 
 
+def _external_usage_before_restore(db):
+    """Only unambiguous local judgments are independent of external spending."""
+    if db.execute("SELECT 1 FROM artifacts WHERE kind=? LIMIT 1", (KINDS[0],)).fetchone():
+        return True
+    for (raw,) in db.execute("SELECT meta FROM artifacts WHERE kind='semantic_usage'"):
+        try:
+            meta = strict_json(raw)
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            return True
+        if not isinstance(meta, dict) or meta.get("judge_provider") != "local":
+            return True
+    return False
+
+
 def pause_for_restore(db, restored_at, cfg, now=None) -> bool:
     """Stop new cloud sends once for one database restore, inside the caller's transaction.
 
@@ -985,9 +999,8 @@ def pause_for_restore(db, restored_at, cfg, now=None) -> bool:
     # A dispatch switch or a facility hold can hide a registered key
     # from selection. Either can change after the restore marker is gone.
     if (isinstance(cfg, dict) and "cloud_llm" not in cfg and resolve_settings(cfg)[0]["mode"] == "off"
-            and not db.execute("SELECT 1 FROM artifacts WHERE kind IN (?, 'semantic_usage') LIMIT 1",
-                               (KINDS[0],)).fetchone()
-            and not any(private_env_problem(key, stored=True) is None for key in provider_switches())):
+            and not any(private_env_problem(key, stored=True) is None for key in provider_switches())
+            and not _external_usage_before_restore(db)):
         return False
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
                ("cloud_control", "paused", "",

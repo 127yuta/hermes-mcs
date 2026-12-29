@@ -193,6 +193,33 @@ def test_saved_keys_are_distinct_from_send_switches(tmp_path, capsys, name, swit
     assert "synthetic-canary" not in text + message + json.dumps([warnings, report])
 
 
+@pytest.mark.parametrize("order", [("anthropic", "openai"), ("openai", "anthropic")])
+def test_second_key_off_in_settings_and_facility_diagnostics(tmp_path, monkeypatch, order):
+    import environment_diagnostics
+    import external_transfer
+    import provider_registry
+    import settings_cli
+
+    provider = order[1]
+    key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    switch = cloud_cli.mcs_util.provider_switches()[key]
+    env = tmp_path / ".env"
+    env.write_text(f"{key}=synthetic-canary\n{switch}=off\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider_order": list(order), "project_ids": [1]}}
+    review = {"state": "acknowledged", "auto_enable": True, "acknowledged": {"services": [provider]}}
+    for state in ({"state": "not_required", "auto_enable": True}, review):
+        monkeypatch.setattr(external_transfer, "status", lambda root=None, state=state: state)
+        cloud = settings_cli._cloud_state(cfg, tmp_path)
+        assert cloud["provider"]["value"] == provider
+        assert cloud["decision"] == {"mode": "off", "stops": ["key:provider_disabled"]}
+        warnings = environment_diagnostics.cloud_setting_warnings(cfg, tmp_path)
+        assert len(warnings) == 1 and "provider_disabled" in warnings[0]
+        assert provider_registry.PROVIDER_MODULES[provider].DISPLAY_NAME in warnings[0]
+        assert cloud_policy.selected_key(tmp_path, cfg) is None
+        assert "synthetic-canary" not in json.dumps([warnings, cloud])
+
+
 def test_disabled_provider_does_not_gain_a_key_or_preempt_an_available_one(tmp_path):
     env = tmp_path / ".env"
     env.write_text("MCS_ANTHROPIC_ENABLED=off\nMCS_OPENAI_API_KEY=synthetic-canary\n")
