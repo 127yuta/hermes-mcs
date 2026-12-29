@@ -79,9 +79,9 @@ def _collect_events(events, patient_id):
     defs = [v for ev in active if ev.get("kind") == "defaults_revision"
             for v in (next((ev.get(k) for k in ("defaults_revision", "revision") if type(ev.get(k)) is int and ev.get(k) >= 0), None),) if v is not None]
     voids = [ev.get("prescription_id") for ev in active if ev.get("kind") == "void"]
-    # 権限外の患者全体中止・転院は、内容を読まず「要再確認」の根拠にだけ使う。
+    # 権限外の患者全体中止・転院（対象を指定しない転院を含む）は、内容を読まず「要再確認」の根拠にだけ使う。
     hidden = any(isinstance(ev, dict) and ev.get("authorized") is False and ev.get("patient_id") == patient_id and ev.get("cancelled_at") is None
-                 and ev.get("kind") in ("stop", "transfer") and ev.get("scope") == "patient" for ev in events)
+                 and ev.get("kind") in ("stop", "transfer") and _patient_wide(ev) for ev in events)
     return {"void_ids": {v for v in voids if positive(v)},
             "unverified": [rsn for rsn, hit in (("latest_event_unverified", hidden), ("latest_void_unscoped", not all(map(positive, voids)))) if hit],
             "defaults": defs, "targeted": [ev for ev in active if ev.get("kind") in ("stop", "transfer", "strength_change")]}
@@ -134,8 +134,9 @@ def _event_effects(events, draft, prods, name_folds, sources):
         unscoped = not (has_pos or has_code or has_name)
         # 行番号しか手掛かりがないイベントは、source_position と対の処方IDから薬を引いて照合する。
         source_only = unscoped and ev.get("source_position") is not None
-        ids = (ev.get("prescription_id"), ev.get("source_prescription_id"))
-        pid = next((i for i in (ids[::-1] if source_only else ids) if i is not None), None)
+        # position は今回処方の行番号なので、持つイベントでは source_prescription_id を別処方の指定にしない。
+        own = ev.get("prescription_id")
+        pid = ev.get("source_prescription_id") if source_only or own is None and not has_pos else own
         # 患者全体の中止・転院は、付いている処方IDに関係なく全行へ効く。
         if _patient_wide(ev):
             add(kinds, all_p, kind)

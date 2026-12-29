@@ -182,10 +182,36 @@ class NextRegularOutlookTest(unittest.TestCase):
                     self.assertEqual([it["classification"] for it in res["items"]], expected)
                     self.assertNotEqual(res["summary"]["packaging_plan"]["action"], "restore")
 
+    def test_current_position_never_reads_source_prescription(self):
+        a, b = self.second["lines"]
+        ends_b = [(outlook.ENDS_THIS_TIME, False), (outlook.CANDIDATE, True)]
+        for kind in ("stop", "transfer"):
+            for extra in (dict(), dict(source_position=2)):
+                for pid in (None, 5):
+                    for lines, position, expected in (([b, a], 1, ends_b), ([a, b], 2, ends_b[::-1])):
+                        with self.subTest(kind=kind, extra=extra, draft=pid, position=position):
+                            res = self.run_eval(rx_course(pid, "2026-03-01", lines), normal=self.normal, history=[self.normal],
+                                                latest_events=[dict(ACCESS, kind=kind, position=position, source_prescription_id=1, **extra)])
+                            self.assertEqual([(it["classification"], it["next_addition_allowed"]) for it in res["items"]], expected)
+                            self.assertNotIn(f"latest_{kind}_other_prescription", json.dumps(res))
+
+    def test_patient_wide_events_never_allow_zero_dispense_addition(self):
+        lf = regular_line("合成薬F錠", "690000006", ended_on="2026-02-28")
+        src_f, prev_f = rx_course(10, "2026-02-01", [lf]), rx_course(11, "2026-03-01", [])
+        zd = dict(prescriptions=[src_f, prev_f], adjustments=[dict(ACCESS, source_prescription_id=10, source_prescription_version=1, source_position=1, prescription_id=11, prescription_version=1,
+                  adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)], decisions=[], confirmations=[], inquiries=[])
+        for extra, reason in ((dict(kind="strength_change", scope="patient"), "latest_strength_change"), (dict(kind="transfer", source_position=1), "latest_transfer")):
+            with self.subTest(kind=extra["kind"]):
+                res = self.run_eval(self.second, previous=prev_f, zero_dispense_inputs=zd, latest_events=[dict(ACCESS, **extra)])
+                [item] = [it for it in res["items"] if it["source"] == "zero_dispense_followup"]
+                self.assertIn(reason, item["reasons"])
+                self.assertEqual((item["next_addition_allowed"], item["confirmation_only"], res["summary"]["next_additions_from_temporary_or_zero_dispense"]), (False, True, 0))
+
     def test_unverifiable_inputs_stay_safe_without_leaking(self):
         both = [outlook.NEEDS_RECHECK] * 2
         rows = (("hidden_stop", dict(kind="stop", scope="patient", authorized=False, drug_name="秘匿薬", note="秘匿理由")),
                 ("hidden_transfer", dict(kind="transfer", scope="patient", authorized=False, note="秘匿理由")),
+                ("hidden_unscoped_transfer", dict(kind="transfer", authorized=False, note="秘匿理由")),
                 ("void_without_id", dict(kind="void")),
                 ("blank_name_stop", dict(kind="stop", drug_name=" 　")))
         for label, extra in rows:

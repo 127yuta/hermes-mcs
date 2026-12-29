@@ -20,7 +20,7 @@
 - 期間根拠（例：D）は[開始日と期間確定の検査](pharmacy-period-confirmation-guard.md)で照合する。`period_checked=True` は未保存の `confirm_checked` 扱いに留め、`period_origins` 欠落は `origin="unknown_draft"`・`status="unknown"` の不明扱いとし、`confirmed_period_saved=True` の保存済み確定実績がある場合のみ `confirmed=True`・`status="confirmed"` とする（開始日生成0）。
 - 前回非交付で今回行なし（例：F）は[前回非交付の確認候補](pharmacy-zero-dispense-followups.md)で照合し、`confirmation_only=True`・`next_addition_allowed=False` の確認限定として返す（次回新規追加0）。
 - 粉砕可否および麻薬持続皮下注の濃度・速度・機器・レスキュー判断は持ち越し禁止（`needs_recheck_next`）。承認・実績・照会結果・減数は複製しない（`duplicated=False`）。
-- 別の処方IDを指す中止・保留（`previous`）とイベントは、同じ薬（コードか薬名の一致）の今回行を `needs_recheck_next` にする。行番号（`position`・`source_position`）だけなら `history`・`normal`・`previous` から薬を引き、引けなければ全行を `needs_recheck_next` にする。`source_position` は `source_prescription_id` と対で読む。一致する今回行がなければ影響させない。
+- 別の処方IDを指す中止・保留（`previous`）とイベントは、同じ薬（コードか薬名の一致）の今回行を `needs_recheck_next` にする。行番号（`position`・`source_position`）だけなら `history`・`normal`・`previous` から薬を引き、引けなければ全行を `needs_recheck_next` にする。`source_position` は `source_prescription_id` と対で読む。`position` は今回処方の行番号なので、`position` を持ち `prescription_id` のないイベントは `source_prescription_id` を別処方の指定にしない。一致する今回行がなければ影響させない。
 - `scope="patient"` の中止・転院と、対象を指定しない転院は、処方IDが違っても全行に適用する。薬（コード・薬名）も `position` もない転院は、`source_position` があっても対象を指定しないものとして扱う。空白だけのコードや薬名は指定なしとする。
-- 閲覧権限のない患者全体の中止・転院と、`prescription_id` のない取消（`kind="void"`）は、全行を `needs_recheck_next` にする。権限のないイベントの内容は出力に含めない。
+- 閲覧権限のない患者全体の中止・転院（対象を指定しない転院を含む）と、`prescription_id` のない取消（`kind="void"`）は、全行を `needs_recheck_next` にする。権限のないイベントの内容は出力に含めない。
 - 後からの中止・転院・規格変更は最新照合（`latest_events` と最新版履歴）を優先し、患者全体中止は `ends_this_time`、対象未指定・`code_system` 欠落・範囲外 `position` の中止イベントは安全側の `needs_recheck_next`（包装 `unset`）へ倒す。
