@@ -924,7 +924,7 @@ def compare_conflicting_claims(
         claims = []
         unavailable: list[dict] = []
         for fid in ordered_ids:
-            # 申告の比較だけは訪問をまたぐ。各申告に出典の訪問を表示する。
+            # 申告の比較だけは訪問をまたぐ。各申告に出典の訪問IDと訪問日を返す。
             res = _resolve_live_fact(
                 db, patient_id=patient_id, visit_id=None, fact_id=fid, actor_context=actor_context, allowed=allowed
             )
