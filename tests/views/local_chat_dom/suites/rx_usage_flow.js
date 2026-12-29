@@ -468,6 +468,46 @@ async function checkSamePrescriptionUsageExclusions() {
   } finally {h.restore();}
 }
 
+async function checkQrPackingScheduleUsageReuse() {
+  const h = rxWorkspaceHarness();
+  try {
+    // JAHIS 181 kind 02 is packing. Only the note distinguishes dosing from bag printing.
+    for (const [read, reusable] of [
+      ["一包化：月曜日の朝に服用", false],
+      ["一包化：火曜　夕食後に内服", false],
+      ["一包化：月・水・金の就寝前に使用", false],
+      ["一包化：月、水、金の９：００に投与", false],
+      ["一包化：木曜日は１日１回服用", false],
+      ["一包化：金曜の朝だけ服用", false],
+      ["一包化：土曜日は発熱時に限り服用", false],
+      ["一包化：袋に曜日を印字、粉砕：日曜の朝に服用", false],
+      ["一包化：袋に曜日を印字", true],
+      ["一包化：袋に月曜日の朝と印字", true],
+      ["一包化：袋に月曜の服用時刻を印字", true],
+      ["一包化：袋に月曜日と印字、粉砕：毎日服用", true],
+      ["一包化：毎日朝食後に服用", true],
+    ]) {
+      const record = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠"},
+        lines: [1, 2].map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, entry: {name: "", code: "", per_day: 1}}))};
+      const draft = {source_kind: "rx", read_id: "scan-packing", record, checks: [
+        ...[1, 2].map(rp => ({kind: "usage", rp, read: "合成略称", source: null, per_day: 1})),
+        {kind: "instruction", rp: 2, read}]};
+      const form = h.run("rxForm")(1, record, () => {}, {read: draft});
+      await settle();
+      const [plain, packing] = form.grid.rps();
+      await typed(h, form, plain.inputs.usage, RX_TEST_AM.code);
+      focusUsage(packing);
+      assert.equal(packing.querySelectorAll(".rx-usage-same").length, Number(reusable), "target: " + read);
+      assert.equal(packing.inputs.usage.value, "");
+      h.type(form, "", plain.inputs.usage);
+      await typed(h, form, packing.inputs.usage, RX_TEST_AM.code);
+      assert.equal(packing.values().direction.code, RX_TEST_AM.code, "official lookup: " + read);
+      focusUsage(plain);
+      assert.equal(plain.querySelectorAll(".rx-usage-same").length, Number(reusable), "source: " + read);
+    }
+  } finally {h.restore();}
+}
+
 async function checkSamePrescriptionUsageInteractionsAndQr() {
   const h = rxWorkspaceHarness();
   try {
@@ -696,4 +736,5 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
 
 module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, checkOnlyConflictingDoseIsMarked,
   checkDoseBasisAndPrecision, checkManualAndReadUsageParity, checkSamePrescriptionUsageReuseSixRps,
-  checkSamePrescriptionUsageExclusions, checkSamePrescriptionUsageInteractionsAndQr].map(check => whenPharmacy(collected(check.name, check)));
+  checkSamePrescriptionUsageExclusions, checkQrPackingScheduleUsageReuse,
+  checkSamePrescriptionUsageInteractionsAndQr].map(check => whenPharmacy(collected(check.name, check)));

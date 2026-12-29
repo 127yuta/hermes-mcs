@@ -437,7 +437,18 @@ function rxReadNotes(form, draft) {
     else if (lineNo) specialLines.add(lineNo);
   };
   const specialInstructionLabel = /(?:^|、)(?:漸減|隔日|用法の続き|部位|1回使用量|補足用法|補足)(?:：|$|、)/;
-  const specialScheduleText = /休薬|1日おき|おきに|隔日|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)|(?:[日月火水木金土]曜(?:日)?|[日月火水木金土](?:[・、][日月火水木金土])+)(?:のみ|だけ|ごと|に(?:服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射)|(?:服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射))/;
+  const specialScheduleText = read => {
+    const text = read.normalize("NFKC").replace(/\s+/g, "");
+    if (/休薬|1日おき|おきに|隔日|漸減|毎週|毎[日月火水木金土]曜|曜日(?:指定|ごと)/.test(text)) return true;
+    // A time, frequency or condition may separate a weekday from the dosing verb.
+    // Keep weekday lists together without matching across 181/281 notes or treating printed labels as verbs.
+    const weekday = /[日月火水木金土]曜日?|[日月火水木金土](?:[・、][日月火水木金土])+/;
+    const action = /(?:服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射)(?!(?:日|時点|時刻|時間|回数).*(?:印字|印刷))/;
+    return text.split(weekday).slice(1).some(after => {
+      const [clause] = after.split(/[、。;]/, 1);
+      return /^(?:のみ|だけ|ごと)/.test(clause) || action.test(clause);
+    });
+  };
   for (const c of draft.checks || []) {
     if (c.kind === "usage" && c.rp) {
       if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
@@ -447,7 +458,7 @@ function rxReadNotes(form, draft) {
     else if (c.kind === "instruction_unresolved" && !safeKinds.has(c.instruction_kind)) {
       markSpecialTarget(c.scope, c.rp, c.line);
     } else if (c.kind === "instruction" && typeof c.read === "string" &&
-        (specialInstructionLabel.test(c.read) || specialScheduleText.test(c.read))) {
+        (specialInstructionLabel.test(c.read) || specialScheduleText(c.read))) {
       markSpecialTarget(c.rp ? "rp" : c.line ? "line" : "prescription", c.rp, c.line);
     }
   }
