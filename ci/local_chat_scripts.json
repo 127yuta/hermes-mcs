@@ -7300,17 +7300,22 @@
   {
    "name": "pharmacy_rx_batches.js",
    "provides": [
+    "RX_BATCH_SCHED_REASONS",
+    "rxBatchCourseAssessment",
     "rxBatchDays",
     "rxBatchDialog",
     "rxBatchHistory",
+    "rxBatchInstructionFacts",
     "rxBatchMatches",
     "rxBatchNavigator",
     "rxBatchPeriod",
     "rxBatchPlan",
+    "rxBatchRegularReason",
     "rxBatchStale",
     "rxBatchStarts",
     "rxBatchState",
     "rxBatchSummary",
+    "rxInvalidateAutoStart",
     "rxRememberDates",
     "rxRpCaption"
    ],
@@ -7327,6 +7332,7 @@
     ],
     "pharmacy_lines.js": [
      "RX_EP_FORMS",
+     "RX_IX_KINDS",
      "rxDrugValues",
      "rxNotify",
      "rxSupplementText",
@@ -7338,6 +7344,11 @@
     "pharmacy_rp_table.js": [
      "rxEditingKey",
      "rxLabeled"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxDoseProjection",
+     "rxGroupName",
+     "rxPeriodsOverlap"
     ]
    },
    "needs_at_load": {}
