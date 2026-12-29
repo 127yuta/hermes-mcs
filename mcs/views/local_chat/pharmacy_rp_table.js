@@ -6,7 +6,7 @@
 const RX_MAX_LINES = 60;
 const RX_ROW_ACTIONS = [];
 const RX_PREP = {};
-// Row menu item: {keys, label, disabled(row, grid), run(row, grid)}.
+// Row menu items read their targets together and recheck them before opening an editor.
 function rxRowAction(action) {RX_ROW_ACTIONS.push(action);}
 // Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes, numbers).
 function rxPrepHooks(hooks) {Object.assign(RX_PREP, hooks);}
@@ -67,16 +67,18 @@ function rxMenu(form) {
       const button = el("button", null, "rx-menu-item", {type: "button", role: "menuitem", tabIndex: -1});
       button.append(el("span", item.label));
       if (item.hint) button.append(el("kbd", item.hint));
-      button.disabled = Boolean(item.disabled);
+      // Keep the selection shortcut in focus on an empty row. Otherwise Space would insert a row.
+      if (item.disabled && item.keepFocus) button.setAttribute("aria-disabled", "true");
+      else button.disabled = Boolean(item.disabled);
       button.onmousedown = event => event.preventDefault();
-      button.onclick = () => {if (!button.disabled) {close(false); return item.run();}};
+      button.onclick = () => {if (!item.disabled && !button.disabled) {close(false); return item.run();}};
       node.append(button);
       return {...item, button};
     });
     place.append(node);
     anchor?.setAttribute("aria-expanded", "true");
     open = {node, back, anchor, entries};
-    (entries.find(entry => !entry.disabled) || entries[0])?.button.focus();
+    (entries.find(entry => !entry.button.disabled) || entries[0])?.button.focus();
     return node;
   };
   // Keys while a menu is open; true when the key belonged to the menu.
@@ -275,6 +277,60 @@ function rxGrid(record, options = {}) {
       return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
     };
   };
+  // Selection is local to the table. It never invalidates a prescription view, a Do source or undo.
+  let selectionGeneration = 0;
+  const marked = row => row.dataset.selected === "1";
+  const selectable = row => row.inputs.drug_name.value.trim() && row.dataset.key;
+  const onPage = row => row.dataset.pageAway === undefined && rxShown(row, table);
+  const drawCount = () => {
+    const lines = grid.lineCount, selected = allRows().filter(row => marked(row) && selectable(row)).length;
+    const total = lines > RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　${rxOverLimit(lines)}` :
+      lines >= RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　上限の${RX_MAX_LINES}行です。追加や復元には空きが必要です。` :
+        `薬剤 ${lines} / ${RX_MAX_LINES}`;
+    count.textContent = total + (selected ? `　選択 ${selected}薬` : "");
+  };
+  grid.operationScope = grid.displayScope;
+  grid.toggleSelection = row => {
+    if (!table.contains(row) || !grid.rpOf(row) || !marked(row) && !selectable(row) || !grid.operationScope()()) return;
+    const on = !marked(row);
+    row.dataset.selected = on ? "1" : "";
+    row.setAttribute("aria-selected", String(on));
+    selectionGeneration++;
+    drawCount();
+  };
+  // The finder filters its own list, not the table. A continuation row is never a second medicine.
+  grid.readSelection = (matches = null) => {
+    const rx = grid.displayRx(), all = rx.rows, keys = all.map(row => row.dataset.key);
+    const rows = all.filter(selectable), selected = rows.filter(marked);
+    const search = rows.filter(row => !matches || matches.has(row)), visible = search.filter(onPage);
+    const page = visible.filter(marked), hidden = selected.filter(row => !page.includes(row));
+    const valid = grid.operationScope(), revision = selectionGeneration, edition = generation;
+    const pending = grid.instructionInput ? "未反映の追加指示があります。" : grid.prepInput ? "未反映の調剤方法があります。" : "";
+    const reason = !valid() ? "処方の編集権限と受付を確認してください。" :
+      keys.some(key => !key) || new Set(keys).size !== keys.length ? "薬の行を特定できません。" : "";
+    // References catch replacement under a reused number. Values catch a change without an input event.
+    const sources = () => [...rps(), ...allRows(), ...prep.groups, ...prep.mixes, ...grid.instructions];
+    const values = data => JSON.stringify([data.lines, data.prep_groups, data.mixes, data.instructions,
+      data.instruction_state, data.unreadable_targets]);
+    const refs = sources(), before = values(rx);
+    const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+    const current = ({selection = true, checkPage = false} = {}) => !reason && valid() && rx.displayCurrent() &&
+      rx.pending === (grid.prepInput || grid.instructionInput) && same(refs, sources()) && same(keys, all.map(row => row.dataset.key)) &&
+      (!selection || revision === selectionGeneration && same(selected, rows.filter(marked))) &&
+      (!checkPage || same(page, rows.filter(row => marked(row) && onPage(row) && (!matches || matches.has(row))))) &&
+      before === values(grid.displayRx());
+    const targets = (scope, origin = null, item = null) => {
+      if (scope === "origin") return rows.filter(row => row === origin);
+      if (scope === "withOrigin") return rows.filter(row => row === origin || selected.includes(row));
+      if (scope === "group" && prep.groups.includes(item)) return rows.filter(row => item.keys.includes(row.dataset.key));
+      if (scope === "mix" && prep.mixes.includes(item)) return rows.filter(row => row.line.mix_no === item.mix_no);
+      if (scope === "selected") return selected;
+      if (scope === "page") return page;
+      if (scope === "search") return search;
+      return [];
+    };
+    return {rx, rows, selected, search, visible, page, hidden, revision, edition, pending, reason, current, targets};
+  };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
@@ -397,9 +453,7 @@ function rxGrid(record, options = {}) {
       rp.addDrug.disabled = lines >= RX_MAX_LINES;
       if (rp.addDrug.disabled) for (const row of rowsOf(rp)) row.showKeyHint(false);
     }
-    count.textContent = lines > RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　${rxOverLimit(lines)}` :
-      lines >= RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　上限の${RX_MAX_LINES}行です。追加や復元には空きが必要です。` :
-        `薬剤 ${lines} / ${RX_MAX_LINES}`;
+    drawCount();
     if (pending) for (const input of Object.values(pending.inputs)) input.disabled = lines >= RX_MAX_LINES && !input.value;
     drawPreparation();
     for (const rp of list) rp.refreshHead();
@@ -472,6 +526,7 @@ function rxGrid(record, options = {}) {
     row.drugChanged = () => {
       const wasNamed = named;
       named = Boolean(name.value.trim());
+      if (marked(row) && !named) grid.toggleSelection(row);
       if (named) row.wasNamed = true;
       if (row.line.mix_no || named !== wasNamed && prep.groups.some(g => g.keys.includes(row.dataset.key))) drawPreparation();
       grid.rpOf(row)?.checkInstructions();
@@ -1160,13 +1215,18 @@ function rxGrid(record, options = {}) {
     const rp = grid.rpOf(row);
     if (!rp || !grid.menu) return;
     const list = rps(), at = list.indexOf(rp), rows = rowsOf(rp), index = rows.indexOf(row);
+    const selection = grid.readSelection();
+    const run = action => {
+      if (selection.current()) return action();
+      options.message?.("薬や選択範囲が変わりました。対象を確認して操作を開き直してください。");
+      if (back.isConnected) back.focus();
+    };
     const items = [
-      {label: "この行を選ぶ", hint: "Space", keys: [" "], run: () => {
-        const on = row.dataset.selected !== "1";
-        row.dataset.selected = on ? "1" : "";
-        row.setAttribute("aria-selected", String(on));
-        back.focus();
-      }},
+      {label: marked(row) ? "この行の選択を解除" : "この行を選ぶ", hint: "Space", keys: [" "], keepFocus: true,
+        disabled: !!selection.reason || !selection.rows.includes(row), run: () => run(() => {
+          grid.toggleSelection(row);
+          back.focus();
+        })},
       row.dataset.code && {label: "薬品を選び直す", run: row.reselectDrug},
       {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
       {label: "下に薬剤を挿入", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.insertRow(rp, row)?.inputs.drug_name.focus()},
@@ -1181,9 +1241,11 @@ function rxGrid(record, options = {}) {
       {label: "詳細を開く", hint: "D", keys: ["d", "D"], run: () => {row.openMore();}},
       grid.viewDrug && {label: "この薬を調剤別で見る", run: () => grid.viewDrug("prep", row, back)},
       grid.viewDrug && {label: "この薬の服用・投与を見る", run: () => grid.viewDrug("dose", row, back)},
-      ...RX_ROW_ACTIONS.map(action => ({label: action.label, hint: action.hint || action.key,
-        keys: action.keys || (action.key ? [action.key] : []), disabled: action.disabled?.(row, grid),
-        run: () => action.run(row, grid)})),
+      ...RX_ROW_ACTIONS.map(action => {
+        const plan = grid.prepOperation(action.type, row, null, selection);
+        return {label: action.label + plan.caption, hint: action.hint, keys: action.keys,
+          disabled: !plan.canOpen, run: () => run(() => action.run(row, grid))};
+      }),
     ];
     grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の薬剤の操作`, items, back, row.op);
   }

@@ -311,5 +311,87 @@ async function checkCommittedCompositionPreview() {
   } finally {h.restore();}
 }
 
-module.exports = [checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
+async function checkSelectionOnly() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord({period_confirmed_at: null});
+    const form = h.run("rxForm")(1, source, () => {}), {grid} = form;
+    await settle(); h.flush(); await settle();
+    const row = grid.rows()[0], field = row.inputs.drug_name;
+    const toggle = keyboard => {
+      if (keyboard) {
+        field.focus();
+        h.press(form, "F10", {shiftKey: true});
+        h.press(form, " ");
+      } else {
+        row.op.click();
+        form.querySelector(".rx-menu-item").click();
+      }
+      focused(field);
+    };
+    const unchanged = form.drugSearchScope(), view = grid.displayScope(), previous = grid.readSelection();
+    const requests = () => [h.reads.length, h.posts.length, h.reviews.length];
+    const before = requests(), values = JSON.stringify(grid.collect());
+    for (let i = 0; i < 100; i++) {
+      toggle(i % 2 === 0);
+      assert.equal(row.getAttribute("aria-selected"), String(i % 2 === 0));
+      assert.equal(grid.readSelection().revision, previous.revision + i + 1);
+      if (i === 0) assert.match(content(grid.count), /選択 1薬/);
+    }
+    h.flush(); await settle();
+    assert.ok(!previous.current() && unchanged() && view(), "selection has its own generation even after returning to zero");
+    assert.equal(form.dataset.unsaved, undefined);
+    assert.equal(JSON.stringify(grid.collect()), values);
+    assert.deepEqual(requests(), before);
+    grid.split(grid.rows()[1]);
+    const undo = button(form, "行の操作を戻す");
+    assert.ok(undo && !unchanged() && !view() && form.dataset.unsaved === "true");
+    toggle(false);
+    assert.ok(button(form, "行の操作を戻す") === undo);
+    undo.click();
+    assert.equal(JSON.stringify(grid.collect()), values);
+    grid.removeRow(grid.rows()[1]);
+    const removed = grid.undoBar.querySelector("button");
+    toggle(true);
+    assert.ok(removed && removed === grid.undoBar.querySelector("button"));
+    removed.click();
+    assert.equal(JSON.stringify(grid.collect()), values);
+    h.type(form, "合成医療機関", form.querySelector('[name="institution"]'));
+    h.flush(); await settle();
+    assert.ok(h.posts.slice(before[1]).some(([path]) => path.endsWith("prescription.preview")));
+    assert.equal(h.created().length + h.updated().length, 0);
+    const spare = grid.insertRow(grid.rps()[0]), count = grid.rows().length;
+    spare.inputs.drug_name.focus();
+    h.press(form, "ContextMenu");
+    assert.equal(document.activeElement.getAttribute("aria-disabled"), "true");
+    h.press(form, " ");
+    assert.ok(!grid.readSelection().rows.includes(spare) && grid.rows().length === count);
+    h.press(form, "Escape");
+  } finally {h.restore();}
+}
+
+async function checkSelectionKeepsDoSource() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord();
+    h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    await form.querySelector(".rx-do").onclick();
+    await settle(); h.flush(); await settle();
+    const scope = form.drugSearchScope(), before = [h.posts.length, h.reads.length];
+    grid.rows()[0].op.click();
+    form.querySelector(".rx-menu-item").click();
+    h.flush(); await settle();
+    assert.ok(scope() && grid.readSelection().selected.length === 1);
+    assert.deepEqual([h.posts.length, h.reads.length], before);
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    await button(form, "同じ内容").onclick();
+    await settle();
+    assert.equal(h.created().length, 1);
+    assert.equal(h.created()[0][1].values.copied_from, source.prescription_id);
+  } finally {h.restore();}
+}
+
+module.exports = [checkSelectionOnly, checkSelectionKeepsDoSource, checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
   checkKeyboardLayers].map(check => whenPharmacy(collected(check.name, check)));

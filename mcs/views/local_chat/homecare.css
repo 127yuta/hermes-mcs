@@ -2586,7 +2586,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-menu, .rx-do-menu { max-height: min(27em, 55vh); overflow-y: auto; }
 .rx-menu-item { display: flex; justify-content: space-between; gap: var(--space-12); width: 100%; min-height: var(--size-34); padding: 5px var(--space-8); border-radius: var(--radius-5); text-align: start; }
 .rx-menu-item:is(:hover, :focus-visible) { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
-.rx-menu-item:disabled { color: var(--muted); }
+.rx-menu-item:is(:disabled, [aria-disabled="true"]) { color: var(--muted); cursor: default; }
 .rx-menu-item kbd { font: inherit; font-size: var(--fs-xs); color: var(--muted-ink); }
 .rx-undo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); padding: var(--space-4) var(--space-10); font-size: var(--fs-sm); background: var(--muted-bg); border-radius: var(--radius-sm); }
 .rx-undo-bar[hidden] { display: none; }

@@ -97,6 +97,9 @@ async function checkStructure() {
     const form = h.run("rxForm")(1, source, () => {});
     await settle();
     const grid = form.grid, [first, target] = grid.rps(), rows = grid.rows(), before = values(grid);
+    const mix = grid.prep.mixes[0];
+    assert.deepEqual(Array.from(grid.readSelection().targets("mix", null, mix), row => rows.indexOf(row)), [0, 1, 2]);
+    assert.equal(grid.readSelection().targets("mix", null, {...mix}).length, 0);
     assert.match(content(first.head), /混合あり/);
     assert.equal(first.head.querySelector(".chip-warn"), null);
     assert.match(content(rows[4].parts.prep), /包外（吸湿）・全時点/);
@@ -499,5 +502,137 @@ async function checkInstructionRules() {
   }
 }
 
-module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
-  checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)));
+async function checkSelectedBatches() {
+  const h = rxWorkspaceHarness(), show = Element.prototype.showModal, close = Element.prototype.close;
+  let dialog;
+  try {
+    Element.prototype.showModal = function() {dialog = this; this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    const source = record([1, 2, 3, 4, 5, 6].map(i => line(i, {drug_name: (i === 3 ? "別名" : "対象") + i}))
+      .concat(line(7, {rp_no: 4}), line(8, {rp_no: 5, form: "3"}), line(9, {rp_no: 6, form: "5"})));
+    source.prep_groups = [{group_no: 1, kind: "crush", positions: [1, 2]}];
+    source.instructions = [
+      {kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 4}], value: {pattern: "weekdays", weekdays: ["mon"]}},
+      {kind: "narcotic_pca", status: "unknown", targets: [{scope: "line", number: 9}]},
+    ];
+    const receipt = {patient_id: 1, receipt_id: 10, version: 2};
+    const form = h.run("rxForm")(1, source, () => {}, {receipt}), {grid} = form;
+    await settle();
+    const rows = grid.rows(), [a, b, c, peer, d, e] = rows;
+    for (const row of [a, b, c, d, e]) grid.toggleSelection(row);
+    d.dataset.pageAway = e.dataset.pageAway = "1";
+    d.amountRow.hidden = false;
+    peer.inputs.drug_name.focus();
+    const read = () => grid.readSelection(h.run("rxBatchMatches")(grid, [], "対象", false).shown);
+    const numbers = list => Array.from(list, row => rows.indexOf(row) + 1);
+    const assess = range => h.run("rxBatchOperation")(grid, "days", read(), range);
+    const page = assess("page"), all = assess("selected");
+    assert.deepEqual(numbers(page.candidates), [1, 2]);
+    assert.deepEqual(numbers(all.candidates), [1, 2, 3, 5, 6]);
+    assert.deepEqual(numbers(read().hidden), [3, 5, 6]);
+    assert.ok(page.allowed && all.allowed && all.requiresReview);
+    assert.deepEqual(Array.from(all.targets, item => item.rp.number), [1, 3]);
+    assert.match(all.plan[1].reason, /同じ剤に対象外/);
+    assert.deepEqual(numbers(read().targets("group", null, grid.prep.groups[0])), [1, 2]);
+    assert.deepEqual(numbers(read().targets("group", null, {...grid.prep.groups[0]})), []);
+    const stale = assess("page");
+    receipt.version++;
+    assert.ok(!stale.current());
+    const beforeInstruction = assess("page");
+    grid.instructions[0] = {...grid.instructions[0]};
+    assert.ok(!beforeInstruction.current());
+    const group = grid.prep.groups[0];
+    const replaced = assess("page");
+    grid.prep.groups[0] = {...group};
+    assert.ok(!replaced.current());
+    const changed = assess("page");
+    grid.prep.groups[0].keys = [a.dataset.key, peer.dataset.key];
+    assert.ok(!changed.current());
+    grid.prep.groups[0] = group;
+    const search = () => {
+      form.querySelector(".rx-page-find").click();
+      h.type(dialog, "対象", dialog.querySelector("input"));
+      return dialog.querySelector(".rx-batch-range");
+    };
+    const choose = range => {
+      const field = dialog.querySelector(".rx-batch-range");
+      field.value = range; field.listeners.change();
+    };
+    const days = () => button(dialog, "該当する剤の日数を変更");
+    const initial = values(grid);
+    const range = search();
+    assert.match(content(dialog), /このページで選択 2薬.*全選択 5薬/);
+    assert.ok(days().disabled);
+    choose("page");
+    assert.ok(!days().disabled);
+    h.type(dialog, "", dialog.querySelector("input"));
+    assert.ok(days().disabled && !range.value, "clearing the query must not silently extend the chosen scope");
+    h.type(dialog, "対象", dialog.querySelector("input"));
+    choose("page");
+    b.dataset.pageAway = "1"; delete d.dataset.pageAway;
+    days().click();
+    assert.ok(dialog.open && !grid.bulkDays);
+    assert.match(content(dialog), /選び直してください/);
+    delete b.dataset.pageAway; d.dataset.pageAway = "1";
+    dialog.close();
+    const openDays = scope => {
+      search(); choose(scope); days().click();
+      assert.ok(dialog.open && dialog.contains(grid.bulkDays));
+      h.type(dialog, "14", grid.bulkDays);
+      assert.match(content(dialog), /7日 → 14日/);
+    };
+    openDays("page");
+    dialog.close();
+    assert.ok(!grid.bulkDays && values(grid) === initial);
+    for (const change of [
+      () => {b.dataset.pageAway = "1"; delete d.dataset.pageAway;},
+      () => {grid.toggleSelection(c); grid.toggleSelection(peer);},
+      () => {h.model.readOnly = true;},
+    ]) {
+      openDays("page");
+      change();
+      button(dialog, "日数を反映").click();
+      assert.equal(values(grid), initial);
+      h.model.readOnly = false;
+      button(dialog, "一括入力をやめる").click();
+      delete b.dataset.pageAway; d.dataset.pageAway = "1";
+      if (peer.dataset.selected === "1") {grid.toggleSelection(peer); grid.toggleSelection(c);}
+    }
+    openDays("page");
+    button(dialog, "日数を反映").click();
+    assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 7, 7]);
+    button(form, "日数を戻す").click();
+    search(); choose("page");
+    button(dialog, "開始日を変更").click();
+    h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+    grid.toggleSelection(a); grid.toggleSelection(peer);
+    button(dialog, "開始日を反映").click();
+    assert.ok(dialog.open && values(grid) === initial);
+    dialog.close();
+    grid.toggleSelection(peer); grid.toggleSelection(a);
+    openDays("selected");
+    button(dialog, "日数を反映").click();
+    assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 14, 14]);
+    button(form, "日数を戻す").click();
+    for (const row of rows.slice(6)) grid.toggleSelection(row);
+    const rules = assess("selected");
+    assert.deepEqual(Array.from(rules.plan.slice(3), item => item.reason), ["曜日指定", "外用", "注射"]);
+    assert.equal(grid.instructions[1].kind, "narcotic_pca");
+    grid.openInstruction("schedule", rows[6]);
+    for (const field of ["days", "started_on"]) {
+      const pending = h.run("rxBatchOperation")(grid, field, read(), "selected");
+      assert.ok(!pending.allowed && !pending.targets.length);
+      assert.match(pending.reason, /未反映の追加指示/);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    if (dialog?.open) dialog.close();
+    if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
+    if (close) Element.prototype.close = close; else delete Element.prototype.close;
+    h.restore();
+  }
+}
+
+module.exports = [whenPharmacy(collected("1786 checkSelectedBatches", checkSelectedBatches)),
+  ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
+    checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)))];

@@ -1181,7 +1181,120 @@ async function checkPreparationTargetChanges() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkOperationTargets() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = Array.from({length: 5}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {
+      rp_no: i < 3 ? 1 : 2, timings: ["morning"], drug_code: String(690000001 + i)}));
+    const {form, grid, menu, members, panel, click, apply} = workspace(h, rxPreviousRecord({
+      lines, rp_numbers: [1, 1, 1, 2, 2], mixes: [], prep_groups: [], instructions: []}));
+    await settle();
+    const [a, b, origin, d, e] = grid.rows();
+    const numbers = rows => Array.from(rows, row => grid.rows().indexOf(row) + 1);
+    for (const row of [a, b, d]) grid.toggleSelection(row);
+    d.dataset.pageAway = "1";
+    e.inputs.amount.focus();
+    const selection = grid.readSelection();
+    assert.deepEqual(numbers(selection.page), [1, 2]);
+    assert.deepEqual(numbers(selection.selected), [1, 2, 4]);
+    assert.deepEqual(numbers(selection.hidden), [4]);
+    for (const [key, type, expected] of [["G", "group", [1, 2, 3, 4]], ["C", "mix", [1, 2, 3, 4]],
+      ["I", "instruction", [3]], ["X", "exclude", [3]]]) {
+      const action = grid.prepOperation(type, origin);
+      assert.ok(action.origin === origin && action.canOpen);
+      assert.deepEqual(numbers(action.candidates), expected);
+      if (type === "mix") {
+        assert.ok(!action.allowed && action.requiresReview);
+        assert.match(action.reason, /同じ剤/);
+      }
+      menu(2, key);
+      const field = grid.instructionInput || grid.prepInput;
+      assert.deepEqual(numbers(field.rxTargets()), expected);
+      if (type === "instruction") {
+        for (const kind of ["group", "mix", "instruction", "exclude"]) {
+          const pending = grid.prepOperation(kind, a);
+          assert.ok(!pending.canOpen && !pending.allowed);
+          assert.match(pending.reason, /未反映の追加指示/);
+        }
+        a.op.click();
+        const disabled = form.querySelectorAll(".rx-menu-item").filter(node => ["G", "C", "I", "X"].includes(node.querySelector("kbd")?.textContent));
+        assert.equal(disabled.length, 4);
+        for (const button of disabled) {assert.ok(button.disabled); button.click();}
+        h.press(form, "Escape");
+        button(grid.instructionPanel, "やめる").click();
+        continue;
+      }
+      if (type === "mix") {
+        apply();
+        assert.match(panel.querySelector(".hc-caution").textContent, /同じ剤/);
+        assert.equal(grid.prep.mixes.length, 0);
+      }
+      click("やめる");
+    }
+    const intent = {type: "group", method: "separate", timings: ["morning"]};
+    const assess = (previous, scope = "page", range = grid.readSelection()) => grid.packagingOperation(range, scope, intent, previous);
+    const initial = assess();
+    assert.ok(initial.allowed);
+    assert.deepEqual(Array.from(initial.targets), [a.dataset.key, b.dataset.key]);
+    assert.ok(assess(initial).allowed);
+    const single = grid.packagingOperation(grid.readSelection(), "origin", intent, null, origin);
+    assert.deepEqual(Array.from(single.targets), [origin.dataset.key]);
+    const wrongTime = grid.packagingOperation(grid.readSelection(), "page", {...intent, timings: ["evening"]});
+    assert.ok(!wrongTime.allowed && !wrongTime.targets.length && wrongTime.plan.excluded.every(row => row.code === "timing"));
+    const all = assess(null, "selected");
+    assert.ok(!all.allowed && all.requiresReview && all.plan.counts.hidden === 1);
+    assert.deepEqual(numbers(all.candidates), [1, 2, 4]);
+    const rejected = old => {
+      const next = assess(old);
+      assert.ok(!next.allowed && !next.targets.length && next.requiresReview);
+    };
+    delete d.dataset.pageAway; b.dataset.pageAway = "";
+    assert.deepEqual(numbers(grid.readSelection().page), [1, 4]);
+    rejected(initial);
+    delete b.dataset.pageAway; d.dataset.pageAway = "1";
+    const sameCount = assess();
+    grid.toggleSelection(b); grid.toggleSelection(origin);
+    rejected(sameCount);
+    grid.toggleSelection(origin); grid.toggleSelection(b);
+    rejected(sameCount);
+    const access = assess();
+    h.model.meta.write_level = "read_only";
+    rejected(access);
+    assert.ok(!grid.prepOperation("group", origin).canOpen);
+    h.model.meta.write_level = "clinical_confirm";
+    const source = grid.viewSource(), edition = assess();
+    source.version++;
+    rejected(edition);
+    source.version--;
+    const before = assess();
+    grid.split(b);
+    rejected(before);
+    button(form, "行の操作を戻す").click();
+    rejected(before);
+    const replace = assess();
+    grid.removeRow(a);
+    const replacement = grid.insertRow(grid.rps()[0], null, b, lines[0]);
+    grid.toggleSelection(replacement);
+    assert.equal(grid.readSelection().page.length, 2);
+    rejected(replace);
+    const old = grid.readSelection();
+    origin.op.click();
+    const prior = form.querySelectorAll(".rx-menu-item").find(node => node.querySelector("kbd")?.textContent === "G");
+    grid.toggleSelection(b); grid.toggleSelection(origin);
+    prior.click();
+    assert.ok(panel.hidden && !old.current());
+    menu(2, "g");
+    assert.ok(members().some(input => input.checked));
+    grid.toggleSelection(origin); grid.toggleSelection(b);
+    apply();
+    assert.equal(grid.prep.groups.length, 0);
+    click("やめる");
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1786 checkOperationTargets", checkOperationTargets)),
   whenPharmacy(collected("1739 checkInstructionTargets", checkInstructionTargets)),
   whenPharmacy(collected("1739 checkInstructionDiluent", checkInstructionDiluent)),
   whenPharmacy(collected("1739 checkInstructionStaleTargets", checkInstructionStaleTargets)),

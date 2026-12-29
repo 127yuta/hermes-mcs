@@ -82,8 +82,57 @@ function rxPrepEditor(grid, unmark) {
     grid.drawInstructions(model, {changes, numbers});
   };
 
+  const mixProblem = (rows, item) => {
+    if (rows.length < 2 || rows.some(drug => grid.rpOf(drug) !== grid.rpOf(rows[0]))) return "同じ剤から薬を2つ以上選んでください。";
+    return rows.some(drug => drug.line.mix_no && drug.line.mix_no !== item?.mix_no) ?
+      "別の混合に入っている薬があります。先に解除してください。" : "";
+  };
+  const exclusionProblem = row => {
+    const rp = grid.rpOf(row);
+    return hasPack(rp) && !named().some(drug => grid.rpOf(drug) === rp && drug !== row && !drug.line.pack_exclusion) ? conflict : "";
+  };
+  // G/C seed an editable list with the opening row and the selection. I/X from a row
+  // always start with that row alone. An existing group or mixture owns its own members.
+  grid.prepOperation = (type, origin, item = null, selection = grid.readSelection()) => {
+    const multiple = type === "group" || type === "mix";
+    if (type === "instruction" && !item && !origin && selection.rows.length === 1) origin = selection.rows[0];
+    const scope = item && type !== "exclude" ? type : multiple ? "withOrigin" : origin ? "origin" : "selected";
+    const attached = !item || (type === "group" ? grid.prep.groups.includes(item) :
+      type === "mix" ? grid.prep.mixes.includes(item) : type === "exclude" ? origin?.line === item : grid.instructions.includes(item));
+    const candidates = !attached ? [] : scope === "instruction" ? grid.instructionRows(item, selection.rows) :
+      selection.targets(scope, origin, item);
+    // A saved group or mixture can be corrected while checking its instruction.
+    // The open instruction then becomes stale and must be reviewed again.
+    const correcting = multiple && item && !grid.prepInput;
+    const blocked = selection.reason || (!correcting && selection.pending) || (!attached && "対象が変わりました。") ||
+      ((origin || type === "exclude") && !selection.rows.includes(origin) ? "薬品名を確認してください。" : "");
+    const reason = blocked || (type === "mix" ? mixProblem(candidates, item) : type === "exclude" ? exclusionProblem(origin) : "");
+    const requiresReview = !!reason || candidates.some(drug => !selection.visible.includes(drug));
+    const caption = blocked ? "（" + blocked + "）" : !selection.selected.length ? "" :
+      multiple ? `（この薬を含む${candidates.length}薬）` : "（この薬のみ）";
+    return {type, origin, scope, candidates, reason, requiresReview, canOpen: !blocked, allowed: !reason, caption, current: selection.current,
+      targets: reason ? [] : candidates};
+  };
+  // A packaging proposal has explicit timings and a method. Opening an individual
+  // editor is not such a proposal, and a mix or infusion never goes through this path.
+  grid.packagingOperation = (selection, scope, intent, previous = null, origin = null) => {
+    const rows = ["origin", "page", "selected", "group"].includes(scope) ? selection.targets(scope, origin, intent.group) : [];
+    const keys = drugs => drugs.map(row => row.dataset.key);
+    const current = () => selection.current({checkPage: true});
+    if (!current() || previous && (previous.scope !== scope || !previous.allowed || !previous.current())) {
+      return {scope, origin, current, plan: null, allowed: false, reason: selection.reason || "薬や選択範囲が変わりました。",
+        candidates: rows, targets: [], requiresReview: true};
+    }
+    const plan = rxPrepPlan(rxDoseProjection(selection.rx), {...intent, keys: keys(rows),
+      visibleKeys: keys(selection.visible), generation: selection.edition}, previous?.plan);
+    const reason = plan.problem?.reason || plan.excluded[0]?.reason || (!plan.ready ? "変更する薬がありません。" : "");
+    return {scope, origin, current, plan, allowed: plan.ready, reason, candidates: rows, targets: plan.targets,
+      requiresReview: !plan.ready || !!plan.counts.hidden || !!plan.affected.reviewKeys.length};
+  };
   function open(type, row, item, part, source) {
     if (grid.prepInput) {grid.prepInput.focus(); return;}
+    const operation = grid.prepOperation(type, row, item);
+    if (!operation.canOpen) {grid.instructionInput?.focus(); return;}
     const group = type === "group", mix = type === "mix";
     const mixPlan = mix && item ? grid.mixPlan() : null;
     const mixLabel = mixPlan && rxMixLabel(item.mix_no, mixPlan.numbers);
@@ -96,9 +145,6 @@ function rxPrepEditor(grid, unmark) {
       controls.append(rxLabeled(label, input));
       return input;
     };
-    const memberIdentity = mix ? grid.mixComponent : grid.mixMember;
-    const identity = () => JSON.stringify(named().map(drug => [memberIdentity(drug), grid.rpOf(drug).number]));
-    const original = identity();
     const members = [], timings = [];
     panel.append(el("legend", mixLabel ? mixLabel + "を編集" : title));
     let kind, reason, label, ratio;
@@ -109,8 +155,7 @@ function rxPrepEditor(grid, unmark) {
     if (group || mix) {
       const drugs = el("fieldset", null, "rx-prep-members", el("legend", mix ? "同じ剤の薬を2つ以上、表の順に混合" : "対象の薬"));
       for (const drug of named()) {
-        const checked = item ? (group ? item.keys.includes(drug.dataset.key) : drug.line.mix_no === item.mix_no) :
-          drug === row || drug.dataset.selected === "1";
+        const checked = operation.candidates.includes(drug);
         const input = el("input", null, "", {type: "checkbox", name: "prep_member", checked});
         drugs.append(el("label", null, "", input, el("span", drug.drugLabel + "　" + drug.inputs.drug_name.value)));
         members.push({drug, input});
@@ -138,7 +183,7 @@ function rxPrepEditor(grid, unmark) {
     const note = text(reason ? "理由の補足（その他は必須、100字まで）" : "指示（100字まで）", "prep_note", 100,
       reason ? row.line.pack_exclusion_note : item?.note);
     const stale = () => {
-      if (identity() === original) return false;
+      if (opening.current({selection: operation.scope === "withOrigin"})) return false;
       warn("薬剤や並びが変わりました。「やめる」を選び、もう一度開いてください。");
       return true;
     };
@@ -156,10 +201,8 @@ function rxPrepEditor(grid, unmark) {
       if (reason) {
         if (!reason.value) return warn("包外の理由を選んでください。", reason);
         if (reason.value === "other" && !memo) return warn("その他の理由を補足に入力してください。", note);
-        const rp = grid.rpOf(row);
-        if (hasPack(rp) && !named().some(drug => grid.rpOf(drug) === rp && drug !== row && !drug.line.pack_exclusion)) {
-          return warn(conflict, reason);
-        }
+        const problem = exclusionProblem(row);
+        if (problem) return warn(problem, reason);
         finish({type, row, reason: reason.value, note: memo});
         return;
       }
@@ -174,8 +217,8 @@ function rxPrepEditor(grid, unmark) {
         finish({type, item, rows, values: {kind: kind.value, label: label.value.trim(), note: memo,
           timings: timings.filter(input => input.checked).map(input => input.value).sort()}});
       } else {
-        if (rows.length < 2 || rows.some(drug => grid.rpOf(drug) !== grid.rpOf(rows[0]))) return warn("同じ剤から薬を2つ以上選んでください。");
-        if (rows.some(drug => drug.line.mix_no && drug.line.mix_no !== item?.mix_no)) return warn("別の混合に入っている薬があります。先に解除してください。");
+        const problem = mixProblem(rows, item);
+        if (problem) return warn(problem);
         finish({type, item, rows, values: {ratio_text: ratio.value.trim(), note: memo}});
       }
     };
@@ -195,6 +238,7 @@ function rxPrepEditor(grid, unmark) {
     if (description) grid.prepInput.setAttribute("aria-describedby", description);
     if (part) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
     grid.prepStarted();
+    const opening = grid.readSelection();
     grid.prepInput.focus();
   }
   grid.openPrep = open;
@@ -328,6 +372,7 @@ function rxPrepEditor(grid, unmark) {
       return item._scope === "prescription";
     });
   };
+  grid.instructionRows = targetRows;
   const identity = row => {
     const {drug_name, drug_code, code_system, dosage} = rxDrugValues(row);
     const {route, line_kind, administration, timings, per_day, interval_days,
@@ -753,10 +798,10 @@ function rxPrepEditor(grid, unmark) {
 
   // The picker belongs to one open instruction. Keep the actual controls per
   // scope: an empty selection is intentional, and ordinals are not identities.
-  function instructionTargets(scopeSelect, rows, row, existing, update) {
+  function instructionTargets(scopeSelect, rows, initial, existing, update) {
     // A removed row's key stays on the source group for undo. Project just the
     // live keys, retaining display positions and the source identity for saving.
-    const display = grid.displayRx(), live = new Set(display.rows.map(r => r.dataset.key));
+    const display = grid.displayRx(), live = new Set(display.rows.map(r => r.dataset.key)), allowed = grid.operationScope();
     const prep_groups = display.prep_groups.map(group => ({...group, keys: group.keys.filter(key => live.has(key))}));
     const model = rxDoseProjection({...display, prep_groups}), {index} = model;
     const drugs = rows.map(source => index.byKey.get(source.dataset.key));
@@ -786,7 +831,7 @@ function rxPrepEditor(grid, unmark) {
     function candidates(scope) {
       // Take the table selection once for a new instruction opened from the toolbar.
       if (scope === "line") return drugs.map(drug => option({key: drug.key}, [drug], "",
-        existing ? existing._keys.includes(drug.key) : row ? drug.source === row : drug.source.dataset.selected === "1" || rows.length === 1));
+        existing ? existing._keys.includes(drug.key) : initial.includes(drug.source)));
       if (scope === "rp") return [...new Set(rps.values())].map(rp =>
         option({rp}, drugs.filter(drug => rps.get(drug) === rp), "剤" + rp.number, !!existing?._rps.includes(rp)));
       if (scope === "prescription") return [];
@@ -820,7 +865,7 @@ function rxPrepEditor(grid, unmark) {
     let checks = [], query = "", selectedOnly = false;
     const visible = c => !c.node.hidden && !c.input.disabled;
     const hidden = () => checks.some(c => c.node.hidden && (c.input.checked || c.original));
-    const current = () => index.current() && !grid.viewSource?.()?.voided_at &&
+    const current = () => allowed() && index.current() && (!existing || grid.instructions.includes(existing)) &&
       drugs.every(d => d.key === d.source.dataset.key && d.rp === rps.get(d).number && rps.get(d) === grid.rpOf(d.source) &&
         d.line.mix_no === (d.source.line.mix_no ?? null) && d.line.drug_name === d.source.inputs.drug_name.value.trim()) &&
       model.groups.every(g => g.group_no === g.source.group_no && attached("group", g.source)) &&
@@ -944,6 +989,8 @@ function rxPrepEditor(grid, unmark) {
 
   function open(initialKind = "schedule", row = null, existing = null, part = null) {
     if (grid.instructionInput) {grid.instructionInput.focus(); return;}
+    const operation = grid.prepOperation("instruction", row, existing);
+    if (!operation.canOpen) {grid.prepInput?.focus(); return;}
     const rows = namedRows();
     const error = el("p", "", "hc-caution", {role: "alert"});
     const clearWarning = () => {
@@ -973,7 +1020,7 @@ function rxPrepEditor(grid, unmark) {
 
     let fields = null;
     grid.prepStarted();
-    const picker = instructionTargets(scopeSelect, rows, row, existing, () => fields?.update());
+    const picker = instructionTargets(scopeSelect, rows, operation.candidates, existing, () => fields?.update());
     const {selectedTargets, selectedRows} = picker;
     const selected = () => selectedRows().map(r => ({label: rowLabel(r), number: rows.indexOf(r) + 1, rp: grid.rpOf(r)}));
 
@@ -1159,6 +1206,7 @@ function rxPrepEditor(grid, unmark) {
       (row?.inputs.drug_name || addButton).focus();
     };
     const remove = () => {
+      if (!picker.current()) return warn("処方が変わりました。「やめる」で戻り、対象を確認してください。", scopeSelect);
       if (existing) {
         const idx = grid.instructions.indexOf(existing);
         if (idx >= 0) grid.instructions.splice(idx, 1);
@@ -1256,10 +1304,8 @@ function rxApplyPrep(grid, plan) {
 
 rxPrepHooks({init: rxPrepEditor, legend: (node, grid, changes, numbers) => grid.drawPrepLegend(changes, numbers)});
 for (const [type, label, key] of [["group", "調剤をまとめる", "G"], ["exclude", "一包化から外す", "X"], ["mix", "混合にする", "C"]]) {
-  rxRowAction({label, hint: key, keys: [key.toLowerCase(), key],
-    disabled: (row, grid) => !row.inputs.drug_name.value.trim() || !!grid.prepInput,
+  rxRowAction({type, label, hint: key, keys: [key.toLowerCase(), key],
     run: (row, grid) => grid.openPrep(type, row, type === "exclude" && row.line.pack_exclusion ? row.line : null)});
 }
-rxRowAction({label: "追加指示（複雑処方）", hint: "I", keys: ["i", "I"],
-  disabled: (row, grid) => !row.inputs.drug_name.value.trim() || !!grid.prepInput || !!grid.instructionInput,
+rxRowAction({type: "instruction", label: "追加指示（複雑処方）", hint: "I", keys: ["i", "I"],
   run: (row, grid) => grid.openInstruction?.("schedule", row, null)});

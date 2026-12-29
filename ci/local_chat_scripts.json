@@ -7340,6 +7340,7 @@
     "rxBatchInstructionFacts",
     "rxBatchMatches",
     "rxBatchNavigator",
+    "rxBatchOperation",
     "rxBatchPeriod",
     "rxBatchPlan",
     "rxBatchRegularReason",
@@ -7622,6 +7623,9 @@
      "rxMethodLabel",
      "rxScopeText",
      "rxShownForm"
+    ],
+    "pharmacy_prep_plan.js": [
+     "rxPrepPlan"
     ]
    },
    "needs_at_load": {

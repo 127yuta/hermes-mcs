@@ -979,6 +979,18 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId);
     return () => !busy && !blocked && !pending && canUseRead() && scope.visible();
   };
+  // A new reception or a different scan can have the same patient and no saved prescription ID.
+  grid.operationScope = () => {
+    const reception = () => [received.value, options.receipt?.receipt_id, options.receipt?.version,
+      options.read?.read_id, options.read?.source_version, hc.resident, hc.meta?.write_level, rxProfession()];
+    const before = reception(), valid = grid.changeScope();
+    return () => {
+      const source = grid.viewSource();
+      return valid() && rxCanEnter(patientId) && !source?.voided_at && (!copiedFrom || !!source) &&
+        [source, options.receipt].every(item => item?.patient_id == null || item.patient_id === patientId) &&
+        rxEqual(before, reception());
+    };
+  };
   let matchButton = null, matched = null;
   const showMatches = data => {
     if (matched === data) return;
@@ -1134,7 +1146,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!issue?.input) return;
     revealEditorField(issue.input);
     focusField(issue.input);
-  }, (trigger, scope) => batchDays.begin(trigger, scope), (trigger, scope) => batchStarts.choose(trigger, scope));
+  }, batchDays.begin, batchStarts.choose);
   const findButton = el("button", "探す", "text-button rx-page-find", {type: "button", "aria-haspopup": "dialog",
     onclick: () => openFinder(findButton)});
   pages.prepend(findButton);

@@ -310,14 +310,14 @@ function rxInvalidateAutoStart(grid, options = {}) {
 }
 
 // A date or a day count belongs to an entire rp. A search hit on just one medicine
-// cannot select its siblings for a write. Selection for preparation is independent.
-function rxBatchPlan(grid, field, scope = null) {
+// cannot select its siblings for a write.
+function rxBatchPlan(grid, field, scope = null, range = "search") {
   const facts = field === "days" ? rxBatchInstructionFacts(grid) : null;
   const plan = grid.rps().map(rp => {
     const rows = grid.rowsOf(rp), input = rp.inputs[field];
     let reason = "", source = "", fix = null, fixLabel = "";
-    if (scope && !rows.some(row => scope.has(row))) reason = "絞り込み外";
-    else if (scope && !rows.every(row => scope.has(row))) reason = "同じ剤に非表示の薬あり";
+    if (scope && !rows.some(row => scope.has(row))) reason = range === "search" ? "絞り込み外" : "選択範囲外";
+    else if (scope && !rows.every(row => scope.has(row))) reason = range === "search" ? "同じ剤に非表示の薬あり" : "同じ剤に対象外の薬あり";
     else if (input.validity?.badInput) reason = "入力途中";
     else if (field === "started_on") {
       if (input.value && !rp.startFromBand) reason = "開始日を個別に入力済み";
@@ -335,23 +335,40 @@ function rxBatchPlan(grid, field, scope = null) {
   return plan;
 }
 
-function rxBatchStale(grid, field, scope, plan) {
+function rxBatchStale(grid, field, operation, plan) {
   const initialFacts = plan.facts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
   const basis = plan.map(({rp}) => rxBatchState(grid, rp, initialFacts));
   const blocked = Boolean(plan.blocked);
   return () => {
-    const current = rxBatchPlan(grid, field, scope);
+    if (operation && !operation.current()) return true;
+    const current = rxBatchPlan(grid, field, operation?.scope, operation?.range);
     const currentFacts = current.facts || (grid.displayRx ? rxBatchInstructionFacts(grid) : null);
     return Boolean(current.blocked) !== blocked || current.length !== plan.length || current.some(({rp, reason}, i) =>
       rp !== plan[i].rp || reason !== plan[i].reason || rxBatchState(grid, rp, currentFacts) !== basis[i]);
   };
 }
 
+// Use the same whole-Rp rules in the finder and at the point of change. The
+// unfiltered Do shortcut has no selection and continues to use rxBatchPlan directly.
+function rxBatchOperation(grid, field, selection, range) {
+  const candidates = selection.targets(range), scope = new Set(candidates);
+  const plan = rxBatchPlan(grid, field, scope, range);
+  const {targets, count, excluded, common} = rxBatchSummary(plan);
+  const reason = selection.reason || selection.pending || plan.blocked?.reason ||
+    (!targets.length ? excluded || "対象の剤がありません。" :
+      field === "days" && !common ? "日数がそろっていません。" : "");
+  const current = () => selection.current({checkPage: range === "page"});
+  return {field, origin: null, range, scope, candidates, plan, current, allowed: !reason, reason,
+    requiresReview: !!reason || range === "selected" && !!selection.hidden.length,
+    targets: reason ? [] : targets, count, excluded};
+}
+
 function rxBatchSummary(plan) {
   const targets = plan.filter(item => !item.reason);
   const drugs = targets.reduce((n, item) => n + item.rows.length, 0);
   const reasons = [...new Set(plan.map(item => item.reason).filter(Boolean))];
-  return {targets, count: targets.length + "剤" + drugs + "薬",
+  const common = targets.every(item => item.before === targets[0].before) ? targets[0]?.before : null;
+  return {targets, common, count: targets.length + "剤" + drugs + "薬",
     excluded: reasons.length ? "対象外" + (plan.length - targets.length) + "剤（" + reasons.join("・") + "）" : ""};
 }
 
@@ -433,7 +450,7 @@ function rxBatchMatches(grid, issues, text, unresolved) {
 
 // A bounded selection keeps every result reachable on a short screen. Only the
 // selected destination is expanded; Enter in search opens that same destination.
-function rxBatchDialog(trigger, title, patientId, valid, build) {
+function rxBatchDialog(trigger, title, patientId, valid, build, dismissed = null) {
   if (!valid()) return;
   const dialog = el("dialog", null, "action-review rx-batch-dialog", {"aria-label": title});
   const close = el("button", "閉じる", "text-button", {type: "button", onclick: () => dialog.close()});
@@ -453,9 +470,11 @@ function rxBatchDialog(trigger, title, patientId, valid, build) {
   dialog.onclose = () => {
     watch?.disconnect();
     dialog.remove();
+    dismissed?.();
     if (valid() && (document.activeElement === document.body || dialog.contains(document.activeElement))) trigger.focus();
   };
   field.focus();
+  return dialog;
 }
 
 function rxBatchNavigator(form, patientId, issues, jump, days, starts) {
@@ -471,20 +490,46 @@ function rxBatchNavigator(form, patientId, issues, jump, days, starts) {
       const open = el("button", "移動", "button button-primary", {type: "button"});
       const bulk = el("button", "該当する剤の日数を変更", "button", {type: "button"});
       const date = el("button", "開始日を変更", "button", {type: "button"});
-      let result;
+      const range = el("select", null, "rx-batch-choices rx-batch-range",
+        el("option", "範囲を選ぶ", "", {value: ""}), el("option", "このページで選択", "", {value: "page"}),
+        el("option", "選択済み全体", "", {value: "selected"}), el("option", "検索結果のすべて", "", {value: "search"}));
+      const field = rxLabeled("日数・開始日の変更範囲", range);
+      const note = el("p", "", "rx-batch-caption", {role: "status"});
+      let result, selection, dayPlan, startPlan, filter;
+      const assess = () => {
+        const scope = field.hidden ? "search" : range.value;
+        const blocked = !!grid.bulkDays || unresolved.checked || !scope;
+        dayPlan = !blocked && rxBatchOperation(grid, "days", selection, scope);
+        startPlan = !blocked && rxBatchOperation(grid, "started_on", selection, scope);
+        // With no table selection, the original search actions also take the
+        // user to the field or instruction that needs correcting.
+        bulk.disabled = blocked || (field.hidden ? !result.matches.length || !!selection.reason : !dayPlan.allowed);
+        date.disabled = blocked || !startPlan.allowed;
+        const summary = plan => plan.reason || [plan.count, plan.excluded].filter(Boolean).join("　");
+        note.textContent = blocked ? "" : field.hidden ? selection.reason || selection.pending :
+          summary(dayPlan) === summary(startPlan) ? "日数・開始日 " + summary(dayPlan) :
+            "日数 " + summary(dayPlan) + "　開始日 " + summary(startPlan);
+        note.hidden = !note.textContent;
+      };
       const selected = () => result.matches[Number(choices.value)];
       const describe = () => {
         const current = selected();
         detail.textContent = current ? current.label + "　" + current.caption + (current.hidden ? "　この剤で非表示" + current.hidden + "薬" : "") : "";
       };
       const update = () => {
-        result = rxBatchMatches(grid, issues(), query.value, unresolved.checked);
+        filter = query.value;
+        result = rxBatchMatches(grid, issues(), filter, unresolved.checked);
         const {matches, shown} = result, total = grid.rows().length;
+        selection = grid.readSelection(shown);
+        field.hidden = !selection.selected.length || unresolved.checked;
+        range.value = "";
         choices.replaceChildren(...matches.map(({label}, i) => el("option", label, "", {value: String(i)})));
         choices.value = "0";
         choices.disabled = open.disabled = !matches.length;
         status.textContent = shown.size + "薬 / 全" + total + "薬　非表示" + (total - shown.size) + "薬";
-        date.disabled = bulk.disabled = !!grid.bulkDays || !matches.length || unresolved.checked;
+        if (selection.selected.length) status.append(el("br"), el("span",
+          `このページで選択 ${selection.page.length}薬 ／ 全選択 ${selection.selected.length}薬`));
+        assess();
         describe();
       };
       open.onclick = () => {
@@ -498,8 +543,19 @@ function rxBatchNavigator(form, patientId, issues, jump, days, starts) {
           else trigger.focus();
         });
       };
-      bulk.onclick = () => finish(() => days(trigger, result.shown));
-      date.onclick = () => finish(() => starts(trigger, result.shown));
+      const begin = (button, operation, run) => {
+        if (button.disabled || !operation) return;
+        if (filter !== query.value || unresolved.checked || !field.hidden && operation.range !== range.value || !operation.current()) {
+          update();
+          note.hidden = false;
+          note.textContent = "薬や選択範囲が変わりました。対象を確認して選び直してください。";
+          return;
+        }
+        finish(() => run(trigger, operation));
+      };
+      bulk.onclick = () => begin(bulk, dayPlan, days);
+      date.onclick = () => begin(date, startPlan, starts);
+      range.addEventListener("change", assess);
       query.addEventListener("input", update);
       unresolved.addEventListener("change", update);
       choices.addEventListener("change", describe);
@@ -510,7 +566,7 @@ function rxBatchNavigator(form, patientId, issues, jump, days, starts) {
         }
       });
       body.append(el("div", null, "hc-inline", query, el("label", null, "rx-batch-check", unresolved, el("span", "要入力のみ"))),
-        status, choices, detail, el("div", null, "hc-inline", open, bulk, date));
+        status, choices, detail, field, note, el("div", null, "hc-inline", open, bulk, date));
       update();
       return query;
     });
@@ -539,10 +595,10 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     }
     return changes;
   };
-  const choose = (trigger, scope) => {
+  const choose = (trigger, operation) => {
     const valid = grid.changeScope();
-    const plan = rxBatchPlan(grid, "started_on", scope);
-    const stale = rxBatchStale(grid, "started_on", scope, plan);
+    const plan = operation.plan;
+    const stale = rxBatchStale(grid, "started_on", operation, plan);
     const {targets, count, excluded} = rxBatchSummary(plan);
     rxBatchDialog(trigger, "開始日を変更", patientId, valid, (body, done) => {
       const date = el("input", null, "", {type: "date", "aria-label": "変更後の開始日"});
@@ -608,9 +664,12 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
 
 function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField, patientId}) {
   const grid = form.grid;
+  let dialog = null;
   const close = () => {
     if (grid.bulkDays) unmark(grid.bulkDays);
     grid.bulkDays = null;
+    if (dialog?.open) dialog.close();
+    dialog = null;
     bulk.replaceChildren();
     bulk.remove();
   };
@@ -622,19 +681,19 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
     revealEditorField(pending[0]); focusField(pending[0]);
     return true;
   };
-  const begin = (back, scope = null) => {
+  const begin = (back, operation = null) => {
     if (grid.bulkDays) {focusField(grid.bulkDays); return;}
     const valid = grid.changeScope();
     if (!valid()) return;
     if (guidePending(false)) return;
-    const plan = rxBatchPlan(grid, "days", scope);
+    const plan = operation?.plan || rxBatchPlan(grid, "days");
     if (plan.blocked) {
       message.textContent = "対象を特定できない追加指示があるため、日数の一括変更を見送りました。追加指示を確認してください。";
       const target = plan.blocked.fix?.();
       if (target) {revealEditorField(target); focusField(target);}
       return;
     }
-    const {targets, excluded, count} = rxBatchSummary(plan);
+    const {targets, excluded, count, common: original} = rxBatchSummary(plan);
     const first = targets[0];
     if (!first) {
       message.textContent = "一括入力できる内服がありません。" + excluded + "。剤ごとに確認してください。";
@@ -642,29 +701,35 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
       if (target) {revealEditorField(target); focusField(target);}
       return;
     }
-    const original = first.before;
-    if (!original || targets.some(item => item.before !== original)) {
+    if (!original) {
       message.textContent = "日数がそろっていません。剤ごとに確認してください。";
       focusField(first.input);
       return;
     }
-    const stale = rxBatchStale(grid, "days", scope, plan);
+    const stale = rxBatchStale(grid, "days", operation, plan);
     const input = el("input", null, "", {type: "number", name: "bulk_days", min: "1", max: "999", value: original});
     const cancel = el("button", "一括入力をやめる", "button", {type: "button"});
     const accept = el("button", "日数を反映", "button", {type: "button"});
     const list = el("button", count + "の内訳", "text-button", {type: "button", "aria-haspopup": "dialog"});
+    const scoped = operation && operation.range !== "search";
+    const notice = scoped ? el("p", "", "state-note", {role: "alert"}) : message;
     const finish = () => {
       close();
-      changed();
+      if (!scoped || applied) changed();
       back.focus();
     };
-    list.onclick = () => rxBatchDialog(list, "日数を変更する剤", patientId, valid, (body, done) => {
+    const breakdown = (body, done) => {
       const choices = el("select", null, "", {"aria-label": "剤ごとの変更と対象外の理由"});
       const detail = el("p", "", "rx-batch-caption");
       const go = el("button", "この剤へ移動", "button", {type: "button"});
-      plan.forEach(({rp, reason, before}, i) => choices.append(el("option",
-        "剤" + rp.number + "　" + (reason || before + "日 → " + (input.value || "未入力") + "日"), "", {value: String(i)})));
-      choices.value = "0";
+      const options = plan.map((_, i) => el("option", "", "", {value: String(i)}));
+      const preview = () => plan.forEach(({rp, reason, before}, i) => {
+        options[i].textContent = "剤" + rp.number + "　" + (reason || before + "日 → " + (input.value ? input.value + "日" : "未入力"));
+      });
+      preview();
+      if (scoped) input.addEventListener("input", preview);
+      choices.append(...options);
+      choices.value = scoped ? String(plan.indexOf(first)) : "0";
       const describe = () => {
         const item = plan[Number(choices.value)];
         const drugs = item.rows.map(row => row.inputs.drug_name.value || "薬名未入力").join("、");
@@ -680,21 +745,23 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
         revealEditorField(target);
         focusField(target);
       });
-      body.append(choices, detail, go);
+      body.append(choices, detail);
+      if (!scoped) body.append(go);
       describe();
       return choices;
-    });
+    };
+    list.onclick = () => rxBatchDialog(list, "日数を変更する剤", patientId, valid, breakdown);
     cancel.onclick = () => {if (grid.bulkDays === input) finish();};
     let applied = false;
     accept.onclick = () => {
       if (applied || grid.bulkDays !== input || !valid()) return;
       if (guidePending(true)) return;
       if (stale()) {
-        message.textContent = "対象の薬や指示が変わりました。一括入力をやめて、もう一度開いてください。";
+        notice.textContent = "対象の薬や指示が変わりました。一括入力をやめて、もう一度開いてください。";
         return;
       }
       if (!/^[1-9][0-9]{0,2}$/.test(input.value)) {
-        message.textContent = "日数は1〜999の整数で入力してください。";
+        notice.textContent = "日数は1〜999の整数で入力してください。";
         input.focus();
         return;
       }
@@ -715,8 +782,22 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, message, focusField,
     };
     counter?.choose("days");
     grid.bulkDays = input;
+    const field = rxLabeled("日数 " + original + "日 →", input);
+    // An inline editor shortens the table and can move a selected medicine to
+    // another page. Keep the selected range visible at its original page size.
+    if (scoped) {
+      const title = operation.range === "page" ? "このページで選択" : "選択済み全体";
+      dialog = rxBatchDialog(back, "日数を変更", patientId, valid, (body, done) => {
+        body.append(el("p", [title + "　対象 " + count, excluded].filter(Boolean).join("　")));
+        breakdown(body, done);
+        body.append(field, notice, el("div", null, "hc-inline", accept, cancel));
+        return input;
+      }, () => {if (grid.bulkDays === input) close();});
+      input.select();
+      return;
+    }
     if (!bulk.parentNode) form.querySelector(".rx-starts").append(bulk);
-    bulk.append(list, rxLabeled("日数 " + original + "日 →", input), accept, cancel);
+    bulk.append(list, field, accept, cancel);
     if (excluded) bulk.append(el("span", excluded, "hc-quiet"));
     input.focus();
     input.select();
