@@ -847,13 +847,29 @@ function rxDoseRatio(value) {
   }
   return [rxDoseUnits(text), 1n];
 }
+// A scanned 221 is tied to this original row even if the usage has no frequency.
+// Its slot count is a validation constraint only, never a value for per_day or collect().
+function rxReadPortionCount(row) {
+  const form = row.closest("form");
+  if (row.epForm !== "1" || !form?.readOriginal?.(row)) return 0;
+  const dose = row.line.dosage;
+  let original = dose?.portions;
+  // A conflicting 221 leaves both draft amounts blank. Only the original
+  // instruction for this line can still tell us how many slots to check.
+  if (!dose?.amount && !original?.length && Number.isInteger(row.loadedPosition)) {
+    const details = form.grid.record.paper_instruction_extract?.dosage_details;
+    if (Array.isArray(details)) original = details.find(item => item?.line === row.loadedPosition)?.portions;
+  }
+  return Array.isArray(original) && original.length >= 2 && original.length <= row.portions.length ? original.length : 0;
+}
+
 // Keep local validation and the open editor on the same fixed-precision calculation.
-// Optional trailing slots are not doses. A declared count makes every slot up to it required.
 function rxPortionCheck(row, open) {
   const parts = rxPortions(row), daily = row.dailyCount;
   const total = rxDoseUnits(row.inputs.amount.value.trim());
-  const state = {parts, total};
-  if (!parts.length && !open) return state;
+  const readCount = rxReadPortionCount(row);
+  const state = {parts, total, readCount};
+  if (!parts.length && !readCount && !open) return state;
   const unit = row.inputs.unit.value.trim().normalize("NFKC");
   if (row.more.single.value.trim()) state.pending = "1回量と不均等量のどちらかを入力してください。";
   else if (row.epForm !== "1") state.pending = "内服の1日量を確認してください。";
@@ -864,15 +880,22 @@ function rxPortionCheck(row, open) {
   } else if (!row.inputs.potency.value || row.amountCheck || row.editingProduct) {
     state.pending = "薬品と用量・単位・力価区分を確認してください。";
   } else if (row.closest(".rx-rp")?.directions.countConflict()) state.pending = "1日の回数を確認してください。";
-  if (!parts.length) return state;
+  if (!parts.length && !readCount) return state;
   const at = (index, hint, message) => ({...state, hint, issue: [row.portions[index], (index + 1) + "回目" + message]});
-  if (daily && (!Number.isInteger(daily) || daily < 2 || daily > 5 || parts.length > daily)) {
-    const start = Number.isInteger(daily) && daily >= 2 && daily <= 5 ? daily : 0;
-    return at(parts.findIndex((part, i) => i >= start && part), "用法の回数を確認",
-      "の量が残っています。1日" + daily + "回の用法を確認してください。");
+  if (readCount && daily && daily !== readCount) {
+    const {per_day, usage} = row.closest(".rx-rp").inputs;
+    const pending = "読み取った内訳は" + readCount + "回分です。用法と1日の回数を確認してください。";
+    return {...state, pending, issue: [per_day.readOnly ? usage : per_day, pending]};
+  }
+  const count = daily || readCount || Math.max(2, parts.length);
+  const validCount = Number.isInteger(count) && count >= 2 && count <= row.portions.length;
+  if (!validCount || parts.length > count) {
+    const extra = parts.findIndex((part, i) => part && (!validCount || i >= count));
+    const message = readCount ? "読み取った内訳は" + count + "回分です。" : "1日" + count + "回の用法を確認してください。";
+    return at(extra, readCount ? "原本を確認" : "用法の回数を確認", "の量が残っています。" + message);
   }
   let sum = 0n;
-  for (let i = 0; i < (daily || Math.max(2, parts.length)); i++) {
+  for (let i = 0; i < count; i++) {
     if (!parts[i]) return at(i, "未入力", "の量を入力してください。");
     const dose = rxDoseUnits(parts[i]);
     if (dose === null) return at(i, "正の数で整数6桁・小数5桁まで", "の" + RX_EP_ERRORS["dosage.amount"]);
@@ -882,16 +905,19 @@ function rxPortionCheck(row, open) {
   return state;
 }
 function rxDoseProblems(row, check = rxPortionCheck(row)) {
-  const {parts, total, sum, issue} = check, single = row.more.single;
+  const {parts, total, sum, issue, readCount} = check, single = row.more.single;
   const value = single.value.trim();
-  if (!parts.length && !value) return [];
+  if (!parts.length && !value && !readCount) return [];
+  if (readCount && !parts.length && value) {
+    return [[single, "原本には各回の量があります。1回量を空にして「不均等」で入力してください。"]];
+  }
   const issues = [];
   if (parts.length && value) issues.push([single, "不均等量と1回量は併記できません。"]);
   if (row.epForm !== "1") {
     issues.push([parts.length ? row.portions[0] : single, "1回量の併記・不均等量は内服のみです。"]);
   }
   const daily = row.dailyCount;
-  if (parts.length) {
+  if (parts.length || readCount) {
     if (issue) issues.push(issue);
     else if (!total && row.inputs.amount.value.trim()) issues.push([row.inputs.amount, RX_EP_ERRORS["dosage.amount"]]);
     else if (sum !== undefined && sum !== total) {
@@ -928,11 +954,15 @@ function rxPortionReference(row, parts) {
       codes.filter(code => typeof code === "string").map(rxPortionCode).join("・")};
   }
   const current = {...rxDrugValues(row), ...grid.rpOf(row).values()};
+  // The scan omits blank schedule fields. The editor shows a fixed master count
+  // even when 111 omitted it. Compare that projection only for the same usage.
+  const interval = read ? saved.interval_days ?? null : saved.interval_days;
+  const perDay = read ? saved.per_day ?? row.line.direction_master?.per_day ?? null : saved.per_day;
   const changed = original.flatMap((amount, n) => rxDoseUnits(amount) !== rxDoseUnits(parts[n] || "") ? [n] : []);
   const aligned = !row.editingProduct && !row.amountCheck && row.epForm === "1" && !saved.unreadable_direction &&
     current.direction.code && current.drug_code && !current.dosage.single &&
-    ["drug_name", "drug_code", "code_system", "usage", "direction", "per_day", "interval_days"]
-      .every(key => rxEqual(current[key], saved[key])) &&
+    current.per_day === perDay && current.interval_days === interval &&
+    ["drug_name", "drug_code", "code_system", "usage", "direction"].every(key => rxEqual(current[key], saved[key])) &&
     rxEqual([...current.timings].sort(), [...(saved.timings || [])].sort()) &&
     rxDoseUnits(current.dosage.amount) === rxDoseUnits(dose.amount) &&
     current.dosage.unit === dose.unit && current.dosage.potency === dose.potency &&
@@ -1150,6 +1180,13 @@ function rxAmountDetails(row, id, toggle, summary) {
     announced = status;
   };
   panel.revealField = () => expand(true);
+  // The last amount can be cleared before switching back to the single-dose view.
+  // A later correction must make the requested breakdown visible before focusing it.
+  group.revealField = comparison.revealField = () => {
+    if (uneven || split.hidden || switcher.hidden) return;
+    uneven = true;
+    refresh();
+  };
   toggle.setAttribute("aria-controls", panel.id);
   expand(false);
   row.openMore = () => {
