@@ -745,6 +745,32 @@ async function checkSeparateOverlap() {
   });
 }
 
+async function checkSingleDrugWithSeparatePack() {
+  const ab = splitInstruction(1, 2);
+  ab.value.components[0].quantity = quantity("10");
+  ab.value.components[1].quantity = quantity("20");
+  ab.value.finish_quantity = quantity("30");
+  const powder = (...components) => ({...instruction("powder_liquid_mix", 1, {dosage_form: "powder", method: "compound", components}),
+    targets: components.map(part => ({scope: "line", number: part.line_no}))});
+  const b = {line_no: 2, product_quantity: quantity("20")}, c = {line_no: 3, product_quantity: quantity("1")};
+  const show = (instructions, check) => {
+    const rx = mixtureRecord("ABC", instructions);
+    rx.lines[0].dosage.amount = "10";
+    rx.lines[1].dosage.amount = "20";
+    return checkMixtureViews(rx, check);
+  };
+  const bc = powder(b, {...c, separate_pack: true});
+  for (const items of [[ab, powder(b)], [ab, bc], [bc, ab]]) await show(items, (root, editing) => {
+    assert.doesNotMatch(content(root), /組み合わせ/);
+    const groups = root.querySelectorAll(".rx-pack-set");
+    const pair = groups[items.indexOf(ab)];
+    assert.match(content(pair.querySelector(".rx-mix-finish")), /仕上がり 全量 製剤量 30g/);
+    assert.equal(pair.querySelectorAll(".rx-mix-component").length, editing ? 2 : 0);
+    if (items.includes(bc)) assert.match(content(groups[items.indexOf(bc)]), /合成散C.*別包あり/s);
+  });
+  await show([ab, powder(b, c)], root => checkConflict(root, ["追加指示1", "追加指示2"]));
+}
+
 async function checkSeparateMatches() {
   const rx = mixtureRecord("ABC", [splitInstruction(1, 2), powderInstruction(3, true)]);
   await checkMixtureViews(rx, (root, editing) => {
@@ -943,6 +969,7 @@ module.exports = [
   whenPharmacy(collected("仕上がりが1容器分なら容器ごとの量を未入力と扱わない", checkContainerFinish)),
   whenPharmacy(collected("解除後に残る指示同士の部分重複を入力中から示す", checkPendingOverlap)),
   whenPharmacy(collected("指示の全対象が同じでも別包を除いた組み合わせが重なれば確認を促す", checkSeparateOverlap)),
+  whenPharmacy(collected("別包を除くと1薬の指示は順序にかかわらず他の混合の訂正を妨げない", checkSingleDrugWithSeparatePack)),
   whenPharmacy(collected("同じ組み合わせに別包を添えた指示を重複と扱わない", checkSeparateMatches)),
   whenPharmacy(collected("対象を外す前に編集中の配合量と役割を示し、選び直しと取消で保持する", checkMixtureRemoval)),
   whenPharmacy(collected("同じ行を含む別の混合は入力と保存前の両方で組み合わせを確認する", checkOverlappingMixtures)),

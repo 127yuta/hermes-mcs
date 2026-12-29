@@ -39,7 +39,9 @@ function rxMixtureEntries(model) {
   }
   const active = new Map(), conflicts = [];
   const overlaps = (a, b) => {
-    if (a === b || !rxPeriodsOverlap(a.item, b.item) || !rxPrepTimingsOverlap(a.item, b.item)) return false;
+    // Keep separate packets in the details, but only compare mixtures of at least two drugs each.
+    if (a === b || a.mixed.size < 2 || b.mixed.size < 2) return false;
+    if (!rxPeriodsOverlap(a.item, b.item) || !rxPrepTimingsOverlap(a.item, b.item)) return false;
     let shared = 0;
     for (const row of a.mixed) if (b.mixed.has(row)) shared++;
     return shared > 0 && (shared !== a.mixed.size || shared !== b.mixed.size);
