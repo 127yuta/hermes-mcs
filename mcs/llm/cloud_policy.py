@@ -1035,7 +1035,7 @@ def resume(ledger):
 
 def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
                               message_id=None, owner=None, selection=None, input_binding=None,
-                              answer_current=None):
+                              answer_current=None, verify_retry=None):
     """Check the same input's prior sends before deciding a fresh send is blocked.
 
     ``answer_current`` judges whether a prior confirmed answer is still current
@@ -1047,7 +1047,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
     try:
         with _accounting_snapshot(ledger.db):
             cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=body,
-                                                        answer_current=answer_current)
+                                                        answer_current=answer_current, verify_retry=verify_retry)
             # An orphan result cannot prove this is a fresh request. Validate the
             # existing accounting snapshot even when a circuit would short-circuit caps.
             if cloud_usage_tally._tally(ledger).invalid:
@@ -1070,7 +1070,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
                    on_reserved_tx=None, selection=None, input_binding=None, answer_current=None, pin=None,
-                   scan_snapshot=None, credential_tag=None):
+                   scan_snapshot=None, credential_tag=None, verify_retry=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -1107,7 +1107,7 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
 
         def check():
             cloud_request_guard._guard_repeated_request(ledger, meta, current_body=body,
-                                                        answer_current=answer_current)
+                                                        answer_current=answer_current, verify_retry=verify_retry)
             reason = block_reason(ledger, c, route, project_id, model=model, owner=owner)
             if reason:
                 raise AnthropicError(reason if reason == "pricing_unverified" else "budget_exceeded", reason)

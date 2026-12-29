@@ -21,6 +21,7 @@ import cloud_client
 import cloud_inference
 import cloud_policy
 import cloud_profile_contract
+import cloud_usage_record
 import cloud_usage_tally
 import external_transfer
 import extract_llm
@@ -201,6 +202,59 @@ class CloudSwitchSettlement(unittest.TestCase):
             self.save_context(recovered)
             self.assertEqual(recovered.meta["cloud_receipts"], paid.meta["cloud_receipts"])
             self.assertEqual(self.posts, [self.original, self.original])
+
+    def test_overview_restart_checks_sender_before_retrying_an_unanswered_send(self):
+        class Interrupted(BaseException):
+            pass
+
+        for failure in ("timeout", "http_500"):
+            for proof in ("changed", "legacy", "same"):
+                with self.subTest(failure=failure, proof=proof), self.callers("patient_context"):
+                    self.seed_summary()
+                    self.on_post = lambda: None
+                    self.status = 500
+
+                    def fail():
+                        raise TimeoutError()
+
+                    if failure == "timeout":
+                        self.on_post = fail
+                    record = cloud_usage_record.record_result
+
+                    def stop_after_receipt(*args, **kwargs):
+                        record(*args, **kwargs)
+                        raise Interrupted()
+
+                    with patch.object(cloud_usage_record, "record_result", stop_after_receipt):
+                        with self.assertRaises(Interrupted):
+                            self.context_work()
+                    self.assertEqual(self.posts, [self.original, self.original])
+                    results = self.ledger.artifacts("cloud_usage_result")
+                    self.assertEqual(len(results), 2)
+                    failure_field = "error_kind" if failure == "timeout" else "http_class"
+                    self.assertIn(failure, [json.loads(row["meta"])[failure_field] for row in results])
+                    if proof == "legacy":
+                        with self.ledger.db as db:
+                            db.execute("UPDATE artifacts SET meta=json_remove(meta, '$.credential_tag_v1') "
+                                       "WHERE artifact_id=(SELECT max(artifact_id) FROM artifacts "
+                                       "WHERE kind='cloud_usage_reserve')")
+                    before = cloud_usage_tally.usage_report(self.ledger)
+                    self.status = 200
+                    self.on_post = lambda: None
+                    self.switch(other="off", replace=proof == "changed")
+                    with patch.object(time, "time", return_value=time.time() + 1800):
+                        resumed = self.context_work()
+                    self.assertTrue(resumed.generation_decision["resume"])
+                    if proof == "same":
+                        self.assertIsNone(resumed.deferred_reason)
+                        self.assertIsNotNone(resumed.result)
+                        self.assertEqual(self.posts, [self.original] * 3)
+                    else:
+                        self.assertIsNone(resumed.result)
+                        self.assertEqual(resumed.deferred_reason, "patient_context_readiness_unverified")
+                        self.assertEqual(self.posts, [self.original] * 2)
+                        self.assertEqual(before, cloud_usage_tally.usage_report(self.ledger))
+                        self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
 
     def test_priority_switch_cannot_rebind_an_overview(self):
         for change in ("patient", "occurrence", "key", "review"):

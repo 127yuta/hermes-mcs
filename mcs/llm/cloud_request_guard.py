@@ -734,7 +734,7 @@ def _repeat_outcomes(ledger, candidate):
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
                             supersede=None, supersede_reasons=None, already_ended=None, now=None,
-                            account_stopped=False, cloud_lost=False, answer_current=None):
+                            account_stopped=False, cloud_lost=False, answer_current=None, verify_retry=None):
     """Keep an unresolved or already answered logical request from being sent again.
 
     With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
@@ -930,6 +930,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             if failed_send and match.same_provider and not local_fallback and match.prompt_verified:
                 failed_sends += 1
                 if failed_sends < FAILED_SEND_BILLED_LIMIT:
+                    # No answer was recovered, but this retry can still incur a second charge.
+                    if verify_retry is not None and candidate.get("input_binding") is not None:
+                        verify_retry(previous)
                     continue
                 retry_cap_reached = True
             raise ValueError('already_sent_or_unknown')

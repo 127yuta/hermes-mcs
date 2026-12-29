@@ -768,7 +768,7 @@ class CloudInferenceUnit:
                     unit_key=unit_key, message_id=self.message_id, owner=self.owner,
                     selection=self.selection, input_binding=self._input_binding(),
                     answer_current=answer_current, pin=pin, scan_snapshot=scan_snapshot,
-                    credential_tag=credential_tag, **hook)(body, timeout)
+                    credential_tag=credential_tag, verify_retry=self._verify_sender, **hook)(body, timeout)
             except cloud_client.CloudError as error:
                 history = getattr(error, "history_refusal", None)
                 if history is not None:
@@ -1131,7 +1131,8 @@ class CloudInferenceUnit:
                     {"cloud_llm": judged["cloud_llm"]}, self._body(*request),
                     route=self.route, project_id=self.project_id, message_id=self.message_id,
                     unit_key=self.unit_key, owner=self.owner, selection=self.selection,
-                    input_binding=self._input_binding(), answer_current=self._answer_current)
+                    input_binding=self._input_binding(), answer_current=self._answer_current,
+                    verify_retry=self._verify_sender)
                 if reason == "pricing_unverified":
                     # Naming this stop reads the ledger, which only its owner thread may do.
                     judged["code"] = self._blocked_code(reason, settings=judged["cloud_llm"])

@@ -399,7 +399,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     import cloud_policy
     import cloud_request_guard
     import cloud_send_admission
+    import sqlite3
     import writer_lock
+    from mcs_util import payload_hash
     pl = runtime.parse_payload(job)
     cfg_dict = cfg if isinstance(cfg, dict) else {}
     # A key arriving mid-job must not enable a send the original judge excluded.
@@ -461,24 +463,38 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         return current() and cloud_policy.history_thread_snapshot(
             ledger.db, job["project_id"], job["message_id"]) == scope_snapshot
 
+    unit_key = f"semantic:{job['job_id']}:{pl.get('generation', '')}"
     providers = {}
+    profile_errors = (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError)
+    history_errors = (sqlite3.Error, cloud_client.CloudError, cloud_inference.CloudObservationIncomplete)
 
-    def get_provider(purpose):
-        if purpose not in providers:
+    def get_provider(purpose, mid, identity=None):
+        # Construction restores the paid provider and its original scope. Bind
+        # before reading chunks or planning parts, and share only this input's
+        # unit across its calls. The durable job key stays the same.
+        owner = {"semantic_target_id": mid, "semantic_thread_root": job["message_id"]}
+        binding = None
+        if identity is not None:
+            _, source, phase = identity
+            owner.update(semantic_source=source, semantic_generation=_inference_generation.get(),
+                         semantic_phase=phase)
+            binding = payload_hash(owner)
+        key = purpose, mid, binding
+        if key not in providers:
             import semantic_llm
             import semantic_summary_chunks
-            providers[purpose] = cloud_inference.CloudInferenceUnit(
+            providers[key] = cloud_inference.CloudInferenceUnit(
                 ledger, cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
-                semantic_send_open=send_open,
-                message_id=job["message_id"], unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}",
+                semantic_send_open=send_open, message_id=mid, owner=owner, input_binding=binding,
+                unit_key=unit_key,
                 deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
                 cache_heads=(*semantic_llm._CLOUD_CACHE_HEADS,
                              semantic_summary_chunks.SUMMARY_SYSTEM))
-        return providers[purpose]
+        return providers[key]
 
     try:
-        provider = get_provider("backlog")
-    except (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError):
+        provider = get_provider("backlog", job["message_id"])
+    except profile_errors:
         # A member whose paid unit cannot even build a provider holds at its
         # own call; a member proven to own nothing on a closed route never
         # needs one — the job's entry must not fail for it. Config-shape or
@@ -503,8 +519,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         return target[0] if target else job["message_id"]
 
     def thread_occurrences():
-        # The thread's (member, source_binding) pairs — the same derivation
-        # chat() uses for provider.owner. None when any binding is unproven.
+        # The thread's (member, source_binding) pairs, or None if any is unproven.
         from inference_dependency_loss import UnbindableSource, thread_source_bindings
         try:
             occurrences = thread_source_bindings(ledger.db, job["project_id"], job["message_id"])
@@ -514,21 +529,20 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             return None
         return occurrences
 
-    def current_unit_identity(mid):
+    def current_unit_identity(mid, *, required=False):
         # The current request's verified (target, semantic_source, phase)
         # tuple — the same identity _semantic_financial_identity returns for
-        # reservations, built from the real owner derivation. None when the
-        # member's source cannot be proven: callers then keep the broad hold.
+        # reservations. An unproven source keeps the broad ownership hold
+        # and refuses the call itself with the specific source or target error.
         target = _inference_target.get()
         if not target or target[0] != mid or not _inference_generation.get():
             return None
         occurrences = thread_occurrences()
-        if occurrences is None:
-            return None
-        selected = _phase_source_occurrences(occurrences, mid, target[1])
+        selected = _phase_source_occurrences(occurrences, mid, target[1]) if occurrences is not None else None
         if not selected:
+            if required:
+                raise runtime.LLMNotSent('cloud_source_unverified' if occurrences is None else 'cloud_target_unverified')
             return None
-        from mcs_util import payload_hash
         return (mid, payload_hash(selected), target[1])
 
     def target_owned(mid):
@@ -553,7 +567,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         return cloud_request_guard.unbound_member_history(
             ledger, route="semantic_backlog", project_id=job["project_id"],
             message_id=job["message_id"],
-            unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}", target_id=mid,
+            unit_key=unit_key, target_id=mid,
             identity=current_unit_identity(mid),
             local_generation=_inference_generation.get() if local_transition else None)
 
@@ -573,9 +587,10 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         if stays_local(mid) or (not send_capable() and member_unbound(mid)):
             _job_model.set(None)
             return
+        identity = current_unit_identity(mid)
         try:
-            selected = get_provider(_inference_purpose.get())
-        except (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError):
+            selected = get_provider(_inference_purpose.get(), mid, identity)
+        except profile_errors + history_errors:
             _job_model.set(None)
             return
         # A judge change can invalidate every paid answer before the first
@@ -585,7 +600,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 and target_owned(mid)
                 and cloud_request_guard.supersede_previous_generation(
                     ledger, project_id=job["project_id"], thread_root=job["message_id"],
-                    unit_key=selected.unit_key, identity=current_unit_identity(mid),
+                    unit_key=selected.unit_key, identity=identity,
                     generation=_inference_generation.get(),
                     local_admits=lambda: scoped_current() and local_open(mid))):
             switched.add(switch_key(mid))
@@ -679,28 +694,17 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # hold its local path. local() re-checks the member binding,
             # persisted-chunk provenance and the source snapshot per call.
             return local(prompt, timeout, max_tokens=max_tokens)
+        if not cloud_policy.history_target_ready(ledger.db, job["project_id"], mid):
+            raise runtime.LLMNotSent('realtime_target')
+        identity = current_unit_identity(mid, required=True)
         try:
-            provider = get_provider(_inference_purpose.get())
-        except (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError) as error:
+            provider = get_provider(_inference_purpose.get(), mid, identity)
+        except history_errors:
+            raise runtime.LLMNotSent('cloud_guard') from None
+        except profile_errors as error:
             raise runtime.LLMNotSent('cloud_profile_unavailable') from error
         _job_model.set(provider)
         _failed(None)
-        target = _inference_target.get()
-        provider.message_id = target[0] if target else job["message_id"]
-        if not cloud_policy.history_target_ready(ledger.db, job["project_id"], provider.message_id):
-            raise runtime.LLMNotSent('realtime_target')
-        provider.owner = {"semantic_target_id": provider.message_id, "semantic_thread_root": job["message_id"]}
-        if target and _inference_generation.get():
-            from mcs_util import payload_hash
-            occurrences = thread_occurrences()
-            if occurrences is None:
-                raise runtime.LLMNotSent('cloud_source_unverified')
-            source_occurrences = _phase_source_occurrences(occurrences, provider.message_id, target[1])
-            if not source_occurrences:
-                raise runtime.LLMNotSent('cloud_target_unverified')
-            provider.owner.update(semantic_source=payload_hash(source_occurrences),
-                                  semantic_generation=_inference_generation.get(), semantic_phase=target[1])
-        provider.input_binding = payload_hash(provider.owner) if provider.owner.get('semantic_source') else None
         sent_before = provider.possibly_sent
         try:
             # A summary call carries the schema the local call would use; the cloud unit
@@ -710,13 +714,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                 max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS, **schema)
         except cloud_client.CloudNotSent as error:
             reason = cloud_client.not_sent_reason(error)
-            held_before = provider.message_id in possibly_sent_targets
-            # This call ended unverifiable — the flag may already be True from
-            # an earlier member's residue, but this member's own pre-send check
-            # also failed, so mark it too. The flag can only be True here when
-            # the call could not prove the request fresh.
+            held_before = mid in possibly_sent_targets
+            # A prior attempt of this input may already have set the flag.
+            # Keep the member held while its paid work remains unverified.
             if provider.possibly_sent:
-                possibly_sent_targets.add(provider.message_id)
+                possibly_sent_targets.add(mid)
             # An account stop or terminal cloud loss ends a request only for a member a
             # local lane can take over; judged as it stands once the request ended.
             ended = reason == 'cloud_unit_unresolved' and replace_refused(provider, sent=held_before)
@@ -726,18 +728,18 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # superseded_local receipts, the send stays refused, and only local work
                 # may answer. A target still owned by another live request keeps its hold.
                 if not held_before:
-                    possibly_sent_targets.discard(provider.message_id)
-                if not target_owned(provider.message_id):
+                    possibly_sent_targets.discard(mid)
+                if not target_owned(mid):
                     if local_fallback is None:
                         # The cloud-only lane cannot run it: it hands the slot on and
                         # leaves the job to a local lane, or parks it when a chunk of the
                         # member refuses that lane's local path too.
-                        raise local_refused(provider.message_id, ended=True,
+                        raise local_refused(mid, ended=True,
                                             stage='cloud_superseded_local') from error
                     return local(prompt, timeout, ended=True, max_tokens=max_tokens)
             if (reason == 'cloud_unit_unresolved' and local_fallback is not None
-                    and provider.message_id not in possibly_sent_targets
-                    and not target_owned(provider.message_id)):
+                    and mid not in possibly_sent_targets
+                    and not target_owned(mid)):
                 # The project-level accounting scan cannot prove this send is
                 # fresh while an alien member's evidence is unverifiable — but
                 # this target is provably unbound, so its local path cannot
@@ -763,23 +765,23 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             raise runtime.LLMNotSent('cloud_guard') from None
         except cloud_inference.CloudBusy:
             if provider.possibly_sent and not sent_before:
-                possibly_sent_targets.add(provider.message_id)
-            if local_fallback is not None and not target_owned(provider.message_id):
+                possibly_sent_targets.add(mid)
+            if local_fallback is not None and not target_owned(mid):
                 return local(prompt, timeout, max_tokens=max_tokens)
             raise runtime.LLMNotSent("cloud_capacity") from None
         except cloud_inference.CloudFallback as error:
             if provider.possibly_sent and not sent_before:
-                possibly_sent_targets.add(provider.message_id)
+                possibly_sent_targets.add(mid)
             if (local_fallback is not None and str(error) != 'cloud_unit_changed'
-                    and provider.message_id not in possibly_sent_targets
-                    and not target_owned(provider.message_id)):
+                    and mid not in possibly_sent_targets
+                    and not target_owned(mid)):
                 return local(prompt, timeout, max_tokens=max_tokens)
             if str(error) == 'cloud_send_blocked':
                 # A history-checked fresh request denied before reservation is
                 # a wait in the cloud-only lane, never a failed paid generation.
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
-                owned = target_owned(provider.message_id)
+                owned = target_owned(mid)
                 if owned and local_fallback is not None and replace_refused(provider):
                     # An account stop or terminal cloud loss ends the member's own requests
                     # with superseded_local receipts and local work answers. The local model
@@ -802,7 +804,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                       and refusal[0] == "pre_send" else None)
                 not_sent.send_provider = provider.selection["provider"]
                 raise not_sent from error
-            current()
+            # A restored reservation can lose its sender or approval between
+            # selection and recovery. No model failed if the guard stopped
+            # this still-current input before any send or adoption.
+            if (current() and str(error) == 'cloud_unit_changed'
+                    and provider.provider_fixed and not provider.effect_started):
+                raise runtime.LLMNotSent('cloud_guard') from None
             return _failed("cloud_failed")
         error = local_llm.acceptance_error(response)
         if error:
