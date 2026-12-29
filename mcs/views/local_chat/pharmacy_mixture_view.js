@@ -8,20 +8,24 @@ function rxMixtureCandidate(model, entry) {
   const rows = model.rows.filter(row => positions.has(row.position));
   const {rp, mix: first} = rows[0];
   if (!Number.isInteger(rp) || rp < 1 || rows.some(row => row.rp !== rp)) return;
-  const mix = first && model.index.byMix.get(first)?.rows.length === rows.length && rows.every(row => row.mix === first)
-    ? first : null;
   const {components} = item.value;
   const parts = new Map((components || []).map(part => [part.line_no, part]));
   const duplicate = components && parts.size !== components.length;
-  // A partial RP instruction cannot be extended to its neighbours.
-  if (scope !== "mix" && components && (duplicate || parts.size !== rows.length)) return;
-  // The full target list includes separate packets. Only the other drugs go
-  // into this preparation, as in _check_powder_finish.
-  const mixed = new Set(rows.filter(row => parts.get(row.position)?.separate_pack !== true));
+  if (scope !== "mix" && duplicate) return;
+  // A line or RP target may include unrelated drugs. Compare only the named
+  // components, excluding separate packets, before deciding what can be grouped.
+  const members = scope !== "mix" && components ? rows.filter(row => parts.has(row.position)) : rows;
+  if (members.length < 2) return;
+  const mixed = new Set(members.filter(row => parts.get(row.position)?.separate_pack !== true));
+  const candidate = {item, number, label: "追加指示" + number, mixed};
+  if (members.length !== rows.length) return candidate;
+
+  const mix = first && model.index.byMix.get(first)?.rows.length === rows.length && rows.every(row => row.mix === first)
+    ? first : null;
   const groupable = !!mix || !!components && rows.every(row => row.line.mix_no == null && !row.line.pendingMixRelease);
   const described = components != null || item.kind !== "mixing";
   const incomplete = described && (duplicate || rows.some(row => !rxMixtureField(parts.get(row.position))));
-  return {item, number, label: "追加指示" + number, rows, mixed, mix, groupable, parts, incomplete, editable: described && !duplicate};
+  return {...candidate, rows, mix, groupable, parts, incomplete, editable: described && !duplicate};
 }
 
 // Compare before grouping: line and RP instructions can outlive a numbered
@@ -104,7 +108,7 @@ function rxMixtureFinish(value) {
   const {containers, packets} = value;
   const lines = rxInstructionMixture({...value, method: null, mix_scope: null});
   if (packets?.count) lines.push("分包数 " + packets.count + "包");
-  if (containers && !containers.per_container) lines.push("容器ごとの量は未入力です。");
+  if (containers && !containers.per_container && value.finish_quantity?.meaning !== "container") lines.push("容器ごとの量は未入力です。");
   if (packets && !packets.per_packet) lines.push("1包の量は未入力です。");
   if (value.note) lines.push("補足 " + value.note);
   return lines.filter(Boolean).join("\n");

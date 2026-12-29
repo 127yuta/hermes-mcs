@@ -678,6 +678,47 @@ async function checkNumberedOverlap() {
   });
 }
 
+function topicalRecord(names, instructions, numbered = 0) {
+  const lines = [...names].map((name, i) => rxElectronicLine("合成軟膏" + name, {form: "3", amount: String(10 * (i + 1)), unit: "g",
+    ...(i < numbered ? {mix_no: 1, mixing: true} : {})}));
+  return rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], instructions,
+    period_confirmed_at: null, mixes: numbered ? [{mix_no: 1, rp_no: 1, ratio_text: "", note: ""}] : []});
+}
+
+async function checkPartialTopicalOverlap() {
+  const topical = (...numbers) => ({...instruction("topical_mix", 1, {method: "compound",
+    components: numbers.map(line_no => ({line_no, quantity: quantity(String(10 * line_no))}))}),
+    targets: [{scope: "rp", number: 1}]});
+  const ab = {...topical(1, 2), targets: [{scope: "line", number: 1}, {scope: "line", number: 2}]};
+  ab.value.finish_quantity = quantity("30");
+  const bc = topical(3, 2);
+  await checkMixtureViews(topicalRecord("ABC", [ab, bc]), root => {
+    checkConflict(root, ["追加指示1", "追加指示2"]);
+    assert.equal(root.querySelectorAll(".rx-view-rule").length, 2);
+  });
+  // A partial instruction must not stand in for a numbered mixture covering the entire RP.
+  for (const count of [2, 3]) await checkMixtureViews(topicalRecord("ABC", [bc], count), root => {
+    checkConflict(root, ["混合1", "追加指示1"]);
+    assert.match(content(root.querySelector(".rx-view-rule")), /合成軟膏B.*配合量.*合成軟膏C.*配合量/s);
+  });
+  for (const other of [topical(2, 1), topical(2)]) await checkMixtureViews(topicalRecord("ABC", [ab, other]), (root, editing) => {
+    assert.doesNotMatch(content(root), /組み合わせ/);
+    assert.equal(root.querySelectorAll(".rx-mix-finish").length, 1);
+    assert.equal(root.querySelectorAll(".rx-mix-component").length, editing ? 2 : 0);
+  });
+}
+
+async function checkContainerFinish() {
+  const pair = instruction("topical_mix", 1, {method: "compound", containers: {count: 3, kind: "jar"},
+    components: [{line_no: 1, quantity: quantity("10")}, {line_no: 2, quantity: quantity("20")}],
+    finish_quantity: quantity("10", "g", "product", "container")});
+  await checkMixtureViews(topicalRecord("AB", [pair], 2), root => {
+    const finish = content(mixture(root, 1).querySelector(".rx-mix-finish"));
+    assert.match(finish, /仕上がり 1容器 製剤量 10g.*容器数 3/s);
+    assert.doesNotMatch(finish, /未入力|30g/);
+  });
+}
+
 async function checkPendingOverlap() {
   const rx = mixtureRecord("ABCD", [splitInstruction(2, 3), splitInstruction(3, 4)], true);
   await checkMixtureViews(rx, root => {
@@ -898,6 +939,8 @@ module.exports = [
   whenPharmacy(collected("混合番号のない行指定と剤指定で原料を直し、元の指示と行へ戻る", checkUnnumberedMixtures)),
   whenPharmacy(collected("構成の不一致、失効、別剤、解除候補を番号のない混合に広げない", checkUnnumberedBoundaries)),
   whenPharmacy(collected("番号付き混合と行指定の混合で同じ薬を別の組に使う場合は両方を示す", checkNumberedOverlap)),
+  whenPharmacy(collected("剤の一部を明記した外用混合は構成薬だけで重複を調べ、剤全体に広げない", checkPartialTopicalOverlap)),
+  whenPharmacy(collected("仕上がりが1容器分なら容器ごとの量を未入力と扱わない", checkContainerFinish)),
   whenPharmacy(collected("解除後に残る指示同士の部分重複を入力中から示す", checkPendingOverlap)),
   whenPharmacy(collected("指示の全対象が同じでも別包を除いた組み合わせが重なれば確認を促す", checkSeparateOverlap)),
   whenPharmacy(collected("同じ組み合わせに別包を添えた指示を重複と扱わない", checkSeparateMatches)),
