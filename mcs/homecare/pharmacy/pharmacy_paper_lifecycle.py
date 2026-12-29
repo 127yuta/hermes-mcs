@@ -1535,6 +1535,12 @@ class _PaperBindings:
         index = self.by_origin[origin][0]
         return self.courses[index - 1][2]
 
+    def loses_origin(self, receiving, comparable):
+        """対応が消えた原行と未照合の明細を比べ、削除か訂正かを区別できない組を探す。"""
+        missing = self.by_origin.keys() - receiving.by_origin.keys()
+        unmatched = [drug for origin, _, drug in receiving.courses if origin is None]
+        return any(comparable(self._drug(key), drug) for key in missing for drug in unmatched)
+
     def changed_courses(self, receiving, comparable):
         """薬を選び直した行と、もう一方の版に残っていない行を分ける。"""
         replaced, removed = set(), set()
@@ -1689,11 +1695,8 @@ def _paper_sources(products, previous, current, *, prior, trace, excluded):
     """原行の受け手を検証し、用法と各回の量を比較する直前版の明細を返す。"""
     if not current.by_origin.keys() <= previous.by_origin.keys():
         raise InvalidFields(["paper_origin"])
-    if prior and not trace:
-        # 同じ製品の未照合行が残ると、原行を削除したのか、訂正で対応を失ったのか区別できない。
-        missing = previous.by_origin.keys() - current.by_origin.keys()
-        if any((previous.origin_products[key], None) in current.groups for key in missing):
-            raise InvalidFields(["paper_origin"])
+    if prior and not trace and previous.loses_origin(current, products.comparable):
+        raise InvalidFields(["paper_origin"])
     conflicts = _binding_conflicts(products, previous, current, trace=trace, excluded=excluded)
     if conflicts:
         if not prior or not trace or trace == prior["trace"]:

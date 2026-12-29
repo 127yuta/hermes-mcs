@@ -47,13 +47,11 @@ def _reference(row, reason):
             "issued_on": row["issued_on"], "reason": reason}
 
 
-def renewals(records, issues, courses):
+def renewals(records, issues):
     """開始案の途中でも定期を発行日ごとに特定する。従来の on だけの照会は同日の最終登録を使う。"""
     by_day = defaultdict(list)
     for row in records:
         by_day[row["issued_on"]].append(row)
-        if issues is not None and _needs_fill_review(courses[row["prescription_id"]]):
-            issues.append(_reference(row, "fill_review"))
     selected = {}
     for day, papers in by_day.items():
         if issues is not None and len(papers) > 1:
@@ -242,19 +240,25 @@ def _needs_fill_review(rx):
     return fill_basis.needs_review(paper, corrected=corrected)
 
 
+def check_fills(item, records, courses):
+    """処方日の指定にかかわらず、複製元と開始日の候補範囲にある定期の原指示を確かめる。"""
+    for row in (item, *records):
+        if _needs_fill_review(courses[row["prescription_id"]]):
+            issue = _reference(row, "fill_review")
+            if issue not in item.get("issues", ()):
+                item.setdefault("issues", []).append(issue)
+
+
 def check_rows(item, rx, events, through):
     """元の版の全行で一意性を調べる。期間を過ぎた明示変更も古い量の継続を裏付けない。"""
     if (not rx["lines"] or rx.get("unreadable_targets")
             or any(line.get("unreadable_direction") for line in rx["lines"])):
         item["issues"].append(_reference(item, "unreadable"))
-    # 前回Doの選択条件とは別に、今回分・期間中の定期と同じ条件で複製元の原指示も検査する。
-    if _needs_fill_review(rx) and (issue := _reference(item, "fill_review")) not in item["issues"]:
-        item["issues"].append(issue)
     lines = copying.registered_lines(rx)
     for row, line, (_, issue) in zip(item["rows"], lines, _identities(lines), strict=True):
         row["stored_position"] = line["position"]
         row["line"].update({key: line[key] for key in ("route", "administration", "portion_codes") if key in line})
-        reasons = {ref["reason"] for ref in item["issues"]}
+        reasons = set()
         if issue:
             reasons.add(issue)
         if row["position"] in item["used_positions"]:

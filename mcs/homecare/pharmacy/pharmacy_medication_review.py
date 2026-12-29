@@ -530,9 +530,10 @@ def _candidate(ref, events, decisions, overlaps, day):
     return {**ref, "checks": checks, "references": references}
 
 
-def _summarize(ref):
+def _summarize(ref, prescription_issues):
     checks = []
-    for slot, issues in ref["checks"].items():
+    for slot, reasons in ref["checks"].items():
+        issues = reasons | prescription_issues
         status = "review" if issues - _EXCLUDED else "excluded" if issues else "eligible"
         checks.append({"timing": slot, "status": status, "reasons": sorted(issues)})
     statuses = {check["status"] for check in checks}
@@ -710,7 +711,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     items = result["items"]
     renewals = {}
     for source, header in anchors.items():
-        renewals[source] = history.renewals(regulars[source], header.get("issues"), courses)
+        renewals[source] = history.renewals(regulars[source], header.get("issues"))
         key = header["prescription_id"]
         rx = courses[key]
         skipped = [{**_line(courses[other], i), "reason": "temporary_prescription"
@@ -744,9 +745,11 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
     for item in items:
+        history.check_fills(item, regulars[item["source_key"]], courses)
         if issued_on is not None:
             history.check_rows(item, courses[item["prescription_id"]], recorded, through)
-        rows = item["rows"] = [_summarize(ref) for ref in item["rows"]]
+        prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
+        rows = item["rows"] = [_summarize(ref, prescription_issues) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]
         item["excluded_count"] = sum(row["status"] == "excluded" for row in rows)
         item["review_count"] = sum(row["status"] == "review" for row in rows)

@@ -1623,8 +1623,10 @@ class TestPaperTrace(TestCase):
         edit = {"id": key, "expected_version": 1, "values": {
             "lines": [kept], "prep_groups": [], "mixes": [], "paper_origin": snap}}
         shown = self.write("preview", edit)
-        for lines in ([first, dict(second, days=9)], [dict(kept, days=9)], [first, dict(second, days=14)]):
-            with self.subTest(days=[row["days"] for row in lines]):
+        yj = dict(second, code_system="yj", drug_code="9990000F1001")
+        for lines in ([first, dict(second, days=9)], [dict(kept, days=9)], [first, dict(second, days=14)],
+                      [first, yj], [dict(yj, rp_no=1, drug_name="合成先発錠5mg「甲」")]):
+            with self.subTest(courses=[(row["code_system"], row["days"]) for row in lines]):
                 self._reject_paper_assignment({**edit, "values": {**edit["values"], "lines": lines}}, shown["digest"])
         self.assertEqual(self.history(key)["version"], 1)
         self.save(edit, expected_digest=shown["digest"])
@@ -1635,6 +1637,40 @@ class TestPaperTrace(TestCase):
         previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
                                       registry=REGISTRY)["previous"]
         self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], [2])
+
+    def _check_legacy_code_change(self, *, linked):
+        body = self._second_restricted("690000011,合成先発錠５ｍｇ")
+        snap = self.write("preview", body)["paper_origin"]
+        snap.pop("trace")
+        saved = prescriptions.create(self.db, body["values"], actor=self.actor)
+        key = saved["prescription_id"]
+        first, second = saved["lines"]
+        # 原行の採否はなくても、読取時に確認したコードの対応だけが残ることがある。
+        links = [["yj", "9990000F1001", second["drug_code"], second["drug_name"]]] if linked else []
+        with transaction(self.db):
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, snap, price_links=links)
+        yj = dict(second, code_system="yj", drug_code="9990000F1001")
+        other = dict(yj, drug_code="9990000F1002", drug_name=second["drug_name"] if linked else "合成先発錠１０ｍｇ")
+        edit = {"id": key, "expected_version": 1, "values": {
+            "lines": [first, other], "prep_groups": [], "mixes": [], "paper_origin": snap}}
+        shown = self.write("preview", edit)
+        wrong = {**edit, "values": {**edit["values"], "lines": [first, yj]}}
+        self._reject_paper_assignment(wrong, shown["digest"])
+        self.assertEqual(self.history(key)["version"], 1)
+        self.save(edit, expected_digest=shown["digest"])
+        for view in (shown, self.history(key)):
+            rows = view["three_layer"]["layers"]["registered"]["lines"]
+            self.assertEqual([(r["origin_position"], r["split_current"], r["change_restrictions"]) for r in rows],
+                             [(1, 14, []), (None, None, [])])
+        previous, = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                      registry=REGISTRY)["previous"]
+        self.assertEqual([dose["original"] for dose in previous["fill_basis"]["doses"]], [1, None])
+
+    def test_legacy_distinct_strength_does_not_inherit_the_removed_rows_instructions(self):
+        self._check_legacy_code_change(linked=False)
+
+    def test_legacy_confirmed_yj_distinguishes_a_different_code_with_the_same_name(self):
+        self._check_legacy_code_change(linked=True)
 
     def test_legacy_unique_products_keep_their_instructions_after_reordering_and_renumbering(self):
         body = self._second_restricted("690000012,合成後発錠５ｍｇ")
