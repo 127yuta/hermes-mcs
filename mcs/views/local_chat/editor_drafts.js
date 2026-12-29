@@ -235,7 +235,7 @@ function draftFields(form) {
 const draftValue = field => field.type === "checkbox" ? field.checked : field.value;
 // Validate the entire sparse draft, including its controlling choices, before changing any field.
 function draftRestoreValues(form, fields, entries) {
-  if (!Array.isArray(entries) || !entries.length) return null;
+  if (!Array.isArray(entries) || !entries.length || form.draftRestoreBlock?.()) return null;
   const values = new Map();
   for (const pair of entries) {
     if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0])) return null;
@@ -343,6 +343,37 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   form.dataset.draftBound = "true";
   let active, clearing, composing = false, applying = false;
   const note = el("div", null, "state-note editor-draft", {role: "status", hidden: true});
+  // Focus can start a read between pointerdown and click. Wait for the
+  // browser to finish the gesture before inserting a notice above its target.
+  let press = null;
+  function finishPress(show = true) {
+    const current = press;
+    if (!current) return;
+    press = null;
+    document.removeEventListener("pointerup", release, true);
+    document.removeEventListener("pointercancel", release, true);
+    document.removeEventListener("click", release, true);
+    globalThis.removeEventListener?.("blur", blur);
+    if (show && current.notice && active?.sameOwner()) display(...current.notice);
+  }
+  const blur = () => finishPress();
+  function release(event) {
+    const current = press;
+    if (!current || (event.pointerId != null && event.pointerId !== current.id)) return;
+    if (event.type === "pointercancel") return finishPress();
+    // On touch, pointerup can precede even mousedown and focus. The click
+    // fixes its target first. A drag or a cancelled click needs a fallback.
+    const delay = event.type === "pointerup" && event.pointerType === "touch" ? 400 : 0;
+    setTimeout(() => {if (press === current) finishPress();}, delay);
+  }
+  listen("pointerdown", event => {
+    if (event.isPrimary === false || event.button !== 0) return;
+    press = {id: event.pointerId, notice: press?.notice};
+    document.addEventListener("pointerup", release, true);
+    document.addEventListener("pointercancel", release, true);
+    document.addEventListener("click", release, true);
+    globalThis.addEventListener?.("blur", blur);
+  });
   function placeNotice(target) {
     // A tab list must contain only tabs, even if focus moved while the read was pending.
     const anchor = form.querySelector("[data-draft-anchor]") ||
@@ -355,6 +386,10 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   }
   const display = (text, ...controls) => {
     if (bound.signal.aborted) return;
+    if (press) {
+      press.notice = [text, ...controls];
+      return;
+    }
     // A recipient's form can be temporarily detached. Keep its notice with that form.
     if (!form.contains(note) && text) placeNotice(document.activeElement);
     note.hidden = !text;
@@ -424,19 +459,21 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       const message = el("span");
       let checking = false, refused = false, previous;
       function refresh(invalid = incomplete(), changed = changes().length > 0) {
-        const state = !editable() ? "unverified" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
+        const blocked = form.draftRestoreBlock?.();
+        const state = !editable() ? "unverified" : blocked ? "blocked" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
           refused || !applicable() ? "incompatible" : "restore";
         const busy = composing || checking || applying;
         restore.disabled = busy || state !== "restore";
-        discard.disabled = busy || invalid || state === "unverified";
+        discard.disabled = busy || invalid || state === "unverified" || state === "blocked";
         if (previous === state) return true;
         previous = state;
         restore.hidden = state !== "restore" && state !== "checking";
-        discard.hidden = state === "unverified";
+        discard.hidden = state === "unverified" || state === "blocked";
         discard.textContent = changed ? "今の入力で置き換える" : "前の下書きを破棄";
         message.textContent = {
           restore: "前の下書きがあります。",
           checking: "前の下書きを確認中…",
+          blocked,
           unverified: "元の作業を確認できるまで、前の下書きは復元も置換もできません。",
           replace: "今の入力は未保存です。前の下書きが残っています。",
           invalid: "入力途中のため一時保存できません。前の下書きは残っています。",
@@ -482,6 +519,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         pendingRemoval = false;
       }
       refreshChoice = null;
+      if (applying && code === "saved" && form.draftRestoredNote) return display(form.draftRestoredNote);
       display(states[deferred && code === "ready" ? "unverified" : code] || "");
     }});
     // Pausing an unsent edit advances its revision. An older acknowledgement
@@ -519,7 +557,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return true;
     }
     active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
-      composing: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
+      refreshChoice: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
     form.refreshDraftAvailability = () => {
       if (bound.signal.aborted || active?.stream !== stream || !sameOwner()) return;
       if (!editable()) {
@@ -544,12 +582,13 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   };
   listen("focusin", event => {
     begin();
+    if (form.draftRestoreBlock && !applying && active?.sameOwner()) active.refreshChoice();
     if (note.isConnected && !note.hidden && note.closest("[hidden]") && !event.target.closest("[hidden]")) {
       placeNotice(event.target);
     }
   });
   listen("beforeinput", begin);
-  listen("compositionstart", () => {composing = true; active?.composing();});
+  listen("compositionstart", () => {composing = true; active?.refreshChoice();});
   listen("compositionend", event => {composing = false; update(event);});
   listen("input", update);
   listen("change", update);
@@ -573,12 +612,14 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     clearing = active.stream.clear(options);
     return clearing;
   }, stop() {
+    finishPress(false);
     bound.abort();
     if (clearing) clearing.finally(() => active.stream.stop());
     else active?.stream.stop();
     note.remove();
   }});
   form.refreshDraftActor = () => {
+    finishPress(false);
     if (!active) return;
     const clean = active.clean() && !composing && !form.dataset.unsaved;
     active.stream.stop();

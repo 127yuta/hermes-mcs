@@ -68,6 +68,29 @@ async function checkRxDefaults() {
     assert.equal(instruction.stale, "");
     assert.equal(instruction._needsReconfirm, true);
     assert.equal(copied.grid.collectInstructions()[0].targets[0].number, 1);
+    // Removing a row invalidates the old instruction. A new instruction for
+    // the one remaining row stays attached through defaults and their undo.
+    const grid = copied.grid;
+    grid.removeRow(grid.rows()[0]);
+    assert.equal(grid.displayRx().instructions[0].stale, "target");
+    grid.openInstruction("packing");
+    const editor = grid.instructionPanel;
+    const scope = editor.querySelector('[name="ix_scope"]');
+    scope.value = "group";
+    scope.onchange();
+    editor.querySelector('[name="ix_status"]').value = "unknown";
+    button(editor, "指示を反映").click();
+    const checkTargets = () => {
+      const [original, newRule] = h.run("rxDoseProjection")(grid.displayRx()).instructions;
+      assert.equal(original.stale, "target");
+      assert.equal(newRule.stale, "");
+      assert.deepEqual([...newRule.positions], [1]);
+    };
+    checkTargets();
+    await copied.querySelector(".rx-default-bar").apply();
+    checkTargets();
+    button(copied, "前回の調剤方法に戻す").click();
+    checkTargets();
     h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
     assert.match(content(await open({items: []})), /未登録/);
     assert.match(content(await open(() => {throw new Error();})), /読めません/);

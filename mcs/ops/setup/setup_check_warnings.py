@@ -126,10 +126,6 @@ def _queue_warnings(cfg: dict | None = None, *, home) -> list[str]:
     if not os.path.exists(db_path):
         return out
     try:
-        size = os.path.getsize(db_path)
-        if size >= 1024 ** 3:
-            out.append("保存台帳が1GBを超えています。バックアップ容量と処理時間が増えているため、"
-                       "artifact retentionの適用状況と data/backups の容量を確認してください")
         with closing(sqlite3.connect(
                 Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
             now = time.time()
@@ -154,6 +150,7 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
     expected, patient_bearing = chat_destination.configured_channels(cfg, "slack")
     if not expected:
         return []
+    from adapters.slack.channel_kind_store import read_channel_snapshot
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     card_channels = (
         {ch for (tr, ch) in chat_destination.route_identities(notify) if tr == "slack"}
@@ -165,9 +162,7 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
         standalone = False
     path = os.path.join(home, "data", "slack_state", "channel_kinds.json")
     try:
-        record = read_json_nofollow(path, 65536)
-    except FileNotFoundError:
-        record = None
+        pending, record = read_channel_snapshot(path, expected, lambda p: read_json_nofollow(p, 65536))
     except (OSError, ValueError, RecursionError):
         return ["Slackの送り先チャンネル種別の記録を読み取れません。種別を確認できていないため、問題なしとは判断できません"]
     channels = record.get("channels") if isinstance(record, dict) else None
@@ -175,6 +170,11 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
         channels = {}
     out = []
     name_target_warned = False
+    restart = "まちそいの常駐サービスを再起動してください" if standalone else "gateway を再起動してください"
+    text_retry = "この送り先への次の文字通知や再試行で共有状態を確認します"
+    recheck = ("まちそいがSlack接続時に自動で再確認します。改善しない場合は接続と権限を確認してください"
+               if notify.get("interactive") == "slack" else
+               "次のSlack通知時に自動で再確認します。改善しない場合は接続と権限を確認してください")
     for channel in sorted(expected):
         if not chat_destination.is_slack_channel_id(channel):
             if not name_target_warned:
@@ -183,6 +183,8 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
             continue
         entry = channels.get(channel)
         kind = entry.get("kind") if isinstance(entry, dict) else None
+        if channel in pending:
+            kind = "external_shared"
         if kind == "private" or kind == "dm":
             continue
         target = f"Slackチャンネル {channel}"
@@ -192,14 +194,19 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
             else:
                 out.append(f"{target} は公開チャンネルです。非公開チャンネルへ移してください")
         elif kind == "external_shared":
-            if channel in card_channels or (standalone and channel in patient_bearing):
-                out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除し、gateway を再起動してください")
+            if channel in card_channels:
+                out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除し、{restart}")
+            elif standalone and channel in patient_bearing:
+                out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除してください。{text_retry}")
             else:
-                out.append(f"{target} は外部共有チャンネルです（テキスト通知は自動では保留されません）。Slack Connect / 外部共有を解除するか非公開チャンネルへ移し、gateway を再起動してください")
+                action = f"移してください。{text_retry}" if standalone else f"移し、{restart}"
+                out.append(f"{target} は外部共有チャンネルです（テキスト通知は自動では保留されません）。Slack Connect / 外部共有を解除するか非公開チャンネルへ{action}")
         elif kind == "unverified":
-            out.append(f"{target} の種別を確認できていません（Slackへの照会に失敗）。問題なしとは判断できません。gateway の再起動後に再確認してください")
+            action = recheck if standalone else "gateway の再起動後に再確認してください"
+            out.append(f"{target} の種別を確認できていません（Slackへの照会に失敗）。問題なしとは判断できません。{action}")
         else:
-            out.append(f"{target} の種別はまだ記録されていません（gateway が未起動か旧版）。問題なしとは判断できません。gateway の起動後に再確認してください")
+            action = recheck if standalone else "gateway の起動後に再確認してください"
+            out.append(f"{target} の種別はまだ記録されていません。問題なしとは判断できません。{action}")
     return out
 
 

@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "要約の再評価待ちで後続の解析が遅れる問題を修正",
+  "summary": "過去の投稿を解析するとき、要約の再評価だけを待つ処理がモデルを呼び出さず、保存済みの結果にも進展がなければ、次の投稿の解析に処理枠を譲ります。保留中の要約は未完了のまま、1時間後から再確認します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["要約の再評価を省略して完了扱いにすることはありません。処理を再開するときに評価の可否を改めて確認します。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/semantic/semantic_job_audit.py", "mcs/semantic/semantic_job_promotion.py", "mcs/semantic/semantic_drain_accounting.py"]
+}

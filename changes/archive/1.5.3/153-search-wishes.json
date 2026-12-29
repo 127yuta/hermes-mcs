@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "本人の希望に結び付いた引用を検索結果から除く",
+  "summary": "本人が共有を撤回した内容が、訪問記録などの検索結果に再び出る問題を修正しました。",
+  "upgrade": "設定の変更は不要です。元の記録や履歴は変わりません。",
+  "details": ["共有先に検索画面を含めていないため、撤回前も希望に結び付いた引用を検索の対象と件数から外します。薬局機能を含まない構成で過去の引用を確認できない場合は、該当する訪問のメモと患者のプロフィール回答を検索に使いません。"],
+  "refs": ["mcs/homecare/core/homecare_search.py", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_evidence.py", "mcs/homecare/pharmacy/pharmacy_search.py", "tests/homecare/test_pharmacy_withdrawn_search.py"]
+}

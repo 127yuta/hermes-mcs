@@ -215,8 +215,9 @@ function openScan(patientId, onDraft, current, onClose) {
     // Re-evaluate patient, operator, permissions and validity upon returning from an interruption.
     if (!active()) {leave(); return;}
     if (root.hidden) return;
-    if (queue) queue.resume?.();
-    else {refresh(); focusAction();}
+    // A visibility change alone must not refocus a text field and open the
+    // keyboard. An explicit return to this scan still resumes its queue.
+    if (!queue) refresh();
   }
   const observer = typeof MutationObserver === "function" ? new MutationObserver(() => {if (!active()) leave();}) : null;
   observer?.observe(document.body, {childList: true, subtree: true});
@@ -512,7 +513,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   }
   const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
   function resume() {
-    if (!active() || document.hidden) return;
+    if (!active() || document.hidden || document.documentElement?.hidden) return;
     if (current) return current.form.focusEntry();
     const back = fromHistory && live(fromHistory) && available(fromHistory) && fromHistory.row?.querySelector(".rx-read-history");
     focusReadingStart(back || choices.querySelector(".rx-read-history, .rx-read-select") || summary, area.closest(".rx-scan") || list);

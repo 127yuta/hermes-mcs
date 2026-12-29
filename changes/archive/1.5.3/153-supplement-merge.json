@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "タグ作成前の追加修正を同じ版の履歴に記録",
+  "summary": "公開前に同じ版へ追加の修正を取り込んだとき、前回の記録を保ったまま新しいマージ結果を照合できます。",
+  "upgrade": "公開作業の担当者は追加のマージ後に record --mode supplement --online を使います。導入先の設定は変わりません。",
+  "details": ["前回と今回の承認、マージの履歴、タグがないことを確認します。結果が不明な操作があれば照合が済むまで記録を切り替えません。"],
+  "refs": ["scripts/development/release_readiness.py", "scripts/development/release_readiness_git.py", "tests/release/test_release_readiness.py", "docs/development/RELEASE_NOTES.md"]
+}

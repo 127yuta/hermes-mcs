@@ -1477,6 +1477,7 @@
     "directoryResults",
     "discardEditorDrafts",
     "editingControls",
+    "editorAwaitingResult",
     "editorCanContinue",
     "editorChanges",
     "editorLeaveDecisions",
@@ -7731,6 +7732,7 @@
      "recordControlId"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_KINDS",
      "rxConversionDetails",
      "rxInput",
      "rxNotify",
@@ -7840,6 +7842,7 @@
     "rxDoSourceKey",
     "rxDrawMarks",
     "rxEntryCounter",
+    "rxEntryResume",
     "rxEntryViews",
     "rxFitWorkspace",
     "rxForm",
@@ -7944,6 +7947,7 @@
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
      "RX_EP_ERRORS",
+     "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "rxByStaff",
      "rxEnter",
@@ -9699,8 +9703,10 @@
     "followupOpSeq",
     "followupOperationId",
     "followupSelect",
+    "followupSubmission",
     "followupSummarySeq",
     "followupTextarea",
+    "hearingReuseProblem",
     "pharmacyTranscriptNextQuestionsPanel",
     "pharmacyTranscriptPromisePanel",
     "pharmacyTranscriptReconfirmationPanel",
@@ -9719,7 +9725,8 @@
      "api"
     ],
     "record_forms.js": [
-     "newRequestKey"
+     "newRequestKey",
+     "trackEditor"
     ]
    },
    "needs_at_load": {}
@@ -10104,6 +10111,7 @@
      "rxChangeImpact"
     ],
     "pharmacy_transcript_followup.js": [
+     "hearingReuseProblem",
      "pharmacyTranscriptPromisePanel",
      "pharmacyTranscriptReconfirmationPanel",
      "pharmacyTranscriptSelectiveReusePanel"
@@ -10200,6 +10208,7 @@
      "canConfirmClinical",
      "changedField",
      "editingControls",
+     "editorAwaitingResult",
      "focusChangedEditor",
      "formProblems",
      "formValues",

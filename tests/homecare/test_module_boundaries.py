@@ -217,6 +217,7 @@ def test_registry_rejects_core_only_subject_and_foreign_audit_kinds(enabled):
 @pytest.mark.parametrize("name, hook", [
     ("visit_prescription_exists", lambda db, patient_id: True),
     ("search_providers", False),
+    ("restrict_search", lambda db, rows: rows),
     ("offboarding_work_items", lambda db, staff_id, *, required: []),
     ("schedule_progress", lambda db, items: {}),
     ("brief_supplement", lambda db, ctx, patient, channel, data: None),

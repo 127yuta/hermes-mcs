@@ -94,7 +94,10 @@ def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
            "automatic_resend": False}
     if code == "channel_external_shared":
         out["next_action"] = "remove_external_share_and_restart_gateway"
-        out["resume"] = "Slack Connect / 外部共有を解除し、gateway を再起動してください。チャンネル種別は bind 時にだけ再判定されるため、再起動なしでは送信は再開しません。standalone の文字通知では共有解除後の再試行で再判定しますが、拒否が約1日続くと再試行を止めて保留になり、個別の配送確認と復旧方針の判断が必要です。"
+        out["resume"] = ("Slack Connect / 外部共有を解除してください。カード通知を使う場合は、"
+                         "MCS単独ならまちそいの常駐サービスを、Hermes連携なら gateway を再起動してください。"
+                         "MCS単独の文字通知は、この送り先への次の送信や再試行で共有状態を確認します。"
+                         "拒否が約1日続くと再試行を止めて保留します。個別に配送状況を確認し、復旧方法を判断してください。")
     return out
 
 

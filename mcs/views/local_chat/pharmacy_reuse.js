@@ -297,7 +297,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
           notice.replaceChildren("元の記録か反映先が変わりました。入力は残しています。",
             button("画面を更新する", () => leaveEditors(details, refresh, {reloading: true, current})));
         } else if (doubt) unknown(op);
-        else notice.textContent = "未保存です。" + error.message;
+        else notice.textContent = "未保存です。" + hearingReuseProblem(error);
       } finally {locked(false);}
     }
     function decide(decision) {

@@ -7,7 +7,7 @@ const RX_METHODS = {"": "未入力", manual: "手入力", copy: "複製", import
 const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at", "受付日時（日本時間）", "datetime-local"],
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
-const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 閉じる　Ctrl+Enter（⌘+Enter）確認へ。" +
+const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 候補や詳細を閉じる（編集中の指示は残ります）　Ctrl+Enter（⌘+Enter）確認へ。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
 // Do not attach a new version to the old name on the chart.
@@ -467,10 +467,19 @@ function rxDrawMarks(grid, data) {
 // A shared visible-time clock keeps no reference to any editor after navigation.
 const rxVisibleTime = (() => {
   let hiddenAt = document.hidden ? Date.now() : null, hidden = 0;
+  const notify = () => {
+    const covered = document.hidden || Boolean(document.documentElement?.hidden);
+    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(covered);
+  };
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden) hiddenAt ??= Date.now();
     else if (hiddenAt !== null) {hidden += Date.now() - hiddenAt; hiddenAt = null;}
-  });
+    notify();
+  }, {capture: true});
+  // A shared screen may be covered for a session check even without leaving the tab.
+  if (typeof MutationObserver === "function" && document.documentElement) {
+    new MutationObserver(notify).observe(document.documentElement, {attributes: true, attributeFilter: ["hidden"]});
+  }
   return () => (hiddenAt ?? Date.now()) - hidden;
 })();
 
@@ -649,6 +658,69 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   lines.revealField = () => {if (!body.hidden) select("order");};
   bar.show("order");
   return {bar, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
+}
+
+// Keep a return point only in the live form. A backgrounded QR form cannot
+// be entered, so check the read and write scopes on return and again on use.
+function rxEntryResume(form, grid, focusField, capture, resumePreview) {
+  const guide = el("div", null, "rx-undo-bar rx-entry-return", {hidden: true});
+  const status = el("span", "", "", {role: "status"});
+  const back = el("button", "編集に戻る", "text-button", {type: "button"});
+  guide.append(status, back);
+  form.prepend(guide);
+  // A scan can finish after the shared screen was covered, before this editor existed.
+  let point = null, interrupted = document.hidden || document.documentElement?.hidden ? capture() : null;
+  const clear = () => {
+    point = null;
+    guide.hidden = true;
+    status.textContent = "";
+  };
+  const valid = () => point && !document.hidden && point.current() && form.contains(point.field) &&
+    rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
+  form.entryVisibility = hidden => {
+    if (!hidden) {
+      if (document.hidden || document.documentElement?.hidden) return;
+      const current = interrupted;
+      interrupted = null;
+      if (current?.canCompare()) resumePreview();
+      if (!valid()) return clear();
+      guide.hidden = false;
+      status.textContent = point.note;
+      return;
+    }
+    if (interrupted) return;
+    interrupted = capture();
+    const field = document.activeElement;
+    // Skip only the shared screen curtain. A parked form is still hidden.
+    if (!form.contains(field) || !rxShown(field, document.documentElement) ||
+        !["input", "textarea", "select"].includes(rxTag(field))) return;
+    clear();
+    const pending = field.closest(".rx-prep-editor") ? grid.prepInput :
+      field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
+    // The opening row may no longer be selected. Name only the position shared by all current targets.
+    const targets = pending?.rxTargets();
+    const row = targets ? targets[0] : field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
+    const rp = row ? grid.rpOf(row) : !targets && field.closest(".rx-rp");
+    const shared = rp?.number && (!targets || targets.every(drug => grid.rpOf(drug) === rp));
+    const index = shared && row && (!targets || targets.length === 1) ? grid.rowsOf(rp).indexOf(row) : -1;
+    const position = shared ? `剤${rp.number}` + (index >= 0 ? `・${index + 1}薬目` : "") : "";
+    const kind = grid.instructionPanel?.querySelector('[name="ix_kind"]')?.value;
+    const label = pending?.rxLabel || RX_IX_KINDS[kind]?.split("（")[0];
+    const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
+      form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
+    point = {field, note, current: interrupted.canReturn, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
+  };
+  back.onclick = () => {
+    if (!valid() || form.rxComposing) return clear();
+    const {field, start, end, direction} = point;
+    clear();
+    focusField(field, {preventScroll: true});
+    if (start != null && end != null) field.setSelectionRange?.(start, end, direction);
+    field.scrollIntoView?.({block: "nearest", inline: "nearest"});
+  };
+  // Removing the guide on pointer focus could move a button before click.
+  for (const type of ["click", "input"]) form.addEventListener(type, () => {if (point) clear();});
+  return clear;
 }
 
 // The prescription workspace. ``options``: copiedFrom {id, version, issued_on, patient} for a draft from a saved
@@ -856,13 +928,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   showState();
   heading.append(state);
-  let lastField = null;
+  let lastField = null, restorePlace = null;
   form.addEventListener("focusin", ({target}) => {
     if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) lastField = target;
   });
+  const resumePreview = () => {
+    if (previewPaused && canUseRead()) preview();
+  };
   form.focusEntry = () => {
     if (form.holdEntry()) return;
-    if (previewPaused && canUseRead()) preview();
+    resumePreview();
     form.fitWorkspace?.();
     const shown = input => reachable(input) && !input.closest?.("details:not([open])");
     if (lastField && form.contains(lastField) && shown(lastField)) {
@@ -886,7 +961,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   let read = options.read ? rxReadNotes(form, options.read) : null;
   // A parked form remains connected, but belongs to its original scan and operator.
-  const canUseRead = () => !read || options.canEnterRead?.() !== false;
+  const canUseRead = () => !read || !document.documentElement?.hidden && options.canEnterRead?.() !== false;
   grid.changeScope = () => {
     const scope = rxWriteScope(form, patientId);
     return () => !busy && !blocked && !pending && canUseRead() && scope.visible();
@@ -939,6 +1014,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const reset = guardForm(form, "処方");
   band.dataset.draftAnchor = "true";
   if (!record?.prescription_id) received.dataset.draftClock = "true";
+  // Even a header-only draft must wait for the open editor. Its controls
+  // are deliberately absent from the persisted field list.
+  form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput ?
+    "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
+  form.draftRestoredNote = "一時保存した項目を復元しました（未登録）。追加指示と薬剤師の確認は下書きに含まれません。原本から再確認してください。";
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
@@ -953,6 +1033,23 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
+  const clearGuide = rxEntryResume(form, grid, focusField, () => {
+    const allowed = grid.changeScope(), revision = edits, source = current, version = current?.version;
+    const {receipt_id, version: receiptVersion} = options.receipt || {};
+    const patient = ledgerPatient(patientId), patientVersion = patient?.version, level = hc.meta?.write_level;
+    const stage = form.dataset.stage, resident = hc.resident;
+    const canCompare = () => allowed() && hc.enabled && resident === hc.resident && (!resident || hc.actor) && canWriteNonclinical() &&
+      level && level === hc.meta?.write_level &&
+      hc.patient === patientId && patient && patient === ledgerPatient(patientId) && patient.version === patientVersion &&
+      current === source && current?.version === version && options.receipt?.receipt_id === receipt_id &&
+      options.receipt?.version === receiptVersion && !sending;
+    // A pending usage lookup can complete while hidden. Compare the new values, but do not restore a stale selection.
+    return {canCompare, canReturn: () => canCompare() && revision === edits && stage === form.dataset.stage};
+  }, resumePreview);
+  const clearResume = () => {
+    clearGuide();
+    restorePlace = lastField = null;
+  };
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
     const scope = rxWriteScope(form, patientId), version = edits;
@@ -1405,6 +1502,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       note.value = previous.note || "";
       memo.open = Boolean(note.value);
       issued.value = "";
+      clearResume();
       copySource = previous;
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       grid.loadInstructions?.(previous.instructions, {mode: "copy", source: {id: previous.prescription_id, version: previous.version}});
@@ -1429,7 +1527,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       defaults.apply();
       rowDraft?.reset();
       bindPrescription();
-      focusReadingStart(issued, form);
+      if (!document.hidden && !document.documentElement?.hidden) focusReadingStart(issued, form);
     } catch {
       if (scope.current() && !blocked) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
     } finally {
@@ -1517,7 +1615,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // Keep a visible dose and its unit in view as the file list grows. Do not scroll
   // on a late answer after a different field, panel or operator has taken over.
-  let restorePlace;
   const closeOriginal = () => {
     originalTurn++;
     original.hidden = true;
@@ -1554,9 +1651,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    clearResume();
     previewTurn++;
     closeOriginal();
-    restorePlace = lastField = null;
     sourcePicker.hidden = true;
     sourcePicker.replaceChildren();
     institution.removeAttribute("list");
@@ -1599,22 +1696,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       return;
     }
-    const details = event.key === "Escape" && target?.closest?.("details");
-    if (details?.open) {
-      event.preventDefault();
-      details.open = false;
-      details.querySelector("summary")?.focus();
-      return;
-    }
-    if (event.key === "Escape" && grid.prepInput && target?.closest?.(".rx-prep-editor")) {
-      event.preventDefault();
-      grid.cancelPrep();
-      return;
-    }
-    if (event.key === "Escape" && grid.instructionInput && target?.closest?.(".rx-instruction-editor")) {
-      event.preventDefault();
-      grid.cancelInstruction();
-      return;
+    if (event.key === "Escape") {
+      const editor = target?.closest?.(".rx-prep-editor, .rx-instruction-editor");
+      const details = target?.closest?.("details");
+      if (details?.open && (!editor || editor.contains(details))) {
+        event.preventDefault();
+        details.open = false;
+        details.querySelector("summary")?.focus();
+        return;
+      }
+      // Leave any unsaved instruction and the form containing it open.
+      if (editor && (grid.prepInput || grid.instructionInput)) {
+        event.preventDefault();
+        return;
+      }
     }
     if (readFocus?.key(event)) return;
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {

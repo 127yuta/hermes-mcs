@@ -19,6 +19,9 @@ const closedEditors = typeof MutationObserver === "undefined" ? null : new Mutat
   for (const control of changedEditors.keys()) if (!control.isConnected) trackEditor(control, false);
 });
 function hasEditors(root) {return changedEditors.size > 0 && editingControls(root).length > 0;}
+function editorAwaitingResult(control) {
+  return control.getAttribute("aria-busy") === "true" || control.dataset.awaitingResult === "true";
+}
 function editingControls(root) {
   for (const control of changedEditors.keys()) if (!control.isConnected) trackEditor(control, false);
   return [...changedEditors.keys()].filter(control => root?.contains?.(control));
@@ -100,14 +103,24 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   // has been reviewed. A canceled second decision must not retire the original owner.
   const reviewAdded = () => rechecksEditors &&
     leaveEditors(root, proceed, {closing, reloading, current, also, rechecksEditors});
-  const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
+  const waiting = controls.filter(editorAwaitingResult).length + drafts.filter(([draft]) => draft.pending).length;
+  // The same editor can hold both a submitted value and newer, unsent input.
+  const unsaved = controls.length + drafts.length - waiting +
+    controls.filter(control => editorAwaitingResult(control) && control.dataset.editedAfterSend === "true").length;
+  const active = waiting > 0;
+  const needsCheck = controls.some(control => control.dataset.awaitingResult === "true");
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
+  const fields = [[active ? "対象" : "入力中", labels.join("、")]];
+  if (waiting) fields.push(["結果待ち", `${waiting}か所`]);
+  if (unsaved) fields.push(["未保存", `${unsaved}か所`]);
   shell.openList(false);
   const review = reviewAction({
-    title: locking ? "職員を切り替えますか" : active ? "保存結果を確認しています" : "未保存の入力があります",
-    fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
+    title: locking ? "職員を切り替えますか" : needsCheck ? "保存結果が未確認です" :
+      active ? "保存結果を確認しています" : "未保存の入力があります",
+    fields,
     description: locking ? "このブラウザの各タブをロックします。未保存の入力は失われます。送信済みの内容は取り消せません。" :
-      active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
+      active ? "送信済みの内容は取り消せません。" + (unsaved ? "未保存の入力は失われます。" : "") +
+        (needsCheck ? "画面を離れるとここで結果を確認できなくなります。" : "") + "結果を確認するには「戻る」を押してください。" :
       reloading ? "更新すると、ここでの入力は失われます。入力を残すには「戻る」を押してください。" :
         "このまま閉じると入力中の内容は失われます。入力を残すには「戻る」を押してください。",
     accept: locking ? "入力を閉じてロック" : active ? "結果を待たずに閉じる" :

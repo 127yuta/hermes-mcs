@@ -13,12 +13,12 @@ from urllib.parse import urlsplit
 from adapters.common import eventlog
 from adapters.common.paths import read_verified_attachment
 from adapters.common.worker import SendNotAdmitted, await_settled
-from .channel_kind import conversation_kind
-from .channel_kind_store import write_channel_kinds
+from .channel_kind import classify_channels, recover_channels
+from .channel_kind_store import send_held
 from mcs_standalone.credential_gate import protected
 from .delivery_files import _upload_file_id
 from .presentation import escape_mrkdwn
-from .wire import _TS, _failed, _payload
+from .wire import _TS, _failed, _payload, channel_held, guarded_send
 from .tasks import Supervisor
 
 _API_METHODS = frozenset({
@@ -91,6 +91,8 @@ class _GuardedSession:
                 # A fixed ValueError code (e.g. *_restart_required) keeps the
                 # connector's reconnect classification; other text stays out.
                 raise SendNotAdmitted(code=str(exc) if isinstance(exc, ValueError) else None) from exc
+        if channel_held():
+            raise SendNotAdmitted()
 
     @asynccontextmanager
     async def request(self, method, url, **kwargs):
@@ -312,6 +314,9 @@ async def run(root, stopping=None, *, native_admission=None,
                 await supervisor._task
                 raise ValueError("slack_worker_not_ready")
             await asyncio.sleep(0.05)
+        if settings.get("diagnostic_channel_ids"):
+            host.spawn_task(supervisor._sender.recover_channel_kinds(current),
+                            name="slack-channel-diagnostics")
         connecting = asyncio.create_task(handler.connect_async())
         while not stopping.is_set():
             current()
@@ -417,59 +422,78 @@ async def send(root, target, payload):
             raise ValueError("slack_configuration_changed_restart_required")
 
     client, session = _client(credentials, current)
-    message_id = None
+    probe = None
     try:
         problem = await _identity(client, settings)
         if problem:
             return {"result": "not_sent", "error_code": problem}
-        kind = await conversation_kind(client, settings["channel_id"])
-        with suppress(OSError):
-            write_channel_kinds(settings.get("data_root"), {settings["channel_id"]: kind})
-        if settings.get("patient_bearing", True) and kind == "external_shared":
-            return {"result": "not_sent", "error_code": "channel_external_shared"}
+        channel = settings["channel_id"]
         try:
-            # Slack parses explicit <!channel>/<@U…> even with parse=none.
-            text, extra = payload["text"], {}
-            if payload.get("layout") == "summary":
-                # まとめ配信: drawn as blocks; the plain lines stay as the notification text
-                import summary_markup
-                from .presentation import summary_blocks
-                text, extra = summary_markup.plain(text), {"blocks": summary_blocks(text)}
-            response = _payload(await client.chat_postMessage(
-                channel=settings["channel_id"],
-                text=escape_mrkdwn(text),
-                unfurl_links=False, unfurl_media=False, link_names=False,
-                parse="none", mrkdwn=False, **extra))
+            if settings.get("text_only"):
+                probe = asyncio.create_task(recover_channels(client, settings, current, exclude={channel}))
+            # Always check the actual recipient live, even on a warm diagnostics cache.
+            kinds = await classify_channels(client, settings.get("data_root"), [channel],
+                                            configured=settings.get("diagnostic_channel_ids"),
+                                            current=current)
+        except (ValueError, OSError):
+            return {"result": "not_sent", "error_code": "slack_configuration_changed_restart_required"}
+
+        def held():
+            return settings.get("patient_bearing", True) and send_held(
+                settings.get("data_root"), channel, live_kind=kinds.get(channel))
+
+        return await guarded_send(held, _send_text, client, channel, payload, blobs)
+    finally:
+        try:
+            if probe is not None:
+                probe.cancel()
+                await asyncio.gather(probe, return_exceptions=True)
+        finally:
+            await session.close()
+
+
+async def _send_text(client, channel, payload, blobs):
+    """Post once, preserving a partial outcome if an attachment is later blocked."""
+    try:
+        # Slack parses explicit <!channel>/<@U…> even with parse=none.
+        text, extra = payload["text"], {}
+        if payload.get("layout") == "summary":
+            # まとめ配信: drawn as blocks; the plain lines stay as the notification text
+            import summary_markup
+            from .presentation import summary_blocks
+            text, extra = summary_markup.plain(text), {"blocks": summary_blocks(text)}
+        response = _payload(await client.chat_postMessage(
+            channel=channel, text=escape_mrkdwn(text),
+            unfurl_links=False, unfurl_media=False, link_names=False,
+            parse="none", mrkdwn=False, **extra))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # current() runs in _verify() before any HTTP I/O: provably unsent.
+        if isinstance(exc, SendNotAdmitted):
+            return {"result": "not_sent",
+                    "error_code": "slack_configuration_changed_restart_required"}
+        return _failed(exc, "create", None)
+    message_id = response.get("ts")
+    if response.get("ok") is not True or response.get("channel") != channel \
+            or not isinstance(message_id, str) or not _TS.fullmatch(message_id):
+        return {"result": "unknown", "error_code": "bad_slack_response"}
+    for name, blob in blobs:
+        try:
+            if channel_held():
+                raise SendNotAdmitted()
+            uploaded = _payload(await client.files_upload_v2(
+                channel=channel, thread_ts=message_id,
+                file=blob, filename=name, title=name))
+            if uploaded.get("ok") is not True or not _upload_file_id(uploaded):
+                raise ValueError("bad_slack_response")
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            # current() runs in _verify() before any HTTP I/O: provably unsent.
-            if isinstance(exc, SendNotAdmitted):
-                return {"result": "not_sent",
-                        "error_code": "slack_configuration_changed_restart_required"}
-            return _failed(exc, "create", None)
-        message_id = response.get("ts")
-        if response.get("ok") is not True \
-                or response.get("channel") != settings["channel_id"] \
-                or not isinstance(message_id, str) or not _TS.fullmatch(message_id):
-            return {"result": "unknown", "error_code": "bad_slack_response"}
-        for name, blob in blobs:
-            try:
-                uploaded = _payload(await client.files_upload_v2(
-                    channel=settings["channel_id"], thread_ts=message_id,
-                    file=blob, filename=name, title=name))
-                if uploaded.get("ok") is not True or not _upload_file_id(uploaded):
-                    raise ValueError("bad_slack_response")
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                # The text already landed: never retry the whole notification
-                # to repair an incomplete or ambiguous attachment upload.
-                return {"result": "unknown", "message_id": message_id,
-                        "error_code": "slack_attachment_incomplete"}
-        return {"result": "delivered", "message_id": message_id}
-    finally:
-        await session.close()
+        except Exception:
+            # Never repeat the text after an incomplete or ambiguous upload.
+            return {"result": "unknown", "message_id": message_id,
+                    "error_code": "slack_attachment_incomplete"}
+    return {"result": "delivered", "message_id": message_id}
 
 
 def setup_channels(root, binding):

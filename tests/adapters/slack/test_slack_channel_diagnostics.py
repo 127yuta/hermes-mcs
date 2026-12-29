@@ -194,3 +194,121 @@ def test_text_only_hermes_factory_classifies_slack_channels_without_card_worker(
     assert len(spawned) == 1 and spawned[0][0] == "mcs-slack-channel-diagnostics"
     asyncio.run(spawned[0][1])
     assert setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path) == []
+
+
+def test_parallel_kind_updates_keep_other_observations(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from adapters.slack.channel_kind_store import write_channel_kinds
+
+    ids = {f"C_TEST_{i}" for i in range(12)}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda cid: write_channel_kinds(str(tmp_path), {cid: "private"}), ids))
+    path = tmp_path / "slack_state" / "channel_kinds.json"
+    before = json.loads(path.read_bytes())["channels"]
+    assert set(before) == ids
+    assert path.stat().st_mode & 0o777 == 0o600
+    write_channel_kinds(str(tmp_path), {"C_TEST_0": "public"}, configured={"C_TEST_0", "C_TEST_1"})
+    after = json.loads(path.read_bytes())["channels"]
+    assert set(after) == {"C_TEST_0", "C_TEST_1"}
+    assert after["C_TEST_1"] == before["C_TEST_1"]
+
+
+def test_failed_workspace_bind_does_not_probe_channels(tmp_path):
+    client = FakeClient(team="T_OTHER")
+    lookups = []
+
+    async def info(channel):
+        lookups.append(channel)
+
+    client.conversations_info = info
+    adapter = SlackCardAdapter(SimpleNamespace(client=client), team_id=SCOPE["team_id"],
+                               application_id=SCOPE["application_id"], channel_id=SCOPE["channel_id"],
+                               profile=SCOPE["profile"], root=str(tmp_path), settings=dict(SCOPE))
+    assert not asyncio.run(adapter.bind())
+    assert not lookups
+    assert not (tmp_path / "slack_state").exists()
+
+
+def test_standalone_recovers_only_failed_routes_and_adds_hold(tmp_path, monkeypatch):
+    from adapters.slack import delivery
+
+    root = str(tmp_path)
+    main = SCOPE["channel_id"]
+    settings = {**SCOPE, "runtime_mode": "standalone", "data_root": root,
+                "diagnostic_channel_ids": {main, "C_SYSTEM"}}
+    client = FakeClient()
+    lookups = []
+    delays = []
+
+    async def info(channel):
+        lookups.append(channel)
+        if channel == main and lookups.count(main) == 1:
+            raise TimeoutError
+        return {"ok": True, "channel": {"is_private": True, "is_ext_shared": channel == main}}
+
+    async def advance(delay):
+        delays.append(delay)
+        path = tmp_path / "slack_state" / "channel_kinds.json"
+        record = json.loads(path.read_bytes())
+        record["channels"][main]["observed_at"] -= delay
+        path.write_text(json.dumps(record))
+
+    client.conversations_info = info
+    adapter = SlackCardAdapter(SimpleNamespace(client=client), team_id=SCOPE["team_id"],
+                               application_id=SCOPE["application_id"], channel_id=main,
+                               profile=SCOPE["profile"], root=root, settings=settings)
+    assert asyncio.run(adapter.bind())
+    assert not adapter.channel_hold(main)
+    assert lookups == [main]  # extra diagnostics cannot delay the initial bind
+    monkeypatch.setattr(delivery.asyncio, "sleep", advance)
+    asyncio.run(adapter.recover_channel_kinds(lambda: True))
+    assert lookups.count(main) == 2 and lookups.count("C_SYSTEM") == 1
+    assert adapter.channel_hold(main)
+    assert len(delays) <= 3
+    assert not any(op == "create" for op, _ in client.calls)
+
+
+def test_failed_lookup_keeps_concurrent_hold_even_if_other_write_fails(tmp_path, monkeypatch):
+    from adapters.slack import channel_kind_store
+    from adapters.slack.channel_kind import classify_channels
+
+    root = str(tmp_path)
+    main = SCOPE["channel_id"]
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError
+
+    async def info(channel):
+        if channel == main:
+            channel_kind_store.write_channel_kinds(root, {main: "external_shared"})
+            monkeypatch.setattr(channel_kind_store, "atomic_write", fail_write)
+            raise TimeoutError
+        return {"ok": True, "channel": {"is_private": True}}
+
+    client = SimpleNamespace(conversations_info=info)
+    assert asyncio.run(classify_channels(client, root, [main, "C_SYSTEM"])) == {
+        main: "external_shared", "C_SYSTEM": "private"}
+
+
+def test_clock_step_and_a_writer_lock_error_do_not_lift_a_known_slack_hold(tmp_path, monkeypatch):
+    from adapters.slack import channel_kind_store
+    from adapters.slack.channel_kind import classify_channels
+    import safe_io
+
+    root = str(tmp_path)
+    main = SCOPE["channel_id"]
+    channel_kind_store.write_channel_kinds(root, {main: "external_shared", "C_SYSTEM": "private"})
+    monkeypatch.setattr(channel_kind_store, "time", SimpleNamespace(time=lambda: 1000.0))
+    with channel_kind_store.pending_channels(root, {main, "C_SYSTEM"}) as (pending, kinds):
+        assert pending == ["C_SYSTEM"] and kinds == {main: "external_shared"}
+    channel_kind_store.write_channel_kinds(root, {"C_SYSTEM": "private"})
+
+    def read_only(*args, **kwargs):
+        raise OSError
+
+    with monkeypatch.context() as failure:
+        failure.setattr(safe_io, "open_lock_file", read_only)
+        assert asyncio.run(classify_channels(None, root, [main])) == {main: "external_shared"}
+    # A verified fresh bind may clear a hold after a clock adjustment.
+    channel_kind_store.write_channel_kinds(root, {main: "private"}, started=999)
+    assert channel_kind_store.known_holds(root, [main]) == set()

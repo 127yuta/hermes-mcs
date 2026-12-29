@@ -87,6 +87,24 @@
 
 ### 不具合修正
 
+- **Slackで外部共有が判明したときに送信を止めます**
+  送信の準備中や再試行を待つ間に外部共有が判明した場合も、送信の直前に止めます。共有を解除した後、カード通知を再開するためにどのサービスを再起動するかを案内します。
+
+- **本人の希望に結び付いた引用を検索結果から除きます**
+  共有を撤回した内容が検索結果の抜粋に出る問題を修正しました。検索結果への再掲を防ぐため、撤回前も引用部分を除きます。元の記録は残ります。
+
+- **処方箋のQRコードで確かめられない指示を示します**
+  漸減の段階や粉砕の可否が未確定のときは、「差分・確認」で理由を確認し、対象の薬名や用法の欄に戻れます。
+
+- **新しい投稿が続いても、古い投稿の解析を進めます**
+  再評価だけが残った要約は未完了のまま、条件が整うまで別の解析に順番を譲ります。患者一覧の再集計が制限時間に達した場合は、残りを次回の収集に回します。収集が続いている間に別の処理が始まっても、実行中と確認した収集を中断扱いにしません。
+
+- **Slackの通知先の種別を送り先ごとに記録します**
+  MCS単独で、記録がない通知先や照会に失敗した通知先を自動で再確認します。確認のために通知を再送することはありません。
+
+- **Macの診断で、FileVaultがオフの場合と台帳が1GB以上の場合の注意を見直しました**
+  どちらも、それだけでは注意を表示しません。FileVaultの状態が不明な場合や、台帳を読み取れない場合の注意は残ります。
+
 - **更新が完了したか分からないときは、成功の通知を保留します**
   更新ツールと更新先がともにv1.5.3以降の通常更新では、設定と更新履歴を照合してから成功の通知を登録します。過去に失われた更新履歴は復元しません。
 
@@ -124,6 +142,152 @@
 
 <details>
 <summary>技術詳細・根拠を表示</summary>
+
+#### Slackの共有記録が容量上限に達したときの送信保留
+
+- 記録が読取り上限の65,536バイトを超える場合は上書きせず、前の記録と新しい保留の印を残します。
+- 根拠: adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### Slackの外部共有を再確認したときの送信保留
+
+- メモリとファイルに残した保留を別々に照合します。保存済みの共有記録には確認ごとに識別子を付け、以前の記録も引き続き読み取れます。
+- 根拠: adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### Slackの照会中に追加された送信保留を維持
+
+- 照会を始める前の共有記録と保留の印を、保存時に照合します。照会前の記録を読めなかった場合や、新しい保留が増えた場合は、該当する送り先の保留を維持します。
+- 根拠: adapters/slack/channel_kind.py、adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### 報告書検索の時間制限と引用範囲の扱いを修正
+
+- 検索対象の報告書をまとめて読み、照合と表示は1通ずつ行います。引用の履歴が壊れている場合、その文書の対象欄を除外し、別の文書の検索は続けます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py、tests/homecare/test_pharmacy_visit_report.py
+
+#### 時計のずれや保存失敗でSlackの外部共有の保留が外れる問題を修正
+
+- 通常の保存に失敗したら、送り先ごとに空の保留ファイルを直接作成します。これも保存できない場合、検知した処理は保留をメモリに残します。別の処理は保存先の書き込み権限や空き容量がない間、今回の送信で非共有を確認できなければ送信を保留します。
+- 何も保存できないまま検知した処理が終了すると、その結果は引き継げません。別の処理から分からない一時的な保存障害でも同じ制限があります。Slackへの照会だけが失敗し、既知の保留がない場合の送信条件は変わりません。
+- 根拠: adapters/slack/channel_kind_store.py、adapters/slack/delivery.py、adapters/slack/standalone.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### 患者一覧の集計で有効期限の異常を見逃す問題を修正
+
+- 患者一覧の読み取りと再集計の対象選びに、集計元と同じ有効期限の上限を適用します。
+- 根拠: mcs/patients/patient_list_stats.py、tests/patients/test_patient_list_stats.py
+
+#### 受領番号で記録したマージの追補
+
+- 以前の受領番号を保持し、記録されたマージ先が実際のコミットかを確認します。承認、タグの有無、マージ履歴の照合は引き続き必要です。
+- 根拠: scripts/development/release_readiness.py、tests/release/test_release_readiness.py、docs/development/RELEASE_NOTES.md
+
+#### 訪問報告書で本人の希望の前に追記した文を検索できるように修正
+
+- 保存履歴から引用位置を確認し、採用時の内容と照合できない場合や位置が一つに定まらない場合は、その欄を検索から除外します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_search.py
+
+#### Slackの送り先の初回判定を訂正した
+
+- 初めて保存用のロックができた場合だけ、ロックを取得して保留の印と記録を読み直します。
+- 根拠: adapters/slack/channel_kind_store.py、mcs/ops/setup/setup_check_warnings.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### Slackの保留の更新中も送信前と診断の判定をそろえる
+
+- 保存と同じロックを使って保留の印と保存記録を一緒に読みます。通信中はロックを保持しません。
+- 根拠: adapters/slack/channel_kind_store.py、mcs/ops/setup/setup_check_warnings.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### Slackの保留解除中に再検知した共有を保持
+
+- 各処理が引き取った保留の印だけを片付け、新しく届いた保留は次の処理に残します。
+- 根拠: adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### 話者を訂正した後も、希望の引用を検索結果から除外
+
+- 訪問ごとに発言の訂正履歴をたどり、連絡記録からの引用や、メモの追記前にプロフィール・計画書に写した内容も照合します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py
+
+#### Slackの外部共有を検知した時点で通知を保留
+
+- 診断記録を開く前に、外部共有を確認した通知先に保留の印を付けます。共有状態を再確認できない間は保留を続けます。
+- 根拠: adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py、docs/guides/USER_GUIDE.md、docs/guides/INSTALLATION.md
+
+#### 受信箱と日別集計の更新が収集の制限時間を超える問題を修正
+
+- 各処理の開始前と保存前に残り時間を確認します。照合中に制限時間を迎えた場合は、その処理の未確定の変更を取り消します。
+- 根拠: mcs/ingest/run_derive.py、tests/ingest/test_derive_followup_deadline.py、tests/ingest/test_health_stalls.py
+
+#### 報告書への自動転記や訂正前の引用も検索結果から除く
+
+- 原文のどの部分を引用したかを照合します。薬局機能が入っていない場合は、訪問種別の変更前までさかのぼって、メモとプロフィール回答を検索できるかを判断します。
+- 根拠: mcs/homecare/core/homecare_search.py、mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py
+
+#### Slackの共有状態を保存できないときも送信を保留
+
+- 設定の確認には、保存できた保留の印と共有状態を表示します。どちらも保存できない場合は、実際の保留が表示に反映されないことがあります。受領記録の保存に失敗したカードは、同じ試行の結果がすべて同じ未送信の記録だった場合だけ再開します。
+- 根拠: adapters/slack/channel_kind_store.py、adapters/slack/delivery.py、mcs/ops/setup/setup_check_warnings.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### 新着が続くと古い投稿の抽出が始まらない問題を修正
+
+- 抽出結果を保存したときや保存を待つ結果ができたときから、古い投稿を優先する回までの回数を数えます。意味解析を優先する時間は延ばしません。
+- 根拠: mcs/extract/llm/extract_llm_resident.py、tests/semantic/test_semantic_backlog_budget.py、docs/guides/CLOUD_LLM.md
+
+#### 紙の処方箋で確認が必要な指示を表示
+
+- 「差分・確認」から薬名や用法の欄に戻れます。剤を分けたときも、該当する剤に確認内容を示します。原本の指示を自動で確定することはありません。
+- 根拠: mcs/views/local_chat/pharmacy_read_focus.js、mcs/views/local_chat/pharmacy_read_review.js、tests/views/local_chat_dom/suites/rx_read_focus.js、docs/guides/manual/prescriptions.md
+
+#### 本人の希望に結び付いた引用を検索結果から除く
+
+- 共有先に検索画面を含めていないため、撤回前も希望に結び付いた引用を検索の対象と件数から外します。薬局機能を含まない構成で過去の引用を確認できない場合は、該当する訪問のメモと患者のプロフィール回答を検索に使いません。
+- 根拠: mcs/homecare/core/homecare_search.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_evidence.py、mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py
+
+#### Slackの送信準備中に判明した外部共有を反映
+
+- 確認結果は送り先ごとに記録します。カードは同じ送信の記録から未送信を確認できた場合だけ再開します。送信済みの本文や結果が不明な添付は自動で送り直しません。
+- 根拠: adapters/common/worker.py、adapters/common/worker_journal.py、adapters/slack/channel_kind.py、adapters/slack/channel_kind_store.py、adapters/slack/delivery.py、adapters/slack/standalone.py、adapters/slack/wire.py、tests/adapters/slack/test_slack_channel_guard.py
+
+#### 外部共有を解除した後の手順を通知方法ごとに案内
+
+- 運用専用の送り先で送信を保留していると誤解しないよう、患者情報を載せる通知と分けて案内します。送信結果が不明な通知の再送や承認の条件は変わりません。
+- 根拠: mcs/notify/notify_recovery_guidance.py、mcs/ops/setup/setup_check_warnings.py、tests/notify/test_notification_delivery_guidance.py、tests/ops/test_setup_check_slack_channels.py、docs/guides/INSTALLATION.md
+
+#### タグ作成前の追加修正を同じ版の履歴に記録
+
+- 前回と今回の承認、マージの履歴、タグがないことを確認します。結果が不明な操作があれば照合が済むまで記録を切り替えません。
+- 根拠: scripts/development/release_readiness.py、scripts/development/release_readiness_git.py、tests/release/test_release_readiness.py、docs/development/RELEASE_NOTES.md
+
+#### 並行処理中に終了した収集の原因を記録
+
+- 別の処理が実行中と判定した収集の診断記録は整理せず、次の収集で実行番号と開始時刻を照合して終了原因を記録します。
+- 根拠: mcs/ingest/run_check.py、mcs/ingest/run_interrupt.py、tests/ingest/test_run_interrupt.py
+
+#### 実行中の収集を中断として記録する問題を修正
+
+- 実行ごとの診断ファイルで収集が続いているかを確認します。制限時間による打ち切り、更新による停止、実行ロックの喪失、端末の再起動を確認できた場合は、診断ファイルにロックが残っていても中断として記録します。
+- 根拠: mcs/core/ledger.py、mcs/ingest/run_interrupt.py、tests/ingest/test_run_interrupt.py
+
+#### 要約の再評価待ちで後続の解析が遅れる問題を修正
+
+- 要約の再評価を省略して完了扱いにすることはありません。処理を再開するときに評価の可否を改めて確認します。
+- 根拠: mcs/semantic/semantic_job_audit.py、mcs/semantic/semantic_job_promotion.py、mcs/semantic/semantic_drain_accounting.py
+
+#### 新しい投稿が続くと古い解析が後回しになる問題を修正
+
+- 常駐処理の古い投稿を選ぶ回は、患者ごとの最終活動日時による並べ替えを外します。意味解析では既存の順番でアーカイブ済みの患者にも処理枠を割り当てます。
+- 根拠: mcs/extract/llm/extract_llm_selection.py、mcs/extract/llm/extract_llm_resident.py
+
+#### 患者一覧の再集計対象を選ぶ処理に制限時間を適用
+
+- 集計の有効期限や設定を先に調べ、集計が必要な患者だけを最新の投稿日時順に並べます。時間切れの場合は処理を先送りしたことを記録します。
+- 根拠: mcs/patients/patient_list_stats.py、mcs/ingest/run_derive.py
+
+#### FileVaultがオフのときと台帳が1GB以上になったときの注意を見直し
+
+- FileVaultの状態の取得に失敗した場合や、スリープと停電後の自動再起動に問題がある場合の注意は残します。
+- 根拠: mcs/ops/diagnostics/environment_diagnostics.py、mcs/ops/setup/setup_check_warnings.py
+
+#### Slackの通知先の種別が未記録に戻る問題を修正
+
+- 設定済みの送り先だけを照会します。確認のために通知を再送することはありません。外部共有を確認済みの送り先では、照会に失敗しても患者情報の送信を保留します。
+- 根拠: adapters/slack/channel_kind_store.py、adapters/slack/channel_kind.py、adapters/slack/delivery.py、adapters/slack/standalone.py、mcs_standalone/config.py、mcs/ops/setup/setup_check_warnings.py
 
 #### 医師との同時訪問を確認する期間を暦月に修正
 

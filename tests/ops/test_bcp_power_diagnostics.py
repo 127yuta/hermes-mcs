@@ -24,15 +24,15 @@ def test_bcp_accepts_filevault_sleep_prevention_and_autorestart_on():
     assert calls == [["/usr/bin/fdesetup", "status"], ["/usr/bin/pmset", "-g"]]
 
 
-def test_bcp_warns_for_off_unknown_and_power_off_without_changing_settings():
+def test_bcp_accepts_filevault_off_but_still_checks_power_and_unknown_states():
     calls = []
+    assert environment_diagnostics.bcp_power_warnings(
+        _runner("FileVault is Off.\n", " sleep 0\n autorestart 1\n", calls), platform="darwin") == []
+    assert calls == [["/usr/bin/fdesetup", "status"], ["/usr/bin/pmset", "-g"]]
     power = "Currently in use:\n sleep                1\n autorestart          0\n"
     warnings = environment_diagnostics.bcp_power_warnings(
         _runner("FileVault is Off.\n", power, calls), platform="darwin")
-    assert any("FileVault" in line and "オフ" in line and "自動ログインは両立しない" in line for line in warnings)
-    disk = [line for line in warnings if "FileVault" in line]
-    assert len(disk) == 1 and "FileVaultをオンにしてください" in disk[0]
-    assert "オンにしない場合は、docs/guides/BCP.md の代わりの対策を確認してください" in disk[0]
+    assert not any("FileVault" in line for line in warnings)
     assert any("スリープ防止" in line for line in warnings)
     assert any("停電後の自動再起動" in line for line in warnings)
 

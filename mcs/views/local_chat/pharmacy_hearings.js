@@ -480,8 +480,10 @@ function hearingPanel(row, current) {
     const invalidate = () => addon?.invalidateHearing?.();
     const refresh = async fact => {
       if (!guard()) return;
-      if (hasEditors(root)) {
-        notice.replaceChildren("未保存の入力が残っています。", hearingButton("保存した内容を確認する", () =>
+      const editors = editingControls(root);
+      if (editors.length) {
+        const message = editors.some(editorAwaitingResult) ? "ほかの保存結果を確認してから更新してください。" : "未保存の入力が残っています。";
+        notice.replaceChildren(message, hearingButton("保存した内容を確認する", () =>
           leaveEditors(root, reload, {reloading: true, current: guard})));
         return;
       }

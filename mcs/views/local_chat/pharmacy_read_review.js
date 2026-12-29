@@ -61,9 +61,25 @@ const RX_READ_TEXT = {
   },
   prep: c => {
     const label = {one_pack: "一包化", crush: "粉砕"}[c.prep_kind] || c.prep_kind || "調剤方法";
-    if (c.reason === "ambiguous_scope") return `備考の${label}指示（複数の内服剤があるため自動設定していません。対象を選んでください）`;
+    if (c.reason === "ambiguous_scope") return `備考の${label}指示（複数の内服剤があるため自動設定していません。原本を確認して対象を選んでください）`;
     if (c.reason === "no_oral_rp") return `備考の${label}指示（内服剤がないため自動設定していません。原本を確認してください）`;
     return c.read ? "読取 " + c.read : `調剤方法（${label}）を確認してください`;
+  },
+  instruction_unresolved: c => {
+    // Record 81 can also arrive as a prep check. Keep its wording and scope identical.
+    if (c.scope === "prescription" && ["ambiguous_rx_scope", "no_oral_rp"].includes(c.reason) &&
+        ["packing", "processing"].includes(c.instruction_kind)) {
+      return RX_READ_TEXT.prep({prep_kind: c.instruction_kind === "packing" ? "one_pack" : "crush",
+        reason: c.reason === "ambiguous_rx_scope" ? "ambiguous_scope" : c.reason});
+    }
+    const where = c.line ? `原本の${c.line}行目` : c.rp ? `原本の剤${c.rp}` : "処方箋の備考";
+    if (c.reason === "processing_unconfirmed") return where + "　読取時は粉砕の可否が未確認です。薬剤師が原本を確認してください。";
+    if (c.reason === "titration_steps_missing") return where + "　漸減の段階は未確定です。各段階の量と日数を原本で確認してください。";
+    if (c.reason === "free_text_requires_review") {
+      const kind = Object.hasOwn(RX_IX_KINDS, c.instruction_kind) ? RX_IX_KINDS[c.instruction_kind].split("（")[0] : "追加指示";
+      return where + "　自由記載のため、" + kind + "の指示の有無と内容を原本で確認してください。";
+    }
+    return where + "　追加指示を読み取れませんでした。原本を確認してください。";
   },
   expires_on: c => (c.date || c.read)
     ? `使用期限 ${c.date || c.read}（受付可否は原本で確認してください）` : "使用期限の記載があります",
@@ -321,11 +337,16 @@ function rxReadNotes(form, draft) {
   if (draft.three_layer) top.append(rxThreeLayerView(draft.three_layer));
   const omitted = draft.checks.filter(c => c.kind === "not_transcribed").map(rxReadText);
   if (omitted.length) top.append(el("p", "転記していない項目　" + omitted.join("、") + "。原本を確認してください。", "hc-caution"));
+  const prepNotices = new Set();
   for (const c of draft.checks) {
     if (c.kind === "not_transcribed") continue;
     const text = rxReadText(c);
     if (!text) continue;
     if (!c.line && !c.rp) {
+      if (c.kind === "prep" || c.kind === "instruction_unresolved") {
+        if (prepNotices.has(text)) continue;
+        prepNotices.add(text);
+      }
       top.append(el("p", c.kind === "instruction" ? "処方全体の指示　" + c.read : text, "hc-caution"));
       continue;
     }
@@ -336,7 +357,7 @@ function rxReadNotes(form, draft) {
     }
     const row = originals[c.line - 1];
     if (!row) continue;
-    const field = RX_READ_DRUG.includes(c.kind) ? row.inputs.drug_name :
+    const field = RX_READ_DRUG.includes(c.kind) || c.kind === "instruction_unresolved" ? row.inputs.drug_name :
       c.kind === "portions" ? row.inputs.amount :
       Object.hasOwn(row.inputs, c.kind) ? row.inputs[c.kind] : Object.hasOwn(row.more, c.kind) ? row.more[c.kind] : null;
     const entry = describe(text, field);
@@ -356,20 +377,21 @@ function rxReadNotes(form, draft) {
       const sources = new Set(grid.rowsOf(rp).map(row => lines[ids.get(row) - 1]?.rp_no));
       const wanted = [];
       for (const source of sources) for (const item of shared.get(source) || []) {
-        const field = item.kind === "quantity" ? (rp.inputs.form.value === "2" ? rp.inputs.times : rp.inputs.days) :
+        const field = item.kind === "instruction_unresolved" ? rp.inputs.usage :
+          item.kind === "quantity" ? (rp.inputs.form.value === "2" ? rp.inputs.times : rp.inputs.days) :
           Object.hasOwn(rp.inputs, item.kind) ? rp.inputs[item.kind] : null;
-        const text = sources.size > 1 ? "元の剤" + source + "　" + item.text : item.text;
-        wanted.push({field, text});
+        const text = sources.size > 1 && item.kind !== "instruction_unresolved" ? "元の剤" + source + "　" + item.text : item.text;
+        wanted.push({field, text, kind: item.kind});
       }
       const prior = attached.get(rp) || [];
       if (prior.length === wanted.length && wanted.every(({text, field}, i) =>
         prior[i].field === field && prior[i].text === text)) continue;
       prior.forEach(entry => entry.remove());
       const tools = rp.querySelector(".rx-instruction-meta");
-      attached.set(rp, wanted.map(({text, field}) => {
+      attached.set(rp, wanted.map(({text, field, kind}) => {
         const entry = describe(text, field);
         tools.parentNode.insertBefore(entry.note, tools);
-        return {...entry, text, field};
+        return {...entry, text, field, kind};
       }));
     }
   };
@@ -444,7 +466,8 @@ function rxReadNotes(form, draft) {
       header.issued_on_basis === (header.issued_on === draft.record.issued_on ? "rx_51" : "corrected");
   };
   return {top, duplicate, request, terms, matchesDate, review, original: row => ids.has(row), remove,
-    source: {draft, originals, ids, names, relocate}};
+    source: {draft, originals, ids, names, relocate,
+      sharedInstructions: rp => (attached.get(rp) || []).filter(item => item.kind === "instruction_unresolved").map(item => item.text)}};
 }
 
 function rxReadMappings(current) {

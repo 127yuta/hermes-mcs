@@ -309,8 +309,11 @@ function rxGrid(record, options = {}) {
   grid.mixComponent = row => ({...grid.mixMember(row), dosage: rxDrugValues(row).dosage, course: grid.rpOf(row).values()});
   grid.prepStarted = () => options.edited?.();
   grid.prepEdited = () => {
-    // A removed row still carries its original instructions and local mix number.
+    // Removed keys belong to the undo record. After an explicit preparation
+    // edit they must no longer invalidate a new instruction for the live rows.
     dropUndo();
+    const live = new Set(allRows().map(row => row.dataset.key));
+    for (const group of prep.groups) group.keys = group.keys.filter(key => live.has(key));
     grid.history?.clear();
     edited();
   };
@@ -1599,7 +1602,7 @@ function rxDraftRows(form, grid) {
     });
   }
   field.draftAccept = value => {
-    if (grid.prepInput || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
+    if (form.draftRestoreBlock?.() || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
     try {return valid(JSON.parse(value));} catch {return false;}
   };
   field.draftInvalid = () => [...grid.table.querySelectorAll("input")].some(input => input.validity?.badInput);

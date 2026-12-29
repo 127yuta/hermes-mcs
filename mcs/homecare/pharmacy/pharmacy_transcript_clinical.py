@@ -249,7 +249,7 @@ def _speaker_hint_for_span(effective_spans: list[dict], position_map: list[dict]
     }
 
 
-def _resolve_live_fact(db, *, patient_id: int, fact_id: int, actor_context: dict, allowed) -> dict:
+def _resolve_live_fact(db, *, patient_id: int, visit_id: int | None, fact_id: int, actor_context: dict, allowed) -> dict:
     """聞き取り事実1件の生存・権限・出典整合を検証して返す。閲覧不可・撤回・版不一致時は ok=False。"""
     if not positive(fact_id):
         return {"ok": False, "reason": "invalid_fields", "fact_id": fact_id}
@@ -263,7 +263,7 @@ def _resolve_live_fact(db, *, patient_id: int, fact_id: int, actor_context: dict
         "WHERE f.fact_id=? AND f.patient_id=?",
         (fact_id, patient_id),
     ).fetchone()
-    if row is None:
+    if row is None or (visit_id is not None and row["visit_id"] != visit_id):
         return {"ok": False, "reason": "not_found", "fact_id": fact_id}
     item = dict(row)
     if item["visit_status"] == "cancelled":
@@ -320,6 +320,17 @@ def _resolve_live_fact(db, *, patient_id: int, fact_id: int, actor_context: dict
         return {"ok": False, "reason": "source_unavailable", "fact_id": fact_id}
     live.update(is_corrected=False, has_gap=False, playable=False, segment_n=None, correction_version=None)
     return {"ok": True, "reason": None, "fact": live}
+
+
+def _require_visit_fact(db, *, patient_id, visit_id, fact_id, actor_context, allowed) -> dict:
+    result = _resolve_live_fact(
+        db, patient_id=patient_id, visit_id=visit_id, fact_id=fact_id, actor_context=actor_context, allowed=allowed
+    )
+    if not result["ok"]:
+        if result["reason"] == "not_found":
+            raise ValueError("not_found")
+        raise Conflict("version_conflict")
+    return result["fact"]
 
 
 # ---- VA40 (#1699): 発言から希望/家族報告/予定の分離と冪等バッチ保存 ----
@@ -913,7 +924,10 @@ def compare_conflicting_claims(
         claims = []
         unavailable: list[dict] = []
         for fid in ordered_ids:
-            res = _resolve_live_fact(db, patient_id=patient_id, fact_id=fid, actor_context=actor_context, allowed=allowed)
+            # 申告の比較だけは訪問をまたぐ。各申告に出典の訪問IDと訪問日を返す。
+            res = _resolve_live_fact(
+                db, patient_id=patient_id, visit_id=None, fact_id=fid, actor_context=actor_context, allowed=allowed
+            )
             if not res["ok"]:
                 unavailable.append({"fact_id": fid, "reason": res["reason"]})
                 continue
@@ -1273,16 +1287,9 @@ def link_leftover_claim_to_prescription(
         visit_date = visit["visit_date"]
         storage_clean = _clean_text(storage_location, "storage_location", 200)
 
-        fact_res = _resolve_live_fact(
-            db, patient_id=patient_id, fact_id=record_id(fact_id), actor_context=actor_context, allowed=allowed
+        fact = _require_visit_fact(
+            db, patient_id=patient_id, visit_id=visit_id, fact_id=record_id(fact_id), actor_context=actor_context, allowed=allowed
         )
-        if not fact_res["ok"]:
-            if fact_res["reason"] == "not_found":
-                raise ValueError("not_found")
-            raise Conflict("version_conflict")
-        fact = fact_res["fact"]
-        if fact["visit_id"] != visit_id:
-            raise ValueError("not_found")
         quote = fact["quote"]
         quote_norm = _norm_drug_text(quote)
 
@@ -1599,7 +1606,9 @@ def reconcile_night_prn_timeline(
         entries = []
         unavailable: list[dict] = []
         for fid in ordered_ids:
-            res = _resolve_live_fact(db, patient_id=patient_id, fact_id=fid, actor_context=actor_context, allowed=allowed)
+            res = _resolve_live_fact(
+                db, patient_id=patient_id, visit_id=visit_id, fact_id=fid, actor_context=actor_context, allowed=allowed
+            )
             if not res["ok"]:
                 unavailable.append({"fact_id": fid, "reason": res["reason"]})
                 continue
@@ -1756,7 +1765,9 @@ def record_night_link_tx(
     op_id = _validate_operation_id(operation_id)
 
     existing = db.execute(
-        "SELECT * FROM pharmacy_transcript_night_links WHERE operation_id=?",
+        "SELECT l.*, f.visit_id AS source_visit FROM pharmacy_transcript_night_links l "
+        "LEFT JOIN pharmacy_hearing_facts f ON f.patient_id=l.patient_id AND f.fact_id=l.fact_id "
+        "WHERE l.operation_id=?",
         (op_id,),
     ).fetchone()
     if existing is not None:
@@ -1774,15 +1785,14 @@ def record_night_link_tx(
             and existing["actor"] == staff_id
         ):
             rec = dict(existing)
+            # 開発中の版で別の訪問に結び付けた結果は再送でも返さない。正しい控えの再送では出典を再採用しない。
+            if rec.pop("source_visit") != visit_id:
+                raise ValueError("not_found")
             rec["idempotent"] = True
             return rec
         raise Conflict("version_conflict")
 
-    fact_res = _resolve_live_fact(db, patient_id=patient_id, fact_id=fid, actor_context=actor_context, allowed=allowed)
-    if not fact_res["ok"]:
-        if fact_res["reason"] == "not_found":
-            raise ValueError("not_found")
-        raise Conflict("version_conflict")
+    _require_visit_fact(db, patient_id=patient_id, visit_id=visit_id, fact_id=fid, actor_context=actor_context, allowed=allowed)
     latest_link_id = db.execute(
         "SELECT MAX(link_id) FROM pharmacy_transcript_night_links WHERE patient_id=? AND visit_id=? AND fact_id=?",
         (patient_id, visit_id, fid),

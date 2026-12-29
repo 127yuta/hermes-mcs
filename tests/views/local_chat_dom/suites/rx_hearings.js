@@ -169,7 +169,22 @@ async function memoChanged() {
     panel.querySelector(".hearing-choices").ontoggle();
     assert.equal(panel.querySelector(".hearing-memo").open, true);
     const saving = button(panel, "メモを保存").onclick();
+    h.review(() => false);
+    const checkLeaving = async edited => {
+      await sandbox.leaveEditors(panel, () => assert.fail("戻る must keep the editor"), {reloading: true});
+      const {fields, description} = h.reviews.at(-1);
+      const counts = Object.fromEntries(fields);
+      assert.equal(counts["結果待ち"], "1か所");
+      assert.equal(counts["未保存"], edited ? "1か所" : undefined);
+      assert.equal(description.includes("未保存の入力は失われます"), edited);
+    };
+    await checkLeaving(false);
+    change(area, BODY);
+    await checkLeaving(true);
+    change(area, "合成の訂正");
+    await checkLeaving(false);
     change(area, "合成の訂正中の加筆");
+    await checkLeaving(true);
     release();
     await saving;
     assert.equal(area.value, "合成の訂正中の加筆");
@@ -445,6 +460,77 @@ async function clearDateErrorOnStartChange() {
   });
 }
 
+async function keepFollowupReceiptOnOtherSave() {
+  for (const late of [false, true]) await withHearing(async ({h, panel, visit}) => {
+    const reads = () => h.reads.filter(([route]) => route === "hc/pharmacy/hearings").length;
+    const view = panel.querySelector(".hearing-reuse");
+    h.answers["hc/pharmacy/hearing-reuse"] = {patient_id: 1, visit, fact_id: 11, version: 1, history: [], targets: []};
+    let operation, finish;
+    h.answers["hc/pharmacy/transcript-followup"] = params => {
+      if (params.part === "promises") return {items: [{target_kind: "carryover", target_id: 71, operation_id: operation}]};
+      return {items: [{fact_id: 11, available: true, quote: "合成の連絡", destinations: [
+        {purpose: "record", allowed: true, ranges: [[0, 5]], targets: [{target_id: 41, target_version: 2,
+          label: "訪問記録", fields: [{field: "guidance", label: "指導"}]}]},
+      ]}]};
+    };
+    h.writes["pharmacy/transcript-followup.promise"] = body => {
+      operation = body.operation_id;
+      return late ? new Promise(resolve => {finish = () => resolve({unknown: true});}) : {unknown: true};
+    };
+    h.writes["pharmacy/transcript-followup.reuse"] = body =>
+      ({ok: true, data: {record: {...body, use_id: 11, status: "saved", target_version: 3}}});
+    view.open = true;
+    await view.ontoggle();
+    const open = async label => {
+      const part = view.querySelectorAll("details").find(node => node.querySelector("summary")?.textContent === label);
+      part.open = true;
+      part.ontoggle();
+      await settle();
+    };
+    await open("約束を既存用件として登録");
+    await open("宛先別に必要範囲を個別再利用");
+    const summary = view.querySelector('[name="summary"]');
+    summary.value = "合成の要点";
+    const saving = button(view, "既存の用件として登録").onclick();
+    await settle();
+    assert.ok(sandbox.hasEditors(panel));
+    await button(view, "訪問記録へ個別保存").onclick();
+    await settle();
+    assert.equal(reads(), 1);
+    assert.match(content(panel), /ほかの保存結果を確認してから更新/);
+    h.review(() => false);
+    await button(panel, "保存した内容を確認する").onclick();
+    const decision = h.reviews.at(-1);
+    assert.equal(decision.title, "保存結果が未確認です");
+    assert.equal(decision.accept, "結果を待たずに閉じる");
+    assert.match(decision.description, /送信済みの内容は取り消せません/);
+    assert.match(decision.description, /画面を離れるとここで結果を確認できなく/);
+    assert.deepEqual([...decision.fields].map(([key]) => key), ["対象", "結果待ち"]);
+    const memo = panel.querySelector("textarea"), savedMemo = memo.value;
+    change(memo, "合成の未保存メモ");
+    await button(panel, "保存した内容を確認する").onclick();
+    const combined = h.reviews.at(-1);
+    assert.deepEqual([...combined.fields].map(([key]) => key), ["対象", "結果待ち", "未保存"]);
+    assert.match(combined.description, /未保存の入力は失われます/);
+    change(memo, savedMemo);
+    assert.equal(reads(), 1, "戻る keeps the original receipt");
+    if (late) finish();
+    await saving;
+    assert.ok(view.isConnected && sandbox.hasEditors(panel));
+    assert.equal(view.querySelector('[name="summary"]').value, "合成の要点");
+    await button(view, "保存結果を確認する").onclick();
+    await settle();
+    assert.equal(h.posts.length, 2);
+    assert.equal(reads(), 2, "the parent reloads only after both operations have settled");
+    assert.ok(!sandbox.hasEditors(panel));
+  }, (source, data) => {
+    data.items = [{fact_id: 11, version: 1, patient_id: 1, visit_id: 7, visit_date: "2026-12-10",
+      source_kind: "transcript", source_id: 8, source_version: 1, field: "seg:0:c:0", start: 0, end: 5,
+      quote: "合成の連絡", speaker: "patient", subject: "patient", kind: "statement", certainty: "direct",
+      purposes: ["record", "carryover"], withdrawn: 0, targets: []}];
+  });
+}
+
 async function comparesOnlyTwoOrMoreStatements() {
   for (const [facts, expected] of [[[31], []], [[31, 32], ["31,32"]]]) {
     await withHearing(async ({h, panel, visit}) => {
@@ -515,5 +601,5 @@ async function unavailableNightFactIsReadAgain() {
 }
 
 module.exports = [unavailableNightFactIsReadAgain, usageFollowsTheLatestCorrection, comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
-  correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave].map(test =>
+  correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave, keepFollowupReceiptOnOtherSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

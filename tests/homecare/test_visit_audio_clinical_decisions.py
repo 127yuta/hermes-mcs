@@ -1,7 +1,6 @@
 """完全合成データで VA40-VA43（使い道分離・申告並列比較・残薬処方照合・夜間頓用時系列）を検証する。"""
 from __future__ import annotations
 
-from dataclasses import replace
 import hashlib
 import secrets
 import sqlite3
@@ -158,21 +157,9 @@ def test_migration_0083_append_only_and_schema_contract(tmp_path):
     try:
         assert schema_contract.lint_migration_files(kit.REGISTRY.modules) == []
 
-        # 親統合で pharmacy_tables.TABLES へ追加される想定の 2 テーブル定義でスキーマ契約を検証する。
-        updated_modules = tuple(
-            replace(
-                mod,
-                tables={
-                    **pharmacy_tables.TABLES,
-                    "pharmacy_transcript_claim_resolutions": schema_contract.Table(schema_contract.APPEND_ONLY),
-                    "pharmacy_transcript_night_links": schema_contract.Table(schema_contract.APPEND_ONLY),
-                },
-            )
-            if mod.name == "pharmacy"
-            else mod
-            for mod in kit.REGISTRY.modules
-        )
-        assert schema_contract.lint_tables(db, updated_modules) == []
+        for table in ("pharmacy_transcript_claim_resolutions", "pharmacy_transcript_night_links"):
+            assert pharmacy_tables.TABLES[table] == schema_contract.Table(schema_contract.APPEND_ONLY)
+        assert schema_contract.lint_tables(db, kit.REGISTRY.modules) == []
 
         actor, patient = kit.staff_and_patient(db)
         visit = homecare_visits.create(
@@ -326,7 +313,7 @@ def test_va40_usage_context_and_idempotent_batch_save(tmp_path):
         db.close()
 
 
-def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
+def test_hearing_shows_current_text_but_reports_exclude_reverted_quotes(tmp_path, monkeypatch):
     import homecare_transcript_curation as curation
     import pharmacy_hearings as hearings
 
@@ -342,11 +329,11 @@ def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
         corrected = "朝の薬AAが残っています。"
         audio_id = _seed_transcript(db, actor, patient, visit, original)
 
-        def change(version, action, **values):
+        def change(version, action, *, start=0, end=2, **values):
             with homecare_store.transaction(db):
                 return curation.add_correction_tx(
                     db, actor_context=ctx, actor=actor, patient_id=patient, visit_id=visit, audio_id=audio_id,
-                    transcript_version=1, segment_n=0, char_start=0, char_end=2, expected_version=version,
+                    transcript_version=1, segment_n=0, char_start=start, char_end=end, expected_version=version,
                     operation_id=f"synthetic-correction-{version}", action=action, **values,
                 )
 
@@ -358,14 +345,76 @@ def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
         saved = change(0, "correct", corrected_text="朝の")
         assert sources(ctx) == [corrected]
         assert not sources(None)
-        for text in (original, corrected):
+
+        def allowed(text):
             fact = {"visit_id": visit, "source_kind": "transcript", "quote": text}
-            assert not ts.report_excerpt_allowed(db, fact, 0, len(text))
+            return ts.report_excerpt_allowed(db, fact, 0, len(text))
+
+        unrelated = "次回は書類をお持ちください。"
+        assert allowed(unrelated)
+        assert not allowed(original) and not allowed(corrected)
         change(1, "revert", reverts_correction_id=saved["correction_id"])
         assert sources(ctx) == [original]
         assert not sources(None)
+        assert allowed(unrelated)
+        assert not allowed(original) and not allowed(corrected)
+        copied = {"visit_id": visit, "source_kind": "record", "field": "guidance", "quote": corrected}
+        assert not ts.report_excerpt_allowed(db, copied, 0, 4, inserted=corrected[:4] + " は確認済み")
+
+        # 2箇所の訂正と片方だけ取り消した中間の版も対象。成立しなかった組合せは除外しない。
+        evening = change(2, "correct", corrected_text="夕の")
+        other = change(3, "correct", start=3, end=5, corrected_text="BB")
+        change(4, "revert", reverts_correction_id=evening["correction_id"])
+        change(5, "needs_check", start=4, end=5)
+        assert sources(ctx) == ["合成薬BBが残っています。"]
+        change(6, "revert", start=3, end=5, reverts_correction_id=other["correction_id"])
+        assert sources(ctx) == [original]
+        before = db.total_changes
+        for text in (original, corrected, "夕の薬AAが残っています。", "夕の薬BBが残っています。", "合成薬BBが残っています。"):
+            assert not allowed(text)
+        assert allowed("朝の薬BBが残っています。") and allowed(unrelated)
+        monkeypatch.setattr(curation, "original_span_digest", lambda *_: "0" * 64)
+        assert not allowed(unrelated)
+        assert db.total_changes == before
     finally:
         db.close()
+
+
+def test_reverted_correction_blocks_existing_report_quote_until_replaced(db, monkeypatch):
+    import homecare_documents
+    import homecare_transcript_curation as curation
+    from homecare_document_context import ContextError
+    from test_pharmacy_reuse import BODY, choice, reports, save
+
+    world, args, docs = reports(db, monkeypatch)
+    actor, patient, visit, _ = args
+    original = "合成の予定"
+    audio_id = _seed_transcript(db, actor, patient, visit, original)
+    end = BODY.index("、")
+    use = save(db, choice(db, args, "doctor", end=end))
+    draft = world.get(docs[0])
+    assert not draft["problems"] and draft["values"]["key_message"] == BODY[:end]
+
+    def change(version, action, **values):
+        with homecare_store.transaction(db):
+            return curation.add_correction_tx(
+                db, actor_context={"staff_id": actor, "auth_method": "session"}, actor=actor, patient_id=patient,
+                visit_id=visit, audio_id=audio_id, transcript_version=1, segment_n=0, char_start=0, char_end=len(original),
+                expected_version=version, operation_id=f"synthetic-report-{version}", action=action, **values,
+            )
+
+    corrected = change(0, "correct", corrected_text=BODY[:end])
+    assert "evidence_missing" in world.get(draft)["problems"]
+    change(1, "revert", reverts_correction_id=corrected["correction_id"])
+    stale = world.get(draft)
+    assert "evidence_missing" in stale["problems"] and stale["status"] == "draft"
+    with pytest.raises(ContextError, match="evidence_missing"):
+        world.confirm(stale)
+    with homecare_store.transaction(db):
+        homecare_documents.save_draft_tx(db, kit.REGISTRY, draft["document_id"], {"key_message": ""}, actor=actor,
+                                         expected_version=stale["version"], removed_hearing_uses=[use["use_id"]])
+    save(db, choice(db, args, "doctor", start=BODY.index("来月")))
+    assert world.confirm(world.get(draft))["status"] == "confirmed"
 
 
 def test_a_confirmed_speaker_is_offered_for_the_chosen_words(tmp_path):
@@ -766,6 +815,66 @@ def test_the_small_hours_follow_the_evening_of_the_same_night():
     evening, small, morning, next_evening = (
         ("2026-12-01", "23時"), ("2026-12-02", "2時"), ("2026-12-02", "朝7時"), ("2026-12-02", "22時"))
     assert _clock_order(next_evening, morning, small, evening) == [evening, small, morning, next_evening]
+
+
+def test_va43_night_usage_only_counts_the_visit_that_supplied_each_fact(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        facts = []
+        for start in ("09:00", "16:00"):
+            visit = homecare_visits.create(
+                db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                   "visit_date": DAY, "start_time": start}, actor=actor,
+            )
+            body = "夜中に合成薬BBを使いました。"
+            aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+            fid = _save_fact(db, actor=actor, actor_ctx=ctx, patient=patient, visit=visit["visit_id"],
+                             visit_version=visit["version"], audio_id=aid, body=body)
+            facts.append((visit["visit_id"], fid))
+        (morning, first), (evening, second) = facts
+
+        def read():
+            route = "pharmacy/transcript-night-prn"
+            query = urlencode({"patient": patient, "visit": morning, "fact_ids": f"{second},{first}"})
+            return homecare_api.read(db, route, local_chat_homecare._read_params(route, query),
+                                     registry=kit.REGISTRY, actor_context=ctx)
+
+        def save(fact, op, event_key="event"):
+            data = {"actor": actor, "patient": patient, "visit": morning, "fact_id": fact, "operation_id": op,
+                    "category": "usage_report", "link_state": "linked", "event_key": event_key, "expected_link_id": None}
+            return homecare_api.write(db, "pharmacy/transcript-night-link.save", data, registry=kit.REGISTRY,
+                                      allowed=None, actor_context={"resident": True, **ctx})["record"]
+
+        before = db.total_changes
+        with pytest.raises(ValueError, match="not_found"):
+            save(second, "op-wrong-visit-001")
+        assert db.total_changes == before
+        saved = save(first, "op-same-visit-001")
+        assert save(first, "op-same-visit-001") == {**saved, "idempotent": True}
+        # 修正前の関連付けが残っていても、表示・集計・再送から除く。履歴は削除しない。
+        with homecare_store.transaction(db):
+            db.execute(
+                "INSERT INTO pharmacy_transcript_night_links("
+                "patient_id,visit_id,fact_id,category,link_state,event_key,operation_id,actor,created_at) "
+                "VALUES(?,?,?,'usage_report','linked','another','op-old-visit-001',?,?)",
+                (patient, morning, second, actor, time.time()),
+            )
+        before = db.total_changes
+        with pytest.raises(ValueError, match="not_found"):
+            save(second, "op-old-visit-001", "another")
+        result = read()
+        assert [row["fact_id"] for row in result["timeline"]] == [first]
+        assert result["unavailable"] == [{"fact_id": second, "reason": "not_found"}]
+        assert result["usage_summary"]["reported_usage_count"] == 1
+        assert db.total_changes == before
+        claims = tc.compare_conflicting_claims(
+            db, patient_id=patient, visit_id=morning, fact_ids=[first, second], actor_context=ctx, allowed=None
+        )
+        assert [row["visit_id"] for row in claims["claims"]] == [morning, evening]
+    finally:
+        db.close()
 
 
 def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path):

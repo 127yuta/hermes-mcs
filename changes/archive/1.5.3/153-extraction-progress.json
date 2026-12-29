@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "新着が続くと古い投稿の抽出が始まらない問題を修正",
+  "summary": "意味解析の待ち行列が空のときや品質確認だけが続くときも、投稿の抽出が進めば古い投稿に順番が回ります。",
+  "upgrade": "設定の変更は不要です。解析の対象、既読化、外部送信の条件と費用の上限は変わりません。",
+  "details": ["抽出結果を保存したときや保存を待つ結果ができたときから、古い投稿を優先する回までの回数を数えます。意味解析を優先する時間は延ばしません。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/extract/llm/extract_llm_resident.py", "tests/semantic/test_semantic_backlog_budget.py", "docs/guides/CLOUD_LLM.md"]
+}
