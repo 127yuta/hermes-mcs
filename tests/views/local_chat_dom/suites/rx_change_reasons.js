@@ -275,6 +275,90 @@ async function medicationCorrection() {
   } finally {done();}
 }
 
+async function medicationCorrectionUndo() {
+  const hold = {relation: "hold", previous: medPlan.previous, starts_on: medPlan.starts_on,
+    timings: [], evidence: "prescription", confirmation: "confirmed"};
+  for (const item of [medPlan, hold]) for (const undo of ["reapply", "editor", "list"]) {
+    const {h, med, set, form, submit, done} = medicationCase([item]);
+    try {
+      await settle();
+      const edit = async () => {med.targets()[0].click(); await settle();};
+      await edit();
+      set({relation: item === medPlan ? "add" : "stop"});
+      button(form, "訂正して反映").click();
+      assert.equal(med.collect().medication_withdrawals[0].reason, "correction");
+      if (undo === "list") button(form, "変更1の訂正を取り消す").click();
+      else {
+        await edit();
+        if (undo === "reapply") {
+          set({relation: item.relation});
+          button(form, "変更を反映").click();
+        } else {
+          assert.doesNotMatch(content(med.panel.querySelector(".rx-med-actions")), /この変更を外す|撤回/);
+          button(form, "この訂正を取り消す").click();
+        }
+      }
+      assert.ok(!med.editing);
+      assert.equal(document.activeElement, med.targets()[0]);
+      assert.deepEqual(JSON.parse(JSON.stringify(med.collect())), {medication_changes: [item]}, undo);
+      assert.doesNotMatch(content(med.panel), /取り消す/);
+      await edit();
+      assert.match(content(med.panel.querySelector(".rx-med-actions")), /この変更を撤回.*対象違いで撤回/s);
+      button(med.panel, "やめる").click();
+      await submit();
+      const review = h.reviews[0].controls.map(content).join(" ");
+      assert.match(review, /薬の変更1/);
+      assert.doesNotMatch(review, /変更1を訂正|変更1を撤回|服用期間の確定が解除/);
+      const values = h.updated()[0][1].values;
+      assert.deepEqual(values.medication_changes, [item]);
+      assert.equal(values.medication_withdrawals, undefined);
+    } finally {done();}
+  }
+}
+
+async function medicationCorrectionTargets() {
+  const local = {...medPlan, previous: {position: 2}, relation: "replace"};
+  const {h, grid, med, set, form, submit, done} = medicationCase([local, medPlan]);
+  try {
+    await settle();
+    med.targets()[1].click();
+    button(form, "対象違いで撤回").click();
+    med.targets()[0].click();
+    set({relation: "switch", ends_on: ""});
+    button(form, "訂正して反映").click();
+    const [a, b] = grid.rows();
+    a.before(b);
+    grid.edited();
+    med.targets()[0].click();
+    set({relation: "replace", ends_on: "2027-01-09"});
+    button(form, "変更を反映").click();
+    assert.equal(med.collect().medication_withdrawals.length, 2, "the end still differs");
+    med.targets()[0].click();
+    set({ends_on: local.ends_on});
+    button(form, "変更を反映").click();
+    assert.deepEqual(JSON.parse(JSON.stringify(med.collect())), {
+      medication_changes: [{...local, position: 2, previous: {position: 1}}],
+      medication_withdrawals: [{number: 2, reason: "wrong_target"}]});
+    button(form, "変更2の対象違いを取り消す").click();
+    med.targets()[0].click();
+    set({starts_on: "2027-01-07"});
+    button(form, "訂正して反映").click();
+    grid.removeRow(b);
+    med.targets()[0].click();
+    button(form, "この訂正を取り消す").click();
+    assert.equal(med.collect().medication_changes[0], null, "undo must not adopt a new occupant");
+    assert.equal(med.collect().medication_withdrawals, undefined);
+    await submit();
+    assert.equal(h.reviews.length, 0);
+    med.targets()[0].click();
+    button(form, "この変更を撤回").click();
+    await submit();
+    const values = h.updated()[0][1].values;
+    assert.deepEqual(values.medication_changes, [medPlan]);
+    assert.deepEqual(values.medication_withdrawals, [{number: 1, reason: "withdrawn"}]);
+  } finally {done();}
+}
+
 async function medicationDoseBinding() {
   for (const amount of ["1.0", "０１．００"]) {
     const {h, grid, med, form, rx, field, submit, done} = medicationCase();
@@ -1060,6 +1144,35 @@ async function medicationInjection() {
   } finally {view.remove(); done();}
 }
 
+async function medicationOverlapTimings() {
+  const meals = ["morning", "noon", "evening"], stored = [...meals].sort();
+  const portions = ["1", "2", "3"], codes = ["C1", "", "C3"];
+  const line = rxElectronicLine("合成薬Ａ", {entry: RX_TEST_MEALS, timings: stored, amount: "6", portions, portion_codes: codes});
+  const {h, form, grid, med, prior, done} = medicationCase([], true, [line]);
+  try {
+    await settle();
+    h.type(form, "０１．００", grid.rows()[0].portions[0]);
+    for (const [name, changes, expected] of [
+      ["stored order", {}, false],
+      ["display order", {timings: meals}, false],
+      ["same amounts", {dosage: {...line.dosage, portions: ["1.0", "２.０", "3"]}}, false],
+      ["different time", {timings: ["bedtime", "morning", "noon"]}, true],
+      ["different portions", {dosage: {...line.dosage, portions: ["3", "2", "1"]}}, true],
+      ["different portion codes", {portion_codes: ["C1", "C3", ""]}, true],
+      ["non-overlapping", {timings: ["bedtime"], per_day: 1}, false],
+    ]) {
+      const other = {...prior, lines: [{...line, ...changes}]};
+      const original = JSON.stringify(other);
+      await med.compare(other, new Map([[other.prescription_id, other]]), () => true);
+      assert.equal(!!med.panel.querySelector(".rx-med-hints").querySelector("button"), expected, name);
+      assert.equal(JSON.stringify(other), original);
+      assert.deepEqual(Array.from(grid.collect().lines[0].timings), meals);
+      assert.equal(grid.rows()[0].portions[0].value, "０１．００");
+      assert.equal(med.collect().medication_changes, undefined);
+    }
+  } finally {done();}
+}
+
 async function medicationOverlap() {
   const {h, grid, med, form, field, set, prior, done} = medicationCase([]);
   try {
@@ -1135,7 +1248,10 @@ module.exports = [
   whenPharmacy(collected("1760 retain the injection route and method through each review", medicationInjection)),
   whenPharmacy(collected("1760 an explicit resumption uses only an exact current reason pair", medicationReasonPair)),
   whenPharmacy(collected("1760 product overlap offers comparison only, stop follows the old row", medicationOverlap)),
+  whenPharmacy(collected("1760 compare timing sets but keep portions and their codes in order", medicationOverlapTimings)),
   whenPharmacy(collected("1760 correct a total to an addition and review the exact pair", medicationCorrection)),
+  whenPharmacy(collected("1760 restore a registered decision without a correction or withdrawal", medicationCorrectionUndo)),
+  whenPharmacy(collected("1760 undo only the matching correction across row moves and removals", medicationCorrectionTargets)),
   whenPharmacy(collected("1760 preserve both rows across reordering and require explicit withdrawal", medicationBinding)),
   whenPharmacy(collected("1760 unresolved instruction and old-only hold stay separate", medicationFromMenu)),
   whenPharmacy(collected("1760 day and edition specific timing history", medicationHistory)),

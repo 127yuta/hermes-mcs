@@ -240,6 +240,13 @@ function rxMedicationDosage(dose) {
     portions: dose.portions.map(value => rxReviewedAmount(value)), conversion: rxReviewedAmount(dose.conversion, true),
     unit: dose.unit.normalize("NFKC"), standard_unit: dose.standard_unit.normalize("NFKC")};
 }
+// The ledger sorts the checked times by key. Portions and their codes stay paired in recorded order.
+const rxMedicationTimings = line => [...(line.timings || [])].sort();
+function rxMedicationDoseKey({line, rx, displayPosition, position}) {
+  const dosage = rxMedicationDosage(line.dosage);
+  const codes = dosage?.portions?.length ? rxViewPortionCodes({...line, dosage}, rx, displayPosition || position) : null;
+  return [dosage, rxMedicationTimings(line), codes?.some(Boolean) ? codes : null];
+}
 function rxMedicationSameDirections(left, right) {
   const reviewed = line => line && {...line, dosage: rxMedicationDosage(line.dosage)};
   return rxMedicationLineMatches(reviewed(left), reviewed(right));
@@ -284,7 +291,7 @@ function rxMedicationChoices(source, lines, after, links) {
   function locate(line, position, side) {
     // The server derives the display dose from the structured dosage.
     const identity = [line.drug_name, line.code_system, line.drug_code, line.line_kind, rxMedicationDosage(line.dosage) ?? line.dose,
-      line.route, line.administration, line.usage, line.direction, [...(line.timings || [])].sort(), line.per_day,
+      line.route, line.administration, line.usage, line.direction, rxMedicationTimings(line), line.per_day,
       line.interval_days, line.days, line.times, line.started_on, line.ended_on, line.origin_position, line.portion_codes]
       .map(value => value ?? null);
     let course = courses.find(item => rxEqual(item.identity, identity));
@@ -445,13 +452,18 @@ function rxMedicationEditor(grid, patient, current) {
     const medication_withdrawals = [...removed].map(([number, reason]) => ({number, reason}));
     return {medication_changes, ...(removed.size && {medication_withdrawals})};
   }
+  function unlinked(entry) {
+    if (entry.corrects) return "この訂正を取り消し、登録時の判断を確認してください。";
+    if (entry.number) return "原本を確認し、必要なら登録済みの変更を撤回してください。";
+    return "この変更を外し、原本から指定し直してください。";
+  }
   function problems(issue, fields) {
     if (drafting) issue(drafting.first, "薬の変更を反映するか「やめる」を選んでください。");
     if (!entries.length && !removed.size) return;
     const rows = rxMedicationRows(grid);
     for (const entry of entries) {
       const target = buttons.get(entry);
-      if (!rxMedicationValue(entry, rows)) issue(target, "薬・用量・用法か対象行が変わりました。変更を外し、原本から指定し直してください。");
+      if (!rxMedicationValue(entry, rows)) issue(target, "薬・用量・用法か対象行が変わりました。" + unlinked(entry));
       if (!rxMedicationClinical() && (entry.item.confirmation === "confirmed" || entry.item.reason_id)) {
         issue(target, "この変更を含む訂正は確定権限のある薬剤師が行ってください。");
       }
@@ -465,6 +477,14 @@ function rxMedicationEditor(grid, patient, current) {
       issue(buttons.get(entries[+index - 1] || entries[0]) || stop,
         text[part] || "薬ごとの変更と訂正前の行を確認してください。", entries[+index - 1] ? "薬の変更" + index + "　" : "");
     }
+  }
+  function restore(number) {
+    if (!removed.delete(number)) return;
+    entries = entries.filter(entry => entry.corrects !== number);
+    const index = entries.findIndex(entry => (entry.number || entry.corrects || Infinity) > number);
+    const original = saved.get(number);
+    entries.splice(index < 0 ? entries.length : index, 0, original);
+    commit(original);
   }
   function renderEntries(changes) {
     buttons.clear();
@@ -481,12 +501,7 @@ function rxMedicationEditor(grid, patient, current) {
     });
     for (const [n, reason] of removed) {
       const undo = button(`変更${n}の${RX_MED_WITHDRAW[reason]}を取り消す`, () => {
-        if (!grid.changeScope()() || drafting) return;
-        if (!removed.delete(n)) return;
-        entries = entries.filter(entry => entry.corrects !== n);
-        const index = entries.findIndex(entry => (entry.number || entry.corrects || Infinity) > n);
-        entries.splice(index < 0 ? entries.length : index, 0, saved.get(n));
-        commit(saved.get(n));
+        if (grid.changeScope()() && !drafting) restore(n);
       });
       list.append(undo);
     }
@@ -504,7 +519,7 @@ function rxMedicationEditor(grid, patient, current) {
     hints.replaceChildren();
     // A shared code can call attention to a possible overlap. It never sets the relation.
     const prior = compared ? rxMedicationStored(compared).map(row =>
-      ({...row, reviewedDose: rxMedicationDosage(row.line.dosage)})) : [];
+      ({...row, reviewedDose: rxMedicationDoseKey(row)})) : [];
     for (const row of rows) {
       const a = row.line;
       const possible = other => {
@@ -514,9 +529,8 @@ function rxMedicationEditor(grid, patient, current) {
           !(row.slots?.length && other.slots?.length && !row.slots.some(slot => other.slots.includes(slot)));
       };
       const local = rows.slice(0, row.position - 1).filter(possible);
-      const dose = prior.length && rxMedicationDosage(a.dosage);
-      const matching = prior.filter(other => possible(other) &&
-        (!rxEqual(dose, other.reviewedDose) || !rxEqual(a.timings, other.line.timings)));
+      const dose = prior.length && rxMedicationDoseKey(row);
+      const matching = prior.filter(other => possible(other) && !rxEqual(dose, other.reviewedDose));
       const candidates = [...local, ...matching].filter(other => !changes.some(item => item &&
         (item.position === row.position && rxEqual(item.previous, rxMedicationRef(other)) ||
         !other.prescription_id && item.position === other.position && item.previous?.position === row.position &&
@@ -734,22 +748,30 @@ function rxMedicationEditor(grid, patient, current) {
       grid.changed();
       focus(buttons.get(entry) || source?.inputs.drug_name || stop);
     });
+    const undoCorrection = () => {
+      if (!valid()) return;
+      close();
+      restore(entry.corrects);
+    };
     const apply = button(entry?.number ? "訂正して反映" : "変更を反映", () => {
       if (!valid()) return fail(first, "入力画面か権限が変わりました。「やめる」で閉じ、もう一度指定してください。");
       const before = options.get(first.value);
       const live = rxMedicationRows(grid);
-      if (!sameRows(live) || entry && !rxMedicationValue(entry, live)) {
+      const active = entry && rxMedicationValue(entry, live);
+      if (!sameRows(live) || entry && !active) {
         return fail(first, "対象行が変わりました。閉じて原本から指定し直してください。");
       }
       const next = rxMedicationInput({before, after, oldOnly, clinical, reasons, first, role, relation, evidence, confirmation,
         pending, start, end, from, to, slots, reason}, fail);
       if (!next) return;
-      const updated = {before, after, item: next, corrects: entry?.number || entry?.corrects};
-      if (entry && rxEqual(rxMedicationValue(entry, live), rxMedicationValue(updated, live))) return cancel.click();
+      if (rxEqual(active, next)) return cancel.click();
+      // Compare both references in the live order, never against the original ordinals.
+      if (entry?.corrects && rxEqual(rxMedicationValue(saved.get(entry.corrects), live), next)) return undoCorrection();
       if (next.reason_id && retainedOnly(reasons.get(reason.value))) {
         return fail(reason, "判断を変えるときは登録時の変更理由を使えません。今回の根拠を選び直してください。");
       }
       if (entry?.number && !clinical) return fail(first, "登録済みの変更の訂正には薬剤師の確定権限が必要です。");
+      const updated = {before, after, item: next, corrects: entry?.number || entry?.corrects};
       if (entry?.number) removed.set(entry.number, "correction");
       if (entry) entries.splice(entries.indexOf(entry), 1, updated);
       else entries.push(updated);
@@ -757,24 +779,24 @@ function rxMedicationEditor(grid, patient, current) {
       commit(updated);
     }, "button");
     const actions = el("div", null, "rx-med-actions", apply, cancel);
-    if (entry) {
-      const withdraw = why => {
-        if (!valid() || (entry.number || entry.corrects) && !clinical) return;
+    if (entry?.corrects) actions.append(button("この訂正を取り消す", undoCorrection));
+    else if (entry) {
+      const remove = why => {
+        if (!valid() || entry.number && !clinical) return;
         if (entry.number) removed.set(entry.number, why);
-        if (entry.corrects) removed.set(entry.corrects, why);
         entries.splice(entries.indexOf(entry), 1);
         close();
         commit();
       };
-      if (!entry.number) actions.append(button("この変更を外す", () => withdraw("withdrawn")));
-      else if (clinical) actions.append(button("この変更を撤回", () => withdraw("withdrawn")),
-        button("対象違いで撤回", () => withdraw("wrong_target")));
+      if (!entry.number) actions.append(button("この変更を外す", () => remove()));
+      else if (clinical) actions.append(button("この変更を撤回", () => remove("withdrawn")),
+        button("対象違いで撤回", () => remove("wrong_target")));
     }
     // A different medicine may already occupy the old ordinal. Show the original
     // decision alone, without allowing a select to resolve the new occupant.
     if (entry && (!rxMedicationValue(entry, rows) || entry.number && !clinical)) {
       const message = entry.number && !clinical ? "登録済みの変更の訂正には薬剤師の確定権限が必要です。" :
-        "元の行と照合できません。この変更を外し、必要な指示を入れ直してください。";
+        "元の行と照合できません。" + unlinked(entry);
       apply.remove();
       session.first = cancel;
       pair.append(rxMedicationPair(item, original?.line && original, entry.after));

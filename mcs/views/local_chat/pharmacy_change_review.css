@@ -103,6 +103,7 @@
   min-height: var(--size-44);
 }
 .rx-med-slots { padding: 0; border: 0; margin: 0; }
+.rx-med-slots legend { padding-inline: 0; }
 .rx-med-slots label { display: inline-flex; align-items: center; gap: var(--space-4); }
 .rx-med-details > summary { cursor: pointer; align-content: center; }
 .rx-med-events, .rx-change-entry { min-width: 0; overflow-wrap: anywhere; }
