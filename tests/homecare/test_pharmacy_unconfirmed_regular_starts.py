@@ -25,6 +25,11 @@ def _prn(pos, rp_no):
     prn = {"line_kind": "prn", "form": "2", "direction": {"form": "2", "supplements": []}, "started_on": None, "ended_on": None}
     return _entry(pos, rp_no, cur_days=None, cur_extra=prn, prev_extra=dict(prn))
 
+def _carried(row, **kw):
+    """前回の適用結果の行を今回行として渡し直す。"""
+    keys = ("started_on", "ended_on", "origin", "reference_prescription_id", "reference_previous_version", "reference_previous_ended_on")
+    return _entry(row["position"], row["rp_no"], cur_extra={k: row[k] for k in keys if k in row}, **kw)
+
 class UnconfirmedRegularStartsTest(unittest.TestCase):
     def setUp(self):
         self.current = {"issued_on": "2026-01-14", "prescription_kind": "regular"}
@@ -88,7 +93,8 @@ class UnconfirmedRegularStartsTest(unittest.TestCase):
         tie = mod.plan_candidates(self.current, [_entry(1, 1, prev_end="2026-01-14"), _entry(2, 2, prev_end="2026-01-10")])
         picked = mod.plan_candidates(self.current, [_entry(1, 1), _entry(2, 2, prev_end="2026-01-10")], reference_ended_on="2026-01-10")
         self.assertEqual([g["rp_no"] for g in picked["eligible_rps"]], [2])
-        replan = mod.plan_candidates(self.current, [_entry(1, 1, cur_extra={"started_on": "2026-01-15", "ended_on": "2026-01-28", "origin": "manual_batch_start"})])
+        replan = mod.plan_candidates(self.current, [_entry(1, 1, cur_extra={"started_on": "2026-01-15", "ended_on": "2026-01-28", "origin": "manual_batch_start",
+                                                                       "reference_prescription_id": 101, "reference_previous_version": 2, "reference_previous_ended_on": "2026-01-14"})])
         self.assertEqual((replan["eligible_rps"], replan["excluded_rps"][0]["reasons"], replan["lines"][0]["started_on"]), ([], ["existing_period_preserved"], "2026-01-15"))
         dup = mod.plan_candidates(self.current, [_entry(1, 1, prev_extra={"stored_position": 5}), _entry(2, 2, prev_extra={"stored_position": 5})])
         self.assertEqual((tie["eligible_rps"], [g["reasons"] for g in tie["excluded_rps"]], all("duplicate" in g["reasons"] for g in dup["excluded_rps"])), ([], [["different_previous_end"], ["different_previous_end"]], True))
@@ -116,7 +122,7 @@ class UnconfirmedRegularStartsTest(unittest.TestCase):
         with_auto["lines"].append({**edited["lines"][2], "position": 4, "rp_no": 4, "started_on": "2026-01-15", "ended_on": "2026-01-28", "origin": "auto"})
         with_auto_before = deepcopy(with_auto)
         for label, result, inv, reason in (("undo", mod.undo_batch_start(with_auto), False, None), ("ver", mod.reconcile_previous_version(with_auto, 3, previous_prescription_id=101), True, "previous_version_mismatch"),
-                                           ("conf", mod.reconcile_previous_version(with_auto, 2, previous_period_confirmed=True), True, "previous_period_confirmed"), ("dis", mod.reconcile_previous_version(with_auto, 2, disabled=True), True, "disabled")):
+                                           ("conf", mod.reconcile_previous_version(with_auto, 2, previous_prescription_id=101, previous_period_confirmed=True), True, "previous_period_confirmed"), ("dis", mod.reconcile_previous_version(with_auto, 2, previous_prescription_id=101, disabled=True), True, "disabled")):
             with self.subTest(label=label):
                 self.assertEqual(with_auto, with_auto_before)
                 rp_map = {r["rp_no"]: r for r in result["lines"]}
@@ -141,13 +147,94 @@ class UnconfirmedRegularStartsTest(unittest.TestCase):
             (mod.apply_batch_start, ({**plan, "lines": ["broken"]}, [1], "2026-01-15"), {}), (mod.apply_batch_start, ({**plan, "eligible_rps": [{"rp_no": 1}]}, [1], "2026-01-15"), {}),
             (mod.edit_rp_start, (plan, 99, "2026-01-15"), {}), (mod.edit_rp_start, (plan, True, "2026-01-15"), {}), (mod.edit_rp_start, (applied, 1), {}),
             (mod.edit_rp_start, (applied, 1, "2026-01-16"), {"clear": True}), (mod.edit_rp_start, (applied, 1), {"ended_on": "2026-01-29", "clear": True}),
-            (mod.reconcile_previous_version, (applied, 2), {"previous_period_confirmed": 1}), (mod.reconcile_previous_version, (applied, 2), {"previous_prescription_id": True}),
+            (mod.reconcile_previous_version, (applied, 2), {"previous_prescription_id": 101, "previous_period_confirmed": 1}),
+            (mod.reconcile_previous_version, (applied, 2), {}), (mod.reconcile_previous_version, (applied, 2), {"previous_prescription_id": True}),
         ):
             self.assertRaises(InvalidFields, fn, *args, **kw)
         self.assertEqual((mod.apply_batch_start(plan, [True], "2026-01-15")["rejected_rp_nos"], mod.reconcile_previous_version(applied, True, previous_prescription_id=101)["invalidated"]),
                          ([{"rp_no": True, "reasons": ["invalid_rp_no"]}], True))
         tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
         self.assertEqual([n for n in ast.walk(tree) if isinstance(n, ast.Raise) and isinstance(n.exc, ast.Call) and (getattr(n.exc.func, "id", None) or getattr(n.exc.func, "attr", None)) == "ValueError"], [])
+
+    def _applied(self):
+        return mod.apply_batch_start(mod.plan_candidates(self.current, [_entry(1, 1), _entry(2, 2)]), [1, 2], "2026-01-15")
+
+    def test_replan_drops_stale_batch_dates_without_restamping(self):
+        row = self._applied()["lines"][0]
+        no_ref = {k: v for k, v in row.items() if k != "reference_previous_version"}
+        for label, source, kw in (
+            ("corrected", row, {"prev_rx_extra": {"version": 3}, "prev_end": "2026-01-10"}), ("version", row, {"prev_rx_extra": {"version": 3}}),
+            ("id", row, {"prev_rx_extra": {"prescription_id": 102}}), ("end", row, {"prev_end": "2026-01-10"}), ("missing", no_ref, {}),
+            ("voided", row, {"prev_rx_extra": {"voided_at": 1736800000.0}}), ("superseded", row, {"prev_rx_extra": {"current_version": 3}}),
+        ):
+            with self.subTest(label):
+                line = mod.plan_candidates(self.current, [_carried(source, **kw)])["lines"][0]
+                self.assertEqual((line["started_on"], line["ended_on"], line["origin"]), (None, None, None))
+        kept = mod.plan_candidates(self.current, [_carried(row)])["lines"][0]
+        keys = ("started_on", "origin", "reference_prescription_id", "reference_previous_version", "reference_previous_ended_on")
+        self.assertEqual([kept[k] for k in keys], ["2026-01-15", "manual_batch_start", 101, 2, "2026-01-14"])
+        manual = mod.edit_rp_start(self._applied(), 1, "2026-01-20")["lines"][0]
+        line = mod.plan_candidates(self.current, [_carried(manual, prev_rx_extra={"version": 3})])["lines"][0]
+        self.assertEqual((line["started_on"], line["reference_previous_version"], line["reference_previous_ended_on"]), ("2026-01-20", 2, None))
+
+    def test_early_return_drops_batch_dates_and_keeps_manual(self):
+        state = mod.edit_rp_start(self._applied(), 2, "2026-01-20")
+        batch, manual = state["lines"]
+        for label, current, rx, kw in (("confirmed", self.current, {"period_confirmed": True}, {}), ("disabled", self.current, None, {"disabled": True}),
+                                       ("temporary", {**self.current, "prescription_kind": "temporary"}, None, {})):
+            with self.subTest(label):
+                plan = mod.plan_candidates(current, [_carried(batch, prev_rx_extra=rx), _carried(manual, prev_rx_extra=rx)], **kw)
+                self.assertEqual([(r["started_on"], r["origin"]) for r in plan["lines"]], [(None, None), ("2026-01-20", "manual")])
+
+    def test_edit_leaves_non_regular_lines_empty(self):
+        plan = mod.plan_candidates(self.current, [_entry(1, 1), _prn(2, 1)])
+        for kw in ({"started_on": "2026-01-20"}, {"clear": True}):
+            with self.subTest(**kw):
+                prn = mod.edit_rp_start(plan, 1, **kw)["lines"][1]
+                self.assertEqual(prn, plan["lines"][1])
+        for label, entry in (("prn", _prn(1, 1)), ("form", _entry(1, 1, cur_extra={"form": "2"}))):
+            with self.subTest(label):
+                self.assertRaises(InvalidFields, mod.edit_rp_start, mod.plan_candidates(self.current, [entry]), 1, "2026-01-20")
+
+    def test_blank_dates_are_not_filled_from_original(self):
+        for key, filled in (("original_ended_on", "ended_on"), ("original_started_on", "started_on")):
+            with self.subTest(key):
+                line = mod.plan_candidates(self.current, [_entry(1, 1, cur_extra={key: "2026-01-28"})])["lines"][0]
+                self.assertEqual((line["started_on"], line["ended_on"], line[key]), (None, None, "2026-01-28"), filled)
+
+    def test_cleared_marker_with_dates_is_rejected(self):
+        dates = {"started_on": "2026-01-15", "ended_on": "2026-01-28"}
+        for marker in ({"explicitly_cleared": True, "origin": "manual"}, {"cleared": True}, {"origin": "cleared"}):
+            with self.subTest(**marker):
+                self.assertRaises(InvalidFields, mod.plan_candidates, self.current, [_entry(1, 1, cur_extra={**dates, **marker})])
+        cleared = mod.edit_rp_start(self._applied(), 1, clear=True)["lines"][0]
+        self.assertEqual(mod.plan_candidates(self.current, [_carried(cleared)])["lines"][0]["origin"], "cleared")
+
+    def test_unrecognized_residual_status_is_not_eligible(self):
+        for status in ("pending", "unconfirmed", "", 1):
+            for label, entry in (("entry", _entry(1, 1, residual_status=status)), ("previous_line", _entry(1, 1, prev_extra={"residual_status": status}))):
+                with self.subTest(status=status, source=label):
+                    plan = mod.plan_candidates(self.current, [entry])
+                    self.assertEqual((plan["eligible_rps"], plan["excluded_rps"][0]["reasons"]), ([], ["residual_unknown"]))
+        self.assertEqual(len(mod.plan_candidates(self.current, [_entry(1, 1, residual_status=None)])["eligible_rps"]), 1)
+
+    def test_apply_rechecks_line_kind_and_returns_copies(self):
+        plan = mod.plan_candidates(self.current, [_entry(1, 1), _entry(2, 2), _prn(3, 3)])
+        for change in ({"line_kind": "prn"}, {"form": "2"}):
+            with self.subTest(**change):
+                changed = deepcopy(plan)
+                changed["lines"][0].update(change)
+                result = mod.apply_batch_start(changed, [1], "2026-01-15")
+                self.assertEqual((result["applied_rp_nos"], result["lines"][0]["started_on"]), ([], None))
+        before, result = deepcopy(plan), mod.apply_batch_start(plan, [1], "2026-01-15")
+        result["eligible_rps"][0]["lines"][0]["position"] = 99
+        result["excluded_rps"][0]["reasons"].append("mutated")
+        self.assertEqual(plan, before)
+
+    def test_non_string_role_is_rejected(self):
+        for kw in ({"cur_extra": {"role": 1}}, {"prev_extra": {"role": ["new"]}}):
+            with self.subTest(**kw):
+                self.assertRaises(InvalidFields, mod.plan_candidates, self.current, [_entry(1, 1, **kw)])
 
 if __name__ == "__main__":
     unittest.main()

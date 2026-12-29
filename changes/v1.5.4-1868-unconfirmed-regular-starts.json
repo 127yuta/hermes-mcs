@@ -5,7 +5,7 @@
   "upgrade": "追加の操作や設定変更は不要です。既存の画面・API の動作と既定値は変わりません。",
   "details": [
     "前回処方が確定済みの場合や復旧無効化フラグが有効な場合は本経路の対象外として空候補を返し、未確定処方でも初期入力 0・事前選択 0・期間確定フラグ初期オフ（False）・出所 manual_batch_start で前回推定と区別し、一括適用時に現在行の手修正・意図消去・既入力日付を再確認して保護します。",
-    "match_status が unique 以外の剤や終了日相違・残薬不明/競合・途中変更・混在RP・既入力日付・手修正・意図消去・日程不明・重複・期間可否障害を1剤ごとに分離し、旧 auto のみ安全にクリアするとともに、版不一致や確定で失効した旧案が undo や再照合で復活しないよう制御します。"
+    "match_status が unique 以外の剤や終了日相違・残薬不明/競合・途中変更・混在RP・既入力日付・手修正・意図消去・日程不明・重複・期間可否障害を1剤ごとに分離し、旧 auto のみ安全にクリアするとともに、版不一致や確定で失効した旧案が undo や再照合、再計算で復活しないよう制御します。頓服など定期でない行には開始日を入れません。"
   ],
   "refs": ["#1868", "mcs/homecare/pharmacy/pharmacy_unconfirmed_regular_starts.py", "tests/homecare/test_pharmacy_unconfirmed_regular_starts.py", "docs/specs/pharmacy-unconfirmed-regular-starts.md"]
 }
