@@ -158,12 +158,14 @@
 
 - 混合番号を指定した内訳は、明示された希釈液の行を含めて混合する薬の明細と照合します。
 - 注射の明細に経路が未記入でも、追加指示の経路を同じ版の用法マスターと照合します。
-- 根拠: mcs/homecare/pharmacy/pharmacy_directions.py、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py
+- 注射、持続注射、麻薬PCAの指示は、種類が違っても同じ剤で期間と時点が重なる場合に投与経路を照合します。PCAの対象を薬の行や剤で指定した場合も、混合比、薬の組み合わせ、表の順番が変わると薬剤師の再確認が必要です。
+- 根拠: mcs/homecare/pharmacy/pharmacy_directions.py、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/views/local_chat/pharmacy_prep.js
 
 #### 体重当たりの流量とPCAの追加上限を調剤前に確認
 
 - 体重の記載がない場合、調剤工程と追加指示の比較結果に同じ確認条件を適用します。指示の転記と過去の記録の閲覧は引き続き可能です。
-- 根拠: #1642、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_instruction_diff.py
+- 以前の確認記録があっても、体重当たりの基礎流量に体重の記載がない場合や、追加1回量が上限量を超える場合は、入力画面、登録前の確認画面、処方履歴に再確認が必要な理由を表示します。
+- 根拠: #1642、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_instruction_diff.py、mcs/views/local_chat/pharmacy_lines.js
 
 #### 前回Doと履歴からの複製を処方の監査記録で区別
 
