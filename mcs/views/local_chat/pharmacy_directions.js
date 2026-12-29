@@ -24,7 +24,7 @@ function rxUsageHints(entry) {
 
 // An ordinary and an unsupported usage travel through the same listbox. The latter
 // requires its own explicit choice after a successful master search.
-function rxUsageSearch(usage, form, choose, status, id) {
+function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
   const menu = el("div", null, "rx-usage-choices", {id, role: "listbox", "aria-label": "用法の候補"});
   const retry = el("button", "再検索", "text-button rx-usage-retry", {type: "button", hidden: true});
   usage.setAttribute("aria-controls", id);
@@ -74,6 +74,10 @@ function rxUsageSearch(usage, form, choose, status, id) {
     const read = async q => {
       const data = await api("hc/pharmacy/usage-candidates", {q, master: "1", form: ofForm || undefined},
         {signal: request.signal});
+      if (data.master?.edition && data.master.edition !== RX_EP_EDITION) {
+        const host = usage.closest("form");
+        if (host?.dataset) host.dataset.rxMasterGen = String(Number(host.dataset.rxMasterGen || 0) + 1);
+      }
       if (data.master?.edition !== RX_EP_EDITION || !Array.isArray(data.master.items) || !Array.isArray(data.items) ||
           !data.master.items.every(entry => /^[0-9A-Z]{16}$/.test(entry.code) && entry.code !== RX_EP_DUMMY &&
             entry.name?.trim() && Array.isArray(entry.forms) && entry.forms.length)) {
@@ -154,6 +158,38 @@ function rxUsageSearch(usage, form, choose, status, id) {
       if (generation === serial) request = null;
     }
   };
+  const showSame = () => {
+    if (composing || usage.value.trim() || !usage.isConnected || !sameChoices) return;
+    const host = usage.closest("form");
+    const scope = host?.grid?.changeScope?.() || host?.usageSearchScope?.();
+    if (scope && !scope()) return;
+    close();
+    const ofForm = form.value, generation = serial;
+    const list = sameChoices();
+    if (!list.length) return;
+    const current = () => generation === serial && usage.isConnected && !usage.value.trim() &&
+      ofForm === form.value && (!scope || scope());
+    const options = [];
+    const multiple = list.length > 1;
+    for (const item of list) {
+      const sources = item.rps.map(n => "剤" + n).join("・");
+      const hint = [sources, "この処方内", multiple && item.entry.code].filter(Boolean).join("　");
+      const option = el("div", null, "rx-usage-choice rx-usage-same",
+        {role: "option", id: id + "-" + options.length, "aria-selected": "false"},
+        el("span", item.entry.name, "rx-usage-text"), el("small", hint));
+      option.onmousedown = event => event.preventDefault();
+      option.onclick = () => {
+        if (!current()) return;
+        const fresh = sameChoices().find(candidate => candidate.entry.code === item.entry.code &&
+          candidate.entry.name === item.entry.name);
+        close();
+        if (fresh) choose(fresh.entry);
+      };
+      options.push(option);
+    }
+    menu.replaceChildren(...options);
+    usage.setAttribute("aria-expanded", "true");
+  };
   const edit = () => {
     close();
     retry.hidden = true;
@@ -166,6 +202,7 @@ function rxUsageSearch(usage, form, choose, status, id) {
     }, 150);
   };
   retry.onclick = () => {usage.focus(); return lookup();};
+  usage.addEventListener("focus", showSame);
   usage.addEventListener("compositionstart", () => {composing = true; close(); retry.hidden = true;});
   usage.addEventListener("compositionend", () => {composing = false; edit();});
   usage.addEventListener("input", event => {if (!event?.rxFilled && !event?.isComposing) edit();});
@@ -287,7 +324,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const official = dir?.edition === RX_EP_EDITION && entry?.code === dir.code && entry?.name === first.usage;
   let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
   // Only a pick in this list applies to these rows. A copied direction carries no such choice.
-  let chosenFor = null;
+  let chosenFor = null, picked = null;
   // Preserve a conflicting manual count for explicit review, just as on a fresh selection.
   const canFix = item => Boolean(item?.per_day && (!perDay.value || Number(perDay.value) === item.per_day));
   let fixed = canFix(selected);
@@ -315,12 +352,89 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     status.textContent = "";
     perDay.readOnly = fixed;
   };
+  const capturePickContext = () => {
+    const host = usage.closest("form");
+    return {host, scope: host?.grid?.changeScope?.() || host?.usageSearchScope?.() || null, form: form.value,
+      receivedAt: host?.querySelector?.('[name="received_at"]')?.value ?? "", readId: host?.readUsageInfo?.readId ?? null,
+      recordId: host?.grid?.record?.prescription_id ?? null, recordVersion: host?.grid?.record?.version ?? null,
+      masterGen: host?.dataset?.rxMasterGen || "0", review: host?.reviewPatient ? JSON.stringify(host.reviewPatient()) : ""};
+  };
+  const pickContextValid = ctx => {
+    const host = usage.closest("form");
+    return Boolean(ctx && host && ctx.host === host && host.isConnected && (!ctx.scope || ctx.scope()) &&
+      ctx.form === form.value && (host.querySelector?.('[name="received_at"]')?.value ?? "") === ctx.receivedAt &&
+      (host.readUsageInfo?.readId ?? null) === ctx.readId && (host.grid?.record?.prescription_id ?? null) === ctx.recordId &&
+      (host.grid?.record?.version ?? null) === ctx.recordVersion && (host.dataset?.rxMasterGen || "0") === ctx.masterGen &&
+      (!host.reviewPatient || ctx.review === "null" || JSON.stringify(host.reviewPatient()) === ctx.review));
+  };
+  const hasSpecialDependency = (grid, rp) => {
+    if (!rp || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim() || rp.directions?.supplements?.fields?.length) return true;
+    const rows = grid?.rowsOf ? grid.rowsOf(rp) : [...rp.querySelectorAll(".rx-drug")];
+    const keys = new Set(rows.map(r => r.dataset?.key).filter(Boolean));
+    const mixNos = new Set(rows.map(r => r.line?.mix_no).filter(Boolean));
+    const blocking = new Set(["schedule", "injection", "injection_mix", "continuous_infusion", "narcotic_pca"]);
+    return (grid?.instructions || []).some(item => item && blocking.has(item.kind) && (
+      item._scope === "prescription" || (item._scope === "rp" && item._rps?.includes(rp)) ||
+      (item._scope === "line" && item._keys?.some(k => keys.has(k))) ||
+      (item._scope === "group" && item._preps?.some(g => g.keys?.some(k => keys.has(k)))) ||
+      (item._scope === "mix" && item._preps?.some(m => mixNos.has(m.mix_no))) ||
+      (!item._scope && (item.targets || []).some(t => t.scope === "prescription" || (t.scope === "rp" && t.number === rp.number)))));
+  };
+  const isReusableEntry = (item, ofForm) => Boolean(
+    item && ofForm && ofForm !== "2" && item.edition === RX_EP_EDITION &&
+    /^[0-9A-Z]{16}$/.test(item.code) && item.code !== RX_EP_DUMMY && item.name?.trim() &&
+    item.active !== false && item.active !== 0 && !item.abolished && !item.retired && !item.deprecated &&
+    Array.isArray(item.forms) && item.forms.includes(ofForm) && !item.as_needed && item.code[2] !== "5" &&
+    !item.variable && !rxExtraLabels(item).length && !(item.site >= 2));
+  const reusableCandidate = () => {
+    const rp = usage.closest(".rx-rp"), host = usage.closest("form");
+    if (!picked || !selected || !rp?.isConnected || usage.value !== selected.name || !pickContextValid(picked) ||
+        countConflict() || !isReusableEntry(selected, form.value) || hasSpecialDependency(host?.grid, rp)) return null;
+    return {...selected};
+  };
+  const sameChoices = () => {
+    const rp = usage.closest(".rx-rp"), host = usage.closest("form"), grid = host?.grid, ofForm = form.value;
+    if (!rp?.isConnected || !host?.isConnected || !grid?.rps || !ofForm || ofForm === "2" ||
+        selected || usage.value.trim() || hasSpecialDependency(grid, rp)) return [];
+    const targetPerDay = perDay.value.trim(), readInfo = host.readUsageInfo;
+    const targetRead = readInfo ? readInfo.contextOf(rp) : null;
+    if (targetRead?.isRead && (!targetRead.eligible || targetRead.decidedByMapping || targetRead.form !== ofForm)) return [];
+    const nameCodes = new Map(), byCode = new Map();
+    for (const other of grid.rps()) {
+      const otherSel = other.directions?.selected?.();
+      if (!otherSel?.name?.trim() || !otherSel.code) continue;
+      const key = rxUsageKey(otherSel.name);
+      if (!nameCodes.has(key)) nameCodes.set(key, new Set());
+      nameCodes.get(key).add(otherSel.code);
+    }
+    for (const other of grid.rps()) {
+      if (other === rp || !other.isConnected || other.inputs?.form?.value !== ofForm) continue;
+      const candidate = other.directions?.reusableCandidate?.();
+      if (!candidate || !isReusableEntry(candidate, ofForm) || (nameCodes.get(rxUsageKey(candidate.name))?.size || 0) > 1) continue;
+      if (targetPerDay && (!candidate.per_day || Number(targetPerDay) !== candidate.per_day)) continue;
+      if (readInfo) {
+        const srcRead = readInfo.contextOf(other);
+        if (targetRead.isRead) {
+          if (!srcRead.isRead || !srcRead.eligible || srcRead.readId !== targetRead.readId || srcRead.read !== targetRead.read ||
+              srcRead.form !== targetRead.form || srcRead.perDay !== targetRead.perDay ||
+              (targetRead.perDay != null && candidate.per_day !== targetRead.perDay)) continue;
+        } else if (srcRead.isRead) continue;
+      }
+      const existing = byCode.get(candidate.code);
+      if (existing) {if (other.number && !existing.rps.includes(other.number)) existing.rps.push(other.number);}
+      else byCode.set(candidate.code, {entry: candidate, rps: other.number ? [other.number] : []});
+    }
+    const list = [...byCode.values()];
+    if (targetRead?.isRead && list.length !== 1) return [];
+    return list.length > 5 ? list.slice(-5) : list;
+  };
   const clear = () => {
     if (!selected) return;
     linkedCount = null;
     selected = null;
     shortcut.textContent = "";
     chosenFor = null;
+    picked = null;
     if (fixed) perDay.value = "";
     fixed = false;
     hint();
@@ -330,6 +444,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const hadFixed = fixed;
     selected = {...entry, edition: RX_EP_EDITION};
     chosenFor = entry.code === RX_EP_DUMMY ? null : new WeakSet(usage.closest(".rx-rp")?.querySelectorAll(".rx-drug"));
+    picked = entry.code === RX_EP_DUMMY ? null : capturePickContext();
     usage.value = entry.name;
     fixed = hadFixed ? Boolean(entry.per_day) : canFix(entry);
     if (fixed || hadFixed) perDay.value = String(entry.per_day || "");
@@ -357,7 +472,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     }
     hint();
   });
-  const picker = rxUsageSearch(usage, form, choose, status, id);
+  const picker = rxUsageSearch(usage, form, choose, status, id, sameChoices);
   let composing = false;
   const edited = () => {
     if (usage.value !== selected?.name) clear();
@@ -372,6 +487,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!selected && usage.value.trim() && !status.textContent) status.textContent = "用法の候補を選んでください。";
   });
   form.addEventListener("input", () => {
+    picked = null;
     hint();
     picker.retry.hidden = Boolean(selected || !usage.value.trim());
     if (!picker.retry.hidden) status.textContent = "剤形を変更しました。用法を再検索してください。";
@@ -383,7 +499,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    composing: () => composing, choosing: picker.choosing, countConflict,
+    composing: () => composing, choosing: picker.choosing, countConflict, reusableCandidate,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
-    save: () => ({selected, fixed}), restore: state => {chosenFor = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
+    save: () => ({selected, fixed}), restore: state => {chosenFor = null; picked = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

@@ -1,7 +1,7 @@
 "use strict";
 // U05. The office number, a confirmed official direction and a raw draft stay distinct.
 const assert = require("node:assert/strict");
-const {document, content, settle} = require("../runtime");
+const {StubEvent, document, content, settle} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxPreviousRecord,
   rxFillLine, rxWorkspaceHarness} = require("../rx_support");
@@ -303,5 +303,210 @@ async function checkManualAndReadUsageParity() {
   } finally {h.restore();}
 }
 
+const focusUsage = rp => {
+  rp.inputs.usage.focus();
+  rp.inputs.usage.dispatchEvent(new StubEvent("focus", {target: rp.inputs.usage}));
+};
+
+async function checkSamePrescriptionUsageReuseSixRps() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    const usageReads = () => h.reads.filter(([path]) => path === candidates).length;
+    const daysPlan = [7, 14, 21, 28, 30, 10];
+    const [rp1] = grid.rps(), [row1] = grid.rowsOf(rp1);
+    for (const [k, v] of [["drug_name", "合成反復錠01"], ["amount", "1"], ["unit", "錠"], ["potency", "1"]]) h.type(form, v, row1.inputs[k]);
+    h.type(form, "1", rp1.inputs.form);
+    await typed(h, form, rp1.inputs.usage, RX_TEST_AM.code);
+    h.type(form, String(daysPlan[0]), rp1.inputs.days);
+    const morning = rp1.querySelector('input[name="timing"][value="morning"]');
+    if (morning) {morning.checked = true; morning.dispatchEvent(new StubEvent("input", {target: morning}));}
+    grid.prep.groups.push({group_no: 1, kind: "one_pack", label: "", timings: [], keys: [row1.dataset.key]});
+    assert.equal(usageReads(), 1);
+    for (let i = 1; i < 6; i++) {
+      const pending = grid.pendingRow();
+      for (const [k, v] of [["drug_name", "合成反復錠0" + (i + 1)], ["amount", String(i + 1)], ["unit", "錠"], ["potency", "1"]]) {
+        h.type(form, v, pending.inputs[k]);
+      }
+      const rp = grid.rps()[i];
+      h.type(form, "1", rp.inputs.form);
+      h.type(form, String(daysPlan[i]), rp.inputs.days);
+      focusUsage(rp);
+      const choices = rp.querySelectorAll(".rx-usage-same");
+      assert.equal(choices.length, 1);
+      assert.match(content(choices[0]), /１日１回朝食後　服用[\s\S]*剤1.*この処方内/);
+      assert.equal(usageReads(), 1);
+      if (i === 1) {
+        h.press(form, "Enter");
+        assert.equal(rp.values().direction.code, "");
+        h.press(form, "Tab");
+        assert.equal(rp.querySelectorAll(".rx-usage-choice").length, 0);
+        focusUsage(rp);
+      }
+      if (i <= 3) {h.press(form, "ArrowDown"); h.press(form, "Enter");}
+      else rp.querySelector(".rx-usage-same").onclick();
+      assert.deepEqual([rp.values().direction.code, rp.inputs.usage.value, rp.inputs.per_day.value, rp.inputs.days.value,
+        pending.inputs.drug_name.value, pending.inputs.amount.value, rp.directions.chosenFor(pending), document.activeElement],
+      [RX_TEST_AM.code, RX_TEST_AM.name, "1", String(daysPlan[i]), "合成反復錠0" + (i + 1), String(i + 1), true, rp.inputs.days]);
+      assert.deepEqual(Array.from(rp.values().timings), []);
+    }
+    assert.equal(usageReads(), 1);
+    assert.deepEqual(grid.prep.groups[0].keys, [row1.dataset.key]);
+    assert.equal(h.posts.length, 0);
+    const manual = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await rxFillLine(h, manual, rxElectronicLine("合成反復錠02", {amount: "2", days: 14, drug_code: "", code_system: ""}));
+    assert.deepEqual([grid.collect().lines[1].direction.code, grid.collect().lines[1].usage, grid.collect().lines[1].per_day],
+      [manual.grid.collect().lines[0].direction.code, manual.grid.collect().lines[0].usage, manual.grid.collect().lines[0].per_day]);
+    const p7 = grid.pendingRow();
+    h.type(form, "合成確認錠07", p7.inputs.drug_name);
+    const rp7 = grid.rps()[6];
+    h.type(form, "1", rp7.inputs.form);
+    focusUsage(rp7);
+    assert.equal(rp7.querySelectorAll(".rx-usage-same").length, 1);
+    h.answers[candidates] = ({q}) => q === RX_TEST_MEALS.name ? rxOfficial([RX_TEST_MEALS]) : rxOfficial([], [ten]);
+    await typed(h, form, rp7.inputs.usage, "10");
+    assert.equal(rp7.values().direction.code, RX_TEST_MEALS.code);
+    assert.equal(content(rp7.querySelector(".rx-usage-number")), "番号 10");
+  } finally {h.restore();}
+}
+
+async function checkSamePrescriptionUsageExclusions() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    const addRp = (name, formCode = "1") => {
+      const row = grid.rows().length === 1 && !grid.rows()[0].inputs.drug_name.value ? grid.rows()[0] : grid.pendingRow();
+      h.type(form, name, row.inputs.drug_name);
+      const rp = grid.rpOf(row);
+      h.type(form, formCode, rp.inputs.form);
+      return rp;
+    };
+    const sameCount = rp => {focusUsage(rp); return rp.querySelectorAll(".rx-usage-same").length;};
+    const amBefore = {...RX_TEST_AM, code: "1011000300000000", name: "１日１回朝食前　服用"};
+    const amDupCode = {...RX_TEST_AM, code: "1011000400000099"};
+    const retired = {...RX_TEST_AM, code: "1011000400000088", name: "１日１回起床後　服用", retired: true};
+    const needExtra = {...RX_TEST_AM, code: "1011000400000077", name: "１日○回　服用", per_day: null, specify_count: true};
+    const rpDummy = addRp("合成原文薬");
+    h.answers[candidates] = rxOfficial([]);
+    h.type(form, "独自の原文用法", rpDummy.inputs.usage);
+    h.flush(); await settle();
+    rpDummy.querySelector(".rx-usage-other").onclick();
+    for (const [name, f, entry] of [["合成頓服薬", "2", RX_TEST_PRN], ["合成外用薬", "3", RX_TEST_SKIN],
+      ["合成廃止薬", "1", retired], ["合成指定薬", "1", needExtra]]) {
+      const rp = addRp(name, f);
+      h.answers[candidates] = rxOfficial([entry]);
+      await typed(h, form, rp.inputs.usage, entry.code);
+    }
+    const rpTarget = addRp("合成対象薬");
+    assert.equal(sameCount(rpTarget), 0);
+    for (const [name, entry] of [["合成朝後1", RX_TEST_AM], ["合成朝前1", amBefore]]) {
+      const rp = addRp(name);
+      h.answers[candidates] = rxOfficial([entry]);
+      await typed(h, form, rp.inputs.usage, entry.code);
+    }
+    const rpBefore = grid.rps().at(-1);
+    assert.equal(sameCount(rpTarget), 2);
+    h.press(form, "Enter");
+    assert.equal(rpTarget.values().direction.code, "");
+    rpTarget.directions.close();
+    const rpDup = addRp("合成同名異コード");
+    h.answers[candidates] = rxOfficial([amDupCode]);
+    await typed(h, form, rpDup.inputs.usage, amDupCode.code);
+    assert.equal(sameCount(rpTarget), 1);
+    assert.match(content(rpTarget.querySelector(".rx-usage-same")), /朝食前/);
+    rpTarget.directions.close();
+    h.type(form, "4", rpTarget.inputs.form); assert.equal(sameCount(rpTarget), 0);
+    h.type(form, "1", rpTarget.inputs.form);
+    h.type(form, "2", rpTarget.inputs.per_day); assert.equal(sameCount(rpTarget), 0);
+    h.type(form, "", rpTarget.inputs.per_day);
+    h.type(form, "2", rpBefore.inputs.interval_days); assert.equal(sameCount(rpTarget), 0);
+    h.type(form, "", rpBefore.inputs.interval_days);
+    grid.instructions.push({kind: "schedule", status: "confirmed", _scope: "rp", _rps: [rpBefore], value: {}});
+    assert.equal(sameCount(rpTarget), 0);
+    grid.instructions.pop();
+    focusUsage(rpTarget);
+    const staleOption = rpTarget.querySelector(".rx-usage-same");
+    rpBefore.isConnected = false; staleOption.onclick();
+    assert.equal(rpTarget.values().direction.code, "");
+    rpBefore.isConnected = true;
+    const received = form.querySelector('[name="received_at"]'), oldReceived = received.value;
+    received.value = "2026-12-21T09:00"; assert.equal(sameCount(rpTarget), 0); received.value = oldReceived;
+    const model = h.run("hc");
+    model.actor = 99; assert.equal(sameCount(rpTarget), 0); model.actor = 1;
+    model.patient = 99; assert.equal(sameCount(rpTarget), 0); model.patient = 1;
+    h.answers[candidates] = {items: [], more: 0, master: {edition: "20990101", listed: false, items: [RX_TEST_AM]}};
+    await typed(h, form, rpTarget.inputs.usage, "朝食");
+    h.type(form, "", rpTarget.inputs.usage);
+    assert.equal(sameCount(rpTarget), 0);
+  } finally {h.restore();}
+}
+
+async function checkSamePrescriptionUsageInteractionsAndQr() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    const [rp1] = grid.rps(), [row1] = grid.rowsOf(rp1);
+    h.type(form, "合成操作薬1", row1.inputs.drug_name); h.type(form, "1", rp1.inputs.form);
+    await typed(h, form, rp1.inputs.usage, RX_TEST_AM.code);
+    const p2 = grid.pendingRow(); h.type(form, "合成操作薬2", p2.inputs.drug_name);
+    const rp2 = grid.rps()[1]; h.type(form, "1", rp2.inputs.form);
+    focusUsage(rp2);
+    rp2.inputs.usage.dispatchEvent(new StubEvent("compositionstart", {target: rp2.inputs.usage}));
+    assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    focusUsage(rp2); assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    rp2.inputs.usage.dispatchEvent(new StubEvent("compositionend", {target: rp2.inputs.usage}));
+    focusUsage(rp2); h.press(form, "Escape"); assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    focusUsage(rp2); rp2.inputs.usage.dispatchEvent(new StubEvent("blur", {target: rp2.inputs.usage}));
+    assert.equal(rp2.querySelectorAll(".rx-usage-choice").length, 0);
+    let resolveSlow;
+    h.answers[candidates] = () => new Promise(resolve => {resolveSlow = resolve;});
+    h.type(form, "あさ", rp2.inputs.usage); h.flush(); h.type(form, "", rp2.inputs.usage); focusUsage(rp2);
+    resolveSlow(rxOfficial([RX_TEST_MEALS])); await settle();
+    assert.equal(rp2.values().direction.code, "");
+    rp2.querySelector(".rx-usage-same").onclick();
+    assert.equal(rp2.values().direction.code, RX_TEST_AM.code);
+    h.answers[candidates] = rxOfficial([RX_TEST_MEALS]);
+    await typed(h, form, rp2.inputs.usage, RX_TEST_MEALS.code);
+    assert.equal(rp2.values().direction.code, RX_TEST_MEALS.code);
+    rp1.directions.restore(rp1.directions.save());
+    assert.equal(rp1.directions.reusableCandidate(), null);
+    const blank = (name, rp_no, per_day = 1) => rxElectronicLine(name, {rp_no, usage: "", per_day,
+      direction: {code: "", form: "1", form_name: "", edition: "20251101", supplements: []}, selection_digest: "d".repeat(64)});
+    const qrRecord = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠", 3: "錠", 4: "錠"},
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM},
+      lines: [blank("合成QR薬1", 1, 1), blank("合成QR薬2", 2, 1), blank("合成QR薬3", 3, 2),
+        rxElectronicLine("合成対応済薬", {rp_no: 4, selection_digest: "d".repeat(64)})]};
+    const qrForm = h.run("rxForm")(1, qrRecord, () => {});
+    const qrNotes = h.run("rxReadNotes")(qrForm, {read_id: "scan-1", record: qrRecord, checks: [
+      {kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1},
+      {kind: "usage", rp: 2, read: "合成の原用法A", source: null, per_day: 1},
+      {kind: "usage", rp: 3, read: "合成の原用法B", source: null, per_day: 2},
+      {kind: "usage", rp: 4, read: "合成の原用法A", source: "mapping", per_day: 1}]});
+    await settle();
+    const [qr1, qr2, qr3, qr4] = qrForm.grid.rps();
+    h.answers[candidates] = rxOfficial([RX_TEST_AM]);
+    await typed(h, qrForm, qr1.inputs.usage, RX_TEST_AM.code);
+    focusUsage(qr3); assert.equal(qr3.querySelectorAll(".rx-usage-same").length, 0);
+    focusUsage(qr4); assert.equal(qr4.querySelectorAll(".rx-usage-same").length, 0);
+    assert.equal(qr4.values().direction.code, RX_TEST_AM.code);
+    focusUsage(qr2); assert.equal(qr2.querySelectorAll(".rx-usage-same").length, 1);
+    qr2.querySelector(".rx-usage-same").onclick();
+    assert.deepEqual(Array.from(qrNotes.request().selected_usage_rows), [1, 2]);
+    const otherRecord = {issued_on: "2026-12-20", product_units: {1: "錠"}, lines: [blank("合成別QR薬", 1, 1)]};
+    const otherForm = h.run("rxForm")(1, otherRecord, () => {});
+    h.run("rxReadNotes")(otherForm, {read_id: "scan-2", record: otherRecord,
+      checks: [{kind: "usage", rp: 1, read: "合成の原用法A", source: null, per_day: 1}]});
+    await settle();
+    focusUsage(otherForm.grid.rps()[0]);
+    assert.equal(otherForm.grid.rps()[0].querySelectorAll(".rx-usage-same").length, 0);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, checkOnlyConflictingDoseIsMarked,
-  checkDoseBasisAndPrecision, checkManualAndReadUsageParity].map(check => whenPharmacy(collected(check.name, check)));
+  checkDoseBasisAndPrecision, checkManualAndReadUsageParity, checkSamePrescriptionUsageReuseSixRps,
+  checkSamePrescriptionUsageExclusions, checkSamePrescriptionUsageInteractionsAndQr].map(check => whenPharmacy(collected(check.name, check)));
