@@ -19,7 +19,6 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_history as history
 import pharmacy_residual_evidence as residual
 from pharmacy_residuals import day_reasons
-import pharmacy_sources as sources
 
 
 READ_ERRORS = (sqlite3.DatabaseError, json.JSONDecodeError, RecursionError, RuntimeError)
