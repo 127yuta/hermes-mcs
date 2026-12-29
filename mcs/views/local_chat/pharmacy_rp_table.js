@@ -255,7 +255,7 @@ function rxGrid(record, options = {}) {
   const comparisonByRp = new Map(), comparisonByKey = new Map(), confirmedPriorChangedKeys = new Set(), rowDaysChips = new Map();
   const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable", "pending_read", "reading"]);
   const METHOD_IX_KINDS = new Set(["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"]);
-  const NON_REGIMEN_LINE_FIELDS = new Set(["pack_exclusion", "drug_code"]);
+  const NON_REGIMEN_LINE_FIELDS = new Set(["pack_exclusion", "drug_code", "days", "times", "total"]);
   const prevPeriodConfirmed = data => Boolean(data?.previous_period_confirmed ??
     data?.previous?.period_confirmed ?? (data?.previous?.period_confirmed_by != null || data?.previous?.period_confirmed_at != null));
   const syncRowDaysChips = row => {
@@ -366,7 +366,10 @@ function rxGrid(record, options = {}) {
         if (changed) {
           info.anyChanged = true;
           if (isMethod) info.methodChanged = true;
-          if (hasPrev && entry.kind === "schedule" && entry.current_positions?.length) confirmedPriorChangedKeys.add(row.dataset.key);
+          if (hasPrev && entry.kind === "schedule" && entry.current_positions?.length &&
+            (!entry.changed_axes?.length || entry.changed_axes.some(a => a !== "note"))) {
+            confirmedPriorChangedKeys.add(row.dataset.key);
+          }
         }
         const rp = grid.rpOf(row);
         if (rp) touchedRps.add(rp);
@@ -434,7 +437,15 @@ function rxGrid(record, options = {}) {
     const rowIds = threeLayer?.layers?.registered?.trace?.row_ids || paperOrigin?.trace?.row_ids;
     const hasTrace = Array.isArray(rowIds) && rowIds.length === namedRows.length;
     const dispLines = threeLayer?.layers?.dispensed?.present && Array.isArray(threeLayer.layers.dispensed.lines) ? threeLayer.layers.dispensed.lines : null;
+    const regLines = Array.isArray(threeLayer?.layers?.registered?.lines) ? threeLayer.layers.registered.lines : null;
     const cmpRows = Array.isArray(threeLayer?.comparisons?.registered_vs_dispensed?.rows) ? threeLayer.comparisons.registered_vs_dispensed.rows : null;
+    const sameDrug = (line, row) => {
+      if (!line) return false;
+      if (line.drug_code && row.dataset.code && line.drug_code !== row.dataset.code) return false;
+      const sameCode = Boolean(line.drug_code && row.dataset.code && line.drug_code === row.dataset.code);
+      const sameName = Boolean(line.drug_name?.trim()) && line.drug_name.trim() === row.inputs.drug_name.value.trim();
+      return sameCode || sameName;
+    };
     const sourceCount = new Map();
     if (cmpRows) {
       for (const r of cmpRows) {
@@ -450,26 +461,23 @@ function rxGrid(record, options = {}) {
       if (paperLines && (hasTrace || paperLines.length === namedRows.length)) {
         const originPos = hasTrace ? rowIds[pos - 1] : pos;
         const paperLine = Number.isInteger(originPos) && originPos >= 1 ? paperLines[originPos - 1] : null;
-        if (paperLine && paperLine.days != null && String(paperLine.days) !== "" && String(paperLine.days) !== String(daysVal)) {
-          const codeConflict = Boolean(paperLine.drug_code && row.dataset.code && paperLine.drug_code !== row.dataset.code);
-          const sameCode = Boolean(paperLine.drug_code && row.dataset.code && paperLine.drug_code === row.dataset.code);
-          const sameName = Boolean(paperLine.drug_name?.trim()) && paperLine.drug_name.trim() === row.inputs.drug_name.value.trim();
-          if (!codeConflict && (sameCode || sameName)) paperDiffs.push({row, days: String(paperLine.days)});
+        if (paperLine && paperLine.days != null && String(paperLine.days) !== "" && String(paperLine.days) !== String(daysVal) && sameDrug(paperLine, row)) {
+          paperDiffs.push({row, days: String(paperLine.days)});
         }
       }
-      if (dispLines && cmpRows) {
+      if (dispLines && cmpRows && (!regLines || (regLines.length === namedRows.length && sameDrug(regLines[pos - 1], row)))) {
         const matches = cmpRows.filter(r =>
           r.status !== "unknown" && r.status !== "dispensed_only" && r.status !== "not_in_dispensed" &&
-          !r.changed_fields?.includes("drug") &&
+          !r.changed_fields?.some(f => f === "drug" || f === "ingredient") &&
           ((r.prescription_position === pos && Number.isInteger(r.source_position)) || (r.index === pos && r.dispensed)));
         if (matches.length === 1) {
           const match = matches[0];
           const srcPos = match.source_position;
           if (!Number.isInteger(srcPos) || sourceCount.get(srcPos) === 1) {
             const dispLine = Number.isInteger(srcPos) ? dispLines[srcPos - 1] : match.dispensed;
-            const codeConflict = Boolean(dispLine?.drug_code && row.dataset.code && dispLine.drug_code !== row.dataset.code);
+            const ok = regLines ? (Number.isInteger(srcPos) || sameDrug(match.prescribed || dispLine, row)) : sameDrug(match.prescribed || dispLine, row);
             const dispDays = dispLine?.days;
-            if (!codeConflict && dispDays != null && String(dispDays) !== "" && String(dispDays) !== String(daysVal)) {
+            if (ok && dispDays != null && String(dispDays) !== "" && String(dispDays) !== String(daysVal)) {
               dispDiffs.push({row, days: String(dispDays)});
             }
           }
