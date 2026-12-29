@@ -284,6 +284,74 @@ function residualUseDetails() {
 }
 module.exports.push(whenPharmacy(collected("436 residual uses", residualUseDetails)));
 
+async function residualSchedule() {
+  const {document} = require("../runtime");
+  const hc = require("node:vm").runInContext("hc", sandbox);
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const actor = hc.actor, host = document.createElement("div"), posts = [];
+  document.body.append(host);
+  try {
+    hc.actor = 1;
+    const row = {patient_id: 7, drug_name: "合成薬A", item_key: 1, version: 1, remaining: 6, unit: "錠"};
+    const rx = {patient_id: 7, prescription_id: 2, version: 3, issued_on: "2027-01-04",
+      instructions: [], lines: [{drug_name: row.drug_name, quantity_unit: "錠"}], residual_day_reasons: [""]};
+    sandbox.api = async (path, params) => {
+      assert.equal(path, "hc/pharmacy/prescriptions");
+      assert.equal(params.residual, "1");
+      return params.offset ? {items: [{...rx, prescription_id: 4, instructions: undefined}]} :
+        {items: [rx, {...rx, prescription_id: 3, instructions: [{kind: "schedule"}], residual_day_reasons: ["schedule"]}], more: true};
+    };
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, body]);
+      return {plan: {used_quantity: 6}};
+    };
+    sandbox.reviewAction = async () => false;
+    const form = await sandbox.residualUseForm(row, () => {});
+    host.append(form);
+    const input = name => form.querySelector('[name="' + name + '"]');
+    const set = (name, value) => {
+      input(name).value = value;
+      input(name).dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    };
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const unit = input("measure"), days = unit.draftDynamicOption;
+    set("prescription", "2:1");
+    assert.equal(days.disabled, false);
+    set("measure", "days");
+    set("amount", "3");
+    await submit();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0][1].days, 3);
+    set("prescription", "3:1");
+    await submit();
+    assert.equal(posts.length, 1);
+    assert.equal(unit.getAttribute("aria-invalid"), "true");
+    assert.equal(unit.value, "days");
+    assert.equal(input("amount").value, "3");
+    assert.match(content(form), /日数に換算できません/);
+    set("measure", "quantity");
+    assert.equal(input("amount").value, "");
+    assert.equal(days.disabled, true);
+    set("amount", "6");
+    await submit();
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1][0], "pharmacy/residual.preview");
+    assert.equal(posts[1][1].used_quantity, 6);
+    assert.equal(posts[1][1].days, undefined);
+    await button(form, "候補をさらに表示").onclick();
+    set("prescription", "4:1");
+    assert.equal(days.disabled, true);
+    assert.match(content(form), /日程を確認できない/);
+    set("prescription", "2:1");
+    assert.equal(days.disabled, false);
+  } finally {
+    host.remove();
+    Object.assign(sandbox, saved);
+    hc.actor = actor;
+  }
+}
+module.exports.push(whenPharmacy(collected("1758 residual day eligibility", residualSchedule)));
+
 async function visitPaperInputs() {
   const {document} = require("../runtime");
   const hc = require("node:vm").runInContext("hc", sandbox);

@@ -37,8 +37,8 @@ def active_visit(db, patient, value):
     return ident
 
 
-def active_prescription(db, patient, ident):
-    rx = prescriptions.prescription(db, record_id(ident))
+def active_prescription(db, patient, ident, *, include_empty_instructions=False):
+    rx = prescriptions.prescription(db, record_id(ident), include_empty_instructions=include_empty_instructions)
     if rx["patient_id"] != patient:
         raise InvalidFields(["prescription_id"])
     if rx["voided_at"] is not None:
