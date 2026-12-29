@@ -465,7 +465,19 @@ def test_r08_registered_instructions_stay_with_the_target_drug_and_preserve_actu
     first["dosage"]["amount"] = "3"
     first["days"] = None
     first["direction"]["code"] = "0X0XXXXXXXXX0000"
+    # 同じ薬が別の剤にもある。日数・用量・用法が変わり原行を特定できなければ、制限を移さない。
+    unresolved = lifecycle.three_layer_view(original, record, None)
+    diff = unresolved["comparisons"]["origin_vs_registered"]
+    assert diff["recheck_required"]
+    assert {(item["origin_key"], item["status"]) for item in diff["affected_targets"]} == {
+        ("1:1", "removed"), ("registered:1", "added")}
+    unbound = unresolved["layers"]["registered"]["lines"][0]
+    assert not unbound["change_restrictions"] and unbound["split_current"] is None
+
+    # 対応が明示された同じ薬の訂正では、原行を維持して変更した項目だけを示す。
+    first["origin_key"] = "1:1"
     view = lifecycle.three_layer_view(original, record, None)
+    assert view["layers"]["registered"]["lines"][0]["change_restrictions"] == ["generic_prohibited"]
     changed, = view["comparisons"]["origin_vs_registered"]["affected_targets"]
     assert changed["origin_key"] == "1:1" and changed["changed_fields"] == ["amount", "days", "usage_code"]
     assert record["paper_origin"] == original
