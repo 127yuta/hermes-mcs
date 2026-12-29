@@ -50,7 +50,9 @@ def _changes(old, change):
                     slots = set(new_slots).union(*(expected.line_timings(c) for c in cands))
                     item = dict(item, timings=[s for s in SLOTS if s in slots])
             entry = (resolved, item)
-        elif entry is None and not local and source[0] == old["prescription_id"] and positive(source[1]) and source[1] != old["version"]:
+        elif (entry is None and not local and source[0] == old["prescription_id"] and positive(source[1])
+              and source[1] != old["version"]
+              and (change["prescription_id"] != old["prescription_id"] or change["version"] >= old["version"])):
             entry = (None, item)
         if entry is not None:
             (resumes if rel == "resume" else active).append(entry)
@@ -102,8 +104,10 @@ def _emit_span(start, end, item, daily, rank=None):
 def _ranges(old, number, item, row):
     if row["timing"] == "prn":
         line = old["lines"][number - 1] if positive(number) and number <= len(old["lines"]) else None
-        if not (line and line.get("line_kind") != "prn" and expected.line_timings(line)):
-            yield from _emit_span(row["starts_on"], row["ends_on"], item, False)
+        start = max(row["starts_on"], line["started_on"]) if line and line.get("started_on") and row["starts_on"] else row["starts_on"]
+        end = min(row["ends_on"], line["ended_on"]) if line and line.get("ended_on") and row["ends_on"] else row["ends_on"]
+        if not start or not end or start <= end:
+            yield from _emit_span(start, end, item, False)
         return
     for slot in item.get("timings") or SLOTS:
         if row["timing"] not in (slot, "unknown"):
@@ -184,8 +188,9 @@ def _by_day(old, items, resumes, row):
 def _review(old, row, ref, by_day, handling, historical):
     day, slot = ref.moment
     changed, pending, reasons = set(), set(), set()
+    confirmed = {n for n, it, b, d, t in by_day[day] if b and d and day and not t and it["confirmation"] == "confirmed" and it["relation"] not in ("unknown", "resume")}
     for number, item, bound, daily, tail in by_day[day]:
-        if bound is False:
+        if bound is False or (tail and item["relation"] != "resume" and number in confirmed):
             continue
         if not bound or not daily or not day:
             reasons.add("schedule_unknown" if bound else "target_unknown")
