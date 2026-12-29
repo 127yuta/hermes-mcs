@@ -16,6 +16,10 @@ const pk = (targets, extra = {}) => ({kind: "packing", status: "confirmed", orig
   value: {method: "one_pack"}, ...extra});
 const morningPack = (group_no, ...positions) => ({group_no, kind: "one_pack", timings: ["morning"], positions});
 const excluded = number => pk([{scope: "line", number}], {timings: ["morning"], value: {method: "excluded", exclusion_reason: "light"}});
+const processing = (scope, number, method = "crush", timings = ["morning"]) => ({
+  kind: "processing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope, number}], timings,
+  value: {method, confirmation: {status: "unconfirmed"}},
+});
 async function copy(h, old = twelve()) {
   h.answers["hc/pharmacy/prescriptions"] = {items: [old], previous: [old], more: false};
   const form = h.run("rxForm")(1, null, () => {});
@@ -586,10 +590,6 @@ async function checkProcessingConflicts() {
   const h = rxWorkspaceHarness();
   try {
     const form = await copy(h, three()), grid = form.grid;
-    const processing = (scope, number, method = "crush", timings = ["morning"]) => ({
-      kind: "processing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope, number}], timings,
-      value: {method, confirmation: {status: "unconfirmed"}},
-    });
     const rules = [processing("line", 1), processing("rp", 1), processing("line", 2), processing("rp", 2, "divide"),
       processing("line", 3), processing("rp", 3, "crush", ["evening"])];
     grid.loadInstructions(rules);
@@ -606,6 +606,147 @@ async function checkProcessingConflicts() {
   } finally {h.restore();}
 }
 
+async function checkRowUndoAfterDelete() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, record([line(1), line(2, {rp_no: 2}), line(3)])), grid = form.grid;
+    const [first, a, b] = grid.rows(), original = grid.rpOf(a);
+    grid.loadInstructions([pk([{scope: "line", number: 3}])]);
+    grid.split(b);
+    grid.removeRow(first);
+    assert.equal(grid.rps().length, 2);
+    button(form, "行の操作を戻す").click();
+    assert.equal(grid.rps().length, 1);
+    assert.ok(grid.rpOf(a) === original && grid.rpOf(b) === original && !grid.table.contains(first));
+    assert.equal(grid.collectInstructions()[0].targets[0].number, 2);
+    grid.split(b);
+    grid.loadInstructions([pk([{scope: "line", number: 1}])]);
+    button(form, "行の操作を戻す").click();
+    assert.equal(grid.rps().length, 2);
+    assert.match(content(grid.history.bar), /戻せません/);
+  } finally {h.restore();}
+}
+
+async function checkStartUndoAfterCancel() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, three()), grid = form.grid, start = form.querySelector('[name="start_all"]');
+    const starts = () => Array.from(grid.rps(), rp => rp.inputs.started_on.value);
+    for (const kind of ["instruction", "prep"]) {
+      if (kind === "instruction") grid.openInstruction("schedule", grid.rows()[0]);
+      else grid.openPrep("group", grid.rows()[0]);
+      button(form, "受付・処方元").click();
+      h.type(form, "2026-12-23", start);
+      await settle();
+      button(form, "開始日を戻す").click();
+      assert.match(content(grid.history.bar), /閉じてから/);
+      assert.deepEqual(starts(), Array(3).fill("2026-12-23"));
+      button(form, "処方内容").click();
+      button(kind === "instruction" ? grid.instructionPanel : grid.prepPanel, "やめる").click();
+      button(form, "受付・処方元").click();
+      button(form, "開始日を戻す").click();
+      assert.deepEqual(starts(), ["", "", ""]);
+      assert.equal(start.value, "");
+      button(form, "処方内容").click();
+    }
+  } finally {h.restore();}
+}
+
+async function checkPackingScopes() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = record([1, 2, 3, 4, 5].map(i => line(i, {rp_no: i, one_pack: true})));
+    old.prep_groups = [morningPack(1, 1, 2, 3, 4, 5), {...morningPack(2, 2), kind: "separate"},
+      morningPack(3, 3), {...morningPack(4, 4), kind: "separate", timings: ["evening"]}];
+    const form = await copy(h, old), grid = form.grid;
+    const separate = (number, time) => pk([{scope: "line", number}], {timings: [time], value: {method: "separate"}});
+    grid.loadInstructions([separate(1, "morning"), separate(5, "evening")]);
+    const plan = h.run("rxBatchPlan")(grid, "days");
+    assert.deepEqual(Array.from(plan, p => p.reason), ["範囲衝突", "範囲衝突", "範囲衝突", "", ""]);
+    assert.ok(plan[0].fix().prepItem === grid.prep.groups[0]);
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7, 7, 14, 14]);
+    grid.loadInstructions([pk([{scope: "group", number: 1}])]);
+    assert.equal(h.run("rxBatchPlan")(grid, "days")[3].reason, "", "a group instruction follows its group's timings");
+  } finally {h.restore();}
+}
+
+async function checkBlankPackMember() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = three();
+    old.prep_groups = [morningPack(1, 1, 2)];
+    const form = await copy(h, old), grid = form.grid;
+    const name = grid.rows()[0].inputs.drug_name, original = name.value;
+    grid.loadInstructions([excluded(2)]);
+    h.type(form, "", name);
+    assert.deepEqual([...grid.collect().prep_groups[0].positions], [1]);
+    const plan = h.run("rxBatchPlan")(grid, "days");
+    assert.deepEqual(Array.from(plan, p => p.reason), ["薬剤名なし", "範囲衝突", ""]);
+    assert.ok(plan[1].fix().prepItem === grid.prep.groups[0]);
+    // The instruction picker still requires the whole group to be identifiable.
+    grid.openInstruction("packing", grid.rows()[1]);
+    assert.match(content(grid.instructionPanel), /組の構成を確認/);
+    button(grid.instructionPanel, "やめる").click();
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14]);
+    h.type(form, original, name);
+    assert.deepEqual([...grid.collect().prep_groups[0].positions], [1, 2]);
+    assert.equal(h.run("rxBatchPlan")(grid, "days")[1].reason, "範囲衝突");
+    for (const scope of ["line", "rp"]) {
+      grid.loadInstructions([pk([{scope, number: 1}])]);
+      h.type(form, "", name);
+      assert.ok(h.run("rxBatchPlan")(grid, "days").blocked, "a blank row cannot identify the only target");
+      h.type(form, original, name);
+      assert.equal(h.run("rxBatchPlan")(grid, "days").blocked, null);
+    }
+  } finally {h.restore();}
+}
+
+async function checkProcessingTargets() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = record([line(1), line(2, {rp_no: 2}), ...[3, 4].map(i => line(i, {rp_no: 3, mixing: true, mix_no: 1}))]);
+    old.prep_groups = [morningPack(1, 1), {...morningPack(2, 2), kind: "crush"}];
+    old.mixes = [{mix_no: 1, rp_no: 3, ratio_text: "1:1"}];
+    const form = await copy(h, old), grid = form.grid;
+    grid.loadInstructions([processing("group", 1), processing("group", 2), processing("mix", 1)]);
+    const plan = h.run("rxBatchPlan")(grid, "days");
+    assert.deepEqual(Array.from(plan, p => p.reason), ["用法・期間を再確認", "", "用法・期間を再確認"]);
+    assert.ok(plan[0].fix() === grid.instructionTarget(1) && plan[2].fix() === grid.instructionTarget(3));
+    setDays(h, form);
+    assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 7, 7]);
+  } finally {h.restore();}
+}
+
+async function checkChangedPrepDetails() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = record([line(1, {one_pack: true}), ...[2, 3].map(i => line(i, {rp_no: 2, mixing: true, mix_no: 1}))]);
+    old.prep_groups = [{...morningPack(1, 1), label: "合成包"}];
+    old.mixes = [{mix_no: 1, rp_no: 2, ratio_text: "1:1"}];
+    const form = await copy(h, old), grid = form.grid;
+    grid.loadInstructions([excluded(1)]);
+    for (const [section, field] of [["prep_groups", "label"], ["prep_groups", "note"], ["mixes", "note"]]) {
+      button(form, "日数だけ違う").click();
+      h.type(form, "14", grid.bulkDays);
+      grid.prepTarget(section, 1).click();
+      h.type(form, "訂正した指示", grid.prepPanel.querySelector('[name="prep_' + field + '"]'));
+      button(grid.prepPanel, "入力に反映").click();
+      button(form, "1剤2薬の内訳").click();
+      assert.match(content(form), /対象の薬や指示が変わりました/);
+      assert.ok(document.activeElement === grid.bulkDays);
+      button(form, "日数を反映").click();
+      assert.match(content(form), /対象の薬や指示が変わりました/);
+      assert.equal(grid.rps()[1].inputs.days.value, "7");
+      button(form, "一括入力をやめる").click();
+    }
+    setDays(h, form);
+    assert.equal(grid.rps()[1].inputs.days.value, "14");
+  } finally {h.restore();}
+}
+
 module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
   checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
-  checkProcessingConflicts].map(check => whenPharmacy(collected("1654 " + check.name, check)));
+  checkProcessingConflicts, checkRowUndoAfterDelete, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
+  checkProcessingTargets, checkChangedPrepDetails].map(check => whenPharmacy(collected("1654 " + check.name, check)));

@@ -433,7 +433,7 @@ function rxPrepEditor(grid, unmark) {
   };
   // Display positions include unfinished rows. Resolve the live keys first, independently
   // of collect() which intentionally drops unnamed rows and renumbers groups for the wire.
-  grid.displayRx = ({liveGroups = false} = {}) => {
+  grid.displayRx = ({groupKeys = null} = {}) => {
     const rows = grid.rows(), named = namedRows(), rps = grid.rps();
     const positions = new Map(rows.map((row, i) => [row.dataset.key, i + 1]));
     const lines = rows.map(row => {
@@ -441,10 +441,10 @@ function rxPrepEditor(grid, unmark) {
       return {...rxDrugValues(row), ...shared, rp_no: rp.number, direction_master: rp.directions.selected(),
         unreadable_direction: !shared.direction?.code && row.line.unreadable_direction};
     });
-    // The picker and batch checks use current members. Keep removed keys on
-    // the source group for row undo and the original display diagnostics.
+    // Keep the source intact for undo. The picker also needs to diagnose
+    // unfinished rows, while a batch must match the named members sent by collect().
     const prep_groups = grid.prep.groups.map(group => {
-      const keys = liveGroups ? group.keys.filter(key => positions.has(key)) : group.keys;
+      const keys = groupKeys ? group.keys.filter(key => groupKeys.has(key)) : group.keys;
       return {...group, source: group, keys, positions: keys.map(key => positions.get(key)).filter(Boolean)};
     });
     const {changes} = grid.mixPlan();
@@ -758,7 +758,8 @@ function rxPrepEditor(grid, unmark) {
   // The picker belongs to one open instruction. Keep the actual controls per
   // scope: an empty selection is intentional, and ordinals are not identities.
   function instructionTargets(scopeSelect, rows, row, existing, update) {
-    const model = rxDoseProjection(grid.displayRx({liveGroups: true})), {index} = model;
+    const groupKeys = new Set(grid.rows().map(row => row.dataset.key));
+    const model = rxDoseProjection(grid.displayRx({groupKeys})), {index} = model;
     const drugs = rows.map(source => index.byKey.get(source.dataset.key));
     const choices = new Map(), mixNumbers = grid.mixPlan().numbers;
     const rps = new Map(drugs.map(drug => [drug, grid.rpOf(drug.source)]));
