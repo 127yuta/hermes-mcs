@@ -322,6 +322,13 @@ function rxPrepEditor(grid, unmark) {
       !(pca.ends_on && item.starts_on && pca.ends_on < item.starts_on) &&
       !(item.ends_on && pca.starts_on && item.ends_on < pca.starts_on) &&
       (!pca.timings?.length || !item.timings?.length || item.timings.some(t => pca.timings.includes(t)));
+    // A line or RP can select just one ingredient. Preserve the order of the whole
+    // mixture so its ratio cannot move to a different drug when the table changes.
+    const rows = namedRows();
+    const mixes = grid.prep.mixes.map(mix => ({
+      ratio: mix.ratio_text || "",
+      members: rows.filter(row => row.line.mix_no === mix.mix_no).map(identity),
+    })).filter(mix => mix.members.length).sort((a, b) => a.members[0].drug.key.localeCompare(b.members[0].drug.key));
     const instruction = item => {
       const {kind, status, starts_on = "", ends_on = "", timings = [], _scope, _binding} = item;
       const value = {...item.value};
@@ -329,8 +336,8 @@ function rxPrepEditor(grid, unmark) {
       const bind = c => c.line_no ? {...c, line_no: item._order[c.line_no - 1]} : c;
       if (value.components) value.components = value.components.map(bind);
       if (value.diluent) value.diluent = bind(value.diluent);
-      const ratios = _scope === "mix" && item._numbers.map(n => grid.prep.mixes.find(m => m.mix_no === n)?.ratio_text);
-      return {kind, status, starts_on, ends_on, timings, scope: _scope, target: _binding, ratios, value};
+      const mixtures = mixes.filter(mix => mix.members.some(row => _binding.drugs.some(drug => drug.key === row.drug.key)));
+      return {kind, status, starts_on, ends_on, timings, scope: _scope, target: _binding, mixtures, value};
     };
     return {pca: instruction(pca), related: grid.instructions.filter(related).map(instruction)};
   };

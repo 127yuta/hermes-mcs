@@ -219,6 +219,21 @@ class TestCompoundCorrections(TestCase):
             shown = self.case.write("preview", {"values": self.values(lines, *items)})
             self.assertEqual(shown["instructions"], items)
 
+    def test_route_conflicts_across_injection_kinds_share_one_check_on_read_and_write(self):
+        rows = [line("合成注" + name, form="5", unit="本") for name in "甲乙"]
+        first = _injection(1, "continuous_iv", "continuous")
+        infusion = _instruction("continuous_infusion", "line", 1, route="continuous_sc",
+                                rate={"amount": "1", "numerator_unit": "mL", "time_unit": "hour"})
+        self.check_legacy(self.values(rows, first, infusion), "instructions.2.conflict")
+        self.rejected("instructions.2.conflict", self.values(rows, infusion, first))
+        self.rejected("instructions.2.conflict", self.values(rows, first, _pca(2)))
+        iv = dict(infusion, value=dict(infusion["value"], route="continuous_iv"))
+        self.rejected("instructions.2.conflict", self.values(rows, _pca(1), iv))
+        for items in ([first, iv], [dict(first, ends_on="2026-12-20"), dict(infusion, starts_on="2026-12-21")],
+                      [dict(first, timings=["morning"]), dict(infusion, timings=["evening"])]):
+            shown = self.case.write("preview", {"values": self.values(rows, *items)})
+            self.assertEqual(shown["instructions"], items)
+
     def test_nine_routes_and_intervals_keep_omission_distinct_from_other(self):
         rows = [line("合成注" + str(n), n, form="5", unit="本", route=route)
                 for n, route in enumerate((*rp.ROUTES, ""), 1)]

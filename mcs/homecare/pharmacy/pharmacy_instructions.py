@@ -35,6 +35,7 @@ MAX_STEPS = 20
 _FIELDS = {"kind", "status", "origin", "targets", "starts_on", "ends_on", "timings", "value"}
 _STATES = ("unknown", "not_applicable", "omitted", "none", "conflict", "confirmed")
 _KINDS = ("schedule", "packing", "processing", *COMPLEX_KINDS)
+_ROUTED_INJECTIONS = ("injection", "continuous_infusion", "narcotic_pca")
 _METHODS = {
     "processing": ("crush", "divide", "decapsulate", "suspend"),
     "packing": ("one_pack", "separate", "excluded"),
@@ -186,6 +187,14 @@ def _confirmation_signature(item, lines, prep, line_keys):
     if item["kind"] != "narcotic_pca":
         return binding, body
 
+    # A line or RP can refer to a mixture without naming it. Bind the ratio to
+    # all ingredients in table order, independently of the mixture number.
+    members = {}
+    for line, key in zip(lines, line_keys):
+        if line.get("mix_no") is not None:
+            members.setdefault(line["mix_no"], []).append(key)
+    ratios = {mix["mix_no"]: mix["ratio_text"] for mix in mixes}
+
     def clinical(order):
         # A saved unconfirmed order can be checked again against the same source. A row
         # renumbering or a different origin reference alone does not change the instructions.
@@ -193,7 +202,9 @@ def _confirmation_signature(item, lines, prep, line_keys):
         order.pop("origin", None)
         if "value" in order:
             order["value"] = {k: v for k, v in order["value"].items() if k != "confirmation"}
-        return _signature(order, lines, groups, mixes, line_keys)
+        numbers = {lines[n - 1].get("mix_no") for n in positions(order["targets"], lines, groups)} - {None}
+        mixtures = tuple(sorted((ratios[n], tuple(members[n])) for n in numbers))
+        return _signature(order, lines, groups, mixes, line_keys), mixtures
 
     selected = positions(item["targets"], lines, groups)
     related = [clinical(other) for other in prep.get("instructions", ())
@@ -670,9 +681,9 @@ def mixture_conflicts(item, rx):
     try:
         period = any(name in item for name in ("starts_on", "ends_on", "timings"))
         check_complex(item["kind"], item["value"], item["targets"][0]["scope"], selected, lines, period)
-        if item["kind"] == "injection":
-            others = ((other, positions(other["targets"], lines, ()), False) for other in rx["instructions"]
-                      if other["kind"] == "injection" and other is not item)
+        if item["kind"] in _ROUTED_INJECTIONS:
+            others = ((other, positions(other["targets"], lines, rx.get("prep_groups", ())), False)
+                      for other in rx["instructions"] if other["kind"] in _ROUTED_INJECTIONS and other is not item)
             _check_conflicts(others, item, selected, lines)
     except FieldValueError:
         return True
@@ -723,21 +734,30 @@ def _check_conflicts(accepted, item, selected, lines, *, unchanged=False):
     if item["status"] != "confirmed":
         return
     kind = item["kind"]
-    if kind not in ("schedule", "packing", "processing", "injection"):
+    routed = kind in _ROUTED_INJECTIONS
+    if not routed and kind not in ("schedule", "packing", "processing"):
         return
-    if kind == "injection":
-        # Route and technique are shared within each explicit RP, even for line-level details.
+    if routed:
+        # The same route applies across injection kinds within each explicit RP.
         rps = {lines[pos - 1].get("rp_no") for pos in selected} - {None}
         selected = selected | {pos for pos, line in enumerate(lines, 1) if line.get("rp_no") in rps}
     for other, other_selected, other_unchanged in accepted:
-        if other["status"] != "confirmed" or other["kind"] != kind:
+        if other["status"] != "confirmed":
+            continue
+        if other["kind"] != kind and not (routed and other["kind"] in _ROUTED_INJECTIONS):
             continue
         if not (selected & other_selected):
             continue
         if not _overlaps_period(item, other) or not _overlaps_timings(item, other):
             continue
-        if kind == "injection" and ((unchanged and other_unchanged) or _detail_key(item) == _detail_key(other)):
-            continue
+        if routed:
+            if unchanged and other_unchanged:
+                continue
+            if kind == other["kind"] == "injection":
+                if _detail_key(item) == _detail_key(other):
+                    continue
+            elif item["value"]["route"] == other["value"]["route"]:
+                continue
         if kind == "processing" and item["value"]["method"] != other["value"]["method"]:
             continue
         raise FieldValueError("conflict")

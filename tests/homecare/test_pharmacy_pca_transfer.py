@@ -50,10 +50,10 @@ class TestPcaTransfer(TestCase):
         self.proof = {"status": "confirmed", "evidence_date": "2026-12-19",
                       "evidence_version": "合成原本1", "confirmed_by": self.actor}
 
-    def create(self, lines, *items, paper_codes=None):
+    def create(self, lines, *items, paper_codes=None, mixes=None):
         pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": pid, "issued_on": "2026-12-20", "institution": "合成病院",
-                  "lines": lines, "prep_groups": [], "mixes": [], "instructions": list(items)}
+                  "lines": lines, "prep_groups": [], "mixes": mixes or [], "instructions": list(items)}
         if paper_codes is None:
             digest = prescriptions.draft(self.db, values)["digest"]
             return prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)
@@ -230,6 +230,20 @@ class TestPcaTransfer(TestCase):
         self.require_review(before, {"instructions": [first, second]}, 2)
         before = self.create(lines, first, second, infusion(1, "10"), infusion(2, "5"))
         self.require_review(before, {"instructions": [first, second, infusion(1, "5"), infusion(2, "10")]}, 1)
+
+    def test_indirect_pca_checks_follow_the_ordered_mixture_and_ratio(self):
+        for scope in ("rp", "line"):
+            with self.subTest(scope=scope):
+                rows = [dict(_drug(1, "合成" + name), mix_no=1) for name in "甲乙"]
+                mix = {"mix_no": 1, "rp_no": 1, "ratio_text": "1:2"}
+                pca = _pca(1, self.proof, scope=scope)
+                rx = self.create(rows, pca, mixes=[mix])
+                fields = {"lines": rows, "mixes": [mix], "prep_groups": [], "instructions": [pca]}
+                self.require_review(rx, dict(fields, mixes=[dict(mix, ratio_text="2:1")]), 1)
+                self.require_review(rx, dict(fields, lines=rows[::-1]), 1)
+                self.require_review(rx, dict(fields, lines=[rows[0], dict(rows[1], drug_name="合成丙")]), 1)
+                kept = self.update(rx, dict(fields, mixes=[dict(mix, note="合成追記")]), self.other)
+                self.assertEqual(kept["instructions"], rx["instructions"])
 
     def test_swapping_identical_product_rows_in_a_mixture_requires_review(self):
         volume = {"amount": "1", "unit": "mL", "basis": "product", "meaning": "preparation"}
