@@ -9,6 +9,7 @@ from homecare_modules import DeliveredKind, Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
 import pharmacy_episodes
+import pharmacy_http
 import pharmacy_inquiries
 import pharmacy_prescriptions
 import pharmacy_read_session
@@ -217,6 +218,7 @@ MODULE = Module(
     document_open_settings={pharmacy_visit_report.KIND: pharmacy_settings.DOCUMENT_FORM},
     drafters={pharmacy_visit_report.KIND: "訪問の報告書"},
     api=pharmacy_api,
+    http=pharmacy_http.ROUTES,
     statistics=pharmacy_statistics,
     inference_contracts=INFERENCE_CONTRACTS,
     audit_field_labels=AUDIT_FIELD_LABELS,

@@ -109,6 +109,13 @@ def _etag(data):
     return '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
 
 
+def etag_matches(header, etag):
+    """Whether one If-None-Match header matches this strong tag under GET semantics."""
+    if not header:
+        return False
+    return any(part.strip() in ("*", etag, "W/" + etag) for part in header.split(","))
+
+
 def content(route, resident, encodings, *, bundled=False):
     """Return the bytes, media type and headers for an already authorized static file."""
     if (resident or bundled) and (not route or route in BUNDLES):

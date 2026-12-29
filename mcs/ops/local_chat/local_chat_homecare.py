@@ -18,6 +18,7 @@ from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
 import homecare_audio_retention
+import homecare_catalog
 import homecare_contacts
 import homecare_links
 import homecare_mcs_import
@@ -36,6 +37,7 @@ from homecare_visits import SITE_TIME
 import followup_items
 import followup_queue
 import local_chat_access
+from local_chat_assets import etag_matches
 import local_chat_view
 from homecare_quiet_rooms import notify_changes, quiet_rooms
 
@@ -1209,6 +1211,23 @@ def background_sync(server, *, force=False):
     return True
 
 
+# HTTP parsing happens before API dispatch. Even a disabled module's requests keep their
+# historical bounds, while the registry still decides which operations are available.
+_MODULE_HTTP = tuple((m.name, m.http) for m in homecare_catalog.AVAILABLE.values())
+_MODULE_ROOM_RANGES = {
+    f"{name}/{route}": fields for name, http in _MODULE_HTTP for route, fields in http.record_item_rooms.items()
+}
+_ITEM_ROOM_READS = frozenset({"patients", "notifications", "messages", "tasks", *_MODULE_ROOM_RANGES})
+_PIN_PUBLICATION = frozenset(f"{name}/{route}" for name, http in _MODULE_HTTP for route in http.pin_publication)
+_LARGE_JSON = frozenset(f"api/hc/{name}/{route}" for name, http in _MODULE_HTTP for route in http.large_json)
+LARGE_JSON_LIMIT = 256 * 1024
+
+
+def module_json_limit(route, default):
+    """Return the larger JSON budget only for an exact, declared POST route."""
+    return LARGE_JSON_LIMIT if route in _LARGE_JSON else default
+
+
 def mcs_subject(method, route, query, body, result):
     """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
 
@@ -1216,7 +1235,7 @@ def mcs_subject(method, route, query, body, result):
     become MCS reads merely because they sit under api/hc/.
     """
     result = result or {}
-    if method == "GET" and route == "patients":
+    if method == "GET" and route in _ITEM_ROOM_READS:
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
     if method == "GET" and route in ("participation", "professional-candidates", "professional-directory", "professional-roles", "team"):
@@ -1245,9 +1264,6 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "mcs-context":
         ids = [_homecare_id(project) for project in (result.get("projects") or {})]
         ids = [project for project in ids if project is not None]
-        return (None, ids) if ids else None
-    if method == "GET" and route == "pharmacy/cooperation/events/unlinked":
-        ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
@@ -1279,9 +1295,6 @@ def mcs_subject(method, route, query, body, result):
         rows = (body or {}).get("rows") if isinstance(body, dict) else None
         ids = list(dict.fromkeys(_ids(rows if isinstance(rows, list) else ())))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("notifications", "messages", "tasks"):
-        ids = list(dict.fromkeys(_ids(result.get("items"))))
-        return (None, ids) if ids else None
     if method == "GET" and route == "notifications.poll":
         ids = list(dict.fromkeys(_ids(result.get("new_items"))))
         return (None, ids) if ids else None
@@ -1303,10 +1316,8 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
-    "pharmacy/problem": frozenset({"patient", "id", "version", "plan", "order", "kind", "from", "to", "offset", "history", "actor"}),
-    "pharmacy/problem-sources": frozenset({"patient", "id", "version", "link", "kind", "offset", "actor", "source_id", "row_key"}),
+    **{f"{name}/{route}": fields for name, http in _MODULE_HTTP for route, fields in http.read_fields.items()},
     "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
-    "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
                                      "planned_minutes", "companions"}),
     "visit-move-slots": frozenset({"id", "day", "days"}),
@@ -1329,26 +1340,6 @@ _READ_FIELDS = {
     "handover": frozenset({"actor", "hours", "overview"}),
     "contact-topics": frozenset({"patient", "recipient_kind", "recipient_id", "offset", "separate_offset", "actor", "after",
                                   "thread", "carryover", "selected"}),
-    "pharmacy/change-impact": frozenset({"patient", "prescription", "version", "actor", "revision", "offset",
-                                         "detail", "id"}),
-    "pharmacy/change-reasons": frozenset({"patient", "prescription", "version", "position", "inquiry",
-                                          "choices", "actor", "scope"}),
-    "pharmacy/change-worklist": frozenset({"date", "scope", "actor", "owner", "offset", "visits"}),
-    "pharmacy/my-interventions": frozenset({"actor", "scope", "from", "to", "as_of", "aggregate", "revision",
-                                            "filter", "closure", "offset", "patient", "detail", "source"}),
-    "pharmacy/outcomes": frozenset({"actor", "patient", "filter", "planned", "carryovers", "offset", "source",
-                                     "id", "record", "all_records"}),
-    "pharmacy/hearing-organization": frozenset({"patient", "visit", "version", "scope", "actor"}),
-    "pharmacy/hearing-reuse": frozenset({
-        "patient", "visit", "id", "operation_id", "impact", "document", "version", "confirmed_version", "actor", "scope",
-    }),
-    "pharmacy/hearings": frozenset({"patient", "visit", "id", "purpose", "sources", "actor", "scope"}),
-    "pharmacy/onsite-checks": frozenset({"patient", "visit", "version", "scope", "actor", "handoff"}),
-    "pharmacy/problem-candidates": frozenset({"patient", "problem", "version", "kind", "key", "scope", "actor", "offset"}),
-    "pharmacy/state-review": frozenset({"patient", "detail", "history", "archive", "scope", "actor"}),
-    "pharmacy/wishes": frozenset({"patient", "select", "revision", "id", "offset", "scope", "actor"}),
-    "pharmacy/wish-goals": frozenset({"patient", "problem", "revision", "use", "version", "select",
-                                      "scope", "actor"}),
     "patient-collab": frozenset({"actor", "patient"}),
     "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
     "message": frozenset({"actor", "id"}),
@@ -1363,24 +1354,10 @@ _READ_FIELDS = {
     "settings-history": frozenset({"actor", "module", "limit", "offset"}),
     "inference-run": frozenset({"actor", "patient", "run"}),
     "map-status": frozenset({"actor", "before"}),
-    "pharmacy/report-status": frozenset({"actor", "scope", "from", "to", "patient_id", "visit_id"}),
-    "pharmacy/reports": frozenset({"patient_id", "summary"}),
-    "pharmacy/visit-report-materials": frozenset({"record_id"}),
-    "pharmacy/dispensing.board": frozenset({
-        "status", "offset", "step", "due_on", "patient", "prescription", "active", "focus_patient", "focus_prescription",
-    }),
-    "pharmacy/work-items": frozenset({
-        "patient", "id", "on", "episode", "status", "assignee", "before", "offset",
-        "through", "scope", "actor", "order", "overdue", "completed_on", "unrecorded",
-    }),
-    # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
-    "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
 }
 
-# A preview names one record. Keep its query separate from the ordinary list and materials reads.
 _REPORT_PREVIEW_FIELDS = {
-    "pharmacy/reports": frozenset({"preview", "actor", "patient_id", "record_id", "record_version", "visit_version"}),
-    "pharmacy/visit-report-materials": frozenset({"preview", "actor", "record_id"}),
+    f"{name}/{route}": fields for name, http in _MODULE_HTTP for route, fields in http.preview_fields.items()
 }
 
 
@@ -1409,10 +1386,7 @@ def _read_params(route, query):
 def _team_publication(server, db, route, *, intake=False):
     """Pin the edition actually read by a writer, through its outermost commit."""
     professional = route in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}
-    if not intake and not professional and route not in {
-            "pharmacy/matching.review", "pharmacy/matching.link", "pharmacy/inquiry.answer",
-            "pharmacy/problem.link", "pharmacy/problem.decide", "pharmacy/discharge.save",
-            "pharmacy/state.confirm", "pharmacy/state.baseline", "pharmacy/state.review", "pharmacy/state.resolve"}:
+    if not intake and not professional and route not in _PIN_PUBLICATION:
         yield None
         return
 
@@ -1437,7 +1411,7 @@ def _team_publication(server, db, route, *, intake=False):
 
 def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
            session_tag=None, record_rooms=None):
-    """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
+    """The home-care records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
     if server.homecare is None:
@@ -1594,8 +1568,9 @@ _MCS_IMPORT_ROUTES = frozenset({
     "patients", "patient", "sheet", "patient-workspace", "sheet-brief", "sheet-timeline", "sheet-post",
     "linked", "link-candidates", "link", "unlink", "link.bulk",
     "scope", "mcs-context", "participation", "professional-candidates", "professional-directory", "professional-roles",
-    "team", "patient-professional.review", "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",
+    "team", "patient-professional.review", "patient-organizations", "suggestions",
     "patient.create", "patient.update", "output",
+    *(f"{name}/{route}" for name, http in _MODULE_HTTP for route in http.refresh_import),
 })
 
 
@@ -1664,11 +1639,10 @@ def _record(handler, method, route, subject, outcome, query=None):
     if subject is None or not handler.server.tailnet_host:
         return True
     project, patients = subject
-    # The access log keeps only [a-z0-9_.] kinds, so a route like pharmacy/cooperation/events/unlinked
-    # or mcs-context is spelled with dots and underscores instead of turning into "invalid".
+    # The access log accepts only [a-z0-9_.] kinds, including for nested home-care routes.
     kind = "homecare." + route.replace("/", ".").replace("-", "_")
-    return handler._audit("view" if method == "GET" else "command", kind, outcome=outcome,
-                          **local_chat_access.fields(kind, query, project, patients))
+    fields = local_chat_access.fields(kind, query, project, patients, range_fields=_MODULE_ROOM_RANGES.get(route))
+    return handler._audit("view" if method == "GET" else "command", kind, outcome=outcome, **fields)
 
 
 def _failed(handler, method, route, subject, outcome):
@@ -1779,8 +1753,7 @@ def handle(handler, method, route, query=None, body=None):
                     result.get("on_duty"), result.get("quiet_active"), result.get("browser_notify"),
                 ], separators=(",", ":")).encode()
                 etag = '"hcnp-' + hashlib.sha256(raw_tag).hexdigest()[:24] + '"'
-                inm = handler.headers.get("If-None-Match") or ""
-                if any(part.strip() in ("*", etag, "W/" + etag) for part in inm.split(",")):
+                if etag_matches(handler.headers.get("If-None-Match"), etag):
                     handler._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
                 else:
                     handler._json(200, result, headers=(("ETag", etag),))
