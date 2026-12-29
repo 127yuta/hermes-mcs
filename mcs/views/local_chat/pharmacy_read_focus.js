@@ -211,7 +211,10 @@ function rxInputNavigation(form, patientId, bookmark) {
   const back = el("button", null, "text-button rx-input-back", {type: "button", hidden: true});
   const notice = el("p", "", "hc-caution", {role: "status", hidden: true});
   let point = null, moving = false, arrival = null;
-  form.addEventListener("focusin", ({target}) => {if (!moving && target !== arrival) arrival = null;});
+  form.addEventListener("focusin", ({target}) => {
+    if (!moving && target !== arrival) arrival = null;
+    if (!notice.hidden && point?.origin.canRestore?.()) notice.hidden = true;
+  });
   const clear = () => {
     point = arrival = null;
     back.hidden = notice.hidden = true;
@@ -277,8 +280,14 @@ function rxInputNavigation(form, patientId, bookmark) {
   const restore = () => {
     if (!point || !ready() || !point.current()) return false;
     const {origin, sameEdition, restorePage, previous} = point;
-    clear();
     const same = sameEdition();
+    // Keep both the page and the return point until the destination can open.
+    if (same && origin.canRestore && !origin.canRestore()) {
+      explain(grid.bulkDays ? "日数を反映するか、一括入力をやめてください。" :
+        "編集中の指示を反映するか、「やめる」を選んでください。");
+      return false;
+    }
+    clear();
     if (same) restorePage();
     land(origin.restore(same));
     if (!point && same && previous?.current() && previous.sameEdition()) remember(previous);
@@ -516,7 +525,9 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, currentPr
     if (index >= 0) {remember(index); label();}
   };
   form.addEventListener("focusin", track);
-  for (const type of ["input", "change"]) form.addEventListener(type, event => {
+  for (const type of ["input", "change", "keyup", "focusout"]) form.addEventListener(type, event => {
+    // A native date may still be empty while a segment is being edited.
+    if (!opened || (type === "keyup" || type === "focusout") && !event.target.validity?.badInput) return;
     if (event.target.closest?.(".rx-prep-editor, .rx-instruction-editor")) opened = null;
   });
   const mark = (jump = false) => {

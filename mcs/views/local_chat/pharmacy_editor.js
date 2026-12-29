@@ -125,18 +125,23 @@ function rxProblems(form, serverFields = [], order = new Map()) {
       if (key && !order.has(key)) order.set(key, order.size);
     }
   };
-  const issue = (input, text, prefix = "", open = null, recheck = false) => {
-    if (!input || issues.has(identity(input))) return;
-    place(input);
-    const key = identity(input), row = grid.drugOf(input);
+  const issue = (input, text, prefix = "", open = null, {item, recheck = false} = {}) => {
+    if (!input) return;
+    const key = item || identity(input), existing = issues.get(key);
+    // A row correction names the same exclusion as its open editor. Keep the
+    // specific field and its RP instead of the generic pending-edit message.
+    if (existing && (!item || existing.input !== grid.prepInput)) return;
+    place(key);
+    const row = grid.drugOf(input);
     const ref = key !== input ? {item: key} : {input, row, key: row?.dataset.key, period: !row && grid.rpOf(input)};
     issues.set(key, {input, text, prefix, open, recheck, ref});
   };
-  const withPrefix = prefix => (input, text, {recheck} = {}) => issue(input, text, prefix + "　", null, recheck);
+  const withPrefix = prefix => (input, text, options) => issue(input, text, prefix + "　", null, options);
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
-  place(grid.prepInput, ...grid.legend.querySelectorAll(".rx-prep-edit"));
+  // An editor shares the item's position. Only an unsaved new item needs its own slot.
+  place(...grid.legend.querySelectorAll(".rx-prep-edit"), grid.prepInput);
   grid.prepProblems?.(issue, serverFields || []);
-  if (grid.instructions) place(grid.instructionInput, ...grid.instructions.map((_, i) => grid.instructionTarget(i + 1)));
+  if (grid.instructions) place(...grid.instructions.map((_, i) => grid.instructionTarget(i + 1)), grid.instructionInput);
   grid.instructionProblems?.(issue, serverFields || []);
   const issued = rxInput(form, "issued_on");
   const band = rxInput(form, "start_all"), received = rxInput(form, "received_at");
@@ -221,18 +226,21 @@ function rxProblems(form, serverFields = [], order = new Map()) {
     const row = top === "lines" && namedRows[Number(index) - 1];
     if (row) {
       const rp = grid.rpOf(row);
-      if (["pack_exclusion", "pack_exclusion_note", "mix_no"].includes(fields[0])) {
-        const part = fields[0];
-        issue(row.op, part === "mix_no" ? "混合は同じ剤の薬を2つ以上選んでください。" :
-          "包外の理由と補足、一包化の指示を確認してください。", row.drugLabel + "　",
-          part !== "mix_no" ? () => grid.openPrep("exclude", row, row.line, part) : null);
+      const part = fields[0];
+      if (part === "pack_exclusion" || part === "pack_exclusion_note") {
+        issue(row.op, "包外の理由と補足、一包化の指示を確認してください。", row.drugLabel + "　",
+          () => grid.openPrep("exclude", row, row.line, part), {item: row.line});
+        continue;
+      }
+      if (part === "mix_no") {
+        issue(row.op, "混合は同じ剤の薬を2つ以上選んでください。", row.drugLabel + "　");
         continue;
       }
       const {target, text} = rxServerProblem(row, rp, fields.join("."));
       issue(target, text, rp.getAttribute("aria-label") + " 薬剤" + row.number + "　");
     } else if (RX_FORM.some(([field]) => field === top)) issue(rxInput(form, top), "入力を確認してください。");
   }
-  return [...issues.values()].sort((a, b) => order.get(identity(a.input)) - order.get(identity(b.input)));
+  return [...issues.keys()].sort((a, b) => order.get(a) - order.get(b)).map(key => issues.get(key));
 }
 function rxSameHeader(header, input, patientId) {
   return header?.patient_id === patientId && RX_FORM.every(([key]) => {
@@ -1063,7 +1071,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // Once a check has shown errors, a fresh response can mark the corrected value again.
   // This outlives the old response, whose targets stop applying as they are edited.
-  let applicable = null;
+  let applicable = null, incompleteStart = false;
   const currentProblems = () => rxProblems(form, applicable?.());
   const validate = fields => {
     const order = new Map();
@@ -1073,6 +1081,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const fields = applicable?.();
     // A locally blocked retry still needs any unrelated server errors.
     const {issues, order} = checked && !fields?.length ? checked : validate(fields);
+    incompleteStart = !!startAll.validity?.badInput;
     grid.refreshHeads(issues);
     if (applicable && !fields.length) applicable = null;
     return readFocus.refresh(issues, order, jump);
@@ -1199,6 +1208,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- The start of every rp left empty (design 3.6). A start the band filled follows the band; a typed one stays.
   const batchStarts = rxBatchStarts(grid, band, startAll, () => changed(), patientId);
+  // The batch can leave every RP untouched. Native date segments may even
+  // change badInput without changing value ("") or firing an input event.
+  const checkStart = () => {
+    if (!!startAll.validity?.badInput !== incompleteStart) refreshProblems();
+  };
+  for (const type of ["change", "keyup", "blur"]) startAll.addEventListener(type, checkStart);
   const bulk = el("div", null, "rx-bulk-days");
   const batchDays = rxBatchDays(form, bulk, {
     counter, unmark: problems.unmark, changed: () => changed(), message, focusField, patientId,
@@ -1469,7 +1484,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const entryInput = event => {
     const target = event?.target;
     if (!event.isComposing && !form.rxComposing) startNext(target);
-    if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) changed(true);
+    if (target === startAll) checkStart();
+    else if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) changed(true);
   };
   // A long conversion can outlast the preview timer. Some IMEs send no input after commit.
   form.addEventListener("compositionstart", event => {form.rxComposing = event.target;});
@@ -1607,7 +1623,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       items.push(el("button", `開始日候補 ${dayLabel(suggestedStart)}（前回内服 ${dayLabel(lastEnd)} の翌日）`,
         "text-button rx-start-suggestion", {type: "button", onclick: () => {
           startAll.value = suggestedStart;
-          batchStarts.apply(null, true);
+          rxNotify(startAll, {byStaff: true});
         }}));
     }
     starts.replaceChildren(...items);

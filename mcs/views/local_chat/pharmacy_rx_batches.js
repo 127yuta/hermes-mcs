@@ -252,7 +252,7 @@ function rxBatchNavigator(form, patientId, issues, navigation, readFocus, days, 
         }
         finish(() => {
           if (!readFocus.ready() || current.row && (!grid.table.contains(current.row) || grid.rpOf(current.row) !== current.rp)) return;
-          const origin = {label: "検索結果", restore: same => {
+          const origin = {label: "検索結果", canRestore: readFocus.ready, restore: same => {
             if (!same) return {heading: trigger, reason: "処方の版が変わりました。もう一度検索してください。"};
             find(trigger, {query: query.value, unresolved: unresolved.checked, current});
             return {handled: true};

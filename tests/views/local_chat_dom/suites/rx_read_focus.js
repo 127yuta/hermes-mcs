@@ -1083,6 +1083,69 @@ async function checkRequiredNeighbours() {
   }
 }
 
+async function checkCopiedInstructionNeighbours() {
+  for (const shiftKey of [false, true]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const source = rxPreviousRecord({...scan().record, instructions: [1, 2, 3].map(number => ({
+        kind: "processing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "line", number}],
+        value: {method: "crush", confirmation: {status: "unconfirmed"}},
+      }))});
+      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+      const form = h.run("rxForm")(1, null, () => assert.fail("no save"));
+      await settle();
+      await form.querySelector(".rx-do").onclick();
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      const grid = form.grid, [a, b, c] = grid.instructions;
+      assert.equal(status(form), "要入力3件");
+      visit(grid.instructionTarget(1));
+      h.press(form, "F8");
+      assert.ok(grid.instructionInput.instructionItem === b);
+      h.type(form, "合成の変更", form.querySelector('[name="note"]'));
+      button(grid.instructionPanel, "この指示を外す").click();
+      assert.equal(status(form), "要入力2件");
+      h.press(form, "F8", {shiftKey});
+      assert.ok(grid.instructionInput.instructionItem === (shiftKey ? a : c));
+      focused(grid.instructionInput);
+      assert.equal(h.created().length + h.reviews.length, 0);
+    } finally {h.restore();}
+  }
+}
+
+async function checkPackExclusionDestination() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord(scan().record);
+    Object.assign(source.lines[3], {pack_exclusion: "other", pack_exclusion_note: "合成の理由"});
+    const form = h.run("rxForm")(1, source, () => assert.fail("no save"));
+    await settle();
+    const grid = form.grid, row = grid.rows()[3], note = "lines.4.pack_exclusion_note";
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: [note]}});
+    await submit(form);
+    assert.equal(status(form), "要入力1件");
+    h.press(form, "F8");
+    focused(grid.prepInput);
+    assert.equal(grid.prepInput.name, "prep_note");
+    h.type(form, "合成科", form.querySelector('[name="department"]'));
+    assert.equal(status(form), "要入力1件");
+    assert.deepEqual(headCounts(grid), [0, 1, 0, 0, 0]);
+    const [problem] = h.run("rxProblems")(form, [note]);
+    assert.ok(problem.ref.item === row.line);
+    h.type(form, "", row.inputs.amount);
+    h.press(form, "F8");
+    focused(row.inputs.amount);
+    h.press(form, "F8", {shiftKey: true});
+    focused(grid.prepInput);
+    h.type(form, "修正した合成の理由", grid.prepInput);
+    button(grid.prepPanel, "入力に反映").click();
+    assert.equal(status(form), "要入力1件");
+    h.press(form, "F8");
+    focused(row.inputs.amount);
+    assert.equal(h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkOptionalJumpKeepsPosition() {
   const h = rxWorkspaceHarness();
   try {
@@ -1164,6 +1227,7 @@ async function checkRequiredGuards() {
 }
 
 module.exports = [checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
+  checkCopiedInstructionNeighbours, checkPackExclusionDestination,
   checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
   checkIndependentDoseErrors,

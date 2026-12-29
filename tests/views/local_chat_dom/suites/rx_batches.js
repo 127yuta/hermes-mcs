@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {document, Element, content, button, settle} = require("../runtime");
+const {document, Element, content, button, settle, StubEvent} = require("../runtime");
 const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxOfficial, RX_TEST_AM} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
@@ -62,6 +62,35 @@ async function checkDates() {
     button(form, "日数だけ違う").click();
     assert.equal(grid.bulkDays, null);
     assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkStartValidityWithoutDateChanges() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("no save"));
+    await settle();
+    const start = form.querySelector('[name="start_all"]'), before = values(form.grid);
+    const status = () => form.querySelector(".rx-read-status").getAttribute("aria-label");
+    for (const value of ["", "2026-12-20"]) {
+      // An incomplete native date and an empty date can both have value="" and emit no input.
+      start.validity = {badInput: true, valid: false};
+      start.dispatchEvent(new StubEvent("keyup", {bubbles: true}));
+      assert.equal(status(), "要入力1件");
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(status(), "要入力1件");
+      assert.equal(start.getAttribute("aria-invalid"), "true");
+      start.validity = {badInput: false, valid: true};
+      if (value) h.type(form, value, start);
+      else start.dispatchEvent(new StubEvent("keyup", {bubbles: true}));
+      assert.equal(status(), "要入力0件");
+      assert.ok(form.querySelector(".form-problems").hidden);
+      assert.equal(start.getAttribute("aria-invalid"), null);
+      assert.equal(h.press(form, "F8").defaultPrevented, false);
+      assert.equal(values(form.grid), before);
+      assert.ok(form.grid.history.bar.hidden);
+    }
+    assert.equal(h.reviews.length + h.updated().length, 0);
   } finally {h.restore();}
 }
 
@@ -400,6 +429,55 @@ async function checkSharedInstructionSearch() {
   });
 }
 
+async function checkPendingInstructionReturn() {
+  return withFinder(async (h, active) => {
+    const source = record([line(1), line(2)]);
+    source.instructions = [1, 2].map(number => ({kind: "processing", status: "confirmed",
+      origin: {kind: "manual"}, targets: [{scope: "line", number}],
+      value: {method: "crush", confirmation: {status: "unconfirmed"}}}));
+    const form = h.run("rxForm")(1, source, () => assert.fail("no save"), {copiedFrom: {id: 7, version: 3}});
+    await settle();
+    const editor = form.grid.instructionPanel.querySelector(".rx-instruction-editor");
+    let dialog = required(form, active);
+    h.type(dialog, "合成錠", dialog.querySelector("input"));
+    dialog.querySelector(".rx-batch-choices").value = "1";
+    for (const action of ["partial", "cancel", "apply"]) {
+      const apply = action === "apply";
+      button(dialog, "移動").click();
+      const start = editor.querySelector('[name="ix_starts_on"]');
+      if (action === "partial") {
+        start.validity = {badInput: true, valid: false};
+        start.dispatchEvent(new StubEvent("keyup", {bubbles: true}));
+      } else h.type(form, "2026-12-20", start);
+      const back = button(form, "検索結果に戻る");
+      back.click();
+      assert.ok(!active().open && !back.hidden);
+      if (action === "partial") assert.ok(start.validity.badInput);
+      else assert.equal(start.value, "2026-12-20");
+      assert.ok(!back.nextElementSibling.hidden);
+      assert.match(content(back.nextElementSibling), /反映.*やめる/);
+      if (apply) {
+        const status = editor.querySelector('[name="ix_status"]');
+        h.type(form, "unknown", status);
+        status.onchange();
+      }
+      button(editor, apply ? "指示を反映" : "やめる").click();
+      document.activeElement.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      assert.ok(back.nextElementSibling.hidden);
+      back.click();
+      dialog = active();
+      assert.ok(dialog.open && dialog.querySelector(".rx-batch-check").querySelector("input").checked);
+      assert.equal(dialog.querySelector("input").value, "合成錠");
+      const choices = dialog.querySelector(".rx-batch-choices");
+      assert.equal(choices.value, apply ? "" : "1");
+      assert.equal(button(dialog, "移動").disabled, apply);
+      if (apply) assert.match(content(dialog), /検索結果にありません/);
+      else assert.ok(document.activeElement === choices);
+    }
+    assert.equal(h.created().length + h.reviews.length, 0);
+  });
+}
+
 async function checkPreparationSearch() {
   return withFinder(async (h, active) => {
     const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("no save"));
@@ -416,6 +494,7 @@ async function checkPreparationSearch() {
   });
 }
 
-module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
+module.exports = [checkDates, checkStartValidityWithoutDateChanges, checkStale, checkStructure,
+  checkChosenInstructions, checkNavigationAndOrigin, checkPendingInstructionReturn,
   checkServerOnlyLastUnit, checkSharedInstructionSearch, checkPreparationSearch].map(check =>
   whenPharmacy(collected("1654 " + check.name, check)));
