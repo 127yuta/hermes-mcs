@@ -176,11 +176,11 @@ function rxBatchInstructionFacts(grid) {
         const exclConflict = (a.kind === "exclusion" && b.kind === "instruction" && b.method === "one_pack") ||
           ((a.kind === "standalone" || (a.kind === "group" && a.method === "one_pack")) &&
             b.kind === "instruction" && b.method === "excluded");
-        // A copied instruction with an explicit timing still names that slot.
-        // Do not extend an untimed, unconfirmed copy to a different group's slots.
-        const untimedCopy = b.rule._needsReconfirm && !b.rule.timings?.length;
+        // Two untimed rules overlap even before reconfirmation. Do not infer
+        // a specific group's slots for an untimed copy.
+        const inferredTiming = a.rule.timings?.length && b.rule._needsReconfirm && !b.rule.timings?.length;
         const distinct = a.kind === "group" && b.kind === "group" ||
-          a.method !== b.method && !untimedCopy && b.rule.targets?.[0]?.scope !== "group";
+          a.method !== b.method && !inferredTiming && b.rule.targets?.[0]?.scope !== "group";
         if ((bothIx || exclConflict || distinct) && overlap(a.rule, b.rule)) {
           const target = exclConflict && a.kind === "standalone" ? b : a;
           conflict(target.source, target.fix, target.fixLabel);
@@ -209,7 +209,10 @@ function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
     const rawList = grid.instructions || [];
     const items = [];
     for (const {item, positions, taper} of model.paperSchedules) {
-      if (!positions.size || [...positions].some(pos => model.rows[pos - 1].rp === rp.number)) items.push(["paper", item, taper]);
+      // A lost target blocks a new batch, but does not edit unrelated RPs in the undo snapshot.
+      if ((!forUndo && !positions.size) || [...positions].some(pos => model.rows[pos - 1].rp === rp.number)) {
+        items.push(["paper", item, taper]);
+      }
     }
     model.instructions.forEach((entry, index) => {
       const raw = rawList[index];

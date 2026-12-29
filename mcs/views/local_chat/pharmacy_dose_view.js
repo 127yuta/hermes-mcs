@@ -288,7 +288,8 @@ function rxDoseProjection(rx, paper = null) {
       if (item.kind !== "schedule") continue;
       const targets = item.targets || [];
       const original = rxTargetLines(targets, record).positions;
-      const positions = new Set(rows.filter(row => row.line.drug_name?.trim() && original.has(paper.ids.get(row.source)))
+      // An original row keeps its schedule before product selection. New spare rows have no paper ID.
+      const positions = new Set(rows.filter(row => paper.ids.has(row.source) && original.has(paper.ids.get(row.source)))
         .map(row => row.position));
       const taper = item.status === "unknown" && checks.some(check => check.kind === "instruction_unresolved" &&
         check.reason === "titration_steps_missing" && targets.some(t => t.scope === "rp" && t.number === check.rp));
