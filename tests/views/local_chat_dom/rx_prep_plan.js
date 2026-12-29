@@ -43,8 +43,12 @@ function checkPrepServerCases() {
         group: scope === "group" ? model.groups[0].source : model.mixes[0]?.source});
       const original = plain([model.rx, intent]);
       const result = plan(model, intent);
-      assert.equal(result.ready, !invalid, name);
-      if (invalid) {
+      // "invalid" is the server field. "code" also covers combinations the
+      // server accepts but the dose view cannot show without a contradiction.
+      assert.ok(!invalid || code, name);
+      assert.equal(result.ready, !code, name);
+      assert.equal(plan(model, intent, result).ready, !code, name);
+      if (code) {
         assert.equal(result.excluded[0]?.code, code, name);
         assert.equal(result.after, result.before, name);
         assert.equal(result.targets.length, 0, name);
@@ -120,6 +124,68 @@ function checkPrepSelection() {
   } finally {h.restore();}
 }
 
+function checkPrepGroupTimings(h, plan) {
+  const lines = [drug("合成朝夕", {one_pack: true}),
+    drug("合成朝", {one_pack: true, rp_no: 2, per_day: 1, timings: ["morning"]}),
+    drug("合成隔日", {one_pack: true, rp_no: 3, interval_days: 2})];
+  const both = {...pack([1, 2, 3]), timings: ["morning", "evening"]};
+  const model = project(h, lines, [both]), keys = model.rows.map(row => row.key);
+  const intent = request(keys, {group: model.groups[0].source, timings: null});
+  const partial = plan(model, intent);
+  assert.deepEqual(plain(partial.candidates), [keys[0]]);
+  assert.deepEqual(plain(partial.excluded.map(row => [row.key, row.code])), [[keys[1], "timing"], [keys[2], "timing"]]);
+  assert.equal(partial.ready, false);
+  assert.equal(partial.targets.length, 0);
+  assert.equal(partial.after, partial.before);
+  const pair = project(h, lines.slice(0, 2), [{...both, positions: [1, 2]}]);
+  const morning = request(keys.slice(0, 2), {group: pair.groups[0].source});
+  const narrowed = plan(pair, morning);
+  assert.equal(narrowed.ready, true);
+  assert.deepEqual(plain(narrowed.after.instructions[0].timings), ["morning"]);
+  assert.equal(plan(pair, {...morning, timings: ["morning", "noon"]}).problem.code, "group");
+  const groups = [pack([1], "evening"), pack([1], "morning", 2, "separate")];
+  const split = project(h, [lines[0]], groups);
+  const all = request([keys[0]], {group: split.groups[0].source, timings: null});
+  const scoped = plan(split, all);
+  assert.equal(scoped.ready, true);
+  assert.equal(scoped.affected.groups.length, 1);
+  const {scope, groups: refs, keys: chosen, ...added} = scoped.after.instructions[0];
+  assert.deepEqual(plain(chosen), [keys[0]]);
+  const display = project(h, [lines[0]], groups, [rule(added, refs[0].group_no, scope)]);
+  const applied = [];
+  for (const slot of display.rows[0].slots) {
+    const marks = h.run("rxDoseMarks")(display.rows[0], slot, () => applied.push(slot));
+    assert.ok(!marks.includes("包装の範囲を確認"));
+  }
+  assert.deepEqual(applied, ["evening"]);
+}
+
+function checkPrepExclusions(h, plan, whole) {
+  const line = drug("合成錠"), outside = {...line, pack_exclusion: "light"};
+  const marked = project(h, [outside]), key = marked.rows[0].key;
+  for (const type of ["group", "instruction"]) {
+    const groups = type === "group" ? [pack([1], "morning", 1, "separate")] : [];
+    const rules = type === "instruction" ? [rule({kind: "packing", timings: ["morning"], value: {method: "separate"}})] : [];
+    const combined = project(h, [outside], groups, rules);
+    assert.ok(h.run("rxDoseMarks")(combined.rows[0], "morning").includes("包装の範囲を確認"));
+    const separate = project(h, [line], groups, rules);
+    const add = plan(marked, request([key], {type, method: "separate"}));
+    const reverse = plan(separate, request([key], whole));
+    for (const result of [add, reverse]) {
+      assert.equal(result.counts.conflicts, 1);
+      assert.ok(result.conflicts[0].reason);
+      assert.equal(result.ready, false);
+      assert.equal(result.targets.length, 0);
+      assert.equal(result.after, result.before);
+    }
+    assert.equal(add.conflicts[0].repair.row, marked.rows[0]);
+    if (type === "group") assert.equal(reverse.conflicts[0].repair.group, separate.groups[0]);
+    else assert.equal(reverse.conflicts[0].repair.number, 1);
+    assert.equal(plan(separate, request([key], {method: "excluded", timings: ["evening"]})).ready, true);
+    assert.equal(plan(marked, request([key], {type, method: "crush"})).ready, true);
+  }
+}
+
 function checkPrepGroupsAndLimits() {
   const h = rxWorkspaceHarness();
   try {
@@ -149,6 +215,8 @@ function checkPrepGroupsAndLimits() {
     const model = project(h, lines, groups);
     const [a, b, c] = model.rows.map(r => r.key);
     const whole = {type: "line", method: "excluded", reason: "light", timings: null};
+    checkPrepGroupTimings(h, plan);
+    checkPrepExclusions(h, plan, whole);
     const single = plan(model, request([a], whole));
     assert.equal(single.excluded[0].repair.group, model.groups[0]);
     assert.deepEqual(plain(single.affected.reviewKeys), [b]);

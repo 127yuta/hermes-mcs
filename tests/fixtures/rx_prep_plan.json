@@ -26,6 +26,21 @@
       "add": {"kind": "packing", "timings": ["evening"], "value": {"method": "one_pack"}},
       "invalid": "instructions.1.targets", "code": "excluded"
     },
+    "separate_with_line_exclusion": {
+      "line": {"pack_exclusion": "light"},
+      "add": {"kind": "packing", "timings": ["morning"], "value": {"method": "separate"}},
+      "code": "excluded"
+    },
+    "separate_group_with_line_exclusion": {
+      "line": {"pack_exclusion": "light"},
+      "scope": "group", "group": {"kind": "separate", "timings": ["morning"]},
+      "add": {"kind": "packing", "value": {"method": "separate"}},
+      "code": "excluded"
+    },
+    "crush_with_line_exclusion": {
+      "line": {"pack_exclusion": "light"},
+      "add": {"kind": "processing", "timings": ["morning"], "value": {"method": "crush"}}
+    },
     "inclusive_last_day": {
       "prior": {"kind": "packing", "timings": ["morning"], "ends_on": "2026-12-02", "value": {"method": "one_pack"}},
       "add": {"kind": "packing", "timings": ["morning"], "starts_on": "2026-12-02", "value": {"method": "separate"}},
@@ -64,6 +79,22 @@
     "same_kind": {
       "scope": "group", "group": {"kind": "crush", "timings": ["evening"]},
       "add": {"kind": "processing", "timings": ["evening"], "value": {"method": "crush"}}
+    },
+    "group_outside_current_slots": {
+      "line": {"timings": ["morning"], "per_day": 1},
+      "scope": "group", "group": {"kind": "one_pack", "timings": ["evening"]},
+      "add": {"kind": "packing", "value": {"method": "one_pack"}},
+      "code": "timing"
+    },
+    "group_within_current_slots": {
+      "scope": "group", "group": {"kind": "one_pack", "timings": ["evening"]},
+      "add": {"kind": "packing", "value": {"method": "one_pack"}}
+    },
+    "untimed_group_instruction_overlaps_prior": {
+      "scope": "group", "group": {"kind": "one_pack", "timings": ["evening"]},
+      "prior": {"kind": "packing", "timings": ["morning"], "value": {"method": "separate"}},
+      "add": {"kind": "packing", "value": {"method": "one_pack"}},
+      "invalid": "instructions.2.conflict", "code": "instruction"
     },
     "wrong_kind": {
       "scope": "group", "group": {"kind": "separate", "timings": []},

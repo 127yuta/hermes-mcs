@@ -118,11 +118,14 @@ function rxPrepPlan(model, intent, previous = null) {
     : rxPrepPlanProblem(model, before, intent, selected, target);
   const processing = typeof method === "string" && Object.hasOwn(RX_IX_PROC_METHODS, method);
   const kind = processing ? "processing" : "packing";
-  const overlaps = rule => !problem && rxPrepTimingsOverlap(intent, rule) && rxPeriodsOverlap(intent, rule);
+  // rxDoseMarks limits an untimed group instruction to that group's slots.
+  // The server compares instructions using their own timings, even for groups.
+  const groupScope = timings === null && target ? target : intent;
+  const overlaps = (rule, scope = intent) => !problem && rxPrepTimingsOverlap(scope, rule) && rxPeriodsOverlap(intent, rule);
   const sameScope = rule => rxEqual([...(rule.timings || [])].sort(), [...(timings || [])].sort()) &&
     (starts_on || "") === (rule.starts_on || "") && (ends_on || "") === (rule.ends_on || "");
   const related = item => item.keys.some(key => selected.has(key));
-  const groups = before.groups.filter(g => related(g) && overlaps(g)), mixes = before.mixes.filter(related);
+  const groups = before.groups.filter(g => related(g) && overlaps(g, groupScope)), mixes = before.mixes.filter(related);
   const peers = new Set([...groups, ...mixes].flatMap(item => item.keys));
   const instructions = before.instructions.filter(rule =>
     overlaps(rule) && rule.keys.some(key => selected.has(key) || peers.has(key)));
@@ -145,11 +148,9 @@ function rxPrepPlan(model, intent, previous = null) {
     const pack = own.find(g => g.kind === "one_pack");
     // As in _line_one_pack_conflicts, a mark or a group has no date boundary.
     if (row.standaloneMix) return exclude("members", "混合の組み合わせを確認してください。");
-    if (line.pack_exclusion && (method === "one_pack" || method === "excluded" && type === "instruction")) {
-      return exclude("excluded", "薬全体に包外の指定があります。");
-    }
-    if (type !== "line" && !processing && row.standalonePack) {
-      return exclude("mark", "時点を区別できない一包化の印があります。");
+    if (type !== "line" && !processing) {
+      if (line.pack_exclusion) return exclude("excluded", "薬全体に包外の指定があります。");
+      if (row.standalonePack) return exclude("mark", "時点を区別できない一包化の印があります。");
     }
     if (type === "line") {
       const partial = own.find(g => g.kind === "one_pack" && g.keys.some(k => !selected.has(k)));
@@ -167,18 +168,20 @@ function rxPrepPlan(model, intent, previous = null) {
     const relevant = own.filter(g => (g.kind === "crush") === processing && (!processing || g.kind === method));
     const conflicting = relevant.find((g, i) => relevant.some((other, j) => j < i && rxPrepTimingsOverlap(g, other)));
     if (conflicting) return exclude("duplicate", "同じ時点の調剤グループが重なっています。", {group: conflicting.group});
-    if (timings && !timings.every(t => row.slots?.includes(t))) return exclude("timing", "服用時点を照合できません。");
+    if ((target || timings) && (!row.slots?.length || groupScope.timings.some(t => !row.slots.includes(t)))) {
+      return exclude("timing", "服用時点を照合できません。");
+    }
     if (!rxPeriodsOverlap(intent, {starts_on: line.started_on, ends_on: line.ended_on})) {
       return exclude("outside", "薬の服用期間外です。");
     }
     let unchanged = type === "line" && line.pack_exclusion === reason && line.pack_exclusion_note === note.trim();
     for (const g of relevant) {
-      if (type === "line") continue;
+      if (type === "line" && g.kind === "one_pack") continue;
       if (type === "group" && g.kind === method && sameScope(g) && g.keys.length === selected.size &&
           g.keys.every(k => selected.has(k)) && g.note === note.trim() && g.label === label.trim()) {
         unchanged = true;
       } else if (type === "group" || g.kind !== method) {
-        return exclude("group", "指定した時点の調剤グループを確認してください。", {group: g.group});
+        return exclude("group", "指定した時点の" + RX_PREP_KINDS[g.kind] + "の組を確認してください。", {group: g.group});
       }
     }
     for (const rule of rules) {
@@ -188,8 +191,7 @@ function rxPrepPlan(model, intent, previous = null) {
         return exclude("unconfirmed", "元の追加指示を確認してください。", {number: rule.number});
       }
       if (rule.status !== "confirmed" || processing && rule.value.method !== method) continue;
-      if (type === "line" && rule.value.method !== "one_pack") continue;
-      if (type === "group" && rule.value.method === method && (!processing || unchanged)) continue;
+      if (type !== "instruction" && rule.value.method === method && (!processing || unchanged)) continue;
       const {confirmation, ...details} = rule.value;
       if (type === "instruction" && sameScope(rule) && rxEqual(value, details) &&
           (target ? rule.groups.includes(target.group) : rule.scope !== "group")) unchanged = true;
