@@ -169,7 +169,16 @@ class TestPcaTransfer(TestCase):
     def timed_paper(self):
         lines = [line("合成甲錠", n, days=7, amount="2", per_day=2, portions=["1.5", "0.5"]) for n in (1, 2)]
         codes = [["C1", "C2"], ["C2", "C1"]]
-        before = self.create(lines, _crush(1, self.proof), _crush(2), paper_codes=codes)
+        # 初回は用法・用量で区別できない行に異なる時点を割り当てられない。
+        with self.assertRaises(InvalidFields) as ambiguous:
+            self.create(lines, _crush(1, self.proof), _crush(2), paper_codes=codes)
+        self.assertEqual(ambiguous.exception.fields, ["paper_origin"])
+        # 対応が確定したあと、未確認の2行目だけ時点を訂正する。
+        saved = self.create(lines, _crush(1, self.proof), _crush(2), paper_codes=[codes[0], codes[0]])
+        paper = deepcopy(saved["paper_origin"])
+        paper["lines"][1]["portion_codes"].reverse()
+        before = self.update(saved, {"paper_origin": paper}, self.actor)
+        self.assertEqual(before["instructions"], saved["instructions"])
         self.assertEqual([row["portion_codes"] for row in before["lines"]], codes)
         return before, lines
 

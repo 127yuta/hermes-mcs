@@ -155,4 +155,36 @@ function checkSplitRpPages() {
   });
 }
 
-module.exports = [checkRpPages, checkSplitRpPages].map(check => whenPharmacy(collected(check.name, check)));
+function checkSplitRpHeadCountsAndJump() {
+  const {content} = require("../runtime");
+  withPages(12, ({h, form, grid, next, visible, focus}) => {
+    const rp = grid.rps()[0];
+    const rows = grid.rowsOf(rp);
+    assert.equal(rows.length, 12);
+    assert.equal(visible(rows[0]), true);
+    assert.equal(visible(rows[11]), false);
+    const issues = () => [rows[0].inputs.amount, rows[11].inputs.amount]
+      .filter(input => !input.value.trim()).map(input => ({input}));
+    rows[0].inputs.amount.value = "";
+    rows[11].inputs.amount.value = "";
+    grid.refreshHeads(issues());
+    assert.match(content(rp.head), /剤1・12薬/);
+    assert.match(content(rp.head), /要入力2件/);
+    // Fixing the error on page 1 updates the RP head even while usageRow is on a later page.
+    rows[0].inputs.amount.value = "1";
+    grid.refreshHeads(issues());
+    assert.match(content(rp.head), /要入力1件/);
+    // Jumping to the remaining issue on another page of the same RP reveals that row.
+    focus(rows[11].inputs.amount);
+    assert.equal(visible(rows[11]), true);
+    rows[11].inputs.amount.value = "1";
+    grid.refreshHeads(issues());
+    assert.match(content(rp.head), /要入力0件/);
+    // Focusing usage keeps the RP head row accessible on its page.
+    next.click();
+    focus(rp.inputs.usage);
+    assert.equal(visible(rp.usageRow), true);
+  });
+}
+
+module.exports = [checkRpPages, checkSplitRpPages, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));

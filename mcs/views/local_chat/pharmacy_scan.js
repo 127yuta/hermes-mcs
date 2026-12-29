@@ -50,6 +50,7 @@ function rxScanCamera(video, ready) {
 
 const RX_SCAN_BLOCK = {
   already_registered: "このコードの処方は登録済みです。重ねて登録できません。",
+  legacy_review: "以前の記録と一部が一致します。同じ処方か確認できないため、このQRからは登録できません。原本と処方履歴を照合してください。",
   patient_mismatch: "患者が一致しません。患者を確かめてください。",
   patient_unverified: "患者を照合できない資料が含まれています。患者と原本を確かめ、資料を分けて撮ってください。",
   check_original: "この資料からは入力できません。患者と原本を確かめてください。",
@@ -262,11 +263,11 @@ function openScan(patientId, onDraft, current, onClose) {
     else focusAction();
   };
   refresh();
-  function showRegistered(duplicate) {
+  function showRegistered({duplicate, registered_version, fill, scanned_fill}) {
     const id = duplicate?.prescription_id;
     if (!Number.isSafeInteger(id) || id < 1) return;
     const key = [patientId, "prescription_id", id].join(":");
-    const jump = button("登録済みの処方を開く（交付日 " + duplicate.issued_on + "）", async () => {
+    const jump = button(`登録済みの処方を開く（交付日 ${duplicate.issued_on}・処方ID ${id}）`, async () => {
       if (!active() || jump.disabled) return;
       jump.disabled = true;
       const valid = () => active() && registered.contains(jump);
@@ -275,14 +276,31 @@ function openScan(patientId, onDraft, current, onClose) {
         const selector = '[data-register-record="' + key + '"]';
         if (!history?.querySelector(selector)) await history?.showOlderRecord?.({id, key}, valid);
         if (!valid()) return;
-        const hit = history?.querySelector(selector);
-        if (!hit?.isConnected) throw new Error();
+        const matches = history?.querySelectorAll(selector);
+        const hit = matches?.length === 1 ? matches[0] : null;
+        if (!hit?.isConnected || !Number.isSafeInteger(registered_version) || registered_version < 1 ||
+            hit.registerVersion !== registered_version) {
+          status.textContent = "読み取り時と同じ版の処方を確認できません。処方履歴の表示を更新してください。";
+          return;
+        }
         hit.open = true;
         hit.querySelector("summary")?.focus();
       } catch {
         if (valid()) status.textContent = "登録済みの処方を開けませんでした。処方履歴の表示を更新してください。";
       } finally {jump.disabled = false;}
     });
+    const scanned = rxFillLabel(scanned_fill);
+    // The just-scanned paper can already show the original quantities. Avoid repeating them in the saved label.
+    const record = fill?.original && scanned_fill && scanned === rxFillLabel(fill.original) ? {...fill, original: null} : fill;
+    const saved = rxFillLabel(record);
+    const instructions = rxFillLabel({...record, registered: null});
+    if (scanned_fill && scanned !== instructions) {
+      // 登録量だけが残る場合も、訂正後の指示の有無と読めない場合を区別する。
+      const absence = paper => paper?.kind === "ordinary" ? "分割・リフィルの記載なし" : "指示を確認できません";
+      const fromPaper = scanned || absence(scanned_fill);
+      const fromRecord = instructions ? saved : [absence(record), saved].filter(Boolean).join("　");
+      registered.append(el("p", `今回読み取った紙　${fromPaper}　登録済みの指示　${fromRecord}`, "hc-caution"));
+    } else if (saved) registered.append(el("p", saved, "hc-quiet"));
     registered.append(jump);
   }
   function showResult(data, requested) {
@@ -326,7 +344,7 @@ function openScan(patientId, onDraft, current, onClose) {
       parts.push(...new Set(data.drafts.filter(d => d.blocked).map(d => RX_SCAN_BLOCK[d.blocked] || "使えない処方があります。")));
       const next = new Map(), ids = new Set();
       for (const draft of data.drafts) {
-        if (draft.blocked === "already_registered") showRegistered(draft.duplicate);
+        if (draft.blocked === "already_registered") showRegistered(draft);
         if (draft.blocked) continue;
         if (!draft.record || typeof draft.read_id !== "string" || !draft.read_id || ids.has(draft.read_id)) throw new Error();
         ids.add(draft.read_id);
