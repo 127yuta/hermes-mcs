@@ -24,6 +24,8 @@ WITHHELD = frozenset({
     # configuration and local data
     # The office report marks cooperating pharmacy statistics as unavailable.
     "invalid_cooperation_history",
+    # Pure onetime-packaging module not yet wired to HTTP/UI error messages (#1866).
+    "invalid_packaging",
     "bad_route_data", "no_applicable_rule", "unknown_importer", "unknown_module", "unknown_output_kind", "unknown_system_actor",
     # visit-audio local probe/registry/approval/staging/lock/bench/eval helpers: answered by their own CLIs/ops routes, not ledger error_body
     "approval_path_invalid", "approval_receipt_conflict", "bad_manifest", "bad_phase", "bad_plan", "bad_status",
