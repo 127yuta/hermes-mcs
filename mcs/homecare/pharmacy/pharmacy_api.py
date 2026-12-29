@@ -836,9 +836,9 @@ def _read_prescriptions(db, params, ctx):
     inquiries.attach_counts(db, patient_id, result["items"])
     rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
+    if residual:
+        residuals.attach_day_reasons(db, patient_id, result["items"])
     for record in result["items"]:
-        if residual:
-            record["residual_day_reasons"] = residuals.candidate_day_reasons(db, record)
         masters = usage_master.direction_masters(record["lines"])
         if masters:
             record["direction_masters"] = masters

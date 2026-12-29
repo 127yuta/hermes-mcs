@@ -11,7 +11,7 @@ import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
 from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
 import pharmacy_residual_adjustments as adjustments
-from pharmacy_residual_regimen import day_reasons
+import pharmacy_residual_regimen as regimen
 from pharmacy_staff import require_pharmacist
 
 TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
@@ -373,13 +373,15 @@ def matching_lines(row, rx):
     return {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
 
 
-def candidate_day_reasons(db, rx):
-    """The page's scoped inquiry count covers the source and the reflected prescription."""
-    blocked = adjustments.inquiry_blocks(db, rx) if rx["inquiry_count"] else {}
-    return day_reasons(rx, blocked=blocked)
+def attach_day_reasons(db, patient, records):
+    """Review holds once for the page, including prescriptions with no inquiry."""
+    page_courses = [adjustments.conversion_courses(db, rx) for rx in records]
+    regimen.check_holds(db, patient, [course for courses in page_courses for course in courses])
+    for rx, courses in zip(records, page_courses, strict=True):
+        rx["residual_day_reasons"] = [course.day_reason() for course in courses]
 
 
-def _plan(db, row, rx, body, uses, *, blocked):
+def _plan(db, row, rx, body, uses, *, courses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")
     if row["visit_id"] is not None and db.execute(
@@ -408,20 +410,21 @@ def _plan(db, row, rx, body, uses, *, blocked):
         raise InvalidFields(["unit"])
     daily = line.get("daily_quantity")
     amount = body.get("used_quantity")
+    course = courses[number - 1]
     if "days" in body:
         days = body["days"]
         if not daily or not unit or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
             raise InvalidFields(["days"])
-        if day_reasons(rx, proposed_days=days, blocked=blocked)[number - 1]:
+        if course.day_reason(days):
             raise Conflict("residual_days_unavailable")
         amount = float(Decimal(str(daily)) * days)
     if not quantity(amount) or not amount or Decimal(str(amount)) > _remaining(row, uses):
         raise InvalidFields(["used_quantity"])
     if "days" not in body:
         # An explicit quantity remains usable even when it cannot be expressed in whole days.
-        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and number not in blocked else None
+        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and not course.reasons else None
         days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
-        if days and day_reasons(rx, proposed_days=days)[number - 1]:
+        if days and course.day_reason(days):
             days = None
     return {"prescription_id": rx["prescription_id"], "prescription_version": rx["version"],
             "line_no": number, "rp_no": line.get("rp_no"), "drug_system": system, "drug_key": drug,
@@ -460,7 +463,9 @@ def use_tx(db, op, body, *, actor, registry):
         rx = active_prescription(db, patient, ident, include_empty_instructions=True)
         require_same_version(rx, body.get("prescription_version"))
         uses = db.execute("SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL", (key,)).fetchall()
-        plan = _plan(db, row, rx, body, uses, blocked=adjustments.inquiry_blocks(db, rx))
+        courses = adjustments.conversion_courses(db, rx)
+        regimen.check_holds(db, patient, courses)
+        plan = _plan(db, row, rx, body, uses, courses=courses)
         if op == "residual.preview":
             return {"plan": plan}
         before = None

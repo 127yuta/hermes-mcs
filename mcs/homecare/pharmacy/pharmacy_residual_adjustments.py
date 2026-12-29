@@ -1,6 +1,7 @@
 """残薬調整の原処方版・原本指示・疑義照会と照会後有効版を読み取り専用で分離照合する。"""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import nullcontext
 from decimal import Decimal
 import hashlib
@@ -90,18 +91,6 @@ def _schedule_sig(raw_line):
         for inst in (raw_line.get("schedule_instructions") or ()) if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")))
 
 
-def _regimen(meta):
-    """A topical total or a PRN count can change without changing the dose or the timing."""
-    # A daily instruction that still describes the whole line may repeat a reduced
-    # course length. Check it against the unscheduled line, as day_reasons does.
-    line = meta["raw_line"]
-    base = dict(line)
-    schedules = base.pop("schedule_instructions", ())
-    schedule = _schedule_sig(line) if schedules and regimen.day_reason(base, schedules) else ()
-    return (meta["course"], prescriptions._period_dose(line), schedule,
-            line.get("interval_days"), line.get("portion_codes"), line.get("route"), line.get("administration"))
-
-
 def _total_quantity(line):
     """Use the prescribed multiplier, never the number of calendar days spanned by a schedule."""
     if line.get("unreadable_direction"):
@@ -117,27 +106,31 @@ def _total_quantity(line):
     return None
 
 
+def _scheduled_lines(rx):
+    """Instruction targets use ordered rows, even when stored positions have gaps."""
+    rps = rx.get("rp_numbers") or prescriptions.rp.rp_numbers(rx["lines"])
+    readable = regimen.readable_schedules(rx)
+    for idx, (line, rp_no) in enumerate(zip(rx["lines"], rps, strict=True), 1):
+        raw = expected_mod.scheduled_line({**line, "rp_no": line.get("rp_no") or rp_no}, rx.get("instructions"), position=idx)
+        yield raw if readable else {**raw, "unreadable_targets": True}
+
+
 def _rx_rows(rx, *, positions):
     clean = {**rx, "lines": [{k: v for k, v in ln.items() if k != "position"} for ln in rx["lines"]]} if positions else rx
-    rps = rx.get("rp_numbers") or prescriptions.rp.rp_numbers(clean["lines"])
     rows, meta = [], {}
-    for idx, (ln, cl, rp_no) in enumerate(zip(rx["lines"], clean["lines"], rps, strict=True), 1):
+    for idx, (ln, cl, raw) in enumerate(zip(rx["lines"], clean["lines"], _scheduled_lines(clean), strict=True), 1):
         pos = ln["position"] if positions else None
         key = f"rx:{rx['prescription_id']}:pos:{pos}" if positions else f"rx:{rx['prescription_id']}:ord:{idx}"
         d = cl.get("dosage") if isinstance(cl.get("dosage"), dict) else None
         amount = (d.get("amount") or None) if d is not None else (cl.get("daily_quantity") if cl.get("daily_quantity") is not None else cl.get("total_quantity"))
         unit = (d.get("unit") or None) if d is not None else (cl.get("quantity_unit") or cl.get("total_unit") or None)
         potency = _potency(d.get("potency")) if d is not None else None
-        eff_rp = cl.get("rp_no") if cl.get("rp_no") is not None else rp_no
         rows.append({"line_key": key, "position": pos, "ordinal": idx,
-                     "line_digest": dispensing_sources.line_digest(cl), "rp_no": eff_rp,
+                     "line_digest": dispensing_sources.line_digest(cl), "rp_no": raw["rp_no"],
                      "drug_name": cl.get("drug_name") or "", "drug_code": cl.get("drug_code") or "", "code_system": cl.get("code_system") or "",
                      "line_kind": cl.get("line_kind") or "", "amount": amount, "unit": unit, "potency": potency,
                      "days": cl.get("days"), "times": cl.get("times"), "timings": list(cl.get("timings") or ()),
                      "started_on": cl.get("started_on"), "ended_on": cl.get("ended_on")})
-        raw = expected_mod.scheduled_line({**cl, "rp_no": eff_rp}, rx.get("instructions"), position=idx)
-        if rx.get("unreadable_targets"):
-            raw = {**raw, "unreadable_targets": True}
         meta[key] = {"raw_line": raw, "course": regimen.dosing_course(cl), "dose": _normalized_dose(cl, amount, unit, potency)}
     return rows, clean, meta
 
@@ -260,6 +253,8 @@ def _has_line_update_between(db, patient, pid, v_from, v_to):
 
 
 def _sent_rows(db, patient, rx_id, sent_rx, sent_version, current_rx, current_rows, current_meta):
+    # Audited editions omit an empty instruction list. Live reads explicitly request it.
+    sent_rx = {"instructions": [], **sent_rx}
     if all(type(ln.get("position")) is int and ln["position"] > 0 for ln in sent_rx["lines"]):
         rows, _, meta = _rx_rows(sent_rx, positions=True)
         return rows, meta, True
@@ -293,18 +288,17 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
                 return None, "invalid_scope"
             pos = sorted({int(_POS_TOKEN_RE.fullmatch(t).group(1)) for t in parts})
             return ([by_pos[p] for p in pos], None) if all(p in by_pos for p in pos) else (None, "invalid_scope")
-        matched, seen = [], set()
+        matched, error = {}, None
         for tok in (_SUFFIX_RE.sub("", t) for t in parts):
-            if len(hits := [r for r in before_rows if r["drug_name"] == tok]) != 1:
-                return None, "unspecific_scope" if not hits else "ambiguous_target"
-            if hits[0]["line_key"] not in seen:
-                seen.add(hits[0]["line_key"])
-                matched.append(hits[0])
-        return (matched, None) if matched else (None, "unspecific_scope")
+            hits = [r for r in before_rows if r["drug_name"] == tok]
+            if len(hits) != 1:
+                error = error or ("ambiguous_target" if hits else "unspecific_scope")
+            matched.update((r["line_key"], r) for r in hits)
+        return list(matched.values()), error
     if row["status"] == "partial" or not (target := (row.get("target_drug") or "").strip()):
         return None, "unspecific_scope"
     hits = [r for r in before_rows if r["drug_name"] == target]
-    return (hits, None) if len(hits) == 1 else (None, "drug_mismatch" if not hits else "ambiguous_target")
+    return (hits, None) if len(hits) == 1 else (hits, "drug_mismatch" if not hits else "ambiguous_target")
 
 
 def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
@@ -316,18 +310,20 @@ def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
     if len(same_a) == 1:
         return same_a[0], None
 
-    def signature(row, meta, exact):
+    def signature(row, meta, match):
         detail = meta[row["line_key"]]
-        course = prescriptions._period_course(detail["raw_line"]) if exact else detail["course"]
+        if match == "timing":
+            return set(expected_mod.line_timings(detail["raw_line"]))
+        course = prescriptions._period_course(detail["raw_line"]) if match == "exact" else detail["course"]
         return course, detail["dose"]
 
-    # Packaging can distinguish otherwise identical rows. Ignore it only when
-    # the dosing pattern and dose uniquely identify both sides by themselves.
-    for exact in (True, False):
-        sig = signature(b, before_meta, exact)
-        if sum(signature(x, before_meta, exact) == sig for x in same_b) != 1:
+    # Prefer exact matches, then ignore packaging. After a dose correction
+    # require a distinct, known time on both editions, never just row order.
+    for match in ("exact", "dose", "timing"):
+        sig = signature(b, before_meta, match)
+        if not sig or sum(signature(x, before_meta, match) == sig for x in same_b) != 1:
             continue
-        hits = [a for a in same_a if signature(a, after_meta, exact) == sig]
+        hits = [a for a in same_a if signature(a, after_meta, match) == sig]
         if len(hits) == 1:
             return hits[0], None
     return None, "ambiguous_target"
@@ -342,6 +338,10 @@ def _comparison_error(before, after):
     if (before["days"] is not None or days is not None) and (type(days) is not int or days <= 0):
         return "invalid_quantity"
     return None
+
+
+def _current(db, pid):
+    return prescriptions.prescription(db, pid, for_review=True, positions=True, include_empty_instructions=True)
 
 
 def _evaluate(db, patient, rx, row, cache):
@@ -361,7 +361,7 @@ def _evaluate(db, patient, rx, row, cache):
     if (sent_rx := inquiries_mod._sent_prescription(db, row)) is None:
         return {**base, "resolution": "source_version_unknown", "reason": "sent_edition_unavailable"}
     ref_id = row["reflected_prescription_id"]
-    ref_rx = cache[ref_id] if ref_id in cache else cache.setdefault(ref_id, prescriptions.prescription(db, ref_id, for_review=True, positions=True))
+    ref_rx = cache[ref_id] if ref_id in cache else cache.setdefault(ref_id, _current(db, ref_id))
     if ref_rx["patient_id"] != patient or ref_rx["void_kind"] == "wrong_patient" or ref_rx["voided_at"] is not None or ref_rx.get("unreadable_targets") or row["reflected_version"] > ref_rx["version"]:
         return {**base, "resolution": "source_stale", "reason": "reflected_unavailable"}
     ref_rows, ref_clean, ref_meta = _rx_rows(ref_rx, positions=True)
@@ -370,7 +370,7 @@ def _evaluate(db, patient, rx, row, cache):
     source_target_keys = {}
     if row["prescription_id"] != ref_id:
         src_id = row["prescription_id"]
-        src_rx = cache[src_id] if src_id in cache else cache.setdefault(src_id, prescriptions.prescription(db, src_id, for_review=True, positions=True))
+        src_rx = cache[src_id] if src_id in cache else cache.setdefault(src_id, _current(db, src_id))
         src_rows, src_clean, src_meta = _rx_rows(src_rx, positions=True)
         sent_dig = dispensing.content_digest(sent_rx)
         if src_rx.get("unreadable_targets") or (src_id, row["sent_prescription_version"], sent_dig) in dispensing.compare_work(db, {src_id: src_clean}, [(src_id, row["sent_prescription_version"], sent_dig)])[1]:
@@ -380,11 +380,20 @@ def _evaluate(db, patient, rx, row, cache):
     else:
         before_rows, before_meta, has_stored_positions = _sent_rows(db, patient, ref_id, sent_rx, row["sent_prescription_version"], ref_rx, ref_rows, ref_meta)
     scoped, err = _resolve_scope(row, before_rows, has_stored_positions=has_stored_positions)
-    if err or not scoped:
+    if not scoped:
         return {**base, "resolution": "unapplied", "reason": err or "invalid_scope"}
+    names = Counter(b["drug_name"] for b in scoped) if err else Counter()
+    uncertain = set()
     updates = []
     for b in scoped:
         a, perr = _pair_after(b, before_rows, ref_rows, before_meta, ref_meta)
+        if names[b["drug_name"]] > 1 or perr == "ambiguous_target":
+            err = err or "ambiguous_target"
+            if ref_id == pid:
+                uncertain.update(r["line_key"] for r in ref_rows if _same_drug(b, r))
+            elif row["prescription_id"] == pid:
+                uncertain.add(source_target_keys[b["line_key"]])
+            continue
         if perr or not _same_drug(b, a):
             err = err or perr or "drug_mismatch"
             continue
@@ -392,14 +401,22 @@ def _evaluate(db, patient, rx, row, cache):
         # pair so its change or uncertainty still prevents use of the previous daily dose.
         error = _comparison_error(b, a)
         err = err or error
-        changed = None if error else _regimen(before_meta[b["line_key"]]) != _regimen(ref_meta[a["line_key"]])
+        sent_period = regimen.confirmed_period(sent_rx, b)
+        confirmed = sent_period
+        if row["prescription_id"] != ref_id:
+            confirmed = confirmed or regimen.confirmed_period(src_rx, b)
+        confirmed = confirmed or regimen.confirmed_period(ref_rx, a)
+        period = confirmed or {"started_on": _effective_start(b, a)}
+        changed = None if error else (regimen.signature(before_meta[b["line_key"]], period)
+                                      != regimen.signature(ref_meta[a["line_key"]], period))
         source_key = source_target_keys[b["line_key"]] if row["prescription_id"] != ref_id else a["line_key"]
         target_key = a["line_key"] if ref_id == pid else (source_key if row["prescription_id"] == pid else None)
         updates.append({"target_key": target_key, "source_key": source_key, "reflected_key": a["line_key"],
-                        "regimen_changed": changed, "sent_period": regimen.confirmed_period(sent_rx, b),
+                        "regimen_changed": changed, "sent_period": sent_period, "confirmed": confirmed,
                         "before": b, "after": a, "inquiry": row, "before_rows": before_rows, "after_rows": ref_rows,
                         "before_meta": before_meta, "after_meta": ref_meta, "source_target_keys": source_target_keys})
-    return {**base, "resolution": "unapplied" if err else "candidate", "reason": err, "updates": updates}
+    return {**base, "resolution": "unapplied" if err else "candidate", "reason": err,
+            "updates": updates, "uncertain": uncertain}
 
 
 def _competing_evals(db, patient, rx, rows, evals, cache):
@@ -417,7 +434,7 @@ def _competing_evals(db, patient, rx, rows, evals, cache):
     return [_evaluate(db, patient, rx, dict(r), cache) for r in extra if r["inquiry_id"] not in direct_ids]
 
 
-def _build_effective(original, evals, queried_id, orig_meta, competing=()):
+def _build_effective(original, evals, queried_id, orig_meta, cache, competing=()):
     direct_ids = {ev["inquiry_id"] for ev in evals}
     by_target, by_claim, conflicts, conflicted, applied = {}, {}, [], set(), set()
     for ev in (*evals, *competing):
@@ -451,8 +468,16 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         elif ev["resolution"] == "candidate" and ev["updates"] and ev["inquiry_id"] not in conflicted:
             ev["resolution"] = "applied"
             applied.add(ev["inquiry_id"])
-    unconfirmed = {u["target_key"] for ev in evals if ev["resolution"] in ("conflict", "unapplied")
-                   for u in ev["updates"] if u["regimen_changed"] is not False}
+    # An inquiry is applied atomically. Its individually matched rows still
+    # identify where to check confirmed dates, holds and additional instructions.
+    links, unconfirmed = {}, set()
+    for ev in evals:
+        unconfirmed.update(ev.pop("uncertain", ()))
+        for u in ev["updates"]:
+            key = u["target_key"]
+            links.setdefault(key, []).append(u)
+            if ev["resolution"] != "applied" and u["regimen_changed"] is not False:
+                unconfirmed.add(key)
     unapplied_orig, applied_gks = {}, {}
     for ev in evals:
         if ev["resolution"] != "applied" or not ev["updates"]:
@@ -471,10 +496,10 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
                     p_raw = u0["after_meta"][p["line_key"]]["raw_line"]
                     pr = (ref_pid, p["rp_no"], _effective_end(p_raw, p_st), _schedule_sig(p_raw))
                 unapplied_orig.setdefault(lk, []).append(((src_pid, m["rp_no"]), m["rp_no"], pr))
-    lines, memberships, orig_groups = [], [], {}
+    lines, courses, memberships, orig_groups = [], [], [], {}
     for idx, orig in enumerate(original["lines"]):
         c_ids = next((c["inquiry_ids"] for c in conflicts if c["line_key"] == orig["line_key"]), ())
-        cands = [(ev, u) for ev, u in by_target.get(orig["line_key"], []) if ev["resolution"] == "applied"]
+        matches = links.get(orig["line_key"], ())
         orig_raw = orig_meta[orig["line_key"]]["raw_line"]
         rp_no, orig_rp, dy, orig_dy, st, en, inq_id, reason = (
             orig["rp_no"], orig["rp_no"], orig["days"], orig["days"], orig["started_on"],
@@ -483,24 +508,31 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         before_raw, effective_id, effective_ordinal = orig_raw, queried_id, orig["ordinal"]
         source_id, source_ordinal = queried_id, orig["ordinal"]
         changed, sent_period = False, None
-        if len(cands) == 1 and not c_ids:
-            _, u = cands[0]
+        confirmed, course_lines = regimen.confirmed_period(cache[queried_id], orig), (orig_raw,)
+        if len(matches) > 1 and not c_ids:
+            unconfirmed.add(orig["line_key"])
+            matches = [u for u in matches if u["inquiry"]["inquiry_id"] in applied]
+        if len(matches) == 1 and not c_ids:
+            u = matches[0]
             b, a, inq = u["before"], u["after"], u["inquiry"]
-            changed, sent_period = u["regimen_changed"], u["sent_period"]
-            st = _effective_start(b, a)
-            orig_rp, dy, orig_dy = b["rp_no"], a["days"], b["days"]
-            before_raw = u["before_meta"][b["line_key"]]["raw_line"]
-            eff_raw = u["after_meta"][a["line_key"]]["raw_line"]
+            confirmed, sent_period = u["confirmed"], u["sent_period"]
+            course_lines = (u["before_meta"][b["line_key"]]["raw_line"], u["after_meta"][a["line_key"]]["raw_line"])
             effective_id, effective_ordinal = inq["reflected_prescription_id"], a["ordinal"]
             # Only a separate source still has its sent row order. An in-place
             # correction is addressed by the current row on both sides.
             source_id = inq["prescription_id"]
             source_ordinal = b["ordinal"] if source_id != effective_id else effective_ordinal
-            en, inq_id, reason = _effective_end(eff_raw, st), inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
-            line_ogs = [(inq["prescription_id"], b["rp_no"])]
-            if inq["reflected_prescription_id"] != queried_id:
-                group_key = ("ref", inq["reflected_prescription_id"], a["rp_no"], _eff_shared_key(eff_raw, dy, st))
-                applied_gks.setdefault(line_ogs[0], set()).add(group_key)
+            if inq["inquiry_id"] in applied:
+                changed = u["regimen_changed"]
+                st = _effective_start(b, a)
+                orig_rp, dy, orig_dy = b["rp_no"], a["days"], b["days"]
+                before_raw, eff_raw = course_lines
+                en, inq_id = _effective_end(eff_raw, st), inq["inquiry_id"]
+                reason = inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None
+                line_ogs = [(source_id, b["rp_no"])]
+                if effective_id != queried_id:
+                    group_key = ("ref", effective_id, a["rp_no"], _eff_shared_key(eff_raw, dy, st))
+                    applied_gks.setdefault(line_ogs[0], set()).add(group_key)
         if hits := unapplied_orig.get(orig["line_key"]):
             if inq_id is None:
                 orig_rp = hits[0][1]
@@ -517,6 +549,9 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
                       "regimen_changed": changed, "regimen_unconfirmed": orig["line_key"] in unconfirmed,
                       "sent_period": sent_period,
                       "applied_inquiry_id": inq_id, "reason": reason, "conflict": bool(c_ids), "conflicting_inquiry_ids": list(c_ids)})
+        refs = {(source_id, source_ordinal): cache[source_id]["issued_on"],
+                (effective_id, effective_ordinal): cache[effective_id]["issued_on"]}
+        courses.append(regimen.Course(refs, course_lines, lines[-1], confirmed))
         memberships.append([group_key, (orig["rp_no"], idx), line_ogs, paired_refs,
                             _eff_shared_key(eff_raw, dy, st) if group_key[0] == "orig" and paired_refs else None, en, _schedule_sig(eff_raw)])
     for item in memberships:
@@ -540,7 +575,7 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
             ln["rp_no"] = rp_map[gk]
     for ev in evals:
         ev.pop("updates", None)
-    return {"prescription_id": queried_id, "applied_inquiry_ids": sorted(applied), "conflicts": conflicts, "lines": lines}
+    return {"prescription_id": queried_id, "applied_inquiry_ids": sorted(applied), "conflicts": conflicts, "lines": lines}, courses
 
 
 def _inquiry_rows(db, patient, pid):
@@ -549,7 +584,7 @@ def _inquiry_rows(db, patient, pid):
 
 def _evaluated_prescription(db, patient, pid, rows):
     """Resolve the same editions, scopes and competing inquiries for reading and recording a use."""
-    rx = prescriptions.prescription(db, pid, for_review=True, positions=True)
+    rx = _current(db, pid)
     orig_rows, clean_rx, orig_meta = _rx_rows(rx, positions=True)
     original = {"prescription_id": pid, "version": rx["version"], "issued_on": rx["issued_on"],
                 "prescription_kind": rx.get("prescription_kind") or "", "voided": rx["voided_at"] is not None,
@@ -557,22 +592,34 @@ def _evaluated_prescription(db, patient, pid, rows):
     cache = {pid: rx}
     evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
     competing = _competing_evals(db, patient, rx, rows, evals, cache)
-    effective = _build_effective(original, evals, pid, orig_meta, competing)
-    return rx, original, evals, effective
+    effective, courses = _build_effective(original, evals, pid, orig_meta, cache, competing)
+    return rx, original, evals, effective, courses
 
 
-def inquiry_blocks(db, rx):
+def conversion_courses(db, rx):
     """Resolve applied and competing inquiries for a scoped candidate, preview or use."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
-    rows = _inquiry_rows(db, patient, pid)
-    if not any(row["status"] in ("reflected", "partial") for row in rows):
-        return {}
-    _, original, _, effective = _evaluated_prescription(db, patient, pid, rows)
-    return regimen.conversion_blocks(original["lines"], effective["lines"])
+    rows = _inquiry_rows(db, patient, pid) if rx.get("inquiry_count") != 0 else ()
+    if any(row["status"] in ("reflected", "partial") for row in rows):
+        _, original, _, effective, courses = _evaluated_prescription(db, patient, pid, rows)
+        regimen.check_regimen(courses, original["lines"], effective["lines"])
+        return courses
+    # No reflected edition to compare. Use the scoped page's already loaded instructions.
+    courses = []
+    for ordinal, line in enumerate(_scheduled_lines(rx), 1):
+        effective = {**line, "ended_on": _effective_end(line, line["started_on"])}
+        courses.append(regimen.Course({(pid, ordinal): rx["issued_on"]}, (line,), effective, regimen.confirmed_period(rx, line)))
+    return courses
 
 
 def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, techo_parsed=None, techo_drafts=None):
     """原処方版・原本指示・疑義照会・照会後有効版を読み取り専用で分離返却する。"""
+    return read_with_courses(db, patient_id, prescription_id, allowed=allowed, paper_source=paper_source,
+                             techo_parsed=techo_parsed, techo_drafts=techo_drafts)[0]
+
+
+def read_with_courses(db, patient_id, prescription_id, *, allowed, paper_source, techo_parsed, techo_drafts):
+    """Keep the two matching rows for internal checks without exposing the raw instructions."""
     patient, pid = record_id(patient_id), record_id(prescription_id)
     with nullcontext() if db.in_transaction else read_snapshot(db):
         homecare_links.require_patient_scope(db, patient, allowed)
@@ -580,7 +627,7 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
         if meta is None or meta["patient_id"] != patient or meta["void_kind"] == "wrong_patient":
             raise ValueError("not_found")
         rows = _inquiry_rows(db, patient, pid)
-        rx, original, evals, effective = _evaluated_prescription(db, patient, pid, rows)
+        rx, original, evals, effective, courses = _evaluated_prescription(db, patient, pid, rows)
         origin = rx.get("paper_origin") or paper_lifecycle.original_paper_origin(db, pid)
         for r, (pl, basis) in zip(original["lines"], _match_paper(original["lines"], origin), strict=True):
             r["paper_origin_line"], r["paper_match_basis"] = pl, basis
@@ -591,4 +638,4 @@ def read(db, patient_id, prescription_id, *, allowed=None, paper_source=None, te
                               "items": evals},
                 "effective_prescription": effective}
         data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
-        return data
+        return data, courses

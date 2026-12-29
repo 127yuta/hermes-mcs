@@ -1,7 +1,6 @@
 """処方・照会・調剤の5層と残薬の使用を読み、交付量と服用予定を独立に照合する。"""
 from collections import defaultdict
 from contextlib import nullcontext
-from datetime import date
 from decimal import Decimal
 import re
 
@@ -9,14 +8,11 @@ from homecare_records import InvalidFields, require_same_version
 from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash, positive
 import pharmacy_dosage as dosage
-from pharmacy_medication_changes import load_courses
-import pharmacy_medication_review as medication
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_allocation as allocation
 import pharmacy_residual_dispensing as dispensing
 import pharmacy_residual_followup as followup
 import pharmacy_residual_regimen as regimen
-import pharmacy_residuals as residuals
 from pharmacy_staff import require_pharmacist
 
 
@@ -89,64 +85,29 @@ def _delivery(line, eff, active, draft, delivery, books, *, held, inquiry):
             "delivery_conflict": conflict}
 
 
-def _planned_period(courses, refs, eff):
-    """Keep the source's confirmed course through a reduction, then consider the reflected course."""
-    if eff["conflict"]:
-        return None, None, None
-    # An in-place correction only has one current row. Its sent edition can still
-    # establish the period, while holds must be checked against the current row.
-    confirmed = eff["sent_period"]
-    for pid, ordinal in refs:
-        rx = courses[pid]
-        raw = rx["lines"][ordinal - 1]
-        if raw.get("unreadable_direction") or rx.get("unreadable_targets"):
-            return None, None, None
-        confirmed = confirmed or regimen.confirmed_period(rx, raw)
-    period = confirmed or eff
-    return period["days"], period["started_on"], period["ended_on"]
-
-
-def _periods(db, rx, effective):
-    """Check both ends of the inquiry regardless of which prescription is selected."""
-    pairs = {eff["line_key"]: ((eff["source_prescription_id"], eff["source_ordinal"]),
-                               (eff["effective_prescription_id"], eff["effective_ordinal"]))
-             for eff in effective}
-    related = {pid for pair in pairs.values() for pid, _ in pair} - {rx["prescription_id"]}
-    courses = load_courses(db, rx["patient_id"], related)
-    courses[rx["prescription_id"]] = rx
-    periods, targets, windows = {}, {}, {}
-    for eff in effective:
-        key = eff["line_key"]
-        periods[key] = _planned_period(courses, pairs[key], eff)
-        _, start, end = periods[key]
-        for ref in pairs[key]:
-            targets[ref] = key
-            windows[ref] = start or courses[ref[0]]["issued_on"], end or date.max.isoformat()
-    held = {targets[ref] for ref in medication.blocked_courses(db, rx["patient_id"], windows)}
-    return periods, held
-
-
-def _course(raw, eff, active, daily, period):
+def _course(raw, eff, active, assessment, reasons):
     # The count and suggested_end are never course boundaries. A suggested duration
     # may be used for comparison only when the saved dose and unit still prove it.
     days = active and active["suggested_days"]
-    if days and (not daily or Decimal(str(raw["daily_quantity"])) * days != Decimal(str(active["used_quantity"]))):
+    if days and (reasons or assessment.day_reason(days)
+                 or Decimal(str(raw["daily_quantity"])) * days != Decimal(str(active["used_quantity"]))):
         days = None
-    planned, start, end = period
+    planned, start, end = assessment.planned_period()
     return {"line_key": eff["line_key"], "position": eff["position"], "original_days": eff["original_days"],
             "effective_days": eff["days"], "active_days": days,
             "use_id": active and active["use_id"], "planned_days": planned, "started_on": start, "ended_on": end,
             "allocation": None}
 
 
-def _reconcile(db, rx, items, basis, *, draft_uses=(), checks=(), non_deliveries=()):
+def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_deliveries=()):
     original = basis["original_prescription"]
     effective = basis["effective_after_inquiry"]["lines"]
     entered = {r["line_key"]: r for r in basis["entered_values"]}
     confirmed = _bound(checks, original["lines"], "checks")
-    blocked = regimen.conversion_blocks(original["lines"], effective, entered=entered, checks=confirmed)
+    regimen.check_regimen(courses, original["lines"], effective, entered=entered, checks=confirmed)
+    regimen.check_holds(db, rx["patient_id"], courses)
     registered = allocation.registered(db, rx, original, items)
-    drafts = allocation.drafts(db, rx, original, items, draft_uses, blocked=blocked)
+    drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
     check_units = {u["line_key"] for u in (*registered, *drafts) if u["state"] == "recheck" and "check_unit" in u["reasons"]}
@@ -161,23 +122,17 @@ def _reconcile(db, rx, items, basis, *, draft_uses=(), checks=(), non_deliveries
         if not book["recheck_required"]:
             records[book["line_key"]].append(book)
     refs = followup.references(db, rx, basis, by_item, active.values())
-    periods, held = _periods(db, rx, effective)
     lines = []
-    for raw, line, eff, reason in zip(rx["lines"], original["lines"], effective, residuals.day_reasons(rx), strict=True):
+    for raw, line, eff, assessment in zip(rx["lines"], original["lines"], effective, courses, strict=True):
         key = line["line_key"]
         use, draft, delivery = active.get(key), pending.get(key), deliveries.get(key, {})
         checked = confirmed.get(key, {})
-        reasons = []
-        if key in check_units:
-            reasons.append("check_unit")
-        if key in held:
-            reasons.append("medication_change")
-        reasons.extend(blocked.get(line["ordinal"], ()))
-        course = _course(raw, eff, use, not (reason or reasons),
-                         (None, None, None) if key in held else periods[key])
+        reasons = (["check_unit"] if key in check_units else []) + assessment.reasons
+        course = _course(raw, eff, use, assessment, reasons)
         item = by_item[(use or draft)["item_key"]] if use or draft else None
         inquiry = followup.matched_inquiry(refs, line, eff, item)
-        comparison = _delivery(line, eff, use, draft, delivery, records[key], held=key in held, inquiry=inquiry)
+        comparison = _delivery(line, eff, use, draft, delivery, records[key],
+                               held="medication_change" in reasons, inquiry=inquiry)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)
@@ -197,9 +152,9 @@ def read(db, patient_id, prescription_id, *, actor, allowed, expected_version=No
             if not isinstance(rows, (tuple, list)) or not all(isinstance(row, dict) for row in rows):
                 raise InvalidFields([name])
         deliveries, none = _deliveries(explicit_deliveries)
-        basis = dispensing.read_basis(db, patient_id, prescription_id, actor=actor, allowed=allowed,
-                                      expected_version=expected_version, entered_values=entered_values,
-                                      explicit_deliveries=deliveries, paper_source=paper_source)
+        basis, courses = dispensing.read_with_courses(
+            db, patient_id, prescription_id, actor=actor, allowed=allowed, expected_version=expected_version,
+            entered_values=entered_values, explicit_deliveries=deliveries, paper_source=paper_source)
         if draft_uses or checks or none:
             require_same_version(basis["original_prescription"], expected_version)
         if draft_uses or checks:
@@ -212,14 +167,14 @@ def read(db, patient_id, prescription_id, *, actor, allowed, expected_version=No
                 raise InvalidFields(["checks"])
         rx = prescriptions.prescription(db, basis["prescription_id"], for_review=True, include_empty_instructions=True)
         items = allocation.related_items(db, basis["patient_id"], basis["prescription_id"])
-        return _reconcile(db, rx, items, basis, draft_uses=draft_uses, checks=checks, non_deliveries=none)
+        return _reconcile(db, rx, items, basis, courses, draft_uses=draft_uses, checks=checks, non_deliveries=none)
 
 
 def for_evidence(db, rx, items, *, actor, allowed):
     """Reuse the already scoped evidence snapshot. An unreadable comparison leaves the original evidence available."""
     try:
-        basis = dispensing.read_basis(db, rx["patient_id"], rx["prescription_id"], actor=actor, allowed=allowed,
-                                      expected_version=rx["version"])
+        basis, courses = dispensing.read_with_courses(
+            db, rx["patient_id"], rx["prescription_id"], actor=actor, allowed=allowed, expected_version=rx["version"])
     except (InvalidFields, Conflict):
         return {"unavailable": True, "reason": "recheck_required"}
-    return _reconcile(db, rx, items, basis)
+    return _reconcile(db, rx, items, basis, courses)

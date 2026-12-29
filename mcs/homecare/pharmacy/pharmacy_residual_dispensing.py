@@ -79,10 +79,18 @@ def _records(db, patient, pid, targets):
 def read_basis(db, patient_id, prescription_id, *, actor, allowed, expected_version=None,
                entered_values=(), explicit_deliveries=(), paper_source=None, techo_parsed=None, techo_drafts=None):
     """Read one scoped snapshot. Any submitted row must refer to the displayed prescription version."""
+    return read_with_courses(db, patient_id, prescription_id, actor=actor, allowed=allowed, expected_version=expected_version,
+                             entered_values=entered_values, explicit_deliveries=explicit_deliveries, paper_source=paper_source,
+                             techo_parsed=techo_parsed, techo_drafts=techo_drafts)[0]
+
+
+def read_with_courses(db, patient_id, prescription_id, *, actor, allowed, expected_version=None,
+                      entered_values=(), explicit_deliveries=(), paper_source=None, techo_parsed=None, techo_drafts=None):
+    """Pass the evaluated courses separately to the residual use checker in the same snapshot."""
     with nullcontext() if db.in_transaction else read_snapshot(db):
         require_actor(db, actor)
-        basis = adjustments.read(db, patient_id, prescription_id, allowed=allowed, paper_source=paper_source,
-                                 techo_parsed=techo_parsed, techo_drafts=techo_drafts)
+        basis, courses = adjustments.read_with_courses(db, patient_id, prescription_id, allowed=allowed, paper_source=paper_source,
+                                                      techo_parsed=techo_parsed, techo_drafts=techo_drafts)
         original = basis["original_prescription"]
         if original["voided"]:
             raise ValueError("not_found")
@@ -103,4 +111,4 @@ def read_basis(db, patient_id, prescription_id, *, actor, allowed, expected_vers
                      explicit_deliveries=deliveries, receipt_confirmed=False, intake_confirmed=False,
                      split_original_rp=any(row["split_original_rp"] for row in plan))
         basis["revision"] = payload_hash(basis)
-        return basis
+        return basis, courses

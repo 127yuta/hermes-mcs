@@ -1,5 +1,8 @@
 """残薬の日数換算に使う服用日程と、照会・入力による用法用量の変更を判定する。"""
+from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
+import json
 
 import pharmacy_directions
 import pharmacy_dispensing as dispensing
@@ -44,23 +47,22 @@ def _outside_course(item, start, end):
     return all((start and day < start) or (end and day > end) for day in value["dates"])
 
 
-def day_reason(line, schedules, *, proposed_days=None):
-    if line.get("unreadable_direction"):
-        return "unconfirmed"
-    if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
-        return "quantity"
-    supplements = (line.get("direction") or {}).get("supplements", ())
-    if any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements):
-        return "schedule"
-    # Free-text continuations can specify weekdays or pauses. Do not interpret them as daily.
-    if any(item["kind"] == "5" for item in supplements):
-        return "unconfirmed"
+def _exceptions(raw, period, proposed_days=None):
+    """Use the same applicable instructions for dose comparison and conversion on either edition."""
+    line = dict(raw)
+    schedules = line.pop("schedule_instructions", ())
     if not schedules:
-        return ""
-    start = line.get("started_on")
+        return
+    start = line.get("started_on") or period.get("started_on")
     end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
+    windows = [(start, end)]
+    if period.get("started_on") and period.get("ended_on"):
+        windows.append((period["started_on"], period["ended_on"]))
     proposed = prescriptions.period_end(start, proposed_days) if proposed_days else end
-    through = max(end, proposed) if end and proposed else None
+    if proposed_days:
+        windows.append((start, proposed))
+        if (other := period.get("started_on")) and other != start:
+            windows.append((other, prescriptions.period_end(other, proposed_days)))
     slots = set(expected.line_timings(line)) if any(item.get("timings") for item in schedules) else set()
     for item in schedules:
         if item.get("status") in ("none", "not_applicable"):
@@ -68,11 +70,11 @@ def day_reason(line, schedules, *, proposed_days=None):
         timings = item.get("timings")
         if slots and timings and slots.isdisjoint(timings):
             continue
-        # An exception outside the course may still fall inside a longer proposed span.
-        if _outside_course(item, start, through):
+        if all(_outside_course(item, *window) for window in windows):
             continue
         if item.get("status") != "confirmed" or not item.get("value"):
-            return "unconfirmed"
+            yield item, "unconfirmed"
+            continue
         first, last = item.get("starts_on"), item.get("ends_on")
         value = item["value"]
         if (value.get("pattern") != "daily" or value.get("start_basis") == "unknown"
@@ -80,26 +82,109 @@ def day_reason(line, schedules, *, proposed_days=None):
                 or (timings and set(timings) != slots)
                 or any(value[key] != line.get("days") for key in ("calendar_days", "dose_days") if key in value)
                 or not _same_daily_dose(line, value)):
-            return "schedule"
-    return ""
+            yield item, "schedule"
 
 
-def day_reasons(rx, *, proposed_days=None, blocked=()):
-    """One reason per ordered row. Only a completed read of this edition can establish an empty set."""
+def _schedule_dose(line, item, period):
+    """A whole alternate-day course retains its interval and dose when fewer doses are supplied."""
+    fields = {key: item.get(key) for key in ("status", "starts_on", "ends_on", "timings", "value")}
+    value = fields["value"] or {}
+    count = line.get("days")
+    if (fields["status"] == "confirmed" and value.get("pattern") == "every_other_day"
+            and value.get("start_basis") != "unknown" and count):
+        start = fields["starts_on"] or line.get("started_on") or period.get("started_on")
+        spans = (2 * count - 1, 2 * count)
+        if (value.get("dose_days", count) == count and value.get("calendar_days", spans[0]) in spans
+                and (not fields["ends_on"] or fields["ends_on"] in {prescriptions.period_end(start, n) for n in spans})):
+            fields["starts_on"] = start
+            fields["ends_on"] = None
+            fields["value"] = {k: v for k, v in value.items() if k not in ("dose_days", "calendar_days")}
+            quantity = value.get("quantity") or {}
+            if quantity.get("meaning") == "total" and dispensing.whole_line_quantity(
+                    {**line, "schedule_instructions": ()}, quantity):
+                fields["value"]["quantity"] = {k: v for k, v in quantity.items() if k != "amount"}
+    return json.dumps(fields, sort_keys=True, ensure_ascii=False)
+
+
+def signature(meta, period):
+    """Compare clinical instructions independently of the number supplied and dispensing supplements."""
+    line = meta["raw_line"]
+    schedule = sorted(_schedule_dose(line, item, period) for item, _ in _exceptions(line, period))
+    return (meta["course"], prescriptions._period_dose(line), schedule,
+            line.get("interval_days"), line.get("portion_codes"), line.get("route"), line.get("administration"))
+
+
+def readable_schedules(rx):
+    """Only a completed read of this edition can establish an empty set."""
     lines, instructions = rx["lines"], rx.get("instructions")
     if not isinstance(instructions, list) or rx.get("unreadable_targets"):
-        return ["unconfirmed"] * len(lines)
+        return False
     schedules = [item for item in instructions if item["kind"] == "schedule"]
     for item in schedules:
         try:
             refs = clean_targets(item.get("targets"), lines, (), ())
         except FieldValueError:
-            return ["unconfirmed"] * len(lines)
+            return False
         if refs[0]["scope"] not in ("prescription", "line", "rp"):
-            return ["unconfirmed"] * len(lines)
-    return [day_reason(line, expected.line_schedules(schedules, pos, line.get("rp_no")), proposed_days=proposed_days)
-            or ("unconfirmed" if pos in blocked else "")
-            for pos, line in enumerate(lines, 1)]
+            return False
+    return True
+
+
+@dataclass
+class Course:
+    """The matched editions are private to this read. Never add their raw lines to the response."""
+
+    refs: dict[tuple[int, int], str]
+    lines: tuple[dict, ...]
+    effective: dict
+    confirmed: dict | None
+    reasons: list[str] = field(default_factory=list)
+
+    def day_reason(self, proposed_days=None):
+        if self.reasons:
+            return "unconfirmed"
+        # An out-of-course instruction may itself have a calculated end.
+        # Only an independently confirmed end can extend the window here.
+        period = self.confirmed or {"started_on": self.effective["started_on"]}
+        for line in self.lines:
+            if line.get("unreadable_direction") or line.get("unreadable_targets"):
+                return "unconfirmed"
+            if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
+                return "quantity"
+            supplements = (line.get("direction") or {}).get("supplements", ())
+            if any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements):
+                return "schedule"
+            # A free-text continuation can specify weekdays or pauses.
+            if any(item["kind"] == "5" for item in supplements):
+                return "unconfirmed"
+            for _, reason in _exceptions(line, period, proposed_days):
+                return reason
+        return ""
+
+    def planned_period(self):
+        if ("medication_change" in self.reasons or "inquiry_conflict" in self.reasons
+                or any(line.get("unreadable_direction") or line.get("unreadable_targets") for line in self.lines)):
+            return None, None, None
+        period = self.confirmed or self.effective
+        return period["days"], period["started_on"], period["ended_on"]
+
+
+def check_holds(db, patient, courses):
+    """Check the full intended course before any draft, preview or registration converts days."""
+    from pharmacy_medication_review import blocked_courses
+
+    windows = {}
+    for course in courses:
+        _, start, end = course.planned_period()
+        for ref, issued in course.refs.items():
+            first, last = start or issued, end or date.max.isoformat()
+            if ref in windows:
+                first, last = min(first, windows[ref][0]), max(last, windows[ref][1])
+            windows[ref] = first, last
+    blocked = blocked_courses(db, patient, windows)
+    for course in courses:
+        if not blocked.isdisjoint(course.refs):
+            course.reasons.insert(0, "medication_change")
 
 
 def _changed(line, eff, entered, checked):
@@ -116,19 +201,14 @@ def _changed(line, eff, entered, checked):
             (not line["amount"] or Decimal(dosage._number(entered["amount"])) != Decimal(str(line["amount"]))))
 
 
-def conversion_blocks(lines, effective, *, entered=None, checks=None):
+def check_regimen(courses, lines, effective, *, entered=None, checks=None):
     """An unresolved or incomparable dose blocks conversion without applying the inquiry."""
     entered, checks = entered or {}, checks or {}
-    blocked = {}
-    for line, eff in zip(lines, effective, strict=True):
+    for course, line, eff in zip(courses, lines, effective, strict=True):
         key = line["line_key"]
-        reasons = []
         if _changed(line, eff, entered.get(key, {}), checks.get(key, {})):
-            reasons.append("regimen_changed")
+            course.reasons.append("regimen_changed")
         if eff["conflict"]:
-            reasons.append("inquiry_conflict")
+            course.reasons.append("inquiry_conflict")
         elif eff["regimen_unconfirmed"]:
-            reasons.append("regimen_unconfirmed")
-        if reasons:
-            blocked[line["ordinal"]] = reasons
-    return blocked
+            course.reasons.append("regimen_unconfirmed")
