@@ -436,8 +436,6 @@ function rxReadNotes(form, draft) {
     else if (rpNo) specialRps.add(rpNo);
     else if (lineNo) specialLines.add(lineNo);
   };
-  const specialInstructionLabel = /(?:^|、)(?:漸減|隔日|用法の続き|部位|1回使用量|補足用法|補足)(?:：|$|、)/;
-  const instructionNotes = [];
   for (const c of draft.checks || []) {
     if (c.kind === "usage" && c.rp) {
       if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
@@ -446,9 +444,6 @@ function rxReadNotes(form, draft) {
     } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
     else if (c.kind === "instruction_unresolved" && !safeKinds.has(c.instruction_kind)) {
       markSpecialTarget(c.scope, c.rp, c.line);
-    } else if (c.kind === "instruction" && typeof c.read === "string") {
-      if (specialInstructionLabel.test(c.read)) markSpecialTarget(c.rp ? "rp" : c.line ? "line" : "prescription", c.rp, c.line);
-      else instructionNotes.push(c);
     }
   }
   for (const item of draft.record?.instruction_drafts || []) {
@@ -469,13 +464,13 @@ function rxReadNotes(form, draft) {
   // reuse stays within one scan and never overrides an existing #1605 mapping.
   form.readUsageInfo = {
     readId: draft.read_id || "",
-    contextOf: rp => {
+    contextOf: (rp, entry) => {
       const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
       const origLineNos = origRows.map(row => ids.get(row));
       const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
       const {specialScheduleText} = rp.directions;
-      const specialNote = perDay => instructionNotes.some(c =>
-        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) && specialScheduleText(c.read, perDay));
+      const specialNote = perDay => draft.checks.some(c => c.kind === "instruction" &&
+        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) && specialScheduleText(c.read, perDay, entry));
       if (!origRows.length) return {isRead: false, hasSpecial: specialPrescription || specialNote(null)};
       const [srcRpNo] = rpNos, checks = usageChecks.get(srcRpNo) || [], [check] = checks;
       const firstLine = lines[origLineNos[0] - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
@@ -483,7 +478,7 @@ function rxReadNotes(form, draft) {
       const rawPerDay = check?.per_day ?? firstLine?.per_day ?? null;
       const readPerDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
       const readCode = typeof check?.code === "string" ? check.code.trim() : "";
-      const hasSpecial = specialPrescription || specialNote(readPerDay) || specialScheduleText(readText, readPerDay) ||
+      const hasSpecial = specialPrescription || specialNote(readPerDay) || specialScheduleText(readText, readPerDay, entry, true) ||
         origLineNos.some(no => specialLines.has(no)) || [...rpNos].some(no => specialRps.has(no));
       const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
         !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);
