@@ -6,6 +6,7 @@ import hashlib
 import secrets
 import sqlite3
 import time
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -321,6 +322,48 @@ def test_va40_usage_context_and_idempotent_batch_save(tmp_path):
         # 本人希望・予定変更保存で担当者や生活ルール・訪問状態が自動更新されていない。
         visit_after = db.execute("SELECT staff_id,status,version FROM visits WHERE visit_id=?", (visit["visit_id"],)).fetchone()
         assert visit_after["staff_id"] == actor and visit_after["status"] == "planned" and visit_after["version"] == visit["version"]
+    finally:
+        db.close()
+
+
+def test_hearing_and_report_follow_the_confirmed_text_and_revert(tmp_path):
+    import homecare_transcript_curation as curation
+    import pharmacy_hearings as hearings
+
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit",
+                               "visit_date": DAY}, actor=actor,
+        )["visit_id"]
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        original = "合成薬AAが残っています。"
+        corrected = "朝の薬AAが残っています。"
+        audio_id = _seed_transcript(db, actor, patient, visit, original)
+
+        def change(version, action, **values):
+            with homecare_store.transaction(db):
+                return curation.add_correction_tx(
+                    db, actor_context=ctx, actor=actor, patient_id=patient, visit_id=visit, audio_id=audio_id,
+                    transcript_version=1, segment_n=0, char_start=0, char_end=2, expected_version=version,
+                    operation_id=f"synthetic-correction-{version}", action=action, **values,
+                )
+
+        def sources(context):
+            return [row["body"] for row in hearings._sources(
+                db, patient, [visit], {"transcript"}, ctx=SimpleNamespace(actor_context=context, allowed=None),
+            )]
+
+        saved = change(0, "correct", corrected_text="朝の")
+        assert sources(ctx) == [corrected]
+        assert not sources(None)
+        for text in (original, corrected):
+            fact = {"visit_id": visit, "source_kind": "transcript", "quote": text}
+            assert not ts.report_excerpt_allowed(db, fact, 0, len(text))
+        change(1, "revert", reverts_correction_id=saved["correction_id"])
+        assert sources(ctx) == [original]
+        assert not sources(None)
     finally:
         db.close()
 

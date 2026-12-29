@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
-import importlib
 import re
 import time
 import unicodedata
@@ -16,6 +15,7 @@ import homecare_links as links
 import homecare_records as records
 import homecare_settings
 from homecare_store import Conflict, audit, read_snapshot, transaction
+import homecare_transcript_curation as curation
 import homecare_transcription as transcription
 from homecare_visits import CARE_VISITS
 from mcs_util import HOME, canonical, load_config_checked, payload_hash, positive, strict_json
@@ -222,13 +222,6 @@ def _sha256_text(text: str) -> str:
 
 def _valid_hex64(value) -> bool:
     return isinstance(value, str) and bool(_HEX64.fullmatch(value))
-
-
-def _resolve_curation_module():
-    try:
-        return importlib.import_module("homecare_transcript_curation")
-    except ImportError:
-        return None
 
 
 def compute_candidate_digest(
@@ -726,8 +719,7 @@ def _load_segments_and_marks(
 ):
     raw_segments = transcription.segments(db, visit_id, audio_id, transcript_version)
     correction_version = 0
-    curation = _resolve_curation_module()
-    if curation is not None and table_exists(db, "visit_transcript_corrections"):
+    if table_exists(db, "visit_transcript_corrections"):
         row = db.execute(
             "SELECT MAX(version) AS max_ver FROM visit_transcript_corrections "
             "WHERE audio_id=? AND transcript_version=?",
