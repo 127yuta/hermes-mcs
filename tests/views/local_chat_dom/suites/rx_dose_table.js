@@ -4,25 +4,30 @@ const {StubEvent, button, content, document, findAll, settle} = require("../runt
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
+function entryViewRecord(pending) {
+  const lines = ["合成甲", "合成乙"].map((name, i) => rxElectronicLine(name, {
+    entry: RX_TEST_MEALS, amount: "2", timings: ["morning", "noon", "evening"],
+    portions: ["0.5", "0.5", "1"], drug_code: "69000000" + (i + 1)}));
+  const prep_groups = pending === "processing" ?
+    [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"]}] : [];
+  return rxPreviousRecord({lines, prep_groups, mixes: [], rp_numbers: [1, 1], note: ""});
+}
+
+function enter(target) {
+  target.focus();
+  target.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+}
+
 async function checkEntryViewOrigin(pending = "") {
   const h = rxWorkspaceHarness();
   try {
-    const lines = ["合成甲", "合成乙"].map((name, i) => rxElectronicLine(name, {
-      entry: RX_TEST_MEALS, amount: "2", timings: ["morning", "noon", "evening"],
-      portions: ["0.5", "0.5", "1"], drug_code: "69000000" + (i + 1)}));
-    const prep_groups = pending === "processing" ?
-      [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"]}] : [];
-    const record = rxPreviousRecord({lines, prep_groups, mixes: [], rp_numbers: [1, 1], note: ""});
+    const record = entryViewRecord(pending);
     const form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
     document.body.append(form);
     await settle();
     const grid = form.grid, [a, b] = grid.rows(), evening = b.portions[2];
     const tab = key => form.querySelector('[data-rx-view="' + key + '"]').click();
     const body = form.querySelector(".rx-view-body");
-    const enter = target => {
-      target.focus();
-      target.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
-    };
     const pick = (row, text) => {
       enter(row.op);
       row.op.click();
@@ -102,6 +107,83 @@ async function checkEntryViewOrigin(pending = "") {
     assert.notEqual(document.activeElement, a.inputs.drug_name);
     assert.equal(state(), before);
   } finally {h.restore();}
+}
+
+async function checkEntryViewAfterReturn(change, again, destination) {
+  const h = rxWorkspaceHarness(), record = entryViewRecord("processing");
+  h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+  const form = h.run("rxForm")(1, record, () => assert.fail("return must not save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid, [a, b] = grid.rows(), [, noon, evening] = b.portions;
+    b.parts.detail.click();
+    grid.openInstruction("processing", a);
+    await settle();
+    const editor = grid.instructionInput, before = JSON.stringify(grid.collect()), reads = [];
+    assert.ok(editor);
+    const tab = key => form.querySelector('[data-rx-view="' + key + '"]').click();
+    h.answers["hc/patient"] = () => new Promise(resolve => reads.push(resolve));
+    const interrupt = () => {
+      form.entryVisibility(true);
+      document.activeElement = document.body;
+      return form.entryVisibility(false);
+    };
+    const patient = {...h.patient, ...change};
+    let finishPrescription;
+    if (destination === "delayed") {
+      h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {finishPrescription = resolve;});
+    }
+    enter(evening);
+    const first = interrupt();
+    if (destination === "delayed") {
+      assert.equal(typeof finishPrescription, "function");
+      reads[0]({patient});
+      await settle();
+      assert.ok(!form.entryResume.ready());
+      assert.equal(form.reviewPatient().expected_patient_version, patient.version);
+      h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+    }
+    const last = again ? interrupt() : first;
+    const fresh = destination === "new" ? noon : destination === "reselect" ? evening : null;
+    if (fresh) enter(fresh);
+    if (destination === "open") tab("prep");
+    reads.at(-1)({patient});
+    await last;
+    if (again) {
+      if (finishPrescription) finishPrescription({items: [record]});
+      else reads[0]({patient: h.patient});
+      await first;
+    }
+    await settle();
+    const label = [Object.keys(change || {}), again, destination].join("/");
+    assert.ok(form.entryResume.ready(), label);
+    assert.equal(form.querySelector(".rx-entry-return").hidden, Boolean(change), label);
+    const expected = change ? fresh : evening;
+    const stageReturn = () => {
+      button(form, "差分・確認").click();
+      document.body.focus();
+      button(form, "入力に戻る").click();
+      assert.ok(document.activeElement === (expected || editor), label);
+    };
+    if (destination === "stage") stageReturn();
+    else {
+      for (const key of ["prep", "dose"]) {
+        if (key !== "prep" || destination !== "open") tab(key);
+        const body = form.querySelector(".rx-view-body");
+        assert.ok(!body.hidden, label);
+        assert.equal(body.querySelectorAll(".rx-view-mark").length, expected ? 1 : 0, label);
+        assert.equal(body.querySelectorAll(".rx-view-drug").some(item => item.getAttribute("aria-current") === "true"),
+          Boolean(expected), label);
+      }
+      tab("order");
+      assert.ok(document.activeElement === (expected || editor), label);
+      if (fresh) stageReturn();
+    }
+    assert.ok(grid.instructionInput === editor);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    assert.equal(h.updated().length + h.created().length + h.reviews.length, 0);
+  } finally {form.remove(); h.restore();}
 }
 
 async function checkEmptyEntryView() {
@@ -980,6 +1062,16 @@ module.exports = [
   whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", () => checkEntryViewOrigin())),
   whenPharmacy(collected("他薬の混合・追加指示を未反映のまま元の行の内訳に戻る", async () => {
     for (const pending of ["mix", "processing"]) await checkEntryViewOrigin(pending);
+  })),
+  whenPharmacy(collected("患者情報を取り直した後の表示切替と工程間の移動では、更新前の入力位置だけを無効にする", async () => {
+    for (const change of [null, {version: 3}, {allergies_digest: "b".repeat(64)}]) {
+      for (const again of [false, true]) {
+        for (const destination of ["view", "stage"]) await checkEntryViewAfterReturn(change, again, destination);
+      }
+    }
+    for (const destination of ["open", "new", "reselect", "delayed"]) {
+      await checkEntryViewAfterReturn({version: 3}, true, destination);
+    }
   })),
   whenPharmacy(collected("空の処方では見方を切り替えず薬品名の入力を案内する", checkEmptyEntryView)),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),

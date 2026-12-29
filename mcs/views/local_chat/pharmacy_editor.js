@@ -862,9 +862,14 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   const views = [["order", "処方順"], ["prep", "調剤別"], ["dose", "服用・投与"]];
   const bar = rxViewButtons(views, key => select(key, true));
   const notice = el("p", null, "hc-quiet", {role: "status", hidden: true});
-  let row = null, back = null, turn = 0;
+  let row = null, back = null, turn = 0, position = 0;
   lines.prepend(notice);
   lines.append(body);
+  const setOrigin = (source, target) => {
+    position++;
+    row = source;
+    back = target;
+  };
   const canReturn = () => back && lines.contains(back) && rxShown(back, lines);
   const clearNotice = () => {notice.hidden = true;};
   grid.table.addEventListener("input", clearNotice);
@@ -874,8 +879,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
     const source = grid.drugOf(target);
     // Opening the menu by touch focuses its button before the action runs.
     if (source && target === source.op && source === row && canReturn()) return;
-    row = source;
-    back = target;
+    setOrigin(source, target);
   });
   const focus = field => {
     if (!field || !lines.contains(field) || field.disabled) return;
@@ -944,19 +948,30 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   }
   grid.viewDrug = (key, source, trigger) => {
     if (!grid.table.contains(source)) return;
-    if (row !== source || back === source.op || !canReturn()) back = trigger;
-    row = source;
+    if (row !== source || back === source.op || !canReturn()) setOrigin(source, trigger);
     select(key, false, true);
   };
   // Validation, QR navigation (F8) and the final dialog already use revealEditorField.
   lines.revealField = () => {if (!body.hidden) select("order");};
   bar.show("order");
   const reset = () => {
-    row = back = null;
+    setOrigin(null, null);
     clearNotice();
     if (!body.hidden) select("order");
   };
-  return {bar, reset, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
+  const captureOrigin = () => {
+    const saved = position;
+    return () => {
+      if (saved !== position) return;
+      setOrigin(null, null);
+      // The reader may already be inspecting the table. Keep its focus and scroll position.
+      for (const mark of body.querySelectorAll(".rx-view-mark")) {
+        mark.parentNode.removeAttribute("aria-current");
+        mark.remove();
+      }
+    };
+  };
+  return {bar, reset, captureOrigin, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
 // A previous answer may become stale while the form is covered. Recheck the edition
@@ -995,17 +1010,24 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
   };
   const valid = () => point && !rxEntryCovered() && !check && point.current() && form.contains(point.field) &&
     rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
+  // The prescription read can still be pending when the next interruption
+  // captures the updated patient. Retire the old cursor as soon as we know.
+  const discardStalePosition = (visit, problem) => {
+    if (check !== visit) return false;
+    const changed = visit.patientChanged();
+    if (!changed && !problem) return false;
+    point = null;
+    if (changed) visit.discardPosition?.();
+    return true;
+  };
   const finish = (visit, data, decision, reading) => {
     if (check !== visit) return;
     if (!visible() || !visit.canCompare()) return pause(visit);
     // Only the active visit can refresh the choices or decide which draft to keep.
     const problem = visit.validate?.(data);
-    if (visit.patientChanged() || problem) {
-      // A later replacement has its own approval and patient read. This
-      // check still governs the retained draft if the replacement fails.
-      if (decision.current()) invalidate();
-      point = null;
-    }
+    // A later replacement has its own approval and patient read. This
+    // check still governs the retained draft if the replacement fails.
+    if (discardStalePosition(visit, problem) && decision.current()) invalidate();
     if (reading) form.periodCheck?.finish(problem, reading);
     if (problem) {
       visit.pending = null;
@@ -1030,7 +1052,7 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
     if (!visit.verify) return finish(visit, null, decision);
     guide.hidden = true;
     visit.pending = wait(() => {
-      const reading = visit.verify();
+      const reading = visit.verify(() => discardStalePosition(visit));
       form.periodCheck?.start(reading);
       return reading.then(data => finish(visit, data, decision, reading));
     });
@@ -1336,9 +1358,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   showState();
   heading.append(state);
-  let lastField = null, restorePlace = null;
+  let lastField = null, restorePlace = null, fieldTurn = 0;
   form.addEventListener("focusin", ({target}) => {
-    if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) lastField = target;
+    if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) {
+      lastField = target;
+      fieldTurn++;
+    }
   });
   const resumePreview = () => {
     if (previewPaused && canUseRead()) preview();
@@ -1481,6 +1506,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const stage = form.dataset.stage, reviewing = entryPhase === "reviewing";
     const patientReview = lastReview();
     const patientChanged = () => !rxEqual(patientReview, form.reviewPatient());
+    // Selecting a field again during the check counts even if it is the same node.
+    const savedField = fieldTurn, discardView = views.captureOrigin();
+    const discardPosition = () => {
+      // A new entry may have been parked before its first patient read finished.
+      if (!patientReview) return;
+      if (savedField === fieldTurn) restorePlace = lastField = null;
+      discardView();
+    };
     let revision = edits;
     const suggestion = starts.querySelector(".rx-start-suggestion");
     if (suggestion) suggestion.hidden = suggestion.disabled = true;
@@ -1520,7 +1553,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // A pending proposal may arrive after the earlier draft's return check.
     // Only a clinical read that survived that return can cover the proposal.
     const needsPatient = () => checkPatient && !refusal;
-    const verify = async () => {
+    const verify = async patientRead => {
       const signal = globalThis.AbortSignal?.timeout?.(15000);
       const prescription = id && (choice ? readSources(id, signal) :
         api("hc/pharmacy/prescriptions", {patient: patientId, id}, {signal})).catch(() => null);
@@ -1529,13 +1562,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
         // read covers both drafts of the same patient until another interruption.
         const read = returningPatient ??= form.reloadPatient(() => returningPatient === read && owner() && !rxEntryCovered(), signal);
         await read;
-        if (returningPatient === read) returningPatient = null;
+        if (returningPatient === read) {
+          returningPatient = null;
+          patientRead();
+        }
       }
       return prescription;
     };
     // Only an edition already in the form can block saving. Check a proposed
     // replacement just as on first selection, using the newly read rows.
-    return {canCompare, patientChanged, replacementOwner: replacement && owner,
+    return {canCompare, patientChanged, discardPosition, replacementOwner: replacement && owner,
       verify: id || checkPatient ? verify : null,
       validate: data => {
         const problem = id && !replacement && rxEditionProblem(data, patientId, id, version,
