@@ -4,18 +4,19 @@ from datetime import date, timedelta
 import json
 import sqlite3
 
-from homecare_records import InvalidFields
 from homecare_store import Conflict
 from mcs_util import payload_hash
 import pharmacy_care_transitions as transitions
 from pharmacy_change_impact import archived_prescriptions
 import pharmacy_copy
+import pharmacy_dosage
 import pharmacy_expected as expected
 import pharmacy_inquiries as inquiries
-from pharmacy_instructions import course_line_keys
-from pharmacy_medication_changes import SLOTS, _shape, product
+import pharmacy_instructions
+from pharmacy_medication_changes import SLOTS, product
 import pharmacy_medication_review as review
 import pharmacy_prescriptions as prescriptions
+import pharmacy_regular_history as history
 import pharmacy_residual_evidence as residual
 from pharmacy_residuals import day_reasons
 import pharmacy_sources as sources
@@ -26,11 +27,34 @@ READ_ERRORS = (sqlite3.DatabaseError, json.JSONDecodeError, RecursionError, Runt
 
 def line_keys(rx):
     """#1748 と同じく、日数・日付・並びを識別子にしない。重複する行は対応を認めない。"""
-    lines = pharmacy_copy.registered_lines(rx)
-    keys = course_line_keys([dict(row, days=None, started_on=None, ended_on=None, origin_position=None)
-                             for row in lines])
-    return [(*key, row.get("daily_quantity"), row.get("quantity_unit")) if len(key) == 1 else None
-            for key, row in zip(keys, lines, strict=True)]
+    return [(*key, row.get("daily_quantity"), row.get("quantity_unit")) if key else None
+            for key, row in zip(history.correction_keys(rx), rx["lines"], strict=True)]
+
+
+def packing_references(db, current, matches):
+    """行全体が中止などで除外されても、時点を特定できる指示の照合用に元行を保持する。"""
+    refs = {m["position"]: m["source"] for m in matches if m["source"] and not m["reasons"]}
+    timed = {"intervening_change", "stop", "hold", "replace", "switch", "resume", "superseded", "awaiting_resume"}
+    withheld = {m["position"] for m in matches if not m["source"] and m["reasons"] and set(m["reasons"]) <= timed}
+    if not withheld:
+        return refs
+    # #1748 が元行・複製履歴の検証後に時点ごとの理由をまとめる前の、一意な行対を同じ読取範囲で得る。
+    copy = current.get("regular_copy", {})
+    issued = current["issued_on"]
+    result = review._issued_regular(db, current["patient_id"], issued, copy.get("on", issued),
+                                    copy.get("through", issued), used=copy.get("used", ""), current=current)
+    series = history._source(db, current)
+    item = next((r for r in result["items"] if history._matches(r, series)), None)
+    if not item:
+        return refs
+    verified = history.references(db, result, current)
+    pairs = history._pairs([r["line"] for r in item["rows"]], pharmacy_copy.registered_lines(current))
+    for match, (old, _) in zip(verified, pairs, strict=True):
+        pos = match["position"]
+        if pos in withheld and old and set(match["reasons"]) <= timed:
+            row = item["rows"][old - 1]
+            refs[pos] = {**_edition(row), "position": old, "stored_position": row["stored_position"]}
+    return refs
 
 
 def _after(day):
@@ -39,6 +63,19 @@ def _after(day):
 
 def _edition(rx):
     return {key: rx[key] for key in ("prescription_id", "version")}
+
+
+def _same_schedule(line, rule, targets):
+    """同量と確認できる連日指示だけを通常の包装とみなす。複数薬の合計を各薬に割り振らない。"""
+    value = rule.get("value", {})
+    slots = set(expected.line_timings(line))
+    scope = set(rule.get("timings") or slots)
+    if (rule["status"] != "confirmed" or value["pattern"] != "daily" or not scope <= slots
+            or value.get("start_basis") == "unknown" or value.get("per_day", len(scope)) != len(scope)
+            or value.get("dose_days") not in (None, value.get("calendar_days"))):
+        return False
+    dose = value.get("quantity")
+    return not dose or len(targets) == 1 and pharmacy_dosage.quantity_matches(line, dose, len(slots), whole=scope == slots)
 
 
 class Evidence:
@@ -91,6 +128,7 @@ class Evidence:
 
     def collect(self, db, ctx):
         self._mixtures()
+        self._schedules()
         for name, read in (("corrections", self._corrections), ("changes", self._changes),
                            ("residuals", self._residuals), ("inquiries", self._inquiries),
                            ("transitions", self._transitions)):
@@ -115,6 +153,27 @@ class Evidence:
             if (not a or not b or members != current or
                     self.previous["mixes"][a - 1]["ratio_text"] != self.current["mixes"][b - 1]["ratio_text"]):
                 self.add([pos], "mix", {"mix_no": a}, ["composition_changed"], period=False, packing=True)
+
+    def _schedules(self):
+        """追加指示の対象を各版で解決し、連日・同量を確認できない区間だけ同包群を保留する。"""
+        for rx in (self.previous, self.current):
+            prior = rx is self.previous
+            for number, rule in enumerate(rx.get("instructions", ()), 1):
+                if rule["kind"] != "schedule" or rule["status"] in ("none", "not_applicable"):
+                    continue
+                targets = pharmacy_instructions.positions(rule["targets"], rx["lines"], rx["prep_groups"])
+                for n in sorted(targets):
+                    pos = self.links.get(n) if prior else n
+                    line = rx["lines"][n - 1]
+                    if not pos or _same_schedule(line, rule, targets):
+                        continue
+                    ref = {"number": number, "position": n, "scope": "previous" if prior else "current"}
+                    if prior:
+                        ref.update(_edition(rx))
+                    reason = "schedule_changed" if rule["status"] == "confirmed" else "schedule_unconfirmed"
+                    for timing in rule.get("timings") or [None]:
+                        self.add([pos], "schedule", ref, [reason], timing=timing, start=rule.get("starts_on"),
+                                 end=rule.get("ends_on"), packing=True, limited=True)
 
     def _corrections(self, db, ctx):
         """Only a fresh confirmation can supersede a change made under a retained period confirmation."""
@@ -141,6 +200,7 @@ class Evidence:
         data = residual.read(db, self.patient, rx["prescription_id"])
         if data["patient_id"] != self.patient or _edition(data) != _edition(rx):
             raise Conflict("version_conflict")
+        self._runout(data["supply"])
         matched = self._adjustments(data.get("adjustment"))
         # 全体の revision には別の訪問の申告も入る。薬に結び付いた現物と使用版だけを採る。
         for item in data["counts"]:
@@ -161,6 +221,29 @@ class Evidence:
             if any(positions):
                 self.versions.append(payload_hash(item))
             self.add(positions, "residual", ref, reasons | ({"residual_review"} if hold else set()), period=hold)
+
+    def _runout(self, supply):
+        """残薬の補正は処方元の最初の薬切れに対するもの。補正日を個々の薬の開始日にしない。"""
+        basis = (supply["forecast"] or {}).get("runout_basis")
+        for item in supply["adjustments"]:
+            if not item["active"] or item["kind"] != "runout":
+                continue
+            if not basis:
+                self.history["residuals"] = "unknown"
+                self.add(self.links.values(), "supply", {}, ["history_unchecked"])
+                continue
+            affected = [pos for old, pos in self.links.items() if self.ends[pos][2] == basis["date"] or (
+                basis["prescription_id"] == self.previous["prescription_id"]
+                and basis["position"] == self.previous["lines"][old - 1]["position"])]
+            ref = {k: item[k] for k in ("adjustment_id", "version", "basis_prescription_id", "adjusted_on",
+                                        "observation_id", "observation_version", "period_conflict")}
+            ref.update(calculated=basis["date"], scope=supply["scope"])
+            reasons = []
+            if item["period_conflict"]:
+                reasons.append("period_conflict")
+            elif item["adjusted_on"] != basis["date"]:
+                reasons.append("supply_review")
+            self.add(affected, "supply", ref, reasons, period=bool(reasons))
 
     def _adjustments(self, adjustment):
         """#1762 で照合した保存済みの使用版だけを採る。交付日数から服用日数を作らない。"""
@@ -243,19 +326,14 @@ class Evidence:
         others = {h["prescription_id"] for h in headers if h["prescription_id"] not in (key, editing)
                   and rx["issued_on"] <= h["issued_on"] and (not self.through or h["issued_on"] <= self.through)}
         courses = review._active(db, self.patient, others | {key})
-        current_id = editing or 0
-        changes = current.get("medication_changes", courses.get(current_id, {}).get("medication_changes", []))
-        courses[current_id] = dict(current, prescription_id=current_id, medication_changes=changes, voided_at=None,
-                                   version=current.get("version") or (current.get("current_version") or 0) + 1)
-        try:
-            for course in courses.values():
-                for change in course.get("medication_changes", ()):
-                    if _shape(change, "medication_changes") != change:
-                        raise InvalidFields(["medication_changes"])
-        except (InvalidFields, TypeError):
+        if not history.readable_changes(courses):
             self.history["changes"] = "unknown"
             self.add(self.links.values(), "changes", {}, ["history_unchecked"], packing=True)
             return
+        if "version" in current:
+            courses[editing] = current
+        else:
+            current = review._include_draft(courses, {}, current)
         for ident in sorted(others):
             other = courses[ident]
             same_day = other["issued_on"] in (rx["issued_on"], current["issued_on"])
@@ -272,8 +350,8 @@ class Evidence:
                                  ["same_day" if same_day else "relation_missing"], timing=slot,
                                  start=line.get("started_on") or other["issued_on"], end=line.get("ended_on"),
                                  packing=True, limited=True)
-        events = review._events(db, self.patient, courses)
-        self._events(events, courses, courses[current_id])
+        events, editions = review._events(db, self.patient, courses)
+        self._events(events, courses, current, editions)
 
     def _overlap(self, line, slot):
         """An ambiguous product overlap is only a reason to hold, never a new link."""
@@ -281,17 +359,35 @@ class Evidence:
                 and product(line) == product(self.previous["lines"][old - 1])
                 and (not slot or slot in expected.line_timings(self.previous["lines"][old - 1]))}
 
-    def _events(self, events, courses, current):
+    def _event_checks(self, events, courses, current, editions, days):
+        """旧版への指示と継続による元行の失効は、#1748 で判定された版・行・時点に限る。"""
+        watched = {(self.previous["prescription_id"], self.previous["version"], old): pos
+                   for old, pos in self.links.items()}
+        watched.update({(current["prescription_id"], current["version"], pos): pos for pos in self.links.values()})
+        changed_refs = list(review._changed_references(courses, events, editions))
+        checks = defaultdict(set)
+        for day in days:
+            resolved, decisions = review._resolve(events, day, SLOTS)
+            review._hold_changed_references(changed_refs, resolved, decisions)
+            for i, event in enumerate(resolved):
+                for slot, status in event["timings"].items():
+                    if status["state"] == "conflict":
+                        checks[i, slot, None].add("conflict")
+            for slot, rows in decisions.items():
+                for key in watched.keys() & rows.keys():
+                    row = rows[key]
+                    for i, reason in {**row.blocked, **row.pending}.items():
+                        if reason in ("superseded", "previous_changed", "awaiting_resume"):
+                            checks[i, slot, watched[key]].add(reason)
+        return checks
+
+    def _events(self, events, courses, current, editions):
         if not events:
             return
         previous = self.previous
         boundary = min(self.starts.values())
         days = review._review_days(events, (), boundary or "0001-01-01", self.through or "9999-12-31")
-        # The same event can gain a conflict on a later boundary. Do not decide by the newest recording.
-        conflicts = set()
-        for day in days:
-            for slot in SLOTS:
-                conflicts.update((i, slot) for i, state in enumerate(review._states(events, day, slot)) if state == "conflict")
+        checks = self._event_checks(events, courses, current, editions, days)
         for i, event in enumerate(events):
             item = event["item"]
             start, first = review._start(event)
@@ -299,12 +395,10 @@ class Evidence:
             if end and boundary and end < boundary or self.through and start > self.through:
                 continue
             for slot in sorted(set(review._affected(event)) or set(SLOTS), key=SLOTS.index):
-                changed = self._targets(event, slot, current)
+                changed = self._targets(event, slot, current) - {None}
                 if not changed:
                     continue
-                issues = set(event["issues"])
-                if (i, slot) in conflicts:
-                    issues.add("conflict")
+                issues = checks[i, slot, None].union(event["issues"])
                 if item["confirmation"] != "confirmed":
                     issues.add(item["confirmation"])
                 relation, role = item["relation"], item.get("role")
@@ -312,8 +406,8 @@ class Evidence:
                     issues.add(relation)
                 if role in ("temporary", "bridge", "unknown") or role == "new" and event["prescription_id"] != previous["prescription_id"]:
                     issues.add(role)
-                if not issues:
-                    continue
+                if role == "continue" and courses[event["prescription_id"]]["prescription_kind"] == "temporary":
+                    issues.add("temporary")
                 effective = _after(start) if start and SLOTS.index(slot) < first else start or None
                 until = end
                 if item.get("last_timing") and SLOTS.index(slot) > SLOTS.index(item["last_timing"]):
@@ -326,9 +420,13 @@ class Evidence:
                        "recorded_at": courses[event["prescription_id"]].get("updated_at")}
                 if not ref["prescription_id"]:
                     ref.update(prescription_id=None, version=None)
-                self.add(changed, "medication_change", ref, issues | {"intervening_change"},
-                         start=effective, end=until, timing=slot, packing=True,
-                         limited=relation in ("none", "add") and item["confirmation"] == "confirmed" and not event["issues"])
+                for pos in sorted(changed):
+                    reasons = issues | checks[i, slot, pos]
+                    if not reasons:
+                        continue
+                    limited = relation in ("none", "add") and reasons <= {"temporary", "bridge", "new", "add"}
+                    self.add([pos], "medication_change", ref, reasons | {"intervening_change"}, start=effective,
+                             end=until, timing=slot, packing=True, limited=limited)
 
     def _targets(self, event, slot, current):
         positions = set()
@@ -340,6 +438,8 @@ class Evidence:
                 positions.add(self.links.get(ref["position"]))
             elif _edition(ref) == _edition(current):
                 positions.add(ref["position"])
+                if event["item"]["confirmation"] != "confirmed":
+                    positions.update(self._overlap(ref["line"], slot))
             else:
                 positions.update(self._overlap(ref["line"], slot))
         if "missing_row" in event["issues"]:

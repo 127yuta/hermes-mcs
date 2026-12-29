@@ -9,11 +9,13 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from homecare_records import InvalidFields
-from homecare_store import Conflict
+from homecare_store import Conflict, read_snapshot
 import homecare_testkit as kit
 import pharmacy_api as api
 import pharmacy_carryover as carry
+import pharmacy_medication_review as review
 import pharmacy_prescriptions as prescriptions
+import pharmacy_residual_evidence as residual_evidence
 from rx_timeline_cases import CASES, replay
 import test_pharmacy_care_transitions as care
 from test_pharmacy_medication_changes import _drug, _item, _packing, _ref, _world
@@ -59,11 +61,16 @@ class TestCarryover(TestCase):
     def draft(self, drugs, *, day="2027-01-01", **fields):
         return prescriptions.draft(self.db, self.w.values(day, drugs, **fields))
 
-    def read(self, old, draft, keys, order, *, refs=None, **kwargs):
-        refs = refs or _references(old, draft, order)
+    def read(self, old, draft, keys, order=None, *, refs=None, **kwargs):
         before, changes = deepcopy(draft), self.db.total_changes
         try:
-            return carry.read(self.db, draft, refs, self.context, row_keys=list(keys), **kwargs)
+            with read_snapshot(self.db):
+                if refs is None and order is not None:
+                    refs = _references(old, draft, order)
+                elif refs is None:
+                    refs = (review.regular_references(self.db, self.patient, draft) if "version" in draft
+                            else review.preview_references(self.db, draft, {}))
+                return carry.read(self.db, draft, refs, self.context, row_keys=list(keys), **kwargs)
         finally:
             self.assertEqual(changes, self.db.total_changes)
             self.assertEqual(draft, before)
@@ -73,6 +80,135 @@ class TestCarryover(TestCase):
         values = {key: line[key] for key in ("drug_name", "code_system", "drug_code")}
         values.update(patient_id=self.w.pid, quantity=7, unit="錠", reuse=True)
         return api.write(self.db, "residual.save", {"values": values}, actor=self.actor)["record"]
+
+    def test_regular_continuation_is_superseded_even_after_the_temporary_course_ends(self):
+        old = self.previous([_drug("A", days=14)], prep_groups=[_group(1, 1)])
+        draft = self.draft([_drug("A")])
+        initial = self.read(old, draft, "A")
+        self.assertEqual(initial["rows"][0]["period"]["next_start"], "2027-01-01")
+        self.assertEqual(_pack(initial["rows"][0]), [("2027-01-01", "2027-01-28", True)])
+        change = _item(start="2027-01-05", ends_on="2027-01-07", previous=_ref(old), role="continue")
+        self.w.create("2027-01-05", [_drug("A", amount="2", days=3)], kind="temporary", changes=[change])
+        full = review.preview_references(self.db, draft, {"through": "2027-01-28"})
+        self.assertIn("superseded", full["matches"][0]["reasons"])
+        with self.assertRaises(Conflict):
+            self.read(old, draft, "A", revision=initial["revision"])
+        for refs in (None, full):
+            row, = self.read(old, draft, "A", refs=refs)["rows"]
+            self.assertIn("superseded", row["period"]["reasons"])
+            self.assertIsNone(row["period"]["next_start"])
+            self.assertEqual(_pack(row), [("2027-01-01", "2027-01-04", True), ("2027-01-05", "2027-01-28", False)])
+
+    def test_regular_pending_sibling_blocks_only_the_overlapping_product_and_timing(self):
+        old = self.previous([_drug("A", days=14), _drug("A", 2, slots=("evening",), days=14)],
+                            prep_groups=[_group(1, 1), _group(2, 2)])
+        pending = _item(position=2, start="2027-01-04", confirmation="pending", pending_reason="relation",
+                        role="unknown", relation="unknown")
+        drugs = [_drug("A", slots=("evening",)), _drug("A", 2, amount="2"), _drug("A", 3)]
+        for saved in (False, True):
+            current = self.w.create("2027-01-01", drugs, changes=[pending]) if saved else self.draft(drugs, changes=[pending])
+            rows = _rows(self.read(old, current, "EXM"))
+            self.assertIn("pending", rows["M"]["period"]["reasons"])
+            self.assertEqual(_pack(rows["M"]), [("2027-01-01", "2027-01-03", True), ("2027-01-04", "2027-01-28", False)])
+            self.assertTrue(rows["E"]["period"]["eligible"])
+            self.assertEqual(_pack(rows["E"], "evening"), [("2027-01-01", "2027-01-28", True)])
+
+    def test_regular_dose_frequency_and_unknown_instruction_follow_the_shared_pack_only(self):
+        old = self.previous([_drug(k, i, days=14) for i, k in enumerate("ABD", 1)],
+                            prep_groups=[_group(1, 1, 2), _group(2, 3)])
+        drugs = [_drug(k, i) for i, k in enumerate("DBA", 1)]
+        dose = {"amount": "2", "unit": "錠", "basis": "product", "meaning": "single"}
+        same = care._daily(4, 7, position=3)
+        same["value"]["quantity"] = dict(dose, amount="1")
+        stable = _rows(self.read(old, self.draft(drugs, instructions=[same]), "DBA"))
+        self.assertTrue(all(_pack(r) == [("2027-01-01", "2027-01-28", True)] for r in stable.values()))
+        for value in ({"pattern": "daily", "quantity": dose}, {"pattern": "every_other_day"}, None):
+            with self.subTest(value=value):
+                order = care._schedule(4, 7, position=3)
+                if value:
+                    order.update(status="confirmed", value=value)
+                rows = _rows(self.read(old, self.draft(drugs, instructions=[order]), "DBA"))
+                for key in "AB":
+                    self.assertEqual(_pack(rows[key]), [("2027-01-01", "2027-01-03", True),
+                                                       ("2027-01-04", "2027-01-07", False),
+                                                       ("2027-01-08", "2027-01-28", True)])
+                self.assertFalse(rows["A"]["period"]["eligible"])
+                self.assertTrue(rows["B"]["period"]["eligible"])
+                self.assertEqual(_pack(rows["D"]), [("2027-01-01", "2027-01-28", True)])
+
+    def test_regular_pack_members_end_on_their_own_last_day(self):
+        old = self.previous([_drug(k, i, days=14) for i, k in enumerate("AB", 1)], prep_groups=[_group(1, 1, 2)])
+        rows = _rows(self.read(old, self.draft([_drug("B", days=14), _drug("A", 2)]), "BA"))
+        self.assertEqual(_pack(rows["B"]), [("2027-01-01", "2027-01-14", True)])
+        self.assertEqual(_pack(rows["A"]), [("2027-01-01", "2027-01-14", True), ("2027-01-15", "2027-01-28", False)])
+        self.assertEqual([p["members"] for p in rows["A"]["packing"]], [["B", "A"], ["A"]])
+        self.assertIn("composition_changed", rows["A"]["packing"][1]["reasons"])
+
+    def test_regular_conflicting_runout_invalidates_the_date_and_revision_only(self):
+        old = self.previous([_drug("A", days=14, ended_on="2026-12-31")], prep_groups=[_group(1, 1)])
+        draft = self.draft([_drug("A")])
+        initial = self.read(old, draft, "A")
+        self.assertEqual(initial["rows"][0]["period"]["next_start"], "2027-01-01")
+        api.write(self.db, "supply.adjust", {"patient": self.patient, "kind": "runout", "date": "2027-01-08",
+                  "reason": "合成の補正", "basis_prescription": old["prescription_id"],
+                  "expected_basis_version": old["version"]}, actor=self.actor, registry=kit.REGISTRY)
+        correction, = residual_evidence.read(self.db, self.patient, old["prescription_id"])["supply"]["adjustments"]
+        self.assertTrue(correction["active"] and correction["period_conflict"])
+        with self.assertRaises(Conflict):
+            self.read(old, draft, "A", revision=initial["revision"])
+        row, = self.read(old, draft, "A")["rows"]
+        self.assertIsNone(row["period"]["next_start"])
+        self.assertIn("period_conflict", row["period"]["reasons"])
+        self.assertEqual(_pack(row), [("2027-01-01", "2027-01-28", True)])
+        api.write(self.db, "supply.clear", {"id": correction["adjustment_id"], "expected_version": correction["version"]},
+                  actor=self.actor, registry=kit.REGISTRY)
+        self.assertEqual(self.read(old, draft, "A")["rows"][0]["period"]["next_start"], "2027-01-01")
+
+    def test_regular_evening_stop_on_the_first_day_keeps_the_morning_in_preview_and_after_save(self):
+        def drugs(days):
+            return [_drug(k, i, days=days, slots=("morning", "evening"), amount="2") for i, k in enumerate("AB", 1)]
+        old = self.previous(drugs(14), prep_groups=[_group(1, 1, 2)])
+        stop = _item("stop", start="2027-01-01", previous=_ref(old), timings=["evening"])
+        draft = self.draft(drugs(28), changes=[stop])
+        refs = review.preview_references(self.db, draft, {})
+        self.assertIsNone(refs["matches"][0]["source"])
+        self.assertIn("stop", refs["matches"][0]["reasons"])
+        used = review.preview_references(self.db, draft, {"used": str(old["prescription_id"])})
+        self.assertFalse(any(p["eligible"] for r in self.read(old, draft, "AB", refs=used)["rows"] for p in r["packing"]))
+        for saved in (False, True):
+            current = self.w.create("2027-01-01", drugs(28), changes=[stop]) if saved else draft
+            rows = _rows(self.read(old, current, "AB"))
+            self.assertIsNone(rows["A"]["source"])
+            self.assertEqual(rows["A"]["packing"][0]["source"], dict(_ref(old), stored_position=1))
+            self.assertFalse(rows["A"]["period"]["eligible"])
+            self.assertTrue(rows["B"]["period"]["eligible"])
+            for key in "AB":
+                self.assertEqual(_pack(rows[key]), [("2027-01-01", "2027-01-28", True)])
+                self.assertEqual(_pack(rows[key], "evening"), [("2027-01-01", "2027-01-28", False)])
+
+    def test_regular_residual_use_needs_the_exact_adjustment_and_never_reduces_the_new_quantity(self):
+        old = self.previous([_drug("A")], start="2026-12-04", prep_groups=[_group(1, 1)])
+        item = self.count(old)
+        api.write(self.db, "residual.use", {"item_key": item["item_key"], "expected_version": item["version"],
+                  "prescription": old["prescription_id"], "prescription_version": old["version"], "days": 7},
+                  actor=self.actor, registry=kit.REGISTRY)
+        draft = self.draft([_drug("A")])
+        data = residual_evidence.read(self.db, self.patient, old["prescription_id"])
+        use, = data["counts"][0]["uses"]
+        # #1762 の応答だけを合成。照合済みの使用版を欠く場合に、交付日数から充当を推測しない。
+        allocation = {"double_reduction_guard": {"status": "consistent"},
+                      "saved_uses": [dict(use, active=True, stale=False, use_version=use["version"])]}
+        dispensing = {"status": "dispensed", "read_source_id": 1, "version": 1, "dispensed_days": 21}
+        adjustment = {"patient_id": self.patient, "prescription_id": old["prescription_id"], "version": old["version"],
+                      "lines": [{"line_no": 1, "schedule": {"planned_days": 28}, "residual_allocation": allocation,
+                                 "dispensing": dispensing}]}
+        for value in (None, adjustment):
+            with patch.object(residual_evidence, "read", return_value=dict(data, adjustment=value)):
+                row, = self.read(old, draft, "A")["rows"]
+            self.assertEqual(row["quantity"]["current"]["days"], 28)
+            self.assertFalse(row["quantity"]["eligible"])
+            self.assertEqual(row["period"]["next_start"], "2027-01-01" if value else None)
+            self.assertEqual(_pack(row), [("2027-01-01", "2027-01-28", True)])
 
     def test_fixed_l01_physical_pack_date_group_and_pack_group_are_independent(self):
         seen = set()
@@ -294,7 +430,7 @@ class TestCarryover(TestCase):
         values = self.w.values("2027-01-01", [_drug("A", slots=("morning", "evening"), amount="2", one_pack=False)],
                                copied_from=old["prescription_id"])
         draft = prescriptions.draft(self.db, values, expected_source_version=old["version"], expected_previous_key=key)
-        row, = self.read(old, draft, "A", [1], protected={"A": {"packing": {"evening": "cleared"}}})["rows"]
+        row, = self.read(old, draft, "A", protected={"A": {"packing": {"evening": "cleared"}}})["rows"]
         self.assertEqual(row["quantity"]["origin"], "previous_do")
         self.assertFalse(row["quantity"]["eligible"])
         self.assertEqual(_pack(row), [("2027-01-01", "2027-01-28", True)])
@@ -353,7 +489,7 @@ class TestCarryover(TestCase):
                 read = session.verify(self.db, kit.REGISTRY, {"id": scan["read_id"], "row_ids": [3, 2, 1]},
                                       values, staff_id=self.actor, allowed=None, store=store)
                 draft = prescriptions.draft(self.db, values, read=read)
-                rows = _rows(self.read(old, draft, "MBA", [3, 2, 1]))
+                rows = _rows(self.read(old, draft, "MBA"))
                 self.assertEqual([rows[k]["source"]["position"] for k in "MBA"], [3, 2, 1])
                 self.assertEqual([rows[k]["period"]["eligible"] for k in "MBA"], [False, True, False])
                 self.assertTrue(all(row["quantity"]["origin"] == "original" for row in rows.values()))

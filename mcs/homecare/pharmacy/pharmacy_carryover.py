@@ -7,14 +7,13 @@ import homecare_links
 from homecare_records import InvalidFields, record_id
 from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash, positive
-from pharmacy_carryover_evidence import Evidence, READ_ERRORS, line_keys
+from pharmacy_carryover_evidence import Evidence, READ_ERRORS, line_keys, packing_references
 import pharmacy_directions
 from pharmacy_expected import line_timings
 from pharmacy_instructions import positions
 from pharmacy_medication_changes import SLOTS
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
-from pharmacy_rx_products import valid_product_code
 import pharmacy_sources as sources
 
 
@@ -28,7 +27,7 @@ def _checked_version(db, patient, key, version):
 
 
 def _bindings(db, current, references):
-    """Accept only the server's exact #1748 references. Never find another source for a withheld row."""
+    """Use only the original #1748 edition and its unambiguous row pairs."""
     patient = record_id(current["patient_id"])
     if references["patient_id"] != patient:
         raise ValueError("not_found")
@@ -40,11 +39,11 @@ def _bindings(db, current, references):
     matches = references["matches"]
     if len(matches) != len(current["lines"]) or any(m["position"] != i for i, m in enumerate(matches, 1)):
         raise InvalidFields(["regular_references"])
-    candidates = [m["source"] for m in matches if m["source"] and not m["reasons"]]
+    candidates = packing_references(db, current, matches)
     if not candidates:
         return None, {}
-    editions = {(r["prescription_id"], r["version"]) for r in candidates}
-    if len(editions) != 1 or candidates[0]["prescription_id"] == key:
+    editions = {(r["prescription_id"], r["version"]) for r in candidates.values()}
+    if len(editions) != 1 or any(ident == key for ident, _ in editions):
         raise Conflict("version_conflict")
     ident, edition = editions.pop()
     _checked_version(db, patient, ident, edition)
@@ -57,21 +56,13 @@ def _bindings(db, current, references):
             or current.get("unreadable_targets") or current.get("instruction_state") in ("unreadable", "unavailable")):
         return previous, {}
     old_keys, new_keys = line_keys(previous), line_keys(current)
-    counts = Counter(r["position"] for r in candidates)
+    counts = Counter(r["position"] for r in candidates.values())
     links = {}
-    for pos, match in enumerate(matches, 1):
-        ref = match["source"]
-        if not ref or match["reasons"]:
-            continue
+    for pos, ref in candidates.items():
         old = ref["position"]
         if not positive(old) or old > len(old_keys) or previous["lines"][old - 1]["position"] != ref["stored_position"]:
             raise Conflict("version_conflict")
-        line = previous["lines"][old - 1]
-        if (counts[old] == 1 and old_keys[old - 1] and old_keys[old - 1] == new_keys[pos - 1]
-                and line.get("code_system") in ("mhlw_medicine", "yj")
-                and valid_product_code(line["code_system"], line.get("drug_code"))
-                and line.get("direction") and line.get("dosage") and not line.get("unreadable_direction")
-                and line_timings(line)):
+        if counts[old] == 1 and old_keys[old - 1] and old_keys[old - 1] == new_keys[pos - 1]:
             links[old] = pos
     return previous, links
 
@@ -169,14 +160,21 @@ def _intervals(start, end, boundaries):
 def _packing_at(rows, scopes, links, timing, day):
     """同じ時点で包と混合が重なる場合は、両方の構成をたどって影響範囲を決める。"""
     groups, details = {}, {}
+    active = set()
+    for pos in scopes:
+        start, end = rows[pos]["window"]
+        if not day or (not start or start <= day) and (not end or day <= end):
+            active.add(pos)
     for pos, (before, now) in scopes.items():
+        if pos not in active:
+            continue
         row = rows[pos]
         prior, methods, reasons, old_instructions = _at(before, day, current=False)
         present, specified, issues, current_instructions = _at(now, day, current=True)
         members = {links.get(n) for n in prior} | present
         if not prior:
             reasons.add("no_source")
-        if members - scopes.keys():
+        if members - active:
             reasons.add("composition_changed")
         reasons.update(issues, row["base"])
         if not methods:
@@ -196,12 +194,13 @@ def _packing_at(rows, scopes, links, timing, day):
                     (not day or not fact["starts_on"] or fact["starts_on"] <= day) and
                     (not day or not fact.get("packing_until") or fact["packing_until"] >= day)):
                 reasons.update(fact["reasons"])
-        linked = members & scopes.keys()
+        linked = members & active
         for member in tuple(linked):
             linked.update(groups.get(member, ()))
         for member in linked:
             groups[member] = linked
-        details[pos] = {"timing": timing, "reasons": sorted(reasons), "previous": sorted(methods),
+        details[pos] = {"timing": timing, "source": row["packing_source"], "reasons": sorted(reasons),
+                        "previous": sorted(methods),
                         "current": sorted(specified), "previous_instructions": old_instructions,
                         "current_instructions": current_instructions, "origin": origin}
     for pos, group in groups.items():
@@ -224,6 +223,7 @@ def _packing(rows, previous, current, links, timing):
         now = _scope(current, pos, timing)
         scopes[pos] = before, now
         limits = [(item.get("starts_on"), item.get("ends_on")) for _, item, _ in before[3] + now[3]]
+        limits.append(row["window"])
         limits.extend((f["starts_on"], f.get("packing_until")) for f in row["evidence"]
                       if f["packing"] and f["timing"] in (None, timing))
         for start, end in limits:
@@ -335,7 +335,17 @@ def _row(current, pos, key, match, protected, target, old, evidence, history):
                          or any(s["kind"] == "2" for s in (line.get("direction") or {}).get("supplements", ())))
     facts = evidence.items[pos] if evidence else []
     window, period = _period(current, pos, old, evidence, facts, reasons, protected.get("period"))
+    packing_source = source
+    if old and not source:
+        # 行全体の source と日付は保留したまま。除外理由を時点付きの原指示ですべて説明できる場合だけ分ける。
+        timed = {reason for fact in facts if fact["kind"] == "medication_change" and fact["timing"]
+                 for reason in fact["reasons"]}
+        if set(match["reasons"]) <= timed:
+            reasons.difference_update(match["reasons"])
+            packing_source = {"prescription_id": previous["prescription_id"], "version": previous["version"],
+                              "position": old, "stored_position": previous["lines"][old - 1]["position"]}
     return {"row_key": key, "position": pos, "source": source, "base": reasons, "window": window,
+            "packing_source": packing_source,
             "origin": origin, "packing_origin": protected.get("packing"), "original_prep": original_prep,
             "packing": [], "evidence": facts, "period": period,
             "quantity": _quantity(line, target, reasons, protected.get("quantity", origin))}
@@ -400,7 +410,7 @@ def read(db, current, references, ctx, *, row_keys, protected=None, revision=Non
         for timing in (*SLOTS, "unknown"):
             _packing(rows, previous, current, links, timing)
         for row in rows.values():
-            for field in ("window", "base", "origin", "packing_origin", "original_prep"):
+            for field in ("window", "base", "origin", "packing_origin", "packing_source", "original_prep"):
                 del row[field]
         result = {"patient_id": patient, "current": references["current"], "current_version": references["current_version"],
                   "rows": list(rows.values()), "unresolved": references["unresolved"],
