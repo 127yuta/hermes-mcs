@@ -968,7 +968,7 @@ function rxPrepEditor(grid, unmark) {
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
     if (component) {
       const model = rxDoseProjection(grid.displayRx());
-      const entry = rxMixtureEntry(model, model.instructions[grid.instructions.indexOf(existing)]);
+      const entry = rxMixtureEntries(model).active.get(grid.instructions.indexOf(existing) + 1);
       if (blocked || !model.index.current() || !entry?.editable || !entry.rows.some(r => r.source === component.source)) return;
     }
     const scopeSelect = rxSelect("ix_scope", {

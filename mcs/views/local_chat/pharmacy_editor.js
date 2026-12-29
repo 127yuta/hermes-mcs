@@ -2016,6 +2016,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       };
       const displayLines = checked.lines.map((line, index) => ({
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
+        // collect() already removed the proposed releases from the submitted lines.
+        pendingMixRelease: plan.changes.has(rows[index].line.mix_no),
       }));
       const reviewed = {...input, ...checked, lines: displayLines};
       let editTarget = null, openDetail = null;

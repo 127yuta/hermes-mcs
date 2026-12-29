@@ -328,10 +328,6 @@ function rxMethodText(item, scope = true) {
     item._needsReconfirm && item.kind !== "processing" && "再確認"].filter(Boolean).join(" ");
 }
 
-function rxPeriodsOverlap(a, b) {
-  return !(a.ends_on && b.starts_on && a.ends_on < b.starts_on || b.ends_on && a.starts_on && b.ends_on < a.starts_on);
-}
-
 function rxDoseGroupMethod(group, mark, item, timing, label) {
   if (item.status !== "confirmed" || item.value?.method !== group.kind) return mark + " " + label;
   const check = item.kind === "processing" ? rxProcessingCheckLabel(item) : item._needsReconfirm && "再確認";
@@ -427,6 +423,11 @@ function rxViewInstructions(model, jump) {
 
 function rxViewGroups(body, model, jump) {
   const {rx, rows, groups} = model;
+  const {active, conflicts} = rxMixtureEntries(model);
+  if (conflicts.length) {
+    const labels = conflicts.map(number => "追加指示" + number).join("、");
+    body.append(el("p", labels + "で同じ処方行が別の混合に含まれています。薬の組み合わせを原本で確認してください。", "hc-caution"));
+  }
   const listed = new Set();
   function section(title, members, note, ref, methods) {
     const heading = ref && jump ? rxViewAction(title, jump, ref) : el("span", title);
@@ -450,7 +451,7 @@ function rxViewGroups(body, model, jump) {
         .filter(({item}) => item.targets.some(t => t.scope === "group" && t.number === group.group_no))
         .map(({item, number}) => "追加指示" + number + " " + rxMethodText(item)).join("　"));
   }
-  for (const group of rxMixtureGroups(model)) {
+  for (const group of rxMixtureGroups(model, active)) {
     const {mix, rows: members, entries: [entry]} = group;
     const block = mix ? section(rxMixLabel(mix.mix_no, rx.mixNumbers), members,
       [mix.ratio_text && "原本の比率 " + mix.ratio_text, mix.note].filter(Boolean).join("　"), {mix}) :
@@ -472,7 +473,7 @@ function rxViewGroups(body, model, jump) {
   if (marked.length) section("行ごとの指示", marked, null, null, row =>
     [row.standalonePack && "一包化（包みの記録なし）", row.standaloneMix && "混合（組み合わせの記録なし）"].filter(Boolean).join("　"));
   const remaining = rows.filter(row => !listed.has(row));
-  if (remaining.length) section(model.missing ? "調剤グループを確認" : "調剤グループの指定なし", remaining);
+  if (remaining.length) section(model.missing || conflicts.length ? "調剤グループを確認" : "調剤グループの指定なし", remaining);
 }
 
 function rxViewTiming(body, model, jump) {

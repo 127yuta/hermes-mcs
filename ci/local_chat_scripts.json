@@ -7050,8 +7050,10 @@
     "rxNotify",
     "rxNumber",
     "rxPeriodText",
+    "rxPeriodsOverlap",
     "rxPortionText",
     "rxPortions",
+    "rxPrepTimingsOverlap",
     "rxPrescriptionChoice",
     "rxPriorInstructionLabel",
     "rxPublicDrugCode",
@@ -7454,7 +7456,6 @@
     "rxLineCount",
     "rxMethodLabel",
     "rxMethodText",
-    "rxPeriodsOverlap",
     "rxPortionLabel",
     "rxPortionNote",
     "rxProcessingCheckLabel",
@@ -7508,6 +7509,7 @@
      "rxInstructionSummary",
      "rxMixLabel",
      "rxPeriodText",
+     "rxPeriodsOverlap",
      "rxPortionText",
      "rxQuantity",
      "rxRecordedQuantity",
@@ -7520,6 +7522,7 @@
      "RX_EP_EDITION"
     ],
     "pharmacy_mixture_view.js": [
+     "rxMixtureEntries",
      "rxMixtureGroups",
      "rxViewMixture"
     ]
@@ -7529,8 +7532,9 @@
   {
    "name": "pharmacy_mixture_view.js",
    "provides": [
+    "rxMixtureCandidate",
     "rxMixtureComponent",
-    "rxMixtureEntry",
+    "rxMixtureEntries",
     "rxMixtureField",
     "rxMixtureFinish",
     "rxMixtureGroups",
@@ -7545,6 +7549,8 @@
      "rxInstructionComponent",
      "rxInstructionLine",
      "rxInstructionMixture",
+     "rxPeriodsOverlap",
+     "rxPrepTimingsOverlap",
      "rxTimings"
     ]
    },
@@ -7556,8 +7562,7 @@
     "rxPrepPlan",
     "rxPrepPlanProblem",
     "rxPrepPlanState",
-    "rxPrepPlanSupported",
-    "rxPrepTimingsOverlap"
+    "rxPrepPlanSupported"
    ],
    "needs": {
     "homecare_registry.js": [
@@ -7571,14 +7576,15 @@
      "RX_IX_PROC_METHODS",
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
-     "rxEqual"
+     "rxEqual",
+     "rxPeriodsOverlap",
+     "rxPrepTimingsOverlap"
     ],
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES"
     ],
     "pharmacy_dose_view.js": [
-     "rxKnownTimings",
-     "rxPeriodsOverlap"
+     "rxKnownTimings"
     ]
    },
    "needs_at_load": {}
@@ -7641,7 +7647,7 @@
      "rxShownForm"
     ],
     "pharmacy_mixture_view.js": [
-     "rxMixtureEntry"
+     "rxMixtureEntries"
     ]
    },
    "needs_at_load": {

@@ -21,11 +21,6 @@ function rxPrepPlanState(model) {
   return {groups, mixes, instructions, marks};
 }
 
-function rxPrepTimingsOverlap(...items) {
-  const ranges = items.map(item => item.timings).filter(times => times?.length);
-  return !ranges.length || ranges[0].some(t => ranges.every(times => times.includes(t)));
-}
-
 // Accept only the fields for which this operation can preserve the entire
 // intent. In particular it cannot carry a pharmacist check or a dose.
 function rxPrepPlanSupported(intent) {

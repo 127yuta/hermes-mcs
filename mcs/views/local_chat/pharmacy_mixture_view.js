@@ -1,7 +1,6 @@
 "use strict";
 
-// Resolve both the display and the correction against the same prescription-order rows.
-function rxMixtureEntry(model, entry) {
+function rxMixtureCandidate(model, entry) {
   if (!entry || entry.stale || entry.positions.size < 2) return;
   const {item, number, positions} = entry, scope = item.targets[0].scope;
   if (item.status !== "confirmed" || item._needsReconfirm || !item.value || item.value.mix_scope === "single_agent" ||
@@ -16,21 +15,37 @@ function rxMixtureEntry(model, entry) {
   // pending numbered mixture must never reappear as an independent instruction.
   if (mix) {
     if (model.index.byMix.get(mix)?.rows.length !== rows.length) return;
-  } else if (!components || rows.some(row => row.line.mix_no != null)) return;
+  } else if (!components || rows.some(row => row.line.mix_no != null || row.line.pendingMixRelease)) return;
   if (scope !== "mix" && components && (duplicate || parts.size !== rows.length)) return;
   const described = components != null || item.kind !== "mixing";
   const incomplete = described && (duplicate || rows.some(row => !rxMixtureField(parts.get(row.position))));
   return {item, number, rows, mix, parts, incomplete, editable: described && !duplicate};
 }
 
-function rxMixtureGroups(model) {
+// Resolve display and correction together. Compare every unnumbered candidate
+// before excluding any, so A+B, B+C and C+D all require review.
+function rxMixtureEntries(model) {
+  const candidates = model.instructions.map(instruction => rxMixtureCandidate(model, instruction)).filter(Boolean);
+  const separate = candidates.filter(entry => !entry.mix);
+  const active = new Map(), conflicts = [];
+  const overlaps = (a, b) => {
+    // Both arrays follow prescription order, regardless of the order in each instruction.
+    if (a.rows.length === b.rows.length && a.rows.every((row, i) => row === b.rows[i])) return false;
+    return a.rows.some(row => b.parts.has(row.position)) && rxPeriodsOverlap(a.item, b.item) && rxPrepTimingsOverlap(a.item, b.item);
+  };
+  for (const entry of candidates) {
+    if (!entry.mix && separate.some(other => overlaps(entry, other))) conflicts.push(entry.number);
+    else active.set(entry.number, entry);
+  }
+  return {active, conflicts};
+}
+
+function rxMixtureGroups(model, active) {
   const numbered = new Map(), separate = [];
   for (const mix of model.mixes) {
     if (!mix.change) numbered.set(mix, {mix, rows: model.index.byMix.get(mix)?.rows || [], entries: []});
   }
-  for (const instruction of model.instructions) {
-    const entry = rxMixtureEntry(model, instruction);
-    if (!entry) continue;
+  for (const entry of active.values()) {
     if (entry.mix) numbered.get(entry.mix).entries.push(entry);
     else separate.push({rows: entry.rows, entries: [entry]});
   }

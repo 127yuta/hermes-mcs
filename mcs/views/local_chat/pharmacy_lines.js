@@ -20,6 +20,17 @@ const rxPublicDrugCode = line => ["yj", "general_name"].includes(line.code_syste
 const RX_EP_BASIS = form => form === "1" ? "1日量" : form === "2" ? "1回量" : form ? "全量" : "分量";
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
 const rxTimings = timings => Object.keys(RX_TIMINGS).filter(key => timings?.includes(key)).map(key => RX_TIMINGS[key]).join("・");
+
+// The endpoints are inclusive. An omitted date or time does not restrict the instruction.
+function rxPeriodsOverlap(a, b) {
+  return !(a.ends_on && b.starts_on && a.ends_on < b.starts_on || b.ends_on && a.starts_on && b.ends_on < a.starts_on);
+}
+
+function rxPrepTimingsOverlap(...items) {
+  const ranges = items.map(item => item.timings).filter(times => times?.length);
+  return !ranges.length || ranges[0].some(t => ranges.every(times => times.includes(t)));
+}
+
 // The lists of pharmacy_rp.py (the routes owner-decided, #1097): codes are stored, names are shown.
 const RX_ROUTES = {subcutaneous: "皮下", intravenous: "静脈", intramuscular: "筋肉", continuous_sc: "持続皮下", central_venous: "中心静脈", peripheral_iv_drip: "点滴静注（末梢）", continuous_iv: "持続静注", epidural: "硬膜外", other: "その他"};
 

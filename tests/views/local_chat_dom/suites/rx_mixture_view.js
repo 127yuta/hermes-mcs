@@ -495,6 +495,41 @@ async function checkMixtureSpareRows() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkPendingMixtureReview() {
+  const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
+  rx.instructions[2].targets = [{scope: "rp", number: 3}];
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, first = grid.rows()[4], rp = grid.rpOf(first);
+    grid.moveRow(first, null);
+    grid.moveRow(first, rp);
+    assert.match(grid.mixPlan().changes.get(3).reason, /並び順/);
+    grid.insertRow(rp, null, first);
+    const draft = JSON.stringify([grid.collect(), grid.collectInstructions()]);
+    const check = root => {
+      assert.equal(root.querySelectorAll(".rx-mix-component").length, 4, "only the two ointments remain active");
+      assert.equal(root.querySelectorAll(".rx-mix-finish").length, 2);
+      assert.match(content(root.querySelectorAll(".rx-view-rule")[2]), /合成散B.*180mg.*合成散A.*90mg/s);
+    };
+    form.querySelector('[data-rx-view="prep"]').click();
+    check(form.querySelector(".rx-view-body"));
+    let table, release;
+    h.review(({controls}) => {
+      table = reviewTable(controls);
+      release = controls.map(node => node.querySelector('[name="release_mixes"]')).find(Boolean);
+      return null;
+    });
+    await form.onsubmit({preventDefault() {}});
+    check(table);
+    assert.ok(release.required && !release.checked);
+    assert.equal(JSON.stringify([grid.collect(), grid.collectInstructions()]), draft);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 function unnumberedRecord() {
   const rx = mixedRecord();
   rx.mixes = [];
@@ -574,6 +609,81 @@ function checkUnnumberedBoundaries() {
   } finally {h.restore();}
 }
 
+function splitInstruction(...numbers) {
+  return {...instruction("mixing", 1, {method: "compound", mix_scope: "explicit_split",
+    components: numbers.map(line_no => ({line_no, quantity: quantity("1")})), finish_quantity: quantity(String(numbers.length))}),
+    targets: numbers.map(number => ({scope: "line", number}))};
+}
+
+async function checkOverlappingMixtures() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const lines = ["A", "B", "C"].map(name => rxElectronicLine("合成散" + name, {unit: "g", days: 1}));
+  const rx = rxPreviousRecord({lines, rp_numbers: [1, 1, 1], mixes: [], prep_groups: [],
+    instructions: [splitInstruction(1, 2), splitInstruction(2, 3)]});
+  const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, body = form.querySelector(".rx-view-body");
+    const check = root => {
+      assert.equal(root.querySelectorAll(".rx-mix-component").length, 0);
+      assert.equal(root.querySelectorAll(".rx-mix-finish").length, 0);
+      assert.match(content(root.querySelector(".hc-caution")), /追加指示1.*追加指示2.*組み合わせ.*確認/s);
+      const drugs = root.querySelectorAll(".rx-view-drug").map(link => link.textContent.split("　").at(-1));
+      assert.deepEqual(drugs, root === body ? ["合成散A", "薬品名未入力", "合成散B", "合成散C"] : ["合成散A", "合成散B", "合成散C"]);
+      const rules = root.querySelectorAll(".rx-view-rule");
+      assert.equal(rules.length, 2);
+      assert.match(content(rules[0]), /合成散A.*合成散B/s);
+      assert.match(content(rules[1]), /合成散B.*合成散C/s);
+    };
+    grid.insertRow(grid.rps()[0], null, grid.rows()[1]);
+    const before = JSON.stringify(grid.collectInstructions());
+    form.querySelector('[data-rx-view="prep"]').click();
+    check(body);
+    grid.openInstruction("mixing", null, grid.instructions[1], null, {source: grid.rows()[2], field: "quantity_amount"});
+    assert.ok(grid.instructionInput === null, "do not reopen an ambiguous component through an old shortcut");
+    h.type(form, "合成の訂正", form.querySelector('[name="note"]'));
+    let table;
+    h.review(({controls}) => {
+      table = reviewTable(controls);
+      table.querySelectorAll(".rx-view-rule")[1].querySelector("button").click();
+      return null;
+    });
+    await form.onsubmit({preventDefault() {}});
+    check(table);
+    assert.equal(document.activeElement.name, "ix_kind", "the original instruction is still editable");
+    button(grid.instructionPanel, "やめる").click();
+    assert.equal(JSON.stringify(grid.collectInstructions()), before);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+function checkMixtureScopes() {
+  const h = rxWorkspaceHarness();
+  try {
+    const root = document.createElement("div"), draw = h.run("rxDrawDoseView");
+    const lines = Array.from({length: 6}, () => rxElectronicLine("同名の合成散", {unit: "g", days: 1}));
+    const show = (...instructions) => {
+      draw(root, {lines, instructions}, "prep");
+      assert.equal(root.querySelectorAll(".rx-view-rule").length, instructions.length);
+      return root.querySelectorAll(".rx-mix-finish").length;
+    };
+    const ab = splitInstruction(1, 2), bc = splitInstruction(2, 3), ba = splitInstruction(2, 1);
+    ba.value.method = "at_use";
+    assert.equal(show(ab, ba), 2, "the same membership in a different order");
+    assert.equal(show({...ab, ends_on: "2026-12-20"}, {...bc, starts_on: "2026-12-21"}), 2);
+    assert.equal(show({...bc, starts_on: "2026-12-20"}, {...ab, ends_on: "2026-12-20"}), 0, "inclusive days");
+    assert.equal(show({...ab, timings: ["morning"]}, {...bc, timings: ["evening"]}), 2);
+    assert.equal(show({...ab, timings: ["morning", "noon"]}, {...bc, timings: ["noon", "evening"]}), 0);
+    assert.equal(show(ab, {...bc, timings: ["morning"]}), 0, "unspecified timings cover every slot");
+    assert.equal(show(ab, {...bc, stale: "course"}), 1, "stale instructions cannot conflict");
+    assert.equal(show(ab, splitInstruction(1, 2, 3)), 0, "a subset is not the same mixture");
+    assert.equal(show(ab, bc, splitInstruction(3, 4), splitInstruction(5, 6)), 1, "keep an unrelated combination");
+    assert.match(content(root.querySelector(".rx-pack-set")), /追加指示4.*5行目.*6行目/s);
+    assert.equal(root.querySelector("button"), null, "history is read only");
+  } finally {h.restore();}
+}
+
 async function checkMixtureUndo() {
   const h = rxWorkspaceHarness(), rx = mixedRecord();
   rx.lines.splice(6, 0, rxElectronicLine("合成散C", {rp_no: 3, mixing: true, mix_no: 3, days: 3, unit: "g"}));
@@ -624,9 +734,12 @@ module.exports = [
   whenPharmacy(collected("混合の分離と取消、規格や量の変更、賦形剤の訂正をほかの組に広げない", checkMixtureChanges)),
   whenPharmacy(collected("空行を除いた原料ごとの欄を開き、反映と取消で同じ薬と指示へ戻る", checkMixtureFocus)),
   whenPharmacy(collected("解除候補の後も処方順、調剤別、読み上げと保存前の混合番号が一致する", checkMixtureNumbers)),
+  whenPharmacy(collected("並べ替えで解除候補になった散剤を保存前の表で剤指定の混合に戻さない", checkPendingMixtureReview)),
   whenPharmacy(collected("剤指定は未使用の空行を飛ばし、訂正後も処方表の元の行番号に戻る", checkMixtureSpareRows)),
   whenPharmacy(collected("混合番号のない行指定と剤指定で原料を直し、元の指示と行へ戻る", checkUnnumberedMixtures)),
   whenPharmacy(collected("構成の不一致、失効、別剤、解除候補を番号のない混合に広げない", checkUnnumberedBoundaries)),
+  whenPharmacy(collected("同じ行を含む別の混合は入力と保存前の両方で組み合わせを確認する", checkOverlappingMixtures)),
+  whenPharmacy(collected("同じ構成や異なる期間・時点の混合と、同時に適用される別の混合を区別する", checkMixtureScopes)),
   whenPharmacy(collected("登録前の表から元の原料を直す", checkMixtureReview)),
   ...["actor", "version", "levelBefore", "levelAfter"].map(change =>
     whenPharmacy(collected("確認中の変更で原料の訂正先を無効にする " + change, () => checkMixtureReview(change)))),
