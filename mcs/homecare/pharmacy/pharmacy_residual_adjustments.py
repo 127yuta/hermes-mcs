@@ -58,22 +58,17 @@ def _normalized_dose(line, amount, unit, potency):
     return ("legacy", _norm_num(amount), dosage_mod._unit(unit or "") or (unit or "").strip(), potency, (line.get("dose") or "").strip())
 
 
-def _effective_end(raw_line, started_on):
-    row = {**raw_line, "started_on": started_on, "ended_on": raw_line.get("ended_on"),
+def _effective_period(raw_line):
+    """服用開始・終了は同じ期間判定から得る。開始不明の指示に薬品行の日付を補わない。"""
+    row = {**raw_line, "started_on": raw_line.get("started_on"), "ended_on": raw_line.get("ended_on"),
            "days": raw_line.get("days"), "line_kind": raw_line.get("line_kind") or ""}
     if row["line_kind"] not in expected_mod._COUNTED_KINDS or row.get("unreadable_direction") or row.get("unreadable_targets"):
-        return row["ended_on"]
+        return row["started_on"], row["ended_on"]
     period = expected_mod.line_period(row, None)
-    if period["mark"] == "period":
-        return period["end"].isoformat()
-    if period["mark"] == "unknown" and period.get("recorded_end"):
-        return period["recorded_end"].isoformat()
-    return None
-
-
-def _eff_shared_key(raw_line, days, started_on):
-    eff = {**raw_line, "days": days, "started_on": started_on}
-    return json.dumps({f: eff.get(f) for f in prescriptions.rp.RP_SHARED}, sort_keys=True, ensure_ascii=False)
+    if period["mark"] == "unknown" and not _schedule_sig(row):
+        return row["started_on"], None
+    end = period.get("end") or period.get("recorded_end")
+    return period.get("start"), end.isoformat() if end else None
 
 
 def _schedule_sig(raw_line):
@@ -358,6 +353,50 @@ def _competing_evals(db, patient, rx, rows, evals, cache):
     return [_evaluate(db, patient, rx, dict(r), cache) for r in extra if r["inquiry_id"] not in direct_ids]
 
 
+def _rp_evidence(evals, queried_id):
+    """確定した元剤と反映先の対応を集める。対象外の行からは日数も服用日程も借りない。"""
+    origins, destinations, sources, compare_schedules = {}, {}, {}, set()
+    for ev in evals:
+        if ev["resolution"] != "applied":
+            continue
+        src, ref = ev["prescription_id"], ev["reflected_prescription_id"]
+        touched = set()
+        for u in ev["updates"]:
+            before, after = u["before"], u["after"]
+            touched.add(before["rp_no"])
+            dest = (ref, after["rp_no"])
+            sources.setdefault(dest, set()).add((src, before["rp_no"]))
+            old = u["before_meta"][before["line_key"]]["raw_line"]
+            new = u["after_meta"][after["line_key"]]["raw_line"]
+            if _schedule_sig(old) != _schedule_sig(new):
+                compare_schedules.add(dest)
+        first = ev["updates"][0]
+        for member in first["before_rows"]:
+            if member["rp_no"] not in touched:
+                continue
+            paired, _ = _pair_after(member, first["before_rows"], first["after_rows"], first["before_meta"], first["after_meta"])
+            if ref == queried_id:
+                if paired is None:
+                    continue
+                key = paired["line_key"]
+            else:
+                key = first["source_target_keys"][member["line_key"]]
+                destinations.setdefault(key, set()).add((ref, paired["rp_no"]) if paired else None)
+            origins.setdefault(key, []).append((src, member["rp_no"]))
+    # 変更のない既存の剤は行別の指示が違っても維持する。別剤をまとめるときは日程の一致も確かめる。
+    compare_schedules.update(dest for dest, groups in sources.items() if len(groups) > 1)
+    return origins, destinations, compare_schedules
+
+
+def _rp_key(dest, raw, period, compare_schedules):
+    """同じ反映先の剤でも、有効な用法・日程が異なる行はまとめない。"""
+    schedule = ()
+    if dest in compare_schedules:
+        raw = {**raw, "started_on": period[0], "ended_on": period[1]}
+        schedule = _schedule_sig(raw)
+    return dest, prescriptions._frozen({field: raw.get(field) for field in prescriptions.rp.RP_SHARED}), schedule
+
+
 def _build_effective(original, evals, queried_id, orig_meta, competing=()):
     direct_ids = {ev["inquiry_id"] for ev in evals}
     by_target, by_claim, conflicts, conflicted, applied = {}, {}, [], set(), set()
@@ -392,75 +431,53 @@ def _build_effective(original, evals, queried_id, orig_meta, competing=()):
         elif ev["resolution"] == "candidate" and ev["updates"] and ev["inquiry_id"] not in conflicted:
             ev["resolution"] = "applied"
             applied.add(ev["inquiry_id"])
-    unapplied_orig, applied_gks = {}, {}
-    for ev in evals:
-        if ev["resolution"] != "applied" or not ev["updates"]:
-            continue
-        u0, touched_rps = ev["updates"][0], {u["before"]["rp_no"] for u in ev["updates"]}
-        src_pid, ref_pid = u0["inquiry"]["prescription_id"], u0["inquiry"]["reflected_prescription_id"]
-        for m in u0["before_rows"]:
-            if m["rp_no"] not in touched_rps:
-                continue
-            p = _pair_after(m, u0["before_rows"], u0["after_rows"], u0["before_meta"], u0["after_meta"])[0]
-            lk = (p["line_key"] if p is not None else None) if ref_pid == queried_id else u0["source_target_keys"].get(m["line_key"])
-            if lk is not None:
-                pr = None
-                if ref_pid != queried_id and p is not None:
-                    p_st = p["started_on"] if p["started_on"] is not None else m["started_on"]
-                    p_raw = u0["after_meta"][p["line_key"]]["raw_line"]
-                    pr = (ref_pid, p["rp_no"], _effective_end(p_raw, p_st), _schedule_sig(p_raw))
-                unapplied_orig.setdefault(lk, []).append(((src_pid, m["rp_no"]), m["rp_no"], pr))
-    lines, memberships, orig_groups = [], [], {}
-    for idx, orig in enumerate(original["lines"]):
-        c_ids = next((c["inquiry_ids"] for c in conflicts if c["line_key"] == orig["line_key"]), ())
-        cands = [(ev, u) for ev, u in by_target.get(orig["line_key"], []) if ev["resolution"] == "applied"]
-        orig_raw = orig_meta[orig["line_key"]]["raw_line"]
-        rp_no, orig_rp, dy, orig_dy, st, en, inq_id, reason = (
-            orig["rp_no"], orig["rp_no"], orig["days"], orig["days"], orig["started_on"],
-            _effective_end(orig_raw, orig["started_on"]), None, None)
-        eff_raw, group_key, line_ogs, paired_refs = orig_raw, ("orig", queried_id, orig["rp_no"]), [], []
-        if len(cands) == 1 and not c_ids:
-            _, u = cands[0]
-            b, a, inq = u["before"], u["after"], u["inquiry"]
-            st = a["started_on"] if a["started_on"] is not None else orig["started_on"]
-            orig_rp, dy, orig_dy = b["rp_no"], a["days"], b["days"]
-            eff_raw = u["after_meta"][a["line_key"]]["raw_line"]
-            en, inq_id, reason = _effective_end(eff_raw, st), inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
-            line_ogs = [(inq["prescription_id"], b["rp_no"])]
-            if inq["reflected_prescription_id"] != queried_id:
-                group_key = ("ref", inq["reflected_prescription_id"], a["rp_no"], _eff_shared_key(eff_raw, dy, st))
-                applied_gks.setdefault(line_ogs[0], set()).add(group_key)
-        if hits := unapplied_orig.get(orig["line_key"]):
-            if inq_id is None:
-                orig_rp = hits[0][1]
-            line_ogs = list(dict.fromkeys([*line_ogs, *(og for og, _, _ in hits)]))
-            if group_key[0] == "orig":
-                paired_refs = [pr for _, _, pr in hits if pr is not None]
-        lines.append({"line_key": orig["line_key"], "position": orig["position"], "drug_name": orig["drug_name"],
-                      "rp_no": rp_no, "original_rp_no": orig_rp, "split_from_original_rp": None,
-                      "days": dy, "original_days": orig_dy, "started_on": st, "ended_on": en,
+    origins, destinations, compare_schedules = _rp_evidence(evals, queried_id)
+    lines, memberships, confirmed = [], {}, {}
+    for orig in original["lines"]:
+        key = orig["line_key"]
+        c_ids = next((c["inquiry_ids"] for c in conflicts if c["line_key"] == key), ())
+        raw = orig_meta[key]["raw_line"]
+        dest = (queried_id, orig["rp_no"])
+        groups = origins.get(key, ())
+        orig_rp = groups[0][1] if groups else orig["rp_no"]
+        orig_days, inq_id, reason = orig["days"], None, None
+        updates = [u for ev, u in by_target.get(key, ()) if ev["resolution"] == "applied"]
+        if len(updates) == 1 and not c_ids:
+            update = updates[0]
+            before, after, inq = update["before"], update["after"], update["inquiry"]
+            orig_rp, orig_days = before["rp_no"], before["days"]
+            dest = (inq["reflected_prescription_id"], after["rp_no"])
+            raw = update["after_meta"][after["line_key"]]["raw_line"]
+            if not raw.get("started_on") and not _schedule_sig(raw):
+                raw = {**raw, "started_on": orig["started_on"]}
+            inq_id, reason = inq["inquiry_id"], (inq["rationale"] or inq["answer"] or inq["reflected_scope"] or None)
+        period = _effective_period(raw)
+        group = _rp_key(dest, raw, period, compare_schedules)
+        sibling = None
+        if dest[0] != queried_id:
+            confirmed.setdefault(group, set()).add((queried_id, orig["rp_no"]))
+        elif len(refs := destinations.get(key, ())) == 1:
+            ref, = refs
+            if ref is not None:
+                sibling = _rp_key(ref, raw, period, compare_schedules)
+        memberships[key] = group, sibling
+        lines.append({"line_key": key, "position": orig["position"], "drug_name": orig["drug_name"],
+                      "rp_no": orig["rp_no"], "original_rp_no": orig_rp, "split_from_original_rp": None,
+                      "days": raw.get("days"), "original_days": orig_days, "started_on": period[0], "ended_on": period[1],
                       "applied_inquiry_id": inq_id, "reason": reason, "conflict": bool(c_ids), "conflicting_inquiry_ids": list(c_ids)})
-        memberships.append([group_key, (orig["rp_no"], idx), line_ogs, paired_refs,
-                            _eff_shared_key(eff_raw, dy, st) if group_key[0] == "orig" and paired_refs else None, en, _schedule_sig(eff_raw)])
-    for item in memberships:
-        gk, _, ogs, prs, shared, line_en, line_sch = item
-        if shared is not None and len(set(prs)) == 1 and prs[0][2] == line_en and prs[0][3] == line_sch:
-            cand_gk = ("ref", prs[0][0], prs[0][1], shared)
-            if any(cand_gk in applied_gks.get(og, ()) for og in ogs):
-                item[0] = gk = cand_gk
-        for og in ogs:
-            orig_groups.setdefault(og, set()).add(gk)
-    split_groups = {og for og, gks in orig_groups.items() if len(gks) > 1}
-    if split_groups:
-        group_orders = {}
-        for ln, (gk, ok, ogs, *_) in zip(lines, memberships, strict=True):
-            if split_og := next((og for og in ogs if og in split_groups), None):
-                ln["split_from_original_rp"] = split_og[1]
-            if gk not in group_orders or ok < group_orders[gk]:
-                group_orders[gk] = ok
-        rp_map = {gk: idx for idx, (gk, _) in enumerate(sorted(group_orders.items(), key=lambda it: it[1]), 1)}
-        for ln, (gk, *_) in zip(lines, memberships, strict=True):
-            ln["rp_no"] = rp_map[gk]
+    # 対象外の行は元剤の中でのみ同じ剤に残せる。分割の有無によらず有効な所属順に採番する。
+    numbers, orig_groups = {}, {}
+    for ln in lines:
+        key = ln["line_key"]
+        group, sibling = memberships[key]
+        if sibling and confirmed.get(sibling) == {(queried_id, ln["rp_no"])}:
+            group = sibling
+        if applied:
+            ln["rp_no"] = numbers.setdefault(group, len(numbers) + 1)
+        for og in origins.get(key, ()):
+            orig_groups.setdefault(og, set()).add(group)
+    for ln in lines:
+        ln["split_from_original_rp"] = next((og[1] for og in origins.get(ln["line_key"], ()) if len(orig_groups[og]) > 1), None)
     for ev in evals:
         ev.pop("updates", None)
     return {"prescription_id": queried_id, "applied_inquiry_ids": sorted(applied), "conflicts": conflicts, "lines": lines}
