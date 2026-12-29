@@ -1,0 +1,95 @@
+{
+  "synthetic": true,
+  "cases": {
+    "legacy_mark": {
+      "line": {"one_pack": true},
+      "add": {"kind": "packing", "timings": ["morning"], "value": {"method": "excluded", "exclusion_reason": "light"}},
+      "invalid": "instructions.1.targets", "code": "mark"
+    },
+    "all_day_group": {
+      "group": {"kind": "one_pack", "timings": []},
+      "add": {"kind": "packing", "timings": ["evening"], "value": {"method": "excluded", "exclusion_reason": "moisture"}},
+      "invalid": "instructions.1.targets", "code": "one_pack"
+    },
+    "morning_only": {
+      "group": {"kind": "one_pack", "timings": ["evening"]},
+      "add": {"kind": "packing", "timings": ["morning"], "value": {"method": "excluded", "exclusion_reason": "light"}}
+    },
+    "timing_group_has_no_period": {
+      "group": {"kind": "one_pack", "timings": ["morning"]},
+      "prior": {"kind": "packing", "timings": ["morning"], "ends_on": "2026-12-02", "value": {"method": "one_pack"}},
+      "add": {"kind": "packing", "timings": ["morning"], "starts_on": "2026-12-03", "value": {"method": "excluded", "exclusion_reason": "light"}},
+      "invalid": "instructions.2.targets", "code": "one_pack"
+    },
+    "line_exclusion": {
+      "line": {"pack_exclusion": "light"},
+      "add": {"kind": "packing", "timings": ["evening"], "value": {"method": "one_pack"}},
+      "invalid": "instructions.1.targets", "code": "excluded"
+    },
+    "inclusive_last_day": {
+      "prior": {"kind": "packing", "timings": ["morning"], "ends_on": "2026-12-02", "value": {"method": "one_pack"}},
+      "add": {"kind": "packing", "timings": ["morning"], "starts_on": "2026-12-02", "value": {"method": "separate"}},
+      "invalid": "instructions.2.conflict", "code": "instruction"
+    },
+    "next_day": {
+      "prior": {"kind": "packing", "timings": ["morning"], "ends_on": "2026-12-02", "value": {"method": "one_pack"}},
+      "add": {"kind": "packing", "timings": ["morning"], "starts_on": "2026-12-03", "value": {"method": "separate"}}
+    },
+    "no_period": {
+      "prior": {"kind": "packing", "value": {"method": "one_pack"}},
+      "add": {"kind": "packing", "timings": ["evening"], "starts_on": "2026-12-03", "value": {"method": "separate"}},
+      "invalid": "instructions.2.conflict", "code": "instruction"
+    },
+    "different_timings": {
+      "prior": {"kind": "packing", "timings": ["evening"], "value": {"method": "one_pack"}},
+      "add": {"kind": "packing", "timings": ["morning"], "value": {"method": "excluded", "exclusion_reason": "physician"}}
+    },
+    "crush_then_separate": {
+      "prior": {"kind": "processing", "value": {"method": "crush"}},
+      "add": {"kind": "packing", "value": {"method": "separate"}}
+    },
+    "separate_then_crush": {
+      "prior": {"kind": "packing", "value": {"method": "separate"}},
+      "add": {"kind": "processing", "value": {"method": "crush"}}
+    },
+    "different_process": {
+      "prior": {"kind": "processing", "value": {"method": "divide"}},
+      "add": {"kind": "processing", "value": {"method": "crush"}}
+    },
+    "same_process_overlaps": {
+      "prior": {"kind": "processing", "value": {"method": "crush"}},
+      "add": {"kind": "processing", "timings": ["evening"], "value": {"method": "crush"}},
+      "invalid": "instructions.2.conflict", "code": "instruction"
+    },
+    "same_kind": {
+      "scope": "group", "group": {"kind": "crush", "timings": ["evening"]},
+      "add": {"kind": "processing", "timings": ["evening"], "value": {"method": "crush"}}
+    },
+    "wrong_kind": {
+      "scope": "group", "group": {"kind": "separate", "timings": []},
+      "add": {"kind": "processing", "value": {"method": "crush"}},
+      "invalid": "instructions.1.targets", "code": "group"
+    },
+    "wrong_packing_group": {
+      "scope": "group", "group": {"kind": "crush", "timings": []},
+      "add": {"kind": "packing", "value": {"method": "one_pack"}},
+      "invalid": "instructions.1.targets", "code": "group"
+    },
+    "mix_not_packing": {
+      "scope": "mix", "add": {"kind": "packing", "value": {"method": "one_pack"}},
+      "invalid": "instructions.1.targets", "code": "group"
+    },
+    "mix_not_processing": {
+      "scope": "mix", "add": {"kind": "processing", "value": {"method": "crush"}},
+      "invalid": "instructions.1.targets", "code": "group"
+    },
+    "invalid_day": {
+      "add": {"kind": "packing", "ends_on": "2026-02-29", "value": {"method": "one_pack"}},
+      "invalid": "instructions.1.ends_on", "code": "period"
+    },
+    "empty_timings": {
+      "add": {"kind": "packing", "timings": [], "value": {"method": "separate"}},
+      "invalid": "instructions.1.timings", "code": "timings"
+    }
+  }
+}
