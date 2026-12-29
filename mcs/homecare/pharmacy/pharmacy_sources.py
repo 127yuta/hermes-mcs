@@ -184,7 +184,7 @@ def previous_for_patient(db, patient_id, *, used=()):
     return previous_choices(db, patient_id, used=used)["previous"]
 
 
-def previous_choices(db, patient_id, *, used=(), regular_on=None):
+def previous_choices(db, patient_id, *, used=(), regular_on=None, exclude_id=None):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
@@ -209,6 +209,10 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None):
         excluded = {key(row) for row in rows}
     condition = "AND p.prescription_kind='regular' AND p.issued_on<=?" if regular_on else ""
     args = (patient_id, regular_on) if regular_on else (patient_id,)
+    if exclude_id is not None:
+        # 訂正中の自処方は順位を決める前に除く。直前の処方も同じ可読性検査に通す。
+        condition += " AND p.prescription_id<>?"
+        args += (exclude_id,)
     items = [dict(row) for row in db.execute(f"""
         SELECT patient_id, prescription_id, version, instruction_version, issued_on, dispensed_on,
                institution, department, prescription_kind, effective_source_id, merged_institution, merged_department
