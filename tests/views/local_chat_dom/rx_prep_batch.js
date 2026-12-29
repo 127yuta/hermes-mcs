@@ -316,10 +316,10 @@ async function checkPrepEmptyMix() {
   });
 }
 
-function pendingEnd({h, form}, rp) {
+function pendingEnd({h, form}, rp, input = rp.inputs.started_on, value = "2026-12-01") {
   let deliver;
   h.answers["hc/pharmacy/period-end"] = () => new Promise(resolve => {deliver = resolve;});
-  h.type(form, "2026-12-01", rp.inputs.started_on);
+  h.type(form, value, input);
   assert.ok(rp.carry().calculating);
   return async (ended_on = "2026-12-07") => {
     deliver({ended_on});
@@ -450,6 +450,49 @@ async function checkPrepRestoredPeriod() {
   });
 }
 
+async function checkPrepRowPeriod() {
+  const lines = [drug(1), drug(2), drug(3, {rp_no: 2})];
+  for (const action of ["join", "split", "remove"]) await withEditor(lines, {}, async ctx => {
+    const {form, grid, rows, bar, open, state, h} = ctx, [first, second] = grid.rps();
+    const end = pendingEnd(ctx, first, form.querySelector('[name="start_all"]'));
+    if (action === "join") assert.ok(grid.joinPrevious(second));
+    if (action === "split") grid.split(rows[1]);
+    if (action === "remove") grid.removeRow(rows[1]);
+    await end(null);
+    assert.ok(first.carry().calculationFailed);
+    delete h.answers["hc/pharmacy/period-end"];
+    if (action === "remove") grid.undo();
+    else button(bar, "行の操作を戻す").click();
+    await Promise.all(grid.rps().map(rp => rp.periodRead));
+    assert.equal(grid.rps()[0], first);
+    assert.equal(grid.rps()[1], second);
+    assert.equal(grid.rpOf(rows[1]), first);
+    // Only the detached rp had its read cancelled. A live one keeps the failure.
+    assert.equal(second.inputs.ended_on.value, action === "join" ? "2026-12-07" : "");
+    assert.equal(h.reads.filter(([path]) => path === "hc/pharmacy/period-end").length, action === "join" ? 2 : 1);
+    const edit = open("instruction.crush");
+    edit.set("start", "2026-12-20");
+    edit.set("end", "2026-12-21");
+    edit.accept.click();
+    assert.deepEqual(state()[1], [], action);
+    assert.ok(edit.accept.disabled);
+    assert.match(content(edit.panel), /剤1の終了日を計算できません/);
+    assert.equal(h.posts.length, 0);
+  });
+  await withEditor(lines, {}, async ctx => {
+    const {grid, h, form, bar} = ctx, [first, second] = grid.rps();
+    const end = pendingEnd(ctx, first, form.querySelector('[name="start_all"]'));
+    assert.ok(grid.joinPrevious(second));
+    await end();
+    delete h.answers["hc/pharmacy/period-end"];
+    button(bar, "行の操作を戻す").click();
+    assert.equal(first.inputs.ended_on.value, "2026-12-07");
+    h.type(form, "8", first.inputs.days);
+    await Promise.all([first.periodRead, second.periodRead]);
+    assert.equal(first.inputs.ended_on.value, "2026-12-08", "undo must keep a calculated end automatic");
+  });
+}
+
 async function checkPrepOtherPeriod() {
   await withEditor([drug(1), drug(2), drug(3, {rp_no: 2})], {}, async ctx => {
     const {h, grid, form, rows, open, bar, state} = ctx, other = grid.rps()[1];
@@ -491,6 +534,43 @@ async function checkPrepOtherPeriod() {
     assert.match(content(bar), /戻せません/);
     assert.equal(state()[0].prep_groups.length, 1);
     assert.equal(state()[1][0].value.method, "one_pack");
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+async function checkPrepMixPeriod() {
+  const mixes = [{mix_no: 1, rp_no: 2, ratio_text: "1:2", note: ""}];
+  const mixed = [3, 4].map(n => drug(n, {rp_no: 2, mix_no: 1, mixing: true, started_on: "2026-12-01"}));
+  const instructions = [{kind: "mixing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "mix", number: 1}],
+    value: {method: "compound", mix_scope: "explicit_split", components: [
+      {line_no: 3, ratio: "1", order: 1}, {line_no: 4, ratio: "2", order: 2}]}}];
+  for (const edit of ["none", "end", "instruction"]) await withEditor([drug(1), drug(2), ...mixed], {mixes, instructions}, async ctx => {
+    const {form, h, grid, rows, open, bar} = ctx, other = grid.rps()[1];
+    const mix = grid.prep.mixes[0], item = grid.instructions[0];
+    h.type(form, "8", other.inputs.days);
+    const end = pendingEnd(ctx, other, other.inputs.days, "7");
+    assert.equal(grid.displayRx().instructions[0].stale, "");
+    open("group.separate").apply();
+    const undo = button(bar, "直前の包装変更を戻す");
+    await end();
+    assert.equal(grid.displayRx().instructions[0].stale, "target");
+    assert.match(content(grid.instructionTarget(1)), /対象を再確認/);
+    if (edit === "end") h.type(form, "2026-12-07", other.inputs.ended_on);
+    if (edit === "instruction") item.value.components[0].ratio = "3";
+    undo.click();
+    if (edit === "none") {
+      assert.equal(grid.prep.groups.length, 0);
+      assert.equal(document.activeElement, rows[0].op);
+      assert.deepEqual(plain(item.value), instructions[0].value);
+    } else {
+      assert.match(content(bar), /戻せません/);
+      assert.equal(grid.prep.groups.length, 1);
+    }
+    assert.equal(other.inputs.ended_on.value, "2026-12-07");
+    assert.equal(grid.prep.mixes[0], mix);
+    assert.equal(grid.instructions[0], item);
+    assert.ok(grid.mixPlan().changes.has(1));
+    assert.match(content(grid.instructionTarget(1)), /対象を再確認/);
     assert.equal(h.posts.length, 0);
   });
 }
@@ -620,5 +700,6 @@ async function checkPrepBatchRegister() {
 }
 
 module.exports = {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchStale,
-  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepRestoredPeriod, checkPrepOtherPeriod, checkPrepBusyUndo, checkPrepUnchanged,
+  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod, checkPrepOtherPeriod, checkPrepMixPeriod,
+  checkPrepBusyUndo, checkPrepUnchanged,
   checkPrepBatchConfirmation, checkPrepBatchRegister};

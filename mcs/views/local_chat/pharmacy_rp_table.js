@@ -758,6 +758,11 @@ function rxGrid(record, options = {}) {
       if (!keepDirection && state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
     };
+    // A row can return to a live rp after its calculation has succeeded or
+    // failed. Restart only a read interrupted by detaching the original rp.
+    rp.resumePeriod = state => {
+      if (state.calculating && !periodRequest && !ended.value && !calculationFailed) rp.refreshPeriod(true);
+    };
     rp.restorePeriod = original => {
       rp.cancelPeriod();
       started.value = original.start;
@@ -766,7 +771,7 @@ function rxGrid(record, options = {}) {
       rp.adopt(original.state, {keepDirection: true});
       periodText.textContent = rxPeriodText(started.value, ended.value);
       showCounts();
-      if (original.state.calculating && !ended.value) rp.refreshPeriod(true);
+      rp.resumePeriod(original.state);
     };
     // Equal dates can have different origins. An explicit choice on either
     // course must survive a later change of the common start or day count.
@@ -1011,8 +1016,7 @@ function rxGrid(record, options = {}) {
     if (!rp.isConnected) (rps()[removed.rpIndex] || fresh).before(rp);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
-    // Restore only an interrupted calculation. A saved blank end is intentional.
-    if (removed.state.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
+    rp.resumePeriod(removed.state);
     edited();
     removed.row.inputs.drug_name.focus();
     rxNotify(removed.row.inputs.drug_name);
@@ -1056,15 +1060,14 @@ function rxGrid(record, options = {}) {
     const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
     const fromRows = rowsOf(rp), fromIndex = rps().indexOf(rp), fromState = rp.carry();
-    const targetRows = target ? rowsOf(target) : null, targetState = target ? target.carry() : null;
+    const targetRows = target ? rowsOf(target) : null, targetReview = target?.reviewState();
     const to = target || rpBody([{...rp.values()}]);
     if (!target) rowsOf(to).forEach(blank => blank.remove());
     for (const row of rows) to.insertBefore(row, to.usageRow);
     if (!target) {
-      const state = rp.carry();
-      to.adopt(state);
+      to.adopt(fromState);
       place(to);
-      if (state.calculating) to.refreshPeriod(true);
+      to.resumePeriod(fromState);
     }
     if (!rowsOf(rp).length) removeRp(rp);
     else {
@@ -1077,13 +1080,15 @@ function rxGrid(record, options = {}) {
     grid.history?.order(label, groups, rows[0].inputs.drug_name, () => {
       if (!rp.isConnected) (rps()[fromIndex] || fresh).before(rp);
       for (const row of fromRows) rp.insertBefore(row, rp.usageRow);
-      rp.adopt(fromState, {keepDirection: true});
-      if (fromState.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
+      // The history has already checked the shared inputs. Restore the row
+      // review without replacing a newer period result with the old snapshot.
+      rp.restoreReview(fromState.review);
+      rp.resumePeriod(fromState);
       rp.applyKind();
       if (!target) removeRp(to);
       else {
         for (const row of targetRows) target.insertBefore(row, target.usageRow);
-        target.adopt(targetState, {keepDirection: true});
+        target.restoreReview(targetReview);
         target.applyKind();
       }
     });

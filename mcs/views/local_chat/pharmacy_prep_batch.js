@@ -23,12 +23,10 @@ function rxPrepRevision(grid, selecting = false) {
   const state = () => {
     const {viewSource: source, lines, instructions, instruction_state, unreadable_targets} = grid.displayRx();
     const paper = source?.paper_origin;
-    // An automatic end can hide a value in the display and request a course
-    // review. Undo compares the actual instruction and the staff-entered dates
-    // in rxBatchState. A new plan still checks the full display, including stale.
-    const edits = selecting ? instructions : instructions.map((item, i) => ({
-      ...item, value: items[i].value, stale: item.stale === "course" ? "" : item.stale,
-    }));
+    // An automatic end can hide a value and flag a course or mixture for
+    // review. Undo compares the input and its live targets, not those display
+    // changes. A new plan still checks the full display, including stale.
+    const edits = selecting ? instructions : items.map(({_rps, _preps, ...item}, i) => [item, instructions[i].targets]);
     return JSON.stringify([form.reviewPatient(), person?.version, hc.resident, hc.meta?.write_level, grid.actorInfo(),
       source?.patient_id, source?.prescription_id, source?.version, paper?.version, paper?.work_digest,
       source?.read_source_version, paper?.trace, rxPrepBasis(grid),
