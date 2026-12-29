@@ -557,6 +557,82 @@ function changeWhileChoosing(h, form, target, {keyboard, text, reusable = false,
   }
 }
 
+async function checkQrUsageRowChanges(h, open, packing, print) {
+  const pick = (form, rp) => typed(h, form, rp.inputs.usage, RX_TEST_AM.code);
+  const actions = {
+    remove: (grid, row) => grid.removeRow(row),
+    split: (grid, row) => grid.split(row),
+    move: (grid, row) => grid.moveRow(row, null),
+  };
+  for (const [action, apply] of Object.entries(actions)) {
+    for (const instruction of ["月曜日のみ朝食後に服用", "夕食後に服用"]) {
+      const {form, pairs: [[to, from]]} = await open({extraDrug: true, scope: {line: 3}, instruction});
+      const {grid} = form, [, kept, removed] = grid.rows();
+      await pick(form, from);
+      assert.equal(from.directions.reusableCandidate(), null, instruction);
+      apply(grid, removed);
+      assert.ok(from.directions.chosenFor(kept), "the original selection still applies to the remaining drug");
+      if (action !== "remove") {
+        const dest = grid.rpOf(removed);
+        assert.ok(dest && dest !== from);
+        assert.ok(form.readUsageInfo.contextOf(dest, RX_TEST_AM).hasSpecial);
+        assert.equal(dest.values().direction.code, RX_TEST_AM.code);
+        assert.ok(!dest.directions.chosenFor(removed), "carrying the usage is not an explicit pick");
+      }
+      focusUsage(to);
+      assert.equal(to.querySelectorAll(".rx-usage-same").length, 0, action + " must not unlock reuse: " + instruction);
+      await pick(form, from);
+      focusUsage(to);
+      assert.ok(to.querySelector(".rx-usage-same"), "a new selection applies to the remaining drug");
+    }
+  }
+  const openPrinted = () => open({extraDrug: true, scope: {line: 3}, instruction: print});
+  for (const join of [false, true]) {
+    const {form, pairs: [[dest, from]]} = await openPrinted();
+    const {grid} = form, [, kept, moved] = grid.rows();
+    await pick(form, from);
+    grid.moveRow(moved, dest); // Incompatible until the destination has the same usage.
+    assert.equal(grid.rpOf(moved), from);
+    assert.ok(from.directions.reusableCandidate(), "a rejected move must keep the pick");
+    await pick(form, dest);
+    if (join) assert.ok(grid.joinPrevious(from));
+    else grid.moveRow(moved, dest);
+    assert.equal(grid.rpOf(moved), dest);
+    assert.ok(!dest.directions.chosenFor(moved));
+    button(form, "行の操作を戻す").click();
+    assert.ok(grid.rpOf(moved) === from && grid.rpOf(kept) === from);
+    assert.ok(from.directions.chosenFor(moved) && from.directions.chosenFor(kept));
+    assert.equal(from.directions.reusableCandidate(), null, "undo restores the rows without reviving reuse");
+    assert.ok(dest.directions.reusableCandidate(), "the destination's independent pick survives undo");
+  }
+  const {form, pairs: [[to, from]]} = await openPrinted();
+  const {grid} = form, [, kept, moved] = grid.rows();
+  await pick(form, from);
+  h.type(form, "", moved.inputs.drug_name);
+  assert.equal(from.directions.reusableCandidate(), null);
+  moved.querySelector(".rx-drug-cancel").onclick();
+  assert.ok(from.directions.reusableCandidate(), "cancelling a name edit keeps the row");
+  grid.moveRow(kept, null);
+  assert.ok(from.directions.reusableCandidate(), "moving a non-target keeps the pick");
+  button(form, "行の操作を戻す").click();
+  changeWhileChoosing(h, form, to, {keyboard: true, text: "second drug in a split", change: () => {
+    const inserted = grid.insertRow(from, kept);
+    grid.split(inserted);
+    assert.ok(grid.rpOf(moved) === grid.rpOf(inserted) && grid.rpOf(moved) !== from);
+  }});
+
+  const targets = [1, 3].map(number => ({scope: "line", number}));
+  const shared = await open({extraDrug: true, drafts: [{...packing, targets}]});
+  const [other] = shared.pairs[0], row = shared.form.grid.rows()[2];
+  await pick(shared.form, other);
+  shared.form.grid.split(row);
+  assert.equal(other.directions.reusableCandidate(), null, "a shared target left its original Rp");
+  await pick(shared.form, other);
+  assert.ok(other.directions.reusableCandidate());
+  button(shared.form, "行の操作を戻す").click();
+  assert.equal(other.directions.reusableCandidate(), null, "undo moves the shared target again");
+}
+
 async function checkQrPackingScheduleUsageReuse() {
   const h = rxWorkspaceHarness();
   try {
@@ -808,19 +884,7 @@ async function checkQrPackingScheduleUsageReuse() {
     assert.equal(target.directions.reusableCandidate(), null, "undo cannot revive a pick after losing an instruction target");
     await typed(h, form, target.inputs.usage, RX_TEST_AM.code);
     assert.ok(target.directions.reusableCandidate(), "the restored source can be picked again");
-    for (const instruction of ["月曜日のみ朝食後に服用", "夕食後に服用"]) {
-      const {form, pairs: [[to, from]]} = await open({extraDrug: true, scope: {line: 3}, instruction});
-      await typed(h, form, from.inputs.usage, RX_TEST_AM.code);
-      const [, kept, removed] = form.grid.rows();
-      assert.equal(from.directions.reusableCandidate(), null, instruction);
-      form.grid.removeRow(removed);
-      assert.ok(from.directions.chosenFor(kept), "the original selection still applies to the remaining drug");
-      focusUsage(to);
-      assert.equal(to.querySelector(".rx-usage-same"), null, "removing a conflicting 281 must not unlock reuse: " + instruction);
-      await typed(h, form, from.inputs.usage, RX_TEST_AM.code);
-      focusUsage(to);
-      assert.ok(to.querySelector(".rx-usage-same"), "a new selection applies to the remaining drug");
-    }
+    await checkQrUsageRowChanges(h, open, packing, print);
     const crossRp = [{scope: "line", number: 1}, ...draft.targets];
     for (const [targets, sourceRp] of [[packing.targets, 2], [draft.targets, 2], [crossRp, 1]]) {
       const {form, pairs} = await open({extraDrug: true, drafts: [{...packing, targets}]});
@@ -1208,6 +1272,19 @@ async function checkSameUsageSourceRowsAndStaleChoices() {
     option().onclick();
     assert.equal(target.values().direction.code, RX_TEST_AM.code);
     assert.equal(h.posts.length, 0);
+
+    // A safe choice still names the correct source after undoing a split earlier in the table.
+    const lines = [1, 1, 2].map((rp_no, i) => rxElectronicLine("合成錠" + i, {rp_no, entry: {name: "", code: ""}}));
+    const numbered = h.run("rxForm")(1, {lines}, () => {});
+    await settle();
+    const [first, second] = numbered.grid.rps();
+    await typed(h, numbered, second.inputs.usage, RX_TEST_AM.code);
+    numbered.grid.split(numbered.grid.rows()[1]);
+    assert.equal(second.number, 3);
+    button(numbered, "行の操作を戻す").click();
+    assert.equal(second.number, 2);
+    focusUsage(first);
+    assert.match(content(first.querySelector(".rx-usage-same")), /剤2.*この処方内/);
   } finally {h.restore();}
 }
 

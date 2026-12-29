@@ -1421,6 +1421,13 @@ function rxGrid(record, options = {}) {
     });
     return row;
   };
+  // A QR instruction can span Rps. Check the picks made before the rows left,
+  // including picks on an Rp that will be removed and may later be restored.
+  function forgetDepartedTargets(sources, departed) {
+    for (const source of sources) {
+      for (const row of departed) source.directions.forgetRemovedTarget(row);
+    }
+  }
   function reviewRemainingInstructions(rp, departed) {
     if (departed.some(row => row.wasNamed) && !named(rp).length) rp.rememberInstructions();
   }
@@ -1432,9 +1439,8 @@ function rxGrid(record, options = {}) {
     const index = rowsOf(rp).indexOf(row);
     const list = rps(), rpIndex = list.indexOf(rp);
     const shared = rp.values(), state = rp.carry();
-    // A QR instruction can span Rps. Undo restores the row, never a previous reuse decision.
-    for (const source of list) source.directions.forgetRemovedTarget(row);
     row.remove();
+    forgetDepartedTargets(list, [row]);
     reviewRemainingInstructions(rp, [row]);
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
@@ -1539,11 +1545,12 @@ function rxGrid(record, options = {}) {
   const moveRows = (rows, target, place, label) => {
     const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
-    const fromRows = rowsOf(rp), fromIndex = rps().indexOf(rp), fromState = rp.carry();
+    const list = rps(), fromRows = rowsOf(rp), fromIndex = list.indexOf(rp), fromState = rp.carry();
     const targetRows = target ? rowsOf(target) : null, targetState = target ? target.carry() : null;
     const to = target || rpBody([{...rp.values()}]);
     if (!target) rowsOf(to).forEach(blank => blank.remove());
     for (const row of rows) to.insertBefore(row, to.usageRow);
+    forgetDepartedTargets(list, rows);
     if (!target) {
       const state = rp.carry();
       to.adopt(state);
@@ -1559,7 +1566,10 @@ function rxGrid(record, options = {}) {
     edited();
     const groups = rp.isConnected ? [to, rp] : [to];
     grid.history?.order(label, groups, rows[0].inputs.drug_name, () => {
-      if (!rp.isConnected) (rps()[fromIndex] || fresh).before(rp);
+      // A different Rp may have picked a shared instruction since the move.
+      const current = rps();
+      forgetDepartedTargets(current, rows);
+      if (!rp.isConnected) (current[fromIndex] || fresh).before(rp);
       for (const row of fromRows) rp.insertBefore(row, rp.usageRow);
       rp.adopt(fromState, {keepDirection: true});
       if (fromState.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
