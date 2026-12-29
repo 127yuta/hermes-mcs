@@ -493,8 +493,10 @@ function patientListTransition(screen, options) {
     const filter = pendingDirectoryFilter(true);
     return filter ? {position: {filter}} : {};
   }
-  if (!directory.unified || !directory.current() || !directory.canReturn()) return {};
-  const position = {filter: directory.filter(), indexed: directory.indexed};
+  if (!directory.unified || !directory.current()) return {};
+  const filter = directory.filter();
+  if (!directory.canReturn()) return filter === "all" ? {} : {position: {filter}};
+  const position = {filter, indexed: directory.indexed};
   if ($("patients").getAttribute("aria-busy") || directory.source !== state.generation || pendingSnapshotGeneration) return {position};
   if (sidebar) {
     // A new operator's explicit choice can retain the filter, never the previous operator's rows.
@@ -529,7 +531,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
   const source = state.generation, loadedFor = directoryReader(source);
   // The operator may have been chosen after the directory loaded. Bind the trip to the actual click.
-  let chosenBy = careScopeGuard();
+  let chosenBy = careScopeGuard(), filteredBy = chosenBy;
   const choose = () => {chosenBy = careScopeGuard();};
   const index = query ? null : patientDirectoryIndex(loaded, unified);
   let rows = loaded, text = query, confirmed = Boolean(query), partialId = partialPatientId(query);
@@ -547,7 +549,8 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const empty = el("div", null, "empty directory-feedback");
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
-  const directory = {request: hc.request, preview, confirm, current, unified, indexed: !!index, filter: () => pick.value || "all",
+  const directory = {request: hc.request, preview, confirm, current, unified, indexed: !!index,
+    filter: () => (filteredBy() && pick.value) || "all",
     source, sameReader: loadedFor, canReturn: () => chosenBy(),
     matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
@@ -659,6 +662,11 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     }
     show(directory.filter());
   }
+  // Selecting a patient or submitting text cannot adopt another operator's filter.
+  const selectFilter = key => {
+    filteredBy = careScopeGuard();
+    show(key);
+  };
   filters.replaceChildren();
   for (const [key, label] of [["all", "すべて"], ...Object.entries(DIRECTORY_STATES)]) {
     const n = groups.get(key)?.length || 0;
@@ -666,14 +674,14 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     if (!keep && (!n || (key !== "all" && n === rows.length))) continue;
     const badge = el("span", String(n)), filter = el("button", label, "directory-choice", badge);
     filter.type = "button"; filter.dataset.link = key;
-    filter.onclick = () => show(key);
+    filter.onclick = () => selectFilter(key);
     filters.append(filter);
     const short = key === "outside" ? "範囲外" : label, option = new Option(`${short} ${n}人`, key);
     controls.push({key, badge, option, label: short});
     pick.append(option);
   }
   if (filters.children.length < 2) filters.replaceChildren();
-  else {pick.onchange = () => show(pick.value); filters.append(pick);}
+  else {pick.onchange = () => selectFilter(pick.value); filters.append(pick);}
   $("patients").replaceChildren(empty, ...directoryActions(true));
   pick.value = selected;
   if (typed !== query) preview(typed);
@@ -717,7 +725,7 @@ hcNav.loadHcPatients = async function({searchMode, position = null, appliedFilte
   const carried = searchMode ? pendingDirectoryFilter(unified) : undefined;
   const selection = () => reader() ? directory?.filter() || position?.filter || carried : undefined;
   // Keep matching rows on screen during an explicit submit. Other reads discard them immediately.
-  let confirming = searchMode === "submit" && q && directory?.matches(q);
+  let confirming = searchMode === "submit" && q && directory?.sameReader() && directory.matches(q);
   const request = ++hc.request;
   const view = hc.view;
   // A chart can keep the sidebar and its request. Only replace our own placeholder.
