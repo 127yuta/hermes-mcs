@@ -1237,6 +1237,159 @@ async function checkFirstDoseScope1719() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkPartialSchedules1719() {
+  const {content, StubEvent} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  const entry = {name: "１日１回夕食後　服用", code: "1011040000000000", per_day: 1};
+  const lines = [2, 5, 8].map(position => rxElectronicLine("同名合成錠", {
+    position, entry, timings: ["evening"], started_on: "2027-01-04", ended_on: "2027-01-10",
+  }));
+  const schedule = (numbers, basis = "first_dose", extra = {}) => ({
+    kind: "schedule", status: "confirmed", origin: {kind: "manual"}, timings: ["evening"],
+    targets: numbers.map(number => ({scope: "line", number})), value: {pattern: "daily", start_basis: basis}, ...extra,
+  });
+  const perDrug = first => [1, 2, 3].map(n => schedule([n], n === first ? "first_dose" : "after_current_finish"));
+  const record = rxPreviousRecord({lines, rp_numbers: [1, 1, 1], prep_groups: [], mixes: [], instructions: perDrug(2)});
+  const {form, grid} = workspace(h, record);
+  document.body.append(form);
+  const head = () => content(grid.rps()[0].head);
+  const rows = () => Array.from(grid.rows(), row => content(row.parts.prep).trim());
+  const label = n => content(grid.instructionTarget(n));
+  const pairs = [[7, 1], [11, 2], [19, 3]];
+  const compare = (changed, items = [], extra = {}) => grid.setComparison({
+    previous: {prescription_id: 300, version: 1}, comparison_state: "ok", line_pairs: pairs,
+    marks: {lines: changed.map(position => ({position, state: "changed", fields: [{key: "dose"}]}))},
+    instruction_comparison: {items}, ...extra,
+  });
+  const after = "手元の薬が終了後　夕", first = "初回は夕", change = "夕から変更";
+  try {
+    await settle();
+    // All three instructions have the same timing and order. Only the start basis moves.
+    for (const target of [2, 3, 1]) {
+      const instructions = perDrug(target);
+      if (target !== 2) grid.loadInstructions(instructions);
+      const expected = text => [1, 2, 3].map(n => n === target ? text : after);
+      assert.deepEqual(rows(), expected(first));
+      assert.match(head(), /1\/4〜1\/10.*要入力0件.*服用スケジュール（薬品行に表示）/s);
+      assert.doesNotMatch(head(), /初回は|から変更|手元の薬/);
+      for (const n of [1, 2, 3]) {
+        assert.ok(label(n).includes(n === target ? "初回服用" : "手元の薬が終了後"));
+        assert.ok(label(n).endsWith(n + "行目"));
+      }
+      compare([2, 3]);
+      assert.match(head(), /前回差2薬/);
+      assert.doesNotMatch(head(), /初回は|から変更/);
+      assert.deepEqual(rows(), expected(target === 1 ? first : change));
+      grid.drawInstructions();
+      assert.deepEqual(rows(), expected(target === 1 ? first : change));
+      assert.deepEqual(JSON.parse(JSON.stringify(grid.collectInstructions())), instructions);
+    }
+
+    // Replacing instructions cannot reinterpret the old comparison, even with the same heading text.
+    grid.loadInstructions(perDrug(2));
+    grid.refreshHeads([]);
+    assert.deepEqual(rows(), [after, first, after]);
+    const diff = {kind: "schedule", status: "different", current_positions: [2], previous_positions: [11]};
+    for (const [axis, expected] of [["period", first], ["start_basis", change], ["timings", change]]) {
+      compare([], [{...diff, changed_axes: [axis]}]);
+      assert.match(head(), /指示差1件/);
+      assert.deepEqual(rows(), [after, expected, after]);
+    }
+    compare([2, 3], [{...diff, status: "uncomparable", uncomparable_axes: ["timings"]}]);
+    assert.deepEqual(rows(), [after, first, after]);
+    compare([2], [], {line_pairs: [...pairs, [19, 2]]});
+    assert.deepEqual(rows(), [after, first, after]);
+    compare([2], [], {three_layer: dispensingDays(lines, [7, 5, 7], [2, 5, 8])});
+    assert.match(rows()[1], /夕から変更.*今回交付5日分/s);
+    assert.deepEqual([rows()[0], rows()[2]], [after, after]);
+    grid.setComparison(null);
+    assert.deepEqual(rows(), [after, first, after]);
+
+    const limited = schedule([2], "first_dose", {starts_on: "2027-01-06", ends_on: "2027-01-07"});
+    // Two different periods on one row cannot be identified by the drug's position alone.
+    grid.loadInstructions([limited, {...limited, starts_on: "2027-01-08", ends_on: "2027-01-09"}]);
+    compare([2], [{...diff, changed_axes: ["quantity"]}]);
+    assert.match(rows()[1], /初回は夕.*01-06.*01-07.*初回は夕.*01-08.*01-09/s);
+    assert.doesNotMatch(rows()[1], /から変更/);
+    grid.loadInstructions([schedule([1], "specified_date", {starts_on: "2027-01-05"}), limited, schedule([3], "unknown")]);
+    for (const text of [rows()[0], label(1)]) assert.match(text, /指定日.*適用開始 2027-01-05/);
+    for (const text of [rows()[1], label(2)]) assert.match(text, /適用開始 2027-01-06.*適用終了 2027-01-07/);
+    assert.match(rows()[2], /開始の根拠 不明/);
+    assert.doesNotMatch(head(), /適用開始|適用終了|初回は/);
+    compare([2]);
+    const [rp] = grid.rps();
+    const start = rp.inputs.started_on;
+    start.value = "2027-01-05";
+    start.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.match(head(), /用法・期間を再確認/);
+    assert.deepEqual(rows(), ["", "", ""]);
+    assert.doesNotMatch(label(2), /初回服用|適用開始/);
+    grid.loadInstructions([limited], {mode: "copy"});
+    assert.match(head(), /再確認/);
+    assert.deepEqual(rows(), ["", "", ""]);
+
+    // One group spans two RPs, with only one of the two drugs selected in the first RP.
+    grid.load(lines, [{group_no: 1, kind: "one_pack", positions: [2, 3], timings: ["evening"]}], [], [1, 1, 2]);
+    grid.loadInstructions([schedule([], "first_dose", {targets: [{scope: "group", number: 1}]})]);
+    for (const [changed, expected] of [[[1, 2], first], [[2, 3], change]]) {
+      compare(changed);
+      assert.doesNotMatch(head() + rows()[0] + rows()[2], /初回は|から変更/);
+      assert.ok(rows()[1].includes(expected));
+      assert.ok(content(grid.rps()[1].head).includes(expected));
+    }
+    grid.load(lines, [], [], [1, 1, 1]);
+    grid.loadInstructions([schedule([1, 2, 3])]);
+    compare([2, 3]);
+    assert.match(head(), /初回は夕/);
+    compare([1, 2, 3]);
+    assert.match(head(), /夕から変更/);
+    assert.deepEqual(rows(), ["", "", ""]);
+    // Adding an identical sibling makes the all-line instruction partial. Removing it restores the heading.
+    const current = grid.rps()[0], target = grid.rows()[1];
+    const added = grid.insertRow(current, null, target, lines[1]);
+    assert.doesNotMatch(head(), /初回は|から変更/);
+    assert.deepEqual(rows(), [first, "", first, first]);
+    grid.removeRow(added);
+    assert.match(head(), /初回は夕/);
+    assert.deepEqual(rows(), ["", "", ""]);
+    grid.loadInstructions([schedule([2])]);
+    const blank = grid.insertRow(current, null, target);
+    assert.deepEqual(rows(), ["", "", first, ""]);
+    assert.match(label(1), /3行目/);
+    assert.equal(grid.collectInstructions()[0].targets[0].number, 2);
+    compare([2]);
+    assert.deepEqual(rows(), ["", "", change, ""]);
+    grid.removeRow(blank);
+    grid.removeRow(target);
+    assert.deepEqual(rows(), ["", ""]);
+    assert.match(label(1), /対象を再確認/);
+    grid.undo();
+    assert.deepEqual(rows(), ["", first, ""]);
+    compare([2, 3]);
+    grid.instructionTarget(1).click();
+    const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const checks = editor.querySelectorAll('[name="ix_target"]');
+    checks[1].checked = false;
+    checks[2].checked = true;
+    button(editor, "指示を反映").click();
+    assert.ok(editor.hidden);
+    assert.deepEqual(rows(), ["", "", first]);
+    assert.match(label(1), /初回服用.*3行目/);
+    compare([2, 3]);
+    assert.deepEqual(rows(), ["", "", change]);
+    grid.instructionTarget(1).click();
+    editor.querySelector('[name="ix_start_basis"]').value = "after_current_finish";
+    button(editor, "指示を反映").click();
+    assert.deepEqual(rows(), ["", "", after]);
+    assert.match(label(1), /手元の薬が終了後.*3行目/);
+    grid.instructionTarget(1).click();
+    button(editor, "この指示を外す").click();
+    assert.doesNotMatch(head(), /服用スケジュール|初回は|から変更/);
+    assert.deepEqual(rows(), ["", "", ""]);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkLegacyPaperPreview1719() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness();
@@ -2034,6 +2187,7 @@ module.exports = [
   whenPharmacy(collected("1718 checkPrepRemovalTargets", checkPrepRemovalTargets)),
   whenPharmacy(collected("1719 checkMethodLabels", checkMethodLabels)),
   whenPharmacy(collected("1719 checkFirstDoseScope1719", checkFirstDoseScope1719)),
+  whenPharmacy(collected("1719 checkPartialSchedules1719", checkPartialSchedules1719)),
   whenPharmacy(collected("1719 checkLegacyPaperPreview1719", checkLegacyPaperPreview1719)),
   whenPharmacy(collected("1719 checkStoredDispensingPositions1719", checkStoredDispensingPositions1719)),
   whenPharmacy(collected("1719 checkDispensingFreshness1719", checkDispensingFreshness1719)),

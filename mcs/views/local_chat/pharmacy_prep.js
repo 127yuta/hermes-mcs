@@ -469,8 +469,7 @@ function rxPrepEditor(grid, unmark) {
     return `${row.drugLabel}　${drug_name.value}　処方行の分量 ${amount.value || "未入力"}${unit.value || "（単位未入力）"}`;
   };
 
-  const itemRowsInRp = (item, rp) => {
-    const rows = grid.rowsOf(rp);
+  const itemRowsInRp = (item, rp, rows = grid.rowsOf(rp)) => {
     if (item._scope === "prescription") return rows;
     if (item._scope === "rp") return (item._rps || []).includes(rp) ? rows : [];
     if (item._scope === "line") return rows.filter(r => (item._keys || []).includes(r.dataset.key));
@@ -497,33 +496,42 @@ function rxPrepEditor(grid, unmark) {
     };
   };
   grid.instructionNeedsCheck = number => rxIxNeedsConfirm(grid.instructions[number - 1]);
-  grid.instructionSummaryForRp = rp => {
-    const out = [], seen = new Set();
+  const scheduleBasis = item => {
+    const basis = item.value?.start_basis;
+    return basis === "unknown" ? "開始の根拠 不明" : RX_IX_START_BASES[basis];
+  };
+  const scheduleLabel = item => {
+    const first = item.value?.start_basis === "first_dose" && item.timings?.length === 1 && RX_TIMINGS[item.timings[0]];
+    if (!first) return rxInstructionLine(scheduleBasis(item) || rxMethodLabel(item), rxTimings(item.timings));
+    // A single instruction can span several RPs. Check the entire binding before splitting the display.
+    const drugs = item._binding.drugs;
+    const changed = drugs.length && drugs.every(drug => grid.hasPriorRegimenChange?.(drug.key, item._binding));
+    return changed ? first + "から変更" : "初回は" + first;
+  };
+  grid.instructionSummaryForRp = (rp, drugs = grid.rowsOf(rp)) => {
+    const out = [];
     for (const item of grid.instructions) {
-      if (!itemMatchesRp(item, rp)) continue;
+      const rows = itemRowsInRp(item, rp, drugs);
+      if (!rows.length) continue;
       const needs = rxIxNeedsConfirm(item), stale = flaggedTargets.get(item)?.problem;
       const kind = (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
       if (!needs && ["processing", "packing"].includes(item.kind)) continue;
       const origin = item._scope === "prescription" ? "処方全体・" : item._scope === "rp" ? "剤全体・" : "";
-      let label = rxMethodLabel(item);
+      let label = rxMethodLabel(item), rowLabel = "";
       if (stale) label = kind + "・" + stale;
       else if (needs && item.kind === "narcotic_pca") label = "麻薬PCA要確認";
       else if (item._needsReconfirm || unsupported(item)) label = kind + "を再確認";
       else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
         label += "・体重未記載のため流量比較不可";
-      } else if (!needs && item.status === "confirmed" && item.kind === "schedule" &&
-        item.value?.start_basis === "first_dose" && item.timings?.length === 1 && RX_TIMINGS[item.timings[0]]) {
-        const first = RX_TIMINGS[item.timings[0]];
-        // Each RP displays the same instruction. Its checked binding covers all targeted drugs.
-        const drugs = item._binding.drugs;
-        const changed = drugs.length && drugs.every(drug => grid.hasPriorRegimenChange?.(drug.key, item._binding));
-        label = changed ? first + "から変更" : "初回は" + first;
+      } else if (!needs && item.status === "confirmed" && item.kind === "schedule") {
+        label = rxInstructionLine(scheduleLabel(item), rxInstructionPeriod(item));
+        if (rows.length < drugs.length) {
+          // Keep the live rows until the labels have been deduplicated within each drug.
+          rowLabel = label;
+          label = kind + "（薬品行に表示）";
+        }
       }
-      label = origin + label;
-      const key = (needs ? "1:" : "0:") + label;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({label, needs, scope: item._scope, kind: item.kind, stale: Boolean(stale)});
+      out.push({label: origin + label, needs, scope: item._scope, kind: item.kind, stale: Boolean(stale), rows, rowLabel});
     }
     return out;
   };
@@ -635,6 +643,9 @@ function rxPrepEditor(grid, unmark) {
   grid.hasSavedInstructions = () => hadSavedInstructions;
 
   const instructionLabel = item => {
+    if (item.kind === "schedule" && item.status === "confirmed" && !item._needsReconfirm) {
+      return rxInstructionLine(rxInstructionSummary(item), scheduleBasis(item), rxInstructionPeriod(item));
+    }
     if (!["packing", "processing"].includes(item.kind)) return rxInstructionSummary(item);
     const route = item.kind === "processing" && item.status === "confirmed" && item.value?.route;
     return rxInstructionLine(rxScopeText(item), rxMethodLabel(item), route && (RX_IX_PROC_ROUTES[route] || route),

@@ -6998,6 +6998,7 @@
     "RX_IX_PROC_METHODS",
     "RX_IX_PROC_ROUTES",
     "RX_IX_SCHED_PATTERNS",
+    "RX_IX_START_BASES",
     "RX_IX_STATES",
     "RX_IX_TIME_UNITS",
     "RX_IX_WEEKDAYS",
@@ -7032,6 +7033,7 @@
     "rxInstructionInjection",
     "rxInstructionLine",
     "rxInstructionMixture",
+    "rxInstructionPeriod",
     "rxInstructionRateLabel",
     "rxInstructionSchedule",
     "rxInstructionSummary",
@@ -7374,6 +7376,7 @@
      "el"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_START_BASES",
      "RX_PACK_EXCLUSIONS",
      "RX_TIMINGS"
     ]
@@ -7559,6 +7562,7 @@
      "RX_IX_KINDS",
      "RX_IX_PROC_ROUTES",
      "RX_IX_SCHED_PATTERNS",
+     "RX_IX_START_BASES",
      "RX_IX_STATES",
      "RX_IX_WEEKDAYS",
      "RX_PACK_EXCLUSIONS",
@@ -7569,9 +7573,11 @@
      "rxEqual",
      "rxInstructionConfirmation",
      "rxInstructionLine",
+     "rxInstructionPeriod",
      "rxInstructionSummary",
      "rxPriorInstructionLabel",
-     "rxRateNeedsWeight"
+     "rxRateNeedsWeight",
+     "rxTimings"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",

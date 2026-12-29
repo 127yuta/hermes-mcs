@@ -252,27 +252,25 @@ function rxGrid(record, options = {}) {
   };
   const requiredByRp = new Map(), requiredInputs = new Set();
   let comparison = null, originRecord = null;
-  const comparisonByRp = new Map(), comparisonByKey = new Map(), confirmedPriorChanges = new Map(), rowDaysChips = new Map();
+  const comparisonByRp = new Map(), comparisonByKey = new Map(), confirmedPriorChanges = new Map();
   const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable", "pending_read", "reading"]);
   const METHOD_IX_KINDS = new Set(["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"]);
   const REGIMEN_FIELDS = new Set(["dose", "daily", "portions", "usage", "timings", "per_day", "interval_days", "route", "administration"]);
   const SCHEDULE_AXES = new Set(["timings", "pattern", "start_basis", "per_day", "quantity", "weekdays", "dates", "cycle", "steps", "direction"]);
   const prevPeriodConfirmed = data => Boolean(data?.previous_period_confirmed ??
     data?.previous?.period_confirmed ?? (data?.previous?.period_confirmed_by != null || data?.previous?.period_confirmed_at != null));
-  const syncRowDaysChips = row => {
-    const cell = row?.parts?.prep;
-    if (!cell) return;
-    const notes = rowDaysChips.get(row) || [];
-    const existing = [...cell.querySelectorAll(".rx-days-diff")];
-    const cls = tone => `rx-days-diff chip chip-${tone}`;
+  const syncRowNotes = (row, notes = []) => {
+    const cell = row.parts.prep;
+    const existing = [...cell.querySelectorAll(".rx-rp-note")];
+    const cls = kind => `rx-rp-note ${kind} chip chip-info`;
     const same = existing.length === notes.length &&
-      existing.every((node, i) => node.textContent === notes[i].text && node.className === cls(notes[i].tone));
+      existing.every((node, i) => node.textContent === notes[i].text && node.className === cls(notes[i].kind));
     if (same) return;
     for (const node of existing) node.remove();
-    for (const {text, tone} of notes) cell.append(el("span", text, cls(tone)));
+    for (const {text, kind} of notes) cell.append(el("span", text, cls(kind)));
   };
   const clearComparison = () => {
-    comparison = null; comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChanges.clear(); rowDaysChips.clear();
+    comparison = null; comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChanges.clear();
     for (const node of grid.diffNodes || []) node.remove();
     grid.diffNodes = [];
   };
@@ -561,11 +559,8 @@ function rxGrid(record, options = {}) {
     if (comparisonData?.comparison_state === "temporary") return "temporary";
     return originRecord?.prescription_kind || "";
   };
-  const rpDaysText = (drugs, daysVal, daysUnit) => {
-    const clearNotes = () => {
-      for (const row of drugs) {rowDaysChips.delete(row); syncRowDaysChips(row);}
-    };
-    if (!daysVal) {clearNotes(); return "";}
+  const rpDaysText = (drugs, daysVal, daysUnit, addNote) => {
+    if (!daysVal) return "";
     const paperDiffs = [], dispDiffs = [];
     const differs = days => days != null && String(days) !== "" && String(days) !== String(daysVal);
     let editing = false;
@@ -581,13 +576,7 @@ function rxGrid(record, options = {}) {
       // A preview also has a "registered" layer. Only a saved line establishes the effective days.
       if (stored?.saved == null ? paperDiff || dispDiff : differs(stored.saved)) editing = true;
     }
-    if (!paperDiffs.length && !dispDiffs.length) {clearNotes(); return (editing ? "入力中" : "") + daysVal + daysUnit;}
-    const notesByRow = new Map();
-    const addNote = (row, text, tone) => {
-      const list = notesByRow.get(row) || [];
-      list.push({text, tone});
-      notesByRow.set(row, list);
-    };
+    if (!paperDiffs.length && !dispDiffs.length) return (editing ? "入力中" : "") + daysVal + daysUnit;
     const paperVals = [...new Set(paperDiffs.map(d => d.days))];
     const dispVals = [...new Set(dispDiffs.map(d => d.days))];
     const paperUniform = paperDiffs.length > 0 && paperDiffs.length === drugs.length && paperVals.length === 1;
@@ -596,18 +585,12 @@ function rxGrid(record, options = {}) {
     if (paperUniform) text = editing ? `原処方${paperVals[0]}${daysUnit}／${text}` : `${text}（原本${paperVals[0]}${daysUnit}）`;
     else if (paperDiffs.length) {
       text += `・原本差${paperDiffs.length}薬`;
-      for (const {row, days: d} of paperDiffs) addNote(row, `原本${d}${daysUnit}`, "info");
+      for (const {row, days: d} of paperDiffs) addNote(row, `原本${d}${daysUnit}`, "rx-days-diff");
     }
     if (dispUniform) text += `／今回交付${dispVals[0]}${daysUnit}`;
     else if (dispDiffs.length) {
       text += `・交付差${dispDiffs.length}薬`;
-      for (const {row, days: d} of dispDiffs) addNote(row, `今回交付${d}${daysUnit}`, "info");
-    }
-    for (const row of drugs) {
-      const list = notesByRow.get(row);
-      if (list?.length) rowDaysChips.set(row, list);
-      else rowDaysChips.delete(row);
-      syncRowDaysChips(row);
+      for (const {row, days: d} of dispDiffs) addNote(row, `今回交付${d}${daysUnit}`, "rx-days-diff");
     }
     return text;
   };
@@ -774,8 +757,7 @@ function rxGrid(record, options = {}) {
       const changed = changes.has(line.mix_no) || !projected.mix;
       marks.push(chip(rxMixLabel(line.mix_no, numbers) + (changed ? " 要確認" : ""), changed ? "warn" : "muted"));
     }
-    cell.replaceChildren(...marks);
-    syncRowDaysChips(row);
+    cell.replaceChildren(...marks, ...cell.querySelectorAll(".rx-rp-note"));
   }
   function drawLegend({changes, numbers}) {
     RX_PREP.legend?.(legend, grid, changes, numbers);
@@ -1004,12 +986,23 @@ function rxGrid(record, options = {}) {
       if (drugs.some(row => row.line.pack_exclusion)) addUnique(methods, "包外あり");
       if (drugs.some(row => shownChanges.has(row.line.mix_no))) addUnique(checks, "混合の解除を確認");
       else if (drugs.some(row => row.line.mix_no)) addUnique(methods, "混合あり");
-      for (const {label, needs} of grid.instructionSummaryForRp?.(rp) || []) addUnique(needs ? checks : methods, label);
+      const notesByRow = new Map();
+      const addNote = (row, text, kind) => {
+        const notes = notesByRow.get(row) || [];
+        if (!notes.some(note => note.text === text && note.kind === kind)) notes.push({text, kind});
+        notesByRow.set(row, notes);
+      };
+      for (const {label, needs, rows, rowLabel} of grid.instructionSummaryForRp?.(rp, drugs) || []) {
+        addUnique(needs ? checks : methods, label);
+        if (rowLabel) for (const row of rows) addNote(row, rowLabel, "rx-schedule");
+      }
       const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
       const cmp = comparisonByRp.get(rp) || null;
       const period = shortPeriod(started.value, ended.value);
       const daysUnit = form.value && form.value !== "1" && form.value !== "2" ? "日間" : "日分";
-      const daysText = rpDaysText(drugs, days.value, daysUnit);
+      const daysText = rpDaysText(drugs, days.value, daysUnit, addNote);
+      // The heading can be unchanged even when two drugs have exchanged instructions.
+      for (const row of drugs) syncRowNotes(row, notesByRow.get(row));
       if (rxKind() === "temporary") addUnique(methods, "今回のみの臨時");
       const liveUsage = usage.value.trim();
       if (liveUsage) usageEdited = true;

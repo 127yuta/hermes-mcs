@@ -89,6 +89,7 @@ const RX_IX_SCHED_PATTERNS = {
   cycle: "服用・休薬周期", alternating: "交互投与", titration: "漸増・漸減", prn_conditional: "条件付き頓用",
 };
 const RX_IX_WEEKDAYS = {mon: "月", tue: "火", wed: "水", thu: "木", fri: "金", sat: "土", sun: "日"};
+const RX_IX_START_BASES = {specified_date: "指定日", after_current_finish: "手元の薬が終了後", first_dose: "初回服用", unknown: "不明"};
 const RX_IX_PROC_METHODS = {crush: "粉砕", divide: "半割", decapsulate: "脱カプセル", suspend: "簡易懸濁"};
 const RX_IX_PROC_ROUTES = {oral: "経口", enteral_tube: "経管（胃ろう・経鼻）", other: "その他"};
 const RX_IX_CONT_ROUTES = {
@@ -184,9 +185,12 @@ function rxInstructionMixture(v) {
   return lines;
 }
 
+function rxInstructionPeriod({starts_on, ends_on}) {
+  return rxInstructionLine(starts_on && "適用開始 " + starts_on, ends_on && "適用終了 " + ends_on);
+}
+
 function rxInstructionSchedule(v) {
-  const parts = [v.start_basis && "開始の根拠 " + ({specified_date: "指定日", after_current_finish: "手元の薬が終了後",
-    first_dose: "初回服用", unknown: "不明"})[v.start_basis],
+  const parts = [v.start_basis && "開始の根拠 " + RX_IX_START_BASES[v.start_basis],
     v.calendar_days && "暦日数 " + v.calendar_days + "日", v.dose_days && "実服用日数 " + v.dose_days + "日",
     v.quantity && "指示量 " + rxInstructionDose(v.quantity), v.per_day && "1日" + v.per_day + "回",
     v.cycles && v.cycles + "周期", ({on: "服用から", off: "休薬から", unknown: "開始時点不明"})[v.phase],
@@ -368,7 +372,7 @@ function rxInstructionSummary(item, rx) {
   if (!rx) return rxInstructionLine(...parts);
 
   const {where, drugs} = rxInstructionTargets(item.targets || [], rx, v);
-  const period = rxInstructionLine(item.starts_on && "適用開始 " + item.starts_on, item.ends_on && "適用終了 " + item.ends_on);
+  const period = rxInstructionPeriod(item);
   if (["mixing", "topical_mix", "powder_liquid_mix", "injection_mix"].includes(item.kind)) {
     details.push(...rxInstructionMixture(v));
   }
