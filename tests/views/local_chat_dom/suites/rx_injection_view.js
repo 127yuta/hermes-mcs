@@ -23,6 +23,13 @@ const active = () => ({role: "active", line_no: 1, strength: "20mg／2mL", dispe
 const dilution = () => instruction("injection_mix", {prep_mode: "dilute_add", container: "bag", bags: 2,
   components: [active()], diluent: {name: "合成液甲", line_no: 2, mode: "added", volume: quantity("100")},
   total_volume: quantity("102")}, [1, 2]);
+const modes = {admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
+  dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"};
+const checkedPca = () => instruction("narcotic_pca", {route: "continuous_sc", narcotic_status: "narcotic", pca_status: "disabled",
+  device_kind: "合成ポンプ", applied_at: "2026-11-19T10:00", basal_rate: {amount: "0.5", numerator_unit: "mL", time_unit: "hour"},
+  concentration: {numerator_amount: "1", numerator_unit: "mg", denominator_amount: "2", denominator_unit: "mL"},
+  delivery_form: {container: "bag", recipient: "pharmacy_to_nurse", prescriber_order_confirmed: true},
+  confirmation: {status: "confirmed", confirmed_by: 1, evidence_version: "合成版", evidence_date: "2026-11-19"}});
 const text = node => content(node).replace(/\s+/g, " ").trim();
 function draw(h, rx, jump) {
   const body = document.createElement("div"), before = structuredClone(rx);
@@ -189,8 +196,7 @@ function checkInjectionPreparation() {
     v.components = [active()];
     v.total_volume = quantity("2");
     ix.targets = [{scope: "rp", number: 1}];
-    for (const [mode, label] of Object.entries({admixture: "混注", reconstitute_partial: "溶解後一部使用",
-      dilute_add: "希釈液追加", dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"})) {
+    for (const [mode, label] of Object.entries(modes)) {
       v.prep_mode = mode;
       assert.ok(h.run("rxInstructionSummary")(ix).startsWith(label + "　"), label);
       assert.equal(h.run("rxMethodLabel")(ix), label, "RP heading and instruction must agree");
@@ -298,15 +304,130 @@ async function checkDiluentRelink() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkCopiedMixHeadings() {
+  const h = rxWorkspaceHarness(), rx = record([inject("合成主薬"), inject("合成液甲")], []);
+  const form = h.run("rxForm")(1, rx, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, rp = grid.rps()[0];
+    for (const [mode, label] of Object.entries(modes)) {
+      const mix = dilution(), v = mix.value;
+      v.prep_mode = mode;
+      if (mode === "dilute_to_volume") Object.assign(v.diluent, {mode: "q_s_to_total", volume: quantity("102")});
+      if (!mode.startsWith("dilute")) {
+        delete v.diluent;
+        if (mode === "admixture") v.components.push({role: "base_solution", line_no: 2, withdraw_volume: quantity("100")});
+        else {mix.targets.pop(); v.total_volume = quantity("2");}
+      }
+      grid.loadInstructions([mix], {mode: "copy"});
+      assert.ok(text(grid.instructionTarget(1)).includes(label));
+      assert.ok(text(rp.head).includes(label + "を再確認"), text(rp.head));
+      assert.equal(grid.instructionUnconfirmedForRp(rp), 1);
+    }
+    const limited = instruction("injection_mix", {prep_mode: "single_fill", components: [active()], bags: 1});
+    grid.loadInstructions([{...limited, ends_on: "2026-12-01"}], {mode: "copy", previous: []});
+    assert.doesNotMatch(text(rp.head), /単独充填/);
+    assert.match(text(rp.head), /混注を再確認/);
+    grid.loadInstructions([{...limited, value: {...limited.value, prep_mode: "unknown"}}], {mode: "copy"});
+    assert.match(text(rp.head), /混注を再確認/);
+    grid.loadInstructions([limited], {mode: "copy"});
+    h.type(form, "別の合成主薬", grid.rows()[0].inputs.drug_name);
+    grid.drawInstructions();
+    assert.match(text(rp.head), /混注・対象を再確認/);
+    assert.doesNotMatch(text(rp.head), /単独充填/);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkCopiedDiluent() {
+  const h = rxWorkspaceHarness({pharmacist: true}), mix = dilution();
+  const rx = record([inject("合成主薬"), inject("合成液甲"), inject("合成液乙"), tablet(2)], [mix]);
+  const source = {patient_id: 1, prescription_id: rx.prescription_id, version: rx.version, issued_on: rx.issued_on,
+    institution: rx.institution, department: rx.department, effective_source_id: 91};
+  h.answers["hc/pharmacy/prescriptions"] = {items: [rx], previous: [source], more: false};
+  const form = h.run("rxForm")(1, null, () => {}, {doFrom: source});
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const field = key => editor.querySelector('[name="ix_' + key + '"]');
+    const status = value => {field("status").value = value; field("status").onchange();};
+    const apply = () => button(editor, "指示を反映").click();
+    grid.instructionTarget(1).click();
+    assert.equal(field("status").value, "");
+    assert.equal(field("extra_line_no"), null);
+    for (const target of editor.querySelectorAll('[name="ix_target"]').slice(1, 3)) {
+      target.checked = !target.checked;
+      target.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    }
+    status("confirmed");
+    assert.doesNotMatch(text(editor), /元の指示をすべて表示できません/);
+    assert.match(text(editor), /希釈液に指定した2行目が対象外/);
+    apply();
+    assert.equal(document.activeElement, field("extra_line_no"));
+    assert.equal(grid.instructions[0]._needsReconfirm, true);
+    field("extra_line_no").value = "3";
+    field("extra_line_no").onchange();
+    assert.deepEqual(["extra_name", "extra_volume_amount", "extra_volume_meaning"].map(k => field(k).value), ["", "", ""]);
+    h.type(form, "合成液乙", field("extra_name"));
+    h.type(form, "50", field("extra_volume_amount"));
+    field("extra_volume_meaning").value = "preparation";
+    h.type(form, "52", field("imix_total_volume_amount"));
+    status("unknown");
+    status("confirmed");
+    apply();
+    assert.ok(editor.hidden, text(editor).slice(-160));
+    assert.equal(grid.instructions[0]._needsReconfirm, false);
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const saved = h.created()[0][1].values.instructions[0];
+    assert.deepEqual(saved, {...instruction("injection_mix", {...mix.value, total_volume: quantity("52"),
+      diluent: {line_no: 3, name: "合成液乙", volume: quantity("50"), mode: "added"}}, [1, 3]), origin: {kind: "corrected"}});
+    // Unsupported stored fields must still block a change of status, even before showing the details.
+    mix.value.diluent.unreadable = "合成";
+    grid.loadInstructions([mix], {mode: "copy"});
+    grid.instructionTarget(1).click();
+    status("unknown");
+    apply();
+    assert.match(text(editor), /元の指示をすべて表示できません/);
+    assert.equal(grid.instructions[0].value.diluent.unreadable, "合成");
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkStaleInjectionNotice() {
+  const h = rxWorkspaceHarness({pharmacist: true}), pca = checkedPca();
+  Object.assign(pca.value, {pca_status: "enabled", bolus: {amount: "0.2", unit: "mL", basis: "product"}, lockout_minutes: 15});
+  const rx = record([inject("合成主薬", 1, "continuous_sc"), inject("合成液甲", 1, "continuous_sc")], [dilution(), pca]);
+  const form = h.run("rxForm")(1, rx, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form;
+    assert.equal(grid.collectInstructions()[1].value.confirmation.status, "confirmed");
+    grid.instructionTarget(1).click();
+    button(grid.instructionPanel, "この指示を外す").click();
+    form.querySelector('[data-rx-view="dose"]').click();
+    const panel = form.querySelector(".rx-view-body");
+    assert.match(text(panel.querySelector(".rx-view-rule")), /麻薬PCA.*関連する注射指示を再確認/);
+    assert.match(text(panel.querySelector(".rx-injections")), /合成主薬.*追加指示を確認できません/);
+    assert.doesNotMatch(text(panel), /投与量の記載なし|0\.2mL|薬剤師確認済み/);
+    const [pending] = grid.collectInstructions();
+    assert.equal(pending.value.bolus.amount, "0.2");
+    assert.equal(pending.value.confirmation.status, "unconfirmed");
+    assert.ok(h.run("rxProblems")(form).some(p => p.text.includes("PCA")));
+    const flow = instruction("continuous_infusion", {route: "continuous_sc", rate: pca.value.basal_rate});
+    const view = draw(h, {...rx, instructions: [{...flow, stale: "course"}]});
+    assert.match(text(view), /追加指示を確認できません.*持続注射.*用法・期間を再確認/);
+    assert.doesNotMatch(text(view), /投与量の記載なし/);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkDiluentCorrection() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const mix = dilution();
   mix.timings = ["evening"];
-  const pca = instruction("narcotic_pca", {route: "continuous_sc", narcotic_status: "narcotic", pca_status: "disabled",
-    device_kind: "合成ポンプ", applied_at: "2026-11-19T10:00", basal_rate: {amount: "0.5", numerator_unit: "mL", time_unit: "hour"},
-    concentration: {numerator_amount: "1", numerator_unit: "mg", denominator_amount: "2", denominator_unit: "mL"},
-    delivery_form: {container: "bag", recipient: "pharmacy_to_nurse", prescriber_order_confirmed: true},
-    confirmation: {status: "confirmed", confirmed_by: 1, evidence_version: "合成版", evidence_date: "2026-11-19"}});
+  const pca = checkedPca();
   const rx = record([inject("合成主薬", 1, "continuous_sc"), inject("合成希釈液", 1, "continuous_sc"), tablet(2)], [mix, pca]);
   const form = h.run("rxForm")(1, rx, () => {});
   document.body.append(form);
@@ -433,6 +554,9 @@ module.exports = [
   whenPharmacy(collected("調製6種と1調製の液量・希釈液の区別", checkInjectionPreparation)),
   whenPharmacy(collected("旧記録の成分量の単位を内訳の外で確認", checkIngredientUnitHistory)),
   whenPharmacy(collected("K02 希釈液の指定行を替えても前の名前と量を送らない", checkDiluentRelink)),
+  whenPharmacy(collected("前回Doで再確認する調製6種と期間指定の剤見出し", checkCopiedMixHeadings)),
+  whenPharmacy(collected("前回Doで対象を替えてから希釈液を訂正し、読めない元指示は残す", checkCopiedDiluent)),
+  whenPharmacy(collected("混注を外した後の麻薬PCAと失効した持続注射の投与量を断定しない", checkStaleInjectionNotice)),
   whenPharmacy(collected("K02 希釈液だけの訂正・関連確認と行移動", checkDiluentCorrection)),
   whenPharmacy(collected("注射を登録前の確認・処方履歴・調剤指図で照合", checkInjectionWorkflow)),
 ];

@@ -7629,6 +7629,7 @@
      "formProblems"
     ],
     "pharmacy_lines.js": [
+     "RX_INJECTION_MODES",
      "RX_IX_CONFIRM_STATES",
      "RX_IX_KINDS",
      "RX_IX_PROC_ROUTES",

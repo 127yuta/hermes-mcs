@@ -494,8 +494,11 @@ function rxPrepEditor(grid, unmark) {
       let label = rxMethodLabel(item);
       if (stale) label = kind + "・" + stale;
       else if (needs && item.kind === "narcotic_pca") label = "麻薬PCA要確認";
-      else if (item._needsReconfirm || unsupported(item)) label = kind + "を再確認";
-      else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
+      else if (item._needsReconfirm || unsupported(item)) {
+        const knownMix = item.kind === "injection_mix" && item.status === "confirmed" &&
+          Object.hasOwn(RX_INJECTION_MODES, item.value?.prep_mode);
+        label = (knownMix ? label : kind) + "を再確認";
+      } else if (item.status === "confirmed" && rxRateNeedsWeight(item.value?.rate || item.value?.basal_rate)) {
         label += "・体重未記載のため流量比較不可";
       }
       out.push({label, needs});
@@ -1041,12 +1044,17 @@ function rxPrepEditor(grid, unmark) {
       collectValue = () => null;
       detailArea.replaceChildren();
       if (blocked) {warn(blocked); return;}
-      const kind = kindSelect.value;
       if (statusSelect.value !== "confirmed") {
         if (!statusSelect.value) detailArea.append(el("p", (change === "course" ? courseWarning : "原本の指示を確認してください。") +
           "状態で「確定指示」を選ぶと詳細を入力できます。", "hc-quiet"));
         return;
       }
+      fields = fieldsFor(kindSelect.value);
+      detailArea.append(fields.area);
+      fields.update();
+      collectValue = fields.read;
+    };
+    const fieldsFor = kind => {
       if (!details.has(kind)) {
         const area = el("div", null, "rx-ix-confirm");
         const value = existing?.kind === kind && existing.value ? currentValue(existing, rows) : {};
@@ -1060,10 +1068,7 @@ function rxPrepEditor(grid, unmark) {
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
         details.set(kind, {area, ...controls});
       }
-      fields = details.get(kind);
-      detailArea.append(fields.area);
-      fields.update();
-      collectValue = fields.read;
+      return details.get(kind);
     };
 
     kindSelect.onchange = () => {
@@ -1075,6 +1080,11 @@ function rxPrepEditor(grid, unmark) {
       drawFields();
     };
     statusSelect.onchange = drawFields;
+    // Round-trip a copied mixture against its original rows before the picker can change.
+    // Keep the status blank. update() and read() use the live selection when editing.
+    if (!blocked && existing?._needsReconfirm && existing.kind === "injection_mix" && existing.status === "confirmed") {
+      fieldsFor(existing.kind);
+    }
     drawFields();
     if (change === "course" && !blocked) {
       // Preserve the round-trip check of the stored fields, even when choosing another status.

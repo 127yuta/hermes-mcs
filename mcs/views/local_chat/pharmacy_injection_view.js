@@ -141,10 +141,9 @@ function rxInjectionMix(body, entry, targets, drug) {
   body.append(detail);
 }
 
-function rxInjectionNotice(row, state, unresolved) {
+function rxInjectionNotice(related, state, unresolved) {
   if (["unreadable", "unavailable"].includes(state) || unresolved) return "追加指示を確認できません。原本を確認してください。";
   if (state === "cleared") return "この版では追加指示を解除済みです。";
-  const related = row.instructions.filter(({item}) => ["injection", "injection_mix", "continuous_infusion", "narcotic_pca"].includes(item.kind));
   return related.length ? related.map(e => "追加指示" + e.number + "で投与方法を確認").join("　") :
     "注射の追加指示に投与量の記載なし";
 }
@@ -156,7 +155,9 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
     el("p", "受領数、使用済み・未開封の本数、手持ちの量は、処方だけでは確認できません。", "hc-quiet"));
   const shown = new Set(), keys = new Set(rows.map(row => row.key));
   const orders = model.instructions.filter(({item}) => item.kind === "injection" || item.kind === "injection_mix");
-  const unresolved = orders.some(entry => entry.stale);
+  // Stale instructions have no row links, including PCA and infusions shown in the common list.
+  const isRelated = ({item}) => ["injection", "injection_mix", "continuous_infusion", "narcotic_pca"].includes(item.kind);
+  const unresolved = model.instructions.some(entry => entry.stale && isRelated(entry));
   // An unknown or omitted instruction can cover the entire prescription. Keep
   // it in the common list if narrowing it to the injected drugs would lose rows.
   const dedicated = new Set(orders.filter(entry => !entry.stale && [...entry.keys].every(key => keys.has(key))));
@@ -167,7 +168,7 @@ function rxInjectionView(model, rows, {drug, caption, instruction, overlaps}) {
     const entries = row.instructions.filter(entry => dedicated.has(entry));
     if (!entries.length) {
       section.append(el("div", null, "rx-pack-member", source(row),
-        el("span", rxInjectionNotice(row, model.index.state, unresolved))));
+        el("span", rxInjectionNotice(row.instructions.filter(isRelated), model.index.state, unresolved))));
     }
     for (const entry of entries) {
       if (shown.has(entry)) continue;
