@@ -1774,6 +1774,60 @@ def test_selective_profile_save_preserves_existing_text_and_pins_the_appended_ra
     assert row["excerpt_digest"] == hashlib.sha256(inserted.encode()).hexdigest()
 
 
+@pytest.mark.parametrize("selective", [True, False], ids=["transcript-followup", "hearing-reuse"])
+@pytest.mark.parametrize("purpose,field,previous,expected", [
+    ("profile", "supplies", "持参する物品", "　手袋を希望。"),
+    ("profile", "supplies", "", "手袋を希望。"),
+    ("carryover", "body", "", "手袋を希望。"),
+])
+def test_reuse_tracks_the_saved_text_without_moving_the_source_selection(db, selective, purpose, field, previous, expected):
+    actor, patient = kit.staff_and_patient(db)
+    _enable_transcript_reuse(db, actor)
+    visit = visits.create(db, kit.REGISTRY, {
+        "patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY,
+    }, actor=actor)["visit_id"]
+    raw = "次回は　手袋を希望。 　以上です。"
+    start, end = raw.index("　"), raw.index("以上")
+    _seed_transcript(db, actor, patient, visit, raw)
+    api = {"registry": kit.REGISTRY, "allowed": None,
+           "actor_context": {"staff_id": actor, "resident": True, "auth_method": "session"}}
+    page = homecare_api.read(db, "pharmacy/hearings", {"patient": patient, "visit": visit, "sources": "1"}, **api)
+    source, = [s for s in page["sources"] if s["source_kind"] == "transcript"]
+    fact, = post(db, actor, patient, visit, facts=[select(source, 0, len(raw), purposes=[purpose])])
+    if previous:
+        records.update(db, "patient", patient, {"profile": {field: previous}},
+                       expected_version=records.get(db, "patient", patient)["version"], actor=actor, registry=kit.REGISTRY)
+    if selective:
+        plan = homecare_api.read(db, "pharmacy/transcript-followup", {
+            "part": "selective-plan", "patient": patient, "visit": visit, "fact_ids": str(fact),
+        }, **api)
+        target, = plan["items"][0]["destinations"][0]["targets"]
+        saved = homecare_api.write(db, "pharmacy/transcript-followup.reuse", {
+            "actor": actor, "patient": patient, "visit": visit, "fact_id": fact, "purpose": purpose, "field": field,
+            "target_id": target["target_id"], "target_version": target["target_version"],
+            "start": start, "end": end, "decision": "saved", "operation_id": "op-reuse-trimmed-001",
+        }, **api)["record"]
+    else:
+        saved = save(db, choice(db, (actor, patient, visit, fact), purpose, field, start=start, end=end))
+
+    if purpose == "profile":
+        value = homecare_api.read(db, "patient", {"patient": patient, "profile": "1"}, **api)["patient"]["profile"][field]
+    else:
+        value = db.execute("SELECT body FROM visit_carryovers WHERE carryover_id=?", (saved["target_id"],)).fetchone()[0]
+    prefix = previous + "\n" if previous else ""
+    assert value == prefix + expected
+    use = db.execute("SELECT * FROM pharmacy_hearing_uses WHERE use_id=?", (saved["use_id"],)).fetchone()
+    assert (use["start"], use["end"]) == (start, end)
+    assert (use["offset"], use["length"]) == (len(prefix), len(expected))
+    assert use["field_digest"] == hashlib.sha256(value.encode()).hexdigest()
+    assert use["inserted_digest"] == hashlib.sha256(expected.encode()).hexdigest()
+    if selective:
+        prov = db.execute("SELECT * FROM pharmacy_transcript_provenance WHERE provenance_id=?",
+                          (saved["provenance_id"],)).fetchone()
+        assert (prov["span_start"], prov["span_end"]) == (len(prefix), len(value))
+        assert prov["excerpt_digest"] == use["inserted_digest"]
+
+
 def test_a_reuse_plan_names_the_drafts_it_can_be_saved_to(tmp_path):
     db, _ = _connect_db(tmp_path, "va45-targets.db")
     try:

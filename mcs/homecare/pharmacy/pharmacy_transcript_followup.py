@@ -31,6 +31,7 @@ import pharmacy_hearing_spans as hearing_spans
 import pharmacy_hearings as hearings
 import pharmacy_plan_hearings as plan_hearings
 import pharmacy_reuse as reuse
+from pharmacy_reuse_writes import AppendedText, append_text
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_wishes as wishes
 from pharmacy_record_fields import LABELS
@@ -922,7 +923,7 @@ def _verify_and_apply_reuse_target_tx(
     actor: int,
     allowed: set[int] | None,
     now_val: float,
-) -> tuple[int, int, str, int | None, int | None, str | None]:
+) -> tuple[int, int, AppendedText, int | None, int | None, str | None]:
     """保存先テーブルの所属・訪問一致・状態・版・欄を検証し、saved 時は下書き本文を実際に更新する（確定・提供しない）。"""
     if purpose == "record":
         if field not in _RECORD_EDIT_FIELDS:
@@ -938,23 +939,23 @@ def _verify_and_apply_reuse_target_tx(
         # 「残薬なし」の判断は人が薬歴で見直す。引用の追加で食い違わせない。
         if decision == "saved" and field == "leftover" and row["leftover_none"]:
             raise Conflict("residual_conflict")
-        existing_val = row[field] or ""
-        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        text = append_text(row[field], inserted)
         next_ver = target_version
         if decision == "saved":
             next_ver = target_version + 1
             cur = db.execute(
                 f'UPDATE pharmacy_visit_records SET "{field}"=?, version=?, updated_at=? '
                 "WHERE record_id=? AND patient_id=? AND visit_id=? AND version=? AND status='draft'",
-                (next_val, next_ver, now_val, target_id, patient_id, visit_id, target_version),
+                (text.value, next_ver, now_val, target_id, patient_id, visit_id, target_version),
             )
             if cur.rowcount != 1:
                 raise Conflict("version_conflict")
-        return target_id, next_ver, next_val, None, None, None
+        return target_id, next_ver, text, None, None, None
 
     if purpose == "carryover":
         if field != "body":
             raise records.InvalidFields(["field"])
+        text = append_text("", inserted)
         if decision == "saved":
             body_text = inserted.strip()
             if not body_text or len(body_text) > 200:
@@ -963,8 +964,8 @@ def _verify_and_apply_reuse_target_tx(
                 "INSERT INTO visit_carryovers(patient_id,from_visit_id,body,actor,created_at) VALUES(?,?,?,?,?)",
                 (patient_id, visit_id, body_text, actor, now_val),
             ).lastrowid
-            return cid, 1, body_text, None, None, None
-        return target_id, target_version, inserted, None, None, None
+            return cid, 1, text.saved_as(body_text), None, None, None
+        return target_id, target_version, text, None, None, None
 
     if purpose == "plan":
         if field not in _PLAN_EDIT_FIELDS:
@@ -977,19 +978,18 @@ def _verify_and_apply_reuse_target_tx(
             raise ValueError("not_found")
         if row["status"] != "draft" or row["version"] != target_version:
             raise Conflict("version_conflict")
-        existing_val = row[field] or ""
-        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        text = append_text(row[field], inserted)
         next_ver = target_version
         if decision == "saved":
             next_ver = target_version + 1
             cur = db.execute(
                 f'UPDATE pharmacy_care_plans SET "{field}"=?, version=?, updated_at=? '
                 "WHERE plan_id=? AND patient_id=? AND version=? AND status='draft'",
-                (next_val, next_ver, now_val, target_id, patient_id, target_version),
+                (text.value, next_ver, now_val, target_id, patient_id, target_version),
             )
             if cur.rowcount != 1:
                 raise Conflict("version_conflict")
-        return target_id, next_ver, next_val, None, None, None
+        return target_id, next_ver, text, None, None, None
 
     if purpose == "profile":
         if target_id != patient_id or field not in _PROFILE_EDIT_FIELDS:
@@ -1000,17 +1000,16 @@ def _verify_and_apply_reuse_target_tx(
             raise ValueError("not_found")
         if row["version"] != target_version:
             raise Conflict("version_conflict")
-        prof = profiles.for_patient(db, patient_id)
-        existing_val = str(prof.get(field) or "")
-        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        text = append_text(profiles.for_patient(db, patient_id).get(field), inserted)
         next_ver = target_version
         if decision == "saved":
             updated = records.update_tx(
-                db, "patient", patient_id, {"profile": {field: next_val}},
+                db, "patient", patient_id, {"profile": {field: text.value}},
                 expected_version=target_version, actor=actor, registry=registry,
             )
             next_ver = updated["version"]
-        return patient_id, next_ver, next_val, None, None, None
+            text = text.saved_as(profiles.for_patient(db, patient_id).get(field, ""))
+        return patient_id, next_ver, text, None, None, None
 
     if purpose in EXTERNAL_PURPOSES:
         if field not in _REPORT_EDIT_FIELDS:
@@ -1029,18 +1028,19 @@ def _verify_and_apply_reuse_target_tx(
             raise Conflict("version_conflict")
         if row["recipient_relation"] not in _RELATION_FOR_PURPOSE[purpose]:
             raise ValueError("copy_not_allowed")
-        existing_val = str(documents.draft_values(row).get(field) or "")
-        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        text = append_text(documents.draft_values(row).get(field), inserted)
         next_ver = target_version
         if decision == "saved":
-            next_ver = documents.save_draft_tx(
-                db, registry, target_id, {field: next_val},
+            updated = documents.save_draft_tx(
+                db, registry, target_id, {field: text.value},
                 expected_version=target_version, actor=actor, allowed=allowed,
-            )["version"]
+            )
+            next_ver = updated["version"]
+            text = text.saved_as(updated["values"][field])
         return (
             target_id,
             next_ver,
-            next_val,
+            text,
             row["recipient_organization_id"],
             row["recipient_contact_id"],
             row["recipient_relation"],
@@ -1539,7 +1539,7 @@ def record_selective_reuse_tx(
                 raise ValueError("copy_not_allowed")
 
     inserted = "\n".join(filter(None, (selected_quote, addition)))
-    resolved_target_id, resolved_target_version, full_field_val, doc_org, doc_contact, doc_rel = (
+    resolved_target_id, resolved_target_version, text, doc_org, doc_contact, doc_rel = (
         _verify_and_apply_reuse_target_tx(
             db,
             registry,
@@ -1560,9 +1560,10 @@ def record_selective_reuse_tx(
     eff_contact = doc_contact if doc_contact is not None else recipient_contact_id
     eff_rel = doc_rel if doc_rel is not None else recipient_relation
     # 既存の文に追記した場合も、受領記録と由来台帳が同じ保存先の範囲を指すようにする。
-    offset = max(0, len(full_field_val) - len(inserted))
+    offset = text.offset
+    inserted = text.inserted
     ins_digest = hearing_spans.digest(inserted)
-    fld_digest = hearing_spans.digest(full_field_val)
+    fld_digest = hearing_spans.digest(text.value)
     use_id = db.execute(
         "INSERT INTO pharmacy_hearing_uses("
         "operation_id,request_digest,patient_id,visit_id,visit_version,fact_id,fact_version,"
