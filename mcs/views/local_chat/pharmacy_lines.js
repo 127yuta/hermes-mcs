@@ -1171,6 +1171,9 @@ function rxAmountDetails(row, id, toggle, summary) {
     live.textContent = "";
     refresh();
     announced = status;
+    // Switching views changes the destination of a pending rejection, not the submitted values.
+    const form = row.closest("form");
+    if (!form?.rxComposing) form?.grid.refreshProblems?.();
     (uneven ? portions[0] : single).focus();
   };
   const expand = show => {

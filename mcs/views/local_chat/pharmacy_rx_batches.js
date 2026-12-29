@@ -148,14 +148,19 @@ function rxBatchMatches(grid, issues, text, unresolved) {
     if (!unresolved) hits.forEach(row => add(row));
     else for (const issue of issues) {
       if (!rp.contains(issue.input)) continue;
-      if (issue.doseSources) {
-        for (const [row, text] of issue.doseSources) if (hits.includes(row)) add(row, {...issue, text});
+      const row = rxDrugForField(issue.input);
+      if (row) {
+        if (hits.includes(row)) add(row, issue);
         continue;
       }
-      const row = rxDrugForField(issue.input);
-      if (row && !hits.includes(row)) continue;
-      if (!row) hits.forEach(hit => shown.add(hit));
-      add(row || hits[0], issue);
+      // One shared input can have an Rp-wide problem as well as a reason specific to one drug.
+      if (!issue.doseSources || issue.sharedText) {
+        hits.forEach(hit => shown.add(hit));
+        add(hits[0], issue.doseSources ? {...issue, text: issue.sharedText} : issue);
+      }
+      for (const [source, text] of issue.doseSources || []) {
+        if (hits.includes(source)) add(source, {...issue, text});
+      }
     }
     const hidden = rows.filter(row => !shown.has(row)).length;
     for (let i = first; i < matches.length; i++) matches[i].hidden = hidden;
