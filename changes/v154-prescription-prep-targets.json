@@ -5,10 +5,13 @@
   "upgrade": "追加操作は不要です。登録済みの処方と下書きの保存形式は変わりません。",
   "details": [
     "処方の編集中は選択したグループや混合を参照し、表示と送信のたびにその時点の番号を求めます。",
-    "既定の調剤方法で組を入れ替えても、同じ番号の別の組には指示を移しません。"
+    "下書きの復元や「いつもの調剤方法」の適用では、元の組と1対1で対応する組にだけ画面の指示を引き継ぎます。手で解除した組を作り直す場合は、原本を確認して指示を入力し直してください。"
   ],
   "refs": [
     "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom/suites/rx_periods_rows.js",
+    "tests/views/local_chat_dom/suites/rx_defaults.js",
     "tests/views/local_chat_dom/suites/rx_prep.js"
   ]
 }

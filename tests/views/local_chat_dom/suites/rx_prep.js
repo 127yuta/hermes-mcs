@@ -246,6 +246,7 @@ async function checkMixDoseAndCourse() {
 }
 
 async function checkPrepRemovalTargets() {
+  const {content} = require("../runtime");
   const h = rxWorkspaceHarness();
   try {
     for (const scope of ["group", "mix"]) {
@@ -282,20 +283,33 @@ async function checkPrepRemovalTargets() {
         const problems = [];
         grid.instructionProblems((_, text, prefix) => problems.push(prefix.trim()));
         assert.deepEqual(problems, ["追加指示1", "追加指示3"]);
+        assert.ok(grid.instructionSummaryForRp(grid.rps()[1]).some(note => note.needs && note.label.includes("対象を再確認")));
+        assert.ok(!grid.instructionSummaryForRp(grid.rps()[0]).length);
+        grid.instructionTarget(1).click();
+        assert.match(content(grid.instructionPanel), /組を作り直しても指示は戻りません/);
+        button(grid.instructionPanel, "やめる").click();
         await form.onsubmit({preventDefault() {}});
         assert.equal(h.updated().length, 0);
         assert.equal(h.reviews.length, 0);
         if (!mix) {
-          // Applying defaults can give an unrelated group the same number,
-          // name and members. Only undo brings the original group back.
+          // Defaults may rebuild an identical group. Two identical candidates
+          // cannot be distinguished, even if one has the old number.
           const original = grid.prep.groups;
           const defaults = groups => h.run("rxApplyPrep")(grid, {type: "defaults", groups, marks: new Map()});
           defaults(original.map(group => ({...group})));
+          assert.equal(display()[1].stale, "");
+          assert.equal(display()[0].stale, "target");
+          const previous = grid.prep.groups;
+          defaults([{...original[0]}, {...original[0]}]);
           assert.equal(display()[1].stale, "target");
           assert.equal(grid.collectInstructions().length, 0);
-          defaults(original);
+          defaults(previous);
           assert.equal(display()[1].stale, "");
         }
+        h.run("rxApplyPrep")(grid, {type: scope, rows: grid.rows().slice(0, 2),
+          values: mix ? {ratio_text: "1:1"} : {kind: "one_pack", label: "合成包1", timings: ["morning"]}});
+        assert.equal(display()[0].stale, "target", "recreating a removed preparation must not restore its instructions");
+        assert.equal(display()[2].stale, "target");
         h.type(form, "合成差し替え", grid.rows()[2].inputs.drug_name);
         assert.equal(display()[1].stale, "target");
       } finally {form.remove();}
