@@ -385,15 +385,17 @@ def check_copied_instructions(source, lines, prep):
     bodies = {body for _, body in recorded}
     for index, item in inherited:
         signature, status = _copy_signature(item, lines, prep, row_ids)
-        # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
-        if not regular and signature[1] not in bodies:
+        if not regular and signature not in recorded:
             matches = by_target.get(_copy_targets(item, signature[0], row_ids), ())
             if len(matches) == 1:
                 prior, prior_status, old = matches[0]
                 if status == "unknown" and old.get("value", {}).get("applied_at"):
-                    # 適用日時と流量・PCA条件を全て外しても、元の指示を1件だけ消費する。
+                    # 別の薬にも同じ未確認指示があり得る。対象ごとに元の適用内容を外す。
                     cleared, _ = _copy_signature(old, source["lines"], source, original, clear_applied=True)
                     valid = signature == cleared
+                elif signature[1] in bodies:
+                    # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
+                    raise InvalidFields([f"instructions.{index}.targets"])
                 else:
                     valid = prior_status == status == "confirmed"
                 if not valid:

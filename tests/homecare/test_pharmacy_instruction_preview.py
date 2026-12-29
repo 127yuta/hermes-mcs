@@ -81,6 +81,38 @@ def test_previous_do_clears_pca_only_on_the_original_drug_without_reusing_checks
     assert moved["status"] == "unknown" and "value" not in moved
 
 
+@pytest.mark.parametrize("history", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_drugs_clear_an_applied_infusion_independently(db, monkeypatch, history, reverse):
+    monkeypatch.setattr(products, "_lookup", x01._lookup)
+    actor, pid = staff_and_patient(db)
+    values = x01._manual(x01.CASES["continuous_rescue"], pid)
+    values["lines"] = values["lines"][:2]
+    targets = [[{"scope": "line", "number": n}] for n in (1, 2)]
+    flow = {"route": "continuous_iv", "rate": {"amount": "1", "numerator_unit": "mL", "time_unit": "hour"}}
+    values["instructions"] = [
+        _inst("continuous_infusion", targets[0], dict(flow, applied_at="2026-12-20T09:00")),
+        _inst("continuous_infusion", targets[1], status="unknown"),
+    ]
+    request = {"values": values}
+    saved = _save(db, actor, request, _preview(db, request))
+    copy = _previous(saved)
+    if history:
+        del copy["expected_previous_key"]
+    first, second = copy["values"]["instructions"]
+    cleared = dict(second, targets=first["targets"])
+    orders = [second, cleared] if reverse else [cleared, second]
+    for duplicate in (cleared, second):
+        copy["values"]["instructions"] = [duplicate, duplicate]
+        with pytest.raises(InvalidFields) as error:
+            _preview(db, copy)
+        assert error.value.fields == ["instructions.2.duplicate"]
+    copy["values"]["instructions"] = orders
+    shown = _preview(db, copy)
+    assert shown["instructions"] == orders
+    assert _save(db, actor, copy, shown)["instructions"] == orders
+
+
 def test_history_copy_can_keep_or_clear_one_applied_infusion_only_once(db, monkeypatch):
     monkeypatch.setattr(products, "_lookup", x01._lookup)
     actor, pid = staff_and_patient(db)
