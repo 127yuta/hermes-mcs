@@ -8,6 +8,8 @@ from pharmacy_usage_master import EDITION
 
 AM, PM = "morning", "evening"
 START, END = "2027-01-10", "2027-01-14"
+EVENING = dict(kind="schedule", targets=[{"scope": "line", "number": 1}], timings=[PM])
+DAILY = dict(EVENING, status="confirmed", value={"pattern": "daily"})
 
 
 def _old():
@@ -78,9 +80,7 @@ class PackReviewScope(TestCase):
     def test_old_schedule_and_stale_record_keep_their_own_bounds(self):
         old = _old()
         old["lines"][1]["ended_on"] = "2027-01-11"
-        old["instructions"] = [dict(kind="schedule", status="confirmed", value={"pattern": "daily"},
-                                    targets=[{"scope": "line", "number": 1}], timings=[PM],
-                                    starts_on="2027-01-11", ends_on="2027-01-12")]
+        old["instructions"] = [dict(DAILY, starts_on="2027-01-11", ends_on="2027-01-12")]
         rows = review_scope(old, [_change(_stop())], [_seen(stale=True, witnessed=False)])
         self.assertEqual([r["reference"].moment[0] for r in rows], ["2027-01-11", "2027-01-12"])
         self.assertEqual([_names(r)["planned_companions"] for r in rows], [["B"], []])
@@ -90,6 +90,19 @@ class PackReviewScope(TestCase):
         self.assertFalse(row["changed"])
         self.assertIn("schedule_unknown", row["reasons"])
         self.assertFalse(review_scope(old, [_change(_stop(timings=[]))], [_seen(timing=AM, ends_on=START)]))
+
+    def test_gaps_and_inactive_schedules_exclude_the_tenth(self):
+        old, changes = _old(), [_change(_stop())]
+        tenth = _seen(2, starts_on=START, ends_on=START)
+        old["instructions"] = [dict(DAILY, starts_on=old["issued_on"], ends_on="2027-01-09"),
+                               dict(DAILY, starts_on="2027-01-12", ends_on=END)]
+        rows = review_scope(old, changes, [_seen(), tenth])
+        self.assertEqual([r["reference"].moment for r in rows], [(f"2027-01-{d}", PM) for d in range(12, 15)])
+        self.assertEqual([_names(r)["changed"] for r in rows], [["A"]] * 3)
+        old["lines"][0].update(interval_days=2, started_on="2027-01-12", ended_on=None)
+        for status in ("none", "not_applicable"):
+            old["instructions"] = [dict(EVENING, status=status)]
+            self.assertFalse(review_scope(old, changes, [tenth]))
 
     def test_uncertain_schedule_still_has_bounds(self):
         for fields in (dict(interval_days=2), dict(started_on=None)):

@@ -43,7 +43,7 @@ def _changes(old, change):
 
 
 def _moments(item, slot, span):
-    if not span or slot != "unknown" and slot not in (item.get("timings") or SLOTS):
+    if slot != "unknown" and slot not in (item.get("timings") or SLOTS):
         return
     start, end, daily = span
     if not all(map(calendar_date, (start, end, item.get("starts_on")))):
@@ -64,43 +64,39 @@ def _moments(item, slot, span):
         yield date.fromordinal(ordinal).isoformat(), slot
 
 
-def _span(old, number, slot, start, end):
-    """Clip to known bounds even if the course cannot establish daily doses."""
-    if not positive(number) or number > len(old["lines"]):
-        return _Span(start, end, False)
-    line = old["lines"][number - 1]
-    slots = expected.line_timings(line)
+def _spans(old, number, slot, start, end):
+    """同じ服用時点の指示を個別に照合し、指示の合間を旧行の期間で埋めない。"""
+    line = old["lines"][number - 1] if positive(number) and number <= len(old["lines"]) else None
+    slots = expected.line_timings(line) if line else []
     if slots and slot in SLOTS and slot not in slots:
-        return None
-    if not start or not end:
-        return _Span(start, end, False)
-    rules = expected.line_schedules(old.get("instructions"), number, line.get("rp_no"))
-    if slot in SLOTS:
-        rules = [dict(r, timings=[]) for r in rules if not r.get("timings") or slot in r["timings"]]
-    period, boundary = expected.course_bounds(dict(line, schedule_instructions=rules), old["issued_on"])
-    first, last = line["started_on"], line["ended_on"]
-    if not period.get("start_substituted") and period["mark"] != "point":
-        first = period.get("start", None if rules else first)
-        last = boundary.isoformat() if boundary else last
-    start, end = max(start, first or start), min(end, last or end)
-    if start <= end:
-        daily = (period["mark"] == "period" and not period.get("start_substituted") and not period.get("non_daily")
-                 and slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
-                 and not any(pharmacy_directions.spacing(line)))
-        return _Span(start, end, daily)
+        return
+    if not line or not start or not end:
+        yield _Span(start, end, False)
+        return
+    rules = [r for r in expected.line_schedules(old.get("instructions"), number, line.get("rp_no"))
+             if r["status"] not in ("none", "not_applicable")
+             and (slot not in SLOTS or not r.get("timings") or slot in r["timings"])]
+    for rule in rules or [{}]:
+        course = dict(line, schedule_instructions=[dict(rule, timings=[])] if rule else [])
+        period, boundary = expected.course_bounds(course, old["issued_on"])
+        first, last = rule.get("starts_on", line["started_on"]), rule.get("ends_on", line["ended_on"])
+        if not period.get("start_substituted") and period["mark"] != "point":
+            first = period.get("start", None if rule.get("status") == "confirmed" else first)
+            last = boundary.isoformat() if boundary else last
+        lower, upper = max(start, first or start), min(end, last or end)
+        if lower <= upper:
+            daily = (period["mark"] == "period" and not period.get("start_substituted") and not period.get("non_daily")
+                     and slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
+                     and not any(pharmacy_directions.spacing(line)))
+            yield _Span(lower, upper, daily)
 
 
 def _companions(old, changed, affected, day, slot, reasons):
     groups = old["prep_groups"]
     excluded = {n for n, line in enumerate(old["lines"], 1) if line.get("pack_exclusion")}
-    packs = []
-    for group in groups:
-        if group["timings"] and slot not in group["timings"]:
-            continue
-        if group["kind"] == "separate":
-            excluded.update(group["positions"])
-        elif group["kind"] == "one_pack":
-            packs.append(set(group["positions"]))
+    applicable = [g for g in groups if not g["timings"] or slot in g["timings"]]
+    excluded.update(n for g in applicable if g["kind"] == "separate" for n in g["positions"])
+    packs = [set(g["positions"]) for g in applicable if g["kind"] == "one_pack"]
     for rule in old.get("instructions", ()):
         if (rule["kind"] != "packing" or rule["status"] in ("none", "not_applicable")
                 or rule.get("timings") and slot not in rule["timings"]
@@ -115,7 +111,7 @@ def _companions(old, changed, affected, day, slot, reasons):
     members = set().union(*(pack for pack in packs if pack & active)) - excluded
     if changed - members:
         reasons.add("pack_unknown")
-    return {n: span.daily for n in members - affected if (span := _span(old, n, slot, day, day))}
+    return {n: all(s.daily for s in spans) for n in members - affected if (spans := list(_spans(old, n, slot, day, day)))}
 
 
 def _binding(old, row, number):
@@ -157,19 +153,12 @@ def _review(old, row, ref, by_moment, handling, historical):
     if not changed and not pending:
         return None
     changed -= pending
-    if not row["starts_on"] or not row["ends_on"]:
-        reasons.add("date_unknown")
-    if slot not in SLOTS:
-        reasons.add("timing_unknown")
     place = row["place"].strip().casefold()
-    if unobserved(place) or place in ("不詳", "場所不明", "確認できず", "?", "？"):
-        reasons.add("place_unknown")
-    if row["result"] != "set":
-        reasons.add(row["result"])
-    if row["source"] != "direct" or not row["witnessed"]:
-        reasons.add("not_witnessed")
-    if row["stale"]:
-        reasons.add("basis")
+    checks = {"date_unknown": not row["starts_on"] or not row["ends_on"], "timing_unknown": slot not in SLOTS,
+              "place_unknown": unobserved(place) or place in ("不詳", "場所不明", "確認できず", "?", "？"),
+              "not_witnessed": row["source"] != "direct" or not row["witnessed"], "basis": row["stale"],
+              row["result"]: row["result"] != "set"}
+    reasons.update(reason for reason, applies in checks.items() if applies)
     historical = historical or not row["current"]
     observed = not historical and not reasons
     affected = {n for n, _, _ in by_moment[ref.moment]}
@@ -184,10 +173,9 @@ def _review(old, row, ref, by_moment, handling, historical):
         reasons.add("schedule_unknown")
     companions = {n for n, daily in candidates.items() if daily and n not in undated}
     facts = {k: handling[k] for k in ("collection", "removed", "repacked", "reset", "taken") if k in handling}
-    if facts.get("collection") in ("partial", "uncollected"):
-        reasons.add(facts["collection"])
-    elif facts.get("collection") != "collected":
-        reasons.add("collection_unknown")
+    collection = facts.get("collection")
+    if collection != "collected":
+        reasons.add(collection if collection in ("partial", "uncollected") else "collection_unknown")
     if facts.get("repacked") and facts.get("reset") is not True:
         reasons.add("not_reset" if facts.get("reset") is False else "reset_unknown")
 
@@ -216,9 +204,9 @@ def review_scope(old, changes, observations, *, handling=None):
         for row in rows:
             by_moment = defaultdict(list)
             for number, item in items:
-                span = _span(old, number, row["timing"], row["starts_on"], row["ends_on"])
-                for moment in _moments(item, row["timing"], span):
-                    by_moment[moment].append((number, item, span.daily))
+                for span in _spans(old, number, row["timing"], row["starts_on"], row["ends_on"]):
+                    for moment in _moments(item, row["timing"], span):
+                        by_moment[moment].append((number, item, span.daily))
             for moment in by_moment:
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
                                 moment, (row["place_kind"], row["place"]))
