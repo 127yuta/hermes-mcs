@@ -4,7 +4,7 @@
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 const RX_MISSING_TARGET_LABEL = "指示の対象薬が不明";
 function rxCanReusePrescription(rx) {
-  return !rx.unreadable_targets && !rx.lines.some(line => line.unreadable_direction);
+  return !rxCheckedTargets(rx).unreadable_targets && !rx.lines.some(line => line.unreadable_direction);
 }
 function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
@@ -106,6 +106,7 @@ function rxChangeImpact(patient, prescription, version, place) {
   return rxImpactPanel(patient, prescription, version, rxSummary, place);
 }
 function rxSummary(rx) {
+  rx = rxCheckedTargets(rx);
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${rxVoidKinds()[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
@@ -492,6 +493,7 @@ function rxHistoryDetails(rx, current = null, entry = null) {
 }
 
 function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false} = {}) {
+  rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
     el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
@@ -598,6 +600,7 @@ function rxCanEnter(patientId) {
 }
 
 function rxEntry(rx, reload, initial = "read", invalidate = null, current = null) {
+  rx = rxCheckedTargets(rx);
   const item = el("details", null, "rx-record");
   item.registerVersion = rx.version;
   const scope = careRangeGuard();

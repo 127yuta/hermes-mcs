@@ -421,6 +421,60 @@ async function checkRevisionAndHistory() {
   } finally {h.restore();}
 }
 
+async function checkLegacyRpNumbers() {
+  const h = rxWorkspaceHarness();
+  try {
+    const project = h.run("rxDoseProjection"), instruction = packingRule([{scope: "rp", number: 2}], "合成別包");
+    for (const [stored, shown] of [[[2, 3]], [[1, 3, 2]], [[1, 2, 1]], [[1, null], [1, 2]], [[1, 2], [1, 1]]]) {
+      const lines = pairedLines(stored.length).map((line, i) => ({...line, rp_no: stored[i]}));
+      const rx = rxPreviousRecord({lines, rp_numbers: shown || stored, instructions: [instruction], prep_groups: [], mixes: []});
+      const before = JSON.stringify(rx), view = project(rx);
+      assert.equal(view.index.state, "unreadable");
+      assert.ok(view.rows.every(row => !row.instructions.length));
+      assert.match(content(h.run("rxReadView")(rx)), /原本を確認/);
+      assert.doesNotMatch(content(h.run("rxReadView")(rx)), /合成別包/);
+      assert.equal(h.run("rxCanReusePrescription")(rx), false);
+      const form = h.run("rxForm")(1, rx, () => {});
+      assert.match(content(form), /原本を確認/);
+      assert.equal(form.querySelector(".rx-grid"), null);
+      assert.equal(JSON.stringify(rx), before);
+    }
+    const valid = rxPreviousRecord({lines: pairedLines(4), instructions: [instruction], prep_groups: [], mixes: []});
+    assert.deepEqual([...project(valid).instructions[0].positions], [3, 4]);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkSavedProjection() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    for (const [mode, instructions] of [["dose", []], ["prep", [packingRule([{scope: "rp", number: 2}])]]]) {
+      const lines = [rxElectronicLine("合成錠B", {timings: ["morning"]}),
+        rxElectronicLine("合成錠C", {rp_no: 2, drug_code: "690000002", timings: ["morning"]})];
+      const rx = rxPreviousRecord({lines, rp_numbers: [1, 2], instructions, prep_groups: [], mixes: []});
+      const form = h.run("rxForm")(1, rx, async () => {throw new Error("history refresh failed");});
+      document.body.append(form);
+      await settle();
+      form.querySelector('[data-rx-view="' + mode + '"]').click();
+      const body = form.querySelector(".rx-view-body"), stale = body.querySelector(".rx-view-drug");
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(form.dataset.rxStatus, "saved_history_failed", content(form).slice(-180));
+      button(form, "処方内容").click();
+      stale.click();
+      assert.equal(body.hidden, false);
+      const fresh = [...body.querySelectorAll(".rx-view-drug")].find(b => b.rxSource === form.grid.rows()[0]);
+      assert.ok(fresh);
+      assert.notEqual(fresh, stale);
+      fresh.click();
+      assert.equal(body.hidden, true);
+      assert.ok(document.activeElement === form.grid.rows()[0].inputs.drug_name);
+      form.remove();
+    }
+    assert.equal(h.updated().length, 2);
+  } finally {h.restore();}
+}
+
 async function checkIndexAfterSplit() {
   const h = rxWorkspaceHarness();
   try {
@@ -767,6 +821,8 @@ module.exports = [
   whenPharmacy(collected("先頭の組の薬を外しても表示と登録で残りの組を取り違えない", checkProjectionAfterGroupMemberRemoval)),
   whenPharmacy(collected("指示の対象・明示日と編集世代を読み、版や患者をまたいで再利用しない", checkInstructionIndex)),
   whenPharmacy(collected("処方日を直した後の移動と履歴の指示の取得状態を確認する", checkRevisionAndHistory)),
+  whenPharmacy(collected("保存剤番号の欠損を並び順や表示用の番号で補わない", checkLegacyRpNumbers)),
+  whenPharmacy(collected("保存後に履歴が更新できなくても新しい表から正しい薬へ戻る", checkSavedProjection)),
   whenPharmacy(collected("剤分離・再結合と包の分割、混合解除を同じ版の元行から区別する", checkIndexAfterSplit)),
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),

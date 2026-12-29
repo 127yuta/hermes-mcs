@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 
-from pharmacy_instruction_fields import FieldValueError, clean_targets
+from pharmacy_instruction_fields import FieldValueError
 from pharmacy_instructions import confirmation_blocker, is_narcotic_pca_confirmed, is_processing_confirmed, positions
 import pharmacy_rp as rp
 
@@ -1050,19 +1050,14 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
     return {**_summaries(after, diff["items"]), "diff": diff}
 
 
-def review_needs_lines(course, *, comparing, rp_lines=()):
-    """Require a full read for embedded references or an RP the stored row keys cannot prove."""
+def review_needs_lines(course, *, comparing):
+    """Read full courses for embedded references and row numbers visible in a staff review."""
     for item in course.get("instructions", ()):
         value = item.get("value") or {}
         if value.get("components") or value.get("diluent"):
             return True
         if (comparing or _unconfirmed_reason(item)) and any(ref["scope"] == "line" for ref in item["targets"]):
             return True
-        if any(ref["scope"] == "rp" for ref in item["targets"]):
-            try:
-                clean_targets(item["targets"], rp_lines, (), ())
-            except FieldValueError:
-                return True
     return False
 
 

@@ -201,13 +201,16 @@ def test_preparation_review_matches_full_timeline_with_old_and_sparse_instructio
     for day in range(1, 30):
         fields = {"patient_id": pid, "issued_on": f"2020-01-{day:02}", "institution": "合成甲",
                   "lines": [line(days=7)], "prep_groups": [], "mixes": []}
+        if day == 5:
+            fields["lines"] = [line(days=7, mix_no=1), line("合成薬B", days=7, mix_no=1, drug_code="690000002")]
+            fields["mixes"] = [{"mix_no": 1, "rp_no": 1, "ratio_text": "1:1"}]
         keys.append(rx.create(db, fields, actor=actor)["prescription_id"])
-    # Old instructions well before the last 20, a note by itself, the last published reason,
-    # and an unreadable course outside every marked pair.
+    # Old instructions, a note by itself, the last published reason for a valid mix,
+    # a mix with no members and an unreadable course outside every marked pair.
     db.execute("UPDATE pharmacy_prescription_lines SET direction=NULL,dosage=NULL WHERE prescription_id=?", (keys[0],))
     db.execute("UPDATE pharmacy_prescription_lines SET pack_exclusion_note='合成' WHERE prescription_id=?", (keys[1],))
     db.execute("INSERT INTO pharmacy_prescription_mixes(prescription_id,mix_no,rp_no,ratio_text) VALUES (?,1,1,'1:1')",
-               (keys[4],))
+               (keys[6],))
     db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?", ('{"form":"1"}', keys[9]))
     db.executemany("INSERT INTO pharmacy_prep_reasons(prescription_id,version,reason) VALUES (?,?,?)",
                    [(keys[4], 1, "合成の前版"), (keys[4], 2, "合成の現行")])
@@ -222,4 +225,7 @@ def test_preparation_review_matches_full_timeline_with_old_and_sparse_instructio
     reasons = {row["prescription_id"]: row["reason"] for row in found["items"]}
     assert reasons[keys[4]] == "合成の現行" and keys[5] in reasons
     assert keys[1] in reasons and keys[2] in reasons
-    assert found["unreadable"] == 1
+    assert keys[6] not in reasons and keys[7] not in reasons
+    assert found["unreadable"] == 2
+    assert prep.changes(db, pid, start="2020-01-07", end="2020-01-08") == {
+        "items": [], "unreadable": 1, "more": False}

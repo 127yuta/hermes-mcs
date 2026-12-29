@@ -727,6 +727,8 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
 // prescription; origin {kind, label} for a draft read from elsewhere; doFrom, a source of 前回Do to start with;
 // used, the source keys and prescription IDs already saved in this sitting.
 function rxForm(patientId, record, onSaved, options = {}) {
+  record = rxCheckedTargets(record);
+  if (record?.unreadable_targets) return el("p", RX_MISSING_TARGET_NOTICE, "hc-caution", {role: "status"});
   let copiedFrom = options.copiedFrom || null;
   const form = el("form", null, "rx-form rx-workspace actor-restricted", {noValidate: true});
   form.actorTurn = 0;
@@ -1496,7 +1498,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           previous.version !== source.version || previous.voided_at) {
         message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice(); return;
       }
-      if (previous.unreadable_targets) {
+      if (rxCheckedTargets(previous).unreadable_targets) {
         message.textContent = "指示の対象の薬を特定できないため写していません。原本を確認してください。";
         if (document.activeElement === doButton) message.scrollIntoView?.({block: "nearest"});
         return;
@@ -2297,6 +2299,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     correcting = false;
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
+    // Loading the instructions retires the view drawn when the rows were replaced.
+    views.refresh();
     rowDraft?.reset();
     saved();
     delete received.dataset.draftClock;
