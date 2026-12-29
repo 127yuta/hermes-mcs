@@ -120,7 +120,8 @@ class UnconfirmedRegularStartsTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(with_auto, with_auto_before)
                 rp_map = {r["rp_no"]: r for r in result["lines"]}
-                self.assertEqual((result["invalidated"], result["invalidation_reason"], rp_map[1]["started_on"], rp_map[1]["origin"], rp_map[2]["origin"], rp_map[4]["origin"]), (inv, reason, "2026-01-16", "manual", None, None))
+                self.assertEqual((result["invalidated"], result["invalidation_reason"], rp_map[1]["started_on"], rp_map[1]["origin"], rp_map[2]["started_on"], rp_map[2]["origin"], rp_map[4]["started_on"], rp_map[4]["origin"], result["confirm_periods"], result["period_confirmed_history"], result["next_continuation_basis"]),
+                                 (inv, reason, "2026-01-16", "manual", None, None, None, None, False, False, None))
                 if inv:
                     for revived in (mod.undo_batch_start(result), mod.reconcile_previous_version(result, 2, previous_prescription_id=101)):
                         blocked = mod.apply_batch_start(revived, [1, 2], "2026-01-15")
