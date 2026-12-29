@@ -78,8 +78,7 @@ def _uses(rx, counts, line, key):
 
 def _display(rx, counts, deliveries, pos, edit, new_pos, after):
     _require(not edit.keys() - {"item_key", "proposal", "use_planned"}, f"adjustments.{pos}")
-    line = rx["lines"][pos - 1]
-    flags = rx.get("residual_day_reasons")
+    line, flags = rx["lines"][pos - 1], rx.get("residual_day_reasons")
     daily = (isinstance(flags, list) and len(flags) == len(rx["lines"]) and flags[pos - 1] == ""
              and line["line_kind"] == "regular" and line.get("interval_days") in (None, 1))
     key, hand, reasons = edit.get("item_key"), None, []
@@ -154,8 +153,7 @@ def _trace(rx, numbers, lines, review):
 
 def _instructions(rx, lines, groups, numbers, children):
     # Return links back to the original instructions, never an old decision or a confirmation to save.
-    pending = []
-    items = rx["instructions"]
+    pending, items = [], rx["instructions"]
     _require(isinstance(items, list) and len(items) <= instructions.MAX_INSTRUCTIONS, "instructions")
     for index, raw in enumerate(items, 1):
         try:
@@ -173,8 +171,11 @@ def _instructions(rx, lines, groups, numbers, children):
             if item["kind"] in COMPLEX_KINDS and ("value" in item or item.get("status") == "confirmed"):
                 period = item.keys() & {"starts_on", "ends_on", "timings"}
                 value = clean_complex(item["kind"], item.get("value"), scope, selected, lines, groups, targets, period=period)
-                mixed = [c["line_no"] for c in value.get("components", ()) if not c.get("separate_pack")]
-                _require(len({lines[n - 1]["rp_no"] for n in mixed}) <= 1, "targets")
+                mixed = {c["line_no"] for c in value.get("components", ()) if not c.get("separate_pack")}
+                if item["kind"] == "mixing" and "components" not in value:
+                    mixed = selected
+                destinations = {lines[n - 1]["rp_no"] for n in mixed}
+                _require(all(len(destinations.intersection(rps)) <= 1 for rps in children.values()), "targets")
         except ValueError:
             raise InvalidFields([f"instructions.{index}.targets"]) from None
         pending.append(dict(instruction_no=index, kind=item["kind"], targets=targets, positions=sorted(selected)))

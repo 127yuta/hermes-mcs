@@ -6,10 +6,11 @@ from pharmacy_rp_split_plan import plan
 from rx_testkit import line as drug
 
 
-def _case(drugs="AB", amount=2, **fields):
-    lines = [drug(f"合成薬{name}", drug_code=str(name), code_system="synthetic", mix_no=None, pack_exclusion="",
+def _case(drugs="AB", amount=2, *, rps=None, **fields):
+    lines = [drug(f"合成薬{name}", number, drug_code=str(name), code_system="synthetic", mix_no=None, pack_exclusion="",
                   started_on="2026-01-01", ended_on="2026-01-28", days=28, usage="毎朝夕", per_day=2, timings=["morning", "evening"],
-                  amount=str(amount), daily_quantity=amount, quantity_unit="錠", **fields) for name in drugs]
+                  amount=str(amount), daily_quantity=amount, quantity_unit="錠", **fields)
+             for name, number in zip(drugs, rps or [1] * len(drugs), strict=True)]
     rx = dict(patient_id=7, prescription_id=8, version=2, lines=lines, prep_groups=[], mixes=[], instructions=[],
               residual_day_reasons=[""] * len(lines), period_confirmed_by=3)
     count = dict(item_key=4, remaining=14, unit="錠", candidate_lines=[1], uses=[], reasons=[])
@@ -19,11 +20,10 @@ def _case(drugs="AB", amount=2, **fields):
 
 
 def _shorten(case, *positions):
-    for pos in positions:
-        case["adjustments"].setdefault(pos, {})
-    case["answer"] = dict(inquiry_id=5, patient_id=7, prescription_id=8, sent_prescription_version=2,
-                          expected_version=3, version=3, status="sent", answered_at="2026-01-01T08:00",
-                          days_by_line={p: 21 for p in positions})
+    answer = dict(inquiry_id=5, patient_id=7, prescription_id=8, sent_prescription_version=2,
+                  expected_version=3, version=3, status="sent", answered_at="2026-01-01T08:00",
+                  days_by_line={p: 21 for p in positions})
+    return dict(case, answer=answer, adjustments={p: {} for p in positions} | case["adjustments"])
 
 
 def _check(case, error=None):
@@ -45,7 +45,7 @@ def test_supply_only_then_prescription_change_with_original_numbers():
     row, = result["adjustments"]
     assert (row["prescribed_days"], row["proposal"]["days"], row["on_hand"]["days"]) == (28, 21, 7)
     assert row["state"] == "交付案" and row["planned_doses"] == 56 and result["lines"] == rx["lines"]
-    _shorten(case, 1)
+    case = _shorten(case, 1)
     case["answer"]["days_by_line"][2] = 28
     result = _check(case)
     row, = result["adjustments"]
@@ -142,14 +142,10 @@ def test_mix_is_indivisible_and_only_the_outside_drug_moves():
         dict(kind="schedule", targets=[dict(scope="rp", number=1)], status="confirmed", value={"pattern": "daily"}),
         dict(kind="packing", targets=[dict(scope="group", number=2)], status="unknown"),
         dict(kind="mixing", targets=[dict(scope="mix", number=1)], status="unknown")]
-    _shorten(case, 1)
-    _check(case, "mixes.1.rp_no")
-    _shorten(case, 1, 3)
-    together = _check(case)
+    _check(_shorten(case, 1), "mixes.1.rp_no")
+    together = _check(_shorten(case, 1, 3))
     assert together["mixes"][0]["ratio_text"] == "" and "mixes.1.ratio_text" in together["review"]
-    case["adjustments"] = {}
-    _shorten(case, 2)
-    result = _check(case)
+    result = _check(_shorten(dict(case, adjustments={}), 2))
     assert [r["drug_code"] for r in result["lines"]] == ["A", "B", "C"]
     row, = result["adjustments"]
     assert (row["old_line"], row["line_no"], row["rp_no"]) == (2, 3, 2)
@@ -164,8 +160,7 @@ def test_mix_is_indivisible_and_only_the_outside_drug_moves():
 
 
 def test_permissions_versions_and_unrepresentable_split_return_nothing():
-    case = _case(supplements=[dict(kind="2")])
-    _shorten(case, 1)
+    case = _shorten(_case(supplements=[dict(kind="2")]), 1)
     _check(dict(case, allowed=False), "permission")
     _check(dict(case, expected_version=1), "prescription_version")
     _check(dict(case, evidence=dict(case["evidence"], patient_id=1)), "prescription_version")
@@ -179,40 +174,48 @@ def test_permissions_versions_and_unrepresentable_split_return_nothing():
 
 def test_line_mixing_and_shared_single_dose_are_rechecked_after_split():
     case = _case()
-    _shorten(case, 1)
+
+    def blocked(targets, kind="mixing", **value):
+        case["rx"]["instructions"] = [dict(kind=kind, status="confirmed", targets=targets, value=value)]
+        _check(case)
+        _check(_shorten(case, 1), "instructions.1.targets")
+
     lines = [dict(scope="line", number=p) for p in (1, 2)]
-    for scope, method in (("same_rp", "at_use"), ("explicit_split", "compound")):
-        value = dict(method=method, mix_scope=scope)
-        case["rx"]["instructions"] = [dict(kind="mixing", status="confirmed", targets=lines, value=value)]
-        _check(dict(case, answer=None))
-        _check(case, "instructions.1.targets")
+    blocked(lines, method="at_use", mix_scope="same_rp")
+    blocked(lines, method="compound", mix_scope="explicit_split")
     quantity = dict(amount="1", unit="g", basis="product", meaning="day")
     for targets in (lines, [dict(scope="rp", number=1)]):
+        blocked(targets, method="at_use")
         parts = [dict(line_no=p, product_quantity=quantity) for p in (1, 2)]
-        value = dict(dosage_form="powder", method="compound", components=parts, packets=dict(count=56, packets_per_dose=1))
-        case["rx"]["instructions"] = [dict(kind="powder_liquid_mix", status="confirmed", targets=targets, value=value)]
-        _check(dict(case, answer=None))
-        _check(case, "instructions.1.targets")
+        blocked(targets, "powder_liquid_mix", dosage_form="powder", method="compound",
+                components=parts, packets=dict(count=56, packets_per_dose=1))
         parts[0]["separate_pack"] = True
-        _check(case)
+        _check(_shorten(case, 1))
     case = _case(amount=1, single="1/2", supplements=[dict(kind="7", text="1回1錠")])
     _check(case)
-    _shorten(case, 1)
-    _check(case, "lines.1.direction.single.1")
+    _check(_shorten(case, 1), "lines.1.direction.single.1")
+
+
+def test_at_use_across_existing_rps_allows_supply_and_shortening_an_unmixed_drug():
+    for scope in ("line", "rp"):
+        case = _case("ABC", rps=[1, 2, 2])
+        targets = [dict(scope=scope, number=p) for p in (1, 2)]
+        value = dict(method="at_use", components=[dict(line_no=p, ratio="1") for p in (1, 2)])
+        case["rx"]["instructions"] = [dict(kind="mixing", status="confirmed", targets=targets, value=value)]
+        _check(case)
+        assert [r["rp_no"] for r in _check(_shorten(case, 3))["lines"]] == [1, 2, 3]
 
 
 def test_rp_group_and_mix_limits_are_atomic():
-    case = _case(range(60))
+    case = _case(range(60), rps=range(1, 61))
     rx = case["rx"]
-    rx["lines"] = [dict(line, rp_no=number) for number, line in enumerate(rx["lines"], 1)]
     rx["prep_groups"] = [dict(group_no=i, kind="one_pack", positions=[i]) for i in range(1, 21)]
     assert _check(case)["lines"][-1]["rp_no"] == rp.MAX_RP
     rx["prep_groups"].append(dict(group_no=21, kind="one_pack", positions=[21]))
     _check(case, "prep_groups")
     rx["prep_groups"] = []
     rx["lines"].append(dict(rx["lines"][-1], drug_code="60"))
-    _shorten(case, 60)
-    _check(case, "rp_limit")
+    _check(_shorten(case, 60), "rp_limit")
     case = _case(range(42))
     for p, line in enumerate(case["rx"]["lines"]):
         line["mix_no"] = p // 2 + 1
@@ -221,12 +224,10 @@ def test_rp_group_and_mix_limits_are_atomic():
 
 
 def test_later_rp_and_mix_move_together_and_bad_links_block_the_whole_plan():
-    case = _case("ABCD")
+    case = _shorten(_case("ABCD", rps=[1, 1, 2, 2]), 1)
     rx = case["rx"]
-    for row in rx["lines"][2:]:
-        row.update(rp_no=2, mix_no=1)
+    rx["lines"][2]["mix_no"] = rx["lines"][3]["mix_no"] = 1
     rx["mixes"] = [dict(mix_no=1, rp_no=2, ratio_text="1:2")]
-    _shorten(case, 1)
     result = _check(case)
     assert [r["rp_no"] for r in result["lines"]] == [1, 2, 3, 3]
     assert result["mixes"][0]["rp_no"] == 3 and result["mixes"][0]["ratio_text"] == "1:2"
