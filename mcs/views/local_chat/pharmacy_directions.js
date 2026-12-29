@@ -213,7 +213,8 @@ function rxUsageSearch(usage, form, choose, status, id, sameChoices = null) {
     if (composing) {event.stopPropagation(); return;}
     const menuKey = (event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey) ||
       event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
-    if (menuKey) {
+    const submitKey = event.key === "Enter" && (event.ctrlKey || event.metaKey);
+    if (menuKey || submitKey) {
       if (isChoosing()) {event.preventDefault(); event.stopPropagation(); return;}
       if (passive && menu.children.length) close();
       return;

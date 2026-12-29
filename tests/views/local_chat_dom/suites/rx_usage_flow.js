@@ -631,19 +631,44 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
     focusUsage(krp2); h.press(keyForm, "ArrowDown");
     assert.equal(krp2.directions.choosing(), true);
     const beforeRows = kg.rowsOf(krp2).length;
+    // Leave reception issued_on empty: active choosing must not jump focus to missing fields, open menus, or submit.
+    const issued = keyForm.querySelector('[name="issued_on"]'), summary = keyForm.querySelector(".form-problems");
+    h.type(keyForm, "", issued);
+    focusUsage(krp2); h.press(keyForm, "ArrowDown");
+    assert.ok(document.activeElement === krp2.inputs.usage);
     h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
     h.press(keyForm, "Enter", {shiftKey: true}); h.press(keyForm, "Enter", {ctrlKey: true});
     assert.equal(menuOpens, 1, "active selection blocks Alt+Enter / ContextMenu / Shift+F10");
     assert.equal(kg.rowsOf(krp2).length, beforeRows, "active selection blocks Shift+Enter");
+    assert.ok(document.activeElement === krp2.inputs.usage, "Ctrl+Enter during active choosing must not jump to reception");
+    assert.equal(summary.hidden, true, "Ctrl+Enter during active choosing must not show missing-field summary");
     assert.equal(h.posts.length, 0, "active selection blocks Ctrl+Enter submission");
+    // After Escape closes candidates, Ctrl+Enter resumes normal missing-field guidance.
+    h.press(keyForm, "Escape");
+    assert.equal(krp2.directions.choosing(), false);
+    h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(summary.hidden, false, "Ctrl+Enter after Escape shows normal missing-field summary");
+    assert.ok(document.activeElement === summary, "Ctrl+Enter after Escape focuses missing-field summary");
+    // Passive display alone does not block normal Ctrl+Enter guidance either.
+    focusUsage(krp2); assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 1);
+    assert.equal(krp2.directions.choosing(), false);
+    h.press(keyForm, "Enter", {ctrlKey: true});
+    assert.equal(summary.hidden, false, "passive display keeps normal Ctrl+Enter guidance");
+    assert.ok(document.activeElement === summary, "passive display focuses missing-field summary on Ctrl+Enter");
+    assert.equal(krp2.querySelectorAll(".rx-usage-same").length, 0, "Ctrl+Enter closes passive candidates");
+    focusUsage(krp2);
     krp2.inputs.usage.dispatchEvent(new StubEvent("compositionstart", {target: krp2.inputs.usage}));
     h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    h.press(keyForm, "Enter", {ctrlKey: true});
     assert.equal(menuOpens, 1, "IME composing blocks row/RP menu shortcuts");
+    assert.ok(document.activeElement === krp2.inputs.usage, "IME composing blocks Ctrl+Enter jump");
     krp2.inputs.usage.dispatchEvent(new StubEvent("compositionend", {target: krp2.inputs.usage}));
     h.type(keyForm, "あさ", krp2.inputs.usage);
     assert.equal(krp2.directions.choosing(), true, "pending lookup marks choosing active");
     h.press(keyForm, "Enter", {altKey: true}); h.press(keyForm, "ContextMenu"); h.press(keyForm, "F10", {shiftKey: true});
+    h.press(keyForm, "Enter", {ctrlKey: true});
     assert.equal(menuOpens, 1, "search debounce blocks row/RP menu shortcuts");
+    assert.ok(document.activeElement === krp2.inputs.usage, "search debounce blocks Ctrl+Enter jump");
     assert.equal(h.posts.length, 0);
   } finally {h.restore();}
 }
