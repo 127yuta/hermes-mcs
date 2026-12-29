@@ -342,6 +342,63 @@ async function checkInterruptedCopy() {
   }
 }
 
+async function checkCopyWhileParked() {
+  for (const changeAccess of [false, true]) await copyWhileParked(changeAccess);
+}
+
+async function copyWhileParked(changeAccess) {
+  const h = rxWorkspaceHarness(), record = rxPreviousRecord({effective_source_id: 17});
+  const page = {items: [record], previous: [sourceOf(record)], more: false};
+  h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+  h.answers[route] = page;
+  const card = h.run("rxHistory")(1, () => true, () => {});
+  document.body.append(card);
+  try {
+    await settle();
+    let list;
+    const checks = [];
+    h.answers[route] = params => {
+      if (!params.id) return new Promise(resolve => {list = resolve;});
+      checks.push(params);
+      if (checks.length === 1) return page;
+      const changed = {...record, version: 4};
+      return {items: [changed], previous: [sourceOf(changed)]};
+    };
+    card.openPrevious(page.previous[0]);
+    const form = card.querySelector(".rx-workspace");
+    button(card, "別の処方をQRで撮る").click();
+    const back = card.querySelector(".rx-parked-resume");
+    back.focus();
+    if (changeAccess) h.model.meta.write_level = "nonclinical_write";
+    list(page);
+    await settle();
+    const suggestion = form.querySelector(".rx-start-suggestion");
+    assert.equal(checks.length, 1);
+    assert.ok(suggestion.hidden && suggestion.disabled && document.activeElement === back);
+    back.click();
+    await settle();
+    if (changeAccess) {
+      assert.equal(checks.length, 1, "the new copy keeps the access conditions at interruption");
+      assert.ok(suggestion.hidden && suggestion.disabled && !form.entryResume.ready());
+      h.model.meta.write_level = "clinical_confirm";
+      form.focusEntry();
+      await settle();
+    }
+    assert.deepEqual(checks.map(({id, previous}) => [id, previous]), [[7, "1"], [7, "1"]]);
+    assert.ok(!form.querySelector(".rx-entry-return").hidden);
+    suggestion.click();
+    assert.equal(form.querySelector('[name="start_all"]').value, "");
+    assert.ok(form.grid.collect().lines.every(line => !line.started_on));
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length + h.created().length, 0);
+  } finally {
+    card.querySelector(".rx-scan")?.leave();
+    card.remove();
+    h.restore();
+  }
+}
+
 async function checkUnreadableTargets() {
   const h = rxWorkspaceHarness();
   try {
@@ -429,5 +486,5 @@ async function checkRecheckAfterInterruption() {
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
-  checkCopyApprovalAfterUnlock].map(test =>
+  checkCopyApprovalAfterUnlock, checkCopyWhileParked].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));

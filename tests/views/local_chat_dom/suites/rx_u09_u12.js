@@ -936,7 +936,12 @@ async function checkInterruptedPreview() {
 
 async function checkReviewAcrossQr() {
   const hidden = document.hidden;
-  for (const mode of ["edit", "period", "do"]) {
+  for (const [mode, order, fail] of [
+    ["edit", "changed"], ["period", "changed"], ["do", "changed"],
+    ["edit", "first"], ["edit", "first", true], ["edit", "last"], ["edit", "last", true],
+    ["edit", "never"], ["period", "never"],
+  ]) {
+    const changed = order === "changed";
     const h = rxWorkspaceHarness({pharmacist: true});
     const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null,
       lines: [rxElectronicLine("見本錠A", {days: 28, started_on: "2026-11-20", ended_on: "2026-12-17"})],
@@ -962,7 +967,7 @@ async function checkReviewAcrossQr() {
       if (mode === "edit") h.type(form, "2", form.grid.rows()[0].inputs.amount);
       const checks = [];
       const interrupt = () => {
-        h.answers[route] = params => params.id ? new Promise(resolve => checks.push(resolve)) :
+        h.answers[route] = params => params.id ? new Promise((resolve, reject) => checks.push({resolve, reject})) :
           {items: [record], previous: [record]};
         document.hidden = true;
         form.entryVisibility(true);
@@ -979,29 +984,125 @@ async function checkReviewAcrossQr() {
       else action = form.onsubmit({preventDefault() {}});
       await settle();
       assert.equal(checks.length, 1, mode);
+      let finished = false;
+      action?.then(() => {finished = true;});
       button(card, "別の処方をQRで撮る").click();
       assert.ok(card.querySelector(".rx-scan") && !card.querySelector(".rx-scan").hidden);
+      if (!changed) {
+        await settle();
+        assert.ok(finished, "parking retires the approval without waiting for the old read");
+      }
+      const compared = [];
+      h.writes["pharmacy/prescription.preview"] = body => {
+        compared.push(body.expected_version);
+        return rxChecked(body, {previous: {issued_on: "2026-10-10", institution: "合成の再比較"}});
+      };
       card.querySelector(".rx-parked-resume").click();
       await settle();
-      const latest = {...record, version: record.version + 1};
-      checks[1]?.({items: [latest], previous: [latest]});
-      await settle();
-      checks[0]({items: [record], previous: [record]});
-      await settle();
       assert.equal(checks.length, 2, "the QR round trip must invalidate the pending read");
+      const elsewhere = card.querySelector(".rx-parked-scan-resume");
+      elsewhere.focus();
+      const stale = () => fail ? checks[0].reject(new Error("offline")) : checks[0].resolve({items: [record], previous: [record]});
+      if (order === "first") {stale(); await settle();}
+      assert.equal(form.entryResume.ready(), false);
+      assert.deepEqual(compared, []);
+      const latest = changed ? {...record, version: record.version + 1} : record;
+      checks[1].resolve({items: [latest], previous: [latest]});
+      await settle();
+      if (order === "last" || changed) stale();
       await action;
       await settle();
       assert.equal(h.posts.filter(([path]) => /prescription\.(confirm-periods|create|update)$/.test(path)).length, 0, mode);
       assert.equal(checks.length, 2, mode);
-      assert.ok(!form.querySelector(".rx-entry-return").hidden);
+      assert.ok(document.activeElement === elsewhere);
+      assert.equal(form.querySelector(".rx-entry-return").hidden, !changed);
+      if (!changed) {
+        assert.ok(!form.querySelector(".rx-main-area").inert && form.entryResume.ready());
+        assert.deepEqual(compared, [record.version]);
+        assert.match(content(form.querySelector(".rx-outlook")), /合成の再比較/);
+      }
       if (mode === "do") {
         suggestion.click();
         assert.equal(form.querySelector('[name="start_all"]').value, "");
       }
-      if (mode === "edit") assert.equal(form.grid.rows()[0].inputs.amount.value, "2");
+      if (mode === "edit") {
+        assert.equal(form.grid.rows()[0].inputs.amount.value, "2");
+        assert.match(content(form.querySelector(".rx-next")), /送信していません/);
+        if (order === "never") {
+          h.review(options => options.collect());
+          await form.onsubmit({preventDefault() {}});
+          assert.deepEqual(h.updated().map(([, body]) => body.expected_version), [record.version]);
+        }
+      }
     } finally {
+      card.querySelector(".rx-scan")?.leave();
       card.remove();
       document.hidden = hidden;
+      h.restore();
+    }
+  }
+}
+
+async function checkConfirmedWhileParked() {
+  for (const duringRefresh of [false, true]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const route = "hc/pharmacy/prescriptions", op = "pharmacy/prescription.confirm-periods";
+    const record = rxPreviousRecord({effective_source_id: 21, prep_groups: [], mixes: [], rp_numbers: [1],
+      lines: [rxElectronicLine("見本錠A", {days: 28, started_on: "2026-11-20", ended_on: "2026-12-17"})]});
+    const other = {...record, effective_source_id: 22, prescription_id: 8, institution: "合成別院"};
+    const page = {items: [record], previous: [record, other], more: false};
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.answers[route] = page;
+    const card = h.run("rxHistory")(1, () => true, () => {});
+    document.body.append(card);
+    try {
+      await settle();
+      card.openPrevious(record);
+      await settle();
+      const form = card.querySelector(".rx-workspace");
+      const submit = () => form.onsubmit({preventDefault() {}});
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      form.querySelector(".rx-start-suggestion").click();
+      await settle();
+      h.review(options => {
+        const box = options.controls?.map(node => node.querySelector('[name="confirm_periods"]')).find(Boolean);
+        if (box) box.checked = false;
+        return options.collect ? options.collect() : true;
+      });
+      await submit();
+      assert.ok(form.querySelector(".rx-do-next"));
+      const confirmed = {...h.created()[0][1].values, prescription_id: 50, version: 2,
+        period_confirmed_at: 1796000000, period_confirmed_by: 1};
+      let finish, refreshed;
+      h.writes[op] = () => new Promise(resolve => {finish = () => resolve({ok: true, data: {record: confirmed}});});
+      const confirming = button(form, "服用期間を確定する（薬剤師）").onclick();
+      await settle();
+      button(card, "別の処方をQRで撮る").click();
+      const back = card.querySelector(".rx-parked-resume");
+      back.focus();
+      const checks = [];
+      h.answers[route] = params => {
+        if (!params.id) return duringRefresh && !refreshed ? new Promise(resolve => {refreshed = resolve;}) : page;
+        checks.push(params.id);
+        return {items: [confirmed]};
+      };
+      finish();
+      await settle();
+      assert.ok(document.activeElement === back && card.querySelector(".hc-adder").hidden);
+      assert.deepEqual(checks, []);
+      back.click();
+      if (duringRefresh) refreshed(page);
+      await confirming;
+      await settle();
+      assert.deepEqual(checks, [50]);
+      assert.ok(form.entryResume.ready() && form.querySelector(".rx-entry-return").hidden);
+      h.type(form, "合成の訂正", form.querySelector('[name="note"]'));
+      await submit();
+      assert.deepEqual(h.updated().map(([, body]) => [body.id, body.expected_version]), [[50, 2]]);
+      assert.equal(h.posts.filter(([path]) => path.endsWith(op)).length, 1);
+    } finally {
+      card.querySelector(".rx-scan")?.leave();
+      card.remove();
       h.restore();
     }
   }
@@ -1113,6 +1214,7 @@ async function checkInterruptionInReview() {
 module.exports = [
   whenPharmacy(collected("u09_interrupt_review", checkInterruptionInReview)),
   whenPharmacy(collected("u09_interrupt_park", checkReviewAcrossQr)),
+  whenPharmacy(collected("u09_confirm_parked", checkConfirmedWhileParked)),
   whenPharmacy(collected("u09_interrupt_preview", checkInterruptedPreview)),
   whenPharmacy(collected("u09_recovery_and_protection", checkU09RecoveryAndProtection)),
   whenPharmacy(collected("u09_return_to_instruction", checkReturnToInstruction)),
