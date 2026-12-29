@@ -1937,12 +1937,14 @@ async function checkInterruptedPeriodNotice(kind, timing) {
     if (timing === "returned") {fail(); await settle();}
     await action;
     await settle();
-    const statusText = content(form.querySelector(".rx-period-status"));
+    const statusNode = form.querySelector(".rx-period-status").children.find(node => node.getAttribute("role") === "status");
+    const statusText = content(statusNode);
     if (kind === "med") {
       assert.match(statusText, /薬の変更1の旧指示を確認できないため、服用期間を確定できません/);
       assert.equal(confirm.disabled, false);
     } else {
-      assert.ok(statusText.length > 0 && confirm.disabled);
+      assert.match(statusText, /保存結果を確認できませんでした/);
+      assert.equal(confirm.disabled, true);
     }
     // Returning from a second interruption must keep the refusal notice for the same edition.
     document.hidden = true;
@@ -1950,7 +1952,7 @@ async function checkInterruptedPeriodNotice(kind, timing) {
     document.hidden = false;
     form.entryVisibility(false);
     await settle();
-    assert.equal(content(form.querySelector(".rx-period-status")), statusText);
+    assert.equal(content(statusNode), statusText);
     assert.equal(confirm.disabled, kind !== "med");
   } finally {
     document.hidden = hidden;
