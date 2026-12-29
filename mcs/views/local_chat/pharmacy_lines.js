@@ -68,7 +68,8 @@ function rxPriorInstructionLabel(entry) {
   const uncertain = rxInstructionAxes(entry.uncomparable_axes);
   const status = entry.status === "different" ? "変更あり" : entry.status === "same" ? "変更なし" : "照合できず・要確認";
   const fields = [changed, uncertain && "要確認 " + uncertain].filter(Boolean);
-  return {kind, status, axes: fields.length ? "（" + fields.join("、") + "）" : ""};
+  return {kind, status, axes: fields.length ? "（" + fields.join("、") + "）" : "",
+    interval: rxPrnIntervalComparison(entry, "前回", "今回")};
 }
 const RX_IX_STATES = {
   confirmed: "確定指示",
@@ -185,6 +186,36 @@ function rxInstructionMixture(v) {
   return lines;
 }
 
+// Use the original unit in every view. The daily limit is checked in that unit too.
+const RX_PRN_INTERVALS = {
+  min_interval_hours: {unit: "時間", max: 720, day: 24},
+  min_interval_minutes: {unit: "分", max: 43200, day: 1440},
+};
+const rxIsMinutePrn = item => item?.kind === "schedule" && item.status === "confirmed" &&
+  item.value?.pattern === "prn_conditional" && Object.hasOwn(item.value, "min_interval_minutes");
+const rxHasPrnMinutes = items => Array.isArray(items) && items.some(rxIsMinutePrn);
+
+function rxPrnNumber(value, unit, max) {
+  const valid = Number.isInteger(value) && value > 0 && value <= max;
+  const missing = value == null || value === "";
+  return {text: missing ? "未記載" : valid ? value + unit : value + "（要確認）", valid, missing};
+}
+
+function rxPrnInterval(value) {
+  const keys = Object.keys(RX_PRN_INTERVALS).filter(key => Object.hasOwn(value, key));
+  if (keys.length > 1) return {text: "単位重複（要確認）", valid: false};
+  const key = keys[0] || "min_interval_hours";
+  const {unit, max, day} = RX_PRN_INTERVALS[key];
+  const interval = rxPrnNumber(value[key], unit, max);
+  return {...interval, conflict: interval.valid && (value.max_per_day - 1) * value[key] >= day};
+}
+
+function rxPrnIntervalComparison(entry, before, after) {
+  const pair = entry.prn_intervals;
+  if (entry.kind !== "schedule" || !pair?.before || !pair.after) return "";
+  return "最短間隔　" + before + " " + rxPrnInterval(pair.before).text + " → " + after + " " + rxPrnInterval(pair.after).text;
+}
+
 function rxInstructionPeriod({starts_on, ends_on}) {
   return rxInstructionLine(starts_on && "適用開始 " + starts_on, ends_on && "適用終了 " + ends_on);
 }
@@ -196,7 +227,7 @@ function rxInstructionSchedule(v) {
     v.cycles && v.cycles + "周期", ({on: "服用から", off: "休薬から", unknown: "開始時点不明"})[v.phase],
     ({increase: "漸増", decrease: "漸減", custom: "個別に指定"})[v.direction],
     v.max_times && "投与可能回数 " + v.max_times + "回", v.max_per_day && "1日の上限 " + v.max_per_day + "回",
-    v.min_interval_hours && "最短間隔 " + v.min_interval_hours + "時間"];
+    v.pattern === "prn_conditional" && "最短間隔 " + rxPrnInterval(v).text];
   if (v.dates?.length > 3) parts.push(v.dates.join("・"));
   const lines = [rxInstructionLine(...parts)];
   for (const [index, step] of (v.steps || []).entries()) {
@@ -295,6 +326,7 @@ function rxInstructionSummary(item, rx) {
     if (v.dates?.length) parts.push(v.dates.length < 4 ? v.dates.join("・") : v.dates.length + "日指定");
     if (v.steps?.length) parts.push(`${v.steps.length}段階`);
     if (rx) details.push(...rxInstructionSchedule(v));
+    else if (v.pattern === "prn_conditional") parts.push((item._needsReconfirm ? "前回の" : "") + "最短間隔 " + rxPrnInterval(v).text);
   } else if (item.kind === "packing") {
     if (rx) parts[0] = "包装";
     parts.push(({one_pack: "一包化", separate: "別包", excluded: "包外"})[v.method], v.group_label);

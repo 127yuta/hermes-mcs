@@ -407,7 +407,9 @@ async function checkPrescriptionSplitInstructions() {
     const shared = {form: "5", entry, unit: "mL", route: "intravenous", administration: "合成指示"};
     const first = rxElectronicLine("合成注射A", {...shared, amount: "10"});
     const second = rxElectronicLine("合成注射B", {...shared, drug_code: "690000002", amount: "15"});
-    const source = lines => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
+    // As the real read does: a verified usage keeps its forms, so restoring the form keeps the selection (#1726).
+    const source = lines => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [],
+      direction_masters: {[entry.code]: entry}});
     const open = async lines => {
       const form = h.run("rxForm")(1, source(lines), () => {});
       await settle();

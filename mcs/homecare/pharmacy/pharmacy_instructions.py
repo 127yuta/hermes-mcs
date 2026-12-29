@@ -33,7 +33,7 @@ import pharmacy_staff
 MAX_INSTRUCTIONS = 240
 MAX_STEPS = 20
 PRN_INTERVAL_MINUTES_MAX = 43200
-# #1732: 分指定の新規書込みは旧クライアント識別と入力画面(#1733)が整うまで既定で閉じる。
+# 提供開始までは無効。読取・比較は停止中も原表記を保つ。
 PRN_INTERVAL_MINUTES_ENABLED = False
 _FIELDS = {"kind", "status", "origin", "targets", "starts_on", "ends_on", "timings", "value"}
 _STATES = ("unknown", "not_applicable", "omitted", "none", "conflict", "confirmed")
@@ -570,9 +570,7 @@ def _clean_titration_steps(raw, period, calendar_days):
     return steps
 
 
-def _schedule(value, scope, period, *, allow_prn_interval_minutes=None):
-    if allow_prn_interval_minutes is None:
-        allow_prn_interval_minutes = PRN_INTERVAL_MINUTES_ENABLED
+def _schedule(value, scope, period, *, allow_prn_interval_minutes=False):
     if scope not in ("prescription", "rp", "line"):
         raise FieldValueError("targets")
     if not isinstance(value, dict):
@@ -686,7 +684,7 @@ def _schedule(value, scope, period, *, allow_prn_interval_minutes=None):
                 raise FieldValueError("min_interval_hours")
             result["min_interval_hours"] = interval
         if "min_interval_minutes" in value:
-            if not allow_prn_interval_minutes:
+            if allow_prn_interval_minutes is not True:
                 raise FieldValueError("min_interval_minutes")
             interval_min = clean_positive_int(
                 value["min_interval_minutes"], "min_interval_minutes", maximum=PRN_INTERVAL_MINUTES_MAX)
@@ -792,7 +790,7 @@ def _processing(value, scope, selected, groups, targets):
     return result
 
 
-def _one(raw, lines, groups, mixes, before, copied_from, read, *, allow_prn_interval_minutes=None):
+def _one(raw, lines, groups, mixes, before, copied_from, read, *, allow_prn_interval_minutes=False):
     if not isinstance(raw, dict) or raw.keys() - _FIELDS:
         raise FieldValueError("fields")
     kind = raw.get("kind")
@@ -928,7 +926,7 @@ def _check_conflicts(accepted, item, selected, lines, *, unchanged=False):
 
 
 def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from=None, read=None,
-          allow_prn_interval_minutes=None):
+          allow_prn_interval_minutes=False):
     """Validate against the new line set. Never carry old position references to a new set implicitly."""
     if not isinstance(raw, list) or len(raw) > MAX_INSTRUCTIONS:
         raise InvalidFields(["instructions"])
