@@ -446,11 +446,13 @@ function rxGrid(record, options = {}) {
       const sameName = Boolean(line.drug_name?.trim()) && line.drug_name.trim() === row.inputs.drug_name.value.trim();
       return sameCode || sameName;
     };
-    const sourceCount = new Map();
+    const sourceCount = new Map(), rxCount = new Map();
     if (cmpRows) {
       for (const r of cmpRows) {
-        if (Number.isInteger(r.source_position) && r.status !== "dispensed_only" && r.status !== "not_in_dispensed") {
-          sourceCount.set(r.source_position, (sourceCount.get(r.source_position) || 0) + 1);
+        if (r.status === "dispensed_only" || r.status === "not_in_dispensed") continue;
+        if (Number.isInteger(r.source_position)) sourceCount.set(r.source_position, (sourceCount.get(r.source_position) || 0) + 1);
+        if (Number.isInteger(r.prescription_position) && Number.isInteger(r.source_position)) {
+          rxCount.set(r.prescription_position, (rxCount.get(r.prescription_position) || 0) + 1);
         }
       }
     }
@@ -473,7 +475,7 @@ function rxGrid(record, options = {}) {
         if (matches.length === 1) {
           const match = matches[0];
           const srcPos = match.source_position;
-          if (!Number.isInteger(srcPos) || sourceCount.get(srcPos) === 1) {
+          if (!Number.isInteger(srcPos) || (sourceCount.get(srcPos) === 1 && rxCount.get(pos) === 1)) {
             const dispLine = Number.isInteger(srcPos) ? dispLines[srcPos - 1] : match.dispensed;
             const ok = regLines ? (Number.isInteger(srcPos) || sameDrug(match.prescribed || dispLine, row)) : sameDrug(match.prescribed || dispLine, row);
             const dispDays = dispLine?.days;
