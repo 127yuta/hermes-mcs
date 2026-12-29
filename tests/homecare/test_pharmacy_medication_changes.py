@@ -56,9 +56,9 @@ def _world(db):
 
 
 class _World:
-    def __init__(self, db):
+    def __init__(self, db, *, staff_and_patient=None):
         self.db = db
-        self.actor, self.pid = kit.staff_and_patient(db)
+        self.actor, self.pid = staff_and_patient or kit.staff_and_patient(db)
         self.serial = 0
 
     def write(self, op, body, *, actor=None, allowed=None, method="session"):
@@ -164,6 +164,31 @@ def test_existing_prescriptions_keep_the_same_public_shape_after_migration(tmp_p
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
+class TestPaperMedicationChanges(TestCase):
+    def test_removed_paper_row_with_the_same_directions_as_the_corrected_row(self):
+        import test_pharmacy_paper_trace as trace
+
+        case = trace.TestPaperTrace()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        old = case.save(case.request("repeated_paper", row_ids=(1, 3), excluded=(2,)))
+        w = _World(case.db, staff_and_patient=(case.actor, case.pid))
+        origin = {**old["paper_origin"], "trace": {"row_ids": [1], "excluded": [2, 3]}}
+        edit = {"paper_origin": origin, "lines": [dict(old["lines"][1], rp_no=1)], "prep_groups": [], "mixes": []}
+        current = w.update(old, **edit, medication_changes=[_item(role="new")])
+        retained = _item("hold", previous=_ref(current))
+        request = {"id": current["prescription_id"], "expected_version": current["version"],
+                   "values": dict(edit, medication_changes=[*current["medication_changes"], retained])}
+        for op in ("prescription.preview", "prescription.update"):
+            with self.assertRaises(InvalidFields) as rejected:
+                w.write(op, request)
+            assert rejected.exception.fields == ["medication_changes.2.previous"]
+        removed = _item("hold", previous=_ref(old, 2))
+        saved = w.update(current, **edit, medication_changes=[*current["medication_changes"], removed])
+        assert saved["medication_changes"][1]["previous"] == _ref(old, 2)
+        assert saved["paper_origin"]["trace"] == origin["trace"]
+
+
 class TestMedicationChanges(TestCase):
     def setUp(self):
         folder = self.enterContext(TemporaryDirectory())
@@ -250,6 +275,26 @@ class TestMedicationChanges(TestCase):
         source, = w.regular("2027-01-06")
         assert source["positions"] == [1] and source["rows"][0]["references"] == []
         w.write("prescription.create", w.request(**_copy(w, source, "2027-01-06", [evening], positions=[1])))
+
+    def test_one_earlier_row_matches_one_course_but_not_two_after_reviewing_the_dose(self):
+        w = self.w
+        first = _drug("A", days=7, started_on="2027-01-01", ended_on="2027-01-07")
+        old = w.create("2027-01-01", [first])
+        current = w.update(old, lines=[first, first], prep_groups=[], mixes=[])
+        hold = _item("hold", previous=_ref(old))
+        for change in ({"dosage": dict(first["dosage"], amount="1.01")},
+                       {"rp_no": 2, "started_on": "2027-01-02"}, {"rp_no": 2, "ended_on": "2027-01-08"}):
+            values = {"lines": [first, {**first, **change}], "prep_groups": [], "mixes": [], "medication_changes": [hold]}
+            request = {"id": current["prescription_id"], "expected_version": current["version"], "values": values}
+            for op in ("prescription.preview", "prescription.update"):
+                with self.assertRaises(InvalidFields) as rejected:
+                    w.write(op, request)
+                assert rejected.exception.fields == ["medication_changes.1.previous"]
+        for amount in ("1.0", "０１．００", "1"):
+            second = dict(first, dosage=dict(first["dosage"], amount=amount))
+            current = w.update(current, lines=[first, second], prep_groups=[], mixes=[], medication_changes=[hold])
+            assert current["lines"][1]["dosage"]["amount"] == "1"
+            assert current["medication_changes"][0]["previous"] == _ref(old)
 
     def test_repeated_courses_need_the_same_positions_and_mixes_to_be_retained(self):
         w = self.w

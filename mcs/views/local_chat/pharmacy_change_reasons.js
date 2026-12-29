@@ -242,10 +242,35 @@ function rxMedicationValue(entry, rows) {
   return {...item, ...(next && {position: next.position}), ...(old && {previous: rxMedicationRef(old)})};
 }
 
+// Like _bind_instructions, project the links of the registered edition and
+// its correction only. Earlier editions keep their own stored line fields.
+function rxMedicationCourses(grid, current, rows) {
+  const registered = rxMedicationStored(current);
+  const bound = current.instructions?.length || current.medication_changes?.length;
+  const trace = bound ? current.paper_origin?.trace?.row_ids : null;
+  const copied = bound && !current.paper_origin && current.lines.some(line => line.portion_codes?.some(Boolean));
+  const links = new Map();
+  for (const {line, position} of registered) {
+    const codes = bound && current.paper_origin ? rxViewPortionCodes(line, current, position) : line.portion_codes;
+    links.set(position, {origin_position: copied ? position : trace?.[position - 1],
+      portion_codes: codes?.some(Boolean) ? codes : null});
+  }
+  // collect omits blank rows and renumbers RPs and mixes. The display index
+  // already identifies the original row even after a move or a deletion.
+  const lines = grid.collect().lines.map((line, i) => {
+    const dose = line.dosage;
+    const dosage = {...dose, amount: rxReviewedAmount(dose.amount), single: rxReviewedAmount(dose.single),
+      portions: dose.portions.map(value => rxReviewedAmount(value)), conversion: rxReviewedAmount(dose.conversion, true),
+      unit: dose.unit.normalize("NFKC"), standard_unit: dose.standard_unit.normalize("NFKC")};
+    return {...line, dosage, ...links.get(rows[i].original?.position)};
+  });
+  return {registered, lines, links};
+}
+
 // Match pharmacy_instructions.course_line_keys across two complete editions.
 // A single course can move. Repeats are identifiable only at the same position
 // with the same layout of every occurrence, including the one being corrected.
-function rxMedicationChoices(source, lines, after) {
+function rxMedicationChoices(source, lines, after, links) {
   const courses = [];
   function locate(line, position, side) {
     // The server derives the display dose from the structured dosage.
@@ -262,7 +287,7 @@ function rxMedicationChoices(source, lines, after) {
     return course;
   }
   lines.forEach((line, i) => locate(line, i + 1, "live"));
-  const keys = source.map(row => locate(row.line, row.position, "old"));
+  const keys = source.map(row => locate({...row.line, ...links?.get(row.position)}, row.position, "old"));
   return source.filter((row, i) => {
     const {old, live} = keys[i];
     if (old.length === 1 && live.length === 1) return live[0][0] === after?.position;
@@ -565,13 +590,8 @@ function rxMedicationEditor(grid, patient, current) {
       return key;
     };
     for (const row of rows) if (row.key !== after?.key) add(row);
-    const registered = current ? rxMedicationStored(current) : [];
-    // Use the same named rows and renumbered RPs and mixes as the submitted prescription.
-    const lines = current && grid.collect().lines.map((line, i) => {
-      const row = rows[i], codes = rxViewPortionCodes(row.line, row.rx, row.displayPosition);
-      return codes?.some(Boolean) ? {...line, portion_codes: codes} : line;
-    });
-    if (current) for (const row of rxMedicationChoices(registered, lines, after)) add(row);
+    const courses = current && rxMedicationCourses(grid, current, rows);
+    if (courses) for (const row of rxMedicationChoices(courses.registered, courses.lines, after, courses.links)) add(row);
     if (previous) for (const row of rxMedicationStored(previous)) add(row);
     if (original) {
       const selected = rxMedicationResolve(original, rows) || original;
@@ -748,7 +768,7 @@ function rxMedicationEditor(grid, patient, current) {
         try {
           const archived = await rxMedicationOriginals(current, version);
           if (!valid() || !sameRows()) return;
-          const choices = rxMedicationChoices(archived.lines, lines, after);
+          const choices = rxMedicationChoices(archived.lines, courses.lines, after);
           for (const row of choices) add(row);
           feedback.textContent = choices.length ? `第${version}版の行を「旧指示」から選んでください。` :
             "この版の行は今回の処方に残っています。「旧指示」で今回の行を選んでください。";

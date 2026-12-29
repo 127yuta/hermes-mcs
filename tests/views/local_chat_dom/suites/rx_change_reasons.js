@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_MEALS} = require("../rx_support");
 
 const route = "hc/pharmacy/change-reasons";
 const selected = {prescription_id: 2, version: 3, position: 1, issued_on: "2026-10-03", institution: "合成医院",
@@ -193,13 +193,13 @@ async function applicationSite() {
 const prescriptions = "hc/pharmacy/prescriptions";
 const medPlan = {position: 1, role: "temporary", relation: "total", previous: {prescription_id: 31, version: 2, position: 1},
   timings: ["morning"], starts_on: "2027-01-06", ends_on: "2027-01-08", evidence: "prescription", confirmation: "confirmed"};
-function medicationCase(items = [medPlan], pharmacist = true, lines) {
+function medicationCase(items = [medPlan], pharmacist = true, lines, extra = {}) {
   const h = rxWorkspaceHarness({pharmacist});
   const first = rxElectronicLine("合成薬Ａ", {unit: "カプセル", timings: ["morning"]});
   const second = rxElectronicLine("合成薬Ｂ", {drug_code: "690000002", timings: ["morning"]});
   lines ??= [first, second];
   const rx = rxPreviousRecord({prescription_id: 42, issued_on: "2027-01-06", lines,
-    rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], ...(items.length && {medication_changes: items})});
+    rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], ...(items.length && {medication_changes: items}), ...extra});
   const prior = {...rx, prescription_id: 31, version: 2, issued_on: "2027-01-01", rp_numbers: [1],
     lines: [{...first, dosage: {...first.dosage, amount: "2"}}]};
   delete prior.medication_changes;
@@ -211,6 +211,7 @@ function medicationCase(items = [medPlan], pharmacist = true, lines) {
       issues: [], timings: {morning: {state: "active", applies: "after"}, evening: {state: "awaiting_resume", applies: "review"}}}))});
   h.answers[prescriptions] = p => p.part ? detail(p.on) : {items: [rx, prior], previous: [prior], more: false};
   h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+    paper_origin: request.values.paper_origin,
     medication_changes: request.values.medication_changes, medication_withdrawals: request.values.medication_withdrawals});
   const form = h.run("rxForm")(1, rx, () => {});
   document.body.append(form);
@@ -526,26 +527,31 @@ async function medicationPriorEdition() {
   } finally {done();}
 }
 
+async function medicationEdition({h, form, med, field, set, detail, rx}, source, expected, target) {
+  const old = position => ({prescription_id: rx.prescription_id, version: 1, position});
+  h.answers[prescriptions] = p => p.version === 1 ? {...detail(p.on), historical: true, version: 1, events: [],
+    lines: source.map((line, i) => ({...old(i + 1), line}))} : detail(p.on);
+  if (target) med.open(target);
+  else button(form, "中止・休止を指定").click();
+  set({edition: "1"});
+  await button(form, "旧版を読む").onclick();
+  const refs = field("previous").options.filter(o => o.value).map(o => JSON.parse(o.value));
+  assert.deepEqual(refs.filter(ref => ref.version === 1), expected.map(old));
+  assert.equal(field("previous").value, "", "reading an edition must not select a duplicate");
+  return refs.filter(ref => ref.version === rx.version).map(ref => ref.position);
+}
+
 async function medicationDuplicateEdition() {
   const a = rxElectronicLine("合成薬Ａ", {timings: ["morning"]});
   const b = rxElectronicLine("合成薬Ｂ", {drug_code: "690000002", timings: ["morning"]});
-  const {h, form, grid, med, rx, detail, field, set, submit, done} = medicationCase([], true, [a, {...a}, b]);
+  const test = medicationCase([], true, [a, {...a}, b]);
+  const {h, form, grid, med, rx, set, submit, done} = test;
   try {
     await settle();
     const [first, second, other] = grid.rows();
     const old = position => ({prescription_id: rx.prescription_id, version: 1, position});
     let source = rx.lines;
-    h.answers[prescriptions] = p => ({...detail(p.on), historical: true, version: 1,
-      lines: source.map((line, i) => ({...old(i + 1), line}))});
-    const read = async (expected, target) => {
-      if (target) med.open(target);
-      else button(form, "中止・休止を指定").click();
-      set({edition: "1"});
-      await button(form, "旧版を読む").onclick();
-      const refs = field("previous").options.filter(o => o.value).map(o => JSON.parse(o.value));
-      assert.deepEqual(refs.filter(ref => ref.version === 1), expected.map(old));
-      assert.equal(field("previous").value, "", "reading an edition must not select a duplicate");
-    };
+    const read = (expected, target) => medicationEdition(test, source, expected, target);
     const cancel = () => button(med.panel, "やめる").click();
     await read([]);
     cancel();
@@ -580,6 +586,86 @@ async function medicationDuplicateEdition() {
     assert.deepEqual(item.previous, old(2));
     assert.equal(item.position, undefined);
   } finally {done();}
+}
+
+async function medicationPaperEdition() {
+  const a = rxElectronicLine("合成薬Ａ");
+  const decision = {position: 1, role: "new", relation: "none", timings: [], starts_on: medPlan.starts_on,
+    evidence: "prescription", confirmation: "confirmed"};
+  const paper = ids => ({paper_origin: {trace: {row_ids: ids, excluded: [1, 2, 3].filter(n => !ids.includes(n))}}});
+  const packing = {kind: "packing", origin: {kind: "manual"}, status: "confirmed",
+    targets: [{scope: "line", number: 1}], value: {method: "separate"}};
+  // Edition 1 retained paper rows 1 and 3. In the correction, row 1 took the directions of deleted row 3.
+  const old = [rxElectronicLine("合成薬Ａ", {amount: "2"}), {...a, rp_no: 2}];
+  for (const [items, extra, expected] of [
+    [[decision], paper([1]), [1, 2]], [[], {...paper([1]), instructions: [packing]}, [1, 2]],
+    [[], paper([1]), [1]], [[decision], paper([null]), [1]], [[decision], {}, [1]],
+  ]) {
+    const test = medicationCase(items, true, [a], extra);
+    const {h, form, set, rx, submit, done} = test;
+    try {
+      await settle();
+      assert.deepEqual(await medicationEdition(test, old, expected), [], "the registered row still has its own origin");
+      if (!items.length || !expected.includes(2)) continue;
+      const removed = {prescription_id: rx.prescription_id, version: 1, position: 2};
+      set({previous: JSON.stringify(removed), relation: "hold", starts_on: medPlan.starts_on,
+        evidence: "prescription", confirmation: "confirmed"});
+      button(form, "変更を反映").click();
+      await submit();
+      const values = h.updated()[0][1].values;
+      assert.deepEqual(values.paper_origin.trace, paper([1]).paper_origin.trace);
+      assert.deepEqual(values.medication_changes.map(item => item.previous), [undefined, removed]);
+      assert.ok(!("origin_position" in values.lines[0]));
+    } finally {done();}
+  }
+  // Of two identical registered lines only the retained paper row is still bound.
+  for (const removed of [1, 2]) {
+    const test = medicationCase([{...decision, position: 3 - removed}], true, [a, {...a}], paper([1, 3]));
+    try {
+      await settle();
+      test.grid.removeRow(test.grid.rows()[removed - 1]);
+      assert.deepEqual(await medicationEdition(test, old, [1, 2]), [removed]);
+    } finally {test.done();}
+  }
+  // A copy with ordered timing codes follows its own registration positions, not the source paper.
+  const timed = rxElectronicLine("合成薬Ａ", {entry: RX_TEST_MEALS, amount: "3", portions: ["1.5", "0.5", "1"],
+    portion_codes: ["C1", "C2", "C3"]});
+  for (const items of [[], [decision]]) {
+    const test = medicationCase(items, true, [timed], {copied_from: 31});
+    try {
+      await settle();
+      test.h.type(test.form, "1.50", test.grid.rows()[0].portions[0]);
+      assert.deepEqual(await medicationEdition(test, [timed], items.length ? [1] : []), []);
+    } finally {test.done();}
+  }
+}
+
+async function medicationEquivalentDoses() {
+  const a = rxElectronicLine("合成薬Ａ", {started_on: "2027-01-01", ended_on: "2027-01-07"});
+  for (const [amount, second, expected, registered] of [
+    ["1", a, [1], []], ["０１．００", a, [1], []], ["1.0", a, [1], []], ["1.01", a, [], [1, 2]],
+    ["1.0", {...a, rp_no: 2, started_on: "2027-01-02"}, [], []],
+    ["1.0", {...a, rp_no: 2, ended_on: "2027-01-08"}, [], []],
+  ]) {
+    const test = medicationCase([], true, [a, {...second}]);
+    const {h, form, grid, rx, set, submit, done} = test;
+    try {
+      await settle();
+      h.type(form, amount, grid.rows()[1].inputs.amount);
+      assert.deepEqual(await medicationEdition(test, [a], expected), registered, amount);
+      if (amount !== "1.0" || !expected.length) continue;
+      const old = {prescription_id: rx.prescription_id, version: 1, position: 1};
+      set({previous: JSON.stringify(old), relation: "hold", starts_on: medPlan.starts_on,
+        evidence: "prescription", confirmation: "confirmed"});
+      button(form, "変更を反映").click();
+      h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+        lines: [a, a], medication_changes: request.values.medication_changes});
+      await submit();
+      const values = h.updated()[0][1].values;
+      assert.deepEqual(values.medication_changes[0].previous, old);
+      assert.equal(values.lines[1].dosage.amount, amount, "comparison must not rewrite the entered amount");
+    } finally {done();}
+  }
 }
 
 async function medicationReviewComparison() {
@@ -723,6 +809,8 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1760 distinguish the retained paper row from a deleted row in an earlier edition", medicationPaperEdition)),
+  whenPharmacy(collected("1760 use the reviewed dosage when counting repeated courses", medicationEquivalentDoses)),
   whenPharmacy(collected("1760 compare repeated courses by edition, occurrence and layout", medicationDuplicateEdition)),
   whenPharmacy(collected("1760 correct only the reviewed change while comparison arrives", medicationReviewComparison)),
   whenPharmacy(collected("1760 stop a removed dose or use an exact earlier-to-current reason", medicationPriorEdition)),

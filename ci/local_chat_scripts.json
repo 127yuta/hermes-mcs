@@ -8939,6 +8939,7 @@
     "rxChangeReasons",
     "rxMedicationChoices",
     "rxMedicationClinical",
+    "rxMedicationCourses",
     "rxMedicationEditor",
     "rxMedicationInput",
     "rxMedicationOriginals",
@@ -8979,7 +8980,8 @@
     ],
     "pharmacy_lines.js": [
      "RX_TIMINGS",
-     "rxEqual"
+     "rxEqual",
+     "rxReviewedAmount"
     ],
     "pharmacy_rp_table.js": [
      "rxEditingKey",
