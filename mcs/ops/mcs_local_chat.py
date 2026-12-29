@@ -1107,6 +1107,32 @@ class ChatHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        # The standard library calls send_error before dispatch (and before _send
+        # marks the request answered). Keep its HTTP framing and HEAD handling.
+        if code >= 400 and not getattr(self, "_answered", False):
+            self._response_policy()
+
+    def _response_policy(self, data=None, mime=None, headers=()):
+        if not any(name.lower() == "cache-control" for name, _ in headers):
+            self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        # Only the care board page may ask for the microphone (to record a visit with consent); it says so itself.
+        if not any(name.lower() == "permissions-policy" for name, _ in headers):
+            self.send_header("Permissions-Policy", "microphone=()")
+        # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
+        enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
+        scripts = ENROLL_SCRIPT_HASH if enrollment else ""
+        styles = ENROLL_STYLE_HASH if enrollment else ""
+        if not any(name.lower() == "content-security-policy" for name, _ in headers):
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
+                             "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
+                             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                             + ("; sandbox" if mime == "application/pdf" else ""))
+
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
         # A write may leave an unread body, and a refusal makes the browser start over on a fresh connection.
         self._answered = True
@@ -1127,23 +1153,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         for name, value in headers:
             self.send_header(name, value)
-        if not any(name.lower() == "cache-control" for name, _ in headers):
-            self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        # Only the care board page may ask for the microphone (to record a visit with consent); it says so itself.
-        if not any(name.lower() == "permissions-policy" for name, _ in headers):
-            self.send_header("Permissions-Policy", "microphone=()")
-        # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
-        enrollment = data is ENROLL_PAGE or any(data is page for page in DEVICE_PAGES.values())
-        scripts = ENROLL_SCRIPT_HASH if enrollment else ""
-        styles = ENROLL_STYLE_HASH if enrollment else ""
-        if not any(name.lower() == "content-security-policy" for name, _ in headers):
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
-                             "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
-                             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-                             + ("; sandbox" if mime == "application/pdf" else ""))
+        self._response_policy(data, mime, headers)
         self.end_headers()
         try:
             if streamed:

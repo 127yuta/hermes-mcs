@@ -1619,6 +1619,16 @@ def session_cookie(header):
     return found.get(SESSION_COOKIE) or found.get(LEGACY_SESSION_COOKIE)
 
 
+def enrollment_refused(handler, error, *, developer=False):
+    """Report only documented refusal codes, never arbitrary exception text."""
+    common = {"enrollment_invalid", "enrollment_expired", "enrollment_login_mismatch", "device_not_approved"}
+    specific = {"developer_login_invalid"} if developer else {
+        "passkey_required", "enrollment_not_first", "enrollment_staff_invalid"}
+    code = str(error)
+    handler._denied(handler.login, "enrollment_failed")
+    handler._error(403, code if code in common or code in specific else "enrollment_invalid")
+
+
 def enroll(handler, body):
     """Redeem a single-use enrollment token and set the staff session cookie."""
     if not isinstance(body, dict) or not isinstance(body.get("token"), str):
@@ -1633,8 +1643,7 @@ def enroll(handler, body):
                 db, body["token"], handler.login, registry=server.homecare_registry, name=body.get("name"),
                 peer=getattr(handler, "verified_peer", None))
         except ValueError as exc:
-            handler._denied(handler.login, "enrollment_failed")
-            handler._error(403, str(exc))
+            enrollment_refused(handler, exc)
             return
     except (OSError, sqlite3.Error):
         handler._error(503, "storage_unavailable")
