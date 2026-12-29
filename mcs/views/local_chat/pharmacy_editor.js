@@ -1223,6 +1223,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     grid.renderInstructionComparison?.(data?.instruction_comparison);
     if (data) outlook.replaceChildren(...comparisonParts(data));
   };
+  // A failed check invalidates dispensing for the entire prescription. Simply
+  // opening a legacy record or waiting for the next check does not.
+  const comparisonFailed = () => {
+    grid.clearDispensingDays();
+    drawComparison(null);
+  };
   const readError = error => {
     if (error.fields?.includes("dispensing_link.dispensed_on")) return RX_EARLY_DISPENSING;
     if (!read) return "";
@@ -1247,6 +1253,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     previewPaused = !canUseRead();
     if (busy || blocked || form.rxComposing || previewPaused || !current && linkage?.problem()) return;
     if (rxProblems(form).length) {
+      comparisonFailed();
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
     }
@@ -1260,7 +1267,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       drawComparison(data);
     } catch (error) {
       if (turn !== previewTurn || !scope.current()) return;
-      drawComparison(null);
+      comparisonFailed();
       const reason = readError(error);
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {
@@ -1882,6 +1889,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const missing = () => {
     const issues = rxProblems(form);
     if (!issues.length) return false;
+    comparisonFailed();
     // The workspace must be interactive before jumping to a field.
     if (readFocus && busy) lock(false);
     return refreshProblems(true, issues);
@@ -2197,7 +2205,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     entryPhase = conflict ? "conflict" : error.fields?.length ? "invalid" : "";
     showState();
     if (conflict && !active()) {lock(false); return;}
-    drawComparison(null);
+    comparisonFailed();
     outlook.replaceChildren(el("h3", "前回との違い"), el("p", "もう一度確認すると、比較結果を表示します。", "hc-quiet"));
     saveFailed(error, save, message, !current);
     blocked = save.disabled;

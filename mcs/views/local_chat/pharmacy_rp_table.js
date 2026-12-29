@@ -274,7 +274,7 @@ function rxGrid(record, options = {}) {
     for (const node of grid.diffNodes || []) node.remove();
     grid.diffNodes = [];
   };
-  const rpSummaryInit = () => ({changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0, instructionDiffs: 0, instructionUncomparable: false});
+  const rpSummaryInit = () => ({changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0, instructionDiffs: 0, uncomparableInstructions: 0});
   // A previous line can appear both in the marks and in the list for review.
   // An uncertain match takes precedence over a claim that the line is absent.
   const omittedCounts = () => {
@@ -363,14 +363,14 @@ function rxGrid(record, options = {}) {
         else {info.methodChanged = true; info.anyChanged = true;}
       }
     }
-    const ixByRp = new Map();
+    const summaryFor = rp => comparisonByRp.get(rp) || comparisonByRp.set(rp, rpSummaryInit()).get(rp);
     for (const entry of data.instruction_comparison?.items || []) {
       if (entry.status === "same") continue;
-      const uncomp = Boolean(entry.uncomparable_axes?.length) || entry.status === "uncomparable" || entry.status === "uncertain";
-      const changed = entry.status === "different" || Boolean(entry.changed_axes?.length);
+      const changed = entry.status === "different";
+      const uncomp = !changed || Boolean(entry.uncomparable_axes?.length);
       const isMethod = METHOD_IX_KINDS.has(entry.kind);
       const {targets, unresolved} = entry.current_positions?.length ? {targets: entry.current_positions, unresolved: false} : resolvePrev(entry.previous_positions);
-      if (unresolved && (uncomp || isMethod || changed)) unresolvedPriorMethod = true;
+      if (unresolved) unresolvedPriorMethod = true;
       if (!targets.length) continue;
       const schedule = entry.kind === "schedule" && entry.current_positions?.length &&
         entry.previous_positions?.length === targets.length &&
@@ -396,8 +396,10 @@ function rxGrid(record, options = {}) {
         if (rp) touchedRps.add(rp);
       }
       for (const rp of touchedRps) {
-        const rec = ixByRp.get(rp) || {count: 0, uncomparable: false};
-        rec.count++; rec.uncomparable ||= uncomp; ixByRp.set(rp, rec);
+        // One instruction can have both a confirmed change and an axis that still needs review.
+        const sum = summaryFor(rp);
+        if (changed) sum.instructionDiffs++;
+        if (uncomp) sum.uncomparableInstructions++;
       }
     }
     const prevConfirmed = prevPeriodConfirmed(data);
@@ -420,18 +422,12 @@ function rxGrid(record, options = {}) {
       comparisonByKey.set(row.dataset.key, {key: row.dataset.key, rp: rp?.number || 0, methodComparison, daysOnlyDiff,
         anyChanged, periodOrigin, canCarryStartDate: Boolean(hasPrev && prevConfirmed)});
       if (rp) {
-        const sum = comparisonByRp.get(rp) || rpSummaryInit();
+        const sum = summaryFor(rp);
         if (uncomparable) sum.uncomparableDrugs++;
         if (anyChanged) sum.changedDrugs++;
         if (!uncomparable && !anyChanged && hasPrev) sum.sameDrugs++;
-        comparisonByRp.set(rp, sum);
       }
     });
-    for (const [rp, rec] of ixByRp) {
-      const sum = comparisonByRp.get(rp) || rpSummaryInit();
-      sum.instructionDiffs = rec.count; sum.instructionUncomparable = rec.uncomparable;
-      comparisonByRp.set(rp, sum);
-    }
   };
   const dayProduct = row => ({...grid.mixMember(row), usage: grid.rpOf(row).inputs.usage.value.trim()});
   const compatibleCode = (line, product) => (!line.drug_code || line.drug_code === product.code) &&
@@ -657,6 +653,7 @@ function rxGrid(record, options = {}) {
       return {rp: rp.number, drugCount: rowsOf(rp).length, missingCount: missing,
         changedDrugCount: cmp.changedDrugs, uncomparableDrugCount: cmp.uncomparableDrugs,
         sameDrugCount: cmp.sameDrugs, instructionDiffCount: cmp.instructionDiffs,
+        uncomparableInstructionCount: cmp.uncomparableInstructions,
         sharedPack: rp.sharedPack || "", periodText: shortPeriod(rp.inputs.started_on.value, rp.inputs.ended_on.value)};
     });
     return {rps: rpSummaries, drugs, ...omittedCounts()};
@@ -1047,7 +1044,7 @@ function rxGrid(record, options = {}) {
       const usageText = liveUsage || (unreadable ? "用法読取不能" : legacyUsage || RX_EP_FORMS[form.value] || "用法未入力");
       const summary = [usageText, daysText, times.value && times.value + "回分", period].filter(Boolean).join("　");
       const timingKey = timingBoxes.filter(box => box.checked).map(box => box.name.slice(7)).join(",");
-      const cmpKey = cmp ? [cmp.uncomparableDrugs, cmp.changedDrugs, cmp.instructionDiffs, cmp.instructionUncomparable] : null;
+      const cmpKey = cmp ? [cmp.uncomparableDrugs, cmp.changedDrugs, cmp.instructionDiffs, cmp.uncomparableInstructions] : null;
       const key = JSON.stringify([title, summary, timingKey, methods, checks, missing, cmpKey]);
       if (key === lastHeadKey) return;
       lastHeadKey = key;
@@ -1060,7 +1057,8 @@ function rxGrid(record, options = {}) {
       if (checks.length) nodes.push(chip(checks.join("・"), "warn"));
       if (cmp?.uncomparableDrugs) nodes.push(chip("前回比較不能" + cmp.uncomparableDrugs + "薬", "warn"));
       if (cmp?.changedDrugs) nodes.push(chip("前回差" + cmp.changedDrugs + "薬", "info"));
-      if (cmp?.instructionDiffs) nodes.push(chip("指示差" + cmp.instructionDiffs + "件", cmp.instructionUncomparable ? "warn" : "info"));
+      if (cmp?.uncomparableInstructions) nodes.push(chip("指示比較不能" + cmp.uncomparableInstructions + "件", "warn"));
+      if (cmp?.instructionDiffs) nodes.push(chip("指示差" + cmp.instructionDiffs + "件", "info"));
       if (methods.length) nodes.push(el("span", methods.join("　"), "rx-rp-head-methods"));
       rpHeadMeta.replaceChildren(...nodes);
     };

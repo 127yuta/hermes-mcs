@@ -1772,6 +1772,45 @@ async function checkStoredDispensingPositions1719() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkFirstComparison1719() {
+  const {content} = require("../runtime");
+  const lines = [rxElectronicLine("合成錠Ａ", {days: 21}),
+    rxElectronicLine("合成錠Ｂ", {rp_no: 2, drug_code: "690000002"}),
+    rxElectronicLine("合成錠Ｃ", {rp_no: 2, drug_code: "690000003"})];
+  const record = rxPreviousRecord({lines, rp_numbers: [1, 2, 2], prep_groups: [], mixes: [], instructions: [],
+    paper_origin: {lines: [{...lines[0], days: 28}, ...lines.slice(1)], trace: {row_ids: [1, 2, 3], excluded: []}},
+    three_layer: dispensingDays(lines, [14, 5])});
+  const preview = "pharmacy/prescription.preview";
+  for (const submit of [false, true]) for (const dose of ["", "2"]) {
+    const h = rxWorkspaceHarness();
+    const {form, grid} = workspace(h, record);
+    try {
+      await settle();
+      const [first, second] = grid.rps();
+      const shown = () => content(first.head) + content(second.head) + content(grid.rows()[1].parts.prep);
+      assert.match(shown(), /処方21日分（原本28日分）／今回交付14日分.*交付差1薬.*今回交付5日分/s);
+      h.writes[preview] = () => ({ok: false, status: 503, data: {}});
+      h.type(form, dose, grid.rows()[2].inputs.amount);
+      if (submit) await form.onsubmit({preventDefault() {}});
+      else h.flush();
+      await settle();
+      assert.equal(h.posts.length, dose ? 1 : 0);
+      if (!dose) assert.match(content(second.head), /要入力1件/);
+      assert.match(shown(), /処方21日分（原本28日分）/);
+      assert.doesNotMatch(shown(), /今回交付|交付差/);
+      if (submit || !dose) continue;
+      button(form, "もう一度計算する").click(); await settle();
+      assert.equal(h.posts.length, 2);
+      assert.doesNotMatch(shown(), /今回交付|交付差/);
+      h.writes[preview] = sent => rxChecked(sent, {paper_origin: sent.values.paper_origin,
+        three_layer: dispensingDays(sent.values.lines, [12])});
+      button(form, "もう一度計算する").click(); await settle();
+      assert.match(shown(), /処方21日分（原本28日分）／今回交付12日分/);
+      assert.doesNotMatch(shown(), /交付差|今回交付5日分/);
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 async function checkDispensingFreshness1719() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness();
@@ -1784,6 +1823,14 @@ async function checkDispensingFreshness1719() {
     await settle();
     const preview = "pharmacy/prescription.preview";
     const shown = () => content(grid.rps()[0].head) + content(grid.rows()[0].parts.prep);
+    // Initial validation also runs on records whose legacy usage needs attention.
+    const legacyLines = [lines[0],
+      {rp_no: 2, drug_name: "合成旧記録Ｂ", amount: "1", unit: "錠", direction: null, usage: "朝食後", days: 7}];
+    const legacy = workspace(h, {...record, lines: legacyLines, three_layer: dispensingDays(legacyLines, [14])});
+    h.flush(); await settle();
+    assert.match(content(legacy.grid.rps()[1].head), /朝食後.*要入力[1-9]/s);
+    assert.match(content(legacy.grid.rps()[0].head), /今回交付14日分/);
+    legacy.form.remove();
     const days = grid.rps()[0].inputs.days;
     h.writes[preview] = () => ({ok: false, status: 503, data: {}});
     assert.match(shown(), /今回交付14日分/);
@@ -1807,6 +1854,23 @@ async function checkDispensingFreshness1719() {
     h.flush(); await settle();
     assert.match(content(grid.rps()[1].head), /要入力1件/);
     assert.doesNotMatch(shown(), /今回交付|交付差/);
+
+    // A superseded retry can neither restore the old days nor clear a newer successful check.
+    for (const failLate of [false, true]) {
+      let finish;
+      h.writes[preview] = sent => new Promise(resolve => {
+        finish = () => resolve(failLate ? {ok: false, status: 503, data: {}} :
+          rxChecked(sent, {three_layer: dispensingDays(sent.values.lines, [14])}));
+      });
+      h.type(form, "3", other);
+      h.flush(); await settle();
+      h.writes[preview] = sent => rxChecked(sent, {three_layer: dispensingDays(sent.values.lines, [10])});
+      h.type(form, failLate ? "4" : "", other);
+      h.flush(); await settle();
+      finish(); await settle();
+      if (failLate) assert.match(shown(), /今回交付10日分/);
+      else assert.doesNotMatch(shown(), /今回交付|交付差/);
+    }
   } finally {form.remove(); h.restore();}
 }
 
@@ -1906,6 +1970,45 @@ async function checkReceiptDays1719() {
     grid.setComparison(null);
     h.type(form, "21", rp.inputs.days);
     assert.match(content(rp.head), /処方21日分（原本28日分）/);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkInstructionCounts1719() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  const lines = [rxElectronicLine("合成錠Ａ"), rxElectronicLine("合成錠Ｂ", {drug_code: "690000002"})];
+  const {form, grid} = workspace(h, rxPreviousRecord({lines, rp_numbers: [1, 1], prep_groups: [], mixes: [], instructions: [
+    {kind: "processing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "line", number: 1}],
+      timings: [], value: {method: "crush", confirmation: {status: "unconfirmed"}}},
+  ]}));
+  try {
+    await settle();
+    const unknown = {kind: "processing", status: "uncomparable", changed_axes: [], uncomparable_axes: ["confirmation"],
+      current_positions: [1], previous_positions: [1]};
+    const changed = {kind: "packing", status: "different", changed_axes: ["note"], uncomparable_axes: [],
+      current_positions: [1, 2], previous_positions: [1, 2]};
+    const check = async (items, diffs, uncertain) => {
+      h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+        previous: {issued_on: "2026-11-01"}, comparison_state: "ok", marks: {lines: [], groups: [], mixes: [], missing: []},
+        instruction_comparison: {status: diffs ? "different" : "uncomparable", items}});
+      h.type(form, "合成の補足" + h.posts.length, grid.rows()[1].more.comment);
+      h.flush(); await settle();
+      const head = content(grid.rps()[0].head);
+      assert.match(head, /要入力0件/);
+      assert.ok(head.includes("指示比較不能" + uncertain + "件"), head);
+      if (diffs) assert.ok(head.includes("指示差" + diffs + "件"), head);
+      else assert.doesNotMatch(head, /指示差|前回差/);
+      const [summary] = grid.dispensingSummary().rps;
+      assert.equal(summary.instructionDiffCount, diffs);
+      assert.equal(summary.uncomparableInstructionCount, uncertain);
+    };
+    await check([unknown], 0, 1);
+    assert.match(content(grid.instructionComparisonBox), /照合できず・要確認.*薬剤師確認/s);
+    await check([unknown, changed], 1, 1);
+    assert.match(content(grid.instructionComparisonBox), /照合できず・要確認.*変更あり/s);
+    await check([unknown, {...changed, uncomparable_axes: ["timings"]}], 1, 2);
+    h.type(form, "", grid.rows()[1].inputs.amount);
+    assert.doesNotMatch(content(grid.rps()[0].head), /指示差|指示比較不能/);
   } finally {form.remove(); h.restore();}
 }
 
@@ -2110,7 +2213,9 @@ async function checkRpHeadAndComparison1719() {
     assert.match(content(grid.rps()[0].head), /前回差1薬/);
     assert.doesNotMatch(content(grid.rps()[0].head), /前回比較不能/);
     assert.match(content(grid.rps()[1].head), /夕から変更/);
-    assert.match(content(grid.rps()[1].head), /前回比較不能1薬.*前回差1薬.*指示差1件/s);
+    assert.match(content(grid.rps()[1].head), /前回比較不能1薬.*前回差1薬.*指示比較不能1件/s);
+    assert.doesNotMatch(content(grid.rps()[1].head), /指示差/);
+    assert.match(content(grid.rps()[2].head), /指示差1件/);
     assert.match(content(grid.rps()[2].head), /初回は夕/);
     assert.doesNotMatch(content(grid.rps()[2].head), /夕から変更/);
     assert.doesNotMatch(content(grid.rps()[3].head), /前回比較不能|前回差/);
@@ -2489,6 +2594,8 @@ module.exports = [
   whenPharmacy(collected("1719 処方履歴から直すときに該当する版の交付日数だけを使う", checkHistoryDispensingDays1719)),
   whenPharmacy(collected("1719 残薬の活用記録と競合後の最新処方でも操作者に対応する交付日数を開く", checkOtherCorrections1719)),
   whenPharmacy(collected("1719 checkDispensingFreshness1719", checkDispensingFreshness1719)),
+  whenPharmacy(collected("1719 初回の比較ができなければ全剤の交付日数を消す", checkFirstComparison1719)),
+  whenPharmacy(collected("1719 追加指示の変更と比較不能を別々に数える", checkInstructionCounts1719)),
   whenPharmacy(collected("1719 checkDispensingRecheck1719", checkDispensingRecheck1719)),
   whenPharmacy(collected("1719 checkReceiptDays1719", checkReceiptDays1719)),
   whenPharmacy(collected("1719 checkRpHeadAndComparison1719", checkRpHeadAndComparison1719)),
