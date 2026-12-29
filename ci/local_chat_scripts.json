@@ -7025,6 +7025,7 @@
     "rxConversionDetails",
     "rxDoseProblems",
     "rxDoseRatio",
+    "rxDoseSupplementIssues",
     "rxDoseUnits",
     "rxDrugForField",
     "rxDrugValues",
@@ -7868,6 +7869,7 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "rxDoseProblems",
      "rxDrugValues",
      "rxInput",
      "rxPeriodText"

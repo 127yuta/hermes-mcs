@@ -15,13 +15,14 @@ function rxDirectSupplement(text, unit) {
 function rxReadPositions(form, values, equal) {
   const grid = form.grid;
   const named = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  // direction.extra also covers missing times and conditions. Only retire a
+  // count error when neither the usage nor the current dose still conflicts.
+  const countConflict = (row, rp) => rp.directions.conflictingSupplements().length > 0 ||
+    rxDoseProblems(row).some(([, , field]) => field === "direction.extra");
   const sent = named().map(row => {
     const rp = grid.rpOf(row);
-    return {row, rp, drug: rxDrugValues(row), directions: rp.values()};
+    return {row, rp, drug: rxDrugValues(row), directions: rp.values(), conflicting: countConflict(row, rp)};
   });
-  // direction.extra also covers missing times and conditions. Remember which
-  // groups actually had a conflicting count when the request was submitted.
-  const countConflicts = new Set(grid.rps().filter(rp => rp.directions.conflictingSupplements().length));
   const prep = new Map([...grid.prepPositions()].map(([item, key]) => [key, {item, value: JSON.stringify(item)}]));
   // An instruction without a resolved target is omitted from the submitted list.
   // Only those sent may be matched to an error by its ordinal.
@@ -36,7 +37,7 @@ function rxReadPositions(form, values, equal) {
   };
   // Mirror pharmacy_dosage.clean and single_conflicts: the field carrying the
   // message can be unchanged even when the values it was checked against changed.
-  const sameLineField = ({row, rp, drug, directions}, parts, rows) => {
+  const sameLineField = ({row, rp, drug, directions, conflicting}, parts, rows) => {
     const current = rxDrugValues(row);
     if (["drug_name", "drug_code", "code_system", "selection_digest"].some(key => drug[key] !== current[key])) return false;
     const [group, part] = parts;
@@ -62,9 +63,7 @@ function rxReadPositions(form, values, equal) {
     if (grid.rpOf(row) !== rp) return false;
     const now = rp.values();
     if (!sameField(directions, now, parts)) return false;
-    if (group === "direction" && part === "extra" && countConflicts.has(rp) && directions.per_day !== now.per_day) {
-      return rp.directions.conflictingSupplements().length > 0;
-    }
+    if (group === "direction" && part === "extra" && conflicting) return countConflict(row, rp);
     return true;
   };
   const header = values();

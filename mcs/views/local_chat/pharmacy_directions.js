@@ -310,7 +310,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     return perDay.validity?.valid === false ? "1日の回数は1〜99の整数で入力してください。" : "";
   };
   // Keep each standalone 181 count attached to its own input (_declared_counts).
-  const conflictingSupplements = (readCount = 0, portions = 0) => {
+  const conflictingSupplements = (readCount = 0, matchesDose = null) => {
     const declared = [];
     supplements.fields.forEach(({kind, input}, index) => {
       if (kind.value !== "5") return;
@@ -319,17 +319,18 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     });
     if (!declared.length) return [];
     const shared = !readCount && !hasOneDrug();
-    let expected = selected?.per_day || readCount || Number(perDay.value);
-    // Only a single drug's complete, validated portions can supply the comparison.
-    // Even without that evidence, the declarations must agree with each other.
+    const expected = selected?.per_day || readCount || Number(perDay.value);
+    let matches = value => value === expected;
+    // When an unlisted 111 omits the count, check each 181 against one drug's
+    // validated dose. Never use that comparison to fill in the frequency.
     if (!expected && (!selected || selected.code === RX_EP_DUMMY)) {
-      if (!shared && portions) expected = portions;
+      if (!shared && matchesDose) matches = matchesDose;
       else {
         const counts = new Set(declared.map(item => item.value).filter(Boolean));
-        if (counts.size === 1) [expected] = counts;
+        matches = () => counts.size === 1;
       }
     }
-    return declared.filter(item => !item.value || item.value !== expected).map(({input, index}) =>
+    return declared.filter(item => !item.value || !matches(item.value)).map(({input, index}) =>
       ({input, shared, text: "補足" + (index + 1) + "の回数を確認してください。"}));
   };
   const hint = () => {
