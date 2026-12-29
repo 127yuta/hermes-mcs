@@ -111,7 +111,6 @@ knowledge_base:
 chat:
   auto_reply: true
   art: false
-  allow_non_org_members: false  # 公開リポジトリなので、組織外からの会話を受けない
 
 issue_enrichment:
   planning:
