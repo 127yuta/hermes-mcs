@@ -359,7 +359,7 @@ function rxPrepEditor(grid, unmark) {
   };
   // Match linked injections by the actual row keys in this form. Moving a row or
   // correcting the origin alone does not change the instructions a pharmacist saw.
-  const checkedPca = new WeakMap();
+  const pcaContexts = new WeakMap();
   let savedPca = [];
   const pcaWarning = "PCAまたは同じ薬の注射指示が変わりました。";
   const pcaReuse = "同じ薬剤師が同じ根拠の版・確認日で確認し直すには、「未確認」で一度保存してください。";
@@ -401,16 +401,18 @@ function rxPrepEditor(grid, unmark) {
     return true;
   };
   const rememberPca = (item, saved = false) => {
-    checkedPca.delete(item);
+    pcaContexts.delete(item);
     if (item.kind !== "narcotic_pca") return;
     const proof = pcaEvidence(item.value?.confirmation);
-    if (!proof && !saved) return;
     const context = pcaContext(item);
-    if (proof) checkedPca.set(item, context);
+    if (item.value) pcaContexts.set(item, context);
     if (saved) savedPca.push({proof, context});
   };
-  const pcaMessage = item => pcaWarning + (savedPca.some(old => rxEqual(old.proof, pcaEvidence(item.value?.confirmation))) ?
-    pcaReuse : "薬剤師の確認状態を選び直してください。");
+  const pcaMessage = item => {
+    const proof = pcaEvidence(item.value?.confirmation);
+    return pcaWarning + "今回の機器、適用日時、流量、濃度、追加投与と交付条件を原本で確認し直してください。" +
+      (proof && savedPca.some(old => rxEqual(old.proof, proof)) ? pcaReuse : "薬剤師の確認状態を選び直してください。");
+  };
   const changedTarget = (item, rows) => {
     if (!item._binding?.drugs.length || item._missingTarget ||
         (item._scope === "mix" || item._scope === "group") && resolveTargets(item, rows).length !== item._preps.length) return "target";
@@ -418,7 +420,7 @@ function rxPrepEditor(grid, unmark) {
     const {courses, ...current} = binding(item, rows);
     if (!rxEqual(original, current)) return "target";
     if (!rxEqual(previous, courses)) return "course";
-    const checked = checkedPca.get(item);
+    const checked = pcaContexts.get(item);
     return checked && !sameContext(checked, pcaContext(item)) ? "pca" : "";
   };
   const currentValue = (item, rows) => {
@@ -537,11 +539,17 @@ function rxPrepEditor(grid, unmark) {
       entry._missingTarget = !cloned.targets?.length || resolveTargets(entry, rows).length !== cloned.targets.length ||
         cloned.targets.some(t => t.scope !== scope) || !["line", "rp", "prescription", "mix", "group"].includes(scope);
       if (mode === "copy") {
-        if (entry.status === "confirmed") entry._needsReconfirm = true;
+        const infusion = rxIsInfusion(entry);
+        entry._needsReconfirm = entry.status === "confirmed" || infusion || entry.kind === "processing";
         // A dated instruction must never turn into an open-ended one when its old dates are removed.
         const limited = entry.starts_on || entry.ends_on || entry.value?.dates?.length || entry.value?.steps?.length;
-        if (previous && (limited || entry.value?.applied_at)) previous.push(rxInstructionSummary(raw, grid.viewSource()));
-        if (previous && limited) {
+        if ((previous && limited) || (infusion && (entry.status === "confirmed" || entry.value))) {
+          const original = grid.viewSource();
+          const reference = rxInstructionSummary(raw, original), edition = rxInstructionEdition(original);
+          // An undated order cannot keep its source signature after the operator clears its values.
+          if (infusion) entry._priorInfusion = {reference, edition,
+            undated: !limited && !entry.value?.applied_at};
+          previous?.push(infusion ? rxInstructionLine("前回の指示（参考）", edition, reference) : reference);
           entry._needsReconfirm = true;
           entry.status = "unknown";
           delete entry.starts_on;
@@ -550,20 +558,7 @@ function rxPrepEditor(grid, unmark) {
         }
         if (source?.id && source?.version) entry.origin = {kind: "prescription", id: source.id, version: source.version};
         else entry.origin = {kind: "manual"};
-        if (entry.kind === "processing" || entry.kind === "narcotic_pca") {
-          entry._needsReconfirm = true;
-          if (entry.value?.confirmation) entry.value.confirmation = {status: "unconfirmed"};
-        }
-        if (entry.kind === "continuous_infusion" || entry.kind === "narcotic_pca") {
-          entry._needsReconfirm = true;
-          if (entry.value) {
-            delete entry.value.applied_at;
-            if (entry.value.delivery_form) {
-              const {recipient, container} = entry.value.delivery_form;
-              entry.value.delivery_form = {recipient, container};
-            }
-          }
-        }
+        if (entry.kind === "processing" && entry.value?.confirmation) entry.value.confirmation = {status: "unconfirmed"};
       }
       return entry;
     });
@@ -587,10 +582,11 @@ function rxPrepEditor(grid, unmark) {
       if (item.ends_on) out.ends_on = item.ends_on;
       if (item.timings?.length) out.timings = [...item.timings];
       if (item.status === "confirmed" && item.value) {
-        out.value = currentValue(item, rows);
+        const change = (item.kind === "narcotic_pca" || item.value.confirmation?.confirmed_by) && changedTarget(item, rows);
+        out.value = change && item.kind === "narcotic_pca" ? {confirmation: {status: "unconfirmed"}} : currentValue(item, rows);
         // Validation stops submission. A draft/preview must not show the previous
         // pharmacist as having checked a replacement drug in the meantime.
-        if (out.value.confirmation?.confirmed_by && changedTarget(item, rows)) {
+        if (out.value.confirmation?.confirmed_by && change) {
           out.value.confirmation = {status: "unconfirmed"};
         }
       }
@@ -667,8 +663,8 @@ function rxPrepEditor(grid, unmark) {
       const change = changedTarget(item, rows);
       if (change === "course") return [`追加指示${i + 1}`, courseWarning];
       if (change === "target") return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
+      if (change === "pca") return [`追加指示${i + 1}`, pcaMessage(item)];
       const current = {...item, targets: resolveTargets(item), value: currentValue(item, rows)};
-      if (change === "pca") current.value.confirmation = {status: "unconfirmed"};
       return [`追加指示${i + 1}`, rxInstructionSummary(current, rx)];
     });
   };
@@ -964,6 +960,7 @@ function rxPrepEditor(grid, unmark) {
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const openingRows = rows.map(identity);
     const change = existing && changedTarget(existing, rows);
+    const resetPca = existing?.kind === "narcotic_pca" && Boolean(change);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
     const scopeSelect = rxSelect("ix_scope", {
       prescription: "処方全体", rp: "剤を指定", line: "薬品行を一括指定",
@@ -972,8 +969,15 @@ function rxPrepEditor(grid, unmark) {
     }, existing?._scope || "line");
 
     let fields = null;
+    const details = new Map();
+    const updateTargets = () => {
+      fields?.update();
+      // A temporarily hidden PCA editor may still own a dose held for explicit restoration.
+      const pca = details.get("narcotic_pca");
+      if (pca && pca !== fields) pca.update();
+    };
     grid.prepStarted();
-    const picker = instructionTargets(scopeSelect, rows, row, existing, () => fields?.update());
+    const picker = instructionTargets(scopeSelect, rows, row, existing, updateTargets);
     const {selectedTargets, selectedRows} = picker;
     const selected = () => selectedRows().map(r => ({label: rowLabel(r), number: rows.indexOf(r) + 1, rp: grid.rpOf(r)}));
 
@@ -988,6 +992,7 @@ function rxPrepEditor(grid, unmark) {
     });
     let collectValue = () => null;
     const selectedTimings = () => timings.filter(t => t.input.checked).map(t => t.key).sort();
+    timingBox.addEventListener("change", () => details.get("narcotic_pca")?.update());
     const matchesExisting = (value, next, nextTimings) =>
       existing && existing.kind === kindSelect.value && existing.status === statusSelect.value &&
       (existing.starts_on || "") === startsOn.value && (existing.ends_on || "") === endsOn.value &&
@@ -1034,7 +1039,6 @@ function rxPrepEditor(grid, unmark) {
       };
     };
 
-    const details = new Map();
     const drawFields = () => {
       clearWarning();
       fields = null;
@@ -1054,7 +1058,7 @@ function rxPrepEditor(grid, unmark) {
         area.append(el("p", source?.kind === "prescription" || source?.kind === "dispensing" ?
           `根拠　${source.kind === "prescription" ? "前の処方" : "調剤記録"}（第${source.version}版）。今回の原本と照合してください。` :
           "原本に記載された量・単位だけを入力してください。処方行の分量からは換算しません。", "hc-quiet"));
-        const controls = rxPreparationFields({area, kind, value, scope: scopeSelect, selected, startsOn, endsOn, warn,
+        const controls = rxPreparationFields({area, kind, value, scope: scopeSelect, selected, selectedTimings, resetPca, startsOn, endsOn, warn,
           isOriginal: candidate => matchesExisting(candidate, selectedTargets(), selectedTimings()),
           originalTargets: existing?.kind === kind && !existing._needsReconfirm ? targetRows(existing, rows).map(r => rows.indexOf(r) + 1) : [],
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
@@ -1143,10 +1147,11 @@ function rxPrepEditor(grid, unmark) {
       if (nextTimings.length) entry.timings = nextTimings; else delete entry.timings;
       entry.kind = kindSelect.value;
       entry.status = statusSelect.value;
-      entry.origin = !unchanged && (existing?.origin?.kind === "prescription" || existing?.origin?.kind === "dispensing")
+      entry.origin = (!unchanged || entry._priorInfusion?.undated) && (existing?.origin?.kind === "prescription" || existing?.origin?.kind === "dispensing")
         ? {kind: "corrected"} : (existing?.origin || {kind: "manual"});
       Object.assign(entry, next);
       entry._needsReconfirm = false;
+      delete entry._priorInfusion;
       if (startsOn.value) entry.starts_on = startsOn.value; else delete entry.starts_on;
       if (endsOn.value) entry.ends_on = endsOn.value; else delete entry.ends_on;
       if (value) entry.value = value; else delete entry.value;
@@ -1169,8 +1174,11 @@ function rxPrepEditor(grid, unmark) {
       addButton.focus();
     };
 
+    const prior = existing?._priorInfusion;
     editor.replaceChildren(
       el("legend", existing ? `追加指示${grid.instructions.indexOf(existing) + 1}を編集` : "追加指示を追加"),
+      ...(prior ? [el("div", null, "rx-prior-infusion", el("strong", rxInstructionLine("前回の指示（参考）", prior.edition)),
+        el("p", prior.reference, "hc-note"), el("strong", "今回の指示は原本を確認して入力してください。"))] : []),
       el("div", null, "rx-prep-fields", rxLabeled("種類", kindSelect), rxLabeled("状態", statusSelect), rxLabeled("対象範囲", scopeSelect)),
       picker.box,
       el("div", null, "rx-prep-fields", rxLabeled("適用開始日（任意）", startsOn), rxLabeled("適用終了日（任意）", endsOn)),

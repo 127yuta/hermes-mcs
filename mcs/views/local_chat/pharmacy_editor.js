@@ -1201,7 +1201,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (reviewing && !data.previous && !["unreadable_direction", "unreadable_targets"].includes(data.comparison_state)) return [];
     const parts = [];
     if (data.previous) {
-      const source = [dayLabel(data.previous.issued_on), data.previous.institution, data.previous.department].filter(Boolean).join(" ");
+      const source = [dayLabel(data.previous.issued_on), data.previous.institution, data.previous.department,
+        data.instruction_comparison?.items?.some(rxIsInfusion) && rxInstructionEdition(data.previous)].filter(Boolean).join(" ");
       const changes = data.differences || [];
       parts.push(el("h3", "前回との違い", "", el("small", "　" + source, "hc-quiet")));
       const list = items => el("ul", null, "rx-differences", ...items.map(text => el("li", text)));
@@ -1528,7 +1529,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         source: {id: copiedFrom.id, version: copiedFrom.version}});
       priorNotes.hidden = !references.length;
       priorNotes.open = false;
-      priorNotes.replaceChildren(el("summary", "前回のメモ・期間指定（参考）"),
+      const label = previous.instructions?.some(rxIsInfusion) ? "前回のメモ・期間指定・投与指示（参考）" : "前回のメモ・期間指定（参考）";
+      priorNotes.replaceChildren(el("summary", label),
         ...references.map(text => el("p", text, "hc-note")));
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       receipt?.remove();
@@ -1967,7 +1969,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const sourceInfo = [
           copiedFrom.issued_on && dayLabel(copiedFrom.issued_on),
           copiedFrom.dispensed_on && `手帳の調剤日 ${dayLabel(copiedFrom.dispensed_on)}`,
-          `処方ID ${copiedFrom.id}`,
+          rxInstructionEdition(grid.viewSource()) || `処方ID ${copiedFrom.id}`,
         ].filter(Boolean).join("　");
         details.push([selectedSource ? "前回Doの写し元" : "写し元の処方",
           `${sourceInfo}（加工可否・注射流量・服用期間は今回の処方として確認）`]);

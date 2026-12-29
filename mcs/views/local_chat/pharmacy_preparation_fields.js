@@ -4,7 +4,7 @@
 // Keep numbers as exact strings. A fixed dimension is shown in the label and
 // is emitted only with an explicitly entered amount.
 function rxPreparationFields({area, kind, value, scope, selected, originalTargets, isOriginal,
-  startsOn, endsOn, warn, patterns, weekdays, confirm}) {
+  startsOn, endsOn, selectedTimings, resetPca, warn, patterns, weekdays, confirm}) {
   const units = "錠 カプセル 包 枚 個 本 袋 mg g μg mL 単位";
   const basis = {product: "製剤量", ingredient: "原薬量", potency: "力価"};
   const meaning = {single: "1回量", day: "1日量", total: "全量", preparation: "1調製分", container: "1容器分"};
@@ -387,7 +387,8 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     confirm: initial => confirm(initial, () => checking), checking: () => checking, selected};
   const read = kind === "injection" ? injection() :
     ["mixing", "injection_mix", "topical_mix", "powder_liquid_mix"].includes(kind) ? mixture() :
-    ["continuous_infusion", "narcotic_pca"].includes(kind) ? rxInfusionFields(kit) : rxScheduleFields(kit);
+    ["continuous_infusion", "narcotic_pca"].includes(kind) ? rxInfusionFields({...kit, scope, selectedTimings, resetPca,
+      onTargetsChanged: sync => {update = sync;}}) : rxScheduleFields(kit);
   // A field introduced by a newer writer must not disappear on a round trip.
   // Check before the first edit, so removing an optional field remains intentional.
   let supported = true;

@@ -2,7 +2,7 @@
 
 // Continuous and PCA doses share the rate and concentration formats, not their units or safety gates.
 function rxInfusionFields({area, value, kind, section, common, optional, reject, checkInjectionRoute, confirm, checking,
-  selected, startsOn, endsOn}) {
+  selected, startsOn, endsOn, scope, selectedTimings, resetPca, onTargetsChanged}) {
   const pca = kind === "narcotic_pca", baseKey = pca ? "basal_rate" : "rate";
   area.classList.add("rx-infusion-fields");
   const drug = {mg: "mg", "μg": "μg", g: "g", "単位": "単位"};
@@ -91,6 +91,7 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
   const status = verification.block.querySelector('[name="ix_confirm_status"]');
   const evidence = ["version", "source"].map(key => verification.block.querySelector('[name="ix_evidence_' + key + '"]'));
   const date = verification.block.querySelector('[name="ix_evidence_date"]');
+  const proofFields = [...evidence, date, verification.block.querySelector('[name="ix_confirm_note"]')];
   const previous = value.confirmation;
   if (previous?.confirmed_by) {
     status.options[0].textContent = "変更時は再選択";
@@ -102,12 +103,15 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
   verification.block.before(decision);
   const addition = [...bolus.block.querySelectorAll("[name]"), ...limit.block.querySelectorAll("[name]")];
   const {route, device_kind: device, narcotic_status: narcotic} = main.inputs;
+  const pumpFields = [device, main.inputs.note, ...Object.values(rate.inputs), ...Object.values(concentration.inputs)];
+  const resetNotice = el("p", "", "hc-caution", {role: "status", hidden: true});
+  main.block.before(resetNotice);
   const binding = [route, device, applied, narcotic, rate.inputs.numerator_unit, rate.inputs.time_unit,
     rate.inputs.per_kg, rate.inputs.weight_kg, ...Object.values(concentration.inputs)];
   const context = [...binding, ...evidence, date, rate.inputs.amount];
   const controls = [enabled, ...context, ...addition, recipient, container, ...checks];
   const watched = [...controls, startsOn, endsOn];
-  const targets = () => selected().map(row => [row.number, row.label]);
+  const targets = () => ({scope: scope.value, timings: selectedTimings(), rows: selected().map(row => [row.number, row.label])});
   const snapshot = nodes => new Map(nodes.map(input => [input, input.value]));
   let before = snapshot(watched), rows = targets(), held, expired = false, discarded = false;
 
@@ -141,7 +145,8 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
     }
   }
   function sync() {
-    const current = targets(), different = !rxEqual(current, rows);
+    // The initial read must check the entire stored value before resetting an obsolete draft.
+    const current = targets(), different = resetPca || !rxEqual(current, rows);
     const changed = input => input.value !== before.get(input);
     const replaced = input => changed(input) && Boolean(before.get(input));
     const switched = changed(enabled), handover = changed(recipient) || changed(container);
@@ -150,7 +155,19 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
     const edited = addition.some(changed);
     const newEvidence = evidence.some(replaced);
     const changedDose = settings || newEvidence;
-    const invalidDraft = !current.length || handover || different || period || context.some(changed);
+    const invalidDraft = !current.rows.length || handover || different || period || context.some(changed);
+    if (different || period) {
+      if (held || [applied, ...pumpFields, ...proofFields, ...addition].some(input => input.value)) {
+        resetNotice.hidden = false;
+        resetNotice.textContent = "指示の条件が変わりました。適用日時、機器、基礎流量、濃度、追加投与を原本で確認し直してください。";
+      }
+      for (const input of [...pumpFields, ...proofFields]) input.value = "";
+      describe();
+      if (resetPca) {
+        enabled.value = recipient.value = container.value = "";
+        resetPca = false;
+      }
+    }
     if ((different || period || replaced(device) || replaced(route)) && !changed(applied)) {
       applied.value = "";
       applied.hidden = applied.readOnly = false;
@@ -186,6 +203,7 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
     before = snapshot(watched);
     refresh();
   }
+  onTargetsChanged(sync);
   for (const input of controls) input.onchange = sync;
   for (const input of [startsOn, endsOn]) input.addEventListener("change", sync);
   for (const group of [bolus, limit]) group.block.addEventListener("input", () => {

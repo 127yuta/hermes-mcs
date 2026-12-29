@@ -26,7 +26,7 @@ const RX_ROUTES = {subcutaneous: "皮下", intravenous: "静脈", intramuscular:
 // The editor and history must show the same route, quantities and time basis.
 const RX_IX_TIME_UNITS = {hour: "時間", day: "日", minute: "分"};
 function rxInstructionRateLabel(rate) {
-  return `${rate.amount}${rate.numerator_unit}${rate.per_kg ? "/kg" : ""}/${RX_IX_TIME_UNITS[rate.time_unit] || "時間単位不明"}`;
+  return `${rate.amount}${rate.numerator_unit || "単位不明"}${rate.per_kg ? "/kg" : ""}/${RX_IX_TIME_UNITS[rate.time_unit] || "時間単位不明"}`;
 }
 
 const RX_IX_KINDS = {
@@ -102,6 +102,11 @@ const rxInstructionDose = (q, label) => [
   label || RX_IX_MEANINGS[q.meaning], RX_IX_BASES[q.basis], rxRecordedQuantity(q.amount, q.unit),
 ].filter(Boolean).join(" ");
 const rxInstructionLine = (...fields) => fields.filter(Boolean).join("　");
+const rxIsInfusion = item => item.kind === "continuous_infusion" || item.kind === "narcotic_pca";
+function rxInstructionEdition(rx) {
+  return [rx?.prescription_id, rx?.version].every(n => Number.isSafeInteger(n) && n > 0)
+    ? `処方ID ${rx.prescription_id} 第${rx.version}版` : "";
+}
 const rxInstructionFlag = (label, value) => typeof value === "boolean" ? label + (value ? "あり" : "なし") : "";
 
 // Read the stored line references in this revision. Neither a repeated name nor a
@@ -223,24 +228,27 @@ function rxRateNeedsWeight(rate) {
   return rate?.per_kg === true && !rate.weight_kg;
 }
 
-function rxInstructionInfusion(v) {
+function rxInstructionInfusion(v, pca) {
   const rate = v.rate || v.basal_rate;
   const {concentration: c, duration, hourly_limit: limit, delivery_form: form} = v;
   const change = {initial: "新規開始", rate_change: "流量変更", concentration_change: "濃度変更",
     pump_change: "機器変更", resume: "再開", hold: "一時中止"}[v.change_kind];
   const lines = [
     rxRateNeedsWeight(rate) && "指示に体重の記載がないため、流量を比較できません。",
-    rxInstructionLine(v.applied_at && "適用日時 " + v.applied_at.replace("T", " "), change, ({continuous: "持続", intermittent: "間欠"})[v.mode]),
-    rxInstructionLine(v.target_ingredient && "対象成分 " + v.target_ingredient, v.device_kind && "機器 " + v.device_kind,
+    rxInstructionLine(v.applied_at ? "適用日時 " + v.applied_at.replace("T", " ") : "適用時点 未確定（日時の記載なし）",
+      change, ({continuous: "持続", intermittent: "間欠"})[v.mode]),
+    rxInstructionLine(v.target_ingredient && "対象成分 " + v.target_ingredient, pca && "機器 " + (v.device_kind || "未記載"),
       rate?.weight_kg && "体重 " + rate.weight_kg + "kg", rate?.per_kg === false && "体重あたりの指定なし",
-      c && `濃度 ${c.numerator_amount}${c.numerator_unit}/${c.denominator_amount}${c.denominator_unit}`),
+      c ? `濃度 ${c.numerator_amount}${c.numerator_unit}/${c.denominator_amount}${c.denominator_unit}` : pca && "濃度 未記載"),
     rxInstructionLine(v.total_volume && "総液量 " + rxInstructionDose(v.total_volume), v.total_drug && "総薬量 " + rxInstructionDose(v.total_drug),
       duration && "予定時間 " + duration.amount + RX_IX_TIME_UNITS[duration.unit]),
   ];
-  if (v.pca_status === "enabled") lines.push(rxInstructionLine(
-    v.bolus && "追加1回量 " + rxInstructionDose(v.bolus), v.lockout_minutes && "ロックアウト時間 " + v.lockout_minutes + "分"));
-  if (limit) lines.push(rxInstructionLine(`追加投与の上限（${limit.window_hours}時間）`, limit.max_boluses && limit.max_boluses + "回",
-    limit.max_amount && "上限量 " + rxInstructionDose(limit.max_amount)));
+  if (pca && v.pca_status === "enabled") {
+    lines.push(rxInstructionLine("追加1回量 " + (v.bolus ? rxInstructionDose(v.bolus) : "未記載"),
+      "ロックアウト時間 " + (v.lockout_minutes ? v.lockout_minutes + "分" : "未記載")));
+    lines.push(limit ? rxInstructionLine("追加投与の上限（" + (limit.window_hours ? limit.window_hours + "時間" : "対象時間不明") + "）", limit.max_boluses && limit.max_boluses + "回",
+      limit.max_amount && "上限量 " + rxInstructionDose(limit.max_amount)) : "追加投与の上限 未記載");
+  }
   if (form) {
     const container = {tamper_evident_pump: "改ざん防止ポンプ", prefilled_syringe: "プレフィルドシリンジ",
       ampoule: "アンプル", vial: "バイアル", bag: "バッグ", other: "その他"}[form.container];
@@ -269,8 +277,12 @@ function rxInstructionConfirmation(item) {
   const status = item.value?.confirmation?.status || "unconfirmed";
   const pca = item.kind === "narcotic_pca" && status === "confirmed" ? item.value : null;
   const missing = pca ? ["applied_at", "device_kind", "basal_rate", "concentration"].filter(key => !pca[key]) : [];
+  if (pca?.pca_status === "enabled") {
+    for (const key of ["bolus", "lockout_minutes"]) if (!pca[key]) missing.push(key);
+  }
   const overLimit = !!pca && rxBolusExceedsLimit(pca);
-  const reconfirm = missing.length > 0 || rxRateNeedsWeight(pca?.basal_rate) || overLimit;
+  const reconfirm = missing.length > 0 || rxRateNeedsWeight(pca?.basal_rate) || overLimit ||
+    !!pca && !["enabled", "disabled"].includes(pca.pca_status);
   return {status: reconfirm ? "unconfirmed" : status, missing, overLimit, reconfirm};
 }
 
@@ -302,13 +314,15 @@ function rxInstructionSummary(item, rx) {
     parts.push(RX_IX_PROC_METHODS[v.method] || v.method);
     if (v.route) parts.push(RX_IX_PROC_ROUTES[v.route] || v.route);
     if (v.quantity) details.push("加工量 " + rxInstructionDose(v.quantity));
-  } else if (item.kind === "continuous_infusion" || item.kind === "narcotic_pca") {
+  } else if (rxIsInfusion(item)) {
+    const pca = item.kind === "narcotic_pca";
     if (v.route) parts.push(RX_IX_CONT_ROUTES[v.route] || v.route);
     if (v.rate?.amount) parts.push("流量 " + rxInstructionRateLabel(v.rate));
     if (v.basal_rate?.amount) parts.push("基礎 " + rxInstructionRateLabel(v.basal_rate));
+    else if (pca && rx) parts.push("基礎流量 未記載");
     if (rx && v.narcotic_status) parts.push(v.narcotic_status === "narcotic" ? "麻薬区分 麻薬" : "麻薬区分 不明");
-    parts.push(({enabled: "PCAあり", disabled: "PCAなし", unknown: "PCA不明"})[v.pca_status]);
-    if (rx) details.push(...rxInstructionInfusion(v));
+    if (pca) parts.push(({enabled: "PCAあり", disabled: "PCAなし"})[v.pca_status] || "PCA不明");
+    if (rx) details.push(...rxInstructionInfusion(v, pca));
     else if (v.pca_status === "enabled" && v.bolus) {
       parts.push("追加 " + rxRecordedQuantity(v.bolus.amount, v.bolus.unit), v.lockout_minutes && "ロックアウト " + v.lockout_minutes + "分");
     } else if (item.kind === "continuous_infusion" && v.applied_at) parts.push(v.applied_at.replace("T", " "));

@@ -1053,6 +1053,19 @@ async function checkPcaReconfirmation() {
       apply();
       stale(false);
     }
+    const reenterPca = () => {
+      for (const key of ["pca_applied_at", "pca_device_kind", "basal_amount", "conc_numerator_amount", "pca_pca_status",
+        "delivery_recipient", "delivery_prescriber_order_confirmed", "evidence_version", "evidence_date"]) {
+        assert.equal(field(key).value, "", key);
+      }
+      for (const [key, input] of Object.entries({
+        pca_applied_at: "2026-12-20T18:00", pca_device_kind: "合成交換ポンプ", pca_pca_status: "disabled",
+        basal_amount: "0.35", basal_numerator_unit: "mL", basal_time_unit: "hour",
+        conc_numerator_amount: "1.25", conc_numerator_unit: "mg", conc_denominator_amount: "5",
+        delivery_recipient: "pharmacy_to_nurse", delivery_container: "bag", delivery_prescriber_order_confirmed: "true",
+        evidence_date: proof.evidence_date,
+      })) set(key, input);
+    };
     load(pca, flow);
     edit(1);
     set("rate_amount", "0.35");
@@ -1069,6 +1082,8 @@ async function checkPcaReconfirmation() {
     assert.match(content(editor), /「未確認」で一度保存/);
     assert.equal(collect()[1].value.rate.amount, "0.35");
     assert.equal(h.updated().length, updates);
+    reenterPca();
+    set("evidence_version", proof.evidence_version);
     set("confirm_status", "confirmed");
     apply(/「未確認」で一度保存/);
     button(editor, "やめる").click();
@@ -1083,9 +1098,12 @@ async function checkPcaReconfirmation() {
     stale(true);
     edit(0);
     assert.equal(document.activeElement, field("confirm_status"));
+    reenterPca();
     set("confirm_status", "confirmed");
     set("evidence_version", "合成第3版");
     apply();
+    assert.equal(collect()[0].value.device_kind, "合成交換ポンプ");
+    assert.equal(collect()[0].value.basal_rate.amount, "0.35");
     assert.equal(collect()[0].value.confirmation.evidence_version, "合成第3版");
     assert.match(grid.instructionReviewFields()[0][1], /薬剤師確認済み/);
 
