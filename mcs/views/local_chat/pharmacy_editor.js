@@ -1335,6 +1335,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let read = options.read ? rxReadNotes(form, options.read) : null;
   // A parked form remains connected, but belongs to its original scan and operator.
   const canUseRead = () => !read || !document.documentElement?.hidden && options.canEnterRead?.() !== false;
+  const canSend = scope => scope.visible() && canUseRead() && hc.enabled && canWriteNonclinical();
+  const canConfirmNew = () => hc.resident && canConfirmClinical() && rxProfession();
+  const canSendChoice = (periods, dispensing) =>
+    (!periods || canConfirmNew()) && (!dispensing || rxCanConfirmDispensing());
   grid.changeScope = () => {
     const scope = rxWriteScope(form, patientId);
     return () => !busy && !blocked && !pending && canUseRead() && scope.visible();
@@ -2507,7 +2511,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
     const approval = resume.approval();
-    const mayReview = () => scope.visible() && canUseRead() && hc.enabled && canWriteNonclinical() && resume.ready();
+    const mayReview = () => canSend(scope) && resume.ready();
     const stillReviewing = () => approval.current() && mayReview() && samePatient();
     const endReview = reason => {
       entryPhase = "";
@@ -2578,11 +2582,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       details.push(...removed);
       // A pharmacist registering a new prescription with every start entered confirms it in the same approval.
       // Without a staff sign-in the server refuses the confirmation, and with it the registration (#452).
-      const confirmable = !current && hc.resident && canConfirmClinical() && rxProfession() &&
+      const confirmable = !current && canConfirmNew() &&
         input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
       const decision = current ? null : rxRegistrationReview(patientId, checked, () =>
-        stillReviewing() && before === snapshot() && (!box?.checked || (hc.resident && canConfirmClinical() && rxProfession())),
+        stillReviewing() && before === snapshot() && canSendChoice(box?.checked, false),
       form.patientCaution);
       const accept = () => {
         if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
@@ -2732,7 +2736,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (jumps.children.length) controls.push(jumps);
       const sample = !current && counter?.review();
       const joined = link && rxJoinedDecision(patientId, checked, link, decision, box,
-        () => stillReviewing() && before === snapshot() && rxCanConfirmDispensing(), selected => inspect(input, selected), rxEqual);
+        () => stillReviewing() && before === snapshot() && canSendChoice(box?.checked, true), selected => inspect(input, selected), rxEqual);
       choice = await approval.review({
         prescriptionPages: true,
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
@@ -2746,8 +2750,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }, decision?.dismissMatches);
       const accepted = !choice || await approval.allowed();
       const unchanged = accepted && approval.current() && mayReview() && before === snapshot() &&
-        (!choice?.confirm || hc.resident && canConfirmClinical() && rxProfession()) &&
-        (!joined || rxCanConfirmDispensing());
+        canSendChoice(choice?.confirm, joined);
       const patientUnchanged = samePatient();
       if (!choice || !unchanged || !patientUnchanged) {
         endReview(choice && (!patientUnchanged ? "患者情報が変わりました。もう一度確かめてください。" :
@@ -2835,7 +2838,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (busy || resend.hidden || !pending || !form.isConnected) return;
     const elapsed = Date.now() - pending.at;
     if (elapsed < 0 || elapsed > RESEND_WINDOW_MS ||
-        !pending.scope.visible() || !canUseRead() || pending.before !== snapshot() ||
+        !canSend(pending.scope) || !canSendChoice(pending.body.confirm_periods, pending.body.dispensing_link) ||
+        pending.before !== snapshot() ||
         JSON.stringify(pending.review) !== JSON.stringify(form.reviewPatient())) {
       stopResending("確認時の条件が変わりました。");
       if (pending.scope.visible()) focusReadingStart(next);

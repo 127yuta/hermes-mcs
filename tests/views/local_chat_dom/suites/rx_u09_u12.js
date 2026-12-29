@@ -1593,6 +1593,46 @@ async function checkCorrectionPeriodEdition(result) {
   }
 }
 
+async function checkRetryPermission(change) {
+  const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
+  const form = h.run("rxForm")(1, null, () => assert.fail("unresolved save"));
+  document.body.append(form);
+  try {
+    await settle();
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+    await rxFillLine(h, form);
+    h.type(form, "2026-12-19", form.querySelector('[name="start_all"]'));
+    await settle();
+    h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const retry = form.querySelector(".rx-resend");
+    assert.ok(!retry.hidden);
+    assert.equal(h.created().length, 1);
+    const [, body] = h.created()[0];
+    assert.ok(body.request_key && body.confirm_periods);
+    if (change === "qualification") h.model.staff[0].qualifications = [];
+    if (change === "active") h.model.staff[0].active = false;
+    if (change === "disabled") h.model.enabled = false;
+    await retry.onclick();
+    await settle();
+    if (change === "same") {
+      assert.equal(h.created().length, 2);
+      assert.deepEqual(h.created()[1], h.created()[0]);
+    } else {
+      assert.equal(h.created().length, 1);
+      assert.ok(retry.hidden && form.querySelector(".rx-next").querySelector(".button-primary").disabled);
+      assert.match(content(form), /再登録せず、処方履歴を確認/);
+      assert.equal(form.dataset.rxStatus, "unknown");
+    }
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    form.remove();
+    h.restore();
+  }
+}
+
 async function checkInterruptedRefusal(mode, timing) {
   const period = mode === "confirm-periods", create = mode === "unused" || mode === "unknown";
   const h = rxWorkspaceHarness({pharmacist: period}), hidden = document.hidden, crypto = sandbox.crypto;
@@ -2223,6 +2263,8 @@ async function checkInterruptionInReview() {
 }
 
 module.exports = [
+  ...["same", "active", "qualification", "disabled"].map(change =>
+    whenPharmacy(collected("u09_retry_permission_" + change, () => checkRetryPermission(change)))),
   ...[false, true].flatMap(edit => ["newer", "same", "slow", "again", "patient", "retry"].map(result =>
     whenPharmacy(collected("u09_period_switch_" + (edit ? "edit_" : "read_") + result,
       () => checkPeriodPanelWhileChecking(edit, result))))),
