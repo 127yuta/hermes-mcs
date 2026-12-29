@@ -47,7 +47,7 @@ function rxBatchInstructionFacts(grid) {
     else if (item.status === "conflict") daysReason = continueReason = "範囲衝突";
     else if (scopeBad) daysReason = continueReason = inverted ? "範囲衝突" : "用法・期間を再確認";
     else if (entry.stale === "course") {
-      if (dateRelated || !item.stale) daysReason = continueReason = "用法・期間を再確認";
+      if (dateRelated || item.status === "unknown" || !item.stale) daysReason = continueReason = "用法・期間を再確認";
     } else if (isSched) {
       if (!inactive || hasPeriod || item._needsReconfirm) {
         if (item.status !== "confirmed") daysReason = continueReason = "日程要確認";
@@ -62,7 +62,8 @@ function rxBatchInstructionFacts(grid) {
           }
         } else daysReason = continueReason = item._needsReconfirm ? "日程を再確認" : "日程要確認";
       }
-    } else if (item.kind === "packing") {
+    } else if (item.status === "unknown") daysReason = continueReason = item.kind === "packing" ? "包装要確認" : "追加指示を再確認";
+    else if (item.kind === "packing") {
       if (!inactive && hasPeriod) daysReason = continueReason = "期間限定包装";
     } else if (!inactive && hasPeriod) daysReason = continueReason = "期間指定の追加指示";
     return {kind: item.kind, pattern, startBasis, timings: item.timings || [],
@@ -161,7 +162,7 @@ function rxBatchState(grid, rp, cachedFacts = null) {
       if (!resolved && candidates.length && !candidates.includes(rp)) return;
       items.push([index, entry.item.kind, entry.item.status, entry.stale, entry.item.timings || [],
         entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
-        raw?._scope || "", raw?._keys || [], [...entry.positions], raw?.value ?? null]);
+        raw?._scope || "", entry.item.targets || [], raw?._keys || [], [...entry.positions], raw?.value ?? null]);
     });
     const groups = (grid.prep?.groups || []).filter(g => (g.keys || []).some(key => rowKeys.has(key)))
       .map(g => [g.group_no, g.kind, g.timings || [], g.starts_on || "", g.ends_on || "", g.keys || []]);
@@ -314,11 +315,14 @@ function rxBatchPeriod(rp) {
 // The user may have made a later exception to one rp. Restore independent rps
 // only, leaving any new date, period or instruction and its calculation intact.
 function rxRememberDates(grid, targets, summary, action, restoreBand) {
-  const records = targets.map(({rp, original, input}) => ({rp, original, input, after: rxBatchState(grid, rp)}));
+  const snapFacts = grid.displayRx ? rxBatchInstructionFacts(grid) : null;
+  const records = targets.map(({rp, original, input}) => ({rp, original, input, after: rxBatchState(grid, rp, snapFacts)}));
   grid.history.remember(summary, action, () => {
+    const facts = grid.displayRx ? rxBatchInstructionFacts(grid) : null;
+    const states = new Map(records.map(({rp}) => [rp, grid.table.contains(rp) ? rxBatchState(grid, rp, facts) : null]));
     const kept = [], restored = [];
     for (const {rp, original, input, after} of records) {
-      if (!grid.table.contains(rp) || after !== rxBatchState(grid, rp)) {
+      if (states.get(rp) !== after) {
         kept.push("剤" + rp.number);
         continue;
       }
