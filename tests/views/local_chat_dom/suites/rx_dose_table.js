@@ -4,7 +4,7 @@ const {StubEvent, button, content, document, findAll, settle} = require("../runt
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
-async function checkEntryViewOrigin() {
+async function checkEntryViewOrigin(pending = "") {
   const h = rxWorkspaceHarness();
   try {
     const lines = ["合成甲", "合成乙"].map((name, i) => rxElectronicLine(name, {
@@ -30,6 +30,17 @@ async function checkEntryViewOrigin() {
     b.parts.detail.click();
     await settle();
     assert.equal(a.dataset.selected, "1");
+    if (pending === "mix") grid.openPrep("mix", a);
+    if (pending === "processing") grid.openInstruction("processing", a);
+    const unfinished = () => grid.prepInput || grid.instructionInput;
+    const editor = unfinished();
+    if (pending) {
+      assert.ok(editor);
+      enter(editor);
+      tab("prep");
+      tab("order");
+      assert.equal(document.activeElement, editor);
+    }
     const state = () => JSON.stringify([grid.collect(), form.dataset.unsaved, h.reads.length, h.posts.length, h.reviews.length]);
     const before = state();
     for (const viaMenu of [false, true]) {
@@ -45,7 +56,8 @@ async function checkEntryViewOrigin() {
         assert.doesNotMatch(content(marked[0]), /選択中/);
         tab(next);
       }
-      assert.equal(document.activeElement, evening);
+      assert.ok(document.activeElement === evening, "元の行の内訳に戻る " + pending);
+      assert.equal(unfinished(), editor);
       assert.deepEqual([evening.selectionStart, evening.selectionEnd, b.amountRow.hidden], [0, 1, false]);
       assert.equal(a.dataset.selected, "1");
       assert.notEqual(b.dataset.selected, "1");
@@ -947,7 +959,10 @@ async function checkHistoryDraftOnSwitch() {
 }
 
 module.exports = [
-  whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", checkEntryViewOrigin)),
+  whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", () => checkEntryViewOrigin())),
+  whenPharmacy(collected("他薬の混合・追加指示を未反映のまま元の行の内訳に戻る", async () => {
+    for (const pending of ["mix", "processing"]) await checkEntryViewOrigin(pending);
+  })),
   whenPharmacy(collected("空の処方では見方を切り替えず薬品名の入力を案内する", checkEmptyEntryView)),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),

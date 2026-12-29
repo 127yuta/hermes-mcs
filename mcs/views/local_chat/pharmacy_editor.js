@@ -594,11 +594,12 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   let row = null, back = null, turn = 0;
   lines.prepend(notice);
   lines.append(body);
-  const canReturn = () => back && grid.table.contains(back) && rxShown(back, grid.table);
+  const canReturn = () => back && lines.contains(back) && rxShown(back, lines);
   const clearNotice = () => {notice.hidden = true;};
   grid.table.addEventListener("input", clearNotice);
-  grid.table.addEventListener("focusin", ({target}) => {
-    if (target.closest(".rx-menu")) return;
+  lines.addEventListener("focusin", ({target}) => {
+    if (target.closest(".rx-menu") || !(grid.table.contains(target) ||
+        grid.prepPanel?.contains(target) || grid.instructionPanel?.contains(target))) return;
     const source = grid.drugOf(target);
     // Opening the menu by touch focuses its button before the action runs.
     if (source && target === source.op && source === row && canReturn()) return;
@@ -660,7 +661,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       turn++;
       body.replaceChildren();
       refreshPage();
-      if (restore) focus(grid.prepInput || grid.instructionInput || (canReturn() ? back : null));
+      if (restore) focus(canReturn() ? back : grid.prepInput || grid.instructionInput);
     } else {
       body.setAttribute("aria-label", views.find(([id]) => id === key)[1] + "・処方全体");
       body.scrollTop = 0;
