@@ -46,6 +46,11 @@ def _drug(line):
     return [line.get("code_system"), line.get("drug_code")]
 
 
+def _course_identity(line):
+    """同じ薬の別の服用経過と区別する、用法・時点・用量の組。日付・薬名・行の順序は含めない。"""
+    return {"course": list(prescriptions._period_course(line)), "dose": list(prescriptions._period_dose(line))}
+
+
 def _events(db, source, current_id, issued_on):
     """期間の欄を左右する8種類の記録を、ローカルの台帳から読む。"""
     patient, key = source["patient_id"], source["prescription_id"]
@@ -424,7 +429,31 @@ def _saved(db, record):
                     and confirmed.get("prescription_id") == record["prescription_id"]
                     and confirmed["version"] <= record["version"]):
                 return None
-    return carried
+    return _with_course_identity(saved, carried)
+
+
+def _with_course_identity(saved, carried):
+    """作成監査の写しから、採用対象だった行の用法・時点・用量を復元して添える。"""
+    if (not isinstance(carried, dict) or not isinstance(carried.get("targets"), list)
+            or not all(isinstance(item, dict) for item in carried["targets"])):
+        return carried
+    lines = saved.get("lines")
+    legacy = not isinstance(lines, list)
+    targets = []
+    for item in carried["targets"]:
+        course = None
+        number = item.get("target")
+        if type(number) is int and not legacy and 1 <= number <= len(lines):
+            created = lines[number - 1]
+            if isinstance(created, dict) and _drug(created) == item.get("drug"):
+                course = _course_identity(created)
+        if course is not None:
+            targets.append({**item, "course": course})
+        elif legacy:
+            targets.append(item)
+        else:
+            targets.append({**item, "course": None})
+    return {**carried, "targets": targets}
 
 
 def _assessment(db, record, ctx, carried):
@@ -434,14 +463,22 @@ def _assessment(db, record, ctx, carried):
     current = record["prescription_id"]
     adopted, kept = [], {}
     for item in carried["targets"]:
-        # 訂正で行が移るため、登録時の薬と行数で照合する。
-        lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
+        # 訂正で行が移るため、作成監査に残る薬と用法・時点・用量で対象行をたどる。
+        if "course" in item:
+            if not isinstance(item["course"], dict):
+                raise Conflict("version_conflict")
+            lines = {n: line for n, line in enumerate(record["lines"], 1)
+                     if _drug(line) == item["drug"] and _course_identity(line) == item["course"]}
+        else:
+            # 監査に対象行の内容を復元できない旧形式だけ、従来の薬と行数で照合する。
+            lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
         if not lines:
             raise Conflict("version_conflict")
         dates = {n: {name: day for name, day in item["values"].items() if line.get(name) == day}
                  for n, line in lines.items()}
         if any(dates.values()):
-            if len(lines) != item["rows"]:
+            expected = 1 if "course" in item else item["rows"]
+            if len(lines) != expected:
                 raise Conflict("version_conflict")
             adopted.append(item)
             for n, found in dates.items():
