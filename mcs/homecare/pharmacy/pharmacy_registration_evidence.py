@@ -2,6 +2,7 @@
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_onetime_store as onetime_store
 import pharmacy_period_origins as period_origins
+import pharmacy_read_carryover_registration as read_carryover
 
 
 def _carryover(db, body, draft, read, ctx, *, base):
@@ -11,7 +12,7 @@ def _carryover(db, body, draft, read, ctx, *, base):
 
 # 要求の欄の名前がそのまま作成監査の欄の名前になる。照合は (digest, 監査に足す値か None, 画面に返す値の辞書) を返す。
 # 由来の照合は引継ぎの照合が通った本文を前提にするため、この順を保つ。
-KINDS = {"carryover": _carryover, "period_origins": period_origins.check, "onetime": onetime_store.review}
+KINDS = {"carryover": _carryover, "read_carryover": read_carryover.review, "period_origins": period_origins.check, "onetime": onetime_store.review}
 # 処方の欄にも書く種類。欄は監査の写しに載るので、要求の値は監査に足さない（同じ名前の欄を上書きしない）。
 COLUMNS = {"onetime": onetime_store.write_tx}
 # 種類の欄がなくても照合を始める欄。欠けた要求を種類の側で拒否する。
