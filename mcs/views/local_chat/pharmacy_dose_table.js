@@ -1,26 +1,28 @@
 "use strict";
 
 // Editor, review and history share the same projection and navigation checks.
-function rxDrawDoseView(body, rx, view, jump) {
+function rxDrawDoseView(body, rx, view, jump, context) {
   body.replaceChildren();
   const model = rxDoseProjection(rx);
-  const activate = jump && (ref => {
-    if (model.index.current() && canWriteNonclinical()) jump(ref);
+  const activate = jump && ((ref, button) => {
+    if (model.index.current() && canWriteNonclinical() && body.contains(button)) jump(ref, button, view);
   });
   if (model.missing) body.append(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
   if (rx.pending) body.append(el("p", "編集中の指示はまだ表示に反映されていません。", "hc-caution"));
   for (const mix of model.mixes) {
     if (!mix.change) continue;
-    body.append(el("p", ["混合" + mix.mix_no + "　解除の確認が必要です。", mix.change,
+    body.append(el("p", [rxMixLabel(mix.mix_no, rx.mixNumbers) + "　解除の確認が必要です。", mix.change,
       mix.ratio_text && "元の比率 " + mix.ratio_text].filter(Boolean).join("　"), "hc-caution"));
   }
+  let shown;
   if (view === "prep") rxViewGroups(body, model, activate);
   else {
     const schedules = new Map(model.rows.map(row => [row, rxSchedulePeriods(row)]));
-    rxViewTiming(body, model, activate, schedules);
+    rxViewScheduleDiff(body, model, activate, schedules, context);
+    shown = rxViewTiming(body, model, activate, schedules);
     rxViewSchedule(body, model, activate, schedules);
   }
-  if (model.instructions.length) body.append(rxViewInstructions(model, activate));
+  if (model.instructions.length > (shown?.size || 0)) body.append(rxViewInstructions(model, activate, shown));
   if (!model.rows.length) body.append(el("p", "薬品名を入力すると、ここに表示します。", "hc-quiet"));
 }
 
@@ -33,13 +35,13 @@ function rxViewButtons(choices, select) {
 }
 
 // A saved revision and the final check share one lazy read-only view.
-function rxDoseTable(read, jump) {
+function rxDoseTable(read, jump, context) {
   const body = el("div", null, "rx-dose-body");
   let view = "dose";
   function select(key) {
     view = key;
     bar.show(key);
-    rxDrawDoseView(body, read(), key, jump);
+    rxDrawDoseView(body, read(), key, jump, context);
   }
   let bar;
   const panel = el("details", null, "rx-dose-table", el("summary", "調剤別・服用時点の表"), body);

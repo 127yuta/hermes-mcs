@@ -267,6 +267,7 @@ async function checkSupplementUnitDependencies() {
   for (const read of [false, true]) {
     for (const [text, unit, converted] of [
       ["2錠", "錠", false], ["１回量： ２／１ 錠", "錠", false],
+      ["１回量：２錠。", "錠", false], ["1 回につき 2錠", "錠", false], ["1回2mg。", "g", true],
       ["2mg", "g", true], ["2mg", "錠", true], ["2 10mL", "10mL", false],
     ]) {
       const h = rxWorkspaceHarness({readBasis: "rx_51"});
@@ -704,6 +705,55 @@ async function checkReadFocusReorder() {
   } finally {h.restore();}
 }
 
+async function checkReadLastErrorReturn() {
+  for (const escape of [true, false]) {
+    const h = rxWorkspaceHarness({readBasis: "rx_51"});
+    try {
+      const item = singleRead();
+      item.record.lines[0].days = null;
+      const form = await open(h, item), days = form.grid.rps()[0].inputs.days;
+      tab(form, "差分・確認");
+      form.querySelector(".form-problems").querySelector("button").click();
+      focused(days);
+      h.type(form, "7", days);
+      focused(days);
+      assert.match(status(form), /^要入力0件/);
+      if (escape) h.press(form, "Escape");
+      else button(form, "入力エラーに戻る").click();
+      assert.equal(form.dataset.stage, "review");
+      focused(form.querySelector(".rx-read-comparison").querySelector("h3"));
+      assert.ok(h.run("rxShown")(document.activeElement));
+      assert.match(content(form.querySelector(".rx-next")), /入力エラーはありません/);
+      assert.equal(h.created().length + h.reviews.length, 0);
+    } finally {h.restore();}
+  }
+}
+
+async function checkReadCountReturn() {
+  for (const stage of ["差分・確認", "受付・処方元"]) {
+    for (const escape of [true, false]) {
+      const h = rxWorkspaceHarness();
+      try {
+        const item = singleRead();
+        Object.assign(item, {source_kind: "techo", source_version: "08", date_basis: "dispensed", dispensed_on: "2026-12-20"});
+        item.record.issued_on = "";
+        const form = await open(h, item), issued = form.querySelector('[name="issued_on"]');
+        tab(form, stage);
+        h.press(form, "F8");
+        focused(issued);
+        h.type(form, "2026-12-17", issued);
+        focused(issued);
+        assert.equal(status(form), "要入力0件");
+        if (escape) h.press(form, "Escape");
+        else button(form, "要入力の件数に戻る").click();
+        focused(form.querySelector(".rx-read-status"));
+        assert.ok(h.run("rxShown")(document.activeElement), stage);
+        assert.equal(h.created().length + h.reviews.length, 0);
+      } finally {h.restore();}
+    }
+  }
+}
+
 async function checkReadFocusServer() {
   const h = rxWorkspaceHarness();
   try {
@@ -759,11 +809,21 @@ async function checkReadFocusComparison() {
     button(comparison, "全件").click();
     assert.equal(comparison.querySelectorAll("li").length, 12);
     assert.match(content(comparison), /元の1行目/);
+    const matched = () => comparison.querySelectorAll("li").find(li => content(li).includes("元の9行目")).querySelector("button");
+    matched().click();
+    focused(second.inputs.drug_name);
+    button(form, "処方箋との差に戻る").click();
+    focused(matched());
+    assert.equal(comparison.querySelectorAll("li").length, 12);
     button(comparison, "変更だけ").click();
     assert.equal(comparison.querySelectorAll("li").length, 1);
     assert.equal(JSON.stringify(grid.collect()), before);
     assert.ok(grid.rows()[0] === first && grid.rows().at(-1) === second);
+    matched().click();
     grid.removeRow(second);
+    button(form, "処方箋との差に戻る").click();
+    focused(comparison.querySelector("h3"));
+    assert.match(content(form.querySelector(".rx-next")), /外されています/);
     assert.match(content(comparison), /外した薬 1件.*元の9行目/s);
     assert.doesNotMatch(content(grid.rpOf(first)), /原本の夕方/);
     h.review(() => false);
@@ -956,5 +1016,5 @@ module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrec
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
-  checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
+  checkReadLastErrorReturn, checkReadCountReturn, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));

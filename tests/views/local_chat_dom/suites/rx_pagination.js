@@ -57,7 +57,7 @@ function withPages(perRp, check) {
 }
 
 function checkRpPages() {
-  withPages(2, ({h, form, grid, port, prev, next, range, visible, resize, focus}) => {
+  withPages(2, ({h, form, grid, port, prev, next, range, visible, resize, focus, api}) => {
     const rows = grid.rows(), before = JSON.stringify(grid.collect());
     const draft = h.run("rxDraftRows")(form, grid);
     const field = form.querySelector('[name="rx_rows"]'), snapshot = field.value;
@@ -80,9 +80,15 @@ function checkRpPages() {
     assert.ok(rows.every(row => form.contains(row) && h.run("rxShown")(row.inputs.drug_name, form)));
     prev.click();
     assert.equal(port.scrollTop, 13 * 280);
+    const restore = api.bookmark();
     focus(rows[13].inputs.amount);
     assert.equal(port.scrollTop, 3 * 280);
     port.clientHeight = 0; resize();
+    restore();
+    document.activeElement = prev;
+    port.clientHeight = 160; resize();
+    assert.ok(visible(rows[52]) && !visible(rows[13]), "restore the same row across a hidden tab and a narrower page");
+    focus(rows[13].inputs.amount);
     port.clientHeight = 160; resize();
     assert.equal(port.scrollTop, 6 * 140);
     assert.ok(visible(rows[13]) && visible(grid.rps()[6].usageRow));
@@ -146,6 +152,25 @@ function checkSplitRpPages() {
     measure();
     api.refresh(huge);
     assert.equal(port.dataset.rxPages, "fit");
+    // A changed 221 slot can be at the bottom of a long breakdown.
+    huge.openMore();
+    huge.amountRow.querySelector(".rx-portions").revealField();
+    measure(huge.amountRow);
+    const slot = huge.portions[2], label = slot.parentNode, note = label.querySelector(".rx-portion-note");
+    note.hidden = false;
+    const bounds = (top, bottom) => () => ({top: top - port.scrollTop, bottom: bottom - port.scrollTop, height: bottom - top});
+    slot.getBoundingClientRect = bounds(260, 304);
+    note.getBoundingClientRect = bounds(306, 328);
+    label.getBoundingClientRect = bounds(240, 350);
+    focus(slot);
+    assert.equal(port.scrollTop, 170, "keep the slot, original amount and error together when they fit");
+    port.clientHeight = 110;
+    api.refresh(slot);
+    assert.equal(port.scrollTop, 218, "keep the original amount below the field when the full label is too tall");
+    note.getBoundingClientRect = bounds(306, 380);
+    port.scrollTop = 120;
+    api.refresh(slot);
+    assert.equal(port.scrollTop, 194, "never push the focused field out of view");
   });
 }
 

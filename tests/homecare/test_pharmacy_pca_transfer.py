@@ -14,6 +14,7 @@ import pharmacy_instructions as instructions
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
+from test_pharmacy_medication_changes import _copy, _world
 from test_pharmacy_pca_confirmation import _concentration, _instruction
 from test_pharmacy_portion_compare import _origin, _row
 
@@ -169,7 +170,16 @@ class TestPcaTransfer(TestCase):
     def timed_paper(self):
         lines = [line("合成甲錠", n, days=7, amount="2", per_day=2, portions=["1.5", "0.5"]) for n in (1, 2)]
         codes = [["C1", "C2"], ["C2", "C1"]]
-        before = self.create(lines, _crush(1, self.proof), _crush(2), paper_codes=codes)
+        # 初回は用法・用量で区別できない行に異なる時点を割り当てられない。
+        with self.assertRaises(InvalidFields) as ambiguous:
+            self.create(lines, _crush(1, self.proof), _crush(2), paper_codes=codes)
+        self.assertEqual(ambiguous.exception.fields, ["paper_origin"])
+        # 対応が確定したあと、未確認の2行目だけ時点を訂正する。
+        saved = self.create(lines, _crush(1, self.proof), _crush(2), paper_codes=[codes[0], codes[0]])
+        paper = deepcopy(saved["paper_origin"])
+        paper["lines"][1]["portion_codes"].reverse()
+        before = self.update(saved, {"paper_origin": paper}, self.actor)
+        self.assertEqual(before["instructions"], saved["instructions"])
         self.assertEqual([row["portion_codes"] for row in before["lines"]], codes)
         return before, lines
 
@@ -301,3 +311,82 @@ class TestPcaTransfer(TestCase):
         self.assertEqual(error.exception.fields, ["instructions.2.confirmed_by"])
         saved = self.update(before, {"instructions": proposal}, self.actor)
         self.assertEqual(saved["instructions"], proposal)
+
+
+class TestRegularCopyInfusions(TestCase):
+    """定期薬だけの写しで行番号が繰り上がっても、適用日時のある投与指示を不明にできる。"""
+
+    FIRST, NOW = "2027-01-01", "2027-01-07"
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.db = connect(Path(folder.name) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        self.proof = {"status": "confirmed", "evidence_date": "2026-12-31",
+                      "evidence_version": "合成原本1", "confirmed_by": self.w.actor}
+
+    def source(self, *, applied=True):
+        flow = {"route": "continuous_sc", "rate": {"amount": "1", "numerator_unit": "mL", "time_unit": "hour"}}
+        if applied:
+            flow["applied_at"] = "2026-12-31T09:00"
+        daily = {"timings": ["morning"], "per_day": 1}  # 定期の候補には服用時点が要る。
+        drugs = [line("合成頓服薬", 1, form="2", drug_code="690000009", times=1, **daily),
+                 dict(_drug(2), **daily), dict(_drug(3, "合成乙注"), drug_code="690000002", **daily)]
+        rx = self.w.create(self.FIRST, drugs, instructions=[
+            _instruction("continuous_infusion", 2, **flow), _pca(3, self.proof)])
+        item, = self.w.read(part="previous-regular", issued_on=self.NOW)["items"]
+        self.assertEqual(item["positions"], [2, 3])
+        return rx, item
+
+    def request(self, rx, item, *orders):
+        lines = [dict(rx["lines"][n - 1], rp_no=number) for number, n in enumerate(item["positions"], 1)]
+        request = _copy(self.w, item, self.NOW, lines, positions=item["positions"], instructions=list(orders))
+        request["values"]["regular_copy"]["issued_on"] = self.NOW
+        return request
+
+    @staticmethod
+    def pending(rx, kind, number):
+        return {"kind": kind, "status": "unknown", "targets": [{"scope": "line", "number": number}],
+                "origin": {"kind": "prescription", "id": rx["prescription_id"], "version": rx["version"]}}
+
+    def reject(self, request, field):
+        with self.assertRaises(InvalidFields) as error:
+            self.w.write("prescription.preview", request)
+        self.assertEqual(error.exception.fields, [field])
+
+    def test_applied_orders_can_be_marked_unknown_and_saved(self):
+        rx, item = self.source()
+        orders = [self.pending(rx, "continuous_infusion", 1), self.pending(rx, "narcotic_pca", 2)]
+        saved = self.w.write("prescription.create", self.w.request(**self.request(rx, item, *orders)))["record"]
+        self.assertEqual(saved["instructions"], orders)
+
+    def test_a_newly_entered_order_is_saved_beside_the_pending_one(self):
+        rx, item = self.source()
+        entered = {"kind": "continuous_infusion", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+                   "origin": {"kind": "corrected"}, "value": {
+                       "route": "continuous_sc", "applied_at": "2027-01-07T09:00",
+                       "rate": {"amount": "2", "numerator_unit": "mL", "time_unit": "hour"}}}
+        orders = [entered, self.pending(rx, "narcotic_pca", 2)]
+        saved = self.w.write("prescription.create", self.w.request(**self.request(rx, item, *orders)))["record"]
+        self.assertEqual([order["status"] for order in saved["instructions"]], ["confirmed", "unknown"])
+        self.assertEqual(saved["instructions"][0]["value"]["rate"]["amount"], "2")
+
+    def test_edited_moved_or_repeated_orders_are_still_refused(self):
+        rx, item = self.source()
+        flow, pca = self.pending(rx, "continuous_infusion", 1), self.pending(rx, "narcotic_pca", 2)
+        edited = deepcopy(rx["instructions"][0])
+        edited.update(targets=flow["targets"], origin=flow["origin"])
+        del edited["value"]["applied_at"]
+        edited["value"]["rate"]["amount"] = "2"
+        self.reject(self.request(rx, item, edited), "instructions.1.targets")
+        self.reject(self.request(rx, item, self.pending(rx, "continuous_infusion", 2)), "instructions.1.targets")
+        self.reject(self.request(rx, item, self.pending(rx, "narcotic_pca", 1)), "instructions.1.targets")
+        self.reject(self.request(rx, item, flow, pca, flow), "instructions.3.duplicate")
+        stamped = dict(pca, status="confirmed", value=deepcopy(rx["instructions"][1]["value"]))
+        self.reject(self.request(rx, item, stamped), "instructions.1.reconfirm")
+
+    def test_an_order_without_an_application_time_cannot_become_unknown(self):
+        rx, item = self.source(applied=False)
+        self.reject(self.request(rx, item, self.pending(rx, "continuous_infusion", 1)), "instructions.1.targets")

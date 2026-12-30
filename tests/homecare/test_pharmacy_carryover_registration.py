@@ -1,0 +1,420 @@
+"""#1858 前回由来の期間の欄を、登録と期間確定の取引内で照合する。すべて架空の患者と一時DB。"""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from homecare_records import InvalidFields
+from homecare_store import Conflict
+import homecare_absences
+import homecare_history
+import homecare_testkit as kit
+import pharmacy_api
+import pharmacy_carryover_registration as registration
+import pharmacy_prescriptions as prescriptions
+import pharmacy_receipts
+import pharmacy_registration_evidence as evidence
+from test_pharmacy_medication_changes import _drug, _world
+
+START, END = "2026-12-08", "2026-12-14"
+
+
+class CarryoverRegistration(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        old = self.w.create("2026-12-01", [_drug("A", days=7, started_on="2026-12-01", ended_on="2026-12-07"),
+                                           _drug("B", days=7, started_on="2026-12-01", ended_on="2026-12-07")])
+        self.old = self.confirm(old)
+
+    def confirm(self, rx):
+        return self.w.write("prescription.confirm-periods",
+                            {"id": rx["prescription_id"], "expected_version": rx["version"]})["record"]
+
+    def adopted(self, *, manual=(), lines=(1, 2), fields=("started_on", "ended_on"), **item):
+        targets = [{"target": {"scope": "line", "number": n}, "source": {"scope": "line", "number": n},
+                    "on": START, "through": END, "fields": list(fields), "manual": list(manual), **item}
+                   for n in lines]
+        return {"patient_id": self.w.pid, "source_key": f"source:{self.source_id()}",
+                "prescription_id": self.old["prescription_id"], "version": self.old["version"], "targets": targets}
+
+    def source_id(self):
+        return self.db.execute("SELECT source_id FROM pharmacy_prescriptions WHERE prescription_id=?",
+                               (self.old["prescription_id"],)).fetchone()[0]
+
+    def values(self, start=START, end=END, **extra):
+        return self.w.values(START, [_drug(key, days=7, started_on=start, ended_on=end) for key in "AB"], **extra)
+
+    def declared(self, carryover):
+        """画面が送る由来。引き継いだ開始日は自動、手で直した欄は打ち直しと申告する。"""
+        origins = ["manual_retype_auto", "manual_retype_auto"]
+        for item in carryover["targets"]:
+            if "started_on" not in item["manual"]:
+                origins[item["target"]["number"] - 1] = "auto"
+        version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+        return {"carryover": carryover, "period_origins": [{"origin": value} for value in origins],
+                "period_context": {"generation": 1, "auto_used": True}, "expected_patient_version": version}
+
+    def body(self, carryover=None, **params):
+        return self.w.request(self.values(), **self.declared(carryover or self.adopted()), **params)
+
+    def create(self, body):
+        return self.w.write("prescription.create", body)["record"]
+
+    def saved(self, rx):
+        raw = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
+                              "AND entity_id=?", (rx["prescription_id"],)).fetchone()[0]
+        return json.loads(raw).get("carryover")
+
+    def counts(self):
+        return [self.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in
+                ("pharmacy_prescriptions", "pharmacy_dispensing_orders", "audit_events", "write_requests")]
+
+    def refused(self, error, body):
+        before = self.counts()
+        with self.assertRaises(error) as caught:
+            self.create(body)
+        self.assertEqual(self.counts(), before)
+        return caught.exception
+
+    def temporary(self, **extra):
+        return self.w.create("2026-12-09", [_drug("C", days=3, started_on="2026-12-09", ended_on="2026-12-11")],
+                             kind="temporary", **extra)
+
+    def receipt(self):
+        with patch("pharmacy_episodes.settle_entry_work"):
+            self.db.execute("BEGIN IMMEDIATE")
+            row = pharmacy_receipts.record_tx(self.db, {"patient_id": self.w.pid, "channel": "fax",
+                                                        "received_at": "2026-12-09T10:00"}, actor=self.w.actor)
+            pharmacy_receipts.link_tx(self.db, row["receipt_id"], self.old["prescription_id"],
+                                      expected_version=row["version"], actor=self.w.actor)
+            self.db.execute("COMMIT")
+
+    def admission(self):
+        homecare_absences.create(self.db, {"patient_id": self.w.pid, "kind": "hospital", "started_on": "2026-12-10"},
+                                 actor=self.w.actor)
+
+    def test_registration_keeps_evidence_only_in_the_audit_and_confirms_unchanged(self):
+        preview = self.w.write("prescription.preview", {"values": self.values()})
+        body = self.body()
+        self.assertNotEqual(body["expected_digest"], preview["digest"])
+        changes = self.db.total_changes
+        self.w.write("prescription.preview", {"values": self.values(), **self.declared(self.adopted())})
+        self.assertEqual(self.db.total_changes, changes)
+        record = self.create(body)
+        self.assertNotIn("carryover", record)
+        self.assertEqual([item["values"] for item in self.saved(record)["targets"]],
+                         [{"started_on": START, "ended_on": END}] * 2)
+        # 同じ要求の再送は一度の登録に戻る。
+        self.assertEqual(self.create(body), record)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0], 2)
+        self.assertEqual(self.confirm(record)["version"], record["version"] + 1)
+
+    def test_registration_and_confirmation_in_one_transaction(self):
+        record = self.create(self.body(confirm_periods=True))
+        self.assertEqual(record["version"], 2)
+        self.assertIsNotNone(record["period_confirmed_at"])
+        self.assertIsNotNone(self.saved(record))
+
+    def test_evidence_added_after_the_review_leaves_nothing_saved(self):
+        for change in (self.temporary, self.receipt, self.admission):
+            with self.subTest(change=change.__name__):
+                self.setUp()
+                body = self.body()
+                change()
+                # 受取の関連付けは前回の版も進めるため、版の不一致として止まる。
+                self.refused((InvalidFields, Conflict), body)
+
+    def test_evidence_added_after_registration_stops_the_confirmation(self):
+        for change in (self.temporary, self.receipt, self.admission):
+            with self.subTest(change=change.__name__):
+                self.setUp()
+                record = self.create(self.body())
+                change()
+                before = self.counts()
+                with self.assertRaises(Conflict):
+                    self.confirm(record)
+                self.assertEqual(self.counts(), before)
+
+    def test_voided_source_stops_the_confirmation(self):
+        record = self.create(self.body())
+        prescriptions.void(self.db, self.old["prescription_id"], "entry_error", "合成の取消",
+                           expected_version=self.old["version"], actor=self.w.actor)
+        with self.assertRaises(Conflict):
+            self.confirm(record)
+
+    def test_unrelated_updates_do_not_stop_the_confirmation(self):
+        record = self.create(self.body())
+        self.temporary(department="合成別科")
+        other = kit.patient(self.db, self.w.actor)["patient_id"]
+        homecare_absences.create(self.db, {"patient_id": other, "kind": "hospital", "started_on": "2026-12-10"},
+                                 actor=self.w.actor)
+        # 前回のメモだけの訂正は版を進めるが、採用した期間の根拠は変えない。
+        self.w.update(self.old, note="合成メモ")
+        self.confirm(record)
+
+    def test_hand_corrected_periods_drop_their_provenance(self):
+        record = self.create(self.body())
+        self.admission()
+        lines = [_drug(key, days=7, started_on="2026-12-09", ended_on="2026-12-15") for key in "AB"]
+        record = self.w.update(record, lines=lines, prep_groups=[], mixes=[])
+        self.confirm(record)
+
+    def test_fields_entered_by_hand_are_not_recorded(self):
+        record = self.create(self.body(self.adopted(manual=("started_on", "ended_on"))))
+        self.assertIsNone(self.saved(record))
+        self.admission()
+        self.confirm(record)
+
+    def test_registration_without_carryover_is_unchanged(self):
+        record = self.create(self.w.request(self.values()))
+        self.assertIsNone(self.saved(record))
+        self.temporary()
+        self.admission()
+        self.confirm(record)
+
+    def test_another_kind_of_evidence_joins_the_digest_and_the_audit(self):
+        def stub(db, body, draft, read, ctx, *, base):
+            return f"{base}:{body['stub']}", {"note": body["stub"]}, {}
+
+        plain = self.w.write("prescription.preview", {"values": self.values()})["digest"]
+        with patch.dict(evidence.KINDS, {"stub": stub}):
+            body = self.w.request(self.values(), stub="synthetic")
+            self.assertEqual(body["expected_digest"], f"{plain}:synthetic")
+            record = self.create(body)
+        raw = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
+                              "AND entity_id=?", (record["prescription_id"],)).fetchone()[0]
+        self.assertEqual(json.loads(raw)["stub"], {"note": "synthetic"})
+        self.assertNotIn("stub", record)
+
+    def rejected_adoption(self, carryover, values=None):
+        """確認ダイジェストを使わないプレビューで、引継ぎ自体の拒否を確かめる。"""
+        with self.assertRaises(InvalidFields) as caught:
+            self.w.write("prescription.preview", {"values": values or self.values(), "carryover": carryover})
+        self.assertEqual(caught.exception.fields, ["carryover"])
+
+    def test_requests_the_server_cannot_prove_are_refused(self):
+        good = self.body()
+        cases = {
+            "default": {"default": {"revision": 1, "effective_on": START}},
+            "adjustment": {"adjustment": {"adjustment_id": 1, "version": 1}},
+            "field": {"fields": ["one_pack"]},
+            "scope": {"target": {"scope": "group", "number": 1}},
+            "window": {"through": "2026-12-15"},
+            "source_row": {"source": {"scope": "line", "number": 2}},
+        }
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                carryover = self.adopted()
+                carryover["targets"][0].update(change)
+                self.rejected_adoption(carryover)
+        with self.subTest(name="request_key"):
+            self.refused(InvalidFields, {key: value for key, value in good.items() if key != "request_key"})
+        with self.subTest(name="update"), self.assertRaises(InvalidFields) as caught:
+            self.w.write("prescription.update", {"id": self.old["prescription_id"], "values": {},
+                                                 "expected_version": self.old["version"], "carryover": {}})
+        self.assertEqual(caught.exception.fields, ["carryover"])
+
+    def test_paper_on_either_side_is_refused(self):
+        paper = {"expires_on": "2026-12-20"}
+        self.rejected_adoption(self.adopted(), self.values(paper_origin=paper))
+        # 処方QRで読み取った前回は、原指示の欄がなくても紙に由来する。読取元は保存後に変えられないので読取りを差し替える。
+        source = registration._source
+        with patch("pharmacy_carryover_registration._source",
+                   side_effect=lambda db, key: {**source(db, key), "read_source_kind": "rx"}):
+            self.rejected_adoption(self.adopted())
+        self.w.write("prescription.preview", {"values": self.values(), **self.declared(self.adopted())})
+        self.old = self.confirm(self.w.create("2026-12-02", [
+            _drug(name, days=6, started_on="2026-12-02", ended_on="2026-12-07") for name in "AB"],
+            paper_origin=paper))
+        self.rejected_adoption(self.adopted())
+
+    def test_another_date_in_the_same_rp_blocks_the_adoption(self):
+        values = self.values()
+        values["lines"][1].update(started_on="2026-12-09", ended_on="2026-12-15")
+        with self.assertRaises(InvalidFields) as caught:
+            self.w.write("prescription.preview", {"values": values, "carryover": self.adopted(lines=(1,))})
+        self.assertEqual(caught.exception.fields, ["lines.2.ended_on", "lines.2.started_on"])
+
+    def test_an_unconfirmed_previous_period_has_no_proposal(self):
+        self.old = self.w.update(self.old, lines=[_drug(key, days=7, started_on="2026-12-02",
+                                                        ended_on="2026-12-08") for key in "AB"],
+                                 prep_groups=[], mixes=[])
+        self.assertIsNone(self.old["period_confirmed_at"])
+        with self.assertRaises(InvalidFields):
+            self.body()
+
+    def test_previous_do_keeps_its_route(self):
+        body = self.w.request(self.values(copied_from=self.old["prescription_id"]), **self.declared(self.adopted()),
+                              expected_source_version=self.old["version"],
+                              expected_previous_key=f"source:{self.source_id()}")
+        record = self.create(body)
+        self.assertEqual(record["entry_method"], "copy")
+        self.assertIsNotNone(self.saved(record))
+        self.confirm(record)
+
+    def test_dispensing_link_binds_the_combined_review_before_carryover(self):
+        """手帳の照合そのものは差し替え、同時登録の確認値を引継ぎ側が包んで照合する接続だけを確かめる。"""
+        combined = {"dispensing_link": {"source": {}}, "digest": "b" * 64}
+        link = {"read_source_id": 1, "expected_version": 1, "pairs": []}
+        with (patch("pharmacy_dispensing_api.review_combined", return_value=combined) as reviewed,
+              patch("pharmacy_dispensing_api.link_combined_tx", return_value=None),
+              patch("pharmacy_dispensing_api.recheck_combined"),
+              patch("pharmacy_paper_lifecycle.three_layer_view", return_value={})):
+            body = self.body(dispensing_link=link)
+            self.assertNotEqual(body["expected_digest"], combined["digest"])
+            self.refused(InvalidFields, {**body, "expected_digest": combined["digest"]})
+            record = self.create(body)
+        self.assertEqual(reviewed.call_args.kwargs, {"saving": True, "verify_digest": False})
+        self.assertIsNotNone(self.saved(record))
+
+    def shifted(self, record, lines):
+        return self.w.update(record, lines=lines, prep_groups=[], mixes=[])
+
+    def line(self, key, rp=1, start=START, end=END):
+        return _drug(key, rp, days=7, started_on=start, ended_on=end)
+
+    def confirm_refused(self, record):
+        before = self.counts()
+        with self.assertRaises(Conflict) as caught:
+            self.confirm(record)
+        self.assertEqual(str(caught.exception), "version_conflict")
+        self.assertEqual(self.counts(), before)
+
+    def test_a_row_moved_by_a_correction_is_still_checked(self):
+        record = self.create(self.body(self.adopted(lines=(1,))))
+        record = self.shifted(record, [self.line("X", 1, "2026-12-09", "2026-12-15"),
+                                       self.line("A", 2), self.line("B", 2)])
+        self.admission()
+        self.confirm_refused(record)
+
+    def test_a_row_moved_below_the_stored_number_is_still_checked(self):
+        record = self.create(self.body(self.adopted(lines=(2,))))
+        record = self.shifted(record, [self.line("B")])
+        self.admission()
+        self.confirm_refused(record)
+
+    def test_a_moved_row_with_unchanged_evidence_confirms(self):
+        record = self.create(self.body(self.adopted(lines=(1,))))
+        record = self.shifted(record, [self.line("X", 1, "2026-12-09", "2026-12-15"),
+                                       self.line("A", 2), self.line("B", 2)])
+        self.confirm(record)
+
+    def test_a_removed_adopted_drug_stops_the_confirmation(self):
+        record = self.create(self.body(self.adopted(lines=(1,))))
+        record = self.shifted(record, [self.line("B")])
+        self.confirm_refused(record)
+
+    def test_the_same_drug_in_two_rows_has_no_dead_end(self):
+        old = self.w.create("2026-12-02", [
+            _drug("D", rp, days=6, slots=(slot,), started_on="2026-12-02", ended_on="2026-12-07")
+            for rp, slot in ((1, "morning"), (2, "evening"))])
+        self.old = self.confirm(old)
+        lines = [_drug("D", rp, days=7, slots=(slot,), started_on=START, ended_on=END)
+                 for rp, slot in ((1, "morning"), (2, "evening"))]
+        values = self.w.values(START, lines)
+        record = self.create(self.w.request(values, **self.declared(self.adopted())))
+        self.assertEqual(len(self.saved(record)["targets"]), 2)
+        self.confirm(record)
+
+    def test_confirming_a_temporary_first_is_not_a_change(self):
+        other = self.temporary()
+        record = self.create(self.body())
+        self.confirm(other)
+        self.confirm(record)
+
+    def test_a_changed_temporary_still_stops_the_confirmation(self):
+        other = self.temporary()
+        record = self.create(self.body())
+        self.w.update(other, lines=[_drug("C", days=3, started_on="2026-12-10", ended_on="2026-12-12")],
+                      issued_on="2026-12-10", prep_groups=[], mixes=[])
+        self.confirm_refused(record)
+
+    def test_a_changed_temporary_start_date_alone_stops_the_confirmation(self):
+        other = self.temporary()
+        record = self.create(self.body())
+        self.w.update(other, lines=[_drug("C", days=3, started_on="2026-12-10", ended_on="2026-12-12")],
+                      prep_groups=[], mixes=[])
+        self.confirm_refused(record)
+
+    def test_a_second_row_of_the_adopted_drug_stops_the_confirmation(self):
+        record = self.create(self.body(self.adopted(lines=(1,))))
+        record = self.shifted(record, [self.line("A"), self.line("B"),
+                                       self.line("A", 2, "2026-12-09", "2026-12-15")])
+        self.confirm_refused(record)
+
+    def test_residual_stock_cannot_be_adopted_over_or_added_later(self):
+        """残量のある現物は引継ぎを止めるため、今回の処方への使用が照合値だけを変える流れは起こらない。"""
+        body = self.body()
+        record = self.create(body)
+        drug = _drug("A")
+        item = pharmacy_api.write(self.db, "residual.save", {"values": {
+            "patient_id": self.w.pid, "drug_name": drug["drug_name"], "quantity": 14, "unit": "錠", "reuse": True,
+            "code_system": drug["code_system"], "drug_code": drug["drug_code"]}}, actor=self.w.actor)["record"]
+        self.confirm_refused(record)
+        self.assertEqual(item["quantity"], 14)
+        self.rejected_adoption(self.adopted())
+
+    def temporary_of(self, key, start="2026-11-28", days=3, end="2026-11-30"):
+        line = _drug(key, days=days, started_on=start, ended_on=end)
+        return self.w.create(start, [line], kind="temporary")
+
+    def corrected(self, other, key, days, end):
+        start = other["lines"][0]["started_on"]
+        return self.w.update(other, lines=[_drug(key, days=days, started_on=start, ended_on=end)],
+                             prep_groups=[], mixes=[])
+
+    def test_a_corrected_temporary_of_the_adopted_drug_stops_the_confirmation(self):
+        cases = {"drug": (("C", "2026-12-09", 3, "2026-12-11"), ("A", 3, "2026-12-11")),
+                 "extension": (("A",), ("A", 12, "2026-12-09"))}
+        for name, (before, after) in cases.items():
+            with self.subTest(change=name):
+                # 訂正後の臨時が先にあれば、引継ぎそのものを拒否する。
+                self.setUp()
+                self.corrected(self.temporary_of(*before), *after)
+                self.rejected_adoption(self.adopted())
+                self.setUp()
+                other = self.temporary_of(*before)
+                record = self.create(self.body())
+                self.corrected(other, *after)
+                self.confirm_refused(record)
+
+    def test_an_extended_temporary_of_an_unrelated_drug_is_not_a_change(self):
+        self.corrected(self.temporary_of("C"), "C", 12, "2026-12-09")
+        self.create(self.body())
+        self.setUp()
+        other = self.temporary_of("C")
+        record = self.create(self.body())
+        self.corrected(other, "C", 12, "2026-12-09")
+        self.confirm(record)
+
+    def test_a_corrected_current_prescription_outside_the_adoption_conditions_stops_the_confirmation(self):
+        lines = [_drug(key, days=14, started_on=START, ended_on=END) for key in "AB"]
+        for name, change in {"kind": {"prescription_kind": "temporary"}, "department": {"department": "合成別科"},
+                             "days": {"lines": lines, "prep_groups": [], "mixes": []}}.items():
+            with self.subTest(change=name):
+                self.setUp()
+                self.rejected_adoption(self.adopted(), {**self.values(), **change})
+                record = self.create(self.body())
+                self.confirm_refused(self.w.update(record, **change))
+
+    def test_the_change_log_does_not_show_the_evidence(self):
+        self.create(self.body())
+        shown = homecare_history.audit_log(self.db, registry=kit.REGISTRY)
+        self.assertIn("pharmacy.prescription.create", json.dumps(shown))
+        self.assertNotIn("carryover", json.dumps(shown))
+
+    def test_invalid_evidence_rows_stop_as_a_version_conflict(self):
+        record = self.create(self.body())
+        events = registration._events
+
+        def broken(*args):
+            found = events(*args)
+            found["periods"] = [{}]
+            return found
+
+        with patch("pharmacy_carryover_registration._events", broken):
+            self.confirm_refused(record)

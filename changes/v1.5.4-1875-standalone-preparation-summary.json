@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方の単独一包化・混合印の変更を調剤要約で見落とさない",
+  "summary": "調剤・服用2行要約の読取基盤で、前回からの単独一包化・混合印の追加や解除を正しく数え、群や混合の未取得を変更なしと扱いません。",
+  "upgrade": "追加操作は不要です。既存画面・公開API・登録確認digest・保存・権限や既定値は変わりません。画面との接続は後続の#1876で行います。",
+  "details": [
+    "確実に対応する薬の単独印だけを数え、調製群・混合由来の印は二重計上しません。読取不能と別の既知差分が併存する場合は根拠を保持します。"
+  ],
+  "refs": [
+    "#1875",
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_entry_summary.py",
+    "tests/homecare/test_pharmacy_standalone_preparation_summary.py"
+  ]
+}

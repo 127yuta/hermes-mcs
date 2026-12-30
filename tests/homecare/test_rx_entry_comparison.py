@@ -80,6 +80,7 @@ class RxEntryComparison(unittest.TestCase):
         sixty = summary["sixty_drug_response"]
         self.assertEqual((sixty["rows"], sixty["rps"], sixty["search_hits"]), (60, 30, 1))
         self.assertTrue(0 < sixty["review_jump_buttons"] <= 10)
+        self.assertGreater(sixty["review_pages"], 1)
         for name in ("load_ms", "single_edit_ms", "search_ms", "collect_ms"):
             self.assertGreaterEqual(sixty[name], 0)
 

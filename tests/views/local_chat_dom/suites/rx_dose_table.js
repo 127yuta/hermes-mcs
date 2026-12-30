@@ -1,26 +1,35 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, findAll, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxOfficial, rxReviewLinks,
+  RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
+
+function entryViewRecord(pending) {
+  const lines = ["合成甲", "合成乙"].map((name, i) => rxElectronicLine(name, {
+    entry: RX_TEST_MEALS, amount: "2", timings: ["morning", "noon", "evening"],
+    portions: ["0.5", "0.5", "1"], drug_code: "69000000" + (i + 1)}));
+  const prep_groups = pending === "processing" ?
+    [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"]}] : [];
+  return rxPreviousRecord({lines, prep_groups, mixes: [], rp_numbers: [1, 1], note: ""});
+}
+
+function enter(target) {
+  target.focus();
+  target.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+}
 
 async function checkEntryViewOrigin(pending = "") {
   const h = rxWorkspaceHarness();
+  let form = null;
   try {
-    const lines = ["合成甲", "合成乙"].map((name, i) => rxElectronicLine(name, {
-      entry: RX_TEST_MEALS, amount: "2", timings: ["morning", "noon", "evening"],
-      portions: ["0.5", "0.5", "1"], drug_code: "69000000" + (i + 1)}));
-    const record = rxPreviousRecord({lines, prep_groups: [], mixes: [], rp_numbers: [1, 1], note: ""});
-    const form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
+    const record = entryViewRecord(pending);
+    form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
     document.body.append(form);
     await settle();
     const grid = form.grid, [a, b] = grid.rows(), evening = b.portions[2];
     const tab = key => form.querySelector('[data-rx-view="' + key + '"]').click();
     const body = form.querySelector(".rx-view-body");
-    const enter = target => {
-      target.focus();
-      target.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
-    };
     const pick = (row, text) => {
       enter(row.op);
       row.op.click();
@@ -63,6 +72,30 @@ async function checkEntryViewOrigin(pending = "") {
       assert.notEqual(b.dataset.selected, "1");
       assert.equal(state(), before);
     }
+    tab("prep");
+    body.querySelectorAll(".rx-view-drug").find(link => link.rxSource === b).click();
+    assert.ok(document.activeElement === b.inputs.drug_name);
+    assert.equal(unfinished(), editor, "do not replace the unrelated edit");
+    button(form, "調剤別に戻る").click();
+    assert.ok(body.contains(document.activeElement) && document.activeElement.rxSource === b);
+    assert.equal(state(), before);
+    tab("order");
+    if (pending !== "mix") {
+      const details = pending ? grid.instructionPanel.querySelector(".rx-ix-peers") : b.amountRow.querySelector(".rx-units");
+      assert.ok(details && !details.hidden);
+      const heading = details.querySelector("summary");
+      details.tagName = "DETAILS"; // As in the browser, for revealEditorField.
+      for (const open of [false, true]) {
+        details.open = open;
+        enter(heading);
+        if (pending) tab("dose");
+        else pick(b, "この薬を調剤別で見る");
+        tab("order");
+        assert.ok(document.activeElement === heading);
+        assert.equal(details.open, open, content(heading));
+        assert.equal(state(), before);
+      }
+    }
     const hits = h.run("rxBatchMatches")(grid, [{input: evening, text: "夕の量を確認"}], "", true);
     assert.equal(hits.matches.length, 1);
     assert.equal(hits.matches[0].row, b);
@@ -83,13 +116,279 @@ async function checkEntryViewOrigin(pending = "") {
     stale.click();
     assert.notEqual(document.activeElement, a.inputs.drug_name);
     assert.equal(state(), before);
-  } finally {h.restore();}
+  } finally {form?.remove(); h.restore();}
+}
+
+async function checkEntryViewAfterReturn(change, again, destination, roundTrip = "", repeat = "") {
+  const h = rxWorkspaceHarness(), record = entryViewRecord("processing");
+  h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+  const form = h.run("rxForm")(1, record, () => assert.fail("return must not save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid, [a, b] = grid.rows(), [, noon, evening] = b.portions;
+    b.parts.detail.click();
+    grid.openInstruction("processing", a);
+    await settle();
+    const editor = grid.instructionInput, expectedRx = JSON.parse(JSON.stringify(grid.collect())), reads = [];
+    assert.ok(editor);
+    const tab = key => {
+      const control = form.querySelector('[data-rx-view="' + key + '"]');
+      control.focus();
+      control.click();
+    };
+    h.answers["hc/patient"] = () => new Promise(resolve => reads.push(resolve));
+    const interrupt = () => {
+      form.entryVisibility(true);
+      document.activeElement = document.body;
+      return form.entryVisibility(false);
+    };
+    const patient = {...h.patient, ...change};
+    let finishPrescription;
+    if (destination === "delayed" || repeat === "waiting") {
+      h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {finishPrescription = resolve;});
+    }
+    enter(evening);
+    const first = interrupt();
+    if (destination === "delayed") {
+      assert.equal(typeof finishPrescription, "function");
+      reads[0]({patient});
+      await settle();
+      assert.ok(!form.entryResume.ready());
+      assert.equal(form.reviewPatient().expected_patient_version, patient.version);
+      h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+    }
+    const last = again ? interrupt() : first;
+    if (roundTrip) {
+      // The stub's focus() only sets activeElement. A browser also fires focusin
+      // synchronously when the view switch returns to the evening field.
+      const focus = evening.focus.bind(evening);
+      evening.focus = () => {
+        focus();
+        evening.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      };
+      tab(destination === "dose" ? "dose" : "prep");
+      tab("order");
+      assert.ok(document.activeElement === evening && !form.entryResume.ready());
+    }
+    let fresh = destination === "new" ? noon : destination === "reselect" ? evening : null;
+    if (fresh) enter(fresh);
+    const useField = () => {
+      if (roundTrip === "filled") return h.run("rxNotify")(evening);
+      if (roundTrip !== "click" && roundTrip !== "input") return;
+      if (roundTrip === "input") {
+        evening.value = "1.25";
+        expectedRx.lines[1].dosage.portions[2] = "1.25";
+      }
+      evening.dispatchEvent(new StubEvent(roundTrip, {bubbles: true}));
+      fresh = evening;
+    };
+    if (!repeat) useField();
+    if (destination === "open") tab("prep");
+    reads.at(-1)({patient});
+    if (repeat === "waiting") {
+      await settle();
+      assert.ok(!form.entryResume.ready());
+      h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+    } else await last;
+    if (again) {
+      if (finishPrescription) finishPrescription({items: [record]});
+      else reads[0]({patient: h.patient});
+      await first;
+    }
+    await settle();
+    const label = [Object.keys(change || {}), again, destination, roundTrip, repeat].join("/");
+    if (repeat) {
+      assert.ok(document.activeElement === (fresh || evening), label);
+      useField();
+      const next = interrupt();
+      reads.at(-1)({patient});
+      await next;
+      if (finishPrescription) {
+        finishPrescription({items: [record]});
+        await last;
+        await settle();
+      }
+    }
+    assert.ok(form.entryResume.ready(), label);
+    const expected = change ? fresh : evening;
+    const guide = form.querySelector(".rx-entry-return");
+    assert.equal(guide.hidden, repeat ? !expected : Boolean(change), label);
+    if (repeat && expected) {
+      // Moving focus to the return button commits the text typed before interruption.
+      if (roundTrip === "input") expected.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      button(guide, "編集に戻る").click();
+      assert.ok(document.activeElement === expected, label);
+    }
+    const stageReturn = () => {
+      button(form, "差分・確認").click();
+      document.body.focus();
+      button(form, "入力に戻る").click();
+      assert.ok(document.activeElement === (expected || editor), label);
+    };
+    if (destination === "stage") stageReturn();
+    else {
+      for (const key of ["prep", "dose"]) {
+        if (key !== "prep" || destination !== "open") tab(key);
+        const body = form.querySelector(".rx-view-body");
+        assert.ok(!body.hidden, label);
+        assert.equal(body.querySelectorAll(".rx-view-mark").length, expected ? 1 : 0, label);
+        assert.equal(body.querySelectorAll(".rx-view-drug").some(item => item.getAttribute("aria-current") === "true"),
+          Boolean(expected), label);
+      }
+      tab("order");
+      assert.ok(document.activeElement === (expected || editor), label);
+      if (fresh) stageReturn();
+    }
+    assert.ok(grid.instructionInput === editor);
+    if (roundTrip === "input") assert.equal(evening.value, "1.25");
+    assert.equal(JSON.stringify(grid.collect()), JSON.stringify(expectedRx));
+    if (repeat && roundTrip === "input") {
+      const next = interrupt();
+      reads.at(-1)({patient});
+      await next;
+      assert.ok(!guide.hidden, label);
+      evening.value = "1.5";
+      evening.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      button(guide, "編集に戻る").click();
+      assert.ok(guide.hidden && document.activeElement === document.body, label);
+    }
+    assert.equal(h.updated().length + h.created().length + h.reviews.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+function packingRecord(count) {
+  const lines = Array.from({length: count}, (_, i) => rxElectronicLine("合成同名錠 " + (i + 1) + "mg", {
+    entry: RX_TEST_MEALS, rp_no: Math.floor(i / 2) + 1, amount: "3", timings: ["morning", "noon", "evening"],
+    drug_code: String(690000101 + i)}));
+  const instructions = ["morning", "evening"].map(timing => ({kind: "packing", status: "confirmed",
+    origin: {kind: "manual"}, targets: [count - 1, count].map(number => ({scope: "line", number})), timings: [timing],
+    value: {method: "separate", reason: "timing"}}));
+  return rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], instructions});
+}
+
+// Cell buttons are built when their disclosure opens.
+function openSources(root) {
+  for (const box of root.querySelectorAll(".rx-dose-source")) {
+    box.open = true;
+    box.ontoggle();
+  }
+}
+
+async function checkPackingReturn() {
+  const h = rxWorkspaceHarness(), record = packingRecord(60);
+  const form = h.run("rxForm")(1, record, () => assert.fail("inspection cannot save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid, body = form.querySelector(".rx-view-body");
+    const evening = () => body.querySelectorAll("button").find(b => /60行目.*夕.*追加指示2.*包装を修正/.test(b.getAttribute("aria-label")));
+    form.querySelector('[data-rx-view="dose"]').click();
+    openSources(body);
+    const link = evening();
+    assert.ok(link);
+    form.rxComposing = grid.rows()[59].inputs.drug_name;
+    link.click();
+    assert.ok(!grid.instructionInput);
+    form.rxComposing = null;
+    const modal = document.createElement("dialog");
+    modal.open = true;
+    document.body.append(modal);
+    link.click();
+    modal.remove();
+    assert.ok(!grid.instructionInput);
+    link.click();
+    const panel = grid.instructionPanel, method = panel.querySelector('[name="ix_pack_method"]');
+    assert.ok(method && document.activeElement === method);
+    assert.equal(panel.querySelector("legend").textContent, "追加指示2を編集");
+    const reason = panel.querySelector('[name="ix_pack_reason"]');
+    h.type(form, "powder", reason);
+    button(panel, "指示を反映").click();
+    assert.equal(grid.instructions[0].value.reason, "timing");
+    assert.equal(grid.instructions[1].value.reason, "powder");
+    button(form, "服用・投与に戻る").click();
+    assert.ok(document.activeElement === evening(), "same drug, same time and same shared instruction");
+    evening().click();
+    button(panel, "やめる").click();
+    record.version++;
+    button(form, "服用・投与に戻る").click();
+    assert.ok(document.activeElement === body);
+    assert.match(content(form.querySelector(".rx-next")), /版が変わり/);
+    assert.equal(h.reviews.length + h.created().length + h.updated().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+// 種類や状態を変えると詳細欄は作り直され、入力欄の控えが画面から外れる。
+async function checkPackingReopenAfterRedraw() {
+  for (const [name, value] of [["ix_status", "unknown"], ["ix_kind", "processing"]]) {
+    const h = rxWorkspaceHarness();
+    const form = h.run("rxForm")(1, packingRecord(4), () => assert.fail("inspection cannot save"));
+    document.body.append(form);
+    try {
+      await settle();
+      const grid = form.grid, body = form.querySelector(".rx-view-body"), panel = grid.instructionPanel;
+      const evening = () => {
+        openSources(body);
+        return body.querySelectorAll("button").find(b => /4行目.*夕.*追加指示2.*包装を修正/.test(b.getAttribute("aria-label")));
+      };
+      form.querySelector('[data-rx-view="dose"]').click();
+      evening().click();
+      const method = panel.querySelector('[name="ix_pack_method"]');
+      assert.ok(document.activeElement === method);
+      panel.querySelector('[name="' + name + '"]').value = value;
+      panel.querySelector('[name="' + name + '"]').onchange();
+      // The stub keeps the parent of a replaced child; a browser drops it.
+      const area = method.closest(".rx-ix-confirm");
+      assert.ok(area && !area.parentNode.children.includes(area), "the detail fields are redrawn: " + name);
+      area.parentNode = null;
+      button(form, "服用・投与に戻る").click();
+      evening().click();
+      assert.ok(document.activeElement === panel.querySelector('[name="ix_kind"]'), name);
+      assert.equal(panel.querySelector("legend").textContent, "追加指示2を編集");
+    } finally {form.remove(); h.restore();}
+  }
+}
+
+async function checkPackingReviewReturn() {
+  for (const source of ["evening", "heading"]) {
+    const h = rxWorkspaceHarness(), record = packingRecord(20);
+    const form = h.run("rxForm")(1, record, () => assert.fail("review cannot save"));
+    document.body.append(form);
+    try {
+      await settle();
+      const grid = form.grid, submit = () => form.onsubmit({preventDefault() {}});
+      h.review(({controls}) => {
+        const table = controls.find(node => node.matches(".rx-dose-table"));
+        table.open = true;
+        table.ontoggle();
+        openSources(table);
+        const link = source === "heading" ? button(table, "追加指示2") :
+          table.querySelectorAll("button").find(b => /20行目.*夕.*追加指示2.*包装を修正/.test(b.getAttribute("aria-label")));
+        link.click();
+        return null;
+      });
+      await submit();
+      const panel = grid.instructionPanel;
+      assert.equal(panel.querySelector("legend").textContent, "追加指示2を編集");
+      h.type(form, "powder", panel.querySelector('[name="ix_pack_reason"]'));
+      button(panel, "指示を反映").click();
+      assert.equal(grid.instructions[1].value.reason, "powder");
+      assert.equal(h.reviews.length, 1);
+      h.review(() => null);
+      await submit();
+      const returning = rxReviewLinks(h.reviews[1]).filter(b => b.dataset.reviewReturn);
+      assert.equal(returning.length, 1, source);
+      assert.match(returning[0].getAttribute("aria-label"), /追加指示2.*20行目.*夕.*別包の理由 散剤/s);
+      assert.equal(h.created().length + h.updated().length, 0);
+    } finally {form.remove(); h.restore();}
+  }
 }
 
 async function checkEmptyEntryView() {
   const h = rxWorkspaceHarness();
+  let form = null;
   try {
-    const form = h.run("rxForm")(1, null, () => assert.fail("view must not save"));
+    form = h.run("rxForm")(1, null, () => assert.fail("view must not save"));
     document.body.append(form);
     await settle();
     const grid = form.grid, name = grid.rows()[0].inputs.drug_name;
@@ -101,7 +400,7 @@ async function checkEmptyEntryView() {
       assert.equal(form.querySelector('[data-rx-view="order"]').getAttribute("aria-pressed"), "true");
     }
     assert.equal(h.reviews.length, 0);
-  } finally {h.restore();}
+  } finally {form?.remove(); h.restore();}
 }
 
 async function checkDoseTable() {
@@ -673,6 +972,42 @@ function checkDoseGroupSchedules() {
   } finally {h.restore();}
 }
 
+function checkDoseConditionalScope() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [rxElectronicLine("合成定期錠", {timings: ["morning"], one_pack: true}),
+      rxElectronicLine("合成頓服錠", {rp_no: 2, form: "2"})];
+    const rx = rxPreviousRecord({lines, rp_numbers: [1, 2], mixes: [],
+      prep_groups: [{group_no: 1, kind: "one_pack", positions: [1], timings: []}],
+      instructions: [{kind: "schedule", status: "confirmed", targets: [{scope: "prescription"}],
+        value: {pattern: "prn_conditional", condition: "合成の条件"}}]});
+    const panel = h.run("rxDoseTable")(() => rx);
+    panel.open = true; panel.ontoggle();
+    assert.equal(panel.querySelector(".rx-schedule-view"), null);
+    assert.match(content(panel.querySelector(".rx-prn")), /頓服・合成の条件/);
+    const regular = panel.querySelector(".rx-dose-outside").firstChild;
+    button(panel, "調剤別").click();
+    for (const node of [regular, panel.querySelector(".rx-pack-member")]) {
+      assert.match(content(node), /合成定期錠.*追加指示1.*条件付き頓用.*対象.*確認/s);
+      assert.doesNotMatch(content(node), /日ごとの指示/);
+    }
+    assert.match(content(panel.querySelector(".rx-view-rule")), /追加指示1.*処方全体.*合成の条件/s);
+    lines[0] = rxElectronicLine("合成定期錠", {entry: RX_TEST_12H, amount: "2", single: "1", one_pack: true});
+    rx.direction_masters = {[RX_TEST_12H.code]: RX_TEST_12H};
+    button(panel, "服用・投与").click();
+    const unknown = content(panel.querySelector(".rx-dose-outside").firstChild);
+    assert.match(unknown, /時点の記録なし.*追加指示1（条件付き頓用）の対象の薬を確認/s);
+    assert.doesNotMatch(unknown, /日ごとの指示/);
+    assert.equal(panel.querySelector(".rx-schedule-view"), null);
+    assert.match(content(panel.querySelector(".rx-prn")), /頓服・合成の条件/);
+    lines[0].per_day = 1;
+    button(panel, "服用・投与").click();
+    assert.match(content(panel.querySelector(".rx-dose-outside").firstChild), /時点の記録なし.*1日の回数.*追加指示1（条件付き頓用）/s);
+    assert.equal(panel.querySelector(".rx-schedule-view"), null);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 function checkDoseHistoryCourses() {
   const h = rxWorkspaceHarness();
   try {
@@ -746,6 +1081,38 @@ function checkDoseHistoryCourses() {
     const mismatch = draw({...open, value: {...specific.value, dose_days: 1}});
     assert.match(mismatch("05").member, /実服用日数.*追加指示1/);
     assert.match(draw({...open, status: "unknown", value: undefined})("05").morning, /期間要確認.*追加指示1/s);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkDoseHistoryIntervalConflict() {
+  const h = rxWorkspaceHarness();
+  try {
+    const day = "2028-01-02", start = "2028-01-01", end = "2028-01-05";
+    const lines = [1, 2].map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, drug_code: "69000000" + rp_no,
+      timings: ["morning"], started_on: start, ended_on: end, single: "1", one_pack: true, days: rp_no === 1 ? 3 : 5}));
+    const rx = rxPreviousRecord({lines, issued_on: start, rp_numbers: [1, 2], mixes: [],
+      instructions: [{kind: "schedule", status: "confirmed", targets: [{scope: "line", number: 1}],
+        value: {pattern: "specific_dates", dates: [day]}}]});
+    for (const interval of [2, null]) {
+      lines[0].interval_days = interval;
+      const panel = h.run("rxReadView")(rx).querySelector(".rx-dose-table");
+      panel.open = true; panel.ontoggle();
+      doseDate(panel, day);
+      const cell = panel.querySelector('[data-label="朝"]');
+      assert.match(content(cell), /1錠.*一包化1/s);
+      const member = openDoseSource(cell).querySelectorAll("p").find(node => content(node).includes("1行目"));
+      const plan = panel.querySelector(".rx-schedule-view");
+      if (interval) {
+        assert.match(content(plan), /追加指示1.*処方行の間隔と追加指示を照合/s);
+        assert.equal(plan.querySelector(".rx-schedule-days"), null);
+        assert.match(content(member), /処方行の間隔と追加指示を照合.*追加指示1/);
+        assert.doesNotMatch(content(member), /指定日 2028/);
+      } else {
+        assert.match(content(plan), /最初の指定.*2028-01-02/);
+        assert.match(content(member), /指定日 2028-01-02（追加指示1）/);
+      }
+    }
     assert.equal(h.reads.length + h.posts.length, 0);
   } finally {h.restore();}
 }
@@ -1282,6 +1649,37 @@ function checkDoseMissingStartPacking() {
   });
 }
 
+function checkDoseExcludedSource() {
+  const notes = ["合成の行補足", "合成の共通補足", "合成の期間あり"];
+  const lines = notes.map((pack_exclusion_note, i) => rxElectronicLine("合成包外錠", {
+    rp_no: i + 1, drug_code: "69000000" + (i + 1), timings: ["morning"], pack_exclusion: "other", pack_exclusion_note,
+    ...(i === 2 ? {started_on: "2028-03-01", ended_on: "2028-03-07"} : {}),
+  }));
+  const instructions = notes.map((note, i) => ({
+    kind: "packing", status: "confirmed", targets: [{scope: "line", number: i + 1}], origin: {kind: "manual"},
+    value: {method: "excluded", exclusion_reason: "other", exclusion_note: i ? note : "合成の指示補足"},
+  }));
+  const rx = rxPreviousRecord({lines, instructions, rp_numbers: [1, 2, 3], prep_groups: [], mixes: []});
+  return checkSavedDoseViews(rx, (panel, cell) => {
+    for (const [i, item] of instructions.entries()) {
+      const morning = cell(i, "朝"), label = content(morning);
+      assert.equal(label.match(/包外（その他）・全時点/g)?.length, 1);
+      assert.ok(label.includes(notes[i]));
+      const sources = morning.querySelectorAll(".rx-dose-source");
+      assert.equal(sources.length, 1, "the combined label still opens the original instruction");
+      const summary = sources[0].querySelector("summary");
+      assert.ok(content(summary).includes("追加指示" + (i + 1)));
+      assert.equal(content(summary).includes("服用期間を確認"), i !== 2);
+      assert.equal(summary.className.includes("hc-caution"), i !== 2);
+      const source = openDoseSource(morning);
+      assert.ok(content(source).includes("包外の補足 " + item.value.exclusion_note));
+      if (panel.querySelector(".rx-view-drug")) {
+        assert.ok(content(source.querySelector("button")).includes("追加指示" + (i + 1) + "全体を開く"));
+      } else assert.equal(source.querySelector("button"), null);
+    }
+  });
+}
+
 function checkDoseOpenBounds() {
   const h = rxWorkspaceHarness();
   try {
@@ -1366,6 +1764,78 @@ async function checkDoseCellSchedule() {
     assert.match(content(history.querySelector('[data-label="夕"]')), /1錠.*別包2.*合成の夕包/s);
     assert.match(content(history.querySelector(".rx-dose-outside")), /1行目.*一包化1.*合成共通包/s);
     assert.deepEqual(rx, original);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkDoseCellUnresolvedMember(countMismatch = false) {
+  const h = rxWorkspaceHarness({pharmacist: true}), rx = sharedPack([]);
+  const am = {...RX_TEST_AM, timings: ["morning"]};
+  rx.direction_masters = {[am.code]: am};
+  rx.lines = [1, 2].map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, drug_code: "69000000" + rp_no,
+    timings: ["morning"], single: "1", one_pack: true, started_on: "2027-01-08", ended_on: "2027-01-14"}));
+  const form = h.run("rxForm")(1, rx, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, [rp] = grid.rps(), {usage} = rp.inputs;
+    const morning = rp.querySelector('[name="timing-morning"]'), evening = rp.querySelector('[name="timing-evening"]');
+    const body = form.querySelector(".rx-view-body");
+    const view = () => {
+      // A browser blurs the usage field before the view button acts, which closes its picker.
+      usage.dispatchEvent({type: "blur"});
+      form.querySelector('[data-rx-view="dose"]').click();
+    };
+    const groups = JSON.stringify(grid.collect().prep_groups);
+    h.type(form, "選択途中", usage);
+    morning.checked = false;
+    evening.checked = true;
+    if (countMismatch) {
+      h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([am, RX_TEST_12H]);
+      h.type(form, "1", rp.inputs.per_day);
+      usage.focus();
+      h.type(form, RX_TEST_12H.code);
+      h.press(form, "Enter");
+      await settle();
+      assert.equal(rp.values().direction.code, RX_TEST_12H.code);
+      assert.match(content(rp.querySelector(".rx-direction-warning")), /1日の回数を確認/);
+    }
+    view();
+    const second = body.querySelector("tbody").children.find(tr => tr.querySelector(".rx-view-drug").rxSource === grid.rows()[1]);
+    openDoseSource(second.querySelector('[data-label="朝"]')).querySelector("button").click();
+    const kind = grid.prepPanel.querySelector('[name="prep_kind"]');
+    kind.value = "separate"; kind.onchange();
+    button(grid.prepPanel, "入力に反映").click();
+    assert.equal(JSON.stringify(grid.collect().prep_groups), groups);
+    assert.match(doseEditAlert(grid), /1行目.*服用時点や日程/);
+    button(grid.prepPanel, "やめる").click();
+    assert.equal(h.posts.length, 0);
+    // 直した後は、開き直したセルの同じボタンへ戻る。
+    button(form, "服用・投与に戻る").click();
+    assert.match(content(document.activeElement), /^この薬の朝だけを編集/);
+    assert.ok(body.contains(document.activeElement));
+    morning.checked = true;
+    evening.checked = false;
+    usage.focus();
+    h.type(form, am.code);
+    h.press(form, "Enter");
+    await settle();
+    const check = panel => {
+      const cells = panel.querySelectorAll('[data-label="朝"]');
+      assert.equal(cells.length, 2);
+      for (const cell of cells) assert.match(content(cell), /1錠.*一包化1.*合成共通包/s);
+    };
+    view();
+    check(body);
+    h.review(options => {
+      const panel = options.controls.find(node => node.className === "rx-dose-table");
+      panel.open = true; panel.ontoggle();
+      check(panel);
+      return options.collect ? options.collect() : true;
+    });
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().length, 1);
+    assert.equal(JSON.stringify(h.updated()[0][1].values.prep_groups), groups);
   } finally {form.remove(); h.restore();}
 }
 
@@ -1491,6 +1961,14 @@ async function checkDoseCellGuards() {
       [rx => {rx.instructions.push({kind: "packing", status: "confirmed", timings: ["evening"],
         targets: [{scope: "line", number: 2}], starts_on: "2027-01-12", value: {method: "one_pack"}});}, /元の追加指示/],
       [rx => {rx.lines[0].timings = [];}, /服用時点や日程/],
+      [rx => {
+        rx.lines[0] = rxElectronicLine("合成朝錠", {timings: ["evening"], one_pack: true});
+        rx.direction_masters = {[RX_TEST_AM.code]: {...RX_TEST_AM, timings: ["morning"]}};
+      }, /1行目.*服用時点や日程/],
+      [rx => {rx.instructions.push({kind: "schedule", status: "unknown", timings: ["morning"],
+        targets: [{scope: "line", number: 1}]});}, /1行目.*服用時点や日程/],
+      [rx => {rx.instructions.push({kind: "schedule", status: "confirmed", timings: ["morning"],
+        targets: [{scope: "line", number: 2}], value: {pattern: "daily", calendar_days: 3}});}, /2行目.*服用時点や日程/],
       [rx => {
         delete rx.prescription_id;
         return {read: {record: rx, read_id: "synthetic", source_kind: "rx", source_version: "11", date_basis: "issued",
@@ -2276,6 +2754,58 @@ async function checkHistoryDetailReturn() {
   }
 }
 
+async function checkHistoryBookHandoff() {
+  const h = rxWorkspaceHarness();
+  const {history, detail, pending} = legacyHistory(h);
+  try {
+    const row = await openLegacyEntry(history);
+    const linked = version => {
+      const record = structuredClone(detail);
+      const header = {read_source_id: 81, version};
+      record.three_layer.dispensing_sources = [{...header, prescription_id: 7, prescription_version: 3,
+        layer: {present: true, header, lines: []}, pairs: [], comparisons: []}];
+      record.three_layer.layers.registered.lines[0].portion_codes = ["", "C" + version];
+      return record;
+    };
+    const respond = async version => {
+      pending.at(-1).resolve({items: [linked(version)]});
+      await settle();
+    };
+    const cancel = version => history.rxStart.dispensingVersions.observe([
+      {patient_id: 1, read_source_id: 81, version, state: "voided"},
+    ]);
+    await respond(4);
+    assert.match(content(row), /時点コード C4/);
+    cancel(5);
+    await button(row, "写す").onclick();
+    assert.equal(pending.length, 2);
+    assert.doesNotMatch(content(row), /時点コード C4|全体を写す/);
+    await respond(7);
+    assert.match(content(row), /時点コード C7/);
+    cancel(8);
+    assert.equal(row.querySelector(".rx-copy-lines"), null);
+    await button(row, "この処方から作る").onclick();
+    assert.equal(pending.length, 3);
+    await respond(10);
+    // Start the read before editing. A refresh requested after typing is held before the API call.
+    let finish;
+    h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {finish = resolve;});
+    const refresh = history.rxStart.refreshHistory();
+    await button(row, "下書きを作る").onclick();
+    const form = row.querySelector(".rx-workspace");
+    h.type(form, "合成の入力", form.querySelector('[name="note"]'));
+    cancel(11);
+    assert.equal(history.querySelector(".rx-workspace"), form);
+    finish({items: [linked(13)], more: false});
+    await refresh;
+    assert.ok(history.querySelector(".draft-refresh"));
+    assert.equal(history.rxStart.dispensingVersions.newer({read_source_id: 81, version: 11}).version, 13);
+    assert.equal(history.querySelector(".rx-workspace"), form);
+    assert.equal(form.querySelector('[name="note"]').value, "合成の入力");
+    assert.equal(h.posts.length, 0);
+  } finally {history.remove(); h.restore();}
+}
+
 async function checkHistoryDraftOnSwitch() {
   const h = rxWorkspaceHarness();
   const {history, detail, pending} = legacyHistory(h);
@@ -2296,6 +2826,28 @@ async function checkHistoryDraftOnSwitch() {
   } finally {history.remove(); h.restore();}
 }
 
+async function checkBlankFormMasterTimings() {
+  const h = rxWorkspaceHarness();
+  try {
+    const master = {...RX_TEST_AM, timings: ["morning"]};
+    const record = rxPreviousRecord({
+      lines: [rxElectronicLine("合成錠A", {entry: master, timings: []})],
+      rp_numbers: [1], prep_groups: [], mixes: [],
+      direction_masters: {[master.code]: master},
+    });
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    const {grid} = form, [rp] = grid.rps();
+    assert.deepEqual([...h.run("rxMedicationRows")(grid)[0].slots], ["morning"]);
+    h.type(form, "", rp.inputs.form);
+    const [row] = h.run("rxMedicationRows")(grid);
+    assert.equal(row.slots, undefined);
+    assert.equal(row.fromCode, undefined);
+    assert.equal(row.reason, "時点の記録なし");
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [
   whenPharmacy(collected("1722 編集・最終確認・履歴で時点ごとの期間、用法補足、組の薬数を照合する", checkDoseScheduleReview)),
   whenPharmacy(collected("1722 同じ時点の指示の間を埋めず、ほかの時点の服用を残す", checkDoseScheduleGaps)),
@@ -2307,9 +2859,12 @@ module.exports = [
   whenPharmacy(collected("1722・1727 処方行で補うと逆転する期間は明記された側を保ち、朝夕の共通量を割り当てない", checkDoseInferredBounds)),
   whenPharmacy(collected("1722 未確認期間だけの別包と確定期間の末日を含む加工を区別する", checkDosePendingPacking)),
   whenPharmacy(collected("1722 開始日が不明な期間だけの別包と確定期間の初日を含む加工を区別する", checkDoseMissingStartPacking)),
+  whenPharmacy(collected("1722 同じ理由の包外をまとめても行と追加指示の補足、指示番号、期間の警告を残す", checkDoseExcludedSource)),
   whenPharmacy(collected("1722・1727 終了日や両端が不明な期間は用量を保留し、別包を裏付ける期間にしない", checkDoseOpenBounds)),
   whenPharmacy(collected("1722 朝だけの指定日を保ち、夕しか服用しない薬の夕だけを別包にする", checkDoseCellSchedule)),
   whenPharmacy(collected("1722 一包化の内訳で該当する薬だけ日ごとの指示の確認を促す", checkDoseGroupSchedules)),
+  whenPharmacy(collected("1722 処方全体の条件付き頓用では定期薬から元の指示と対象へ案内する", checkDoseConditionalScope)),
+  whenPharmacy(collected("1722 指定日と間隔が矛盾するときは一包化の内訳でも同じ理由を示す", checkDoseHistoryIntervalConflict)),
   whenPharmacy(collected("1722 履歴で毎日の後に続く指定日・未確認の指示を同じ時点と対象だけに反映する", checkDoseHistoryCourses)),
   whenPharmacy(collected("1722 履歴で時点指定のない包を服用時点に合わせ、時点不明の薬は確認を促す", checkDoseHistoryGroupTimings)),
   whenPharmacy(collected("1722 朝だけの指定日で夕だけの薬を表から外さず、夕の包装を数える", checkDoseUnrelatedSchedule)),
@@ -2318,16 +2873,60 @@ module.exports = [
   whenPharmacy(collected("1722 全時点の変更、前回の指示、未取得を区別し、元の対象と期間を渡す", checkDoseSources)),
   whenPharmacy(collected("1722 選択を保ち、夕の追加指示を直した表を登録前と保存後に照合する", checkDoseFilterEditor)),
   whenPharmacy(collected("1722 入力と最終確認から同名の2薬の夕1薬だけを別包にし、加工・用量・履歴を保つ", checkDoseCellEdit)),
+  whenPharmacy(collected("1722 時点指定のない一包化を分けるときに他薬の選択途中の時点を固定しない", checkDoseCellUnresolvedMember)),
+  whenPharmacy(collected("1722 12時間毎の用法と回数が矛盾する薬の時点を別の薬の分割で固定しない",
+    () => checkDoseCellUnresolvedMember(true))),
   whenPharmacy(collected("1722 組への指示・別日の包装・時点不明・混合・20組の上限で一部だけ反映しない", checkDoseCellGuards)),
   whenPharmacy(collected("1722 組の置換・薬の外し戻し・用法や患者の変更・終了日の遅着で古い夕包を反映しない", checkDoseCellStale)),
   ...require("../rx_schedule_view"),
+  ...require("../rx_schedule_diff"),
   ...require("../rx_prn_view"),
+  whenPharmacy(collected("1731 60薬目の夕の別包を修正して同じ時点に戻る", checkPackingReturn)),
+  whenPharmacy(collected("1731 詳細欄を作り直した後も同じ指示を開き直せる", checkPackingReopenAfterRedraw)),
+  whenPharmacy(collected("1731 時点の表と指示見出しから直した追加指示を再確認する", checkPackingReviewReturn)),
   whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", () => checkEntryViewOrigin())),
   whenPharmacy(collected("他薬の混合・追加指示を未反映のまま元の行の内訳に戻る", async () => {
     for (const pending of ["mix", "processing"]) await checkEntryViewOrigin(pending);
   })),
+  whenPharmacy(collected("患者情報を取り直した後の表示切替と工程間の移動では、更新前の入力位置だけを無効にする", async () => {
+    for (const change of [null, {version: 3}, {allergies_digest: "b".repeat(64)}]) {
+      for (const again of [false, true]) {
+        for (const destination of ["view", "stage"]) await checkEntryViewAfterReturn(change, again, destination);
+      }
+    }
+    for (const destination of ["open", "new", "reselect", "delayed"]) {
+      await checkEntryViewAfterReturn({version: 3}, true, destination);
+    }
+  })),
+  whenPharmacy(collected("照合中の処方順への自動復帰と、職員が選び直した欄を区別する", async () => {
+    for (const change of [{version: 3}, {allergies_digest: "b".repeat(64)}]) {
+      for (const destination of ["view", "stage"]) {
+        await checkEntryViewAfterReturn(change, false, destination, "auto");
+        await checkEntryViewAfterReturn(change, true, destination, "auto");
+      }
+    }
+    for (const action of ["click", "input", "filled"]) {
+      for (const destination of ["view", "stage"]) await checkEntryViewAfterReturn({version: 3}, false, destination, action);
+    }
+    await checkEntryViewAfterReturn({version: 3}, false, "new", "auto");
+  })),
+  whenPharmacy(collected("照合後に再び中断しても、無効になった自動復帰先を記録し直さない", async () => {
+    for (const repeat of ["waiting", "done"]) {
+      for (const change of [{version: 3}, {allergies_digest: "b".repeat(64)}]) {
+        for (const destination of ["view", "dose", "stage"]) {
+          await checkEntryViewAfterReturn(change, false, destination, "auto", repeat);
+        }
+      }
+      for (const action of ["click", "input", "filled"]) {
+        await checkEntryViewAfterReturn({version: 3}, false, "view", action, repeat);
+      }
+      await checkEntryViewAfterReturn(null, false, "view", "auto", repeat);
+      await checkEntryViewAfterReturn({version: 3}, false, "new", "auto", repeat);
+    }
+  })),
   whenPharmacy(collected("空の処方では見方を切り替えず薬品名の入力を案内する", checkEmptyEntryView)),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
+  whenPharmacy(collected("剤形が空のときは用法コードから服用時点を確定しない", checkBlankFormMasterTimings)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
   whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),
@@ -2342,5 +2941,6 @@ module.exports = [
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),
   whenPharmacy(collected("処方履歴を離れた後や職員交代後は古い詳細を使わない", checkHistoryDetailReturn)),
+  whenPharmacy(collected("手帳の取消後は古い処方の詳細を写す操作に使わず、入力中の下書きは残す", checkHistoryBookHandoff)),
   whenPharmacy(collected("職員交代で処方の詳細を破棄しても編集中の下書きは残す", checkHistoryDraftOnSwitch)),
 ];

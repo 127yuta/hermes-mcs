@@ -9,6 +9,9 @@ function rxScheduleTimes(times, scope) {
   return scope.length ? times.filter(t => scope.includes(t)) : times;
 }
 
+const RX_SCHEDULE_RECHECK = "追加指示の対象を再確認してください";
+const rxScheduleReason = (entry, reason) => rxInstructionLine(entry && "追加指示" + entry.number, reason);
+
 // Resolve each source once for the timing table, group members and day detail.
 // An unconfirmed instruction can flag its own dates, never supply a dosing day.
 function rxSchedulePeriod(row, entry, timings) {
@@ -16,9 +19,9 @@ function rxSchedulePeriod(row, entry, timings) {
   const pattern = entry ? value.pattern : line.interval_days > 1 ? "interval" : "daily";
   const start = value.start_basis === "unknown" ? null : item.starts_on || line.started_on;
   const end = item.ends_on || line.ended_on;
-  const reversed = start && end && start > end;
   const period = {entry, pattern, timings, starts_on: rxDoseValidDay(start) ? start : null,
     ends_on: rxDoseValidDay(end) ? end : null};
+  const reversed = period.starts_on && period.ends_on && start > end;
   // Explicit pairs were checked before projection. A line can supply a
   // conflicting bound for just one drug. Keep only the instruction's side
   // so every overlap check can still exclude dates beyond that bound.
@@ -32,15 +35,27 @@ function rxSchedulePeriod(row, entry, timings) {
       item.status === "omitted" ? "記載なし。服用日程を確認" : RX_IX_STATES[item.status] || "日程が未確認です";
     return {...period, pending: true, check};
   }
+  if (row.formConflict) return invalid(rxDirectionFormWarning(row.source));
+  if (row.timingConflict || row.countConflict) {
+    const field = row.countConflict ? "1日の回数" : "服用時点";
+    return invalid(row.reason + (row.source ? "用法か" + field + "を直してください。" : "原本を確認してください。"));
+  }
+  // Typing clears the conflicting selection before the replacement has been chosen.
+  if (row.source && line.direction?.form === "1" && !line.direction.code && !line.unreadable_direction) {
+    return invalid("用法を候補から選んでください。");
+  }
   if (entry && !Object.hasOwn(RX_IX_SCHED_PATTERNS, pattern)) return invalid("服用パターンを確認してください");
-  if (start && !period.starts_on || end && !period.ends_on || reversed ||
-      value.start_basis === "specified_date" && !item.starts_on ||
-      value.start_basis === "unknown" && item.starts_on) return invalid("開始日と終了日を確認してください");
+  if (reversed) return invalid("開始日と終了日を確認してください");
+  if (start && !period.starts_on || value.start_basis === "specified_date" && !item.starts_on ||
+      value.start_basis === "unknown" && item.starts_on) return invalid("開始日を確認してください");
+  if (end && !period.ends_on) return invalid("終了日を確認してください");
   const {calendar_days: calendar, dose_days: count} = value;
   if (count != null && !rxScheduleCount(count)) return invalid("実服用日数を確認してください");
   if (calendar != null && (!rxScheduleCount(calendar) || start && end && rxScheduleSpan(start, end) !== calendar)) {
     return invalid(pattern === "specific_dates" ? "指定日と暦日数を確認" : "適用期間と暦日数を照合してください");
   }
+  const issue = rxScheduleIntervalIssue(period, line);
+  if (issue) return invalid(issue);
   if (pattern === "specific_dates") {
     const dates = value.dates;
     if (!Array.isArray(dates) || !rxScheduleCount(dates.length, 60) || new Set(dates).size !== dates.length ||
@@ -89,12 +104,8 @@ function rxSchedulePeriods(row) {
   return periods;
 }
 
-function rxScheduleIssue(course, line) {
-  const {entry, pattern, start} = course;
-  if (line.unreadable_direction) return "用法を読み取れません";
-  if (rxAsNeeded(line) || (line.direction ? line.direction.form !== "1" : line.line_kind !== "regular") ||
-      pattern === "prn_conditional") return "定期内服の対象外です";
-  if (!entry && !line.direction && line.usage_read !== "manual") return "用法の原文と間隔を確認してください";
+function rxScheduleIntervalIssue(period, line) {
+  const {entry, pattern, starts_on: start} = period;
   const alternate = line.direction?.supplements?.some(s => s.kind === "3");
   if (alternate && line.interval_days != null && line.interval_days !== 2) return "隔日の補足と服用間隔を照合してください";
   const interval = alternate ? 2 : line.interval_days;
@@ -114,20 +125,28 @@ function rxScheduleCourse(line, period, checks) {
     timings, steps: [], days: [], reasons: []};
   const warn = reason => {if (!course.reasons.includes(reason)) course.reasons.push(reason);};
   const stop = reason => {warn(reason); return course;};
-  const issue = period.check || rxScheduleIssue(course, line);
-  if (issue) return stop(issue);
+  if (period.check) return stop(period.check);
+  if (line.unreadable_direction) return stop("用法を読み取れません");
+  if (rxAsNeeded(line) || (line.direction ? line.direction.form !== "1" : line.line_kind !== "regular") ||
+      pattern === "prn_conditional") return stop("定期内服の対象外です");
+  if (!entry && !line.direction && line.usage_read !== "manual") return stop("用法の原文と間隔を確認してください");
   const {calendar_days: calendar, dose_days: count} = value;
   // A timing selects a dose or stage, never the recipient of a shared amount.
   // For one drug, an explicit single dose still applies to a subset of its times.
   function part(rule, step) {
     const applicable = rxScheduleTimes(rule.timings, timings);
     if (rule.timings?.length && !applicable.length) return {entry, step, kind: "excluded"};
-    const {times, quantity, perDay, doseNote} = rxDoseAllocation(entry, rule, applicable);
-    if (!times.length) warn("服用時点を特定できません");
+    const {times, ...allocation} = rxDoseAllocation(entry, rule, applicable);
+    if (!times.length) {
+      const reason = "服用時点を特定できません";
+      // Only an unspecified step time is local. A conflicting count still blocks the course.
+      if (step && !applicable.length) allocation.timingIssue = reason;
+      else warn(reason);
+    }
     const q = rule.quantity;
     if ((step || q) && (!q?.amount || !q.unit || !Object.hasOwn(RX_IX_BASES, q.basis) ||
         !["single", "day", "total"].includes(q.meaning))) warn("指示量と量の基準を確認してください");
-    return {entry, step, kind: "dose", timings: times, quantity, perDay, doseNote,
+    return {entry, step, kind: "dose", timings: times, ...allocation,
       usesLineTimes: !rule.timings?.length && !item.timings?.length && !!times.length};
   }
   const days = [];
@@ -239,9 +258,12 @@ function rxScheduleForRow(model, row, periods) {
   const notes = line.direction?.supplements?.filter(s => ["1", "3", "5"].includes(s.kind)) || [];
   const interval = line.interval_days > 1;
   const checks = periods.filter(p => p.check && p.entry), applicable = periods.some(p => p.entry);
-  const special = checks.length || row.schedules.some(({item}) => !["daily", "prn_conditional"].includes(item.value?.pattern));
-  if (!interval && !notes.some(s => s.kind !== "5") && !special) return null;
+  const special = checks.some(p => p.pattern !== "prn_conditional") ||
+    row.schedules.some(({item}) => !["daily", "prn_conditional"].includes(item.value?.pattern));
+  if (!interval && !notes.some(s => s.kind !== "5") && !special && !row.recheckSchedule) return null;
   const reasons = new Set(), warn = reason => reasons.add(reason);
+  // Another instruction may still expand this row. Keep the reason beside it.
+  if (row.recheckSchedule) warn(RX_SCHEDULE_RECHECK);
   const courses = [];
   const preview = !model.rx.prescription_id && !model.rx.instruction_state && (model.rx.header || model.rx.rows);
   if (model.index.state === "unreadable" || model.index.state === "unavailable" && !preview) {
@@ -250,8 +272,8 @@ function rxScheduleForRow(model, row, periods) {
     warn(notes.some(s => s.kind === "3") ? "隔日の補足と服用間隔を照合してください" : "補足だけでは日程を特定できません");
   } else if (!applicable && row.schedules.length && !interval) {
     warn("この薬の服用時点は指示の対象外です");
-  } else if (!applicable && model.instructions.some(({item, stale}) => item.kind === "schedule" && stale)) {
-    warn("追加指示の対象を再確認してください");
+  } else if (!applicable && row.staleSchedule) {
+    warn(RX_SCHEDULE_RECHECK);
   } else {
     for (const period of periods) {
       if (!period.entry && notes.length && !interval) warn(rxTimings(period.timings) + "の日程を補足だけでは特定できません");
@@ -261,8 +283,9 @@ function rxScheduleForRow(model, row, periods) {
   const firstDate = course => course.start || course.days[0]?.date || course.end || "9999-12-31";
   courses.sort((a, b) => firstDate(a).localeCompare(firstDate(b)));
   const byDate = new Map();
-  for (const {entry, reasons} of courses) {
-    for (const reason of reasons) warn((entry ? "追加指示" + entry.number + "　" : "") + reason);
+  for (const {entry, reasons, steps} of courses) {
+    for (const reason of reasons) warn(rxScheduleReason(entry, reason));
+    for (const step of steps) if (step.timingIssue) warn(rxScheduleReason(entry, step.timingIssue));
   }
   const applies = day => day.kind === "dose" || day.kind === "rest";
   for (const course of courses) for (const day of course.days) {
@@ -412,7 +435,7 @@ function rxScheduleDetails(model, row, plan, jump) {
 
 function rxViewSchedule(body, model, jump, schedules) {
   const confirmed = !model.rx.rows && model.rx.period_confirmed_at;
-  const section = el("section", null, "rx-view-rules rx-schedule-view",
+  const section = el("section", null, "rx-schedule-view",
     el("h4", "日ごとの指示", "", el("span", confirmed ? "服用期間 確定済み" : "参照用")));
   for (const row of model.rows) {
     const plan = rxScheduleForRow(model, row, schedules?.get(row));
@@ -421,7 +444,7 @@ function rxViewSchedule(body, model, jump, schedules) {
     for (const course of plan.courses) {
       const number = course.entry?.number;
       source.append(el("div", null, "", number ? [rxViewAction("追加指示" + number, jump, {number}), "　"] : null,
-        el("span", rxScheduleLabel(course, row.line))));
+        el("span", rxScheduleLabel(course, row.line), "rx-schedule-condition")));
     }
     if (plan.notes.length) source.append(el("div", plan.notes.map(rxSupplementText).join("　")));
     const show = (label, date) => {

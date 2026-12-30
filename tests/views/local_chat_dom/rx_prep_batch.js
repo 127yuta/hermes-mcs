@@ -46,8 +46,22 @@ async function withEditor(lines, extra, run, source) {
   };
   const days = () => {
     form.querySelector(".rx-page-find").click();
+    const range = dialog.querySelector(".rx-batch-range");
+    range.value = "selected";
+    range.dispatchEvent(new StubEvent("change", {bubbles: true}));
     button(dialog, "該当する剤の日数を変更").click();
-    return grid.bulkDays;
+    const owner = grid.bulkDays.closest("dialog") || form;
+    const radio = owner.querySelector('[name="day_group"]');
+    if (radio) {
+      assert.equal(radio.value, "7");
+      radio.checked = true;
+      radio.listeners.change();
+      for (const box of owner.querySelector(".rx-day-rows").querySelectorAll("input")) {
+        box.checked = true;
+        box.listeners.change();
+      }
+    }
+    return owner;
   };
   try {
     Element.prototype.showModal = function() {dialog = this; this.open = true;};
@@ -258,6 +272,7 @@ async function checkPrepBatchStale() {
     ({grid}) => {grid.prep.groups[0] = {...grid.prep.groups[0]};},
     ({rows}) => {rows[0].loadedPosition = 2;},
     ({rows}) => {rows[1].dataset.selected = "";},
+    ({grid, rows}) => {grid.toggleSelection(rows[1]); grid.toggleSelection(rows[1]);},
     ({rows}) => {rows[1].dataset.pageAway = "1";},
     ({record}) => {record.version++;},
     ({record}) => {record.paper_origin.version++;},
@@ -302,7 +317,7 @@ async function checkPrepBatchStale() {
     assert.ok(!bar.querySelector("button"), "changing operators must retire the visible undo immediately");
     undo.click();
     assert.ok(!bar.querySelector("button"));
-    assert.match(content(bar), /戻せません/);
+    assert.match(content(bar), /担当者.*編集権限.*戻せません/);
     assert.deepEqual(state(), applied);
   });
   await withEditor([drug(1), drug(2), drug(3)], {}, async ({open, grid, h, form, state, bar, rows, record}) => {
@@ -473,6 +488,11 @@ async function checkPrepPendingPeriod() {
     assert.equal(grid.prep.groups.length, 0);
     await end();
     button(grid.prepPanel, "入力に反映").click();
+    assert.match(content(grid.prepPanel), /変わりました/);
+    assert.equal(grid.prep.groups.length, 0);
+    button(grid.prepPanel, "やめる").click();
+    grid.openPrep("group", rows[0]);
+    button(grid.prepPanel, "入力に反映").click();
     assert.deepEqual(state()[0].prep_groups[0].positions, [1]);
     button(bar, "直前の包装変更を戻す").click();
     assert.deepEqual(state()[0].prep_groups, []);
@@ -501,8 +521,9 @@ async function checkPrepRestoredPeriod() {
       grid.undo();
     } else {
       h.answers["hc/pharmacy/period-end"] = {ended_on: "2026-12-14"};
-      h.type(form, "14", days());
-      button(form, "日数を反映").click();
+      const owner = days();
+      h.type(owner, "14", grid.bulkDays);
+      button(owner, "日数を反映").click();
       await rp.periodRead;
       assert.equal(rp.inputs.days.value, "14");
       assert.equal(rp.inputs.ended_on.value, "2026-12-14");
@@ -760,24 +781,38 @@ async function checkPrepMixPeriod() {
 }
 
 async function checkPrepBusyUndo() {
+  await withEditor([drug(1), drug(2, {rp_no: 2})], {}, async ({h, grid, form, days, open, bar}) => {
+    open("group.separate").apply();
+    const obsolete = button(bar, "直前の包装変更を戻す"), owner = days();
+    h.type(owner, "14", grid.bulkDays);
+    button(owner, "日数を反映").click();
+    const [first, second] = grid.rps();
+    assert.deepEqual([first.inputs.days.value, second.inputs.days.value], ["14", "14"]);
+    h.type(form, "9", second.inputs.days);
+    obsolete.click();
+    button(bar, "日数を戻す").click();
+    assert.deepEqual([first.inputs.days.value, second.inputs.days.value], ["7", "9"]);
+    assert.equal(grid.prep.groups.length, 1);
+    assert.ok(!bar.querySelector("button"));
+  });
   for (const instruction of [true, false]) await withEditor([drug(1), drug(2)], {}, async ctx => {
     const {form, grid, days, open, bar, state, h} = ctx, before = state();
     open("group.separate").apply();
     const applied = state(), summary = content(bar), undo = button(bar, "直前の包装変更を戻す");
     if (instruction) grid.instructionPanel.querySelector(".rx-ix-add").click();
-    else days();
+    const owner = instruction ? form : days();
     const input = instruction ? grid.instructionPanel.querySelector('[name="ix_starts_on"]') : grid.bulkDays;
     const value = instruction ? "2026-12-03" : "14";
     undo.click();
     assert.ok(bar.querySelector("button") === undo);
     assert.match(content(bar), instruction ? /追加指示.*やめる/ : /一括入力をやめる/);
-    h.type(form, value, input);
+    h.type(owner, value, input);
     undo.click();
-    assert.ok(form.contains(input));
+    assert.ok(owner.contains(input));
     assert.equal(input.value, value);
     assert.deepEqual(state(), applied);
     if (instruction) button(grid.instructionPanel, "やめる").click();
-    else button(form, "一括入力をやめる").click();
+    else button(owner, "一括入力をやめる").click();
     assert.ok(bar.querySelector("button") === undo);
     assert.equal(content(bar), summary);
     undo.click();

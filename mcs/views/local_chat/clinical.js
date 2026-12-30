@@ -300,6 +300,7 @@ function prescriptionAllergies(patientId, initial, onPatient, onReload) {
     // without replacing a newer return check or accepting the discarded reply.
     if (!current()) return notice.clear(true);
     notice.updatePatient(data?.patient);
+    return data?.patient;
   };
   notice.reload = load;
   notice.readVersion = () => reading === state.turn ? null : state.turn;

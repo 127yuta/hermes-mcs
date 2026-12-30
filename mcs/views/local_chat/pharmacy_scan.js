@@ -202,7 +202,7 @@ function openScan(patientId, onDraft, current, onClose) {
   }
   function pause() {
     if (document.hidden) {
-      if (controls.hidden) return;
+      if (controls.hidden) return queue?.pause?.();
       if (pending?.controller) {
         clearScan();
         status.textContent = "読み取りを中断しました。最初から撮り直してください。";
@@ -242,6 +242,7 @@ function openScan(patientId, onDraft, current, onClose) {
   };
   root.park = () => {
     if (!active() || document.hidden || pending?.controller || queue?.hold?.()) return false;
+    queue?.pause?.();
     queue?.park?.();
     // Invalidate a late camera grant or frame without discarding the read IDs or the queue.
     pending = null;
@@ -473,12 +474,118 @@ function openScan(patientId, onDraft, current, onClose) {
   return root;
 }
 
+// Held sources belong to the patient's register, including folded forms and later scans.
+// Retain only the newest edition and its availability, never the contents of a book.
+function rxDispensingVersions(patientId, owner) {
+  const latest = new Map(), writes = new Set(), requests = new Set();
+  // Linked prescriptions open under document.body, outside the patient's register.
+  const roots = new Set([owner]);
+  function watchDialog(dialog) {
+    roots.add(dialog);
+    return () => roots.delete(dialog);
+  }
+  // A check or registration can be refused before or after the history receipt.
+  // Only attribute the conflict to a write against the same book and patient versions.
+  function beginChange({read_source_id: id, expected_version: version, expected_patient_version: patientVersion}) {
+    let settle;
+    const done = new Promise(resolve => {settle = resolve;});
+    const edition = {id, version, patientVersion};
+    const write = {edition, done};
+    writes.add(write);
+    return {
+      confirm(record) {
+        if (record.patient_id !== patientId || record.read_source_id !== id || record.version <= version) return;
+        observe([record]);
+        if (record.version !== version + 1) return;
+        // A restoration can supersede this receipt before the old request has answered.
+        for (const request of requests) if (request.matches(edition)) request.confirmed = true;
+      },
+      finish() {writes.delete(write); settle();},
+    };
+  }
+  function beginRequest({dispensing_link: link, expected_patient_version: patientVersion}) {
+    if (!link?.read_source_id) return;
+    const {read_source_id: id, expected_version: version} = link;
+    const matches = edition => edition.id === id && edition.version === version && edition.patientVersion === patientVersion;
+    const request = {matches, confirmed: false};
+    requests.add(request);
+    return {
+      async confirmedChange({status, code}) {
+        if (status !== 409 || code !== "version_conflict") return false;
+        if (!request.confirmed) await Promise.all([...writes].filter(write => matches(write.edition)).map(write => write.done));
+        return request.confirmed;
+      },
+      finish() {requests.delete(request);},
+    };
+  }
+  function observe(rows) {
+    let changed = false, restored = false;
+    for (const row of rows) {
+      if (row?.patient_id !== patientId) continue;
+      const {read_source_id: id, version, state} = row;
+      if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(version) || version < 1) continue;
+      if (latest.get(id)?.version >= version) continue;
+      if (state === "pending" && latest.has(id)) restored = true;
+      latest.set(id, {version, state});
+      changed = true;
+    }
+    // Retire outstanding comparisons too, before a parked form can receive an old answer.
+    if (!changed) return;
+    for (const root of roots) {
+      for (const view of root.querySelectorAll(".rx-workspace, .rx-dispensing-item, .rx-source-comparison")) {
+        view.refreshDispensing?.(restored);
+      }
+    }
+  }
+  // The prescription projects linked editions only. The patient belongs to the
+  // prescription, not to the projected rows. A same-content link can predate it.
+  function observePrescription(rx) {
+    const books = rx.three_layer?.dispensing_sources;
+    if (!books?.length) return true;
+    const header = rx.three_layer.layers?.registered?.header;
+    if (rx.patient_id !== patientId || hc.patient !== patientId ||
+        (header?.patient_id != null && header.patient_id !== patientId) ||
+        (header?.prescription_id != null && header.prescription_id !== rx.prescription_id) ||
+        (header?.version != null && header.version !== rx.version) ||
+        !Array.isArray(books) || books.some(book => {
+          const source = book?.layer?.header;
+          return !Number.isSafeInteger(book?.read_source_id) || book.read_source_id < 1 ||
+            !Number.isSafeInteger(book.version) || book.version < 1 ||
+            (book.prescription_id != null && book.prescription_id !== rx.prescription_id) ||
+            (book.prescription_version != null && (!Number.isSafeInteger(book.prescription_version) ||
+              book.prescription_version < 1 || book.prescription_version > rx.version)) ||
+            (book.patient_id != null && book.patient_id !== patientId) ||
+            (source?.patient_id != null && source.patient_id !== patientId) ||
+            (source?.read_source_id != null && source.read_source_id !== book.read_source_id) ||
+            (source?.version != null && source.version !== book.version);
+        })) return false;
+    observe(books.map(({read_source_id, version}) => ({patient_id: patientId, read_source_id, version, state: "linked"})));
+    return true;
+  }
+  function unavailable(link) {
+    const row = latest.get(link.read_source_id);
+    if (!row || link.expected_version > row.version) return "";
+    if (row.state === "pending") return link.expected_version < row.version ? "updated" : "";
+    return row.state || "updated";
+  }
+  // History and corrections can show linked or voided editions. Only a newer edition retires one.
+  function newer(source) {
+    const row = latest.get(source.read_source_id);
+    return row?.version > source.version ? row : null;
+  }
+  return {observe, observePrescription, watchDialog, unavailable, newer, superseded: sources => sources?.some(newer),
+    beginChange, beginRequest};
+}
+
 // A read ID never changes owner. Keep an opened form mounted while another draft
 // is in use: the rows, undo stack, selected products and pending checks belong to it.
 function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const book = draft => draft.source_kind ? draft.source_kind === "techo" : Boolean(draft.dispensed_on);
   const paper = drafts.some(draft => !book(draft));
   const pending = new Map(), references = new Map();
+  const versions = area.closest(".rx-register")?.rxStart?.dispensingVersions || rxDispensingVersions(patientId, area);
+  // Only a single scan owns its transient read IDs.
+  const dispensingReads = {...versions, books: references};
   for (const draft of drafts) {
     const {record, read_id: id} = draft;
     const origin = book(draft) ? "お薬手帳" : "処方箋";
@@ -496,18 +603,20 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const dispensingToggle = el("button", "調剤資料履歴を開く", "text-button rx-dispensing-history-toggle", {
     type: "button", "aria-expanded": "false",
     onclick: () => {
-      if (!active() || document.hidden) return;
+      if (!active() || document.hidden || !rxShown(list)) return;
       const opening = dispensingHost.hidden;
       dispensingHost.hidden = !opening;
       dispensingToggle.setAttribute("aria-expanded", String(opening));
       dispensingToggle.textContent = opening ? "調剤資料履歴を閉じる" : "調剤資料履歴を開く";
       if (opening) {
-        dispensingPanel = rxDispensingSourcesPanel({
+        const panel = rxDispensingSourcesPanel({
           patientId,
-          isCurrent: () => active() && !document.hidden && !dispensingHost.hidden,
+          isCurrent: () => dispensingPanel === panel && active() && !document.hidden && !dispensingHost.hidden,
+          sourceVersions: versions,
           onChanged: () => reload?.(),
         });
-        dispensingHost.replaceChildren(dispensingPanel);
+        dispensingPanel = panel;
+        dispensingHost.replaceChildren(panel);
       } else {
         dispensingPanel = null;
         dispensingHost.replaceChildren();
@@ -525,6 +634,9 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const live = entry => pending.get(entry.id) === entry && active();
   const available = entry => !Object.hasOwn(unavailable, entry.state);
   const remaining = () => [...pending.values()].filter(available).length;
+  function pause() {
+    for (const actions of list.querySelectorAll(".rx-reconcile-actions")) actions.pauseCheck();
+  }
   function hold(closing = false) {
     if (deciding || current?.form.rxComposing) return true;
     if (closing && current?.state === "unresolved") return false;
@@ -542,12 +654,17 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
   function resume() {
     if (!active() || document.hidden || document.documentElement?.hidden) return;
-    if (current) return current.form.focusEntry();
+    if (current) {
+      current.form.refreshDispensing?.();
+      return current.form.focusEntry();
+    }
     const back = fromHistory && live(fromHistory) && available(fromHistory) && fromHistory.row?.querySelector(".rx-read-history");
     focusReadingStart(back || choices.querySelector(".rx-read-history, .rx-read-select") || summary, area.closest(".rx-scan") || list);
   }
   // Reuse this chart's history and its paging and return controls. Do not
   // create an editor or infer a new prescription from a dispensing date.
+  list.patientCaution = previous => fromHistory && live(fromHistory) && available(fromHistory) ?
+    fromHistory.form?.patientCaution(null, previous) : null;
   function history(entry) {
     if (!live(entry) || current || deciding || document.hidden || !available(entry)) return;
     const target = area.closest(".rx-register")?.querySelector(".rx-history");
@@ -556,6 +673,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       return;
     }
     fromHistory = entry;
+    for (const view of target.querySelectorAll(".rx-read")) view.refreshCaution?.();
     summary.textContent = "処方履歴は参照のみです。お薬手帳の内容は登録していません。";
     focusHistory(target);
   }
@@ -701,6 +819,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   }
   function open(entry) {
     if (!live(entry) || current || deciding || document.hidden || !available(entry)) return;
+    pause();
     fromHistory = null;
     current = entry;
     list.hidden = true;
@@ -716,8 +835,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         await reload?.(rx);
       };
       const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};
-      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft,
-        dispensingReads: references, onLinkedRead: id => references.delete(id),
+      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft, dispensingReads,
         canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
         onReadState: (state, options) => update(entry, state, options)});
       if (entry.row) trackEditor(entry.row, false);
@@ -730,13 +848,12 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       if (pending.size > 1 || book(draft)) context.append(note, back);
     }
     editor.append(entry.form);
-    entry.form.refreshDispensing?.();
     describe(entry);
     resume();
   }
   if (pending.size === 1 && paper) open(pending.values().next().value);
   else showList();
-  return {resume, park, hold, stop};
+  return {resume, park, hold, stop, pause};
 }
 
 function rxScanEntry(section, patientId, current, onDraft) {
@@ -755,6 +872,7 @@ function rxScanEntry(section, patientId, current, onDraft) {
     if (opening) {
       dispensingHost.replaceChildren(rxDispensingSourcesPanel({
         patientId,
+        sourceVersions: section.rxStart.dispensingVersions,
         isCurrent: () => current() && !document.hidden && !dispensingHost.hidden,
       }));
     } else {

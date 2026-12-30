@@ -1,18 +1,10 @@
 "use strict";
 
-// Keep the recorded spelling. A blank or invalid limit is never an unrestricted dose.
-function rxPrnNumber(value, unit, max) {
-  const valid = Number.isInteger(value) && value > 0 && value <= max;
-  const missing = value == null || value === "";
-  return {text: missing ? "未記載" : valid ? value + unit : value + "（要確認）", valid, missing};
-}
-
 function rxPrnLimits(value, unit, condition) {
-  const {max_times, max_per_day, min_interval_hours, min_interval_minutes, quantity,
-    start_basis, calendar_days, dose_days} = value;
-  const interval = min_interval_minutes != null ? {text: "分指定・要確認"} : rxPrnNumber(min_interval_hours, "時間", 720);
+  const {max_times, max_per_day, quantity, start_basis, calendar_days, dose_days} = value;
+  const interval = rxPrnInterval(value);
   const daily = rxPrnNumber(max_per_day, "回", 24), total = rxPrnNumber(max_times, "回", 999);
-  const conflict = daily.valid && interval.valid && (max_per_day - 1) * min_interval_hours >= 24;
+  const conflict = daily.valid && interval.conflict;
   const extra = rxInstructionSchedule({start_basis, calendar_days, dose_days, quantity})[0];
   const different = quantity?.unit && unit && quantity.unit !== unit;
   const warn = [conflict && "最短間隔と1日上限が合いません。", quantity && !quantity.unit && "指示量の単位が未記載です。",
@@ -24,7 +16,7 @@ function rxPrnLimits(value, unit, condition) {
     check && el("div", warn + "原本を確認し、不明な点は照会してください。", "hc-caution")].filter(Boolean);
 }
 
-function rxPrnSource({item, number, positions}, jump) {
+function rxPrnSource({item, number, positions}, member, jump) {
   const {origin, targets, starts_on, ends_on} = item;
   const source = {manual: "手入力", corrected: "訂正", prescription: "前の処方", dispensing: "調剤記録"}[origin?.kind];
   const edition = origin?.version ? "（第" + origin.version + "版）" : "";
@@ -34,14 +26,18 @@ function rxPrnSource({item, number, positions}, jump) {
     scope === "rp" ? targets.map(t => "剤" + t.number).join("・") + "（" + rows + "）" : rows;
   const period = (starts_on || ends_on) && (starts_on || "開始日未記載") + "〜" + (ends_on || "終了日未記載");
   const label = "追加指示" + number;
-  const link = jump ? el("button", label, "text-button", {type: "button", onclick: () => jump({number})}) : el("span", label);
+  // Same contract as the table's own jump buttons: the pressed button, and the target to return to.
+  // The medicine keeps this link apart from the list heading and other medicines of the same instruction.
+  const ref = {number, rule: true, member};
+  const link = jump ? el("button", label, "text-button", {type: "button", onclick: () => jump(ref, link)}) : el("span", label);
+  link.rxViewRef = ref;
   return el("div", null, "rx-head rx-prn-source", link,
     el("span", rxInstructionLine(target, rxTimings(item.timings), period, "根拠 " + (source || "不明") + edition)));
 }
 
-function rxPrnRecord(model) {
+function rxPrnRecord(model, row) {
   const state = model.index.state;
-  if (state === "unreadable" || model.instructions.some(ref => ref.stale && ref.item.kind === "schedule")) {
+  if (state === "unreadable" || row.staleSchedule) {
     return "対象や期間を特定できない追加指示があります。原本を確認してください。";
   }
   if (state === "unavailable") return "追加指示の有無は不明です。原本を確認してください。";
@@ -107,7 +103,7 @@ function rxViewPrn(entry, row, model, jump) {
   const blocks = [];
   const unselected = (row.retypedUsage || !unreadable_direction && usage) && line.direction && !line.direction.code;
   const mismatch = !unreadable_direction && line.direction?.code && row.formConflict;
-  const usageWarning = mismatch ? "用法と剤形が一致しません。" + (row.source ? "用法か剤形を選び直してください。" : "原本を確認してください。") :
+  const usageWarning = mismatch ? rxDirectionFormWarning(row.source) :
     unselected && (row.source ? "用法を候補から選んでください。" : "用法を原本で確認してください。");
   // No individual period's condition represents the full set of instructions.
   let heading = mismatch ? "頓服・用法要確認" : unselected ? "頓服・用法未選択" :
@@ -129,15 +125,17 @@ function rxViewPrn(entry, row, model, jump) {
       block.append(el("div", rxInstructionLine(RX_IX_KINDS.schedule, state,
         review && "原本を確認してください。"), "hc-caution"));
     }
-    block.append(rxPrnSource(rule, jump));
+    block.append(rxPrnSource(rule, row, jump));
     blocks.push(block);
   }
-  label.append(el("span", heading || "頓服・" + (unreadable_direction ? "条件不明" : usage || "用法未記載"),
-    rules.length > 1 ? "" : "rx-prn-condition"));
+  const condition = heading || "頓服・" + (unreadable_direction ? "条件不明" : usage || "用法未記載");
+  label.append(el("span", condition, rules.length > 1 ? "" : "rx-prn-condition"));
+  // The shared jump button names only the drug; keep the condition in its accessible name.
+  if (jump) label.setAttribute("aria-label", label.getAttribute("aria-label") + "　" + condition);
   const facts = rxPrnDose(row, rules, times, caption, usageWarning);
   const usageLabel = usageWarning && row.source ? "入力中の用法" : heading && "用法";
   rxPrnCaption(row, caption, reason, times, usageLabel);
-  if (!blocks.length) blocks.push(el("div", rxPrnRecord(model), "rx-prn-limits"));
+  if (!blocks.length) blocks.push(el("div", rxPrnRecord(model, row), "rx-prn-limits"));
   entry.className = [entry.className, "rx-prn"].filter(Boolean).join(" ");
   entry.replaceChildren(label, facts, ...blocks, caption, ...marks);
 }
