@@ -24,19 +24,21 @@ _EXCLUDED_KINDS = frozenset({"prn", "topical", "injection", "other"})
 _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
-_DAILY_COUNT_RE = re.compile(r"(?:1日に?|毎日)([0-9]{1,2})回")
-_NON_DAILY_RE = re.compile(
-    r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9]+日(?:おき|置き)|週に?[0-9]+回|"
-    r"[月火水木金土日]曜|漸減|漸増|休薬|交互|指定日|頓服|頓用|必要時|適宜|[0-9]+[～〜~-][0-9]+回")
-_SLOT_WORDS = (("起床時", ("waking",)), ("毎食", ("morning", "noon", "evening")), ("朝", ("morning",)),
-               ("昼", ("noon",)), ("夕", ("evening",)), ("眠前", ("bedtime",)), ("就寝", ("bedtime",)), ("寝る前", ("bedtime",)))
+_KNOWN_NON_DAILY_RE = re.compile(
+    r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
+    r"週|曜|(?:[月火水木金土日][・、/]?){2,7}|漸減|漸増|休薬|中止|再開|交互|指定日|頓服|頓用|必要時|適宜|透析日|疼痛時|"
+    r"[0-9]+[～〜~-][0-9]+回")
+_DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一二三四五六七八九十]{1,3})回")
+_DOSE_VERBS = ("を服用する", "服用する", "を内服する", "内服する", "を飲用する", "飲用する", "を服用", "を内服", "を飲用", "服用", "内服", "飲用")
+_TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
+_MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
 _FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings_", "per_day_", "first_timing", "same_day_", "schedule_",
                    "unreadable_", "spacing_", "start_", "invalid_start", "issue_day_", "invalid_timings", "invalid_per_day", "invalid_interval_days",
                    "invalid_usage", "invalid_free_text", "direction_form_", "unknown_direction_", "mixed_timing_", "end_before_start")
 _END_BLOCKERS = frozenset({"days_conflict", "invalid_days", "invalid_days_kind", "end_conflict", "invalid_ends_on"})
-_NON_DAILY_END = ("spacing_", "invalid_interval_", "invalid_usage", "invalid_free_text", "supplement_spacing_", "supplement_titration_",
-                  "supplement_non_daily_", "free_text_non_daily", "mixed_timing_schedule", "non_daily_schedule:", "schedule_unconfirmed",
-                  "schedule_uncertain", "unreadable_direction", "unknown_direction_code", "usage_direction_unresolved")
+_END_INFERENCE_BLOCKERS = ("spacing_", "invalid_interval_", "invalid_usage", "invalid_free_text", "invalid_per_day", "invalid_timings",
+                           "usage_", "free_text_", "supplement_", "non_daily_schedule:", "schedule_", "mixed_timing_",
+                           "unreadable_direction", "unknown_direction_", "direction_form_", "per_day_", "timings_direction_conflict")
 
 
 def _add(reasons: list[str], code: str) -> None:
@@ -139,15 +141,108 @@ def _check_exclusion(item: dict, direction: dict | None, entry: dict | None, mat
     return None
 
 
-def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code: str, conflict_code: str) -> None:
+def _compact_text(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).split()).rstrip("。．.")
+
+
+def _text_number(raw: str) -> int:
+    if raw.isdigit():
+        return int(raw)
+    digits = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+    if "十" not in raw:
+        return digits.get(raw, -1) if len(raw) == 1 else -1
+    left, sep, right = raw.partition("十")
+    if not sep or "十" in right:
+        return -1
+    tens = digits.get(left, 1 if not left else -1)
+    ones = digits.get(right, 0 if not right else -1)
+    return tens * 10 + ones if tens >= 0 and ones >= 0 else -1
+
+
+def _strip_dose_verb(text: str) -> str:
+    for suffix in _DOSE_VERBS:
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[:-len(suffix)]
+    return text
+
+
+def _consume_connectors(text: str, pos: int) -> int:
+    while pos < len(text):
+        for connector in _TEXT_CONNECTORS:
+            if text.startswith(connector, pos):
+                pos += len(connector)
+                break
+        else:
+            return pos
+    return pos
+
+
+def _meal_timing(text: str, pos: int):
+    if text.startswith("毎食", pos):
+        end = pos + 2
+        if end < len(text) and text[end] in "後前":
+            end += 1
+        return end, {"morning", "noon", "evening"}
+    meals, end = [], pos
+    while end < len(text) and text[end] in _MEAL_SLOTS:
+        meals.append(text[end])
+        end += 1
+        if end + 1 < len(text) and text[end] in "、・" and text[end + 1] in _MEAL_SLOTS:
+            end += 1
+    if meals and end < len(text) and text[end] == "食":
+        end += 1
+        if end < len(text) and text[end] in "後前":
+            end += 1
+        return end, {_MEAL_SLOTS[meal] for meal in meals}
+    return None
+
+
+def _slot_timing(text: str, pos: int):
+    if meal := _meal_timing(text, pos):
+        return meal
+    for word, slot in (("起床時", "waking"), ("就寝前", "bedtime"), ("寝る前", "bedtime"), ("眠前", "bedtime"), ("就寝", "bedtime")):
+        if text.startswith(word, pos):
+            return pos + len(word), {slot}
+    return (pos + 1, {_MEAL_SLOTS[text[pos]]}) if text[pos] in _MEAL_SLOTS else None
+
+
+def _parse_daily_text(text: str):
+    rest = _strip_dose_verb(_compact_text(text))
+    pos, count, mentioned, daily = 0, None, set(), False
+    while pos < len(rest):
+        pos = _consume_connectors(rest, pos)
+        if pos >= len(rest):
+            break
+        if count is None and (match := _DAILY_COUNT_PREFIX.match(rest, pos)):
+            count = _text_number(match[1])
+            if count < 1:
+                return None
+            pos, daily = match.end(), True
+            continue
+        if marker := next((word for word in ("毎日", "連日") if rest.startswith(word, pos)), None):
+            pos, daily = pos + len(marker), True
+            continue
+        if not (parsed := _slot_timing(rest, pos)):
+            return None
+        pos, slots = parsed
+        mentioned |= slots
+    return (count, mentioned) if count is not None or daily or mentioned else None
+
+
+def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code: str, conflict_code: str, unconfirmed_code: str,
+                *, per_day=None, authoritative=False) -> None:
     if not text:
         return
-    compact = "".join(unicodedata.normalize("NFKC", text).split())
-    if _NON_DAILY_RE.search(compact):
-        _add(reasons, non_daily_code)
-    mentioned = {slot for token, mapped in _SLOT_WORDS if token in compact for slot in mapped} if slots else set()
-    if slots and (any(int(m) != len(slots) for m in _DAILY_COUNT_RE.findall(compact)) or (mentioned and mentioned != set(slots))):
-        _add(reasons, conflict_code)
+    compact = _compact_text(text)
+    if authoritative:
+        return
+    if parsed := _parse_daily_text(compact):
+        count, mentioned = parsed
+        counts = ({len(slots)} if slots else set()) | ({per_day} if type(per_day) is int else set()) | ({len(mentioned)} if mentioned else set())
+        if (count is not None and any(count != n for n in counts)) or (slots and mentioned and mentioned != set(slots)):
+            _add(reasons, conflict_code)
+        return
+    _add(reasons, non_daily_code if _KNOWN_NON_DAILY_RE.search(compact) else unconfirmed_code)
 
 
 def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str]):
@@ -186,8 +281,10 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                       (slots and per_day not in (None, len(slots)), "per_day_timings_conflict")):
         if bad:
             _add(reasons, code)
-    for text in (usage_text, free_text):
-        _check_text(text, slots, reasons, "free_text_non_daily", "usage_free_text_conflict")
+    authoritative_usage = bool(entry and usage_text == entry["name"])
+    _check_text(usage_text, slots, reasons, "free_text_non_daily", "usage_free_text_conflict", "usage_daily_unconfirmed",
+                per_day=per_day, authoritative=authoritative_usage)
+    _check_text(free_text, slots, reasons, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed", per_day=per_day)
     if (interval := item.get("interval_days")) is not None and (type(interval) is not int or interval != 1):
         _add(reasons, "invalid_interval_days" if type(interval) is not int or interval < 1 else "spacing_unresolved")
     if isinstance(direction, dict) and isinstance(direction.get("supplements"), list):
@@ -197,7 +294,7 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
             if sup["kind"] == "1":
                 _add(reasons, "supplement_titration_unresolved")
             elif sup["kind"] == "5":
-                _check_text(sup["text"], slots, reasons, "supplement_non_daily_unresolved", "supplement_conflict")
+                _check_text(sup["text"], slots, reasons, "supplement_non_daily_unresolved", "supplement_conflict", "supplement_daily_unconfirmed", per_day=per_day)
     return slots, source
 
 
@@ -288,7 +385,7 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
     elif not explicit_end and (span := cal if cal is not None else con) is not None:
         if dose not in (None, span):
             _add(reasons, "days_conflict")
-        if (_END_BLOCKERS & set(reasons)) or (cal is None and any(r.startswith(_NON_DAILY_END) for r in reasons)):
+        if (_END_BLOCKERS & set(reasons)) or any(r.startswith(_END_INFERENCE_BLOCKERS) for r in reasons):
             span = None
         elif start_dt is not None:
             try:

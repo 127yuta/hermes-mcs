@@ -60,6 +60,44 @@ class PharmacyDoseScheduleTests(TestCase):
             os.environ.pop("TZ", None) if saved_tz is None else os.environ.__setitem__("TZ", saved_tz)
             time.tzset() if hasattr(time, "tzset") else None
 
+    def test_daily_text_requires_positive_confirmation(self):
+        base = {"starts_on": "2026-01-10", "ends_on": "2026-01-23"}
+        formal = {"usage": _BID_NAME, "direction": _dir()}
+        plain = dose_schedule.expand_drug_schedule(_item(**base, **formal))
+        self.assertEqual((plain["status"], plain["dosing_days"], plain["planned_doses"]), ("resolved", 14, 28))
+
+        for text in ("1月15日で中止、1月20日から再開", "1週間に1回", "月水金", "月・水・金に服用", "一時中止", "医師の指示どおり"):
+            res = dose_schedule.expand_drug_schedule(_item(**base, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "5", "text": text}])))
+            self.assertEqual((res["status"], res["dosing_days"], res["planned_doses"]), ("unresolved", None, None), text)
+            self.assertEqual((res["starts_on"], res["ends_on"], res["basis"]["end_derivation"]), ("2026-01-10", "2026-01-23", "explicit_end"), text)
+            self.assertIsNone(res["first_dose"], text)
+            expected = "supplement_daily_unconfirmed" if text == "医師の指示どおり" else "supplement_non_daily_unresolved"
+            self.assertIn(expected, res["unresolved_reasons"], text)
+        for text in ("一日おき", "透析日のみ", "疼痛時", "体調に応じて"):
+            res = dose_schedule.expand_drug_schedule(_item(**base, **formal, free_text=text))
+            self.assertEqual((res["status"], res["dosing_days"], res["planned_doses"]), ("unresolved", None, None), text)
+            self.assertIsNone(res["first_dose"], text)
+            expected = "free_text_daily_unconfirmed" if text == "体調に応じて" else "free_text_non_daily"
+            self.assertIn(expected, res["unresolved_reasons"], text)
+        for text in ("1日2回朝夕食後 1月15日で中止、1月20日から再開", "1日2回朝夕食後 一時中止"):
+            res = dose_schedule.expand_drug_schedule(_item(**base, usage=text))
+            self.assertEqual((res["status"], res["dosing_days"], res["planned_doses"]), ("unresolved", None, None), text)
+            self.assertIsNone(res["first_dose"], text)
+        unknown_usage = dose_schedule.expand_drug_schedule(_item(**base, usage="1日2回朝夕食後 医師の指示どおり"))
+        self.assertIn("usage_daily_unconfirmed", unknown_usage["unresolved_reasons"])
+
+        for text in ("1日2回", "朝夕食後", "1日2回朝夕食後", "朝夕食後1日2回", "一日に二回", "毎日"):
+            res = dose_schedule.expand_drug_schedule(_item(**base, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "5", "text": text}])))
+            self.assertEqual((res["status"], res["dosing_days"], res["planned_doses"]), ("resolved", 14, 28), text)
+        self.assertEqual(dose_schedule.expand_drug_schedule(_item(**base, free_text="1日に2回"))["planned_doses"], 28)
+
+        for field in ("consecutive_days", "calendar_days"):
+            res = dose_schedule.expand_drug_schedule(_item(starts_on="2026-01-10", ends_on=None, free_text="透析日のみ", **{field: 14}))
+            self.assertEqual((res["status"], res["ends_on"], res["basis"]["end_derivation"]), ("unresolved", None, "none"), field)
+        valid = dose_schedule.expand_drug_schedule(_item(starts_on="2026-01-10", ends_on=None, consecutive_days=14, usage=_BID_NAME,
+                                                         direction=_dir(supplements=[{"kind": "5", "text": "朝夕食後"}])))
+        self.assertEqual((valid["status"], valid["ends_on"], valid["planned_doses"], valid["basis"]["end_derivation"]), ("resolved", "2026-01-23", 28, "consecutive_days"))
+
     def test_usage_master_and_unresolved_and_excluded(self):
         master = dose_schedule.expand_drug_schedule(_item(timings=None, usage=_BID_NAME, direction=_dir()))
         self.assertEqual((master["status"], master["planned_doses"], master["basis"]["timing_source"]), ("resolved", 56, "usage_master"))
