@@ -125,6 +125,7 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
     const op = path.replace(/^api\/hc\//, "");
     if (Object.hasOwn(writes, op)) return writes[op](sent);
     if (op === "pharmacy/prescription.preview") {
+      if (sent.review_carryover) return {ok: true, data: {carryover_review: null}};
       const preview = rxChecked(sent);
       if (sent.read && readBasis) preview.data.header.issued_on_basis = readBasis;
       return preview;

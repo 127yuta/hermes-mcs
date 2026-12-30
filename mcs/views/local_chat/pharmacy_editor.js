@@ -575,7 +575,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
   const area = el("div", null, "rx-period-status");
   form.periodCheck = null;
   if (record.period_confirmed_at) {
-    area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔や薬ごとの指示を変更した後は再確定が必要です。", "hc-quiet"));
+    area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔や薬ごとの指示を変更した場合や、訂正で前回から採用した日付の根拠が変わった場合は、再確定が必要です。", "hc-quiet"));
     return area;
   }
   const missing = record.lines.filter(line => !line.started_on).length;
@@ -680,6 +680,61 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     };
   });
   const ready = () => !held() && rxShown(confirm) && canConfirmClinical() && rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
+  const comparing = "服用期間の根拠を照合しています。";
+  function carryoverCheck(result) {
+    if (result === null) return {};
+    const {digest, positions, reason} = result || {};
+    if (reason !== "basis_changed" || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest) ||
+        !Array.isArray(positions) || !positions.length || positions.some((n, i) =>
+          !Number.isSafeInteger(n) || n < 1 || n > record.lines.length || i && n <= positions[i - 1])) return null;
+    const notice = el("section", null, "hc-caution",
+      el("strong", "前回から採用した日付の根拠が変わりました。"),
+      el("p", "前回の日付を採用している次の薬をすべて、原本や最新の記録と照合してください。"));
+    const validDay = day => typeof day === "string" && !day.startsWith("0000") &&
+      Number.isFinite(Date.parse(day + "T00:00:00Z")) && shiftDay(day, 0) === day;
+    for (const n of positions) {
+      const {drug_name, started_on, ended_on} = record.lines[n - 1];
+      if (typeof drug_name !== "string" || !drug_name.trim() || !validDay(started_on) ||
+          ended_on != null && (!validDay(ended_on) || ended_on < started_on)) return null;
+      const drug = [n + "行目", drug_name, rxPublicDrugCode(record.lines[n - 1])].filter(Boolean).join("　");
+      notice.append(el("p", null, "", el("strong", drug), el("br"), started_on + (ended_on ? "〜" + ended_on : "から")));
+    }
+    const box = el("input", null, "", {type: "checkbox", name: "review_carryover", required: true});
+    notice.append(el("label", null, "rx-confirm-periods", box, el("span", "薬と日付を再確認しました")));
+    return {notice, box, digest};
+  }
+  const editionConflict = code => ["version_conflict", "prescription_voided"].includes(code);
+  function retireEdition(code) {
+    period.expiredVersion = record.version;
+    period.reason = code === "prescription_voided" ? "処方が取り消されました。" : "";
+    period.failure = null;
+  }
+  async function handleFailure(error, {active, scope, turn}) {
+    const ref = rxMedicationConflict(error);
+    const medConflict = ref && record.medication_changes?.[Number(ref[1]) - 1]?.[ref[2]];
+    // Retire the shared edition even if the panel that sent it was replaced.
+    const conflict = !medConflict && editionConflict(error.code);
+    if (conflict) retireEdition(error.code);
+    if (!scope.current() || turn !== form.actorTurn) {confirm.disabled = error.code === "outcome_unknown"; return;}
+    const notice = medConflict ?
+      `薬の変更${ref[1]}の${ref[2] === "previous" ? "旧指示" : "変更理由"}を確認できないため、服用期間を確定できません。処方を訂正して${ref[2] === "previous" ? "旧指示" : "変更理由"}を選び直してください。` :
+      (conflict ? refused : error.message);
+    if (!conflict) period.failure = {version: record.version, text: notice};
+    label.textContent = notice;
+    if (conflict) {
+      // A history panel has no editor to recheck a refused edition on return.
+      if (history) form.invalidatePatient(true);
+      await rxResolveConflict(decisions, record, active, label, open, current => {
+        if (error.code === "prescription_voided") return;
+        edition.finish();
+        label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
+        return form.reloadPatient(current);
+      }, period);
+      if (held()) showHeld();
+      form.entryResume?.deferConflict(error, active, label);
+    }
+    confirm.disabled = error.code === "outcome_unknown";
+  }
   confirm.onclick = async () => {
     if (confirm.disabled || reviewing) return;
     if (held()) {
@@ -692,20 +747,61 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       return;
     }
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
-    const {turn, scope, active, review} = reviewScope();
+    const context = reviewScope(), {active, review} = context;
     if (!review) {
       const retry = form.querySelector(".rx-reload-person");
       if (retry) retry.focus();
       else label.textContent = RX_PATIENT_CHANGED;
       return;
     }
+    if (!active()) return;
     const actor = hc.actor, approval = decisions.approval();
+    const body = {id: record.prescription_id, expected_version: record.version, ...review};
+    const lines = JSON.stringify(record.lines);
     reviewing = {active, review};
     try {
-      const accepted = await approval.review({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.safetyFields()],
-        controls: rxSavedDoseTables(() => record), accept: "服用期間を確定"});
-      if (!accepted || !await approval.allowed() || !approval.current()) return;
-    } finally {reviewing = null;}
+      label.textContent = comparing;
+      const response = await approval.prepare(() => csrfPost("api/hc/pharmacy/prescription.preview",
+        {...body, actor, review_carryover: true}, hc.csrf).catch(() => null));
+      if (!approval.current() || !active()) return;
+      label.textContent = "";
+      const code = response?.ok === false && response.data?.error;
+      if (!ready() || !decisions.ready() || !rxEqual(review, form.reviewPatient())) {
+        // An edit during the read must never be replaced by opening the latest edition.
+        if (editionConflict(code)) {
+          retireEdition(code);
+          showHeld();
+        } else label.textContent = changed;
+        return;
+      }
+      if (editionConflict(code)) {
+        confirm.disabled = true;
+        lock?.(true);
+        try {await handleFailure({code}, context);}
+        finally {lock?.(false);}
+        return;
+      }
+      const check = response?.ok === true && lines === JSON.stringify(record.lines) &&
+        carryoverCheck(response.data?.carryover_review);
+      if (!check) {
+        label.textContent = refused;
+        return;
+      }
+      const controls = rxSavedDoseTables(() => record);
+      if (check.notice) controls.unshift(check.notice);
+      const decision = check.box ? decisions.approval({expireOnHide: true}) : approval;
+      const accepted = await decision.review({title: "保存済みの服用期間を確認", fields: [...rxIdentity(record), ...form.safetyFields()],
+        controls, accept: check.box ? "処方全体の服用期間を確定" : "服用期間を確定"});
+      if (!accepted || !await decision.allowed() || !decision.current()) return;
+      if (lines !== JSON.stringify(record.lines)) {label.textContent = refused; return;}
+      if (check.box) {
+        if (!check.box.checked || check.box.disabled) return;
+        body.carryover_review_digest = check.digest;
+      }
+    } finally {
+      reviewing = null;
+      if (label.textContent === comparing) label.textContent = "";
+    }
     if (!active() || !ready()) return;
     if (!rxEqual(review, form.reviewPatient())) {
       label.textContent = changed;
@@ -717,7 +813,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     lock?.(true);
     try {
       const {record: saved} = await rxWrite(form, confirm, () => hcPost("pharmacy/prescription.confirm-periods",
-        {id: record.prescription_id, expected_version: record.version, ...review}, {verify: ({record: item}) =>
+        body, {verify: ({record: item}) =>
           item?.prescription_id === record.prescription_id && item.patient_id === patientId &&
           Number.isSafeInteger(item.version) && item.version === record.version + 1 && rxPeriodConfirmed(item, actor) &&
           rxSameInstructions(item.medication_changes, record.medication_changes)}));
@@ -725,34 +821,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       label.textContent = "服用期間を確定しました。";
       if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved, receive));
     } catch (error) {
-      const ref = rxMedicationConflict(error);
-      const medConflict = ref && record.medication_changes?.[Number(ref[1]) - 1]?.[ref[2]];
-      // Retire the shared edition even if the panel that sent it was replaced.
-      const conflict = !medConflict && ["version_conflict", "prescription_voided"].includes(error.code);
-      if (conflict) {
-        period.expiredVersion = record.version;
-        period.reason = error.code === "prescription_voided" ? "処方が取り消されました。" : "";
-        period.failure = null;
-      }
-      if (!scope.current() || turn !== form.actorTurn) {confirm.disabled = error.code === "outcome_unknown"; return;}
-      const notice = medConflict ?
-        `薬の変更${ref[1]}の${ref[2] === "previous" ? "旧指示" : "変更理由"}を確認できないため、服用期間を確定できません。処方を訂正して${ref[2] === "previous" ? "旧指示" : "変更理由"}を選び直してください。` :
-        (conflict ? refused : error.message);
-      if (!conflict) period.failure = {version: record.version, text: notice};
-      label.textContent = notice;
-      if (conflict) {
-        // A history panel has no editor to recheck a refused edition on return.
-        if (history) form.invalidatePatient(true);
-        await rxResolveConflict(decisions, record, active, label, open, current => {
-          if (error.code === "prescription_voided") return;
-          edition.finish();
-          label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
-          return form.reloadPatient(current);
-        }, period);
-        if (held()) showHeld();
-        form.entryResume?.deferConflict(error, active, label);
-      }
-      confirm.disabled = error.code === "outcome_unknown";
+      await handleFailure(error, context);
     } finally {lock?.(false);}
   };
   area.append(restrictToActor(confirm, rxProfession));
@@ -2162,6 +2231,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
         throw error;
       }
       const proposal = link && !link.pairs;
+      if (current && data && ("period_confirmation_kept" in data || "carryover_invalidated" in data) &&
+          (typeof data.period_confirmation_kept !== "boolean" || typeof data.carryover_invalidated !== "boolean" ||
+           data.period_confirmation_kept && data.carryover_invalidated ||
+           !current.period_confirmed_at && (data.period_confirmation_kept || data.carryover_invalidated))) {
+        throw new Error("訂正後の服用期間の確認状態を取得できません。処方を送信していません。");
+      }
       if (!rxSameHeader(data?.header, input, patientId) ||
           !rxEqual(data.regular_copy, body.values.regular_copy) ||
           (data.regular_references && !rxRegularMatches(data.regular_references, body, patientId)) ||
@@ -3344,6 +3419,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], institutionField,
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`],
         ["作成される記録", current ? "既存の処方を更新（新規受付 +0・調剤作業 +0）" : "処方 +1・調剤作業 +1"]];
+      if (current?.period_confirmed_at && checked.period_confirmation_kept !== undefined) {
+        details.splice(1, 0, ["訂正後の服用期間", checked.period_confirmation_kept ? "確定済みのままです。" :
+          checked.carryover_invalidated ? "前回から採用した日付の根拠が変わります。日付は残り、処方全体が確定待ちに戻ります。" :
+            "処方全体が確定待ちに戻ります。"]);
+      }
       if (reviewReturn && !previous) details.splice(1, 0,
         ["修正した項目", "処方の版か対象が変わりました。今回の内容を確認してください。"]);
       const link = dispensingLink();
@@ -3602,6 +3682,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const send = async approved => {
     const {op, body, checked} = approved;
     const request = dispensingReads?.beginRequest(body);
+    const matchesPeriod = record => {
+      if (!current) return body.confirm_periods ? rxPeriodConfirmed(record, approved.actor) :
+        record.period_confirmed_by == null && record.period_confirmed_at == null;
+      if (checked.period_confirmation_kept === undefined) return true;
+      return checked.period_confirmation_kept ?
+        record.period_confirmed_at === current.period_confirmed_at && record.period_confirmed_by === current.period_confirmed_by :
+        record.period_confirmed_at == null && record.period_confirmed_by == null;
+    };
     let offerRegular;
     const receive = beginEdition();
     entryPhase = "saving";
@@ -3614,8 +3702,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           rxDispensingReceipt(response.dispensing_source, record, body.dispensing_link)) && (!body.read || record.entry_method === "read" &&
           record.dispensed_on === options.read.dispensed_on && record.read_source_kind === options.read.source_kind &&
           record.read_source_version === options.read.source_version) &&
-        (current || (body.confirm_periods ? rxPeriodConfirmed(record, approved.actor) :
-          record.period_confirmed_by == null && record.period_confirmed_at == null))));
+        matchesPeriod(record)));
       offerRegular = selectedSource?.prescription_kind === "temporary" && regular?.mayHave(selectedSource);
       current = result.record;
       regularCopy = regularOwner = retainedStarts = null;
