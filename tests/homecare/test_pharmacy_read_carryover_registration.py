@@ -124,7 +124,7 @@ class ReadCarryoverApi(TestCase):
         return self.w.request(self.values, read_carryover=request, period_origins=[{"origin": "manual"}] * 2,
                               period_context={"generation": 1, "auto_used": True}, expected_patient_version=version, **extra)
 
-    def scan(self, kind):
+    def scan(self, kind, *, dispensed_on="2026-12-29"):
         from dataclasses import replace
         import pharmacy_rx_products as products
         import test_pharmacy_read_carryover_plan as scan
@@ -132,7 +132,7 @@ class ReadCarryoverApi(TestCase):
         source = [{"drugs": [{}, {}]}] if kind == "rx" else None
         held = replace(fixture._read(kind, [fixture._block(2)], sources=source), patient_id=self.w.pid, staff_id=self.w.actor,
                        read_key="b" * 64, source_issued_on="2026-12-29" if kind == "rx" else None,
-                       dispensed_on="2026-12-29" if kind == "techo" else None)
+                       dispensed_on=dispensed_on if kind == "techo" else None)
         store = self.enterContext(patch.object(registration.read_session, "STORE"))
         store.read.return_value = held
         self.enterContext(patch.object(registration.read_session, "gate", return_value=(None, held.generation)))
@@ -170,12 +170,12 @@ class ReadCarryoverApi(TestCase):
         self.source = self.w.write("prescription.confirm-periods",
                                    {"id": edited["prescription_id"], "expected_version": edited["version"]})["record"]
 
-    def combined(self, kind, take_packing):
+    def combined(self, kind, take_packing, *, dispensed_on="2026-12-29"):
         self.confirm_source()
         routes = {"rx": "paper_qr", "techo": "techo_qr", None: "manual"}
         body = dict(values=self.values, read_carryover=dict(self.request(), entry_route=routes[kind]))
         if kind:
-            body["read"], store = self.scan(kind)
+            body["read"], store = self.scan(kind, dispensed_on=dispensed_on)
         before = deepcopy(body), self.db.total_changes
         shown = self.w.write("prescription.preview", dict(body, regular_starts=True))
         self.assertEqual(before, (body, self.db.total_changes))
@@ -222,6 +222,13 @@ class ReadCarryoverApi(TestCase):
 
     def test_notebook_periods_without_packing(self):
         self.save_dates("techo", False)
+
+    def test_notebook_start_is_the_day_after_confirmed_end_not_issue_or_dispensing(self):
+        self.values["issued_on"] = "2026-12-27"
+        request, _ = self.combined("techo", False, dispensed_on="2026-12-28")
+        saved = self.w.write("prescription.create", request)["record"]
+        self.assertEqual((saved["issued_on"], saved["dispensed_on"]), ("2026-12-27", "2026-12-28"))
+        self.assertEqual([line["started_on"] for line in saved["lines"]], ["2026-12-29"] * 2)
 
     def test_explicit_clear_holds_the_rp_without_changing_packing(self):
         self.confirm_source()
