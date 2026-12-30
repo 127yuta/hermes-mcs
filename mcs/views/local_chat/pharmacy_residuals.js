@@ -471,6 +471,7 @@ async function residualUseForm(row, reload) {
     const reason = reasons.get(key);
     if (!key || reason === "") return "";
     if (reason === "unit") return "残薬と処方の単位が異なります。処方と薬の行を確認してください。";
+    if (reason === "paper_schedule_untranscribed") return "服用日程が未転記のため、日数に換算できません。紙の処方せんの原文を確認してください。";
     if (reason === "schedule") return "服用日程から日数に換算できません。";
     if (reason === "quantity") return "単位と1日量が分かる定期内服だけ、日数を入力できます。";
     return "服用日程を確認できないため、日数に換算できません。";

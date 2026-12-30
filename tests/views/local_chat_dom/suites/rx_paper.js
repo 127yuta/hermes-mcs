@@ -299,7 +299,8 @@ async function residualSchedule() {
       assert.equal(path, "hc/pharmacy/prescriptions");
       assert.equal(params.residual, "1");
       return params.offset ? {items: [{...rx, prescription_id: 4, instructions: undefined}]} :
-        {items: [rx, {...rx, prescription_id: 3, instructions: [{kind: "schedule"}], residual_day_reasons: ["schedule"]}], more: true};
+        {items: [{...rx, lines: [rx.lines[0], {...rx.lines[0]}], residual_day_reasons: ["", "paper_schedule_untranscribed"]},
+          {...rx, prescription_id: 3, instructions: [{kind: "schedule"}], residual_day_reasons: ["schedule"]}], more: true};
     };
     sandbox.hcPost = async (op, body) => {
       posts.push([op, body]);
@@ -322,6 +323,12 @@ async function residualSchedule() {
     await submit();
     assert.equal(posts.length, 1);
     assert.equal(posts[0][1].days, 3);
+    set("prescription", "2:2");
+    await submit();
+    assert.equal(posts.length, 1);
+    assert.equal(unit.getAttribute("aria-invalid"), "true");
+    assert.equal(input("amount").value, "3");
+    assert.match(content(form), /服用日程が未転記.*日数に換算できません。紙の処方せんの原文を確認/);
     set("prescription", "3:1");
     await submit();
     assert.equal(posts.length, 1);
@@ -338,6 +345,18 @@ async function residualSchedule() {
     assert.equal(posts[1][0], "pharmacy/residual.preview");
     assert.equal(posts[1][1].used_quantity, 6);
     assert.equal(posts[1][1].days, undefined);
+    set("prescription", "2:2");
+    assert.equal(days.disabled, true);
+    assert.equal(input("amount").value, "6");
+    assert.equal(content(form).split("原文を確認").length, 2);
+    await submit();
+    assert.equal(posts[2][1].line_no, 2);
+    assert.equal(posts[2][1].used_quantity, 6);
+    assert.equal(posts[2][1].days, undefined);
+    set("prescription", "2:1");
+    assert.equal(days.disabled, false);
+    assert.equal(input("amount").value, "6");
+    assert.doesNotMatch(content(form), /原文を確認/);
     await button(form, "候補をさらに表示").onclick();
     set("prescription", "4:1");
     assert.equal(days.disabled, true);
