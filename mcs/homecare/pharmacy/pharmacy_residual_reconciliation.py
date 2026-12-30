@@ -57,7 +57,7 @@ def _reduced(original, effective, delivered):
             or baseline is not None and delivered is not None and delivered < baseline)
 
 
-def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain):
+def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = active or draft
@@ -70,7 +70,7 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"] and "medication_change" not in reasons
     full = bool(comparable and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
     # A smaller supply alone cannot prove which stock was already counted.
-    if comparable and (uncertain or reduced_supply and not matched_item):
+    if pending_answer or (comparable and (uncertain or reduced_supply and not matched_item)):
         reasons.append("residual_item_unconfirmed")
         full = False
     disp_days = delivery.get("days")
@@ -140,7 +140,8 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
                              and (not supply_item or not item or supply_item == item["item_key"])) else None
         uncertain = refs["uncertain"].get(line["ordinal"], set()) - {eff.get("supply_inquiry_id")}
         comparison = _delivery(line, eff, use, draft, delivery, records[key],
-                               reasons=reasons, supply_item=supply_item, uncertain=uncertain)
+                               reasons=reasons, supply_item=supply_item, uncertain=uncertain,
+                               pending_answer=line["ordinal"] in refs["pending"])
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)

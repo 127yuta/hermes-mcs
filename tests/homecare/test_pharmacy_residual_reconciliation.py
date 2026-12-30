@@ -409,6 +409,77 @@ class ResidualReconciliation(TestCase):
                     self.assertIsNone(line_a["prior_inquiry_id"])
                     self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
 
+    def test_pending_answer_holds_shortened_line_without_an_active_use(self):
+        for used in (False, True):
+            with self.subTest(previous_use=used):
+                rx = self.issue(drug(), institution="合成" + str(used))
+                item = self.count(21)
+                asked = self.ask(rx)
+                if used:
+                    self.use(rx, item, line_no=1, used_quantity=21)
+                self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                after = prescriptions.update(self.db, rx["prescription_id"],
+                                             {"lines": [drug(days=7, ended_on=None)], "prep_groups": [], "mixes": []},
+                                             expected_version=1, actor=self.actor)
+                for result in (self.read(after), self.evidence(after)["reconciliation"]):
+                    row, = result["lines"]
+                    self.assertIn("residual_item_unconfirmed", row["reasons"])
+                    self.assertTrue(row["double_reduction_guard"])
+                    self.assertEqual((row["route"], row["zero_delivery_check"]), ("review", False))
+                    self.assertIsNone(row["prior_inquiry_id"])
+                    self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+
+    def test_pending_answer_checks_codes_without_resolving_from_a_name(self):
+        for source, held in (({"code_system": "yj", "drug_code": "1111001F1020"}, True),
+                             ({"drug_code": "690000099"}, False)):
+            with self.subTest(source=source):
+                rx = self.issue(drug(**source), institution="合成" + source["drug_code"])
+                self.inquiry("answer", self.ask(rx), answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                after = prescriptions.update(self.db, rx["prescription_id"],
+                                             {"lines": [drug(days=7, ended_on=None)], "prep_groups": [], "mixes": []},
+                                             expected_version=1, actor=self.actor)
+                item = self.count(21)
+                preview = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=21)])
+                self.use(after, item, line_no=1, used_quantity=21)
+                for result in (preview, self.evidence(after)["reconciliation"]):
+                    row, = result["lines"]
+                    self.assertEqual("residual_item_unconfirmed" in row["reasons"], held)
+                    self.assertEqual((row["route"], row["zero_delivery_check"]),
+                                     ("review", False) if held else ("prior_inquiry", True))
+                    self.assertIsNone(row["prior_inquiry_id"])
+                    self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+
+    def test_pending_answer_treats_a_change_of_both_name_and_code_system_as_review_only(self):
+        for kept in (False, True):
+            with self.subTest(original_still_present=kept):
+                old = {"code_system": "yj", "drug_code": "1111001F1020"}
+                rx = self.issue(drug(**old), institution="合成" + str(kept))
+                self.inquiry("answer", self.ask(rx), answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                revised = [drug(drug_name="合成薬A改", days=7, ended_on=None)]
+                if kept:
+                    revised.append(drug(**old, rp_no=2))
+                after = prescriptions.update(self.db, rx["prescription_id"],
+                                             {"lines": revised, "prep_groups": [], "mixes": []},
+                                             expected_version=1, actor=self.actor)
+                result = self.evidence(after)["reconciliation"]
+                self.assertEqual([row["double_reduction_guard"] for row in result["lines"]],
+                                 [False, False] if kept else [True])
+                self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+
+    def test_pending_answer_resolves_the_target_in_the_sent_edition_before_a_rename(self):
+        b = {"drug_name": "合成薬B", "drug_code": "690000002"}
+        rx = self.issue(drug(), drug(**b, rp_no=2))
+        self.inquiry("answer", self.ask(rx), answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+        revised = [drug(**b, days=7, ended_on=None), drug(drug_name="合成薬A改", rp_no=2)]
+        after = prescriptions.update(self.db, rx["prescription_id"], {"lines": revised, "prep_groups": [], "mixes": []},
+                                     expected_version=1, actor=self.actor)
+        item = self.count(21, **b)
+        self.use(after, item, line_no=1, used_quantity=21)
+        row_b, row_a = self.evidence(after)["reconciliation"]["lines"]
+        for row in (row_b, row_a):
+            self.assertNotIn("residual_item_unconfirmed", row["reasons"])
+        self.assertTrue(row_b["zero_delivery_check"])
+
     def test_pending_answer_does_not_use_a_new_brand_name_to_infer_full_stock(self):
         self.issue(issued_on="2026-12-07")
         for name in ("合成薬A「甲」", "合成薬A改"):

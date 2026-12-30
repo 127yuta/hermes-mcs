@@ -459,6 +459,20 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
     return [by_pos[p] for p in sorted(set(positions))], None
 
 
+def _review_candidates(line, before, current_products):
+    """保留候補に限り、改名やコード体系の変更を考慮する。反映の確定には使わない。"""
+    relation = paper_lifecycle._product_code_relation
+    same = [r for r in before if _same_drug(line, r) or relation(line, r) is True]
+    if same:
+        return same
+    unknown = [r for r in before if relation(line, r) is None]
+    names = [r for r in unknown if drug_name_key(line["drug_name"]) == drug_name_key(r["drug_name"])]
+    if names:
+        return names
+    # 薬名とコード体系がどちらも変わった場合、他の明細と対応済みの薬は除く。
+    return [r for r in unknown if paper_lifecycle.product_key(*paper_lifecycle._line_product(r)) not in current_products]
+
+
 def _answered_reductions(db, inquiry, rx, scoped, targets):
     """回答だけでは反映を確定できない。同じ処方の送信時から日数が減った薬だけを保留する。"""
     if inquiry["prescription_id"] != rx["prescription_id"]:
@@ -468,17 +482,21 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
         return set()
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
-    if scoped:
+    sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
+    current_products = {paper_lifecycle.product_key(*paper_lifecycle._line_product(r)) for r in current}
+    current_products.discard(None)
+    if scoped and not sent_scope:
         targets.update(line["ordinal"] for line in scoped)
     reduced = set()
     for line in current:
-        if (scoped and line["ordinal"] not in targets) or type(line["days"]) is not int or line["days"] <= 0:
+        if type(line["days"]) is not int or line["days"] <= 0:
+            continue
+        if not sent_scope and scoped and line["ordinal"] not in targets:
             continue
         old, _ = _pair_after(line, current, before, meta, old_meta)
-        # 照会の確定には使わない。残薬と同じ製品コードの行は、薬名を訂正しても確認対象に残す。
-        candidates = [old] if old else [
-            r for r in before if _same_drug(line, r) or paper_lifecycle._product_code_relation(line, r) is True
-        ]
+        candidates = [old] if old else _review_candidates(line, before, current_products)
+        if sent_scope and line["ordinal"] not in targets:
+            candidates = [row for row in candidates if row in sent_scope]
         if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
             reduced.add(line["ordinal"])
     return reduced
