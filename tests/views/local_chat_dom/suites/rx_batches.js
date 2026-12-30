@@ -454,6 +454,40 @@ async function checkServerOnlyLastUnit() {
   });
 }
 
+async function checkDoseSearchSelection() {
+  return withFinder(async (h, active) => {
+    const lines = [1, 2, 3].map(i => line(i, {rp_no: 1, amount: "2", portions: ["1", "1"]}));
+    const form = await readScannedForm(h, lines), grid = form.grid;
+    const [first, second] = grid.rows();
+    const dialog = required(form, active);
+    h.type(dialog, "合成錠", dialog.querySelector("input"));
+    const choices = dialog.querySelector(".rx-batch-choices");
+    assert.equal(choices.options.length, 3);
+    choices.value = "1";
+    choices.listeners.change();
+    choices.focus();
+    grid.refreshProblems();
+    assert.equal(choices.value, "1", "each drug has a distinct reason at the same usage input");
+    assert.ok(document.activeElement === choices);
+    button(dialog, "移動").click();
+    assert.ok(document.activeElement === grid.rps()[0].inputs.usage);
+    button(form, "検索結果に戻る").click();
+    const restored = active().querySelector(".rx-batch-choices");
+    assert.equal(active().querySelector("input").value, "合成錠");
+    assert.equal(restored.value, "1");
+    assert.ok(document.activeElement === restored);
+    grid.removeRow(first);
+    grid.refreshProblems();
+    assert.equal(restored.value, "0");
+    assert.match(content(restored.options[0]), /合成錠2/);
+    grid.removeRow(second);
+    grid.refreshProblems();
+    assert.equal(restored.options.length, 1);
+    assert.equal(restored.value, "", "do not substitute the drug now at the same position");
+    assert.ok(button(active(), "移動").disabled);
+  });
+}
+
 async function checkSharedInstructionSearch() {
   return withFinder(async (h, active) => {
     const source = record([line(1), line(2), line(3), line(4)]);
@@ -2030,7 +2064,7 @@ module.exports = [
     .map(check => whenPharmacy(collected("1786 " + check.name, check))),
   ...[checkDates, checkStartValidityWithoutDateChanges, checkPartialDatesInFinder, checkStale, checkStructure,
     checkChosenInstructions, checkNavigationAndOrigin, checkPendingInstructionReturn, checkPendingExclusionReturn,
-    checkServerOnlyLastUnit, checkSharedInstructionSearch, checkPreparationSearch, checkInstructionRules,
+    checkServerOnlyLastUnit, checkDoseSearchSelection, checkSharedInstructionSearch, checkPreparationSearch, checkInstructionRules,
     checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
     checkProcessingConflicts, checkRowUndoAfterDelete, checkRpOrderOnUndo, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
     checkProcessingTargets, checkChangedPrepDetails, checkPaperSchedules, checkSpareRowScopes, checkCopiedPackingConflict,

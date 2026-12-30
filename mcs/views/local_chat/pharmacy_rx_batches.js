@@ -592,7 +592,7 @@ function rxBatchMatches(grid, issues, text, unresolved) {
     for (const [source, detail] of issue.doseSources || []) {
       if (!found.includes(source)) continue;
       shown.add(source);
-      add(source, {...issue, text: detail});
+      add(source, {...issue, doseRow: source, text: detail});
     }
   }
   for (const hit of matches) if (hit.rp) hit.hidden = grid.rowsOf(hit.rp).filter(row => !shown.has(row)).length;
@@ -692,7 +692,8 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
         }
         choices.replaceChildren(...matches.map(({label}, i) => el("option", label, "", {value: String(i)})));
         const index = restore ? matches.findIndex(hit => restore.issue ?
-          rxSameReference(hit.issue?.ref, restore.issue.ref) : hit.row === restore.row) : 0;
+          rxSameReference(hit.issue?.ref, restore.issue.ref) && hit.issue.doseRow === restore.issue.doseRow :
+          hit.row === restore.row) : 0;
         cleared = restore ? index < 0 : background && cleared;
         choices.value = !cleared && matches[index] ? String(index) : "";
         choices.disabled = !matches.length;
