@@ -579,6 +579,35 @@ class CarryoverRegistration(TestCase):
                 self.assertIsNone(saved["period_confirmed_at"])
                 self.assert_reviewable(saved, [order])
 
+    def test_recheck_the_set_of_adopted_dates_when_both_doses_change(self):
+        for mode in ("both", "morning", "neither", "copy", "missing"):
+            for reverse in (False, True):
+                with self.subTest(mode=mode, reverse=reverse):
+                    self.setUp()
+                    record = self.mixed_course(confirm=True, evening_amount="1", adopt=(1, 2))
+                    slots = ["morning", "morning" if mode == "copy" else "evening"]
+                    if mode == "missing":
+                        slots.pop()
+                    if reverse:
+                        slots.reverse()
+                    rows, kept = [], []
+                    for rp, slot in enumerate(slots, 1):
+                        retain = mode != "neither" and (mode != "morning" or slot == "morning")
+                        start, end = (START, END) if retain else ("2026-12-09", "2026-12-15")
+                        rows.append(_drug("D", rp, days=7, slots=(slot,), amount="2", started_on=start, ended_on=end))
+                        if retain:
+                            kept.append(rp)
+                    saved = self.shifted(record, rows)
+                    self.assertIsNone(saved["period_confirmed_at"])
+                    if mode in ("copy", "missing"):
+                        with self.assertRaises(Conflict):
+                            self.period_review(saved)
+                    elif kept:
+                        self.assert_reviewable(saved, kept)
+                    else:
+                        self.assertIsNone(self.period_review(saved))
+                        self.confirm(saved)
+
     def test_one_new_course_cannot_claim_two_dates_of_displaced_targets(self):
         record = self.mixed_course(confirm=True, evening_amount="1", adopt=(1, 2))
         manual = [_drug("D", rp, days=7, slots=(slot,), started_on="2026-12-09", ended_on="2026-12-15")

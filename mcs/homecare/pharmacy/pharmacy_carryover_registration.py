@@ -452,32 +452,53 @@ def _remaining_dates(item, lines):
             if (dates := {key: day for key, day in item["values"].items() if day == line.get(key)})}
 
 
-def _retained(item, rows, courses, claimed):
-    """同じ内容の行を優先する。別の内容に残る日付には薬剤師の再確認が必要。"""
+def _retained_for_drug(targets, rows, courses):
+    """同じ薬の採用分を照合する。内容が変わった行に日付が残る場合は自動で確定しない。"""
     if not rows:
         raise Conflict("version_conflict")
-    if "course" not in item:
-        # 作成時の明細がない旧形式では、従来どおり薬と行数で照合する。
-        kept = _remaining_dates(item, {n: row for n, row, _ in rows})
-        if kept and len(rows) != item["rows"]:
+    by_course = {}
+    for n, (line, course) in rows.items():
+        by_course.setdefault(course, {})[n] = line
+    changed = {n: row for n, (row, course) in rows.items() if course not in courses}
+    missing, retyped = [], []
+    for item in targets:
+        if "course" not in item:
+            # 作成時の明細がない旧形式では、従来どおり薬と行数で照合する。
+            dates = _remaining_dates(item, {n: row for n, (row, _) in rows.items()})
+            if dates and len(rows) != item["rows"]:
+                raise Conflict("version_conflict")
+            if dates:
+                yield item, dates, False
+            continue
+        if item["course"] is None:
             raise Conflict("version_conflict")
-        return kept, False
-    if item["course"] is None:
+        exact = by_course.get(item["course"], {})
+        if dates := _remaining_dates(item, exact):
+            if len(exact) != 1:
+                raise Conflict("version_conflict")
+            yield item, dates, False
+        else:
+            (retyped if exact else missing).append(item)
+
+    # 朝夕ともに増量した場合などは、どちらがどの行に移ったかを推測しない。
+    # 元と同じ内容が残らない採用分について、採用日の残る行をまとめて再確認する。
+    if len(changed) < len(missing):
         raise Conflict("version_conflict")
-    exact = {n: row for n, row, course in rows if course == item["course"]}
-    if kept := _remaining_dates(item, exact):
-        if len(exact) != 1:
-            raise Conflict("version_conflict")
-        return kept, False
-    # 増量や時点変更で元と違う行になった場合。作成時から別の用法で残る行は対象外。
-    # 同じ内容の行で全日付を直したなら、別の採用行が移った先の行を二重に拾わない。
-    changed = {n: row for n, row, course in rows if course not in courses and not (exact and n in claimed)}
-    if not exact and not changed:
+    claimed = set()
+    for item in missing:
+        if dates := _remaining_dates(item, changed):
+            claimed.update(dates)
+            yield item, dates, True
+    if len(claimed) > len(missing) or any(len(by_course[rows[n][1]]) != 1 for n in claimed):
         raise Conflict("version_conflict")
-    kept = _remaining_dates(item, changed)
-    if len(kept) > 1:
-        raise Conflict("version_conflict")
-    return kept, bool(kept)
+    # 元と同じ内容で日付だけ違う行が追加されても、別の行に残った採用日を見落とさない。
+    unclaimed = {n: row for n, row in changed.items() if n not in claimed}
+    for item in retyped:
+        if dates := _remaining_dates(item, unclaimed):
+            if len(dates) != 1 or claimed.intersection(dates):
+                raise Conflict("version_conflict")
+            claimed.update(dates)
+            yield item, dates, True
 
 
 def _assessment(db, record, ctx, carried):
@@ -486,22 +507,18 @@ def _assessment(db, record, ctx, carried):
         raise RuntimeError("carryover confirmation needs the caller's scope")
     current = record["prescription_id"]
     adopted, kept = [], {}
-    by_drug, courses = {}, set(carried.get("courses", ()))
+    targets, by_drug, courses = {}, {}, set(carried.get("courses", ()))
+    for item in carried["targets"]:
+        targets.setdefault(tuple(item["drug"]), []).append(item)
     for n, key in enumerate(continuation_keys(record["lines"]), 1):
         row = record["lines"][n - 1]
-        by_drug.setdefault(tuple(_drug(row)), []).append((n, row, key[0]))
-    # 元の内容が残っていない採用行を先に特定する。入力順や訂正後の並べ替えに依存しない。
-    present = {course for rows in by_drug.values() for _, _, course in rows}
-    changed, claimed = False, set()
-    for item in sorted(carried["targets"], key=lambda target: target.get("course") in present):
-        dates, moved = _retained(item, by_drug.get(tuple(item["drug"])), courses, claimed)
-        if dates:
-            if kept.keys() & dates.keys():
-                raise Conflict("version_conflict")
+        by_drug.setdefault(tuple(_drug(row)), {})[n] = (row, key[0])
+    changed = False
+    for drug, items in targets.items():
+        for item, dates, moved in _retained_for_drug(items, by_drug.get(drug), courses):
             adopted.append(item)
-            kept.update(dates)
-            if moved and item["course"] not in present:
-                claimed.update(dates)
+            for n, values in dates.items():
+                kept.setdefault(n, {}).update(values)
             changed |= moved
     if not adopted:
         return None
