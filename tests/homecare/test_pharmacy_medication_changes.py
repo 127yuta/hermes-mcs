@@ -618,7 +618,7 @@ class TestMedicationChanges(TestCase):
                 assert source["positions"] == []
                 assert source["review_count"] == 0
                 assert [row["status"] for row in source["rows"][:2]] == ["excluded", "excluded"]
-                assert source["rows"][0]["checks"][0]["reasons"] == ["ended" if expire else "superseded"]
+                assert source["rows"][0]["checks"][0]["reasons"] == (["ended"] if expire else ["stop", "superseded"])
                 # 後の中止は戻り先の再開行も取り消すため、総量変更の行は中止として除外する。
                 assert source["rows"][1]["checks"][0]["reasons"] == ["ended" if expire else "stop"]
 

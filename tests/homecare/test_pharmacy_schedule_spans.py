@@ -127,6 +127,73 @@ class StoredScheduleSpans(TestCase):
                 self.assertEqual(source["positions"], [])
                 self.assertEqual(check["reasons"], [reason or "ended"])
 
+    def test_a_continued_row_follows_later_decisions_on_the_rows_it_came_from(self):
+        held = (("stop", "stop"), ("hold", "awaiting_resume"), ("pending", "pending"),
+                ("switch", "switch"), ("replace", "replace"))
+        cases = [(chain, later, reason) for chain in (("resume",), ("none",), ("none", "none"))
+                 for later, reason in held]
+        # 別の時点・別の薬の中止、後の明示再開、次の継続指示より古い中止は引き継がない。
+        cases += [(("none",), later, None) for later in (None, "evening", "other", "restarted", "pending_restarted")]
+        cases += [(("none", "none"), "older", None)]
+        for chain, later, reason in cases:
+            with self.subTest(chain=chain, later=later):
+                w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+                period = dict(started_on="2027-01-01", ended_on="2027-01-28")
+                old = w.create("2027-01-01", [_drug("A", slots=("morning", "evening"), amount="2", **period),
+                                              _drug("B", 2, **period)])
+
+                def issue(day, *changes, drug="C"):
+                    return w.create(day, [_drug(drug)], kind="temporary", changes=list(changes))
+
+                prior, position = old, 1
+                for number, relation in enumerate(chain):
+                    day = ("2027-01-02", "2027-01-04")[number]
+                    if relation == "resume":
+                        issue("2027-01-02", _item("stop", previous=_ref(old), start="2027-01-02"))
+                        day = "2027-01-03"
+                    if later == "older" and number:
+                        issue("2027-01-03", _item("stop", previous=_ref(old), start="2027-01-03"))
+                    change = _item(relation, previous=_ref(prior, position), role="continue", start=day)
+                    prior = w.create(day, [_bid(start=day, ended_on="2027-01-28")], changes=[change])
+                stop = _item("stop", previous=_ref(old, 2 if later == "other" else 1), start="2027-01-06")
+                if later == "evening":
+                    stop["timings"] = ["evening"]
+                if later in ("stop", "other", "evening", "restarted"):
+                    issue("2027-01-06", stop)
+                elif later == "hold":
+                    issue("2027-01-06", _item("hold", previous=_ref(old), start="2027-01-06", ends_on="2027-01-07"))
+                elif later in ("pending", "pending_restarted"):
+                    issue("2027-01-06", dict(stop, confirmation="pending", pending_reason="relation"))
+                elif later in ("switch", "replace"):
+                    end = {"ends_on": "2027-01-10"} if later == "replace" else {}
+                    issue("2027-01-06", _item(later, previous=_ref(old), role="continue", start="2027-01-06", **end))
+                if later and later.endswith("restarted"):
+                    issue("2027-01-07", _item("resume", previous=_ref(old), role="continue", start="2027-01-07"),
+                          drug="A")
+                preview = w.write("prescription.preview", dict(
+                    values=w.values("2027-01-08", [_bid(start="2027-01-08")]),
+                    schedule_preview=_request(dict(position=1, days=14))))
+                row, = preview["schedule_preview"]["lines"]
+                source = next(item for item in w.regular("2027-01-08")
+                              if item["prescription_id"] == prior["prescription_id"])
+                check = source["rows"][0]["checks"][0]
+                if later == "evening":
+                    # 夕だけの中止は朝に及ばない。朝夕をまとめた試算は夕の中止で保留する。
+                    self.assertEqual({part["timing"]: part["reasons"] for part in source["rows"][0]["checks"]},
+                                     {"morning": [], "evening": ["stop", "superseded"]})
+                    self.assertIsNone(row["after"]["planned_doses"])
+                elif later and later.endswith("restarted"):
+                    # 明示再開が置き換えた行は従来どおり除外し、中止や確認待ちの理由は持ち込まない。
+                    self.assertEqual(check["reasons"], ["superseded"])
+                    self.assertEqual(row["after"]["planned_doses"], 28)
+                elif reason:
+                    self.assertIsNone(row["after"]["planned_doses"])
+                    self.assertIn(reason, check["reasons"])
+                    self.assertEqual(source["positions"], [])
+                else:
+                    self.assertEqual(row["after"]["planned_doses"], 28)
+                    self.assertEqual((source["positions"], check["reasons"]), ([1], []))
+
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": self.pid, "issued_on": issued, "institution": "合成医院",
