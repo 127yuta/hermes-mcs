@@ -303,8 +303,9 @@ async function checkSplitReturn() {
     assert.deepEqual(rechecks(), [...previous, "discard"]);
 
     h.type(form, rx.note, note);
-    for (const [owner, key, changed] of [...scopeChanges, [a.dataset, "key", "replacement"],
-      [a.inputs.drug_name, "value", rx.lines[1].drug_name]]) {
+    for (const [owner, key, changed] of [...scopeChanges, [a.dataset, "key", "replacement"], [a, "loadedPosition", 2],
+      [a.inputs.drug_name, "value", rx.lines[1].drug_name], [a.inputs.drug_code, "value", rx.lines[1].drug_code],
+      [a.inputs.code_system, "value", ""]]) {
       await separate();
       h.writes[route] = body => body.action === "compare" ? comparison("changed") :
         {ok: true, data: {status: "discarded"}};
@@ -315,6 +316,7 @@ async function checkSplitReturn() {
       owner[key] = changed;
       evidence.refresh();
       assert.ok(!drug() && !currentDays.getAttribute("aria-describedby"), key);
+      assert.ok(!notice.querySelector("button") || notice.querySelector("button").disabled, key);
       owner[key] = prior;
       button(form, "剤の分離を戻す").click();
       assert.ok(!grid.rpSplit);
@@ -406,6 +408,75 @@ async function checkSplitReturn() {
     h.type(form, orig, kind);
     button(rp.head, "照合結果に戻る").click();
     assert.ok(document.activeElement === link() && !drug());
+
+    // A link belongs to the checked drug and its days field. Its displayed
+    // numbers, unlike its original row identity, follow the current order.
+    const original = link();
+    const checkNumber = (group, index) => {
+      assert.ok(link() === original && !link().disabled);
+      assert.equal(content(link()), `剤${group} 薬剤${index} ${rx.lines[0].drug_name}の日数へ`);
+      assert.equal(count.getAttribute("aria-label"), `剤${group} 日数`);
+    };
+    const unmatched = () => {
+      assert.ok(original.disabled && !drug() && !count.getAttribute("aria-describedby"));
+      assert.equal(content(original), "訂正元の" + rx.lines[0].drug_name + "（反映先を確認）");
+      assert.doesNotMatch(content(original), /剤\d|日数へ|日数欄なし/);
+      const focused = document.activeElement;
+      original.onclick();
+      assert.ok(document.activeElement === focused && !drug());
+    };
+    original.click();
+    grid.removeRow(b);
+    checkNumber(1, 1);
+    assert.ok(drug() && count.getAttribute("aria-describedby") === drug().id);
+    button(rp.head, "照合結果に戻る").click();
+    assert.ok(document.activeElement === original);
+    grid.undo();
+    checkNumber(2, 1);
+    grid.insertRow(rp, null, a);
+    checkNumber(2, 2);
+    button(grid.history.bar, "行の操作を戻す").click();
+    checkNumber(2, 1);
+    grid.moveRow(b, null);
+    checkNumber(1, 1);
+    button(grid.history.bar, "行の操作を戻す").click();
+    checkNumber(2, 1);
+    original.click();
+    grid.removeRow(a);
+    unmatched();
+    grid.undo();
+    checkNumber(2, 1);
+    grid.moveRow(a, null);
+    unmatched();
+    button(grid.history.bar, "行の操作を戻す").click();
+    checkNumber(2, 1);
+
+    original.click();
+    const product = a.inputs.drug_name;
+    product.focus();
+    product.dispatchEvent(new StubEvent("compositionstart", {bubbles: true}));
+    h.type(form, "合成薬の変換中", product);
+    product.setSelectionRange(1, 3);
+    unmatched();
+    assert.ok(form.rxComposing === product && document.activeElement === product);
+    assert.deepEqual([product.value, product.selectionStart, product.selectionEnd], ["合成薬の変換中", 1, 3]);
+    product.value = rx.lines[0].drug_name;
+    product.dispatchEvent(new StubEvent("compositionend", {bubbles: true}));
+    checkNumber(2, 1);
+    h.type(form, "合成の別薬", product);
+    assert.ok(a.editingProduct);
+    unmatched();
+    h.type(form, "", count);
+    h.type(form, "2", kind);
+    unmatched();
+    h.type(form, orig, kind);
+    unmatched();
+    button(a, "元の薬に戻す").click();
+    checkNumber(2, 1);
+    original.click();
+    assert.ok(document.activeElement === count && content(drug()) === rx.lines[0].drug_name);
+    button(rp.head, "照合結果に戻る").click();
+    assert.ok(document.activeElement === original && !drug());
 
     b.inputs.amount.focus();
     h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, version: 4}]};
