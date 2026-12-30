@@ -752,6 +752,22 @@ def test_schedule_start_and_end_use_the_same_evidence(world):
         assert [(ln["started_on"], ln["ended_on"]) for ln in lines] == expected
 
 
+def test_prn_conditional_schedule_keeps_the_manual_end(world):
+    db, pharm, _, patient, _ = world
+    value = {"pattern": "prn_conditional", "condition": "合成条件"}
+    rec = _rx(db, pharm, patient, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04", ended_on="2027-01-18")],
+        instructions=[_schedule(1, value, ends_on="2027-01-20")])
+    row, = _ro(db, patient, rec["prescription_id"])["effective_prescription"]["lines"]
+    assert (row["started_on"], row["ended_on"]) == ("2027-01-04", "2027-01-20")
+
+    rec_line_end = _rx(db, pharm, patient, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04", ended_on="2027-01-18")],
+        instructions=[_schedule(1, value)])
+    row, = _ro(db, patient, rec_line_end["prescription_id"])["effective_prescription"]["lines"]
+    assert (row["started_on"], row["ended_on"]) == ("2027-01-04", "2027-01-18")
+
+
 @pytest.mark.parametrize("start", ["2027-01-04", None])
 def test_partial_line_schedule_splits_from_daily_sibling(world, start):
     db, pharm, _, patient, _ = world
@@ -850,6 +866,53 @@ def test_legacy_paper_same_drug_uses_dose_and_refuses_ambiguous_rows(world):
         _save_original_paper(world, rec, [line("合成薬A", days=28), {**two, **other_extra}])
         row, = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
         assert row["paper_origin_line"] is None and row["paper_match_basis"] == "unmatched"
+
+
+def test_legacy_paper_same_name_and_dose_uses_distinct_receipt_codes(world):
+    db, pharm, _, patient, _ = world
+
+    def coded(code, rp_no):
+        return line("合成薬A", rp_no=rp_no, drug_code=code, days=28)
+
+    first, second = "690000001", "690000002"
+    for registered_codes, paper_codes, expected in (
+        ((first, second), (first, second), [("1:1", first), ("1:2", second)]),
+        ((second, first), (first, second), [("1:2", second), ("1:1", first)]),
+        ((first,), (first, second), [("1:1", first)]),
+        ((second,), (first, second), [("1:2", second)]),
+        ((first, second), (first,), [("1:1", first), None]),
+        ((first, second), (second,), [None, ("1:1", second)]),
+    ):
+        registered = [coded(code, i) for i, code in enumerate(registered_codes, 1)]
+        paper_drugs = [coded(code, i) for i, code in enumerate(paper_codes, 1)]
+        rec = _rx(db, pharm, patient, registered)
+        _save_original_paper(world, rec, paper_drugs)
+        rows = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+        matched = [r["paper_origin_line"] for r in rows]
+        assert [p and (p["origin_key"], p["drug_code"]) for p in matched] == expected
+        assert [r["paper_match_basis"] != "unmatched" for r in rows] == [bool(p) for p in matched]
+
+
+def test_legacy_paper_distinct_codes_follow_current_rows_but_read_first_edition(world):
+    db, pharm, _, patient, _ = world
+
+    def coded(code, amount, rp_no):
+        return line("合成薬A", rp_no=rp_no, drug_code=code, amount=amount, days=28)
+
+    first, second = "690000001", "690000002"
+    original = [coded(first, "1", 1), coded(second, "2", 2)]
+    rec = _rx(db, pharm, patient, original)
+    _save_original_paper(world, rec, original)
+    revised = [coded(first, "1", 1), coded(second, "1", 2)]
+    edit = {"lines": revised, "prep_groups": [], "mixes": [],
+            "paper_origin": _paper(revised, issued_on=rec["issued_on"])}
+    preview = rx.draft(db, edit, prescription_id=rec["prescription_id"], expected_version=1)
+    rx.update(db, rec["prescription_id"], edit, expected_version=1, expected_digest=preview["digest"], actor=pharm)
+    rows = _ro(db, patient, rec["prescription_id"])["original_prescription"]["lines"]
+    matched = [r["paper_origin_line"] for r in rows]
+    assert [p and (p["origin_key"], p["drug_code"]) for p in matched] == [("1:1", first), ("1:2", second)]
+    assert [r["amount"] for r in rows] == ["1", "1"]
+    assert [p["amount"] for p in matched] == ["1", "2"]
 
 
 def test_untyped_paper_requires_unique_normalized_name_and_code_in_both_directions(world):

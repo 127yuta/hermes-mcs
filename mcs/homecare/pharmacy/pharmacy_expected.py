@@ -246,7 +246,13 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
 
     for inst in active:
         if not unresolved and inst["value"]["pattern"] == "prn_conditional":
-            return {"mark": "point", "start": _schedule_start(line, inst) or issued_on}
+            start = _schedule_start(line, inst)
+            point = {"mark": "point", "start": start or issued_on}
+            _, detail = _schedule_dates(line, inst)
+            if (detail and detail["derivation"] in _RECORDED_ENDS
+                    and (not start or detail["end"] >= datetime.date.fromisoformat(start))):
+                point["recorded_end"] = detail["end"]
+            return point
 
     periods = [_schedule_dates(line, inst) for inst in active]
     if uncovered:

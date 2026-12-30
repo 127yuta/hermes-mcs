@@ -122,16 +122,20 @@ def _legacy_paper_targets(rx_lines, plines):
     candidates = []
     for r in rx_lines:
         rkey = paper_lifecycle.product_key(*paper_lifecycle._line_product(r))
-        matches = [p for p in plines if _same_drug(r, p, paper=True) or _same_legacy_name(r, p)
-                   or (rkey and paper_lifecycle._line_product(p) == rkey)]
+
+        def comparable(other):
+            return paper_lifecycle._product_code_relation(r, other) is not False
+
+        matches = [p for p in plines if comparable(p) and (_same_drug(r, p, paper=True) or _same_legacy_name(r, p)
+                   or (rkey and paper_lifecycle._line_product(p) == rkey))]
         position = r.get("origin_position", r.get("source_position"))
         origin = r.get("origin_key")
         if origin or position is not None:
             matches = [p for p in matches if (not origin or p.get("origin_key") == origin)
                        and (position is None or type(position) is int and p.get("origin_position") == position)]
         else:
-            reg_count = sum(1 for other in rx_lines if _same_drug(r, other) or _same_legacy_name(r, other)
-                            or (rkey and paper_lifecycle._line_product(other) == rkey))
+            reg_count = sum(1 for other in rx_lines if comparable(other) and (_same_drug(r, other) or _same_legacy_name(r, other)
+                            or (rkey and paper_lifecycle._line_product(other) == rkey)))
             repeated = len(matches) > 1 or reg_count > 1
             if repeated and not r.get("usage"):
                 matches = []

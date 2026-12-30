@@ -77,6 +77,23 @@ class SchedulePeriod(TestCase):
         self.assertEqual((counted, skipped), ([], {"spacing": 1}))
         self.assertEqual([day.isoformat() for day in bounds], ["2028-03-12", "2028-03-12"])
 
+    def test_a_conditional_schedule_keeps_a_recorded_end_without_counting_the_course(self):
+        for instruction_end, line_end, wanted in (
+                ("2028-03-10", "2028-03-08", "2028-03-10"), (None, "2028-03-08", "2028-03-08"),
+                (None, None, None)):
+            with self.subTest(instruction_end=instruction_end, line_end=line_end):
+                period = {"ends_on": instruction_end} if instruction_end else {}
+                instruction = _schedule("first_dose", pattern="prn_conditional", **period)
+                instruction["value"]["condition"] = "合成条件"
+                course = _course(instruction, started_on="2028-02-27", ended_on=line_end)
+                found = expected.line_period(course, ISSUED)
+                self.assertEqual(found["mark"], "point")
+                if wanted:
+                    self.assertEqual(found["recorded_end"].isoformat(), wanted)
+                else:
+                    self.assertNotIn("recorded_end", found)
+                self.assertIsNone(expected.expected_after([course], ISSUED))
+
     def test_a_later_titration_step_cannot_supply_the_missing_first_start(self):
         instruction = _schedule("first_dose", pattern="titration")
         quantity = {"amount": "2", "unit": "錠", "basis": "product", "meaning": "single"}
