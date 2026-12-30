@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "旧包の対象薬の休薬日を照合",
+  "summary": "中止の対象になった薬の日程を確認できないときは、指示上の休薬日に重なる場合も旧包の予定回数を保留します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "服用間隔の別記や読み取れない指示がある場合は、予定を0回と決めません。同じ包の別の薬だけが未確認の場合は、対象の薬で確認できた休薬日を除きます。"
+  ],
+  "refs": [
+    "#1803",
+    "#1767",
+    "mcs/homecare/pharmacy/pharmacy_packet_impact.py",
+    "tests/homecare/test_pharmacy_packet_evidence.py",
+    "docs/specs/pharmacy-packet-impact.md"
+  ]
+}

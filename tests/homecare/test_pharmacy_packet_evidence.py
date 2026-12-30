@@ -397,6 +397,39 @@ class PacketImpactTest(TestCase):
                 else:
                     self.assertFalse(result["pending"])
 
+    def test_a_rest_day_needs_a_verified_target_schedule(self):
+        s = self.sample
+        self.change = s._change(s._stop(starts_on=s.DAYS[1]), key=20)
+        for value in (dict(pattern="cycle", on_days=1, off_days=1, phase="on"),
+                      dict(pattern="weekdays", weekdays=["sun"]), dict(pattern="specific_dates", dates=[s.START])):
+            for case in ("regular", "companion", "interval_days", "supplement", "unreadable_targets", "line_kind"):
+                with self.subTest(value=value, case=case):
+                    self.old = s._old(dict(s.DAILY, value=value, starts_on=s.START, ends_on=s.DAYS[1]))
+                    line = self.old["lines"][0]
+                    line.update(started_on=s.START, ended_on=s.DAYS[1], days=2)
+                    if case == "interval_days":
+                        line["interval_days"] = 2
+                    elif case == "supplement":
+                        line["direction"] = {"supplements": [{"kind": "3", "text": "隔日"}]}
+                    elif case == "unreadable_targets":
+                        self.old["unreadable_targets"] = True
+                    elif case == "line_kind":
+                        line["line_kind"] = ""
+                    elif case == "companion":
+                        self.old["lines"][1]["interval_days"] = 2
+                    result = self.result(self.seen())
+                    self.assertEqual(result["slots"], [])
+                    if case in ("regular", "companion"):
+                        self.assertTrue(result["complete"])
+                        self.assertEqual(result["scheduled_dose_count"], 0)
+                        self.assertEqual(result["pending"], [])
+                    else:
+                        self.assertFalse(result["complete"])
+                        self.assertIsNone(result["scheduled_dose_count"])
+                        held, = result["pending"]
+                        self.assertEqual((held["reason"], held["day"], held["timing"], held["target"]),
+                                         ("schedule_unknown", s.DAYS[1], s.PM, self.a))
+
     def test_schedule_conflict_is_scoped_to_its_own_timing(self):
         s = self.sample
         twice = dict(pattern="daily", per_day=2)

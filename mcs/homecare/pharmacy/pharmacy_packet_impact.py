@@ -109,7 +109,12 @@ def _moments(old, change, items, number, target, source, pending):
             course, window = _window(old, number, period, timing, target)
             for review in scope.review_scope(course, [change], [window], with_change_numbers=True):
                 day, slot = review["reference"].moment
-                if review["group"] == "history" or (day and not active(day)):
+                if review["group"] == "history":
+                    continue
+                # 対象薬の日程を確かめられないときは、指示上の休薬日も「対象なし」と数えない。
+                # 同包薬だけの日程が不明なら、対象薬の確かな休薬日は除く。
+                unknown = not review["changed"] and "schedule_unknown" in review["reasons"]
+                if day and not unknown and not active(day):
                     continue
                 if not day or not review["changed"] or "target_unknown" in review["reasons"]:
                     reason = "schedule_unknown" if "schedule_unknown" in review["reasons"] else "change_unknown"
