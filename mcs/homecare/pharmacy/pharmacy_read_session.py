@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import hashlib
@@ -103,7 +103,7 @@ class _Scan:
         return sum(d.read is not None for doc in self.completed for d in doc.drafts)
 
     def holding(self):
-        return bool(self.pieces)
+        return bool(self.pieces) or any(doc.information_only_421 for doc in self.completed)
 
     def start(self):
         self.started = True
@@ -694,6 +694,7 @@ def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
     """1 資料の照合済みの区切り。撮影を追加しても、前の資料の判断や発行期限は変更しない。"""
     entries = []
     is_rx = item.get("format") == "rx"
+    dispensing_refs = defaultdict(lambda: secrets.token_urlsafe(24))
     for index, rx in enumerate(item["prescriptions"]):
         if is_rx:
             keys = item["paper_keys"] if index == 0 and "paper_keys" in item else paper_lifecycle.paper_read_keys(item, index=index)
@@ -708,13 +709,19 @@ def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
         read = None
         if draft["record"] is not None:
             prescribers[key] = draft["record"]["prescriber"]
+            if not is_rx:
+                # 421 は同じ調剤の全医師に載る。資料の指紋を渡さず、この資料の同一調剤だけで共有する。
+                for check in draft["checks"]:
+                    if check["kind"] == "not_transcribed" and check["record"] == "421":
+                        check["dispensing_ref"] = dispensing_refs[draft["dispensing_no"]]
             if item["photo_count"] > 1:
                 draft["checks"].append({"kind": "same_paper", "count": item["photo_count"]})
             read = _read_of(scan_id, held, item, index, draft, outcome["patient"], versions, key, expires,
                             read_key_version=key_version, legacy_read_key=legacy_key, paper_origin=origin_snap)
         entries.append(context.Draft.prepare(key, read, draft, item.get("format", "techo"), item["version"],
                                              outcome["patient"], rx))
-    return context.Document(item.get("doc_key", item["digest"]), outcome["patient"], outcome["blocked"], tuple(entries))
+    return context.Document(item.get("doc_key", item["digest"]), outcome["patient"], outcome["blocked"], tuple(entries),
+                            information_only_421=outcome.get("information_only_421", 0))
 
 
 def _combine(held, built, result):
@@ -731,7 +738,8 @@ def _combine(held, built, result):
             blocked = "patient_unverified"
     else:
         result["patient"] = "match"
-    if not blocked and not held.completed and not any(it["drafts"] for it in built):
+    # 薬品行のない自局の残薬確認も、同時に撮った別資料の拒否で失わない。
+    if not blocked and not held.completed and not any(it["drafts"] or it.get("information_only_421") for it in built):
         blocked = next((it["blocked"] for it in built if it["blocked"]), None)
     if blocked:
         result.update(reason=blocked, blocked=blocked, prescription_count=0, rp_count=0, line_count=0)
@@ -741,7 +749,12 @@ def _combine(held, built, result):
 
 def _responses(db, patient_id, completed, result, prescribers):
     """既存の登録と候補の重なりは追加撮影のたびに引き直す。別患者の有効な登録の存在は開示しない。"""
+    if count := sum(doc.information_only_421 for doc in completed):
+        result["information_only_421"] = count
     entries = [entry for doc in completed for entry in doc.drafts]
+    # 薬品行のない資料の拒否理由は、別資料の処方があっても下書きには載らない。
+    if reason := next((doc.blocked for doc in completed if doc.blocked and not doc.drafts), None):
+        result["document_blocked"] = reason
     legacy_keys = {entry.key: entry.read.legacy_read_key for entry in entries
                    if entry.read is not None and entry.read.legacy_read_key is not None}
     if legacy_keys:

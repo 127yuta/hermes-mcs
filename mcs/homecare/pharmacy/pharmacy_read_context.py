@@ -257,3 +257,4 @@ class Document:
     patient: str
     blocked: str | None
     drafts: tuple[Draft, ...]
+    information_only_421: int = 0

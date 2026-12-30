@@ -876,12 +876,21 @@ def _line_product(line):
     return line.get("code_system"), line.get("drug_code")
 
 
+def _product_code_relation(line, other):
+    """両側が同じ体系の有効な薬品コードを持つときだけ、同一か別製品かを返す。"""
+    key = product_key(*_line_product(line))
+    other_key = product_key(*_line_product(other))
+    if not key or not other_key or key[0] != other_key[0]:
+        return None
+    return key == other_key
+
+
 def _paper_candidates(line, paper_lines, registered):
     """原本と登録のどちらに同じ薬が複数あっても、剤番号だけで対応を決めない。"""
     key = product_key(*_line_product(line))
     if not key:
         return []
-    matches = [row for row in paper_lines if _line_product(row) == key]
+    matches = [row for row in paper_lines if _product_code_relation(line, row) is True]
     position = line.get("origin_position", line.get("source_position"))
     origin = line.get("origin_key")
     if origin or position is not None:

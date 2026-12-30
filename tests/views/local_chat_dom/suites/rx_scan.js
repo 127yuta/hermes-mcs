@@ -238,6 +238,37 @@ function scanHarness() {
   return {panel, next, opened, uploads, starts, discarded, photo, restore, model: h.model};
 }
 
+async function checkScanDocumentRefusal() {
+  const {panel, photo, starts, restore} = scanHarness();
+  const empty = {...fixture.complete, drafts: [], prescription_count: 0, rp_count: 0, line_count: 0, information_only_421: 1};
+  const status = () => content(panel.querySelector(".state-note"));
+  try {
+    await photo(empty);
+    assert.match(status(), /処方の情報がありません/);
+    await photo({...empty, document_blocked: "not_dispensed_here"});
+    assert.match(status(), /この薬局が調剤した記録ではありません/);
+    assert.doesNotMatch(status(), /処方の情報がありません/);
+    assert.ok(button(panel, "処方入力へ").hidden);
+    await photo({...empty, prescription_count: 1, rp_count: 1, line_count: 1,
+      drafts: [{blocked: "not_dispensed_here", record: null, read_id: null}]});
+    assert.match(status(), /この薬局が調剤した記録ではありません/);
+    assert.ok(button(panel, "処方入力へ").hidden);
+    assert.equal(starts().length, 0);
+    const mixed = {...fixture.complete, information_only_421: 1, document_blocked: "not_dispensed_here"};
+    await photo(mixed);
+    assert.match(status(), /この薬局が調剤した記録ではありません。.*続けて撮ってください/);
+    assert.equal(button(panel, "処方入力へ").hidden, false);
+    await button(panel, "別の紙を撮る").onclick();
+    assert.doesNotMatch(status(), /この薬局が調剤/);
+    await photo({...mixed, prescription_count: 3, drafts: [...mixed.drafts,
+      {blocked: "not_dispensed_here"}, {blocked: "not_own_pharmacy"}]});
+    assert.equal(status().match(/この薬局が調剤/g)?.length, 1);
+    assert.match(status(), /別の薬局が調剤/);
+    await button(panel, "処方入力へ").onclick();
+    assert.deepEqual(starts()[0].body.read_ids, [mixed.drafts[0].read_id]);
+  } finally {restore();}
+}
+
 async function checkScanStart() {
   const {panel, next, opened, uploads, starts, discarded, photo, restore} = scanHarness();
   const first = fixture.complete, base = first.drafts[0];
@@ -2095,6 +2126,7 @@ module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadRevi
   whenPharmacy(collected("1730 checkUnresolvedBookConflict", checkUnresolvedBookConflict)),
   whenPharmacy(collected("1730 checkCancelledBookReview", checkCancelledBookReview)),
   whenPharmacy(collected("1429 checkScan", checkScan)),
+  whenPharmacy(collected("1798 checkScanDocumentRefusal", checkScanDocumentRefusal)),
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),
   whenPharmacy(collected("1603 checkScanLateResponse", checkScanLateResponse)),
