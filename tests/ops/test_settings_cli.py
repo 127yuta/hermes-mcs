@@ -451,6 +451,32 @@ def test_edit_describes_saved_mode_without_publishing_or_prompting(conf, capsys,
     assert conf.read_bytes() == before
 
 
+@pytest.mark.parametrize("value,expected", [(None, "未宣言"), (False, "off"), (True, "on")])
+def test_list_shows_tailscale_derp_policy_declaration(conf, capsys, value, expected):
+    cfg = json.loads(conf.read_text())
+    if value is not None:
+        cfg["tailscale_derp_tokyo_only"] = value
+    conf.write_text(json.dumps(cfg))
+    assert settings_cli.main(["list", "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)["local_screen"]["tailscale_derp_tokyo_only"]
+    assert shown == {"declared": value is not None, "value": value}
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert f"tailscale_derp_tokyo_only: {expected}" in out
+    assert "on のときだけ mcs doctor --probe services で確認し" in out
+    assert "Tailscaleの設定は変えません" in out
+
+
+def test_tailscale_derp_policy_can_be_planned_as_an_independent_boolean(conf, capsys):
+    before = conf.read_bytes()
+    assert settings_cli.plan(_args(set=["tailscale_derp_tokyo_only=true"])) == 0
+    planned = json.loads(capsys.readouterr().out)
+    assert planned["changes"] == {"tailscale_derp_tokyo_only": True}
+    assert planned["effects"] == ["config"]
+    assert planned["notes"] == ["tailscale_derp_tokyo_only は診断の対象を決めるだけで、Tailscaleの設定は変えません。"]
+    assert conf.read_bytes() == before
+
+
 def test_plan_reports_screen_policy_after_the_requested_changes(conf, capsys):
     cfg = json.loads(conf.read_text())
     cfg["remote_access"] = {"tailnet_host": "demo.example-tailnet.ts.net", "viewer": "staff"}

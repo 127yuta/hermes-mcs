@@ -1,0 +1,25 @@
+{
+  "category": "added",
+  "title": "Tailscaleの中継先が東京に限られているかを診断",
+  "summary": "施設が任意の設定 tailscale_derp_tokyo_only を true に宣言したときだけ、mcs doctor --probe services がこのMacに配られたDERP中継候補を読み取り、東京だけか東京以外を含むかを表示します。東京以外を含むときはポリシーの確認を案内する注意になり、固定URLの動作は止めません。",
+  "upgrade": "既定は未宣言で、既存の導入先の診断と呼び出しは変わりません。東京だけに限る方針の施設は、mcs settings plan で tailscale_derp_tokyo_only=true の影響を確認し、人の承認を得てから mcs settings apply で保存してください。この設定はTailscaleやtailnetの設定を変えません。意味解析の再承認は不要です。",
+  "details": [
+    "tailscale_derp_tokyo_only は独立した任意の真偽値です。未宣言またはfalseでは、doctorの出力とTailscaleコマンドの呼び出しは従来どおりです。",
+    "宣言がtrueのときだけ、共通経路のtailscale_cliから tailscale debug derp-map を1回だけ読み取ります。管理者権限での再実行や再試行はしません。",
+    "STUN専用のノードは中継先に数えません。DERPの形式では STUNOnly は false のとき省略されるため、省略されたノードは中継可能として扱います。",
+    "東京は公式マップの番号と地域コードの組で確認します。ノードの地域が一致しない場合や独自中継が東京と同じ地域コードを名乗る場合は未確認とします。",
+    "コマンドがない、応答しない、形式が違う、判別できない、中継可能な地域が0件のときは未確認とし、合格にも不合格にもしません。",
+    "診断には元のJSON・地域番号・ノード名・端末名・tailnet名を出しません。DERPマップは候補の一覧で、実際の通信経路を証明しないことも表示します。共有用の診断JSONと外部通知の内容は変えません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "#1898",
+    "#1899",
+    "mcs/core/mcs_config.py",
+    "mcs/ops/settings_cli.py",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/setup/setup_doctor.py",
+    "mcs/ops/diagnostics/tailscale_derp_diagnostics.py",
+    "docs/guides/SETTINGS.md"
+  ]
+}
