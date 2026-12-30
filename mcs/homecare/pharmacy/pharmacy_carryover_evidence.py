@@ -361,8 +361,8 @@ class Evidence:
         # 前回の行が引き継いだ元の行への中止。今回の行で継続・新規・再開を確認した薬には及ぼさない。
         known = {**editions, **{(r["prescription_id"], r["version"]): r for r in courses.values()}}
         confirmed = history._confirmed_anchor_positions(current)
-        stops = [(self.links[old], index, row)
-                 for old, index, row in history.check_copied_rows(db, rx, events, known)[1]
+        stops = [(self.links[old], index, row, timings)
+                 for old, index, row, timings in history.check_copied_rows(db, rx, events, known)[1]
                  if old in self.links and self.links[old] not in confirmed]
         self._events(events, courses, current, editions, source_keys, previous, pairs, stops)
 
@@ -442,9 +442,9 @@ class Evidence:
         spans = defaultdict(list)
         for day, following, resolved, decisions, overlaps in windows:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
-            for pos, i, row in stops:
-                for slot in decisions:
-                    if history.holds(decisions, slot, i, row):
+            for pos, i, row, timings in stops:
+                for slot in expected.line_timings(self.current["lines"][pos - 1]) or SLOTS:
+                    if history.holds(decisions, slot, i, row, timings):
                         checks.setdefault(("medication_change", i, slot, pos), set()).add("continuation_unknown")
             for row, slot, other in review._overlapping_lines(pairs, overlaps):
                 pos = watched[review._key(row)]
