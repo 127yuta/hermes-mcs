@@ -66,6 +66,8 @@ function checkRecordedScheduleChanges() {
       assert.equal(held.after.fields["回数"], undefined);
       assert.equal(held.after.fields["用量"], undefined);
       if (value.steps) {
+        assert.doesNotMatch(held.before.warnings.join(), /処方行の1回量/);
+        assert.match(held.after.warnings.join(), /処方行の1回量と照合してください/);
         assert.match(held.before.fields["指示の記載"][0], /第1段階.*1回 製剤量 1錠/);
         assert.match(held.after.fields["指示の記載"][0], /第2段階.*1回 製剤量 1\/2錠/);
       }
@@ -80,6 +82,66 @@ function checkRecordedScheduleChanges() {
         assert.doesNotMatch(content(side), /1日1回|服用指定の対象外|用量　/);
       }
     }
+  } finally {h.restore();}
+}
+
+function checkRecordedScheduleWarnings() {
+  const h = rxWorkspaceHarness();
+  try {
+    const supplements = [{kind: "1", text: "漸減"}];
+    const line = drug(1, "A", {single: "1", supplements});
+    const steps = [{starts_on: first, ends_on: seventh, quantity: quantity("1")},
+      {starts_on: change, ends_on: last, quantity: quantity("1/2")}];
+    const staged = steps => instruction("schedule", {pattern: "titration", direction: "decrease", steps}, first, last, []);
+    const rules = [processRule("crush", first), processRule("crush", change)];
+    const read = (schedule, extra = rules, lines = [line]) =>
+      compare(h, {lines, instructions: [schedule, ...extra]}).compare(change)[0];
+    const schedule = staged(steps), calls = [];
+    const rx = {lines: [line], instructions: [schedule, ...rules]};
+    const table = open(h.run("rxDoseTable")(() => rx, ref => calls.push(ref.number)));
+    const panel = open(table.querySelector(".rx-change"));
+    select(panel, change);
+    const [before, after] = visible(panel)[0].querySelectorAll(".rx-change-side");
+    assert.doesNotMatch(content(before), /加工指示が重複|処方行の1回量|追加指示3/);
+    assert.match(content(after), /加工指示が重複/);
+    assert.match(content(after), /処方行の1回量と照合してください/);
+    assert.match(content(after), /指示の記載.*第2段階.*1回 製剤量 1\/2錠/s);
+    assert.doesNotMatch(content(after), /1日1回|用量　|服用の指定|朝/);
+    for (const link of after.querySelectorAll("button")) link.click();
+    assert.deepEqual(calls, [1, 2, 3]);
+    const held = read(schedule);
+    assert.deepEqual([...held.axes], ["前後不明"]);
+    assert.equal(held.after.kind, "unknown");
+    assert.equal(held.after.quantity, undefined);
+    assert.equal(held.after.fields["回数"], undefined);
+    assert.equal(held.after.fields["加工"], undefined);
+    assert.doesNotMatch(read(schedule, [rules[0], processRule("suspend", change)]).after.warnings.join(), /加工指示が重複/);
+    assert.doesNotMatch(read(schedule, [rules[0], {...rules[1], timings: evening}]).after.warnings.join(), /加工指示が重複/);
+    assert.match(read(schedule, [processRule("crush", first, seventh), processRule("crush", "2028-01-09")])
+      .after.warnings.join(), /粉砕の指定に空白/);
+    assert.match(read(schedule, [{...rules[1], value: undefined, status: "unknown"}]).after.warnings.join(), /加工の範囲未確定/);
+    assert.match(read(schedule, [pack("one_pack", first, last), pack("separate", change, last)]).after.warnings.join(),
+      /包装指示が重複/);
+    const half = drug(1, "A", {single: "0.5", supplements});
+    assert.doesNotMatch(read(schedule, rules, [half]).after.warnings.join(), /処方行の1回量/);
+    const shared = read({...schedule, targets: [ref(1), ref(2)]}, rules, [line, drug(2, "B")]);
+    assert.match(shared.after.warnings.join(), /この薬の用量は原本で確認/);
+    assert.doesNotMatch(shared.after.warnings.join(), /処方行の1回量/);
+    assert.doesNotMatch(shared.after.fields["指示の記載"].join(), /錠/);
+    const unplaced = freeTextDrug(h);
+    unplaced.direction.supplements = supplements;
+    for (const blocked of [
+      read(staged([steps[0], {...steps[1], starts_on: "2028-01-09"}])),
+      read(staged([{...steps[0], ends_on: change}, steps[1]])),
+      read(instruction("schedule", {pattern: "specific_dates", dates: [change], start_basis: "unknown"}, undefined, last, [])),
+      read(schedule, rules, [unplaced]),
+      read(schedule, [{...instruction("schedule", undefined, change, change), status: "unknown"}, ...rules]),
+    ]) {
+      assert.equal(blocked.after.kind, "unknown");
+      assert.doesNotMatch(blocked.after.warnings.join(), /加工指示が重複|処方行の1回量/);
+      assert.equal(blocked.after.fields["加工"], undefined);
+    }
+    assert.equal(h.reads.length + h.posts.length, 0);
   } finally {h.restore();}
 }
 
@@ -909,6 +971,7 @@ async function checkDraftChangeView() {
 
 module.exports = [
   whenPharmacy(collected("1740 起点や補足の照合が必要な薬だけ日別の回数と時点の比較を保留する", checkRecordedScheduleChanges)),
+  whenPharmacy(collected("1740 用法の補足で回数を保留しても1回量の照合と包装・加工の重複を残す", checkRecordedScheduleWarnings)),
   whenPharmacy(collected("1740 同じ版の薬・剤・時点ごとに包装と期間開始、組の対象を分ける", checkScheduleChanges)),
   whenPharmacy(collected("1740 夕だけの別包と粉砕の解除は朝に適用せず、以前の包装を再開しない", checkEveningOnly)),
   whenPharmacy(collected("1740 重なり、空白、起点や時点不明を残し、補足を指示に変換しない", checkScheduleBoundaries)),

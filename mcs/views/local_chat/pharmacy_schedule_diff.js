@@ -57,7 +57,6 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
   }
   const {entry, pattern, starts_on, ends_on, timings, check} = active[0];
   const course = active.length === 1 ? plan?.courses.find(c => c.entry === entry) : null;
-  if (course?.allocationCheck) state.allocationCheck = true;
   // Calendar checks can already explain a missing time. A period check is
   // also in course.reasons, so report it only once, with its original number.
   if (!check && course?.reasons.length) {
@@ -80,10 +79,15 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
     }
     return warn("服用指示が重複");
   }
-  // A withheld allocation can still have a gap or overlapping stages.
-  // Check the same day and timing as the recorded instructions before returning.
+  // A supplement withholds the allocation, not checks on a known date and timing.
+  // The first listed date bounds the comparison but cannot establish an unknown start.
+  const blocked = state.warnings.length > 0 || entry?.item.value?.start_basis === "unknown";
+  if (course?.allocationCheck) {
+    state.allocationCheck = true;
+    warn(rxScheduleReason(entry, course.allocationCheck));
+  }
   let dose;
-  if (course?.days.length && (!state.warnings.length || state.allocationCheck)) {
+  if (course?.days.length && (!blocked || state.allocationCheck)) {
     const items = (plan.byDate.get(date) || []).filter(d => d.entry === entry &&
       (!d.timings?.length || d.timings.includes(timing)));
     if (state.allocationCheck) {
@@ -97,35 +101,36 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
     if (dose?.kind === "gap") return warn("段階に空白");
     if (dose?.kind === "check") return warn(dose.reason);
   }
-  if (state.warnings.length) return state;
+  if (blocked) return state;
   const value = entry?.item.value;
-  let start = starts_on, end = ends_on;
+  let kind, start = starts_on, end = ends_on;
   // Only ordinary daily rows bypass the calendar. A plan without a matching
   // course has already explained why this timing could not be resolved.
   if (!plan && pattern === "daily") {
     // A time specified in another period cannot establish this period's dose.
     if (!timings.length) return warn("服用時点不明");
     dose = rxDoseAllocation(entry, value || {}, timings);
-    state.kind = "dose";
+    kind = "dose";
   } else {
     if (!course?.days.length) return warn(plan?.reasons.join("、") || "日程を確認");
     if (dose?.step) {
-      state.step = dose.step;
+      if (!state.allocationCheck) state.step = dose.step;
       if (dose.timingIssue) return warn(dose.timingIssue);
       const step = value.steps[dose.step - 1];
       start = step.starts_on || start;
       end = step.ends_on || end;
     }
-    state.kind = dose?.kind || "excluded";
+    kind = dose?.kind || "excluded";
   }
   const missing = rxDosePeriodCheck(start, end);
-  if (missing) {
-    state.kind = "unknown";
-    return warn(missing);
+  if (missing) return warn(missing);
+  state.canCheckPreparation = true;
+  if (!state.allocationCheck) {
+    state.kind = kind;
+    state.fields["適用期間"] = ["服用 " + rxScopeText({starts_on: start, ends_on: end})];
   }
-  state.fields["適用期間"] = ["服用 " + rxScopeText({starts_on: start, ends_on: end})];
-  if (state.kind !== "dose") return state;
-  const q = dose.quantity;
+  if (kind !== "dose") return state;
+  const q = dose.recordedQuantity || dose.quantity;
   if (dose.doseNote) warn(dose.doseNote);
   // A withheld daily count alone does not invalidate the line's single dose.
   if (dose.quantityWithheld) return state;
@@ -133,6 +138,7 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
   const single = line?.single && !line.portions?.length && {amount: line.single, unit: line.unit,
     meaning: "single", basis: line.potency === "2" ? "potency" : "product"};
   if (single && q?.meaning === "single" && !rxChangeSameDose(single, q)) warn("処方行の1回量と照合してください");
+  if (state.allocationCheck) return state;
   state.quantity = q || single;
   if (state.quantity) state.fields["用量"] = [rxInstructionDose(state.quantity)];
   if (dose.perDay) state.fields["回数"] = ["1日" + dose.perDay + "回"];
@@ -142,8 +148,11 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
 // Member identity comes from the resolved rows, never a group label or a
 // product name. Keep the targets of a course separate from its dose days.
 function rxChangePreparation(model, row, timing, state, byRow) {
-  if (["outside", "unknown"].includes(state.kind)) return;
-  const {fields, warnings, sources, date} = state;
+  if (!state.canCheckPreparation) return;
+  const {warnings, sources, date} = state;
+  // Run the same overlap and gap checks, retaining only warnings and sources
+  // when the preparation cannot be assigned to this drug for the day.
+  const fields = state.allocationCheck ? {} : state.fields;
   const add = (axis, text) => {if (text) (fields[axis] ??= []).push(text);};
   const seen = new Set(), groups = new Set();
   const reasons = {...RX_PACK_EXCLUSIONS, crushed_separate: "粉砕後に別包", powder: "散剤", timing: "服用時点", dosage_form: "剤形"};
@@ -210,7 +219,7 @@ function rxChangePreparation(model, row, timing, state, byRow) {
     // A processing quantity belongs to one drug. Keep the method within
     // this row and timing, independently of spelling and display order.
     if (v.quantity) {
-      (state.processingQuantities ??= new Map()).set(v.method, v.quantity);
+      if (!state.allocationCheck) (state.processingQuantities ??= new Map()).set(v.method, v.quantity);
       add("加工量", rxInstructionLine(method, rxInstructionDose(v.quantity)));
     }
     add("理由", reasons[v.reason || v.exclusion_reason]);

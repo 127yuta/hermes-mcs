@@ -134,18 +134,18 @@ function rxScheduleCourse(line, period, checks, checkSupplement) {
   // The calendar has the original instructions, not the per-drug evaluation
   // of a supplement. Keep its dates and distinguish evidence from allocation.
   if (entry && (value.start_basis === "unknown" || checkSupplement)) {
-    course.allocationCheck = value.start_basis === "unknown" ? "起点不明" : "用法の補足あり";
-    warn(course.allocationCheck + "。日別の回数と時点は原本で確認");
+    const reason = value.start_basis === "unknown" ? "起点不明" : "用法の補足あり";
+    course.allocationCheck = reason + "。日別の回数と時点は原本で確認";
   }
   function allocate(rule, scope, pending) {
     const result = rxDoseAllocation(entry, rule, scope, pending);
     if (!course.allocationCheck) return result;
     // Keep the original scope for overlaps and pending instructions only.
     // A line's timing is never part of the recorded schedule text.
-    const {times, quantity} = result;
+    const {times, quantity, doseNote, quantityWithheld} = result;
     const specified = rule.timings?.length || item.timings?.length;
     const recorded = rxInstructionLine(specified && rxTimings(times), quantity && rxInstructionDose(quantity));
-    return {times, recorded, doseNote: result.doseNote};
+    return {times, recorded, recordedQuantity: quantity, doseNote, quantityWithheld};
   }
   // A timing selects a dose or stage, never the recipient of a shared amount.
   // For one drug, an explicit single dose still applies to a subset of its times.
@@ -303,7 +303,8 @@ function rxScheduleForRow(model, row, periods) {
   const firstDate = course => course.start || course.days[0]?.date || course.end || "9999-12-31";
   courses.sort((a, b) => firstDate(a).localeCompare(firstDate(b)));
   const byDate = new Map();
-  for (const {entry, reasons, steps} of courses) {
+  for (const {entry, reasons, steps, allocationCheck} of courses) {
+    if (allocationCheck) warn(rxScheduleReason(entry, allocationCheck));
     for (const reason of reasons) warn(rxScheduleReason(entry, reason));
     for (const step of steps) if (step.timingIssue) warn(rxScheduleReason(entry, step.timingIssue));
   }
