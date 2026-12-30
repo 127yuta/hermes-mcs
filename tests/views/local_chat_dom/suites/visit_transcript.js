@@ -640,6 +640,94 @@ async function checkReviewToolsRetryReadsAgain() {
   }
 }
 
+async function checkReviewRetryDuringCorrection() {
+  const saved = keep(), reads = [], actor = run("hc.actor");
+  try {
+    fakeBoard(reads, {recordings: [recording(), recording({audio_id: 6})]});
+    const board = sandbox.api;
+    let pending, fail, posts = 0;
+    sandbox.hcPost = () => new Promise((_, reject) => {posts++; fail = reject;});
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-marks") {
+        if (!pending) throw new Error("合成の取得失敗");
+        return pending.marks;
+      }
+      if (path === "hc/transcript-segment-confirmed") return pending?.confirmed || {raw_text: SEGMENTS[query.segment].text};
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      return board(path, query, options);
+    };
+    const mount = async () => {
+      pending = null;
+      const {box} = await shown(saved);
+      const panels = [...box.querySelectorAll(".transcript-review-tools")];
+      for (const panel of panels) {
+        panel.open = true;
+        await panel.ontoggle();
+      }
+      const inputs = panels.map(panel => find(panel, n => n.getAttribute?.("aria-label") === "訂正後の文"));
+      inputs.forEach((input, i) => {input.value = "合成の訂正" + i;});
+      pending = {marks: {marks: []}};
+      return {box, inputs, save: button(panels[0], "訂正を保存"),
+        retry: i => button(panels[i], "確認用データを再読込").onclick()};
+    };
+    for (const before of [true, false]) for (const readFirst of [true, false]) {
+      const {box, inputs, save, retry} = await mount();
+      let finish;
+      pending.marks = new Promise(resolve => {finish = () => resolve({marks: []});});
+      const reload = () => {retry(0); retry(1);};
+      if (before) reload();
+      const saving = save.onclick();
+      if (!before) reload();
+      if (readFirst) {finish(); await settle();}
+      fail(new Error("合成の保存失敗"));
+      await saving;
+      finish();
+      await settle();
+      inputs.forEach((input, i) => {
+        assert.ok(box.contains(input));
+        assert.equal(input.value, "合成の訂正" + i);
+        assert.equal(input.disabled, false);
+      });
+      assert.match(content(box), /合成の保存失敗/);
+      box.remove();
+    }
+    for (const field of ["marks", "confirmed"]) for (const code of ["actor_required", "auth_required"]) {
+      const {box, save, retry} = await mount();
+      const saving = save.onclick();
+      pending[field] = Promise.reject({code});
+      retry(0);
+      await settle();
+      fail(new Error("合成の保存失敗"));
+      await saving;
+      assert.equal(box.querySelector(".transcript-recording"), null);
+      assert.match(content(box), /職員認証/);
+      box.remove();
+    }
+    const {box, save, retry} = await mount();
+    let deny;
+    pending.marks = new Promise((_, reject) => {deny = reject;});
+    retry(1);
+    await sandbox.visitTranscriptRefresh(41);
+    deny({code: "actor_required"});
+    await settle();
+    assert.equal(box.querySelectorAll(".transcript-recording").length, 2);
+    assert.doesNotMatch(content(box), /職員認証/);
+    const count = posts;
+    await save.onclick();
+    assert.equal(posts, count);
+    box.remove();
+    const other = await mount();
+    run("hc.actor = 'synthetic-other'");
+    await other.save.onclick();
+    assert.equal(posts, count);
+  } finally {
+    sandbox.__reviewActor = actor;
+    run("hc.actor = __reviewActor");
+    delete sandbox.__reviewActor;
+    restore(saved, reads);
+  }
+}
+
 async function checkReviewFilterHidesRows() {
   const saved = keep(), reads = [];
   try {
@@ -903,7 +991,214 @@ async function checkAssignedSpeakersAreListed() {
   }
 }
 
+async function checkReviewSaveReload() {
+  const saved = keep(), reads = [];
+  try {
+    fakeBoard(reads, {recordings: [recording(), recording({audio_id: 6})]});
+    const board = sandbox.api;
+    let finish, fail, refresh;
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-marks") return {marks: []};
+      if (path === "hc/transcript-segment-confirmed") return {raw_text: SEGMENTS[query.segment].text};
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      if (path === "hc/transcript" && finish) await new Promise(resolve => {refresh = resolve;});
+      return board(path, query, options);
+    };
+    const posts = [];
+    sandbox.hcPost = (op, body) => new Promise((resolve, reject) => {
+      posts.push(body);
+      finish = resolve;
+      fail = reject;
+    });
+    const {box} = await shown(saved);
+    const tools = [...box.querySelectorAll(".transcript-review-tools")];
+    const mount = async panel => {panel.open = true; await panel.ontoggle(); await settle();};
+    await mount(tools[0]);
+    const editor = panel => find(panel, n => n.getAttribute?.("aria-label") === "訂正後の文");
+    assert.match(content(tools[0]), /ほかの発言や録音の未保存の入力は消えます/);
+    editor(tools[0]).value = "合成の訂正";
+    const update = () => button(box, "会話の文字を更新する");
+    const save = button(tools[0], "訂正を保存");
+    const failed = save.onclick();
+    assert.equal(update().disabled, true);
+    update().onclick();
+    assert.equal(refresh, undefined);
+    fail(new Error("合成の保存失敗"));
+    await failed;
+    assert.equal(editor(tools[0]).value, "合成の訂正");
+    assert.equal(editor(tools[0]).disabled, false);
+    assert.equal(update().disabled, false);
+    assert.equal(save.disabled, false);
+    const saving = save.onclick();
+    save.onclick();
+    update().onclick();
+    assert.equal(refresh, undefined);
+    button(tools[0], "次の発言").onclick();
+    await mount(tools[1]);
+    assert.ok(tools.every(panel => editor(panel).disabled));
+    assert.deepEqual(posts.map(p => [p.audio, p.segment_n]), [[5, 0], [5, 0]]);
+    finish({version: 1});
+    await settle();
+    assert.ok(tools.every(panel => editor(panel).disabled));
+    assert.equal(update().disabled, true);
+    refresh();
+    await saving;
+    assert.equal(update().disabled, false);
+    assert.ok([...box.querySelectorAll(".transcript-review-tools")].every(panel => !tools.includes(panel)));
+    const fresh = box.querySelector(".transcript-review-tools");
+    await mount(fresh);
+    assert.equal(editor(fresh).disabled, false);
+    assert.equal(editor(fresh).value, "");
+    box.remove();
+  } finally {
+    restore(saved, reads);
+  }
+}
+
+async function checkCorrectionRefreshOrder() {
+  const saved = keep(), reads = [];
+  try {
+    run("visitTranscriptMarks = null");
+    let delayed, complete, reject, latest, otherCalls = 0, denied, unavailable;
+    sandbox.api = async (path, query) => {
+      if (path === "hc/transcript") {
+        if (query.visit !== 41 || query.patient !== 7) {otherCalls++; return {recordings: []};}
+        if (delayed) {
+          const wait = delayed;
+          delayed = null;
+          await wait;
+        }
+        if (denied) throw {code: denied};
+        if (unavailable) throw new Error("合成の取得失敗");
+        return {recordings: [recording(), recording({audio_id: 6})]};
+      }
+      if (path === "hc/transcript-segments") return {items: [{...SEGMENTS[0], correction_version: +latest,
+        is_corrected: latest && query.audio === 5, confirmed_text: latest && query.audio === 5 ? "合成の訂正" : SEGMENTS[0].text}], next: null};
+      if (path === "hc/transcript-marks") return {marks: []};
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      throw new Error(path);
+    };
+    sandbox.hcPost = () => new Promise((resolve, fail) => {
+      complete = () => {latest = true; resolve({version: 1});};
+      reject = fail;
+    });
+    const mount = async () => {
+      const {box} = await shown(saved);
+      const panel = box.querySelector(".transcript-review-tools");
+      panel.open = true;
+      await panel.ontoggle();
+      const input = find(panel, n => n.getAttribute?.("aria-label") === "訂正後の文");
+      input.value = "合成の訂正";
+      return {box, input, save: button(panel, "訂正を保存"), refresh: button(box, "会話の文字を更新する")};
+    };
+    for (const start of ["manual", "auto", "during"]) {
+      for (const first of ["read", "write"]) for (const success of [true, false]) {
+        const label = [start, first, success].join("/");
+        latest = false;
+        const {box, input, save, refresh} = await mount();
+        let reply;
+        delayed = new Promise(resolve => {reply = resolve;});
+        const update = () => start === "manual" ? refresh.onclick() : sandbox.visitTranscriptRefresh(41);
+        if (start !== "during") update();
+        const saving = save.onclick();
+        if (start === "during") update();
+        if (first === "read") {
+          reply();
+          await settle();
+          assert.ok(box.querySelector(".transcript-review-tools").contains(input), label);
+        }
+        if (success) complete(); else reject(new Error("合成の保存失敗"));
+        await saving;
+        reply();
+        await settle();
+        if (!success) {
+          assert.ok(box.querySelector(".transcript-review-tools").contains(input), label);
+          assert.equal(input.value, "合成の訂正");
+          assert.equal(save.disabled, false);
+          assert.match(content(box), /合成の保存失敗/);
+          const retry = save.onclick();
+          complete();
+          await retry;
+        }
+        assert.equal(content(box.querySelector(".transcript-text")).trim(), "合成の訂正", label);
+        assert.equal(box.querySelector(".transcript-review-tools").contains(input), false);
+        assert.equal(refresh.disabled, false);
+        box.remove();
+      }
+    }
+    for (const code of ["auth_required", "actor_required"]) {
+      latest = false;
+      const {box, save} = await mount();
+      const saving = save.onclick();
+      denied = code;
+      sandbox.visitTranscriptRefresh(41);
+      await settle();
+      denied = null;
+      complete();
+      await saving;
+      assert.match(content(box), /職員認証/);
+      assert.equal(box.querySelector(".transcript-recording"), null);
+      box.remove();
+    }
+    latest = false;
+    const forbidden = await mount();
+    const refused = forbidden.save.onclick();
+    reject({code: "actor_required"});
+    await refused;
+    assert.match(content(forbidden.box), /職員認証/);
+    assert.equal(forbidden.box.querySelector(".transcript-review-tools"), null);
+    forbidden.box.remove();
+    const old = await mount();
+    const saving = old.save.onclick();
+    old.box.remove();
+    sandbox.audioForget();
+    const current = await mount();
+    for (const extra of [{visit_id: 42}, {patient_id: 8}]) {
+      const {box} = sandbox.visitTranscript({...VISIT, ...extra}, PATIENT);
+      document.body.append(saved.parts.keep(box));
+    }
+    await settle();
+    otherCalls = 0;
+    complete();
+    await saving;
+    await settle();
+    assert.equal(content(current.box.querySelector(".transcript-text")).trim(), "合成の訂正");
+    assert.equal(otherCalls, 0);
+    current.box.remove();
+    latest = false;
+    const overlap = await mount();
+    const committed = overlap.save.onclick();
+    let finishRead;
+    delayed = new Promise(resolve => {finishRead = resolve;});
+    complete();
+    await settle();
+    await sandbox.visitTranscriptRefresh(41);
+    finishRead();
+    await committed;
+    assert.equal(content(overlap.box.querySelector(".transcript-text")).trim(), "合成の訂正");
+    assert.doesNotMatch(content(overlap.box), /更新しています/);
+    assert.equal(overlap.refresh.disabled, false);
+    overlap.box.remove();
+    latest = false;
+    const stale = await mount();
+    const pending = stale.save.onclick();
+    unavailable = true;
+    complete();
+    await pending;
+    assert.equal(stale.box.querySelector(".transcript-text"), null);
+    assert.match(content(stale.box), /保存しました.*更新/);
+    unavailable = false;
+    stale.refresh.onclick();
+    await settle();
+    assert.equal(content(stale.box.querySelector(".transcript-text")).trim(), "合成の訂正");
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 module.exports = [
+  collected("corrections survive concurrent manual and automatic refreshes", checkCorrectionRefreshOrder),
+  collected("correction locks all recording editors until the list reloads", checkReviewSaveReload),
   collected("V6-6 checkTranscriptLeavesWithVisit", checkTranscriptLeavesWithVisit),
   collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),
   collected("V6-2 checkStatementsArePagedAndMarked", checkStatementsArePagedAndMarked),
@@ -913,6 +1208,7 @@ module.exports = [
   collected("retry after switching recordings", checkRecordingSwitchAfterFailure),
   collected("S9-13 checkOnlyTheLatestPointerDraws", checkOnlyTheLatestPointerDraws),
   collected("V6-7 checkFoldingStopsOnlyItsStatement", checkFoldingStopsOnlyItsStatement),
+  collected("review retries preserve failed corrections and honor access changes", checkReviewRetryDuringCorrection),
   collected("review tools retry", checkReviewToolsRetryReadsAgain),
   collected("review filter hides rows", checkReviewFilterHidesRows),
   collected("saved corrections in the list", checkSavedCorrectionsAreListed),
