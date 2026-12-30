@@ -598,6 +598,35 @@ async function restoredStartDates() {
     assert.equal(field.draftAccept(JSON.stringify(bad)), false);
   }, "copy", true);
 
+  const issued = "2026-12-18";
+  const changeIssued = async (h, form) => {
+    const previous = rxPreviousRecord();
+    const sameDay = {...conflict, matches: conflict.matches.map(item => ({...item, issued_on: issued}))};
+    h.writes[preview] = sent => {
+      if (!sent.regular_starts) return rxChecked(sent, sameDay);
+      const lines = sent.values.lines.map(({rp_no}, i) => ({position: i + 1, rp_no,
+        previous_ended_on: rp_no === 1 ? "2026-12-17" : null, decision: rp_no === 1 ? "auto_initial" : "excluded",
+        reference_started_on: rp_no === 1 ? issued : null, reasons: []}));
+      const targets = [1, 2].map(number => ({target: {scope: "line", number}, source: {scope: "line", number},
+        on: issued, through: "2027-01-07", fields: ["started_on", "ended_on"], manual: []}));
+      const carryover = {patient_id: previous.patient_id, prescription_id: previous.prescription_id, version: previous.version,
+        source_key: h.run("rxDoSourceKey")(previous), targets};
+      return rxChecked(sent, {...sameDay, regular_starts: {lines, carryover}});
+    };
+    h.type(form, issued, form.querySelector('[name="issued_on"]'));
+    h.flush();
+    await settle();
+  };
+
+  // Restoring a cleared draft can suppress the request itself. Prove the same 21-day copy accepts the candidate.
+  await withRegistration(async ({h, form}) => {
+    const {days, started_on, ended_on} = form.grid.rps()[0].inputs;
+    h.type(form, "21", days);
+    await changeIssued(h, form);
+    assert.equal(started_on.value, issued);
+    assert.equal(ended_on.value, "2027-01-07");
+  }, "copy", true);
+
   for (const mode of ["reference", "manual", "legacy"]) {
     await withRegistration(async ({h, form, open}) => {
       h.run("rxDraftRows")(form, form.grid);
@@ -612,11 +641,7 @@ async function restoredStartDates() {
       await settle();
       assert.equal(form.grid.rps()[0].inputs.days.value, "21");
       if (mode !== "manual") {
-        const issued = "2026-12-18";
-        h.writes[preview] = sent => rxChecked(sent, {...conflict,
-          matches: conflict.matches.map(item => ({...item, issued_on: issued}))});
-        h.type(form, issued, form.querySelector('[name="issued_on"]'));
-        await settle();
+        await changeIssued(h, form);
         assert.equal(form.querySelector(".rx-start-suggestion"), null);
       }
       for (const rp of form.grid.rps()) {
