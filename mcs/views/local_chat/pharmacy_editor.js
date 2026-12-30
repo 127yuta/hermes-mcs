@@ -94,6 +94,7 @@ function rxSafetyBand(form, patientId, initial, area = form) {
     ...(caution ? [["患者の注意事項", caution]] : []),
   ];
   form.invalidatePatient = (offerReload = false) => {
+    form.grid?.savedComparison?.clear();
     reviewed = null;
     allergies.clear(offerReload);
     showCaution(null);
@@ -1036,6 +1037,7 @@ function rxFitWorkspace(form) {
       panel = scroll;
       observer.observe(panel);
     }
+    form.grid?.savedComparison?.place();
     const bottom = scroll === $("timeline-panel") ? scroll.getBoundingClientRect().bottom : scroll.clientHeight;
     const space = bottom - readingEdge(scroll) - (parseFloat(getComputedStyle(scroll).scrollPaddingBottom) || 0);
     if (space > 0) form.style.setProperty("--rx-room", Math.floor(space) + "px");
@@ -1138,6 +1140,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
     }
     clearNotice();
     menu.close(false);
+    if (!editing) grid.savedComparison?.clear();
     lines.dataset.rxView = key;
     bar.show(key);
     body.hidden = editing;
@@ -1521,6 +1524,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
       el("details", null, "rx-keys hc-quiet", el("summary", "キー操作", "", icon("help")), el("p", RX_KEY_HINTS),
+        el("p", "訂正時は薬の「内訳」で保存版と原指示を比較できます。Escで薬に戻ります。"),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
@@ -1540,6 +1544,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   toInputs.onclick = () => form.focusEntry();
   band.append(toReview);
   const comparison = el("div", null, "rx-comparison", outlook, grid.instructionComparisonBox);
+  grid.savedComparison = rxSavedComparison(grid, comparison, () => current);
   const rail = el("div", null, "rx-rail", extras, comparison, after);
   // Share the live result across stages. Container queries handle resizing without moving focus.
   const placeComparison = stage => {
@@ -1579,6 +1584,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (form.dataset.stage === stage) return;
     menu.close(false);
     form.dataset.stage = stage;
+    grid.savedComparison.clear();
     placeComparison(stage);
     tools.hidden = stage !== "lines";
     readFocus?.place();
@@ -1907,6 +1913,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Retire the shared read too: the first comparison after unlock needs a fresh response.
     checking = null;
     interruptions++;
+    grid.savedComparison.clear();
     // A pending copy cannot bring a clinical response across an interruption,
     // even if the patient was read before the source finished loading.
     const pendingCopy = openingPrevious || doReading || returningPatient;
@@ -2157,6 +2164,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return true;
   }
   form.refreshDispensing = restored => {
+    grid.savedComparison.clear();
     if (current) return retireComparison(comparedBooks);
     linkage?.refresh(restored);
     const reason = linkage?.expired();
@@ -2713,6 +2721,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A notification from the grid already invalidated the display. A calculated end is not another edit.
   function refreshForm(checked = false, initial = false) {
     if (!ready) return;
+    grid.savedComparison.check();
     retireStarts();
     refreshStartBasis();
     if (!adopted) regularNotice.textContent = startsRemoved ? "前回からの開始日を外しました。" : "";
@@ -3330,6 +3339,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // even when the same person is chosen again before their request completes.
   let operator = hc.actor;
   form.refreshActorRead = () => {
+    grid.savedComparison.check();
     const changed = operator !== hc.actor;
     if (!changed && activeOperator()) return false;
     operator = hc.actor;
@@ -4078,6 +4088,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     comparedBooks = current.three_layer?.dispensing_sources;
     drawComparison(null);
     grid.onetime?.start({current});
+    grid.savedComparison.clear();
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
     grid.medication.load(current);

@@ -8355,15 +8355,19 @@
     "rxReadNeedsDrugSelection",
     "rxReadNotes",
     "rxReadText",
+    "rxSavedComparison",
+    "rxSavedEvidence",
     "rxThreeLayerView"
    ],
    "needs": {
     "ui_kit.js": [
      "card",
      "el",
-     "readProblem"
+     "readProblem",
+     "sectionRuntime"
     ],
     "homecare_registry.js": [
+     "hc",
      "recordActions"
     ],
     "app_runtime.js": [
@@ -8390,6 +8394,10 @@
      "rxUsageHasSchedule",
      "rxUsageInstructionConflict"
     ],
+    "pharmacy_rp_table.js": [
+     "rxEditingKey",
+     "rxShown"
+    ],
     "pharmacy_dose_view.js": [
      "rxViewTargets"
     ],
@@ -8402,6 +8410,7 @@
   {
    "name": "pharmacy_read_focus.js",
    "provides": [
+    "rxChangeNavigation",
     "rxDirectSupplement",
     "rxInputNavigation",
     "rxInputTarget",
@@ -8508,6 +8517,7 @@
     "RX_KINDS",
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
+    "rxCarryDay",
     "rxConfirmation",
     "rxDoLabel",
     "rxDoSourceKey",
@@ -8708,6 +8718,7 @@
      "rxReadDates",
      "rxReadNeedsDrugSelection",
      "rxReadNotes",
+     "rxSavedComparison",
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
