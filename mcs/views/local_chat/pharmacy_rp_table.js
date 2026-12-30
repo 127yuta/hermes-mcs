@@ -1598,6 +1598,11 @@ function rxGrid(record, options = {}) {
   grid.removeRow = (row, {undo = true} = {}) => {
     const rp = grid.rpOf(row);
     if (!rp) return;
+    const limit = grid.defaultPrep?.limit({type: "removeRow", row});
+    if (limit) {
+      options.message?.(limit, {untilChange: true});
+      return rp;
+    }
     row.closeDrugPicker?.();
     options.unmark?.(row.inputs.drug_name);
     const index = rowsOf(rp).indexOf(row);

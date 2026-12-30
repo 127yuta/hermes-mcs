@@ -760,10 +760,19 @@ async function checkDefaultDraft(mode) {
   }
 }
 
+async function openDefaultCopy(h) {
+  const form = h.run("rxForm")(1, null, () => {});
+  await settle();
+  await form.querySelector(".rx-do").onclick();
+  await settle();
+  h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
+  return {form, grid: form.grid, rows: h.run("rxDraftRows")(form, form.grid), field: form.querySelector('[name="rx_rows"]')};
+}
+
 async function checkIndependentGroups(mode) {
   const h = rxWorkspaceHarness();
   const source = rxPreviousRecord({mixes: [], rp_numbers: [1, 1, 2]});
-  const partial = mode === "removePart", removing = mode === "remove" || partial;
+  const partial = mode === "removePart", removing = mode === "remove" || partial, before = mode === "before";
   if (partial) source.rp_numbers.push(2);
   else source.lines.length = 3;
   for (const line of source.lines.slice(2)) Object.assign(line, {mix_no: null, mixing: null});
@@ -779,20 +788,12 @@ async function checkIndependentGroups(mode) {
   }
   source.prep_groups.push({group_no: source.prep_groups.length + 1, kind: "separate", label: "外用", timings: [],
     positions: partial ? [3, 4] : [3]});
-  const open = async () => {
-    const form = h.run("rxForm")(1, null, () => {});
-    await settle();
-    await form.querySelector(".rx-do").onclick();
-    await settle();
-    h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
-    const rows = h.run("rxDraftRows")(form, form.grid);
-    return {form, grid: form.grid, rows, field: form.querySelector('[name="rx_rows"]')};
-  };
   const apply = form => button(form, "いつもの調剤方法を入れる").onclick();
   try {
     h.answers[historyRoute] = {items: [source], previous: [source], more: false};
     h.answers[prepRoute] = {items: [{revision: 2, effective_on: "2026-12-01", values: {packs, drugs: [], print: []}}]};
-    const {form, grid, rows, field} = await open();
+    const {form, grid, rows, field} = await openDefaultCopy(h);
+    if (before) grid.removeRow(grid.rows()[0]);
     await apply(form);
     assert.equal(grid.collect().prep_groups[0].label, "朝の薬");
     if (removing) grid.removeRow(grid.rows()[2]);
@@ -805,7 +806,7 @@ async function checkIndependentGroups(mode) {
       for (const box of rp.timingBoxes) box.checked = box.name === "timing-morning";
       grid.edited();
     }
-    else {
+    else if (!before) {
       grid.prepTarget("prep_groups", 2).click();
       grid.prepPanel.querySelector('[name="prep_label"]').value = "手直し";
       button(grid.prepPanel, "入力に反映").click();
@@ -813,7 +814,7 @@ async function checkIndependentGroups(mode) {
     await settle();
     assert.deepEqual([...grid.defaultPrep.request().prep_default.group_nos], mode === "slot" ? [1, 2] : [1]);
     rows.sync();
-    const restored = await open();
+    const restored = await openDefaultCopy(h);
     assert.ok(restored.field.draftAccept(field.value));
     restored.field.value = field.value;
     restored.field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
@@ -822,21 +823,93 @@ async function checkIndependentGroups(mode) {
     for (const target of [form, restored.form]) {
       const {lines, prep_groups} = target.grid.collect();
       assert.equal(target.grid.defaultPrep.request(), undefined);
-      assert.equal(lines.length, mode === "remove" ? 2 : 3);
-      assert.ok(lines.slice(0, 2).every(line => line.one_pack));
+      assert.equal(lines.length, mode === "remove" || before ? 2 : 3);
+      assert.ok(lines.slice(0, before ? 1 : 2).every(line => line.one_pack));
+      if (before) assert.equal(lines[0].drug_code, "690000002");
       const expected = ["包A"];
       if (mode === "rename" || mode === "outside") expected.push("手直し");
-      if (timed || partial) expected.push("外用");
+      if (timed || partial || before) expected.push("外用");
       if (partial) {
         assert.equal(lines[2].drug_code, "690000004");
         assert.deepEqual([...prep_groups[1].positions], [3]);
       }
       assert.deepEqual(Array.from(prep_groups, group => group.label), expected);
-      assert.deepEqual([...prep_groups[0].positions], [1, 2]);
+      assert.deepEqual([...prep_groups[0].positions], before ? [1] : [1, 2]);
       assert.deepEqual([...prep_groups[0].timings], ["morning"]);
       await apply(target);
-      if (removing) assert.equal(target.grid.collect().prep_groups[0].label, "朝の薬");
+      if (removing || before) assert.equal(target.grid.collect().prep_groups[0].label, "朝の薬");
       else assert.deepEqual(Array.from(target.grid.collect().prep_groups, group => group.label), expected);
+    }
+  } finally {h.restore();}
+}
+
+async function checkDefaultCapacity(count, remove = false) {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord({mixes: [], instructions: []});
+    const extras = source.lines.slice(2).map(line => ({...line, mixing: null, mix_no: null}));
+    const packs = [{label: "朝の薬", timings: ["morning"]}];
+    if (remove) {
+      packs.push({label: "夕の薬", timings: ["evening"]});
+      for (const [index, line] of extras.entries()) Object.assign(line, source.lines[0], {
+        drug_name: "夕の錠剤" + index, drug_code: String(690000041 + index), one_pack: null, rp_no: 2,
+        timings: ["evening"], usage: "１日１回夕食後　服用", direction: {...source.lines[0].direction, code: "1011040000000000"}});
+    }
+    source.lines = Array.from({length: count}, (_, i) => ({...source.lines[0], drug_name: "見本錠" + i,
+      drug_code: String(690000011 + i)}));
+    source.prep_groups = source.lines.map((_, i) => ({...source.prep_groups[0],
+      group_no: i + 1, label: "包" + (i + 1), positions: [i + 1]}));
+    source.rp_numbers = [...source.lines.map(() => 1), 2, 2];
+    source.lines.push(...extras);
+    h.answers[historyRoute] = {items: [source], previous: [source], more: false};
+    h.answers[prepRoute] = {items: [{revision: 2, effective_on: "2026-12-01",
+      values: {packs, drugs: [], print: []}}]};
+    const {form, grid, rows, field} = await openDefaultCopy(h);
+    await button(form, "いつもの調剤方法を入れる").onclick();
+    assert.equal(grid.collect().prep_groups.length, remove ? 2 : 1);
+    const panel = grid.prepPanel;
+    const add = row => {
+      grid.openPrep("group", row);
+      panel.querySelector('[name="prep_kind"]').value = "separate";
+      panel.querySelector('[name="prep_label"]').value = "手直し";
+      button(panel, "入力に反映").click();
+    };
+    const expected = source.prep_groups.map(group => group.label);
+    if (count === 19) {
+      add(grid.rows().at(-2));
+      assert.ok(panel.hidden);
+      expected.push("手直し");
+    }
+    const last = grid.rows().at(-1);
+    if (remove) {
+      grid.removeRow(last);
+      assert.ok(grid.rows().includes(last));
+      assert.match(content(form), /20組.*1組/);
+    } else {
+      add(last);
+      assert.ok(!panel.hidden);
+      assert.match(content(panel), /20組.*1組/);
+      assert.equal(panel.querySelector('[name="prep_label"]').value, "手直し");
+      button(panel, "やめる").click();
+      const proposal = grid.packagingOperation(grid.readSelection(), "origin",
+        {type: "group", method: "separate", timings: null}, null, last);
+      assert.ok(!proposal.allowed && !proposal.plan.ready);
+      assert.match(proposal.reason, /20組.*1組/);
+    }
+    assert.deepEqual([...grid.defaultPrep.request().prep_default.group_nos], remove ? [1, 2] : [1]);
+    rows.sync();
+    const restored = await openDefaultCopy(h);
+    assert.ok(restored.field.draftAccept(field.value));
+    restored.field.value = field.value;
+    restored.field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+    await settle();
+    form.querySelector(".rx-default-bar").querySelector("button").click();
+    for (const target of [grid, restored.grid]) {
+      const {lines, prep_groups} = target.collect();
+      assert.deepEqual(Array.from(prep_groups, group => group.label), expected);
+      assert.deepEqual(Array.from(prep_groups, group => [...group.positions]), expected.map((_, i) => [i + 1]));
+      assert.ok(lines.slice(0, count).every(line => line.one_pack));
+      assert.equal(target.defaultPrep.request(), undefined);
     }
   } finally {h.restore();}
 }
@@ -1480,7 +1553,11 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
 
 module.exports.push(whenPharmacy(collected("1750 checkDefaultUndo", checkDefaultUndo)));
 module.exports.push(whenPharmacy(collected("1750 checkDefaultMembership", checkDefaultMembership)));
-for (const mode of ["remove", "removePart", "outside", "rename", "clear", "slot"]) {
+module.exports.push(whenPharmacy(collected("1750 capacity remove", () => checkDefaultCapacity(20, true))));
+for (const count of [19, 20]) {
+  module.exports.push(whenPharmacy(collected("1750 capacity " + count, () => checkDefaultCapacity(count))));
+}
+for (const mode of ["before", "remove", "removePart", "outside", "rename", "clear", "slot"]) {
   module.exports.push(whenPharmacy(collected("1750 independent " + mode, () => checkIndependentGroups(mode))));
 }
 for (const mode of ["blank", "withdraw", "spare", "copy", "mix", "edit", "empty", "extra", "days", "start",

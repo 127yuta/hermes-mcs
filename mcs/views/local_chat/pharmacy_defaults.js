@@ -1,5 +1,12 @@
 "use strict";
 
+// Removing a row leaves its key available for row undo until the next
+// preparation edit. Compare and remember only the members still present.
+function rxLivePrepGroups(groups, keys) {
+  return groups.map(group => ({...group, keys: group.keys.filter(key => keys.has(key))}))
+    .filter(group => group.keys.length);
+}
+
 function rxDefaultPlan(grid, values) {
   const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
   const {lines} = grid.collect(), groups = [], warnings = [], matched = new Set();
@@ -45,7 +52,8 @@ function rxDefaultPlan(grid, values) {
     if (mark.pack_exclusion) packaging.add(row.dataset.key);
     else if (!packaging.has(row.dataset.key)) marks.delete(row);
   }
-  for (const [index, group] of (grid.prep?.groups || []).entries()) {
+  const live = new Set(grid.rows().map(row => row.dataset.key));
+  for (const [index, group] of rxLivePrepGroups(grid.prep?.groups || [], live).entries()) {
     const affected = group.kind === "crush" ? processing : packaging;
     const keys = group.keys.filter(key => !affected.has(key));
     const remainder = keys.length ? {...group, keys} : null;
@@ -128,12 +136,9 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       .map(row => [row.dataset.key, grid.mixMember(row), !!row.line.one_pack, row.line.pack_exclusion || "", row.line.pack_exclusion_note || ""])
       .sort(byKey),
   });
-  // The row undo remembers missing keys. Drafts only store surviving
-  // members, so compare the same live rows on both sides of a new offer.
   const protectedState = (state = protection()) => {
     const keys = keysOf(grid.rows());
-    const groups = state.groups.map(group => ({...group, keys: group.keys.filter(key => keys.has(key))}));
-    return JSON.stringify([groups.filter(group => group.keys.length).map(signature).sort(), state.other,
+    return JSON.stringify([rxLivePrepGroups(state.groups, keys).map(signature).sort(), state.other,
       state.marks.filter(([key]) => keys.has(key))]);
   };
   const snapshot = () => JSON.stringify([issued.value, context(), grid.collect(), grid.rows().map(row => row.dataset.key), protection()]);
@@ -249,17 +254,17 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       displaced: new Map(applied.displaced), standalone: new Map(applied.standalone)};
     return () => {edited = manual; applied = before;};
   };
-  // Both the draft and the button remove only intact defaults. Restore
-  // each displaced bag as a unit, never a subset of its previous members.
-  bar.withdrawal = () => {
-    if (!applied) return;
-    const rows = grid.rows(), keys = keysOf(rows);
-    const {members, displaced, standalone} = applied;
-    const current = new Map(rows.filter(row => members.has(row.dataset.key)).map(row => [row.dataset.key, member(row)]));
-    const groups = grid.prep.groups.filter(group => !retained(group, keys) && group.keys.some(key => keys.has(key)));
-    const restorable = (group, remainder) => group.keys.every(key => matches(members.get(key), current.get(key), group.timings)) &&
+  // Use the same restoration for the draft, the button and proposed edits.
+  // Reserve room for a course that can still be changed back before undo.
+  const restoration = (source, {retiring, departing, reserve = false} = {}) => {
+    const rows = grid.rows().filter(row => row !== departing), keys = keysOf(rows);
+    const {members, displaced} = applied;
+    const current = reserve ? null : new Map(rows.filter(row => members.has(row.dataset.key)).map(row => [row.dataset.key, member(row)]));
+    const groups = source.filter(group => !retained(group, keys) && group.keys.some(key => keys.has(key)));
+    const restorable = (group, remainder) => (!retiring || !overlaps(group, retiring)) &&
+      group.keys.every(key => reserve ? keys.has(key) : matches(members.get(key), current.get(key), group.timings)) &&
       !groups.some(other => other !== remainder && overlaps(group, other));
-    let full = !edited && [...members].every(([key, was]) => matches(was, current.get(key)));
+    let full = !reserve && !edited && [...members].every(([key, was]) => matches(was, current.get(key)));
     for (const [group, {index, remainder}] of displaced) {
       if (!restorable(group, remainder) || remainder && !groups.includes(remainder)) {
         full = false;
@@ -268,10 +273,30 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       if (remainder) groups.splice(groups.indexOf(remainder), 1);
       groups.splice(index, 0, group);
     }
+    return {groups, restorable, full};
+  };
+  bar.limit = ({type, item, values, rows, groups = grid.prep.groups, remove, row}) => {
+    if (!applied?.displaced.size || remove || type === "mix") return "";
+    let retiring = item;
+    if (type === "group") {
+      groups = grid.prep.groups.filter(group => group !== item);
+      groups.push({...values, keys: rows.map(drug => drug.dataset.key)});
+    } else if (type === "exclude") {
+      retiring = {keys: [row.dataset.key]};
+      groups = grid.prep.groups.map(group => group.kind === "one_pack" && group.keys.includes(row.dataset.key) ?
+        {...group, keys: group.keys.filter(key => key !== row.dataset.key)} : group);
+    }
+    const departing = type === "removeRow" ? row : null;
+    const excess = restoration(groups, {retiring, departing, reserve: true}).groups.length - 20;
+    return excess > 0 ? `元の調剤方法に戻すと20組を超えます。先に${excess}組減らしてください。` : "";
+  };
+  bar.withdrawal = () => {
+    if (!applied) return;
+    const {groups, restorable, full} = restoration(grid.prep.groups);
     const before = packedKeys(grid.prep.groups), packed = packedKeys(groups);
     const marks = new Map();
-    for (const row of rows) {
-      const key = row.dataset.key, previous = standalone.get(row);
+    for (const row of grid.rows()) {
+      const key = row.dataset.key, previous = applied.standalone.get(row);
       if (previous && restorable({keys: [key]})) marks.set(row, previous);
       else if (excluded(row)) marks.set(row, {pack_exclusion: "", pack_exclusion_note: "", one_pack: packed.has(key) || null});
       else if (before.has(key) !== packed.has(key)) marks.set(row, {one_pack: packed.has(key) || null});
@@ -371,8 +396,8 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       if (!unchanged()) return offer("入力が変わったため、いつもの調剤方法は入れていません。");
       const prior = rxCurrentPrep(grid);
       const groups = new Map(), marks = new Map();
-      const existing = new Map(prior.groups.map(group => [signature(group), group]));
       const {displaced} = plan;
+      const existing = new Map([...displaced.keys()].map(group => [signature(group), group]));
       for (const group of plan.added) {
         const previous = existing.get(signature(group));
         if (previous) displaced.delete(previous);
