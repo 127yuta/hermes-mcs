@@ -237,6 +237,8 @@ function rxGrid(record, options = {}) {
   head.firstChild.lastChild.setAttribute("aria-label", "操作");
   table.append(head);
   const grid = {table, legend, count, undoBar, record};
+  // A partially entered date can have the same empty value as an untouched field.
+  grid.hasIncompleteInput = () => [...table.querySelectorAll("input")].some(input => input.validity?.badInput);
   let serial = 0, fresh = null;
   // Groups and mixes keep the keys of their rows, and become positions again when they are saved.
   const prep = {groups: [], mixes: []};
@@ -2383,7 +2385,7 @@ function rxDraftRows(form, grid) {
     if (grid.rpSplit || form.draftRestoreBlock?.() || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
     try {return valid(JSON.parse(value));} catch {return false;}
   };
-  field.draftInvalid = () => [...grid.table.querySelectorAll("input")].some(input => input.validity?.badInput);
+  field.draftInvalid = grid.hasIncompleteInput;
   field.addEventListener("input", event => {
     if (!event.draftRestored || !field.draftAccept(field.value)) return;
     applying = true;

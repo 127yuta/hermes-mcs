@@ -243,6 +243,60 @@ async function checkSplit() {
   }
 }
 
+async function checkSplitPartialDate() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord();
+  for (const line of rx.lines.slice(0, 2)) Object.assign(line, {started_on: null, ended_on: null});
+  const form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
+  try {
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const row = grid.rows()[0], area = row.moreBox, original = grid.rpOf(row);
+    row.openMore();
+    h.answers["hc/pharmacy/inquiries.of-prescription"] = {items: [inquiry]};
+    await button(area, "照会の回答から処方日数を訂正").onclick();
+    button(area, "疑義照会14で日数を入力").click();
+    h.type(form, "21", document.activeElement);
+    const compare = button(area, "変更前後を比較"), action = "変更した薬を別の剤に分ける";
+    const date = original.inputs.ended_on;
+    assert.equal(date.value, "");
+    // A year alone leaves the serialized date empty, even without an input event.
+    date.validity = {badInput: true};
+    const count = h.posts.length;
+    await compare.onclick();
+    assert.equal(h.posts.length, count);
+    assert.match(content(area), /訂正元と入力が異なります/);
+    date.validity = {badInput: false};
+    h.writes["pharmacy/prescription.preview"] = () => splitResponse(rx);
+    const pending = compare.onclick();
+    assert.equal(h.posts.length, count + 1);
+    date.validity = {badInput: true};
+    await pending;
+    assert.ok(!button(area, action));
+    assert.match(content(area), /訂正元と入力が異なります/);
+    date.validity = {badInput: false};
+    await compare.onclick();
+    date.validity = {badInput: true};
+    button(area, action).click();
+    assert.ok(!grid.rpSplit && date.isConnected && grid.rpOf(row) === original);
+    assert.match(content(area), /訂正元と入力が異なります/);
+    date.validity = {badInput: false};
+    await compare.onclick();
+    button(area, action).click();
+    const child = grid.rpOf(row);
+    assert.ok(grid.rpSplit && child !== original);
+    child.inputs.started_on.validity = {badInput: true};
+    button(form, "剤の分離を戻す").click();
+    assert.ok(grid.rpSplit && grid.rpOf(row) === child && child.inputs.started_on.isConnected);
+    assert.match(content(grid.history.bar), /入力を残しています/);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
 async function checkSplitOrder() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
   const rx = rxPreviousRecord(), order = [1, 3, 4, 2];
@@ -299,5 +353,6 @@ async function checkSplitOrder() {
 }
 
 module.exports = [whenPharmacy(collected("剤を分けるとき、混合と薬の変更の両端を元の行に結び付ける", checkSplitOrder)),
+  whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),
   whenPharmacy(collected("回答と薬別の日数を比較した後だけ剤を分け、取消と訂正で版を保持", checkSplit)),
   whenPharmacy(collected("訂正元の薬だけに残薬調整と根拠を表示し、取消・別版・遅延で旧値を残さない", checkEvidence))];

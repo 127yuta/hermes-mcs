@@ -2032,7 +2032,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return () => scope.visible() && edits === version;
   };
   const snapshot = (input = values()) => JSON.stringify([input, grid.rpSplit, grid.onetime?.request(), read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
-  grid.canSplit = () => current && !grid.rpSplit && !rxBatchPendingInput(grid) && !grid.medication.editing && snapshot() === baseline;
+  grid.canSplit = () => current && !grid.rpSplit && !rxBatchPendingInput(grid) && !grid.medication.editing &&
+    !grid.hasIncompleteInput() && snapshot() === baseline;
   const markUnsaved = () => {
     if (!ready) return;
     if (!draft && form.dataset.unsaved === "true") return showState();
