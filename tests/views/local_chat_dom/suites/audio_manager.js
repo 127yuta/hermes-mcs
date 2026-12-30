@@ -164,6 +164,9 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
   const navigated = [];
   const storageBefore = storageUses.length;
   let panel = null;
+  const originalMedia = sandbox.matchMedia;
+  const stacked = {matches: true};
+  sandbox.matchMedia = query => query === "(max-width: 899px)" ? stacked : undefined;
   let summaryDone = false;
   let pollCalls = 0;
 
@@ -274,7 +277,10 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
       pollIntervalMs: 10,
     });
     document.body.append(panel);
+    const refresh = button(panel, "更新");
+    refresh.focus();
     await panel.load();
+    assert.equal(document.activeElement, refresh);
     await settle();
 
     const text = content(panel);
@@ -337,6 +343,27 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
     assert.doesNotMatch(confText, /ローカルAIで要約を作成$/m, "no start button while a summary cannot start");
     assert.match(confText, /元の会議を開く/);
 
+    const [visit, meeting] = panel.querySelectorAll(".audio-manager-item");
+    const first = visit.onclick();
+    const last = meeting.onclick();
+    await Promise.all([first, last]);
+    const heading = panel.querySelector(".audio-context-banner");
+    assert.equal(document.activeElement, heading);
+    assert.equal(heading.getAttribute("role"), "heading");
+    assert.match(content(heading), /合成 太郎/);
+    button(panel, "録音一覧に戻る").onclick();
+    assert.equal(document.activeElement, meeting);
+    const pending = visit.onclick();
+    refresh.focus();
+    await pending;
+    assert.equal(document.activeElement, refresh, "a delayed detail must not steal focus");
+    await panel.selectRecording(102);
+    assert.equal(document.activeElement, refresh, "programmatic selection keeps focus");
+    stacked.matches = false;
+    meeting.focus();
+    await meeting.onclick();
+    assert.equal(document.activeElement, meeting, "wide screen keeps list focus");
+
     // Filter by context = meeting
     const ctxSelect = find(panel, node => node.tagName === "select" && node.getAttribute?.("aria-label") === "種別で絞り込み");
     assert.ok(ctxSelect, "context filter select found");
@@ -377,6 +404,8 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
     panel?.dispose();
     panel?.remove();
     Object.assign(hc, prior);
+    if (originalMedia) sandbox.matchMedia = originalMedia;
+    else delete sandbox.matchMedia;
     sandbox.setTimeout = savedTimers.setTimeout;
     sandbox.clearTimeout = savedTimers.clearTimeout;
   }
