@@ -715,7 +715,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       button.hidden = !issues.length || single && !index;
       if (button.hidden) continue;
       const issue = destination(!index), target = title(issue);
-      const date = issue.input.name === "issued_on" && (source ? "交付日へ" : "処方日へ");
+      const date = issue.input.name === "issued_on" && issue.input.dateName + "へ";
       const caption = single ? date || (issue.recheck ? "再確認へ" : "未入力へ") : action;
       const compact = single ? caption : direction + "へ";
       if (short.textContent !== compact) short.textContent = compact;

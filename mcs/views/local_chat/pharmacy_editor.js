@@ -229,8 +229,8 @@ function rxProblems(form, serverFields = [], order = new Map()) {
   const issued = rxInput(form, "issued_on");
   const band = rxInput(form, "start_all"), received = rxInput(form, "received_at");
   place(issued, band, received, ...RX_FORM.slice(2).map(([key]) => rxInput(form, key)));
-  if (!issued.value) issue(issued, issued.max ? "原本の交付日を入力してください。" : "処方日を入力してください。");
-  else if (issued.max && issued.value > issued.max) issue(issued, "交付日が調剤日より後です。原本を確認してください。");
+  if (!issued.value) issue(issued, issued.dateName === "交付日" ? "原本の交付日を入力してください。" : "処方日を入力してください。");
+  else if (issued.max && issued.value > issued.max) issue(issued, issued.dateName + "が調剤日より後です。原本を確認してください。");
   form.regularProblems?.(issue, serverFields);
   if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
@@ -1469,9 +1469,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     input.setAttribute("aria-label", label);
     return input;
   };
-  const dateLabel = options.read ? "交付日（必須）" : "処方日（必須）";
+  const dateName = options.read ? "交付日" : "処方日";
+  const dateLabel = dateName + "（必須）";
   const book = options.read?.source_kind === "techo";
   const issued = rxEnter(control("issued_on", book ? "" : record?.issued_on, dateLabel, {type: "date", required: true}));
+  issued.dateName = dateName;
   if (current?.dispensed_on) issued.max = current.dispensed_on;
   const institution = rxEnter(control("institution", record?.institution, "医療機関", {maxLength: 100, id: `rx-institution-${++recordControlId}`}));
   const department = rxEnter(control("department", record?.department, "診療科", {maxLength: 60}));
