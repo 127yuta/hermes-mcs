@@ -536,6 +536,7 @@ function residualCorrection(row) {
   };
   row.resumeEvidence = read => {
     if (!read) {
+      latestRead = null;
       const focused = plan && document.activeElement === plan.input;
       clear();
       if (focused && rxShown(button)) button.focus();

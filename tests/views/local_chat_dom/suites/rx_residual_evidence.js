@@ -1063,6 +1063,27 @@ async function checkManualStockOnResume() {
         assert.ok(!trial(a) && !trial(b));
       }
     }
+    // An edition-wide discard ends *all* of its outstanding denial handlers.
+    const pendingA = await open();
+    const loadB = button(b.moreBox, "残薬調整を確認");
+    await loadB.onclick(); await flush();
+    let lateA;
+    h.writes[previewRoute] = body => !body.schedule_preview ? success(body) :
+      body.schedule_preview.changes[0].position === 1
+        ? new Promise(resolve => {lateA = () => resolve({ok: false, status: 403, data: {}});})
+        : {ok: false, status: 403, data: {}};
+    await type(pendingA, "22");
+    await type(trial(b), "23");
+    assert.ok(!trial(a) && !trial(b));
+    h.writes[previewRoute] = success;
+    await loadB.onclick(); await flush();
+    const reopenedB = trial(b);
+    await type(reopenedB, "25");
+    lateA(); await flush();
+    assert.equal(reopenedB.value, "25");
+    assert.equal(trial(b), reopenedB);
+    await type(reopenedB, "");
+    await resume();
     // A new evidence read supersedes a refusal to a previous read.
     const refreshed = await open();
     let lateDenial;
