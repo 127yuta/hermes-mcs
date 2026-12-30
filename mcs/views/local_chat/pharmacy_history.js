@@ -732,13 +732,12 @@ function rxMedicationHistory(rx) {
       id: rx.prescription_id, version, on});
     if (!valid()) return;
     const data = rxMedicationDetail(rx, page, version, on);
-    result.append(el("p", `${on}　処方${rx.prescription_id}・第${version}版` +
+    result.append(el("p", `照合日 ${on}　処方${rx.prescription_id}・第${version}版` +
       (data.historical ? "（当時の記録）" : "") + (data.voided ? "（取消済み）" : ""), "hc-note"));
     if (!data.events.length) result.append(el("p", "この版に関連する薬ごとの変更は見つかりません。", "hc-quiet"));
     for (const {prescription_id, version: recorded, number, item, before, after, issues: warnings, timings} of data.events) {
       const entry = el("section", null, "rx-change-entry",
-        el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　記録時　` + rxMedicationLabel(item)),
-        el("p", rxMedicationTerms(item)), rxMedicationPair(item, before, after));
+        el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　照合日の服用時点`));
       for (const issue of warnings) entry.append(el("p", issues[issue] || "原指示を確認してください。", "hc-caution"));
       for (const slot of RX_MED_SLOTS) {
         const value = timings[slot];
@@ -746,6 +745,8 @@ function rxMedicationHistory(rx) {
         entry.append(el("p", [RX_TIMINGS[slot], states[value?.state] || acquisitionLabel("not_fetched"), applies[value?.applies] || "要確認"].join("　"),
           warning ? "hc-caution" : ""));
       }
+      entry.append(el("p", "記録時の指示　" + rxMedicationLabel(item), "hc-note"),
+        el("p", rxMedicationTerms(item)), rxMedicationPair(item, before, after));
       result.append(entry);
     }
     for (const row of data.withdrawals) result.append(el("button",

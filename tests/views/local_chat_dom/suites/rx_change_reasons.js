@@ -718,7 +718,7 @@ async function medicationHistory() {
   try {
     const panel = view.querySelector(".rx-med-details");
     await open(panel);
-    assert.match(content(panel), /旧指示.*2カプセル.*今回.*1カプセル.*朝.*適用中.*夕.*再開待ち.*要確認/s);
+    assert.match(content(panel), /照合日の服用時点.*朝.*適用中.*今回.*夕.*再開待ち.*要確認.*記録時の指示.*確認済み.*旧指示.*2カプセル.*今回.*1カプセル/s);
     const date = panel.querySelector("input");
     date.value = "2027-01-09";
     date.listeners.input({});
