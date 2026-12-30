@@ -2,7 +2,7 @@
 // 訪問の会話の録音（#1421）: 患者の画面の「録音の同意」と、訪問ごとの録音の操作。
 // 音声は録りながら1秒ずつ導入先へ送り、端末には残さない（ストレージ・キャッシュを使わない）。
 // 通信が切れたら同じ片を送り直し、その間は揮発メモリに最大10秒分（10片）だけ持つ。それより遅れたら止めて
-// 「届いていない区間がある」と出す。録音中の時計と「録音を止める」は、画面に固定した1本の帯に置く。
+// 停止結果を確認する。録音中の時計と「録音を止める」は、画面に固定した1本の帯に置く。
 // 録ってよいかはサーバーが毎回決める。ここは表示と、マイクを開く・閉じることだけを受け持つ。
 // このファイルは AudioWorklet の部品としても読み込む（下の registerProcessor の節だけがそこで動く）。
 
@@ -251,7 +251,12 @@ function audioBase64(samples) {
   return btoa(text);
 }
 // The ways a recording ends, said to the person holding the phone.
+const AUDIO_CHECKING = "マイクを切りました。Macに録音を保存できたか確認しています。";
+const AUDIO_VISIT_NOTE = "訪問記録の保存は別です。";
+const AUDIO_SAVED = "Macに録音を保存しました。";
 const AUDIO_ENDED = {
+  startUnknown: "録音を開始できたか確認できませんでした。録音の状態を確認してください。",
+  unknown: "マイクを切りました。Macでの録音の停止と保存を確認できませんでした。録音の状態を確認してください。",
   stopped: "録音を止めました。",
   closed: "訪問の画面を閉じたので、録音を止めました。",
   gap: "録音が止まりました。届いていない区間があります。",
@@ -462,7 +467,12 @@ function audioBand() {
       buttons.firstChild.focus({preventScroll: true});
     },
     tick(seconds) {clock.textContent = audioClock(seconds);},
-    stopping() {buttons.replaceChildren(); title.textContent = "会話の録音"; notice.textContent = "録音を止めています…";},
+    stopping() {
+      node.classList.remove("is-recording");
+      buttons.replaceChildren();
+      title.textContent = "会話の録音";
+      notice.textContent = AUDIO_CHECKING;
+    },
     say(text) {node.hidden = false; notice.textContent = text;},
     ended(text, {contextLabel = "", subjectSummary = ""} = {}) {
       node.hidden = false; node.classList.remove("is-recording");
@@ -554,7 +564,7 @@ function createAudioRecorder(target, patient, isMeeting) {
       const other = isMeeting ? "別の端末でこのカンファレンスを録音しています。" : "別の端末でこの訪問を録音しています。";
       lines.push(elsewhere ? other : "録音の停止がまだ反映されていません。少し待ってから状態を更新してください。");
     }
-    status.textContent = recording === "stopping" ? "録音を止めています…" :
+    status.textContent = recording === "stopping" ? AUDIO_CHECKING :
       recording === "starting" ? "録音の準備をしています…" :
       recording ? "録音中です。画面の下の帯で止められます。" : lines.join("　");
     consentLine.hidden = !data.consent_agreed;
@@ -688,8 +698,8 @@ function createAudioRecorder(target, patient, isMeeting) {
       prep.stream = stream;
       if (gone()) return;
       for (const track of stream.getTracks()) {
-        track.onended = track.onmute = () => quit(AUDIO_ENDED.gap);
-        if (track.readyState === "ended") return quit(AUDIO_ENDED.gap);
+        track.onended = track.onmute = () => quit(AUDIO_ENDED.startUnknown);
+        if (track.readyState === "ended") return quit(AUDIO_ENDED.startUnknown);
       }
       let node, segment;
       try {
@@ -702,10 +712,10 @@ function createAudioRecorder(target, patient, isMeeting) {
         // The target and consent this screen showed: changed since, the Mac refuses and the screen reads again.
         segment = await startAudioSegment(target, target.patient_id ?? patient.patient_id, data, isMeeting);
       } catch (error) {
-        return quit(error.code ? error.message : error.timeout ? AUDIO_ENDED.gap : AUDIO_ENDED.unsupported);
+        return quit(error.code ? error.message : error.timeout ? AUDIO_ENDED.startUnknown : AUDIO_ENDED.unsupported);
       }
       if (!Number.isSafeInteger(segment?.audio_id) || segment.audio_id <= 0 || segment.state !== "recording")
-        return quit(AUDIO_ENDED.gap);
+        return quit(AUDIO_ENDED.startUnknown);
       // The Mac already opened a segment. Close it even if the local recorder never took ownership.
       const cancel = () => stopUnusedAudio(target, target.patient_id ?? patient.patient_id, actor, segment, isMeeting);
       if (gone()) return cancel();
@@ -839,7 +849,15 @@ function createAudioRecorder(target, patient, isMeeting) {
     }
     // Past the wait the screen already ended it: a late answer changes neither this band nor the page's recording.
     if (current.over) return;
-    wrapUp(current, whole && stopped && !stopped.has_gap ? endedText(current.ending) : brokenText(current));
+    let result = AUDIO_ENDED.unknown;
+    if (stopped?.audio_id === current.audioId) {
+      if (stopped.state === "interrupted" && stopped.has_gap === true) result = brokenText(current);
+      else if (whole && stopped.state === "sealed" && stopped.has_gap === false) {
+        result = endedText(current.ending);
+        if (stopped.samples > 0) result += AUDIO_SAVED;
+      }
+    }
+    wrapUp(current, result);
   }
   // The screen's end of a recording, once: the page's one recording is released, the band says how it ended (it stays
   // in view even when this row is gone), and the other recording parts on screen are drawn again.
@@ -854,7 +872,7 @@ function createAudioRecorder(target, patient, isMeeting) {
     box.removeAttribute("aria-busy");
     trackEditor(box, false);
     box.classList.remove("is-recording");
-    status.textContent = current.note || text;
+    status.textContent = current.note + text + (isMeeting ? "" : AUDIO_VISIT_NOTE);
     audioBand().ended(status.textContent, {contextLabel: ctxInfo.contextLabel, subjectSummary: ctxInfo.subjectSummary});
     current.done();
     audioChanged(listed.visitId, {released: listed, meetingId: listed.meetingId, closedId});
@@ -908,7 +926,7 @@ function createAudioRecorder(target, patient, isMeeting) {
     if (keep && current.filled) current.pending.push(current.buffer.slice(0, current.filled));
     if (!keep) current.pending = [];
     audioBand().stopping();
-    if (box.isConnected) status.textContent = "録音を止めています…";
+    if (box.isConnected) status.textContent = AUDIO_CHECKING;
     if (!current.sending) {
       if (current.pending.length) send(); else finish(current);
     }
@@ -920,7 +938,7 @@ function createAudioRecorder(target, patient, isMeeting) {
       if (left > 0) {current.deadlineTimer = setTimeout(giveUp, left); return;}
       current.pending = [];
       finish(current, true);
-      wrapUp(current, brokenText(current));
+      wrapUp(current, AUDIO_ENDED.unknown);
     };
     current.deadlineTimer = setTimeout(giveUp, AUDIO_WAIT_MS);
     return current.finished;

@@ -112,7 +112,7 @@ function fakeBrowser(log, {deny = false, onPrompt = null} = {}) {
   document.baseURI = "https://board.invalid/";
   return made;
 }
-// The board's answers to a recording: one segment, every piece taken, stopped without a hole.
+// The board seals a complete recording and marks an interrupted one with a gap.
 function fakeBoard(saved, posts, {piece = null} = {}) {
   sandbox.api = async (path, query) => {
     saved.statusReads.push([path, {...query}]);
@@ -127,7 +127,11 @@ function fakeBoard(saved, posts, {piece = null} = {}) {
       if (piece) piece(body);
       return {audio_id: 5, next_seq: body.seq + 1};
     }
-    if (op === "audio.stop") return {segment: {audio_id: 5, state: "sealed", has_gap: false}};
+    if (op === "audio.stop") {
+      const gap = body.reason === "interrupted";
+      return {segment: {audio_id: 5, state: gap ? "interrupted" : "sealed", has_gap: gap,
+        samples: (body.last_seq + 1) * 16000}};
+    }
     return {};
   };
 }
@@ -357,6 +361,8 @@ async function checkRecorderSendsAndStops() {
     const stopped = Promise.all([stop.onclick(), stop.onclick()]);
     await settle();
     assert.equal(made.tracks[0].stopped, true, "release the microphone immediately");
+    assert.match(content(band()), /マイクを切りました。Macに録音を保存できたか確認しています/);
+    assert.equal(band().classList.contains("is-recording"), false);
     for (const op of ["audio.piece", "audio.stop"]) {
       assert.equal(posts.at(-1).op, op);
       assert.ok(sandbox.hasEditors(box), "the visit cannot finish while " + op + " is pending");
@@ -382,7 +388,7 @@ async function checkRecorderSendsAndStops() {
     assert.equal(made.tracks[0].stopped, true);
     assert.equal(made.contexts[0].closed, true);
     assert.equal(box.classList.contains("is-recording"), false);
-    assert.match(content(band()), /録音を止めました。/);
+    assert.match(content(band()), /録音を止めました。Macに録音を保存しました。訪問記録の保存は別です。/);
   });
 }
 
@@ -428,7 +434,7 @@ async function checkVisitCompletionWaitsForRecorder() {
     const stopped = button(band(), "録音を止める").onclick();
     await settle();
     await complete();
-    assert.match(content(form), /停止後にもう一度/);
+    assert.match(content(form), /Macに録音を保存できたか確認しています。確認が終わったら、もう一度「実施として記録」/);
     assert.doesNotMatch(content(band()), /会話を録音中/);
     assert.deepEqual(reviews, []);
     release();
@@ -489,7 +495,7 @@ async function checkReopenedVisitWaitsForRecorder() {
       assert.equal(box.recordingState(), "stopping");
       assert.doesNotMatch(content(box), /別の端末/);
       await complete();
-      assert.match(content(form), /停止後にもう一度/);
+      assert.match(content(form), /Macに録音を保存できたか確認しています。確認が終わったら、もう一度「実施として記録」/);
       assert.deepEqual(reviews, ["結果を待たずに閉じる"]);
       release();
       await settle();
@@ -620,12 +626,14 @@ async function checkStopDeadline() {
     await opened(box);
     await button(band(), "録音を止める").onclick();
     await settle();
+    assert.doesNotMatch(content(band()), /Macに録音を保存しました/, "a sealed empty segment is not saved sound");
     const deadlines = timers.pending.size;
+    let late;
     await opened(box);
     sandbox.hcPost = (op, body) => {
       if (op !== "audio.stop") return answer(op, body);
       posts.push({op, body});
-      return new Promise(() => {});
+      return new Promise(resolve => {late = resolve;});
     };
     const stop = button(band(), "録音を止める").onclick();
     await timers.advance(10000);
@@ -633,7 +641,10 @@ async function checkStopDeadline() {
     assert.equal(posts.filter(p => p.op === "audio.stop").length, 2, "one stop per recording, none past its deadline");
     assert.equal(deadlines, 0, "a completed stop releases the deadline");
     assert.equal(run("audioOwner"), null);
-    assert.match(content(band()), /届いていない区間/);
+    assertUnknownStop();
+    late({segment: {audio_id: 5, state: "sealed", has_gap: false, samples: 16000}});
+    await settle();
+    assertUnknownStop();
   });
 }
 
@@ -887,6 +898,11 @@ async function checkOneRecordingAtATimeOnThisDevice() {
   }, {stop: true});
 }
 
+function assertUnknownStop() {
+  assert.match(content(band()), /マイクを切りました。Macでの録音の停止と保存を確認できませんでした/);
+  assert.doesNotMatch(content(band()), /届いていない区間|録音を止めました|保存しました/);
+}
+
 async function checkAStopWithoutAConnectionStillEnds() {
   await withAudio(async saved => {
     const log = [], posts = [];
@@ -909,10 +925,10 @@ async function checkAStopWithoutAConnectionStillEnds() {
     await settle();
     await timers.advance(1000);
     assert.equal(posts.filter(post => post.op === "audio.stop").length, 0, "within the wait it is sent again");
-    // Past the wait, what is left is given up and the recording ends with a gap.
+    // Past the wait, the stop is sent as interrupted but its reply is still unknown.
     await reachDeadline();
     assert.deepEqual(posts.filter(post => post.op === "audio.stop").map(post => post.body.reason), ["interrupted"]);
-    assert.match(content(band()), /届いていない区間があります/);
+    assertUnknownStop();
     assert.equal(run("audioOwner"), null);
     // Hidden with nothing left to send while the last piece is still on its way: its lost answer ends it.
     posts.length = 0;
@@ -967,13 +983,13 @@ async function checkAStopWithoutAConnectionStillEnds() {
     button(band(), "録音を止める").onclick();
     await settle();
     assert.equal(posts.filter(post => post.op === "audio.stop").length, 1);
-    assert.match(content(band()), /録音を止めています/);
+    assert.match(content(band()), /保存できたか確認しています/);
     await reachDeadline();
     assert.equal(run("audioOwner"), null);
     assert.equal(silent.classList.contains("is-recording"), false);
     assert.equal(sandbox.hasEditors(silent), false);
     assert.equal(silent.getAttribute("aria-busy"), null);
-    assert.match(content(band()), /届いていない区間があります/);
+    assertUnknownStop();
     assert.equal(posts.filter(post => post.op === "audio.stop").length, 1, "the stop is not sent again past the wait");
   });
 }
@@ -1081,13 +1097,14 @@ async function checkRecorderKeepsItsEndWhenTheBoardIsGone() {
     assert.equal(made.tracks[0].stopped, true);
     assert.deepEqual(posts.filter(post => post.op === "audio.stop").length, 2, "the stop is tried again once");
     assert.equal(box.hidden, false);
-    assert.match(content(band()), /届いていない区間があります/, "the end of the recording stays in view");
-    assert.match(content(box), /届いていない区間があります/);
-    assert.doesNotMatch(content(box), /録音を止めています/);
+    assertUnknownStop();
+    assert.match(content(box), /停止と保存を確認できませんでした/);
+    assert.doesNotMatch(content(box), /保存できたか確認しています/);
     sandbox.api = async () => status({segments: [{audio_id: 5, state: "interrupted", seconds: 1, has_gap: true}]});
     await button(box, "もう一度読み込む").onclick();
     assert.ok(button(box, "ここから録音を始める"));
     assert.doesNotMatch(content(box), /読み込めませんでした/);
+    assert.match(content(box), /届いていない区間があります/);
     assert.equal(made.tracks.length, 1, "recovery needs a new start by the person");
   });
 }
