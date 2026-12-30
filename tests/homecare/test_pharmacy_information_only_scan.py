@@ -1,7 +1,9 @@
 """残薬確認（421）を含むお薬手帳を公開 prescription.scan で読み、残薬照合の件数と read_id の発行可否を確かめる。すべて合成。
 
-計上の条件は「この薬局の調剤で、医療関係者が記載した残薬確認」。421 の作成者欄（1=医療関係者、2=患者等、
-8=その他、9=不明）が 1 でないものは、同じ調剤の 5・11 が 1 でも医療関係者由来の件数に入れない。"""
+421 は本文を残さず、存在と件数だけを扱う。数えるかは属する調剤の出所（自局、5・11 の作成者）で決まり、
+421 自身の作成者（1=医療関係者、2=患者等、8=その他、9=不明）では絞らない。件数は医療関係者の確認件数ではない。
+以前の版は 1 だけを数える合否基準だったが、#1796（存在・件数のみ分離保持）と test_pharmacy_techo の
+test_notices_leave_counts_without_their_contents_or_entry_dates（作成者 8 も 1 件）に合わせて改めた。"""
 from __future__ import annotations
 
 from contextlib import closing
@@ -24,6 +26,7 @@ from rx_testkit import line
 from techo_testkit import INSTITUTION, PATIENT, encode, oral_rp
 
 NON_MEDICAL = ("2", "8", "9")
+BODY = "非転記の合成残薬"
 LINES = (False, True)  # 421 だけの調剤と、薬品行のある調剤
 # 院外処方箋（JAHIS11）の完全合成のコード。患者は台帳の合成患者と一致する。
 RX = ("\r\n".join([
@@ -33,11 +36,12 @@ RX = ("\r\n".join([
     "201,1,1,1,2,690000001,合成薬A錠５ｍｇ,2,1,錠", "281,1,1,1,1,合成の指示,"]) + "\r\n\x1a").encode("cp932")
 
 
-def book(*, date_by="1", pharmacy_by="1", residual_by=("1",), drugs=False, code="9000001", patient=True):
-    """調剤 1 回分。``residual_by`` は 421 レコードごとの作成者区分。"""
-    rows = ["JAHISTC08,1", *([PATIENT] if patient else []), f"5,R061201,{date_by}",
-            f"11,合成薬局 本店,13,4,{code},,,,{pharmacy_by}", *([INSTITUTION, *oral_rp(1)] if drugs else ()),
-            *(f"421,非転記の合成残薬{number},{creator}" for number, creator in enumerate(residual_by, 1))]
+def book(*, version="JAHISTC08,1", date_by="1", pharmacy_by="1", residual_by=("1",), drugs=False,
+         code="9000001", patient=True, notes=()):
+    """調剤 1 回分。``residual_by`` は 421 レコードごとの作成者区分、``notes`` は 421 の前に置く注意。"""
+    rows = [version, *([PATIENT] if patient else []), f"5,R061201,{date_by}",
+            f"11,合成薬局 本店,13,4,{code},,,,{pharmacy_by}", *([INSTITUTION, *oral_rp(1)] if drugs else ()), *notes,
+            *(f"421,{BODY}{number},{creator}" for number, creator in enumerate(residual_by, 1))]
     return encode(rows)
 
 
@@ -91,17 +95,22 @@ class InformationOnlyScanTest(unittest.TestCase):
         self.assertEqual(self.db.total_changes, before, "読取りで処方・交付・残薬を作った")
         return answer
 
-    def reconciled(self, answer):
-        """読取り結果を残薬照合へ渡す。件数だけが届き、実測の残薬や減数には変えない。"""
+    def projection(self, answer):
+        """読取り結果を残薬照合へ渡す。421 は件数だけが届き、本文・実測の残薬・減数には変わらない。"""
         before = self.db.total_changes
         result = adjustments.read(self.db, self.patient, self.prescription_id, techo_drafts=answer)
         self.assertEqual(self.db.total_changes, before)
+        self.assertNotIn(BODY, repr(answer) + repr(result))
         instructions = result["original_instructions"]
         self.assertIs(instructions["applied_reduction"], False)
         techo = instructions["techo_421"]
+        self.assertEqual(set(techo), {"present", "count", "converted_to_measured"})
         self.assertIs(techo["converted_to_measured"], False)
         self.assertIs(techo["present"], bool(techo["count"]))
-        return techo["count"]
+        return result
+
+    def reconciled(self, answer):
+        return self.projection(answer)["original_instructions"]["techo_421"]["count"]
 
     def test_own_information_only_record_keeps_a_count_without_a_draft_or_read_id(self):
         for staff in (self.clerk, self.admin):
@@ -111,7 +120,6 @@ class InformationOnlyScanTest(unittest.TestCase):
                 self.assertEqual(answer["drafts"], [])
                 self.assertEqual((answer["prescription_count"], answer["rp_count"], answer["line_count"]), (0, 0, 0))
                 self.assertEqual(answer["information_only_421"], 1)
-                self.assertNotIn("非転記の合成残薬", repr(answer))
                 self.assertEqual(self.reconciled(answer), 1)
                 # 同じコードの撮り直しで件数は増えない。
                 again = self.scan(book(), staff=staff, scan_id=answer["scan_id"])
@@ -136,33 +144,57 @@ class InformationOnlyScanTest(unittest.TestCase):
                 self.assertEqual(answer["blocked"], "institution_code_unset" if drugs else None)
                 self.assertEqual(self.reconciled(answer), 0)
 
-    def test_non_medical_dispensing_header_is_never_counted_or_issued(self):
-        for field in ("date_by", "pharmacy_by"):
-            for creator in NON_MEDICAL:
-                for drugs in LINES:
-                    with self.subTest(field=field, creator=creator, drugs=drugs):
-                        answer = self.scan(book(**{field: creator}, drugs=drugs))
-                        self.assertNotIn("information_only_421", answer)
-                        self.assertEqual(read_ids(answer), [])
-                        self.assertEqual([d["blocked"] for d in answer["drafts"]],
-                                         ["creator_unverified"] if drugs else [])
-                        self.assertEqual(self.reconciled(answer), 0)
-
-    def test_a_non_medical_421_under_a_medical_header_is_not_counted(self):
-        for creator in NON_MEDICAL:
+    def test_a_dispensing_without_medical_provenance_is_never_counted_or_issued(self):
+        cases = [(field, creator) for field in ("date_by", "pharmacy_by") for creator in NON_MEDICAL]
+        for field, creator in cases:
             for drugs in LINES:
-                with self.subTest(creator=creator, drugs=drugs):
-                    answer = self.scan(book(residual_by=(creator,), drugs=drugs))
-                    # 薬品行は医療関係者の記載なので、処方の初期値と read_id は従来どおり発行する。
-                    self.assertEqual(len(read_ids(answer)), int(drugs))
+                with self.subTest(field=field, creator=creator, drugs=drugs):
+                    answer = self.scan(book(**{field: creator}, drugs=drugs))
+                    self.assertNotIn("information_only_421", answer)
+                    self.assertEqual(read_ids(answer), [])
+                    self.assertEqual([d["blocked"] for d in answer["drafts"]],
+                                     ["creator_unverified"] if drugs else [])
                     self.assertEqual(self.reconciled(answer), 0)
 
-    def test_mixed_421_creators_count_only_the_medical_record(self):
+    def test_a_patient_handover_is_not_this_pharmacy_dispensing(self):
         for drugs in LINES:
             with self.subTest(drugs=drugs):
-                answer = self.scan(book(residual_by=("1", "2", "8", "9"), drugs=drugs))
+                answer = self.scan(book(version="JAHISTC08,2", residual_by=("2",), drugs=drugs))
+                self.assertEqual(answer["blocked"], "not_dispensed_here")
+                self.assertNotIn("information_only_421", answer)
+                self.assertEqual(read_ids(answer), [])
+                self.assertEqual(self.reconciled(answer), 0)
+
+    def test_the_421_creator_changes_neither_the_count_nor_anything_else(self):
+        for drugs in LINES:
+            baseline = self.scan(book(residual_by=("1",), drugs=drugs))
+            expected = self.projection(baseline)
+            for creator in NON_MEDICAL:
+                with self.subTest(creator=creator, drugs=drugs):
+                    answer = self.scan(book(residual_by=(creator,), drugs=drugs))
+                    self.assertEqual(self.reconciled(answer), 1)
+                    self.assertEqual(self.projection(answer), expected)
+                    self.assertEqual(answer.get("information_only_421", 0), int(not drugs))
+                    self.assertEqual(len(read_ids(answer)), int(drugs))
+                    self.assertEqual([(d["blocked"], d["record"]) for d in answer["drafts"]],
+                                     [(d["blocked"], d["record"]) for d in baseline["drafts"]])
+
+    def test_every_421_record_is_counted_whoever_wrote_it(self):
+        for drugs in LINES:
+            with self.subTest(drugs=drugs):
+                answer = self.scan(book(residual_by=("1", *NON_MEDICAL), drugs=drugs))
                 self.assertEqual(len(read_ids(answer)), int(drugs))
-                self.assertEqual(self.reconciled(answer), 1)
+                self.assertEqual(self.reconciled(answer), 4)
+
+    def test_patient_written_cautions_leave_the_drug_lines_usable(self):
+        notes = ("401,非転記の合成注意,2",)
+        plain, = self.scan(book(residual_by=(), drugs=True))["drafts"]
+        answer = self.scan(book(residual_by=("2",), drugs=True, notes=notes))
+        draft, = answer["drafts"]
+        self.assertEqual((draft["blocked"], draft["record"]), (None, plain["record"]))
+        self.assertTrue(draft["read_id"])
+        self.assertNotIn("非転記の合成注意", repr(answer))
+        self.assertEqual(self.reconciled(answer), 1)
 
     def test_drug_lines_carry_the_count_on_the_draft_and_issue_a_read_id(self):
         answer = self.scan(book(drugs=True))
