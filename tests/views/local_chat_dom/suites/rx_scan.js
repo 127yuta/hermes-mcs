@@ -254,6 +254,18 @@ async function checkScanDocumentRefusal() {
     assert.match(status(), /この薬局が調剤した記録ではありません/);
     assert.ok(button(panel, "処方入力へ").hidden);
     assert.equal(starts().length, 0);
+    const mixed = {...fixture.complete, information_only_421: 1, document_blocked: "not_dispensed_here"};
+    await photo(mixed);
+    assert.match(status(), /この薬局が調剤した記録ではありません。.*続けて撮ってください/);
+    assert.equal(button(panel, "処方入力へ").hidden, false);
+    await button(panel, "別の紙を撮る").onclick();
+    assert.doesNotMatch(status(), /この薬局が調剤/);
+    await photo({...mixed, prescription_count: 3, drafts: [...mixed.drafts,
+      {blocked: "not_dispensed_here"}, {blocked: "not_own_pharmacy"}]});
+    assert.equal(status().match(/この薬局が調剤/g)?.length, 1);
+    assert.match(status(), /別の薬局が調剤/);
+    await button(panel, "処方入力へ").onclick();
+    assert.deepEqual(starts()[0].body.read_ids, [mixed.drafts[0].read_id]);
   } finally {restore();}
 }
 

@@ -342,7 +342,9 @@ function openScan(patientId, onDraft, current, onClose) {
     } else {
       if (data.drafts.length !== data.prescription_count) throw new Error();
       parts.push("累計　処方" + data.prescription_count + "件・RP" + data.rp_count + "・薬品" + data.line_count + "行");
-      parts.push(...new Set(data.drafts.filter(d => d.blocked).map(d => RX_SCAN_BLOCK[d.blocked] || "使えない処方があります。")));
+      const refusals = new Set(data.drafts.filter(d => d.blocked).map(d => RX_SCAN_BLOCK[d.blocked] || "使えない処方があります。"));
+      if (RX_SCAN_BLOCK[data.document_blocked]) refusals.add(RX_SCAN_BLOCK[data.document_blocked]);
+      parts.push(...refusals);
       const next = new Map(), ids = new Set();
       for (const draft of data.drafts) {
         if (draft.blocked === "already_registered") showRegistered(draft);
@@ -362,8 +364,8 @@ function openScan(patientId, onDraft, current, onClose) {
         parts.push("お薬手帳は参照用です。処方箋の登録状況を確認してください。");
         drafts = [];
       }
-      if (!data.drafts.length) parts.push(RX_SCAN_BLOCK[data.document_blocked] || "処方の情報がありません。原本を確認してください。");
-      else parts.push("同じ資料にほかのQRがあれば、続けて撮ってください。");
+      if (data.drafts.length) parts.push("同じ資料にほかのQRがあれば、続けて撮ってください。");
+      else if (!refusals.size) parts.push("処方の情報がありません。原本を確認してください。");
     }
     status.textContent = parts.join("　");
     refresh();

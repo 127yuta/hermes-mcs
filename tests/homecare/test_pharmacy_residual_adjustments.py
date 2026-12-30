@@ -12,6 +12,7 @@ import pharmacy_jahis_rx as jahis_rx
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as rx
 import pharmacy_read_draft as read_draft
+import pharmacy_read_session as read_session
 import pharmacy_receipts as receipts
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_techo as techo
@@ -255,6 +256,27 @@ def test_techo_421_keeps_only_accepted_documents_across_simultaneous_and_added_s
         for mismatch in (scan(desk, [own, wrong, denied]), scan(desk, [wrong], scan_id=first["scan_id"])):
             assert mismatch["blocked"] == "patient_mismatch"
             check(mismatch, 0, [own, wrong])
+
+
+def test_techo_document_refusal_survives_valid_prescriptions(db, monkeypatch):
+    with synthetic_ledger(db, monkeypatch) as desk:
+        info = [*example()[:4], "421,自局合成,1"]
+        own = encode(info)
+        denied = encode(["JAHISTC08,2", *info[1:]])
+        valid = encode(example())
+        second = encode(example(date="R061202"))
+        for first, added in (([own, denied, valid], []), ([valid], [denied, own]),
+                             ([denied, own], [valid]), ([valid, denied], [second])):
+            result = scan(desk, first)
+            if added:
+                result = scan(desk, added, scan_id=result["scan_id"])
+            docs = first + added
+            for answer in (result, scan(desk, docs, scan_id=result["scan_id"])):
+                assert answer["blocked"] is None and answer["document_blocked"] == "not_dispensed_here"
+                assert answer.get("information_only_421", 0) == int(own in docs)
+                assert len(answer["drafts"]) == answer["prescription_count"] == (2 if second in docs else 1)
+                assert all(d["read_id"] and d["record"] and not d["blocked"] for d in answer["drafts"])
+            read_session.discard({"scan_id": result["scan_id"]}, staff_id=desk["clerk"], store=desk["store"])
 
 
 @pytest.mark.parametrize("names, scope, positions", [
