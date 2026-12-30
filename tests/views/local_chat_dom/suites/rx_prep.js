@@ -54,10 +54,15 @@ async function checkOnetimePackaging() {
     button(grid.prepPanel, "やめる").click();
     const original = JSON.stringify(grid.collect());
     get(grid).click();
-    assert.match(content(grid.legend), /見本錠A.*見本錠B.*朝は別包。次回はこの変更を引き継ぎません/);
+    assert.match(content(get(grid).parentNode.nextElementSibling), /見本錠A.*見本錠B.*朝は別包 → 次回はこの変更を引き継ぎません/);
+    assert.ok(get(grid).previousElementSibling === grid.prepTarget("prep_groups", 1));
+    assert.match(get(grid).getAttribute("aria-label"), /^印を外す.*今回だけ.*次回はこの変更を引き継ぎません/);
     assert.equal(get(grid).getAttribute("aria-pressed"), "true");
     assert.equal(document.activeElement, get(grid));
     get(grid).click();
+    assert.equal(get(grid).textContent, "今回だけ");
+    assert.ok(document.activeElement === get(grid));
+    assert.doesNotMatch(content(grid.legend), /次回は/);
     assert.equal(JSON.stringify(grid.onetime.request()), "{}");
     assert.equal(JSON.stringify(grid.collect()), original);
     get(grid).click();
@@ -151,12 +156,16 @@ async function checkOnetimePackaging() {
       w.apply();
       return w.grid;
     };
-    for (const reason of ["light", "moisture"]) assert.equal(get(await exclude(reason)), null);
+    for (const reason of ["light", "moisture", "physician", "size", "shape", "prn", "other"]) {
+      assert.ok(!get(await exclude(reason)), reason);
+    }
     assert.equal(get(await exclude("preference", {entry_method: "read"})), null);
     const outside = await exclude("preference");
+    assert.ok(get(outside).previousElementSibling === outside.prepTarget("exclusions", 2));
+    assert.match(content(get(outside).previousElementSibling), /薬剤2.*朝.*包外.*本人や家族の希望/);
     const unchanged = JSON.stringify(outside.collect());
     get(outside).click();
-    assert.match(content(outside.legend), /見本錠B.*朝は包外。次回はこの変更を引き継ぎません/);
+    assert.match(content(outside.legend), /見本錠B.*朝は包外 → 次回はこの変更を引き継ぎません/);
     const asked = outside.onetime.request().onetime;
     assert.equal(JSON.stringify(asked), '{"exclusion_positions":[2]}');
     get(outside).click();
@@ -294,6 +303,7 @@ async function checkOnetimePackaging() {
     split.apply();
     assert.equal(split.grid.legend.querySelectorAll("[aria-pressed]").length, 1);
     get(split.grid).click();
+    assert.match(content(get(split.grid).parentNode.nextElementSibling), /見本錠B.*夕は別包 → 次回はこの変更を引き継ぎません/);
     assert.match(get(split.grid).getAttribute("aria-label"), /見本錠B.*夕は別包/);
     const selected = split.grid.onetime.request().onetime.group_nos;
     assert.equal(selected.length, 1);
@@ -318,6 +328,24 @@ async function checkOnetimePackaging() {
     const packed = await change({...record, lines: record.lines.map(line => ({...line, one_pack: null})),
       prep_groups: [{...record.prep_groups[0], kind: "separate"}]}, {}, "one_pack");
     assert.match(get(packed.grid).getAttribute("aria-label"), /朝は一包化/);
+    get(packed.grid).click();
+    assert.match(content(packed.grid.legend), /朝は一包化 → 次回はこの変更を引き継ぎません/);
+    const protectedLine = await exclude("preference");
+    const staleChoice = get(protectedLine);
+    const switched = () => ({medication_changes: [{relation: "switch", previous: {position: 2}}]});
+    protectedLine.medication.collect = switched;
+    staleChoice.click();
+    assert.equal(JSON.stringify(protectedLine.onetime.request()), "{}");
+    protectedLine.changed();
+    assert.ok(!get(protectedLine), "a switch source cannot be exempted");
+    const alreadyChosen = await exclude("preference");
+    get(alreadyChosen).click();
+    alreadyChosen.medication.collect = switched;
+    assert.equal(JSON.stringify(alreadyChosen.onetime.request()), '{"onetime":{"group_nos":[]}}');
+    alreadyChosen.changed();
+    button(alreadyChosen.legend, "指定を外す").click();
+    assert.equal(JSON.stringify(alreadyChosen.onetime.request()), "{}");
+    assert.equal(alreadyChosen.collect().lines[1].pack_exclusion, "preference");
     for (const source of [{entry_method: "read"}, {paper_origin: {lines: record.lines}}, {instruction_state: "unreadable"},
       {instructions: [{kind: "packing", origin: {kind: "manual"}, targets: [{scope: "line", number: 1}], status: "confirmed",
         value: {method: "one_pack"}, starts_on: "2026-11-20", ends_on: "2026-11-23"}]},
