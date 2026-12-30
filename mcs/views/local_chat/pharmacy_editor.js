@@ -1272,7 +1272,8 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     visit.parked = true;
     visit.pending = null;
   };
-  const valid = () => point && !rxEntryCovered() && !check && point.current() && form.contains(point.field) &&
+  const valid = () => point && !rxEntryCovered() && !check && point.canReturn() &&
+    (point.verified || point.otherDrug?.()) && form.contains(point.field) &&
     rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
   // The prescription read can still be pending when the next interruption
   // captures the updated patient. Retire the old cursor as soon as we know.
@@ -1306,11 +1307,11 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
       return;
     }
     check = null;
-    if (visit.resume(data) === false) {
-      point = null;
-      if (decision.current()) invalidate();
-    }
+    // A failed answer check retires approval even when another drug is still editable.
+    const verified = visit.resume(data) !== false;
+    if (!verified && decision.current()) invalidate();
     resumePreview?.();
+    if (point) point.verified = verified;
     if (!valid()) return clear();
     status.textContent = point.note;
     retry.hidden = true;
@@ -1332,6 +1333,26 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
   };
   retry.onclick = () => {
     if (check && visible() && !guide.hidden) return compare(check);
+  };
+  // A split names drugs by their original positions. Only offer a return independent
+  // of that answer when the same other drugs are still selected in the same edition.
+  const otherDrugReturn = (pending, targets, row) => {
+    const split = grid.rpSplit;
+    if (!split || !rxProfession()) return;
+    const drugs = targets || (row ? [row] : []);
+    const changed = new Set(split.days_by_line.map(item => item.position));
+    const source = grid.viewSource();
+    if (!drugs.length || drugs.some(drug => !source?.lines[drug.loadedPosition - 1] || changed.has(drug.loadedPosition))) return;
+    const scope = grid.evidenceScope();
+    const saved = drugs.map(drug => ({drug, key: drug.dataset.key, ordinal: drug.loadedPosition, rp: grid.rpOf(drug)}));
+    return () => {
+      if (grid.rpSplit !== split || !scope()) return false;
+      const selected = targets ? pending.rxTargets() : drugs;
+      return selected.length === saved.length && saved.every(({drug, key, ordinal, rp}, i) =>
+        drug === selected[i] && grid.table.contains(drug) && grid.rpOf(drug) === rp &&
+        drug.dataset.key === key && drug.loadedPosition === ordinal && !drug.editingProduct &&
+        ["drug_name", "drug_code", "code_system"].every(k => drug.inputs[k].value.trim() === (source.lines[ordinal - 1][k] || "")));
+    };
   };
   form.entryVisibility = (hidden, parked = false) => {
     if (!hidden) {
@@ -1364,7 +1385,8 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     const label = pending?.rxLabel || (field.closest(".rx-med-editor") ? "薬の変更" : RX_IX_KINDS[kind]?.split("（")[0]);
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
       form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
-    point = {field, note, current: interrupted.canReturn, blurred: interrupted.blurred,
+    const {canReturn, blurred} = interrupted;
+    point = {field, note, canReturn, blurred, otherDrug: otherDrugReturn(pending, targets, row),
       value: field.value, checked: field.checked,
       start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
   };
@@ -1428,6 +1450,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const form = el("form", null, "rx-form rx-workspace actor-restricted", {noValidate: true});
   form.actorTurn = 0;
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
+  const splitSaveWarning = "照会の回答か訂正元を確認できないため、保存していません。入力は残っています。";
   const warn = text => {message.dataset.tone = "warn"; message.textContent = text;};
   const identity = () => rxPatient(patientId);
   const context = el("div", null, "rx-context");
@@ -3081,6 +3104,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
+    if (!grid.rpSplit && message.textContent === splitSaveWarning) message.textContent = "";
     defaults?.refresh();
     if (message.textContent === defaults?.error || message.textContent === RX_EARLY_DISPENSING ||
         message.textContent === referenceError || message.textContent === temporaryWarning) message.textContent = "";
@@ -4300,7 +4324,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const verified = await approval.prepare(() => grid.splitEvidence?.compare(true));
         if (!verified || !reviewCurrent() || !canSendChoice(choice.confirm, joined) ||
             dispensingReads?.superseded(books)) {
-          return endReview("照会の回答か訂正元を確認できないため、保存していません。入力は残っています。");
+          return endReview(splitSaveWarning);
         }
       }
       if (sample) body.entry_stats = sample;

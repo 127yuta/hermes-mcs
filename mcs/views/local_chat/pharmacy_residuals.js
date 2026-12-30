@@ -692,11 +692,13 @@ function residualSplitEvidence(form, rx) {
           (rx.lines[i].position == null || rx.lines[i].position === key))) return;
     return data;
   };
-  let adopted = null, generation = 0;
+  const received = form.querySelector('[name="received_at"]');
+  let adopted = null, generation = 0, checkScope = null;
   const notice = el("div", null, "rx-undo-bar rx-evidence-status", {role: "status", hidden: true});
   form.querySelector(".rx-entry-return").after(notice);
   const pause = () => {
     generation++;
+    checkScope = null;
     notice.hidden = true;
     notice.replaceChildren();
   };
@@ -733,12 +735,13 @@ function residualSplitEvidence(form, rx) {
     apply();
     return true;
   };
-  const available = basis => basis && adopted === basis && grid.rpSplit === basis.split &&
-    basis.allowed() && basis.owner.visible() && basis.owner.writable() && rxProfession();
-  const report = (basis, data, saving) => {
+  const ownsSplit = basis => grid.rpSplit === basis.split && grid.viewSource() === rx &&
+    basis.owner.visible() && basis.owner.writable() && rxProfession();
+  const available = basis => basis && adopted === basis && basis.allowed() && ownsSplit(basis);
+  const report = (scope, basis, data) => {
     const rows = data?.targets;
     const axes = ["packaging", "dates", "current_quantity", "old_packet_impact"];
-    const checked = data?.comparable === true && typeof data.revision_changed === "boolean" && rows && !Array.isArray(rows) &&
+    const checked = basis && data?.comparable === true && typeof data.revision_changed === "boolean" && rows && !Array.isArray(rows) &&
       basis.targets.every(t => rows[t.position]?.target_id === t.position) &&
       Object.entries(rows).every(([key, item]) => basis.rows.has(item?.target_id) && key === String(item.target_id) &&
         ["changed", "unchanged"].includes(item.status) &&
@@ -746,8 +749,9 @@ function residualSplitEvidence(form, rx) {
         (item.status === "changed") === axes.some(axis => item.axes[axis].status === "changed"));
     const changed = checked && Object.values(rows).filter(item => item.status === "changed");
     if (checked && data.status === "unchanged" && !changed.length) return true;
-    const context = saving ? "保存前の照合" : "中断後の照合";
+    const context = scope.saving ? "保存前の照合" : "中断後の照合";
     const known = data?.status === "changed" && changed?.length;
+    checkScope = scope;
     notice.hidden = false;
     notice.append(el("strong", context + (known ? "　回答・反映先に変更" :
       "　回答を比較できません。訂正元を確認してください。"), "hc-caution"));
@@ -775,15 +779,32 @@ function residualSplitEvidence(form, rx) {
     }
     return false;
   };
+  // Only the scope of a pending check or its warning can survive the loss of
+  // the handle. Never keep the old answer, row bindings or jump links.
+  const currentCheck = scope => scope.split && ownsSplit(scope) && form.reviewPatient();
+  const unavailable = scope => currentCheck(scope) ? report(scope, null, null) : false;
   const compare = async saving => {
     pause();
     const basis = adopted, turn = generation;
+    const scope = {split: grid.rpSplit, owner: basis?.owner || rxWriteScope(form, rx.patient_id, rx),
+      receivedAt: received.value, saving};
+    if (!basis) return unavailable(scope);
     if (!available(basis)) return false;
+    checkScope = scope;
     const data = await post("compare", {recheck_id: basis.id});
-    return turn === generation && available(basis) && report(basis, data, saving);
+    if (turn !== generation) return false;
+    checkScope = null;
+    return available(basis) && report(scope, basis, data);
   };
   return {prepare, capture, compare, clear, pause, refresh: () => {
-    if (adopted && (grid.rpSplit !== adopted.split || !adopted.owner.current() || !adopted.allowed())) clear();
+    if (!adopted) {
+      if (checkScope && !currentCheck(checkScope)) clear();
+      return;
+    }
+    if (grid.rpSplit === adopted.split && adopted.owner.current() && adopted.allowed()) return;
+    const scope = checkScope;
+    clear();
+    if (scope && received.value !== scope.receivedAt) unavailable(scope);
   }};
 }
 

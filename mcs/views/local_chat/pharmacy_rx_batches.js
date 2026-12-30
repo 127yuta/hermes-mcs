@@ -276,7 +276,7 @@ function rxBatchHistory(grid, home = null) {
     bar.replaceChildren();
   };
   const warn = text => bar.replaceChildren(el("span", text));
-  const remember = (summary, operation, groups, apply) => {
+  const remember = (summary, operation, groups, apply, blockedHint) => {
     if (home && bar.parentNode !== home) home.append(bar);
     const scope = grid.operationScope();
     const snapshot = () => {
@@ -292,7 +292,15 @@ function rxBatchHistory(grid, home = null) {
     let running = false;
     undo.onclick = () => {
       if (running || bar.querySelector("button") !== undo) return;
-      if (!scope()) return undo.checkPrepUndo?.();
+      if (!scope()) {
+        const reason = blockedHint?.();
+        if (reason) {
+          hint.remove();
+          bar.append(reason);
+          reason.scrollIntoView?.({block: "nearest"});
+        }
+        return undo.checkPrepUndo?.();
+      }
       const pending = rxBatchPendingInput(grid);
       if (pending) {
         hint.textContent = pending === grid.instructionInput ? "追加指示の「やめる」を選び、閉じてから戻してください。" :

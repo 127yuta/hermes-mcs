@@ -1814,6 +1814,15 @@ function rxGrid(record, options = {}) {
     }
     grid.rpSplit = request;
     edited();
+    const form = table.closest("form"), received = form.querySelector('[name="received_at"]');
+    const receivedAt = received.value, canEdit = grid.changeScope(), sameEdition = grid.editionScope();
+    const reason = el("span", "受付日時が変わったため、剤の分離を戻せません。「受付・処方元」で確認し、分離時の日時が正しければ元に戻してから再度お試しください。");
+    const dismiss = () => reason.remove();
+    const blockedHint = () => {
+      if (grid.rpSplit !== request || received.value === receivedAt || !canEdit() || !sameEdition() || !form.reviewPatient()) return;
+      received.addEventListener("input", dismiss, {once: true});
+      return reason;
+    };
     grid.history.remember(title + "の回答に合わせて剤を分けました。未保存です。", "剤の分離", parts, unchanged => {
       if (grid.rpSplit !== request || !parts.every(unchanged)) {
         return {note: "分けた剤の内容が変わりました。入力を残しています。訂正元と照合してください。"};
@@ -1826,7 +1835,7 @@ function rxGrid(record, options = {}) {
       source.applyKind();
       delete grid.rpSplit;
       return {focus};
-    });
+    }, blockedHint);
     grid.history.bar.querySelector("button").focus();
   };
 

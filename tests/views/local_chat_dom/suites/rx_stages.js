@@ -135,3 +135,4 @@ async function checkDoseReviewReturn() {
 }
 
 module.exports = [checkPrescriptionStages, checkCorrectionStages, checkDoseReviewReturn].map(check => whenPharmacy(collected(check.name, check)));
+module.exports.push(whenPharmacy(collected("1790 照会回答の変更後も別の薬の未反映の指示へ戻る", require("../rx_split_return"))));
