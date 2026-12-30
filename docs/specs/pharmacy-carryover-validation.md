@@ -95,17 +95,17 @@
 
 `preserve_correction(before, patch)` は引継ぎ情報を送らない旧画面からメモを訂正しても、その画面で扱えない項目を保存時のまま残す。対象行、処方元、定期・臨時の区分などを変える訂正は `stale_client` で止める。`copy_row_ids` を送る場合は全行が訂正直前の同じ位置に対応する必要がある。明細が同じでも、行を手入力に戻す `null` が含まれていれば止める。
 
-新規登録の再送は再照合の前に `check_replay(body, receipt, current, staff_id=...)` で判定する。`body` には検査済みの `actor` を含める。`receipt` は元の受付番号 `request_key`、受付時の `digest`、登録結果の `record` を含み、`current` はその処方の最新の有効版とする。
+検証モジュールの `check_replay(body, receipt, current, staff_id=...)` は、新規登録の再送を再照合の前に判定する。[登録の接続](#登録と期間確定への接続)はこの関数と `preserve_correction` を呼ばず、再送は受付番号の控えで判定する。`body` には検査済みの `actor` を含める。`receipt` は元の受付番号 `request_key`、受付時の `digest`、登録結果の `record` を含み、`current` はその処方の最新の有効版とする。
 
 元の受付記録と処方がともにない初回は `False`、同じ番号・同じ本体かつ登録時と同じ患者・処方・版なら `True` を返す。版が進んだ場合や取消後は `version_conflict` とし、別の番号で作り直さない。受付番号の有効期限、職員と閲覧範囲の検査、保存処理は従来どおり呼出元が担う。
 
 ## 登録と期間確定への接続
 
-[接続モジュール](../../mcs/homecare/pharmacy/pharmacy_carryover_registration.py)は、通常登録、手帳との同時登録（`dispensing_link`）、期間確定の取引内で根拠を読み直す。`carryover` を送らない要求の扱いは変わらない。
+[接続モジュール](../../mcs/homecare/pharmacy/pharmacy_carryover_registration.py)は通常登録、手帳との同時登録（`dispensing_link`）、期間確定の取引内で根拠を読み直す。`carryover` を送らない要求の扱いは変わらない。
 
 ### 送る項目と返る項目
 
-`prescription.preview` と `prescription.create` は、前掲の形の `carryover` を受け付ける。接続で使える範囲は次のとおり。
+`prescription.preview` と `prescription.create` は前掲の形の `carryover` を受け付ける。接続で使える範囲は次のとおり。
 
 | 項目 | 指定できる値 |
 | --- | --- |
@@ -114,11 +114,11 @@
 | `on`、`through` | サーバーの[継続判定](pharmacy-regular-continuation.md)がその行に出した自動の開始日と終了日 |
 | `default`、`adjustment` | 指定できない |
 
-サーバーは今回の下書きの開始日と終了日を空にして継続判定を適用する。対象の行が自動の初期値にならない場合や、前回の処方、版、行、日付が要求と違う場合は `carryover` の誤りとして拒否する。前回の期間が確定していない行は採用できない。今回か前回の処方が紙に由来する場合も拒否する。
+サーバーは今回の下書きの開始日と終了日を空にして継続判定を適用する。対象の行が自動の初期値にならない場合や、前回の処方、版、行、日付が要求と違う場合は `carryover` の誤りとして拒否する。前回の期間が確定していない行は採用できない。今回か前回の処方に紙の原指示がある場合と、紙の処方QRから読み取った場合も拒否する。
 
 プレビューの `digest` は、引継ぎを含む確認値になる。この値を `expected_digest` として、`request_key` とともに `prescription.create` に送る。手帳との同時登録では、同時登録の確認値を引継ぎの確認値が包む。確認の後に根拠が変わると `expected_digest` の不一致になり、処方、調剤作業、監査を何も残さない。失効した対象と理由は返さない。`prescription.update` は `carryover` を受け付けない。
 
-再送は、ほかの新規登録と同じ受付番号の控えで判定する。同じ本体なら最初の登録結果を返す。
+再送はほかの新規登録と同じ受付番号の控えで判定する。同じ本体なら最初の登録結果を返す。
 
 ### 保存する値と期間確定
 

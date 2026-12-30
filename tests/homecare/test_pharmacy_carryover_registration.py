@@ -10,6 +10,7 @@ from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_absences
 import homecare_testkit as kit
+import pharmacy_carryover_registration as registration
 import pharmacy_prescriptions as prescriptions
 import pharmacy_receipts
 from test_pharmacy_medication_changes import _drug, _world
@@ -163,6 +164,12 @@ class CarryoverRegistration(TestCase):
         self.admission()
         self.confirm(record)
 
+    def rejected_adoption(self, carryover, values=None):
+        """確認ダイジェストを使わないプレビューで、引継ぎ自体の拒否を確かめる。"""
+        with self.assertRaises(InvalidFields) as caught:
+            self.w.write("prescription.preview", {"values": values or self.values(), "carryover": carryover})
+        self.assertEqual(caught.exception.fields, ["carryover"])
+
     def test_requests_the_server_cannot_prove_are_refused(self):
         good = self.body()
         cases = {
@@ -175,18 +182,36 @@ class CarryoverRegistration(TestCase):
         }
         for name, change in cases.items():
             with self.subTest(name=name):
-                body = deepcopy(good)
-                body["carryover"]["targets"][0].update(change)
-                self.refused(InvalidFields, body)
+                carryover = self.adopted()
+                carryover["targets"][0].update(change)
+                self.rejected_adoption(carryover)
         with self.subTest(name="request_key"):
             self.refused(InvalidFields, {key: value for key, value in good.items() if key != "request_key"})
-        with self.subTest(name="paper"):
-            with patch("pharmacy_carryover_registration._source",
-                       return_value={"paper_origin": {"original": "合成"}}):
-                self.refused(InvalidFields, good)
-        with self.subTest(name="update"), self.assertRaises(InvalidFields):
+        with self.subTest(name="update"), self.assertRaises(InvalidFields) as caught:
             self.w.write("prescription.update", {"id": self.old["prescription_id"], "values": {},
                                                  "expected_version": self.old["version"], "carryover": {}})
+        self.assertEqual(caught.exception.fields, ["carryover"])
+
+    def test_paper_on_either_side_is_refused(self):
+        paper = {"expires_on": "2026-12-20"}
+        self.rejected_adoption(self.adopted(), self.values(paper_origin=paper))
+        # 処方QRで読み取った前回は、原指示の欄がなくても紙に由来する。読取元は保存後に変えられないので読取りを差し替える。
+        source = registration._source
+        with patch("pharmacy_carryover_registration._source",
+                   side_effect=lambda db, key: {**source(db, key), "read_source_kind": "rx"}):
+            self.rejected_adoption(self.adopted())
+        self.w.write("prescription.preview", {"values": self.values(), "carryover": self.adopted()})
+        self.old = self.confirm(self.w.create("2026-12-02", [
+            _drug(name, days=6, started_on="2026-12-02", ended_on="2026-12-07") for name in "AB"],
+            paper_origin=paper))
+        self.rejected_adoption(self.adopted())
+
+    def test_another_date_in_the_same_rp_blocks_the_adoption(self):
+        values = self.values()
+        values["lines"][1].update(started_on="2026-12-09", ended_on="2026-12-15")
+        with self.assertRaises(InvalidFields) as caught:
+            self.w.write("prescription.preview", {"values": values, "carryover": self.adopted(lines=(1,))})
+        self.assertEqual(caught.exception.fields, ["lines.2.ended_on", "lines.2.started_on"])
 
     def test_an_unconfirmed_previous_period_has_no_proposal(self):
         self.old = self.w.update(self.old, lines=[_drug(key, days=7, started_on="2026-12-02",

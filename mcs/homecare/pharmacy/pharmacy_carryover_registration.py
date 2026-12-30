@@ -89,8 +89,15 @@ def _proofs(source, residual, events, previous, target):
     return {name: payload_hash(value) for name, value in facts.items()}
 
 
+def _from_paper(rx):
+    """紙の原指示を持つ処方と、紙の処方QRから読み取った処方。後者は原指示の欄がない場合もある。"""
+    return bool(rx.get("paper_origin")) or rx.get("read_source_kind") == "rx"
+
+
 def _proposals(db, draft, ctx):
-    """期間を空にした今回の下書きに、サーバーの継続判定を適用する。入力済みの日付は提案の根拠にしない。"""
+    """期間を空にした今回の下書きに、サーバーの継続判定を適用する。入力済みの日付は提案の根拠にしない。
+
+    同じ剤の行が違う日付を持つ下書きは、この前の共通の検査が拒否する。"""
     blank = {**draft, "lines": [{**line, **dict.fromkeys(FIELDS)} for line in draft["lines"]]}
     return {row["position"]: row for row in continuation.read(db, blank, ctx)["lines"]}
 
@@ -113,12 +120,12 @@ def review_registration(db, body, draft, read, ctx, *, base):
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
     source = _source(db, key)
     # 紙の原指示の未解決一覧は保存していないので、紙に由来する処方は解決済みとみなさない。
-    _require(not draft.get("paper_origin") and not source.get("paper_origin"))
     current = {**draft, "effective_source_id": draft["source_id"], "voided_at": None,
                "entry_method": "read" if read is not None else "copy" if draft.get("copied_from") else "manual"}
     if read is not None:
         fields = reads.prescription_fields(read, draft["issued_on"])
         current.update({name: fields[name] for name in ("read_source_kind", "read_source_version")})
+    _require(not _from_paper(current) and not _from_paper(source))
     proposals, windows = _proposals(db, draft, ctx), []
     events = _events(db, source, None, draft["issued_on"])
     residual = _residual(db, source, None)
