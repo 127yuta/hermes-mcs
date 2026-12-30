@@ -17,6 +17,7 @@ import pharmacy_directions as directions
 import pharmacy_expected as expected
 from pharmacy_medication_changes import product
 import pharmacy_medication_review as review
+from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_history as regular_history
 from pharmacy_residuals import day_reasons
@@ -174,7 +175,7 @@ def _excluded(current, cur_line, prev_rx, prev_line, role, match_status):
         reasons.append("new_or_added_line" if match_status in ("new", "added") else "no_previous_match")
     if reason := _non_regular_oral_reason(cur_line):
         reasons.append(reason)
-    if _has_special_schedule(cur_line):
+    if not cur_line.get(PAPER_SCHEDULE_UNTRANSCRIBED) and _has_special_schedule(cur_line):
         reasons.append("special_schedule")
     if isinstance(prev_rx, dict) and prev_rx.get("prescription_kind") != "regular":
         reasons.append("previous_temporary_prescription" if prev_rx.get("prescription_kind") == "temporary"
@@ -186,7 +187,7 @@ def _excluded(current, cur_line, prev_rx, prev_line, role, match_status):
             reasons.append("previous_non_continuable_role")
         if reason := _non_regular_oral_reason(prev_line):
             reasons.append(f"previous_{reason}")
-        if _has_special_schedule(prev_line):
+        if not prev_line.get(PAPER_SCHEDULE_UNTRANSCRIBED) and _has_special_schedule(prev_line):
             reasons.append("previous_special_schedule")
     return reasons
 
@@ -215,6 +216,8 @@ def evaluate_line(current, entry):
     prev_role = prev_line.get("role") if isinstance(prev_line, dict) else None
     ref_reasons = (["role_unconfirmed"] if role not in (None, "", "continue")
                    or prev_role not in (None, "", "continue", "new", "added") else [])
+    if any(line.get(PAPER_SCHEDULE_UNTRANSCRIBED) for line in (cur_line, prev_line) if isinstance(line, dict)):
+        ref_reasons.append(PAPER_SCHEDULE_UNTRANSCRIBED)
     if _unreadable_direction(cur_line) or (isinstance(prev_line, dict) and _unreadable_direction(prev_line)):
         ref_reasons.append("unreadable_direction")
     if match_status != "unique":
@@ -329,6 +332,8 @@ def _judged_line(rx, position, roles, days):
     line = dict(rx["lines"][position - 1], position=position)
     if role := roles.get(position):
         line["role"] = role
+    if days[position - 1] == PAPER_SCHEDULE_UNTRANSCRIBED:
+        line[PAPER_SCHEDULE_UNTRANSCRIBED] = True
     rules = expected.line_schedules(rx.get("instructions"), position, line.get("rp_no"))
     if days[position - 1] == "schedule" and any(
             rule.get("status") == "confirmed" and (rule.get("value") or {}).get("pattern") not in (None, "daily")

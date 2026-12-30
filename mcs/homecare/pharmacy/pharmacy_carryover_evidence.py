@@ -15,6 +15,7 @@ import pharmacy_inquiries as inquiries
 import pharmacy_instructions
 from pharmacy_medication_changes import SLOTS
 import pharmacy_medication_review as review
+from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_history as history
 import pharmacy_residual_evidence as residual
@@ -132,6 +133,13 @@ class Evidence:
         """追加指示の対象を各版で解決し、連日・同量を確認できない区間だけ同包群を保留する。"""
         for rx in (self.previous, self.current):
             prior = rx is self.previous
+            days = self.previous_days if prior else self.current_days
+            for n, reason in enumerate(days, 1):
+                if reason == PAPER_SCHEDULE_UNTRANSCRIBED:
+                    ref = {"position": n, "scope": "previous" if prior else "current"}
+                    if prior:
+                        ref.update(_edition(rx))
+                    self.add([self.links.get(n) if prior else n], "schedule", ref, [reason])
             for number, rule in enumerate(rx.get("instructions", ()), 1):
                 if rule["kind"] != "schedule" or rule["status"] in ("none", "not_applicable"):
                     continue

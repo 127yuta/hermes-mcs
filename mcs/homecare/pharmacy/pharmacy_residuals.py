@@ -11,6 +11,7 @@ import pharmacy_directions
 import pharmacy_dispensing as dispensing
 import pharmacy_expected as expected
 from pharmacy_instruction_fields import FieldValueError, clean_targets
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
 from pharmacy_staff import require_pharmacist
@@ -393,7 +394,9 @@ def _outside_course(item, start, end):
     return all((start and day < start) or (end and day > end) for day in value["dates"])
 
 
-def _day_reason(line, schedules, *, proposed_days=None):
+def _line_day_reason(line, target, schedules):
+    if target and paper.has_untranscribed_special_schedule(target, line, schedules):
+        return paper.PAPER_SCHEDULE_UNTRANSCRIBED
     if line.get("unreadable_direction"):
         return "unconfirmed"
     if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
@@ -404,22 +407,26 @@ def _day_reason(line, schedules, *, proposed_days=None):
     # Free-text continuations can specify weekdays or pauses. Do not interpret them as daily.
     if any(item["kind"] == "5" for item in supplements):
         return "unconfirmed"
+    return ""
+
+
+def _day_reason(line, schedules, *, proposed_days=None, target=None):
     if not schedules:
-        return ""
+        return _line_day_reason(line, target, schedules)
     start = line.get("started_on")
     end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
     proposed = prescriptions.period_end(start, proposed_days) if proposed_days else end
     through = max(end, proposed) if end and proposed else None
     slots = set(expected.line_timings(line)) if any(item.get("timings") for item in schedules) else set()
-    for item in schedules:
-        if item.get("status") in ("none", "not_applicable"):
-            continue
+    # 原本照合にも、換算期間と服用時点が重なる追加指示だけを使う。
+    applicable = [item for item in schedules
+                  if item.get("status") not in ("none", "not_applicable")
+                  and not (slots and item.get("timings") and slots.isdisjoint(item["timings"]))
+                  and not _outside_course(item, start, through)]
+    if reason := _line_day_reason(line, target, applicable):
+        return reason
+    for item in applicable:
         timings = item.get("timings")
-        if slots and timings and slots.isdisjoint(timings):
-            continue
-        # An exception outside the course may still fall inside a longer proposed span.
-        if _outside_course(item, start, through):
-            continue
         if item.get("status") != "confirmed" or not item.get("value"):
             return "unconfirmed"
         first, last = item.get("starts_on"), item.get("ends_on")
@@ -446,8 +453,14 @@ def day_reasons(rx, *, proposed_days=None):
             return ["unconfirmed"] * len(lines)
         if refs[0]["scope"] not in ("prescription", "line", "rp"):
             return ["unconfirmed"] * len(lines)
-    return [_day_reason(line, expected.line_schedules(schedules, pos, line.get("rp_no")), proposed_days=proposed_days)
-            for pos, line in enumerate(lines, 1)]
+    origin = rx.get("paper_origin")
+    try:
+        targets = paper._paper_targets(origin, lines) if origin else [None] * len(lines)
+    except InvalidFields:
+        return ["unconfirmed"] * len(lines)
+    return [_day_reason(line, expected.line_schedules(schedules, pos, line.get("rp_no")),
+                        proposed_days=proposed_days, target=target)
+            for pos, (line, target) in enumerate(zip(lines, targets, strict=True), 1)]
 
 
 def _plan(db, row, rx, body, uses):
