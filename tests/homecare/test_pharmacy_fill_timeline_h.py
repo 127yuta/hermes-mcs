@@ -1,21 +1,33 @@
-"""H01〜H05 の時系列入力を、処方せんQRの読取り・確認・登録・再読の現行経路で確かめる。すべて合成。"""
+"""H01〜H05 の時系列入力を、処方せんQRの読取り・確認・登録・再読の現行経路で確かめる。H06 は手入力の
+処方と訪問の配送作業で確かめる。すべて合成。
+
+H06 の製品に配送の記録はなく、訪問の作業項目（kind=delivery）が配送作業を表す。数量の欄はないため、
+正解表の7錠・21錠は保存せず、件名や作業の完了を交付量・服用・調剤の記録として扱わない。
+"""
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from homecare_records import InvalidFields
-from homecare_store import transaction
+from homecare_store import read_snapshot, transaction
 import homecare_api
+import homecare_links
 import homecare_settings
 import homecare_testkit as kit
+import homecare_visits as visits
+import pharmacy_carryover as carry
+import pharmacy_dose_schedule as dose
+import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
 import rx_origin_cases as origin
 import rx_timeline_cases as catalog
 from rx_separate_testkit import separate_decision
+from rx_testkit import line
 
 USAGE = "１日１回朝食後　服用"
 # 正解表の薬キーに対応する合成の製品。A は対象、Z は変わらないことを確かめる薬。B は正解表外の同じ紙の2剤目。
@@ -286,3 +298,200 @@ class FillTimelineH(TestCase):
                 self.assertEqual((peer["prescription_id"], peer["version"], peer["relation"]),
                                  (first["prescription_id"], 1, "different_papers"))
                 self.assertIsNone(peer["paper"]["refill_count"])
+
+
+# 配送作業が変えてはならない処方・調剤・現物の記録。
+UNCHANGED = ("pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_dispensing_orders",
+             "pharmacy_dispensing_events", "pharmacy_residual_uses")
+
+
+class FillTimelineH06(TestCase):
+    """同じ処方を2回に分けて配送しても、服用期間は1つのまま。"""
+
+    def setUp(self):
+        self.enterContext(patch.object(products, "_lookup", lookup))
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.enterContext(patch("pharmacy_copy.generic_resolver", return_value=None))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor, self.patient = kit.staff_and_patient(self.db)
+        homecare_links.link(self.db, self.patient, 11, actor=self.actor)
+        self.options = dict(registry=kit.REGISTRY, allowed={11},
+                            actor_context=dict(staff_id=self.actor, resident=True, auth_method="session"))
+        self.case = catalog.replay("H06")
+        self.serial = 0
+
+    def write(self, op, **body):
+        return homecare_api.write(self.db, "pharmacy/" + op, dict(actor=self.actor, **body), **self.options)
+
+    def read(self, path, **params):
+        key = "patient_id" if path == "expected-next" else "patient"
+        return homecare_api.read(self.db, "pharmacy/" + path, {key: self.patient, **params}, **self.options)
+
+    def register(self, issued_on, *, start=None, confirm=False):
+        rows = []
+        for number, spec in enumerate(self.case["lines"].values(), 1):
+            code, _ = DRUGS[spec["name"][-1]]
+            name = PRODUCTS[code]["name"]
+            dated = {"started_on": start, "ended_on": prescriptions.period_end(start, spec["days"])} if start else {}
+            rows.append(line(name, number, drug_code=code, amount=spec["daily"], unit=spec["unit"],
+                             days=spec["days"], timings=spec["timings"], per_day=1, usage=USAGE,
+                             code="1011000400000000",
+                             selection_digest=products.selection_digest("mhlw_medicine", code, PRODUCTS[code]), **dated))
+        source = self.case["entry"]
+        values = dict(patient_id=self.patient, issued_on=issued_on, institution=source["institution"],
+                      department=source["department"], prescription_kind="regular", lines=rows, prep_groups=[],
+                      mixes=[])
+        digest = self.write("prescription.preview", values=values)["digest"]
+        self.serial += 1
+        body = dict(values=values, expected_digest=digest,
+                    request_key=f"{int(time.time() * 1000)}-synthetic-timeline-h-{self.serial:04}")
+        if confirm:
+            body["confirm_periods"] = True
+        return self.write("prescription.create", **body)["record"]
+
+    def current(self):
+        """前回の定期と、今回の分納対象（1/4〜1/31）を期間確認まで登録し、調剤指図を開く。"""
+        before, entry = self.case["previous"], self.case["entry"]
+        self.previous_id = self.register(before["issued_on"], start=before["started_on"],
+                                         confirm=True)["prescription_id"]
+        record = self.register(entry["issued_on"], start=entry["started_on"], confirm=True)
+        self.assertEqual({row["ended_on"] for row in record["lines"]}, {entry["ends_on"]})
+        visit = visits.create(self.db, kit.REGISTRY, {"patient_id": self.patient, "staff_id": self.actor,
+                              "kind": "pharmacy.home_visit", "visit_date": entry["issued_on"]}, actor=self.actor)
+        self.episode = self.write("episode.create", values={"visit_id": visit["visit_id"]})["record"]["episode_id"]
+        self.write("dispensing.create", prescription=record["prescription_id"], expected_version=record["version"],
+                   episode_id=self.episode, kind="partial")
+        return record
+
+    def delivery(self, due):
+        return self.write("work_item.create", values={"episode_id": self.episode, "kind": "delivery",
+                                                      "title": "合成の配送", "due_date": due})["record"]
+
+    def done(self, work):
+        return self.write("work_item.transition", id=work["work_item_id"], to_status="done",
+                          expected_version=work["version"], reason="")["record"]
+
+    def ledger(self):
+        return {table: [tuple(row) for row in self.db.execute(f"SELECT * FROM {table}")] for table in UNCHANGED}
+
+    def periods(self):
+        """推移表の薬ごとの帯を (根拠の処方, 開始, 終了) で返す。"""
+        answer = self.read("drug-timeline", **{"from": "2026-12-01", "to": "2027-03-31"})["timeline"]
+        return {row["drug_code"]: ([(i["prescription_id"], i["start"], i["end"]) for i in row["items"]], row["gaps"])
+                for row in answer["rows"]}
+
+    def check_one_course(self, record):
+        """分納対象は1期間のままで、次回の見込みと前回Doもその期間を根拠にする。"""
+        before, entry = self.case["previous"], self.case["entry"]
+        span = [(self.previous_id, before["started_on"], before["ended_on"]),
+                (record["prescription_id"], entry["started_on"], entry["ends_on"])]
+        self.assertEqual(self.periods(), {DRUGS[key][0]: (span, []) for key in self.case["lines"]})
+        expected = self.read("expected-next")["expected"]
+        self.assertEqual((expected["expected"], expected["basis"]["prescription_id"], expected["basis"]["end"],
+                          expected["basis"]["period_confirmed"]),
+                         ("2027-02-01", record["prescription_id"], entry["ends_on"], True))
+        stored, = self.read("prescriptions", id=str(record["prescription_id"]))["items"]
+        self.assertEqual((stored["version"], stored["lines"], stored["period_confirmed_at"]),
+                         (record["version"], record["lines"], record["period_confirmed_at"]))
+        for plan in dose.expand_prescription_schedules(stored["lines"], groups=stored["prep_groups"]):
+            self.assertEqual((plan["starts_on"], plan["ends_on"], plan["planned_doses"]),
+                             (entry["started_on"], entry["ends_on"], 28))
+        choice, = self.read("prescriptions", previous="1")["previous"]
+        self.assertEqual(choice["prescription_id"], record["prescription_id"])
+        info = choice["fill_basis"]
+        self.assertEqual([row["days"] for row in info["doses"]], [28, 28])
+        # 登録で付く通常の指図と、配送作業を結ぶ分納の指図。指図が2つでも期間は増えない。
+        self.assertEqual([(row["kind"], row["episode_id"]) for row in info["orders"]],
+                         [("regular", None), ("partial", self.episode)])
+        # 配送作業は、訪問を持つ分納の指図を通じてこの処方の根拠に現れる。
+        self.assertEqual({row["episode_id"] for row in info["delivery_work"]} - {self.episode}, set())
+        self.assertEqual((info["same_day"], info["review"]), ([], False))
+        return info["delivery_work"]
+
+    def test_h06_two_deliveries_and_a_correction_keep_one_course(self):
+        record = self.current()
+        self.assertEqual(self.check_one_course(record), [])
+        ledger = self.ledger()
+        first_on, second_on = (event["effective"][:10] for event in self.case["events"])
+
+        first = self.done(self.delivery(first_on))
+        self.assertEqual([w["status"] for w in self.check_one_course(record)], ["done"])
+
+        # 2回目は予定日を誤って登録してから訂正する。
+        second = self.delivery("2027-01-06")
+        second = self.write("work_item.update", id=second["work_item_id"], expected_version=second["version"],
+                            values={"due_date": second_on})["record"]
+        self.assertEqual(second["due_date"], second_on)
+        second = self.done(second)
+        work = self.check_one_course(record)
+        self.assertEqual([(w["work_item_id"], w["status"]) for w in work],
+                         [(first["work_item_id"], "done"), (second["work_item_id"], "done")])
+        self.assertEqual(len(work), self.case["expected"]["facts"]["deliveries"])
+        self.assertEqual(self.ledger(), ledger)
+
+        # 余分に作った配送作業を取り消しても、期間も配送済みの2件も変わらない。
+        extra = self.delivery(second_on)
+        cancelled = self.write("work_item.transition", id=extra["work_item_id"], to_status="cancelled",
+                               expected_version=extra["version"], reason="合成の重複")["record"]
+        self.assertEqual((cancelled["work_item_id"], cancelled["status"]), (extra["work_item_id"], "cancelled"))
+        self.assertEqual([(w["work_item_id"], w["status"]) for w in self.check_one_course(record)],
+                         [(first["work_item_id"], "done"), (second["work_item_id"], "done"),
+                          (extra["work_item_id"], "cancelled")])
+        self.assertEqual(self.ledger(), ledger)
+
+    def test_h06_delivery_work_has_no_quantity_field(self):
+        self.current()
+        inputs = [{"episode_id": self.episode, "kind": "delivery", "title": "合成の配送",
+                   "due_date": event["effective"][:10]} for event in self.case["events"]]
+        before = list(self.db.iterdump())
+        for values, event in zip(inputs, self.case["events"]):
+            with self.assertRaises(InvalidFields) as caught:
+                self.write("work_item.create", values={**values, "quantity": event["detail"]["quantity"]})
+            self.assertEqual(caught.exception.fields, ["values"])
+        self.assertEqual(list(self.db.iterdump()), before)
+        # 成功対照。拒否した入力から数量の欄だけを除く。
+        for values in inputs:
+            made = self.write("work_item.create", values=values)["record"]
+            self.assertEqual({key: made[key] for key in values}, values)
+
+    def test_h06_next_regular_continues_from_the_single_course(self):
+        record = self.current()
+        works = [self.done(self.delivery(event["effective"][:10])) for event in self.case["events"]]
+        self.assertEqual([(w["work_item_id"], w["status"]) for w in self.check_one_course(record)],
+                         [(w["work_item_id"], "done") for w in works])
+        entry = self.case["entry"]
+        offered, = self.read("prescriptions", part="previous-regular", on="2027-02-01")["items"]
+        self.assertEqual((offered["prescription_id"], offered["positions"]), (record["prescription_id"], [1, 2]))
+        following = self.register("2027-02-01")
+        refs = self.read("prescriptions", part="previous-regular", current=following["prescription_id"],
+                         current_version=following["version"])
+        current = prescriptions.prescription(self.db, following["prescription_id"], for_review=True,
+                                             include_instruction_state=True, include_empty_instructions=True)
+        with read_snapshot(self.db):
+            rows = carry.read(self.db, current, refs, SimpleNamespace(allowed={11}, care_events=None),
+                              row_keys=list(self.case["lines"]))["rows"]
+        for position, row in enumerate(rows, 1):
+            self.assertEqual((row["source"]["prescription_id"], row["source"]["position"]),
+                             (record["prescription_id"], position))
+            self.assertEqual(row["period"]["previous"], [{
+                "timing": None, "starts_on": entry["started_on"], "ends_on": entry["ends_on"], "confirmed": True}])
+            self.assertEqual((row["period"]["next_start"], row["period"]["eligible"], row["period"]["reasons"]),
+                             ("2027-02-01", True, []))
+
+        # 成功対照。開始日を持つ別の処方を登録すると、直前の帯にその処方の帯が1本加わる。
+        self.assertIsNone(following["period_confirmed_at"])
+        bands = self.periods()
+        later = self.register("2027-03-01", start="2027-03-01")
+        added = (later["prescription_id"], "2027-03-01", "2027-03-28")
+        self.assertEqual({code: items for code, (items, _) in self.periods().items()},
+                         {code: [*items, added] for code, (items, _) in bands.items()})
+        expected = self.read("expected-next")["expected"]
+        self.assertEqual((expected["expected"], expected["basis"]["prescription_id"], expected["basis"]["issued_on"],
+                          expected["basis"]["end"]),
+                         ("2027-03-29", later["prescription_id"], "2027-03-01", "2027-03-28"))
+        # 直前の帯は、前回・分納対象・開始日を入れていない2/1の処方の3本。
+        self.assertEqual(bands[DRUGS["A"][0]][0], [
+            (self.previous_id, self.case["previous"]["started_on"], self.case["previous"]["ended_on"]),
+            (record["prescription_id"], entry["started_on"], entry["ends_on"]),
+            (following["prescription_id"], "2027-02-01", "2027-02-28")])
