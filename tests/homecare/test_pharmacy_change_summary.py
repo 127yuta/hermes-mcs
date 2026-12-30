@@ -1,0 +1,255 @@
+"""登録前比較と変更指示束ねの合成・元行逆引きの検証（#1805）— 完全合成データ。"""
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+
+_MCS_DIR = str(Path(__file__).resolve().parents[2] / "mcs")
+if _MCS_DIR not in sys.path:
+    sys.path.insert(0, _MCS_DIR)
+import _mcs_path  # noqa: E402, F401
+from homecare_records import InvalidFields  # noqa: E402
+import pharmacy_change_summary as cs  # noqa: E402
+
+PREVIOUS = {"prescription_id": 300, "version": 2}
+
+
+def _line(position, rp_no, name, **extra):
+    return {"position": position, "rp_no": rp_no, "row_key": f"k{position}", "drug_name": name,
+            "line_kind": "regular", "timings": ["morning"], **extra}
+
+
+def _current(lines):
+    return {"issued_on": "2027-01-01", "prescription_kind": "regular", "lines": lines}
+
+
+def _comparison(lines, *, line_pairs=None, missing=(), omitted=()):
+    return {"previous": dict(PREVIOUS), "comparison_state": "ok",
+            "line_pairs": line_pairs if line_pairs is not None else [[i, i] for i in range(1, len(lines) + 1)],
+            "marks": {"lines": lines, "groups": [], "mixes": [], "missing": list(missing)},
+            "omitted_candidates": list(omitted)}
+
+
+def _same(position):
+    return {"position": position, "state": "same", "fields": []}
+
+
+def _method_changed(position):
+    return {"position": position, "previous_position": position, "state": "changed", "fields": ["pack_exclusion"]}
+
+
+def _item(index, *, timings=("evening",), before_position=None, after_position=None, before_version=2,
+          stored_position=None, drug_key=None):
+    before_position = index if before_position is None else before_position
+    before = {"prescription_id": 300, "version": before_version, "position": before_position,
+              "line_id": f"B-{index}"}
+    after = {"position": after_position, "line_id": f"A-{index}"} if after_position is not None else None
+    if stored_position is not None and after is not None:
+        after["stored_position"] = stored_position
+    return {"stable_key": f"stable-{index}", "drug_key": drug_key or f"code:yj:{index}", "rp_no": 1,
+            "drug": {"drug_key": drug_key or f"code:yj:{index}"}, "effective_period": {"starts_on": "2027-01-10"},
+            "timings": list(timings), "before_ref": before, "after_ref": after,
+            "instruction_ref": {"origin_kind": "inquiry", "instruction_id": f"inst-{index}", "instruction_version": 1},
+            "differences": {"timing": {"before": ["morning"], "after": list(timings)}}, "diff_axes": ["timing"],
+            "recreated": False}
+
+
+def _grouped(items, *, patient_id=10):
+    keys = sorted({item["drug_key"] for item in items})
+    groups = [{"group_key": "inst:test", "unit_kind": "instruction", "proved": True,
+               "unproved_reasons": [], "drug_count": len(items), "drug_keys": keys,
+               "rp_numbers": [1], "diff_axes": ["timing"], "timings": ["evening"], "items": list(items)}] if items else []
+    return {"patient_id": patient_id, "status": "ready" if items else "no_change", "no_change_confirmed": not items,
+            "has_uncertainty": False,
+            "summary": {"instruction_count": len(groups), "diff_count": 0, "total_change_units": len(groups),
+                        "affected_drug_count": len(keys), "affected_drug_keys": keys, "uncomparable_count": 0,
+                        "uncomparable_reasons": [], "comparison_fetch_count": 1},
+            "groups": groups, "uncomparable": []}
+
+
+def _raw_record(index, *, instruction_id="inst-pre"):
+    return {"patient_id": 10, "source_key": 1, "department": "内科",
+            "base_edition": {"prescription_id": 300, "version": 2},
+            "instruction_id": instruction_id, "origin_kind": "inquiry", "instruction_version": 1,
+            "change_kind": "timing", "timings": ["evening"], "rp_no": 1,
+            "effective_period": {"starts_on": "2027-01-10", "ends_on": "2027-01-23"},
+            "code_system": "yj", "drug_code": f"1111001F{index:04d}", "drug_name": f"合成薬{index}",
+            "strength": "5mg",
+            "before_ref": {"prescription_id": 300, "version": 2, "position": index, "origin_position": index,
+                           "line_id": f"B-{index}", "rp_no": 1},
+            "after_ref": {"position": index},
+            "timing_diff": {"before": ["morning"], "after": ["evening"]}}
+
+
+class TestPharmacyChangeSummary(unittest.TestCase):
+    def test_twenty_drug_exclusive_counts_previous_only_dedupe_and_timing_reverse_index(self):
+        current_lines = [_line(i, (i - 1) // 5 + 1, f"合成薬{i}") for i in range(1, 21)]
+        current = _current(current_lines)
+        marks = [_same(i) for i in range(1, 18)] + [_method_changed(i) for i in range(18, 21)]
+        missing = [{"position": 30, "state": "missing", "text": "合成前回薬F"}]
+        omitted = [{"prescription_id": 300, "version": 2, "position": 30, "drug_name": "合成前回薬F"},
+                   {"prescription_id": 300, "version": 2, "position": 31, "drug_name": "合成前回薬G"}]
+        comparison = _comparison(marks, missing=missing, omitted=omitted)
+        grouped = _grouped([_item(18, timings=("evening", "morning"), after_position=18)])
+        snapshot = deepcopy((current, comparison, grouped))
+
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=grouped)
+
+        dispensing = result["dispensing"]
+        self.assertEqual((dispensing["total_drugs"], dispensing["same_count"], dispensing["changed_count"],
+                          dispensing["new_only_count"], dispensing["uncomparable_count"]), (20, 17, 3, 0, 0))
+        previous_only = result["previous_only"]
+        self.assertEqual((previous_only["total_count"], previous_only["omitted_count"],
+                          previous_only["uncertain_count"], previous_only["asserted_discontinued"]), (2, 2, 0, False))
+        self.assertEqual([item["source"]["position"] for item in previous_only["items"]], [30, 31])
+        self.assertTrue(all("中止" not in item["label"] for item in previous_only["items"]))
+        reference, = result["change_references"]
+        self.assertEqual((reference["current_position"], reference["current_comparison_position"],
+                          reference["dispensing_bucket"], reference["match_status"]),
+                         (18, 18, "dispensing_changed", "current_line"))
+        self.assertEqual(reference["timings"], ["morning", "evening"])
+        timing_index = {entry["timing"]: entry["reference_ids"] for entry in result["reverse_index"]["timings"]}
+        self.assertIn(reference["reference_id"], timing_index["morning"])
+        self.assertIn(reference["reference_id"], timing_index["evening"])
+        previous_index = {entry["source"]["position"]: entry for entry in result["reverse_index"]["previous_lines"]}
+        self.assertEqual(previous_index[30]["previous_only_state"], "not_in_current")
+        self.assertEqual(previous_index[30]["reference_ids"], [])
+        self.assertNotIn("zero_dispense", result)
+        self.assertEqual((current, comparison, grouped), snapshot)
+        self.assertTrue(result["change_summary"]["counts_consistent"])
+
+    def test_gap_reorder_and_edition_mismatch_use_comparison_numbers_without_inventing_current_edition(self):
+        current = _current([_line(10, 1, "合成薬A"), _line(20, 1, "合成薬B"), _line(30, 2, "合成薬C")])
+        marks = [_same(1), {"position": 2, "state": "changed", "fields": ["pack_exclusion"]}, _same(3)]
+        comparison = _comparison(marks, line_pairs=[[7, 2]])
+        grouped = _grouped([
+            _item(1, after_position=2, stored_position=20),
+            _item(2, before_position=7, after_position=None),
+            _item(3, before_position=7, before_version=1, after_position=None),
+        ])
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=grouped)
+        direct, paired, wrong_version = result["change_references"]
+        self.assertEqual((direct["current_comparison_position"], direct["current_position"],
+                          direct["match_status"]), (2, 20, "current_line"))
+        self.assertEqual((paired["current_comparison_position"], paired["current_position"],
+                          paired["match_status"]), (2, 20, "current_line"))
+        self.assertEqual((wrong_version["current_position"], wrong_version["previous_source"],
+                          wrong_version["match_status"]), (None, None, "conflicting"))
+        current_index = {entry["position"]: entry["reference_ids"] for entry in result["reverse_index"]["current_lines"]}
+        self.assertEqual(set(current_index[20]), {direct["reference_id"], paired["reference_id"]})
+        self.assertTrue(all("prescription_id" not in (ref["after_ref"] or {}) for ref in result["change_references"]))
+
+    def test_missing_or_unclear_evidence_never_becomes_no_change(self):
+        current = _current([_line(1, 1, "合成薬A")])
+        comparison = _comparison([_same(1)])
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison)
+        self.assertEqual((result["grouped_changes"]["status"], result["grouped_changes"]["no_change_confirmed"],
+                          result["grouped_changes"]["uncomparable"][0]["detail_reason"]),
+                         ("uncomparable", False, "missing_change_records"))
+        with self.assertRaises(InvalidFields):
+            cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                           change_records=[_raw_record(1)], grouped_changes=_grouped([_item(1)]))
+        with self.assertRaises(InvalidFields):
+            cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                           grouped_changes=_grouped([_item(1)]), grouping_options={})
+
+    def test_raw_records_stay_independent_diffs_when_current_edition_is_not_proven(self):
+        current_lines = [_line(1, 1, "合成薬1"), _line(2, 1, "合成薬2")]
+        current = _current(current_lines)
+        marks = [_method_changed(1), _method_changed(2)]
+        comparison = _comparison(marks)
+        records = [_raw_record(1), _raw_record(2)]
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                change_records=records)
+        summary = result["grouped_changes"]["summary"]
+        self.assertEqual((summary["instruction_count"], summary["diff_count"], summary["affected_drug_count"]),
+                         (0, 2, 2))
+        self.assertTrue(all(group["unit_kind"] == "diff" and not group["proved"]
+                            for group in result["grouped_changes"]["groups"]))
+        self.assertTrue(all(group["current_edition"] is None for group in result["grouped_changes"]["groups"]))
+        self.assertEqual([ref["current_position"] for ref in result["change_references"]], [1, 2])
+        self.assertTrue(all((ref["after_ref"] or {}).get("prescription_id") is None
+                            for ref in result["change_references"]))
+
+    def test_different_previous_rows_are_not_deduplicated_and_unknown_absence_is_not_non_delivery(self):
+        current = _current([_line(1, 1, "合成薬A")])
+        missing = [{"position": 9, "state": "missing", "text": "合成前回薬F"},
+                   {"position": 10, "state": "uncertain", "text": "合成前回薬G"}]
+        omitted = [{"prescription_id": 300, "version": 2, "position": 9, "drug_name": "合成前回薬F"},
+                   {"prescription_id": 300, "version": 2, "position": 10, "drug_name": "合成前回薬G"},
+                   {"prescription_id": 300, "version": 1, "position": 9, "drug_name": "合成旧版薬F"}]
+        comparison = _comparison([_same(1)], missing=missing, omitted=omitted)
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=_grouped([]))
+        self.assertEqual((result["previous_only"]["total_count"], result["previous_only"]["omitted_count"],
+                          result["previous_only"]["uncertain_count"]), (3, 2, 1))
+        states = [entry["previous_only_state"] for entry in result["reverse_index"]["previous_lines"]]
+        self.assertEqual(states.count("not_in_current"), 2)
+        self.assertEqual(states.count("uncertain_match"), 1)
+        self.assertFalse(result["previous_only"]["asserted_discontinued"])
+        self.assertTrue(all("交付なし" not in item["label"] and "中止" not in item["label"]
+                            for item in result["previous_only"]["items"]))
+
+    def test_disabled_result_has_complete_null_change_summary(self):
+        result = cs.summarize_change_comparison(None, patient_id=10, disabled=True)
+        self.assertEqual(result["status"], "disabled")
+        self.assertIsNone(result["grouped_changes"])
+        expected = {"total_drugs", "same_count", "changed_count", "new_only_count", "uncomparable_count",
+                    "previous_only_total_count", "previous_only_omitted_count", "previous_only_uncertain_count",
+                    "instruction_count", "diff_count", "total_change_units", "affected_drug_count",
+                    "affected_timing_count", "comparison_fetch_count", "counts_consistent"}
+        self.assertEqual(set(result["change_summary"]), expected)
+        self.assertTrue(all(value is None for value in result["change_summary"].values()))
+        self.assertEqual(result["reverse_index"], {"current_lines": [], "previous_lines": [], "timings": []})
+
+    def test_previous_only_change_reference_uses_deduplicated_basis_and_reverse_link(self):
+        current = _current([_line(1, 1, "合成薬A")])
+        missing = [{"position": 9, "state": "missing", "text": "合成前回薬F"}]
+        omitted = [{"prescription_id": 300, "version": 2, "position": 9, "drug_name": "合成前回薬F"}]
+        comparison = _comparison([_same(1)], missing=missing, omitted=omitted)
+        item = _item(9, before_position=9, after_position=None)
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=_grouped([item]))
+        reference, = result["change_references"]
+        self.assertEqual((reference["match_status"], reference["dispensing_bucket"]),
+                         ("previous_only", "previous_only_omitted"))
+        self.assertEqual(reference["basis_kinds"], ["marks_missing", "omitted_candidate"])
+        previous_entry, = [entry for entry in result["reverse_index"]["previous_lines"]
+                           if entry["source"]["position"] == 9]
+        self.assertEqual(previous_entry["reference_ids"], [reference["reference_id"]])
+        self.assertTrue(result["change_summary"]["counts_consistent"])
+
+    def test_bound_selection_derives_unsaved_diff_without_inventing_edition_or_patient(self):
+        current = dict(_current([_line(1, 1, "合成薬A")]), patient_id=10, source_id=1, department="内科")
+        comparison = _comparison([_method_changed(1)])
+        current["selection"] = comparison
+        result = cs.summarize_change_comparison(current, patient_id=10)
+        grouped = result["grouped_changes"]
+        self.assertEqual((grouped["status"], grouped["summary"]["diff_count"],
+                          grouped["summary"]["affected_drug_count"]), ("ready", 1, 1))
+        self.assertIsNone(grouped["groups"][0]["current_edition"])
+        self.assertNotIn("patient_id", grouped)
+        self.assertEqual(result["change_summary"]["comparison_fetch_count"], 0)
+        self.assertTrue(result["change_summary"]["counts_consistent"])
+
+    def test_grouped_input_is_stripped_recursively_and_empty_records_conflict(self):
+        grouped = _grouped([_item(1, after_position=1)])
+        grouped["groups"][0]["patient_id"] = 10
+        grouped["groups"][0]["items"][0]["before_ref"]["patient_id"] = 10
+        current = _current([_line(1, 1, "合成薬A")])
+        comparison = _comparison([_method_changed(1)])
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=grouped)
+        self.assertNotIn("patient_id", result["grouped_changes"]["groups"][0])
+        self.assertNotIn("patient_id", result["change_references"][0]["before_ref"])
+        with self.assertRaises(InvalidFields):
+            cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                           change_records=[], grouped_changes=_grouped([]))
+
+
+if __name__ == "__main__":
+    unittest.main()
