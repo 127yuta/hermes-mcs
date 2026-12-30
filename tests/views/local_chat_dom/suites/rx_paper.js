@@ -372,7 +372,8 @@ async function residualEvidenceScope() {
     Object.assign(hc, {patient: 7, actor: 1, scope: "all"});
     const row = {patient_id: 7, drug_name: "合成薬A", item_key: 11, version: 3, remaining: 6, unit: "錠"};
     const rx = {patient_id: 7, prescription_id: 2, version: 4, issued_on: "2026-01-05",
-      instructions: [], lines: [{drug_name: "合成薬B"}, {drug_name: row.drug_name, quantity_unit: "錠", usage: "朝食後"}],
+      department: "合成科", prescriber: "合成医",
+      instructions: [], lines: [{drug_name: "合成薬B"}, {drug_name: row.drug_name, rp_no: 3, quantity_unit: "錠", usage: "朝食後"}],
       residual_day_reasons: ["", ""]};
     const data = {patient_id: 7, prescription_id: 2, version: 4, places: [
       {source: "self", result: "set", visit_date: "2026-01-08", current: true, targets: [{item_key: 11}]},
@@ -396,8 +397,14 @@ async function residualEvidenceScope() {
       selection.value = value;
       selection.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
     };
+    const checkChoice = () => {
+      const option = [...selection.querySelectorAll("option")].find(item => item.value === selection.value);
+      assert.match(content(option), /^2行目 ・ 合成薬A ・ Rp\.3 ・ 朝食後 ・ 処方2・第4版.*合成科 合成医/);
+      assert.doesNotMatch(content(option), /合成薬B/);
+    };
     select("3:2");
     select("2:2");
+    checkChoice();
     assert.deepEqual(calls, [3, 2].map(id => ["hc/pharmacy/residuals", "evidence", 7, id]));
     pending.pop()(data);
     await settle();
@@ -446,6 +453,7 @@ async function residualEvidenceScope() {
       await settle();
       assert.doesNotMatch(content(form), /9錠|本人の申告/);
       assert.match(content(form), /読み込めません|照合できません/);
+      checkChoice();
     }
     for (const key of ["patient", "actor", "scope"]) {
       const old = hc[key];

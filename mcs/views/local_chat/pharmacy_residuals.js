@@ -395,7 +395,7 @@ function residualEvidenceText(data, item) {
 }
 
 function residualLineLabel(line, position) {
-  return [line.rp_no && "Rp." + line.rp_no, position + "行目", line.drug_name, line.usage, line.started_on]
+  return [position + "行目", line.drug_name, line.rp_no && "Rp." + line.rp_no, line.usage, line.started_on]
     .filter(Boolean).join(" ・ ");
 }
 
@@ -442,7 +442,7 @@ function residualEvidence(selection, records, row) {
 async function residualUseForm(row, reload) {
   const records = new Map();
   const reasons = new Map();
-  const choices = await rxPaperChoices(row.patient_id, false, (options, rx, label) => {
+  const choices = await rxPaperChoices(row.patient_id, false, (options, rx, _label, source) => {
     const id = rx.prescription_id;
     records.set(id, rx);
     rx.lines.forEach((line, index) => {
@@ -455,7 +455,7 @@ async function residualUseForm(row, reload) {
       const reason = Array.isArray(rx.instructions) && Array.isArray(reasonsByLine) && reasonsByLine.length === rx.lines.length ?
         reasonsByLine[index] : null;
       reasons.set(key, unit && unit !== row.unit ? "unit" : reason);
-      options[key] = [label, residualLineLabel(line, index + 1)].filter(Boolean).join(" ・ ");
+      options[key] = [residualLineLabel(line, index + 1), `処方${id}・第${rx.version}版`, source].join(" ・ ");
     });
   }, {residual: "1"});
   if (Object.keys(choices).length === 1 && !rxChoicePages.has(choices)) return el("p", "処方にこの薬の行が見つかりません。");
