@@ -256,6 +256,66 @@ class SplitReview(unittest.TestCase):
         saved = self.write("prescription.update", **self.prepared(instructions=orders))["record"]
         self.assertEqual(saved["instructions"], orders)
 
+    def test_every_other_day_schedule_matches_calendar_and_dose_days(self):
+        for period in ({}, dict(starts_on="2026-12-01"), dict(starts_on="2026-12-01", ends_on="2026-12-21")):
+            with self.subTest(period=period):
+                instruction = dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                   targets=[dict(scope="line", number=2)],
+                                   value=dict(pattern="every_other_day", calendar_days=21, dose_days=11), **period)
+                self.select(instructions=[instruction])
+                self.assertIsNone(self.preview()["error"])
+
+    def test_schedule_numbers_do_not_replace_date_alignment(self):
+        cases = [
+            (dict(starts_on="2026-12-05", ends_on="2026-12-25"), dict(pattern="every_other_day", calendar_days=21, dose_days=11)),
+            ({}, dict(pattern="every_other_day", calendar_days=21, dose_days=10)),
+        ]
+        for period, value in cases:
+            with self.subTest(period=period, value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value, **period)])
+                self.assertEqual(self.preview(), dict(plan=None, error="rp_split.instructions"))
+
+    def test_weekdays_and_cycle_use_their_own_dose_days(self):
+        accepted = [
+            dict(pattern="weekdays", weekdays=["mon", "wed", "fri"], calendar_days=21, dose_days=9),
+            dict(pattern="cycle", on_days=5, off_days=2, cycles=3, phase="on", calendar_days=21, dose_days=15),
+        ]
+        for value in accepted:
+            with self.subTest(value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value)])
+                self.assertIsNone(self.preview()["error"])
+        for value in [dict(accepted[0], dose_days=8), dict(accepted[1], phase="unknown")]:
+            with self.subTest(value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value)])
+                self.assertEqual(self.preview(), dict(plan=None, error="rp_split.instructions"))
+
+    def test_specific_dates_and_titration_use_actual_periods(self):
+        quantity = dict(amount="1", unit="錠", basis="product", meaning="single")
+        steps = [dict(quantity=quantity, starts_on="2026-12-01", ends_on="2026-12-07"),
+                 dict(quantity=quantity, starts_on="2026-12-08", ends_on="2026-12-21")]
+        accepted = [
+            dict(pattern="specific_dates", dates=["2026-12-01", "2026-12-10", "2026-12-21"], dose_days=3),
+            dict(pattern="titration", dose_days=21, steps=steps),
+        ]
+        for value in accepted:
+            with self.subTest(value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value)])
+                self.assertIsNone(self.preview()["error"])
+        for steps_with_unknown_period, dose_days in [
+            ([steps[0], dict(steps[1], starts_on="2026-12-09")], 20),
+            ([dict(quantity=quantity, days=7), dict(quantity=quantity, days=14)], 21),
+        ]:
+            with self.subTest(steps=steps_with_unknown_period):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)],
+                                               value=dict(pattern="titration", dose_days=dose_days,
+                                                          steps=steps_with_unknown_period))])
+                self.assertEqual(self.preview(), dict(plan=None, error="rp_split.instructions"))
+
     def test_period_confirmation_alone_does_not_expire_onetime_marker(self):
         world = _World(self.db, staff_and_patient=(self.actor, self.patient))
         day = "2026-12-01"
