@@ -827,12 +827,12 @@ def _paper_write_basis(values, prep, *, before=None, read=None):
 
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
-              registration_choice=registration.OMITTED, carryover=None):
+              registration_choice=registration.OMITTED, evidence=None):
     """The checked prescription creation inside a caller's transaction.
 
     Only ``pharmacy_read_session.verify`` supplies ``read``. Its origin and the prescription are acquired together,
     so a second registration of the same block is refused even for a different patient (``read_registered``).
-    ``carryover`` is the server's checked evidence of adopted periods; only the creation audit keeps it."""
+    ``evidence`` is what the server checked for this registration, by kind; only the creation audit keeps it."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
@@ -879,8 +879,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         saved["regular_copy"] = prep["regular_copy"]
     elif "copy_row_ids" in prep:
         saved["copy_row_ids"] = prep["copy_row_ids"]
-    if carryover is not None:
-        saved["carryover"] = carryover
+    saved.update(evidence or {})
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
@@ -900,8 +899,10 @@ def create(db, values, *, actor, expected_source_version=None, expected_patient_
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-              expected_digest=UNREVIEWED):
-    """The checked prescription replacement inside a caller's transaction."""
+              expected_digest=UNREVIEWED, evidence=None):
+    """The checked prescription replacement inside a caller's transaction.
+
+    ``evidence`` joins only the update audit, as in ``create_tx``."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     # A prescription stays with the patient it was recorded for.
@@ -963,6 +964,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         saved["medication_withdrawals"] = prep["medication_withdrawals"]
     if copy_rows is not None:
         saved["copy_row_ids"] = copy_rows
+    saved.update(evidence or {})
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
