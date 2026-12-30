@@ -85,6 +85,33 @@ function checkRecordedScheduleChanges() {
   } finally {h.restore();}
 }
 
+function checkDailyAndRestRecords() {
+  const h = rxWorkspaceHarness();
+  try {
+    const supplements = [{kind: "5", text: "透析日"}];
+    const lines = [drug(1, "連日", {supplements, started_on: change, days: 7}), drug(2, "周期", {supplements})];
+    const dailyRule = instruction("schedule", {pattern: "daily", quantity: quantity("1/2"), per_day: 1}, change, last, []);
+    const cycle = instruction("schedule", {pattern: "cycle", phase: "on", on_days: 1, off_days: 1}, first, last, [], [ref(2)]);
+    const rx = {lines, instructions: [dailyRule, cycle]};
+    const panel = open(open(h.run("rxDoseTable")(() => rx)).querySelector(".rx-change"));
+    select(panel, change);
+    const [dailyRow, cycleRow] = visible(panel);
+    const selected = row => content(row.querySelectorAll(".rx-change-side")[1]);
+    assert.match(selected(dailyRow), /指示の記載.*1回 製剤量 1\/2錠/s);
+    assert.match(selected(cycleRow), /指示の記載.*休薬/s);
+    for (const row of [dailyRow, cycleRow]) {
+      assert.match(content(row.querySelector("strong")), /前後不明/);
+      assert.match(selected(row), /用法の補足あり/);
+      assert.doesNotMatch(selected(row), /朝|1日1回|用量　|休薬の指定/);
+    }
+    const explicit = compare(h, {...rx, instructions: [dailyRule, {...cycle, timings: morning}]}).compare(change);
+    assert.match(explicit[1].after.fields["指示の記載"][0], /朝.*休薬/);
+    const plain = compare(h, {...rx, lines: [drug(1, "通常", {started_on: change}), lines[1]]}).compare(change);
+    assert.deepEqual([...plain[0].axes], ["期間開始"]);
+    assert.equal(plain[0].after.fields["回数"][0], "1日1回");
+  } finally {h.restore();}
+}
+
 function checkRecordedScheduleWarnings() {
   const h = rxWorkspaceHarness();
   try {
@@ -971,6 +998,7 @@ async function checkDraftChangeView() {
 
 module.exports = [
   whenPharmacy(collected("1740 起点や補足の照合が必要な薬だけ日別の回数と時点の比較を保留する", checkRecordedScheduleChanges)),
+  whenPharmacy(collected("1740 用法の続きがある連日指示と周期の休薬を元の記載として残す", checkDailyAndRestRecords)),
   whenPharmacy(collected("1740 用法の補足で回数を保留しても1回量の照合と包装・加工の重複を残す", checkRecordedScheduleWarnings)),
   whenPharmacy(collected("1740 同じ版の薬・剤・時点ごとに包装と期間開始、組の対象を分ける", checkScheduleChanges)),
   whenPharmacy(collected("1740 夕だけの別包と粉砕の解除は朝に適用せず、以前の包装を再開しない", checkEveningOnly)),
