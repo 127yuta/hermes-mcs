@@ -161,6 +161,21 @@ class NextRegularPreview(TestCase):
                 actual = store.carry_proposal(self.db, prescriptions.draft(self.db, **third))
                 self.assertEqual(actual["onetime_carry"]["action"], "carry")
 
+    def test_manually_readded_stopped_line_stays_held(self):
+        day = SECOND
+        self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start=day, previous=_ref(self.first, 2))])
+        source, = self.w.regular(day)
+        self.assertEqual(source["positions"], [1])
+        values = self.w.values(day, _lines(day), copied_from=self.first["prescription_id"], prep_groups=[])
+        values["regular_copy"] = {"on": day, "through": day, "revision": source["revision"], "positions": [1, None]}
+        body = {"values": values, "expected_source_version": source["version"],
+                "expected_previous_key": source["source_key"]}
+        result = self.project(body, prescriptions.draft(self.db, **body))
+        reasons = {row["position"]: row["reasons"] for row in result["details"]}
+        self.assertNotIn("medication_change_recheck", reasons[1])
+        self.assertIn("medication_change_recheck", reasons[2])
+
     def test_unmarked_line_stays_held_when_product_dose_or_strength_is_ambiguous(self):
         day = "2026-11-10"
         for case in ("same_product", "dose_changed", "strength_changed"):

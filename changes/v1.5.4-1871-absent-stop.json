@@ -5,7 +5,7 @@
   "upgrade": "追加の操作や設定変更は不要です。",
   "details": [
     "用法・用量・服用時点を含む行キーと製品の一意性を旧処方と今回案の双方で確認し、一致した旧行が変更対象外のときだけ保留を解除します。印のある案、版や行を一意に照合できない場合、同じ製品が重複する場合、用量や規格が変わって対応が不明な場合は従来どおり保留します。",
-    "合成の実経路で、登録後の前回Doが通常の持越し（`carry`）になることと、同製品重複・用量変更・規格変更時の保留を確認しました。"
+    "合成の実経路で、登録後の前回Doが通常の持越し（`carry`）になることと、手入力で再追加した薬や、同製品重複・用量変更・規格変更の行では保留を維持することを確認しました。"
   ],
   "refs": ["#1871", "mcs/homecare/pharmacy/pharmacy_next_regular_preview.py", "tests/homecare/test_pharmacy_next_regular_preview.py", "docs/specs/pharmacy-next-regular-outlook.md"]
 }
