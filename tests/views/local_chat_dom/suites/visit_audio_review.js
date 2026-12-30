@@ -855,7 +855,107 @@ async function checkCorrectionStaysWithItsStatementAndAssignedSpeakers() {
   }
 }
 
+async function checkFailedCorrectionAfterJump() {
+  let rejectSave;
+  const bar = sandbox.transcriptTriageBar({
+    visit: VISIT, patient: PATIENT, audioId: 5, version: 2,
+    segments: [{n: 0, text: "合成の発言"}, {n: 1, text: "合成の返答"}],
+    marks: [{segment_n: 1}],
+    onCorrectionSave: () => new Promise((resolve, reject) => {rejectSave = reject;}),
+  });
+  document.body.append(bar);
+  try {
+    const text = find(bar, n => n.getAttribute?.("aria-label") === "訂正後の文");
+    const save = button(bar, "訂正を保存");
+    text.value = "合成の訂正";
+    const pending = save.onclick();
+    find(bar, n => n.tagName === "button" && n.textContent.startsWith("発言 #1")).onclick();
+    assert.equal(bar.getCurrentSegment(), 1);
+    assert.ok(text.disabled && save.disabled);
+    rejectSave({code: "version_conflict"});
+    await pending;
+    assert.match(content(bar), /発言 #0 の訂正：他の操作/);
+    assert.equal(text.value, "");
+    assert.equal(text.disabled, false);
+    button(bar, "前の発言").onclick();
+    assert.equal(text.value, "合成の訂正");
+    const term = find(bar, n => n.getAttribute?.("aria-label") === "用語で絞り込み");
+    term.value = "返答";
+    term.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    text.dispatchEvent(keyEvent("Enter", {metaKey: true}));
+    assert.equal(save.disabled, true);
+    assert.match(content(bar), /この発言は絞り込みの対象外/);
+  } finally {
+    bar.remove();
+    await runTimers();
+  }
+}
+
+async function checkStatementDrafts() {
+  const posts = [];
+  const options = {
+    visit: VISIT, patient: PATIENT, audioId: 5, version: 2,
+    segments: [{n: 0, text: "合成の発言", start_sample: 0}, {n: 1, text: "合成の返答です", start_sample: 384000,
+      speakers: [{source: "speaker_role", role: "family", speaker_label: "S1"}]}],
+    marks: [{segment_n: 0}, {segment_n: 1}],
+    onCorrectionSave: async payload => {posts.push(payload); return {version: 1};},
+  };
+  const bar = sandbox.transcriptTriageBar(options);
+  document.body.append(bar);
+  try {
+    const field = label => find(bar, n => n.getAttribute?.("aria-label") === label);
+    const text = field("訂正後の文"), start = field("訂正開始位置"), end = field("訂正終了位置");
+    const action = field("訂正の種別"), range = field("区間で絞り込み");
+    const heard = find(bar, n => n.type === "checkbox");
+    const save = button(bar, "訂正を保存");
+    text.value = "合成の訂正";
+    start.value = "1";
+    end.value = "3";
+    heard.checked = true;
+    button(bar, "次の発言").onclick();
+    const compare = bar.querySelector(".transcript-compare-box");
+    assert.match(content(compare), /発言 #1.*00:24.*家族/s);
+    assert.deepEqual([text.value, start.value, end.value, heard.checked, action.value], ["", "0", "7", false, "correct"]);
+    await save.onclick();
+    assert.equal(posts.length, 0);
+    action.value = "needs_check";
+    action.onchange();
+    bar.dispatchEvent(keyEvent("p"));
+    assert.deepEqual([text.value, start.value, end.value, heard.checked, action.value], ["合成の訂正", "1", "3", true, "correct"]);
+    range.value = "second_half";
+    range.onchange();
+    assert.ok(save.disabled && text.disabled);
+    await save.onclick();
+    text.dispatchEvent(keyEvent("Enter", {metaKey: true}));
+    assert.equal(posts.length, 0);
+    bar.dispatchEvent(keyEvent("n"));
+    assert.equal(bar.getCurrentSegment(), 1);
+    assert.equal(action.value, "needs_check");
+    assert.equal(heard.checked, false);
+    bar.clearFilters();
+    assert.equal(bar.getCurrentSegment(), 0);
+    assert.equal(text.value, "合成の訂正");
+    assert.equal(save.disabled, false);
+    text.dispatchEvent(keyEvent("Enter", {ctrlKey: true}));
+    await settle();
+    assert.deepEqual(posts.map(p => [p.segment_n, p.action, p.corrected_text, p.heard_audio, p.char_start, p.char_end]),
+      [[0, "correct", "合成の訂正", true, 1, 3]]);
+    assert.equal(text.value, "");
+    assert.equal(heard.checked, false);
+    for (const change of [{version: 3}, {audioId: 6}]) {
+      const fresh = sandbox.transcriptTriageBar({...options, ...change});
+      button(fresh, "次の発言").onclick();
+      assert.equal(find(fresh, n => n.getAttribute?.("aria-label") === "訂正の種別").value, "correct");
+    }
+  } finally {
+    bar.remove();
+    await runTimers();
+  }
+}
+
 module.exports = [
+  collected("VA37-5 a failed save after a jump keeps the draft and identifies the sender", checkFailedCorrectionAfterJump),
+  collected("VA37-4 correction drafts, filters and shortcuts stay with each statement", checkStatementDrafts),
   collected("VA37-3 a correction stays with its statement, assigned speakers win", checkCorrectionStaysWithItsStatementAndAssignedSpeakers),
   collected("VA35-2 roles are assigned again after the speakers were separated again", checkRolesAreAssignedAgainAfterSeparatingAgain),
   collected("VA37-2 transcriptTriageBar clears inaudible and needs-check marks", checkReviewMarksCanBeCleared),

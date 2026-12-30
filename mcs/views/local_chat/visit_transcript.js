@@ -228,6 +228,15 @@ function createTranscript(target, patient, isMeeting) {
   const reads = panelReads();
   let loaded = null; // Promise of the drawn recordings: [{row, items, next, rows: Map(n → li), marks}]
 
+  // 訂正後は録音一覧全体を読み直す。応答待ちの間にほかの録音で入力を始めさせない。
+  let savingBar = null;
+  function setSavingBar(bar) {
+    savingBar = bar;
+    for (const other of list.querySelectorAll(".transcript-triage-bar")) {
+      other.setOtherSaving(Boolean(bar && other !== bar));
+    }
+  }
+
   const params = extra => ({patient: patientId, ...targetParam, ...extra});
   const say = text => {message.textContent = text;};
 
@@ -342,7 +351,7 @@ function createTranscript(target, patient, isMeeting) {
           if (typeof transcriptTriageBar === "function") {
             // A new bar starts without a filter.
             filterRows(item);
-            item.triageBar = transcriptTriageBar({
+            const review = transcriptTriageBar({
               visit: target,
               patient,
               audioId: row.audio_id,
@@ -367,7 +376,11 @@ function createTranscript(target, patient, isMeeting) {
                 seg?.focus?.();
                 seg?.scrollIntoView?.({block: "nearest"});
               },
-              onCorrected: () => reload(),
+              onSavingChange: busy => {
+                if (busy) setSavingBar(review);
+                else if (savingBar === review) setSavingBar(null);
+              },
+              onCorrected: () => list.contains(review) ? reload() : null,
               playbackControl: {
                 playSegment,
                 seekBack: seconds => {
@@ -381,7 +394,9 @@ function createTranscript(target, patient, isMeeting) {
                 setRate: r => transcriptPlayer.setRate(r),
               },
             });
-            nodes.push(item.triageBar);
+            review.setOtherSaving(Boolean(savingBar));
+            item.triageBar = review;
+            nodes.push(review);
           }
           if (typeof speakerRoleAssignmentPanel === "function") {
             nodes.push(speakerRoleAssignmentPanel({

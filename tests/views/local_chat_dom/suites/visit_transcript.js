@@ -903,7 +903,51 @@ async function checkAssignedSpeakersAreListed() {
   }
 }
 
+async function checkReviewSaveReload() {
+  const saved = keep(), reads = [];
+  try {
+    fakeBoard(reads, {recordings: [recording(), recording({audio_id: 6})]});
+    const board = sandbox.api;
+    let finish, refresh;
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-marks") return {marks: []};
+      if (path === "hc/transcript-segment-confirmed") return {raw_text: SEGMENTS[query.segment].text};
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      if (path === "hc/transcript" && finish) await new Promise(resolve => {refresh = resolve;});
+      return board(path, query, options);
+    };
+    const posts = [];
+    sandbox.hcPost = (op, body) => new Promise(resolve => {posts.push(body); finish = resolve;});
+    const {box} = await shown(saved);
+    const tools = [...box.querySelectorAll(".transcript-review-tools")];
+    const mount = async panel => {panel.open = true; await panel.ontoggle(); await settle();};
+    await mount(tools[0]);
+    const editor = panel => find(panel, n => n.getAttribute?.("aria-label") === "訂正後の文");
+    assert.match(content(tools[0]), /ほかの発言や録音の未保存の入力は消えます/);
+    editor(tools[0]).value = "合成の訂正";
+    const saving = button(tools[0], "訂正を保存").onclick();
+    button(tools[0], "次の発言").onclick();
+    await mount(tools[1]);
+    assert.ok(tools.every(panel => editor(panel).disabled));
+    assert.deepEqual(posts.map(p => [p.audio, p.segment_n]), [[5, 0]]);
+    finish({version: 1});
+    await settle();
+    assert.ok(tools.every(panel => editor(panel).disabled));
+    refresh();
+    await saving;
+    assert.ok([...box.querySelectorAll(".transcript-review-tools")].every(panel => !tools.includes(panel)));
+    const fresh = box.querySelector(".transcript-review-tools");
+    await mount(fresh);
+    assert.equal(editor(fresh).disabled, false);
+    assert.equal(editor(fresh).value, "");
+    box.remove();
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 module.exports = [
+  collected("correction locks all recording editors until the list reloads", checkReviewSaveReload),
   collected("V6-6 checkTranscriptLeavesWithVisit", checkTranscriptLeavesWithVisit),
   collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),
   collected("V6-2 checkStatementsArePagedAndMarked", checkStatementsArePagedAndMarked),
