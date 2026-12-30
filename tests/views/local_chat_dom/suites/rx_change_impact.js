@@ -375,6 +375,18 @@ async function impactPageLifetime() {
     parent.open = true;
     assert.equal(more().disabled, false);
     assert.equal(panel.querySelectorAll("details").length, 1);
+    more().focus();
+    const conflict = more().onclick();
+    panel.querySelector("details").querySelector("summary").focus();
+    finish(Object.assign(new Error("一覧の版が変わりました"), {code: "version_conflict"}));
+    await conflict;
+    assert.equal(document.activeElement === panel.querySelector("summary"), true);
+    more().focus();
+    const failed = more().onclick();
+    finish(new Error("合成通信エラー"));
+    await failed;
+    assert.match(content(document.activeElement), /続きを読み込めませんでした/);
+    await button(panel, "もう一度読み込む").onclick();
     const next = more().onclick();
     other.focus();
     finish();
@@ -534,6 +546,15 @@ async function orderChangeTargets() {
     const last = {...read({}), items: [homes[0]], more: false};
     const more = panel => button(panel, "続きを表示");
     const marked = /変更2.*2027-01-11夕/;
+    const known = await pages([homes[0], ...fillers.slice(1)], p => p.offset === 50 ?
+      {...last, items: fillers, more: true} : {...last, items: [homes[1]]});
+    more(known).focus();
+    await more(known).onclick();
+    assert.equal(document.activeElement === more(known), true);
+    await more(known).onclick();
+    assert.equal(more(known), null);
+    assert.equal(document.activeElement === known.querySelector("summary"), true);
+    assert.match(content(known), marked);
     const paged = await pages(fillers, params => {
       assert.deepEqual({...params}, {patient: 1, prescription: 7, version: 3, revision: "a", offset: 50});
       return last;
@@ -622,6 +643,17 @@ async function orderChangeTargets() {
     assert.match(content(document.activeElement), marked);
     let resolvePage;
     const delayed = () => new Promise(resolve => {resolvePage = resolve;});
+    for (const conflict of [false, true]) {
+      const list = await pages(fillers, delayed);
+      more(list).focus();
+      const loading = more(list).onclick();
+      const row = list.querySelector("details").querySelector("summary");
+      row.focus();
+      resolvePage(conflict ? Promise.reject(Object.assign(new Error("版が変わりました"), {code: "version_conflict"})) : last);
+      await loading;
+      assert.equal(document.activeElement === (conflict ? list.querySelector("summary") : row), true);
+      assert.equal(list.querySelectorAll("summary").includes(row), !conflict);
+    }
     const heldPage = await pages(fillers, delayed);
     const reads = h.reads.length;
     const load = more(heldPage).onclick();

@@ -120,7 +120,7 @@ function rxEntryInfo(rx) {
     details.map(text => el("span", text))));
 }
 function rxChangeImpact(patient, prescription, version, place) {
-  return rxImpactPanel(patient, prescription, version, rxSummary, place, watchActionFocus);
+  return rxImpactPanel(patient, prescription, version, rxSummary, place, watchActionFocus, focusReadingStart);
 }
 function rxSummary(rx, comparison) {
   rx = rxCheckedTargets(rx);

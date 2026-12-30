@@ -31,7 +31,8 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
         }
         if (error?.code === "version_conflict") {
           if (current() && (options.detail || options.offset || options.choices)) {
-            if (!followRefresh || followRefresh()) summary.focus();
+            if (followRefresh) followRefresh();
+            else summary.focus();
             await reload();
           }
           throw new Error("処方か参照先が変わりました。画面を更新してください。");
@@ -266,7 +267,7 @@ function rxPackReview(row, prescription, locate) {
   return area;
 }
 
-function rxImpactPanel(patient, prescription, version, renderRx, place = null, watchFocus) {
+function rxImpactPanel(patient, prescription, version, renderRx, place = null, watchFocus, focusStart = node => node.focus()) {
   const returnToEdit = place?.returnToEdit;
   const label = returnToEdit ? "登録済みの処方の影響一覧を開く" : "処方の変更で見直す箇所";
   const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
@@ -303,7 +304,9 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null, w
         // A stale list cannot authorize reopening a row by its old ID.
         place = null;
         keepPosition = !finish();
-        return !keepPosition;
+        // A reader who moved to another row loses it when reload clears the
+        // list. Keep the summary, without following the refreshed pack.
+        if (!keepPosition || (visible() && !hasEditors(panel) && area.contains(document.activeElement))) focusStart(summary);
       };
       return {finish, followRefresh};
     };
@@ -405,12 +408,9 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null, w
             throw new Error("処方か参照先が変わりました。画面を更新してください。");
           append(next.items);
           offset += next.items.length;
-          target = reconcile(next.more);
+          target = reconcile(next.more) || (next.more ? more : summary);
           if (next.more) area.append(more);
-          else {
-            more.remove();
-            if (!pack) target = summary;
-          }
+          else more.remove();
         } catch (error) {
           if (!visible()) return;
           const problem = readProblem("続きを読み込めませんでした。", error, () => {
@@ -420,14 +420,16 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null, w
           more.before(problem);
           more.remove();
           reconcile(false, true);
-          if (pack) target = problem.problemLabel;
+          target = problem.problemLabel;
+          target.tabIndex = -1;
         } finally {
           // A folded prescription keeps the same list. A discarded response
           // must leave its unchanged offset available for an explicit retry.
           if (current() && area.contains(more)) more.disabled = false;
           if (watch.finish() && target) {
-            if (pack) pack.focus(target);
-            else target.focus();
+            if (target === more) more.focus();
+            else if (target === summary || !pack) focusStart(target);
+            else pack.focus(target);
           }
         }
       };
