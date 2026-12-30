@@ -341,13 +341,14 @@ async function medicationCorrectionFinder() {
     await settle();
     form.querySelector(".rx-page-find").click();
     const status = dialog.querySelector(".rx-find-status");
+    const statusText = () => dialog.querySelector(".rx-find-status").children.map(node => node.textContent).join("");
     assert.equal(status.getAttribute("role"), "status");
-    assert.equal(status.textContent, "2薬 / 全2薬　非表示0薬");
+    assert.equal(statusText(), "2薬 / 全2薬　非表示0薬");
     const filter = dialog.querySelector(".rx-batch-check").querySelector("input");
     filter.checked = true;
     filter.listeners.change();
-    assert.equal(status.textContent, "2薬 / 全2薬　非表示0薬　薬剤師の訂正が必要　表示1件");
-    assert.match(content(dialog), /2薬 \/ 全2薬.*表示1件/);
+    assert.equal(statusText(), "2薬 / 全2薬　非表示0薬　薬剤師の訂正が必要　表示1件");
+    assert.match(statusText(), /2薬 \/ 全2薬.*表示1件/);
     h.type(dialog, "合成薬Ｂ", dialog.querySelector("input"));
     assert.match(content(dialog), /1薬 \/ 全2薬.*表示1件.*合成薬Ｂ/s);
     button(dialog, "移動").click();
@@ -357,10 +358,12 @@ async function medicationCorrectionFinder() {
     assert.ok(document.activeElement === dialog.querySelector(".rx-batch-choices"));
     h.type(form, "3", grid.rows()[0].inputs.amount);
     assert.ok(button(dialog, "移動").disabled);
-    assert.match(content(dialog), /0薬 \/ 全2薬.*表示0件/);
+    assert.match(statusText(), /0薬 \/ 全2薬.*表示0件/);
     h.type(form, "", grid.rows()[1].inputs.amount);
     assert.ok(button(dialog, "移動").disabled, "a different matching field must not replace the original selection");
-    assert.equal(dialog.querySelector(".rx-find-status").textContent,
+    assert.deepEqual(dialog.querySelectorAll(".rx-find-count").map(node => node.textContent),
+      ["1薬 / 全2薬", "非表示1薬", "薬剤師の訂正が必要・", "要入力1件", "（明細1件・", "受付とメモ0件）", "表示1件"]);
+    assert.equal(statusText(),
       "1薬 / 全2薬　非表示1薬　薬剤師の訂正が必要・要入力1件（明細1件・受付とメモ0件）　表示1件　" +
       "修正した項目は現在の検索結果にありません。");
     assert.equal(h.created().length + h.updated().length, 0);

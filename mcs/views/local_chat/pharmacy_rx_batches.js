@@ -675,6 +675,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
       const unresolved = el("input", null, "", {type: "checkbox"});
       const filterLabel = el("span");
       const status = el("p", "", "state-note rx-find-status", {role: "status"});
+      const count = text => el("span", text, "rx-find-count");
       const choices = el("select", null, "rx-batch-choices", {"aria-label": "移動先"});
       const detail = el("p", null, "rx-batch-caption");
       const open = el("button", "移動", "button button-primary", {type: "button"});
@@ -728,16 +729,19 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
         choices.value = !cleared && matches[index] ? String(index) : "";
         choices.disabled = !matches.length;
         open.disabled = !selected();
-        status.textContent = shown.size + "薬 / 全" + total + "薬　非表示" + (total - shown.size) + "薬";
+        const parts = [count(`${shown.size}薬 / 全${total}薬`), "　", count(`非表示${total - shown.size}薬`)];
         const counts = readFocus.issueCounts(problems);
         filterLabel.textContent = counts.corrections ? "要入力・薬剤師の訂正のみ" : "要入力のみ";
         if (unresolved.checked) {
           const lines = counts.inputs - reception - unbound;
           const breakdown = counts.inputs || !counts.corrections ? `（明細${lines}件・受付とメモ${reception}件` +
             (unbound ? `・対象未確定${unbound}件` : "") + "）" : "";
-          status.textContent += `　${counts.total}${breakdown}　表示${matches.length}件`;
+          // Keep each label with its count, allowing a wrap before a breakdown or after a separator.
+          const groups = (counts.total + breakdown).split(/(?=（)|(?<=・)/);
+          parts.push("　", ...groups.map(count), "　", count(`表示${matches.length}件`));
         }
-        if (cleared) status.textContent += "　修正した項目は現在の検索結果にありません。";
+        if (cleared) parts.push("　修正した項目は現在の検索結果にありません。");
+        status.replaceChildren(...parts);
         if (selection.selected.length) status.append(el("br"), el("span",
           `このページで選択 ${selection.page.length}薬 ／ 全選択 ${selection.selected.length}薬` +
           (selection.hidden.length ? `（表示外${selection.hidden.length}薬）` : "")));
