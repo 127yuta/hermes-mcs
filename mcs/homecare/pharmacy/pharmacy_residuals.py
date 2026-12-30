@@ -440,6 +440,13 @@ def _day_reason(line, schedules, *, proposed_days=None, target=None):
     return ""
 
 
+def continuation_day_reasons(rx):
+    """未保存の下書きだけ、追加指示欄の省略を「入力なし」と読める。"""
+    if "version" not in rx and "instructions" not in rx:
+        rx = dict(rx, instructions=[])
+    return day_reasons(rx)
+
+
 def day_reasons(rx, *, proposed_days=None):
     """One reason per ordered row. Only a completed read of this edition can establish an empty set."""
     lines, instructions = rx["lines"], rx.get("instructions")

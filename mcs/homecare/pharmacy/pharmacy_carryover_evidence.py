@@ -19,7 +19,7 @@ from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_history as history
 import pharmacy_residual_evidence as residual
-from pharmacy_residuals import day_reasons
+from pharmacy_residuals import continuation_day_reasons, day_reasons
 
 
 READ_ERRORS = (sqlite3.DatabaseError, json.JSONDecodeError, RecursionError, RuntimeError)
@@ -74,7 +74,7 @@ class Evidence:
         self.links = links  # 前回表示順 → 今回表示順
         self.paper = paper
         self.previous_days = day_reasons(previous)
-        self.current_days = day_reasons(dict(current, instructions=current.get("instructions", [])))
+        self.current_days = continuation_day_reasons(current)
         self.patient = current["patient_id"]
         self.items = defaultdict(list)
         self.history = {}

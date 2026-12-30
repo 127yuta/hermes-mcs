@@ -20,7 +20,7 @@ import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_history as regular_history
-from pharmacy_residuals import day_reasons
+from pharmacy_residuals import continuation_day_reasons, day_reasons
 
 AUTO_INITIAL, REFERENCE_ONLY, EXCLUDED, MAX_DAYS = "auto_initial", "reference_only", "excluded", 999
 _ORAL_FORM = "1"
@@ -417,7 +417,7 @@ def read(db, current, ctx, *, revision=None, disabled=False):
         carried = carryover.read(db, current, references, ctx, row_keys=list(positions))
         history = carried["history"]["source"]
         rows = {row["position"]: row for row in carried["rows"]}
-        roles, days, editions = _roles(current), day_reasons(current), {}
+        roles, days, editions = _roles(current), continuation_day_reasons(current), {}
         products = None
         entries = []
         for pos, match in zip(positions, references["matches"], strict=True):

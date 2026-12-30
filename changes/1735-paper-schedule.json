@@ -3,6 +3,6 @@
   "title": "紙の処方せんで特殊な服用日程を転記していない薬の自動計算を保留",
   "summary": "紙の原文にある隔日・休薬・漸減・交互の指示が転記されていない薬は、残薬の日数換算と継続期間の自動入力を保留します。該当する薬の原文を確認してください。",
   "upgrade": "追加操作や保存済みの記録の変換は不要です。",
-  "details": ["今回と前回の処方で原本の行を照合します。別の薬の指示や毎日の設定では保留を解除しません。", "原文から日程を作らず、転記後も既存の日数換算と継続の条件を適用します。"],
+  "details": ["追加指示を入力していない下書きも含め、今回と前回の処方で原本の行を照合します。別の薬の指示や毎日の設定では保留を解除しません。", "原文から日程を作らず、転記後も既存の日数換算と継続の条件を適用します。"],
   "refs": ["mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py", "mcs/homecare/pharmacy/pharmacy_residuals.py", "mcs/homecare/pharmacy/pharmacy_regular_continuation.py", "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py"]
 }

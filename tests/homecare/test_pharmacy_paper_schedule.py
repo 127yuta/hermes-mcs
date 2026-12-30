@@ -1,6 +1,6 @@
 """紙の特殊日程を転記するまでの残薬換算・継続案。すべて合成の処方。"""
 from copy import deepcopy
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from homecare_store import Conflict
 from pharmacy_carryover_evidence import Evidence
@@ -122,6 +122,27 @@ def test_current_or_previous_paper_holds_period_only():
                 assert result["auto_started_on"] is result["auto_ended_on"] is None
             else:
                 assert result["auto_started_on"] == "2027-01-01"
+
+
+def test_missing_draft_instructions_without_previous_match():
+    rx = _rx()
+    for key in ("instructions", "version", "prescription_id"):
+        del rx[key]
+    rx["lines"][0]["direction"]["supplements"] = [{"kind": "5", "text": "水で服用"}]
+    original = deepcopy(rx)
+    matches = [{"source": None, "reasons": ["ambiguous_line"]} for _ in rx["lines"]]
+    rows = [{"position": pos, "source": None, "packing": [], "period": {"reasons": []}, "evidence": []}
+            for pos in (1, 2)]
+    carried = {"revision": "r", "history": {"source": "ok"}, "rows": rows}
+    with (patch.object(continuation.homecare_links, "require_patient_scope"),
+          patch.object(continuation.review, "preview_references", return_value={"matches": matches}),
+          patch.object(continuation.carryover, "read", return_value=carried),
+          patch.object(continuation, "_previous_products", return_value=frozenset())):
+        a, b = continuation.read(Mock(in_transaction=True), rx, Mock())["lines"]
+    assert rx == original
+    assert a["decision"] == continuation.REFERENCE_ONLY and HOLD in a["reasons"], a
+    assert a["auto_started_on"] is a["auto_ended_on"] is None and HOLD not in b["reasons"]
+    assert day_reasons(dict(rx, version=1)) == ["unconfirmed", "unconfirmed"]
 
 
 def test_residual_quantity_preserved_without_days_or_end():
