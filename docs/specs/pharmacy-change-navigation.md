@@ -2,6 +2,22 @@
 
 `pharmacy_change_navigation.py` は移動先と読み上げ文を返す。処方の送信内容、未保存・確認・解決の状態、要入力件数を変えず、再比較もしない。画面では、原本と前回の比較結果から移動先を選ぶ。
 
+## 前回との差から移動できる薬
+
+`prescription.preview` に `entry_summary: true` を付けると、同じ比較で照合した移動先を
+`entry_summary.change_navigation.reasons` に返す。比較をやり直したり、未保存の処方に版を付けたりしない。
+
+| 項目 | 対応する値 |
+| --- | --- |
+| `group_key` | `grouped_changes` の変更理由 |
+| `targets[].current_comparison_position` | 今回の入力順。空行を含め、先頭は1 |
+| `targets[].current_position` | その行の `position`。保存位置に欠番があれば入力順と異なる |
+| `targets[].timing` | 服用時点。行全体の変更は `null` |
+| `targets[].reference_ids` | 同じ行・時点に対応する `change_references` の参照番号 |
+
+同じ理由の移動先は、入力順、次に服用時点順に並べる。前回だけの薬や行を照合できない差は移動先に含めない。
+入力後に行を並べ替えたり削除したりした場合は、以前の行番号だけで移動しない。要入力欄の巡回順は変わらない。
+
 ## 移動先と読み上げ
 `build_navigation_plan` は変更理由（#1804）と前回非交付で今回にない薬の説明先（#1855）を受け取る。要入力欄は2行要約（#1875）の参照と明細の `input_required.fields` から欄ごとに集め、同じ行・時点・欄は一度だけ巡回する。閲覧を許可していない処方・行・参照や、患者・処方・版が異なる参照は、行番号が一致しても使わない。
 比較の `after_ref.position` は配列順、`after_ref.stored_position` と要約の `position` は保存位置を表す。指定された位置や行IDから同じ行を特定できなければ移動しない。

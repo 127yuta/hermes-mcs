@@ -103,6 +103,35 @@ def _ordered(items):
                 _SLOT_RANK.get(t["timing"], 99), t["target_id"])
     return sorted({t["target_id"]: t for t in items}.values(), key=order)
 
+def comparison_destinations(references):
+    """#1805 が同じ比較で照合した今回行を処方順・時点順に返す。未保存の処方に版や行IDは作らない。"""
+    reasons = {}
+    for ref in references:
+        key = ref["group_key"]
+        if not key or ref["match_status"] != "current_line" or ref["unit_kind"] == "uncomparable":
+            continue
+        number, position = ref["current_comparison_position"], ref["current_position"]
+        if not positive(number) or not positive(position):
+            continue
+        targets = reasons.setdefault(key, {})
+        for slot in _timings(ref["timings"]) or [None]:
+            ids = targets.setdefault((number, position, slot), [])
+            if ref["reference_id"] not in ids:
+                ids.append(ref["reference_id"])
+
+    def order(item):
+        number, _, slot = item
+        return number, _SLOT_RANK.get(slot, 99), slot or ""
+
+    result = []
+    for key, targets in reasons.items():
+        ordered = [{"current_comparison_position": n, "current_position": pos,
+                    "timing": slot, "reference_ids": targets[n, pos, slot]}
+                   for n, pos, slot in sorted(targets, key=order)]
+        result.append({"group_key": key, "targets": ordered})
+    return {"reasons": result}
+
+
 def _groups(ctx, grouped, zero):
     for result in ([grouped] if isinstance(grouped, dict) else grouped or ()):
         if not _allowed(ctx, result) or result.get("status") not in (None, "ok", "ready", "partial", "no_change"):

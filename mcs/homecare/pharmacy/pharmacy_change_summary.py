@@ -9,6 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from homecare_records import InvalidFields
+from pharmacy_change_navigation import comparison_destinations
 from mcs_util import canonical, positive
 from pharmacy_change_grouping import _edition, _is_visible, group_change_records
 from pharmacy_entry_summary import (
@@ -525,7 +526,7 @@ def summarize_change_comparison(current, *, patient_id, comparison=None, continu
     entry = summarize_entry(current, comparison=comparison, continuation=continuation, carryover=carryover,
                             missing_inputs=missing_inputs, disabled=disabled)
     if disabled:
-        return dict(entry, grouped_changes=None, change_references=[],
+        return dict(entry, grouped_changes=None, change_references=[], change_navigation=comparison_destinations([]),
                     reverse_index={"current_lines": [], "previous_lines": [], "timings": []},
                     change_summary=_empty_counts())
     rows = {i: row for i, row in _rows(current).items() if row["drug_name"] != ""}
@@ -535,4 +536,5 @@ def summarize_change_comparison(current, *, patient_id, comparison=None, continu
     refs, previous_only = _references(entry, grouped, rows, pairs, comparison or {})
     reverse = _reverse_index(refs, previous_only)
     return dict(entry, grouped_changes=grouped, change_references=refs, reverse_index=reverse,
+                change_navigation=comparison_destinations(refs),
                 change_summary=_counts(entry, grouped, refs, reverse))
