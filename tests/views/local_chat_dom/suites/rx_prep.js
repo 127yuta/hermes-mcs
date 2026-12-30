@@ -514,14 +514,18 @@ async function checkRestoredChoices() {
       first.field("reason").value = "preference";
       first.apply();
     }
-    const {form, grid, restore} = await draftWorkspace(h, record);
+    const {form, grid, restore, field, apply} = await draftWorkspace(h, record);
     const decisions = () => h.run("rxProblems")(form).filter(issue => issue.text.includes("通常の変更"));
     await restore(unchanged);
     assert.equal(decisions().length, 0);
     assert.equal(grid.legend.querySelector("[aria-pressed]"), null);
     await restore(first.snapshot());
     assert.equal(decisions().length, 2);
+    grid.prepTarget("exclusions", 2).click();
+    field("note").value = "合成の補足";
+    apply();
     button(grid.legend, "通常の変更にする").click();
+    button(grid.history.bar, "直前の包装変更を戻す").click();
     assert.equal(decisions().length, 1);
     const other = decisions()[0].input;
     assert.match(other.getAttribute("aria-label"), /見本錠B/);
@@ -531,6 +535,74 @@ async function checkRestoredChoices() {
     await restore(unchanged);
     assert.equal(JSON.stringify(grid.onetime.request()), "{}");
     assert.equal(decisions().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkRestoredPackagingUndo(excluded) {
+  const h = rxWorkspaceHarness();
+  const record = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1],
+    lines: rxPreviousRecord().lines.slice(0, 2)});
+  try {
+    const first = await draftWorkspace(h, record);
+    if (excluded) first.menu(1, "x");
+    else first.edit("包A");
+    first.field(excluded ? "reason" : "kind").value = excluded ? "preference" : "separate";
+    first.apply();
+    button(first.grid.legend, "今回だけ").click();
+    const {form, grid, restore, field, apply} = await draftWorkspace(h, record);
+    await restore(first.snapshot());
+    const original = JSON.stringify(grid.collect());
+    const decisions = () => h.run("rxProblems")(form).filter(issue => issue.text.includes("通常の変更"));
+    const edit = () => {
+      grid.prepTarget(excluded ? "exclusions" : "prep_groups", excluded ? 2 : 1).click();
+      field("note").value = "合成の補足";
+      apply();
+      assert.equal(decisions().length, 1);
+    };
+    const undo = () => {
+      button(grid.history.bar, "直前の包装変更を戻す").click();
+      assert.equal(JSON.stringify(grid.collect()), original);
+      assert.equal(document.activeElement, grid.rows()[excluded ? 1 : 0].inputs.drug_name);
+    };
+    edit();
+    undo();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().length + h.reviews.length, 0);
+    assert.equal(decisions().length, 1);
+    assert.equal(decisions()[0].input, button(grid.legend, "今回だけ"));
+    if (!excluded) {
+      // Defaults copy even the groups outside the affected drugs.
+      const prior = grid.prep.groups[0];
+      const plan = h.run("rxDefaultPlan")(grid, {drugs: [], packs: [], print: []});
+      h.run("rxApplyPrep")(grid, plan);
+      assert.ok(prior !== grid.prep.groups[0]);
+      assert.equal(decisions().length, 1);
+    }
+    edit();
+    button(grid.legend, "今回だけ").click();
+    undo();
+    assert.equal(decisions().length, 1, "the edited note's choice cannot settle the restored change");
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    button(grid.legend, "通常の変更にする").click();
+    edit();
+    button(grid.legend, "今回だけ").click();
+    undo();
+    assert.equal(decisions().length, 0);
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    button(grid.legend, "今回だけ").click();
+    edit();
+    button(grid.legend, "指定を外す").click();
+    button(grid.legend, "通常の変更にする").click();
+    undo();
+    assert.equal(decisions().length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(grid.onetime.request())),
+      {onetime: excluded ? {exclusion_positions: [2]} : {group_nos: [1]}});
+    edit();
+    h.model.meta.write_level = "read_only";
+    button(grid.history.bar, "直前の包装変更を戻す").click();
+    assert.notEqual(JSON.stringify(grid.collect()), original);
+    assert.equal(decisions().length, 1);
   } finally {h.restore();}
 }
 
@@ -3501,6 +3573,8 @@ module.exports = [
   whenPharmacy(collected("1867 復元した別包の再指定と取消", () => checkRestoredPackaging(false))),
   whenPharmacy(collected("1867 復元した本人希望の包外の再指定と取消", () => checkRestoredPackaging(true))),
   whenPharmacy(collected("1867 下書きの変更ごとに包装の引継ぎを選ぶ", checkRestoredChoices)),
+  whenPharmacy(collected("1867 復元した別包の補足を戻す", () => checkRestoredPackagingUndo(false))),
+  whenPharmacy(collected("1867 復元した包外の補足を戻す", () => checkRestoredPackagingUndo(true))),
   whenPharmacy(collected("1867 復元後に行を並べ替えても包装の選択状態を保つ", checkRestoredPackagingOrder)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
   whenPharmacy(collected("1426 checkPrepUndoAndSupplement", checkPrepUndoAndSupplement)),
