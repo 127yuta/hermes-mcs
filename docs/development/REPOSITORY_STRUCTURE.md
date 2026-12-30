@@ -159,7 +159,7 @@ ESモジュールも同じパネルで試しました。現行の配布処理は
 
 初回に60件を分類した後（#1296）、`backup_config`を`core`に移し、`mcs_config`と`scheduled_jobs`からの参照は領域内の依存になりました。`mcs_util`は従来の入口を保ち、`cloud_policy`と`semantic_jev`の読込みを`provider_config_loader`にまとめました。新たに`tenant_database`が`patient_context_schedule`と`patient_context_status`を参照します。
 
-`tests/ops/test_service_bootstrap.py`では更新用の部品一覧（`deployment/sdc-release-owner.json`）にある`backup_config.py`のパスとハッシュを照合します。旧更新ツールと同じく`mcs/`だけを展開し、設定検証・定期ジョブ・サービス設定が同じバックアップ設定を受け付けるかも確認します。
+`tests/ops/test_service_bootstrap.py`はPRでも、更新用の部品一覧（`deployment/sdc-release-owner.json`）にある`backup_config.py`・`stamp_contract.py`・`projection_version.py`のパス・モード・sha256を実ファイルと照合します。CIの`incident-gates`が確かめる一覧の形式と必須ファイルの有無とは別の検査です。このテストは旧更新ツールと同じく`mcs/`だけを展開し、設定検証・定期ジョブ・サービス設定が同じバックアップ設定を受け付けるかも確認します。
 
 `patient_context_artifacts`は`core`に残します。このモジュールから上位への8件はすべて`violation`です。`patients`へ移すだけでは、直接利用する`core`の5モジュールに新たな上位依存が生じます。利用側の一覧は`tests/meta/test_module_layout.py`で照合します。
 
