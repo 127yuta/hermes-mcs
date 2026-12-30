@@ -1249,6 +1249,42 @@ class ResidualReconciliation(TestCase):
                 recovered = self.use(rx, used, reason="合成の訂正")
                 self.assertEqual(recovered["remaining"], 28)
 
+    def test_name_only_guard_follows_the_product_when_a_different_product_is_inserted(self):
+        rx = self.issue()
+        used = self.use(rx, self.count(code_system="", drug_code=""), used_quantity=7)
+        edit = {"lines": [drug(drug_code="690000002"), drug(rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        result = self.read(revised)
+        self.assertIsNone(result["uses"][0]["line_key"])
+        other, moved = result["lines"]
+        self.assertFalse(other["double_reduction_guard"])
+        self.assertNotIn("name_only", other["reasons"])
+        self.assertTrue(moved["double_reduction_guard"])
+        self.assertIn("name_only", moved["reasons"])
+        self.assertIsNone(moved["active_days"])
+        self.use(revised, used, reason="合成の訂正")
+        self.assertFalse(any(r["double_reduction_guard"] for r in self.read(revised)["lines"]))
+
+    def test_legacy_name_only_guard_survives_a_code_addition_and_a_change_in_order(self):
+        self.issue(issued_on="2026-12-07")
+        old = historical(self.db, {"patient_id": self.patient, "issued_on": DAY,
+                         "lines": [{"drug_name": "合成薬A"}]}, actor=self.actor)
+        self.use(old, self.count(code_system="", drug_code=""), used_quantity=7)
+        edit = {"lines": [drug(drug_code="690000002", drug_name="合成薬B"), drug(rp_no=2)],
+                "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, old["prescription_id"], edit, expected_version=old["version"],
+                                       actor=self.actor)
+        first, moved = self.read(revised)["lines"]
+        self.assertEqual((first["double_reduction_guard"], moved["double_reduction_guard"]), (False, True))
+        self.assertIsNone(moved["use_id"])
+
+    def test_name_only_guard_with_a_current_line_key_does_not_cover_the_same_product_twice(self):
+        rx = self.issue(drug(timings=["morning"]), drug(rp_no=2, timings=["evening"]))
+        self.use(rx, self.count(code_system="", drug_code=""), used_quantity=7, line_no=2)
+        first, second = self.read(rx)["lines"]
+        self.assertEqual((first["double_reduction_guard"], second["double_reduction_guard"]), (False, True))
+
     def test_name_only_draft_is_visible_but_not_a_trial_allocation(self):
         rx = self.issue(institution="合成名称下書き")
         item = self.count(28, code_system="", drug_code="")

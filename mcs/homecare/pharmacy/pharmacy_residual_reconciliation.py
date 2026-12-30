@@ -92,14 +92,23 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
             "delivery_conflict": conflict}
 
 
-def _name_only_guard(use, line):
-    """A name-only deduction still guards the line it was recorded for, including a later product-code addition."""
-    if use["cancelled_at"] is not None or "name_only" not in use["reasons"]:
-        return False
-    if use["line_key"] == line["line_key"]:
-        return True
-    identities = {(line["code_system"] or "", line["drug_code"] or line["drug_name"]), ("", line["drug_name"])}
-    return use["line_no"] == line["ordinal"] and (use["drug_system"], use["drug_key"]) in identities
+def _name_only_guards(registered, lines):
+    """Keep the duplicate-use guard after an edit, without moving the recorded quantity."""
+    keys, unresolved = set(), set()
+    for use in registered:
+        if use["cancelled_at"] is not None or "name_only" not in use["reasons"]:
+            continue
+        if use["line_key"] is not None:
+            keys.add(use["line_key"])
+        else:
+            unresolved.add((use["drug_system"], use["drug_key"]))
+    # Match the product (or a legacy uncoded name) exactly as in residuals._plan.
+    # A corrected line can move, and its old ordinal can now belong to a different drug.
+    for line in lines:
+        product = (line["code_system"] or "", line["drug_code"] or line["drug_name"])
+        if product in unresolved or ("", line["drug_name"]) in unresolved:
+            keys.add(line["line_key"])
+    return keys
 
 
 def _course(raw, eff, active, assessment, reasons):
@@ -126,6 +135,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
+    name_only_keys = _name_only_guards(registered, original["lines"])
     recheck_reasons = defaultdict(set)
     for use in (*registered, *drafts):
         if use["state"] == "recheck":
@@ -148,7 +158,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         use, draft, delivery = active.get(key), pending.get(key), deliveries.get(key, {})
         checked = confirmed.get(key, {})
         reasons = [reason for reason in ("name_only", "check_unit") if reason in recheck_reasons[key]]
-        name_only_guard = any(_name_only_guard(u, line) for u in registered)
+        name_only_guard = key in name_only_keys
         if name_only_guard and "name_only" not in reasons:
             reasons.insert(0, "name_only")
         reasons += assessment.reasons
