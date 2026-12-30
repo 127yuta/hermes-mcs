@@ -6,36 +6,63 @@ from mcs_util import positive
 import pharmacy_change_impact as impact
 import pharmacy_expected as expected
 import pharmacy_home_observations as home
-from pharmacy_instruction_fields import count_weekdays
+from pharmacy_instruction_fields import calendar_span, count_weekdays
 import pharmacy_pack_review_input as review_input
 import pharmacy_pack_review_scope as scope
 import pharmacy_packet_evidence as evidence
 
 
-def _calendar(period):
-    """時点の区間が確定した場合だけ、服用日を判定する。"""
+def _cycle_calendar(period, value, span):
+    """休薬から始まる場合も、指定された全期間と最後の周期の端数を照合する。"""
+    on, off = value["on_days"], value["off_days"]
+    length = on + off
+    if "cycles" in value and span > value["cycles"] * length:
+        return None
+    start = 0 if value["phase"] == "on" else off
+    full, rest = divmod(span, length)
+    count = full * on + min(on, max(0, rest - start))
+    if value.get("dose_days", count) != count:
+        return None
+    first = date.fromisoformat(period.start)
+    return lambda day: start <= (date.fromisoformat(day) - first).days % length < start + on
+
+
+def _calendar(period, line, slots):
+    """中止などで範囲を切る前に、元の指示が対象とする時点と服用日数を照合する。"""
     if not period.complete or period.pending or len(period.rules) > 1:
         return None
-    value = period.rules[0]["value"] if period.rules else {"pattern": "daily"}
+    if not period.rules:
+        return lambda day: True
+    rule, = period.rules
+    value = rule["value"]
     pattern = value["pattern"]
-    if value.get("start_basis") == "unknown":
+    times = rule.get("timings") or slots
+    if (value.get("start_basis") == "unknown" or not set(times).issubset(slots)
+            or value.get("per_day", len(times)) != len(times)):
         return None
     if pattern == "daily":
+        if expected.daily_schedule_period(line, rule) is None:
+            return None
         return lambda day: True
-    if pattern == "weekdays":
-        return lambda day: bool(count_weekdays(day, day, value["weekdays"]))
+    span = calendar_span(period.start, period.end)
+    days = value.get("calendar_days", span)
     if pattern == "specific_dates":
-        return set(value["dates"]).__contains__
+        # 指定日の先頭・末尾だけが分かるときは、その外側に休薬日があり得る。
+        dates = value["dates"]
+        bounded = (rule.get("starts_on") or line.get("started_on")) and (rule.get("ends_on") or line.get("ended_on"))
+        if (span > days or (bounded and span != days) or value.get("dose_days", len(dates)) != len(dates)
+                or dates[0] < period.start or dates[-1] > period.end):
+            return None
+        return set(dates).__contains__
+    if days != span:
+        return None
+    if pattern == "weekdays":
+        count = count_weekdays(period.start, period.end, value["weekdays"])
+        if not count or value.get("dose_days", count) != count:
+            return None
+        return lambda day: expected.schedule_due(day, period.start, value["weekdays"])
     if pattern == "cycle" and value.get("phase") in ("on", "off"):
-        first = date.fromisoformat(period.start)
-        on, off = value["on_days"], value["off_days"]
-
-        def active(day):
-            cycle, offset = divmod((date.fromisoformat(day) - first).days, on + off)
-            if "cycles" in value and cycle >= value["cycles"]:
-                return False
-            return offset < on if value["phase"] == "on" else offset >= off
-        return active
+        return _cycle_calendar(period, value, span)
     return None
 
 
@@ -65,16 +92,17 @@ def _moments(old, change, items, number, target, source, pending):
         return source
 
     candidates = [item for n, item in items if n == number]
-    slots = expected.line_timings(old["lines"][number - 1])
+    line = old["lines"][number - 1]
+    slots = expected.line_timings(line)
     if not slots:
         pending.append(dict(reason="timing_unknown", change=unresolved(candidates), target=target))
         return
     for period in expected.timing_periods(old, number, slots):
+        active = _calendar(period, line, slots)
         for timing in [period.timing] if period.timing else slots:
             affected = [item for item in candidates if timing in (item.get("timings") or slots)]
             if not affected:
                 continue
-            active = _calendar(period)
             if active is None:
                 pending.append(dict(reason="schedule_unknown", change=unresolved(affected), target=target, timing=timing))
                 continue

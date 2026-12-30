@@ -363,6 +363,56 @@ class PacketImpactTest(TestCase):
             self.assertIsNone(result["candidate_packet_count"])
             self.assertTrue(result["pending"])
 
+    def test_check_whole_schedule_before_intersecting_the_stop(self):
+        s = self.sample
+        cycle = dict(pattern="cycle", on_days=1, off_days=1, phase="on")
+        for value, days, start, count in [
+            (dict(pattern="daily", dose_days=2), 1, 0, None),
+            (dict(pattern="daily", calendar_days=3), 2, 0, None),
+            (dict(pattern="daily", per_day=2), 1, 0, None),
+            (dict(cycle, cycles=1), 3, 2, None),
+            (dict(cycle, dose_days=3, phase="off"), 5, 0, None),
+            (dict(pattern="weekdays", weekdays=["sun", "mon"], dose_days=1), 5, 1, None),
+            (dict(pattern="weekdays", weekdays=["fri"]), 2, 0, None),
+            (dict(pattern="specific_dates", dates=[s.DAYS[2]]), 2, 0, None),
+            (dict(pattern="daily", dose_days=5, per_day=1), 5, 2, 3),
+            (dict(cycle, phase="off", off_days=2, cycles=2, dose_days=1), 5, 0, 1),
+            (dict(cycle, cycles=3, dose_days=3), 5, 2, 2),
+            (dict(pattern="weekdays", weekdays=["sun", "mon"], dose_days=2), 5, 1, 1),
+            (dict(pattern="specific_dates", dates=s.DAYS[1::2], dose_days=2), 5, 2, 1),
+        ]:
+            with self.subTest(value=value):
+                self.old = s._old(dict(s.DAILY, value=value))
+                self.old["lines"][0].update(started_on=s.START, ended_on=s.DAYS[days - 1], days=days)
+                self.change = s._change(s._stop(starts_on=s.DAYS[start]), key=20)
+                result = self.result(self.seen())
+                self.assertEqual(result["scheduled_dose_count"], count)
+                self.assertEqual(result["candidate_packet_count"], count)
+                if count is None:
+                    self.assertFalse(result["complete"])
+                    self.assertEqual(result["slots"], [])
+                    pending, = result["pending"]
+                    self.assertEqual((pending["reason"], pending["timing"]), ("schedule_unknown", s.PM))
+                    self.assertTrue(pending["observations"])
+                else:
+                    self.assertFalse(result["pending"])
+
+    def test_schedule_conflict_is_scoped_to_its_own_timing(self):
+        s = self.sample
+        twice = dict(pattern="daily", per_day=2)
+        self.old = s._old(dict(s.DAILY, value=twice, timings=[]))
+        self.change = s._change(s._stop(), key=20)
+        result = self.result()
+        self.assertEqual(result["scheduled_dose_count"], 5)
+        self.assertEqual({slot["timing"] for slot in result["slots"]}, {s.PM})
+        self.old = s._old(dict(s.DAILY, value=twice))
+        self.change = s._change(s._stop(timings=[], first_timing=s.AM), key=20)
+        result = self.result(self.seen(), self.seen(s.AM))
+        self.assertEqual([slot["timing"] for slot in result["slots"]], [s.AM] * 5)
+        self.assertIsNone(result["scheduled_dose_count"])
+        self.assertEqual(result["candidate_packet_count"], 5)
+        self.assertEqual([p["timing"] for p in result["pending"]], [s.PM])
+
     def test_cross_prescription_packet_and_explicit_end(self):
         s = self.sample
         other = dict(self.old, prescription_id=12)
