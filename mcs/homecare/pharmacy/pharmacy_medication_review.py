@@ -35,6 +35,7 @@ _EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no", "origin_position")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
+_RESUME_REQUIRED = ("hold", "awaiting_resume", "continuation_unknown")
 _SHORT_ROLES = ("temporary", "bridge", "unknown")
 _RowKey = tuple[int, int, int]
 
@@ -227,26 +228,182 @@ def _within_line_period(line, day):
             and (not line.get("ended_on") or line["ended_on"] >= day))
 
 
-def _needs_continuation(event, on):
-    """同じ版に旧行が残っている場合だけ、別の期間指定なしで継続を確認できる。"""
-    item, before = event["item"], event["before"]
-    if item["relation"] != "total" or not before or _key(before)[:2] == (event["prescription_id"], event["version"]):
-        return False
-    line = before["line"]
-    return not (line.get("started_on") and line.get("ended_on") and _within_line_period(line, on))
+def _confirmed_period(line, on):
+    """継続の根拠にできるのは、両端が記録され照会日を含む期間だけ。"""
+    return bool(line.get("started_on") and line.get("ended_on") and _within_line_period(line, on))
 
 
 @dataclass(slots=True)
 class _LineState:
     """1時点の行の判定と、その根拠になった判断の添字。表示用の状態から逆算しない。"""
+    # この行を定義した指示と、そのうち現在の根拠(後の確定した指示に置き換わっていないもの)。
+    defined: set[int] = field(default_factory=set)
+    basis: set[int] = field(default_factory=set)
     active: set[int] = field(default_factory=set)
     blocked: dict[int, str] = field(default_factory=dict)
     pending: dict[int, str] = field(default_factory=dict)
     past_end: set[int] = field(default_factory=set)
+    # 派生した行へ伝える判断(指示の添字、理由、欄)。添字から元の行・版・適用時点・根拠をたどれる。
+    carried: set[tuple[int, str, str]] = field(default_factory=set)
+    # 総量変更の戻り先を確認できていない行。この行へ戻る総量変更にも引き継ぐ。
+    unconfirmed: bool = False
+    # この行を旧行にした明示再開のうち、最後の適用時点。後の指示に置き換わった再開も数える。
+    restarted: tuple[str, int] = ("", -1)
 
 
-def _define_row(row, indices, events, states, on):
+def _decided_at(event):
+    """前後関係の比較に使う時点。開始日が未記入の判断は、どの指示や再開よりも古いと決めつけない。"""
+    start = _start(event)
+    return start if start[0] else ("9999-99-99", -1)
+
+
+def _own_decisions(events, row):
+    """行に直接記録された判断のうち、派生した行へ及ぶもの。
+
+    中止と再開待ちは除外、切替・期間限定置換と判断待ちは保留にする。後の明示再開は先の判断待ちを解く。
+    明示再開と総量変更は、それ以前の指示から継続した行も置き換える。
+    """
+    for i, reason in row.blocked.items():
+        if reason == "stop" or reason in _RESUME_REQUIRED:
+            yield i, reason, "blocked"
+        elif reason in ("switch", "replace"):
+            yield i, reason, "pending"
+        elif reason in ("resume", "total", "superseded") and events[i]["item"]["relation"] in ("resume", "total"):
+            yield i, "superseded", "blocked"
+    for i, reason in row.pending.items():
+        if reason != "period" and _decided_at(events[i]) >= row.restarted:
+            yield i, reason, "pending"
+
+
+def _passed_decisions(events, states, decisions, via, row):
+    """参照元の判断のうち、指示 via を通って派生先の行 row へ及ぶもの。
+
+    row を定義する指示自身は戻さない。派生先の明示再開と、継続なら継続の指示より前の判断は持ち込まず、
+    同じ時点の判断は記録順で選ばず競合にする。未確定の指示を通る判断は、除外と決めつけず確認待ちにする。
+    """
+    since = _start(events[via]) if _successor(events[via]) else ("", -1)
+    # 同じ時点で競合しただけの確定記録は含めない。
+    uncertain = events[via]["item"]["confirmation"] != "confirmed" or states[via] == "unavailable"
+    for i, reason, part in decisions:
+        moment = _decided_at(events[i])
+        if i in row.defined or moment < since or moment < row.restarted:
+            continue
+        if moment in (since, row.restarted):
+            yield i, "conflict", "pending"
+        else:
+            yield (i, states[via], "pending") if uncertain else (i, reason, part)
+
+
+def _returning(row, index):
+    """総量変更 index が行の現在の根拠で、有効な指示が無いため戻り先の判断がこの行へ及ぶ。"""
+    return index in row.basis and not row.active
+
+
+def _carry_decisions(events, states, lines, edges):
+    """継続と総量変更の戻り (指示, 参照元, 派生先) をたどり、判断を元の行から派生した行へ伝える。
+
+    1行が複数の参照元を持てる。行の判断が増えた場合だけ先へ伝え直すので、段数や順序によらず届き、
+    循環しても判断が増えなくなった時点で終わる。
+    """
+    feeds = defaultdict(list)
+    for via, before, after in edges:
+        feeds[before].append((via, after))
+    for key in {key for _, before, after in edges for key in (before, after)}:
+        lines[key].carried.update(_own_decisions(events, lines[key]))
+    queue = list(feeds)
+    while queue:
+        key = queue.pop()
+        for via, after in feeds.get(key, ()):
+            row = lines[after]
+            found = set(_passed_decisions(events, states, lines[key].carried, via, row))
+            # 継続した行は判断を自分の欄にも持つ。総量変更の行への反映は戻り先の確認で行う。
+            if _successor(events[via]):
+                for i, reason, part in found:
+                    if getattr(row, part).get(i) != "conflict":
+                        getattr(row, part)[i] = reason
+            if not found <= row.carried:
+                row.carried |= found
+                queue.append(after)
+
+
+def _destination(events, continued, total):
+    """総量変更の開始までに続いた指示を継続元からたどり、戻り先と移動の有無を返す。
+
+    指示の開始順や記録順では打ち切らず、循環は一度で止める。
+    """
+    actual, start, seen = total["before"], _start(total), set()
+    while _key(actual) not in seen:
+        seen.add(_key(actual))
+        following = next((ref for i, ref in continued.get(_key(actual), ()) if _start(events[i]) <= start), None)
+        if not following:
+            break
+        actual = following
+    return actual, actual is not total["before"]
+
+
+def _returns(events, lines, links, totals):
+    """終了した総量変更ごとの戻り先と、継続の指示を経て戻るかを返す。"""
+    continued = defaultdict(list)
+    for i, event in enumerate(events):
+        if _successor(event) and (row := lines.get(_key(event["after"]))) and i in row.active:
+            continued[_key(event["before"])].append((i, event["after"]))
+    linked = defaultdict(list)
+    for link, _, after in links:
+        linked[after].append(link)
+    found = []
+    for index in totals:
+        actual, moved = _destination(events, continued, events[index])
+        key, start = _key(actual), _start(events[index])
+        derived = moved or any(link in lines[key].active and _start(events[link]) <= start
+                               for link in linked.get(key, ()))
+        found.append((index, actual, derived))
+    return found
+
+
+def _check_returns(events, states, lines, returns, excluded, on):
+    """中止や切替を反映した後、期限付きの総量変更から実際に戻る行を確認する。"""
+    holds, unknown, onward = {}, [], defaultdict(list)
+    for index, actual, derived in returns:
+        total = events[index]
+        before, key, after = total["before"], _key(actual), _key(total["after"])
+        row = lines[key]
+        passed = _passed_decisions(events, states, row.carried, index, lines[after])
+        holds[index] = {reason for _, reason, _ in passed if reason != "superseded"}
+        if not _returning(lines[after], index):
+            after = None
+        else:
+            onward[key].append(after)
+        same_version = _key(before)[:2] == (total["prescription_id"], total["version"])
+        confirmed = ((same_version or _confirmed_period(before["line"], on))
+                     and (not derived or _confirmed_period(actual["line"], on)))
+        if not holds[index] and key not in excluded and not confirmed:
+            row.pending[index] = "continuation_unknown"
+            if after:
+                unknown.append(after)
+    while unknown:
+        key = unknown.pop()
+        if not lines[key].unconfirmed:
+            lines[key].unconfirmed = True
+            unknown.extend(onward.get(key, ()))
+    for index, actual, _ in returns:
+        changed = lines[_key(events[index]["after"])]
+        if not _returning(changed, index):
+            continue
+        found = holds[index]
+        # 戻り先の除外理由は変えず、変更後の行を照合元にする次回の試算にも反映する。
+        if "stop" in found:
+            changed.blocked[index] = "stop"
+        elif (lines[_key(actual)].unconfirmed or any(value in _RESUME_REQUIRED for value in found)
+                or lines[_key(actual)].pending.get(index) == "continuation_unknown"):
+            changed.blocked[index] = "continuation_unknown"
+        elif found:
+            # 判断待ちや切替では、総量変更の表示は期間終了のまま、次回の定期候補と試算だけを保留する。
+            changed.pending[index] = next(value for value in (*_UNCERTAIN, "switch", "replace") if value in found)
+
+
+def _define_row(row, indices, events, states, on, slot):
     """同じ今回行を開始する指示を適用順に追い、再開の期限後も以前の継続に戻さない。"""
+    row.defined.update(indices)
     applicable = []
     for i in indices:
         if states[i] == "unaffected":
@@ -258,11 +415,16 @@ def _define_row(row, indices, events, states, on):
     if not applicable:
         row.blocked.update((i, "timing") for i in indices)
         return
+    # 期限切れの継続は、後に継続でない確定した指示があれば根拠にしない。
+    independent = max((_start(events[i]) for i in applicable
+                       if not _successor(events[i]) and states[i] not in _UNCERTAIN and states[i] != "future"),
+                      default=("", -1))
+    row.basis.update(i for i in applicable
+                     if not (_successor(events[i]) and _period(events[i], on, slot) == "ended"
+                             and _start(events[i]) < independent))
     row.active.update(i for i in applicable if states[i] == "active")
     if not row.active and not any(states[i] in _UNCERTAIN for i in applicable):
-        for i in applicable:
-            unknown = states[i] == "ended" and _needs_continuation(events[i], on)
-            row.blocked[i] = "continuation_unknown" if unknown else states[i]
+        row.blocked.update((i, states[i]) for i in applicable)
     for i in row.active:
         line = events[i]["after"]["line"]
         if not _within_line_period(line, on):
@@ -276,6 +438,7 @@ def _line_states(events, states, on, slot):
     """旧行を外す判断と、今回の行を有効にする判断を、同じ処方・版・行に集める。"""
     lines = defaultdict(_LineState)
     definitions = defaultdict(list)
+    ended_totals = []
     for index, (event, state) in enumerate(zip(events, states, strict=True)):
         before, after = _key(event["before"]), _key(event["after"])
         relation = event["item"]["relation"]
@@ -285,18 +448,35 @@ def _line_states(events, states, on, slot):
                 lines[after].pending[index] = state
         if before and state in _UNCERTAIN:
             lines[before].pending[index] = state
-        if not _at_slot(event, "before", slot):
+        # 未確定の総量変更も期間が終われば戻りを伝える(判断は確認待ちになる)。
+        if (relation == "total" and before and (state == "ended" or state in _UNCERTAIN
+                                               and _period(event, on, slot) == "ended")):
+            ended_totals.append(index)
+        if not before:
             continue
+        # 旧行の服用時点で絞らない。別の時点へ移した指示も旧行の履歴で、その時点の派生した行へ判断を伝える。
+        # 指示が及ばない時点は state が unaffected になる。
         row = lines[before]
+        if relation == "resume" and state in ("active", "ended", "superseded"):
+            row.restarted = max(row.restarted, _start(event))
         if state == "awaiting_resume":
             row.blocked[index] = state
         elif (state == "active" and relation != "add") or (state == "ended" and _successor(event)):
             row.blocked[index] = "superseded" if relation == "none" else relation
-        elif state == "ended" and _needs_continuation(event, on):
-            row.pending[index] = "continuation_unknown"
 
     for key, indices in definitions.items():
-        _define_row(lines[key], indices, events, states, on)
+        _define_row(lines[key], indices, events, states, on, slot)
+
+    links = [(i, _key(events[i]["before"]), key) for key in definitions for i in sorted(lines[key].basis)
+             if _successor(events[i]) and states[i] not in ("future", "unaffected")]
+    returns = _returns(events, lines, links, ended_totals)
+    # 期間の確認を省けるのは行自体の判断で外れた戻り先だけ。引き継いだ判断では省かない。
+    excluded = {_key(actual) for _, actual, _ in returns if lines[_key(actual)].blocked}
+    _carry_decisions(events, states, lines, links + [
+        (index, _key(actual), _key(events[index]["after"])) for index, actual, _ in returns
+        if _returning(lines[_key(events[index]["after"])], index)])
+    # 未確定の総量変更の行はそれ自体が確認待ちなので、戻り先の期間は確認しない。
+    _check_returns(events, states, lines, [r for r in returns if states[r[0]] == "ended"], excluded, on)
 
     for i, (event, state) in enumerate(zip(events, states, strict=True)):
         if state != "active" or not event["before"] or not _at_slot(event, "after", slot):
@@ -304,10 +484,7 @@ def _line_states(events, states, on, slot):
         prior, row = lines[_key(event["before"])], lines[_key(event["after"])]
         if i not in row.active:
             continue
-        if _successor(event):
-            # 後の中止・再開などが矛盾していれば、それ以前の再開量も確定できない。
-            row.pending.update((j, reason) for j, reason in prior.pending.items() if j > i)
-        elif event["item"]["relation"] == "add" and _at_slot(event, "before", slot) and not prior.blocked:
+        if event["item"]["relation"] == "add" and _at_slot(event, "before", slot) and not prior.blocked:
             if prior.pending or not event["slots"]["before"] or not _within_line_period(event["before"]["line"], on):
                 row.pending[i] = "period"
     return lines
@@ -698,7 +875,7 @@ def blocked_courses(db, patient, periods):
 
 
 def _blocks_previous(event, reason, target, old, day, slot):
-    if reason in ("stop", "hold", "awaiting_resume", "continuation_unknown"):
+    if reason == "stop" or reason in _RESUME_REQUIRED:
         return True
     # 同じ旧行でも、今回の切替先・変更後の量は旧行の停止対象に含まれない。
     prior, current = event["before"], event["after"]
