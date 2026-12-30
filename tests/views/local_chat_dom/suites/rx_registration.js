@@ -775,3 +775,5 @@ async function restoredBatchStart() {
   }
 }
 module.exports.push(whenPharmacy(collected("1863 restoredBatchStart", restoredBatchStart)));
+
+module.exports.push(whenPharmacy(collected("1874 continuation same", () => require("../rx_carryover").checkCarryover("same"))));
