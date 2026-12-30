@@ -396,6 +396,21 @@ class CourseScheduleTests(TestCase):
         plan = _plan(alt, timings=["morning", "evening"])
         self.assertEqual([d["timings"] for d in plan["schedule"]], [["morning"], ["evening"]] * 3 + [["morning"]])
 
+    def test_dosing_comments_and_monitoring_notes(self):
+        alternate = _inst(value={"pattern": "every_other_day"})
+        for note in ("毎日朝8時に体温測定", "服用中は毎日血圧を測定", "血圧測定は毎日朝8時のみ", "血圧測定は毎日朝8時"):
+            with self.subTest(note=note):
+                self.assertEqual(_plan(alternate, comment=note)["planned_doses"], 4)
+        for note in ("夕食後に1錠服用", "朝8時・夜8時に服用", "1日2回 1錠ずつ", "朝8時・夜8時",
+                     "血圧測定は毎日朝8時のみ、夕食後に1錠服用", "毎日朝8時に体温測定、1日2回 1錠ずつ"):
+            with self.subTest(note=note):
+                result = _plan(usage="朝食後", comment=note, per_day=1)
+                self.assertIsNone(result["planned_doses"])
+                self.assertIsNone(result["first_dose"])
+        self.assertEqual(_plan(comment="朝１錠、夕１錠、一包化", timings=["morning", "evening"])["planned_doses"], 14)
+        self.assertEqual(_plan(comment="1/10まで服用")["planned_doses"], 7)
+        self.assertIsNone(_plan(comment="1/11まで服用")["planned_doses"])
+
     def test_explicit_daily_is_checked_against_the_expanded_days(self):
         alternate = _inst(value={"pattern": "every_other_day"})
         for fields in (dict(comment="毎日服用してください"), dict(usage="【分１ 毎日朝食後服用】")):

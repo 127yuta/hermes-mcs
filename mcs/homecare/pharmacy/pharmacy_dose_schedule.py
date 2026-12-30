@@ -314,14 +314,25 @@ def _supplement_instruction(sup: dict) -> str:
     return "、".join(part for part in re.split(r"[、,。;]", text) if part and not (non_dosing and non_dosing(part)))
 
 
-def _daily_dosing_note(part):
-    """連日の量・時刻だけを記した指定も拾い、測定などの連絡事項とは区別する。"""
-    if not _DAILY_MARKER.search(part):
-        return False
-    if re.search(r"服用|内服|服薬|飲用|飲む|飲んで|[0-9](?:時(?:半|[0-9]{1,2}分)?|:[0-9]{2})(?:に|から|まで)?$", part):
+_CLOCK_TIME = r"(?:朝|昼|夕|夜|午前|午後)?[0-9]{1,2}(?:時(?:半|[0-9]{1,2}分)?|:[0-9]{2})"
+_CLOCK_NOTE = re.compile(rf"(?:毎日|連日)?{_CLOCK_TIME}(?:[・と/]{_CLOCK_TIME})*(?:に|から|まで)?")
+
+
+def _dosing_note(note, timing, slots):
+    """服用の指示か、時刻や量だけを記した句を照合する。連絡文から時刻を切り出さない。"""
+    if _CLOCK_NOTE.fullmatch(timing):
         return True
-    amount = re.search(r"(?<![0-9])[0-9]+(?:[./][0-9]+)?[^0-9./]+$", part.removesuffix("ずつ"))
-    return bool(amount and pharmacy_dosage.single_amount_only(amount[0]))
+    if note.endswith((*_DOSE_VERBS, "飲む", "飲んで", "服薬")) and (
+            _DAILY_MARKER.search(timing) or _DAILY_COUNT_PREFIX.search(timing)):
+        return True
+    amount = re.search(r"(?<![0-9])[0-9]+(?:[./][0-9]+)?[^0-9./]+$", timing.removesuffix("ずつ"))
+    if not amount or not pharmacy_dosage.single_amount_only(amount[0]):
+        return False
+    prefix = timing[:amount.start()]
+    # 「朝1錠、夕1錠」の分量表記で、1句だけを全時点の指定とみなさない。
+    if prefix in _SLOT_WORDS and _SLOT_WORDS[prefix] in slots:
+        return False
+    return bool(_DAILY_MARKER.search(prefix) or schedule_text.has_dose_hint(prefix))
 
 
 def _check_comment(item, slots, checks, reasons, rules, changes):
@@ -335,21 +346,23 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
     for part in schedule_text.clauses(text, _parse_daily_text):
         note = re.sub(r"(?:のみ|だけ)$", "", part)
         timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(note))
-        if _parse_daily_text(timing) or _daily_dosing_note(note):
-            checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
-            continue
         if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
             key, marker = ("first_timing", "から") if match[1] == "初日" else ("last_timing", "まで")
             named = changes[0].get(key) if len(changes) == 1 else None
             if match[3] != marker or (named or item.get(key)) != _SLOT_WORDS[match[2]]:
                 _add(reasons, "free_text_daily_unconfirmed")
             continue
-        kind = schedule_text.spacing_key(part)
-        if kind:
+        if kind := schedule_text.spacing_key(part):
             if not schedule_text.matches_spacing(kind, item, rules, slots):
                 _add(reasons, "free_text_non_daily")
-        elif _HOURLY.search(part) or schedule_text.other_condition(part, item.get("ended_on") or item.get("ends_on")):
-            _add(reasons, "free_text_non_daily")
+            continue
+        if not _parse_daily_text(timing):
+            if _HOURLY.search(part) or schedule_text.other_condition(part, item.get("ended_on") or item.get("ends_on")):
+                _add(reasons, "free_text_non_daily")
+                continue
+            if not _dosing_note(note, timing, slots):
+                continue
+        checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
 
 
 def _variable_direction(entry):

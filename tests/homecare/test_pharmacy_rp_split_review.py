@@ -431,7 +431,11 @@ class SplitReview(unittest.TestCase):
             (dict(comment="毎日朝食後に1錠服用"), alternate, False),
             (dict(comment="毎日朝食後に1錠"), alternate, False),
             (dict(comment="毎日朝8時"), alternate, False),
-            (dict(comment="毎日朝8時に体温測定"), alternate, True),
+            *((dict(comment=note), alternate, True) for note in
+              ("毎日朝8時に体温測定", "服用中は毎日血圧を測定", "血圧測定は毎日朝8時のみ")),
+            *((dict(comment=note), daily, False) for note in
+              ("夕食後に1錠服用", "朝8時・夜8時に服用", "1日2回 1錠ずつ", "朝8時・夜8時")),
+            (dict(comment="朝１錠、夕１錠、一包化", usage="朝夕食後", per_day=2, timings=["morning", "evening"]), daily, True),
             (dict(comment="毎日朝8時のみ"), alternate, False),
             (dict(comment="毎日朝食後に1錠だけ"), alternate, False),
             *((dict(usage=note), daily, False) for note in
