@@ -389,21 +389,32 @@ async function checkSplitReturn() {
     {
       // The delayed comparison inserts its message above the focused days.
       const {scroller, readingEdge} = sandbox, panel = {scrollTop: 0, clientHeight: 700};
-      const summary = form.querySelector(".rx-entry-summary");
+      const summary = form.querySelector(".rx-entry-summary"), port = grid.table.parentElement;
+      const append = summary.append, initial = port.scrollTop;
       const height = () => content(summary).includes("照合できません") ? 101 : 0;
       try {
         sandbox.scroller = () => panel;
         sandbox.readingEdge = () => 86;
-        count.getBoundingClientRect = () => ({top: 608 + height() - panel.scrollTop});
+        // WebKit clamps the inner scroll until pagination realigns the grid.
+        port.scrollTop = 391;
+        summary.append = (...nodes) => {
+          append.call(summary, ...nodes);
+          port.scrollTop = 0;
+        };
+        count.getBoundingClientRect = () => ({top: 608 + height() - panel.scrollTop + 391 - port.scrollTop});
         h.writes["pharmacy/prescription.preview"] = () => {throw new Error("offline");};
         assert.equal(height(), 0);
         h.flush();
         await settle();
         assert.equal(height(), 101);
+        assert.equal(port.scrollTop, 0);
+        port.scrollTop = 391;
         assert.equal(count.getBoundingClientRect().top, 608);
         assert.ok(document.activeElement === count && drug());
       } finally {
         Object.assign(sandbox, {scroller, readingEdge});
+        summary.append = append;
+        port.scrollTop = initial;
         delete count.getBoundingClientRect;
         delete h.writes["pharmacy/prescription.preview"];
       }
@@ -547,7 +558,10 @@ async function checkSplitReturn() {
     assert.equal(description(), "days-hint " + issue().id);
     link().click();
     assert.equal(description(), "days-hint " + issue().id + " " + drug().id);
+    rp.head.scrollOptions = count.scrollOptions = null;
     h.type(form, "21", count);
+    assert.equal(rp.head.scrollOptions?.block, "nearest");
+    assert.equal(count.scrollOptions?.block, "nearest");
     assert.equal(description(), "days-hint " + drug().id);
     assert.ok(!issue() && !count.getAttribute("aria-invalid"));
     button(rp.head, "照合結果に戻る").click();
@@ -569,7 +583,10 @@ async function checkSplitReturn() {
     assert.equal(count.scrollOptions, null);
     button(rp.head, "照合結果に戻る").click();
     assert.equal(description(), "days-hint " + issue().id);
+    count.focus();
+    rp.head.scrollOptions = null;
     h.type(form, "21", count);
+    assert.equal(rp.head.scrollOptions, null, "the hidden return button no longer owns this edit");
     assert.equal(description(), "days-hint");
     assert.ok(!issue() && !drug());
 
