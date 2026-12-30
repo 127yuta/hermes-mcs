@@ -698,12 +698,16 @@ function residualSplitEvidence(form, rx) {
   form.querySelector(".rx-entry-return").after(notice);
   // A deletion or move can renumber an unchanged target. Use the current
   // numbers only while the checked drug still owns the original days field.
-  const jumps = new Map();
+  const jumps = [];
   const refreshJumps = () => {
-    for (const [input, {jump, matches, row, saved}] of jumps) {
+    const shown = new Set();
+    for (const {input, jump, matches, row, saved, heading} of jumps) {
       const matched = matches();
+      // An unresolved drug must not mask another drug sharing the same field.
+      heading.hidden = matched && shown.has(input);
+      if (matched) shown.add(input);
       // Another tab or table page can be revealed, a hidden PRN field cannot.
-      const disabled = !matched || !rxShown(input, grid.table);
+      const disabled = !matched || heading.hidden || !rxShown(input, grid.table);
       const label = matched ? row.drugLabel + " " + saved.drug_name + (disabled ? "（日数欄なし）" : "の日数へ") :
         "訂正元の" + saved.drug_name + "（反映先を確認）";
       if (jump.disabled !== disabled) jump.disabled = disabled;
@@ -716,7 +720,7 @@ function residualSplitEvidence(form, rx) {
     checkScope = null;
     notice.hidden = true;
     notice.replaceChildren();
-    jumps.clear();
+    jumps.length = 0;
     form.entryResume.refreshEvidence();
   };
   const discard = basis => {
@@ -750,6 +754,8 @@ function residualSplitEvidence(form, rx) {
     clear();
     adopted = basis;
     apply();
+    // Bind the split's days fields before a later edit can move or detach a row.
+    for (const target of rows.values()) target.input = grid.rpOf(target.row)?.inputs.days;
     return true;
   };
   const ownsSplit = basis => grid.rpSplit === basis.split && grid.viewSource() === rx &&
@@ -775,23 +781,23 @@ function residualSplitEvidence(form, rx) {
     if (known) {
       notice.append(el("span", basis.answer, "rx-batch-caption"));
       for (const item of changed) {
-        const {row, key, ordinal} = basis.rows.get(item.target_id);
+        const {row, key, ordinal, input} = basis.rows.get(item.target_id);
         const saved = rx.lines[ordinal - 1];
-        const input = grid.rpOf(row)?.inputs.days;
+        if (!input || !saved?.drug_name) continue;
         const matches = () => grid.table.contains(row) && row.dataset.key === key &&
           row.loadedPosition === ordinal && grid.rpOf(row)?.inputs.days === input &&
           !row.editingProduct && ["drug_name", "drug_code", "code_system"].every(k => row.inputs[k].value.trim() === (saved[k] || ""));
-        if (!input || jumps.has(input) || !matches()) continue;
-        const current = () => checkScope === scope && notice.contains(jump) && available(basis) &&
+        const current = () => checkScope === scope && !heading.hidden && notice.contains(jump) && available(basis) &&
           matches() && rxShown(input, grid.table);
         const jump = el("button", null, "text-button rx-review-jump",
           {type: "button", onclick: () => {
             if (current() && form.entryResume.ready()) form.entryResume.toEvidence(input, jump, saved.drug_name, current);
           }});
-        jumps.set(input, {jump, matches, row, saved});
         const change = basis.split.days_by_line.find(entry => entry.position === ordinal);
         const detail = change ? "分離時 " + saved.days + "日 → " + change.days + "日" : "同じ剤・組の薬";
-        notice.append(el("div", null, "rx-read-heading", jump, el("span", detail, "rx-batch-caption")));
+        const heading = el("div", null, "rx-read-heading", jump, el("span", detail, "rx-batch-caption"));
+        jumps.push({input, jump, matches, row, saved, heading});
+        notice.append(heading);
       }
       refreshJumps();
     }

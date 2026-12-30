@@ -318,6 +318,10 @@ async function checkSplitReturn() {
       assert.ok(!drug() && !currentDays.getAttribute("aria-describedby"), key);
       assert.ok(!notice.querySelector("button") || notice.querySelector("button").disabled, key);
       owner[key] = prior;
+      evidence.refresh();
+      if (scopeChanges.some(([object, field]) => owner === object && key === field)) {
+        assert.ok(!notice.querySelector("button"), key);
+      } else assert.ok(!notice.querySelector("button").disabled, key);
       button(form, "剤の分離を戻す").click();
       assert.ok(!grid.rpSplit);
     }
@@ -411,7 +415,7 @@ async function checkSplitReturn() {
 
     // A link belongs to the checked drug and its days field. Its displayed
     // numbers, unlike its original row identity, follow the current order.
-    const original = link();
+    let original = link();
     const checkNumber = (group, index) => {
       assert.ok(link() === original && !link().disabled);
       assert.equal(content(link()), `剤${group} 薬剤${index} ${rx.lines[0].drug_name}の日数へ`);
@@ -477,6 +481,39 @@ async function checkSplitReturn() {
     assert.ok(document.activeElement === count && content(drug()) === rx.lines[0].drug_name);
     button(rp.head, "照合結果に戻る").click();
     assert.ok(document.activeElement === original && !drug());
+
+    // A comparison can finish while A is temporarily unidentifiable. Cancelling
+    // the edit must restore that comparison's own link, without another read.
+    for (const edit of ["compose", "remove", "move"]) {
+      if (edit === "compose") {
+        product.focus();
+        product.dispatchEvent(new StubEvent("compositionstart", {bubbles: true}));
+        h.type(form, "合成薬の変換中", product);
+        product.setSelectionRange(1, 3);
+      } else if (edit === "remove") grid.removeRow(a);
+      else grid.moveRow(a, null);
+      const stale = original;
+      await resume();
+      original = link();
+      assert.ok(original && original !== stale, edit);
+      unmatched();
+      const checks = rechecks();
+      if (edit === "compose") {
+        assert.ok(form.rxComposing === product && document.activeElement === product);
+        assert.deepEqual([product.value, product.selectionStart, product.selectionEnd], ["合成薬の変換中", 1, 3]);
+        product.value = rx.lines[0].drug_name;
+        product.dispatchEvent(new StubEvent("compositionend", {bubbles: true}));
+      } else if (edit === "remove") grid.undo();
+      else button(grid.history.bar, "行の操作を戻す").click();
+      checkNumber(2, 1);
+      stale.onclick();
+      assert.ok(!drug());
+      original.click();
+      assert.ok(document.activeElement === count && content(drug()) === rx.lines[0].drug_name);
+      button(rp.head, "照合結果に戻る").click();
+      assert.ok(document.activeElement === original && !drug());
+      assert.deepEqual(rechecks(), checks);
+    }
 
     b.inputs.amount.focus();
     h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, version: 4}]};
