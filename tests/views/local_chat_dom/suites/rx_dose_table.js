@@ -318,6 +318,37 @@ async function checkPackingReturn() {
   } finally {form.remove(); h.restore();}
 }
 
+// 種類や状態を変えると詳細欄は作り直され、入力欄の控えが画面から外れる。
+async function checkPackingReopenAfterRedraw() {
+  for (const [name, value] of [["ix_status", "unknown"], ["ix_kind", "processing"]]) {
+    const h = rxWorkspaceHarness();
+    const form = h.run("rxForm")(1, packingRecord(4), () => assert.fail("inspection cannot save"));
+    document.body.append(form);
+    try {
+      await settle();
+      const grid = form.grid, body = form.querySelector(".rx-view-body"), panel = grid.instructionPanel;
+      const evening = () => {
+        openSources(body);
+        return body.querySelectorAll("button").find(b => /4行目.*夕.*追加指示2.*包装を修正/.test(b.getAttribute("aria-label")));
+      };
+      form.querySelector('[data-rx-view="dose"]').click();
+      evening().click();
+      const method = panel.querySelector('[name="ix_pack_method"]');
+      assert.ok(document.activeElement === method);
+      panel.querySelector('[name="' + name + '"]').value = value;
+      panel.querySelector('[name="' + name + '"]').onchange();
+      // The stub keeps the parent of a replaced child; a browser drops it.
+      const area = method.closest(".rx-ix-confirm");
+      assert.ok(area && !area.parentNode.children.includes(area), "the detail fields are redrawn: " + name);
+      area.parentNode = null;
+      button(form, "服用・投与に戻る").click();
+      evening().click();
+      assert.ok(document.activeElement === panel.querySelector('[name="ix_kind"]'), name);
+      assert.equal(panel.querySelector("legend").textContent, "追加指示2を編集");
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 async function checkPackingReviewReturn() {
   for (const source of ["evening", "heading"]) {
     const h = rxWorkspaceHarness(), record = packingRecord(20);
@@ -2851,6 +2882,7 @@ module.exports = [
   ...require("../rx_schedule_diff"),
   ...require("../rx_prn_view"),
   whenPharmacy(collected("1731 60薬目の夕の別包を修正して同じ時点に戻る", checkPackingReturn)),
+  whenPharmacy(collected("1731 詳細欄を作り直した後も同じ指示を開き直せる", checkPackingReopenAfterRedraw)),
   whenPharmacy(collected("1731 時点の表と指示見出しから直した追加指示を再確認する", checkPackingReviewReturn)),
   whenPharmacy(collected("処方の見方を切り替えても元の内訳欄と選択した薬を区別する", () => checkEntryViewOrigin())),
   whenPharmacy(collected("他薬の混合・追加指示を未反映のまま元の行の内訳に戻る", async () => {

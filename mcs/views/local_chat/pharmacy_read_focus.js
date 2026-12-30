@@ -278,7 +278,7 @@ function rxInputNavigation(form, patientId, bookmark) {
     }
     // The instruction already being edited is only focused again, keeping what was entered.
     const item = ref.item || target.input.prepItem || target.input.rxItem;
-    const same = item && editors().find(editor => editor.rxItem === item);
+    let same = item && editors().find(editor => editor.rxItem === item);
     if (target.open && !same && editors().length) {
       explain("編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
       blocked = true;
@@ -292,6 +292,8 @@ function rxInputNavigation(form, patientId, bookmark) {
       back.textContent = origin.label + "に戻る";
       back.hidden = false;
     }
+    // Redrawn detail fields leave the remembered input outside the page.
+    if (same && !form.contains(same)) same = grid.instructionPanel.querySelector('[name="ix_kind"]');
     revealEditorField(same || target.input);
     if (target.open && !same) target.open();
     const field = same || (target.open ? editors()[0] : target.input);
