@@ -3,7 +3,6 @@ from homecare_records import InvalidFields, get
 from homecare_store import Conflict
 import homecare_absences
 import homecare_links
-import homecare_registry
 from mcs_util import loads_dict, payload_hash, positive
 import pharmacy_carryover_validation as validation
 from pharmacy_instruction_fields import FieldValueError
@@ -172,7 +171,7 @@ def _saved(db, record):
     return saved.get("carryover")
 
 
-def recheck_periods(db, record, ctx=None):
+def recheck_periods(db, record, ctx):
     """期間確定の直前に、登録時に採用した期間の欄の根拠を読み直し、継続判定をやり直す。
 
     今回と相手の処方の訂正は、判定が同じ日付を出し続けるかで確かめる。判定が読む項目はここで列挙しない。
@@ -181,6 +180,8 @@ def recheck_periods(db, record, ctx=None):
     carried = _saved(db, record)
     if not carried:
         return
+    if ctx is None:
+        raise RuntimeError("carryover confirmation needs the caller's scope")
     current = record["prescription_id"]
     adopted, kept = [], {}
     for item in carried["targets"]:
@@ -211,7 +212,7 @@ def recheck_periods(db, record, ctx=None):
             if (item["source"] > len(source["lines"])
                     or _proofs(source, residual, events, [item["source"]], item) != item["proofs"]):
                 raise Conflict("version_conflict")
-        proposals = _proposals(db, record, ctx or homecare_registry.context(allowed=None, care_events=None))
+        proposals = _proposals(db, record, ctx)
         if not all(_adoptable(proposals.get(position), key, dates) for position, dates in kept.items()):
             raise Conflict("version_conflict")
     except (KeyError, TypeError, AttributeError, IndexError, FieldValueError, InvalidFields):

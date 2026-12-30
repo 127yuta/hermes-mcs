@@ -30,8 +30,8 @@ class CarryoverRegistration(TestCase):
         self.old = self.confirm(old)
 
     def confirm(self, rx):
-        return prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
-                                             registry=kit.REGISTRY, actor=self.w.actor)
+        return self.w.write("prescription.confirm-periods",
+                            {"id": rx["prescription_id"], "expected_version": rx["version"]})["record"]
 
     def adopted(self, *, manual=(), lines=(1, 2), fields=("started_on", "ended_on"), **item):
         targets = [{"target": {"scope": "line", "number": n}, "source": {"scope": "line", "number": n},
@@ -107,14 +107,6 @@ class CarryoverRegistration(TestCase):
         self.assertEqual(record["version"], 2)
         self.assertIsNotNone(record["period_confirmed_at"])
         self.assertIsNotNone(self.saved(record))
-
-    def test_the_confirmation_route_judges_within_the_callers_scope(self):
-        record = self.create(self.body())
-        request = {"id": record["prescription_id"], "expected_version": record["version"]}
-        with patch("pharmacy_carryover_registration._proposals", wraps=registration._proposals) as judged:
-            confirmed = self.w.write("prescription.confirm-periods", request)["record"]
-        self.assertEqual(confirmed["version"], record["version"] + 1)
-        self.assertTrue(hasattr(judged.call_args.args[2], "registry"))
 
     def test_evidence_added_after_the_review_leaves_nothing_saved(self):
         for change in (self.temporary, self.receipt, self.admission):
@@ -341,45 +333,48 @@ class CarryoverRegistration(TestCase):
         self.assertEqual(item["quantity"], 14)
         self.rejected_adoption(self.adopted())
 
-    def add_temporary(self, key, start, days, end, **extra):
+    def temporary_of(self, key, start="2026-11-28", days=3, end="2026-11-30"):
         line = _drug(key, days=days, started_on=start, ended_on=end)
-        return self.w.create(start, [line], kind="temporary", **extra)
+        return self.w.create(start, [line], kind="temporary")
 
-    def test_a_temporary_corrected_to_the_adopted_drug_stops_the_confirmation(self):
-        other = self.temporary()
-        record = self.create(self.body())
-        self.w.update(other, lines=[_drug("A", days=3, started_on="2026-12-09", ended_on="2026-12-11")],
-                      prep_groups=[], mixes=[])
-        self.rejected_adoption(self.adopted())
-        self.confirm_refused(record)
+    def corrected(self, other, key, days, end):
+        start = other["lines"][0]["started_on"]
+        return self.w.update(other, lines=[_drug(key, days=days, started_on=start, ended_on=end)],
+                             prep_groups=[], mixes=[])
 
-    def test_an_extended_temporary_of_the_adopted_drug_stops_the_confirmation(self):
-        other = self.add_temporary("A", "2026-11-28", 3, "2026-11-30")
-        record = self.create(self.body())
-        self.w.update(other, lines=[_drug("A", days=12, started_on="2026-11-28", ended_on="2026-12-09")],
-                      prep_groups=[], mixes=[])
-        self.rejected_adoption(self.adopted())
-        self.confirm_refused(record)
+    def test_a_corrected_temporary_of_the_adopted_drug_stops_the_confirmation(self):
+        cases = {"drug": (("C", "2026-12-09", 3, "2026-12-11"), ("A", 3, "2026-12-11")),
+                 "extension": (("A",), ("A", 12, "2026-12-09"))}
+        for name, (before, after) in cases.items():
+            with self.subTest(change=name):
+                # 訂正後の臨時が先にあれば、引継ぎそのものを拒否する。
+                self.setUp()
+                self.corrected(self.temporary_of(*before), *after)
+                self.rejected_adoption(self.adopted())
+                self.setUp()
+                other = self.temporary_of(*before)
+                record = self.create(self.body())
+                self.corrected(other, *after)
+                self.confirm_refused(record)
 
     def test_an_extended_temporary_of_an_unrelated_drug_is_not_a_change(self):
-        other = self.add_temporary("C", "2026-11-28", 3, "2026-11-30")
+        self.corrected(self.temporary_of("C"), "C", 12, "2026-12-09")
+        self.create(self.body())
+        self.setUp()
+        other = self.temporary_of("C")
         record = self.create(self.body())
-        self.w.update(other, lines=[_drug("C", days=12, started_on="2026-11-28", ended_on="2026-12-09")],
-                      prep_groups=[], mixes=[])
+        self.corrected(other, "C", 12, "2026-12-09")
         self.confirm(record)
 
     def test_a_corrected_current_prescription_outside_the_adoption_conditions_stops_the_confirmation(self):
-        def lines(days):
-            return [_drug(key, days=days, started_on=START, ended_on=END) for key in "AB"]
-
+        lines = [_drug(key, days=14, started_on=START, ended_on=END) for key in "AB"]
         for name, change in {"kind": {"prescription_kind": "temporary"}, "department": {"department": "合成別科"},
-                             "days": {"lines": lines(14), "prep_groups": [], "mixes": []}}.items():
+                             "days": {"lines": lines, "prep_groups": [], "mixes": []}}.items():
             with self.subTest(change=name):
                 self.setUp()
-                record = self.create(self.body())
-                record = self.w.update(record, **change)
                 self.rejected_adoption(self.adopted(), {**self.values(), **change})
-                self.confirm_refused(record)
+                record = self.create(self.body())
+                self.confirm_refused(self.w.update(record, **change))
 
     def test_the_change_log_does_not_show_the_evidence(self):
         self.create(self.body())
