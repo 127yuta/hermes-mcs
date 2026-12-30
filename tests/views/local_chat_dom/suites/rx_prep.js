@@ -3309,3 +3309,5 @@ module.exports = [
   whenPharmacy(collected("checkMixDisplayNumbers", checkMixDisplayNumbers)),
   whenPharmacy(collected("x03_x15 checkComplexInstructionsUIAndDownstream", checkComplexInstructionsUIAndDownstream)),
 ];
+
+module.exports.push(whenPharmacy(collected("1874 continuation cleared", () => require("../rx_carryover").checkCarryover("cleared"))));

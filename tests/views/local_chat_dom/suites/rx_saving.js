@@ -38,6 +38,10 @@ async function checkPrescriptionAutoValuesAfterSaving() {
     assert.equal(created.lines[2].times, 10);
     assert.equal(created.lines[2].dosage.amount, "1");
     h.type(form, "2028-02-29", band);
+    await submit();
+    assert.equal(h.updated().length, 0, "do not register with an unverified band date");
+    assert.equal(form.grid.rps()[0].inputs.started_on.value, "2028-02-28");
+    await h.applyBatch(button(form, "開始日を反映"));
     h.type(form, "12", form.grid.rps()[2].inputs.times);
     await submit();
     const updated = h.updated()[0][1].values.lines;

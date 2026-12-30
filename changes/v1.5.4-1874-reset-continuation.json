@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回から引き継げなくなった開始日の操作を閉じる",
+  "summary": "開始日の自動分を外した後、区分を臨時に切り替えたり処方日を変えたりして前回の候補が失効すると、「前回の続きに戻す」も消えます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["前回の候補を使える間は、引き続き開始日を外して戻せます。手入力した日付、登録条件、権限は変わりません。"],
+  "refs": ["#1874", "mcs/views/local_chat/pharmacy_defaults.js", "mcs/views/local_chat/pharmacy_editor.js"]
+}
