@@ -36,8 +36,15 @@ class ResumeTest(TestCase):
         finally:
             self.assertEqual(self.db.total_changes, before)
 
+    def prepare(self):
+        reply = self.send("prepare")
+        self.assertEqual(set(reply), {"status", "revision"})
+        self.assertEqual(reply["status"], "prepared")
+        return reply["revision"]
+
     def capture(self, *sources):
-        reply = self.send("capture", targets=[dict(position=1, sources=list(sources) or ["counts"])])
+        reply = self.send("capture", expected_revision=self.prepare(),
+                          targets=[dict(position=1, sources=list(sources) or ["counts"])])
         self.assertEqual(set(reply), {"status", "recheck_id"})
         self.assertEqual(reply["status"], "captured")
         return reply["recheck_id"]
@@ -64,6 +71,25 @@ class ResumeTest(TestCase):
         raw = json.dumps(result, ensure_ascii=False)
         for value in ("evidence_refs", "合成薬", "signed-in-A", key, "2026-01-05", "staff_id"):
             self.assertNotIn(value, raw)
+
+    def test_count_changed_after_display_before_adoption(self):
+        count = self.count()
+        shown = self.prepare()
+        self.w.write("residual.save", dict(values={"quantity": 4}, item_key=count["item_key"],
+                                           expected_version=count["version"]))
+        self.closed(self.send("capture", expected_revision=shown, targets=[dict(position=1, sources=["counts"])]))
+        self.assertFalse(self.store._entries)
+        key = self.capture()
+        self.assertEqual(self.send("compare", recheck_id=key)["status"], "unchanged")
+
+    def test_propagation_to_unselected_peer_only_in_shared_rp(self):
+        rx = self.w.create("2026-01-12", [_drug("A"), _drug("B"), _drug("C", 2)])
+        self.base.update(id=rx["prescription_id"], expected_version=rx["version"])
+        key = self.capture()
+        self.count()
+        result = self.send("compare", recheck_id=key)
+        self.assertEqual(set(result["targets"]), {1, 2})
+        self.assertEqual(result["targets"][2]["axes"]["current_quantity"]["propagated_from"], [1])
 
     def test_change_during_absence_and_no_fetch_on_foreign_owner(self):
         key = self.capture()
@@ -97,9 +123,10 @@ class ResumeTest(TestCase):
             local_chat_pharmacy_read.signed_out(self.w.actor)
             return read(*args, **kwargs)
 
+        revision = self.prepare()
         with patch.object(resume.snapshot, "read", side_effect=leave):
             self.closed(self.send("compare", recheck_id=key))
-            self.closed(self.send("capture", targets=[dict(position=1, sources=["counts"])]))
+            self.closed(self.send("capture", expected_revision=revision, targets=[dict(position=1, sources=["counts"])]))
         self.closed(self.send("compare", recheck_id=key))
         self.assertFalse(self.store._entries or self.store._pending)
 
@@ -111,10 +138,11 @@ class ResumeTest(TestCase):
 
     def test_batched_selected_positions_and_stale_capture(self):
         targets = [dict(position=n, sources=["counts", "inquiries"]) for n in (1, 2)]
-        self.closed(self.send("capture", targets=targets, expected_version=self.rx["version"] + 1))
-        self.closed(self.send("capture", targets=[*targets, dict(position=42, sources=["counts"])]))
+        revision = self.prepare()
+        self.closed(self.send("capture", targets=targets, expected_revision=revision, expected_version=self.rx["version"] + 1))
+        self.closed(self.send("capture", expected_revision=revision, targets=[*targets, dict(position=42, sources=["counts"])]))
         with patch.object(resume.snapshot, "read", wraps=resume.snapshot.read) as read:
-            capture = self.send("capture", targets=targets)
+            capture = self.send("capture", targets=targets, expected_revision=revision)
             result = self.send("compare", recheck_id=capture["recheck_id"])
             self.assertEqual(set(result["targets"]), {1, 2})
             self.assertEqual(read.call_count, 2)
@@ -128,10 +156,13 @@ class ResumeTest(TestCase):
         cases.extend(dict(targets=[target], **change) for change in
                      ({"values": {}}, {"session_tag": "x"}, {"patient_id": True}, {"id": 0},
                       {"expected_version": "1"}, {"request_key": "sample"}, {"recheck_id": "unknown"}))
+        revision = self.prepare()
         with patch.object(resume.snapshot, "read", side_effect=AssertionError):
+            with self.assertRaises(InvalidFields):
+                self.send("capture", targets=[target])
             for params in cases:
                 with self.subTest(fields=list(params)), self.assertRaises(InvalidFields):
-                    self.send("capture", **params)
+                    self.send("capture", expected_revision=revision, **params)
             with self.assertRaises(InvalidFields):
                 self.send("compare", recheck_id=[])
         self.assertFalse(self.store._entries)

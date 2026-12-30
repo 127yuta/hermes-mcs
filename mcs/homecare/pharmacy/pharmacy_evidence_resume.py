@@ -6,7 +6,7 @@ import threading
 import time
 
 from homecare_records import InvalidFields
-from mcs_util import positive
+from mcs_util import payload_hash, positive
 import pharmacy_evidence_recheck as recheck
 import pharmacy_evidence_snapshot as snapshot
 
@@ -122,15 +122,34 @@ def _selection(items):
     return selected
 
 
-def _capture(db, ctx, owner, items):
-    selected = _selection(items)
+def _targets(rows, selected):
+    # 未選択の共有先には直接の比較を行わず、同じ剤・包装からの失効だけを伝える。
+    links = {t["position"]: {(key, value) for key in recheck._GROUPS for value in t[key]} for t in rows}
+    if not selected.keys() <= links.keys():
+        return []
+    include = set(selected)
+    while True:
+        shared = set().union(*(links[k] for k in include))
+        peers = {k for k, groups in links.items() if groups & shared}
+        if peers <= include:
+            break
+        include.update(peers)
+    return [dict(t, adopted_sources=selected.get(t["position"], ())) for t in rows if t["position"] in include]
+
+
+def _basis(db, ctx, owner, body):
+    selected = _selection(body["targets"]) if body["action"] == "capture" else None
     with STORE.collecting(owner) as ticket:
         data = snapshot.read(db, owner.patient, owner.prescription, ctx=ctx)
         if not data or data["version"] != owner.version:
             return snapshot.compare(None, None)
-        data["targets"] = [dict(t, adopted_sources=selected[t["position"]])
-                           for t in data["targets"] if t["position"] in selected]
-        if len(data["targets"]) == len(selected) and (key := STORE.put(ticket, data)):
+        revision = payload_hash([owner.session, None if owner.allowed is None else sorted(owner.allowed), data])
+        if selected is None:
+            return dict(status="prepared", revision=revision)
+        if body["expected_revision"] != revision:
+            return snapshot.compare(None, None)
+        data["targets"] = _targets(data["targets"], selected)
+        if data["targets"] and (key := STORE.put(ticket, data)):
             return dict(status="captured", recheck_id=key)
     return snapshot.compare(None, None)
 
@@ -138,8 +157,14 @@ def _capture(db, ctx, owner, items):
 def review(db, body, op, ctx):
     """公開するのは選択された行の判定と共有先。採用時の内容と資料番号は返さない。"""
     action = body.get("action")
-    fields = {"patient_id", "id", "expected_version", "action", "targets" if action == "capture" else "recheck_id"}
-    if (action not in ("capture", "compare", "discard") or body.keys() - {"actor"} != fields
+    fields = {"patient_id", "id", "expected_version", "action"}
+    if action == "capture":
+        fields.update(("targets", "expected_revision"))
+    elif action in ("compare", "discard"):
+        fields.add("recheck_id")
+    elif action != "prepare":
+        raise InvalidFields(["action"])
+    if (body.keys() - {"actor"} != fields
             or not all(positive(body[k]) for k in ("patient_id", "id", "expected_version"))):
         raise InvalidFields(["evidence_recheck"])
     session = ctx.actor_context or {}
@@ -149,8 +174,8 @@ def review(db, body, op, ctx):
         return snapshot.compare(None, None)
     owner = _Owner(staff, tag, None if ctx.allowed is None else frozenset(ctx.allowed),
                    body["patient_id"], body["id"], body["expected_version"])
-    if action == "capture":
-        return _capture(db, ctx, owner, body["targets"])
+    if action in ("prepare", "capture"):
+        return _basis(db, ctx, owner, body)
     key = body["recheck_id"]
     if not isinstance(key, str) or len(key) != 32:
         raise InvalidFields(["recheck_id"])
