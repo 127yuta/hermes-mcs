@@ -47,6 +47,15 @@ class NextRegularPreview(TestCase):
                 self.assertEqual(row[key], detail[key])
         return [row["text"] for row in result["current"] if row["timing"] == "evening"]
 
+    def test_opt_in_does_not_change_save_or_digest(self):
+        body = self.copy(self.first, SECOND, EVENING_APART)
+        before = self.db.total_changes
+        regular = self.w.write("prescription.preview", body)
+        opened = self.w.write("prescription.preview", dict(body, next_regular_outlook=True))
+        self.assertIn("今回の夕は別包。次回は同じ構成なら別包が候補", self.opened(opened.pop("next_regular_outlook")))
+        self.assertEqual(regular, opened)
+        self.assertEqual(self.db.total_changes, before)
+
     def test_preview_and_registered_do(self):
         body = self.copy(self.first, SECOND, EVENING_APART)
         draft = prescriptions.draft(self.db, **body)
