@@ -1,5 +1,6 @@
 """合成台帳で処方の版、薬別の交付実績、JP Core の不足項目を確認する。"""
 from copy import deepcopy
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 from homecare_testkit import connect, staff_and_patient
 from pharmacy_jp_core import project
+import pharmacy_jp_core_validation as validation
 import pharmacy_prescriptions as prescriptions
 import pharmacy_usage_master as master
 from rx_testkit import line
@@ -31,8 +33,8 @@ class Projection(unittest.TestCase):
         self.delivery = dict(patient_id=self.patient, prescription_id=self.key, version=1, position=1,
                              handed_over="2026-12-20", quantity=0.2, unit="錠")
 
-    def create(self, *lines):
-        values = dict(patient_id=self.patient, issued_on="2026-12-19", lines=list(lines), prep_groups=[], mixes=[])
+    def create(self, *lines, mixes=()):
+        values = dict(patient_id=self.patient, issued_on="2026-12-19", lines=list(lines), prep_groups=[], mixes=list(mixes))
         with patch("pharmacy_rx_products._lookup", return_value={}):
             return prescriptions.create(self.db, values, actor=self.actor)["prescription_id"]
 
@@ -74,6 +76,99 @@ class Projection(unittest.TestCase):
         self.assertTrue(rows[2]["dosageInstruction"][0]["asNeededBoolean"])
         self.assertEqual(result["dispenses"], [])
         self.assertEqual(len(result["rejected"]), 4)
+
+    def test_saved_directions_preserve_amounts_without_inferring_delivery(self):
+        key = self.create(_drug(days=5, amount="1.5", single="3/2", unit="ｇ"),
+                          _drug(2, 2, "2", times=4, amount="2", unit="カプセル"),
+                          _drug(3, 3, "3", amount="30", unit="ｍＬ"))
+        actual = [dict(self.delivery, prescription_id=key, position=n, quantity=n, unit=unit)
+                  for n, unit in enumerate(("包", "カプセル", "瓶"), 1)]
+        with patch.object(validation, "validate", wraps=validation.validate) as check:
+            result = self.read(prescription_id=key, deliveries=actual)
+            self.assertEqual(check.call_count, 6)
+        self.assertEqual(result["rejected"], [])
+        oral, prn, topical = result["requests"]
+        self.assertEqual([r["quantity"]["code"] for r in result["dispenses"]], ["PCK", "CAP", "BTL"])
+        self.assertEqual([r["quantity"]["value"] for r in result["dispenses"]], [1, 2, 3])
+        for row in result["dispenses"]:
+            self.assertNotIn("daysSupply", row)
+            self.assertNotIn("doseAndRate", row["dosageInstruction"][0])
+        daily = oral["dosageInstruction"][0]
+        rate, = daily["doseAndRate"]
+        self.assertEqual(rate["doseQuantity"]["value"], 1.5)
+        self.assertEqual(rate["rateRatio"]["numerator"]["code"], "G")
+        day = {"value": 1, "unit": "日", "code": "d", "system": "http://unitsofmeasure.org"}
+        self.assertEqual(rate["rateRatio"]["denominator"], day)
+        self.assertEqual(daily["extension"][0]["valueDuration"], dict(day, value=5))
+        self.assertEqual(oral["dispenseRequest"]["expectedSupplyDuration"], dict(day, value=5))
+        self.assertEqual(oral["dispenseRequest"]["quantity"]["value"], 7.5)
+        self.assertEqual(prn["dosageInstruction"][0]["doseAndRate"][0]["doseQuantity"]["value"], 2)
+        self.assertEqual(prn["dispenseRequest"]["extension"][0]["valueInteger"], 4)
+        self.assertEqual(prn["dispenseRequest"]["quantity"]["value"], 8)
+        self.assertNotIn("doseAndRate", topical["dosageInstruction"][0])
+        self.assertEqual(topical["dispenseRequest"]["quantity"]["code"], "ML")
+        self.assertEqual(topical["dispenseRequest"]["quantity"]["value"], 30)
+
+    def test_validator_paths_block_only_the_invalid_resource(self):
+        for index in (0, 1):
+            errors = [[], []]
+            errors[index] = ["identifier.value", "quantity.code"]
+            with patch.object(validation, "validate", side_effect=errors):
+                result = self.read()
+            self.assertEqual(len(result["requests"]), index)
+            self.assertEqual(len(result["dispenses"]), 1 - index)
+            self.assertEqual(result["rejected"], [{"position": 1, "kind": ("MedicationRequest", "MedicationDispense")[index],
+                                                   "missing": errors[index]}])
+
+    def test_merit9_preserves_recorded_unit_and_strength(self):
+        for unit, code in (("mg", "MG"), ("ｍｇ", "MG"), ("μｇ", "MCG"), ("mL", "ML"), ("包", "PCK"),
+                           ("枚", "SHT"), ("瓶", "BTL"), ("袋", "BAG"), ("回", "TIME"), ("回分", "DOSE")):
+            with self.subTest(unit=unit):
+                key = self.create(_drug(days=2, amount="2", unit=unit, potency="2") |
+                                  {"code_system": "general_name", "drug_code": "9999999F1ZZZ"})
+                result = self.read(prescription_id=key, deliveries=[dict(self.delivery, prescription_id=key,
+                                                                         unit=unit, quantity=Decimal("0.2"))])
+                self.assertEqual(result["rejected"], [])
+                request, = result["requests"]
+                self.assertEqual(request["dispenseRequest"]["quantity"]["code"], code)
+                self.assertEqual(request["dispenseRequest"]["quantity"]["value"], 4)
+                self.assertEqual(request["dosageInstruction"][0]["doseAndRate"][0]["type"]["coding"][0]["code"], "2")
+                self.assertEqual(result["dispenses"][0]["quantity"]["code"], code)
+                self.assertEqual(result["dispenses"][0]["quantity"]["value"], 0.2)
+
+    def test_no_simplification_of_mixtures_or_special_directions(self):
+        keys = [self.create(_drug(days=3, mix_no=1), _drug(2, days=3, mix_no=1),
+                            mixes=[{"mix_no": 1, "rp_no": 1, "ratio_text": "1:2"}]),
+                self.create(_drug(days=3, interval_days=2)),
+                self.create(_drug(days=3, supplements=[{"kind": "1", "text": "漸減"}])),
+                self.create(_drug(days=3, mixing=True))]
+        for key in keys:
+            result = self.read(prescription_id=key, deliveries=[dict(self.delivery, prescription_id=key)])
+            self.assertFalse(result["requests"] or result["dispenses"])
+            self.assertTrue(result["rejected"])
+
+    def test_broken_snapshot_never_exposes_contents(self):
+        rx = prescriptions.prescription(self.db, self.key, positions=True, include_instruction_state=True)
+        for field in ("copy_origin", "supplements", "dosage"):
+            broken = deepcopy(rx)
+            if field == "copy_origin":
+                broken[field] = None
+            elif field == "supplements":
+                broken["lines"][0]["direction"][field] = "合成破損"
+            else:
+                broken["lines"][0][field] = ["合成破損"]
+            with patch.object(prescriptions, "prescription", return_value=broken):
+                result = self.read()
+            self.assertFalse(result["requests"] or result["dispenses"])
+            self.assertNotIn("合成", str(result["rejected"]))
+
+    def test_submicrosecond_order_across_offsets(self):
+        authored = "2026-12-19T08:00:00.12345678+09:00"
+        for fraction, valid in (("12345677", False), ("1234567800", True), ("123456781", True)):
+            handed = "2026-12-18T23:00:00." + fraction + "Z"
+            result = self.read(authored_on=authored, deliveries=[dict(self.delivery, handed_over=handed)])
+            self.assertEqual(result["requests"][0]["authoredOn"], authored)
+            self.assertEqual(bool(result["dispenses"]), valid)
 
     def test_request_requires_explicit_time_and_proven_date(self):
         for value in (None, True, "2026-12-19", "2026-12-19T08:00Z", "2026-12-19T08:00:00",
@@ -117,7 +212,8 @@ class Projection(unittest.TestCase):
         invalid.extend([[dict(self.delivery, **{key: value})] for key, value in (
             ("patient_id", 2), ("prescription_id", 2), ("version", 2), ("position", 2),
             ("quantity", 0), ("quantity", -1), ("quantity", float("nan")), ("quantity", float("inf")),
-            ("unit", "未確定"), ("handed_over", "2026-02-29"), ("handed_over", "2026-12-19T07:59:59+09:00"))])
+            ("quantity", 1e308), ("quantity", Decimal("1.00000000000000001")), ("unit", "Mg"),
+            ("unit", "mL/瓶"), ("unit", "未確定"), ("handed_over", "2026-02-29"), ("handed_over", "2026-12-19T07:59:59+09:00"))])
         for items in invalid:
             with self.subTest(items=items):
                 result = self.read(deliveries=items)
