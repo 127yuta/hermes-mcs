@@ -540,7 +540,7 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
   const result = el("div", null, "", {role: "status"});
   let revision = 0;
   const fields = sources.map(({line, position}) => {
-    const input = el("input", null, "", {type: "text", inputMode: "numeric", autocomplete: "off", maxLength: 3});
+    const input = el("input", null, "", {type: "text", inputMode: "numeric", autocomplete: "off"});
     input.addEventListener("change", event => event.stopPropagation());
     input.addEventListener("input", event => {
       event.stopPropagation?.();
@@ -632,9 +632,10 @@ function residualSplitComparison(grid, rx, plan, days) {
     const key = before.rp_no + "/" + size;
     if (!groups.has(key)) groups.set(key, ++number);
     if (groups.get(key) !== ref.rp_no || ref.rp_no !== number) return;
-    const origin = ref.original_line ? "原本の剤" + ref.original_rp + "・" + ref.original_line + "行目" : "原本の行は要確認";
+    const origin = !rx.paper_origin ? "" : ref.original_line ?
+      "（原本の剤" + ref.original_rp + "・" + ref.original_line + "行目）" : "（原本の行は要確認）";
     const target = "剤" + number + "・" + ref.line_no + "行目";
-    output.push(el("p", null, "", el("strong", before.drug_name), "（" + origin + "）", el("br"),
+    output.push(el("p", null, "", el("strong", before.drug_name), origin, el("br"),
       "剤" + ref.old_rp + "・" + pos + "行目 → " + target, el("br"),
       changed.has(pos) ? period(before) + " → " + period(after) + "（終了日は未入力）" : "期間変更なし　" + period(before)));
   }

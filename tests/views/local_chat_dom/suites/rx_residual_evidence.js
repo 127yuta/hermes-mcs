@@ -188,6 +188,12 @@ async function checkSplit() {
       assert.equal(input.value, "");
       await compare.onclick();
       assert.match(content(area), /同じ剤で/);
+      assert.ok(input.maxLength == null || input.maxLength === -1);
+      h.type(form, " 210", input);
+      const calls = h.posts.length;
+      await compare.onclick();
+      assert.match(content(area), /1〜27の整数/);
+      assert.equal(h.posts.length, calls);
       h.type(form, "21", input);
       return {input, compare};
     };
@@ -204,6 +210,8 @@ async function checkSplit() {
     await compare.onclick();
     const action = "変更した薬を別の剤に分ける";
     assert.ok(button(area, action), content(area));
+    assert.doesNotMatch(content(area), /原本の剤/);
+    assert.match(content(area), /剤1・2行目 → 剤2・2行目/);
     const request = {inquiry_id: 14, expected_version: 5, days_by_line: [{position: 1, days: 21}]};
     assert.deepEqual(h.posts.at(-1)[1].rp_split_preview, request);
     assert.deepEqual(grid.collect(), before);
@@ -316,7 +324,7 @@ async function checkSplitOrder() {
     h.answers["hc/pharmacy/inquiries.of-prescription"] = {items: [{...inquiry, kind: "proposal", answer: "合成錠Bを21日分に変更"}]};
     await button(area, "照会の回答から処方日数を訂正").onclick();
     button(area, "処方提案14で日数を入力").click();
-    const inputs = [...area.querySelectorAll("input")].filter(input => input.inputMode === "numeric" && input.maxLength === 3);
+    const inputs = [...area.querySelectorAll("input")].filter(input => input.inputMode === "numeric" && input.autocomplete === "off");
     h.type(form, "21", inputs[1]);
     const plan = {lines: order.map(n => ({...rx.lines[n - 1], ...(n === 2 && {days: 21, rp_no: 2, ended_on: null})})),
       prep_groups: [{...rx.prep_groups[0], positions: [1, 4]}], mixes: rx.mixes, review_instructions: [], review: ["lines.4.period"],
