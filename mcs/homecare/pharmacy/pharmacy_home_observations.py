@@ -73,7 +73,7 @@ def _catalog(db, patients, refs=None):
     return catalog
 
 
-def _rows(db, where, args, *, include_old=False, include_packet=False):
+def _rows(db, where, args, *, include_old=False, include_packet=False, include_instruction=False):
     condition = "" if include_old else f" AND o.cancelled=0 AND {_LIVE}"
     rows = [dict(r) for r in db.execute(f"""
         SELECT o.*,s.name AS actor_name,v.visit_date,v.version AS current_visit_version,v.status='cancelled' AS visit_cancelled,
@@ -94,7 +94,7 @@ def _rows(db, where, args, *, include_old=False, include_packet=False):
             actual = catalog.get((row["patient_id"], _identity(target)))
             target["stale"] = (not actual or actual["digest"] != target["digest"] or
                                ("instruction_version" in target and actual.get("instruction_version") != target["instruction_version"]))
-            if not include_packet:
+            if not include_packet and not include_instruction:
                 target.pop("instruction_version", None)
         row["stale"] = bool(row["visit_cancelled"] or row["recorded_visit_date"] != row["visit_date"]
                             or any(t["stale"] for t in row["targets"]))
@@ -104,7 +104,8 @@ def _rows(db, where, args, *, include_old=False, include_packet=False):
     return rows
 
 
-def history(db, patient, *, start=None, end=None, visit=None, prescription=None, include_old=False):
+def history(db, patient, *, start=None, end=None, visit=None, prescription=None, include_old=False,
+            include_instruction=False):
     """範囲内の患者に限る。期間は両端を含む。時点・日不詳を任意の日へ割り当てない。"""
     clauses, args = ["o.patient_id=?"], [records.record_id(patient)]
     if start or end:
@@ -121,7 +122,8 @@ def history(db, patient, *, start=None, end=None, visit=None, prescription=None,
     if prescription is not None:
         clauses.append("EXISTS(SELECT 1 FROM json_each(o.targets) WHERE json_extract(value,'$.prescription_id')=?)")
         args.append(records.record_id(prescription))
-    return _rows(db, " AND ".join(clauses), args, include_old=include_old)
+    return _rows(db, " AND ".join(clauses), args, include_old=include_old,
+                 include_instruction=include_instruction)
 
 
 def current(db, patient, observation_id, version):
