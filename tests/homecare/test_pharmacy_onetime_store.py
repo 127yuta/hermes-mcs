@@ -1,0 +1,239 @@
+"""#1867 「今回だけ」の印の保存・訂正・前回Do。すべて架空の患者と一時DB。"""
+from contextlib import closing
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from homecare_records import InvalidFields
+import homecare_store
+import homecare_testkit as kit
+import pharmacy_onetime_store as store
+import pharmacy_prep
+import pharmacy_prescriptions as prescriptions
+from test_pharmacy_medication_changes import _drug, _item, _ref, _world
+
+FIRST, SECOND, THIRD = "2026-10-01", "2026-11-01", "2026-12-01"
+
+
+def _lines(day, *, names="AB", **extra):
+    return [_drug(key, days=28, slots=("evening", "morning"), usage="１日２回朝夕食後　服用",
+                  code="1012040400000000", started_on=day, pack_exclusion="", one_pack=None, **extra) for key in names]
+
+
+def _group(number, kind, timings, *positions):
+    return dict(group_no=number, kind=kind, timings=list(timings), positions=list(positions), label="", note="")
+
+
+ONE_PACK = [_group(1, "one_pack", ["evening", "morning"], 1, 2)]
+EVENING_APART = [_group(1, "one_pack", ["morning"], 1, 2), _group(2, "separate", ["evening"], 1),
+                 _group(3, "separate", ["evening"], 2)]
+
+
+class OnetimeStore(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        self.first = self.w.create(FIRST, _lines(FIRST), prep_groups=ONE_PACK)
+
+    def copy(self, source, day, *, groups=ONE_PACK, lines=None, onetime=None, confirm=False, history=False):
+        values = self.w.values(day, lines or _lines(day), copied_from=source["prescription_id"], prep_groups=groups)
+        params = {"expected_source_version": source["version"]}
+        if not history:
+            params["expected_previous_key"] = f"source:{source['source_id']}"
+        if onetime is not None:
+            params["onetime"] = onetime
+        if confirm:
+            params["confirm_periods"] = True
+        return values, params
+
+    def register(self, source, day, **options):
+        values, params = self.copy(source, day, **options)
+        return self.w.write("prescription.create", self.w.request(values, **params))["record"]
+
+    def marked(self, **options):
+        return self.register(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]}, **options)
+
+    def carry(self, source, day=THIRD, **options):
+        source = prescriptions.prescription(self.db, source["prescription_id"])
+        values, params = self.copy(source, day, **options)
+        return self.w.write("prescription.preview", {"values": values, **params})["onetime_carry"]
+
+    def update(self, rx, *, onetime=None, **fields):
+        rx = prescriptions.prescription(self.db, rx["prescription_id"])
+        body = self.w.request(fields, editing=rx, **({} if onetime is None else {"onetime": onetime}))
+        return self.w.write("prescription.update", body)["record"]
+
+    def column(self, rx):
+        return self.db.execute("SELECT onetime FROM pharmacy_prescriptions WHERE prescription_id=?",
+                               (rx["prescription_id"],)).fetchone()[0]
+
+    def audited(self, rx, kind="create"):
+        rows = self.db.execute("SELECT after_json FROM audit_events WHERE kind=? AND entity_id=? ORDER BY rowid",
+                               (f"pharmacy.prescription.{kind}", rx["prescription_id"])).fetchall()
+        return json.loads(rows[-1][0])
+
+    def refused(self, code, call, *args, **kwargs):
+        before = self.db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+        with self.assertRaises(ValueError) as caught:
+            call(*args, **kwargs)
+        error = caught.exception
+        self.assertEqual(error.fields if isinstance(error, InvalidFields) else str(error),
+                         [code] if isinstance(error, InvalidFields) else code)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0], before)
+
+    def test_evening_only_change_returns_on_the_third_previous_do(self):
+        second = self.marked()
+        self.assertEqual(second["onetime"]["normal"]["positions"], [1, 2])
+        self.assertEqual(self.audited(second)["onetime"], second["onetime"])
+        self.assertEqual(self.carry(second), {
+            "action": "restore", "one_pack": [True, True],
+            "prep_groups": [EVENING_APART[0], _group(2, "one_pack", ["evening"], 1, 2)]})
+
+    def test_ordinary_change_carries_and_keeps_the_old_shape(self):
+        second = self.register(self.first, SECOND, groups=EVENING_APART)
+        self.assertNotIn("onetime", second)
+        self.assertNotIn("onetime", self.audited(second))
+        self.assertIsNone(self.column(second))
+        self.assertEqual(self.carry(second), {"action": "carry"})
+
+    def test_version_only_operations_keep_the_mark(self):
+        second = self.marked(confirm=True)  # 同時登録で第2版へ進む。
+        self.assertEqual((second["version"], second["onetime"]["version"]), (2, 1))
+        self.assertEqual(self.carry(second)["action"], "restore")
+        for rx in (self.first, second):
+            current = prescriptions.prescription(self.db, rx["prescription_id"])
+            self.w.write("prescription.confirm-periods",
+                         {"id": rx["prescription_id"], "expected_version": current["version"]})
+        current = prescriptions.prescription(self.db, second["prescription_id"])
+        voided = prescriptions.void(self.db, second["prescription_id"], "entry_error", "",
+                                    expected_version=current["version"], actor=self.w.actor)
+        self.assertEqual(store.packaging.classify(store._saved_inputs(self.db, store._read(
+            self.db, second["prescription_id"]))), "expired")
+        prescriptions.restore(self.db, second["prescription_id"], "合成の戻し", expected_version=voided["version"],
+                              actor=self.w.actor)
+        self.assertEqual(self.carry(second)["action"], "restore")
+
+    def test_correction_keeps_remakes_or_clears_only_on_request(self):
+        second = self.marked()
+        self.refused("stale_client", self.update, second, note="旧画面の訂正")
+        kept = self.update(second, onetime={"echo": second["onetime"]}, note="合成の訂正")
+        self.assertEqual(kept["onetime"], second["onetime"])
+        self.assertEqual(self.carry(kept)["action"], "restore")
+        cleared = self.update(second, onetime={"echo": second["onetime"], "clear": True})
+        self.assertIsNone(self.column(cleared))
+        self.assertEqual(cleared["prep_groups"], second["prep_groups"])
+        self.assertEqual(self.carry(cleared), {"action": "carry"})
+        remade = self.update(cleared, onetime={"group_nos": [2, 3]})
+        self.assertEqual(remade["onetime"]["normal"]["positions"], [1, 2])
+        self.assertEqual(self.audited(remade, "update")["onetime"], remade["onetime"])
+        self.assertEqual(self.carry(remade)["action"], "restore")
+
+    def test_changed_dose_expires_and_never_becomes_an_ordinary_copy(self):
+        second = self.marked()
+        changed = self.update(second, onetime={"echo": second["onetime"]}, lines=_lines(SECOND, amount="2"),
+                              prep_groups=EVENING_APART, mixes=[])
+        self.assertEqual(changed["onetime"], second["onetime"])
+        self.assertEqual(self.carry(changed, lines=_lines(THIRD, amount="2")), {"action": "unset"})
+        # 失効した印の再提示と解除は判定モジュールが断る。群番号の送り直しだけが作り直せる。
+        for request in ({"echo": second["onetime"]}, {"echo": second["onetime"], "clear": True}):
+            self.refused("onetime.expired", self.update, changed, onetime=request)
+        remade = self.update(changed, onetime={"group_nos": [2, 3]})
+        self.assertNotEqual(remade["onetime"]["binding"], second["onetime"]["binding"])
+        # 用量は包装の対応条件ではないので、作り直した印は判定モジュールの条件で通常の包装へ戻せる。
+        self.assertEqual(self.carry(remade, lines=_lines(THIRD, amount="2"))["action"], "restore")
+
+    def test_previous_do_needs_proof_and_does_not_chain_two_temporary_changes(self):
+        second = self.marked()
+        binding = second["onetime"]["binding"]
+        for request in (None, {"source_binding": "x"}, {"group_nos": [2, 3]}):
+            self.refused("stale_client", self.register, second, THIRD, groups=EVENING_APART, onetime=request)
+        again = self.register(second, THIRD, groups=EVENING_APART,
+                              onetime={"source_binding": binding, "group_nos": [2, 3]})
+        self.assertIsNone(again["onetime"]["normal"])
+        self.assertEqual(self.carry(again, "2026-12-29"), {"action": "unset"})
+
+    def test_previous_do_with_proof_registers_an_ordinary_third(self):
+        second = self.marked()
+        third = self.register(second, THIRD, onetime={"source_binding": second["onetime"]["binding"]})
+        self.assertNotIn("onetime", third)
+        self.assertEqual(self.carry(third, "2026-12-29"), {"action": "carry"})
+
+    def test_history_copy_has_no_normal_edition(self):
+        second = self.register(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]}, history=True)
+        self.assertIsNone(second["onetime"]["normal"])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+
+    def test_later_changes_leave_the_next_packaging_unset(self):
+        second = self.marked()
+        lines = _lines(THIRD)
+        twice = [lines[0], dict(lines[1], drug_name=lines[0]["drug_name"], drug_code=lines[0]["drug_code"])]
+        self.assertEqual(self.carry(second, lines=twice, groups=[]), {"action": "unset"})
+        self.assertEqual(self.carry(second, lines=_lines(THIRD, names="ABC")), {"action": "unset"})
+        read = store._read
+        with patch.object(store, "_read", lambda db, key: {**read(db, key), "instruction_state": "unreadable"}):
+            self.assertEqual(self.carry(second), {"action": "unset"})
+        current = prescriptions.prescription(self.db, self.first["prescription_id"])
+        voided = prescriptions.void(self.db, current["prescription_id"], "entry_error", "",
+                                    expected_version=current["version"], actor=self.w.actor)
+        self.assertEqual(self.carry(second), {"action": "unset"})
+        prescriptions.restore(self.db, current["prescription_id"], "合成の戻し", expected_version=voided["version"],
+                              actor=self.w.actor)
+        self.assertEqual(self.carry(second)["action"], "restore")
+        pharmacy_prep.save(self.db, self.w.pid, {"expected_revision": 0, "effective_on": FIRST, "values": {
+            "packs": [], "drugs": [], "holder": "", "crush_all": False, "print": [], "note": ""}}, actor=self.w.actor)
+        self.assertEqual(self.carry(second), {"action": "unset"})
+
+    def test_stop_in_another_prescription_expires_the_mark(self):
+        second = self.marked()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start="2026-11-10", previous=_ref(second), confirmation="pending",
+                                     pending_reason="period")])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+
+    def test_protected_or_unknown_rows_refuse_the_mark(self):
+        def make(code="protected", **options):
+            options = {"groups": EVENING_APART, "onetime": {"group_nos": [2, 3]}, **options}
+            self.refused(f"onetime.{code}", self.register, self.first, SECOND, **options)
+
+        make(groups=EVENING_APART + [_group(4, "crush", ["morning"], 1)])
+        for kind, text in (("2", "一包化"), ("4", "粉砕")):
+            lines = _lines(SECOND)
+            for row in lines:
+                row["direction"] = dict(row["direction"], supplements=[{"kind": kind, "text": text}])
+            make(lines=lines)
+        make("invalid_packaging", onetime={"group_nos": [9]})
+        order = {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed", "starts_on": SECOND,
+                 "ends_on": "2026-11-05", "targets": [{"scope": "line", "number": 1}],
+                 "value": {"method": "separate", "reason": "physician"}}
+        values, params = self.copy(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]})
+        values["instructions"] = [order]
+        self.refused("onetime.use_period", lambda: self.w.write(
+            "prescription.create", self.w.request(values, **params)))
+        for shape in ({"echo": None}, {"group_nos": [1], "extra": 1}, []):
+            with self.assertRaises(InvalidFields):
+                self.register(self.first, SECOND, onetime=shape)
+
+    def test_onetime_registration_needs_a_request_key_and_the_previewed_digest(self):
+        values, params = self.copy(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]})
+        body = self.w.request(values, **params)
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.create", {k: v for k, v in body.items() if k != "request_key"})
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.create", {**body, "onetime": {"group_nos": [2]}})
+        record = self.w.write("prescription.create", body)["record"]
+        self.assertEqual(self.w.write("prescription.create", body)["record"], record)
+
+
+def test_existing_prescriptions_stay_unmarked_after_migration(tmp_path):
+    core, pharmacy = kit.REGISTRY.modules
+    prior = kit.through(pharmacy, "onetime_packaging", tmp_path / "previous", before=True)
+    path = tmp_path / "synthetic.db"
+    with patch.object(store, "write_tx"), closing(homecare_store.connect(path, [core, prior])) as db, _world(db) as w:
+        old = w.create("2026-12-07", [_drug("A")])
+    with closing(kit.connect(path)) as db:
+        assert prescriptions.prescription(db, old["prescription_id"]) == old
+        assert db.execute("SELECT onetime FROM pharmacy_prescriptions").fetchone()[0] is None

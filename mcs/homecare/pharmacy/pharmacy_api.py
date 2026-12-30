@@ -1682,6 +1682,7 @@ def _write_prescription_preview(db, body, op, ctx):
     if registration_evidence.requested(body) and digest is not None:
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
+    shown.update(registration_evidence.proposals(db, draft))
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,
@@ -1717,6 +1718,7 @@ def _write_prescription_update(db, body, op, ctx):
         before = prescriptions.prescription(db, _id(body.get("id")))
         record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"),
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
+                                         evidence=registration_evidence.columns(body),
                                          expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
         pharmacy_prep.reason_tx(db, record, body, ctx.actor, before)

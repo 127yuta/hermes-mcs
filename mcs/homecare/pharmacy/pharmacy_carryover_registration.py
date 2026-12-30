@@ -91,7 +91,7 @@ def _proofs(source, residual, events, previous, target):
     return {name: payload_hash(value) for name, value in facts.items()}
 
 
-def _from_paper(rx):
+def from_paper(rx):
     """紙の原指示を持つ処方と、紙の処方QRから読み取った処方。後者は原指示の欄がない場合もある。"""
     return bool(rx.get("paper_origin")) or rx.get("read_source_kind") == "rx"
 
@@ -134,7 +134,7 @@ def review_registration(db, body, draft, read, ctx, *, base):
     if read is not None:
         fields = reads.prescription_fields(read, draft["issued_on"])
         current.update({name: fields[name] for name in ("read_source_kind", "read_source_version")})
-    _require(not _from_paper(current) and not _from_paper(source))
+    _require(not from_paper(current) and not from_paper(source))
     proposals, windows = _proposals(db, draft, ctx), []
     events = _events(db, source, None, draft["issued_on"])
     residual = pharmacy_residual_evidence.read(db, patient, key)
