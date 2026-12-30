@@ -358,14 +358,22 @@ function checkScheduleViewport() {
         if (original) document.querySelector = original; else delete document.querySelector;
       }
     };
-    const shrink = height => {
-      viewport.height = height;
+    panel.scrollHeight = 737;
+    const resizeViewport = (height, reflow = 0) => {
+      viewport.height = panel.clientHeight = height;
+      const limit = Math.max(0, panel.scrollHeight - height);
+      // WebKit may clamp against the old content, then reflow before reporting the scroll.
+      panel.scrollHeight += reflow;
+      if (panel.scrollTop > limit) {
+        panel.scrollTop = limit;
+        panel.dispatchEvent(new StubEvent("scroll"));
+      }
       viewport.dispatchEvent(new StubEvent("resize"));
       frames.shift()();
       restore();
     };
     // The keyboard shrinks the viewport before the first comparison arrives.
-    shrink(280);
+    resizeViewport(280);
     assert.equal(input.getBoundingClientRect().bottom, viewport.height);
     box.append(status);
     api.refresh();
@@ -374,7 +382,19 @@ function checkScheduleViewport() {
     assert.equal(summary.getBoundingClientRect().bottom, viewport.height, "follow the automatic adjustment to the input");
     assert.deepEqual(shown, ["p", "input", "summary", "input"]);
     assert.ok(input.getBoundingClientRect().top >= 87 && summary.getBoundingClientRect().bottom <= viewport.height);
+    // Closing the keyboard can clamp the scroll position, even to zero.
+    for (const [height, reflow] of [[640, 0], [panel.scrollHeight, 0], [640, 40]]) {
+      assert.equal(panel.scrollTop, 344);
+      resizeViewport(height, reflow);
+      assert.equal(panel.scrollTop, 737 - height);
+      resizeViewport(280, -reflow);
+      assert.deepEqual([input, summary].map(node => node.getBoundingClientRect().bottom), [150, 280]);
+    }
+    shown.length = 0;
     panel.scrollTop = 0;
+    panel.dispatchEvent(new StubEvent("scroll"));
+    resizeViewport(panel.scrollHeight);
+    resizeViewport(280);
     resize();
     frames.shift()();
     api.refresh();
@@ -382,12 +402,12 @@ function checkScheduleViewport() {
     grid.scheduleImpact.direct = {input, box: new Element("section")};
     api.refresh();
     panel.scrollTop = 15;
-    shrink(260);
+    resizeViewport(260);
     grid.scheduleImpact.direct.box.append(result);
     api.refresh();
     assert.equal(panel.scrollTop, 15, "respect a scroll while the next comparison is still pending");
     focus(input);
-    assert.deepEqual(shown.slice(4), ["summary", "input"], "explicit focus reveals the comparison again");
+    assert.deepEqual(shown, ["summary", "input"], "explicit focus reveals the comparison again");
     const other = grid.rps()[0].inputs.days;
     other.focus();
     restore();
@@ -399,7 +419,9 @@ function checkScheduleViewport() {
     restore();
     assert.deepEqual(shown, ["input"], "an earlier comparison for the same field cannot take over");
     grid.scheduleImpact.direct = current;
+    assert.equal(panel.handlers.scroll.size, 1);
     api.disconnect();
+    assert.equal(panel.handlers.scroll.size, 0);
     restore();
     assert.deepEqual(shown, ["input", "input"], "a disconnected table no longer handles resize");
   });

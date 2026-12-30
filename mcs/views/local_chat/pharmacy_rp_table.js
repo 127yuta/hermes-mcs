@@ -2219,19 +2219,47 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   // already handles that field through the viewport listener.
   form.managesReadingFocus = target => !closed && form.fitWorkspace && port.clientHeight &&
     impactPosition?.preview.input === target && impactPosition.preview === grid.scheduleImpact?.direct && table.contains(target);
-  const scrolledFromImpact = panel => impactPosition?.panel === panel && impactPosition.top !== panel.scrollTop;
+  function rememberImpact() {
+    const {panel} = impactPosition;
+    impactPosition.top = panel.scrollTop;
+    impactPosition.height = panel.scrollHeight;
+  }
+  function scrolledFromImpact() {
+    const position = impactPosition;
+    if (!position || position.moved) return position?.moved;
+    const {panel, top, height} = position, current = panel.scrollTop;
+    if (current === top) return false;
+    // The browser can clamp to the new maximum before or after the table
+    // reflows. A scroll observed earlier stays intentional, even at zero.
+    const limit = total => Math.max(0, total - panel.clientHeight);
+    if (current < top && (current === limit(height) || current === limit(panel.scrollHeight))) {
+      position.top = current;
+      return false;
+    }
+    position.moved = true;
+    return true;
+  }
+  function clearImpact() {
+    impactPosition?.source.removeEventListener("scroll", scrolledFromImpact);
+    impactPosition = null;
+  }
   function revealImpact(preview, summary, target) {
     if (!preview || preview.input !== target || document.activeElement !== target) {
-      impactPosition = null;
+      clearImpact();
       return;
     }
     const panel = scroller();
-    if (impactPosition?.preview === preview && scrolledFromImpact(panel)) return;
+    if (impactPosition?.preview !== preview || impactPosition.panel !== panel) {
+      clearImpact();
+      const source = panel === document.scrollingElement ? document : panel;
+      impactPosition = {preview, panel, source};
+      source.addEventListener("scroll", scrolledFromImpact);
+    } else if (scrolledFromImpact()) return;
     if (summary) {
       summary.scrollIntoView({block: "nearest", inline: "nearest"});
       target.scrollIntoView({block: "nearest", inline: "nearest"});
     }
-    impactPosition = {preview, panel, top: panel.scrollTop};
+    rememberImpact();
   }
   function refresh(target = document.activeElement, step = 0) {
     if (closed || !port.clientHeight) return;
@@ -2330,7 +2358,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       refresh(target);
     }
     const outer = workspace();
-    if (!outer || outer.bottom <= outer.top || scrolledFromImpact(outer.panel)) return;
+    if (!outer || outer.bottom <= outer.top || scrolledFromImpact()) return;
     const {panel, edge, room, top, bottom} = outer;
     if (form.scrollHeight > room + 1 || top > edge || bottom < edge + room) {
       reveal(panel, focusBox(target, outer), top, bottom);
@@ -2340,7 +2368,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       if (Math.abs(moved) >= 1) panel.scrollTop += moved;
     }
     // A keyboard resize can move the input while its comparison is pending.
-    if (impactPosition?.panel === panel) impactPosition.top = panel.scrollTop;
+    if (impactPosition?.panel === panel) rememberImpact();
   }
   // The keyboard may change only the visual viewport. Follow the focused
   // field on resize, never on a scroll or an unrelated validation refresh.
@@ -2349,7 +2377,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     requestAnimationFrame(() => revealWorkspace(target, true));
   };
   const focus = ({target}) => {
-    impactPosition = null;
+    clearImpact();
     refresh(target);
     if (!form.fitWorkspace) return;
     resizeSource?.addEventListener("resize", resized);
@@ -2358,6 +2386,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   };
   const blur = async ({target}) => {
     resizeSource?.removeEventListener("resize", resized);
+    clearImpact();
     const field = focusField(target);
     const label = field?.contains(medicine) ? medicine : countRp;
     if (!field?.contains(label)) return;
@@ -2390,6 +2419,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   function disconnect() {
     if (closed) return;
     closed = true;
+    clearImpact();
     layout?.disconnect();
     changes?.disconnect();
     resizeSource?.removeEventListener("resize", resized);
