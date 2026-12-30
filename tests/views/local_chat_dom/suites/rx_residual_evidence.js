@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {document, content, button, settle} = require("../runtime");
+const {document, Element, StubEvent, content, button, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
@@ -528,6 +528,105 @@ function pendingCrush(form, row) {
   return {pending, method};
 }
 
+function trialPreview(body, reject = false) {
+  const reply = rxChecked(body);
+  const change = body.schedule_preview?.changes.find(item => item.use_id);
+  if (change) {
+    const preview = reply.data.schedule_preview;
+    preview.validation.unverified_supply_positions = reject ? [1] : [];
+    preview.lines[change.position - 1].input.after.days_inputs = change;
+  }
+  return reply;
+}
+
+function trial(row) {
+  return row.moreBox.querySelectorAll("label").find(l => content(l).includes("交付日数"))?.querySelector("input");
+}
+
+async function checkTrialBatchEdits() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const {showModal, close} = Element.prototype;
+  const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("trials do not save"));
+  let dialog;
+  try {
+    Element.prototype.showModal = function() {dialog = this; this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const grid = form.grid, [a, , c] = grid.rows(), days = grid.rpOf(a).inputs.days;
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+    const current = h.answers[route] = evidence(rx);
+    current.reconciliation.lines[0].active_days = 7;
+    Object.assign(current.counts[0], {remaining: 7, quantity: 14});
+    h.writes["pharmacy/prescription.preview"] = body => trialPreview(body);
+    a.openMore();
+    const load = button(a.moreBox, "残薬調整を確認");
+    await load.onclick();
+    h.flush(); await settle();
+    const input = trial(a);
+    input.value = "21";
+    input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    h.flush(); await settle();
+    form.entryVisibility(true);
+    current.counts[0].remaining = 4;
+    current.counts[0].version = current.reconciliation.uses[0].current_item_version = 3;
+    await form.entryVisibility(false);
+    await settle();
+    const result = load.parentNode.children.find(node => node.getAttribute("role") === "status");
+    const caption = result.children[0];
+    assert.match(content(result), /処方28日分.*21日分.*7錠 → 4錠/s);
+    c.openMore();
+    const field = c.more.comment;
+    field.focus();
+    field.dispatchEvent(new StubEvent("compositionstart", {bubbles: true}));
+    field.value = "合成変更";
+    field.dispatchEvent({type: "input", bubbles: true, isComposing: true});
+    assert.ok(form.rxComposing && document.activeElement === field);
+    field.dispatchEvent(new StubEvent("compositionend", {bubbles: true}));
+    assert.ok(!form.rxComposing && document.activeElement === field);
+    assert.ok(result.firstChild === caption);
+    assert.match(content(result), /使用記録あり/);
+    const held = () => {
+      assert.ok(trial(a) === input);
+      assert.equal(input.value, "21");
+      assert.match(content(result), /手入力.*未確認/);
+      assert.doesNotMatch(content(result), /処方28日分|使用記録あり|7錠|4錠/);
+    };
+    form.querySelector(".rx-page-find").click();
+    button(dialog, "該当する剤の日数を変更").click();
+    h.type(form, "14", grid.bulkDays);
+    await h.applyBatch(button(form, "日数を反映"));
+    assert.equal(days.value, "14");
+    held();
+    button(form, "日数を戻す").click();
+    assert.equal(days.value, "28");
+    held();
+    await load.onclick();
+    assert.match(content(result), /使用記録あり/);
+    a.inputs.drug_name.focus();
+    h.press(form, "Enter", {altKey: true});
+    h.press(form, "O", {shiftKey: true});
+    const first = grid.rows()[0];
+    assert.ok(first !== a);
+    h.type(form, "合成挿入錠", first.inputs.drug_name);
+    held();
+    assert.equal(h.reads.filter(([r]) => r === route).length, 3);
+    form.entryVisibility(true);
+    await form.entryVisibility(false);
+    await settle();
+    held();
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    if (dialog?.open) dialog.close();
+    if (showModal) Element.prototype.showModal = showModal; else delete Element.prototype.showModal;
+    if (close) Element.prototype.close = close; else delete Element.prototype.close;
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
 async function checkManualStockOnResume() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
   const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("trials do not save"));
@@ -539,16 +638,7 @@ async function checkManualStockOnResume() {
     const history = "hc/pharmacy/prescriptions";
     h.answers[history] = {items: [rx]};
     let rejectSupply = false;
-    h.writes["pharmacy/prescription.preview"] = body => {
-      const reply = rxChecked(body);
-      if (body.schedule_preview) {
-        const preview = reply.data.schedule_preview;
-        preview.validation.unverified_supply_positions = rejectSupply ? [1] : [];
-        const [change] = body.schedule_preview.changes;
-        preview.lines[change.position - 1].input.after.days_inputs = change;
-      }
-      return reply;
-    };
+    h.writes["pharmacy/prescription.preview"] = body => trialPreview(body, rejectSupply);
     const stock = (remaining = 4, version = 3) => {
       const data = evidence(rx), rec = data.reconciliation;
       Object.assign(data.counts[0], {remaining, quantity: 14, version});
@@ -574,7 +664,6 @@ async function checkManualStockOnResume() {
       field.dispatchEvent({type: "input", bubbles: true});
       await flush();
     };
-    const trial = row => row.moreBox.querySelectorAll("label").find(l => content(l).includes("交付日数"))?.querySelector("input");
     a.openMore();
     const load = button(a.moreBox, "残薬調整を確認");
     const open = async () => {
@@ -650,27 +739,32 @@ async function checkManualStockOnResume() {
       assert.equal(trial(a), input);
       assert.equal(input.value, "21");
       assert.match(content(a.moreBox), /手入力.*未確認/);
-      assert.doesNotMatch(content(a.moreBox), /3錠|4錠|7錠|合成居間|使用記録あり|服用予定は同じ/);
+      assert.doesNotMatch(content(a.moreBox), /処方28日分|3錠|4錠|7錠|合成居間|使用記録あり|服用予定は同じ/);
     };
     h.answers[route] = stock(3, 4);
-    a.before(b, b.amountRow);
-    await resume();
-    held();
-    b.before(a, a.amountRow);
-    await load.onclick();
-    assert.match(content(a.moreBox), /使用記録あり/);
-    const morning = grid.rpOf(a).querySelector('[name="timing-morning"]');
-    for (const [field, key, value] of [[a.inputs.amount, "value", "2"], [a.more.single, "value", "2"],
+    const rp = grid.rpOf(a), morning = rp.querySelector('[name="timing-morning"]');
+    for (const [field, key, value] of [[rp.inputs.days, "value", "14"], [a.inputs.amount, "value", "2"], [a.more.single, "value", "2"],
       [morning, "checked", false], [a.more.comment, "value", "合成変更"]]) {
-      const old = field[key];
-      field[key] = value;
-      a.refreshEvidence();
+      const old = field[key], count = reads().length;
+      const edit = next => {
+        field.focus();
+        field[key] = next;
+        field.dispatchEvent(new StubEvent("input", {bubbles: true}));
+        field.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      };
+      edit(value);
       held();
+      assert.ok(document.activeElement === field);
+      b.inputs.amount.focus();
+      await flush();
+      held();
+      assert.ok(document.activeElement === b.inputs.amount);
+      assert.equal(reads().length, count);
       await resume();
       held();
       await load.onclick();
       held();
-      field[key] = old;
+      edit(old);
       await load.onclick();
       assert.match(content(a.moreBox), /使用記録あり/);
     }
@@ -1082,6 +1176,7 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("1880 訂正保存後は新版の残薬を照合し、旧版の操作と剤分離を使わない", checkEvidenceAfterCorrection)),
   whenPharmacy(collected("採用した回答だけを復帰時と保存直前に照合し、古い応答を使わない", checkResumeEvidence)),
   whenPharmacy(collected("1790 中断時に手入力の交付試算だけを残し、復帰ごとに同じ残薬を一度照合", checkManualStockOnResume)),
+  whenPharmacy(collected("1790 一括変更や行の挿入で該当する試算だけを未確認にする", checkTrialBatchEdits)),
   whenPharmacy(collected("表示しただけの残薬は再採用せず、別の薬の未反映の粉砕と文字変換を残す", checkPassiveStockOnResume)),
   whenPharmacy(collected("剤を分けるとき、混合と薬の変更の両端を元の行に結び付ける", checkSplitOrder)),
   whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),

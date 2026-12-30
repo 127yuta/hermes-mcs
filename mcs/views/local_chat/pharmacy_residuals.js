@@ -450,8 +450,10 @@ function residualCorrection(row) {
   area.style.gridColumn = "-2 / -1";
   row.moreBox.append(area);
   const compare = grid.savedComparison?.record() === rx && grid.savedComparison.bind(row, matches, button);
+  const trials = grid.residualTrials ??= new Set();
   let guard, impact, plan;
   const retire = () => {
+    trials.delete(checkTrial);
     reads.cancel();
     impact?.reset();
     impact = null;
@@ -471,17 +473,30 @@ function residualCorrection(row) {
   const patientEdition = () => JSON.stringify(form.reviewPatient());
   // Keep the submitted row that passed the server's line_digest check. A stock
   // read only describes the saved prescription, not the dose in the editor.
-  const trialLine = () => {
-    const positions = [];
-    const line = grid.collect(undefined, positions).lines[ordinal - 1];
+  const trialLine = (lines, positions = []) => {
+    const line = (lines || grid.collect(undefined, positions).lines)[ordinal - 1];
     if (positions[ordinal - 1] !== ordinal) return null;
     return JSON.stringify({...line, ended_on: grid.rpOf(row).enteredEnd()});
   };
-  const sameLine = () => !plan?.basis || (plan.basis.line != null && plan.basis.line === trialLine());
+  const sameLine = (lines, positions) => !plan?.basis ||
+    (plan.basis.line != null && plan.basis.line === trialLine(lines, positions));
   const changedLine = "薬の順番・用量・用法などが訂正元と異なります。";
   const unverified = reason => {
     plan.update = null;
     result.replaceChildren(el("p", reason + "手入力の交付試算は未確認です。", "hc-caution"));
+  };
+  const invalidateTrial = () => {
+    if (!manual()) return clear();
+    retire();
+    unverified(changedLine);
+  };
+  const checkTrial = (lines, positions) => {
+    if (!grid.table.contains(row)) return clear();
+    if (!sameLine(lines, positions)) invalidateTrial();
+  };
+  const trackTrial = basis => {
+    plan.basis = basis;
+    trials.add(checkTrial);
   };
   row.pauseEvidence = () => {
     split?.pause();
@@ -505,10 +520,8 @@ function residualCorrection(row) {
     area.hidden = !eligible();
     if (plan && !plan.owns()) clear();
     else if (guard && !guard()) {
-      if (manual() && !sameLine()) {
-        retire();
-        unverified(changedLine);
-      } else clear();
+      if (sameLine()) clear();
+      else invalidateTrial();
     }
     labelButton();
   };
@@ -597,9 +610,10 @@ function residualCorrection(row) {
             preview(input, value === null ? values : {...values, dispensing_plan_days: value}, verified);
           };
           const verified = (ok, reason) => {
+            if (!ok) trials.delete(checkTrial);
             if (ok) {
               basis.line ??= trialLine();
-              plan.basis = basis;
+              trackTrial(basis);
               if (label.hidden) result.append(...usage);
               else if (plan.rejected) result.replaceChildren(...usage);
               plan.rejected = false;
@@ -626,7 +640,7 @@ function residualCorrection(row) {
                 preview(input, {...values, dispensing_plan_days: Number(value)}, verified);
               return;
             }
-            plan.basis = basis;
+            trackTrial(basis);
             if (validDays.test(value)) caption.textContent += "・手入力の交付試算 " + value + "日分";
             result.replaceChildren(caption, ...usage);
           } else preview(input, values, verified);

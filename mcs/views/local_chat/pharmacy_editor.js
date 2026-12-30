@@ -3045,6 +3045,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   function refreshForm(checked = false, initial = false) {
     if (!ready) return;
     grid.scheduleImpact?.refresh();
+    // All verified trials see the same submitted order, including after a batch or undo.
+    if (grid.residualTrials?.size) {
+      const positions = [];
+      const {lines} = grid.collect(undefined, positions);
+      for (const check of grid.residualTrials) check(lines, positions);
+    }
     grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     retireStarts();
