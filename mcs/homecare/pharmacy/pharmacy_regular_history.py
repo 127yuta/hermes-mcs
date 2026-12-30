@@ -640,13 +640,14 @@ def references(db, result, current, *, for_schedule=False):
         if not reasons and declared is not None and (
                 not positive(declared[index - 1]) or declared[index - 1] != pos):
             reasons.add("unlinked_copy_row")
+        row = item["rows"][pos - 1] if pos else None
+        # 写し直した薬でも、同じ処方元の前回の薬が一意なら中止・休止だけを照合する。
+        conflict = row is not None and conflicting_source(result, index, row)
+        if for_schedule and row and not conflict and reasons <= {"unlinked_copy_row", "other_copy_origin"}:
+            schedule_sources[index] = (row["prescription_id"], row["version"], row["position"])
         if not reasons:
-            row = item["rows"][pos - 1]
-            if conflicting_source(result, index, row):
+            if conflict:
                 reasons.add("conflict")
-            elif for_schedule:
-                # 中止の照合には元行が要る。引継ぎを許可する source とは分ける。
-                schedule_sources[index] = (row["prescription_id"], row["version"], row["position"])
             reasons.update(reason for check in row["checks"] for reason in check["reasons"])
             reasons.update(result["current_reasons"].get(index, ()))
             if not reasons:

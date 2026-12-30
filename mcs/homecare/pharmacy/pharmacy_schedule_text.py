@@ -33,6 +33,21 @@ def weekday_key(text):
     return None
 
 
+def clauses(text, daily=None):
+    """「月、水、金」や「朝、夕食後」は一つの指示として残し、併記された別の句を分ける。"""
+    parts = iter(part for part in re.split("[、,。;]", text) if part)
+    current = next(parts, None)
+    for part in parts:
+        combined = current + "、" + part
+        if weekday_key(combined) or (daily and daily(combined)):
+            current = combined
+        else:
+            yield current
+            current = part
+    if current:
+        yield current
+
+
 def rule_key(rule):
     """確定した曜日や隔日の指示だけを転記の根拠にする。"""
     value = rule.get("value")

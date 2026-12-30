@@ -12,7 +12,7 @@ import homecare_testkit as kit
 import pharmacy_inquiries as inquiries
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_reconciliation as reconciliation
-from test_pharmacy_medication_changes import _drug, _item, _world
+from test_pharmacy_medication_changes import _copy, _drug, _item, _ref, _world
 
 
 def _bid(key="A", rp=1, days=28, start="2027-01-01", **extra):
@@ -197,6 +197,38 @@ class ScheduleProposal(TestCase):
                         self.assertFalse(result["validation"]["applicable"])
                 self.w.write("prescription.void", dict(id=stop["prescription_id"], kind="wrong_patient",
                                                        expected_version=stop["version"]))
+
+    def test_reentering_an_omitted_drug_checks_the_previous_stop_without_authorizing_a_copy(self):
+        for relation in ("hold", "stop"):
+            with self.subTest(relation=relation):
+                self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                old = self.w.create("2026-12-18", [
+                    _bid(key, i, days=14, start="2026-12-18", ended_on="2026-12-31")
+                    for i, key in enumerate("AB", 1)])
+                self.w.create("2026-12-30", [_drug("C", days=1)], kind="temporary",
+                              changes=[_item(relation, previous=_ref(old), start="2026-12-30")])
+                source, = self.w.read(part="previous-regular", issued_on="2027-01-01")["items"]
+                self.assertEqual(source["positions"], [2])
+                body = _copy(self.w, source, "2027-01-01", [_bid("B"), _bid("A", 2)], positions=[2, None])
+                self.values = body.pop("values")
+                self.values["regular_copy"]["issued_on"] = "2027-01-01"
+                preview = self.w.write("prescription.preview", dict(body, values=self.values, regular_references={}))
+                self.assertEqual(preview["regular_references"]["matches"][1],
+                                 dict(position=2, source=None, reasons=["unlinked_copy_row"]))
+                result = self.lookup(_request(dict(position=2, days=14)), **body)
+                other, omitted = result["lines"]
+                self.assertEqual(other["after"]["planned_doses"], 56)
+                for side in ("before", "after"):
+                    self.assertIsNone(omitted[side]["planned_doses"])
+                self.assertFalse(result["validation"]["applicable"])
+
+                saved = self.w.write("prescription.create", self.w.request(self.values, **body))["record"]
+                self.w.update(old, note="合成追記")
+                self.values = {"note": "合成確認"}
+                correction = dict(id=saved["prescription_id"], expected_version=saved["version"])
+                checked = self.lookup(_request(dict(position=2, days=14)), **correction)
+                self.assertEqual([r["after"]["planned_doses"] for r in checked["lines"]], [56, None])
+                self.assertFalse(checked["validation"]["applicable"])
 
     def test_alternate_day_comment_needs_consistent_rules_for_the_full_course(self):
         self.values["lines"] = [_bid(comment="隔日")]

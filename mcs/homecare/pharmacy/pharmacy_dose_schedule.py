@@ -296,12 +296,7 @@ def _check_comment(item, slots, phases, reasons, rules, changes):
     text = _PACKAGING_ONLY.sub("", _compact_text(comment)).strip("、,。;")
     if not text:
         return
-    # 「朝、夕食後」「月、水、金」は、句を分ける前に一つの指示として読む。
-    parts = [p for p in re.split("[、,。;]", text) if p]
-    while parts:
-        part = parts.pop(0)
-        while parts and (_parse_daily_text(part + "、" + parts[0]) or schedule_text.weekday_key(part + "、" + parts[0])):
-            part += "、" + parts.pop(0)
+    for part in schedule_text.clauses(text, _parse_daily_text):
         timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(part))
         if _parse_daily_text(timing):
             _check_text(timing, slots, reasons, "free_text_non_daily", "usage_free_text_conflict",

@@ -960,10 +960,11 @@ def _paper_schedule_text_kinds(text):
     kinds = {kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(compact)}
     if schedule_text.STOP.search(compact):
         kinds.add(("stop", compact))
-    if days := schedule_text.weekday_key(compact):
-        kinds.add(days)
-    elif schedule_text.has_weekdays(compact):
-        kinds.add(("weekday_text", compact))
+    for part in schedule_text.clauses(compact):
+        if days := schedule_text.weekday_key(part):
+            kinds.add(days)
+        elif schedule_text.has_weekdays(part):
+            kinds.add(("weekday_text", part))
     return kinds
 
 

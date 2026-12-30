@@ -98,7 +98,7 @@ def test_only_applicable_confirmed_schedule_counts():
 def test_days_of_the_week_must_match_each_timing_of_the_source_drug():
     for label in ("服用年月日を印字", "交付月日を印字", "曜日印字"):
         assert day_reasons(_rx(label)) == ["", ""]
-    for text in ("毎週月曜に服用する", "月曜のみ、食前", "月曜、一包化", "月曜日、一包化"):
+    for text in ("毎週月曜に服用する", "月曜のみ、食前", "月曜、一包化", "月曜日、一包化", "月のみ、食前", "月のみ服用、一包化"):
         assert day_reasons(_rx(text)) == [HOLD, ""]
     assert day_reasons(_rx("服用年月日を印字、月水金")) == [HOLD, ""]
     rx = _rx("月・水・金")
@@ -120,6 +120,13 @@ def test_days_of_the_week_must_match_each_timing_of_the_source_drug():
     assert day_reasons(rx) == ["schedule", ""]
     original["text"] = "毎週月曜に服用する"
     rule["value"]["weekdays"] = ["mon"]
+    assert day_reasons(rx) == ["schedule", ""]
+    for text in ("月のみ、食前", "月のみ服用、一包化", "食前、月曜のみ", "月曜のみ、食前"):
+        original["text"] = text
+        assert day_reasons(rx) == ["schedule", ""]
+    original["text"] = "月、水、金、食前"
+    assert day_reasons(rx) == [HOLD, ""]
+    rule["value"]["weekdays"] = ["mon", "wed", "fri"]
     assert day_reasons(rx) == ["schedule", ""]
     original["text"] = "1/20で中止"
     assert day_reasons(rx) == [HOLD, ""]
