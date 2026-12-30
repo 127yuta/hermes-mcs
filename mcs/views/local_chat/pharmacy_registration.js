@@ -99,7 +99,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     try {
       const request = capture(review?.submission);
       if (!request || !request.current() || review && !review.current()) {
-        status.textContent = "処方日と必要な欄を確認してから、もう一度開いてください。";
+        status.textContent = "必要な欄を確認してから、もう一度開いてください。";
         return;
       }
       attempt.current = request.current;

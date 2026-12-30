@@ -1542,7 +1542,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const nextText = el("p", "", "rx-next-text hc-caution", {id: `rx-next-text-${++recordControlId}`});
   const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"},
     el("h3", "前回との違い"), el("p", current ? "訂正すると、同じ処方元の前回と比べます。" :
-      "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
+      "必要な欄を入力すると、前回との違いが表示されます。", "hc-quiet"));
   const after = el("div", null, "rx-after");
   const toInputs = el("button", "入力に戻る", "text-button rx-jump", {type: "button"});
   const next = el("section", null, "rx-next", {tabIndex: -1, "aria-label": "処方の登録・保存"},
@@ -2774,7 +2774,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A pending day count can be dismissed without another input event.
       previewPaused = !!grid.bulkDays;
       comparisonFailed();
-      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
+      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "必要な欄を入力すると、前回との違いが表示されます。", "hc-quiet"));
       return;
     }
     const submission = captureSubmission(values());
