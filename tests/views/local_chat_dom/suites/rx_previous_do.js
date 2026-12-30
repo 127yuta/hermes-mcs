@@ -2711,3 +2711,64 @@ for (const phase of ["sources", "start", "review", "read"]) {
   module.exports.push(whenPharmacy(collected("1733 前回Doの入力権限を失っても編集中の処方を保つ " + phase,
     () => checkMinuteCopyRecovery(phase))));
 }
+
+async function checkOnetimeDo(restore, edit) {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000001867"};
+    const normal = rxPreviousRecord(), [first, second] = normal.lines;
+    const source = rxPreviousRecord({entry_method: "copy", effective_source_id: 20, copied_from: 5,
+      instructions: [], mixes: [], rp_numbers: [1, 1], prep_groups: [{...normal.prep_groups[0], positions: [1]}],
+      lines: [first, {...second, one_pack: null, pack_exclusion: "preference"}],
+      onetime: {prescription_id: 7, version: 3, binding: "a".repeat(64), digest: "b".repeat(64), targets: [],
+        normal: {prescription_id: 5, version: 1, digest: "c".repeat(64), positions: [1, 2]},
+        exclusions: [{position: 2, timings: ["morning"], reason: "preference", source: "line", instruction: null}]}});
+    h.answers[route] = params => ({previous: [sourceOf(source)], items: params.id ? [source] : [], more: false});
+    const proposal = {action: "restore", prep_groups: normal.prep_groups, one_pack: [true, true]};
+    let carry;
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {onetime_carry: carry});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await form.querySelector(".rx-do").onclick();
+    await settle();
+    const {legend} = form.grid;
+    const date = form.querySelector('[name="issued_on"]');
+    const submit = async () => {await button(form, "同じ内容").onclick(); await settle();};
+    h.type(form, "2026-12-20", date);
+    await submit();
+    assert.equal(h.reviews.length, 0);
+    assert.doesNotMatch(content(legend), /通常の包装案を反映/);
+    carry = {...proposal, clear_exclusion_positions: [2]};
+    await submit();
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.created().length, 0);
+    const old = button(legend, "通常の包装案を反映");
+    h.type(form, "2026-12-21", date);
+    old.click();
+    assert.equal(form.grid.collect().lines[1].pack_exclusion, "preference");
+    h.flush();
+    await settle();
+    button(legend, "通常の包装案を反映").click();
+    assert.equal(form.grid.collect().lines[1].one_pack, true);
+    if (edit) h.run("rxApplyPrep")(form.grid, {type: "exclude", row: form.grid.rows()[0], reason: "light"});
+    carry = edit ? {...proposal, clear_exclusion_positions: []} : {action: "unset"};
+    await submit();
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.created().length, 0);
+    if (restore) carry = {...proposal, clear_exclusion_positions: []};
+    else button(legend, "通常の包装案を取り消す").click();
+    await submit();
+    assert.equal(h.created().length, 1);
+    const [[, sent]] = h.created();
+    assert.deepEqual(sent.onetime, {source_binding: source.onetime.binding});
+    assert.equal(sent.expected_previous_key, "source:20");
+    assert.equal(sent.values.lines[1].pack_exclusion, "");
+    assert.equal(sent.values.lines[1].one_pack, restore ? true : null);
+    assert.deepEqual(sent.values.prep_groups, restore ? normal.prep_groups : edit ? [] : source.prep_groups);
+    assert.equal(sent.values.lines[0].pack_exclusion, edit ? "light" : "");
+    assert.equal(source.lines[1].pack_exclusion, "preference");
+  } finally {sandbox.crypto = crypto; h.restore();}
+}
+for (const [label, restore, edit] of [["反映", true, false], ["取消", false, false], ["別の薬の編集後に取消", false, true]]) {
+  module.exports.push(whenPharmacy(collected("1867 前回Doの通常案を" + label, () => checkOnetimeDo(restore, edit))));
+}

@@ -98,6 +98,7 @@ function rxDefaultDifferences(grid, plan) {
 }
 
 function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity}) {
+  grid.prepDifferences = plan => rxDefaultDifferences(grid, plan);
   const bar = el("div", null, "rx-default-bar", {role: "status"});
   const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const enter = action("いつもの調剤方法を入れる", () => bar.apply());
@@ -123,7 +124,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity})
     if (original !== protectedState()) return {message: "今回の調剤方法を変更したため、入力を残しています。個別に確認してください。"};
     const plan = rxDefaultPlan(grid, item.values);
     if (plan.error) return {message: plan.error};
-    const fields = rxDefaultDifferences(grid, plan);
+    const fields = grid.prepDifferences(plan);
     if (!fields.length) {
       const text = plan.warnings.join("　") || (plan.marks.size || item.values.crush_all || item.values.drugs.length ?
         "調剤方法に変更はありません。" : "いつもの調剤方法に指定はありません。");
