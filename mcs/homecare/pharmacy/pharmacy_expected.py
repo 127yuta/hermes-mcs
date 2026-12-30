@@ -244,16 +244,6 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
     if not active and not unresolved:
         return None
 
-    for inst in active:
-        if not unresolved and inst["value"]["pattern"] == "prn_conditional":
-            start = _schedule_start(line, inst)
-            point = {"mark": "point", "start": start or issued_on}
-            _, detail = _schedule_dates(line, inst)
-            if (detail and detail["derivation"] in _RECORDED_ENDS
-                    and (not start or detail["end"] >= datetime.date.fromisoformat(start))):
-                point["recorded_end"] = detail["end"]
-            return point
-
     periods = [_schedule_dates(line, inst) for inst in active]
     if uncovered:
         # All uncovered timings share the line's own dates. Never borrow a sibling's start or the issue day.
@@ -261,6 +251,14 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
         periods.append((start, _line_end(line, start)))
     resolved = [{"start": start, **detail} for start, detail in periods
                 if detail and (not start or detail["end"] >= datetime.date.fromisoformat(start))]
+    if not unresolved and any(inst["value"]["pattern"] == "prn_conditional" for inst in active):
+        # A conditional dose is never a continuous course. Only a common recorded end bounds the whole line.
+        starts = {start for start, _ in periods}
+        point = {"mark": "point", "start": (starts.pop() if len(starts) == 1 else None) or issued_on}
+        if (len(resolved) == len(periods) and all(item["derivation"] in _RECORDED_ENDS for item in resolved)
+                and len({item["end"] for item in resolved}) == 1):
+            point["recorded_end"] = resolved[0]["end"]
+        return point
     if unresolved or len(resolved) != len(periods):
         # A dated timing cannot replace an undated one, but it can still rule out a later runout.
         unknown = {"mark": "unknown", "reason": unresolved or "schedule_uncertain"}

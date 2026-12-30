@@ -94,6 +94,29 @@ class SchedulePeriod(TestCase):
                     self.assertNotIn("recorded_end", found)
                 self.assertIsNone(expected.expected_after([course], ISSUED))
 
+    def test_a_conditional_timing_cannot_supply_a_siblings_end(self):
+        def rule(timing, end, pattern="prn_conditional"):
+            entry = _schedule("first_dose", pattern=pattern, timings=[timing], ends_on=end)
+            if pattern == "prn_conditional":
+                entry["value"]["condition"] = "合成条件"
+            return entry
+
+        evening = rule("bedtime", "2028-03-10")
+        for morning, wanted in ((rule("morning", "2028-03-08", "daily"), None),
+                                (rule("morning", "2028-03-12"), None),
+                                (rule("morning", None), None),
+                                (rule("morning", "2028-03-10"), "2028-03-10"),
+                                (rule("morning", "2028-03-10", "daily"), "2028-03-10")):
+            for rules in ((morning, evening), (evening, morning)):
+                with self.subTest(rules=rules):
+                    course = _course(*rules, started_on="2028-02-27", timings=["morning", "bedtime"])
+                    found = expected.line_period(course, ISSUED)
+                    self.assertEqual(found["mark"], "point")
+                    self.assertEqual(found.get("recorded_end") and found["recorded_end"].isoformat(), wanted)
+                    self.assertIsNone(expected.expected_after([course], ISSUED))
+        partial = _course(evening, started_on="2028-02-27", timings=["morning", "bedtime"])
+        self.assertNotIn("recorded_end", expected.line_period(partial, ISSUED))
+
     def test_a_later_titration_step_cannot_supply_the_missing_first_start(self):
         instruction = _schedule("first_dose", pattern="titration")
         quantity = {"amount": "2", "unit": "錠", "basis": "product", "meaning": "single"}
