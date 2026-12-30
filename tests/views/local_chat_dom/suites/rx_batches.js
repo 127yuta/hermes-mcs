@@ -263,7 +263,7 @@ async function checkNavigationAndOrigin() {
     const missing = dialog.querySelector(".rx-batch-check").querySelector("input");
     missing.checked = true;
     missing.listeners.change();
-    assert.match(content(dialog), /1薬 \/ 全60薬.*非表示59薬/);
+    assert.match(finderStatus(dialog), /1薬 \/ 全60薬.*非表示59薬/);
     button(dialog, "移動").click();
     assert.ok(document.activeElement === rows[59].inputs.amount);
     assert.equal(values(grid), original);
@@ -348,6 +348,11 @@ async function checkNavigationAndOrigin() {
   });
 }
 
+// The stub's content() inserts newlines between inline nodes.
+function finderStatus(dialog) {
+  return dialog.querySelector(".rx-find-status").children.map(node => node.textContent).join("");
+}
+
 function required(form, active) {
   form.querySelector(".rx-page-find").click();
   const dialog = active();
@@ -374,12 +379,12 @@ async function checkPartialDatesInFinder() {
       const dialog = required(form, active);
       h.type(dialog, "合成錠3", dialog.querySelector("input"));
       if (header) {
-        assert.match(content(dialog), /明細0件・受付とメモ1件.*表示0件/);
+        assert.match(finderStatus(dialog), /明細0件・受付とメモ1件.*表示0件/);
         dialog.close();
         h.press(form, "F8");
       } else {
         assert.match(content(rp.head), /要入力1件/);
-        assert.match(content(dialog), /明細1件・受付とメモ0件.*表示1件/);
+        assert.match(finderStatus(dialog), /明細1件・受付とメモ0件.*表示1件/);
         button(dialog, "移動").click();
       }
       assert.ok(document.activeElement === input, input.name);
@@ -419,7 +424,7 @@ async function checkServerOnlyLastUnit() {
     assert.equal(choices.options.length, 1, "refresh against the committed query during composition");
     assert.match(content(grid.rpOf(row).head), /要入力1件/);
     assert.equal(unit.getAttribute("aria-invalid"), null, "a background answer must not mark every input");
-    assert.match(content(dialog), /1薬 \/ 全60薬.*非表示59薬.*要入力1件/);
+    assert.match(finderStatus(dialog), /1薬 \/ 全60薬.*非表示59薬.*要入力1件/);
     query.value = "合成錠";
     query.dispatchEvent(new StubEvent("compositionend"));
     assert.equal(choices.options.length, 1);
@@ -436,7 +441,7 @@ async function checkServerOnlyLastUnit() {
     assert.equal(choices.value, "");
     assert.ok(button(dialog, "移動").disabled);
     h.type(dialog, "合成錠59", dialog.querySelector("input"));
-    assert.match(content(dialog), /0薬 \/ 全60薬.*表示0件/);
+    assert.match(finderStatus(dialog), /0薬 \/ 全60薬.*表示0件/);
     h.type(dialog, "合成錠60", dialog.querySelector("input"));
     button(dialog, "移動").click();
     assert.ok(document.activeElement === unit);
@@ -505,7 +510,7 @@ async function checkSharedInstructionSearch() {
     const issued = form.querySelector('[name="issued_on"]');
     h.type(form, "", issued);
     const dialog = required(form, active);
-    assert.match(content(dialog), /2薬 \/ 全4薬.*要入力2件.*明細1件・受付とメモ1件.*表示1件/);
+    assert.match(finderStatus(dialog), /2薬 \/ 全4薬.*要入力2件.*明細1件・受付とメモ1件.*表示1件/);
     assert.equal(dialog.querySelector(".rx-batch-choices").options.length, 1);
     const query = dialog.querySelector("input");
     h.type(dialog, "合成錠2", query);
@@ -532,7 +537,7 @@ async function checkSharedInstructionSearch() {
     button(editor, "やめる").click();
     grid.removeRow(grid.rows()[0]);
     const unbound = required(form, active);
-    assert.match(content(unbound), /0薬 \/ 全3薬.*対象未確定1件.*表示1件/);
+    assert.match(finderStatus(unbound), /0薬 \/ 全3薬.*対象未確定1件.*表示1件/);
     button(unbound, "移動").click();
     assert.ok(document.activeElement === grid.instructionInput, "no substitute at the old position");
     assert.equal(h.reviews.length + h.updated().length, 0);

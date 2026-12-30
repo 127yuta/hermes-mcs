@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "旧包の内訳の確認範囲を薬ごとに判定",
+  "summary": "セットした薬の一部だけ包の内訳を確認したときは、ほかの薬の内訳を未確認として残します。変更のある薬の見直し漏れを防ぎます。",
+  "upgrade": "設定変更は不要です。",
+  "details": [
+    "別の包の中止だけを理由に、開始日が分からない再開を見直しの対象に加えません。"
+  ],
+  "refs": [
+    "#1767",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_scope.py",
+    "tests/homecare/test_pharmacy_pack_review_scope.py",
+    "docs/specs/pharmacy-pack-review-scope.md"
+  ]
+}
