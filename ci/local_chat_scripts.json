@@ -7399,6 +7399,7 @@
    "name": "pharmacy_rx_batches.js",
    "provides": [
     "RX_BATCH_SCHED_REASONS",
+    "RX_SCHEDULE_HISTORY_WARNING",
     "rxBatchCourseAssessment",
     "rxBatchDays",
     "rxBatchDialog",
