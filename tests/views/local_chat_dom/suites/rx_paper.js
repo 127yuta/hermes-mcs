@@ -961,3 +961,4 @@ async function paperCorrectionAndHistory() {
 module.exports.push(whenPharmacy(collected("1626 paper correction and linked history", paperCorrectionAndHistory)));
 
 module.exports.push(whenPharmacy(collected("1874 continuation paper", () => require("../rx_carryover").checkCarryover("paper"))));
+module.exports.push(whenPharmacy(collected("1874 continuation unavailable", () => require("../rx_carryover").checkCarryover("unavailable"))));

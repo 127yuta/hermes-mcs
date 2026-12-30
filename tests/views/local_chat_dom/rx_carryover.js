@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, settle} = require("./runtime");
+const {button, content, settle} = require("./runtime");
 const {rxChecked, rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness, RX_TEST_AM} = require("./rx_support");
 
 async function checkCarryover(mode) {
@@ -32,6 +32,10 @@ async function checkCarryover(mode) {
         ...(book && {digest: null, dispensing_link: {source: {read_source_id: null, version: null, state: "preview",
           read_source_kind: "techo", dispensed_on: day, lines: lines.map((v, i) => ({...v, position: i + 1}))},
           pairs: [], unmatched: [], comparisons: [], proposals: []}})});
+      if (mode === "unavailable" && !req && body.values.prescription_kind === "regular") {
+        reply.data.previous = null;
+        reply.data.comparison_state = "none";
+      }
       if (body.read && !book) reply.data.header.issued_on_basis = "rx_51";
       return reply;
     };
@@ -72,6 +76,12 @@ async function checkCarryover(mode) {
     else h.type(form, "continue", kind);
     await tick();
     assert.equal(kind.value, "regular");
+    if (mode === "unavailable") {
+      assert.match(content(grid.readCarry.bar), /前回と照合できません/);
+      assert.equal(grid.prep.groups.length, 0);
+      assert.equal(grid.readCarry.request(), null);
+      return;
+    }
     assert.equal(grid.prep.groups.length, 1);
     assert.equal(grid.readCarry.retained().size, 1);
     assert.equal(grid.readCarry.draft(grid.rows()[0]).one_pack, null);

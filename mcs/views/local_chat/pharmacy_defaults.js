@@ -472,7 +472,7 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
 // verified for this draft can modify empty preparation cells.
 function rxReadCarry(grid, {kind, note, route, available}) {
   const option = el("option", "定期（前回の続き）", "", {value: "continue"});
-  const bar = el("div", null, "rx-default-bar", {role: "status"});
+  const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
   let offer, selected, applied, dates, changing = false;
   const continueHere = el("button", "定期（前回の続き）にする", "text-button", {type: "button", onclick: () => {
     if (!available() || kind.value || !kind.contains(option) || !offer?.matches()) return;
@@ -509,11 +509,20 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     return {...row.line, one_pack: grid.prep.groups.some(g =>
       !automatic.has(g) && g.kind === "one_pack" && g.keys.includes(row.dataset.key)) || null};
   };
+  const warn = message => {
+    // A linked instruction can prevent removal. Keep the original undo available after correction.
+    const warning = el("span", message, "hc-caution");
+    if (!applied) bar.replaceChildren(warning);
+    else {
+      bar.querySelector(".hc-caution")?.remove();
+      bar.append(warning);
+    }
+  };
   const remove = message => {
     const automatic = retained();
     const groups = grid.prep.groups.filter(group => !automatic.has(group));
     if (grid.losesPrepTargets(groups)) {
-      bar.replaceChildren(el("span", "調剤の指示で参照している組を確認してください。", "hc-caution"));
+      warn("調剤の指示で参照している組を確認してください。");
       return false;
     }
     const marks = new Map();
@@ -536,7 +545,7 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     kind.value = "regular";
     selected = offer;
     hide();
-    if (selected) bar.replaceChildren(el("span", "前回の定期と照合中"));
+    if (selected) bar.replaceChildren(el("span", "前回の続き（未反映）"));
   };
   for (const type of ["input", "change"]) kind.addEventListener(type, choose);
   function refresh(input) {
@@ -691,8 +700,12 @@ function rxReadCarry(grid, {kind, note, route, available}) {
   async function compare(submission, data, inspect, active, applyStarts) {
     const {input, rows, matches} = submission;
     const restore = selected?.restore && applyStarts;
-    if (!route() || !restore && (applied || selected?.removed) || submission.periods?.carryover || !submission.periods || !data?.previous || data.comparison_state !== "ok" ||
+    if (!route() || !restore && (applied || selected?.removed) || submission.periods?.carryover || !submission.periods ||
         input.prescription_kind && !selected || !input.issued_on || !rows.length || !active() || !matches()) return false;
+    if (!data?.previous || data.comparison_state !== "ok") {
+      if (selected) warn("前回と照合できません。今回の処方を確認してください。");
+      return false;
+    }
     const {prescription_id, version} = data.previous;
     const request = {entry_route: route(), previous: {prescription_id, version}, protected: applied?.request.protected || protectedRows(submission)};
     if (selected && !rxEqual(selected.previous, request.previous)) {
@@ -715,7 +728,7 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     if (restore && applied) verifyGroups(result, applied.request.adopted);
     if (!result?.candidate_digest || !result.continuation?.some(row => row.eligible === true) ||
         checked.previous?.prescription_id !== prescription_id || checked.previous?.version !== version) {
-      if (selected) bar.replaceChildren(el("span", "前回から引き継げる内容がありません。"));
+      if (selected) warn("前回から引き継げる内容がありません。");
       return false;
     }
     if (!selected) {
