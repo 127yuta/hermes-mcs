@@ -45,6 +45,13 @@ async function checkOnetimePackaging() {
   try {
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000001867"};
     const {form, grid} = await change({...record, prescription_id: null});
+    grid.prepTarget("prep_groups", 1).click();
+    assert.ok(grid.prepInput);
+    get(grid).focus();
+    get(grid).click();
+    assert.ok(document.activeElement === grid.prepInput);
+    assert.equal(get(grid).getAttribute("aria-pressed"), "false");
+    button(grid.prepPanel, "やめる").click();
     const original = JSON.stringify(grid.collect());
     get(grid).click();
     assert.match(content(grid.legend), /見本錠A.*見本錠B.*朝は別包。次回はこの変更を引き継ぎません/);
@@ -75,8 +82,36 @@ async function checkOnetimePackaging() {
     assert.ok(!grid.onetime.matches({...saved, onetime: null}, created.onetime));
     assert.ok(!grid.onetime.matches({...saved, onetime: {...saved.onetime, targets: []}}, created.onetime));
     assert.match(content(h.run("rxSummary")(saved)), /今回だけ（第1版）.*1・2行目の朝は別包/);
+    const clearLabel = "「今回だけ」をすべて解除";
+    for (const clearFirst of [false, true]) {
+      const correction = workspace(h, saved);
+      await settle();
+      const {grid, form} = correction;
+      const clear = button(grid.legend, clearLabel);
+      if (clearFirst) clear.click();
+      h.type(form, "別の合成錠", grid.rows()[0].inputs.drug_name);
+      grid.changed();
+      clear.click();
+      assert.match(content(grid.legend), /保存済みの印を保持します。変更前の対象を照合できません/);
+      assert.doesNotMatch(content(grid.legend), /すべて解除|解除を取り消す/);
+      assert.equal(JSON.stringify(grid.onetime.request()), JSON.stringify({onetime: {echo: saved.onetime}}));
+    }
+    const beforeDraw = workspace(h, saved);
+    await settle();
+    button(beforeDraw.grid.legend, clearLabel).click();
+    beforeDraw.grid.prep.groups[0].kind = "one_pack";
+    assert.equal(beforeDraw.grid.onetime.request().onetime.clear, undefined);
+    assert.match(beforeDraw.grid.onetime.review(), /保存済みの印を保持/);
     const reopened = workspace(h, saved);
     await settle();
+    reopened.grid.openInstruction("processing", reopened.grid.rows()[0], null);
+    assert.ok(reopened.grid.instructionInput);
+    const clear = button(reopened.grid.legend, clearLabel);
+    clear.focus();
+    clear.click();
+    assert.ok(document.activeElement === reopened.grid.instructionInput);
+    assert.equal(reopened.grid.onetime.request().onetime.clear, undefined);
+    button(reopened.grid.instructionPanel, "やめる").click();
     assert.match(content(reopened.grid.legend), /見本錠B.*朝は別包/);
     h.type(reopened.form, "合成の訂正", reopened.form.querySelector('[name="note"]'));
     h.writes["pharmacy/prescription.update"] = sent => ({ok: true, data: {record: {

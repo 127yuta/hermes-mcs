@@ -59,7 +59,14 @@ function rxPrepEditor(grid, unmark) {
     }
     const blocked = "写し元に「今回だけ」の包装があります。通常の包装を照合できないため、手入力で処方を作成してください。";
     const detached = "「今回だけ」の対象が変わりました。指定を外して、包装を確認してください。";
+    function syncStored(list) {
+      const same = stored && stored.every((item, i) => list[saved.targets[i].group_no - 1]?.key === item.key);
+      stored = same ? saved.targets.map(t => list[t.group_no - 1]) : null;
+      if (!stored) cleared = false;
+    }
     function request() {
+      // The server checks clear against the previous edition. Recheck the live rows even before redraw.
+      if (cleared) syncStored(entries());
       if (saved) return {onetime: {echo: saved, ...(cleared && {clear: true})}};
       if (!chosen.size) return {};
       const numbers = entries().flatMap(({key, group}, i) => chosen.has(key) && changed.get(group) === key ? [i + 1] : []);
@@ -75,8 +82,9 @@ function rxPrepEditor(grid, unmark) {
         /^[a-f0-9]{64}$/.test(mark.binding) && /^[a-f0-9]{64}$/.test(mark.digest) &&
         rxEqual(mark.targets, asked.group_nos.map(n => target(record.prep_groups[n - 1])));
     }
-    function review() {
-      if (saved && !stored && !cleared) return "保存済みの印を保持します。変更前の対象を照合できません。";
+    function review(list) {
+      if (saved) syncStored(list || entries());
+      if (saved && !stored) return "保存済みの印を保持します。変更前の対象を照合できません。";
       if (cleared) return "「今回だけ」を解除します。今回の包装は変わりません。";
       if (saved) {
         // A later edition may have substituted a different drug at the same position.
@@ -92,6 +100,12 @@ function rxPrepEditor(grid, unmark) {
       grid.changed();
       (controls.get(key) || grid.rows()[0]?.op)?.focus();
     }
+    function canToggle(key, button) {
+      if (controls.get(key) !== button || !grid.legend.contains(button) || !grid.operationScope()()) return false;
+      const pending = grid.prepInput || grid.instructionInput;
+      pending?.focus();
+      return !pending;
+    }
     function draw(buttons) {
       controls.clear();
       problem = null;
@@ -105,12 +119,10 @@ function rxPrepEditor(grid, unmark) {
       const list = entries();
       if (!initial) load(list);
       if (saved) {
-        const same = stored && stored.every((item, i) => list[saved.targets[i].group_no - 1]?.key === item.key);
-        stored = same ? saved.targets.map(t => list[t.group_no - 1]) : null;
-        buttons.push(el("span", "今回だけ　" + review(), "hc-note"));
-        if (stored || cleared) {
+        buttons.push(el("span", "今回だけ　" + review(list), "hc-note"));
+        if (stored) {
           const button = action(cleared ? "解除を取り消す" : "「今回だけ」をすべて解除", () => {
-            if (controls.get("saved") !== button || !grid.legend.contains(button) || !grid.operationScope()() || grid.prepInput || grid.instructionInput) return;
+            if (!canToggle("saved", button)) return;
             cleared = !cleared;
             refresh("saved");
           }, "chip rx-prep-edit");
@@ -142,8 +154,7 @@ function rxPrepEditor(grid, unmark) {
       function toggle(key, text, group, stale = false) {
         const selected = chosen.has(key);
         const control = action(stale ? "指定を外す" : selected ? "今回だけ ✓" : "今回だけ", () => {
-          if (controls.get(key) !== control || !grid.legend.contains(control) || !grid.operationScope()() ||
-              grid.prepInput || grid.instructionInput || !stale && !entries().some(item => item.group === group && item.key === key)) return;
+          if (!canToggle(key, control) || !stale && !entries().some(item => item.group === group && item.key === key)) return;
           if (selected) chosen.delete(key);
           else chosen.set(key, text);
           refresh(key);
