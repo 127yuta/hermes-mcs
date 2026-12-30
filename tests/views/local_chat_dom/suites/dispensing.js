@@ -2009,7 +2009,25 @@ async function checkChangeImpactDispensingRegression() {
   }
 }
 
+// #1793 L02派生。同じ監査待ち指図を開いただけで着手・完了しない。
+async function checkMixedAuditRoles() {
+  for (const pharmacist of [false, true]) {
+    await withDispensingDraft(async ({model, root, detail, posts, reviews}) => {
+      model.staff[0].qualifications = [pharmacist ? "pharmacy.pharmacist" : "core.clerk"];
+      await root.querySelector(".dispensing-entry").onclick();
+      await settle();
+      assert.match(content(detail.querySelector(".dispensing-action-subject")), /処方ID 23.*指図 8/);
+      if (!pharmacist) assert.match(content(detail), /監査と差し戻しは薬剤師/);
+      for (const label of ["始める", "完了", "差し戻す"]) {
+        assert.equal(Boolean(button(detail, label)), pharmacist, label);
+      }
+      assert.equal(posts.length + reviews.length, 0);
+    });
+  }
+}
+
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
+  whenPharmacy(collected("1793 事務と薬剤師が同じ監査待ち指図を開く", checkMixedAuditRoles)),
   ...[checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
     checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft, checkSavedOrder,
     checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]

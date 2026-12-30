@@ -7125,10 +7125,13 @@ body:has(> .visit-audio-band:not([hidden])) .workspace { padding-block-end: var(
   .rx-table-tools .rx-read-bar:not(:has(button:not([hidden]))) { padding-block: var(--space-4); }
   .rx-context > .rx-field-wide:has(.rx-dispensing-choice) { flex-basis: 100%; }
   .rx-context > .rx-field-wide > label:has(.rx-dispensing-choice) {
-    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center;
+    display: flex; flex-wrap: wrap; align-items: center;
   }
-  .rx-context > .rx-field-wide > label:has(.rx-dispensing-choice) span { white-space: normal; text-wrap: balance; }
-  .rx-context .rx-dispensing-choice { min-width: 0; width: 100%; }
+  .rx-context > .rx-field-wide > label:has(.rx-dispensing-choice) span {
+    flex: 2 1 6em; white-space: normal; text-wrap: balance;
+  }
+  /* Reserve the full 「処方のみ登録」 plus native arrow and padding before sharing a row. */
+  .rx-context .rx-dispensing-choice { flex: 3 1 calc(6em + var(--size-44)); min-width: 0; }
   /* A longer page range must not wrap the toolbar and change how many rows fit on that page. */
   .rx-table-tools:has(.rx-read-bar) .rx-page-tools { flex-basis: 100%; }
   .rx-read-long { display: none; }
