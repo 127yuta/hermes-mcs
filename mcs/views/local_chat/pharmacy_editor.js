@@ -2453,13 +2453,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // would have offered for those blank periods. Never use this preview for saving.
   const compareManualStarts = async (submission, active) => {
     const {input, periods, submitted} = submission;
-    if (!canCompareStarts(submission) || !copySource?.period_confirmed_at || !copySource.period_confirmed_by ||
+    if (!canCompareStarts(submission) || copySource?.voided_at || !copySource?.period_confirmed_at || !copySource.period_confirmed_by ||
         copySource.version !== copiedFrom.version || copySource.prescription_id !== copiedFrom.id) return;
     const manual = new Set();
     for (const {rp, row} of submitted.sent) {
       const end = copySource.lines[row.loadedPosition - 1]?.ended_on;
       if (rp.periodOrigin === "manual" && rp.inputs.form.value === "1" && rxCarryDay(rp.inputs.started_on.value) &&
-          !startBasis?.dates.has(rp) && rxCarryDay(end) && shiftDay(end, 1) < input.issued_on) manual.add(rp);
+          !startBasis?.dates.has(rp) && rxCarryDay(end)) manual.add(rp);
     }
     if (!manual.size) return;
     const project = (items, blank) => items.map((item, i) => manual.has(submitted.sent[i].rp) ? {...item, ...blank} : item);
@@ -2477,7 +2477,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const dates = startBasis?.dates || new Map();
-    for (const {rp, choice} of plan.references) if (choice) dates.set(rp, choice.reference_started_on);
+    for (const {rp, next} of plan.references) dates.set(rp, next);
     if (!dates.size) return;
     startBasis = {dates, current, key: courseKey(input), applied: submission.before};
     refreshStartBasis();

@@ -42,8 +42,14 @@ async function checkRxStarts() {
 }
 async function checkRegularStarts() {
   const day = "2026-12-18", preview = "pharmacy/prescription.preview";
-  for (const mode of ["same", "key", "preview", "keyAfter", "during", "remove", "restore", "group", "partial", "paper", "later", "manual", "end",
+  const manualCases = [];
+  for (const all of [true, false]) for (const issuedFirst of [true, false]) {
+    for (const date of ["2026-12-20", "2026-12-16"]) manualCases.push({all, issuedFirst, date});
+  }
+  for (const mode of [...manualCases,
+    "same", "key", "preview", "keyAfter", "during", "remove", "restore", "group", "partial", "paper", "later", "manual", "end",
     "clear", "clearEnd", "retype", "retypeEnd", "stale", "failure", "empty", "link", "linkAfter"]) {
+    const manual = typeof mode === "object" ? mode : null;
     const linked = mode === "link" || mode === "linkAfter";
     const h = rxWorkspaceHarness({pharmacist: linked});
     try {
@@ -70,12 +76,15 @@ async function checkRegularStarts() {
         if (["during", "stale"].includes(mode)) await new Promise(resolve => {release = resolve;});
         const targets = lines.map((_, i) => ({target: {scope: "line", number: i + 1}, source: {scope: "line", number: i + 1},
           on: day, through: "2026-12-24", fields: ["started_on", "ended_on"], manual: []}));
-        if (mode === "partial") targets.shift();
+        const eligible = i => !manual || body.period_origins[i].origin === "unknown_draft";
+        const selected = targets.filter((_, i) => eligible(i));
+        if (mode === "partial") selected.shift();
         const regular_starts = {
           lines: lines.map(({rp_no}, i) => ({position: i + 1, rp_no, previous_ended_on: "2026-12-17",
-            decision: mode === "paper" ? "reference_only" : "auto_initial", reference_started_on: day,
+            decision: !eligible(i) ? "excluded" : mode === "paper" ? "reference_only" : "auto_initial", reference_started_on: day,
             reasons: mode === "paper" ? ["paper_schedule_untranscribed"] : []})),
-          carryover: mode === "paper" ? null : {patient_id: 1, source_key: "source:31", prescription_id: 7, version: 3, targets},
+          carryover: mode === "paper" ? null : {patient_id: 1, source_key: "source:31", prescription_id: 7, version: 3,
+            targets: selected},
         };
         return rxChecked(body, {regular_starts});
       };
@@ -85,6 +94,34 @@ async function checkRegularStarts() {
       const issued = form.querySelector('[name="issued_on"]'), {started_on, ended_on} = form.grid.rps()[0].inputs;
       assert.equal(issued.value, "");
       assert.equal(started_on.value, "");
+      if (manual) {
+        const rps = form.grid.rps(), entered = manual.all ? rps : rps.slice(0, 1);
+        if (manual.issuedFirst) h.type(form, day, issued);
+        for (const rp of entered) h.type(form, manual.date, rp.inputs.started_on);
+        if (!manual.issuedFirst) h.type(form, day, issued);
+        await settle();
+        for (let i = 0; i < 3; i++) {
+          h.flush();
+          await settle();
+        }
+        for (const rp of entered) {
+          assert.equal(rp.inputs.started_on.value, manual.date);
+          assert.match(content(rp), manual.date > day ? /空白2日/ : /重複2日.*処方日より2日前/s);
+        }
+        assert.equal(h.posts.filter(([, body]) => body.regular_starts).length, manual.all ? 1 : 2);
+        assert.equal(h.created().length, 0);
+        await button(form, "同じ内容").onclick();
+        await settle();
+        assert.equal(h.created().length, 1);
+        const [[, saved]] = h.created();
+        assert.equal(saved.carryover?.targets.length || 0, manual.all ? 0 : 4);
+        saved.values.lines.forEach((line, i) => {
+          const typed = manual.all || i < 2;
+          assert.equal(line.started_on, typed ? manual.date : day);
+          assert.equal(saved.period_origins[i].origin, typed ? "manual" : "auto");
+        });
+        continue;
+      }
       if (["manual", "clear"].includes(mode)) h.type(form, "2026-12-21", started_on);
       if (["end", "clearEnd"].includes(mode)) h.type(form, "2026-12-26", ended_on);
       if (mode === "clear") h.type(form, "", started_on);
@@ -205,6 +242,7 @@ async function checkStartDifferences() {
   const next = "2026-12-18";
   for (const mode of ["choose", "manual", "stale", "mixed", "missing", "invalid", "blocked", "unverified", "auto",
     "earlyGap", "earlyOverlap", "earlyClear", "earlyChange", "earlyPatient", "earlyVersion", "earlyUnconfirmed",
+    "earlyAutoBefore", "earlyAutoMixed", "earlyAutoVersion", "earlyAutoPartial",
     "earlyExcluded", "earlyFailure", "earlySame", "earlyKey"]) {
     const h = rxWorkspaceHarness({pharmacist: true});
     try {
@@ -212,7 +250,7 @@ async function checkStartDifferences() {
         started_on: "2026-12-11", ended_on: "2026-12-17"}));
       const source = rxPreviousRecord({lines, rp_numbers: [1, 1], effective_source_id: 31, prep_groups: [], mixes: []});
       if (mode === "earlyUnconfirmed") source.period_confirmed_at = null;
-      const early = mode.startsWith("early");
+      const early = mode.startsWith("early"), auto = mode === "auto" || mode.startsWith("earlyAuto");
       let release;
       h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
       h.writes["pharmacy/prescription.preview"] = async body => {
@@ -221,7 +259,6 @@ async function checkStartDifferences() {
         if (!release && ["earlyClear", "earlyChange", "earlyPatient", "earlyVersion", "earlySame", "earlyKey"].includes(mode)) {
           await new Promise(resolve => {release = resolve;});
         }
-        const auto = mode === "auto";
         const entries = lines.map((line, i) => ({position: i + 1, rp_no: 1, previous_ended_on: line.ended_on,
           reference_started_on: next, decision: auto ? "auto_initial" : "reference_only",
           reasons: auto ? [] : ["issued_on_after_next_day", "period_conflict", "shared_period"],
@@ -236,6 +273,9 @@ async function checkStartDifferences() {
         const carryover = auto ? {patient_id: 1, source_key: "source:31", prescription_id: 7, version: 3,
           targets: [1, 2].map(number => ({target: {scope: "line", number}, source: {scope: "line", number},
             on: next, through: "2026-12-24", fields: ["started_on", "ended_on"], manual: []}))} : null;
+        if (mode === "earlyAutoMixed") entries[1].decision = "excluded";
+        if (mode === "earlyAutoVersion") carryover.version++;
+        if (mode === "earlyAutoPartial") carryover.targets.pop();
         return rxChecked(body, {regular_starts: {lines: entries, carryover},
           ...(mode === "unverified" && {period_review: {can_register: false}})});
       };
@@ -244,7 +284,7 @@ async function checkStartDifferences() {
       await form.querySelector(".rx-do").onclick();
       const issued = form.querySelector('[name="issued_on"]'), rp = form.grid.rps()[0];
       const {started_on, ended_on} = rp.inputs, band = form.querySelector(".rx-starts");
-      h.type(form, mode === "auto" ? next : "2026-12-19", issued);
+      h.type(form, mode === "earlyAutoBefore" ? "2026-12-17" : auto ? next : "2026-12-19", issued);
       if (early) {
         const date = mode === "earlyOverlap" ? "2026-12-16" : "2026-12-20";
         h.type(form, date, started_on);
@@ -278,7 +318,7 @@ async function checkStartDifferences() {
         await settle();
         assert.doesNotMatch(content(band), /前回終了翌日から/);
         if (mode === "earlyFailure") assert.match(content(band), /差を取得できません/);
-        if (mode === "earlyGap") assert.match(content(rp), /空白2日.*原本で確認/s);
+        if (mode === "earlyGap" || mode === "earlyAutoBefore") assert.match(content(rp), /空白2日.*原本で確認/s);
         else if (mode === "earlyOverlap") assert.match(content(rp), /重複2日.*処方日より3日前/s);
         else assert.doesNotMatch(content(rp), /空白2日|重複2日/, mode);
         if (mode === "earlySame" || mode === "earlyKey") continue;
