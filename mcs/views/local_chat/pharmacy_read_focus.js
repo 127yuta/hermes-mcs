@@ -323,8 +323,14 @@ function rxChangeNavigation(form, context, navigation) {
             if (!restoreView()) return fallback();
           } else if (!summary && !restoreComparison(stage, view, restoreView)) return fallback();
           // While rechecking, the restored view is still a valid focus target even without a count button.
-          const destination = input || form.querySelector('.rx-change-reasons[data-panel="' + panel + '"]')
+          let destination = input || form.querySelector('.rx-change-reasons[data-panel="' + panel + '"]')
             ?.querySelector('[data-reason="' + field + '"]') || (summary && restoreView && lines.querySelector(".rx-view-body"));
+          // Before the first field is visited, the order switch is the stable page anchor.
+          if (summary && !input && !restoreView && (!destination || !rxShown(destination))) {
+            lines.closest(".tabbed-panel").reveal();
+            views.show("order");
+            destination = views.bar.querySelector('[data-rx-view="order"]');
+          }
           if (!destination || !form.contains(destination) || !rxShown(destination)) return fallback();
           return {field: destination, afterFocus: () => {
             if (caret) input.setSelectionRange?.(...caret);

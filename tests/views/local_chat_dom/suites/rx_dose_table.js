@@ -2186,6 +2186,22 @@ async function checkSummaryReturn(length) {
         references: {dispensing_changed: [{position: length, bucket: "dispensing_changed", drug_name: current.drug_name,
           rp_no: current.rp_no, timings: ["morning"], source: {position: length}}]}}});
     };
+    if (length === 12) {
+      button(form, "処方内容").click();
+      grid.changed();
+      h.flush(); await settle();
+      button(summary, "変更 1薬").click();
+      assert.ok(document.activeElement === last.inputs.drug_name);
+      h.type(form, "合成の訂正", last.more.comment);
+      assert.equal(summary.querySelector("button"), null);
+      button(form, "元の位置へ").click();
+      const order = form.querySelector('[data-rx-view="order"]');
+      assert.equal(form.dataset.stage, "lines");
+      assert.ok(document.activeElement === order);
+      h.flush(); await settle();
+      assert.ok(document.activeElement === order);
+      assert.equal(last.more.comment.value, "合成の訂正");
+    }
     enter(first);
     first.setSelectionRange(0, 2);
     grid.changed();
