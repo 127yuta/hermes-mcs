@@ -3154,7 +3154,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
-    const sameEdition = grid.sameEdition();
+    const sameEdition = rxEditionScope(grid.viewSource);
     const approval = resume.approval();
     const mayReview = () => canSend(scope) && scope.writable() && sameEdition() && resume.ready();
     const stillReviewing = () => approval.current() && mayReview() && samePatient() && (current || !linkage?.expired());

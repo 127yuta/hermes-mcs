@@ -692,14 +692,22 @@ function rxGrid(record, options = {}) {
   let generation = 0;
   grid.invalidateDisplay = () => {generation++;};
   for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
-  grid.sameEdition = () => rxEditionScope(() => grid.viewSource?.());
+  grid.sameEdition = () => {
+    const {prescription_id, patient_id, version} = grid.viewSource?.() || {};
+    return () => {
+      const source = grid.viewSource?.();
+      return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
+    };
+  };
   grid.displayRevision = () => {
     const snapshot = generation, same = grid.sameEdition();
     return () => snapshot === generation && same();
   };
   grid.displayScope = () => {
+    // The view also expires with the reader and the permissions, not only the edition.
     const current = grid.displayRevision(), available = grid.changeScope?.();
-    return () => current() && (!available || available());
+    const sameReader = rxEditionScope(() => grid.viewSource?.());
+    return () => current() && sameReader() && (!available || available());
   };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;

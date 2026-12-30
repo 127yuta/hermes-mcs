@@ -8566,6 +8566,7 @@
      "rxAdministration",
      "rxAsNeeded",
      "rxDose",
+     "rxEditionScope",
      "rxInstructionState",
      "rxLineCount",
      "rxShownForm",
