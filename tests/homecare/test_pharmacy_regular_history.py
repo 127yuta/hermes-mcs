@@ -246,6 +246,57 @@ class TestRegularPaper(TestCase):
                     assert screen.request("prescription.update", edit, status=400)["fields"] == [
                         "medication_changes.1.previous"]
 
+    def test_untraced_legacy_paper_releases_a_row_whose_known_paper_codes_changed(self):
+        for with_instructions, later, relation in product((False, True), (False, True), ("stop", "hold")):
+            with self.subTest(with_instructions=with_instructions, later=later, relation=relation):
+                case = trace.TestPaperTrace()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                screen = _Routes(case.db, case.actor, case.pid)
+                body = case.request("paper", timed=True, row_ids=(1,), prescription_kind="regular")
+                origin = dict(case.write("preview", body)["paper_origin"])
+                origin.pop("trace")
+                values = dict(body["values"], paper_origin=origin)
+                if with_instructions:
+                    values["instructions"] = [_packing(1)]
+                digest = prescriptions.draft(case.db, values)["digest"]
+                first = prescriptions.create(case.db, values, actor=case.actor, expected_digest=digest)
+                key = first["prescription_id"]
+                with transaction(case.db):
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET dosage=json_remove(dosage,'$.portion_codes') "
+                                    "WHERE prescription_id=?", (key,))
+                corrected = json.loads(json.dumps(first["paper_origin"]))
+                codes = corrected["lines"][0]["portion_codes"]
+                corrected["lines"][0]["portion_codes"] = list(reversed(codes))
+                assert corrected["lines"][0]["portion_codes"] != codes
+                fields = {"paper_origin": corrected}
+                version = 1
+
+                def legacy(raw):
+                    record = json.loads(raw)
+                    if record.get("prescription_id") == key and record.get("version") == 1:
+                        for line in record.get("lines", ()):
+                            line.pop("portion_codes", None)
+                    return record
+
+                with patch.object(impact, "_audit_record", legacy):
+                    if later:
+                        edit = {"id": key, "expected_version": version, "values": fields}
+                        shown = screen.preview(edit)
+                        noted = screen.request("prescription.update",
+                                               dict(edit, expected_digest=shown["digest"]))["record"]
+                        assert not noted["lines"][0].get("portion_codes")
+                        version, fields = noted["version"], {}
+                    change = _item(relation, previous=_ref(first), start=NOW)
+                    edit = {"id": key, "expected_version": version,
+                            "values": dict(fields, medication_changes=[change])}
+                    shown = screen.preview(edit)
+                    saved = screen.request("prescription.update", dict(edit, expected_digest=shown["digest"]))[
+                        "record"]
+                assert saved["medication_changes"][0]["previous"] == _ref(first)
+                assert not saved["lines"][0].get("portion_codes")
+                assert saved["paper_origin"]["lines"][0]["portion_codes"] == list(reversed(codes))
+
     def test_untraced_legacy_paper_ignores_codes_when_either_side_is_ambiguous(self):
         for with_instructions, relation in product((False, True), ("stop", "hold")):
             with self.subTest(with_instructions=with_instructions, relation=relation):

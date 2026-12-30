@@ -194,15 +194,20 @@ def _retained(before, items, lines, withdrawals):
 
 
 def _matching_rows(original, revised, origin, current_origin):
-    """各版の全行で重複を判定し、保存値が一致した行は原紙の補完で割り当て直さない。"""
+    """各版の全行で重複を判定し、保存値の一致を先に使う。両版で分かるコードが違う行は結ばない。"""
     matches = {}
     used = set()
+    old_codes = registered_codes({"lines": original, "paper_origin": origin})
+    new_codes = registered_codes({"lines": revised, "paper_origin": current_origin})
 
     def match(old, new, *, eligible=None):
         positions = {key: pos for pos, key in enumerate(instructions.course_line_keys(new), 1)}
         for pos, key in enumerate(instructions.course_line_keys(old), 1):
             candidate = positions.get(key)
             if pos in matches or candidate is None or candidate in used:
+                continue
+            before, after = old_codes[pos - 1], new_codes[candidate - 1]
+            if any(before) and any(after) and before != after:
                 continue
             if eligible is not None and not eligible(pos, candidate):
                 continue
@@ -222,8 +227,6 @@ def _matching_rows(original, revised, origin, current_origin):
     def uncoded(rows):
         return [{k: v for k, v in row.items() if k != "portion_codes"} for row in rows]
 
-    old_codes = registered_codes({"lines": original, "paper_origin": origin})
-    new_codes = registered_codes({"lines": revised, "paper_origin": current_origin})
     match(coded(original, old_codes), coded(revised, new_codes))
 
     def missing_legacy_codes(pos, candidate):
