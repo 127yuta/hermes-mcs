@@ -606,6 +606,20 @@ def conflicting_source(result, position, row):
     return any(previous != key for previous in result["current_previous"].get(position, ()))
 
 
+def _schedule_peers(db, result, item, current, lines, sources_by_line):
+    """同日に複数の定期があるとき、最後に登録した処方だけで中止の有無を決めない。"""
+    peers = {ref["prescription_id"] for ref in item["issues"] if ref["reason"] == "multiple_papers"
+             and ref["issued_on"] == item["issued_on"] and ref["prescription_id"] != item["prescription_id"]}
+    for pid, rx in sorted(medication.load_courses(db, result["patient_id"], peers).items()):
+        if (rx["prescription_kind"] != "regular" or rx["voided_at"]
+                or _source(db, rx) != _item_series(item)):
+            continue
+        for index, (pos, _) in enumerate(_pairs(copying.registered_lines(rx), lines), 1):
+            ref = {"prescription_id": pid, "version": rx["version"], "position": pos}
+            if pos and not conflicting_source(result, index, ref):
+                sources_by_line[index].append((pid, rx["version"], pos))
+
+
 def references(db, result, current, *, for_schedule=False):
     """登録済みの処方とプレビューのどちらでも、比較相手や患者既定から引継ぎ元を補わない。"""
     series = _source(db, current)
@@ -631,7 +645,8 @@ def references(db, result, current, *, for_schedule=False):
     previous = [row["line"] for row in item.get("rows", ())] if item else []
     lines = copying.registered_lines(current)
     declared = _copied_positions(result["current_editions"], previous, current, lines) if copied and not issues else None
-    matches, schedule_sources = [], {}
+    check_stops = for_schedule and item and current.get("prescription_kind") == "regular"
+    matches, schedule_sources = [], defaultdict(list)
     for index, (pos, issue) in enumerate(_pairs(previous, lines), 1):
         reasons = issues.copy()
         source = None
@@ -641,10 +656,10 @@ def references(db, result, current, *, for_schedule=False):
                 not positive(declared[index - 1]) or declared[index - 1] != pos):
             reasons.add("unlinked_copy_row")
         row = item["rows"][pos - 1] if pos else None
-        # 写し直した薬でも、同じ処方元の前回の薬が一意なら中止・休止だけを照合する。
+        # 複製や日付の候補を保留しても、同じ処方元の中止・休止は照合する。
         conflict = row is not None and conflicting_source(result, index, row)
-        if for_schedule and row and not conflict and reasons <= {"unlinked_copy_row", "other_copy_origin"}:
-            schedule_sources[index] = (row["prescription_id"], row["version"], row["position"])
+        if check_stops and row and not conflict:
+            schedule_sources[index].append((row["prescription_id"], row["version"], row["position"]))
         if not reasons:
             if conflict:
                 reasons.add("conflict")
@@ -655,5 +670,7 @@ def references(db, result, current, *, for_schedule=False):
         matches.append({"position": index, "source": source, "reasons": sorted(reasons)})
     refs = {"matches": matches, "unresolved": list(holds.values())}
     if for_schedule:
-        refs["schedule_sources"] = schedule_sources
+        if check_stops:
+            _schedule_peers(db, result, item, current, lines, schedule_sources)
+        refs["schedule_sources"] = dict(schedule_sources)
     return refs

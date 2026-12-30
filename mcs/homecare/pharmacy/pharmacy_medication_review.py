@@ -724,8 +724,7 @@ def blocked_schedules(db, current, lines, plans, schedule_sources):
                 slots[slot].append(dose["date"])
         bounds.update((plan["schedule"][0]["date"], plan["schedule"][-1]["date"]))
         targets[editing, pos].append((pos, slots))
-        if pos in schedule_sources:
-            previous_id, _, previous_position = schedule_sources[pos]
+        for previous_id, _, previous_position in schedule_sources.get(pos, ()):
             targets[previous_id, previous_position].append((pos, slots))
     ids = {pid for pid, _ in targets if pid}
     if not bounds or not ids and not current.get("medication_changes"):

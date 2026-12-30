@@ -187,7 +187,7 @@ class ScheduleProposal(TestCase):
                 stop = self.w.create("2027-01-02", [_drug("C", days=1)], kind="temporary",
                                      changes=[_item("stop", previous=ref, start="2027-01-04",
                                                     confirmation=status, timings=["evening"], **extra)])
-                for issued in ("2027-01-01", "2027-01-03"):
+                for issued in ("2027-01-01", "2027-01-02", "2027-01-03"):
                     with self.subTest(issued=issued):
                         self.values["issued_on"] = issued
                         result = self.lookup(self.changes)
@@ -197,6 +197,34 @@ class ScheduleProposal(TestCase):
                         self.assertFalse(result["validation"]["applicable"])
                 self.w.write("prescription.void", dict(id=stop["prescription_id"], kind="wrong_patient",
                                                        expected_version=stop["version"]))
+
+    def test_holding_the_copy_does_not_hide_a_stop_or_extend_it_to_another_drug(self):
+        for reason in ("same_day", "multiple_papers", "fill_review"):
+            with self.subTest(reason=reason):
+                self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                old = self.w.create("2026-12-18", [
+                    _bid(k, n, days=14, start="2026-12-18", ended_on="2026-12-31")
+                    for n, k in enumerate("AB", 1)])
+                if reason == "multiple_papers":
+                    self.w.create("2026-12-18", [_drug("D", days=3)])
+                self.values = self.w.values("2027-01-01", [_bid(), _bid("B", 2)])
+                if reason == "fill_review":
+                    self.values["paper_origin"] = {"refill_count": 2}
+                issued = "2027-01-01" if reason == "same_day" else "2026-12-30"
+                note = self.w.create(issued, [_drug("C", days=1)], kind="temporary")
+                initial = self.lookup(self.changes)
+                self.assertTrue(initial["validation"]["applicable"])
+                self.w.update(note, medication_changes=[_item("stop", previous=_ref(old), start="2027-01-01")])
+                refs = self.w.write("prescription.preview", {"values": self.values, "regular_references": {}})
+                for match in refs["regular_references"]["matches"]:
+                    self.assertIsNone(match["source"])
+                    self.assertIn(reason, match["reasons"])
+                result = self.lookup(dict(self.changes, expected_revision=initial["revision"]))
+                self.assertTrue(result["validation"]["stale"])
+                self.assertFalse(result["validation"]["applicable"])
+                a, b = self.lookup(self.changes)["lines"]
+                self.assertEqual((a["before"]["planned_doses"], a["after"]["planned_doses"]), (None, None))
+                self.assertEqual((b["before"]["planned_doses"], b["after"]["planned_doses"]), (56, 56))
 
     def test_reentering_an_omitted_drug_checks_the_previous_stop_without_authorizing_a_copy(self):
         for relation in ("hold", "stop"):
