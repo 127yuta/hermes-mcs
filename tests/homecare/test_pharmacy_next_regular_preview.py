@@ -141,6 +141,47 @@ class NextRegularPreview(TestCase):
             self.assertTrue(any("medication_change_recheck" in r["reasons"] and r["position"] == 2
                                 for r in result["details"]))
 
+    def test_unmarked_unique_line_outside_a_later_change_matches_registered_do(self):
+        day = "2026-11-10"
+        for relation in ("stop", "hold", "switch"):
+            with self.subTest(relation=relation):
+                self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                first = self.w.create(FIRST, _lines(FIRST), prep_groups=ONE_PACK)
+                change = _item(relation, start=day, previous=_ref(first, 2),
+                               **({"role": "new"} if relation == "switch" else {}))
+                self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院", changes=[change])
+                copied = self.copy(first, SECOND, [])
+                copied["values"]["lines"] = _lines(SECOND, names="A")
+                result = self.project(copied, prescriptions.draft(self.db, **copied))
+                self.assertTrue(result["details"])
+                self.assertTrue(all("medication_change_recheck" not in row["reasons"] for row in result["details"]))
+                second = self.w.write("prescription.create", self.w.request(**copied))["record"]
+                third = self.copy(second, THIRD, [])
+                third["values"]["lines"] = _lines(THIRD, names="A")
+                actual = store.carry_proposal(self.db, prescriptions.draft(self.db, **third))
+                self.assertEqual(actual["onetime_carry"]["action"], "carry")
+
+    def test_unmarked_line_stays_held_when_product_dose_or_strength_is_ambiguous(self):
+        day = "2026-11-10"
+        for case in ("same_product", "dose_changed", "strength_changed"):
+            with self.subTest(case=case):
+                self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                first_lines = _lines(FIRST)
+                if case == "same_product":
+                    first_lines[1].update(drug_name=first_lines[0]["drug_name"], drug_code=first_lines[0]["drug_code"])
+                first = self.w.create(FIRST, first_lines, prep_groups=ONE_PACK)
+                self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
+                              changes=[_item("stop", start=day, previous=_ref(first, 2))])
+                copied = self.copy(first, SECOND, [])
+                copied_lines = _lines(SECOND, names="A")
+                if case == "dose_changed":
+                    copied_lines[0]["dosage"] = dict(copied_lines[0]["dosage"], amount="2")
+                elif case == "strength_changed":
+                    copied_lines[0]["dosage"] = dict(copied_lines[0]["dosage"], potency="2")
+                copied["values"]["lines"] = copied_lines
+                result = self.project(copied, prescriptions.draft(self.db, **copied))
+                self.assertTrue(any("medication_change_recheck" in row["reasons"] for row in result["details"]))
+
     def test_wrong_patient_stale_source_and_failed_read(self):
         body = self.copy(self.first, SECOND, ONE_PACK)
         draft = prescriptions.draft(self.db, **body)
