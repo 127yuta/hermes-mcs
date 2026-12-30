@@ -848,7 +848,7 @@ function rxGrid(record, options = {}) {
     dropUndo();
     const live = new Set(allRows().map(row => row.dataset.key));
     for (const group of prep.groups) group.keys = group.keys.filter(key => live.has(key));
-    grid.history?.clear();
+    grid.history.clear({prepEdited: true});
     edited();
   };
   function mixChange(mix, members) {

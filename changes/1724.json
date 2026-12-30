@@ -4,6 +4,9 @@
   "summary": "処方順で複数の薬を選び、朝だけの粉砕や別包などをまとめて指定できます。薬ごとに変更前後や対象外の理由を確かめ、反映後は直前の変更全体を取り消せます。",
   "upgrade": "追加の設定は不要です。登録方法と薬剤師の確認条件は変わりません。",
   "details": [
+    "「全時点」を選んでも注射薬と希釈液は包装・加工の対象に含めません。選んだ薬と関係のない混合に再確認が必要な場合も、内服薬の包装・加工を続けられます。",
+    "追加指示の変更や削除、混合の編集で直前の包装・加工を戻せなくなったときは、理由と修正先を表示します。",
+    "「探す」で選んだ範囲に中止や変更などで日数を一括変更できない薬しかない場合は、理由を表示し、日数変更ボタンを無効にします。",
     "別ページの薬を含める場合や、変更できる薬だけに絞る場合は、対象を選び直します。確認した薬や指示が変わったときは、どの薬にも反映しません。",
     "対象の薬の終了日を計算している間は反映を待ち、計算後に適用日が服用期間内か確かめます。日数や外した薬を戻したり、剤をまとめる操作を取り消したりしても、終了日の計算に失敗したままでは反映できません。",
     "2剤のうち一方だけで終了日の計算に失敗した場合は、剤をまとめたり、2剤の間で薬を移したりできません。日数と開始日を確認する剤の番号を表示します。",
@@ -15,5 +18,5 @@
     "混合する薬をすべて外した後も、「混合を解除」で残った混合の指定を外せます。",
     "粉砕などの加工を追加しても薬剤師の確認は付きません。取り消しても失効した確認は戻りません。"
   ],
-  "refs": ["#1724", "mcs/views/local_chat/pharmacy_prep_batch.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_rx_batches.js"]
+  "refs": ["#1724", "#1786", "mcs/views/local_chat/pharmacy_prep_plan.js", "mcs/views/local_chat/pharmacy_prep_batch.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_rx_batches.js"]
 }
