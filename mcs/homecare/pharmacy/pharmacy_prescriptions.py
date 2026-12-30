@@ -1157,10 +1157,10 @@ def _same_medication_changes(before, lines, items):
     old = before.get("medication_changes", [])
     if len(old) != len(items):
         return False
+    if not old:
+        return True
     old_keys = instructions.course_line_keys(before["lines"])
     new_keys = instructions.course_line_keys(lines)
-    old_names = Counter(map(_period_name, before["lines"]))
-    new_names = Counter(map(_period_name, lines))
 
     def split(item):
         rest, numbers = dict(item), []
@@ -1172,13 +1172,17 @@ def _same_medication_changes(before, lines, items):
             numbers.append(previous["position"])
         return rest, numbers
 
+    def alone(rows, line):
+        # 製品コードが違えば同名でも別の薬。コードのない同名の行は区別できない。
+        return sum(_product_compatible(line, other) or _product_compatible(other, line) for other in rows) == 1
+
     def same_line(was, now):
         if old_keys[was - 1] == new_keys[now - 1]:
             return True
-        # 位置が同じで薬が1行だけなら、行の内容の訂正は期間の照合に任せる。
+        # 位置が同じで同じ製品の行が1つだけなら、行の内容の訂正は期間の照合に任せる。
         line, revised = before["lines"][was - 1], lines[now - 1]
-        return (was == now and old_names[_period_name(line)] == new_names[_period_name(revised)] == 1
-                and _product_compatible(line, revised))
+        return (was == now and _product_compatible(line, revised)
+                and alone(before["lines"], line) and alone(lines, revised))
 
     for previous, proposed in zip(old, items, strict=True):
         (old_rest, old_numbers), (new_rest, new_numbers) = split(previous), split(proposed)

@@ -1,4 +1,5 @@
 """#1754 指示の付いた行を並べ替える訂正と、服用期間の確定。すべて合成。"""
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -22,11 +23,13 @@ class PeriodReorder(TestCase):
         self.addCleanup(self.db.close)
         self.w = self.enterContext(_world(self.db))
 
-    def confirmed(self, keys="ABCD"):
+    def confirmed(self, keys="ABCD", *, edit=None):
         """前回の A を今回の B が置換し、C は D に代わる臨時。指示は前回と今回の両方の行を指す。"""
         self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
         old = self.w.create("2026-12-07", [_drug("A"), _drug("B", 2)])
         lines = [_line(key, n) for n, key in enumerate(keys, 1)]
+        if edit:
+            edit(lines)
         changes = [_item("replace", role="new", position=2, previous=_ref(old, 1), start=DAY, ends_on="2027-01-17"),
                    _item("replace", role="temporary", position=3, previous={"position": 4}, start=DAY,
                          ends_on="2027-01-10")]
@@ -110,3 +113,48 @@ class PeriodReorder(TestCase):
         self.assertTrue(self.correct(rx, [1, 2, 3, 4], note="合成の注記"))
         _, rx = self.confirmed("ABCB")
         self.assertFalse(self.correct(rx, [1, 4, 3, 2], withdraw=(1, 2)))
+
+    def test_the_same_name_is_told_apart_by_the_product_code(self):
+        """2行目と4行目は同じ名前。指示は2行目(今回の対象)と4行目(同じ処方の参照元)を指す。"""
+        def namesake(lines):
+            lines[3]["drug_name"] = lines[1]["drug_name"]
+
+        def dose(lines):
+            lines[1].update(dosage=dict(lines[1]["dosage"], amount="2"), daily_quantity=2.0)
+
+        with self.subTest("corrected_in_place"):
+            _, rx = self.confirmed(edit=namesake)
+            self.assertTrue(self.correct(rx, [1, 2, 3, 4], edit=dose, withdraw=(1,)))
+        with self.subTest("moved_and_redosed"):
+            _, rx = self.confirmed(edit=namesake)
+
+            def moved_dose(lines):
+                lines[2].update(dosage=dict(lines[2]["dosage"], amount="2"), daily_quantity=2.0)
+
+            self.assertFalse(self.correct(rx, [1, 3, 2, 4], edit=moved_dose, withdraw=(1,)))
+        with self.subTest("same_number_now_another_product"):
+            _, rx = self.confirmed(edit=namesake)
+            self.assertFalse(self.correct(rx, [1, 4, 3, 2], changes=rx["medication_changes"], withdraw=(1, 2)))
+
+    def test_a_legacy_namesake_without_a_product_code_is_not_told_apart(self):
+        """コードのない行は現行の API では登録できないので、保存済みの形を作って比較だけを確かめる。"""
+        _, rx = self.confirmed()
+        for code, system, expected in (("690000004", "mhlw_medicine", True), ("", "", False)):
+            with self.subTest(code=code):
+                before = deepcopy(rx)
+                before["lines"][3].update(drug_name=before["lines"][1]["drug_name"], drug_code=code,
+                                          code_system=system)
+                lines = deepcopy(before["lines"])
+                lines[1]["dosage"]["amount"] = "2"
+                self.assertEqual(prescriptions._same_medication_changes(before, lines, before["medication_changes"]),
+                                 expected)
+
+    def test_one_product_on_two_rows_is_not_followed_through_a_correction_in_place(self):
+        def shorter(lines):
+            lines[3].update(days=7, ended_on="2027-01-10")
+
+        def dose(lines):
+            lines[1].update(dosage=dict(lines[1]["dosage"], amount="2"), daily_quantity=2.0)
+
+        _, rx = self.confirmed("ABCB", edit=shorter)
+        self.assertFalse(self.correct(rx, [1, 2, 3, 4], edit=dose, withdraw=(1,)))
