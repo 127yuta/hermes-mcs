@@ -68,14 +68,27 @@ def _normalized_dose(line, amount, unit, potency):
     return ("legacy", _norm_num(amount), dosage_mod._unit(unit or "") or (unit or "").strip(), potency, (line.get("dose") or "").strip())
 
 
+def _active_schedules(line):
+    return [inst for inst in line.get("schedule_instructions") or ()
+            if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")]
+
+
 def _effective_period(raw_line):
     """服用開始・終了は同じ期間判定から得る。開始不明の指示に薬品行の日付を補わない。"""
     row = {**raw_line, "started_on": raw_line.get("started_on"), "ended_on": raw_line.get("ended_on"),
            "days": raw_line.get("days"), "line_kind": raw_line.get("line_kind") or ""}
     if row["line_kind"] not in expected_mod._COUNTED_KINDS or row.get("unreadable_direction") or row.get("unreadable_targets"):
         return row["started_on"], row["ended_on"]
+    rules = _active_schedules(row)
+    if any(rule.get("timings") for rule in rules) and not expected_mod.line_timings(row):
+        # 一部の時点の指示から薬全体の終了日は決められない。開始も薬品行の記録と両立するときだけ残す。
+        start = row["started_on"]
+        if any((rule.get("value") or {}).get("start_basis") == "unknown"
+               or rule.get("starts_on") not in (None, start) for rule in rules):
+            start = None
+        return start, None
     period = expected_mod.line_period(row, None)
-    if period["mark"] == "unknown" and not _schedule_sig(row):
+    if period["mark"] == "unknown" and not rules:
         return row["started_on"], None
     end = period.get("end") or period.get("recorded_end")
     return period.get("start"), end.isoformat() if end else None
@@ -84,7 +97,7 @@ def _effective_period(raw_line):
 def _schedule_sig(raw_line):
     return tuple(sorted(
         json.dumps({k: inst.get(k) for k in ("status", "starts_on", "ends_on", "timings", "value")}, sort_keys=True, ensure_ascii=False)
-        for inst in (raw_line.get("schedule_instructions") or ()) if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")))
+        for inst in _active_schedules(raw_line)))
 
 
 def _rx_rows(rx, *, positions):

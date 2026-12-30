@@ -775,6 +775,25 @@ def test_prn_conditional_schedule_keeps_the_manual_end(world):
     assert (row["started_on"], row["ended_on"]) == ("2027-01-04", "2027-01-18")
 
 
+@pytest.mark.parametrize("value", [
+    {"pattern": "prn_conditional", "condition": "合成条件"},
+    {"pattern": "daily", "start_basis": "first_dose"},
+    EOD7,
+    {"pattern": "specific_dates", "dates": ["2027-01-04", "2027-01-10"], "dose_days": 2,
+     "quantity": EOD7["quantity"]},
+])
+def test_an_exception_for_one_timing_cannot_bound_an_unresolved_line(world, value):
+    db, pharm, _, patient, _ = world
+    drug = line(started_on="2027-01-04", ended_on="2027-01-31", days=28, per_day=2,
+                timings=[], amount="2", usage="1日2回朝食後と就寝前")
+    night = {**_schedule(1, value, ends_on="2027-01-16"), "timings": ["bedtime"]}
+    target = _rx(db, pharm, patient, [drug], instructions=[night])
+    result = _ro(db, patient, target["prescription_id"])
+    assert result["original_prescription"]["lines"][0]["ended_on"] == "2027-01-31"
+    row, = result["effective_prescription"]["lines"]
+    assert (row["started_on"], row["ended_on"]) == ("2027-01-04", None)
+
+
 @pytest.mark.parametrize("start", ["2027-01-04", None])
 def test_partial_line_schedule_splits_from_daily_sibling(world, start):
     db, pharm, _, patient, _ = world
