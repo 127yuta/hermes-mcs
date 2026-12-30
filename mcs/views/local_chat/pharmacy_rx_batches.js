@@ -705,7 +705,10 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
       const selected = () => choices.value !== "" && result.matches[Number(choices.value)];
       const describe = () => {
         const current = selected();
-        detail.textContent = current ? current.label + "　" + current.caption + (current.hidden ? "　この剤で非表示" + current.hidden + "薬" : "") : "";
+        if (!current) return detail.replaceChildren();
+        const text = current.label + "　" + current.caption + (current.hidden ? "　この剤で非表示" + current.hidden + "薬" : "");
+        // Preserve the separators in the spoken text. Long names and instructions can still wrap within the dialog.
+        detail.replaceChildren(...text.split(/(　+)/).map(part => part.startsWith("　") ? part : count(part)));
       };
       let cleared = false;
       const render = (problems, restore, background = false) => {
