@@ -110,9 +110,12 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   // the same group values for undo, edit protection and adoption tracking.
   const signature = group => JSON.stringify([group.kind, group.label || "", group.note || "",
     [...(group.timings || [])].sort(), [...group.keys].sort()]);
-  const protectedState = () => JSON.stringify([grid.prep.groups.map(signature), grid.prep.mixes, grid.collectInstructions?.(),
+  // A restored mixture has no stored Rp number. Its members still carry
+  // the row identities, products, doses and courses needed for comparison.
+  const protectedState = () => JSON.stringify([grid.prep.groups.map(signature),
+    grid.prep.mixes.map(mix => [mix.mix_no, mix.ratio_text || "", mix.note || "", mix.members]), grid.collectInstructions?.(),
     grid.rows().filter(row => row.line.one_pack || row.line.pack_exclusion || row.line.pack_exclusion_note)
-      .map(row => [row.dataset.key, grid.mixMember(row), row.line.one_pack, row.line.pack_exclusion, row.line.pack_exclusion_note])]);
+      .map(row => [row.dataset.key, grid.mixMember(row), !!row.line.one_pack, row.line.pack_exclusion || "", row.line.pack_exclusion_note || ""])]);
   const rowState = input => JSON.stringify([input, grid.rows().map(row => row.dataset.key), protectedState()]);
   const snapshot = () => JSON.stringify([issued.value, context(), rowState(grid.collect())]);
   // A Do preview clears and refills the course dates. Undo restores only
@@ -154,19 +157,26 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       "いつもの調剤方法との差（薬" + fields.length + "件）";
     return {item, plan, fields, message, blocked};
   };
-  // A number is only meaningful inside one submission. Filter and renumber
-  // the same live groups and named rows as grid.collect, including after undo.
   grid.defaultPrep = bar;
+  // An unnamed row still belongs to the draft. Only a submission needs
+  // every member to be named, in the same order as grid.collect.
+  const keysOf = rows => new Set(rows.map(row => row.dataset.key));
   const retained = (group, keys) => applied.groups.get(group) === signature(group) && group.keys.every(key => keys.has(key));
   const excluded = row => {
     const mark = applied?.marks.get(row);
     return mark && row.line.pack_exclusion === mark.pack_exclusion &&
       (row.line.pack_exclusion_note || "") === mark.pack_exclusion_note;
   };
+  bar.hasApplied = row => {
+    if (!applied) return false;
+    const rows = grid.rows(), keys = keysOf(rows);
+    return grid.prep.groups.some(group => (!row || group.keys.includes(row.dataset.key)) && retained(group, keys)) ||
+      (row ? !!excluded(row) : rows.some(excluded));
+  };
   bar.request = () => {
     if (!applied) return;
     const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
-    const keys = new Set(rows.map(row => row.dataset.key));
+    const keys = keysOf(rows);
     const group_nos = [], exclusion_positions = [];
     let number = 0;
     for (const group of grid.prep.groups) {
@@ -196,11 +206,13 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     const before = applied && {...applied, groups: new Map(applied.groups), marks: new Map(applied.marks)};
     return () => {edited = manual; applied = before;};
   };
-  // Recovered drafts cannot restore a checked version. Share the same
-  // projection with withdrawal, preserving manual groups and exclusions.
+  // A draft cannot carry a checked version. Use the same rollback as the
+  // button, including the previous Do groups if nothing was edited.
+  const canRestore = () => applied.original && applied.original === undoState();
   bar.withdrawal = () => {
     if (!applied) return;
-    const rows = grid.rows(), keys = new Set(rows.filter(row => row.inputs.drug_name.value.trim()).map(row => row.dataset.key));
+    if (canRestore()) return applied.prior;
+    const rows = grid.rows(), keys = keysOf(rows);
     const groups = grid.prep.groups.filter(group => !retained(group, keys));
     const packed = new Set(grid.prep.groups.filter(g => !groups.includes(g) && g.kind === "one_pack").flatMap(g => g.keys));
     const marks = new Map();
@@ -220,8 +232,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       label.textContent = "編集中の内容を反映するか、編集を閉じてから戻してください。";
       return;
     }
-    const full = applied.original && applied.original === undoState();
-    const plan = full ? applied.prior : bar.withdrawal();
+    const plan = bar.withdrawal(), full = plan === applied.prior;
     if (grid.losesPrepTargets(plan.groups)) {
       label.textContent = "追加指示で参照している組を確認してから戻してください。";
       return;
@@ -242,20 +253,22 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   bar.refresh = () => {
     if (applied) {
       const used = bar.request()?.prep_default;
+      const incomplete = !used && bar.hasApplied();
       const note = applied.day !== issued.value ? "処方日が変わりました。適用した版を確認してください。" : "";
       const summary = used && ["いつもの調剤方法（" + used.effective_on + "・第" + used.revision + "版）",
         used.group_nos.length && "組" + used.group_nos.join("・"), used.exclusion_positions.length &&
           "包外 薬" + used.exclusion_positions.join("・"), ...applied.warnings].filter(Boolean).join("　");
       bar.review = used ? [note, summary].filter(Boolean).join("　") : "";
-      label.textContent = bar.review || "いつもの調剤方法の反映分は残っていません。";
+      label.textContent = bar.review || (incomplete ? "薬剤名を入力するか、反映分を外してください。" :
+        "いつもの調剤方法の反映分は残っていません。");
       if (!undo) {
         const owner = scope();
         const button = action("", () => {if (button === undo) withdraw(owner);});
         undo = button;
         bar.replaceChildren(label, undo);
       }
-      undo.textContent = applied.original && applied.original === undoState() ? (fromDo ? "前回の調剤方法に戻す" : "反映分を戻す") : "反映分を外す";
-      undo.hidden = !used;
+      undo.textContent = canRestore() ? (fromDo ? "前回の調剤方法に戻す" : "反映分を戻す") : "反映分を外す";
+      undo.hidden = !used && !incomplete;
       return;
     }
     if (!items) return;
@@ -313,8 +326,8 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       items = null;
       undo = null;
       applied = {day: issued.value, version: {revision, effective_on}, groups, marks, prior, warnings: plan.warnings};
-      rxApplyPrep(grid, plan);
-      applied.original = undoState();
+      // prepEdited synchronizes the draft before rxApplyPrep returns.
+      rxApplyPrep(grid, {...plan, onApplied: () => {applied.original = undoState();}});
       bar.refresh();
       undo.focus();
     } catch {

@@ -252,7 +252,8 @@ function rxGrid(record, options = {}) {
     .every(input => !input.value.trim() && !input.validity?.badInput);
   grid.needsName = row => {
     if (row.inputs.drug_name.value.trim()) return false;
-    if (!spare(row)) return true;
+    // Clearing every field must not silently submit the rest of a patient-default group.
+    if (!spare(row) || grid.defaultPrep?.hasApplied(row)) return true;
     // A wholly unnamed rp would lose even its shared instructions. Flag just its first spare row.
     const rp = grid.rpOf(row);
     return Boolean(rp && rowsOf(rp)[0] === row && rowsOf(rp).every(spare) && rp.hasInstructions());

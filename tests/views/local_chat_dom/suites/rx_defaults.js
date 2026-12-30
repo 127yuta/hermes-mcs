@@ -617,6 +617,107 @@ async function checkAppliedDefaults() {
   }
 }
 
+async function checkDefaultDraft(mode) {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  const copy = ["copy", "mix", "edit"].includes(mode);
+  const version = {revision: 2, effective_on: "2026-12-01"};
+  const lines = rxPreviousRecord().lines.slice(0, 2);
+  const previous = mode === "mix" ? rxPreviousRecord() : rxPreviousRecord({lines, rp_numbers: [1, 1], mixes: []});
+  const manual = {...previous, prescription_id: null, issued_on: "2026-12-18", received_at: "2026-12-18T09:00",
+    period_confirmed_at: null, period_confirmed_by: null, prep_groups: [],
+    lines: lines.map(line => ({...line, one_pack: null, started_on: null, ended_on: null}))};
+  const open = async () => {
+    const form = h.run("rxForm")(1, copy ? null : manual, () => {});
+    await settle();
+    if (copy) {
+      await form.querySelector(".rx-do").onclick();
+      await settle();
+      h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
+    }
+    const rows = h.run("rxDraftRows")(form, form.grid);
+    return {form, grid: form.grid, rows, field: form.querySelector('[name="rx_rows"]')};
+  };
+  const apply = form => button(form, "いつもの調剤方法を入れる").onclick();
+  try {
+    sandbox.crypto = {randomUUID: () => "11111111-1111-4111-8111-000000000001"};
+    h.answers[historyRoute] = {items: [previous], previous: [previous], more: false};
+    h.answers[prepRoute] = {items: [{...version, values: {packs: [{label: "朝の薬", timings: ["morning"]}], print: [],
+      drugs: mode === "withdraw" ? [{kind: "crush", code_system: lines[1].code_system, drug_code: lines[1].drug_code,
+        drug_name: lines[1].drug_name, reason: "合成指示"}] : []}}]};
+    const {form, grid, rows, field} = await open();
+    const added = mode === "spare" && grid.insertRow(grid.rps()[0], null, null, manual.lines[0]);
+    await apply(form);
+    assert.equal(grid.collect().prep_groups[0].label, "朝の薬");
+    if (added) {
+      for (const input of [...Object.values(added.inputs), ...Object.values(added.more)]) h.type(form, "", input);
+      assert.equal(grid.defaultPrep.request(), undefined);
+      const before = h.posts.length;
+      h.flush(); await settle();
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.created().length, 0, "clearing the last field must not submit a partial default as manual");
+      assert.ok(!h.posts.slice(before).some(([path]) => path.endsWith(".preview")));
+      assert.ok(grid.needsName(added));
+      button(form, "反映分を外す").click();
+      assert.equal(grid.needsName(added), false);
+      return;
+    }
+    if (!copy) {
+      h.type(form, "", grid.rows()[0].inputs.drug_name);
+      if (mode === "withdraw") {
+        assert.deepEqual(structuredClone(grid.defaultPrep.request().prep_default.group_nos), [2]);
+        button(form, "反映分を外す").click();
+        assert.equal(grid.prep.groups.length, 0);
+        assert.ok(grid.rows().every(row => !row.line.one_pack));
+        return;
+      }
+      assert.equal(grid.defaultPrep.request(), undefined);
+      assert.equal(button(form, "反映分を外す").hidden, false);
+    } else if (mode === "edit") {
+      grid.prepTarget("prep_groups", 1).click();
+      grid.prepPanel.querySelector('[name="prep_label"]').value = "手直し";
+      button(grid.prepPanel, "入力に反映").click();
+    }
+    rows.sync();
+    const restored = await open();
+    assert.ok(restored.field.draftAccept(field.value));
+    restored.field.value = field.value;
+    restored.field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+    await settle();
+    const draft = restored.grid;
+    assert.equal(draft.defaultPrep.request(), undefined);
+    if (copy) {
+      assert.equal(draft.collect().prep_groups[0]?.label, mode === "edit" ? "手直し" : "包A");
+      assert.deepEqual(structuredClone(draft.collect().mixes), structuredClone(grid.collect().mixes));
+      await apply(restored.form);
+      if (mode === "edit") {
+        assert.equal(draft.collect().prep_groups[0].label, "手直し");
+        assert.match(content(restored.form), /今回の調剤方法を変更したため/);
+      } else {
+        assert.equal(draft.collect().prep_groups[0].label, "朝の薬");
+        assert.deepEqual(structuredClone(draft.defaultPrep.request().prep_default), {...version, group_nos: [1], exclusion_positions: []});
+      }
+      return;
+    }
+    const row = draft.rows()[0];
+    assert.equal(row.inputs.drug_name.value, "");
+    h.type(restored.form, lines[0].drug_name, row.inputs.drug_name);
+    button(row, "候補にない薬").click();
+    for (const key of ["code_system", "drug_code"]) h.type(restored.form, lines[0][key], row.inputs[key]);
+    row.amountCheck.click();
+    await restored.form.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 1);
+    for (const body of [h.posts.findLast(([path]) => path.endsWith(".preview"))[1], h.created()[0][1]]) {
+      assert.equal(body.prep_default, undefined);
+      assert.equal(body.values.prep_groups.length, 0);
+      assert.equal(body.values.lines.length, 2);
+      assert.ok(body.values.lines.every(line => !line.one_pack));
+    }
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+
 async function checkDefaultMembership() {
   const h = rxWorkspaceHarness();
   try {
@@ -1256,6 +1357,9 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
 
 module.exports.push(whenPharmacy(collected("1750 checkDefaultUndo", checkDefaultUndo)));
 module.exports.push(whenPharmacy(collected("1750 checkDefaultMembership", checkDefaultMembership)));
+for (const mode of ["blank", "withdraw", "spare", "copy", "mix", "edit"]) {
+  module.exports.push(whenPharmacy(collected("1750 draft " + mode, () => checkDefaultDraft(mode))));
+}
 module.exports.push(whenPharmacy(collected("1750 checkAppliedDefaults", checkAppliedDefaults)));
 module.exports.push(whenPharmacy(collected("1750 manual dispensing", () => checkDefaultDispensing(false))));
 module.exports.push(whenPharmacy(collected("1750 Do dispensing", () => checkDefaultDispensing(true))));

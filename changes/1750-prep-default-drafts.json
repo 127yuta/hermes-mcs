@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "処方の下書きを復元したときに「いつもの調剤方法」の一包化が残る問題を修正",
+  "summary": "一包化した薬の名前を空欄にしても、「いつもの調剤方法」から入れたままの組と一包化の印は、下書きの復元後や反映を取り消した後に残りません。前回Doで調剤方法を手直ししていなければ、復元時に前回の組に戻り、改めて「いつもの調剤方法」を入れられます。",
+  "upgrade": "追加設定は不要です。更新前に保存した下書きは、復元後に一包化の対象と指示を確認してください。",
+  "details": [
+    "反映先の薬の行を空にしたときは、薬剤名を入力するか反映分を外してから登録します。手直しした組や個別に指定した内容は残ります。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_defaults.js", "mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom/suites/rx_defaults.js"]
+}
