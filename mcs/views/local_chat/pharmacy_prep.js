@@ -25,14 +25,25 @@ function rxPrepEditor(grid, unmark) {
       members.map(row => [row.dataset.key, ...["drug_name", "drug_code", "code_system"].map(k => row.inputs[k].value.trim())])]);
     function entries() {
       const rows = named();
-      return grid.prep.groups.flatMap(group => {
+      const list = grid.prep.groups.flatMap(group => {
         const members = rows.filter(row => group.keys.includes(row.dataset.key));
         if (!members.length) return [];
         const key = binding(group, members);
         const text = members.map(row => row.drugLabel + " " + row.inputs.drug_name.value).join("・") +
           "の" + rxTimings(group.timings) + "は" + RX_PREP_KINDS[group.kind];
-        return [{group, members, key, text}];
+        return [{group, members, key, text, owner: group}];
       });
+      rows.forEach((row, i) => {
+        if (row.line.pack_exclusion !== "preference") return;
+        const group = {kind: "excluded", keys: [row.dataset.key], timings: grid.rpOf(row).values().timings,
+          note: row.line.pack_exclusion_note};
+        const text = row.drugLabel + " " + row.inputs.drug_name.value + "の" + rxTimings(group.timings) + "は包外";
+        list.push({group, members: [row], key: binding(group, [row]), text, owner: row, position: i + 1});
+      });
+      return list;
+    }
+    function exclusion(line, position) {
+      return {position, timings: [...line.timings].sort(), reason: "preference", source: "line", instruction: null};
     }
     function start({current, copy, origin, loaded = false}) {
       saved = current?.onetime;
@@ -41,7 +52,7 @@ function rxPrepEditor(grid, unmark) {
       manual = !sourceBlocked && !origin && !source?.paper_origin && !source?.read_source_kind &&
         (!source || ["manual", "copy"].includes(source.entry_method));
       chosen.clear();
-      initial = loaded && !saved ? new Set(grid.prep.groups.map(shape)) : null;
+      initial = loaded && !saved ? new Set(entries().map(item => shape(item.group))) : null;
       stored = null;
       cleared = false;
     }
@@ -49,19 +60,27 @@ function rxPrepEditor(grid, unmark) {
       initial = new Set(list.map(item => shape(item.group)));
       if (!saved) return;
       const source = grid.viewSource();
-      if (saved.prescription_id === source?.prescription_id && Array.isArray(saved.targets) && saved.targets.length &&
-          saved.targets.every(t => {
-            const group = t && source.prep_groups?.[t.group_no - 1];
-            return group && list[t.group_no - 1] && rxEqual(t, target(group));
-          })) {
-        stored = saved.targets.map(t => list[t.group_no - 1]);
+      if (saved.prescription_id !== source?.prescription_id || !Array.isArray(saved.targets) ||
+          !Array.isArray(saved.exclusions ?? [])) return;
+      const items = saved.targets.map(t => {
+        const group = t && source.prep_groups?.[t.group_no - 1];
+        return group && rxEqual(t, target(group)) && list[t.group_no - 1];
+      });
+      for (const e of saved.exclusions || []) {
+        const line = source.lines[e?.position - 1];
+        items.push(line?.pack_exclusion === "preference" && rxEqual(e, exclusion(line, e.position)) &&
+          list.find(item => item.position === e.position));
       }
+      if (items.length && items.every(Boolean)) stored = items;
     }
     const blocked = "写し元に「今回だけ」の包装があります。通常の包装を照合できないため、手入力で処方を作成してください。";
     const detached = "「今回だけ」の対象が変わりました。指定を外して、包装を確認してください。";
     function syncStored(list) {
-      const same = stored && stored.every((item, i) => list[saved.targets[i].group_no - 1]?.key === item.key);
-      stored = same ? saved.targets.map(t => list[t.group_no - 1]) : null;
+      if (stored) {
+        const live = stored.map((item, i) => item.position ? list.find(next => next.position === item.position) :
+          list[saved.targets[i].group_no - 1]);
+        stored = live.every((item, i) => item?.key === stored[i].key) ? live : null;
+      }
       if (!stored) cleared = false;
     }
     function request() {
@@ -69,10 +88,16 @@ function rxPrepEditor(grid, unmark) {
       if (cleared) syncStored(entries());
       if (saved) return {onetime: {echo: saved, ...(cleared && {clear: true})}};
       if (!chosen.size) return {};
-      const numbers = entries().flatMap(({key, group}, i) => chosen.has(key) && changed.get(group) === key ? [i + 1] : []);
+      const numbers = [], positions = [];
+      entries().forEach(({key, owner, position}, i) => {
+        if (chosen.has(key) && changed.get(owner) === key) {
+          if (position) positions.push(position);
+          else numbers.push(i + 1);
+        }
+      });
       // Never submit a surviving subset if a member disappeared before the redraw.
-      if (numbers.length !== chosen.size) return {onetime: {group_nos: []}};
-      return {onetime: {group_nos: numbers}};
+      if (numbers.length + positions.length !== chosen.size) return {onetime: {group_nos: []}};
+      return {onetime: {...(numbers.length && {group_nos: numbers}), ...(positions.length && {exclusion_positions: positions})}};
     }
     function matches(record, asked) {
       if (!asked || asked.clear) return record.onetime == null;
@@ -80,7 +105,8 @@ function rxPrepEditor(grid, unmark) {
       const mark = record.onetime;
       return mark?.prescription_id === record.prescription_id && mark.version === record.version &&
         /^[a-f0-9]{64}$/.test(mark.binding) && /^[a-f0-9]{64}$/.test(mark.digest) &&
-        rxEqual(mark.targets, asked.group_nos.map(n => target(record.prep_groups[n - 1])));
+        rxEqual(mark.targets, (asked.group_nos || []).map(n => target(record.prep_groups[n - 1]))) &&
+        rxEqual(mark.exclusions, asked.exclusion_positions?.map(n => exclusion(record.lines[n - 1], n)));
     }
     function review(list) {
       if (saved) syncStored(list || entries());
@@ -89,7 +115,8 @@ function rxPrepEditor(grid, unmark) {
       if (saved) {
         // A later edition may have substituted a different drug at the same position.
         const descriptions = saved.version === grid.viewSource().version ? stored.map(item => item.text) :
-          saved.targets.map(t => `第${saved.version}版の${t.positions.join("・")}行目　${rxTimings(t.timings)}は${RX_PREP_KINDS[t.kind]}`);
+          [...saved.targets, ...saved.exclusions || []].map(t =>
+            `第${saved.version}版の${(t.positions || [t.position]).join("・")}行目　${rxTimings(t.timings)}は${t.position ? "包外" : RX_PREP_KINDS[t.kind]}`);
         return "保存済みの指定を保持します（" + descriptions.join("。") + "）。";
       }
       return chosen.size ? [...chosen.values()].join("。") + "。次回はこの変更を引き継ぎません。" : "";
@@ -115,7 +142,8 @@ function rxPrepEditor(grid, unmark) {
         return;
       }
       if (!manual && !saved) return;
-      if (initial && !saved && !chosen.size && !grid.prep.groups.some(group => changed.has(group))) return;
+      if (initial && !saved && !chosen.size && !grid.prep.groups.some(group => changed.has(group)) &&
+          !named().some(row => changed.has(row))) return;
       const list = entries();
       if (!initial) load(list);
       if (saved) {
@@ -139,22 +167,23 @@ function rxPrepEditor(grid, unmark) {
         return old && ["stop", "hold", "switch"].includes(change.relation) &&
           (!old.prescription_id || old.prescription_id === grid.viewSource()?.prescription_id) && rows[old.position - 1] === row;
       });
-      const eligible = ({group, members, key}) => changed.get(group) === key && !initial.has(shape(group)) &&
-        ["one_pack", "separate"].includes(group.kind) && group.timings?.length &&
+      const eligible = ({group, members, key, owner, position}) => changed.get(owner) === key && !initial.has(shape(group)) &&
+        ["one_pack", "separate", "excluded"].includes(group.kind) && group.timings?.length &&
         ["present", "empty", "cleared"].includes(grid.instructionState()) &&
         !grid.instructions.some(item => ["packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix"].includes(item.kind) &&
           grid.instructionRows(item, members).length && (item.kind !== "packing" || !item.timings?.length || item.timings.some(t => group.timings.includes(t)))) &&
         members.length === group.keys.length && members.every(row => {
           const line = grid.rpOf(row).values();
-          return !protectedRow(row) && row.inputs.drug_code.value.trim() && row.inputs.code_system.value && !row.line.pack_exclusion &&
+          return !protectedRow(row) && row.inputs.drug_code.value.trim() && row.inputs.code_system.value &&
+            (position ? !grid.prep.groups.some(g => g.keys.includes(row.dataset.key)) : !row.line.pack_exclusion) &&
             !row.line.mix_no && !row.line.unreadable_direction && group.timings.every(t => line.timings.includes(t)) &&
             !line.direction?.supplements?.some(s => ["2", "4"].includes(s.kind)) &&
             !grid.prep.groups.some(g => g.kind === "crush" && g.keys.includes(row.dataset.key));
         });
-      function toggle(key, text, group, stale = false) {
+      function toggle(key, text, owner, stale = false) {
         const selected = chosen.has(key);
         const control = action(stale ? "指定を外す" : selected ? "今回だけ ✓" : "今回だけ", () => {
-          if (!canToggle(key, control) || !stale && !entries().some(item => item.group === group && item.key === key)) return;
+          if (!canToggle(key, control) || !stale && !entries().some(item => item.owner === owner && item.key === key && eligible(item))) return;
           if (selected) chosen.delete(key);
           else chosen.set(key, text);
           refresh(key);
@@ -165,11 +194,11 @@ function rxPrepEditor(grid, unmark) {
         return control;
       }
       for (const [i, item] of list.entries()) {
-        const {group, key, text} = item;
+        const {owner, key, text, position} = item;
         if (!eligible(item)) continue;
         if (missing.delete(key)) chosen.set(key, text);
-        const at = buttons.indexOf(grid.prepTarget(groups, i + 1));
-        buttons.splice(at + 1, 0, toggle(key, text, group));
+        const at = buttons.indexOf(grid.prepTarget(position ? "exclusions" : groups, position || i + 1));
+        buttons.splice(at + 1, 0, toggle(key, text, owner));
       }
       if (missing.size) {
         for (const [key, text] of missing) {
@@ -180,15 +209,15 @@ function rxPrepEditor(grid, unmark) {
     }
     return {start, request, matches, review, draw,
       applied(plan) {
-        if (!manual || saved || plan.remove || !["group", "cell", "batch"].includes(plan.type)) return;
+        if (!manual || saved || plan.remove || !["group", "cell", "batch", "exclude"].includes(plan.type)) return;
         if (plan.type === "batch" && !plan.packaging) return;
-        const edited = plan.type === "cell" ? plan.values : plan.item || grid.prep.groups.at(-1);
-        const item = entries().find(entry => entry.group === edited);
+        const edited = plan.type === "exclude" ? plan.row : plan.type === "cell" ? plan.values : plan.item || grid.prep.groups.at(-1);
+        const item = entries().find(entry => entry.owner === edited);
         if (item) changed.set(edited, item.key);
       },
       validate(issue, fields) {
         if (problem) issue(problem, sourceBlocked ? blocked : detached);
-        else if (chosen.size && !request().onetime.group_nos.length) issue(grid.rows()[0]?.op, detached);
+        else if (chosen.size && request().onetime.group_nos?.length === 0) issue(grid.rows()[0]?.op, detached);
         if (fields.some(field => field === "onetime" || field.startsWith("onetime."))) {
           issue(controls.values().next().value || grid.rows()[0]?.op, "「今回だけ」を保存できません。対象の薬、原本の指示、期間と包装を確認してください。");
         }
