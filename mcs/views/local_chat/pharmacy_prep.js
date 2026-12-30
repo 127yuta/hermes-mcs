@@ -245,12 +245,19 @@ function rxPrepEditor(grid, unmark) {
       (grid.rows().includes(row) ? row : grid.rows()[0])?.inputs.drug_name.focus();
     };
     const selectedRows = () => cell ? [row] : members.filter(member => member.input.checked).map(member => member.drug);
+    const remove = () => {
+      if (!panel.contains(controls) || stale()) return;
+      const period = !mix && rxPrepPeriodProblem(grid, operation.candidates);
+      if (period) return warn(period);
+      finish({type, item, row, remove: true});
+    };
     const apply = () => {
-      if (!panel.contains(controls)) return;
-      if (stale()) return;
+      if (!panel.contains(controls) || stale()) return;
       const rows = selectedRows();
       const memo = note.value.trim();
-      const period = rxPrepPeriodProblem(grid, reason ? [row] : rows);
+      // Replacing a group also removes its unchecked members.
+      const affected = group && item && !cell ? [...operation.candidates, ...rows] : reason ? [row] : rows;
+      const period = rxPrepPeriodProblem(grid, affected);
       if (period) return warn(period);
       if (cell) {
         const live = rxDoseProjection(grid.displayRx());
@@ -301,7 +308,7 @@ function rxPrepEditor(grid, unmark) {
     panel.append(controls, error, el("div", null, "rx-prep-fields",
       action("入力に反映", apply, "button"), action("やめる", () => finish()),
       item && !cell ? action(group ? "まとめを外す" : mix ? "混合を解除" : "包外を解除",
-        () => {if (!stale()) finish({type, item, row, remove: true});}) : null));
+        remove) : null));
     panel.hidden = false;
     const member = members.find(entry => entry.input.checked)?.input;
     const fields = {ratio_text: ratio, label, note, positions: member, rp_no: member,
@@ -1485,6 +1492,11 @@ function rxPrepEditor(grid, unmark) {
       if (minuteReadOnly(existing)) return warn(RX_PRN_READ_ONLY);
       if (!picker.current() || (existing && changedTarget(existing, rows) !== change)) {
         return warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
+      }
+      // Both deletion and replacement withdraw the original instruction.
+      if (["packing", "processing"].includes(existing?.kind)) {
+        const period = rxPrepPeriodProblem(grid, operation.candidates);
+        if (period) return warn(period);
       }
       action();
     };
