@@ -2283,13 +2283,14 @@ function rxDraftRows(form, grid) {
   const direction = rp => rp.directions.selected()?.code || "";
   function snapshot() {
     const keys = new Map();
+    const defaults = grid.defaultPrep?.withdrawal();
     const parts = grid.rps().map(rp => {
       const rows = grid.rowsOf(rp).map(row => {
         keys.set(row.dataset.key, keys.size + 1);
         const raw = values(row);
         // Only editable codes are recoverable. A catalog selection must be made again for a changed drug.
         if (!row.manualEntry()) raw[1] = raw[2] = "";
-        const line = grid.readCarry?.draft(row) || row.line;
+        const line = {...(grid.readCarry?.draft(row) || row.line), ...defaults?.marks.get(row)};
         return [drugs.indexOf(row) + 1, raw, line.pack_exclusion || "", line.pack_exclusion_note || "",
           line.mix_no || 0, Boolean(line.one_pack), Boolean(line.mixing), Boolean(row.amountCheck),
           products.has(row) && products.get(row) !== product(row)];
@@ -2299,7 +2300,7 @@ function rxDraftRows(form, grid) {
         [...rp.draftDates(), rp.periodOrigin === "cleared"], directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
     });
     const automatic = grid.readCarry?.retained();
-    const groups = grid.prep.groups.filter(group => !automatic?.has(group)).map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
+    const groups = (defaults?.groups || grid.prep.groups).filter(group => !automatic?.has(group)).map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);
@@ -2415,6 +2416,7 @@ function rxDraftRows(form, grid) {
   function restore([, parts, groups, mixes, usedReference = true, origin = "unknown_draft"]) {
     grid.bandOrigin = origin;
     if (usedReference || origin === "batch_reference") grid.usedStartReference = true;
+    grid.defaultPrep?.invalidate();
     grid.restoreRows(parts.map(part => ({
       source: original[part[0] - 1], apply: rp => applyPart(rp, part),
       drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),

@@ -2173,6 +2173,7 @@ function rxApplyPrep(grid, plan) {
   const drugs = grid.rows();
   const before = drugs.filter(drug => rxPrepPacked(grid, drug));
   const remember = type !== "defaults" && grid.readCarry?.beforeEdit(drugs, plan);
+  grid.defaultPrep?.editing(plan);
   grid.onetime?.editing(plan);
   if (type === "defaults" || type === "batch") {
     groups = plan.groups;

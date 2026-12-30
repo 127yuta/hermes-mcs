@@ -62,6 +62,7 @@ function rxPrepUndo(grid, focus, summary, processing) {
   });
   const instructions = [...grid.instructions];
   const restoreCarry = grid.readCarry?.captureUndo();
+  const restoreDefaults = grid.defaultPrep?.captureUndo();
   return () => {
     const current = rxPrepRevision(grid);
     const scope = grid.operationScope();
@@ -75,6 +76,7 @@ function rxPrepUndo(grid, focus, summary, processing) {
       for (const [row, mark] of marks) Object.assign(row.line, mark);
       grid.instructions = instructions;
       restoreCarry?.();
+      restoreDefaults?.();
       grid.checkPrepBindings();
       // prepEdited performs the redraw and comparison together. Returning a
       // focus to the date/row callback as well would request a second comparison.

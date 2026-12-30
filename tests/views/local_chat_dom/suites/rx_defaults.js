@@ -308,6 +308,168 @@ const prepPage = (label, version = 3) => {
     previous: [{patient_id: rx.patient_id, prescription_id: rx.prescription_id, version}], more: false, history_revision: String(version)};
 };
 
+async function checkAppliedDefaults() {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  const preview = "pharmacy/prescription.preview", create = "pharmacy/prescription.create";
+  const version = {revision: 2, effective_on: "2026-12-01"};
+  const item = {...version, values: {packs: [{label: "朝の薬", timings: ["morning"]}], print: [], drugs: [
+    {kind: "exclude", code_system: "mhlw_medicine", drug_code: "690000001", reason: "size", drug_name: "合成薬"},
+    {kind: "crush", code_system: "mhlw_medicine", drug_code: "690000002", reason: "合成指示", drug_name: "合成薬B"},
+  ]}};
+  const expected = {...version, group_nos: [1, 2], exclusion_positions: [1]};
+  const open = async () => {
+    const lines = rxPreviousRecord().lines.slice(0, 2).map(line => ({...line, one_pack: null, started_on: null, ended_on: null}));
+    const record = rxPreviousRecord({prescription_id: null, period_confirmed_at: null, period_confirmed_by: null,
+      lines, issued_on: "2026-12-18", received_at: "2026-12-18T09:00", rp_numbers: [1, 1], prep_groups: [], mixes: []});
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    return form;
+  };
+  const apply = form => button(form, "いつもの調剤方法を入れる").onclick();
+  const submit = form => form.onsubmit({preventDefault() {}});
+  const lastPreview = () => h.posts.filter(([path]) => path.endsWith(preview)).at(-1)[1];
+  const echo = body => rxChecked(body, {prep_default: body.prep_default});
+  const invalid = () => ({ok: false, status: 400, data: {error: "invalid_fields", fields: ["prep_default"]}});
+  try {
+    sandbox.crypto = {randomUUID: () => "11111111-1111-4111-8111-000000000001"};
+    h.answers[prepRoute] = {items: [item]};
+    const form = await open(), {grid} = form;
+    const rows = h.run("rxDraftRows")(form, grid), field = form.querySelector('[name="rx_rows"]');
+    const blank = field.value;
+    await apply(form);
+    rows.sync();
+    assert.equal(field.value, blank, "the draft cannot restore unchecked defaults as manual entries");
+    assert.match(content(form.querySelector(".rx-default-bar")), /第2版.*組1・2.*包外 薬1/);
+    h.answers[prepRoute] = {items: [{...item, revision: 3}]};
+    h.type(form, "2026-12-17", form.querySelector('[name="issued_on"]'));
+    for (const answer of [body => rxChecked(body), body => rxChecked(body, {prep_default: {...expected, revision: 3}}),
+      body => rxChecked(body, {prep_default: {...expected, group_nos: [1]}}),
+      body => rxChecked(body, {prep_default: expected, digest: null}), invalid]) {
+      h.writes[preview] = answer;
+      await submit(form);
+      assert.deepEqual(lastPreview().prep_default, expected);
+      assert.equal(h.created().length, 0);
+      assert.match(content(form.querySelector(".rx-next")), /いつもの調剤方法を照合できません/);
+    }
+    h.writes[preview] = echo;
+    h.writes[create] = invalid;
+    await submit(form);
+    assert.deepEqual(h.created()[0][1].prep_default, expected);
+    assert.equal(h.created()[0][1].expected_digest, "b".repeat(64));
+    assert.equal(Object.hasOwn(h.created()[0][1].values, "prep_default"), false);
+    assert.match(content(form.querySelector(".rx-next")), /いつもの調剤方法を照合できません/);
+    grid.prepTarget("prep_groups", 1).click();
+    grid.prepPanel.querySelector('[name="prep_label"]').value = "個別の指示";
+    button(grid.prepPanel, "入力に反映").click();
+    rows.sync();
+    assert.match(field.value, /個別の指示/);
+    assert.doesNotMatch(field.value, /合成指示|size/);
+    h.flush(); await settle();
+    assert.deepEqual(lastPreview().prep_default, {...expected, group_nos: [2]});
+    button(grid.history.bar, "直前の包装変更を戻す").click();
+    h.flush(); await settle();
+    assert.deepEqual(lastPreview().prep_default, expected);
+    const first = grid.rows()[0];
+    grid.moveRow(first, null);
+    h.flush(); await settle();
+    assert.equal(lastPreview().values.lines[1].drug_code, "690000001");
+    assert.deepEqual(lastPreview().prep_default, {...expected, exclusion_positions: [2]});
+    const edit = plan => h.run("rxApplyPrep")(grid, plan);
+    edit({type: "exclude", row: first, remove: true});
+    edit({type: "exclude", row: first, reason: "size"});
+    edit({type: "group", item: grid.prep.groups[0], remove: true});
+    h.flush(); await settle();
+    assert.deepEqual(lastPreview().prep_default, {...version, group_nos: [1], exclusion_positions: []});
+    button(form, "反映分を外す").click();
+    assert.equal(grid.collect().lines[1].pack_exclusion, "size");
+    assert.equal(grid.collect().prep_groups.length, 0);
+    await submit(form);
+    assert.equal(Object.hasOwn(lastPreview(), "prep_default"), false);
+    assert.equal(Object.hasOwn(h.created().at(-1)[1], "prep_default"), false);
+    h.answers[prepRoute] = {items: [item]};
+    const retry = await open();
+    await apply(retry);
+    h.writes[create] = () => ({unknown: true});
+    await submit(retry);
+    const sent = h.created().at(-1)[1];
+    assert.ok(sent.request_key);
+    assert.deepEqual(sent.prep_default, expected);
+    const count = h.created().length;
+    await submit(retry);
+    assert.equal(h.created().length, count);
+    delete h.writes[create];
+    await retry.querySelector(".rx-resend").onclick();
+    assert.equal(h.created().length, count + 1);
+    assert.deepEqual(h.created().at(-1)[1], sent);
+    h.type(retry, "訂正したメモ", retry.querySelector('[name="note"]'));
+    await submit(retry);
+    assert.equal(Object.hasOwn(lastPreview(), "prep_default"), false);
+    assert.equal(Object.hasOwn(h.updated().at(-1)[1], "prep_default"), false);
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+
+async function checkDefaultMembership() {
+  const h = rxWorkspaceHarness();
+  try {
+    const version = {revision: 3, effective_on: "2026-12-01"};
+    const item = {...version, values: {packs: [{label: "朝の薬", timings: ["morning"]}], print: [], drugs: [
+      {kind: "crush", code_system: "mhlw_medicine", drug_code: "690000002", reason: "別の処理", drug_name: "合成薬B"}]}};
+    const source = rxPreviousRecord();
+    const open = async () => {
+      const form = h.run("rxForm")(1, source, () => {}, {copiedFrom: {id: 7, version: 3, patient: h.patient}});
+      await settle();
+      h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
+      return form;
+    };
+    const apply = form => button(form, "いつもの調剤方法を入れる").onclick();
+    const check = async (form, groups) => {
+      const sent = h.posts.length;
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {prep_default: body.prep_default});
+      h.flush(); await settle();
+      const request = h.posts.slice(sent).filter(([path]) => path.endsWith(".preview")).at(-1)?.[1];
+      assert.ok(request, content(form.querySelector(".rx-next")) + content(form.querySelector(".form-problems")));
+      assert.equal(request.expected_source_version, 3);
+      assert.equal(request.values.copied_from, 7);
+      assert.deepEqual(request.prep_default, {...version, group_nos: groups, exclusion_positions: []});
+      assert.equal(form.grid.collect().prep_groups.length, 2);
+    };
+    h.answers[prepRoute] = {items: [item]};
+    const form = await open(), {grid} = form;
+    await apply(form);
+    await check(form, [1, 2]);
+    h.answers[historyRoute] = {items: [source], previous: [source], more: false};
+    const previous = button(form, "反映分を戻す");
+    for (const actor of [2, 1]) {h.model.actor = actor; form.refreshActorRead();}
+    previous.click();
+    form.entryVisibility(true);
+    form.entryVisibility(false);
+    await settle();
+    h.type(form, "保持するメモ", form.querySelector('[name="note"]'));
+    await check(form, [1, 2]);
+    grid.removeRow(grid.rows()[0]);
+    await check(form, [2]);
+    grid.undo();
+    await check(form, [1, 2]);
+    const unchanged = await open();
+    h.answers[prepRoute] = {items: [{...item, values: {...item.values, packs: [{label: "包A", timings: ["morning"]}]}}]};
+    await apply(unchanged);
+    await check(unchanged, [2]);
+    const legacy = await open();
+    h.answers[prepRoute] = {items: [{...item, revision: undefined}]};
+    await apply(legacy);
+    assert.match(content(legacy), /調剤方法の版を確認できません/);
+    const held = await open();
+    h.answers[prepRoute] = {items: [item]};
+    h.review(() => {source.version++; return true;});
+    await apply(held);
+    assert.equal(held.grid.collect().prep_groups[0].label, "包A");
+    assert.equal(h.created().length, 0);
+  } finally {h.restore();}
+}
+
 async function withPrepRegister(test) {
   const h = rxWorkspaceHarness();
   const saved = {drawPatientData: sandbox.drawPatientData, registerSection: sandbox.registerSection};
@@ -886,6 +1048,8 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));
 
+module.exports.push(whenPharmacy(collected("1750 checkDefaultMembership", checkDefaultMembership)));
+module.exports.push(whenPharmacy(collected("1750 checkAppliedDefaults", checkAppliedDefaults)));
 module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));
 module.exports.push(whenPharmacy(collected("1887 checkNextRegularRetirement", checkNextRegularRetirement)));
 for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates", "auto-exclusion", "undo-dates", "change-kind", "change-course", "book-dates",

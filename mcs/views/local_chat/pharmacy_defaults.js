@@ -38,6 +38,7 @@ function rxDefaultPlan(grid, values) {
   groups.push(...byDrug.values());
   // A patient default names only some methods and drugs. Keep everything outside that scope,
   // including legacy row marks, independent processing groups and all mixtures.
+  const added = new Set(groups);
   const packaging = new Set(groups.filter(g => g.kind !== "crush").flatMap(g => g.keys));
   const processing = new Set(groups.filter(g => g.kind === "crush").flatMap(g => g.keys));
   for (const [row, mark] of marks) {
@@ -53,7 +54,7 @@ function rxDefaultPlan(grid, values) {
   if (groups.length > 20 || groups.some(g => [...(g.note || "")].length > 100)) {
     return {error: "調剤グループを20組以内、各指示を100字以内に直してから入れてください。"};
   }
-  return {type: "defaults", groups, marks, warnings, partial};
+  return {type: "defaults", groups, marks, added, warnings, partial};
 }
 
 function rxCurrentPrep(grid) {
@@ -97,7 +98,8 @@ function rxDefaultDifferences(grid, plan) {
   return fields;
 }
 
-function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, waitForRelease, invalidateOutlook, continuation, readOnly}) {
+function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, waitForRelease,
+    invalidateOutlook, continuation, readOnly, context, validDay}) {
   if (continuation) grid.readCarry = rxReadCarry(grid, continuation);
   if (readOnly) return null;
   grid.prepDifferences = plan => rxDefaultDifferences(grid, plan);
@@ -108,8 +110,9 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     grid.rows().filter(row => row.line.one_pack || row.line.pack_exclusion || row.line.pack_exclusion_note)
       .map(row => [row.dataset.key, grid.mixMember(row), row.line.one_pack, row.line.pack_exclusion, row.line.pack_exclusion_note])]);
   const rowState = () => JSON.stringify([grid.collect(), grid.rows().map(row => row.dataset.key), protectedState()]);
-  const snapshot = () => issued.value + rowState();
+  const snapshot = () => JSON.stringify([issued.value, context(), rowState()]);
   let generation = 0, original = protectedState(), items = null, last, fromDo = false, applied = null;
+  let edited = false;
   const offer = (text, fields = []) => {
     const message = fields.length ? el("details", null, "", el("summary", text),
       ...fields.map(([name, value]) => el("p", name + "　" + value))) : el("span", text);
@@ -123,7 +126,10 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     // Versions are returned newest first. Never substitute a newer version for a historical entry.
     const item = items.find(entry => entry.effective_on && entry.effective_on <= issued.value);
     if (!item) return {message: "処方日時点のいつもの調剤方法は未取得です。"};
-    if (original !== protectedState()) return {message: "今回の調剤方法を変更したため、入力を残しています。個別に確認してください。"};
+    if (!Number.isSafeInteger(item.revision) || item.revision < 1 || !validDay(item.effective_on)) {
+      return {message: "いつもの調剤方法の版を確認できません。読み直してください。"};
+    }
+    if (edited || original !== protectedState()) return {message: "今回の調剤方法を変更したため、入力を残しています。個別に確認してください。"};
     const plan = rxDefaultPlan(grid, item.values);
     if (plan.error) return {message: plan.error};
     const fields = grid.prepDifferences(plan);
@@ -137,11 +143,108 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       "いつもの調剤方法との差（薬" + fields.length + "件）";
     return {item, plan, fields, message, blocked};
   };
+  // A number is only meaningful inside one submission. Filter and renumber
+  // the same live groups and named rows as grid.collect, including after undo.
+  grid.defaultPrep = bar;
+  const signature = group => JSON.stringify([group.kind, group.label || "", group.note || "",
+    [...(group.timings || [])].sort(), [...group.keys].sort()]);
+  const retained = (group, keys) => applied.groups.get(group) === signature(group) && group.keys.every(key => keys.has(key));
+  const excluded = row => {
+    const mark = applied?.marks.get(row);
+    return mark && row.line.pack_exclusion === mark.pack_exclusion &&
+      (row.line.pack_exclusion_note || "") === mark.pack_exclusion_note;
+  };
+  bar.request = () => {
+    if (!applied) return;
+    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+    const keys = new Set(rows.map(row => row.dataset.key));
+    const group_nos = [], exclusion_positions = [];
+    let number = 0;
+    for (const group of grid.prep.groups) {
+      if (!group.keys.some(key => keys.has(key))) continue;
+      number++;
+      if (retained(group, keys)) group_nos.push(number);
+    }
+    rows.forEach((row, i) => {if (excluded(row)) exclusion_positions.push(i + 1);});
+    if (group_nos.length || exclusion_positions.length) {
+      return {prep_default: {...applied.version, group_nos, exclusion_positions}};
+    }
+  };
+  // A manual replacement stays manual even if it spells the same thing.
+  bar.editing = ({type, item, row, marks}) => {
+    if (type === "defaults" || type === "mix") return;
+    // A manual clear can restore the initial empty value. A later bulk
+    // proposal must still respect that explicit choice.
+    edited = true;
+    if (!applied) return;
+    if (type === "group" || type === "cell") applied.groups.delete(item);
+    if (type === "exclude") applied.marks.delete(row);
+    if (type === "batch") for (const target of marks.keys()) applied.marks.delete(target);
+    applied.original = null;
+  };
+  bar.captureUndo = () => {
+    const manual = edited;
+    const before = applied && {...applied, groups: new Map(applied.groups), marks: new Map(applied.marks)};
+    return () => {edited = manual; applied = before;};
+  };
+  // Recovered drafts cannot restore a checked version. Share the same
+  // projection with withdrawal, preserving manual groups and exclusions.
+  bar.withdrawal = () => {
+    if (!applied) return;
+    const rows = grid.rows(), keys = new Set(rows.filter(row => row.inputs.drug_name.value.trim()).map(row => row.dataset.key));
+    const groups = grid.prep.groups.filter(group => !retained(group, keys));
+    const packed = new Set(grid.prep.groups.filter(g => !groups.includes(g) && g.kind === "one_pack").flatMap(g => g.keys));
+    const marks = new Map();
+    for (const row of rows) {
+      if (excluded(row)) marks.set(row, {pack_exclusion: "", pack_exclusion_note: "", one_pack: null});
+      else if (packed.has(row.dataset.key) && !groups.some(g => g.kind === "one_pack" && g.keys.includes(row.dataset.key))) {
+        marks.set(row, {one_pack: null});
+      }
+    }
+    return {type: "defaults", groups, marks};
+  };
+  const label = el("span");
+  let undo;
+  const withdraw = owner => {
+    if (!applied || !bar.contains(undo) || !active() || !owner.visible() || !owner.writable()) return;
+    if (grid.prepInput || grid.instructionInput || grid.pendingChoice()) {
+      label.textContent = "編集中の内容を反映するか、編集を閉じてから戻してください。";
+      return;
+    }
+    const full = applied.original && applied.original === rowState();
+    const plan = full ? applied.prior : bar.withdrawal();
+    if (grid.losesPrepTargets(plan.groups)) {
+      label.textContent = "追加指示で参照している組を確認してから戻してください。";
+      return;
+    }
+    applied = null;
+    bar.review = "";
+    rxApplyPrep(grid, plan);
+    offer(full ? "入れる前の調剤方法に戻しました。" : "いつもの調剤方法の反映分を外しました。手入力は残っています。");
+    enter.focus();
+  };
+  bar.error = "いつもの調剤方法を照合できません。「処方内容」で反映分を戻してください。";
+  bar.conflict = () => {
+    if (applied && bar.review) label.textContent = "照合できません　" + bar.review;
+    return bar.error;
+  };
   bar.refresh = () => {
     if (applied) {
+      const used = bar.request()?.prep_default;
       const note = applied.day !== issued.value ? "処方日が変わりました。適用した版を確認してください。" : "";
-      bar.review = [note, applied.summary].filter(Boolean).join("　");
-      applied.label.textContent = bar.review;
+      const summary = used && ["いつもの調剤方法（" + used.effective_on + "・第" + used.revision + "版）",
+        used.group_nos.length && "組" + used.group_nos.join("・"), used.exclusion_positions.length &&
+          "包外 薬" + used.exclusion_positions.join("・"), ...applied.warnings].filter(Boolean).join("　");
+      bar.review = used ? [note, summary].filter(Boolean).join("　") : "";
+      label.textContent = bar.review || "いつもの調剤方法の反映分は残っていません。";
+      if (!undo) {
+        const owner = scope();
+        const button = action("", () => {if (button === undo) withdraw(owner);});
+        undo = button;
+        bar.replaceChildren(label, undo);
+      }
+      undo.textContent = applied.original && applied.original === rowState() ? (fromDo ? "前回の調剤方法に戻す" : "反映分を戻す") : "反映分を外す";
+      undo.hidden = !used;
       return;
     }
     if (!items) return;
@@ -151,17 +254,22 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     const {message, fields} = compare();
     offer(message, fields);
   };
-  bar.invalidate = () => {
+  bar.invalidate = ({keepApplied = false} = {}) => {
     generation++;
-    applied = items = null;
+    items = undo = null;
+    if (keepApplied && applied) return bar.refresh();
+    if (!keepApplied) edited = false;
+    applied = null;
     bar.review = "";
     offer("");
   };
   const read = async apply => {
+    if (applied || apply && !active()) return;
     invalidateOutlook();
     const turn = ++generation, {current: inScope, visible, writable} = scope(), version = edits(), before = snapshot();
+    const sameSource = grid.evidenceScope();
     const current = () => turn === generation && bar.isConnected && inScope() && writable();
-    const unchanged = () => current() && visible() && active() && version === edits() && before === snapshot() &&
+    const unchanged = () => current() && visible() && active() && sameSource() && version === edits() && before === snapshot() &&
       !grid.prepInput && !grid.instructionInput && !grid.pendingChoice();
     items = null;
     last = null;
@@ -177,33 +285,27 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       const {item, plan, fields, message, blocked} = compare(true);
       offer(message, fields);
       if (!plan || blocked) return;
+      const {revision, effective_on} = item;
       const accepted = await reviewAction({title: "調剤方法の変更を確認", accept: "この内容を入れる",
-        fields: [identity(), ["患者既定の変更日", item.effective_on], ...fields, ...plan.warnings.map(w => ["確認", w])],
+        fields: [identity(), ["患者既定の変更日", effective_on + "（第" + revision + "版）"], ...fields, ...plan.warnings.map(w => ["確認", w])],
         description: "今回の処方だけに反映します。患者の設定は変わりません。"});
       if (!current() || !accepted) return;
       if (!unchanged()) return offer("入力が変わったため、いつもの調剤方法は入れていません。");
       const prior = rxCurrentPrep(grid);
+      const groups = new Map(), marks = new Map();
+      const existing = new Set(prior.groups.map(signature));
+      for (const group of plan.added) if (!existing.has(signature(group))) groups.set(group, signature(group));
+      for (const [row, mark] of plan.marks) {
+        if (mark.pack_exclusion && (mark.pack_exclusion !== row.line.pack_exclusion ||
+            mark.pack_exclusion_note !== (row.line.pack_exclusion_note || ""))) marks.set(row, mark);
+      }
       items = null;
+      undo = null;
+      applied = {day: issued.value, version: {revision, effective_on}, groups, marks, prior, warnings: plan.warnings};
       rxApplyPrep(grid, plan);
-      const state = rowState();
-      bar.review = ["いつもの調剤方法（" + item.effective_on + "の版）を入れました。", ...plan.warnings].join("　");
-      applied = {day: issued.value, summary: bar.review, label: el("span", bar.review)};
-      bar.replaceChildren(applied.label, action("前回の調剤方法に戻す", () => {
-        if (!current() || !visible() || !active()) return;
-        if (grid.prepInput || grid.instructionInput || grid.pendingChoice()) {
-          applied.label.textContent = "編集中の内容を反映するか、編集を閉じてから戻してください。";
-          return;
-        }
-        if (state !== rowState()) {
-          bar.replaceChildren(el("span", "薬の行や調剤の入力が変わったため、元に戻せません。調剤の欄を確認してください。")); return;
-        }
-        applied = null;
-        rxApplyPrep(grid, prior);
-        bar.review = "";
-        offer("入れる前の調剤方法に戻しました。");
-        enter.focus();
-      }));
-      bar.querySelector("button").focus();
+      applied.original = rowState();
+      bar.refresh();
+      undo.focus();
     } catch {
       await waitForRelease();
       if (current()) {items = null; offer("いつもの調剤方法を読めませんでした。もう一度お試しください。");}
