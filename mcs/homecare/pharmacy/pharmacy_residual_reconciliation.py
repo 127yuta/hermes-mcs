@@ -67,11 +67,10 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
                       and total is not None and total < original)
     matched_item = use and use["item_key"] == supply_item
     required = original if reduced_supply and matched_item else total
-    comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"]
-    full = bool(comparable and "medication_change" not in reasons
-                and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
+    comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"] and "medication_change" not in reasons
+    full = bool(comparable and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
     # A smaller supply alone cannot prove which stock was already counted.
-    if (comparable and uncertain) or (full and reduced_supply and not matched_item):
+    if comparable and (uncertain or reduced_supply and not matched_item):
         reasons.append("residual_item_unconfirmed")
         full = False
     disp_days = delivery.get("days")

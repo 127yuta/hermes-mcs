@@ -47,10 +47,8 @@ def _records(db, rx, visits):
 def references(db, rx, basis, items, active):
     """Visit links are explicit. A patient match, date or drug name alone is insufficient."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
-    inquiries = {r["inquiry_id"]: dict(r) for r in db.execute("""
-        SELECT inquiry_id,kind,visit_id,residual_item_key FROM pharmacy_inquiries
-        WHERE patient_id=? AND (prescription_id=? OR reflected_prescription_id=?)
-          AND category='residual' AND status IN ('reflected','partial')""", (patient, pid, pid))}
+    inquiries = {r["inquiry_id"]: r for r in adjustments._inquiry_rows(db, patient, pid)
+                 if r["category"] == "residual" and r["status"] in ("reflected", "partial")}
     uncertain = {}
     for evaluation in basis["inquiries"]["items"]:
         inquiry = inquiries.get(evaluation["inquiry_id"])
@@ -61,7 +59,7 @@ def references(db, rx, basis, items, active):
         if evaluation["resolution"] != "applied":
             # A matched pair can still establish supply when a different row failed.
             # Keep the record id so only its own verified pair clears this uncertainty.
-            targets = inquiry.get("targets") or adjustments.review_ordinals(evaluation, basis["original_prescription"]["lines"])
+            targets = adjustments.review_ordinals(db, inquiry, rx, basis["original_prescription"]["lines"])
             for ordinal in targets:
                 uncertain.setdefault(ordinal, set()).add(inquiry["inquiry_id"])
     refs = {"history": _history(db, rx), "inquiries": inquiries, "uncertain": uncertain}

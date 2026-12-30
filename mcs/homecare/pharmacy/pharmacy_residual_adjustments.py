@@ -459,12 +459,52 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
     return [by_pos[p] for p in sorted(set(positions))], None
 
 
-def review_ordinals(inquiry, lines):
-    """Identify possible rows for review only. A current position cannot prove a sent edition."""
+def review_ordinals(db, inquiry, rx, lines):
+    """Collect possible reductions for review only. Never infer an applied scope from quantities."""
     scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
-    if not scoped and inquiry["target_drug"]:
-        scoped, _ = _resolve_scope({**inquiry, "reflected_scope": inquiry["target_drug"]}, lines, has_stored_positions=False)
-    return {line["ordinal"] for line in scoped or ()}
+    targets = set(inquiry.get("targets", ()))
+    if scoped:
+        return targets.union(line["ordinal"] for line in scoped)
+
+    # Free text and changed names do not rule out other drugs. A linked
+    # item alone cannot limit a multi-drug inquiry to that item's rows.
+    sent = inquiries_mod._sent_prescription(db, inquiry)
+    reflected = _review_reflection(db, inquiry, rx)
+    if not sent or not reflected or sent.get("unreadable_targets") or reflected.get("unreadable_targets"):
+        return {line["ordinal"] for line in lines}
+    current, _, meta = _rx_rows(rx, positions=False)
+    before, _, before_meta = _rx_rows({"instructions": [], **sent}, positions=False)
+    editions = [(current, meta)]
+    if reflected is not rx:
+        rows, _, details = _rx_rows({"instructions": [], **reflected}, positions=False)
+        editions.append((rows, details))
+
+    for line in current:
+        b, _ = _pair_after(line, current, before, meta, before_meta)
+        if not b:
+            targets.add(line["ordinal"])
+            continue
+        original = _total_quantity(before_meta[b["line_key"]]["raw_line"])
+        for rows, details in editions:
+            a, _ = _pair_after(b, before, rows, before_meta, details)
+            total = a and _total_quantity(details[a["line_key"]]["raw_line"])
+            if not original or not total or _comparison_error(b, a) or Decimal(total) < Decimal(original):
+                targets.add(line["ordinal"])
+                break
+    return targets
+
+
+def _review_reflection(db, inquiry, rx):
+    """Read the reflected edition even when a later correction prevents applying it."""
+    from pharmacy_change_impact import audited_prescriptions
+
+    pid, version = inquiry["reflected_prescription_id"], inquiry["reflected_version"]
+    if not pid or not version or inquiry["reflected_wrong_patient"] or not inquiry["current_version"]:
+        return None
+    if pid == rx["prescription_id"] and version == rx["version"]:
+        return rx
+    ref = {"patient_id": rx["patient_id"], "prescription_id": pid}
+    return audited_prescriptions(db, ref, version, version=version).get(version)
 
 
 def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
