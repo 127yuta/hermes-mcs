@@ -187,9 +187,14 @@ class ScheduleProposal(TestCase):
                 stop = self.w.create("2027-01-02", [_drug("C", days=1)], kind="temporary",
                                      changes=[_item("stop", previous=ref, start="2027-01-04",
                                                     confirmation=status, timings=["evening"], **extra)])
-                result = self.lookup(self.changes)
-                self.assertIsNone(result["lines"][0]["after"]["planned_doses"])
-                self.assertFalse(result["validation"]["applicable"])
+                for issued in ("2027-01-01", "2027-01-03"):
+                    with self.subTest(issued=issued):
+                        self.values["issued_on"] = issued
+                        result = self.lookup(self.changes)
+                        row, = result["lines"]
+                        self.assertIsNone(row["before"]["planned_doses"])
+                        self.assertIsNone(row["after"]["planned_doses"])
+                        self.assertFalse(result["validation"]["applicable"])
                 self.w.write("prescription.void", dict(id=stop["prescription_id"], kind="wrong_patient",
                                                        expected_version=stop["version"]))
 
@@ -269,9 +274,25 @@ class ScheduleProposal(TestCase):
         prior = self.previous()
         self.w.create("2026-12-30", [_bid(start="2027-01-01", days=14, ended_on="2027-01-14")],
                       changes=[_item("total", previous=prior, role="continue", start="2027-01-01")])
-        self.values = self.w.values("2027-01-15", [_bid(start="2027-01-15")])
-        row, = self.lookup(self.changes)["lines"]
-        self.assertEqual(row["before"]["planned_doses"], 56)
+        for issued in ("2027-01-14", "2027-01-15"):
+            with self.subTest(issued=issued):
+                self.values = self.w.values(issued, [_bid(start="2027-01-15")])
+                result = self.lookup(self.changes)
+                row, = result["lines"]
+                self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (56, 28))
+                self.assertTrue(result["validation"]["applicable"])
+
+    def test_ended_temporary_total_without_explicit_continuation_cannot_be_counted(self):
+        prior = self.previous()
+        self.w.create("2026-12-26", [_bid(start="2026-12-28", days=4, ended_on="2026-12-31")], kind="temporary",
+                      changes=[_item("total", previous=prior, start="2026-12-28", ends_on="2026-12-31")])
+        self.values["lines"].append(_bid("B", 2))
+        result = self.lookup(_request(dict(position=2, days=14)))
+        a, b = result["lines"]
+        self.assertIsNone(a["before"]["planned_doses"])
+        self.assertIsNone(a["after"]["planned_doses"])
+        self.assertEqual((b["before"]["planned_doses"], b["after"]["planned_doses"]), (56, 28))
+        self.assertTrue(result["validation"]["applicable"])
 
     def test_another_total_for_the_previous_line_invalidates_its_schedule(self):
         prior = self.previous()

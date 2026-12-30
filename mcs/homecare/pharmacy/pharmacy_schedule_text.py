@@ -11,11 +11,12 @@ ALTERNATE_DAY = re.compile(
 STOP = re.compile(r"中止|服薬休止|服用休止")
 _DAY_KEYS = dict(zip("月火水木金土日", WEEKDAYS, strict=True))
 _DAY = r"[月火水木金土日](?:曜(?:日(?!曜))?)?"
-_WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に)?(?:服用|内服)?")
-_DAY_LIST = re.compile(rf"{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
+_WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に?(?:服用|内服)(?:する)?)?")
+_DAY_LIST = re.compile(rf"[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
+_DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
 _SCHEDULE_CUE = re.compile(
-    r"隔週|毎週|週[0-9一二三四五六七八九十]|[0-9]+週(?:毎|ごと|おき)|[月火水木金土日]曜|"
+    r"隔週|毎週|週[0-9一二三四五六七八九十]|[0-9]+週(?:毎|ごと|おき)|"
     r"初日|最終日|[0-9]+(?:月|/)[0-9]+日?(?:から|まで)|(?:服用|内服)休止|"
     r"奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
     r"漸減|漸増|休薬|再開|交互|指定日|必要時|適宜|透析日|疼痛時|頓[服用](?!と別包)|[0-9]+[～〜~-][0-9]+回")
@@ -117,11 +118,11 @@ def matches_spacing(kind, line, rules, slots):
 
 def has_weekdays(text):
     """年月日の印字と服用する曜日の列を区別する。"""
-    return _DAY_LIST.search(text.replace("年月日", " "))
+    return _DAY_LIST.search(_DATE_LABEL.sub(" ", text))
 
 
 def other_condition(text, end):
-    """日付は明記された終了日とだけ突き合わせ、連絡事項の「週」「月日」は拾わない。"""
+    """明記された終了日だけを照合する。日付欄の印字や受診の連絡は日程とみなさない。"""
     if match := _END.fullmatch(text):
         year, month, day = match.groups()
         return not (isinstance(end, str) and (not year or end.startswith(year + "-"))

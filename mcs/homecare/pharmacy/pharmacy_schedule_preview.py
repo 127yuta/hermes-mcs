@@ -276,7 +276,7 @@ def _finding_key(finding):
                     finding.get("starts_on"), end], "lines.extension.findings")
 
 
-_BLOCKING_CHANGES = frozenset({"stop", "hold", "switch", "replace", "awaiting_resume", "previous_changed",
+_BLOCKING_CHANGES = frozenset({"stop", "hold", "switch", "replace", "total", "awaiting_resume", "previous_changed",
                                "pending", "conflict", "continuation_unknown"})
 
 

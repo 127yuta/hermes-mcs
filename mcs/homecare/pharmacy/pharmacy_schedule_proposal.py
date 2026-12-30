@@ -153,7 +153,7 @@ def _snapshot(db, draft, ctx, lines, *, revision, protected):
                if plan["status"] == "resolved" else row
                for row, plan in zip(expanded.courses, expanded.plans, strict=True)]
     current = dict(draft, lines=courses)
-    history = continuation.read(db, current, ctx)
+    history = continuation.read(db, current, ctx, for_schedule=True)
     unchecked = any(status in ("failed", "unknown") for status in history["history"].values())
     for row, facts in zip(expanded.state["lines"], history["lines"], strict=True):
         _require(facts["position"] == row["position"])
@@ -163,7 +163,8 @@ def _snapshot(db, draft, ctx, lines, *, revision, protected):
         row.update(basis=facts["basis"], reasons=sorted(reasons),
                    extension={"fixed_end": row["fixed_end"], "findings": facts["extension"]["findings"]})
     expanded.state["revision"] = payload_hash([revision, history["revision"]])
-    expanded.blocked = blocked_schedules(db, current, expanded.state["lines"], expanded.plans)
+    expanded.blocked = blocked_schedules(db, current, expanded.state["lines"], expanded.plans,
+                                         history["schedule_sources"])
     return expanded
 
 

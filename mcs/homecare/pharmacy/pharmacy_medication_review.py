@@ -268,7 +268,7 @@ def _define_row(row, indices, events, states, on):
         if not _within_line_period(line, on):
             row.pending[i] = "period"
             if (line.get("ended_on") and line["ended_on"] < on
-                    and events[i]["item"]["relation"] in ("none", "switch", "resume")):
+                    and events[i]["item"]["relation"] in ("none", "switch", "resume", "total")):
                 row.past_end.add(i)
 
 
@@ -709,7 +709,7 @@ def _blocks_previous(event, reason, target, old, day, slot):
     return (_successor(event) or event["item"]["relation"] in _REPLACEMENTS) and _period(event, day, slot) == "active"
 
 
-def blocked_schedules(db, current, lines, plans):
+def blocked_schedules(db, current, lines, plans, schedule_sources):
     """試算では実際に服用する時点だけを調べる。切替先や明示された再開を元の薬の中止と混同しない。"""
     editing = current.get("prescription_id") or 0
     targets = defaultdict(list)
@@ -717,15 +717,16 @@ def blocked_schedules(db, current, lines, plans):
     for line, plan in zip(lines, plans, strict=True):
         if not plan["schedule"]:
             continue
-        pos, basis = line["position"], line["basis"]
+        pos = line["position"]
         slots = defaultdict(list)
         for dose in plan["schedule"]:
             for slot in dose["timings"]:
                 slots[slot].append(dose["date"])
         bounds.update((plan["schedule"][0]["date"], plan["schedule"][-1]["date"]))
         targets[editing, pos].append((pos, slots))
-        if basis.get("previous_prescription_id") and basis.get("previous_position"):
-            targets[basis["previous_prescription_id"], basis["previous_position"]].append((pos, slots))
+        if pos in schedule_sources:
+            previous_id, _, previous_position = schedule_sources[pos]
+            targets[previous_id, previous_position].append((pos, slots))
     ids = {pid for pid, _ in targets if pid}
     if not bounds or not ids and not current.get("medication_changes"):
         return set()
@@ -1162,7 +1163,7 @@ def check_regular_copy(db, patient, origin, values, cleaned, expected_key, expec
             raise InvalidFields(["regular_copy.positions"])
 
 
-def regular_references(db, patient, current, *, on=None, through=None, used=""):
+def regular_references(db, patient, current, *, on=None, through=None, used="", for_schedule=False):
     """同じ患者の検証済みプレビューまたは有効版に対応する元行を読み取る。日付は適用しない。"""
     if current["patient_id"] != patient:
         raise ValueError("not_found")
@@ -1172,10 +1173,10 @@ def regular_references(db, patient, current, *, on=None, through=None, used=""):
                              used=used, current=current)
     return {"patient_id": patient, "current": current.get("prescription_id"),
             "current_version": current.get("version", current.get("current_version")),
-            **history.references(db, result, current)}
+            **history.references(db, result, current, for_schedule=for_schedule)}
 
 
-def preview_references(db, draft, request):
+def preview_references(db, draft, request, *, for_schedule=False):
     """患者・処方日・複製元は検査済みの入力に従う。照会条件で複製時の除外を取り消さない。"""
     if (not isinstance(request, dict) or request.keys() - {"on", "through", "used"}
             or any(not calendar_date(request[key]) for key in ("on", "through") if key in request)
@@ -1189,7 +1190,7 @@ def preview_references(db, draft, request):
         request = checked
     if "through" in request and request["through"] < request.get("on", draft["issued_on"]):
         raise InvalidFields(["regular_references"])
-    return regular_references(db, draft["patient_id"], draft, **request)
+    return regular_references(db, draft["patient_id"], draft, for_schedule=for_schedule, **request)
 
 
 def _regular_window(params):

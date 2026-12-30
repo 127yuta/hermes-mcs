@@ -606,7 +606,7 @@ def conflicting_source(result, position, row):
     return any(previous != key for previous in result["current_previous"].get(position, ()))
 
 
-def references(db, result, current):
+def references(db, result, current, *, for_schedule=False):
     """登録済みの処方とプレビューのどちらでも、比較相手や患者既定から引継ぎ元を補わない。"""
     series = _source(db, current)
     item = next((row for row in result["items"] if _matches(row, series)), None)
@@ -631,7 +631,7 @@ def references(db, result, current):
     previous = [row["line"] for row in item.get("rows", ())] if item else []
     lines = copying.registered_lines(current)
     declared = _copied_positions(result["current_editions"], previous, current, lines) if copied and not issues else None
-    matches = []
+    matches, schedule_sources = [], {}
     for index, (pos, issue) in enumerate(_pairs(previous, lines), 1):
         reasons = issues.copy()
         source = None
@@ -644,9 +644,15 @@ def references(db, result, current):
             row = item["rows"][pos - 1]
             if conflicting_source(result, index, row):
                 reasons.add("conflict")
+            elif for_schedule:
+                # 中止の照合には元行が要る。引継ぎを許可する source とは分ける。
+                schedule_sources[index] = (row["prescription_id"], row["version"], row["position"])
             reasons.update(reason for check in row["checks"] for reason in check["reasons"])
             reasons.update(result["current_reasons"].get(index, ()))
             if not reasons:
                 source = {field: row[field] for field in ("prescription_id", "version", "position", "stored_position")}
         matches.append({"position": index, "source": source, "reasons": sorted(reasons)})
-    return {"matches": matches, "unresolved": list(holds.values())}
+    refs = {"matches": matches, "unresolved": list(holds.values())}
+    if for_schedule:
+        refs["schedule_sources"] = schedule_sources
+    return refs
