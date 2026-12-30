@@ -175,6 +175,8 @@ async function checkRxScheduleFormConflict() {
     }
     rp.querySelector('[name="timing-morning"]').checked = true;
     const show = () => {
+      // A browser blurs the usage field before the view button acts, which closes its picker.
+      usage.dispatchEvent({type: "blur"});
       form.querySelector('[data-rx-view="dose"]').click();
       return form.querySelector(".rx-view-body").querySelector(".rx-schedule-view");
     };

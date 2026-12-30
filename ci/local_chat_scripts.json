@@ -71,6 +71,7 @@
    "provides": [
     "$",
     "BLOCKED_EL_PROPS",
+    "RX_REVIEW_PAGE_ACTIONS",
     "actionHelp",
     "activeDialogs",
     "afterReconnect",
@@ -8056,6 +8057,7 @@
     "RX_SCAN_ERROR",
     "RX_SCAN_PROBLEM",
     "openScan",
+    "rxDispensingVersions",
     "rxReadQueue",
     "rxScanCamera",
     "rxScanEntry"
@@ -8081,6 +8083,9 @@
      "leaveEditors",
      "trackEditor"
     ],
+    "pharmacy_rp_table.js": [
+     "rxShown"
+    ],
     "pharmacy_read_matches.js": [
      "rxDispensingSourcesPanel",
      "rxFillLabel",
@@ -8103,6 +8108,10 @@
     "RX_RECONCILE_REASONS",
     "RX_UNMATCHED_REASONS",
     "rxCanConfirmDispensing",
+    "rxChangeReferences",
+    "rxComparisonCounts",
+    "rxComparisonList",
+    "rxComparisonSource",
     "rxDispensingCompareEditor",
     "rxDispensingDifferences",
     "rxDispensingInstructionItems",
@@ -8115,9 +8124,15 @@
     "rxMatchDialog",
     "rxMatchScope",
     "rxMatchSummary",
+    "rxPaperComparison",
     "rxPrescribedLineText",
+    "rxPrescriptionComparison",
+    "rxPriorDrugNotes",
+    "rxPriorValue",
     "rxReconcileActions",
-    "rxReconcileComparison"
+    "rxReconcileComparison",
+    "rxRegularComparison",
+    "rxSavedDispensingRows"
    ],
    "needs": {
     "ui_kit.js": [
@@ -8159,11 +8174,23 @@
     "pharmacy_lines.js": [
      "RX_IX_KINDS",
      "RX_IX_STATES",
+     "rxEqual",
      "rxInstructionAxes",
-     "rxPrnIntervalComparison"
+     "rxPriorInstructionLabel",
+     "rxPrnIntervalComparison",
+     "rxRecordedQuantity",
+     "rxTargetLines"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxShown"
     ],
     "pharmacy_history.js": [
-     "rxReadView"
+     "rxComparisonLabel",
+     "rxHistoryDetails",
+     "rxReadView",
+     "rxRegularReason",
+     "rxRegularUnresolved",
+     "rxSourceEdition"
     ]
    },
    "needs_at_load": {}
@@ -8219,13 +8246,23 @@
    "name": "pharmacy_read_focus.js",
    "provides": [
     "rxDirectSupplement",
+    "rxInputNavigation",
+    "rxInputTarget",
     "rxReadComparison",
     "rxReadFocus",
-    "rxReadPositions"
+    "rxReadPositions",
+    "rxReviewCorrections",
+    "rxSameInput",
+    "rxSubmittedPositions",
+    "rxViewReference"
    ],
    "needs": {
     "ui_kit.js": [
+     "RX_REVIEW_PAGE_ACTIONS",
      "el"
+    ],
+    "homecare_registry.js": [
+     "hc"
     ],
     "record_forms.js": [
      "revealEditorField"
@@ -8235,7 +8272,11 @@
      "rxDrugValues",
      "rxInput",
      "rxPeriodText",
-     "rxPortionCheck"
+     "rxPortionCheck",
+     "rxTimings"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxShown"
     ],
     "pharmacy_dose_view.js": [
      "rxDose",
@@ -8248,6 +8289,7 @@
      "rxReadText"
     ],
     "pharmacy_history.js": [
+     "rxCanEnter",
      "rxPrepDetails"
     ]
    },
@@ -8266,7 +8308,8 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "el"
+     "el",
+     "sectionRuntime"
     ],
     "homecare_registry.js": [
      "careScopeGuard",
@@ -8496,7 +8539,8 @@
      "rxCanConfirmDispensing",
      "rxFillLabel",
      "rxMatchButton",
-     "rxMatchSummary"
+     "rxMatchSummary",
+     "rxPrescriptionComparison"
     ],
     "pharmacy_read_review.js": [
      "rxReadDates",
@@ -8504,8 +8548,14 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
+     "rxInputNavigation",
+     "rxInputTarget",
      "rxReadFocus",
-     "rxReadPositions"
+     "rxReadPositions",
+     "rxReviewCorrections",
+     "rxSameInput",
+     "rxSubmittedPositions",
+     "rxViewReference"
     ],
     "pharmacy_registration.js": [
      "RX_EARLY_DISPENSING",
@@ -8517,7 +8567,6 @@
     ],
     "pharmacy_history.js": [
      "rxCanEnter",
-     "rxComparisonLabel",
      "rxDifferentDepartment",
      "rxHistoryProblem",
      "rxIdentity",
@@ -8529,11 +8578,9 @@
      "rxRegularDraft",
      "rxRegularExceptions",
      "rxRegularMatches",
-     "rxRegularReason",
      "rxRegularReplacement",
      "rxRegularSource",
      "rxRegularSources",
-     "rxRegularUnresolved",
      "rxSavedDoseTables",
      "rxSourceEdition",
      "rxSourceFold",
@@ -9266,6 +9313,7 @@
      "rxDoseTable"
     ],
     "pharmacy_scan.js": [
+     "rxDispensingVersions",
      "rxReadQueue",
      "rxScanEntry"
     ],
