@@ -140,6 +140,58 @@ class InquirySourceOrder(TestCase):
         item, = self.read("inquiries", part="sent-prescription", id=str(inquiry["inquiry_id"]))["items"]
         return item, evidence, compared
 
+    def assert_unused(self, quantity, evidence, compared):
+        """どの段階でも、現物の使用・交付を記録せず、手元の量から日数を引かず、全量残とも推定しない。
+
+        二重減算がないことは防止フラグではなく、使用記録・現物の残・予定日数の実値で確かめる。
+        """
+        count, = evidence["counts"]
+        self.assertEqual((count["quantity"], count["remaining"], count["uses"]), (quantity, quantity, []))
+        self.assertEqual([order["status"] for order in evidence["orders"]], ["open"])
+        review = evidence["reconciliation"]
+        for key in ("uses", "draft_uses", "non_deliveries", "check_balance"):
+            self.assertEqual(review[key], [], key)
+        basis = review["basis"]
+        self.assertEqual(basis["explicit_deliveries"], [])
+        self.assertIs(basis["receipt_confirmed"], False)
+        self.assertIs(basis["intake_confirmed"], False)
+        for line in review["lines"]:
+            self.assertEqual({key: line[key] for key in (
+                "route", "use_id", "active_days", "disp_days", "zero_delivery_check", "not_dispensed",
+                "delivery_conflict")}, {
+                "route": "prior_inquiry", "use_id": None, "active_days": None, "disp_days": None,
+                "zero_delivery_check": False, "not_dispensed": False, "delivery_conflict": False})
+        self.assertEqual(review["lines"][1]["reasons"], [])
+        self.assertEqual(review["lines"][1]["planned_days"], 28)
+        roles = {e["role"] for row in compared["rows"] for e in row["evidence"]}
+        self.assertFalse(roles & {"actual", "residual_applied"}, roles)
+        self.assertNotIn("交付済", str(compared))
+
+    def days(self, row):
+        return {e["role"]: (e["value"], e["state"]) for e in row["evidence"] if e["field"] == "days"}
+
+    def assert_unresolved(self, quantity, views, *, sent_days, saved_days, held):
+        """回答はあるが反映を確定していない段階。回答や手修正を、照会による減量として示さない。"""
+        item, evidence, compared = views
+        self.assert_unused(quantity, evidence, compared)
+        self.assertEqual((item["status"], bool(item["answered_at"])), ("sent", True))
+        self.assertEqual([line["days"] for line in item["sent_prescription"]["lines"]], [sent_days, 28])
+        review = evidence["reconciliation"]
+        basis = review["basis"]
+        self.assertEqual(basis["inquiries"]["undecided_count"], 1)
+        self.assertEqual([line["applied_inquiry_id"] for line in basis["effective_after_inquiry"]["lines"]],
+                         [None, None])
+        self.assertEqual(basis["dispensing_records"], [])
+        # 保留中でも、予定は保存されている日数からさらに引かない。
+        self.assertEqual(review["lines"][0]["planned_days"], saved_days)
+        # 回答後に直した版は、反映を決めるまで提案を未確認として保留する。
+        self.assertEqual(review["lines"][0]["reasons"], ["residual_item_unconfirmed"] if held else [])
+        saved = {"paper_qr": (28, "recorded"), "original": (28, "recorded")}
+        self.assertEqual(self.days(compared["rows"][0]), saved | {
+            "saved": (saved_days, "recorded"), "proposal": (saved_days, "unconfirmed" if held else "recorded")})
+        self.assertEqual(self.days(compared["rows"][1]), saved | {
+            "saved": (28, "recorded"), "proposal": (28, "recorded")})
+
     def run_case(self, order, on_hand_days):
         self.world()
         rx = self.register()
@@ -150,41 +202,47 @@ class InquirySourceOrder(TestCase):
             "drug_code": "690000001", "quantity": quantity, "unit": "錠", "reuse": True,
             "storage": "合成の保管", "appearance": "合成の外観", "reason": "surplus"})
         if order == "correct_then_ask":
+            # 照会の送付前の手修正。回答による減量ではないので、比較の基準は送付した21日の版。
             current = self.shorten_a(rx)
             answered = self.answer(self.send(current))
             sent_days = 21
+            self.assert_unresolved(quantity, self.views(current, answered), sent_days=21, saved_days=21, held=False)
         else:
             answered = self.answer(self.send(rx))
-            current = self.shorten_a(rx)
             sent_days = 28
+            self.assert_unresolved(quantity, self.views(rx, answered), sent_days=28, saved_days=28, held=False)
+            current = self.shorten_a(rx)
+            self.assert_unresolved(quantity, self.views(current, answered), sent_days=28, saved_days=21, held=True)
         self.assertEqual(current["version"], 2)
         resolved = self.resolve(answered, current)
         self.assertEqual((resolved["sent_prescription_version"], resolved["reflected_version"]),
                          (1 if sent_days == 28 else 2, 2))
         _, before, unlinked = self.views(current, resolved)
+        self.assert_unused(quantity, before, unlinked)
         self.assertEqual(before["reconciliation"]["basis"]["dispensing_records"], [])
         self.assertNotIn("notebook_actual", str(unlinked))
         self.link_book(current)
         item, evidence, compared = self.views(current, resolved)
+        self.assert_unused(quantity, evidence, compared)
 
         # 照会時の版と現行の版。
         self.assertEqual([line["days"] for line in item["sent_prescription"]["lines"]], [sent_days, 28])
         self.assertEqual((item["status"], item["sent_prescription"]["version"], item["current_version"]),
                          ("partial", resolved["sent_prescription_version"], 2))
 
-        # 残薬根拠。現物は減らさず、使用も交付も記録しない。手元21日分でも全量残とは扱わない。
-        count, = evidence["counts"]
-        self.assertEqual((count["quantity"], count["remaining"], count["uses"]), (quantity, quantity, []))
         review = evidence["reconciliation"]
-        self.assertEqual(review["uses"], [])
         basis = review["basis"]
         originals = basis["original_prescription"]["lines"]
         self.assertEqual([line["paper_origin_line"]["days"] for line in originals], [28, 28])
+        # 手帳にあるのはAだけ。Zは「一部のみ対応」で、調剤していないとも受け取ったとも扱わない。
         record, other = basis["dispensing_records"]
-        self.assertEqual((record["position"], record["days"]), (1, 20))
-        self.assertEqual((other["position"], other["days"], other["not_dispensed"]), (2, None, False))
-        self.assertFalse(record["receipt_confirmed"] or record["intake_confirmed"])
-        self.assertFalse(basis["receipt_confirmed"] or basis["intake_confirmed"] or basis["explicit_deliveries"])
+        self.assertEqual((record["position"], record["days"], record["receipt_confirmed"],
+                          record["intake_confirmed"]), (1, 20, False, False))
+        self.assertEqual({key: other[key] for key in (
+            "position", "days", "unmatched_reason", "source_position", "source", "recheck_required",
+            "not_dispensed", "receipt_confirmed", "intake_confirmed")}, {
+            "position": 2, "days": None, "unmatched_reason": "partial", "source_position": None, "source": None,
+            "recheck_required": False, "not_dispensed": False, "receipt_confirmed": False, "intake_confirmed": False})
         # 手帳の対応付けは、回答の反映と調剤予定を変えない。
         for key in ("effective_after_inquiry", "dispensing_plan", "inquiries"):
             self.assertEqual(basis[key], before["reconciliation"]["basis"][key], key)
@@ -197,21 +255,19 @@ class InquirySourceOrder(TestCase):
                           for line in basis["effective_after_inquiry"]["lines"]],
                          [(sent_days, 21, resolved["inquiry_id"]), (28, 28, None)])
         self.assertEqual([line["days"] for line in basis["dispensing_plan"]], [21, 28])
-        self.assertEqual([(line["planned_days"], line["active_days"], line["double_reduction_guard"])
-                          for line in review["lines"]],
-                         [(21, None, sent_days == 28), (28, None, False)])
-        for line in review["lines"]:
-            self.assertFalse(line["zero_delivery_check"] or line["delivery_conflict"] or line["not_dispensed"])
+        self.assertEqual([(line["planned_days"], line["reasons"]) for line in review["lines"]], [(21, []), (28, [])])
+        if sent_days == 28:
+            self.assertIs(review["lines"][0]["double_reduction_guard"], True)
 
         # 原本比較。紙の原本28日、現行21日、手帳20日を別の根拠として示す。
-        days = [{e["role"]: e["value"] for e in row["evidence"] if e["field"] == "days"} for row in compared["rows"]]
         expected_a = {"paper_qr": 28, "original": 28, "effective": 21, "saved": 21, "proposal": 21,
                       "notebook_actual": 20}
         if sent_days == 28:  # 照会で28日から21日になった場合だけ、照会による減量7日を示す。
             expected_a["supply_reduction"] = 7
-        self.assertEqual(days, [expected_a, {"paper_qr": 28, "original": 28, "saved": 28, "proposal": 28}])
-        self.assertFalse(any(e["role"] == "residual_applied" for row in compared["rows"] for e in row["evidence"]))
-        self.assertNotIn("交付済", str(compared))
+        expected_z = {"paper_qr": 28, "original": 28, "saved": 28, "proposal": 28}
+        self.assertEqual([self.days(row) for row in compared["rows"]],
+                         [{role: (value, "recorded") for role, value in expected.items()}
+                          for expected in (expected_a, expected_z)])
 
     def test_correct_before_inquiry_with_seven_days_on_hand(self):
         self.run_case("correct_then_ask", 7)
