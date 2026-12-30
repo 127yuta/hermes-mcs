@@ -34,14 +34,11 @@ class NextRegularSourceChange(TestCase):
         self.addCleanup(self.db.close)
         self.w = self.enterContext(_world(self.db))
 
-    def paths(self):
+    def use_path(self, issued):
         """経路ごとに別の合成患者と元の定期処方を用意する。"""
-        for issued in (False, True):
-            self.issued = issued
-            self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
-            self.first = self.w.create(FIRST, _drugs(FIRST))
-            with self.subTest(issued=issued):
-                yield issued
+        self.issued = issued
+        self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+        self.first = self.w.create(FIRST, _drugs(FIRST))
 
     def sources(self, day, **kwargs):
         if self.issued:
@@ -76,6 +73,9 @@ class NextRegularSourceChange(TestCase):
         self.assertEqual({row["position"] for row in result["details"]
                           if "medication_change_recheck" in row["reasons"]}, set(held))
         self.assertEqual(sum("medication_change_recheck" in row["reasons"] for row in result["details"]), 2 * len(held))
+        for row in result["details"]:
+            expected = "needs_recheck_next" if row["position"] in held else "candidate_if_same_composition"
+            self.assertEqual(row["classification"], expected, row)
         for row in result["current"]:
             self.assertEqual(row["position"] in held, "次回は要確認" in row["text"], row)
         return result
@@ -100,110 +100,128 @@ class NextRegularSourceChange(TestCase):
                 self.w.write(op, body, **kwargs)
         self.assertEqual(self.db.total_changes, count)
 
-    def assert_row_not_reused(self, body):
-        """元の行として受け付けない。登録確認の拒否で何も書かない。"""
+    def assert_row_not_reused(self, body, valid):
+        """元の行として受け付けない。``valid`` を確認した後に差し替えた登録も拒否し、どちらも何も書かない。"""
+        create = {**self.w.request(**valid), **body}
         count = self.db.total_changes
-        with self.assertRaises(InvalidFields) as refused:
-            self.w.write("prescription.preview", body)
-        self.assertEqual(refused.exception.fields, ["regular_copy.positions"])
+        for op, request in (("prescription.preview", body), ("prescription.create", create)):
+            with self.subTest(op=op):
+                with self.assertRaises(InvalidFields) as refused:
+                    self.w.write(op, request)
+                self.assertEqual(refused.exception.fields, ["regular_copy.positions"])
         self.assertEqual(self.db.total_changes, count)
 
     def test_a_later_switch_to_the_same_name_product_is_not_carried_automatically(self):
-        for _ in self.paths():
-            source = self.source(SECOND)
-            self.assertEqual(source["positions"], [1, 2])
-            stale = self.do(source, SECOND, _drugs(SECOND), [1, 2])
-            self.assert_outlook(stale, 2)
-            confirmed = self.w.request(**stale)
-            self.w.create(SECOND, [dict(_drugs(SECOND, NEW_B)[1], rp_no=1)], kind="temporary", institution="合成別院",
-                          changes=[_item("switch", start=SECOND, previous=_ref(self.first, 2), role="new")])
-            self.assert_refused(stale, confirmed, Conflict, "version_conflict")
+        for issued in (False, True):
+            with self.subTest(issued=issued):
+                self.use_path(issued)
+                source = self.source(SECOND)
+                self.assertEqual(source["positions"], [1, 2])
+                stale = self.do(source, SECOND, _drugs(SECOND), [1, 2])
+                self.assert_outlook(stale, 2)
+                confirmed = self.w.request(**stale)
+                self.w.create(SECOND, [dict(_drugs(SECOND, NEW_B)[1], rp_no=1)], kind="temporary", institution="合成別院",
+                              changes=[_item("switch", start=SECOND, previous=_ref(self.first, 2), role="new")])
+                self.assert_refused(stale, confirmed, Conflict, "version_conflict")
 
-            current = self.source(SECOND)
-            self.assertEqual((current["prescription_id"], current["positions"]), (self.first["prescription_id"], [1]))
-            # 薬A だけの前回Doは、薬B の切替を理由に保留しない。
-            self.assert_outlook(self.do(current, SECOND, _drugs(SECOND)[:1], [1]), 1)
-            # 外れた元の行は、新製品でも旧製品でも指し直せない。
-            for code in (OLD_B, NEW_B):
-                self.assert_row_not_reused(self.do(current, SECOND, _drugs(SECOND, code), [1, 2]))
-            # 元の行を指さない追加の行なら入力でき、その行だけ再確認にする。
-            for code in (OLD_B, NEW_B):
-                self.assert_outlook(self.do(current, SECOND, _drugs(SECOND, code), [1, None]), 2, held=(2,))
+                current = self.source(SECOND)
+                self.assertEqual((current["prescription_id"], current["positions"]), (self.first["prescription_id"], [1]))
+                # 薬A だけの前回Doは、薬B の切替を理由に保留しない。
+                self.assert_outlook(self.do(current, SECOND, _drugs(SECOND)[:1], [1]), 1)
+                # 外れた元の行は、新製品でも旧製品でも指し直せない。
+                for code in (OLD_B, NEW_B):
+                    self.assert_row_not_reused(self.do(current, SECOND, _drugs(SECOND, code), [1, 2]),
+                                               self.do(current, SECOND, _drugs(SECOND)[:1], [1]))
+                # 元の行を指さない追加の行なら入力でき、その行だけ再確認にする。
+                for code in (OLD_B, NEW_B):
+                    self.assert_outlook(self.do(current, SECOND, _drugs(SECOND, code), [1, None]), 2, held=(2,))
 
-            body = self.do(current, SECOND, _drugs(SECOND, NEW_B), [1, None])
-            saved = self.w.write("prescription.create", self.w.request(**body))["record"]
-            self.assert_next_do(saved, (A, NEW_B))
+                body = self.do(current, SECOND, _drugs(SECOND, NEW_B), [1, None])
+                saved = self.w.write("prescription.create", self.w.request(**body))["record"]
+                self.assert_next_do(saved, (A, NEW_B))
 
     def test_another_product_cannot_claim_a_source_row_but_edits_and_additions_remain(self):
-        for _ in self.paths():
-            source = self.source(SECOND)
-            self.assert_row_not_reused(self.do(source, SECOND, _drugs(SECOND, NEW_B), [1, 2]))
-            # 定期の前回Doは候補の行をすべて指す契約なので、1 行を外す・差し替える指定は受け付けない。
-            self.assert_row_not_reused(self.do(source, SECOND, _drugs(SECOND, NEW_B), [1, None]))
-            self.assert_row_not_reused(self.do(source, SECOND, _drugs(SECOND)[:1], [1]))
-            # 差し替えは、版を指定した通常の複製でできる。
-            replaced = _copy(self.w, source, SECOND, _drugs(SECOND, NEW_B), institution=source["institution"])
-            self.assert_outlook(replaced, 2)
-            # 元の行を指したままの日数の訂正と、別製品の行の追加は止めない。
-            longer = [dict(line, days=14) for line in _drugs(SECOND)]  # 2 薬は同じ剤
-            self.assert_outlook(self.do(source, SECOND, longer, [1, 2]), 2)
-            # 用量を変えた行は、処方日を送る現行の経路では元の行にしない（既存の一致条件）。旧形式は直せる。
-            dosed = _drugs(SECOND)
-            dosed[1]["dosage"] = dict(dosed[1]["dosage"], amount="2")
-            if self.issued:
-                self.assert_row_not_reused(self.do(source, SECOND, dosed, [1, 2]))
-            else:
-                self.assert_outlook(self.do(source, SECOND, dosed, [1, 2]), 2)
-            self.assert_outlook(_copy(self.w, source, SECOND, dosed, institution=source["institution"]), 2)
-            added = [*_drugs(SECOND), dict(_drugs(SECOND, NEW_B)[1], rp_no=1)]
-            self.assert_outlook(self.do(source, SECOND, added, [1, 2, None]), 3)
-            saved = self.w.write("prescription.create", self.w.request(**replaced))["record"]
-            self.assert_next_do(saved, (A, NEW_B))
+        for issued in (False, True):
+            with self.subTest(issued=issued):
+                self.use_path(issued)
+                source = self.source(SECOND)
+                valid = self.do(source, SECOND, _drugs(SECOND), [1, 2])
+                self.assert_row_not_reused(self.do(source, SECOND, _drugs(SECOND, NEW_B), [1, 2]), valid)
+                # 定期の前回Doは候補の行をすべて指す契約なので、1 行を外す・差し替える指定は受け付けない。
+                self.assert_row_not_reused(self.do(source, SECOND, _drugs(SECOND, NEW_B), [1, None]), valid)
+                self.assert_row_not_reused(self.do(source, SECOND, _drugs(SECOND)[:1], [1]), valid)
+                # 差し替えは、版を指定した通常の複製でできる。
+                replaced = _copy(self.w, source, SECOND, _drugs(SECOND, NEW_B), institution=source["institution"])
+                self.assert_outlook(replaced, 2)
+                # 元の行を指したままの日数の訂正と、別製品の行の追加は止めない。
+                longer = [dict(line, days=14) for line in _drugs(SECOND)]  # 2 薬は同じ剤
+                self.assert_outlook(self.do(source, SECOND, longer, [1, 2]), 2)
+                # 用量を変えた行は、処方日を送る現行の経路では元の行にしない（既存の一致条件）。旧形式は直せる。
+                dosed = _drugs(SECOND)
+                dosed[1]["dosage"] = dict(dosed[1]["dosage"], amount="2")
+                if self.issued:
+                    self.assert_row_not_reused(self.do(source, SECOND, dosed, [1, 2]), valid)
+                else:
+                    self.assert_outlook(self.do(source, SECOND, dosed, [1, 2]), 2)
+                self.assert_outlook(_copy(self.w, source, SECOND, dosed, institution=source["institution"]), 2)
+                added = [*_drugs(SECOND), dict(_drugs(SECOND, NEW_B)[1], rp_no=1)]
+                self.assert_outlook(self.do(source, SECOND, added, [1, 2, None]), 3)
+                saved = self.w.write("prescription.create", self.w.request(**replaced))["record"]
+                self.assert_next_do(saved, (A, NEW_B))
 
     def test_a_corrected_source_product_replaces_the_next_previous_do(self):
-        for _ in self.paths():
-            stale = self.do(self.source(SECOND), SECOND, _drugs(SECOND), [1, 2])
-            confirmed = self.w.request(**stale)
-            corrected = self.w.update(self.first, lines=_drugs(FIRST, NEW_B), prep_groups=[], mixes=[])
-            self.assert_refused(stale, confirmed, Conflict, "version_conflict")
+        for issued in (False, True):
+            with self.subTest(issued=issued):
+                self.use_path(issued)
+                stale = self.do(self.source(SECOND), SECOND, _drugs(SECOND), [1, 2])
+                confirmed = self.w.request(**stale)
+                corrected = self.w.update(self.first, lines=_drugs(FIRST, NEW_B), prep_groups=[], mixes=[])
+                self.assert_refused(stale, confirmed, Conflict, "version_conflict")
 
-            current = self.source(SECOND)
-            self.assertEqual((current["version"], current["positions"]), (corrected["version"], [1, 2]))
-            body = self.do(current, SECOND, _drugs(SECOND, NEW_B), [1, 2])
-            self.assert_outlook(body, 2)
-            saved = self.w.write("prescription.create", self.w.request(**body))["record"]
-            self.assert_next_do(saved, (A, NEW_B))
+                current = self.source(SECOND)
+                self.assertEqual((current["version"], current["positions"]), (corrected["version"], [1, 2]))
+                body = self.do(current, SECOND, _drugs(SECOND, NEW_B), [1, 2])
+                self.assert_outlook(body, 2)
+                saved = self.w.write("prescription.create", self.w.request(**body))["record"]
+                self.assert_next_do(saved, (A, NEW_B))
 
     def test_a_corrected_institution_refuses_the_old_comparison_key_on_the_latest_version(self):
-        for _ in self.paths():
-            stale = self.do(self.source(SECOND), SECOND, _drugs(SECOND), [1, 2])
-            confirmed = self.w.request(**stale)
-            corrected = self.w.update(self.first, institution="合成別院")
-            self.assert_refused(stale, confirmed, Conflict, "version_conflict")
+        for issued in (False, True):
+            with self.subTest(issued=issued):
+                self.use_path(issued)
+                stale = self.do(self.source(SECOND), SECOND, _drugs(SECOND), [1, 2])
+                confirmed = self.w.request(**stale)
+                corrected = self.w.update(self.first, institution="合成別院")
+                self.assert_refused(stale, confirmed, Conflict, "version_conflict")
 
-            current = self.source(SECOND)
-            self.assertEqual((current["institution"], current["version"]), ("合成別院", corrected["version"]))
-            self.assertNotEqual(current["source_key"], stale["expected_previous_key"])
-            body = self.do(current, SECOND, _drugs(SECOND), [1, 2])
-            self.assert_outlook(body, 2)
-            confirmed = self.w.request(**body)
-            # 版と根拠は最新でも、比較元の鍵だけが古ければ採用しない。
-            old_key = {"expected_previous_key": stale["expected_previous_key"]}
-            self.assert_refused({**body, **old_key}, {**confirmed, **old_key}, Conflict, "version_conflict")
-            self.w.write("prescription.create", confirmed)
+                current = self.source(SECOND)
+                self.assertEqual((current["institution"], current["version"]), ("合成別院", corrected["version"]))
+                self.assertNotEqual(current["source_key"], stale["expected_previous_key"])
+                body = self.do(current, SECOND, _drugs(SECOND), [1, 2])
+                self.assert_outlook(body, 2)
+                confirmed = self.w.request(**body)
+                # 版と根拠は最新でも、比較元の鍵だけが古ければ採用しない。
+                old_key = {"expected_previous_key": stale["expected_previous_key"]}
+                self.assert_refused({**body, **old_key}, {**confirmed, **old_key}, Conflict, "version_conflict")
+                saved = self.w.write("prescription.create", confirmed)["record"]
+                self.assertEqual(saved["institution"], "合成別院")
+                self.assert_next_do(saved, (A, OLD_B))
+                self.assertEqual(self.source(THIRD)["institution"], "合成別院")
 
     def test_a_patient_moved_outside_the_allowed_rooms_cannot_open_or_adopt(self):
-        for issued in self.paths():
-            inside, outside = (31, 42) if issued else (11, 22)
-            homecare_links.link(self.db, self.w.pid, inside, actor=self.w.actor)
-            allowed = {"allowed": {inside}}
-            stale = self.do(self.source(SECOND, **allowed), SECOND, _drugs(SECOND), [1, 2])
-            self.assert_outlook(stale, 2, **allowed)
-            confirmed = self.w.request(**stale)
-            homecare_links.unlink(self.db, self.w.pid, inside, actor=self.w.actor)
-            homecare_links.link(self.db, self.w.pid, outside, actor=self.w.actor)
-            self.assert_refused(stale, confirmed, ValueError, "^project_not_allowed$", **allowed)
-            count = self.db.total_changes
-            with self.assertRaisesRegex(ValueError, "^project_not_allowed$"):
-                self.sources(SECOND, **allowed)
-            self.assertEqual(self.db.total_changes, count)
+        for issued in (False, True):
+            with self.subTest(issued=issued):
+                self.use_path(issued)
+                inside, outside = (31, 42) if issued else (11, 22)
+                homecare_links.link(self.db, self.w.pid, inside, actor=self.w.actor)
+                allowed = {"allowed": {inside}}
+                stale = self.do(self.source(SECOND, **allowed), SECOND, _drugs(SECOND), [1, 2])
+                self.assert_outlook(stale, 2, **allowed)
+                confirmed = self.w.request(**stale)
+                homecare_links.unlink(self.db, self.w.pid, inside, actor=self.w.actor)
+                homecare_links.link(self.db, self.w.pid, outside, actor=self.w.actor)
+                self.assert_refused(stale, confirmed, ValueError, "^project_not_allowed$", **allowed)
+                count = self.db.total_changes
+                with self.assertRaisesRegex(ValueError, "^project_not_allowed$"):
+                    self.sources(SECOND, **allowed)
+                self.assertEqual(self.db.total_changes, count)
