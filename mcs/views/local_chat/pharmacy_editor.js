@@ -2078,6 +2078,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (!id || replacement) return;
         const problem = rxEditionProblem(data, patientId, id, version, {choice, copySource: copy && copySource, copying: !source,
           refresh: choice && (staffHold || refusal?.active()) ? refreshSources : null});
+        if (problem && Array.isArray(data?.items)) grid.resumeResidualTrials?.(true);
         if (problem || !source || !dispensingReads || !form.reviewPatient()) return problem;
         const latest = data.items[0];
         if (!dispensingReads.observePrescription(latest)) return "処方と調剤資料を照合できません。処方履歴を更新してください。";
@@ -2117,6 +2118,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (refusal?.active()) patientConflict(refusal.periodLabel);
         refusal = null;
         for (const rp of grid.rps()) rp.resumePeriod();
+        grid.resumeResidualTrials?.();
         if (suggestion && starts.contains(suggestion)) suggestion.hidden = suggestion.disabled = false;
         return evidenceReady;
       },

@@ -513,6 +513,189 @@ async function checkResumeEvidence() {
   }
 }
 
+function pendingCrush(form, row) {
+  const grid = form.grid;
+  grid.openInstruction("processing", row);
+  const panel = grid.instructionPanel, status = panel.querySelector('[name="ix_status"]');
+  status.value = "confirmed";
+  status.onchange();
+  const method = panel.querySelector('[name="ix_proc_method"]');
+  method.value = "crush";
+  method.onchange?.();
+  const pending = grid.instructionInput;
+  pending.focus();
+  form.listeners.compositionstart({target: pending});
+  return {pending, method};
+}
+
+async function checkManualStockOnResume() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("trials do not save"));
+  try {
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const grid = form.grid, [a, b] = grid.rows();
+    const history = "hc/pharmacy/prescriptions";
+    h.answers[history] = {items: [rx]};
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const reply = rxChecked(body);
+      if (body.schedule_preview) {
+        const preview = reply.data.schedule_preview;
+        preview.validation.unverified_supply_positions = [];
+        const [change] = body.schedule_preview.changes;
+        preview.lines[change.position - 1].input.after.days_inputs = change;
+      }
+      return reply;
+    };
+    const stock = (remaining = 4, version = 3) => {
+      const data = evidence(rx), rec = data.reconciliation;
+      Object.assign(data.counts[0], {remaining, quantity: 14, version});
+      rec.uses[0].current_item_version = version;
+      rec.lines[0].active_days = 7;
+      const place = {current: true, place: "合成居間", observed_at: "2026-11-20T10:30",
+        targets: [{item_key: "synthetic", item_version: version}], source: "self"};
+      data.places = [place, {...place, place: "古い場所", stale: true}, {...place, place: "別の薬", targets: []}];
+      return data;
+    };
+    const reads = () => h.reads.filter(([r]) => r === route);
+    const previews = () => h.posts.flatMap(([, body]) => body.schedule_preview?.changes || []);
+    const flush = async () => {h.flush(); await settle();};
+    const resume = async () => {
+      form.entryVisibility(true);
+      const check = form.entryVisibility(false);
+      form.entryVisibility(false);
+      await check;
+      await settle();
+    };
+    const type = async (field, value) => {
+      field.value = value;
+      field.dispatchEvent({type: "input", bubbles: true});
+      await flush();
+    };
+    const trial = row => row.moreBox.querySelectorAll("label").find(l => content(l).includes("交付日数"))?.querySelector("input");
+    a.openMore();
+    const load = button(a.moreBox, "残薬調整を確認");
+    const open = async () => {
+      await load.onclick();
+      await flush();
+      const input = trial(a);
+      assert.ok(input && !input.closest("label").hidden);
+      await type(input, "21");
+      return input;
+    };
+    h.answers[route] = stock(7, 2);
+    const input = await open();
+    assert.match(content(a.moreBox), /手持ち7日分・交付案21日分で試算/);
+    const {pending, method} = pendingCrush(form, b);
+    const before = JSON.stringify(grid.collect());
+    const sent = previews().length;
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    await resume();
+    assert.equal(reads().length, 2);
+    assert.doesNotMatch(content(a.moreBox), /7錠|使用記録あり|服用予定は同じ/);
+    assert.match(content(a.moreBox), /手入力.*未確認/);
+    h.answers[route] = stock();
+    await resume();
+    finish(stock(6, 3));
+    await flush();
+    assert.deepEqual(reads(), Array(3).fill([route, {patient: 1, prescription: 7, part: "evidence"}]));
+    assert.equal(previews().length, sent);
+    assert.equal(trial(a), input);
+    assert.equal(input.value, "21");
+    assert.match(content(a.moreBox), /処方28日分.*手入力の交付試算 21日分/);
+    assert.match(content(a.moreBox), /7錠 → 4錠.*7日分.*合成居間.*確認 2026-11-20 10:30/s);
+    assert.doesNotMatch(content(a.moreBox), /6錠|14錠|24日分|古い場所|別の薬|服用予定は同じ/);
+    assert.ok(form.rxComposing && document.activeElement === pending && pending === grid.instructionInput);
+    assert.equal(method.value, "crush");
+    assert.equal(grid.instructions.length, 0);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    form.listeners.compositionend({target: pending});
+    input.focus();
+    await type(input, "0");
+    assert.doesNotMatch(content(a.moreBox), /手入力の交付試算 21日分/);
+    assert.deepEqual(previews().at(-1), {position: 1, on_hand_days: 7, use_id: 31, current_item_version: 3, dispensing_plan_days: 0});
+    await resume();
+    assert.equal(document.activeElement, input);
+    assert.equal(input.value, "0");
+    assert.match(content(a.moreBox), /手入力の交付試算 0日分/);
+    assert.match(content(a.moreBox), /4錠（変更なし）/);
+    await type(input, "21");
+    for (const change of [
+      rec => {rec.uses[0].state = "cancelled"; rec.lines[0].use_id = null;},
+      rec => {rec.lines[0].use_id = rec.uses[0].use_id = 32;},
+      rec => {rec.lines[0].active_days = 4;},
+      rec => {rec.lines.push(rec.lines[0]);},
+      rec => {rec.uses[0].item_key = "replacement";},
+      null,
+    ]) {
+      const latest = stock();
+      change?.(latest.reconciliation);
+      h.answers[route] = change ? latest : () => {throw new Error("offline");};
+      await resume();
+      assert.equal(trial(a), input);
+      assert.equal(input.value, "21");
+      assert.match(content(a.moreBox), /手入力.*未確認/);
+      assert.doesNotMatch(content(a.moreBox), /4錠|7錠|合成居間|使用記録あり|服用予定は同じ/);
+    }
+    h.answers[route] = stock();
+    await load.onclick();
+    assert.equal(trial(a), input);
+    assert.equal(input.value, "21");
+    assert.match(content(a.moreBox), /4錠（変更なし）/);
+    // Two open trials share one read but retain different fields and uses.
+    const both = h.answers[route] = stock(), rec = both.reconciliation;
+    const second = rec.lines[1], drug = rx.lines[1].drug_code;
+    Object.assign(second, {use_id: 32, active_days: 5});
+    rec.uses.push({...rec.uses[0], line_key: second.line_key, line_no: 2, item_key: "b", use_id: 32, drug_key: drug, used_quantity: 5});
+    both.counts.push({...both.counts[0], item_key: "b", candidate_lines: [2], drug_code: drug, quantity: 8, remaining: 3});
+    b.openMore();
+    await button(b.moreBox, "残薬調整を確認").onclick();
+    await flush();
+    const other = trial(b);
+    await type(other, "23");
+    const opened = reads().length;
+    await resume();
+    assert.equal(reads().length, opened + 1);
+    assert.equal(trial(b).value, "23");
+    assert.match(content(b.moreBox), /3錠（変更なし）.*使用記録32/s);
+    assert.doesNotMatch(content(b.moreBox), /合成居間|使用記録31/);
+    assert.equal(trial(a).value, "21");
+    await type(other, "");
+    await type(input, "");
+    const count = reads().length;
+    await resume();
+    assert.equal(reads().length, count);
+    assert.equal(trial(a), undefined);
+    for (const [object, key, value] of [[h.model, "actor", 2], [h.model, "patient", 2],
+      [h.model.staff[0], "qualifications", []], [h.model.meta, "write_level", "read_only"]]) {
+      const field = await open(), original = object[key];
+      form.entryVisibility(true);
+      object[key] = value;
+      if (key === "qualifications") load.parentNode.refreshStaff();
+      else load.parentNode.refreshActorRead();
+      assert.equal(field.value, "");
+      object[key] = original;
+      load.parentNode.refreshActor();
+      await form.entryVisibility(false);
+      assert.equal(trial(a), undefined);
+      assert.equal(field.value, "");
+    }
+    await open();
+    const last = reads().length;
+    h.answers[history] = {items: [{...rx, version: rx.version + 1}]};
+    await resume();
+    assert.equal(trial(a), undefined);
+    assert.equal(reads().length, last);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
 async function checkPassiveStockOnResume() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
   const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("a return must not save"));
@@ -531,19 +714,11 @@ async function checkPassiveStockOnResume() {
     let finish;
     h.answers[route] = () => new Promise(resolve => {finish = resolve;});
     const earlier = load.onclick();
-    grid.openInstruction("processing", b);
-    const panel = grid.instructionPanel, status = panel.querySelector('[name="ix_status"]');
-    status.value = "confirmed";
-    status.onchange();
-    const method = panel.querySelector('[name="ix_proc_method"]');
-    method.value = "crush";
-    method.onchange?.();
-    const pending = grid.instructionInput;
-    pending.focus();
-    form.listeners.compositionstart({target: pending});
+    const {pending, method} = pendingCrush(form, b);
     const state = JSON.stringify(grid.collect());
     form.entryVisibility(true);
     await form.entryVisibility(false);
+    assert.equal(h.reads.filter(([path]) => path === route).length, 2);
     finish(old);
     await earlier;
     assert.doesNotMatch(content(a.moreBox), /交付案|7錠/);
@@ -839,6 +1014,7 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("1880 服用期間の確定で内訳を新版に結び直し、確定前の遅延応答を破棄", checkEvidenceAfterPeriod)),
   whenPharmacy(collected("1880 訂正保存後は新版の残薬を照合し、旧版の操作と剤分離を使わない", checkEvidenceAfterCorrection)),
   whenPharmacy(collected("採用した回答だけを復帰時と保存直前に照合し、古い応答を使わない", checkResumeEvidence)),
+  whenPharmacy(collected("1790 中断時に手入力の交付試算だけを残し、復帰ごとに同じ残薬を一度照合", checkManualStockOnResume)),
   whenPharmacy(collected("表示しただけの残薬は再採用せず、別の薬の未反映の粉砕と文字変換を残す", checkPassiveStockOnResume)),
   whenPharmacy(collected("剤を分けるとき、混合と薬の変更の両端を元の行に結び付ける", checkSplitOrder)),
   whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),
