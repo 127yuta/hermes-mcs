@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "残薬の照会に回答が届いた後、日数を減らした薬の二重計上を防止",
+  "summary": "照会時より処方日数が減り、回答を反映した記録がない薬は、手持ちの量が訂正後の処方量以上でも、全量を残薬でまかなえると決めずに確認を促します。",
+  "upgrade": "設定変更は不要です。照会時と訂正後の処方、残薬の明細を照らし合わせてください。",
+  "details": ["照会の回答を自動で反映しません。別の処方や処方日数を変えていない薬には、この判定を適用しません。"],
+  "refs": [
+    "#1795",
+    "#1762",
+    "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_followup.py",
+    "tests/homecare/test_pharmacy_residual_reconciliation.py"
+  ]
+}

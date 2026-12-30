@@ -459,10 +459,34 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
     return [by_pos[p] for p in sorted(set(positions))], None
 
 
+def _answered_reductions(db, inquiry, rx, scoped, targets):
+    """回答だけでは反映を確定できない。同じ処方の送信時から日数が減った薬だけを保留する。"""
+    if inquiry["prescription_id"] != rx["prescription_id"]:
+        return set()
+    sent = inquiries_mod._sent_prescription(db, inquiry)
+    if not sent or sent.get("unreadable_targets"):
+        return set()
+    before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
+    current, _, meta = _rx_rows(rx, positions=False)
+    if scoped:
+        targets.update(line["ordinal"] for line in scoped)
+    reduced = set()
+    for line in current:
+        if (scoped and line["ordinal"] not in targets) or type(line["days"]) is not int or line["days"] <= 0:
+            continue
+        old, _ = _pair_after(line, current, before, meta, old_meta)
+        candidates = [old] if old else [r for r in before if _same_drug(line, r)]
+        if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
+            reduced.add(line["ordinal"])
+    return reduced
+
+
 def review_ordinals(db, inquiry, rx, lines):
     """Collect possible reductions for review only. Never infer an applied scope from quantities."""
     scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
     targets = set(inquiry.get("targets", ()))
+    if inquiry["status"] == "sent" and inquiry["answered_at"]:
+        return _answered_reductions(db, inquiry, rx, scoped, targets)
     if scoped:
         return targets.union(line["ordinal"] for line in scoped)
 
